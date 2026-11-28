@@ -35,7 +35,9 @@ import org.mockito.kotlin.mock
 import org.mockito.kotlin.never
 import org.mockito.kotlin.verify
 import org.mockito.kotlin.whenever
+import org.wfanet.measurement.api.v2alpha.FulfillRequisitionRequestKt
 import org.wfanet.measurement.api.v2alpha.Measurement
+import org.wfanet.measurement.api.v2alpha.MeasurementKt
 import org.wfanet.measurement.api.v2alpha.event_templates.testing.Person
 import org.wfanet.measurement.api.v2alpha.event_templates.testing.TestEvent
 import org.wfanet.measurement.api.v2alpha.event_templates.testing.person
@@ -248,6 +250,35 @@ class TrusTeeV2MillTest {
   }
 
   @Test
+  fun `computing scales impressions to the impressions the DataProviders reported`(): Unit =
+    runBlocking {
+      addComputation(
+        Stage.COMPUTING,
+        VECTORS,
+        requisitions =
+          listOf(
+            requisition(0, vectorIndex = 0, reportedImpressions = 3L),
+            requisition(1, vectorIndex = 1, reportedImpressions = 5L),
+          ),
+      )
+
+      createMill().claimAndProcessWork()
+
+      val requestCaptor = argumentCaptor<SetComputationResultRequest>()
+      verify(mockSystemComputations).setComputationResult(requestCaptor.capture())
+      val cell =
+        Measurement.Result.parseFrom(requestCaptor.firstValue.result)
+          .multimeasurementResult
+          .queryResultsList
+          .single()
+          .cellsList
+          .single()
+      // The vectors hold 4 impressions and the DataProviders reported 8.
+      assertThat(cell.impressions).isEqualTo(2 * EXPECTED_IMPRESSIONS)
+      assertThat(cell.reach).isEqualTo(EXPECTED_REACH)
+    }
+
+  @Test
   fun `computing fails when a requisition has no vector index`(): Unit = runBlocking {
     addComputation(
       Stage.COMPUTING,
@@ -404,8 +435,15 @@ class TrusTeeV2MillTest {
     private val COMPUTATION_DETAILS_WITHOUT_EVENT_DESCRIPTOR: ComputationDetails =
       COMPUTATION_DETAILS.copy { trusTeeV2 = trusTeeV2.copy { clearEventDescriptor() } }
 
-    /** Returns a plaintext requisition of [DATA_PROVIDERS] entry [index], at [vectorIndex]. */
-    private fun requisition(index: Int, vectorIndex: Int?): RequisitionMetadata {
+    /**
+     * Returns a plaintext requisition of [DATA_PROVIDERS] entry [index], at [vectorIndex], with
+     * [reportedImpressions] in its fulfillment details if set.
+     */
+    private fun requisition(
+      index: Int,
+      vectorIndex: Int?,
+      reportedImpressions: Long? = null,
+    ): RequisitionMetadata {
       val requisitionId = "requisition-$index"
       return requisitionMetadata {
         externalKey = externalRequisitionKey {
@@ -423,6 +461,14 @@ class TrusTeeV2MillTest {
                   trusTee =
                     RequisitionProtocolKt.trusTee { dataFormat = DataFormat.FREQUENCY_VECTOR }
                   dataProviderResourceId = DATA_PROVIDERS[index]
+                  if (reportedImpressions != null) {
+                    fulfillmentDetails =
+                      FulfillRequisitionRequestKt.HeaderKt.TrusTeeV2Kt.fulfillmentDetails {
+                          impression =
+                            MeasurementKt.ResultKt.impression { value = reportedImpressions }
+                        }
+                        .toByteString()
+                  }
                 }
             }
         }
