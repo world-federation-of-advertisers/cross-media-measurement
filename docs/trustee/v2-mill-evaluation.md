@@ -128,13 +128,17 @@ set of failed `DataProviders` for each cell.
 ```
 for each position p, in order:
   s = subpopulation[p]
+  for each vector v:
+    total[v] += count of v at p
   for each query q:
+    g = sum of counts at p over q's summands
+    if g > 0: q.population_histogram[min(g, 127) - 1] += 1
     skip if q's attribute filter fails for s
     skip if q has reach clauses and none holds at p
     f = sum of counts at p over q's summands
     skip if f == 0
     acc = q's accumulator for the group of s
-    acc.histogram[min(f, max_frequency) - 1] += 1
+    acc.histogram[min(f, 127) - 1] += 1
     acc.impressions += f
     acc.fingerprint = fold(acc.fingerprint, p, q's summand counts at p)
     for each DataProvider with a summand count > 0 at p:
@@ -148,6 +152,13 @@ passes the filter when any clause holds.
 Time is linear in the number of positions times the summands and clause sizes
 of all queries. Memory is the chunk of each vector in flight, the accumulators,
 and the subpopulation table, so the vectors never need to be held whole.
+
+Each cell's histogram has 127 bins, the most a base vector holds for one VID,
+and the query's `max_frequency` bins are folded from it, the last bin taking
+every higher frequency. The same histogram feeds the impression clip below.
+Each query also keeps a histogram over the whole population, before its
+filter and grouping, and the Mill keeps each vector's total; both serve only
+to reconcile impressions.
 
 The result of evaluation is one unnoised cell per query per group, with reach as
 the sum of the histogram. Every group the `PopulationSpec`'s subpopulations
@@ -206,15 +217,40 @@ another `DataProvider`'s slice test, and two unrelated measurements whose cells
 hold the same data do not share noise. This
 step also computes each cell's variance.
 
-Cell impressions come only from the vectors, so every cell of a query is noised
-by the Mill with one mechanism, and the `QueryResult` reports that mechanism and
-the TrusTEE v2 methodology. A `DataProvider`'s reported impression count, exact
-or noised by the `DataProvider`, describes its whole campaign and does not
-change any cell.
+Reach and each frequency bin take a truncated-Laplace draw at sensitivity 1,
+with the attested image's privacy parameters. Under noise the result thresholds
+are required. The `QueryResult` reports the mechanism and the TrusTEE v2
+methodology.
 
-Under truncated-Laplace noise the result thresholds are required. Each VID's
-impressions in a cell are capped at `reach_max_frequency_per_user`, which is the
-sensitivity of the impression draw.
+## Impressions
+
+A cell's impressions are counted, noised and reconciled in three steps.
+
+1.  **Clip.** The clip search the EDP Aggregator uses for a `DataProvider`'s
+    own impression count runs over the cell's 127-bin histogram. It charges
+    the attested image's privacy parameters, draws Gaussian noise seeded like
+    the cell's other noise in a separate domain, and returns the impressions
+    counted at a per-VID clip `c` it chooses from the data, with their
+    variance. The clip is chosen from noised figures, so it may be used
+    downstream.
+2.  **Reconcile.** Base vectors saturate each VID at 127 and the clip drops
+    more from heavy VIDs, so a query's cells undercount what its `DataProviders`
+    reported. Each fulfillment may carry the `DataProvider`'s impression count
+    for the vector, exact or noised as the `DataProvider` chose; a
+    `DataProvider` that sends an exact count accepts what the scaling reveals
+    of it. The cell's impressions are scaled by
+    `ratio = T / D(c)`, where `T` is the sum of the counts its query's summands
+    reported and `D(c)` is the query's whole-population impressions clipped at
+    the same `c`, with one truncated-Laplace draw at sensitivity `c`. A summand
+    with no reported count contributes its own vector total, noised at
+    sensitivity 127; a query none of whose summands reported a count is not
+    scaled. The variance is scaled by `ratio²`. The cells of a query that
+    partition the population therefore add up to about `T`.
+3.  **Threshold.** The reconciled impressions are thresholded as below.
+
+Without noise, as in tests, the impressions are the exact sum of the summed
+counts and `D` is the exact population total, so the ratio is 1 whenever the
+reported counts are exact and no VID saturates.
 
 ## Result thresholding
 
