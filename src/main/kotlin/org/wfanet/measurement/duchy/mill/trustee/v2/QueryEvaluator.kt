@@ -39,7 +39,6 @@ import org.wfanet.measurement.internal.duchy.VidFilter
  * @param subpopulations the subpopulation of each position and its attribute values
  * @param failedDataProviders for a corrective pass, the `DataProvider`s whose vectors read as zero
  *   in each cell to evaluate; `null` for a first pass over every cell
- * @param impressionCap the most impressions one VID adds to a cell, or `null` for no cap
  */
 class QueryEvaluator
 private constructor(
@@ -47,18 +46,17 @@ private constructor(
   private val dataProviders: List<String>,
   private val subpopulations: SubpopulationIndex,
   failedDataProviders: Map<CellKey, Set<String>>?,
-  private val impressionCap: Int?,
 ) {
   /** Creates an evaluator for the first pass, which evaluates every cell of [queries]. */
   constructor(
     queries: List<Query>,
     dataProviders: List<String>,
     subpopulations: SubpopulationIndex,
-    impressionCap: Int? = null,
-  ) : this(queries, dataProviders, subpopulations, null, impressionCap)
+  ) : this(queries, dataProviders, subpopulations, null)
 
   private val vectorCount: Int = dataProviders.size
   private val compiledQueries: List<CompiledQuery>
+  private val vectorTotals = LongArray(vectorCount)
 
   init {
     require(queries.map { it.id }.toSet().size == queries.size) { "Query ids must be distinct" }
@@ -82,6 +80,13 @@ private constructor(
     }
     val length = chunk.counts.firstOrNull()?.size ?: 0
     require(chunk.counts.all { it.size == length }) { "Chunk vectors must have the same length" }
+    for ((vector, counts) in chunk.counts.withIndex()) {
+      var total = 0L
+      for (count in counts) {
+        total += count
+      }
+      vectorTotals[vector] += total
+    }
     for (offset in 0 until length) {
       val position = chunk.startPosition + offset
       val subpopulation = subpopulations.subpopulationOf(position)
@@ -93,6 +98,17 @@ private constructor(
 
   /** Returns the evaluated cells so far, in query order, then grouping-combination order. */
   fun cells(): List<Cell> = compiledQueries.flatMap { it.cells() }
+
+  /** Returns the sum of each base vector's counts over the positions added so far. */
+  fun vectorTotals(): LongArray = vectorTotals.copyOf()
+
+  /**
+   * Returns, for each query by id, the histogram over every position added so far of the summed
+   * count of its summands, ignoring its VID filter, grouping and any zeroed vectors. Bin `k - 1`
+   * counts the positions with sum `k`, the last bin folding in higher sums.
+   */
+  fun populationHistograms(): Map<String, LongArray> =
+    compiledQueries.associate { it.queryId to it.populationHistogram.copyOf() }
 
   /** A [Query] with its per-subpopulation filter and grouping resolved. */
   private inner class CompiledQuery(
@@ -113,6 +129,9 @@ private constructor(
     private val reachClauses: List<CompiledReachClause> =
       query.vidFilter.reachClausesList.map { CompiledReachClause(it) }
     private val maxFrequency: Int = query.maxFrequency
+    val queryId: String = query.id
+    /** See [populationHistograms]. */
+    val populationHistogram = LongArray(MAX_HISTOGRAM_FREQUENCY)
 
     /** Whether each subpopulation passes [VidFilter.getAttributesMap]. */
     private val passesAttributes: BooleanArray
@@ -140,9 +159,6 @@ private constructor(
     init {
       require(summands.isNotEmpty()) { "Query ${query.id} has no summands" }
       require(maxFrequency >= 1) { "Query ${query.id} has max_frequency $maxFrequency" }
-      require(impressionCap == null || impressionCap >= 1) {
-        "Invalid impression cap $impressionCap"
-      }
       val attributeFilter: Map<String, String> =
         query.vidFilter.attributesMap.mapValues { (path, value) ->
           require(value.hasEnumValue()) { "Query ${query.id} attribute $path has no value" }
@@ -182,10 +198,19 @@ private constructor(
             failedDataProviders?.get(CellKey(query.id, groups[group])) ?: emptySet()
           if (failed.isEmpty()) null else BooleanArray(vectorCount) { dataProviders[it] in failed }
         }
-      accumulators = Array(groups.size) { CellAccumulator(maxFrequency, summandDataProviders.size) }
+      accumulators = Array(groups.size) { CellAccumulator(summandDataProviders.size) }
     }
 
     fun add(counts: List<IntArray>, offset: Int, position: Int, subpopulation: Int) {
+      var populationFrequency = 0L
+      for (vector in summands) {
+        populationFrequency += counts[vector][offset]
+      }
+      if (populationFrequency > 0L) {
+        populationHistogram[
+          (minOf(populationFrequency, MAX_HISTOGRAM_FREQUENCY.toLong()) - 1).toInt()]++
+      }
+
       if (!passesAttributes[subpopulation]) return
       val group = groupOfSubpopulation[subpopulation]
       if (!evaluated[group]) return
@@ -201,7 +226,7 @@ private constructor(
       }
       if (frequency == 0L) return
       val accumulator = accumulators[group]
-      accumulator.addFrequency(frequency, impressionCap)
+      accumulator.addFrequency(frequency)
 
       fingerprintBuffer.clear()
       fingerprintBuffer.putInt(position)
@@ -241,7 +266,8 @@ private constructor(
             queryId = query.id,
             groupingPaths = query.groupingPathsList,
             attributeValues = groups[group],
-            frequencyHistogram = accumulator.histogram.copyOf(),
+            histogram = accumulator.histogram.copyOf(),
+            maxFrequency = maxFrequency,
             impressions = accumulator.impressions,
             populationSize = populationSizes[group],
             sliceReach =
@@ -286,9 +312,9 @@ private constructor(
   }
 
   /** Per-cell running totals. */
-  private class CellAccumulator(maxFrequency: Int, dataProviderCount: Int) {
-    /** Bin `k - 1` counts VIDs with frequency `k`; the last bin also counts higher frequencies. */
-    val histogram = LongArray(maxFrequency)
+  private class CellAccumulator(dataProviderCount: Int) {
+    /** See [Cell.histogram]. */
+    val histogram = LongArray(MAX_HISTOGRAM_FREQUENCY)
     var impressions = 0L
       private set
 
@@ -305,11 +331,10 @@ private constructor(
     val sliceFingerprints: Array<MessageDigest> =
       Array(dataProviderCount) { MessageDigest.getInstance(FINGERPRINT_ALGORITHM) }
 
-    /** Adds a VID reached [frequency] times, contributing at most [impressionCap] impressions. */
-    fun addFrequency(frequency: Long, impressionCap: Int?) {
+    /** Adds a VID reached [frequency] times. */
+    fun addFrequency(frequency: Long) {
       histogram[(minOf(frequency, histogram.size.toLong()) - 1).toInt()]++
-      impressions +=
-        if (impressionCap == null) frequency else minOf(frequency, impressionCap.toLong())
+      impressions += frequency
     }
   }
 
@@ -333,10 +358,11 @@ private constructor(
    *
    * @property attributeValues the enum symbol of each of [groupingPaths] for this cell, or `null`
    *   where the subpopulation does not set it
-   * @property frequencyHistogram bin `k - 1` counts VIDs reached `k` times, the last bin folding in
-   *   higher frequencies; reach is its sum
-   * @property impressions the sum of the summed counts over reached VIDs, each capped at the
-   *   evaluator's impression cap
+   * @property histogram bin `k - 1` counts VIDs reached `k` times, the last bin folding in higher
+   *   frequencies; reach is its sum. The query's [frequencyHistogram] and the impression clip both
+   *   read it.
+   * @property maxFrequency the query's `max_frequency`, the number of bins of [frequencyHistogram]
+   * @property impressions the sum of the summed counts over reached VIDs, uncapped
    * @property populationSize the number of VIDs in this cell's subpopulations that pass the query's
    *   attribute filter, across the whole population
    * @property sliceReach the VIDs in this cell reached by each `DataProvider`'s summand vectors
@@ -352,7 +378,8 @@ private constructor(
     val queryId: String,
     val groupingPaths: List<String>,
     val attributeValues: List<String?>,
-    val frequencyHistogram: LongArray,
+    val histogram: LongArray,
+    val maxFrequency: Int,
     val impressions: Long,
     val populationSize: Long,
     val sliceReach: Map<String, Long>,
@@ -361,13 +388,28 @@ private constructor(
     val sliceFingerprints: Map<String, ByteArray>,
   ) {
     val reach: Long
-      get() = frequencyHistogram.sum()
+      get() = histogram.sum()
+
+    /** [histogram] folded down to [maxFrequency] bins, the last folding in higher frequencies. */
+    val frequencyHistogram: LongArray by lazy {
+      LongArray(maxFrequency).also { folded ->
+        for ((index, count) in histogram.withIndex()) {
+          folded[minOf(index, maxFrequency - 1)] += count
+        }
+      }
+    }
 
     val key: CellKey
       get() = CellKey(queryId, attributeValues)
   }
 
   companion object {
+    /**
+     * The number of bins of [Cell.histogram]. A base vector saturates each VID's count at
+     * [Byte.MAX_VALUE], so a clip above it bounds nothing.
+     */
+    const val MAX_HISTOGRAM_FREQUENCY: Int = Byte.MAX_VALUE.toInt()
+
     private const val FINGERPRINT_ALGORITHM = "SHA-256"
 
     /** Returns the digest of [running] so far, leaving it unchanged. */
@@ -386,8 +428,6 @@ private constructor(
       dataProviders: List<String>,
       subpopulations: SubpopulationIndex,
       failedDataProviders: Map<CellKey, Set<String>>,
-      impressionCap: Int? = null,
-    ): QueryEvaluator =
-      QueryEvaluator(queries, dataProviders, subpopulations, failedDataProviders, impressionCap)
+    ): QueryEvaluator = QueryEvaluator(queries, dataProviders, subpopulations, failedDataProviders)
   }
 }

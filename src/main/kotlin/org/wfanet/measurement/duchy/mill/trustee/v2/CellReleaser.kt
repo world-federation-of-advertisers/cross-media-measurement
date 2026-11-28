@@ -16,6 +16,7 @@
 
 package org.wfanet.measurement.duchy.mill.trustee.v2
 
+import kotlin.math.roundToLong
 import org.wfanet.measurement.api.v2alpha.Measurement.Result.MultimeasurementResult.QueryResult
 import org.wfanet.measurement.api.v2alpha.MeasurementKt.ResultKt.MultimeasurementResultKt.QueryResultKt
 import org.wfanet.measurement.api.v2alpha.PopulationAttributeValue
@@ -39,15 +40,18 @@ class CellReleaser(
   /**
    * Returns the released [cell].
    *
-   * Reach, impressions and each frequency bin are noised by [CellNoise.cellNoiser]. If the scaled
-   * noised reach is below `min_users` or the scaled noised impressions below `min_impressions`, the
-   * cell is suppressed. Otherwise its histogram is folded down by
+   * Reach and each frequency bin are noised by [CellNoise.cellNoiser]. Impressions are counted by
+   * [CellNoise.impressions] and scaled by [reconciler]. If the scaled noised reach is below
+   * `min_users` or the scaled noised impressions below `min_impressions`, the cell is suppressed.
+   * Otherwise its histogram is folded down by
    * [ReachAndFrequencyComputations.foldDownBelowThresholds].
    */
-  fun release(cell: QueryEvaluator.Cell): QueryResult.Cell {
+  fun release(cell: QueryEvaluator.Cell, reconciler: ImpressionReconciler): QueryResult.Cell {
     val noiser: ResultNoiser = noise.cellNoiser(cell)
     val reach: Long = noiser.noiseReach(cell.reach).coerceAtLeast(0L)
-    val impressions: Long = noiser.noiseImpressions(cell.impressions).coerceAtLeast(0L)
+    val counted: CellNoise.Impressions = noise.impressions(cell)
+    val ratio: Double = reconciler.ratio(cell, counted.clip)
+    val impressions: Long = (counted.value * ratio).roundToLong().coerceAtLeast(0L)
     val bins =
       LongArray(cell.frequencyHistogram.size) { index ->
         noiser.noiseFrequencyBucket(index, cell.frequencyHistogram[index]).coerceAtLeast(0L)
@@ -82,7 +86,7 @@ class CellReleaser(
       this.reach = reach
       reachVariance = noise.unitVariance
       this.impressions = impressions
-      impressionVariance = noise.impressionVariance
+      impressionVariance = counted.variance * ratio * ratio
       frequencyBins += bins.toList()
       frequencyBinVariance += binVariances.toList()
       populationSize = cell.populationSize

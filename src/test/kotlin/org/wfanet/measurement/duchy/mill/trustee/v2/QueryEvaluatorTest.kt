@@ -122,25 +122,16 @@ class QueryEvaluatorTest {
   }
 
   @Test
-  fun `cells cap each VID's impressions at the impression cap`() {
-    val evaluator =
-      QueryEvaluator(
-        listOf(testQuery(summands = listOf(0, 1, 2), maxFrequency = 5)),
-        DATA_PROVIDERS,
-        ParitySubpopulationIndex,
-        impressionCap = 2,
-      )
-    evaluator.add(QueryEvaluator.VectorChunk(0, VECTORS))
-    val uncapped = evaluate(testQuery(summands = listOf(0, 1, 2), maxFrequency = 5)).single()
+  fun `cells keep every frequency up to the histogram size and fold it to max_frequency`() {
+    val cell = evaluate(testQuery(summands = listOf(0, 1, 2), maxFrequency = 2)).single()
 
-    val cell = evaluator.cells().single()
-
-    val expectedImpressions: Long =
-      uncapped.frequencyHistogram.withIndex().sumOf { (index, count) ->
-        minOf(index + 1, 2) * count
-      }
-    assertThat(expectedImpressions).isLessThan(uncapped.impressions)
-    assertThat(cell.impressions).isEqualTo(expectedImpressions)
+    assertThat(cell.histogram.size).isEqualTo(QueryEvaluator.MAX_HISTOGRAM_FREQUENCY)
+    assertThat(cell.histogram.sum()).isEqualTo(cell.reach)
+    assertThat(cell.frequencyHistogram.toList())
+      .containsExactly(cell.histogram[0], cell.histogram.drop(1).sum())
+      .inOrder()
+    assertThat(cell.impressions)
+      .isEqualTo(cell.histogram.withIndex().sumOf { (index, count) -> (index + 1) * count })
   }
 
   @Test

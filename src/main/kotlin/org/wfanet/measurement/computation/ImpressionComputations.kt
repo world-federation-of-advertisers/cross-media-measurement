@@ -137,6 +137,30 @@ object ImpressionComputations {
       resultMinimumThresholds = resultMinimumThresholds,
     )
 
+  /**
+   * Computes the impression count with a per-user clip derived from [frequencyHistogram], for a
+   * caller that holds a histogram of per-user frequencies rather than the frequencies themselves.
+   *
+   * @param frequencyHistogram the number of users reached `k` times at index `k - 1`
+   * @see computeDynamicallyClippedImpressionCount for the other parameters
+   */
+  fun computeDynamicallyClippedImpressionCount(
+    frequencyHistogram: LongArray,
+    queryRho: Double,
+    maxFrequency: Int,
+    noiseSource: DynamicClippingNoiseSource,
+    vidSamplingIntervalWidth: Double,
+    resultMinimumThresholds: ResultMinimumThresholds?,
+  ): DynamicallyClippedImpressions =
+    computeDynamicallyClippedImpressionCount(
+      frequencyHistogram = { usersByFrequency(frequencyHistogram) },
+      queryRho = queryRho,
+      maxFrequency = maxFrequency,
+      noiseSource = noiseSource,
+      vidSamplingIntervalWidth = vidSamplingIntervalWidth,
+      resultMinimumThresholds = resultMinimumThresholds,
+    )
+
   private inline fun computeDynamicallyClippedImpressionCount(
     frequencyHistogram: () -> Map<Long, Long>,
     queryRho: Double,
@@ -243,6 +267,17 @@ object ImpressionComputations {
       .associate { (frequency, count) -> frequency.toLong() to count[0] }
       .ifEmpty { mapOf(1L to 0L) }
   }
+
+  /**
+   * Returns [histogram], which counts users reached `k` times at index `k - 1`, as a count of users
+   * per frequency, with the same single empty bar as [frequencyHistogram] when nobody is reached.
+   */
+  private fun usersByFrequency(histogram: LongArray): Map<Long, Long> =
+    histogram
+      .withIndex()
+      .filter { (_, count) -> count > 0L }
+      .associate { (index, count) -> (index + 1).toLong() to count }
+      .ifEmpty { mapOf(1L to 0L) }
 
   private fun scaleAndClamp(count: Double, vidSamplingIntervalWidth: Double): Long =
     if (count < 0) 0L else (count / vidSamplingIntervalWidth).toLong()
