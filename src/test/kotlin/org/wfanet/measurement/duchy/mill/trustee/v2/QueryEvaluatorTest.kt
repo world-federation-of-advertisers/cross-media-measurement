@@ -123,7 +123,8 @@ class QueryEvaluatorTest {
 
   @Test
   fun `cells keep every frequency up to the histogram size and fold it to max_frequency`() {
-    val cell = evaluate(testQuery(summands = listOf(0, 1, 2), maxFrequency = 2)).single()
+    val cell: QueryEvaluator.Cell =
+      evaluateCells(VECTORS, testQuery(summands = listOf(0, 1, 2), maxFrequency = 2)).single()
 
     assertThat(cell.histogram.size).isEqualTo(QueryEvaluator.MAX_HISTOGRAM_FREQUENCY)
     assertThat(cell.histogram.sum()).isEqualTo(cell.reach)
