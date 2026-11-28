@@ -33,16 +33,16 @@ class CellNoiseTest {
     val noiser = CellNoise(NO_NOISE, MEASUREMENT).cellNoiser(testCell())
 
     assertThat(noiser.noiseReach(5L)).isEqualTo(5L)
-    assertThat(noiser.noiseImpressions(9L)).isEqualTo(9L)
     assertThat(noiser.noiseFrequencyBucket(0, 3L)).isEqualTo(3L)
   }
 
   @Test
-  fun `variances are zero under no noise`() {
+  fun `impressions are exact and uncapped with zero variance under no noise`() {
     val noise = CellNoise(NO_NOISE, MEASUREMENT)
 
     assertThat(noise.unitVariance).isEqualTo(0.0)
-    assertThat(noise.impressionVariance).isEqualTo(0.0)
+    assertThat(noise.impressions(testCell(histogram = longArrayOf(0L, 0L, 1L), impressions = 200L)))
+      .isEqualTo(CellNoise.Impressions(value = 200L, variance = 0.0, clip = null))
   }
 
   @Test
@@ -60,7 +60,25 @@ class CellNoiseTest {
     // The untruncated variance of a unit-sensitivity draw at epsilon 1 is 2.
     assertThat(noise.unitVariance).isGreaterThan(0.0)
     assertThat(noise.unitVariance).isLessThan(2.0)
-    assertThat(noise.impressionVariance).isGreaterThan(noise.unitVariance)
+  }
+
+  @Test
+  fun `impressions under noise are deterministic with a positive variance`() {
+    val cell = testCell(histogram = heavyHistogram(), impressions = HEAVY_IMPRESSIONS)
+    val first = CellNoise(TRUNCATED_LAPLACE, MEASUREMENT).impressions(cell)
+    val second = CellNoise(TRUNCATED_LAPLACE, MEASUREMENT).impressions(cell)
+
+    assertThat(first).isEqualTo(second)
+    assertThat(first.variance).isGreaterThan(0.0)
+    assertThat(first.value).isAtLeast(0L)
+  }
+
+  @Test
+  fun `impressions under noise depend on the measurement name`() {
+    val cell = testCell(histogram = heavyHistogram(), impressions = HEAVY_IMPRESSIONS)
+
+    assertThat(CellNoise(TRUNCATED_LAPLACE, MEASUREMENT).impressions(cell))
+      .isNotEqualTo(CellNoise(TRUNCATED_LAPLACE, "$MEASUREMENT-other").impressions(cell))
   }
 
   @Test
@@ -164,19 +182,18 @@ class CellNoiseTest {
   }
 
   @Test
-  fun `CellPrivacyParams caps impressions at the threshold frequency cap under noise`() {
-    assertThat(TRUNCATED_LAPLACE.impressionCap).isEqualTo(5)
-    assertThat(NO_NOISE.impressionCap).isNull()
-  }
-
-  @Test
   fun `compiled-in TrusTEE v2 params noise every cell with truncated Laplace`() {
     val noise = CellNoise(TrusTeeV2PrivacyParams.CELL_PRIVACY_PARAMS, MEASUREMENT)
 
     assertThat(noise.publicNoiseMechanism)
       .isEqualTo(ProtocolConfig.NoiseMechanism.DETERMINISTIC_TRUNCATED_LAPLACE)
-    assertThat(TrusTeeV2PrivacyParams.CELL_PRIVACY_PARAMS.impressionCap)
-      .isEqualTo(TrusTeeV2PrivacyParams.REACH_MAX_FREQUENCY_PER_USER)
+    assertThat(TrusTeeV2PrivacyParams.CELL_PRIVACY_PARAMS.resultMinimumThresholds)
+      .isEqualTo(
+        ResultMinimumThresholds(
+          minUsers = TrusTeeV2PrivacyParams.MIN_USERS,
+          minImpressions = TrusTeeV2PrivacyParams.MIN_IMPRESSIONS,
+        )
+      )
   }
 
   companion object {
@@ -187,7 +204,7 @@ class CellNoiseTest {
     private val TRUNCATED_LAPLACE =
       CellPrivacyParams(
         NoiseMechanism.DETERMINISTIC_TRUNCATED_LAPLACE,
-        ResultMinimumThresholds(minUsers = 1, minImpressions = 1, reachMaxFrequencyPerUser = 5),
+        ResultMinimumThresholds(minUsers = 1, minImpressions = 1),
       )
 
     /**
@@ -195,24 +212,31 @@ class CellNoiseTest {
      * differ even though each draw rounds into a small range.
      */
     private fun draws(noiser: ResultNoiser): List<Long> =
-      List(DRAW_COUNT) { noiser.noiseFrequencyBucket(it, 1_000L) } +
-        noiser.noiseReach(1_000L) +
-        noiser.noiseImpressions(1_000L)
+      List(DRAW_COUNT) { noiser.noiseFrequencyBucket(it, 1_000L) } + noiser.noiseReach(1_000L)
 
     private const val DRAW_COUNT = 32
+
+    /** 1,000 VIDs at each frequency from 1 to 5. */
+    private fun heavyHistogram(): LongArray =
+      LongArray(QueryEvaluator.MAX_HISTOGRAM_FREQUENCY) { if (it < 5) 1_000L else 0L }
+
+    private const val HEAVY_IMPRESSIONS = 15_000L
 
     private fun testCell(
       queryId: String = "query",
       attributeValues: List<String?> = listOf("A"),
       fingerprint: ByteArray = byteArrayOf(0),
       sliceFingerprintA: ByteArray = byteArrayOf(0),
+      histogram: LongArray = longArrayOf(1L),
+      impressions: Long = 1L,
     ) =
       QueryEvaluator.Cell(
         queryId = queryId,
         groupingPaths = listOf("person.age_group"),
         attributeValues = attributeValues,
-        frequencyHistogram = longArrayOf(1L),
-        impressions = 1L,
+        histogram = histogram,
+        maxFrequency = histogram.size,
+        impressions = impressions,
         populationSize = 1L,
         sliceReach = mapOf(),
         summandDataProviders = setOf(DATA_PROVIDER_A, DATA_PROVIDER_B),

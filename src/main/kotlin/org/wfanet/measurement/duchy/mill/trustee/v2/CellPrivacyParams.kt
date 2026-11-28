@@ -28,7 +28,7 @@ import org.wfanet.measurement.internal.duchy.NoiseMechanism
  *   [NoiseMechanism.DETERMINISTIC_TRUNCATED_LAPLACE]
  * @property resultMinimumThresholds the small-cell suppression thresholds, or `null` for none, in
  *   which case neither the slice test nor the result threshold suppresses any cell. Required when
- *   cells are noised, since its `reachMaxFrequencyPerUser` is the [impressionCap].
+ *   cells are noised.
  */
 class CellPrivacyParams(
   val noiseMechanism: NoiseMechanism,
@@ -39,7 +39,7 @@ class CellPrivacyParams(
       "Unsupported noise mechanism $noiseMechanism for TrusTEE v2"
     }
     require(noiseMechanism == NoiseMechanism.NONE || resultMinimumThresholds != null) {
-      "$noiseMechanism requires resultMinimumThresholds to cap impressions"
+      "$noiseMechanism requires resultMinimumThresholds"
     }
     if (resultMinimumThresholds != null) {
       require(resultMinimumThresholds.minUsers > 0) {
@@ -50,15 +50,6 @@ class CellPrivacyParams(
       }
     }
   }
-
-  /**
-   * The most impressions one VID contributes to a cell, which the impression draw is calibrated to,
-   * or `null` when nothing is noised.
-   */
-  val impressionCap: Int?
-    get() =
-      if (noiseMechanism == NoiseMechanism.NONE) null
-      else checkNotNull(resultMinimumThresholds).reachMaxFrequencyPerUser
 
   companion object {
     private val SUPPORTED_NOISE_MECHANISMS =

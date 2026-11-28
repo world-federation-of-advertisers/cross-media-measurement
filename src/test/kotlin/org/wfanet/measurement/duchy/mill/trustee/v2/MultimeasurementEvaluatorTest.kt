@@ -69,6 +69,43 @@ class MultimeasurementEvaluatorTest {
   }
 
   @Test
+  fun `evaluate scales cell impressions to add up to the reported impressions`() {
+    // The vectors hold 11 impressions, 8 of them at even positions; the DataProviders reported 22.
+    val result =
+      evaluate(
+        testQuery(groupingPaths = listOf(AGE_GROUP_PATH)),
+        NO_NOISE,
+        reportedImpressions = listOf(10L, 4L, 8L),
+      )
+
+    assertThat(result.queryResultsList.single().cellsList.map { it.impressions })
+      .containsExactly(16L, 6L)
+      .inOrder()
+  }
+
+  @Test
+  fun `evaluate counts the vector total of a summand that reported no impressions`() {
+    // Vectors 0 and 1 hold 6 and 2 impressions, so the summands count 6 + 2 + 8 = 16 of the 11.
+    val result =
+      evaluate(
+        testQuery(groupingPaths = listOf(AGE_GROUP_PATH)),
+        NO_NOISE,
+        reportedImpressions = listOf(null, null, 8L),
+      )
+
+    assertThat(result.queryResultsList.single().cellsList.map { it.impressions })
+      .containsExactly(12L, 4L)
+      .inOrder()
+  }
+
+  @Test
+  fun `evaluate throws when the reported impressions do not match the vectors`() {
+    assertFailsWith<IllegalArgumentException> {
+      evaluate(testQuery(groupingPaths = listOf()), NO_NOISE, reportedImpressions = listOf(1L))
+    }
+  }
+
+  @Test
   fun `evaluate rebuilds a cell without the DataProvider whose slice failed`() {
     // DATA_PROVIDER_A reaches 4 VIDs and DATA_PROVIDER_B 2, so only B's slice fails.
     val params =
@@ -121,6 +158,7 @@ class MultimeasurementEvaluatorTest {
       MultimeasurementEvaluator(
         listOf(testQuery(groupingPaths = listOf())),
         DATA_PROVIDERS,
+        NO_REPORTED_IMPRESSIONS,
         ParitySubpopulationIndex,
         FULL_SAMPLING_WIDTH,
         NO_NOISE,
@@ -185,7 +223,7 @@ class MultimeasurementEvaluatorTest {
       )
 
     assertThat(cell.reach).isEqualTo(0L)
-    assertThat(releaser.release(cell).suppressed).isTrue()
+    assertThat(releaser.release(cell, ImpressionReconciler.UNSCALED).suppressed).isTrue()
   }
 
   @Test
@@ -234,6 +272,7 @@ class MultimeasurementEvaluatorTest {
 
     /** Base vectors 0 and 1 come from [DATA_PROVIDER_A], vector 2 from [DATA_PROVIDER_B]. */
     private val DATA_PROVIDERS = listOf(DATA_PROVIDER_A, DATA_PROVIDER_A, DATA_PROVIDER_B)
+    private val NO_REPORTED_IMPRESSIONS: List<Long?> = listOf(null, null, null)
     private val VECTORS: List<ByteArray> =
       listOf(
         byteArrayOf(1, 0, 2, 0, 3, 0),
@@ -248,10 +287,15 @@ class MultimeasurementEvaluatorTest {
       maxFrequency = 3
     }
 
-    private fun evaluate(query: Query, params: CellPrivacyParams): MultimeasurementResult =
+    private fun evaluate(
+      query: Query,
+      params: CellPrivacyParams,
+      reportedImpressions: List<Long?> = NO_REPORTED_IMPRESSIONS,
+    ): MultimeasurementResult =
       MultimeasurementEvaluator(
           listOf(query),
           DATA_PROVIDERS,
+          reportedImpressions,
           ParitySubpopulationIndex,
           FULL_SAMPLING_WIDTH,
           params,
@@ -276,6 +320,7 @@ class MultimeasurementEvaluatorTest {
             }
           ),
           listOf(DATA_PROVIDER_A, DATA_PROVIDER_B),
+          listOf(null, null),
           SingleSubpopulationIndex,
           FULL_SAMPLING_WIDTH,
           params,
