@@ -20,6 +20,8 @@ import com.google.protobuf.ByteString
 import java.time.Clock
 import java.time.Duration
 import java.util.logging.Logger
+import org.wfanet.measurement.api.v2alpha.EncryptedMessage
+import org.wfanet.measurement.api.v2alpha.FulfillRequisitionRequest
 import org.wfanet.measurement.api.v2alpha.Measurement.Result.MultimeasurementResult
 import org.wfanet.measurement.api.v2alpha.MeasurementKt
 import org.wfanet.measurement.common.crypto.SigningKeyHandle
@@ -157,6 +159,7 @@ class TrusTeeV2Mill(
       MultimeasurementEvaluator(
           queries = details.queriesList,
           dataProviders = vectorsByIndex.map { it.dataProvider },
+          reportedImpressions = vectorsByIndex.map { it.reportedImpressions },
           subpopulations = subpopulations,
           vidSamplingIntervalWidth = details.vidSamplingInterval.width.toDouble(),
           privacyParams = privacyParams,
@@ -207,7 +210,39 @@ class TrusTeeV2Mill(
       index = details.vectorIndex,
       dataProvider = protocol.dataProviderResourceId,
       counts = requisitionDecryptor.readFrequencyVector(protocol.trusTee, data),
+      reportedImpressions = readReportedImpressions(protocol),
     )
+  }
+
+  /**
+   * Returns the impressions the `DataProvider` reported in the fulfillment details of [protocol],
+   * or `null` if it reported none.
+   */
+  private fun readReportedImpressions(
+    protocol: RequisitionDetails.RequisitionProtocol.TrusTeeV2
+  ): Long? {
+    val details: FulfillRequisitionRequest.Header.TrusTeeV2.FulfillmentDetails =
+      when (protocol.detailsCase) {
+        RequisitionDetails.RequisitionProtocol.TrusTeeV2.DetailsCase.FULFILLMENT_DETAILS ->
+          FulfillRequisitionRequest.Header.TrusTeeV2.FulfillmentDetails.parseFrom(
+            protocol.fulfillmentDetails
+          )
+        RequisitionDetails.RequisitionProtocol.TrusTeeV2.DetailsCase
+          .ENCRYPTED_FULFILLMENT_DETAILS -> {
+          val message = EncryptedMessage.parseFrom(protocol.encryptedFulfillmentDetails)
+          // The DataProvider binds the ciphertext to the message type as associated data.
+          FulfillRequisitionRequest.Header.TrusTeeV2.FulfillmentDetails.parseFrom(
+            requisitionDecryptor.decrypt(
+              protocol.trusTee,
+              message.ciphertext,
+              associatedData = message.typeUrl.toByteArray(Charsets.UTF_8),
+            )
+          )
+        }
+        RequisitionDetails.RequisitionProtocol.TrusTeeV2.DetailsCase.DETAILS_NOT_SET,
+        null -> return null
+      }
+    return if (details.hasImpression()) details.impression.value else null
   }
 
   /**
@@ -215,8 +250,14 @@ class TrusTeeV2Mill(
    *
    * @property dataProvider resource ID of the `DataProvider` that fulfilled it
    * @property counts one unsigned count per position
+   * @property reportedImpressions the impressions the `DataProvider` reported with it, if any
    */
-  private class BaseVector(val index: Int, val dataProvider: String, val counts: ByteArray)
+  private class BaseVector(
+    val index: Int,
+    val dataProvider: String,
+    val counts: ByteArray,
+    val reportedImpressions: Long?,
+  )
 
   companion object {
     private val logger: Logger = Logger.getLogger(this::class.java.name)

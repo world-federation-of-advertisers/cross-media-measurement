@@ -69,7 +69,8 @@ class TrusTeeRequisitionDecryptor(
       DataFormat.FREQUENCY_VECTOR -> data.toByteArray()
       DataFormat.ENCRYPTED_FREQUENCY_VECTOR -> {
         val dek: KeysetHandle = getDekKeysetHandle(getKmsClient(protocol), protocol)
-        decrypt(dek, data)
+        // The frequency vector is encrypted with no associated data.
+        decrypt(dek, data, associatedData = byteArrayOf())
       }
       DataFormat.DATA_FORMAT_UNSPECIFIED,
       DataFormat.UNRECOGNIZED ->
@@ -78,6 +79,15 @@ class TrusTeeRequisitionDecryptor(
         )
     }
   }
+
+  /**
+   * Returns the plaintext of [ciphertext], which the `DataProvider` encrypted with the Data
+   * Encryption Key of [protocol] and [associatedData].
+   *
+   * @throws PermanentErrorException if [ciphertext] cannot be decrypted
+   */
+  fun decrypt(protocol: TrusTee, ciphertext: ByteString, associatedData: ByteArray): ByteArray =
+    decrypt(getDekKeysetHandle(getKmsClient(protocol), protocol), ciphertext, associatedData)
 
   private fun getKmsClient(protocol: TrusTee): KmsClient {
     try {
@@ -149,13 +159,12 @@ class TrusTeeRequisitionDecryptor(
     }
   }
 
-  private fun decrypt(dek: KeysetHandle, data: ByteString): ByteArray {
+  private fun decrypt(dek: KeysetHandle, data: ByteString, associatedData: ByteArray): ByteArray {
     try {
       // TODO(world-federation-of-advertisers/cross-media-measurement#3347): decrypt data by chunks
       //  while reading from the storage to improve the performance.
-      // The frequency vector is encrypted with no associated data.
       val streamingAead = dek.getPrimitive(StreamingAead::class.java)
-      return streamingAead.newDecryptingStream(data.newInput(), byteArrayOf()).use {
+      return streamingAead.newDecryptingStream(data.newInput(), associatedData).use {
         it.readAllBytes()
       }
     } catch (e: GeneralSecurityException) {
