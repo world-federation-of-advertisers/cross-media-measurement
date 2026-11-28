@@ -25,26 +25,18 @@ import org.wfanet.measurement.internal.duchy.NoiseMechanism
  * These are compiled into the attested image so that no operator or caller can weaken them.
  */
 object TrusTeeV2PrivacyParams {
-  // DO_NOT_SUBMIT(world-federation-of-advertisers/cross-media-measurement#4532): Replace these
-  // placeholder thresholds with the agreed production values.
-
   /** Minimum noised reach of a released cell and of each `DataProvider`'s slice. */
-  const val MIN_USERS = 10
+  const val MIN_USERS = 108
 
+  // DO_NOT_SUBMIT(world-federation-of-advertisers/cross-media-measurement#4532): Set the agreed
+  // minimum impressions.
   /** Minimum noised impressions of a released cell. */
-  const val MIN_IMPRESSIONS = 10
-
-  /** Most impressions one VID contributes to a cell, the sensitivity of the impression draw. */
-  const val REACH_MAX_FREQUENCY_PER_USER = 10
+  const val MIN_IMPRESSIONS = 1008
 
   /** [CellPrivacyParams] of every TrusTEE v2 computation. */
   val CELL_PRIVACY_PARAMS =
     CellPrivacyParams(
       NoiseMechanism.DETERMINISTIC_TRUNCATED_LAPLACE,
-      ResultMinimumThresholds(
-        minUsers = MIN_USERS,
-        minImpressions = MIN_IMPRESSIONS,
-        reachMaxFrequencyPerUser = REACH_MAX_FREQUENCY_PER_USER,
-      ),
+      ResultMinimumThresholds(minUsers = MIN_USERS, minImpressions = MIN_IMPRESSIONS),
     )
 }

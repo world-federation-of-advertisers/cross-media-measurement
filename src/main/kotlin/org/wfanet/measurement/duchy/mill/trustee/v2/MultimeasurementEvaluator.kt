@@ -32,6 +32,10 @@ import org.wfanet.measurement.internal.duchy.Query
  *
  * @param queries the queries of the multimeasurement
  * @param dataProviders the `DataProvider` that fulfilled each base vector, indexed by vector index
+ * @param reportedImpressions the impressions the `DataProvider` reported with each base vector,
+ *   indexed by vector index, or `null` where it reported none. A query's cell impressions are
+ *   scaled to add up to its summands' reported impressions; a summand that reported none counts its
+ *   own noised vector total instead, and a query none of whose summands reported any is unscaled.
  * @param subpopulations the subpopulation of each vector position and its attribute values
  * @param vidSamplingIntervalWidth the width of the VID sampling interval the vectors cover
  * @param privacyParams the noise mechanism and thresholds of the Mill
@@ -40,11 +44,18 @@ import org.wfanet.measurement.internal.duchy.Query
 class MultimeasurementEvaluator(
   private val queries: List<Query>,
   private val dataProviders: List<String>,
+  private val reportedImpressions: List<Long?>,
   private val subpopulations: SubpopulationIndex,
   vidSamplingIntervalWidth: Double,
   private val privacyParams: CellPrivacyParams,
   measurementName: String,
 ) {
+  init {
+    require(reportedImpressions.size == dataProviders.size) {
+      "Expected ${dataProviders.size} reported impression counts, got ${reportedImpressions.size}"
+    }
+  }
+
   private val noise = CellNoise(privacyParams, measurementName)
   private val sliceSuppression =
     SliceSuppression(privacyParams.resultMinimumThresholds, noise, vidSamplingIntervalWidth)
@@ -89,10 +100,10 @@ class MultimeasurementEvaluator(
     //  remove the slices of a DataProvider whose reported impression count is below min_users, as
     //  docs/trustee/v2-mill-evaluation.md describes. The slice test reaches the same verdicts, so
     //  this only saves work.
-    val firstPass =
-      QueryEvaluator(queries, dataProviders, subpopulations, privacyParams.impressionCap)
+    val firstPass = QueryEvaluator(queries, dataProviders, subpopulations)
     addAll(firstPass, vectors)
     val firstPassCells: List<QueryEvaluator.Cell> = firstPass.cells()
+    val reconcilers: Map<String, ImpressionReconciler> = reconcilers(firstPass)
 
     val verdicts: Map<QueryEvaluator.CellKey, SliceSuppression.Verdict> =
       firstPassCells.associate { it.key to sliceSuppression.verdict(it) }
@@ -106,13 +117,7 @@ class MultimeasurementEvaluator(
         emptyMap()
       } else {
         val correctivePass =
-          QueryEvaluator.corrective(
-            queries,
-            dataProviders,
-            subpopulations,
-            corrections,
-            privacyParams.impressionCap,
-          )
+          QueryEvaluator.corrective(queries, dataProviders, subpopulations, corrections)
         addAll(correctivePass, vectors)
         correctivePass.cells().associateBy { it.key }
       }
@@ -125,13 +130,14 @@ class MultimeasurementEvaluator(
             queryId = query.id
             groupingPaths += query.groupingPathsList
             maxFrequency = query.maxFrequency
+            val reconciler: ImpressionReconciler = reconcilers.getValue(query.id)
             for (cell in cellsByQuery[query.id].orEmpty()) {
               cells +=
                 when (verdicts.getValue(cell.key)) {
-                  SliceSuppression.Verdict.Release -> releaser.release(cell)
+                  SliceSuppression.Verdict.Release -> releaser.release(cell, reconciler)
                   SliceSuppression.Verdict.Suppress -> releaser.suppressed(cell)
                   is SliceSuppression.Verdict.Correct ->
-                    releaser.release(correctedCells.getValue(cell.key))
+                    releaser.release(correctedCells.getValue(cell.key), reconciler)
                 }
             }
             reachNoiseMechanism = noise.publicNoiseMechanism
@@ -140,6 +146,23 @@ class MultimeasurementEvaluator(
             trusTeeV2 = TrusTeeV2Methodology.getDefaultInstance()
           }
       }
+    }
+  }
+
+  /** Returns the [ImpressionReconciler] of each query by id, from [firstPass]'s totals. */
+  private fun reconcilers(firstPass: QueryEvaluator): Map<String, ImpressionReconciler> {
+    val vectorTotals: LongArray = firstPass.vectorTotals()
+    val populationHistograms: Map<String, LongArray> = firstPass.populationHistograms()
+    return queries.associate { query ->
+      val summands: List<Int> = query.summands.baseVectorsList
+      val reportedTotal: Long? =
+        if (summands.all { reportedImpressions[it] == null }) {
+          null
+        } else {
+          summands.sumOf { reportedImpressions[it] ?: noise.vectorTotal(it, vectorTotals[it]) }
+        }
+      query.id to
+        ImpressionReconciler.of(noise, reportedTotal, populationHistograms.getValue(query.id))
     }
   }
 
