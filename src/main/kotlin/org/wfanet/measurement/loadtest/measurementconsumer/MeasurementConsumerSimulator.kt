@@ -15,6 +15,7 @@
 package org.wfanet.measurement.loadtest.measurementconsumer
 
 import com.google.common.truth.Truth.assertThat
+import com.google.common.truth.Truth.assertWithMessage
 import com.google.protobuf.Any as ProtoAny
 import com.google.protobuf.ByteString
 import com.google.protobuf.Descriptors
@@ -27,6 +28,7 @@ import java.security.cert.X509Certificate
 import java.time.Duration
 import java.util.concurrent.TimeoutException
 import java.util.logging.Logger
+import kotlin.math.abs
 import kotlin.math.log2
 import kotlin.math.max
 import kotlin.math.sqrt
@@ -762,16 +764,23 @@ abstract class MeasurementConsumerSimulator(
 
   /**
    * Creates a TrusTEE v2 multimeasurement with one base vector per [EventGroup] that matches
-   * [eventGroupFilter], one reach query per vector and one over all of them, and checks that every
-   * query's reach is exact.
+   * [eventGroupFilter], one query per vector and one over all of them, and checks every query's
+   * reach and impressions against the figures computed from the events.
    *
-   * The DataProviders of the vectors must fulfill without noise, and the TrusTEE v2 Mill must not
-   * noise or threshold the result.
+   * The DataProviders of the vectors must fulfill without noise and report exact impression totals.
+   *
+   * @param noiseMechanism the mechanism every query's figures must report
+   * @param reachTolerance the most a reach may differ from the exact reach
+   * @param impressionStandardDeviations the most standard deviations, by the cell's reported
+   *   impression variance, impressions may differ from the exact impressions
    */
   suspend fun testMultimeasurement(
     runId: String,
     eventGroupFilter: (EventGroup) -> Boolean,
     maxFrequency: Int = DEFAULT_MULTIMEASUREMENT_MAX_FREQUENCY,
+    noiseMechanism: ProtocolConfig.NoiseMechanism = ProtocolConfig.NoiseMechanism.NONE,
+    reachTolerance: Long = 0L,
+    impressionStandardDeviations: Double = 0.0,
   ) {
     val measurementConsumer: MeasurementConsumer =
       getMeasurementConsumer(measurementConsumerData.name)
@@ -863,27 +872,42 @@ abstract class MeasurementConsumerSimulator(
       }
     assertThat(succeeded.protocolConfig.protocolsList.map { it.protocolCase })
       .containsExactly(ProtocolConfig.Protocol.ProtocolCase.TRUS_TEE_V2)
-    val reachByQueryId: Map<String, Long> =
-      succeeded.resultsList.single().result.multimeasurementResult.queryResultsList.associate {
-        it.queryId to it.cellsList.single().reach
+    val queryResultsById: Map<String, Measurement.Result.MultimeasurementResult.QueryResult> =
+      succeeded.resultsList.single().result.multimeasurementResult.queryResultsList.associateBy {
+        it.queryId
       }
 
-    fun expectedReach(requisitions: List<RequisitionInfo>): Long =
-      MeasurementResults.computeReach(
-          getFilteredVids(MeasurementInfo(succeeded, measurementSpec, requisitions))
-        )
-        .toLong()
+    fun filteredVids(requisitions: List<RequisitionInfo>): List<Long> =
+      getFilteredVids(MeasurementInfo(succeeded, measurementSpec, requisitions)).toList()
 
-    val expectedVectorReaches: List<Long> = vectorRequisitions.map { expectedReach(listOf(it)) }
-    for ((index, expectedVectorReach) in expectedVectorReaches.withIndex()) {
-      assertThat(reachByQueryId.getValue(vectorQueryId(index))).isEqualTo(expectedVectorReach)
+    fun assertQueryResult(queryId: String, requisitions: List<RequisitionInfo>): Long {
+      val queryResult = queryResultsById.getValue(queryId)
+      assertThat(queryResult.reachNoiseMechanism).isEqualTo(noiseMechanism)
+      assertThat(queryResult.impressionNoiseMechanism).isEqualTo(noiseMechanism)
+      val cell = queryResult.cellsList.single()
+      assertWithMessage("Query $queryId suppressed").that(cell.suppressed).isFalse()
+      val vids: List<Long> = filteredVids(requisitions)
+      val expectedReach: Long = MeasurementResults.computeReach(vids).toLong()
+      assertWithMessage("Reach of query $queryId, expected $expectedReach")
+        .that(abs(cell.reach - expectedReach))
+        .isAtMost(reachTolerance)
+      // The Mill reconciles impressions to the DataProviders' exact totals, which are uncapped.
+      val expectedImpressions: Long = MeasurementResults.computeImpression(vids, Int.MAX_VALUE)
+      assertWithMessage("Impressions of query $queryId, expected $expectedImpressions")
+        .that(abs(cell.impressions - expectedImpressions).toDouble())
+        .isAtMost(impressionStandardDeviations * sqrt(cell.impressionVariance))
+      return expectedReach
     }
-    val expectedUnionReach: Long = expectedReach(vectorRequisitions)
+
+    val expectedVectorReaches: List<Long> =
+      vectorRequisitions.mapIndexed { index, requisitionInfo ->
+        assertQueryResult(vectorQueryId(index), listOf(requisitionInfo))
+      }
+    val expectedUnionReach: Long = assertQueryResult(unionQueryId, vectorRequisitions)
     // A union greater than every vector shows the Mill combined the vectors rather than reading
     // one.
     assertThat(expectedUnionReach).isGreaterThan(expectedVectorReaches.max())
-    assertThat(reachByQueryId.getValue(unionQueryId)).isEqualTo(expectedUnionReach)
-    logger.info("Multimeasurement results match the expected reach. Correctness Test passes.")
+    logger.info("Multimeasurement results match the expected figures. Correctness Test passes.")
   }
 
   private fun vectorQueryId(index: Int): String = "vector-$index"

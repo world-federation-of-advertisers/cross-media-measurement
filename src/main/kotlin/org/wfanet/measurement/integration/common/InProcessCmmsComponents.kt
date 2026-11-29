@@ -63,6 +63,7 @@ import org.wfanet.measurement.common.toInstant
 import org.wfanet.measurement.common.toProtoDate
 import org.wfanet.measurement.config.DuchyCertConfig
 import org.wfanet.measurement.dataprovider.DataProviderData
+import org.wfanet.measurement.duchy.mill.trustee.v2.CellPrivacyParams
 import org.wfanet.measurement.internal.duchy.protocol.TrusTeeV2
 import org.wfanet.measurement.internal.duchy.protocol.TrusTeeV2Kt
 import org.wfanet.measurement.internal.kingdom.HmssProtocolConfigConfig
@@ -94,6 +95,8 @@ class InProcessCmmsComponents(
     SyntheticGenerationSpecs.SYNTHETIC_DATA_SPECS_SMALL,
   private val duchyNames: List<String> = ALL_DUCHY_NAMES,
   private val modelLinePopulationSpec: PopulationSpec = DEFAULT_MODEL_LINE_POPULATION_SPEC,
+  private val trusTeeV2PrivacyParams: CellPrivacyParams =
+    InProcessDuchy.EXACT_TRUS_TEE_V2_PRIVACY_PARAMS,
 ) : TestRule {
   private val kingdomDataServices: DataServices
     get() = kingdomDataServicesRule.value
@@ -126,6 +129,7 @@ class InProcessCmmsComponents(
         trusTeeKmsClient = trusTeeKmsClient,
         verboseGrpcLogging = false,
         trusTeeV2FallbackEventDescriptor = TEST_EVENT_TRUS_TEE_V2_DESCRIPTOR,
+        trusTeeV2PrivacyParams = trusTeeV2PrivacyParams,
       )
     }
   }

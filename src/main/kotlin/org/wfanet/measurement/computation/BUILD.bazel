@@ -30,7 +30,9 @@ kt_jvm_library(
     name = "deterministic_truncated_laplace_params",
     srcs = ["DeterministicTruncatedLaplaceParams.kt"],
     visibility = _DEFAULT_VISIBILITY + [
-        # The report harness asserts results against the same truncation bound the sampler applies.
+        # The integration harnesses assert results against the same truncation bound the sampler
+        # applies.
+        "//src/main/kotlin/org/wfanet/measurement/integration/common:__pkg__",
         "//src/main/kotlin/org/wfanet/measurement/integration/common/reporting/v2:__pkg__",
     ],
 )

@@ -115,6 +115,7 @@ class InProcessDuchy(
   val verboseGrpcLogging: Boolean = true,
   daemonContext: CoroutineContext = Dispatchers.Default,
   private val trusTeeV2FallbackEventDescriptor: TrusTeeV2.EventDescriptor? = null,
+  private val trusTeeV2PrivacyParams: CellPrivacyParams = EXACT_TRUS_TEE_V2_PRIVACY_PARAMS,
 ) : TestRule {
   data class DuchyDependencies(
     val duchyDataServices: DuchyDataServices,
@@ -390,8 +391,7 @@ class InProcessDuchy(
             computationStatsClient = computationStatsClient,
             workLockDuration = Duration.ofMinutes(5),
             requisitionDecryptor = trusTeeRequisitionDecryptor,
-            // Exact results, so that tests can assert them.
-            privacyParams = CellPrivacyParams(NoiseMechanism.NONE, resultMinimumThresholds = null),
+            privacyParams = trusTeeV2PrivacyParams,
             fallbackEventDescriptor = trusTeeV2FallbackEventDescriptor,
           )
         val throttler = MinimumIntervalThrottler(Clock.systemUTC(), Duration.ofSeconds(1))
@@ -443,6 +443,10 @@ class InProcessDuchy(
     }
 
   companion object {
+    /** TrusTEE v2 privacy params that release exact results, so that tests can assert them. */
+    val EXACT_TRUS_TEE_V2_PRIVACY_PARAMS =
+      CellPrivacyParams(NoiseMechanism.NONE, resultMinimumThresholds = null)
+
     private val logger: Logger = Logger.getLogger(this::class.java.name)
   }
 }
