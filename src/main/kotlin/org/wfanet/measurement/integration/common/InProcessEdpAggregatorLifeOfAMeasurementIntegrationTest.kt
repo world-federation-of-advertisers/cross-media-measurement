@@ -48,6 +48,7 @@ import org.wfanet.measurement.common.getRuntimePath
 import org.wfanet.measurement.common.parseTextProto
 import org.wfanet.measurement.common.testing.ProviderRule
 import org.wfanet.measurement.common.throttler.testing.FakeThrottler
+import org.wfanet.measurement.duchy.mill.trustee.v2.CellPrivacyParams
 import org.wfanet.measurement.edpaggregator.resultsfulfiller.ModelLineInfo
 import org.wfanet.measurement.edpaggregator.v1alpha.ResultsFulfillerParams
 import org.wfanet.measurement.edpaggregator.v1alpha.ResultsFulfillerParamsKt
@@ -76,6 +77,7 @@ abstract class InProcessEdpAggregatorLifeOfAMeasurementIntegrationTest(
   hmssEnabled: Boolean,
   trusTeeEnabled: Boolean,
   private val resultMinimumThresholdsByEdp: Map<String, ResultsFulfillerParams.KAnonymityParams>,
+  trusTeeV2PrivacyParams: CellPrivacyParams = InProcessDuchy.EXACT_TRUS_TEE_V2_PRIVACY_PARAMS,
 ) {
 
   private val pubSubClient: GooglePubSubEmulatorClient by lazy {
@@ -104,6 +106,7 @@ abstract class InProcessEdpAggregatorLifeOfAMeasurementIntegrationTest(
       trusTeeEnabled = trusTeeEnabled,
       // The EDP Aggregator writes impressions against this PopulationSpec.
       modelLinePopulationSpec = populationSpec,
+      trusTeeV2PrivacyParams = trusTeeV2PrivacyParams,
     )
 
   @JvmField

@@ -63,6 +63,7 @@ kt_jvm_library(
         test_target(":__pkg__"),
         "//src/main/kotlin/org/wfanet/measurement/duchy/deploy:__subpackages__",
         "//src/main/kotlin/org/wfanet/measurement/integration:__subpackages__",
+        "//src/test/kotlin/org/wfanet/measurement/integration:__subpackages__",
     ],
     deps = [
         ":query_evaluator",
