@@ -17,12 +17,14 @@ package org.wfanet.measurement.edpaggregator.impressionscrub
 import com.google.cloud.storage.Blob
 import com.google.cloud.storage.BlobId
 import com.google.cloud.storage.Storage
+import com.google.cloud.storage.StorageException
 import com.google.cloud.storage.StorageOptions
 import com.google.common.truth.Truth.assertThat
 import com.google.crypto.tink.KmsClient
 import com.google.crypto.tink.aead.AeadConfig
 import com.google.crypto.tink.integration.gcpkms.GcpKmsClient
 import java.io.File
+import java.time.Duration
 import java.util.Properties
 import java.util.UUID
 import kotlinx.coroutines.delay
@@ -115,6 +117,7 @@ class ImpressionScrubCloudTest {
       require(dataObjects.toSet().size == 4 && untouchedObjects.toSet().size == 2)
       require(untouchedObjects.none { it in dataObjects || it in sidecars })
 
+      dataObjects.map { it.bucket }.toSet().forEach { checkNoSoftDeletePolicy(storage, it) }
       val allObjects = dataObjects + untouchedObjects + sidecars
       val generations = allObjects.associateWith { live(storage, it).generation }
       for (id in dataObjects) {
@@ -273,7 +276,19 @@ class ImpressionScrubCloudTest {
     assertThat(current).isNotEqualTo(oldGeneration)
     assertThat(versions(storage, id, Storage.BlobListOption.versions(true)))
       .containsExactly(current)
-    assertThat(versions(storage, id, Storage.BlobListOption.softDeleted(true))).isEmpty()
+    try {
+      assertThat(versions(storage, id, Storage.BlobListOption.softDeleted(true))).isEmpty()
+    } catch (e: StorageException) {
+      if (e.code != 400) throw e
+      // Buckets created with soft delete disabled may reject the soft-deleted listing.
+      checkNoSoftDeletePolicy(storage, id.bucket)
+    }
+  }
+
+  private fun checkNoSoftDeletePolicy(storage: Storage, bucket: String) {
+    check(storage.get(bucket)?.softDeletePolicy?.retentionDuration == Duration.ZERO) {
+      "Create the synthetic impression bucket with a zero soft delete retention duration"
+    }
   }
 
   private fun versions(storage: Storage, id: BlobId, option: Storage.BlobListOption): Set<Long> =
