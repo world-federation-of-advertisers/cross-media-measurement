@@ -16,6 +16,7 @@
 
 package org.wfanet.measurement.edpaggregator.deploy.common.server
 
+import io.grpc.ServerInterceptors
 import io.grpc.ServerServiceDefinition
 import java.io.File
 import java.time.Duration
@@ -126,20 +127,20 @@ class SystemApiServer : Runnable {
     // protection, not per-client fairness.
     val rateLimitingInterceptor =
       RateLimitingServerInterceptor(RateLimiterProvider(rateLimitConfig) { null }::getRateLimiter)
+    val scrubPeer =
+      impressionScrubWorkerAllowlist?.let { ScrubPublicationPeerInterceptor.fromFile(it) }
+    val denyWorkerPeers = scrubPeer?.denyWorkerPeers()
     val services: List<ServerServiceDefinition> = buildList {
       addAll(
-        Services.build(internalApiChannel, serviceDispatcher).toList().map {
-          it.withInterceptor(rateLimitingInterceptor)
+        Services.build(internalApiChannel, serviceDispatcher).toList().map { service ->
+          val limited = service.withInterceptor(rateLimitingInterceptor)
+          if (denyWorkerPeers == null) limited
+          else ServerInterceptors.intercept(limited, denyWorkerPeers)
         }
       )
-      impressionScrubWorkerAllowlist?.let { allowlist ->
+      if (scrubPeer != null) {
         addAll(
-          ImpressionScrubMetadataRelay(
-              internalApiChannel,
-              serviceDispatcher,
-              ScrubPublicationPeerInterceptor.fromFile(allowlist),
-            )
-            .services()
+          ImpressionScrubMetadataRelay(internalApiChannel, serviceDispatcher, scrubPeer).services()
         )
       }
     }

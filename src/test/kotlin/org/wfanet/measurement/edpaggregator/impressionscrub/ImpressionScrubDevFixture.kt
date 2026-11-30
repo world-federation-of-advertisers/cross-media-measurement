@@ -73,9 +73,9 @@ internal object ImpressionScrubDevFixture {
     require(fixture.getProperty("metadata-target") == CATALOG)
     require(fixture.getProperty("secure-computation-target") == CONTROL_PLANE)
     val bucket = checkNotNull(storage.get(BUCKET))
-    check(bucket.labels["edpa-scrub-fixture"] == "true")
+    check(bucket.labels?.get("edpa-scrub-fixture") == "true")
     check(
-      bucket.versioningEnabled == true &&
+      bucket.versioningEnabled() == true &&
         bucket.softDeletePolicy?.retentionDuration == Duration.ZERO
     )
 

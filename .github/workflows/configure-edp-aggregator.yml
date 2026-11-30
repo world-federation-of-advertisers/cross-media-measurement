@@ -145,15 +145,18 @@ jobs:
         worker_cert="$RUNNER_TEMP/edpa-scrub-metadata.pem"
         gcloud secrets versions access latest --secret=edpa-scrub-metadata-tls-pem \
           --project="$GCLOUD_PROJECT" --out-file="$worker_cert"
-        printf '\n' >> "$config/trusted_certs.pem"
-        cat "$worker_cert" >> "$config/trusted_certs.pem"
+        {
+          cat "$config/trusted_certs.pem"
+          printf '\n'
+          cat "$worker_cert"
+        } > "$config/scrub-system-trusted-certs.pem"
         provider=edpa-scrub-cloud-fixture
         fingerprint() {
           openssl x509 -in "$1" -outform DER | sha256sum | cut -d ' ' -f 1
         }
         printf '%s %s\n' "$(fingerprint "$worker_cert")" "$provider" > "$config/scrub-worker-allowlist"
         printf '%s %s\n' "$(fingerprint "$assets/edp_aggregator_tls/tls.crt")" "$provider" > "$config/scrub-relay-allowlist"
-        printf '    - scrub-worker-allowlist\n    - scrub-relay-allowlist\n' >> "$config/kustomization.yaml"
+        printf '    - scrub-worker-allowlist\n    - scrub-relay-allowlist\n    - scrub-system-trusted-certs.pem\n' >> "$config/kustomization.yaml"
 
     - name: Copy kingdom root cert
       run: >

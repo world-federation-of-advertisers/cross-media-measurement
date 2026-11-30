@@ -67,8 +67,9 @@ edpAggregator: #EdpAggregator & {
 	_verboseGrpcServerLogging: true
 
 	if #ImpressionScrubEnabled == "true" {
-		_scrubInternalApiArgs: ["--impression-scrub-worker-allowlist=\(MountRoot)/config/scrub-relay-allowlist"]
-		_scrubSystemApiArgs: ["--impression-scrub-worker-allowlist=\(MountRoot)/config/scrub-worker-allowlist"]
+		_systemTrustedCertCollectionFile: "scrub-system-trusted-certs.pem"
+		_scrubRelayAllowlistFile:         "scrub-relay-allowlist"
+		_scrubWorkerAllowlistFile:        "scrub-worker-allowlist"
 	}
 
 	_spannerConfig: database: "edp-aggregator"
