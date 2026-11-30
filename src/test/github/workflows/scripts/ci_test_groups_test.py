@@ -62,7 +62,7 @@ class CiTestGroupsTest(unittest.TestCase):
             ("//example:exclusive", ["exclusive"], False),
             ("//example:no_remote", ["no-remote"], False),
         ]
-        groups = ci_test_groups.partition_tests(query_xml(rules), {})
+        groups = ci_test_groups.partition_tests(query_xml(rules))
         self.assertEqual(
             groups["remote"],
             ["//example:manual_suite_member", "//example:remote", "//example:uncached_remote"],
@@ -72,16 +72,21 @@ class CiTestGroupsTest(unittest.TestCase):
         self.assertEqual(set(assigned), {label for label, _, _ in rules})
         self.assertTrue(all(groups[f"local-{i}"] for i in range(4)))
 
-    def test_new_local_tests_are_assigned_without_timing_data(self):
-        groups = ci_test_groups.partition_tests(
-            query_xml([("//example:new_test", ["local"], False)]), {}
+    def test_local_groups_balance_counts_and_ignore_query_order(self):
+        rules = [(f"//example:new_test_{i}", ["local"], False) for i in range(9)]
+        groups = ci_test_groups.partition_tests(query_xml(rules))
+        self.assertEqual(groups["remote"], [])
+        assigned = [label for labels in groups.values() for label in labels]
+        self.assertCountEqual(assigned, [label for label, _, _ in rules])
+        counts = [len(groups[f"local-{i}"]) for i in range(4)]
+        self.assertLessEqual(max(counts) - min(counts), 1)
+        self.assertEqual(
+            groups, ci_test_groups.partition_tests(query_xml(list(reversed(rules))))
         )
-        self.assertIn("//example:new_test", [label for labels in groups.values() for label in labels])
-        self.assertNotIn("//example:new_test", groups["remote"])
 
     def test_empty_test_selection_is_rejected(self):
         with self.assertRaises(ValueError):
-            ci_test_groups.partition_tests(query_xml([]), {})
+            ci_test_groups.partition_tests(query_xml([]))
 
 
 if __name__ == "__main__":

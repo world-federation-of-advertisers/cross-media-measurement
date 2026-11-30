@@ -12,10 +12,9 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Distribute Bazel tests across CI runners."""
+"""Partition Bazel tests into CI groups."""
 
 import argparse
-import json
 from pathlib import Path
 import sys
 import xml.etree.ElementTree as ET
@@ -23,10 +22,10 @@ import xml.etree.ElementTree as ET
 
 LOCAL_TAGS = {"no-remote-exec", "no-remote", "local", "exclusive"}
 LOCAL_GROUP_COUNT = 4
-DEFAULT_DURATION_SECONDS = 30
 
 
-def partition_tests(query: str, durations: dict[str, float]) -> dict[str, list[str]]:
+def partition_tests(query: str) -> dict[str, list[str]]:
+    """Partition Bazel query XML into one remote group and four local groups."""
     groups = {"remote": [], **{f"local-{i}": [] for i in range(LOCAL_GROUP_COUNT)}}
     local = []
     expected = set()
@@ -45,14 +44,8 @@ def partition_tests(query: str, durations: dict[str, float]) -> dict[str, list[s
             local.append(label)
         else:
             groups["remote"].append(label)
-    loads = [0.0] * LOCAL_GROUP_COUNT
-    for label in sorted(
-        local,
-        key=lambda name: (-durations.get(name, DEFAULT_DURATION_SECONDS), name),
-    ):
-        index = min(range(LOCAL_GROUP_COUNT), key=lambda i: (loads[i], i))
-        groups[f"local-{index}"].append(label)
-        loads[index] += durations.get(label, DEFAULT_DURATION_SECONDS)
+    for index, label in enumerate(sorted(local)):
+        groups[f"local-{index % LOCAL_GROUP_COUNT}"].append(label)
     assigned = [label for group in groups.values() for label in group]
     if (
         not expected
@@ -64,10 +57,8 @@ def partition_tests(query: str, durations: dict[str, float]) -> dict[str, list[s
 
 
 def write_plan(query_path: Path, output: Path) -> None:
-    durations = json.loads(
-        Path(__file__).with_name("ci_test_durations.json").read_text()
-    )
-    groups = partition_tests(query_path.read_text(), durations)
+    """Read Bazel query XML and write each group's target list under output."""
+    groups = partition_tests(query_path.read_text())
     output.mkdir(parents=True, exist_ok=True)
     for name, labels in groups.items():
         (output / f"{name}.txt").write_text("".join(f"{label}\n" for label in labels))

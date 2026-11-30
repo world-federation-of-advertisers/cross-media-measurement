@@ -194,9 +194,10 @@ failed test commands. Use those logs when the BuildBuddy invocation is incomplet
 Artifact upload is best effort; the build/test verdict remains the correctness gate.
 
 The Build and test workflow expands the existing `//...` test selection and
-assigns each selected Bazel test to exactly one group. Four runners execute
-tests requiring local resources, while another
-runner executes the remaining tests. Kubernetes correctness tests run separately.
+assigns each selected Bazel test to exactly one group. Local tests are sorted by
+label and assigned to four runners in round-robin order. This spreads related
+tests across runners without maintaining timing data. Another runner executes
+the remaining tests. Kubernetes correctness tests run separately.
 The required Build and test check succeeds only when every selected job succeeds.
 
 To execute every test, dispatch the workflow with `force_test_execution` enabled.
