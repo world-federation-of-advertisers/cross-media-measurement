@@ -81,6 +81,65 @@ for the values controlled by each flag. Full gRPC request/response debug logging
 has its own setting; markets that disable value logging should review that
 setting as well.
 
+## Scrubbing retained impression identifiers
+
+The impression scrub worker and its queue must be deployed before submitting
+requests. Give operators access to a private staging prefix dedicated to scrub
+requests. Do not grant public access or configure upload notifications on this
+prefix. Use a lifecycle policy to expire request files after the allowed retry
+window; a retry needs the original object generation. Configure bucket
+retention and soft delete for the impression object prefixes according to the
+market's erasure obligations. A version held by these policies may remain
+recoverable even after Cloud Storage accepts a delete.
+
+First submit **reference buckets**, when available, to remove the upstream
+identifiers from raw Parquet. The request applies to the exact top-level
+Parquet column specified and leaves labeled records unchanged. After that
+request succeeds, optionally submit a separate **VID** request with the VIDs
+you already have for one model line. The worker does not derive VIDs from
+reference buckets. VID rank files are outside the scope of both operations.
+Coordinate replays, corrections, and backfills with the operator responsible
+for the upstream data; scrub requests do not filter future uploads.
+
+Create a one-column UTF-8 CSV file with a header of `reference_bucket` or
+`vid`, as appropriate, and one identifier per row. VIDs must be positive
+integers. Use `--input-format plaintext` for an unencrypted file; the CLI
+uploads it unchanged. Use `--input-format edp-kms` for a file encrypted
+directly with the DataProvider's Cloud KMS key and no additional authenticated
+data. The CLI uploads that ciphertext unchanged; only the worker decrypts it.
+Direct Cloud KMS encryption limits the original CSV to 64 KiB. Plaintext
+requests support files up to 16 MiB and one million rows.
+
+For example, build `//src/main/kotlin/org/wfanet/measurement/edpaggregator/tools:ImpressionScrub`
+and invoke its launcher:
+
+```shell
+ImpressionScrub \
+  --secure-computation-public-api-target=SECURE_COMPUTATION_API_TARGET \
+  --secure-computation-public-api-cert-host=SECURE_COMPUTATION_CERT_HOST \
+  --tls-cert-file=CLIENT_CERT_PEM \
+  --tls-key-file=CLIENT_KEY_PEM \
+  --cert-collection-file=TRUSTED_ROOTS_PEM \
+  --data-provider=dataProviders/DATA_PROVIDER_ID \
+  --staging-prefix=gs://PRIVATE_STAGING_BUCKET/scrub-requests \
+  --request-id=REQUEST_UUID \
+  --reference-bucket-column=publisher_reference_bucket \
+  --input-format=plaintext \
+  --input-file=REFERENCE_BUCKETS_CSV
+```
+
+For a VID request, use a new request UUID and replace
+`--reference-bucket-column` with
+`--model-line=modelProviders/MP/modelSuites/MS/modelLines/ML`. Pass the VID
+file with the matching `--input-format`.
+
+The command prints the submitted WorkItem name and state. Submission does not
+mean the scrub or purge is complete. Track the WorkItem until it succeeds.
+When retrying a submission whose outcome is unknown, keep the request UUID,
+input file, and options unchanged. Use a new UUID when submitting an amended
+request. Do not treat a purge still pending under a retention policy as an
+erasure confirmation.
+
 ## Architecture
 
 The EDP Aggregator is a distributed system spanning the following Google Cloud
