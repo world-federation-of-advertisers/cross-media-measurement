@@ -1,0 +1,389 @@
+// Copyright 2026 The Cross-Media Measurement Authors
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     https://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+package org.wfanet.measurement.edpaggregator.impressionscrub
+
+import com.google.cloud.ReadChannel
+import com.google.cloud.storage.BlobId
+import com.google.cloud.storage.Storage
+import com.google.common.truth.Truth.assertThat
+import com.google.crypto.tink.Aead
+import com.google.crypto.tink.KeyTemplates
+import com.google.crypto.tink.KeysetHandle
+import com.google.crypto.tink.RegistryConfiguration
+import com.google.crypto.tink.aead.AeadConfig
+import com.google.protobuf.Any
+import com.google.protobuf.Message
+import com.google.protobuf.Parser
+import java.nio.ByteBuffer
+import java.time.Instant
+import kotlin.coroutines.EmptyCoroutineContext
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.channels.ReceiveChannel
+import kotlinx.coroutines.flow.asFlow
+import kotlinx.coroutines.flow.toList
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import org.apache.hadoop.conf.Configuration
+import org.apache.hadoop.fs.Path
+import org.apache.parquet.example.data.simple.SimpleGroupFactory
+import org.apache.parquet.hadoop.ParquetReader
+import org.apache.parquet.hadoop.example.ExampleParquetWriter
+import org.apache.parquet.hadoop.example.GroupReadSupport
+import org.apache.parquet.schema.MessageTypeParser
+import org.junit.ClassRule
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+import org.mockito.kotlin.any
+import org.mockito.kotlin.mock
+import org.mockito.kotlin.whenever
+import org.wfanet.measurement.common.crypto.tink.testing.FakeKmsClient
+import org.wfanet.measurement.common.grpc.testing.GrpcTestServerRule
+import org.wfanet.measurement.common.testing.chainRulesSequentially
+import org.wfanet.measurement.common.toProtoTime
+import org.wfanet.measurement.config.securecomputation.QueuesConfigKt.queueInfo
+import org.wfanet.measurement.config.securecomputation.queuesConfig
+import org.wfanet.measurement.edpaggregator.EncryptedStorage
+import org.wfanet.measurement.edpaggregator.rawimpressions.EncryptedRecordIoStore
+import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionScrubParams
+import org.wfanet.measurement.edpaggregator.v1alpha.LabeledImpression
+import org.wfanet.measurement.edpaggregator.v1alpha.impressionScrubParams
+import org.wfanet.measurement.edpaggregator.v1alpha.labeledImpression
+import org.wfanet.measurement.gcloud.spanner.testing.SpannerEmulatorDatabaseRule
+import org.wfanet.measurement.gcloud.spanner.testing.SpannerEmulatorRule
+import org.wfanet.measurement.queue.MessageConsumer
+import org.wfanet.measurement.queue.QueueSubscriber
+import org.wfanet.measurement.securecomputation.controlplane.v1alpha.Services
+import org.wfanet.measurement.securecomputation.controlplane.v1alpha.WorkItem
+import org.wfanet.measurement.securecomputation.controlplane.v1alpha.WorkItemAttemptsGrpcKt.WorkItemAttemptsCoroutineStub
+import org.wfanet.measurement.securecomputation.controlplane.v1alpha.WorkItemsGrpcKt.WorkItemsCoroutineStub
+import org.wfanet.measurement.securecomputation.controlplane.v1alpha.ensureWorkItemRequest
+import org.wfanet.measurement.securecomputation.controlplane.v1alpha.getWorkItemRequest
+import org.wfanet.measurement.securecomputation.deploy.gcloud.spanner.InternalApiServices
+import org.wfanet.measurement.securecomputation.deploy.gcloud.spanner.testing.Schemata
+import org.wfanet.measurement.securecomputation.service.internal.QueueMapping
+import org.wfanet.measurement.securecomputation.service.internal.WorkItemPublisher
+import org.wfanet.measurement.storage.ParquetEncryptionConfig
+import org.wfanet.measurement.storage.ParquetKmsClient
+import org.wfanet.measurement.storage.testing.InMemoryStorageClient
+
+class InProcessImpressionScrubTest {
+  private val queue = LocalTransport()
+  private val database =
+    SpannerEmulatorDatabaseRule(spanner, Schemata.SECURECOMPUTATION_CHANGELOG_PATH)
+  private val services by lazy {
+    InternalApiServices(
+      queue,
+      database.databaseClient,
+      QueueMapping(
+        queuesConfig {
+          queueInfos += queueInfo {
+            queueResourceId = ImpressionScrubWorkItems.QUEUE
+            appParamsTypeUrl = Any.pack(WorkItem.WorkItemParams.getDefaultInstance()).typeUrl
+          }
+        }
+      ),
+    )
+  }
+  private val internalApi =
+    GrpcTestServerRule(logAllRequests = false) {
+      services.build(EmptyCoroutineContext).toList().forEach { addService(it) }
+    }
+  private val api =
+    GrpcTestServerRule(logAllRequests = false) {
+      Services.build(internalApi.channel, EmptyCoroutineContext).toList().forEach { addService(it) }
+    }
+  private val temp = TemporaryFolder()
+
+  @get:Rule val rules = chainRulesSequentially(temp, database, internalApi, api)
+
+  @Test
+  fun `plaintext raw and KMS encrypted VID submissions scrub their own scope`() = runBlocking {
+    val rawVersion = ScrubObjectVersion("gs://fixtures/raw/part.parquet", 5)
+    val targetVersion = ScrubObjectVersion("gs://fixtures/labeled/target", 7)
+    val otherModelVersion = ScrubObjectVersion("gs://fixtures/labeled/other", 8)
+    val rankVersion = ScrubObjectVersion("gs://fixtures/ranks", 9)
+    val raw = Path(temp.root.toPath().resolve("raw.parquet").toUri())
+    val replacement = Path(temp.root.toPath().resolve("scrubbed.parquet").toUri())
+    val rawScope = ImpressionScrubScope.ReferenceBuckets(PROVIDER, "bucket")
+    val vidScope = ImpressionScrubScope.Vids(PROVIDER, MODEL)
+    val catalog = LocalCatalog(mapOf(rawScope to rawVersion, vidScope to targetVersion))
+    val originals =
+      listOf(
+        labeledImpression {
+          vid = 42
+          eventGroupReferenceId = "first"
+        },
+        labeledImpression {
+          vid = 19
+          eventGroupReferenceId = "second"
+        },
+      )
+    val kms = FakeKmsClient()
+    AeadConfig.register()
+    val aead =
+      KeysetHandle.generateNew(KeyTemplates.get("AES128_GCM"))
+        .getPrimitive(RegistryConfiguration.get(), Aead::class.java)
+    kms.setAead(KEY, aead)
+    val conf =
+      Configuration().apply {
+        set("parquet.encryption.uniform.key", KEY)
+        setBoolean("parquet.encryption.plaintext.footer", true)
+      }
+    ParquetKmsClient.register(conf, ParquetEncryptionConfig(kmsProvider = { kms }))
+    val schema =
+      MessageTypeParser.parseMessageType(
+        "message rows { required int64 bucket; required binary event_id (STRING); }"
+      )
+    val groupFactory = SimpleGroupFactory(schema)
+    ExampleParquetWriter.builder(raw).withConf(conf).withType(schema).build().use {
+      it.write(groupFactory.newGroup().append("bucket", 42L).append("event_id", "a"))
+      it.write(groupFactory.newGroup().append("bucket", 19L).append("event_id", "b"))
+    }
+    val storage = InMemoryStorageClient()
+    val dek = (object : EncryptedRecordIoStore(storage, kms) {}).generateDek(KEY)
+    val recordIo = EncryptedStorage.buildEncryptedMesosStorageClient(storage, kms, KEY, dek)
+    fun ScrubObjectVersion.localRecordKey() = uri.substringAfterLast('/') + "-" + generation
+    val recordBytes = originals.map { it.toByteString() }
+    recordIo.writeBlob(targetVersion.localRecordKey(), recordBytes.asFlow())
+    recordIo.writeBlob(otherModelVersion.localRecordKey(), recordBytes.asFlow())
+    recordIo.writeBlob(rankVersion.localRecordKey(), recordBytes.asFlow())
+    val inputStorage: Storage = mock()
+    stageInput(inputStorage, "raw-input", 1L, "reference_bucket\n42\n".encodeToByteArray())
+    stageInput(
+      inputStorage,
+      "vid-input",
+      2L,
+      aead.encrypt("vid\n42\n".encodeToByteArray(), byteArrayOf()),
+    )
+    val inputs = StagedImpressionScrubIdFile(inputStorage, "fixtures", "submissions", kms, KEY)
+    val parquet = ParquetReferenceBucketScrubber(conf, conf)
+    val labeled = EncryptedLabeledImpressionScrubber(kms)
+    val files =
+      object : ImpressionScrubFiles {
+        override suspend fun readIdFile(request: ImpressionScrubRequest): ByteArray =
+          inputs.read(request)
+
+        override suspend fun stageParquet(
+          original: ScrubObjectVersion,
+          scope: ImpressionScrubScope.ReferenceBuckets,
+          buckets: Set<String>,
+        ): ScrubObjectVersion? {
+          check(original == rawVersion)
+          return if (parquet.stage(raw, replacement, scope.column, buckets))
+            rawVersion.copy(generation = 15)
+          else null
+        }
+
+        override suspend fun stageLabeled(
+          original: ScrubObjectVersion,
+          scope: ImpressionScrubScope.Vids,
+          vids: Set<Long>,
+        ): ScrubObjectVersion? {
+          check(original == targetVersion)
+          val next = targetVersion.copy(generation = 17)
+          return if (
+            labeled.stage(
+              storage,
+              original.localRecordKey(),
+              storage,
+              next.localRecordKey(),
+              dek,
+              vids,
+            )
+          )
+            next
+          else null
+        }
+      }
+    val workItems = WorkItemsCoroutineStub(api.channel)
+    val app =
+      ImpressionScrubApp(
+        ImpressionScrubWorkItems.QUEUE,
+        queue,
+        workItems,
+        WorkItemAttemptsCoroutineStub(api.channel),
+        catalog,
+        files,
+      )
+    val publisher = launch { services.workItemPublicationRunner.run() }
+    val worker = launch { app.run() }
+    try {
+      submit(
+        workItems,
+        "raw-input",
+        1L,
+        impressionScrubParams {
+          dataProvider = PROVIDER
+          inputFormat = ImpressionScrubParams.InputFormat.PLAINTEXT
+          referenceBucketColumn = rawScope.column
+        },
+      )
+      assertThat(catalog.active[rawScope]).isEqualTo(rawVersion.copy(generation = 15))
+      ParquetReader.builder(GroupReadSupport(), replacement).withConf(conf).build().use {
+        val first = it.read()
+        assertThat(first.getFieldRepetitionCount("bucket")).isEqualTo(0)
+        assertThat(first.getString("event_id", 0)).isEqualTo("a")
+        assertThat(it.read().getLong("bucket", 0)).isEqualTo(19L)
+        assertThat(it.read()).isNull()
+      }
+      assertThat(catalog.active[vidScope]).isEqualTo(targetVersion)
+      assertThat(checkNotNull(recordIo.getBlob(targetVersion.localRecordKey())).read().toList())
+        .isEqualTo(recordBytes)
+
+      submit(
+        workItems,
+        "vid-input",
+        2L,
+        impressionScrubParams {
+          dataProvider = PROVIDER
+          inputFormat = ImpressionScrubParams.InputFormat.EDP_KMS
+          modelLine = MODEL
+        },
+      )
+      val pruned = catalog.active.getValue(vidScope)
+      val records = checkNotNull(recordIo.getBlob(pruned.localRecordKey())).read().toList()
+      assertThat(records.map { LabeledImpression.parseFrom(it) })
+        .containsExactly(originals[0].toBuilder().clearVid().build(), originals[1])
+        .inOrder()
+      for (version in listOf(otherModelVersion, rankVersion)) {
+        assertThat(checkNotNull(recordIo.getBlob(version.localRecordKey())).read().toList())
+          .isEqualTo(recordBytes)
+      }
+      assertThat(catalog.purgedScopes).containsExactly(rawScope, vidScope).inOrder()
+    } finally {
+      worker.cancelAndJoin()
+      publisher.cancelAndJoin()
+      app.close()
+    }
+  }
+
+  private fun stageInput(storage: Storage, key: String, generation: Long, bytes: ByteArray) {
+    val reader: ReadChannel = mock()
+    var read = false
+    whenever(reader.read(any<ByteBuffer>())).thenAnswer {
+      if (read) -1
+      else {
+        read = true
+        it.getArgument<ByteBuffer>(0).put(bytes)
+        bytes.size
+      }
+    }
+    val id = BlobId.of("fixtures", "submissions/edp/" + key, generation)
+    whenever(storage.reader(id, Storage.BlobSourceOption.generationMatch())).thenReturn(reader)
+  }
+
+  private suspend fun submit(
+    workItems: WorkItemsCoroutineStub,
+    key: String,
+    generation: Long,
+    params: ImpressionScrubParams,
+  ) {
+    val request =
+      ImpressionScrubWorkItems.createRequest(
+        key,
+        params,
+        ScrubObjectVersion("gs://fixtures/submissions/edp/" + key, generation),
+        Instant.now().toProtoTime(),
+      )
+    val submitted =
+      workItems.ensureWorkItem(
+        ensureWorkItemRequest {
+          workItemId = request.workItemId
+          workItem = request.workItem
+        }
+      )
+    val acknowledged = withTimeout(30_000L) { queue.acknowledgements.receive() }
+    assertThat(acknowledged).isEqualTo(submitted.name to true)
+    val completed = workItems.getWorkItem(getWorkItemRequest { name = submitted.name })
+    assertThat(completed.state).isEqualTo(WorkItem.State.SUCCEEDED)
+  }
+
+  private class LocalCatalog(initial: Map<ImpressionScrubScope, ScrubObjectVersion>) :
+    ImpressionScrubCatalog {
+    val active = initial.toMutableMap()
+    val purgedScopes = mutableListOf<ImpressionScrubScope>()
+
+    override suspend fun withScope(
+      request: ImpressionScrubRequest,
+      block: suspend (ImpressionScrubCatalog.Session) -> Unit,
+    ) {
+      block(
+        object : ImpressionScrubCatalog.Session {
+          override val eventIdColumns = setOf("event_id")
+
+          override fun activeFiles() = listOf(active.getValue(request.scope)).asFlow()
+
+          override suspend fun publish(
+            original: ScrubObjectVersion,
+            replacement: ScrubObjectVersion,
+          ) {
+            check(active.getValue(request.scope) == original)
+            active[request.scope] = replacement
+          }
+
+          override suspend fun purgeRetiredVersions(): Long {
+            purgedScopes += request.scope
+            return 0L
+          }
+        }
+      )
+    }
+  }
+
+  private class LocalTransport : QueueSubscriber, WorkItemPublisher {
+    private val deliveries = Channel<QueueSubscriber.QueueMessage<WorkItem>>(Channel.UNLIMITED)
+    val acknowledgements = Channel<Pair<String, Boolean>>(Channel.UNLIMITED)
+
+    override suspend fun publishMessage(queueName: String, message: Message) {
+      require(queueName == ImpressionScrubWorkItems.QUEUE)
+      val workItem = WorkItem.parseFrom(message.toByteString())
+      val consumer =
+        object : MessageConsumer {
+          override fun ack() {
+            acknowledgements.trySend(workItem.name to true).getOrThrow()
+          }
+
+          override fun nack() {
+            acknowledgements.trySend(workItem.name to false).getOrThrow()
+          }
+        }
+      deliveries.send(QueueSubscriber.QueueMessage(workItem, workItem.name, consumer))
+    }
+
+    @Suppress("UNCHECKED_CAST")
+    override fun <T : Message> subscribe(
+      subscriptionId: String,
+      parser: Parser<T>,
+    ): ReceiveChannel<QueueSubscriber.QueueMessage<T>> {
+      require(subscriptionId == ImpressionScrubWorkItems.QUEUE)
+      return deliveries as ReceiveChannel<QueueSubscriber.QueueMessage<T>>
+    }
+
+    override fun close() {
+      deliveries.close()
+      acknowledgements.close()
+    }
+  }
+
+  companion object {
+    @ClassRule @JvmField val spanner = SpannerEmulatorRule()
+    private const val PROVIDER = "dataProviders/edp"
+    private const val MODEL = "modelProviders/mp/modelSuites/ms/modelLines/ml"
+    private const val KEY = "fake-kms://fixtures/edp"
+  }
+}
