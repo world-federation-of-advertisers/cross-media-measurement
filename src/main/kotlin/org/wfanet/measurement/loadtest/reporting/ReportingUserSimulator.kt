@@ -164,8 +164,7 @@ class ReportingUserSimulator(
     val createdBasicReport = createBasicReport(basicReportKey, basicReport)
     logger.info("Basic Report created")
 
-    val retrievedCompletedBasicReport =
-      pollForCompletedBasicReport(buildGetBasicReportRequest(basicReportKey))
+    val retrievedCompletedBasicReport = pollForCompletedBasicReport(basicReportKey)
 
     assertThat(retrievedCompletedBasicReport)
       .ignoringFields(
@@ -347,7 +346,7 @@ class ReportingUserSimulator(
     }
 
     val pollStartedAt = System.nanoTime()
-    val completed = pollForCompletedBasicReport(buildGetBasicReportRequest(basicReportKey))
+    val completed = pollForCompletedBasicReport(basicReportKey)
     logger.info {
       "Finished BasicReport ${basicReportKey.toName()} state=${completed.state} " +
         "completion_wait_ms=${(System.nanoTime() - pollStartedAt) / 1_000_000} " +
@@ -557,12 +556,13 @@ class ReportingUserSimulator(
     }
   }
 
-  private suspend fun pollForCompletedBasicReport(getBasicReportRequest: Request): BasicReport {
+  private suspend fun pollForCompletedBasicReport(basicReportKey: BasicReportKey): BasicReport {
     val backoff =
       ExponentialBackoff(initialDelay = initialResultPollingDelay, randomnessFactor = 0.0)
     var attempt = 1
     while (true) {
-      val retrievedBasicReport = basicReportHttpClient.getBasicReport(getBasicReportRequest)
+      val retrievedBasicReport =
+        basicReportHttpClient.getBasicReport(buildGetBasicReportRequest(basicReportKey))
 
       @Suppress("WHEN_ENUM_CAN_BE_NULL_IN_JAVA") // Proto enum fields are never null.
       when (retrievedBasicReport.state) {

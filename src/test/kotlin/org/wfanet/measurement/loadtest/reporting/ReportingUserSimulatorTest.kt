@@ -20,12 +20,14 @@ import com.google.common.truth.Truth.assertThat
 import com.google.protobuf.util.JsonFormat
 import io.grpc.Status
 import io.grpc.StatusException
+import java.time.Duration
 import java.time.LocalDate
 import kotlin.test.assertFailsWith
 import kotlinx.coroutines.runBlocking
 import okhttp3.Interceptor
 import okhttp3.OkHttpClient
 import okhttp3.Protocol
+import okhttp3.Request
 import okhttp3.Response
 import okhttp3.ResponseBody.Companion.toResponseBody
 import okio.Buffer
@@ -164,6 +166,40 @@ class ReportingUserSimulatorTest {
   }
 
   @Test
+  fun `report polls refresh authorization until completion`(): Unit = runBlocking {
+    var issuedTokens = 0
+    var polls = 0
+    val simulator =
+      simulator(
+        getReportingAccessToken = { "test-token-${++issuedTokens}" },
+        getReportState = { request ->
+          polls++
+          // The first token was used to create the report.
+          assertThat(request.header("Authorization")).isEqualTo("Bearer test-token-${polls + 1}")
+          if (polls == 1) BasicReport.State.RUNNING else BasicReport.State.SUCCEEDED
+        },
+      )
+
+    val report =
+      simulator.createBasicReportOverEventGroups(
+        runId = "long-running",
+        reportTitle = "Long-running report",
+        campaignGroupDisplayName = "High overlap",
+        eventGroupReferenceIds = REFERENCE_IDS,
+        eventGroupEntityTypes = setOf("ad_group"),
+        reportStart = START,
+        reportEnd = END,
+        qualificationFilters = ReportingUserSimulator.mediaTypeQualificationFilters(),
+        buildResultGroupSpecs = { groups ->
+          listOf(groupSpec("all", groups.map { it.cmmsDataProvider }.distinct()))
+        },
+      )
+
+    assertThat(report.state).isEqualTo(BasicReport.State.SUCCEEDED)
+    assertThat(polls).isEqualTo(2)
+  }
+
+  @Test
   fun `failed component creation prevents creating the report`(): Unit = runBlocking {
     failReportingSetCreation = true
     assertFailsWith<StatusException> {
@@ -186,7 +222,10 @@ class ReportingUserSimulatorTest {
     assertThat(postedReports).isEmpty()
   }
 
-  private fun simulator(): ReportingUserSimulator {
+  private fun simulator(
+    getReportingAccessToken: () -> String = { "test-token" },
+    getReportState: (Request) -> BasicReport.State = { BasicReport.State.SUCCEEDED },
+  ): ReportingUserSimulator {
     val interceptor = Interceptor { chain ->
       val request = chain.request()
       if (request.method == "POST") {
@@ -195,12 +234,14 @@ class ReportingUserSimulatorTest {
         postedReports +=
           BasicReport.newBuilder().also { JsonFormat.parser().merge(buffer.readUtf8(), it) }.build()
       }
+      val state =
+        if (request.method == "GET") getReportState(request) else BasicReport.State.SUCCEEDED
       Response.Builder()
         .request(request)
         .protocol(Protocol.HTTP_1_1)
         .code(200)
         .message("OK")
-        .body("""{"state":"SUCCEEDED"}""".toResponseBody())
+        .body("""{"state":"$state"}""".toResponseBody())
         .build()
     }
     return ReportingUserSimulator(
@@ -210,8 +251,9 @@ class ReportingUserSimulatorTest {
       reportingSetsClient = ReportingSetsCoroutineStub(grpcServer.channel),
       okHttpReportingClient = OkHttpClient.Builder().addInterceptor(interceptor).build(),
       reportingGatewayHost = "example.test",
-      getReportingAccessToken = { "test-token" },
+      getReportingAccessToken = getReportingAccessToken,
       modelLineName = MODEL_LINE,
+      initialResultPollingDelay = Duration.ofMillis(1),
     )
   }
 
