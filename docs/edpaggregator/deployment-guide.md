@@ -2101,7 +2101,8 @@ time to finish a request and reconcile any interrupted publication.
 
 Run `ImpressionScrub` with the standard EDPA TEE flags, the scrub subscription, the private
 `--metadata-storage-internal-api-target`, and `--scrub-storage-config=FILE`. The configuration is
-a Java properties file supplied by the deployment, for example:
+a Java properties file supplied by the deployment. For a Confidential Space deployment, point this
+flag at a `gs://` object in the trusted configuration bucket, for example:
 
 ```properties
 providers=example-edp
