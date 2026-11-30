@@ -18,11 +18,14 @@ import com.google.api.gax.paging.Page
 import com.google.cloud.ReadChannel
 import com.google.cloud.storage.Blob
 import com.google.cloud.storage.BlobId
+import com.google.cloud.storage.Bucket
+import com.google.cloud.storage.BucketInfo
 import com.google.cloud.storage.CopyWriter
 import com.google.cloud.storage.Storage
 import com.google.cloud.storage.StorageException
 import com.google.common.truth.Truth.assertThat
 import java.nio.ByteBuffer
+import java.time.Duration
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertThrows
 import org.junit.Test
@@ -150,6 +153,32 @@ class GcsImpressionScrubVersionsTest {
       runBlocking { versions.reconcile(active, staged) }
     }
     Unit
+  }
+
+  @Test
+  fun `400 from the soft delete list requires independently verified bucket history`() {
+    val live = blob(active.generation)
+    val listing = page(live)
+    val bucket: Bucket = mock()
+    val policy =
+      BucketInfo.SoftDeletePolicy.newBuilder().setRetentionDuration(Duration.ZERO).build()
+    whenever(bucket.softDeletePolicy).thenReturn(policy)
+    whenever(storage.get(activeId.bucket)).thenReturn(bucket)
+    whenever(storage.get(activeId, Storage.BlobGetOption.generationMatch(active.generation)))
+      .thenReturn(live)
+    whenever(storage.list(activeId.bucket, prefix, Storage.BlobListOption.versions(true)))
+      .thenReturn(listing)
+    whenever(storage.list(activeId.bucket, prefix, Storage.BlobListOption.softDeleted(true)))
+      .thenThrow(StorageException(400, "No soft delete policy"))
+
+    assertThrows(StorageException::class.java) {
+      runBlocking { versions.purgeRetired(active, emptySet()) }
+    }
+    runBlocking {
+      val verified =
+        GcsImpressionScrubVersions(storage, verifiedNoSoftDeletedCopies = setOf(activeId.bucket))
+      assertThat(verified.purgeRetired(active, emptySet())).isEqualTo(0L)
+    }
   }
 
   private fun reader(contents: ByteArray): ReadChannel {
