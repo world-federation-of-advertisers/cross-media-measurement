@@ -35,9 +35,10 @@ Run `ImpressionScrubCloudTest` only against an isolated test deployment with
 the attested impression scrub worker and queue enabled. The test deletes
 archived impression objects, so use a freshly seeded synthetic DataProvider
 whose entire impression scope is disposable. The test requires all its buckets
-to have the label `edpa-scrub-fixture=true`. Use versioning for the impression
-objects and disable soft delete in the fixture so the test can verify
-permanent purge immediately.
+to have the label `edpa-scrub-fixture=true`. Create the impression buckets
+with versioning enabled and a soft delete retention duration of zero. Do not
+reuse buckets where soft delete was formerly enabled: disabling it does not
+erase copies already retained.
 
 Seed and register two encrypted raw Parquet files for different dates, each
 with a matching reference bucket and at least one unrelated row. Publish two
