@@ -28,10 +28,8 @@ object TrusTeeV2PrivacyParams {
   /** Minimum noised reach of a released cell and of each `DataProvider`'s slice. */
   const val MIN_USERS = 108
 
-  // DO_NOT_SUBMIT(world-federation-of-advertisers/cross-media-measurement#4532): Set the agreed
-  // minimum impressions.
-  /** Minimum noised impressions of a released cell. */
-  const val MIN_IMPRESSIONS = 1008
+  /** Minimum noised, reconciled impressions of a released cell. */
+  const val MIN_IMPRESSIONS = 1000
 
   /** [CellPrivacyParams] of every TrusTEE v2 computation. */
   val CELL_PRIVACY_PARAMS =
