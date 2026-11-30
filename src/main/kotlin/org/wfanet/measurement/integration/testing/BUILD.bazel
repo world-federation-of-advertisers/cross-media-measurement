@@ -47,12 +47,6 @@ kt_jvm_library(
 )
 
 kt_jvm_library(
-    name = "gaussian_reach_and_frequency_bounds",
-    srcs = ["GaussianReachAndFrequencyBounds.kt"],
-    deps = ["//imports/java/com/google/privacy:differential_privacy"],
-)
-
-kt_jvm_library(
     name = "legacy_managed_fixture_cleanup",
     srcs = ["LegacyManagedFixtureCleanup.kt"],
     deps = [

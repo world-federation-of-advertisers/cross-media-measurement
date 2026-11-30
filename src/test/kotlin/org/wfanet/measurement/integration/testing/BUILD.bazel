@@ -73,17 +73,6 @@ kt_jvm_test(
 )
 
 kt_jvm_test(
-    name = "GaussianReachAndFrequencyBoundsTest",
-    srcs = ["GaussianReachAndFrequencyBoundsTest.kt"],
-    test_class = "org.wfanet.measurement.integration.testing.GaussianReachAndFrequencyBoundsTest",
-    deps = [
-        "//src/main/kotlin/org/wfanet/measurement/integration/testing:gaussian_reach_and_frequency_bounds",
-        "@wfa_common_jvm//imports/java/com/google/common/truth",
-        "@wfa_common_jvm//imports/java/org/junit",
-    ],
-)
-
-kt_jvm_test(
     name = "DuplicateFixtureRegistrationCleanupTest",
     srcs = ["DuplicateFixtureRegistrationCleanupTest.kt"],
     test_class = "org.wfanet.measurement.integration.testing.DuplicateFixtureRegistrationCleanupTest",
