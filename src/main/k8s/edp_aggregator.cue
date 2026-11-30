@@ -51,6 +51,8 @@ let MountRoot = "/etc/\(#AppName)/edp-aggregator"
 	}
 
 	_edpAggregatorSecretName: string
+	_scrubInternalApiArgs: *[] | [...string]
+	_scrubSystemApiArgs: *[] | [...string]
 
 	_debugVerboseGrpcClientLoggingFlag: "--debug-verbose-grpc-client-logging=\(_verboseGrpcClientLogging)"
 	_debugVerboseGrpcServerLoggingFlag: "--debug-verbose-grpc-server-logging=\(_verboseGrpcServerLogging)"
@@ -112,7 +114,7 @@ let MountRoot = "/etc/\(#AppName)/edp-aggregator"
 						"--cert-collection-file=\(MountRoot)/config/trusted_certs.pem",
 						"--tls-cert-file=\(MountRoot)/tls/tls.crt",
 						"--tls-key-file=\(MountRoot)/tls/tls.key",
-			] + _spannerConfig.flags
+			] + _spannerConfig.flags + _scrubInternalApiArgs
 
 			_updateSchemaContainer: Container=#Container & {
 				image:            _images[Container.name]
@@ -142,7 +144,7 @@ let MountRoot = "/etc/\(#AppName)/edp-aggregator"
 						"--cert-collection-file=\(MountRoot)/config/trusted_certs.pem",
 						"--tls-cert-file=\(MountRoot)/tls/tls.crt",
 						"--tls-key-file=\(MountRoot)/tls/tls.key",
-			] + _edpAggregatorInternalApiTarget.args
+			] + _edpAggregatorInternalApiTarget.args + _scrubSystemApiArgs
 			spec: template: spec: {
 				_dependencies: ["edp-aggregator-internal-api-server"]
 				_mounts: {

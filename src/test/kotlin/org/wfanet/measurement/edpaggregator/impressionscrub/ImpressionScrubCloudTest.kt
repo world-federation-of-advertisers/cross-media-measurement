@@ -75,11 +75,14 @@ class ImpressionScrubCloudTest {
           "Set IMPRESSION_SCRUB_CLOUD_FIXTURE to a dedicated synthetic fixture properties file"
         }
       val fixture = Properties().apply { File(fixtureFile).inputStream().use { load(it) } }
+      val storage = StorageOptions.getDefaultInstance().service
+      if (fixture.getProperty("seed-dev-fixture") == "true") {
+        ImpressionScrubDevFixture.seed(storage, fixture, temp.newFolder())
+      }
       fun setting(key: String): String =
         checkNotNull(fixture.getProperty(key)) {
           "Missing impression scrub fixture setting: " + key
         }
-      val storage = StorageOptions.getDefaultInstance().service
       val stagingPrefix = setting("staging-prefix")
       val rawObjects =
         listOf("raw-impressions-first", "raw-impressions-second").map { blobId(setting(it)) }

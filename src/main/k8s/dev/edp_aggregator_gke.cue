@@ -48,6 +48,8 @@ _systemApiAddressName:   "edp-aggregator-system"
 	}
 }
 
+#ImpressionScrubEnabled: string | *"false" @tag("impression_scrub_enabled")
+
 objectSets: [
 	defaultNetworkPolicies,
 	edpAggregator.serviceAccounts,
@@ -63,6 +65,11 @@ edpAggregator: #EdpAggregator & {
 
 	_edpAggregatorSecretName:  _secretName
 	_verboseGrpcServerLogging: true
+
+	if #ImpressionScrubEnabled == "true" {
+		_scrubInternalApiArgs: ["--impression-scrub-worker-allowlist=\(MountRoot)/config/scrub-relay-allowlist"]
+		_scrubSystemApiArgs: ["--impression-scrub-worker-allowlist=\(MountRoot)/config/scrub-worker-allowlist"]
+	}
 
 	_spannerConfig: database: "edp-aggregator"
 

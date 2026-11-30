@@ -91,6 +91,15 @@ class SystemApiServer : Runnable {
   )
   private var rateLimitConfigFile: File? = null
 
+  @CommandLine.Option(
+    names = ["--impression-scrub-worker-allowlist"],
+    description =
+      [
+        "Enable the scrub metadata relay for the allowed TLS leaf fingerprints and DataProvider resource IDs."
+      ],
+  )
+  private var impressionScrubWorkerAllowlist: File? = null
+
   private val rateLimitConfig: RateLimitConfig by lazy {
     val configFile = rateLimitConfigFile
     if (configFile == null) {
@@ -117,10 +126,23 @@ class SystemApiServer : Runnable {
     // protection, not per-client fairness.
     val rateLimitingInterceptor =
       RateLimitingServerInterceptor(RateLimiterProvider(rateLimitConfig) { null }::getRateLimiter)
-    val services: List<ServerServiceDefinition> =
-      Services.build(internalApiChannel, serviceDispatcher).toList().map {
-        it.withInterceptor(rateLimitingInterceptor)
+    val services: List<ServerServiceDefinition> = buildList {
+      addAll(
+        Services.build(internalApiChannel, serviceDispatcher).toList().map {
+          it.withInterceptor(rateLimitingInterceptor)
+        }
+      )
+      impressionScrubWorkerAllowlist?.let { allowlist ->
+        addAll(
+          ImpressionScrubMetadataRelay(
+              internalApiChannel,
+              serviceDispatcher,
+              ScrubPublicationPeerInterceptor.fromFile(allowlist),
+            )
+            .services()
+        )
       }
+    }
 
     val server: CommonServer = CommonServer.fromFlags(serverFlags, SERVER_NAME, services)
     server.start().blockUntilShutdown()

@@ -18,6 +18,7 @@ import com.google.cloud.storage.BlobId
 import com.google.cloud.storage.Storage
 import com.google.cloud.storage.StorageOptions
 import com.google.crypto.tink.aead.AeadConfig
+import com.google.crypto.tink.integration.gcpkms.GcpKmsClient
 import com.google.crypto.tink.streamingaead.StreamingAeadConfig
 import java.io.File
 import java.util.Properties
@@ -58,6 +59,18 @@ class ImpressionScrubAppRunner : BaseTeeAppRunner() {
   @CommandLine.Option(names = ["--metadata-storage-internal-api-cert-host"])
   private var internalApiCertHost: String? = null
 
+  @CommandLine.Option(
+    names = ["--scrub-metadata-client-cert-secret-id"],
+    description = ["Separate TLS certificate for the scrub metadata connection."],
+  )
+  private var metadataClientCertSecretId: String? = null
+
+  @CommandLine.Option(
+    names = ["--scrub-metadata-client-key-secret-id"],
+    description = ["Private key corresponding to the scrub metadata client certificate."],
+  )
+  private var metadataClientKeySecretId: String? = null
+
   override fun run() {
     AeadConfig.register()
     StreamingAeadConfig.register()
@@ -68,12 +81,23 @@ class ImpressionScrubAppRunner : BaseTeeAppRunner() {
     val input = properties.prefix("input-prefix")
     val verifiedBuckets = properties.tokens("verified-no-soft-delete-buckets")
     saveCommonEdpaCerts()
+    val metadataCertId = metadataClientCertSecretId
+    val metadataKeyId = metadataClientKeySecretId
+    require((metadataCertId == null) == (metadataKeyId == null)) {
+      "Specify both scrub metadata TLS secrets together"
+    }
+    val metadataClientCert = File(edpaCertFilePath + ".scrub")
+    val metadataClientKey = File(edpaPrivateKeyFilePath + ".scrub")
+    if (metadataCertId != null && metadataKeyId != null) {
+      saveSecretToFile(metadataCertId, metadataClientCert.path)
+      saveSecretToFile(metadataKeyId, metadataClientKey.path)
+    }
     val internalApi =
       buildMutualTlsChannel(
         internalApiTarget,
         SigningCerts.fromPemFiles(
-          File(edpaCertFilePath),
-          File(edpaPrivateKeyFilePath),
+          if (metadataCertId == null) File(edpaCertFilePath) else metadataClientCert,
+          if (metadataKeyId == null) File(edpaPrivateKeyFilePath) else metadataClientKey,
           File(metadataStorageCertCollectionFilePath),
         ),
         internalApiCertHost,
@@ -103,12 +127,25 @@ class ImpressionScrubAppRunner : BaseTeeAppRunner() {
     val rawInventory = mutableMapOf<String, GcsImpressionScrubInventory>()
     val vidInventory = mutableMapOf<Pair<String, String>, GcsImpressionScrubInventory>()
     val namespaces = mutableListOf(input)
+    val syntheticKek = properties.getProperty("synthetic-fixture-kms-key")
+    if (syntheticKek != null) {
+      require(googleProjectId == "halo-cmm-dev" && providers == setOf("edpa-scrub-cloud-fixture"))
+      require(
+        syntheticKek ==
+          "gcp-kms://projects/halo-cmm-dev/locations/global/keyRings/edpa-scrub-fixture/cryptoKeys/impressions"
+      )
+    }
     val byProvider =
       providers.associate { providerId ->
         val name = "dataProviders/" + providerId
-        val edp = edpsConfig.eventDataProviderConfigList.single { it.dataProvider == name }
-        val kms = buildKmsClient(edp)
-        val kekUri = edp.kmsConfig.kekUri
+        val (kms, kekUri) =
+          if (syntheticKek == null) {
+            val edp = edpsConfig.eventDataProviderConfigList.single { it.dataProvider == name }
+            buildKmsClient(edp) to edp.kmsConfig.kekUri
+          } else {
+            // The dev fixture VM service account can use only the synthetic key.
+            GcpKmsClient().withDefaultCredentials() to syntheticKek
+          }
         require(kekUri.startsWith("gcp-kms://") && kms.doesSupport(kekUri)) {
           "Scrub storage requires an EDP Cloud KMS key"
         }

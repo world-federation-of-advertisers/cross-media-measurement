@@ -4,16 +4,25 @@ load("//src/main/docker:macros.bzl", "java_image")
 
 kt_jvm_library(
     name = "system_api_server",
-    srcs = ["SystemApiServer.kt"],
+    srcs = [
+        "ImpressionScrubMetadataRelay.kt",
+        "SystemApiServer.kt",
+    ],
     deps = [
+        ":scrub_publication_peer_interceptor",
         "//src/main/kotlin/org/wfanet/measurement/common/grpc:interceptors",
         "//src/main/kotlin/org/wfanet/measurement/common/grpc:rate_limiter_provider",
         "//src/main/kotlin/org/wfanet/measurement/common/grpc:rate_limiting_server_interceptor",
         "//src/main/kotlin/org/wfanet/measurement/common/grpc:service_flags",
         "//src/main/kotlin/org/wfanet/measurement/edpaggregator/service/v1alpha:services",
         "//src/main/proto/wfa/measurement/config:rate_limit_config_kt_jvm_proto",
+        "//src/main/proto/wfa/measurement/internal/edpaggregator:impression_metadata_service_kt_jvm_grpc_proto",
+        "//src/main/proto/wfa/measurement/internal/edpaggregator:impression_scrub_publication_service_kt_jvm_grpc_proto",
+        "//src/main/proto/wfa/measurement/internal/edpaggregator:raw_impression_upload_file_service_kt_jvm_grpc_proto",
+        "//src/main/proto/wfa/measurement/internal/edpaggregator:raw_impression_upload_service_kt_jvm_grpc_proto",
         "@wfa_common_jvm//imports/java/io/grpc:api",
         "@wfa_common_jvm//imports/java/picocli",
+        "@wfa_common_jvm//imports/kotlin/io/grpc/kotlin:stub",
         "@wfa_common_jvm//src/main/kotlin/org/wfanet/measurement/common",
         "@wfa_common_jvm//src/main/kotlin/org/wfanet/measurement/common/grpc",
     ],
@@ -30,4 +39,11 @@ java_image(
     binary = ":SystemApiServer",
     main_class = "org.wfanet.measurement.edpaggregator.deploy.common.server.SystemApiServer",
     visibility = ["//src:docker_image_deployment"],
+)
+
+kt_jvm_library(
+    name = "scrub_publication_peer_interceptor",
+    srcs = ["ScrubPublicationPeerInterceptor.kt"],
+    visibility = ["//src/main/kotlin/org/wfanet/measurement/edpaggregator:__subpackages__"],
+    deps = ["@wfa_common_jvm//imports/java/io/grpc:api"],
 )
