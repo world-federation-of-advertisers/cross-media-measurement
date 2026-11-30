@@ -25,6 +25,7 @@ import org.mockito.kotlin.verifyBlocking
 import org.mockito.kotlin.whenever
 import org.wfanet.measurement.edpaggregator.impressionscrub.ImpressionScrubPublicationStore.Publication
 import org.wfanet.measurement.edpaggregator.impressionscrub.ImpressionScrubPublicationStore.RetainedFile
+import org.wfanet.measurement.edpaggregator.impressionscrub.ImpressionScrubPublicationStore.RetiredOnlyFile
 import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionScrubParams.InputFormat
 
 class GcsImpressionScrubCatalogTest {
@@ -35,6 +36,7 @@ class GcsImpressionScrubCatalogTest {
       val staged = ScrubObjectVersion("gs://staging/scrubbed", 21L)
       val installed = old.copy(generation = 16L)
       val unchanged = ScrubObjectVersion("gs://test/raw/unchanged", 10L)
+      val retiredOnly = "gs://test/raw/retired-only"
       val request =
         ImpressionScrubRequest(
           ImpressionScrubScope.ReferenceBuckets("dataProviders/edp", "bucket"),
@@ -47,7 +49,9 @@ class GcsImpressionScrubCatalogTest {
       whenever(versions.purgeRetired(installed, emptySet())).thenReturn(0L)
       whenever(versions.purgeRetired(unchanged, setOf(9L))).thenReturn(1L)
 
-      val store = Store(old, unchanged)
+      whenever(versions.purgeRetiredOnly(retiredOnly, emptySet())).thenReturn(2L)
+
+      val store = Store(old, unchanged, retiredOnly)
       val catalog = GcsImpressionScrubCatalog(store, versions)
       assertThrows(IllegalStateException::class.java) {
         runBlocking { catalog.withScope(request) { it.publish(old, staged) } }
@@ -58,17 +62,21 @@ class GcsImpressionScrubCatalogTest {
       catalog.withScope(request) {
         assertThat(it.activeFiles().single()).isEqualTo(installed)
         assertThat(store.prepared).isNull()
-        assertThat(it.purgeRetiredVersions()).isEqualTo(1L)
+        assertThat(it.purgeRetiredVersions()).isEqualTo(3L)
       }
 
       verifyBlocking(versions) { publish(old, staged) }
       verifyBlocking(versions) { reconcile(old, staged) }
       verifyBlocking(versions) { purgeRetired(installed, emptySet()) }
       verifyBlocking(versions) { purgeRetired(unchanged, setOf(9L)) }
+      verifyBlocking(versions) { purgeRetiredOnly(retiredOnly, emptySet()) }
     }
 
-  private class Store(var active: ScrubObjectVersion, val unchanged: ScrubObjectVersion) :
-    ImpressionScrubPublicationStore, ImpressionScrubPublicationStore.Scope {
+  private class Store(
+    var active: ScrubObjectVersion,
+    val unchanged: ScrubObjectVersion,
+    val retiredOnly: String,
+  ) : ImpressionScrubPublicationStore, ImpressionScrubPublicationStore.Scope {
     var prepared: Publication? = null
     private var failFirstCommit = true
     override val eventIdColumns: Set<String> = setOf("event_id")
@@ -99,5 +107,7 @@ class GcsImpressionScrubCatalogTest {
 
     override fun retainedFiles() =
       listOf(RetainedFile(active, emptySet()), RetainedFile(unchanged, setOf(9L))).asFlow()
+
+    override fun retiredOnlyFiles() = listOf(RetiredOnlyFile(retiredOnly, emptySet())).asFlow()
   }
 }

@@ -108,27 +108,52 @@ class GcsImpressionScrubVersions(
    * are surfaced to the caller so an incomplete purge cannot be declared complete.
    */
   suspend fun purgeRetired(active: ScrubObjectVersion, pinnedGenerations: Set<Long>): Long =
+    purgeRetired(active.objectId, active.generation, pinnedGenerations)
+
+  /**
+   * Deletes unpinned versions of an object family that the fenced catalog says has no live file.
+   */
+  suspend fun purgeRetiredOnly(uri: String, pinnedGenerations: Set<Long>): Long =
+    purgeRetired(objectId(uri), null, pinnedGenerations)
+
+  private suspend fun purgeRetired(
+    target: BlobId,
+    activeGeneration: Long?,
+    pinnedGenerations: Set<Long>,
+  ): Long =
     withContext(Dispatchers.IO) {
-      val target = active.objectId
-      checkLiveGeneration(active)
+      fun checkCurrent() {
+        if (activeGeneration == null) {
+          check(storage.get(target) == null) {
+            "An impression expected to have no live generation is current"
+          }
+        } else {
+          val live = storage.get(target, Storage.BlobGetOption.generationMatch(activeGeneration))
+          check(live?.generation == activeGeneration) {
+            "The current impression generation changed during scrub"
+          }
+        }
+      }
+
+      checkCurrent()
       for (candidate in listExact(target, Storage.BlobListOption.versions(true))) {
         ensureActive()
         val generation = requireNotNull(candidate.generation)
-        if (generation == active.generation || generation in pinnedGenerations) continue
+        if (generation == activeGeneration || generation in pinnedGenerations) continue
         if (candidate.isHeld()) continue
         // Never send a name-only deletion or rely on the relative order of GCS generation IDs.
-        checkLiveGeneration(active)
+        checkCurrent()
         storage.delete(candidate.blobId, Storage.BlobSourceOption.generationMatch(generation))
       }
-      checkLiveGeneration(active)
+      checkCurrent()
       val recoverable = mutableSetOf<Long>()
       for (candidate in listExact(target, Storage.BlobListOption.versions(true))) {
         ensureActive()
         val generation = requireNotNull(candidate.generation)
-        if (generation != active.generation) recoverable.add(generation)
+        if (generation != activeGeneration) recoverable.add(generation)
       }
       recoverable.addAll(readSoftDeletedGenerations(target))
-      checkLiveGeneration(active)
+      checkCurrent()
       recoverable.size.toLong()
     }
 
@@ -188,11 +213,13 @@ class GcsImpressionScrubVersions(
       .asSequence()
       .filter { it.name == id.name }
 
+  private fun objectId(uri: String): BlobId {
+    val location = SelectedStorageClient.parseBlobUri(uri)
+    return BlobId.of(location.bucket, location.key)
+  }
+
   private val ScrubObjectVersion.objectId: BlobId
-    get() {
-      val uri = SelectedStorageClient.parseBlobUri(uri)
-      return BlobId.of(uri.bucket, uri.key)
-    }
+    get() = objectId(uri)
 
   private val ScrubObjectVersion.versionId: BlobId
     get() = objectId.let { BlobId.of(it.bucket, it.name, generation) }
