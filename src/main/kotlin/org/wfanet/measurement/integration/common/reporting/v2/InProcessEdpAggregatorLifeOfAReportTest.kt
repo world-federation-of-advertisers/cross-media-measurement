@@ -1790,7 +1790,7 @@ abstract class InProcessEdpAggregatorLifeOfAReportTest(
     // TODO(world-federation-of-advertisers/cross-media-measurement#4370): Add a filter term once
     // threshold comparisons are supported. Every IMPRESSION_QUALIFICATION field on the event
     // message is a fraction, and filter terms render as `==`.
-    internal val IMPRESSION_QUALIFICATION_FILTER = reportingImpressionQualificationFilter {
+    private val IMPRESSION_QUALIFICATION_FILTER = reportingImpressionQualificationFilter {
       custom =
         ReportingImpressionQualificationFilterKt.customImpressionQualificationFilterSpec {
           filterSpec += impressionQualificationFilterSpec { mediaType = MediaType.DISPLAY }
