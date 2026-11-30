@@ -110,6 +110,40 @@ class GcsImpressionScrubVersionsTest {
   }
 
   @Test
+  fun `purges a retired-only object without deleting a pinned generation`() = runBlocking {
+    val expired = blob(94L)
+    val pinned = blob(95L)
+    val before = page(expired, pinned)
+    val after = page(pinned)
+    val deleted = page()
+    whenever(storage.list(activeId.bucket, prefix, Storage.BlobListOption.versions(true)))
+      .thenReturn(before, after)
+    whenever(storage.list(activeId.bucket, prefix, Storage.BlobListOption.softDeleted(true)))
+      .thenReturn(deleted)
+
+    assertThat(versions.purgeRetiredOnly(active.uri, setOf(95L))).isEqualTo(1L)
+
+    verify(storage).delete(expired.blobId, Storage.BlobSourceOption.generationMatch(94L))
+    verify(storage, never()).delete(pinned.blobId, Storage.BlobSourceOption.generationMatch(95L))
+    Unit
+  }
+
+  @Test
+  fun `leaves a retired-only object alone if it becomes current`() {
+    val appeared = blob(94L)
+    val listing = page(appeared)
+    whenever(storage.get(activeId)).thenReturn(null, appeared)
+    whenever(storage.list(activeId.bucket, prefix, Storage.BlobListOption.versions(true)))
+      .thenReturn(listing)
+
+    assertThrows(IllegalStateException::class.java) {
+      runBlocking { versions.purgeRetiredOnly(active.uri, emptySet()) }
+    }
+
+    verify(storage, never()).delete(appeared.blobId, Storage.BlobSourceOption.generationMatch(94L))
+  }
+
+  @Test
   fun `does not purge after the live generation changes`() {
     val live = blob(active.generation)
     val obsolete = blob(generation = 94L)

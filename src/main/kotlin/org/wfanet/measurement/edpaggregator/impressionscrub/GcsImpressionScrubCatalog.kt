@@ -34,6 +34,8 @@ interface ImpressionScrubPublicationStore {
     val separatelyPinnedGenerations: Set<Long>,
   )
 
+  data class RetiredOnlyFile(val uri: String, val separatelyPinnedGenerations: Set<Long>)
+
   interface Scope {
     val eventIdColumns: Set<String>
 
@@ -53,6 +55,9 @@ interface ImpressionScrubPublicationStore {
 
     /** All kept object families, whether or not a file matched the current scrub request. */
     fun retainedFiles(): Flow<RetainedFile>
+
+    /** Authorized object families that have archived versions but no live object. */
+    fun retiredOnlyFiles(): Flow<RetiredOnlyFile>
   }
 }
 
@@ -93,6 +98,9 @@ class GcsImpressionScrubCatalog(
             var recoverable = 0L
             scope.retainedFiles().collect { file ->
               recoverable += versions.purgeRetired(file.active, file.separatelyPinnedGenerations)
+            }
+            scope.retiredOnlyFiles().collect { file ->
+              recoverable += versions.purgeRetiredOnly(file.uri, file.separatelyPinnedGenerations)
             }
             return recoverable
           }
