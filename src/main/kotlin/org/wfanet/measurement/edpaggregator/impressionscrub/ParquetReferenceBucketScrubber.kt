@@ -1,0 +1,212 @@
+// Copyright 2026 The Cross-Media Measurement Authors
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     https://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+package org.wfanet.measurement.edpaggregator.impressionscrub
+
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.withContext
+import org.apache.hadoop.conf.Configuration
+import org.apache.hadoop.fs.Path
+import org.apache.parquet.HadoopReadOptions
+import org.apache.parquet.example.data.Group
+import org.apache.parquet.example.data.simple.SimpleGroupFactory
+import org.apache.parquet.hadoop.ParquetFileReader
+import org.apache.parquet.hadoop.ParquetReader
+import org.apache.parquet.hadoop.api.ReadSupport
+import org.apache.parquet.hadoop.example.ExampleParquetWriter
+import org.apache.parquet.hadoop.example.GroupReadSupport
+import org.apache.parquet.hadoop.metadata.CompressionCodecName
+import org.apache.parquet.hadoop.util.HadoopInputFile
+import org.apache.parquet.hadoop.util.HadoopOutputFile
+import org.apache.parquet.io.InputFile
+import org.apache.parquet.io.api.Binary
+import org.apache.parquet.schema.LogicalTypeAnnotation.IntLogicalTypeAnnotation
+import org.apache.parquet.schema.LogicalTypeAnnotation.StringLogicalTypeAnnotation
+import org.apache.parquet.schema.MessageType
+import org.apache.parquet.schema.PrimitiveType
+import org.apache.parquet.schema.PrimitiveType.PrimitiveTypeName
+import org.apache.parquet.schema.Type
+import org.apache.parquet.schema.Types
+
+/** Streams an exact Parquet input into an unpublished replacement using the source schema. */
+class ParquetReferenceBucketScrubber(
+  private val readConfig: Configuration,
+  private val writeConfig: Configuration,
+) {
+  /** Returns false without writing [destination] when no value matches. */
+  suspend fun stage(source: Path, destination: Path, column: String, values: Set<String>): Boolean =
+    withContext(Dispatchers.IO) {
+      require(source != destination) { "Scrub output must be staged separately" }
+      val input = HadoopInputFile.fromPath(source, readConfig)
+      val metadata =
+        ParquetFileReader.open(input, HadoopReadOptions.builder(readConfig, source).build()).use {
+          it.footer.fileMetaData
+        }
+      val schema = metadata.schema
+      require(schema.containsField(column)) { "Reference bucket column is absent" }
+      val index = schema.getFieldIndex(column)
+      val field = schema.getType(index)
+      require(field.isPrimitive && field.repetition != Type.Repetition.REPEATED) {
+        "Reference bucket column must contain a single scalar"
+      }
+      val matcher = matcher(field.asPrimitiveType(), index, values)
+      var found = false
+      var rowCount = 0L
+      read(input, readConfig).use { reader ->
+        while (true) {
+          ensureActive()
+          val row = reader.read() ?: break
+          rowCount++
+          if (matcher(row)) found = true
+        }
+      }
+      if (!found) return@withContext false
+
+      val outputSchema =
+        if (field.isRepetition(Type.Repetition.REQUIRED)) {
+          val primitive = field.asPrimitiveType()
+          val outputField =
+            Types.optional(primitive.primitiveTypeName)
+              .columnOrder(primitive.columnOrder())
+              .apply {
+                primitive.logicalTypeAnnotation?.let { this.`as`(it) }
+                primitive.id?.let { id(it.intValue()) }
+              }
+              .named(primitive.name)
+          MessageType(
+            schema.name,
+            schema.fields.mapIndexed { i, type -> if (i == index) outputField else type },
+          )
+        } else {
+          schema
+        }
+      val groupFactory = SimpleGroupFactory(outputSchema)
+      val output = HadoopOutputFile.fromPath(destination, writeConfig)
+      ExampleParquetWriter.builder(output)
+        .withConf(writeConfig)
+        .withType(outputSchema)
+        .withCompressionCodec(CompressionCodecName.SNAPPY)
+        .withExtraMetaData(metadata.keyValueMetaData.filterKeys { it != "writer.model.name" })
+        .build()
+        .use { writer ->
+          read(input, readConfig).use { reader ->
+            while (true) {
+              ensureActive()
+              val row = reader.read() ?: break
+              val replacement = groupFactory.newGroup()
+              copy(row, replacement, if (matcher(row)) index else -1)
+              writer.write(replacement)
+            }
+          }
+        }
+
+      var verifiedCount = 0L
+      read(HadoopInputFile.fromPath(destination, writeConfig), writeConfig).use { reader ->
+        while (true) {
+          ensureActive()
+          val row = reader.read() ?: break
+          check(!matcher(row)) { "A staged Parquet replacement still contains a matching value" }
+          verifiedCount++
+        }
+      }
+      check(verifiedCount == rowCount) { "Staged Parquet row count differs from source" }
+      true
+    }
+
+  private fun read(input: InputFile, conf: Configuration): ParquetReader<Group> =
+    GroupReaderBuilder(input).withConf(conf).build()
+
+  private class GroupReaderBuilder(input: InputFile) : ParquetReader.Builder<Group>(input) {
+    override fun getReadSupport(): ReadSupport<Group> = GroupReadSupport()
+  }
+
+  private fun matcher(type: PrimitiveType, index: Int, values: Set<String>): (Group) -> Boolean {
+    val annotation = type.logicalTypeAnnotation
+    val matchesValue: (Group) -> Boolean =
+      when (type.primitiveTypeName) {
+        PrimitiveTypeName.INT32 -> {
+          require(annotation == null || annotation is IntLogicalTypeAnnotation) {
+            "Reference bucket column must contain integers or UTF-8 strings"
+          }
+          val signed = annotation !is IntLogicalTypeAnnotation || annotation.isSigned
+          val bits = (annotation as? IntLogicalTypeAnnotation)?.bitWidth ?: 32
+          val minimum = if (signed) -(1L shl (bits - 1)) else 0L
+          val maximum = if (signed) (1L shl (bits - 1)) - 1 else (1L shl bits) - 1
+          val ids =
+            values.mapTo(mutableSetOf()) {
+              val id = it.toLongOrNull()
+              require(id != null && id in minimum..maximum) {
+                "Reference bucket is outside the Parquet integer column range"
+              }
+              id.toInt()
+            }
+          val match: (Group) -> Boolean = { it.getInteger(index, 0) in ids }
+          match
+        }
+        PrimitiveTypeName.INT64 -> {
+          require(annotation == null || annotation is IntLogicalTypeAnnotation) {
+            "Reference bucket column must contain integers or UTF-8 strings"
+          }
+          val signed = annotation !is IntLogicalTypeAnnotation || annotation.isSigned
+          val ids =
+            values.mapTo(mutableSetOf()) {
+              val id = if (signed) it.toLongOrNull() else it.toULongOrNull()?.toLong()
+              requireNotNull(id) { "Reference bucket is outside the Parquet integer column range" }
+            }
+          val match: (Group) -> Boolean = { it.getLong(index, 0) in ids }
+          match
+        }
+        PrimitiveTypeName.BINARY -> {
+          require(annotation == null || annotation is StringLogicalTypeAnnotation) {
+            "Reference bucket column must contain integers or UTF-8 strings"
+          }
+          val ids = values.mapTo(mutableSetOf()) { Binary.fromString(it) }
+          val match: (Group) -> Boolean = { it.getBinary(index, 0) in ids }
+          match
+        }
+        else -> throw IllegalArgumentException("Unsupported reference bucket column type")
+      }
+    return { row -> row.getFieldRepetitionCount(index) != 0 && matchesValue(row) }
+  }
+
+  private fun copy(source: Group, destination: Group, omit: Int) {
+    for ((fieldIndex, field) in source.type.fields.withIndex()) {
+      if (fieldIndex == omit) continue
+      repeat(source.getFieldRepetitionCount(fieldIndex)) { valueIndex ->
+        if (!field.isPrimitive) {
+          copy(source.getGroup(fieldIndex, valueIndex), destination.addGroup(fieldIndex), -1)
+        } else {
+          when (field.asPrimitiveType().primitiveTypeName) {
+            PrimitiveTypeName.INT32 ->
+              destination.add(fieldIndex, source.getInteger(fieldIndex, valueIndex))
+            PrimitiveTypeName.INT64 ->
+              destination.add(fieldIndex, source.getLong(fieldIndex, valueIndex))
+            PrimitiveTypeName.BOOLEAN ->
+              destination.add(fieldIndex, source.getBoolean(fieldIndex, valueIndex))
+            PrimitiveTypeName.FLOAT ->
+              destination.add(fieldIndex, source.getFloat(fieldIndex, valueIndex))
+            PrimitiveTypeName.DOUBLE ->
+              destination.add(fieldIndex, source.getDouble(fieldIndex, valueIndex))
+            PrimitiveTypeName.INT96 ->
+              destination.add(fieldIndex, source.getInt96(fieldIndex, valueIndex))
+            PrimitiveTypeName.BINARY,
+            PrimitiveTypeName.FIXED_LEN_BYTE_ARRAY ->
+              destination.add(fieldIndex, source.getBinary(fieldIndex, valueIndex))
+          }
+        }
+      }
+    }
+  }
+}

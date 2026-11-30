@@ -1,0 +1,154 @@
+// Copyright 2026 The Cross-Media Measurement Authors
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     https://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+package org.wfanet.measurement.edpaggregator.impressionscrub
+
+import com.google.common.truth.Truth.assertThat
+import com.google.crypto.tink.Aead
+import com.google.crypto.tink.KeyTemplates
+import com.google.crypto.tink.KeysetHandle
+import com.google.crypto.tink.RegistryConfiguration
+import com.google.crypto.tink.aead.AeadConfig
+import java.nio.file.Files
+import kotlinx.coroutines.runBlocking
+import org.apache.hadoop.conf.Configuration
+import org.apache.hadoop.fs.Path
+import org.apache.parquet.example.data.Group
+import org.apache.parquet.example.data.simple.SimpleGroupFactory
+import org.apache.parquet.hadoop.ParquetFileReader
+import org.apache.parquet.hadoop.ParquetReader
+import org.apache.parquet.hadoop.example.ExampleParquetWriter
+import org.apache.parquet.hadoop.example.GroupReadSupport
+import org.apache.parquet.hadoop.util.HadoopInputFile
+import org.apache.parquet.schema.MessageTypeParser
+import org.apache.parquet.schema.Type
+import org.junit.Assert.assertThrows
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+import org.wfanet.measurement.common.crypto.tink.testing.FakeKmsClient
+import org.wfanet.measurement.storage.ParquetEncryptionConfig
+import org.wfanet.measurement.storage.ParquetKmsClient
+
+class ParquetReferenceBucketScrubberTest {
+  @get:Rule val temp = TemporaryFolder()
+  private val conf = Configuration()
+  private val scrubber = ParquetReferenceBucketScrubber(conf, conf)
+  private val schema =
+    MessageTypeParser.parseMessageType(
+      "message input { required int64 bucket = 3; required binary other (STRING); " +
+        "optional group nested { repeated int32 samples; } }"
+    )
+
+  @Test
+  fun `clears first and repeated match and preserves schema metadata and other data`() =
+    runBlocking {
+      val source = source(conf)
+      val output = path("output.pq")
+      assertThat(scrubber.stage(source, output, "bucket", setOf("22"))).isTrue()
+
+      ParquetFileReader.open(HadoopInputFile.fromPath(output, conf)).use { file ->
+        val metadata = file.footer.fileMetaData
+        assertThat(metadata.keyValueMetaData["event_date"]).isEqualTo("2026-01-01")
+        assertThat(metadata.schema.getType("bucket").repetition).isEqualTo(Type.Repetition.OPTIONAL)
+        assertThat(metadata.schema.getType("bucket").id.intValue()).isEqualTo(3)
+        assertThat(metadata.schema.getType("nested")).isEqualTo(schema.getType("nested"))
+      }
+
+      val rows = read(output, conf)
+      assertThat(rows.map { it.getFieldRepetitionCount("bucket") })
+        .containsExactly(0, 1, 0)
+        .inOrder()
+      assertThat(rows[1].getLong("bucket", 0)).isEqualTo(11L)
+      assertThat(rows.map { it.getString("other", 0) }).containsExactly("a", "b", "c").inOrder()
+      val nested = rows.first().getGroup("nested", 0)
+      assertThat(nested.getFieldRepetitionCount("samples")).isEqualTo(2)
+      assertThat(nested.getInteger("samples", 1)).isEqualTo(6)
+    }
+
+  @Test
+  fun `makes no replacement for an unmatched Parquet file`() = runBlocking {
+    val source = source(conf)
+    val output = path("output.pq")
+    assertThat(scrubber.stage(source, output, "bucket", setOf("5"))).isFalse()
+    assertThat(Files.exists(temp.root.toPath().resolve("output.pq"))).isFalse()
+  }
+
+  @Test
+  fun `rejects missing columns and invalid typed inputs before writing`() {
+    val source = source(conf)
+    val output = path("output.pq")
+    for ((column, id) in listOf("absent" to "22", "bucket" to "22.0", "nested" to "22")) {
+      assertThrows(IllegalArgumentException::class.java) {
+        runBlocking { scrubber.stage(source, output, column, setOf(id)) }
+      }
+    }
+    assertThat(Files.exists(temp.root.toPath().resolve("output.pq"))).isFalse()
+  }
+
+  @Test
+  fun `PME input stays encrypted after scrubbing`() = runBlocking {
+    AeadConfig.register()
+    val kms = FakeKmsClient()
+    val kek = "fake-kms://test/parquet"
+    kms.setAead(
+      kek,
+      KeysetHandle.generateNew(KeyTemplates.get("AES128_GCM"))
+        .getPrimitive(RegistryConfiguration.get(), Aead::class.java),
+    )
+    val encrypted =
+      Configuration().apply {
+        set("parquet.encryption.uniform.key", kek)
+        setBoolean("parquet.encryption.plaintext.footer", true)
+      }
+    ParquetKmsClient.register(encrypted, ParquetEncryptionConfig(kmsProvider = { kms }))
+    val source = source(encrypted)
+    val output = path("output.pq")
+    assertThat(
+        ParquetReferenceBucketScrubber(encrypted, encrypted)
+          .stage(source, output, "bucket", setOf("22"))
+      )
+      .isTrue()
+    assertThat(read(output, encrypted).map { it.getFieldRepetitionCount("bucket") })
+      .containsExactly(0, 1, 0)
+      .inOrder()
+    assertThrows(Exception::class.java) { read(output, conf) }
+    Unit
+  }
+
+  private fun source(configuration: Configuration): Path {
+    val source = path("source.pq")
+    val factory = SimpleGroupFactory(schema)
+    ExampleParquetWriter.builder(source)
+      .withConf(configuration)
+      .withType(schema)
+      .withExtraMetaData(mapOf("event_date" to "2026-01-01"))
+      .build()
+      .use {
+        val first = factory.newGroup().append("bucket", 22L).append("other", "a")
+        first.addGroup("nested").append("samples", 4).append("samples", 6)
+        it.write(first)
+        it.write(factory.newGroup().append("bucket", 11L).append("other", "b"))
+        it.write(factory.newGroup().append("bucket", 22L).append("other", "c"))
+      }
+    return source
+  }
+
+  private fun read(path: Path, configuration: Configuration): List<Group> =
+    ParquetReader.builder(GroupReadSupport(), path).withConf(configuration).build().use { reader ->
+      generateSequence { reader.read() }.toList()
+    }
+
+  private fun path(name: String): Path = Path(temp.root.toPath().resolve(name).toUri())
+}

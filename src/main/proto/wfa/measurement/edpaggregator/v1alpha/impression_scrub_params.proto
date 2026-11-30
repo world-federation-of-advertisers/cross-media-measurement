@@ -1,0 +1,52 @@
+// Copyright 2026 The Cross-Media Measurement Authors
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     https://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+syntax = "proto3";
+
+package wfa.measurement.edpaggregator.v1alpha;
+
+import "google/api/field_behavior.proto";
+import "google/api/resource.proto";
+
+option java_package = "org.wfanet.measurement.edpaggregator.v1alpha";
+option java_multiple_files = true;
+option java_outer_classname = "ImpressionScrubParamsProto";
+
+// Parameters for an EDPA impression scrub. DataPathParams identifies the exact
+// ID file.
+message ImpressionScrubParams {
+  // DataProvider whose retained impression data the worker may scrub.
+  string data_provider = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (google.api.resource_reference).type = "halo.wfanet.org/DataProvider"
+  ];
+
+  enum InputFormat {
+    INPUT_FORMAT_UNSPECIFIED = 0;
+    PLAINTEXT = 1;
+    EDP_KMS = 2;
+  }
+
+  // Encoding of the staged one-column CSV.
+  InputFormat input_format = 2 [(google.api.field_behavior) = REQUIRED];
+
+  oneof target {
+    // Top-level Parquet column containing reference buckets.
+    string reference_bucket_column = 3;
+
+    // Model line whose labeled RecordIO files contain the supplied VIDs.
+    string model_line = 4
+        [(google.api.resource_reference).type = "halo.wfanet.org/ModelLine"];
+  }
+}

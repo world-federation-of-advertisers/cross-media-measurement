@@ -1,0 +1,117 @@
+// Copyright 2026 The Cross-Media Measurement Authors
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     https://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+package org.wfanet.measurement.edpaggregator.impressionscrub
+
+import com.google.protobuf.Any
+import com.google.protobuf.Timestamp
+import org.wfanet.measurement.api.v2alpha.DataProviderKey
+import org.wfanet.measurement.api.v2alpha.ModelLineKey
+import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionScrubParams
+import org.wfanet.measurement.securecomputation.controlplane.v1alpha.CreateWorkItemRequest
+import org.wfanet.measurement.securecomputation.controlplane.v1alpha.WorkItem
+import org.wfanet.measurement.securecomputation.controlplane.v1alpha.WorkItemKt.WorkItemParamsKt.dataPathParams
+import org.wfanet.measurement.securecomputation.controlplane.v1alpha.WorkItemKt.workItemParams
+import org.wfanet.measurement.securecomputation.controlplane.v1alpha.createWorkItemRequest
+import org.wfanet.measurement.securecomputation.controlplane.v1alpha.workItem
+import org.wfanet.measurement.storage.SelectedStorageClient
+
+/** Exact version of a GCS object. */
+data class ScrubObjectVersion(val uri: String, val generation: Long) {
+  init {
+    val parsed = SelectedStorageClient.parseBlobUri(uri)
+    require(parsed.scheme == "gs" && parsed.bucket.isNotEmpty() && parsed.key.isNotEmpty()) {
+      "A GCS object URI is required"
+    }
+    require(generation > 0L) { "An exact object generation is required" }
+  }
+}
+
+sealed interface ImpressionScrubScope {
+  val dataProvider: String
+
+  data class ReferenceBuckets(override val dataProvider: String, val column: String) :
+    ImpressionScrubScope
+
+  data class Vids(override val dataProvider: String, val modelLine: String) : ImpressionScrubScope
+}
+
+data class ImpressionScrubRequest(
+  val scope: ImpressionScrubScope,
+  val idFile: ScrubObjectVersion,
+  val inputFormat: ImpressionScrubParams.InputFormat,
+)
+
+object ImpressionScrubWorkItems {
+  const val QUEUE = "impression-scrub-queue"
+
+  fun createRequest(
+    workItemId: String,
+    params: ImpressionScrubParams,
+    idFile: ScrubObjectVersion,
+    createTime: Timestamp,
+  ): CreateWorkItemRequest {
+    val payload =
+      Any.pack(
+        workItemParams {
+          appParams = Any.pack(params)
+          dataPathParams = dataPathParams {
+            dataPath = idFile.uri
+            generation = idFile.generation
+            this.createTime = createTime
+          }
+        }
+      )
+    val request = parse(payload)
+    return createWorkItemRequest {
+      this.workItemId = workItemId
+      workItem = workItem {
+        queue = QUEUE
+        serializationKey = "impression-scrub:" + request.scope.dataProvider
+        workItemParams = payload
+      }
+    }
+  }
+
+  fun parse(payload: Any): ImpressionScrubRequest {
+    val wrapper = payload.unpack(WorkItem.WorkItemParams::class.java)
+    val params = wrapper.appParams.unpack(ImpressionScrubParams::class.java)
+    require(DataProviderKey.fromName(params.dataProvider) != null) { "A DataProvider is required" }
+    require(
+      params.inputFormat == ImpressionScrubParams.InputFormat.PLAINTEXT ||
+        params.inputFormat == ImpressionScrubParams.InputFormat.EDP_KMS
+    ) {
+      "An ID file format is required"
+    }
+    val scope =
+      when (params.targetCase) {
+        ImpressionScrubParams.TargetCase.REFERENCE_BUCKET_COLUMN -> {
+          require(params.referenceBucketColumn.isNotBlank()) { "A Parquet column is required" }
+          ImpressionScrubScope.ReferenceBuckets(params.dataProvider, params.referenceBucketColumn)
+        }
+        ImpressionScrubParams.TargetCase.MODEL_LINE -> {
+          require(ModelLineKey.fromName(params.modelLine) != null) { "One ModelLine is required" }
+          ImpressionScrubScope.Vids(params.dataProvider, params.modelLine)
+        }
+        else -> throw IllegalArgumentException("A scrub target is required")
+      }
+    val file = wrapper.dataPathParams
+    require(wrapper.hasDataPathParams() && file.hasCreateTime()) { "A staged ID file is required" }
+    return ImpressionScrubRequest(
+      scope,
+      ScrubObjectVersion(file.dataPath, file.generation),
+      params.inputFormat,
+    )
+  }
+}
