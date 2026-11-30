@@ -36,6 +36,12 @@ if "logs" in args:
     print("schema migration rejected")
 else:
     resource = args[args.index("get") + 1]
+    if resource == "pod":
+        name = args[args.index("get") + 2]
+        pod = next(p for p in data["additional_pods"] if p["metadata"]["name"] == name)
+        pod["metadata"]["uid"] = data.get("verified_uid", pod["metadata"]["uid"])
+        print(json.dumps(pod))
+        sys.exit(0)
     if resource == "pods" and "--field-selector" in args:
         name = args[args.index("--field-selector") + 1].removeprefix("metadata.name=")
         items = [pod for pod in data.get("additional_pods", []) if pod["metadata"]["name"] == name]
@@ -214,7 +220,7 @@ class RolloutDiagnosticsTest(unittest.TestCase):
         self.assertTrue(json.loads((output / "errors.json").read_text()))
         self.assertEqual(len(commands), 1)
 
-    def test_main_collects_requested_standalone_pod_status_and_main_logs(self):
+    def standalone_pod_fixture(self):
         data = self.fixture()
         data["requested_pods"] = ["spanner-emulator"]
         data["additional_pods"] = [{
@@ -226,9 +232,13 @@ class RolloutDiagnosticsTest(unittest.TestCase):
             }]},
         }]
         data["events"].append({"involvedObject": {"uid": "emulator-1"}, "reason": "Stopped", "message": "emulator exited"})
-        result, output, commands, summary = self.invoke(data)
+        return data
+
+    def test_main_collects_requested_standalone_pod_status_and_main_logs(self):
+        result, output, commands, summary = self.invoke(self.standalone_pod_fixture())
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("exit=255", summary)
+        self.assertIn("UID `emulator-1`", summary)
         self.assertTrue((output / "spanner-emulator-emulator-1-emulator.log").exists())
         status = json.loads((output / "status.json").read_text())
         self.assertEqual([pod["name"] for pod in status["pods"]], ["edpa-pod", "spanner-emulator"])
@@ -237,6 +247,18 @@ class RolloutDiagnosticsTest(unittest.TestCase):
         named_reads = [command for command in commands if "--field-selector" in command]
         self.assertEqual(len(named_reads), 1)
         self.assertIn("metadata.name=spanner-emulator", named_reads[0])
+
+    def test_main_discards_logs_if_standalone_pod_was_replaced_during_collection(self):
+        data = self.standalone_pod_fixture()
+        data["verified_uid"] = "emulator-2"
+        result, output, _, _ = self.invoke(data)
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertFalse(list(output.glob("spanner-emulator-*.log")))
+        status = json.loads((output / "status.json").read_text())
+        self.assertIn("emulator-1", [pod["uid"] for pod in status["pods"]])
+        errors = json.loads((output / "errors.json").read_text())
+        self.assertEqual(len(errors), 1)
+        self.assertIn("from emulator-1 to emulator-2", errors[0]["error"])
 
     def test_main_deduplicates_requested_pod_already_found_by_deployment(self):
         data = self.fixture()

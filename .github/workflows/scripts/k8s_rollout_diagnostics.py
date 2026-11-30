@@ -36,13 +36,25 @@ def main():
     pod_uids = set()
     collected_logs = set()
 
-    def kubectl(arguments, log_file):
+    def kubectl(arguments, log_file, expected_uid=None):
         command = ["kubectl", "--namespace", args.namespace, "--request-timeout=10s"] + arguments
         try:
             result = subprocess.run(command, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=20)
             if result.returncode:
                 raise RuntimeError(result.stderr.strip()[:2000])
             if log_file is not None:
+                if expected_uid is not None:
+                    # The logs API addresses pods by name. A replacement can appear
+                    # between listing a pod and reading its logs.
+                    pod = kubectl(["get", "pod", arguments[1], "-o", "json"], None)
+                    if pod is None:
+                        return None
+                    live_uid = pod.get("metadata", {}).get("uid")
+                    if live_uid != expected_uid:
+                        raise RuntimeError(
+                            f"Discarded logs: pod {arguments[1]} changed UID "
+                            f"from {expected_uid} to {live_uid} during collection"
+                        )
                 log_file.write_text(result.stdout)
                 return None
             return json.loads(result.stdout)
@@ -113,9 +125,10 @@ def main():
             key = (pod["metadata"]["uid"], container["name"])
             if key not in collected_logs:
                 collected_logs.add(key)
-                kubectl(arguments, args.output_dir / (prefix + ".log"))
+                expected_uid = pod["metadata"]["uid"] if include_main_logs else None
+                kubectl(arguments, args.output_dir / (prefix + ".log"), expected_uid)
                 if container["restartCount"]:
-                    kubectl(arguments + ["--previous"], args.output_dir / (prefix + "-previous.log"))
+                    kubectl(arguments + ["--previous"], args.output_dir / (prefix + "-previous.log"), expected_uid)
 
     deployments = kubectl(["get", "deployments", "--selector", args.selector, "-o", "json"], None)
     for deployment in (deployments or {}).get("items", []):
@@ -171,7 +184,8 @@ def main():
             details = next(iter(state.values()), {})
             reason = details.get("reason", next(iter(state), "unknown"))
             summary.append(
-                f"- Pod `{pod['name']}`, {'init ' if container['init'] else ''}container "
+                f"- Pod `{pod['name']}` (UID `{pod['uid']}`), "
+                f"{'init ' if container['init'] else ''}container "
                 f"`{container['name']}`: {reason}; restarts={container['restartCount']}; "
                 f"exit={details.get('exitCode', 'n/a')}; "
                 f"previous exit={container['lastState'].get('terminated', {}).get('exitCode', 'n/a')}."
