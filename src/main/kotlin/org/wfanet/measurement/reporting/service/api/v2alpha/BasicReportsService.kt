@@ -594,6 +594,23 @@ class BasicReportsService(
           .asRuntimeException()
     }
 
+    // A retry must use the ModelLine already saved on the BasicReport, even if the current default
+    // has changed. Legacy rows without a saved ModelLine still use the current selection.
+    val savedModelLineName =
+      createdInternalBasicReport.effectiveModelLineName ?: effectiveModelLine.name
+    if (
+      savedModelLineName != effectiveModelLine.name &&
+        (!createdInternalBasicReport.modelLineSystemSpecified ||
+          request.basicReport.modelLine.isNotEmpty())
+    ) {
+      // The authorization above applies to the requested selection. Do not use a retry to resume
+      // creation with a different explicitly selected ModelLine (which could be a DEV line).
+      throw InvalidFieldValueException("request_id") { fieldPath ->
+          "$fieldPath was already used with a different ModelLine"
+        }
+        .asStatusRuntimeException(Status.Code.INVALID_ARGUMENT)
+    }
+
     val basicReportName =
       BasicReportKey(parentKey.measurementConsumerId, request.basicReportId).toName()
     val report: Report =
@@ -604,7 +621,7 @@ class BasicReportsService(
           campaignGroupResolution.campaignGroupKey,
           reportingSetMaps.nameByReportingSetComposite,
           reportingSetsMetricCalculationSpecDetailsMap,
-          effectiveModelLine.name,
+          savedModelLineName,
           effectiveReportStart,
         )
       } catch (e: ReportingSetNotFoundException) {

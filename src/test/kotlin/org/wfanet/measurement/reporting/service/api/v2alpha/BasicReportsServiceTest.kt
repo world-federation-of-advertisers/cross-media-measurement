@@ -3622,6 +3622,80 @@ class BasicReportsServiceTest {
   }
 
   @Test
+  fun `createBasicReport reuses the saved ModelLine when the default changes on retry`(): Unit =
+    runBlocking {
+      stubAvailableModelLines(listOf(PROD_MODEL_LINE))
+      val request =
+        createModelLineBasicReportRequest("").copy { requestId = UUID.randomUUID().toString() }
+      val reportRequests = mutableListOf<CreateReportRequest>()
+      wheneverBlocking { reportsServiceMock.createReport(any()) } doAnswer
+        { invocation ->
+          val createRequest: CreateReportRequest = invocation.getArgument(0)
+          reportRequests += createRequest
+          if (reportRequests.size == 1) {
+            throw Status.UNAVAILABLE.withDescription("Interrupted before Report creation")
+              .asRuntimeException()
+          }
+          createRequest.report.copy {
+            name =
+              ReportKey(
+                  MeasurementConsumerKey(CMMS_MEASUREMENT_CONSUMER_ID),
+                  createRequest.reportId,
+                )
+                .toName()
+          }
+        }
+
+      val exception =
+        assertFailsWith<StatusRuntimeException> {
+          withPrincipalAndScopes(PRINCIPAL, SCOPES) { service.createBasicReport(request) }
+        }
+      assertThat(exception).status().code().isEqualTo(Status.Code.INTERNAL)
+
+      val newDefault = modelLine {
+        name = "modelProviders/123/modelSuites/123/modelLines/new-prod"
+        type = ModelLine.Type.PROD
+      }
+      stubAvailableModelLines(listOf(newDefault, PROD_MODEL_LINE))
+      val response =
+        withPrincipalAndScopes(PRINCIPAL, SCOPES) { service.createBasicReport(request) }
+
+      assertThat(response.effectiveModelLine).isEqualTo(PROD_MODEL_LINE.name)
+      assertThat(reportRequests.map { it.report.modelLine })
+        .containsExactly(PROD_MODEL_LINE.name, PROD_MODEL_LINE.name)
+      assertThat(reportRequests[1].requestId).isEqualTo(reportRequests[0].requestId)
+    }
+
+  @Test
+  fun `createBasicReport cannot resume a saved DEV ModelLine through a PROD retry`(): Unit =
+    runBlocking {
+      stubAvailableModelLines(listOf(PROD_MODEL_LINE, DEV_MODEL_LINE))
+      val request =
+        createModelLineBasicReportRequest(DEV_MODEL_LINE.name).copy {
+          requestId = UUID.randomUUID().toString()
+        }
+      wheneverBlocking { reportsServiceMock.createReport(any()) } doAnswer
+        {
+          throw Status.UNAVAILABLE.asRuntimeException()
+        }
+      val initialException =
+        assertFailsWith<StatusRuntimeException> {
+          withPrincipalAndScopes(PRINCIPAL, SCOPES) { service.createBasicReport(request) }
+        }
+      assertThat(initialException).status().code().isEqualTo(Status.Code.INTERNAL)
+
+      val retry = request.copy { basicReport = basicReport.copy { clearModelLine() } }
+      val retryException =
+        assertFailsWith<StatusRuntimeException> {
+          withPrincipalAndScopes(PRINCIPAL, setOf(BasicReportsService.Permission.CREATE)) {
+            service.createBasicReport(retry)
+          }
+        }
+      assertThat(retryException).status().code().isEqualTo(Status.Code.INVALID_ARGUMENT)
+      verify(reportsServiceMock, times(1)).createReport(any())
+    }
+
+  @Test
   fun `createBasicReport uses explicitly requested DEV ModelLine`(): Unit = runBlocking {
     stubAvailableModelLines(listOf(PROD_MODEL_LINE, DEV_MODEL_LINE))
     val request = createModelLineBasicReportRequest(DEV_MODEL_LINE.name)
