@@ -328,6 +328,17 @@ After Terraform deploys and other cloud tests generate data, the workflow:
 Ensure `.github/env-configs/<env>/cmms.json` defines the required deployment
 values (`GCLOUD_PROJECT`, `TF_SERVICE_ACCOUNT`, `WORKLOAD_IDENTITY_PROVIDER`).
 
+### Validating Federated SQL Changes
+
+Fixture tests replace federated reads with synthetic rows. They verify BigQuery
+joins and output metadata, but do not validate Spanner query plans. When changing
+pushed-down Spanner SQL, also execute the complete rendered source `SELECT`
+inside the scheduled query's `MERGE ... USING` through the live dev connections.
+Keep parallel reads and Data Boost enabled, matching the deployed connections,
+and record the successful BigQuery job in the PR's validation details. Use the
+scheduled-query identity or another already-authorized connection user for this
+check. Running only the source `SELECT` does not replace the dashboard tables.
+
 ## Ongoing Operations
 
 ### Adding or Removing an EDP
