@@ -88,3 +88,35 @@ Pass the environment variable through Bazel's `--test_env` and run the
 The test submits through the CLI, waits for each WorkItem, checks both rewrite
 results, the EDPA catalog references, and archived generations. It verifies that the other model line and
 rank artifact retain their original generations.
+
+### Running the synthetic dev lane
+
+The dev stack provisions a Pub/Sub queue, a Confidential Space worker that scales
+to zero, and a dedicated versioned bucket and Cloud KMS key. Its only provider is
+`dataProviders/edpa-scrub-cloud-fixture`. The worker connects to the existing system
+API over mutual TLS. That server checks the worker's exact certificate and provider
+on every scrub call, then forwards nine scrub methods over its private connection
+to the internal catalog. The worker identity has no access to the shared impression
+or rank buckets. The fixture key uses the worker's Google Cloud service account;
+ordinary providers keep their existing EDP key authentication.
+
+Once per dev installation, an authorized dev operator runs
+`tools/edpa-impression-scrub-dev bootstrap-tls`. The public certificate is mounted
+by the deployment job. The private key is stored in Secret Manager and is
+available to the scrub TEE. Check the expiry before rolling out. If the key is
+rotated, deploy the matching public certificate and restart the worker together.
+
+With dev free, deploy the branch through **Update CMMS** for **dev** with **Apply**
+enabled. This publishes and signs the worker image and sets up the queue, the
+metadata services, and the worker in their deployment order. Avoid running a
+separate deployment while someone else is using the environment. After rollout,
+run `tools/edpa-impression-scrub-dev test` from the dev box with Google Cloud
+Application Default Credentials that can access the fixture bucket and test key,
+and a gcloud identity that can fetch the existing dev operator TLS secrets.
+
+The test generates fresh synthetic identifiers, writes two days of actual encrypted
+impression files and their archived generations, and registers them through the
+EDPA API. It submits a plaintext reference bucket request first, followed by a
+KMS encrypted VID request for one model line, then checks the resulting files,
+catalog references, and GCS generations. The test retains its synthetic objects
+for debugging; it never uses an existing EDP.

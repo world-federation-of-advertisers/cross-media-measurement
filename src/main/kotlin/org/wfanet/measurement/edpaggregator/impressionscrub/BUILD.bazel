@@ -140,6 +140,7 @@ kt_jvm_library(
         ":gcs_impression_scrub_versions",
         ":grpc_impression_scrub_publication_store",
         ":impression_scrub_app",
+        "//imports/java/com/google/crypto/tink/integration/gcpkms",
         "//src/main/kotlin/org/wfanet/measurement/api/v2alpha:resource_key",
         "//src/main/kotlin/org/wfanet/measurement/common/edpaggregator:edp_aggregator_config",
         "//src/main/kotlin/org/wfanet/measurement/edpaggregator:base_tee_app_runner",

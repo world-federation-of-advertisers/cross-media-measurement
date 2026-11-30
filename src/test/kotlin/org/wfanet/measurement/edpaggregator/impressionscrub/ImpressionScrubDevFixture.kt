@@ -1,0 +1,287 @@
+// Copyright 2026 The Cross-Media Measurement Authors
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     https://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+package org.wfanet.measurement.edpaggregator.impressionscrub
+
+import com.google.cloud.storage.Blob
+import com.google.cloud.storage.BlobId
+import com.google.cloud.storage.BlobInfo
+import com.google.cloud.storage.Storage
+import com.google.crypto.tink.integration.gcpkms.GcpKmsClient
+import com.google.protobuf.Timestamp
+import com.google.type.Date
+import com.google.type.Interval
+import java.io.File
+import java.time.Duration
+import java.time.LocalDate
+import java.time.ZoneOffset
+import java.util.Properties
+import java.util.UUID
+import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.flow.flowOf
+import org.apache.hadoop.conf.Configuration
+import org.apache.hadoop.fs.Path
+import org.apache.parquet.example.data.simple.SimpleGroupFactory
+import org.apache.parquet.hadoop.example.ExampleParquetWriter
+import org.apache.parquet.schema.MessageTypeParser
+import org.wfanet.measurement.common.crypto.SigningCerts
+import org.wfanet.measurement.common.grpc.buildMutualTlsChannel
+import org.wfanet.measurement.edpaggregator.EncryptedStorage
+import org.wfanet.measurement.edpaggregator.rawimpressions.EncryptedRecordIoStore
+import org.wfanet.measurement.edpaggregator.v1alpha.DataAvailabilitySyncLeaseServiceGrpcKt.DataAvailabilitySyncLeaseServiceCoroutineStub
+import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionMetadataServiceGrpcKt.ImpressionMetadataServiceCoroutineStub
+import org.wfanet.measurement.edpaggregator.v1alpha.RawImpressionUploadFileServiceGrpcKt.RawImpressionUploadFileServiceCoroutineStub
+import org.wfanet.measurement.edpaggregator.v1alpha.RawImpressionUploadServiceGrpcKt.RawImpressionUploadServiceCoroutineStub
+import org.wfanet.measurement.edpaggregator.v1alpha.acquireDataAvailabilitySyncLeaseRequest
+import org.wfanet.measurement.edpaggregator.v1alpha.blobDetails
+import org.wfanet.measurement.edpaggregator.v1alpha.createImpressionMetadataRequest
+import org.wfanet.measurement.edpaggregator.v1alpha.createRawImpressionUploadFileRequest
+import org.wfanet.measurement.edpaggregator.v1alpha.createRawImpressionUploadRequest
+import org.wfanet.measurement.edpaggregator.v1alpha.impressionMetadata
+import org.wfanet.measurement.edpaggregator.v1alpha.labeledImpression
+import org.wfanet.measurement.edpaggregator.v1alpha.markRawImpressionUploadRegistrationCompleteRequest
+import org.wfanet.measurement.edpaggregator.v1alpha.rawImpressionUpload
+import org.wfanet.measurement.edpaggregator.v1alpha.rawImpressionUploadFile
+import org.wfanet.measurement.edpaggregator.v1alpha.releaseDataAvailabilitySyncLeaseRequest
+import org.wfanet.measurement.gcloud.gcs.GcsStorageClient
+import org.wfanet.measurement.storage.ParquetEncryptionConfig
+import org.wfanet.measurement.storage.ParquetKmsClient
+
+/** Prepares a new run in the dedicated dev bucket and provider, using the real catalog API. */
+internal object ImpressionScrubDevFixture {
+  private const val BUCKET = "halo-cmm-dev-edpa-scrub-fixture"
+  private const val PROVIDER = "dataProviders/edpa-scrub-cloud-fixture"
+  private const val MODEL_LINE =
+    "modelProviders/scrub-fixture/modelSuites/scrub-fixture/modelLines/scrub-target"
+  private const val KEK =
+    "gcp-kms://projects/halo-cmm-dev/locations/global/keyRings/edpa-scrub-fixture/cryptoKeys/impressions"
+  private const val CATALOG = "system.edp-aggregator.dev.halo-cmm.org:8443"
+  private const val CONTROL_PLANE = "v1alpha.secure-computation.dev.halo-cmm.org:8443"
+
+  suspend fun seed(storage: Storage, fixture: Properties, directory: File) {
+    require(fixture.getProperty("metadata-target") == CATALOG)
+    require(fixture.getProperty("secure-computation-target") == CONTROL_PLANE)
+    val bucket = checkNotNull(storage.get(BUCKET))
+    check(bucket.labels["edpa-scrub-fixture"] == "true")
+    check(
+      bucket.versioningEnabled == true &&
+        bucket.softDeletePolicy?.retentionDuration == Duration.ZERO
+    )
+
+    fun file(key: String) = File(requireNotNull(fixture.getProperty(key)))
+    val channel =
+      buildMutualTlsChannel(
+        CATALOG,
+        SigningCerts.fromPemFiles(
+          file("cert-file"),
+          file("key-file"),
+          file("cert-collection-file"),
+        ),
+        fixture.getProperty("metadata-cert-host"),
+      )
+    val rawUploads =
+      RawImpressionUploadServiceCoroutineStub(channel).withDeadlineAfter(30, TimeUnit.SECONDS)
+    val rawFiles =
+      RawImpressionUploadFileServiceCoroutineStub(channel).withDeadlineAfter(30, TimeUnit.SECONDS)
+    val metadata =
+      ImpressionMetadataServiceCoroutineStub(channel).withDeadlineAfter(30, TimeUnit.SECONDS)
+    val leases =
+      DataAvailabilitySyncLeaseServiceCoroutineStub(channel).withDeadlineAfter(30, TimeUnit.SECONDS)
+    val runId = id()
+    val selectedVid = (UUID.fromString(runId).mostSignificantBits and Long.MAX_VALUE) / 2 + 1
+    val selectedBucket = "test-" + runId
+    fixture.setProperty("data-provider", PROVIDER)
+    fixture.setProperty("model-line", MODEL_LINE)
+    fixture.setProperty("reference-bucket-column", "reference_bucket")
+    fixture.setProperty("event-id-column", "event_id")
+    fixture.setProperty("reference-bucket", selectedBucket)
+    fixture.setProperty("vid", selectedVid.toString())
+    fixture.setProperty("input-kms-key", KEK)
+    fixture.setProperty("staging-prefix", uri("requests"))
+
+    val kms = GcpKmsClient().withDefaultCredentials()
+    val backing = GcsStorageClient(storage, BUCKET)
+    val dek = (object : EncryptedRecordIoStore(backing, kms) {}).generateDek(KEK)
+    val config =
+      Configuration().apply {
+        set("parquet.encryption.uniform.key", KEK)
+        setBoolean("parquet.encryption.plaintext.footer", true)
+      }
+    ParquetKmsClient.register(config, ParquetEncryptionConfig(kmsProvider = { kms }))
+    val schema =
+      MessageTypeParser.parseMessageType(
+        "message impressions { required binary event_id (STRING); optional binary reference_bucket (STRING); }"
+      )
+    val groups = SimpleGroupFactory(schema)
+    val parquet = File(directory, "synthetic.parquet")
+    ExampleParquetWriter.builder(Path(parquet.toURI()))
+      .withType(schema)
+      .withConf(config)
+      .build()
+      .use {
+        it.write(
+          groups
+            .newGroup()
+            .append("event_id", "erase-me")
+            .append("reference_bucket", selectedBucket)
+        )
+        it.write(
+          groups
+            .newGroup()
+            .append("event_id", "keep-me")
+            .append("reference_bucket", "different-bucket")
+        )
+      }
+    val parquetBytes = parquet.readBytes()
+    fun create(name: String, bytes: ByteArray, generation: Long? = null): Blob =
+      storage.create(
+        BlobInfo.newBuilder(BlobId.of(BUCKET, name)).build(),
+        bytes,
+        if (generation == null) Storage.BlobTargetOption.doesNotExist()
+        else Storage.BlobTargetOption.generationMatch(generation),
+      )
+
+    suspend fun recordIo(name: String): Blob {
+      val impressions =
+        flowOf(
+          labeledImpression { vid = selectedVid }.toByteString(),
+          labeledImpression { vid = selectedVid + 1 }.toByteString(),
+        )
+      EncryptedStorage.buildEncryptedMesosStorageClient(backing, kms, KEK, dek)
+        .writeBlob(name, impressions)
+      val live = checkNotNull(storage.get(BlobId.of(BUCKET, name)))
+      val bytes = storage.readAllBytes(live.blobId, Storage.BlobSourceOption.generationMatch())
+      return create(name, bytes, live.generation)
+    }
+
+    try {
+      for ((day, suffix) in listOf(1 to "first", 2 to "second")) {
+        val date = LocalDate.of(2026, 1, day)
+        val raw = "raw/$date/$runId.parquet"
+        val archived = create(raw, parquetBytes)
+        val published = create(raw, parquetBytes, archived.generation)
+        val doneName = "fixture-done/$date/$runId"
+        val done = create(doneName, "synthetic fixture".encodeToByteArray())
+        val upload =
+          rawUploads.createRawImpressionUpload(
+            createRawImpressionUploadRequest {
+              parent = PROVIDER
+              requestId = id()
+              rawImpressionUpload = rawImpressionUpload {
+                doneBlobUri = uri(doneName)
+                doneBlobGeneration = done.generation
+              }
+            }
+          )
+        val registration =
+          rawFiles.createRawImpressionUploadFile(
+            createRawImpressionUploadFileRequest {
+              parent = upload.name
+              requestId = id()
+              rawImpressionUploadFile = rawImpressionUploadFile {
+                blobUri = uri(raw)
+                blobGeneration = published.generation
+                sizeBytes = published.size
+                eventDate =
+                  Date.newBuilder()
+                    .setYear(date.year)
+                    .setMonth(date.monthValue)
+                    .setDay(date.dayOfMonth)
+                    .build()
+              }
+            }
+          )
+        rawUploads.markRawImpressionUploadRegistrationComplete(
+          markRawImpressionUploadRegistrationCompleteRequest {
+            name = upload.name
+            etag = upload.etag
+            requestId = id()
+          }
+        )
+        fixture.setProperty("raw-impressions-" + suffix, uri(raw))
+        fixture.setProperty("raw-registration-" + suffix, registration.name)
+
+        val payload = "labeled/model-line/scrub-target/$date/" + hashName()
+        val labeled = recordIo(payload)
+        val sidecar = "$payload.metadata.binpb"
+        val details = blobDetails {
+          blobUri = uri(payload)
+          modelLine = MODEL_LINE
+          encryptedDek = dek
+        }
+        val sidecarVersion = create(sidecar, details.toByteArray())
+        val lease =
+          leases.acquireDataAvailabilitySyncLease(
+            acquireDataAvailabilitySyncLeaseRequest {
+              name = "$PROVIDER/dataAvailabilitySyncLeases/" + id()
+              requestId = id()
+            }
+          )
+        try {
+          val entry =
+            metadata.createImpressionMetadata(
+              createImpressionMetadataRequest {
+                parent = PROVIDER
+                requestId = id()
+                dataAvailabilitySyncLease = lease.name
+                impressionMetadata = impressionMetadata {
+                  blobUri = uri(sidecar)
+                  blobTypeUrl =
+                    "type.googleapis.com/wfa.measurement.edpaggregator.v1alpha.BlobDetails"
+                  modelLine = MODEL_LINE
+                  eventGroupReferenceId = "synthetic-fixture"
+                  interval =
+                    Interval.newBuilder()
+                      .setStartTime(date.timestamp())
+                      .setEndTime(date.plusDays(1).timestamp())
+                      .build()
+                  metadataBlobGeneration = sidecarVersion.generation
+                  impressionsBlobGeneration = labeled.generation
+                }
+              }
+            )
+          fixture.setProperty("impression-metadata-" + suffix, entry.name)
+        } finally {
+          leases.releaseDataAvailabilitySyncLease(
+            releaseDataAvailabilitySyncLeaseRequest {
+              name = lease.name
+              etag = lease.etag
+              requestId = id()
+            }
+          )
+        }
+        fixture.setProperty("labeled-sidecar-" + suffix, uri(sidecar))
+      }
+      val other = "labeled/model-line/scrub-other/2026-01-01/" + hashName()
+      recordIo(other)
+      fixture.setProperty("other-model-impressions", uri(other))
+      val rank = "ranks/$runId"
+      val firstRank = create(rank, "synthetic rank".encodeToByteArray())
+      create(rank, "synthetic rank".encodeToByteArray(), firstRank.generation)
+      fixture.setProperty("vid-rank-object", uri(rank))
+      println("Prepared synthetic impression scrub fixture run $runId")
+    } finally {
+      channel.shutdownNow()
+    }
+  }
+
+  private fun id() = UUID.randomUUID().toString()
+
+  private fun hashName() = (id() + id()).replace("-", "")
+
+  private fun uri(name: String) = "gs://$BUCKET/$name"
+
+  private fun LocalDate.timestamp(): Timestamp =
+    Timestamp.newBuilder().setSeconds(atStartOfDay().toEpochSecond(ZoneOffset.UTC)).build()
+}
