@@ -31,6 +31,9 @@ setup and retain the last RPC failure and pipeline state. Each RPC has a
 
 ## Impression scrub acceptance test
 
+The worker needs the private Metadata Storage publication API and the scrub queue from the
+[EDPA deployment guide](../../../../../../../../docs/edpaggregator/deployment-guide.md).
+
 Run `ImpressionScrubCloudTest` only against an isolated test deployment with
 the attested impression scrub worker and queue enabled. The test deletes
 archived impression objects, so use a freshly seeded synthetic DataProvider
@@ -42,7 +45,8 @@ erase copies already retained.
 
 Seed and register two encrypted raw Parquet files for different dates, each
 with a matching reference bucket and at least one unrelated row. Publish two
-encrypted RecordIO impression files for different dates on one model line,
+encrypted RecordIO impression files for different dates on one model line
+using the VID Labeler key layout,
 with the same target VID and at least one unrelated impression in each.
 Create at least one archived generation of each of those four objects. Also
 seed one payload on a separate model line and one VID rank artifact. The
@@ -63,9 +67,9 @@ raw-registration-first=dataProviders/SYNTHETIC_EDP/rawImpressionUploads/UPLOAD_O
 raw-registration-second=dataProviders/SYNTHETIC_EDP/rawImpressionUploads/UPLOAD_TWO/files/FILE_TWO
 impression-metadata-first=dataProviders/SYNTHETIC_EDP/impressionMetadata/METADATA_ONE
 impression-metadata-second=dataProviders/SYNTHETIC_EDP/impressionMetadata/METADATA_TWO
-labeled-sidecar-first=gs://FIXTURE_BUCKET/labeled/date-one/file.metadata
-labeled-sidecar-second=gs://FIXTURE_BUCKET/labeled/date-two/file.metadata
-other-model-impressions=gs://FIXTURE_BUCKET/labeled/other/file.recordio
+labeled-sidecar-first=gs://FIXTURE_BUCKET/labeled/model-line/ML/2026-01-01/1111111111111111111111111111111111111111111111111111111111111111.metadata.binpb
+labeled-sidecar-second=gs://FIXTURE_BUCKET/labeled/model-line/ML/2026-01-02/2222222222222222222222222222222222222222222222222222222222222222.metadata.binpb
+other-model-impressions=gs://FIXTURE_BUCKET/labeled/model-line/OTHER_ML/2026-01-01/3333333333333333333333333333333333333333333333333333333333333333
 vid-rank-object=gs://FIXTURE_BUCKET/ranks/rank-index
 reference-bucket-column=reference_bucket
 reference-bucket=42
