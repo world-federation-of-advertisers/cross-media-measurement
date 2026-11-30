@@ -70,6 +70,17 @@ resource "google_storage_bucket" "impression_scrub_fixture" {
   soft_delete_policy {
     retention_duration_seconds = 0
   }
+
+  # Requests are only needed through retries. Leave impression and publication generations alone.
+  lifecycle_rule {
+    action {
+      type = "Delete"
+    }
+    condition {
+      age            = 14
+      matches_prefix = ["requests/"]
+    }
+  }
 }
 
 resource "google_kms_key_ring" "impression_scrub_fixture" {

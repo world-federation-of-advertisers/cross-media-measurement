@@ -107,10 +107,11 @@ available to the scrub TEE. Check the expiry before rolling out. If the key is
 rotated, deploy the matching public certificate and restart the worker together.
 
 With dev free, deploy the branch through **Update CMMS** for **dev** with **Apply**
-enabled. This publishes and signs the worker image and sets up the queue, the
-metadata services, and the worker in their deployment order. Avoid running a
-separate deployment while someone else is using the environment. After rollout,
-run `tools/edpa-impression-scrub-dev test` from the dev box with Google Cloud
+enabled and select **Run the synthetic EDPA scrub acceptance test in dev**.
+The workflow publishes and signs the worker image, sets up the queue and
+metadata services, and holds the dev deployment slot through the acceptance
+test. To rerun the test on an idle, already deployed dev environment, use
+`tools/edpa-impression-scrub-dev test` from the dev box with Google Cloud
 Application Default Credentials that can access the fixture bucket and test key,
 and a gcloud identity that can fetch the existing dev operator TLS secrets.
 

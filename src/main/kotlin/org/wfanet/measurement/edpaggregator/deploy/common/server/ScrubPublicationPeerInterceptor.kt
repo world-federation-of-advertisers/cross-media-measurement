@@ -41,18 +41,7 @@ class ScrubPublicationPeerInterceptor(private val providersByLeafDigest: Map<Str
     headers: Metadata,
     next: ServerCallHandler<ReqT, RespT>,
   ): ServerCall.Listener<ReqT> {
-    val leaf =
-      try {
-        call.attributes.get(Grpc.TRANSPORT_ATTR_SSL_SESSION)?.peerCertificates?.firstOrNull()
-          as? X509Certificate
-      } catch (_: SSLPeerUnverifiedException) {
-        null
-      }
-    val digest =
-      leaf?.let {
-        HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(it.encoded))
-      }
-    val providers = digest?.let(providersByLeafDigest::get)
+    val providers = peerDigest(call)?.let(providersByLeafDigest::get)
     if (providers.isNullOrEmpty()) {
       call.close(
         Status.PERMISSION_DENIED.withDescription("Unrecognized impression scrub worker"),
@@ -66,6 +55,39 @@ class ScrubPublicationPeerInterceptor(private val providersByLeafDigest: Map<Str
       headers,
       next,
     )
+  }
+
+  /** A worker leaf is a scrub-only identity, even though the TLS listener is shared. */
+  fun denyWorkerPeers(): ServerInterceptor =
+    object : ServerInterceptor {
+      override fun <ReqT : Any, RespT : Any> interceptCall(
+        call: ServerCall<ReqT, RespT>,
+        headers: Metadata,
+        next: ServerCallHandler<ReqT, RespT>,
+      ): ServerCall.Listener<ReqT> {
+        val digest = peerDigest(call)
+        if (digest != null && digest in providersByLeafDigest) {
+          call.close(
+            Status.PERMISSION_DENIED.withDescription("Scrub workers may use only the scrub relay"),
+            Metadata(),
+          )
+          return object : ServerCall.Listener<ReqT>() {}
+        }
+        return next.startCall(call, headers)
+      }
+    }
+
+  private fun peerDigest(call: ServerCall<*, *>): String? {
+    val leaf =
+      try {
+        call.attributes.get(Grpc.TRANSPORT_ATTR_SSL_SESSION)?.peerCertificates?.firstOrNull()
+          as? X509Certificate
+      } catch (_: SSLPeerUnverifiedException) {
+        null
+      }
+    return leaf?.let {
+      HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(it.encoded))
+    }
   }
 
   companion object {
