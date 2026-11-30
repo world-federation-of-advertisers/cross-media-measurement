@@ -18,6 +18,8 @@ package org.wfanet.measurement.integration.k8s
 
 import java.time.LocalDate
 
+internal const val EDP7_MANAGED_IMPRESSION_PATH = "vid-labeled-impressions/edp/edp7"
+
 /**
  * edp7's pipelined date(s): the date(s) whose edp7 impressions are produced by the deployed VID
  * Labeling pipeline rather than by pre-labeled test data. Single source of truth shared by

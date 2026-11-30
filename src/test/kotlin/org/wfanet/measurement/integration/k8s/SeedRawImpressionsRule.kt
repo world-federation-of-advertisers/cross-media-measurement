@@ -126,7 +126,7 @@ class SeedRawImpressionsRule(
     ManagedDoneBlobCleanup(
         storage,
         RAW_IMPRESSIONS_BUCKET,
-        LABELED_IMPRESSIONS_PREFIX,
+        EDP7_MANAGED_IMPRESSION_PATH,
         PIPELINED_DATES,
       )
       .delete()
@@ -333,8 +333,6 @@ class SeedRawImpressionsRule(
     private val KEK_URI_BY_PROJECT: Map<String, String> = Edp7StorageKek.BY_PROJECT
     private val EDP7_KEK_URI: String =
       env("EDP7_KEK_URI").ifEmpty { KEK_URI_BY_PROJECT[PROJECT_ID].orEmpty() }
-
-    private const val LABELED_IMPRESSIONS_PREFIX = "vid-labeled-impressions/edp/edp7"
 
     private val RAW_IMPRESSIONS_BUCKET: String = env("RAW_IMPRESSIONS_BUCKET")
     private val RAW_IMPRESSIONS_PREFIX: String =

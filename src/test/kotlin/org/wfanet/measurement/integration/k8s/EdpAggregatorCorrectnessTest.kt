@@ -86,6 +86,7 @@ import org.wfanet.measurement.edpaggregator.v1alpha.impressionMetadata
 import org.wfanet.measurement.integration.common.EventGroupConfig
 import org.wfanet.measurement.integration.common.ImpressionTestDataConfigs
 import org.wfanet.measurement.integration.testing.ImpressionMetadataAwaiter
+import org.wfanet.measurement.integration.testing.LegacyManagedFixtureCleanup
 import org.wfanet.measurement.integration.testing.RequisitionFetcherClient
 import org.wfanet.measurement.loadtest.dataprovider.EntityKey
 import org.wfanet.measurement.loadtest.dataprovider.LabeledEvent
@@ -404,11 +405,12 @@ class EdpAggregatorCorrectnessTest : AbstractEdpAggregatorCorrectnessTest(measur
         doneBlobGenerations[path] =
           (written as ConditionalOperationStorageClient.Blob).freshnessToken.toLong()
       }
-      awaitFixtureAvailability(modelLine, doneBlobGenerations, expectedBlobs)
+      awaitFixtureAvailability(modelLine, modelLineId, doneBlobGenerations, expectedBlobs)
     }
 
     private suspend fun awaitFixtureAvailability(
       modelLine: String,
+      modelLineId: String,
       doneBlobs: Map<String, Long>,
       expectedBlobs: Map<String, Long>,
     ) {
@@ -442,13 +444,26 @@ class EdpAggregatorCorrectnessTest : AbstractEdpAggregatorCorrectnessTest(measur
           }
       val channel = AwaitVidLabelingRule.buildEdpaChannel()
       try {
+        val metadataStub = ImpressionMetadataServiceCoroutineStub(channel)
         ImpressionMetadataAwaiter(
-            ImpressionMetadataServiceCoroutineStub(channel),
+            metadataStub,
             pollInterval = 5.seconds,
             timeout = DATA_AVAILABILITY_PUBLICATION_TIMEOUT,
             rpcTimeout = 30.seconds,
           )
           .awaitCompletion(expectedByParent)
+        val cleanup = LegacyManagedFixtureCleanup(metadataStub)
+        for (date in EDP7_PIPELINED_DATES) {
+          val suffix = "model-line/$modelLineId/$date"
+          // An older nightly published the managed day under the pre-labeled prefix. Both
+          // registrations are otherwise eligible for the same requisition and are counted twice.
+          cleanup.retireAliases(
+            pipelinedDataProvider,
+            modelLine,
+            legacyDirectory = "gs://$bucket/$EDP7_IMPRESSION_PATH/$suffix",
+            managedDirectory = "gs://$bucket/$EDP7_MANAGED_IMPRESSION_PATH/$suffix",
+          )
+        }
       } finally {
         channel.shutdown()
       }

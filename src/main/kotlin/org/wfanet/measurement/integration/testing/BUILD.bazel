@@ -45,3 +45,21 @@ kt_jvm_library(
         "@wfa_common_jvm//imports/kotlin/kotlinx/coroutines:core",
     ],
 )
+
+kt_jvm_library(
+    name = "gaussian_reach_and_frequency_bounds",
+    srcs = ["GaussianReachAndFrequencyBounds.kt"],
+    deps = ["//imports/java/com/google/privacy:differential_privacy"],
+)
+
+kt_jvm_library(
+    name = "legacy_managed_fixture_cleanup",
+    srcs = ["LegacyManagedFixtureCleanup.kt"],
+    deps = [
+        "//src/main/proto/wfa/measurement/edpaggregator/v1alpha:impression_metadata_kt_jvm_proto",
+        "//src/main/proto/wfa/measurement/edpaggregator/v1alpha:impression_metadata_service_kt_jvm_grpc_proto",
+        "//src/main/proto/wfa/measurement/edpaggregator/v1alpha:impression_metadata_service_kt_jvm_proto",
+        "@wfa_common_jvm//imports/java/io/grpc:api",
+        "@wfa_common_jvm//imports/kotlin/com/google/type:interval_kt_jvm_proto",
+    ],
+)
