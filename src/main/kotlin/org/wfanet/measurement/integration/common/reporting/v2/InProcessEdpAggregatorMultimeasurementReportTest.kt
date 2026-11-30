@@ -29,6 +29,7 @@ import org.wfanet.measurement.reporting.deploy.v2.common.service.Services
 import org.wfanet.measurement.reporting.v2alpha.BasicReport
 import org.wfanet.measurement.reporting.v2alpha.copy
 import org.wfanet.measurement.reporting.v2alpha.getBasicReportRequest
+import org.wfanet.measurement.reporting.v2alpha.reportingImpressionQualificationFilter
 import org.wfanet.measurement.system.v1alpha.ComputationLogEntriesGrpcKt.ComputationLogEntriesCoroutineStub
 
 /**
@@ -108,7 +109,8 @@ abstract class InProcessEdpAggregatorMultimeasurementReportTest(
     runBlocking {
       val eventGroups = getMultiEdpEventGroups()
       check(eventGroups.size > 1)
-      // The passthrough filter (DISPLAY and VIDEO) plus a narrower one (DISPLAY only).
+      // The custom passthrough filter (DISPLAY and VIDEO) plus the configured AMI filter (DISPLAY,
+      // VIDEO and OTHER). A report may have at most one custom filter.
       val createBasicReportRequest =
         buildCreateBasicReportRequest(
             eventGroups,
@@ -121,7 +123,11 @@ abstract class InProcessEdpAggregatorMultimeasurementReportTest(
           )
           .copy {
             basicReport =
-              basicReport.copy { impressionQualificationFilters += IMPRESSION_QUALIFICATION_FILTER }
+              basicReport.copy {
+                impressionQualificationFilters += reportingImpressionQualificationFilter {
+                  impressionQualificationFilter = AMI_IMPRESSION_QUALIFICATION_FILTER
+                }
+              }
           }
       val measurementCountBefore: Int = listMeasurements().size
       val createdBasicReport =
@@ -150,15 +156,24 @@ abstract class InProcessEdpAggregatorMultimeasurementReportTest(
           .withCallCredentials(credentials)
           .getBasicReport(getBasicReportRequest { name = createdBasicReport.name })
       assertThat(completedBasicReport.state).isEqualTo(BasicReport.State.SUCCEEDED)
-      val resultsByFilterSpecCount =
-        completedBasicReport.resultGroupsList.single().resultsList.groupBy {
-          it.metadata.filter.custom.filterSpecCount
+      val (customResults, namedResults) =
+        completedBasicReport.resultGroupsList.single().resultsList.partition {
+          it.metadata.filter.hasCustom()
         }
-      val passthrough = resultsByFilterSpecCount.getValue(2).single().metricSet.reportingUnit
-      val narrower = resultsByFilterSpecCount.getValue(1).single().metricSet.reportingUnit
+      val passthrough = customResults.single().metricSet.reportingUnit
+      val ami = namedResults.single()
+      assertThat(ami.metadata.filter.impressionQualificationFilter)
+        .isEqualTo(AMI_IMPRESSION_QUALIFICATION_FILTER)
       assertThat(passthrough.cumulative.reach).isEqualTo(EXPECTED_CROSS_PUBLISHER_REACH)
       assertThat(passthrough.cumulative.impressions).isEqualTo(EXPECTED_CROSS_PUBLISHER_IMPRESSIONS)
-      assertThat(narrower.cumulative.reach).isAtMost(passthrough.cumulative.reach)
-      assertThat(narrower.cumulative.impressions).isAtMost(passthrough.cumulative.impressions)
+      // AMI admits every media type the passthrough filter does, and OTHER.
+      assertThat(ami.metricSet.reportingUnit.cumulative.reach)
+        .isAtLeast(passthrough.cumulative.reach)
+      assertThat(ami.metricSet.reportingUnit.cumulative.impressions)
+        .isAtLeast(passthrough.cumulative.impressions)
     }
+
+  companion object {
+    private const val AMI_IMPRESSION_QUALIFICATION_FILTER = "impressionQualificationFilters/ami"
+  }
 }
