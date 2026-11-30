@@ -1,0 +1,275 @@
+// Copyright 2026 The Cross-Media Measurement Authors
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     https://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+package org.wfanet.measurement.edpaggregator.impressionscrub
+
+import io.grpc.Status
+import io.grpc.StatusException
+import java.nio.ByteBuffer
+import java.security.MessageDigest
+import java.util.UUID
+import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.withContext
+import org.wfanet.measurement.internal.edpaggregator.ImpressionScrubOperation
+import org.wfanet.measurement.internal.edpaggregator.ImpressionScrubPublication as PublicationProto
+import org.wfanet.measurement.internal.edpaggregator.ImpressionScrubPublicationServiceGrpcKt.ImpressionScrubPublicationServiceCoroutineStub
+import org.wfanet.measurement.internal.edpaggregator.RawImpressionUploadServiceGrpcKt.RawImpressionUploadServiceCoroutineStub
+import org.wfanet.measurement.internal.edpaggregator.VidLabelingEvictionFenceState.VID_LABELING_EVICTION_FENCE_STATE_DRAINING as DRAINING
+import org.wfanet.measurement.internal.edpaggregator.VidLabelingEvictionFenceState.VID_LABELING_EVICTION_FENCE_STATE_EVICTING as FENCED
+import org.wfanet.measurement.internal.edpaggregator.acquireRawImpressionUploadEvictionFenceRequest
+import org.wfanet.measurement.internal.edpaggregator.advanceRawImpressionUploadEvictionFenceRequest
+import org.wfanet.measurement.internal.edpaggregator.commitImpressionScrubPublicationRequest
+import org.wfanet.measurement.internal.edpaggregator.lookupPendingImpressionScrubPublicationRequest
+import org.wfanet.measurement.internal.edpaggregator.prepareImpressionScrubPublicationRequest
+import org.wfanet.measurement.internal.edpaggregator.releaseRawImpressionUploadEvictionFenceRequest
+
+/** Binds the worker to the private EDPA metadata journal and the common DataProvider fence. */
+class GrpcImpressionScrubPublicationStore(
+  private val publications: ImpressionScrubPublicationServiceCoroutineStub,
+  private val uploads: RawImpressionUploadServiceCoroutineStub,
+  private val inventoryFor: (ImpressionScrubScope) -> Inventory,
+) : ImpressionScrubPublicationStore {
+  interface Inventory {
+    val eventIdColumns: Set<String>
+
+    fun admitsPublication(original: ScrubObjectVersion, staged: ScrubObjectVersion): Boolean
+
+    suspend fun plannedFiles(): List<PlannedFile>
+
+    suspend fun retiredOnlyFiles(): List<ImpressionScrubPublicationStore.RetiredOnlyFile>
+
+    suspend fun exactSizeBytes(published: ScrubObjectVersion): Long
+  }
+
+  data class PlannedFile(
+    val live: ScrubObjectVersion,
+    val pinned: Set<Long>,
+    val publicationTarget: Target,
+  )
+
+  sealed interface Target {
+    data object Raw : Target
+
+    data class Labeled(val modelLine: String, val sidecars: List<ScrubObjectVersion>) : Target
+  }
+
+  override suspend fun withFencedScope(
+    request: ImpressionScrubRequest,
+    block: suspend (ImpressionScrubPublicationStore.Scope) -> Unit,
+  ) {
+    val inventory = inventoryFor(request.scope)
+    val provider = request.scope.dataProvider.substringAfterLast('/')
+    // The immutable input generation is stable across WorkItem attempts. Include the fully
+    // qualified scope so that a different scrub cannot resume someone else's preparations.
+    val operationId = request.operationId()
+    val key =
+      ImpressionScrubOperation.newBuilder()
+        .setDataProviderResourceId(provider)
+        .setOperationId(operationId)
+        .build()
+    val fence =
+      uploads
+        .withDeadlineAfter(RPC_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+        .acquireRawImpressionUploadEvictionFence(
+          acquireRawImpressionUploadEvictionFenceRequest {
+            dataProviderResourceId = provider
+            evictionOperationId = operationId
+            requestId = UUID.randomUUID().toString()
+            state = DRAINING
+          }
+        )
+    var etag = fence.etag
+    var earlierFailure: Throwable? = null
+    try {
+      if (fence.state != FENCED) {
+        etag = awaitDrained(provider, operationId, etag)
+      }
+      block(Session(key, request.scope, inventory))
+    } catch (failure: Throwable) {
+      earlierFailure = failure
+      throw failure
+    } finally {
+      withContext(NonCancellable) {
+        try {
+          val guardedEtag = etag
+          uploads
+            .withDeadlineAfter(RPC_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+            .releaseRawImpressionUploadEvictionFence(
+              releaseRawImpressionUploadEvictionFenceRequest {
+                dataProviderResourceId = provider
+                evictionOperationId = operationId
+                requestId = UUID.randomUUID().toString()
+                this.etag = guardedEtag
+              }
+            )
+        } catch (failure: Exception) {
+          // The metadata API refuses release while a prepared publication needs reconciliation.
+          val earlier = earlierFailure
+          if (earlier == null) throw failure
+          earlier.addSuppressed(failure)
+        }
+      }
+    }
+  }
+
+  private suspend fun awaitDrained(provider: String, operation: String, etag: String): String {
+    repeat(DRAIN_CHECKS) { index ->
+      try {
+        return uploads
+          .withDeadlineAfter(RPC_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+          .advanceRawImpressionUploadEvictionFence(
+            advanceRawImpressionUploadEvictionFenceRequest {
+              dataProviderResourceId = provider
+              evictionOperationId = operation
+              requestId = UUID.randomUUID().toString()
+              this.etag = etag
+              state = FENCED
+            }
+          )
+          .etag
+      } catch (e: StatusException) {
+        if (e.status.code != Status.Code.FAILED_PRECONDITION || index == DRAIN_CHECKS - 1) throw e
+      }
+      delay(1000L)
+    }
+    error("Couldn't drain the impression scrub scope")
+  }
+
+  private inner class Session(
+    val key: ImpressionScrubOperation,
+    val scope: ImpressionScrubScope,
+    val inventory: Inventory,
+  ) : ImpressionScrubPublicationStore.Scope {
+    override val eventIdColumns: Set<String> = inventory.eventIdColumns
+    private var planned = emptyMap<ScrubObjectVersion, PlannedFile>()
+    private var pending: PublicationProto? = null
+
+    override fun activeFiles() = flow {
+      val files = inventory.plannedFiles()
+      planned = files.associateBy { it.live }
+      require(planned.size == files.size) { "Duplicate impression registration in scrub scope" }
+      for (file in files) emit(file.live)
+    }
+
+    override fun pendingPublications() = flow {
+      val response =
+        publications
+          .withDeadlineAfter(RPC_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+          .lookupPendingImpressionScrubPublication(
+            lookupPendingImpressionScrubPublicationRequest { operation = key }
+          )
+      if (response.hasPublication()) {
+        val proto = response.publication
+        val publication =
+          ImpressionScrubPublicationStore.Publication(
+            proto.original.toVersion(),
+            proto.staged.toVersion(),
+          )
+        check(inventory.admitsPublication(publication.original, publication.staged))
+        when (scope) {
+          is ImpressionScrubScope.ReferenceBuckets -> check(proto.hasRaw())
+          is ImpressionScrubScope.Vids ->
+            check(proto.hasLabeled() && proto.labeled.modelLine == scope.modelLine)
+        }
+        pending = proto
+        emit(publication)
+      }
+    }
+
+    override suspend fun prepare(publication: ImpressionScrubPublicationStore.Publication) {
+      check(
+        pending == null && inventory.admitsPublication(publication.original, publication.staged)
+      )
+      val target = checkNotNull(planned[publication.original]?.publicationTarget)
+      val builder =
+        PublicationProto.newBuilder()
+          .setOriginal(publication.original.toProto())
+          .setStaged(publication.staged.toProto())
+      when (target) {
+        Target.Raw -> builder.setRaw(PublicationProto.Raw.getDefaultInstance())
+        is Target.Labeled ->
+          builder.setLabeled(
+            PublicationProto.Labeled.newBuilder()
+              .setModelLine(target.modelLine)
+              .addAllSidecars(target.sidecars.map { it.toProto() })
+          )
+      }
+      val proto = builder.build()
+      publications
+        .withDeadlineAfter(RPC_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+        .prepareImpressionScrubPublication(
+          prepareImpressionScrubPublicationRequest {
+            operation = key
+            this.publication = proto
+          }
+        )
+      pending = proto
+    }
+
+    override suspend fun commit(
+      publication: ImpressionScrubPublicationStore.Publication,
+      published: ScrubObjectVersion,
+    ) {
+      val proto = checkNotNull(pending)
+      check(
+        proto.original.toVersion() == publication.original &&
+          proto.staged.toVersion() == publication.staged &&
+          published.uri == publication.original.uri
+      )
+      val size = inventory.exactSizeBytes(published)
+      publications
+        .withDeadlineAfter(RPC_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+        .commitImpressionScrubPublication(
+          commitImpressionScrubPublicationRequest {
+            operation = key
+            this.publication = proto
+            publishedGeneration = published.generation
+            publishedSizeBytes = size
+          }
+        )
+      pending = null
+    }
+
+    override fun retainedFiles() = flow {
+      for (file in inventory.plannedFiles()) {
+        emit(ImpressionScrubPublicationStore.RetainedFile(file.live, file.pinned))
+      }
+    }
+
+    override fun retiredOnlyFiles() = flow { for (file in inventory.retiredOnlyFiles()) emit(file) }
+  }
+
+  private fun ImpressionScrubRequest.operationId(): String {
+    val material = listOf(scope, idFile, inputFormat).joinToString("\u0000").encodeToByteArray()
+    val digest = MessageDigest.getInstance("SHA-256").digest(material)
+    // Format the deterministic identifier as a UUID4 for the common fence API.
+    digest[6] = ((digest[6].toInt() and 0x0f) or 0x40).toByte()
+    digest[8] = ((digest[8].toInt() and 0x3f) or 0x80).toByte()
+    val uuid = ByteBuffer.wrap(digest)
+    return UUID(uuid.long, uuid.long).toString()
+  }
+
+  private fun PublicationProto.ObjectVersion.toVersion() = ScrubObjectVersion(uri, generation)
+
+  private fun ScrubObjectVersion.toProto(): PublicationProto.ObjectVersion =
+    PublicationProto.ObjectVersion.newBuilder().setUri(uri).setGeneration(generation).build()
+
+  companion object {
+    private const val DRAIN_CHECKS = 90
+    private const val RPC_TIMEOUT_SECONDS = 30L
+  }
+}
