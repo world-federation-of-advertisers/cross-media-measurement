@@ -53,6 +53,9 @@ jobs:
         with:
           buildbuddy-api-key: ${{ secrets.BUILDBUDDY_API_KEY }}
 
+      - name: Check lockfile
+        run: bazel mod deps
+
       - name: Build
         run: >
           tools/bazel-with-results bazel build --worker_quit_after_build
@@ -101,6 +104,7 @@ jobs:
           path: ci-test-groups
 
       - name: Run assigned tests
+        id: run-tests
         env:
           TEST_GROUP: ${{ matrix.group }}
         run: |
@@ -109,11 +113,11 @@ jobs:
           if [[ -s "$targets" ]]; then
             tools/bazel-with-results bazel test --target_pattern_file="$targets" \
               --cache_test_results="$CACHE_TEST_RESULTS" \
-              --test_output=errors --test_summary=short
+              --test_output=errors
           fi
 
       - name: Upload test results
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && (steps.run-tests.outcome == 'success' || steps.run-tests.outcome == 'failure') }}
         continue-on-error: true
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
@@ -156,7 +160,7 @@ jobs:
           tools/bazel-with-results bazel test
           //src/test/kotlin/org/wfanet/measurement/integration/k8s:EmptyClusterCorrectnessTest
           --cache_test_results="$CACHE_TEST_RESULTS"
-          --test_output=streamed --test_summary=short
+          --test_output=streamed
 
       - name: Delete Kubernetes Resources
         continue-on-error: true
@@ -170,7 +174,7 @@ jobs:
           tools/bazel-with-results bazel test
           //src/test/kotlin/org/wfanet/panelmatch/integration/k8s:EmptyClusterPanelMatchCorrectnessTest
           --cache_test_results="$CACHE_TEST_RESULTS"
-          --test_output=streamed --test_summary=short
+          --test_output=streamed
 
       - name: Collect rollout diagnostics
         if: failure() && (steps.run-correctness-test.outcome == 'failure' || steps.run-panelmatch-correctness-test.outcome == 'failure')
@@ -198,7 +202,7 @@ jobs:
           path: ${{ env.CLUSTER_LOGS_PATH }}
 
       - name: Upload test results
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && (steps.run-correctness-test.outcome == 'success' || steps.run-correctness-test.outcome == 'failure') }}
         continue-on-error: true
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:

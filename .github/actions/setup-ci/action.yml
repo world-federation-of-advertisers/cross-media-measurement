@@ -116,7 +116,3 @@ runs:
     - name: Set TCP keepalive
       shell: bash
       run: sudo sysctl -w net.ipv4.tcp_keepalive_time=60
-
-    - name: Check lockfile
-      shell: bash
-      run: bazel mod deps
