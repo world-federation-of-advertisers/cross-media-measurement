@@ -28,3 +28,58 @@ Read-only polling retries temporary `INTERNAL`, `UNAVAILABLE`,
 `DEADLINE_EXCEEDED`, and `ABORTED` responses. Five consecutive failed polls stop
 setup and retain the last RPC failure and pipeline state. Each RPC has a
 30-second deadline; the overall pipeline wait remains limited to 60 minutes.
+
+## Impression scrub acceptance test
+
+Run `ImpressionScrubCloudTest` only against an isolated test deployment with
+the attested impression scrub worker and queue enabled. The test deletes
+archived impression objects, so use a freshly seeded synthetic DataProvider
+whose entire impression scope is disposable. The test requires all its buckets
+to have the label `edpa-scrub-fixture=true`. Use versioning for the impression
+objects and disable soft delete in the fixture so the test can verify
+permanent purge immediately.
+
+Seed and register two encrypted raw Parquet files for different dates, each
+with a matching reference bucket and at least one unrelated row. Publish two
+encrypted RecordIO impression files for different dates on one model line,
+with the same target VID and at least one unrelated impression in each.
+Create at least one archived generation of each of those four objects. Also
+seed one payload on a separate model line and one VID rank artifact. The
+test reads binary `BlobDetails` files for the labeled inputs. The fixture
+DataProvider must only contain synthetic impressions.
+
+Set `IMPRESSION_SCRUB_CLOUD_FIXTURE` to an absolute path to a Java properties
+file, and give the test process Application Default Credentials for the
+isolated fixture's buckets and synthetic KMS key:
+
+```properties
+data-provider=dataProviders/SYNTHETIC_EDP
+model-line=modelProviders/MP/modelSuites/MS/modelLines/ML
+staging-prefix=gs://FIXTURE_STAGING_BUCKET/scrub-requests
+raw-impressions-first=gs://FIXTURE_BUCKET/raw/date-one/file.parquet
+raw-impressions-second=gs://FIXTURE_BUCKET/raw/date-two/file.parquet
+raw-registration-first=dataProviders/SYNTHETIC_EDP/rawImpressionUploads/UPLOAD_ONE/files/FILE_ONE
+raw-registration-second=dataProviders/SYNTHETIC_EDP/rawImpressionUploads/UPLOAD_TWO/files/FILE_TWO
+impression-metadata-first=dataProviders/SYNTHETIC_EDP/impressionMetadata/METADATA_ONE
+impression-metadata-second=dataProviders/SYNTHETIC_EDP/impressionMetadata/METADATA_TWO
+labeled-sidecar-first=gs://FIXTURE_BUCKET/labeled/date-one/file.metadata
+labeled-sidecar-second=gs://FIXTURE_BUCKET/labeled/date-two/file.metadata
+other-model-impressions=gs://FIXTURE_BUCKET/labeled/other/file.recordio
+vid-rank-object=gs://FIXTURE_BUCKET/ranks/rank-index
+reference-bucket-column=reference_bucket
+reference-bucket=42
+event-id-column=event_id
+vid=19
+input-kms-key=gcp-kms://projects/PROJECT/locations/LOCATION/keyRings/RING/cryptoKeys/KEY
+secure-computation-target=SECURE_COMPUTATION_TEST_API_TARGET
+metadata-target=EDPA_METADATA_TEST_API_TARGET
+cert-file=/path/to/client.pem
+key-file=/path/to/client.key
+cert-collection-file=/path/to/roots.pem
+```
+
+Pass the environment variable through Bazel's `--test_env` and run the
+`//src/test/kotlin/org/wfanet/measurement/edpaggregator/impressionscrub:ImpressionScrubCloudTest` target explicitly.
+The test submits through the CLI, waits for each WorkItem, checks both rewrite
+results, the EDPA catalog references, and archived generations. It verifies that the other model line and
+rank artifact retain their original generations.
