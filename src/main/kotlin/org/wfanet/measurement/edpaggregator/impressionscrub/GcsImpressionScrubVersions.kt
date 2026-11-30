@@ -17,9 +17,11 @@ package org.wfanet.measurement.edpaggregator.impressionscrub
 import com.google.cloud.storage.Blob
 import com.google.cloud.storage.BlobId
 import com.google.cloud.storage.Storage
+import com.google.cloud.storage.StorageException
 import java.nio.ByteBuffer
 import java.security.MessageDigest
 import java.time.Clock
+import java.time.Duration
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
@@ -36,6 +38,8 @@ import org.wfanet.measurement.storage.SelectedStorageClient
 class GcsImpressionScrubVersions(
   private val storage: Storage,
   private val clock: Clock = Clock.systemUTC(),
+  // Only admit buckets independently verified to have no recoverable soft-deleted objects.
+  private val verifiedNoSoftDeletedCopies: Set<String> = emptySet(),
 ) {
 
   /**
@@ -118,14 +122,12 @@ class GcsImpressionScrubVersions(
       }
       checkLiveGeneration(active)
       val recoverable = mutableSetOf<Long>()
-      for (mode in
-        listOf(Storage.BlobListOption.versions(true), Storage.BlobListOption.softDeleted(true))) {
-        for (candidate in listExact(target, mode)) {
-          ensureActive()
-          val generation = requireNotNull(candidate.generation)
-          if (generation != active.generation) recoverable.add(generation)
-        }
+      for (candidate in listExact(target, Storage.BlobListOption.versions(true))) {
+        ensureActive()
+        val generation = requireNotNull(candidate.generation)
+        if (generation != active.generation) recoverable.add(generation)
       }
+      recoverable.addAll(readSoftDeletedGenerations(target))
       checkLiveGeneration(active)
       recoverable.size.toLong()
     }
@@ -144,6 +146,23 @@ class GcsImpressionScrubVersions(
         }
       }
       digest.digest()
+    }
+
+  private fun readSoftDeletedGenerations(id: BlobId): Set<Long> =
+    try {
+      listExact(id, Storage.BlobListOption.softDeleted(true))
+        .map { requireNotNull(it.generation) }
+        .toSet()
+    } catch (e: StorageException) {
+      // GCS returns 400 if there is no soft delete policy. Disabling a formerly active
+      // policy does not immediately erase objects already in soft delete.
+      if (
+        e.code != 400 ||
+          id.bucket !in verifiedNoSoftDeletedCopies ||
+          storage.get(id.bucket)?.softDeletePolicy?.retentionDuration != Duration.ZERO
+      )
+        throw e
+      emptySet()
     }
 
   private fun Blob.isHeld(): Boolean {
