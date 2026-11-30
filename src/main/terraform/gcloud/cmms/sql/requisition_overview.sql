@@ -79,7 +79,7 @@ LEFT JOIN (
   SELECT * FROM EXTERNAL_QUERY(
     'projects/${project_id}/locations/${region}/connections/reporting-conn',
     '''SELECT
-      br.BasicReportId,
+      mc.CmmsMeasurementConsumerId,
       CAST(br.State AS INT64) AS State,
       br.ExternalReportId,
       CAST(JSON_VALUE(TO_JSON(br.BasicReportDetails), '$.reportingInterval.reportStart.year') AS STRING) AS ReportStartYear,
@@ -96,9 +96,12 @@ LEFT JOIN (
       (SELECT STRING_AGG(JSON_VALUE(rgs, '$.metricFrequency'), ',') FROM UNNEST(JSON_QUERY_ARRAY(
         TO_JSON_STRING(TO_JSON(br.BasicReportDetails).resultGroupSpecs)
       )) AS rgs) AS ResultGroupMetricFrequencies
-    FROM BasicReports br''')
+    FROM BasicReports br
+    JOIN MeasurementConsumers mc
+      ON br.MeasurementConsumerId = mc.MeasurementConsumerId''')
 ) br
-  ON REGEXP_EXTRACT(r.Report, r'reports/([^/]+)$') = br.ExternalReportId
+  ON r.CmmsMeasurementConsumer = br.CmmsMeasurementConsumerId
+  AND REGEXP_EXTRACT(r.Report, r'reports/([^/]+)$') = br.ExternalReportId
 
 ) S
 ON FALSE
