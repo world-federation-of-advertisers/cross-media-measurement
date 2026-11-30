@@ -108,6 +108,11 @@ class ImpressionScrubCloudTest {
       val labeled =
         sidecars.map { sidecar ->
           val details = BlobDetails.parseFrom(storage.readAllBytes(sidecar))
+          require(
+            sidecar.name.substringAfterLast('/').matches(Regex("[0-9a-f]{64}\\.metadata\\.binpb"))
+          ) {
+            "Use standard VID Labeler file names for cloud fixture sidecars"
+          }
           require(details.modelLine == modelLine)
           val payload = blobId(details.blobUri)
           requireFixtureBucket(payload.bucket)
@@ -125,6 +130,11 @@ class ImpressionScrubCloudTest {
           .isGreaterThan(1)
       }
       val originalSidecars = sidecars.associateWith { storage.readAllBytes(it) }
+      val untouchedVersions =
+        untouchedObjects.associateWith {
+          versions(storage, it, Storage.BlobListOption.versions(true))
+        }
+
       AeadConfig.register()
       val kms = GcpKmsClient().withDefaultCredentials()
       val rawConfig =
@@ -199,6 +209,9 @@ class ImpressionScrubCloudTest {
           "--staging-prefix=" + stagingPrefix,
         ) + listOfNotNull(host?.let { "--secure-computation-public-api-cert-host=" + it })
       try {
+        // Validate the synthetic fixture's own registrations before dispatching destructive work.
+        checkRawCatalog()
+        checkLabeledCatalog()
         val quoted = "\"" + selectedBucket.replace("\"", "\"\"") + "\""
         val rawCsv = temp.newFile().apply { writeText("reference_bucket\n" + quoted + "\n") }
         val rawWork = submit(options, rawCsv, "--reference-bucket-column=" + column, "plaintext")
@@ -235,6 +248,10 @@ class ImpressionScrubCloudTest {
             }
           assertThat(labeledRecords(storage, kms, id, details)).isEqualTo(expected)
           assertOnlyLive(storage, id, generations.getValue(id))
+        }
+        for (id in untouchedObjects) {
+          assertThat(versions(storage, id, Storage.BlobListOption.versions(true)))
+            .isEqualTo(untouchedVersions.getValue(id))
         }
         for (id in untouchedObjects + sidecars) {
           assertThat(live(storage, id).generation).isEqualTo(generations.getValue(id))
