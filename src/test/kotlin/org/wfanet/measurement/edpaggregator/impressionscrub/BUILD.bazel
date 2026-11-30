@@ -128,6 +128,39 @@ spanner_emulator_test(
 )
 
 kt_jvm_test(
+    name = "GcsImpressionScrubVersionsTest",
+    srcs = ["GcsImpressionScrubVersionsTest.kt"],
+    test_class = "org.wfanet.measurement.edpaggregator.impressionscrub.GcsImpressionScrubVersionsTest",
+    deps = [
+        "//src/main/kotlin/org/wfanet/measurement/edpaggregator/impressionscrub:gcs_impression_scrub_versions",
+        "//src/main/kotlin/org/wfanet/measurement/edpaggregator/impressionscrub:impression_scrub_app",
+        "@wfa_common_jvm//imports/java/com/google/api/gax",
+        "@wfa_common_jvm//imports/java/com/google/cloud:core",
+        "@wfa_common_jvm//imports/java/com/google/cloud/storage",
+        "@wfa_common_jvm//imports/java/com/google/common/truth",
+        "@wfa_common_jvm//imports/java/org/junit",
+        "@wfa_common_jvm//imports/kotlin/kotlinx/coroutines:core",
+        "@wfa_common_jvm//imports/kotlin/org/mockito/kotlin",
+    ],
+)
+
+kt_jvm_test(
+    name = "GcsImpressionScrubCatalogTest",
+    srcs = ["GcsImpressionScrubCatalogTest.kt"],
+    test_class = "org.wfanet.measurement.edpaggregator.impressionscrub.GcsImpressionScrubCatalogTest",
+    deps = [
+        "//src/main/kotlin/org/wfanet/measurement/edpaggregator/impressionscrub:gcs_impression_scrub_catalog",
+        "//src/main/kotlin/org/wfanet/measurement/edpaggregator/impressionscrub:gcs_impression_scrub_versions",
+        "//src/main/kotlin/org/wfanet/measurement/edpaggregator/impressionscrub:impression_scrub_app",
+        "//src/main/proto/wfa/measurement/edpaggregator/v1alpha:impression_scrub_params_kt_jvm_proto",
+        "@wfa_common_jvm//imports/java/com/google/common/truth",
+        "@wfa_common_jvm//imports/java/org/junit",
+        "@wfa_common_jvm//imports/kotlin/kotlinx/coroutines:core",
+        "@wfa_common_jvm//imports/kotlin/org/mockito/kotlin",
+    ],
+)
+
+kt_jvm_test(
     name = "ImpressionScrubCloudTest",
     size = "large",
     srcs = ["ImpressionScrubCloudTest.kt"],
