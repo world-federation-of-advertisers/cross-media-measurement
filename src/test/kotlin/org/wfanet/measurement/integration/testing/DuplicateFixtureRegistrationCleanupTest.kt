@@ -33,7 +33,7 @@ import org.wfanet.measurement.edpaggregator.v1alpha.copy
 import org.wfanet.measurement.edpaggregator.v1alpha.impressionMetadata
 import org.wfanet.measurement.edpaggregator.v1alpha.listImpressionMetadataResponse
 
-class LegacyManagedFixtureCleanupTest {
+class DuplicateFixtureRegistrationCleanupTest {
   private val deleted = mutableListOf<MarkImpressionMetadataDeletedRequest>()
   private var deleteError: Status? = null
 

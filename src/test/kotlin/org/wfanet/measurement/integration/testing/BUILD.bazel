@@ -84,9 +84,9 @@ kt_jvm_test(
 )
 
 kt_jvm_test(
-    name = "LegacyManagedFixtureCleanupTest",
-    srcs = ["LegacyManagedFixtureCleanupTest.kt"],
-    test_class = "org.wfanet.measurement.integration.testing.LegacyManagedFixtureCleanupTest",
+    name = "DuplicateFixtureRegistrationCleanupTest",
+    srcs = ["DuplicateFixtureRegistrationCleanupTest.kt"],
+    test_class = "org.wfanet.measurement.integration.testing.DuplicateFixtureRegistrationCleanupTest",
     deps = [
         "//src/main/kotlin/org/wfanet/measurement/integration/testing:legacy_managed_fixture_cleanup",
         "//src/main/proto/wfa/measurement/edpaggregator/v1alpha:impression_metadata_kt_jvm_proto",
