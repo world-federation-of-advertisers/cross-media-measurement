@@ -65,6 +65,7 @@ abstract class InProcessEdpAggregatorMultimeasurementTest(
       mcSimulator.testMultimeasurement(
         "trustee-v2-multimeasurement-1234",
         eventGroupFilter = { it.eventGroupReferenceId in VECTOR_EVENT_GROUP_REF_IDS },
+        groupingPaths = GROUPING_PATHS,
         noiseMechanism =
           if (noised) {
             ProtocolConfig.NoiseMechanism.DETERMINISTIC_TRUNCATED_LAPLACE
@@ -95,6 +96,12 @@ abstract class InProcessEdpAggregatorMultimeasurementTest(
      * One base vector per entry, from two TrusTEE v2 DataProviders whose data come from different
      * synthetic specs, so that their union differs from either vector.
      */
+    /**
+     * Groups by every attribute of the population spec, whose synthetic events reach only a few of
+     * its subpopulations, so that some groups are unreached.
+     */
+    private val GROUPING_PATHS = listOf("common.gender", "common.age_group", "common.us_state")
+
     private val VECTOR_EVENT_GROUP_REF_IDS =
       setOf(TRUSTEE_V2_SPEC_2_EVENT_GROUP_REF_ID, "ad_group/edpa-eg-reference-id-3")
   }

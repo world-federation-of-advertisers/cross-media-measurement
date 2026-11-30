@@ -27,6 +27,7 @@ import org.wfanet.measurement.internal.reporting.v2.BasicReport as InternalBasic
 import org.wfanet.measurement.kingdom.deploy.common.service.DataServices
 import org.wfanet.measurement.reporting.deploy.v2.common.service.Services
 import org.wfanet.measurement.reporting.v2alpha.BasicReport
+import org.wfanet.measurement.reporting.v2alpha.copy
 import org.wfanet.measurement.reporting.v2alpha.getBasicReportRequest
 import org.wfanet.measurement.system.v1alpha.ComputationLogEntriesGrpcKt.ComputationLogEntriesCoroutineStub
 
@@ -101,4 +102,58 @@ abstract class InProcessEdpAggregatorMultimeasurementReportTest(
     assertThat(metricSet.componentsList.map { it.value.cumulative.reach })
       .containsExactly(EXPECTED_EDP_SPEC1_REACH, EXPECTED_EDP_SPEC2_REACH)
   }
+
+  @Test
+  fun `multimeasurement basic report has a result per impression qualification filter`(): Unit =
+    runBlocking {
+      val eventGroups = getMultiEdpEventGroups()
+      check(eventGroups.size > 1)
+      // The passthrough filter (DISPLAY and VIDEO) plus a narrower one (DISPLAY only).
+      val createBasicReportRequest =
+        buildCreateBasicReportRequest(
+            eventGroups,
+            "multimeasurement-iqf-campaign",
+            "multimeasurement-iqf-basicreport",
+            includeIqfFilter = false,
+            // TODO(world-federation-of-advertisers/cross-media-measurement#4532): Request stacked
+            // incremental reach once multimeasurements compute it.
+            stackedIncrementalReach = false,
+          )
+          .copy {
+            basicReport =
+              basicReport.copy { impressionQualificationFilters += IMPRESSION_QUALIFICATION_FILTER }
+          }
+      val createdBasicReport =
+        reportingBasicReportsClient
+          .withCallCredentials(credentials)
+          .createBasicReport(createBasicReportRequest)
+
+      executeBasicReportsMeasurementsJob()
+
+      for (measurement in listMeasurements()) {
+        assertWithMessage("Protocols of ${measurement.name}")
+          .that(measurement.protocolConfig.protocolsList.map { it.protocolCase })
+          .containsExactly(ProtocolConfig.Protocol.ProtocolCase.TRUS_TEE_V2)
+      }
+      assertThat(executeBasicReportsMultimeasurementResultsJob(createdBasicReport.name))
+        .isEqualTo(InternalBasicReport.State.UNPROCESSED_RESULTS_READY)
+
+      executeReportProcessorJob(enableValidation = true, enableCorrection = true)
+
+      val completedBasicReport =
+        reportingBasicReportsClient
+          .withCallCredentials(credentials)
+          .getBasicReport(getBasicReportRequest { name = createdBasicReport.name })
+      assertThat(completedBasicReport.state).isEqualTo(BasicReport.State.SUCCEEDED)
+      val resultsByFilterSpecCount =
+        completedBasicReport.resultGroupsList.single().resultsList.groupBy {
+          it.metadata.filter.custom.filterSpecCount
+        }
+      val passthrough = resultsByFilterSpecCount.getValue(2).single().metricSet.reportingUnit
+      val narrower = resultsByFilterSpecCount.getValue(1).single().metricSet.reportingUnit
+      assertThat(passthrough.cumulative.reach).isEqualTo(EXPECTED_CROSS_PUBLISHER_REACH)
+      assertThat(passthrough.cumulative.impressions).isEqualTo(EXPECTED_CROSS_PUBLISHER_IMPRESSIONS)
+      assertThat(narrower.cumulative.reach).isAtMost(passthrough.cumulative.reach)
+      assertThat(narrower.cumulative.impressions).isAtMost(passthrough.cumulative.impressions)
+    }
 }
