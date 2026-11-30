@@ -32,9 +32,15 @@ message ImpressionScrubParams {
     (google.api.resource_reference).type = "halo.wfanet.org/DataProvider"
   ];
 
+  // Encoding applied to the staged request file.
   enum InputFormat {
+    // An unspecified encoding is invalid for a scrub request.
     INPUT_FORMAT_UNSPECIFIED = 0;
+
+    // An unencrypted UTF-8 CSV file.
     PLAINTEXT = 1;
+
+    // Cloud KMS ciphertext using the DataProvider's key and no associated data.
     EDP_KMS = 2;
   }
 
