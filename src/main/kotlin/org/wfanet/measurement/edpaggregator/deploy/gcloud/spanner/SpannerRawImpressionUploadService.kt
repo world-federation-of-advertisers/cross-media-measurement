@@ -49,6 +49,7 @@ import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.getVidLabel
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.hasActiveDataAvailabilitySyncLease
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.hasActiveRawImpressionUploadModelLine
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.hasIncompleteRawImpressionUploadRegistration
+import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.hasPendingImpressionScrubPublication
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.hasVidLabelingHealingDispatchGate
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.insertRawImpressionUpload
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.insertVidLabelingEvictionFence
@@ -671,6 +672,17 @@ class SpannerRawImpressionUploadService(
             .asRuntimeException()
         }
         checkFenceEtag(request.etag, current.etag)
+        if (
+          txn.hasPendingImpressionScrubPublication(
+            request.dataProviderResourceId,
+            request.evictionOperationId,
+          )
+        ) {
+          throw Status.FAILED_PRECONDITION.withDescription(
+              "An impression scrub publication still needs reconciliation"
+            )
+            .asRuntimeException()
+        }
         txn.readProcessingDeferredRawImpressionUploadIds(request.dataProviderResourceId).collect {
           rawImpressionUploadId ->
           txn.updateRawImpressionUploadProcessingDeferred(
