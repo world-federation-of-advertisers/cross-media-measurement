@@ -110,22 +110,23 @@ class ImpressionScrubPublicationJournal(private val database: AsyncDatabaseClien
   suspend fun pending(provider: String, operation: String): List<Publication> =
     database.readOnlyTransaction().use { txn ->
       txn.requireScrubFence(provider, operation)
-      txn
-        .executeQuery(
-          statement(
-            """
+      val pending =
+        txn
+          .executeQuery(
+            statement(
+              """
           SELECT ${COLUMNS.joinToString(", ")} FROM $TABLE
           WHERE DataProviderResourceId = @provider AND OperationId = @operation
             AND PublishedGeneration IS NULL
           """
-              .trimIndent()
-          ) {
-            bind("provider").to(provider)
-            bind("operation").to(operation)
-          }
-        )
-        .map { it.asPublication() }
-        .toList()
+                .trimIndent()
+            ) {
+              bind("provider").to(provider)
+              bind("operation").to(operation)
+            }
+          )
+          .map { it.asPublication() }
+          .toList()
       if (pending.isEmpty()) txn.requireNoHealingPins(provider)
       pending
     }
