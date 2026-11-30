@@ -123,6 +123,7 @@ abstract class InProcessEdpAggregatorMultimeasurementReportTest(
             basicReport =
               basicReport.copy { impressionQualificationFilters += IMPRESSION_QUALIFICATION_FILTER }
           }
+      val measurementCountBefore: Int = listMeasurements().size
       val createdBasicReport =
         reportingBasicReportsClient
           .withCallCredentials(credentials)
@@ -130,7 +131,11 @@ abstract class InProcessEdpAggregatorMultimeasurementReportTest(
 
       executeBasicReportsMeasurementsJob()
 
-      for (measurement in listMeasurements()) {
+      val measurements = listMeasurements()
+      assertWithMessage("Multimeasurements created, one per impression qualification filter")
+        .that(measurements.size - measurementCountBefore)
+        .isEqualTo(2)
+      for (measurement in measurements) {
         assertWithMessage("Protocols of ${measurement.name}")
           .that(measurement.protocolConfig.protocolsList.map { it.protocolCase })
           .containsExactly(ProtocolConfig.Protocol.ProtocolCase.TRUS_TEE_V2)
