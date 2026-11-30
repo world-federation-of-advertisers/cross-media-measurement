@@ -14,6 +14,8 @@
 
 package org.wfanet.measurement.edpaggregator.impressionscrub
 
+import com.google.cloud.storage.BlobId
+import com.google.cloud.storage.Storage
 import com.google.cloud.storage.StorageOptions
 import com.google.crypto.tink.aead.AeadConfig
 import com.google.crypto.tink.streamingaead.StreamingAeadConfig
@@ -40,10 +42,11 @@ import picocli.CommandLine
 class ImpressionScrubAppRunner : BaseTeeAppRunner() {
   @CommandLine.Option(
     names = ["--scrub-storage-config"],
-    description = ["Trusted per-provider impression and staging scopes."],
+    description =
+      ["Trusted per-provider impression and staging scopes, as a local path or gs:// URI."],
     required = true,
   )
-  private lateinit var configuration: File
+  private lateinit var configuration: String
 
   @CommandLine.Option(
     names = ["--metadata-storage-internal-api-target"],
@@ -58,12 +61,12 @@ class ImpressionScrubAppRunner : BaseTeeAppRunner() {
   override fun run() {
     AeadConfig.register()
     StreamingAeadConfig.register()
-    val properties = Properties().apply { configuration.inputStream().use { load(it) } }
+    val storage = StorageOptions.newBuilder().setProjectId(googleProjectId).build().service
+    val properties = readConfiguration(storage)
     val providers = properties.tokens("providers")
     require(providers.isNotEmpty())
     val input = properties.prefix("input-prefix")
     val verifiedBuckets = properties.tokens("verified-no-soft-delete-buckets")
-    val storage = StorageOptions.newBuilder().setProjectId(googleProjectId).build().service
     saveCommonEdpaCerts()
     val internalApi =
       buildMutualTlsChannel(
@@ -188,6 +191,23 @@ class ImpressionScrubAppRunner : BaseTeeAppRunner() {
       internalApi.shutdownNow()
     }
   }
+
+  private fun readConfiguration(storage: Storage): Properties =
+    Properties().apply {
+      if (configuration.startsWith("gs://")) {
+        val location = SelectedStorageClient.parseBlobUri(configuration)
+        require(location.key.isNotEmpty()) { "Scrub configuration must name one object" }
+        val blob =
+          requireNotNull(storage.get(BlobId.of(location.bucket, location.key))) {
+            "Scrub storage configuration could not be read"
+          }
+        require(blob.size <= 64L * 1024L) { "Scrub storage configuration is too large" }
+        val contents = storage.readAllBytes(blob.blobId, Storage.BlobSourceOption.generationMatch())
+        contents.inputStream().use { load(it) }
+      } else {
+        File(configuration).inputStream().use { load(it) }
+      }
+    }
 
   private fun Properties.tokens(key: String): Set<String> =
     getProperty(key, "").split(Regex("[,\\s]+")).filter { it.isNotBlank() }.toSet()
