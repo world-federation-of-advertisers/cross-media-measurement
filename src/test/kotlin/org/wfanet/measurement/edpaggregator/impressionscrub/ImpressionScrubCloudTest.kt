@@ -257,7 +257,8 @@ class ImpressionScrubCloudTest {
           assertThat(scrubbed).hasSize(originals.size)
           for ((before, after) in originals.zip(scrubbed)) {
             if (before.vid == selectedVid) {
-              assertThat(after.vid).isIn(subpopulation)
+              assertThat(after.vid).isAtLeast(subpopulation.first)
+              assertThat(after.vid).isAtMost(subpopulation.last)
               assertThat(after.vid).isNotEqualTo(selectedVid)
               assertThat(after).isEqualTo(before.toBuilder().setVid(after.vid).build())
             } else {
