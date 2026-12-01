@@ -74,9 +74,11 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.junit.runners.JUnit4
 import org.mockito.kotlin.any
+import org.mockito.kotlin.anyOrNull
 import org.mockito.kotlin.argumentCaptor
 import org.mockito.kotlin.mock
 import org.mockito.kotlin.never
+import org.mockito.kotlin.spy
 import org.mockito.kotlin.times
 import org.mockito.kotlin.verifyBlocking
 import org.mockito.kotlin.whenever
@@ -104,6 +106,7 @@ import org.wfanet.measurement.api.v2alpha.ModelLinesGrpcKt.ModelLinesCoroutineSt
 import org.wfanet.measurement.api.v2alpha.PopulationSpecKt
 import org.wfanet.measurement.api.v2alpha.ProtocolConfig
 import org.wfanet.measurement.api.v2alpha.ProtocolConfigKt
+import org.wfanet.measurement.api.v2alpha.RefuseRequisitionRequest
 import org.wfanet.measurement.api.v2alpha.Requisition
 import org.wfanet.measurement.api.v2alpha.Requisition.DuchyEntry
 import org.wfanet.measurement.api.v2alpha.RequisitionFulfillmentGrpcKt.RequisitionFulfillmentCoroutineImplBase
@@ -124,9 +127,12 @@ import org.wfanet.measurement.api.v2alpha.differentialPrivacyParams
 import org.wfanet.measurement.api.v2alpha.eventGroup
 import org.wfanet.measurement.api.v2alpha.event_templates.testing.Person
 import org.wfanet.measurement.api.v2alpha.event_templates.testing.TestEvent
+import org.wfanet.measurement.api.v2alpha.event_templates.testing.VersionedCommon
 import org.wfanet.measurement.api.v2alpha.event_templates.testing.VersionedEvent
 import org.wfanet.measurement.api.v2alpha.event_templates.testing.person
 import org.wfanet.measurement.api.v2alpha.event_templates.testing.testEvent
+import org.wfanet.measurement.api.v2alpha.event_templates.testing.versionedCommon
+import org.wfanet.measurement.api.v2alpha.event_templates.testing.versionedEvent
 import org.wfanet.measurement.api.v2alpha.fulfillDirectRequisitionResponse
 import org.wfanet.measurement.api.v2alpha.fulfillRequisitionRequest
 import org.wfanet.measurement.api.v2alpha.getModelLineRequest
@@ -181,6 +187,7 @@ import org.wfanet.measurement.edpaggregator.resultsfulfiller.testing.NoOpFulfill
 import org.wfanet.measurement.edpaggregator.v1alpha.BlobDetails
 import org.wfanet.measurement.edpaggregator.v1alpha.EncryptedDek
 import org.wfanet.measurement.edpaggregator.v1alpha.EntityKeyGroup
+import org.wfanet.measurement.edpaggregator.v1alpha.FulfillRequisitionMetadataRequest
 import org.wfanet.measurement.edpaggregator.v1alpha.GroupedRequisitions
 import org.wfanet.measurement.edpaggregator.v1alpha.GroupedRequisitionsKt
 import org.wfanet.measurement.edpaggregator.v1alpha.GroupedRequisitionsKt.eventGroupDetails
@@ -192,11 +199,13 @@ import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionMetadataServiceGrp
 import org.wfanet.measurement.edpaggregator.v1alpha.LabeledImpression
 import org.wfanet.measurement.edpaggregator.v1alpha.LabeledImpressionKt
 import org.wfanet.measurement.edpaggregator.v1alpha.ListImpressionMetadataRequest
+import org.wfanet.measurement.edpaggregator.v1alpha.RefuseRequisitionMetadataRequest
 import org.wfanet.measurement.edpaggregator.v1alpha.RequisitionMetadata
 import org.wfanet.measurement.edpaggregator.v1alpha.RequisitionMetadataServiceGrpcKt.RequisitionMetadataServiceCoroutineImplBase
 import org.wfanet.measurement.edpaggregator.v1alpha.RequisitionMetadataServiceGrpcKt.RequisitionMetadataServiceCoroutineStub
 import org.wfanet.measurement.edpaggregator.v1alpha.ResultsFulfillerParams.ImpressionCapMode
 import org.wfanet.measurement.edpaggregator.v1alpha.ResultsFulfillerParams.TrusTeeV2Config.ImpressionCountMode
+import org.wfanet.measurement.edpaggregator.v1alpha.StartProcessingRequisitionMetadataRequest
 import org.wfanet.measurement.edpaggregator.v1alpha.copy
 import org.wfanet.measurement.edpaggregator.v1alpha.encryptedDek
 import org.wfanet.measurement.edpaggregator.v1alpha.entityKeyGroup
@@ -205,7 +214,6 @@ import org.wfanet.measurement.edpaggregator.v1alpha.impressionMetadata
 import org.wfanet.measurement.edpaggregator.v1alpha.listImpressionMetadataResponse
 import org.wfanet.measurement.edpaggregator.v1alpha.listRequisitionMetadataResponse
 import org.wfanet.measurement.edpaggregator.v1alpha.requisitionMetadata
-import org.wfanet.measurement.eventdataprovider.eventfiltration.validation.EventFilterValidationException
 import org.wfanet.measurement.eventdataprovider.requisition.v2alpha.common.InMemoryVidIndexMap
 import org.wfanet.measurement.integration.common.loadEncryptionPrivateKey
 import org.wfanet.measurement.loadtest.config.VidSampling
@@ -1167,45 +1175,128 @@ class ResultsFulfillerTest {
   }
 
   @Test
-  fun `runWork fails when filter references population field removed in Kingdom version`() =
+  fun `runWork refuses a requisition using a retired population field`() = runBlocking {
+    val failure =
+      fulfillVersionedFilter(
+        kingdomModelLine =
+          modelLine {
+            name = "some-model-line"
+            eventTemplateVersion = 3
+          },
+        includeImpressionBlob = false,
+      )
+
+    assertThat(failure).isNull()
+    verifyFilterRefusals(REQUISITION_NAME)
+    verifyBlocking(modelLinesServiceMock) {
+      getModelLine(getModelLineRequest { name = "some-model-line" })
+    }
+    verifyBlocking(requisitionMetadataServiceMock, never()) { fulfillRequisitionMetadata(any()) }
+  }
+
+  @Test
+  fun `runWork refuses a v2 field when Kingdom returns an unset event template version`() =
     runBlocking {
-      val exception =
+      val failure =
+        fulfillVersionedFilter(
+          kingdomModelLine = modelLine { name = "some-model-line" },
+          filterExpression = "versioned_common.later == 2",
+        )
+
+      assertThat(failure).isNull()
+      verifyFilterRefusals(REQUISITION_NAME)
+      verifyBlocking(requisitionMetadataServiceMock, never()) { fulfillRequisitionMetadata(any()) }
+    }
+
+  @Test
+  fun `runWork fulfills a valid sibling and refuses both requisitions sharing an invalid filter`() =
+    runBlocking {
+      val otherInvalid = "$DATA_PROVIDER_NAME/requisitions/other-invalid"
+      val valid = "$DATA_PROVIDER_NAME/requisitions/valid"
+      val selector = spy(NoOpFulfillerSelector())
+      val failure =
         fulfillVersionedFilter(
           kingdomModelLine =
             modelLine {
               name = "some-model-line"
               eventTemplateVersion = 3
-            }
+            },
+          additionalFilters =
+            mapOf(
+              otherInvalid to "versioned_common.retired == 2",
+              valid to "versioned_common.later == 2",
+            ),
+          fulfillerSelector = selector,
         )
 
-      val validationException: EventFilterValidationException? =
-        generateSequence<Throwable>(exception) { it.cause }
-          .filterIsInstance<EventFilterValidationException>()
-          .firstOrNull()
-      assertThat(validationException).isNotNull()
-      assertThat(validationException).hasMessageThat().contains("versioned_common.retired")
-      verifyBlocking(modelLinesServiceMock) {
-        getModelLine(getModelLineRequest { name = "some-model-line" })
+      assertThat(failure).isNull()
+      verifyFilterRefusals(REQUISITION_NAME, otherInvalid)
+      val requisition = argumentCaptor<Requisition>()
+      val frequencyVector = argumentCaptor<StripedByteFrequencyVector>()
+      verifyBlocking(selector) {
+        selectFulfiller(
+          requisition.capture(),
+          any(),
+          any(),
+          frequencyVector.capture(),
+          any(),
+          anyOrNull(),
+        )
       }
-      verifyBlocking(requisitionMetadataServiceMock, never()) { fulfillRequisitionMetadata(any()) }
+      assertThat(requisition.firstValue.name).isEqualTo(valid)
+      assertThat(frequencyVector.firstValue.getTotalUncappedImpressions()).isEqualTo(1L)
+
+      val fulfillment = argumentCaptor<FulfillRequisitionMetadataRequest>()
+      verifyBlocking(requisitionMetadataServiceMock) {
+        fulfillRequisitionMetadata(fulfillment.capture())
+      }
+      assertThat(fulfillment.firstValue.name).isEqualTo(filterTestMetadataName(valid))
     }
 
   @Test
-  fun `runWork uses v1 when Kingdom returns an unset event template version`() = runBlocking {
+  fun `runWork retries a filter refusal when Kingdom is unavailable`() = runBlocking {
     val failure =
       fulfillVersionedFilter(
-        kingdomModelLine = modelLine { name = "some-model-line" },
-        filterExpression = "versioned_common.later == 2",
+        kingdomModelLine =
+          modelLine {
+            name = "some-model-line"
+            eventTemplateVersion = 3
+          },
+        kingdomRefusalError = Status.UNAVAILABLE,
       )
 
-    val validationException =
-      generateSequence(failure) { it.cause }
-        .filterIsInstance<EventFilterValidationException>()
-        .firstOrNull()
-    assertThat(validationException).isNotNull()
-    assertThat(validationException).hasMessageThat().contains("versioned_common.later")
+    assertThat(failure).isInstanceOf(StatusException::class.java)
+    assertThat((failure as StatusException).status.code).isEqualTo(Status.Code.UNAVAILABLE)
+    val refusal = argumentCaptor<RefuseRequisitionRequest>()
+    verifyBlocking(requisitionsServiceMock) { refuseRequisition(refusal.capture()) }
+    assertThat(refusal.firstValue.name).isEqualTo(REQUISITION_NAME)
+    assertThat(refusal.firstValue.refusal.justification)
+      .isEqualTo(Requisition.Refusal.Justification.SPEC_INVALID)
+    verifyBlocking(requisitionMetadataServiceMock, never()) { refuseRequisitionMetadata(any()) }
     verifyBlocking(requisitionMetadataServiceMock, never()) { fulfillRequisitionMetadata(any()) }
   }
+
+  @Test
+  fun `runWork fails the group when the descriptor cannot support its model line version`() =
+    runBlocking {
+      val failure =
+        fulfillVersionedFilter(
+          kingdomModelLine =
+            modelLine {
+              name = "some-model-line"
+              eventTemplateVersion = 4
+            },
+          filterExpression = "",
+          additionalFilters =
+            mapOf("$DATA_PROVIDER_NAME/requisitions/filtered" to "versioned_common.later == 2"),
+        )
+
+      assertThat(failure).isInstanceOf(IllegalArgumentException::class.java)
+      assertThat(failure).hasMessageThat().contains("exceeds current version")
+      verifyBlocking(requisitionMetadataServiceMock, never()) { refuseRequisitionMetadata(any()) }
+      verifyBlocking(requisitionsServiceMock, never()) { refuseRequisition(any()) }
+      verifyBlocking(requisitionMetadataServiceMock, never()) { fulfillRequisitionMetadata(any()) }
+    }
 
   @Test
   fun `runWork accepts a v2 population field with the stored Kingdom version`() = runBlocking {
@@ -1243,12 +1334,8 @@ class ResultsFulfillerTest {
         selectedModelLine = "selected-model-line",
       )
 
-    val validationException =
-      generateSequence(failure) { it.cause }
-        .filterIsInstance<EventFilterValidationException>()
-        .firstOrNull()
-    assertThat(validationException).isNotNull()
-    assertThat(validationException).hasMessageThat().contains("versioned_common.retired")
+    assertThat(failure).isNull()
+    verifyFilterRefusals(REQUISITION_NAME)
     verifyBlocking(modelLinesServiceMock) {
       getModelLine(getModelLineRequest { name = "selected-model-line" })
     }
@@ -1285,6 +1372,28 @@ class ResultsFulfillerTest {
       verifyBlocking(requisitionMetadataServiceMock, never()) { fulfillRequisitionMetadata(any()) }
     }
 
+  private fun verifyFilterRefusals(vararg requisitionNames: String) {
+    val metadataRefusals = argumentCaptor<RefuseRequisitionMetadataRequest>()
+    verifyBlocking(requisitionMetadataServiceMock, times(requisitionNames.size)) {
+      refuseRequisitionMetadata(metadataRefusals.capture())
+    }
+    assertThat(metadataRefusals.allValues.map { it.name })
+      .containsExactlyElementsIn(requisitionNames.map(::filterTestMetadataName))
+
+    val kingdomRefusals = argumentCaptor<RefuseRequisitionRequest>()
+    verifyBlocking(requisitionsServiceMock, times(requisitionNames.size)) {
+      refuseRequisition(kingdomRefusals.capture())
+    }
+    assertThat(kingdomRefusals.allValues.map { it.name })
+      .containsExactlyElementsIn(requisitionNames)
+    kingdomRefusals.allValues.forEach {
+      assertThat(it.refusal.justification).isEqualTo(Requisition.Refusal.Justification.SPEC_INVALID)
+    }
+  }
+
+  private fun filterTestMetadataName(requisitionName: String): String =
+    "$EDP_NAME/requisitionMetadata/${requisitionName.substringAfterLast('/')}"
+
   /**
    * Runs a direct requisition against the descriptor from [VersionedEvent]. A null
    * [kingdomModelLine] represents NOT_FOUND unless [kingdomError] is supplied.
@@ -1295,6 +1404,10 @@ class ResultsFulfillerTest {
     kingdomError: Status? = null,
     filterExpression: String = "versioned_common.retired == 2",
     visibleVersion: Int? = null,
+    additionalFilters: Map<String, String> = emptyMap(),
+    kingdomRefusalError: Status? = null,
+    includeImpressionBlob: Boolean = true,
+    fulfillerSelector: FulfillerSelector = NoOpFulfillerSelector(),
   ): Throwable? {
     whenever(modelLinesServiceMock.getModelLine(any())).thenAnswer { invocation ->
       val request = invocation.getArgument<GetModelLineRequest>(0)
@@ -1319,40 +1432,58 @@ class ResultsFulfillerTest {
           impressionMetadata += createImpressionMetadataList(dates, EVENT_GROUP_NAME)
         }
       )
-    whenever(requisitionMetadataServiceMock.listRequisitionMetadata(any()))
-      .thenReturn(
-        listRequisitionMetadataResponse {
-          requisitionMetadata += requisitionMetadata {
-            state = RequisitionMetadata.State.STORED
-            cmmsCreateTime = timestamp { seconds = 12345 }
-            cmmsRequisition = REQUISITION_NAME
-            blobUri = "some-prefix"
-            blobTypeUrl = "some-blob-type-url"
-            groupId = "an-existing-group-id"
-            report = "report-name"
-          }
+    val filtersByRequisitionName = mapOf(REQUISITION_NAME to filterExpression) + additionalFilters
+    val metadataByName =
+      filtersByRequisitionName.keys.associate { requisitionName ->
+        val metadata = requisitionMetadata {
+          name = filterTestMetadataName(requisitionName)
+          state = RequisitionMetadata.State.STORED
+          cmmsCreateTime = timestamp { seconds = 12345 }
+          cmmsRequisition = requisitionName
+          blobUri = "some-prefix"
+          blobTypeUrl = "some-blob-type-url"
+          groupId = "an-existing-group-id"
+          report = "report-name"
         }
-      )
+        metadata.name to metadata
+      }
+    whenever(requisitionMetadataServiceMock.listRequisitionMetadata(any()))
+      .thenReturn(listRequisitionMetadataResponse { requisitionMetadata += metadataByName.values })
+    whenever(requisitionMetadataServiceMock.startProcessingRequisitionMetadata(any())).thenAnswer {
+      val request = it.getArgument<StartProcessingRequisitionMetadataRequest>(0)
+      metadataByName.getValue(request.name)
+    }
+    whenever(requisitionMetadataServiceMock.refuseRequisitionMetadata(any()))
+      .thenReturn(requisitionMetadata { state = RequisitionMetadata.State.REFUSED })
+    whenever(requisitionsServiceMock.refuseRequisition(any())).thenAnswer {
+      if (kingdomRefusalError != null) {
+        throw StatusException(kingdomRefusalError)
+      }
+      requisition { state = Requisition.State.REFUSED }
+    }
     whenever(requisitionsServiceMock.getRequisition(any()))
       .thenReturn(requisition { state = Requisition.State.UNFULFILLED })
     val kmsClient = FakeKmsClient()
     val kekUri = FakeKmsClient.KEY_URI_PREFIX + "kek"
     val kmsKeyHandle = KeysetHandle.generateNew(KeyTemplates.get("AES128_GCM"))
     kmsClient.setAead(kekUri, kmsKeyHandle.getPrimitive(Aead::class.java))
-    val requisitionSpec =
-      REQUISITION_SPEC.toBuilder()
-        .apply {
-          eventsBuilder.getEventGroupsBuilder(0).valueBuilder.filterBuilder.expression =
-            filterExpression
+    val fixtureRequisitions =
+      filtersByRequisitionName.map { (requisitionName, expression) ->
+        val requisitionSpec =
+          REQUISITION_SPEC.toBuilder()
+            .apply {
+              eventsBuilder.getEventGroupsBuilder(0).valueBuilder.filterBuilder.expression =
+                expression
+            }
+            .build()
+        DIRECT_RNF_REQUISITION.copy {
+          name = requisitionName
+          encryptedRequisitionSpec =
+            encryptRequisitionSpec(
+              signRequisitionSpec(requisitionSpec, MC_SIGNING_KEY),
+              DATA_PROVIDER_PUBLIC_KEY,
+            )
         }
-        .build()
-    val requisition =
-      DIRECT_RNF_REQUISITION.copy {
-        encryptedRequisitionSpec =
-          encryptRequisitionSpec(
-            signRequisitionSpec(requisitionSpec, MC_SIGNING_KEY),
-            DATA_PROVIDER_PUBLIC_KEY,
-          )
       }
     createData(
       kmsClient,
@@ -1360,8 +1491,21 @@ class ResultsFulfillerTest {
       impressionsTmpPath,
       metadataTmpPath,
       requisitionsTmpPath,
-      listOf(LABELED_IMPRESSION.copy { eventTime = TIME_RANGE.start.toProtoTime() }),
-      listOf(requisition),
+      if (includeImpressionBlob) {
+        listOf(
+          LABELED_IMPRESSION.copy {
+            eventTime = TIME_RANGE.start.toProtoTime()
+            event =
+              versionedEvent {
+                  versionedCommon = versionedCommon { later = VersionedCommon.Segment.SEGMENT_B }
+                }
+                .pack()
+          }
+        )
+      } else {
+        emptyList()
+      },
+      listOf(fixtureRequisitions.first()),
     )
     val resultsFulfiller =
       ResultsFulfiller(
@@ -1373,6 +1517,10 @@ class ResultsFulfillerTest {
         kingdomThrottler = FakeThrottler(),
         groupedRequisitions =
           loadGroupedRequisitions(requisitionsTmpPath).copy {
+            requisitions +=
+              fixtureRequisitions.drop(1).map { extra ->
+                GroupedRequisitionsKt.requisitionEntry { requisition = Any.pack(extra) }
+              }
             if (selectedModelLine != null) {
               this.selectedModelLine = selectedModelLine
             }
@@ -1391,7 +1539,7 @@ class ResultsFulfillerTest {
           ),
         impressionsStorageConfig = StorageConfig(rootDirectory = impressionsTmpPath),
         kmsClient = kmsClient,
-        fulfillerSelector = NoOpFulfillerSelector(),
+        fulfillerSelector = fulfillerSelector,
         wholeBlobEntityTypes = emptySet(),
         modelLinesStub = modelLinesStub,
         metrics = metrics,
