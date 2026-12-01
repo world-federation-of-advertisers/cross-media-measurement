@@ -20,7 +20,6 @@ import "google/api/field_behavior.proto";
 import "google/api/field_info.proto";
 import "google/api/client.proto";
 import "google/api/resource.proto";
-import "google/protobuf/empty.proto";
 
 option java_package = "org.wfanet.measurement.edpaggregator.v1alpha";
 option java_multiple_files = true;
@@ -33,7 +32,7 @@ service ImpressionScrubPublicationService {
   // Replaying the same prepared replacement is safe.
   rpc PrepareImpressionScrubPublication(
       PrepareImpressionScrubPublicationRequest)
-      returns (google.protobuf.Empty) {
+      returns (PrepareImpressionScrubPublicationResponse) {
     option (google.api.method_signature) = "parent,operation_id,publication";
   }
 
@@ -47,8 +46,9 @@ service ImpressionScrubPublicationService {
 
   // Advances the registered metadata after the worker publishes the verified
   // replacement. Replaying the same committed generation is safe.
-  rpc CommitImpressionScrubPublication(CommitImpressionScrubPublicationRequest)
-      returns (google.protobuf.Empty) {
+  rpc FinalizeImpressionScrubPublication(
+      FinalizeImpressionScrubPublicationRequest)
+      returns (FinalizeImpressionScrubPublicationResponse) {
     option (google.api.method_signature) =
         "parent,operation_id,publication,published_generation,published_size_bytes";
   }
@@ -116,6 +116,9 @@ message PrepareImpressionScrubPublicationRequest {
       [(google.api.field_behavior) = REQUIRED];
 }
 
+// Response message for `PrepareImpressionScrubPublication`.
+message PrepareImpressionScrubPublicationResponse {}
+
 // Request message for `LookupPendingImpressionScrubPublication`.
 message LookupPendingImpressionScrubPublicationRequest {
   // The data provider resource name.
@@ -137,8 +140,8 @@ message LookupPendingImpressionScrubPublicationResponse {
   ImpressionScrubPublication publication = 1;
 }
 
-// Request message for `CommitImpressionScrubPublication`.
-message CommitImpressionScrubPublicationRequest {
+// Request message for `FinalizeImpressionScrubPublication`.
+message FinalizeImpressionScrubPublicationRequest {
   // The data provider resource name.
   string parent = 1 [
     (google.api.field_behavior) = REQUIRED,
@@ -161,3 +164,6 @@ message CommitImpressionScrubPublicationRequest {
   // The positive size in bytes of the published replacement.
   int64 published_size_bytes = 5 [(google.api.field_behavior) = REQUIRED];
 }
+
+// Response message for `FinalizeImpressionScrubPublication`.
+message FinalizeImpressionScrubPublicationResponse {}

@@ -59,7 +59,7 @@ import org.wfanet.measurement.edpaggregator.v1alpha.CreateRawImpressionUploadReq
 import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionScrubPublication
 import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionScrubPublicationServiceGrpcKt.ImpressionScrubPublicationServiceCoroutineStub
 import org.wfanet.measurement.edpaggregator.v1alpha.RawImpressionUploadServiceGrpcKt.RawImpressionUploadServiceCoroutineStub
-import org.wfanet.measurement.edpaggregator.v1alpha.commitImpressionScrubPublicationRequest
+import org.wfanet.measurement.edpaggregator.v1alpha.finalizeImpressionScrubPublicationRequest
 import org.wfanet.measurement.edpaggregator.v1alpha.listRawImpressionUploadsRequest
 import org.wfanet.measurement.edpaggregator.v1alpha.lookupPendingImpressionScrubPublicationRequest
 import org.wfanet.measurement.edpaggregator.v1alpha.prepareImpressionScrubPublicationRequest
@@ -238,8 +238,8 @@ class ImpressionScrubPublicApiTest {
           }
         assertThat(failed.status.code).isEqualTo(Status.Code.FAILED_PRECONDITION)
         assertThat(failed.status.description).doesNotContain("Internal journal detail")
-        worker.commitImpressionScrubPublication(
-          commitImpressionScrubPublicationRequest {
+        worker.finalizeImpressionScrubPublication(
+          finalizeImpressionScrubPublicationRequest {
             this.parent = parent
             operationId = operation
             publication = replacement
