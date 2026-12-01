@@ -43,23 +43,33 @@ import org.wfanet.measurement.edpaggregator.EncryptedStorage
 import org.wfanet.measurement.edpaggregator.rawimpressions.RankIndexStore
 import org.wfanet.measurement.edpaggregator.v1alpha.DataAvailabilitySyncLeaseServiceGrpcKt.DataAvailabilitySyncLeaseServiceCoroutineStub
 import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionMetadataServiceGrpcKt.ImpressionMetadataServiceCoroutineStub
+import org.wfanet.measurement.edpaggregator.v1alpha.RankIndexBlob
 import org.wfanet.measurement.edpaggregator.v1alpha.RankIndexBlob.BlobType
 import org.wfanet.measurement.edpaggregator.v1alpha.RankIndexBlobServiceGrpcKt.RankIndexBlobServiceCoroutineStub
 import org.wfanet.measurement.edpaggregator.v1alpha.RawImpressionUploadFileServiceGrpcKt.RawImpressionUploadFileServiceCoroutineStub
+import org.wfanet.measurement.edpaggregator.v1alpha.RawImpressionUploadModelLine.FailureReason
+import org.wfanet.measurement.edpaggregator.v1alpha.RawImpressionUploadModelLineServiceGrpcKt.RawImpressionUploadModelLineServiceCoroutineStub
 import org.wfanet.measurement.edpaggregator.v1alpha.RawImpressionUploadServiceGrpcKt.RawImpressionUploadServiceCoroutineStub
 import org.wfanet.measurement.edpaggregator.v1alpha.acquireDataAvailabilitySyncLeaseRequest
 import org.wfanet.measurement.edpaggregator.v1alpha.blobDetails
 import org.wfanet.measurement.edpaggregator.v1alpha.createImpressionMetadataRequest
 import org.wfanet.measurement.edpaggregator.v1alpha.createRankIndexBlobRequest
 import org.wfanet.measurement.edpaggregator.v1alpha.createRawImpressionUploadFileRequest
+import org.wfanet.measurement.edpaggregator.v1alpha.createRawImpressionUploadModelLineRequest
 import org.wfanet.measurement.edpaggregator.v1alpha.createRawImpressionUploadRequest
 import org.wfanet.measurement.edpaggregator.v1alpha.impressionMetadata
 import org.wfanet.measurement.edpaggregator.v1alpha.labeledImpression
+import org.wfanet.measurement.edpaggregator.v1alpha.markRawImpressionUploadModelLineCompletedRequest
+import org.wfanet.measurement.edpaggregator.v1alpha.markRawImpressionUploadModelLineFailedRequest
+import org.wfanet.measurement.edpaggregator.v1alpha.markRawImpressionUploadModelLineLabelingRequest
+import org.wfanet.measurement.edpaggregator.v1alpha.markRawImpressionUploadModelLinePoolAssigningRequest
+import org.wfanet.measurement.edpaggregator.v1alpha.markRawImpressionUploadModelLineRankingRequest
 import org.wfanet.measurement.edpaggregator.v1alpha.markRawImpressionUploadRegistrationCompleteRequest
 import org.wfanet.measurement.edpaggregator.v1alpha.rankIndexBlob
 import org.wfanet.measurement.edpaggregator.v1alpha.rankIndexMap
 import org.wfanet.measurement.edpaggregator.v1alpha.rawImpressionUpload
 import org.wfanet.measurement.edpaggregator.v1alpha.rawImpressionUploadFile
+import org.wfanet.measurement.edpaggregator.v1alpha.rawImpressionUploadModelLine
 import org.wfanet.measurement.edpaggregator.v1alpha.releaseDataAvailabilitySyncLeaseRequest
 import org.wfanet.measurement.gcloud.gcs.GcsStorageClient
 import org.wfanet.measurement.storage.ParquetEncryptionConfig
@@ -107,6 +117,9 @@ internal object ImpressionScrubDevFixture {
       DataAvailabilitySyncLeaseServiceCoroutineStub(channel).withDeadlineAfter(30, TimeUnit.SECONDS)
     val rankBlobs =
       RankIndexBlobServiceCoroutineStub(channel).withDeadlineAfter(30, TimeUnit.SECONDS)
+    val modelLines =
+      RawImpressionUploadModelLineServiceCoroutineStub(channel)
+        .withDeadlineAfter(30, TimeUnit.SECONDS)
     val runId = id()
     val selectedVid = (UUID.fromString(runId).mostSignificantBits and Long.MAX_VALUE) / 2 + 1
     val selectedBucket = "test-" + runId
@@ -244,26 +257,25 @@ internal object ImpressionScrubDevFixture {
           oldRank.generation,
         )
         val registeredRank =
-          rankBlobs.createRankIndexBlob(
-            createRankIndexBlobRequest {
-              parent = upload.name
-              requestId = id()
-              rankIndexBlob = rankIndexBlob {
-                blobType = if (day == 1) BlobType.SNAPSHOT else BlobType.DAY_ONLY
-                cmmsModelLine =
-                  if (day == 1) MODEL_LINE else MODEL_LINE.replace("scrub-target", "scrub-other")
-                poolOffset = 700
-                blobUri = rank
-                blobChecksum = checksum
-                encryptedDek = dek
-                maxEventDate =
-                  Date.newBuilder()
-                    .setYear(date.year)
-                    .setMonth(date.monthValue)
-                    .setDay(date.dayOfMonth)
-                    .build()
-              }
-            }
+          registerRankBlob(
+            modelLines,
+            rankBlobs,
+            upload.name,
+            rankIndexBlob {
+              blobType = if (day == 1) BlobType.SNAPSHOT else BlobType.DAY_ONLY
+              cmmsModelLine =
+                if (day == 1) MODEL_LINE else MODEL_LINE.replace("scrub-target", "scrub-other")
+              poolOffset = 700
+              blobUri = rank
+              blobChecksum = checksum
+              encryptedDek = dek
+              maxEventDate =
+                Date.newBuilder()
+                  .setYear(date.year)
+                  .setMonth(date.monthValue)
+                  .setDay(date.dayOfMonth)
+                  .build()
+            },
           )
         fixture.setProperty("rank-registration-$suffix", registeredRank.name)
         fixture.setProperty("rank-object-$suffix", uri(rank))
@@ -329,6 +341,82 @@ internal object ImpressionScrubDevFixture {
       println("Prepared synthetic impression scrub fixture run $runId")
     } finally {
       channel.shutdownNow()
+    }
+  }
+
+  private suspend fun registerRankBlob(
+    modelLines: RawImpressionUploadModelLineServiceCoroutineStub,
+    rankBlobs: RankIndexBlobServiceCoroutineStub,
+    uploadName: String,
+    blob: RankIndexBlob,
+  ): RankIndexBlob {
+    var line =
+      modelLines.createRawImpressionUploadModelLine(
+        createRawImpressionUploadModelLineRequest {
+          parent = uploadName
+          requestId = id()
+          rawImpressionUploadModelLine = rawImpressionUploadModelLine {
+            cmmsModelLine = blob.cmmsModelLine
+          }
+        }
+      )
+    try {
+      line =
+        modelLines.markRawImpressionUploadModelLinePoolAssigning(
+          markRawImpressionUploadModelLinePoolAssigningRequest {
+            name = line.name
+            etag = line.etag
+            requestId = id()
+          }
+        )
+      line =
+        modelLines.markRawImpressionUploadModelLineRanking(
+          markRawImpressionUploadModelLineRankingRequest {
+            name = line.name
+            etag = line.etag
+            requestId = id()
+          }
+        )
+      val registered =
+        rankBlobs.createRankIndexBlob(
+          createRankIndexBlobRequest {
+            parent = uploadName
+            requestId = id()
+            rankIndexBlob = blob
+          }
+        )
+      line =
+        modelLines.markRawImpressionUploadModelLineLabeling(
+          markRawImpressionUploadModelLineLabelingRequest {
+            name = line.name
+            etag = line.etag
+            requestId = id()
+          }
+        )
+      modelLines.markRawImpressionUploadModelLineCompleted(
+        markRawImpressionUploadModelLineCompletedRequest {
+          name = line.name
+          etag = line.etag
+          requestId = id()
+        }
+      )
+      return registered
+    } catch (e: Exception) {
+      // Do not leave a synthetic ranking job active and block the provider fence on the next run.
+      try {
+        modelLines.markRawImpressionUploadModelLineFailed(
+          markRawImpressionUploadModelLineFailedRequest {
+            name = line.name
+            etag = line.etag
+            requestId = id()
+            failureReason = FailureReason.PROCESSING_FAILURE
+            errorMessage = "Synthetic rank fixture setup failed"
+          }
+        )
+      } catch (cleanupFailure: Exception) {
+        e.addSuppressed(cleanupFailure)
+      }
+      throw e
     }
   }
 
