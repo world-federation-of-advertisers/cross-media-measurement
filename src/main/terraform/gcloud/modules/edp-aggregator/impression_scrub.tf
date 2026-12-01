@@ -214,3 +214,12 @@ resource "google_kms_crypto_key_iam_member" "impression_scrub_fixture_access" {
   role          = "roles/cloudkms.cryptoKeyEncrypterDecrypter"
   member        = module.impression_scrub_tee[each.key].mig_service_account.member
 }
+
+# A KMS administrator can manage keys but cannot encrypt or decrypt fixture payloads.
+resource "google_kms_crypto_key_iam_member" "impression_scrub_fixture_test_access" {
+  for_each = local.impression_scrub_fixture_enabled
+
+  crypto_key_id = google_kms_crypto_key.impression_scrub_fixture[each.key].id
+  role          = "roles/cloudkms.cryptoKeyEncrypterDecrypter"
+  member        = "serviceAccount:${var.terraform_service_account}"
+}
