@@ -59,6 +59,11 @@ service BasicReports {
   // * `BASIC_REPORT_NOT_FOUND`
   rpc GetBasicReport(GetBasicReportRequest) returns (BasicReport);
 
+  // Reads the BasicReport associated with a prior CreateBasicReport request.
+  // Returns NOT_FOUND if the measurement consumer or request ID is unknown.
+  rpc GetBasicReportByRequestId(GetBasicReportByRequestIdRequest)
+      returns (BasicReport);
+
   // Lists `BasicReport` entities.
   //
   // Ordered by `create_time` ascending, `external_basic_report_id` ascending,
@@ -98,6 +103,13 @@ message GetBasicReportRequest {
   // `MeasurementConsumer` ID is "abc" and the `BasicReport` ID is "abcd".
   string cmms_measurement_consumer_id = 1;
   string external_basic_report_id = 2;
+}
+
+message GetBasicReportByRequestIdRequest {
+  // Required. The CMMS MeasurementConsumer ID.
+  string cmms_measurement_consumer_id = 1;
+  // Required. The request_id from CreateBasicReportRequest.
+  string request_id = 2;
 }
 
 // Page token for ListBasicReports method.
