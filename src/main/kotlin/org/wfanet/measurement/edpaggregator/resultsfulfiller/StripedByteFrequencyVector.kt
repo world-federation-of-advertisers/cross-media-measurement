@@ -16,6 +16,7 @@
 
 package org.wfanet.measurement.edpaggregator.resultsfulfiller
 
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
 
 /**
@@ -29,8 +30,13 @@ import java.util.concurrent.atomic.AtomicLong
  * - Tracks total uncapped impressions for direct measurement fulfillment
  *
  * @param size Number of entries to allocate
+ * @param trackClippedImpressions Whether to track impressions discarded at 127 by VID index
  */
-class StripedByteFrequencyVector(val size: Int, val stripeCount: Int = DEFAULT_STRIPE_COUNT) {
+class StripedByteFrequencyVector(
+  val size: Int,
+  val stripeCount: Int = DEFAULT_STRIPE_COUNT,
+  trackClippedImpressions: Boolean = false,
+) {
 
   companion object {
     private const val DEFAULT_STRIPE_COUNT = 1024
@@ -42,6 +48,7 @@ class StripedByteFrequencyVector(val size: Int, val stripeCount: Int = DEFAULT_S
   private val stripeSize = (size + stripeCount - 1) / stripeCount
   private val data = ByteArray(size)
   private val locks = Array(stripeCount) { Any() }
+  private val clippedByIndex = if (trackClippedImpressions) ConcurrentHashMap<Int, Long>() else null
 
   /** Counter for total impressions without any capping, used for uncapped direct measurements. */
   private val totalUncappedImpressions = AtomicLong(0L)
@@ -54,18 +61,16 @@ class StripedByteFrequencyVector(val size: Int, val stripeCount: Int = DEFAULT_S
    * Also increments the total uncapped impressions counter.
    *
    * @param index The index to increment
-   * @return whether the impression was clipped because the entry was already at the limit
    */
-  fun increment(index: Int): Boolean {
+  fun increment(index: Int) {
     require(index in 0 until size) { "Index must be in range [0, ${size - 1}]" }
     totalUncappedImpressions.incrementAndGet()
-    return synchronized(locks[getStripe(index)]) {
+    synchronized(locks[getStripe(index)]) {
       val current = data[index].toInt()
       if (current < MAX_VALUE) {
         data[index] = (current + 1).toByte()
-        false
       } else {
-        true
+        clippedByIndex?.merge(index, 1L, Long::plus)
       }
     }
   }
@@ -81,6 +86,13 @@ class StripedByteFrequencyVector(val size: Int, val stripeCount: Int = DEFAULT_S
     return totalUncappedImpressions.get()
   }
 
+  /** Returns the impressions discarded by byte saturation in the given ranges, if tracked. */
+  fun countClippedImpressions(vararg ranges: IntRange): Long? {
+    return clippedByIndex?.entries?.sumOf { (index, count) ->
+      if (ranges.any { index in it }) count else 0L
+    }
+  }
+
   /**
    * Thread-safe merge of another StripedByteFrequencyVector into this one.
    *
@@ -94,11 +106,17 @@ class StripedByteFrequencyVector(val size: Int, val stripeCount: Int = DEFAULT_S
    *
    * @param other The other frequency vector to merge into this one
    * @return This frequency vector after merging
-   * @throws IllegalArgumentException if the vectors have different sizes
+   * @throws IllegalArgumentException if the sizes differ or clipping is tracked only in this vector
    */
   fun merge(other: StripedByteFrequencyVector): StripedByteFrequencyVector {
     require(size == other.size) {
       "Cannot merge frequency vectors of different sizes: $size != ${other.size}"
+    }
+    if (clippedByIndex != null) {
+      requireNotNull(other.clippedByIndex) {
+          "Cannot merge untracked clipping into a tracked vector"
+        }
+        .forEach { (index, count) -> clippedByIndex.merge(index, count, Long::plus) }
     }
 
     // Merge uncapped impressions counter
@@ -112,6 +130,9 @@ class StripedByteFrequencyVector(val size: Int, val stripeCount: Int = DEFAULT_S
         for (i in start until end) {
           val sum = data[i].toInt() + other.data[i].toInt()
           data[i] = minOf(sum, MAX_VALUE).toByte()
+          if (sum > MAX_VALUE) {
+            clippedByIndex?.merge(i, (sum - MAX_VALUE).toLong(), Long::plus)
+          }
         }
       }
     }

@@ -575,10 +575,11 @@ class TrusTeeMillTest {
   }
 
   @Test
-  fun `claimAndProcessWork records clipping for plaintext unnoised computation`() = runBlocking {
-    assertThat(collectClippingMetric(listOf(REQUISITION_3), NoiseMechanism.NONE))
-      .containsExactly(7L)
-  }
+  fun `claimAndProcessWork records clipping for plaintext unnoised computation`(): Unit =
+    runBlocking {
+      assertThat(collectClippingMetric(listOf(REQUISITION_3), NoiseMechanism.NONE))
+        .containsExactly(7L)
+    }
 
   @Test
   fun `claimAndProcessWork omits clipping when a contribution is encrypted`() = runBlocking {

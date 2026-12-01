@@ -162,8 +162,12 @@ data class FilterSpecIndex(
  *   multiple requisitions specify identical filters.
  *
  * @param privateEncryptionKey Private key used to decrypt requisition specs.
+ * @param trackClippedImpressions Whether to track clipping for measurement diagnostics.
  */
-class EventProcessingOrchestrator<T : Message>(private val privateEncryptionKey: PrivateKeyHandle) {
+class EventProcessingOrchestrator<T : Message>(
+  private val privateEncryptionKey: PrivateKeyHandle,
+  private val trackClippedImpressions: Boolean = false,
+) {
 
   /**
    * Runs the event processing pipeline for a list of requisitions.
@@ -353,7 +357,11 @@ class EventProcessingOrchestrator<T : Message>(private val privateEncryptionKey:
   ): Map<FilterSpec, FrequencyVectorSink<T>> {
     return filterSpecs.associateWith { spec ->
       val filterProcessor = FilterProcessor<T>(spec, eventDescriptor)
-      val frequencyVector = StripedByteFrequencyVector(populationSpec.size.toInt())
+      val frequencyVector =
+        StripedByteFrequencyVector(
+          populationSpec.size.toInt(),
+          trackClippedImpressions = trackClippedImpressions,
+        )
       FrequencyVectorSink<T>(
         filterProcessor = filterProcessor,
         frequencyVector = frequencyVector,

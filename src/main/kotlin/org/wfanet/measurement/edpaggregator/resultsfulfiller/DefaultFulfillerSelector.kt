@@ -29,6 +29,7 @@ import org.wfanet.measurement.api.v2alpha.Requisition
 import org.wfanet.measurement.api.v2alpha.RequisitionFulfillmentGrpcKt
 import org.wfanet.measurement.api.v2alpha.RequisitionSpec
 import org.wfanet.measurement.api.v2alpha.RequisitionsGrpcKt
+import org.wfanet.measurement.common.Instrumentation
 import org.wfanet.measurement.common.crypto.SigningKeyHandle
 import org.wfanet.measurement.common.throttler.Throttler
 import org.wfanet.measurement.computation.ResultMinimumThresholds
@@ -195,6 +196,14 @@ class DefaultFulfillerSelector(
   private val logMeasurementValues: Boolean,
 ) : FulfillerSelector {
 
+  private val clippedImpressionCounter by lazy {
+    Instrumentation.meter
+      .counterBuilder("edpa.results_fulfiller.frequency_vector_impressions_clipped")
+      .setDescription("Impressions discarded by per-VID limits in sampled TrusTEE input vectors")
+      .setUnit("{impression}")
+      .build()
+  }
+
   init {
     val keyNamePattern = Regex("[a-zA-Z0-9_-]{1,63}")
     for ((kekUri, keyName) in kekUriToKeyNameMap) {
@@ -239,14 +248,30 @@ class DefaultFulfillerSelector(
         resultMinimumThresholds
       }
 
-    fun sampledFrequencyData(): ByteArray =
-      FrequencyVectorSampling(
+    fun sampledFrequencyData(recordClipping: Boolean = false): ByteArray {
+      val sampling =
+        FrequencyVectorSampling(
           populationSpec,
           measurementSpec,
           resultMinimumThresholdsForFrequencyVector,
           frequencyVectorCap(impressionCapMode, overrideImpressionMaxFrequencyPerUser),
         )
-        .sample(frequencyDataBytes)
+      val storageClipping =
+        if (recordClipping && logMeasurementValues) {
+          frequencyVector.countClippedImpressions(sampling.primaryRange, sampling.wrappedRange)
+        } else {
+          null
+        }
+      if (storageClipping == null) {
+        return sampling.sample(frequencyDataBytes)
+      }
+      val sampled = sampling.sampleWithClippingCount(frequencyDataBytes)
+      val clippedImpressions = storageClipping + sampled.clippedImpressionCount
+      if (clippedImpressions > 0L) {
+        clippedImpressionCounter.add(clippedImpressions)
+      }
+      return sampled.frequencies
+    }
 
     return if (requisition.protocolConfig.protocolsList.any { it.hasDirect() }) {
       val totalUncappedImpressions = frequencyVector.getTotalUncappedImpressions()
@@ -272,7 +297,7 @@ class DefaultFulfillerSelector(
       TrusTeeMeasurementFulfiller(
         requisition,
         requisitionSpec.nonce,
-        sampledFrequencyData(),
+        sampledFrequencyData(recordClipping = true),
         requisitionFulfillmentStubMap,
         requisitionsStub,
         requisitionsThrottler,
@@ -299,7 +324,7 @@ class DefaultFulfillerSelector(
         TrusTeeMeasurementFulfiller(
           requisition,
           requisitionSpec.nonce,
-          sampledFrequencyData(),
+          sampledFrequencyData(recordClipping = true),
           requisitionFulfillmentStubMap,
           requisitionsStub,
           requisitionsThrottler,
@@ -316,7 +341,7 @@ class DefaultFulfillerSelector(
           requisition,
           requisitionSpec.nonce,
           measurementSpec,
-          sampledFrequencyData(),
+          sampledFrequencyData(recordClipping = true),
           requisitionFulfillmentStubMap,
           requisitionsStub,
           requisitionsThrottler,

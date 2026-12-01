@@ -111,6 +111,7 @@ import org.wfanet.measurement.edpaggregator.v1alpha.startProcessingRequisitionMe
  *   rate limit or an overloaded metadata service) are retried so they do not fail the whole report.
  * @param listRetryBackoff exponential backoff applied between transient list retries.
  * @param metrics Metrics recorder for telemetry.
+ * @param logMeasurementValues Whether to collect measurement values for diagnostics.
  */
 class ResultsFulfiller(
   private val dataProvider: String,
@@ -132,6 +133,7 @@ class ResultsFulfiller(
   private val listMaxAttempts: Int = DEFAULT_LIST_MAX_ATTEMPTS,
   private val listRetryBackoff: ExponentialBackoff = ExponentialBackoff(),
   private val metrics: ResultsFulfillerMetrics,
+  private val logMeasurementValues: Boolean = false,
 ) {
 
   init {
@@ -183,7 +185,10 @@ class ResultsFulfiller(
   }
 
   private val orchestrator: EventProcessingOrchestrator<Message> by lazy {
-    EventProcessingOrchestrator<Message>(privateEncryptionKey = privateEncryptionKey)
+    EventProcessingOrchestrator<Message>(
+      privateEncryptionKey = privateEncryptionKey,
+      trackClippedImpressions = logMeasurementValues,
+    )
   }
 
   /**

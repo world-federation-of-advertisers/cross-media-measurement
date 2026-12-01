@@ -76,6 +76,9 @@ applicable processes. Identifiers, stages, verdicts, and failure types remain
 available. The impression verifier omits raw impression fields from both sample
 and failure logs regardless of the count-logging setting.
 
+ResultsFulfiller also uses this setting to control whether it exports exact
+counts of impressions clipped from TrusTEE input frequency vectors.
+
 See [Measurement value diagnostics](/docs/edpaggregator/report-debugging-guide.md#measurement-value-diagnostics)
 for the values controlled by each flag. Full gRPC request/response debug logging
 has its own setting; markets that disable value logging should review that

@@ -73,6 +73,31 @@ class StripedByteFrequencyVectorTest {
   }
 
   @Test
+  fun `countClippedImpressions includes only excess in the selected ranges`() {
+    val vector = StripedByteFrequencyVector(10, trackClippedImpressions = true)
+    repeat(127) { vector.increment(8) }
+    repeat(130) { vector.increment(9) }
+    repeat(129) { vector.increment(1) }
+    repeat(148) { vector.increment(4) }
+
+    assertThat(vector.countClippedImpressions(8..9, 0..2)).isEqualTo(5L)
+  }
+
+  @Test
+  fun `merge counts new and previously clipped impressions`() {
+    val first = StripedByteFrequencyVector(10, trackClippedImpressions = true)
+    val second = StripedByteFrequencyVector(10, trackClippedImpressions = true)
+    repeat(128) { first.increment(2) }
+    repeat(129) { second.increment(2) }
+    repeat(130) { second.increment(6) }
+
+    first.merge(second)
+
+    assertThat(first.countClippedImpressions(1..2)).isEqualTo(130L)
+    assertThat(first.countClippedImpressions(6..6)).isEqualTo(3L)
+  }
+
+  @Test
   fun `out of bounds index throws exception`() {
     val vector = StripedByteFrequencyVector(10)
 

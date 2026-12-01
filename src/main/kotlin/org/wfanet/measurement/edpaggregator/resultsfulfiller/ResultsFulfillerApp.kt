@@ -283,6 +283,7 @@ class ResultsFulfillerApp(
         wholeBlobEntityTypes = fulfillerParams.wholeBlobEntityTypesList.toSet(),
         eventGroupReferenceIdEntityKeyMapping = eventGroupReferenceIdEntityKeyMapping,
         metrics = metrics,
+        logMeasurementValues = logMeasurementValues,
       )
       .fulfillRequisitions()
   }

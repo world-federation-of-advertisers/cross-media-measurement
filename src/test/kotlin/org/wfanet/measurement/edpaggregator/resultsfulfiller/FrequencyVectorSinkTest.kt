@@ -25,7 +25,6 @@ import io.opentelemetry.sdk.OpenTelemetrySdk
 import io.opentelemetry.sdk.metrics.SdkMeterProvider
 import io.opentelemetry.sdk.metrics.export.PeriodicMetricReader
 import io.opentelemetry.sdk.testing.exporter.InMemoryMetricExporter
-import io.opentelemetry.sdk.testing.exporter.InMemoryMetricReader
 import java.time.Instant
 import kotlinx.coroutines.runBlocking
 import org.junit.Test
@@ -80,7 +79,7 @@ class FrequencyVectorSinkTest {
   }
 
   @Test
-  fun `processBatch updates frequency vector correctly`() {
+  fun `processBatch updates frequency vector correctly`() = runBlocking {
     val mockFrequencyVector = mock<StripedByteFrequencyVector>()
     val mockVidIndexMap = mock<VidIndexMap>()
     val mockFilterProcessor = mock<FilterProcessor<TestEvent>>()
@@ -159,50 +158,7 @@ class FrequencyVectorSinkTest {
   }
 
   @Test
-  fun `processBatch counts only impressions beyond 127 per VID`() {
-    GlobalOpenTelemetry.resetForTest()
-    Instrumentation.resetForTest()
-    val metricReader = InMemoryMetricReader.create()
-    val openTelemetry =
-      OpenTelemetrySdk.builder()
-        .setMeterProvider(SdkMeterProvider.builder().registerMetricReader(metricReader).build())
-        .buildAndRegisterGlobal()
-
-    try {
-      val vector = StripedByteFrequencyVector(2)
-      val vidIndexMap = mock<VidIndexMap>()
-      whenever(vidIndexMap[123L]).thenReturn(0)
-      whenever(vidIndexMap[456L]).thenReturn(1)
-      val filterProcessor = mock<FilterProcessor<TestEvent>>()
-      whenever(filterProcessor.filterSpec).thenReturn(createFilterSpec())
-      val sink = FrequencyVectorSink(filterProcessor, vector, vidIndexMap)
-
-      val atLimit = createEventBatch(List(127) { createTestEvent(vid = 123L) })
-      whenever(filterProcessor.processBatch(atLimit)).thenReturn(atLimit)
-      val overLimit =
-        createEventBatch(List(3) { createTestEvent(vid = 123L) } + createTestEvent(vid = 456L))
-      whenever(filterProcessor.processBatch(overLimit)).thenReturn(overLimit)
-
-      val metricName = "edpa.results_fulfiller.frequency_vector_impressions_clipped"
-      sink.processBatch(atLimit)
-      assertThat(metricReader.collectAllMetrics().map { it.name }).doesNotContain(metricName)
-
-      sink.processBatch(overLimit)
-      val metric = metricReader.collectAllMetrics().single { it.name == metricName }
-      val point = metric.longSumData.points.single()
-      assertThat(point.value).isEqualTo(3L)
-      assertThat(point.attributes.isEmpty).isTrue()
-      assertThat(vector.getByteArray()).isEqualTo(byteArrayOf(127, 1))
-      assertThat(vector.getTotalUncappedImpressions()).isEqualTo(131L)
-    } finally {
-      openTelemetry.close()
-      GlobalOpenTelemetry.resetForTest()
-      Instrumentation.resetForTest()
-    }
-  }
-
-  @Test
-  fun `processBatch handles empty list`() {
+  fun `processBatch handles empty list`() = runBlocking {
     val mockFrequencyVector = mock<StripedByteFrequencyVector>()
     val mockVidIndexMap = mock<VidIndexMap>()
     val mockFilterProcessor = mock<FilterProcessor<TestEvent>>()

@@ -42,12 +42,6 @@ class FrequencyVectorSink<T : Message>(
       .counterBuilder("edpa.results_fulfiller.zero_vids_skipped")
       .setDescription("Count of events skipped due to zero VID")
       .build()
-  private val clippedImpressionCounter =
-    Instrumentation.meter
-      .counterBuilder("edpa.results_fulfiller.frequency_vector_impressions_clipped")
-      .setDescription("Impressions discarded by the frequency vector's per-VID limit of 127")
-      .setUnit("{impression}")
-      .build()
 
   /**
    * Processes a batch of events and updates frequency vector for matched events.
@@ -55,7 +49,6 @@ class FrequencyVectorSink<T : Message>(
    * @param batch
    */
   fun processBatch(batch: EventBatch<T>) {
-    var clippedImpressions = 0L
     filterProcessor.processBatch(batch).events.forEach { event ->
       if (event.vid == 0L) {
         zeroVidCounter.add(1, zeroVidAttributes)
@@ -65,12 +58,7 @@ class FrequencyVectorSink<T : Message>(
         return@forEach
       }
       val index = vidIndexMap[event.vid]
-      if (frequencyVector.increment(index)) {
-        clippedImpressions++
-      }
-    }
-    if (clippedImpressions > 0L) {
-      clippedImpressionCounter.add(clippedImpressions)
+      frequencyVector.increment(index)
     }
   }
 
