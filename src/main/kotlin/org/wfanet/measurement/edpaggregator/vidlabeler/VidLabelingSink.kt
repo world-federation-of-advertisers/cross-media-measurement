@@ -202,11 +202,10 @@ abstract class BaseVidLabelingSink<E : ParquetRawEvent>(
           // resolveLabelerInput). Everything else — convert, window filter, assign, stream-write —
           // is identical and lives in this base, so neither subclass duplicates it.
           val input = converted.labelerInput
+          val useRandomReferenceId =
+            hasReferenceIdMapping && input.profileInfo.proprietaryIdSpace1UserInfo.userId.isEmpty()
           val labelerInput =
-            if (
-              hasReferenceIdMapping &&
-                input.profileInfo.proprietaryIdSpace1UserInfo.userId.isEmpty()
-            ) {
+            if (useRandomReferenceId) {
               // After a raw scrub, the event ID is still present and can hit a stale rank. Use
               // the randomized model input without a rank so it takes the normal hash path.
               input.withRandomReferenceId()
@@ -250,6 +249,10 @@ abstract class BaseVidLabelingSink<E : ParquetRawEvent>(
             )
           }
           metrics.impressionsLabeledCounter.add(output.peopleList.size.toLong(), labelAttrs)
+          if (useRandomReferenceId) {
+            // One random ID is generated per source impression, even for co-viewing.
+            metrics.randomReferenceIdImpressionsCounter.add(1, labelAttrs)
+          }
         } catch (e: CancellationException) {
           // Cooperative cancellation is not a labeling error; rethrow without inflating the metric.
           throw e

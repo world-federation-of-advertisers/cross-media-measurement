@@ -528,8 +528,16 @@ class VidLabelingSinkTest {
   fun `missing and empty reference IDs are independently randomized and bypass existing ranks`() =
     runBlocking<Unit> {
       tempFolder.root.resolve("labeled").mkdirs()
-      val ranks = Bytes12IntMap().apply { for (i in 1..3) put(i.toLong(), i, i + 10) }
-      val assigner = CapturingVidAssigner(VID)
+      val ranks = Bytes12IntMap().apply { for (i in 1..4) put(i.toLong(), i, i + 10) }
+      val coViewing = MultiVidAssigner(VID, VID + 1)
+      val singleViewer = FixedVidAssigner(VID)
+      val assigner = CapturingVidAssigner { input ->
+        when (input.eventId.id) {
+          "event-1" -> coViewing.assign(input)
+          "event-4" -> LabelerOutput.getDefaultInstance()
+          else -> singleViewer.assign(input)
+        }
+      }
       val config =
         VidLabelerParamsKt.modelLineConfig {
           eventTemplateVersion = 1
@@ -562,21 +570,25 @@ class VidLabelingSinkTest {
             ParquetImpressionConverter(TestEvent.getDescriptor(), POPULATION_ATTRIBUTE_WRITER),
         )
       val rows =
-        listOf(ParquetValue.getDefaultInstance(), stringValue(""), stringValue("0")).mapIndexed {
-          index,
-          reference ->
-          val i = index + 1
-          DigestedEvent(
-            row =
-              mapOf(
-                EVENT_TIME_COLUMN to ParquetValue.newBuilder().setInt64Value(1_000L * i).build(),
-                "event_id" to stringValue("event-$i"),
-                "campaign" to stringValue("campaign-1"),
-                "reference" to reference,
-              ),
-            digest = EventIdDigest(high = i.toLong(), low = i),
+        listOf(
+            ParquetValue.getDefaultInstance(),
+            stringValue(""),
+            stringValue("0"),
+            stringValue(""),
           )
-        }
+          .mapIndexed { index, reference ->
+            val i = index + 1
+            DigestedEvent(
+              row =
+                mapOf(
+                  EVENT_TIME_COLUMN to ParquetValue.newBuilder().setInt64Value(1_000L * i).build(),
+                  "event_id" to stringValue("event-$i"),
+                  "campaign" to stringValue("campaign-1"),
+                  "reference" to reference,
+                ),
+              digest = EventIdDigest(high = i.toLong(), low = i),
+            )
+          }
       try {
         sink.processBatch(rows)
         sink.commit()
@@ -585,10 +597,10 @@ class VidLabelingSinkTest {
       }
 
       val inputs = assigner.inputs.associateBy { it.eventId.id }
-      assertThat(inputs.keys).containsExactly("event-1", "event-2", "event-3")
-      val missing = listOf(inputs.getValue("event-1"), inputs.getValue("event-2"))
+      assertThat(inputs.keys).containsExactly("event-1", "event-2", "event-3", "event-4")
+      val missing = listOf("event-1", "event-2", "event-4").map(inputs::getValue)
       val randomIds = missing.map { it.profileInfo.proprietaryIdSpace1UserInfo.userId }
-      assertThat(randomIds.toSet()).hasSize(2)
+      assertThat(randomIds.toSet()).hasSize(3)
       for ((input, id) in missing.zip(randomIds)) {
         assertThat(Base64.getUrlDecoder().decode(id)).hasLength(16)
         assertThat(input.rankAssignmentsList).isEmpty()
@@ -598,13 +610,29 @@ class VidLabelingSinkTest {
       assertThat(real.rankAssignmentsList.map { it.localRank }).containsExactly(13L)
 
       val impressions = readImpressions(readSoleBlobDetails()).sortedBy { it.eventTime.nanos }
-      assertThat(impressions).hasSize(3)
+      assertThat(impressions).hasSize(4)
       assertThat(
-          impressions.take(2).map { impression -> impression.entityKeysList.map { it.entityType } }
+          impressions.take(3).map { impression -> impression.entityKeysList.map { it.entityType } }
         )
-        .containsExactly(listOf("campaign"), listOf("campaign"))
+        .containsExactly(listOf("campaign"), listOf("campaign"), listOf("campaign"))
       assertThat(impressions.last().entityKeysList.map { it.entityType to it.entityId })
         .containsExactly("campaign" to "campaign-1", "person" to "0")
+
+      assertThat(
+          counterValue(
+            "edpa.vid_labeler.impressions_labeled_with_random_reference_id",
+            labelAttrs(),
+          )
+        )
+        .isEqualTo(2)
+      assertThat(counterValue("edpa.vid_labeler.impressions_labeled", labelAttrs())).isEqualTo(4)
+      assertThat(
+          counterValue(
+            "edpa.vid_labeler.impressions_dropped",
+            dropAttrs(VidLabelerMetrics.DROP_REASON_NO_ASSIGNMENT),
+          )
+        )
+        .isEqualTo(1)
     }
 
   private fun stringValue(value: String): ParquetValue =
@@ -1062,14 +1090,15 @@ class VidLabelingSinkTest {
   /**
    * Records every [LabelerInput] it receives (thread-safe: labeling runs on concurrent workers).
    */
-  private class CapturingVidAssigner(private val vid: Long) : VidAssigner {
+  private class CapturingVidAssigner(private val assigner: (LabelerInput) -> LabelerOutput) :
+    VidAssigner {
+    constructor(vid: Long) : this(FixedVidAssigner(vid)::assign)
+
     val inputs = CopyOnWriteArrayList<LabelerInput>()
 
     override fun assign(input: LabelerInput): LabelerOutput {
       inputs.add(input)
-      return LabelerOutput.newBuilder()
-        .addPeople(VirtualPersonActivity.newBuilder().setVirtualPersonId(vid).build())
-        .build()
+      return assigner(input)
     }
   }
 
