@@ -92,18 +92,20 @@ retention and soft delete for the impression object prefixes according to the
 market's erasure obligations. A version held by these policies may remain
 recoverable even after Cloud Storage accepts a delete.
 
-First submit **reference buckets**, when available, to remove the upstream
-identifiers from raw Parquet. The request applies to the exact top-level
-Parquet column specified and leaves labeled records unchanged. After that
-request succeeds, optionally submit a separate **VID** request with the VIDs
-you already have for one model line. The worker does not derive VIDs from
-reference buckets. VID rank files are outside the scope of both operations.
-Coordinate replays, corrections, and backfills with the operator responsible
-for the upstream data; scrub requests do not filter future uploads.
+Submit the **reference buckets** to delete from raw Parquet. The request applies to the
+specified top-level column and preserves impression rows, their event IDs, and labeled files.
 
-Create a one-column UTF-8 CSV file with a header of `reference_bucket` or
-`vid`, as appropriate, and one identifier per row. VIDs must be positive
-integers. Use `--input-format plaintext` for an unencrypted file; the CLI
+To also remove matching assignments from the DataProvider’s registered rank index maps across
+model lines and dates, add `--purge-rank-maps`. The worker finds the assignments using event IDs
+from matching rows in current and retained raw files. It completes rank cleanup before clearing
+the raw values, so include the flag on the first request. If older raw copies are soft-deleted,
+the worker cannot read them to find fingerprints and stops before changing any files.
+
+Coordinate replays, corrections, and backfills with the operator responsible for the upstream
+data. Deletion requests do not apply to future uploads.
+
+Create a one-column UTF-8 CSV file with a header of `reference_bucket` and one bucket per row.
+Use `--input-format plaintext` for an unencrypted file; the CLI
 uploads it unchanged. Use `--input-format edp-kms` for a file encrypted
 directly with the DataProvider's Cloud KMS key and no additional authenticated
 data. The CLI uploads that ciphertext unchanged; only the worker decrypts it.
@@ -127,11 +129,6 @@ ImpressionScrub \
   --input-format=plaintext \
   --input-file=REFERENCE_BUCKETS_CSV
 ```
-
-For a VID request, use a new request UUID and replace
-`--reference-bucket-column` with
-`--model-line=modelProviders/MP/modelSuites/MS/modelLines/ML`. Pass the VID
-file with the matching `--input-format`.
 
 The command prints the submitted WorkItem name and state. Submission does not
 mean the scrub or purge is complete. Track the WorkItem until it succeeds.
@@ -2110,25 +2107,15 @@ input-prefix=gs://example-scrub-input/requests
 example-edp.private-stage=gs://example-scrub-output/encrypted-staging
 example-edp.raw-prefix=gs://example-impressions/raw
 example-edp.event-id-columns=event_id
-example-edp.labeled-prefix=gs://example-impressions/labeled
-example-edp.model-lines=modelProviders/example/modelSuites/example/modelLines/example
-example-edp.modelProviders/example/modelSuites/example/modelLines/example.population-spec=gs://example-config/population.textproto
-example-edp.modelProviders/example/modelSuites/example/modelLines/example.event-descriptors=gs://example-config/event-descriptors.pb
+example-edp.rank-prefix=gs://example-impressions/ranks
 verified-no-soft-delete-buckets=example-impressions
 ```
 
-Use exclusive provider prefixes. Raw file names end in `.parquet`. Labeled impressions use the
-VID Labeler's `model-line/<model-line-id>/<date>/<SHA-256>` names with their registered metadata
-sidecars. For each VID scrub model line, give the worker read access to the same PopulationSpec
-textproto used to label the files. If the spec has packed event template attributes, also set
-`event-descriptors` to the labeler's binary descriptor set. Keep these objects stable for the model
-line, including across retries. Each matching impression gets an independent random VID from its
-subpopulation, excluding all VIDs in the request. If that group has no eligible VID, the worker
-clears the VID. A matching VID outside the configured population prevents publication of that file.
-
-List every protected raw event-ID source column in the configuration. For a reference ID used by
-VID labeling, configure its entity key as optional and retain other entity keys (such as campaign)
-so an impression still has a reporting entity when its reference is null. Only set
+Use exclusive provider prefixes. Raw file names end in `.parquet`. Configure `rank-prefix`
+only for providers that support `--purge-rank-maps`, and include all registered rank maps in that
+prefix. List the raw event ID columns used by ranking in the configuration. With the flag enabled,
+the worker requires access to current and older copies of raw Parquet and registered rank maps.
+Only set
 `verified-no-soft-delete-buckets` when the bucket's policy is disabled and you have independently
 verified that no older soft-deleted copies remain. Turning off the policy does not erase previously
 soft-deleted objects.

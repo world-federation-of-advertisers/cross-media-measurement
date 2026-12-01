@@ -21,10 +21,10 @@ import io.grpc.ServerMethodDefinition
 import io.grpc.ServerServiceDefinition
 import io.grpc.kotlin.ServerCalls.unaryServerMethodDefinition
 import kotlin.coroutines.CoroutineContext
-import org.wfanet.measurement.internal.edpaggregator.ImpressionMetadataServiceGrpc
-import org.wfanet.measurement.internal.edpaggregator.ImpressionMetadataServiceGrpcKt.ImpressionMetadataServiceCoroutineStub
 import org.wfanet.measurement.internal.edpaggregator.ImpressionScrubPublicationServiceGrpc
 import org.wfanet.measurement.internal.edpaggregator.ImpressionScrubPublicationServiceGrpcKt.ImpressionScrubPublicationServiceCoroutineStub
+import org.wfanet.measurement.internal.edpaggregator.RankIndexBlobServiceGrpc
+import org.wfanet.measurement.internal.edpaggregator.RankIndexBlobServiceGrpcKt.RankIndexBlobServiceCoroutineStub
 import org.wfanet.measurement.internal.edpaggregator.RawImpressionUploadFileServiceGrpc
 import org.wfanet.measurement.internal.edpaggregator.RawImpressionUploadFileServiceGrpcKt.RawImpressionUploadFileServiceCoroutineStub
 import org.wfanet.measurement.internal.edpaggregator.RawImpressionUploadServiceGrpc
@@ -40,7 +40,7 @@ internal class ImpressionScrubMetadataRelay(
     val publicationStub = ImpressionScrubPublicationServiceCoroutineStub(internalChannel)
     val uploadStub = RawImpressionUploadServiceCoroutineStub(internalChannel)
     val uploadFileStub = RawImpressionUploadFileServiceCoroutineStub(internalChannel)
-    val impressionMetadataStub = ImpressionMetadataServiceCoroutineStub(internalChannel)
+    val rankIndexBlobStub = RankIndexBlobServiceCoroutineStub(internalChannel)
     return listOf(
       service(
         ImpressionScrubPublicationServiceGrpc.SERVICE_NAME,
@@ -100,12 +100,12 @@ internal class ImpressionScrubMetadataRelay(
         },
       ),
       service(
-        ImpressionMetadataServiceGrpc.SERVICE_NAME,
+        RankIndexBlobServiceGrpc.SERVICE_NAME,
         forward(
-          ImpressionMetadataServiceGrpc.getListImpressionMetadataMethod(),
+          RankIndexBlobServiceGrpc.getListRankIndexBlobsMethod(),
           { it.dataProviderResourceId },
         ) {
-          impressionMetadataStub.listImpressionMetadata(it)
+          rankIndexBlobStub.listRankIndexBlobs(it)
         },
       ),
     )

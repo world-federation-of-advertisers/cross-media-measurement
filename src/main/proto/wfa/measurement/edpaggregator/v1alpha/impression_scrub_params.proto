@@ -26,6 +26,9 @@ option java_outer_classname = "ImpressionScrubParamsProto";
 // Parameters for an EDPA impression scrub. DataPathParams identifies the exact
 // ID file.
 message ImpressionScrubParams {
+  reserved 4;
+  reserved "model_line";
+
   // DataProvider whose retained impression data the worker may scrub.
   string data_provider = 1 [
     (google.api.field_behavior) = REQUIRED,
@@ -47,12 +50,10 @@ message ImpressionScrubParams {
   // Encoding of the staged one-column CSV.
   InputFormat input_format = 2 [(google.api.field_behavior) = REQUIRED];
 
-  oneof target {
-    // Top-level Parquet column containing reference buckets.
-    string reference_bucket_column = 3;
+  // Top-level Parquet column containing reference buckets.
+  string reference_bucket_column = 3 [(google.api.field_behavior) = REQUIRED];
 
-    // Model line whose labeled RecordIO files contain the supplied VIDs.
-    string model_line = 4
-        [(google.api.resource_reference).type = "halo.wfanet.org/ModelLine"];
-  }
+  // Whether to remove matching event fingerprints from the provider's rank maps
+  // before clearing the reference buckets.
+  bool purge_rank_maps = 5 [(google.api.field_behavior) = OPTIONAL];
 }

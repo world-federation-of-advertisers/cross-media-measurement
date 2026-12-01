@@ -98,12 +98,12 @@ class ImpressionScrubCommandTest {
         "--request-id=2dad4cd7-007b-4e64-a59b-e3b2ecad109e",
       )
     val column = "--reference-bucket-column=reference_bucket"
-    val model = "--model-line=modelProviders/mp/modelSuites/ms/modelLines/ml"
+    val removedModelFlag = "--model-line=modelProviders/mp/modelSuites/ms/modelLines/ml"
 
     CommandLine(ImpressionScrubCommand()).parseArgs(*options, column)
-    CommandLine(ImpressionScrubCommand()).parseArgs(*options, model)
+    CommandLine(ImpressionScrubCommand()).parseArgs(*options, column, "--purge-rank-maps")
     assertThrows(CommandLine.ParameterException::class.java) {
-      CommandLine(ImpressionScrubCommand()).parseArgs(*options, column, model)
+      CommandLine(ImpressionScrubCommand()).parseArgs(*options, column, removedModelFlag)
     }
     assertThrows(CommandLine.ParameterException::class.java) {
       CommandLine(ImpressionScrubCommand()).parseArgs(*options)

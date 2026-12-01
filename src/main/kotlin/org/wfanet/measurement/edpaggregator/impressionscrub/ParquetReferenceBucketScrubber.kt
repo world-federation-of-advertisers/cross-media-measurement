@@ -39,6 +39,8 @@ import org.apache.parquet.schema.PrimitiveType
 import org.apache.parquet.schema.PrimitiveType.PrimitiveTypeName
 import org.apache.parquet.schema.Type
 import org.apache.parquet.schema.Types
+import org.wfanet.measurement.edpaggregator.rawimpressions.EventIdDigest
+import org.wfanet.measurement.edpaggregator.rawimpressions.EventIdDigestExtractor
 
 /** Streams an exact Parquet input into an unpublished replacement using the source schema. */
 class ParquetReferenceBucketScrubber(
@@ -123,6 +125,64 @@ class ParquetReferenceBucketScrubber(
       }
       check(verifiedCount == rowCount) { "Staged Parquet row count differs from source" }
       true
+    }
+
+  /** Reads the same event-ID bytes that the ranker hashes, before the buckets are cleared. */
+  suspend fun collectRankFingerprints(
+    source: Path,
+    column: String,
+    values: Set<String>,
+    eventIdColumns: Set<String>,
+    emit: (EventIdDigest) -> Unit,
+  ) =
+    withContext(Dispatchers.IO) {
+      val input = HadoopInputFile.fromPath(source, readConfig)
+      val schema =
+        ParquetFileReader.open(input, HadoopReadOptions.builder(readConfig, source).build()).use {
+          it.footer.fileMetaData.schema
+        }
+      require(schema.containsField(column)) { "Reference bucket column is absent" }
+      val index = schema.getFieldIndex(column)
+      val field = schema.getType(index)
+      require(field.isPrimitive && field.repetition != Type.Repetition.REPEATED) {
+        "Reference bucket column must contain a single scalar"
+      }
+      val matches = matcher(field.asPrimitiveType(), index, values)
+      val eventFields = eventIdColumns.filter(schema::containsField).map(schema::getFieldIndex)
+      for (eventIndex in eventFields) {
+        val eventField = schema.getType(eventIndex)
+        require(
+          eventField.isPrimitive &&
+            eventField.asPrimitiveType().primitiveTypeName == PrimitiveTypeName.BINARY &&
+            eventField.repetition != Type.Repetition.REPEATED
+        ) {
+          "Rank event ID columns must contain scalar bytes or text"
+        }
+      }
+      val digests = EventIdDigestExtractor()
+      read(input, readConfig).use { reader ->
+        while (true) {
+          ensureActive()
+          val row = reader.read() ?: break
+          if (!matches(row)) continue
+          var identified = false
+          for (eventIndex in eventFields) {
+            if (row.getFieldRepetitionCount(eventIndex) == 0) continue
+            val eventId = row.getBinary(eventIndex, 0)
+            val bytes =
+              if (schema.getType(eventIndex).logicalTypeAnnotation is StringLogicalTypeAnnotation) {
+                java.nio.ByteBuffer.wrap(eventId.toStringUsingUTF8().encodeToByteArray())
+              } else {
+                eventId.toByteBuffer()
+              }
+            emit(digests.extract(bytes))
+            identified = true
+          }
+          check(identified) {
+            "A matching raw impression has no configured event ID for rank purge"
+          }
+        }
+      }
     }
 
   private fun read(input: InputFile, conf: Configuration): ParquetReader<Group> =

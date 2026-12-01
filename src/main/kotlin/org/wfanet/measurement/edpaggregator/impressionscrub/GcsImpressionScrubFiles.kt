@@ -22,9 +22,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.apache.hadoop.conf.Configuration
 import org.apache.hadoop.fs.Path
+import org.wfanet.measurement.edpaggregator.rawimpressions.EventIdDigest
 import org.wfanet.measurement.edpaggregator.rawimpressions.gcsHadoopConfiguration
 import org.wfanet.measurement.edpaggregator.rawimpressions.generationMatchedBlobUri
-import org.wfanet.measurement.edpaggregator.v1alpha.EncryptedDek
 import org.wfanet.measurement.gcloud.gcs.GcsStorageClient
 import org.wfanet.measurement.storage.ConditionalOperationStorageClient
 import org.wfanet.measurement.storage.ParquetEncryptionConfig
@@ -51,10 +51,10 @@ class GcsImpressionScrubFiles(
     val inputs: StagedImpressionScrubIdFile,
     val privateStagingPrefix: ObjectPrefix,
     val raw: RawStorage?,
-    val labeled: Map<String, LabeledStorage>,
+    val ranks: RankStorage?,
   ) {
     init {
-      for (source in listOfNotNull(raw?.source) + labeled.values.map { it.source }) {
+      for (source in listOfNotNull(raw?.source, ranks?.source)) {
         require(
           source.bucket != privateStagingPrefix.bucket ||
             !(source.key == privateStagingPrefix.key ||
@@ -91,15 +91,8 @@ class GcsImpressionScrubFiles(
     val scrubber = ParquetReferenceBucketScrubber(readConf, writeConf)
   }
 
-  class LabeledStorage(
-    val source: ObjectPrefix,
-    kmsClient: KmsClient,
-    loadPopulation: () -> VidReplacementPopulation,
-    /** Reads the exact sidecar selected by the authoritative catalog. */
-    val readDek: suspend (ScrubObjectVersion) -> EncryptedDek,
-  ) {
-    val scrubber = EncryptedLabeledImpressionScrubber(kmsClient)
-    val population by lazy(loadPopulation)
+  class RankStorage(val source: ObjectPrefix, kmsClient: KmsClient, val kekUri: String) {
+    val scrubber = EncryptedRankMapScrubber(kmsClient)
   }
 
   override suspend fun readIdFile(request: ImpressionScrubRequest): ByteArray =
@@ -121,56 +114,64 @@ class GcsImpressionScrubFiles(
     return stagedVersion(staged)
   }
 
-  override fun prepareLabeledScrub(
-    scope: ImpressionScrubScope.Vids,
-    vids: Set<Long>,
-  ): suspend (ScrubObjectVersion) -> ScrubObjectVersion? {
-    val provider = provider(scope)
-    val labeled =
-      requireNotNull(provider.labeled[scope.modelLine]) {
-        "The model line has no labeled impression storage for this DataProvider"
-      }
-    val replacements = labeled.population.excluding(vids)
-    return { original -> stageLabeled(original, provider, labeled, replacements) }
+  override suspend fun collectRankFingerprints(
+    original: ScrubObjectVersion,
+    scope: ImpressionScrubScope.ReferenceBuckets,
+    buckets: Set<String>,
+    eventIdColumns: Set<String>,
+    emit: (EventIdDigest) -> Unit,
+  ) {
+    val raw = requireNotNull(provider(scope).raw)
+    require(raw.source.contains(objectId(original))) {
+      "Raw impressions are outside the provider scope"
+    }
+    raw.scrubber.collectRankFingerprints(
+      Path(generationMatchedBlobUri(original.uri, original.generation)),
+      scope.column,
+      buckets,
+      eventIdColumns,
+      emit,
+    )
   }
 
-  private suspend fun stageLabeled(
-    original: ScrubObjectVersion,
-    provider: ProviderStorage,
-    labeled: LabeledStorage,
-    replacements: VidReplacementPopulation.Replacements,
-  ): ScrubObjectVersion? {
-    val id = objectId(original)
-    require(labeled.source.contains(id)) { "Labeled impression is outside the model line scope" }
-
-    val staged = stagingObject(provider.privateStagingPrefix, "recordio")
+  override suspend fun stageRankMap(
+    original: ScrubRankMap,
+    scope: ImpressionScrubScope.ReferenceBuckets,
+    fingerprints: Set<EventIdDigest>,
+  ): StagedRankMap? {
+    val provider = provider(scope)
+    val rank = requireNotNull(provider.ranks) { "Rank-map storage is not configured" }
+    val id = objectId(original.version)
+    require(rank.source.contains(id)) { "Rank map is outside the provider scope" }
+    require(rank.kekUri == original.encryptedDek.kekUri) { "Rank map uses a different EDP key" }
+    if (fingerprints.isEmpty()) return null
+    val staged = stagingObject(provider.privateStagingPrefix, "rank")
     val backing = GcsStorageClient(storage, id.bucket)
-    val pinned =
+    val input =
       object : ConditionalOperationStorageClient by backing {
         override suspend fun getBlob(blobKey: String): StorageClient.Blob? {
-          check(blobKey == id.name) { "The labeled impression source changed during scrub" }
+          check(blobKey == id.name)
           val blob = backing.getBlob(blobKey) ?: return null
           check(
             (blob as ConditionalOperationStorageClient.Blob).freshnessToken ==
-              original.generation.toString()
+              original.version.generation.toString()
           ) {
-            "The labeled impression generation changed during scrub"
+            "Rank map generation changed"
           }
           return blob
         }
       }
-    if (
-      !labeled.scrubber.stage(
-        pinned,
+    val checksum =
+      rank.scrubber.stage(
+        input,
         id.name,
+        original.checksum,
         GcsStorageClient(storage, staged.bucket),
         staged.name,
-        labeled.readDek(original),
-        replacements,
-      )
-    )
-      return null
-    return stagedVersion(staged)
+        original.encryptedDek,
+        fingerprints,
+      ) ?: return null
+    return StagedRankMap(stagedVersion(staged), checksum)
   }
 
   private fun provider(scope: ImpressionScrubScope): ProviderStorage =

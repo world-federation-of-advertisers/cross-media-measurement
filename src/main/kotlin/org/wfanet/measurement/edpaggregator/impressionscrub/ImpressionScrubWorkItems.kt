@@ -17,7 +17,6 @@ package org.wfanet.measurement.edpaggregator.impressionscrub
 import com.google.protobuf.Any
 import com.google.protobuf.Timestamp
 import org.wfanet.measurement.api.v2alpha.DataProviderKey
-import org.wfanet.measurement.api.v2alpha.ModelLineKey
 import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionScrubParams
 import org.wfanet.measurement.securecomputation.controlplane.v1alpha.CreateWorkItemRequest
 import org.wfanet.measurement.securecomputation.controlplane.v1alpha.WorkItem
@@ -41,14 +40,21 @@ data class ScrubObjectVersion(val uri: String, val generation: Long) {
 sealed interface ImpressionScrubScope {
   val dataProvider: String
 
-  data class ReferenceBuckets(override val dataProvider: String, val column: String) :
-    ImpressionScrubScope
-
-  data class Vids(override val dataProvider: String, val modelLine: String) : ImpressionScrubScope
+  data class ReferenceBuckets(
+    override val dataProvider: String,
+    val column: String,
+    val purgeRankMaps: Boolean = false,
+  ) : ImpressionScrubScope {
+    // Preserve the operation ID of previously submitted raw-only work.
+    override fun toString(): String =
+      if (purgeRankMaps)
+        "ReferenceBuckets(dataProvider=$dataProvider, column=$column, purgeRankMaps=true)"
+      else "ReferenceBuckets(dataProvider=$dataProvider, column=$column)"
+  }
 }
 
 data class ImpressionScrubRequest(
-  val scope: ImpressionScrubScope,
+  val scope: ImpressionScrubScope.ReferenceBuckets,
   val idFile: ScrubObjectVersion,
   val inputFormat: ImpressionScrubParams.InputFormat,
 )
@@ -94,18 +100,13 @@ object ImpressionScrubWorkItems {
     ) {
       "An ID file format is required"
     }
+    require(params.referenceBucketColumn.isNotBlank()) { "A Parquet column is required" }
     val scope =
-      when (params.targetCase) {
-        ImpressionScrubParams.TargetCase.REFERENCE_BUCKET_COLUMN -> {
-          require(params.referenceBucketColumn.isNotBlank()) { "A Parquet column is required" }
-          ImpressionScrubScope.ReferenceBuckets(params.dataProvider, params.referenceBucketColumn)
-        }
-        ImpressionScrubParams.TargetCase.MODEL_LINE -> {
-          require(ModelLineKey.fromName(params.modelLine) != null) { "One ModelLine is required" }
-          ImpressionScrubScope.Vids(params.dataProvider, params.modelLine)
-        }
-        else -> throw IllegalArgumentException("A scrub target is required")
-      }
+      ImpressionScrubScope.ReferenceBuckets(
+        params.dataProvider,
+        params.referenceBucketColumn,
+        params.purgeRankMaps,
+      )
     val file = wrapper.dataPathParams
     require(wrapper.hasDataPathParams() && file.hasCreateTime()) { "A staged ID file is required" }
     return ImpressionScrubRequest(

@@ -14,6 +14,7 @@
 
 package org.wfanet.measurement.edpaggregator.impressionscrub
 
+import com.google.protobuf.ByteString
 import kotlinx.coroutines.flow.Flow
 
 /**
@@ -27,7 +28,11 @@ import kotlinx.coroutines.flow.Flow
 interface ImpressionScrubPublicationStore {
   suspend fun withFencedScope(request: ImpressionScrubRequest, block: suspend (Scope) -> Unit)
 
-  data class Publication(val original: ScrubObjectVersion, val staged: ScrubObjectVersion)
+  data class Publication(
+    val original: ScrubObjectVersion,
+    val staged: ScrubObjectVersion,
+    val rankChecksum: ByteString? = null,
+  )
 
   data class RetainedFile(
     val active: ScrubObjectVersion,
@@ -40,6 +45,14 @@ interface ImpressionScrubPublicationStore {
     val eventIdColumns: Set<String>
 
     fun activeFiles(): Flow<ScrubObjectVersion>
+
+    fun fingerprintSources(): Flow<ScrubObjectVersion> = activeFiles()
+
+    fun rankMaps(): Flow<ScrubRankMap> = error("Rank-map purge is not configured")
+
+    fun retainedRankMaps(): Flow<ScrubObjectVersion> = error("Rank-map purge is not configured")
+
+    fun retiredRankMaps(): Flow<String> = error("Rank-map purge is not configured")
 
     /** Prepared publications in this scope that are not committed to the authoritative catalog. */
     fun pendingPublications(): Flow<Publication>
@@ -84,13 +97,41 @@ class GcsImpressionScrubCatalog(
 
           override fun activeFiles(): Flow<ScrubObjectVersion> = scope.activeFiles()
 
+          override fun fingerprintSources() = scope.fingerprintSources()
+
+          override fun rankMaps() = scope.rankMaps()
+
+          override suspend fun publishRankMap(original: ScrubRankMap, replacement: StagedRankMap) {
+            publish(
+              ImpressionScrubPublicationStore.Publication(
+                original.version,
+                replacement.version,
+                replacement.checksum,
+              )
+            )
+          }
+
+          override suspend fun purgeRetiredRankMaps(): Long {
+            var recoverable = 0L
+            scope.retainedRankMaps().collect { version ->
+              recoverable += versions.purgeRetired(version, emptySet())
+            }
+            scope.retiredRankMaps().collect { uri ->
+              recoverable += versions.purgeRetiredRankMap(uri)
+            }
+            return recoverable
+          }
+
           override suspend fun publish(
             original: ScrubObjectVersion,
             replacement: ScrubObjectVersion,
           ) {
-            val publication = ImpressionScrubPublicationStore.Publication(original, replacement)
+            publish(ImpressionScrubPublicationStore.Publication(original, replacement))
+          }
+
+          private suspend fun publish(publication: ImpressionScrubPublicationStore.Publication) {
             scope.prepare(publication)
-            val published = versions.publish(original, replacement)
+            val published = versions.publish(publication.original, publication.staged)
             scope.commit(publication, published)
           }
 

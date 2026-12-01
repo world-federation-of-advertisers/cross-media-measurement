@@ -48,15 +48,6 @@ internal object ImpressionScrubIdList {
     return values
   }
 
-  fun vids(values: Set<String>): Set<Long> =
-    values.mapTo(mutableSetOf()) {
-      val vid = it.toLongOrNull()
-      require(vid != null && vid > 0 && it.all { c -> c in '0'..'9' }) {
-        "VIDs must be positive 64-bit integers"
-      }
-      vid
-    }
-
   private fun field(line: String, row: Int): String {
     val value =
       if (line.startsWith('"')) {

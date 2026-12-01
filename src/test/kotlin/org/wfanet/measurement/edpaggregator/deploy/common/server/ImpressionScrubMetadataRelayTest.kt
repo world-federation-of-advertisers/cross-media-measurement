@@ -56,8 +56,12 @@ import org.wfanet.measurement.edpaggregator.v1alpha.ListRawImpressionUploadsRequ
 import org.wfanet.measurement.edpaggregator.v1alpha.ListRawImpressionUploadsResponse as PublicListResponse
 import org.wfanet.measurement.edpaggregator.v1alpha.RawImpressionUploadServiceGrpcKt as PublicUploads
 import org.wfanet.measurement.internal.edpaggregator.CreateRawImpressionUploadRequest
+import org.wfanet.measurement.internal.edpaggregator.ListRankIndexBlobsRequest
+import org.wfanet.measurement.internal.edpaggregator.ListRankIndexBlobsResponse
 import org.wfanet.measurement.internal.edpaggregator.ListRawImpressionUploadsRequest
 import org.wfanet.measurement.internal.edpaggregator.ListRawImpressionUploadsResponse
+import org.wfanet.measurement.internal.edpaggregator.RankIndexBlobServiceGrpcKt.RankIndexBlobServiceCoroutineImplBase
+import org.wfanet.measurement.internal.edpaggregator.RankIndexBlobServiceGrpcKt.RankIndexBlobServiceCoroutineStub
 import org.wfanet.measurement.internal.edpaggregator.RawImpressionUploadServiceGrpcKt.RawImpressionUploadServiceCoroutineImplBase
 import org.wfanet.measurement.internal.edpaggregator.RawImpressionUploadServiceGrpcKt.RawImpressionUploadServiceCoroutineStub
 
@@ -95,6 +99,16 @@ class ImpressionScrubMetadataRelayTest {
               ): ListRawImpressionUploadsResponse {
                 calls.add(request.dataProviderResourceId)
                 return ListRawImpressionUploadsResponse.getDefaultInstance()
+              }
+            }
+          )
+          .addService(
+            object : RankIndexBlobServiceCoroutineImplBase() {
+              override suspend fun listRankIndexBlobs(
+                request: ListRankIndexBlobsRequest
+              ): ListRankIndexBlobsResponse {
+                calls.add("rank:" + request.dataProviderResourceId)
+                return ListRankIndexBlobsResponse.getDefaultInstance()
               }
             }
           )
@@ -153,7 +167,23 @@ class ImpressionScrubMetadataRelayTest {
               .listRawImpressionUploads(PublicListRequest.getDefaultInstance())
           )
           .isEqualTo(PublicListResponse.getDefaultInstance())
-        assertThat(calls).containsExactly("fixture-provider")
+        val workerRanks =
+          RankIndexBlobServiceCoroutineStub(workerChannel).withDeadlineAfter(10, TimeUnit.SECONDS)
+        val otherRanks =
+          RankIndexBlobServiceCoroutineStub(otherChannel).withDeadlineAfter(10, TimeUnit.SECONDS)
+        val allowedRanks =
+          ListRankIndexBlobsRequest.newBuilder()
+            .setDataProviderResourceId("fixture-provider")
+            .build()
+        assertThat(workerRanks.listRankIndexBlobs(allowedRanks))
+          .isEqualTo(ListRankIndexBlobsResponse.getDefaultInstance())
+        assertDenied {
+          workerRanks.listRankIndexBlobs(
+            allowedRanks.toBuilder().setDataProviderResourceId("other-provider").build()
+          )
+        }
+        assertDenied { otherRanks.listRankIndexBlobs(allowedRanks) }
+        assertThat(calls).containsExactly("fixture-provider", "rank:fixture-provider")
       } finally {
         workerChannel.shutdownNow()
         otherChannel.shutdownNow()

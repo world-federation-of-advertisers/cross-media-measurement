@@ -116,6 +116,18 @@ class GcsImpressionScrubVersions(
   suspend fun purgeRetiredOnly(uri: String, pinnedGenerations: Set<Long>): Long =
     purgeRetired(objectId(uri), null, pinnedGenerations)
 
+  /** A soft-deleted rank registration no longer has a live catalog reference. */
+  suspend fun purgeRetiredRankMap(uri: String): Long =
+    withContext(Dispatchers.IO) {
+      val target = objectId(uri)
+      val live = storage.get(target)
+      if (live != null && live.isHeld()) return@withContext 1L
+      if (live != null) {
+        storage.delete(live.blobId, Storage.BlobSourceOption.generationMatch(live.generation))
+      }
+      purgeRetired(target, null, emptySet())
+    }
+
   private suspend fun purgeRetired(
     target: BlobId,
     activeGeneration: Long?,
@@ -141,7 +153,8 @@ class GcsImpressionScrubVersions(
         val generation = requireNotNull(candidate.generation)
         if (generation == activeGeneration || generation in pinnedGenerations) continue
         if (candidate.isHeld()) continue
-        // Never send a name-only deletion or rely on the relative order of GCS generation IDs.
+        // Never send a name-only deletion or rely on the relative order of GCS generation
+        // IDs.
         checkCurrent()
         storage.delete(candidate.blobId, Storage.BlobSourceOption.generationMatch(generation))
       }

@@ -15,12 +15,23 @@
 package org.wfanet.measurement.edpaggregator.impressionscrub
 
 import com.google.protobuf.Any
+import com.google.protobuf.ByteString
 import kotlinx.coroutines.flow.Flow
+import org.wfanet.measurement.edpaggregator.rawimpressions.EventIdDigest
+import org.wfanet.measurement.edpaggregator.v1alpha.EncryptedDek
 import org.wfanet.measurement.queue.QueueSubscriber
 import org.wfanet.measurement.securecomputation.controlplane.v1alpha.WorkItem
 import org.wfanet.measurement.securecomputation.controlplane.v1alpha.WorkItemAttemptsGrpcKt.WorkItemAttemptsCoroutineStub
 import org.wfanet.measurement.securecomputation.controlplane.v1alpha.WorkItemsGrpcKt.WorkItemsCoroutineStub
 import org.wfanet.measurement.securecomputation.teesdk.BaseTeeApplication
+
+data class ScrubRankMap(
+  val version: ScrubObjectVersion,
+  val checksum: ByteString,
+  val encryptedDek: EncryptedDek,
+)
+
+data class StagedRankMap(val version: ScrubObjectVersion, val checksum: ByteString)
 
 /** The authoritative catalog and fencing boundary for a scrub scope. */
 interface ImpressionScrubCatalog {
@@ -34,8 +45,20 @@ interface ImpressionScrubCatalog {
     /** Active files in this scope, including any successfully published by an earlier attempt. */
     fun activeFiles(): Flow<ScrubObjectVersion>
 
+    /** Raw generations from which retained rank maps could have been built. */
+    fun fingerprintSources(): Flow<ScrubObjectVersion> = activeFiles()
+
+    /** All current rank maps belonging to the provider, across models and dates. */
+    fun rankMaps(): Flow<ScrubRankMap> = error("Rank-map purge is not configured")
+
+    suspend fun publishRankMap(original: ScrubRankMap, replacement: StagedRankMap) {
+      error("Rank-map purge is not configured")
+    }
+
     /** Compare-and-set the original generation to a verified replacement. */
     suspend fun publish(original: ScrubObjectVersion, replacement: ScrubObjectVersion)
+
+    suspend fun purgeRetiredRankMaps(): Long = error("Rank-map purge is not configured")
 
     /** Purge retired versions in this scope; return how many are still recoverable. */
     suspend fun purgeRetiredVersions(): Long
@@ -56,11 +79,23 @@ interface ImpressionScrubFiles {
     buckets: Set<String>,
   ): ScrubObjectVersion?
 
-  /** Prepares a VID scrub; the returned operation stages one file or returns null for no match. */
-  fun prepareLabeledScrub(
-    scope: ImpressionScrubScope.Vids,
-    vids: Set<Long>,
-  ): suspend (ScrubObjectVersion) -> ScrubObjectVersion?
+  /** Finds the fingerprints used by rankers without changing the raw impression. */
+  suspend fun collectRankFingerprints(
+    original: ScrubObjectVersion,
+    scope: ImpressionScrubScope.ReferenceBuckets,
+    buckets: Set<String>,
+    eventIdColumns: Set<String>,
+    emit: (EventIdDigest) -> Unit,
+  ) {
+    error("Rank-map purge is not configured")
+  }
+
+  /** Rewrites a rank map with its remaining assignments and verifies the encrypted replacement. */
+  suspend fun stageRankMap(
+    original: ScrubRankMap,
+    scope: ImpressionScrubScope.ReferenceBuckets,
+    fingerprints: Set<EventIdDigest>,
+  ): StagedRankMap? = error("Rank-map purge is not configured")
 }
 
 /** Runs a scoped, leased impression scrub from a staged ID file. */
@@ -82,31 +117,33 @@ class ImpressionScrubApp(
 
   override suspend fun runWork(message: Any) {
     val request = ImpressionScrubWorkItems.parse(message)
-    val idFile = files.readIdFile(request)
-    when (val scope = request.scope) {
-      is ImpressionScrubScope.ReferenceBuckets -> {
-        val buckets = ImpressionScrubIdList.read(idFile, "reference_bucket")
-        execute(request) { session ->
-          require(scope.column !in session.eventIdColumns) {
-            "Cannot scrub a column mapped to event_id.id"
+    val buckets = ImpressionScrubIdList.read(files.readIdFile(request), "reference_bucket")
+    val scope = request.scope
+    catalog.withScope(request) { session ->
+      require(scope.column !in session.eventIdColumns) {
+        "Cannot scrub a column mapped to event_id.id"
+      }
+      if (scope.purgeRankMaps) {
+        val fingerprints = mutableSetOf<EventIdDigest>()
+        session.fingerprintSources().collect { original ->
+          files.collectRankFingerprints(original, scope, buckets, session.eventIdColumns) {
+            fingerprints.add(it)
+            check(fingerprints.size <= MAX_RANK_FINGERPRINTS) {
+              "Too many event IDs in one rank-map purge request; submit a smaller list"
+            }
           }
-          session.scrubFiles { files.stageParquet(it, scope, buckets) }
+        }
+        session.rankMaps().collect { original ->
+          val replacement = files.stageRankMap(original, scope, fingerprints)
+          if (replacement != null) session.publishRankMap(original, replacement)
+        }
+        // Complete the rank purge before changing the source used to recover fingerprints
+        // on retry.
+        check(session.purgeRetiredRankMaps() == 0L) {
+          "Purge pending: older rank-map versions remain recoverable"
         }
       }
-      is ImpressionScrubScope.Vids -> {
-        val vids = ImpressionScrubIdList.vids(ImpressionScrubIdList.read(idFile, "vid"))
-        val stage = files.prepareLabeledScrub(scope, vids)
-        execute(request) { session -> session.scrubFiles(stage) }
-      }
-    }
-  }
-
-  private suspend fun execute(
-    request: ImpressionScrubRequest,
-    scrub: suspend (ImpressionScrubCatalog.Session) -> Unit,
-  ) {
-    catalog.withScope(request) { session ->
-      scrub(session)
+      session.scrubFiles { files.stageParquet(it, scope, buckets) }
       check(session.purgeRetiredVersions() == 0L) {
         "Purge pending: older versions remain recoverable"
       }
@@ -123,5 +160,9 @@ class ImpressionScrubApp(
         publish(original, replacement)
       }
     }
+  }
+
+  companion object {
+    private const val MAX_RANK_FINGERPRINTS = 10_000_000
   }
 }
