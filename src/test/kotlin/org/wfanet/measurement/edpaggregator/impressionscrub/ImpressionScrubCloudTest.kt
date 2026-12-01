@@ -282,10 +282,14 @@ class ImpressionScrubCloudTest {
   }
 
   private suspend fun awaitSuccess(workItems: WorkItemsCoroutineStub, name: String) {
-    withTimeout(300_000L) {
+    // A worker scaled to zero waits for the Pub/Sub backlog metric before booting.
+    withTimeout(720_000L) {
       while (true) {
         when (val state = workItems.getWorkItem(getWorkItemRequest { this.name = name }).state) {
-          WorkItem.State.SUCCEEDED -> return@withTimeout
+          WorkItem.State.SUCCEEDED -> {
+            println("$name SUCCEEDED")
+            return@withTimeout
+          }
           WorkItem.State.FAILED -> error("Synthetic scrub WorkItem failed: " + name)
           WorkItem.State.QUEUED,
           WorkItem.State.RUNNING -> delay(1_000)

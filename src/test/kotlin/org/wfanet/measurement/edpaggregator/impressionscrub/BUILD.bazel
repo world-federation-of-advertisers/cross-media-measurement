@@ -163,6 +163,7 @@ kt_jvm_test(
 kt_jvm_test(
     name = "ImpressionScrubCloudTest",
     size = "large",
+    timeout = "eternal",
     srcs = [
         "ImpressionScrubCloudTest.kt",
         "ImpressionScrubDevFixture.kt",
