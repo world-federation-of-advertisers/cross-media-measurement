@@ -36,7 +36,22 @@ import org.wfanet.measurement.internal.edpaggregator.ImpressionScrubPublication
 import org.wfanet.measurement.internal.edpaggregator.VidLabelingEvictionFenceState
 
 /** A journal owned by EDPA metadata storage. Only call it from the trusted scrub service. */
-class ImpressionScrubPublicationJournal(private val database: AsyncDatabaseClient) {
+class ImpressionScrubPublicationJournal(
+  private val database: AsyncDatabaseClient,
+  private val rankStoragePrefixes: Map<String, String> = emptyMap(),
+) {
+  enum class Failure {
+    FENCE_NOT_READY,
+    HEALING_PINS_PRESENT,
+    PUBLICATION_PENDING,
+    REGISTRATION_CHANGED,
+    PUBLICATION_NOT_PREPARED,
+    PUBLICATION_REPLAY_MISMATCH,
+    PUBLICATION_REPLAY_UNAVAILABLE,
+  }
+
+  class PublicationFailure(val reason: Failure) : IllegalStateException(reason.name)
+
   data class ObjectVersion(val uri: String, val generation: Long) {
     init {
       require(uri.startsWith("gs://") && generation > 0)
@@ -51,7 +66,6 @@ class ImpressionScrubPublicationJournal(private val database: AsyncDatabaseClien
     init {
       require(details.rawImpressionUploadResourceId.isNotBlank())
       require(details.rankIndexBlobResourceId.isNotBlank())
-      require(details.catalogUri.isNotBlank())
       require(details.oldChecksum.isEmpty || details.oldChecksum.size() == 32)
       require(details.newChecksum.size() == 32 && details.oldChecksum != details.newChecksum)
     }
@@ -66,7 +80,7 @@ class ImpressionScrubPublicationJournal(private val database: AsyncDatabaseClien
       require(original.uri != staged.uri)
     }
 
-    internal val id: String
+    val token: String
       get() =
         Base64.getUrlEncoder()
           .withoutPadding()
@@ -76,25 +90,26 @@ class ImpressionScrubPublicationJournal(private val database: AsyncDatabaseClien
           )
   }
 
-  suspend fun prepare(provider: String, operation: String, publication: Publication) {
+  suspend fun prepare(provider: String, operation: String, publication: Publication): String =
     database.readWriteTransaction(Options.tag("action=prepareImpressionScrubPublication")).run { txn
       ->
       txn.requireScrubFence(provider, operation)
-      val existing = txn.readRow(TABLE, Key.of(provider, operation, publication.id), COLUMNS)
+      val existing = txn.readRow(TABLE, Key.of(provider, operation, publication.token), COLUMNS)
       if (existing != null) {
-        check(existing.asPublication() == publication) {
-          "A different scrub publication was already prepared"
+        if (existing.asPublication() != publication) {
+          throw PublicationFailure(Failure.PUBLICATION_REPLAY_MISMATCH)
         }
-        return@run
+        return@run publication.token
       }
-      check(!txn.hasPendingImpressionScrubPublication(provider, operation)) {
-        "Another scrub publication still needs reconciliation"
+      if (txn.hasPendingImpressionScrubPublication(provider, operation)) {
+        throw PublicationFailure(Failure.PUBLICATION_PENDING)
       }
+      txn.requireNoHealingPins(provider)
       txn.checkReferences(provider, publication)
       txn.bufferInsertMutation(TABLE) {
         set("DataProviderResourceId").to(provider)
         set("OperationId").to(operation)
-        set("PublicationId").to(publication.id)
+        set("PublicationId").to(publication.token)
         set("OriginalUri").to(publication.original.uri)
         set("OriginalGeneration").to(publication.original.generation)
         set("StagedUri").to(publication.staged.uri)
@@ -104,8 +119,8 @@ class ImpressionScrubPublicationJournal(private val database: AsyncDatabaseClien
         set("SidecarGenerations").toInt64Array(emptyList())
         rank?.let { set("RankPublication").to(GcloudByteArray.copyFrom(it.details.toByteArray())) }
       }
+      publication.token
     }
-  }
 
   /** Loads any uncommitted publication so a resumed worker can reconcile the exact staged bytes. */
   suspend fun pending(provider: String, operation: String): List<Publication> =
@@ -116,9 +131,9 @@ class ImpressionScrubPublicationJournal(private val database: AsyncDatabaseClien
           .executeQuery(
             statement(
               """
-          SELECT ${COLUMNS.joinToString(", ")} FROM $TABLE
+          SELECT ${COLUMNS.joinToString(", ")} FROM $TABLE@{FORCE_INDEX=ImpressionScrubPublicationByOperationAndPublishedGeneration}
           WHERE DataProviderResourceId = @provider AND OperationId = @operation
-            AND PublishedGeneration IS NULL
+            AND PublishedGeneration IS NULL LIMIT 2
           """
                 .trimIndent()
             ) {
@@ -128,6 +143,7 @@ class ImpressionScrubPublicationJournal(private val database: AsyncDatabaseClien
           )
           .map { it.asPublication() }
           .toList()
+      check(pending.size <= 1) { "Multiple publications are pending under one fence" }
       if (pending.isEmpty()) txn.requireNoHealingPins(provider)
       pending
     }
@@ -136,23 +152,33 @@ class ImpressionScrubPublicationJournal(private val database: AsyncDatabaseClien
   suspend fun commit(
     provider: String,
     operation: String,
-    publication: Publication,
+    publicationToken: String,
     publishedGeneration: Long,
-    publishedSize: Long,
+    publishedSize: Long?,
   ) {
-    require(publishedGeneration > 0 && publishedGeneration != publication.original.generation)
-    require(publishedSize > 0)
+    require(PUBLICATION_TOKEN.matches(publicationToken))
+    require(publishedGeneration > 0 && (publishedSize == null || publishedSize > 0))
     database.readWriteTransaction(Options.tag("action=commitImpressionScrubPublication")).run { txn
       ->
       txn.requireScrubFence(provider, operation)
       val row =
-        checkNotNull(txn.readRow(TABLE, Key.of(provider, operation, publication.id), COLUMNS)) {
-          "No prepared scrub publication"
-        }
-      check(row.asPublication() == publication) { "The prepared scrub publication changed" }
+        txn.readRow(TABLE, Key.of(provider, operation, publicationToken), COLUMNS)
+          ?: throw PublicationFailure(Failure.PUBLICATION_NOT_PREPARED)
+      val publication = row.asPublication()
+      require(publishedGeneration != publication.original.generation)
+      val sizeRequired = publication.target is Raw
+      require((publishedSize != null) == sizeRequired)
       if (!row.isNull("PublishedGeneration")) {
-        check(row.getLong("PublishedGeneration") == publishedGeneration) {
-          "A different scrub generation was already committed"
+        if (row.getLong("PublishedGeneration") != publishedGeneration) {
+          throw PublicationFailure(Failure.PUBLICATION_REPLAY_MISMATCH)
+        }
+        val committedSize =
+          if (row.isNull("PublishedSizeBytes")) null else row.getLong("PublishedSizeBytes")
+        if (sizeRequired && committedSize == null) {
+          throw PublicationFailure(Failure.PUBLICATION_REPLAY_UNAVAILABLE)
+        }
+        if (committedSize != publishedSize) {
+          throw PublicationFailure(Failure.PUBLICATION_REPLAY_MISMATCH)
         }
         return@run
       }
@@ -165,7 +191,7 @@ class ImpressionScrubPublicationJournal(private val database: AsyncDatabaseClien
               set("RawImpressionUploadId").to(reference.getLong("RawImpressionUploadId"))
               set("FileId").to(reference.getLong("FileId"))
               set("BlobGeneration").to(publishedGeneration)
-              set("SizeBytes").to(publishedSize)
+              set("SizeBytes").to(checkNotNull(publishedSize))
               set("UpdateTime").to(Value.COMMIT_TIMESTAMP)
             }
           is Rank ->
@@ -182,8 +208,9 @@ class ImpressionScrubPublicationJournal(private val database: AsyncDatabaseClien
       txn.bufferUpdateMutation(TABLE) {
         set("DataProviderResourceId").to(provider)
         set("OperationId").to(operation)
-        set("PublicationId").to(publication.id)
+        set("PublicationId").to(publicationToken)
         set("PublishedGeneration").to(publishedGeneration)
+        set("PublishedSizeBytes").to(publishedSize)
         set("CommitTime").to(Value.COMMIT_TIMESTAMP)
       }
     }
@@ -194,19 +221,17 @@ class ImpressionScrubPublicationJournal(private val database: AsyncDatabaseClien
     operation: String,
   ) {
     val fence = getVidLabelingEvictionFence(provider)
-    check(
-      fence?.evictionOperationId == operation &&
-        fence?.state == VidLabelingEvictionFenceState.VID_LABELING_EVICTION_FENCE_STATE_EVICTING
+    if (
+      fence?.evictionOperationId != operation ||
+        fence?.state != VidLabelingEvictionFenceState.VID_LABELING_EVICTION_FENCE_STATE_EVICTING
     ) {
-      "The scrub operation does not own a drained DataProvider fence"
+      throw PublicationFailure(Failure.FENCE_NOT_READY)
     }
   }
 
   private suspend fun AsyncDatabaseClient.ReadContext.requireNoHealingPins(provider: String) {
-    check(
-      !hasPendingVidLabelingCorrection(provider) && !hasVidLabelingHealingDispatchGate(provider)
-    ) {
-      "A VID labeling correction still uses retained generations"
+    if (hasPendingVidLabelingCorrection(provider) || hasVidLabelingHealingDispatchGate(provider)) {
+      throw PublicationFailure(Failure.HEALING_PINS_PRESENT)
     }
   }
 
@@ -234,15 +259,11 @@ class ImpressionScrubPublicationJournal(private val database: AsyncDatabaseClien
           )
           .toList()
           .also {
-            check(it.isNotEmpty()) { "No raw registration points to the original generation" }
+            if (it.isEmpty()) throw PublicationFailure(Failure.REGISTRATION_CHANGED)
           }
       }
       is Rank -> {
         val details = target.details
-        val originalKey = original.uri.removePrefix("gs://").substringAfter('/')
-        check(details.catalogUri == original.uri || details.catalogUri == originalKey) {
-          "The rank storage object does not match its catalog entry"
-        }
         val sql =
           """
           SELECT R.RawImpressionUploadId, R.RankIndexBlobId, R.BlobUri, R.BlobChecksum
@@ -263,23 +284,27 @@ class ImpressionScrubPublicationJournal(private val database: AsyncDatabaseClien
               }
             )
             .toList()
-        check(
-          rows.size == 1 &&
-            rows.single().let {
-              it.getString("BlobUri") == details.catalogUri &&
-                (if (it.isNull("BlobChecksum")) details.oldChecksum.isEmpty
-                else
-                  it
-                    .getBytes("BlobChecksum")
-                    .toByteArray()
-                    .contentEquals(details.oldChecksum.toByteArray()))
-            }
-        ) {
-          "The active rank-map registration or checksum changed"
-        }
+        val row = rows.singleOrNull()
+        val matches =
+          row != null &&
+            resolveRankUri(provider, row.getString("BlobUri")) == original.uri &&
+            (if (row.isNull("BlobChecksum")) details.oldChecksum.isEmpty
+            else
+              row
+                .getBytes("BlobChecksum")
+                .toByteArray()
+                .contentEquals(details.oldChecksum.toByteArray()))
+        if (!matches) throw PublicationFailure(Failure.REGISTRATION_CHANGED)
         rows
       }
     }
+  }
+
+  private fun resolveRankUri(provider: String, registeredUri: String): String? {
+    if (registeredUri.startsWith("gs://")) return registeredUri
+    val prefix = rankStoragePrefixes[provider]?.trimEnd('/') ?: return null
+    val bucket = prefix.removePrefix("gs://").substringBefore('/')
+    return "gs://$bucket/$registeredUri".takeIf { it.startsWith("$prefix/") }
   }
 
   private fun Struct.asPublication(): Publication {
@@ -289,7 +314,12 @@ class ImpressionScrubPublicationJournal(private val database: AsyncDatabaseClien
     val target =
       if (isNull("RankPublication")) Raw
       else
-        Rank(ImpressionScrubPublication.Rank.parseFrom(getBytes("RankPublication").toByteArray()))
+        Rank(
+          ImpressionScrubPublication.Rank.parseFrom(getBytes("RankPublication").toByteArray())
+            .toBuilder()
+            .setUnknownFields(com.google.protobuf.UnknownFieldSet.getDefaultInstance())
+            .build()
+        )
     return Publication(
       ObjectVersion(getString("OriginalUri"), getLong("OriginalGeneration")),
       ObjectVersion(getString("StagedUri"), getLong("StagedGeneration")),
@@ -298,6 +328,7 @@ class ImpressionScrubPublicationJournal(private val database: AsyncDatabaseClien
   }
 
   companion object {
+    private val PUBLICATION_TOKEN = Regex("[A-Za-z0-9_-]{43}")
     private val COLUMNS =
       listOf(
         "OriginalUri",
@@ -307,6 +338,7 @@ class ImpressionScrubPublicationJournal(private val database: AsyncDatabaseClien
         "ModelLine",
         "RankPublication",
         "PublishedGeneration",
+        "PublishedSizeBytes",
       )
   }
 }
@@ -321,7 +353,7 @@ suspend fun AsyncDatabaseClient.ReadContext.hasPendingImpressionScrubPublication
   executeQuery(
       statement(
         """
-      SELECT PublicationId FROM $TABLE
+      SELECT PublicationId FROM $TABLE@{FORCE_INDEX=ImpressionScrubPublicationByOperationAndPublishedGeneration}
       WHERE DataProviderResourceId = @provider AND OperationId = @operation
         AND PublishedGeneration IS NULL LIMIT 1
       """

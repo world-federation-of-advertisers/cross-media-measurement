@@ -65,6 +65,16 @@ class GcsImpressionScrubCatalogTest {
       assertThat(store.active).isEqualTo(old)
       assertThat(store.prepared).isEqualTo(Publication(old, staged))
 
+      store.gateBlocked = true
+      val pinned =
+        assertThrows(IllegalStateException::class.java) {
+          runBlocking {
+            catalog.withScope(request) { error("Must recheck before processing files") }
+          }
+        }
+      assertThat(pinned).hasMessageThat().isEqualTo("Still pinned")
+      assertThat(store.prepared).isNull()
+      store.gateBlocked = false
       catalog.withScope(request) {
         assertThat(it.activeFiles().single()).isEqualTo(installed)
         assertThat(store.prepared).isNull()
@@ -84,6 +94,7 @@ class GcsImpressionScrubCatalogTest {
     val retiredOnly: String,
   ) : ImpressionScrubPublicationStore, ImpressionScrubPublicationStore.Scope {
     var prepared: Publication? = null
+    var gateBlocked = false
     private var failFirstCommit = true
     override val eventIdColumns: Set<String> = setOf("event_id")
 
@@ -94,7 +105,12 @@ class GcsImpressionScrubCatalogTest {
 
     override fun activeFiles() = listOf(active).asFlow()
 
-    override fun pendingPublications() = listOfNotNull(prepared).asFlow()
+    override fun pendingPublications() =
+      listOfNotNull(prepared)
+        .also {
+          check(it.isNotEmpty() || !gateBlocked) { "Still pinned" }
+        }
+        .asFlow()
 
     override suspend fun prepare(publication: Publication) {
       check(prepared == null && publication.original == active)

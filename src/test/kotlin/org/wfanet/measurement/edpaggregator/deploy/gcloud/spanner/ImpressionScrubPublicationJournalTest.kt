@@ -32,8 +32,10 @@ import org.junit.ClassRule
 import org.junit.Rule
 import org.junit.Test
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.ImpressionScrubPublicationJournal
+import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.ImpressionScrubPublicationJournal.Failure
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.ImpressionScrubPublicationJournal.ObjectVersion
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.ImpressionScrubPublicationJournal.Publication
+import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.ImpressionScrubPublicationJournal.PublicationFailure
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.ImpressionScrubPublicationJournal.Rank
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.ImpressionScrubPublicationJournal.Raw
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.getVidLabelingEvictionFence
@@ -152,8 +154,21 @@ class ImpressionScrubPublicationJournalTest {
         etag = ETAG
       }
 
-      ImpressionScrubPublicationJournal(database).prepare(PROVIDER, operation, publication)
+      val token =
+        ImpressionScrubPublicationJournal(database).prepare(PROVIDER, operation, publication)
       val resumed = ImpressionScrubPublicationJournal(database)
+      assertThat(resumed.prepare(PROVIDER, operation, publication)).isEqualTo(token)
+      assertThat(
+          assertFailsWith<PublicationFailure> {
+              resumed.prepare(
+                PROVIDER,
+                operation,
+                publication.copy(staged = STAGED.copy(generation = 19L)),
+              )
+            }
+            .reason
+        )
+        .isEqualTo(Failure.PUBLICATION_REPLAY_MISMATCH)
       assertThat(resumed.pending(PROVIDER, operation)).containsExactly(publication)
       assertThat(
           assertFailsWith<StatusRuntimeException> {
@@ -164,8 +179,22 @@ class ImpressionScrubPublicationJournalTest {
         )
         .isEqualTo(Status.Code.FAILED_PRECONDITION)
 
-      resumed.commit(PROVIDER, operation, publication, 14L, 67L)
-      resumed.commit(PROVIDER, operation, publication, 14L, 67L)
+      resumed.commit(PROVIDER, operation, token, 14L, 67L)
+      resumed.commit(PROVIDER, operation, token, 14L, 67L)
+      assertThat(
+          assertFailsWith<PublicationFailure> {
+              resumed.commit(PROVIDER, operation, token, 14L, 68L)
+            }
+            .reason
+        )
+        .isEqualTo(Failure.PUBLICATION_REPLAY_MISMATCH)
+      assertThat(
+          assertFailsWith<PublicationFailure> {
+              resumed.commit(PROVIDER, operation, "A".repeat(43), 14L, 67L)
+            }
+            .reason
+        )
+        .isEqualTo(Failure.PUBLICATION_NOT_PREPARED)
       assertThat(resumed.pending(PROVIDER, operation)).isEmpty()
       service.releaseRawImpressionUploadEvictionFence(release)
 
@@ -197,17 +226,16 @@ class ImpressionScrubPublicationJournalTest {
       val target = rank {
         rawImpressionUploadResourceId = "upload"
         rankIndexBlobResourceId = "rank-1"
-        catalogUri = selected
         this.oldChecksum = oldChecksum
         this.newChecksum = newChecksum
       }
-      val journal = ImpressionScrubPublicationJournal(database)
+      val journal = ImpressionScrubPublicationJournal(database, mapOf(PROVIDER to "gs://data/rank"))
       val publication = Publication(original, STAGED, Rank(target))
       assertFailsWith<IllegalStateException> {
         journal.prepare(
           PROVIDER,
           operation,
-          publication.copy(target = Rank(target.toBuilder().setCatalogUri(other).build())),
+          publication.copy(original = original.copy(uri = "gs://wrong-bucket/$selected")),
         )
       }
       assertFailsWith<IllegalStateException> {
@@ -224,10 +252,13 @@ class ImpressionScrubPublicationJournalTest {
       }
 
       journal.prepare(PROVIDER, operation, publication)
-      val resumed = ImpressionScrubPublicationJournal(database)
+      val resumed = ImpressionScrubPublicationJournal(database, mapOf(PROVIDER to "gs://data/rank"))
       assertThat(resumed.pending(PROVIDER, operation)).containsExactly(publication)
-      resumed.commit(PROVIDER, operation, publication, 14L, 67L)
-      resumed.commit(PROVIDER, operation, publication, 14L, 67L)
+      assertFailsWith<IllegalArgumentException> {
+        resumed.commit(PROVIDER, operation, publication.token, 14L, 67L)
+      }
+      resumed.commit(PROVIDER, operation, publication.token, 14L, null)
+      resumed.commit(PROVIDER, operation, publication.token, 14L, null)
       assertThat(resumed.pending(PROVIDER, operation)).isEmpty()
 
       database.readOnlyTransaction().use { txn ->

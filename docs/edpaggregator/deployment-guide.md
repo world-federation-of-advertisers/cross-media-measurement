@@ -2133,7 +2133,11 @@ verified-no-soft-delete-buckets=example-impressions
 
 Use exclusive provider prefixes. Raw file names end in `.parquet`. Configure `rank-prefix`
 only for providers that support `--purge-rank-maps`, and include all registered rank maps in that
-prefix. List the raw event ID columns used by ranking in the configuration. With the flag enabled,
+prefix. If the provider registers bucket-relative rank map paths, configure the same trusted
+prefix on the internal Metadata Storage server using
+`--impression-scrub-rank-storage-prefix=example-edp=gs://example-impressions/ranks`.
+This is a server setting; a request cannot choose the bucket for a relative registration.
+List the raw event ID columns used by ranking in the configuration. With the flag enabled,
 the worker requires access to current and older copies of raw Parquet and registered rank maps.
 Configure `archive-prefix` for providers that support `--purge-archived-files`. Give the worker
 read, list, create, and delete access there. Keep the prefix separate from other providers,
