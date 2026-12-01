@@ -448,9 +448,13 @@ fun AsyncDatabaseClient.ReadContext.readImpressionMetadata(
         "@{FORCE_INDEX=${ImpressionMetadataEntity.LIST_FILTER_INDEX}}"
       else -> ""
     }
+  // Preserve the narrower metadata indexes for upload, prefix, and reference-ID lookups.
+  val filterFromEntityKeys = entityKeyFilter.isNotEmpty() && tableIndexDirective.isEmpty()
 
   val sql = buildString {
-    appendLine(ImpressionMetadataEntity.baseSql(tableIndexDirective, includeEntityKeys))
+    appendLine(
+      ImpressionMetadataEntity.baseSql(tableIndexDirective, includeEntityKeys, filterFromEntityKeys)
+    )
 
     val conjuncts =
       mutableListOf("ImpressionMetadata.DataProviderResourceId = @dataProviderResourceId")
@@ -487,7 +491,7 @@ fun AsyncDatabaseClient.ReadContext.readImpressionMetadata(
       )
     }
 
-    if (entityKeyFilter.isNotEmpty()) {
+    if (entityKeyFilter.isNotEmpty() && !filterFromEntityKeys) {
       conjuncts.add(
         """
         EXISTS (
@@ -781,7 +785,11 @@ private object ImpressionMetadataEntity {
    *   other read shapes (by resource id, by blob URI, by create request id) rely on that to keep
    *   using their own indexes.
    */
-  fun baseSql(tableIndexDirective: String, includeEntityKeys: Boolean): String {
+  fun baseSql(
+    tableIndexDirective: String,
+    includeEntityKeys: Boolean,
+    filterFromEntityKeys: Boolean = false,
+  ): String {
     val entityKeysSql =
       if (includeEntityKeys) {
         """
@@ -798,6 +806,27 @@ private object ImpressionMetadataEntity {
           .trimIndent()
       } else {
         "ARRAY<STRUCT<EntityType STRING, EntityId STRING>>[]"
+      }
+    val fromSql =
+      if (filterFromEntityKeys) {
+        // Seek each requested key, deduplicate blobs, then read parents by primary key.
+        """
+        (
+          SELECT DISTINCT EntityKeys.DataProviderResourceId, EntityKeys.ImpressionMetadataId
+          FROM UNNEST(@entityKeyFilter) AS RequestedKey
+          JOIN @{JOIN_METHOD=APPLY_JOIN, FORCE_JOIN_ORDER=TRUE}
+            ImpressionMetadataEntityKeys@{FORCE_INDEX=ImpressionMetadataEntityKeysByTypeAndId} AS EntityKeys
+          ON EntityKeys.DataProviderResourceId = @dataProviderResourceId
+            AND EntityKeys.EntityType = RequestedKey.EntityType
+            AND EntityKeys.EntityId = RequestedKey.EntityId
+        ) AS MatchingMetadata
+        JOIN @{JOIN_METHOD=APPLY_JOIN, FORCE_JOIN_ORDER=TRUE} ImpressionMetadata
+        ON ImpressionMetadata.DataProviderResourceId = MatchingMetadata.DataProviderResourceId
+          AND ImpressionMetadata.ImpressionMetadataId = MatchingMetadata.ImpressionMetadataId
+        """
+          .trimIndent()
+      } else {
+        "ImpressionMetadata$tableIndexDirective"
       }
     return """
     SELECT
@@ -821,7 +850,7 @@ private object ImpressionMetadataEntity {
       ImpressionMetadata.UpdateTime,
       $entityKeysSql AS EntityKeys,
     FROM
-      ImpressionMetadata$tableIndexDirective
+      $fromSql
     """
       .trimIndent()
   }

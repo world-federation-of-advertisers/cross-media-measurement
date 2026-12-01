@@ -20,6 +20,21 @@ run-name: >-
   image-tag=${{ inputs.image-tag }}
 
 on:
+  # DO_NOT_SUBMIT: dispatch only for this dev validation branch.
+  workflow_dispatch:
+    inputs:
+      environment:
+        type: choice
+        required: true
+        options: [dev]
+      image-tag:
+        description: "Signed image tag to validate in dev"
+        type: string
+        required: true
+      apply:
+        description: "Apply the dev component configuration"
+        type: boolean
+        default: false
   workflow_call:
     inputs:
       environment:
