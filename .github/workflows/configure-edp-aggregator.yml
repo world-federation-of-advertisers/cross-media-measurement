@@ -20,6 +20,19 @@ run-name: >-
   image-tag=${{ inputs.image-tag }}
 
 on:
+  # DO_NOT_SUBMIT: component dispatch for dev validation only.
+  workflow_dispatch:
+    inputs:
+      environment:
+        type: choice
+        required: true
+        options: [dev]
+      image-tag:
+        type: string
+        required: true
+      apply:
+        type: boolean
+        default: false
   workflow_call:
     inputs:
       environment:
