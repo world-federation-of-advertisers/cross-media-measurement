@@ -26,6 +26,7 @@ import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.withContext
 import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionScrubPublication as PublicationProto
 import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionScrubPublicationServiceGrpcKt.ImpressionScrubPublicationServiceCoroutineStub
+import org.wfanet.measurement.edpaggregator.v1alpha.PreparedImpressionScrubPublication.Target as PreparedTarget
 import org.wfanet.measurement.edpaggregator.v1alpha.RawImpressionUploadServiceGrpcKt.RawImpressionUploadServiceCoroutineStub
 import org.wfanet.measurement.edpaggregator.v1alpha.VidLabelingEvictionFenceState
 import org.wfanet.measurement.edpaggregator.v1alpha.VidLabelingEvictionFenceState.VID_LABELING_EVICTION_FENCE_STATE_APPROVAL_PENDING as RESERVED
@@ -159,6 +160,13 @@ class GrpcImpressionScrubPublicationStore(
       )
       .etag
 
+  private data class Pending(
+    val token: String,
+    val original: ScrubObjectVersion,
+    val staged: ScrubObjectVersion,
+    val raw: Boolean,
+  )
+
   private inner class Session(
     val provider: String,
     val operationId: String,
@@ -166,7 +174,7 @@ class GrpcImpressionScrubPublicationStore(
   ) : ImpressionScrubPublicationStore.Scope {
     override val eventIdColumns: Set<String> = inventory.eventIdColumns
     private var planned = emptyMap<ScrubObjectVersion, PlannedFile>()
-    private var pending: PublicationProto? = null
+    private var pending: Pending? = null
 
     override fun activeFiles() = flow {
       val files = inventory.plannedFiles()
@@ -182,7 +190,7 @@ class GrpcImpressionScrubPublicationStore(
           .lookupPendingImpressionScrubPublication(
             lookupPendingImpressionScrubPublicationRequest {
               parent = provider
-              operationId = this@Session.operationId
+              evictionOperationId = this@Session.operationId
             }
           )
       if (response.hasPublication()) {
@@ -193,8 +201,9 @@ class GrpcImpressionScrubPublicationStore(
             proto.staged.toVersion(),
           )
         check(inventory.admitsPublication(publication.original, publication.staged))
-        check(proto.hasRaw())
-        pending = proto
+        val raw = proto.target == PreparedTarget.RAW_IMPRESSION_FILE
+        check(raw)
+        pending = Pending(proto.publicationToken, publication.original, publication.staged, raw)
         emit(publication)
       }
     }
@@ -210,16 +219,17 @@ class GrpcImpressionScrubPublicationStore(
           .setStaged(publication.staged.toProto())
           .setRaw(PublicationProto.Raw.getDefaultInstance())
           .build()
-      publications
-        .withDeadlineAfter(RPC_TIMEOUT_SECONDS, TimeUnit.SECONDS)
-        .prepareImpressionScrubPublication(
-          prepareImpressionScrubPublicationRequest {
-            parent = provider
-            operationId = this@Session.operationId
-            this.publication = proto
-          }
-        )
-      pending = proto
+      val response =
+        publications
+          .withDeadlineAfter(RPC_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+          .prepareImpressionScrubPublication(
+            prepareImpressionScrubPublicationRequest {
+              parent = provider
+              evictionOperationId = this@Session.operationId
+              this.publication = proto
+            }
+          )
+      pending = Pending(response.publicationToken, publication.original, publication.staged, true)
     }
 
     override suspend fun commit(
@@ -228,8 +238,8 @@ class GrpcImpressionScrubPublicationStore(
     ) {
       val proto = checkNotNull(pending)
       check(
-        proto.original.toVersion() == publication.original &&
-          proto.staged.toVersion() == publication.staged &&
+        proto.original == publication.original &&
+          proto.staged == publication.staged &&
           published.uri == publication.original.uri
       )
       val size = inventory.exactSizeBytes(published)
@@ -238,8 +248,8 @@ class GrpcImpressionScrubPublicationStore(
         .finalizeImpressionScrubPublication(
           finalizeImpressionScrubPublicationRequest {
             parent = provider
-            operationId = this@Session.operationId
-            this.publication = proto
+            evictionOperationId = this@Session.operationId
+            publicationToken = proto.token
             publishedGeneration = published.generation
             publishedSizeBytes = size
           }
