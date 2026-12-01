@@ -4096,6 +4096,7 @@ class ResultsFulfillerTest {
     vidCounts: Map<Long, Int> = (1L..130L).associateWith { 1 },
     trusTeeV2ImpressionCountMode: ImpressionCountMode = ImpressionCountMode.UNSPECIFIED,
     trusTeeV2MaxFrequencyPerUser: Int? = null,
+    logMeasurementValues: Boolean = false,
   ): TrusTeeFulfillment {
     val impressionsTmpPath = Files.createTempDirectory(null).toFile()
     val metadataTmpPath = Files.createTempDirectory(null).toFile()
@@ -4176,7 +4177,7 @@ class ResultsFulfillerTest {
         kekUriToKeyNameMap = emptyMap(),
         trusTeeV2ImpressionCountMode = trusTeeV2ImpressionCountMode,
         trusTeeV2MaxFrequencyPerUser = trusTeeV2MaxFrequencyPerUser,
-        logMeasurementValues = false,
+        logMeasurementValues = logMeasurementValues,
       )
 
     val groupedRequisitions = loadGroupedRequisitions(requisitionsTmpPath)
@@ -4196,6 +4197,7 @@ class ResultsFulfillerTest {
         fulfillerSelector = fulfillerSelector,
         wholeBlobEntityTypes = emptySet(),
         metrics = metrics,
+        logMeasurementValues = logMeasurementValues,
       )
       .fulfillRequisitions()
 
@@ -4341,25 +4343,31 @@ class ResultsFulfillerTest {
   }
 
   @Test
-  fun `runWork does not cap a TrusTeeV2 frequency vector`() =
+  fun `runWork counts impressions clipped from a fulfilled TrusTeeV2 vector`() =
     runBlocking<Unit> {
       // A MultiMeasurementSpec carries no frequency cap, so a count survives up to the largest
       // signed byte. The v1 path clamps to the cap on the MeasurementSpec instead.
-      val vidCounts = buildMap {
-        put(1L, 5)
-        put(2L, 200)
-        for (vid in 3L..130L) {
-          put(vid, 1)
-        }
-      }
-
       val fulfillment =
-        fulfillTrusTeeV2Requisition(resultMinimumThresholds = null, vidCounts = vidCounts)
+        fulfillTrusTeeV2Requisition(
+          resultMinimumThresholds = null,
+          vidCounts = skewedVidCounts,
+          logMeasurementValues = true,
+        )
 
       val frequencies = decryptFrequencies(fulfillment)
       assertThat(frequencies.count { it > 0 }).isEqualTo(130)
       assertThat(frequencies.filter { it > 0 }.map { it.toInt() }.toSet())
         .containsExactly(1, 5, Byte.MAX_VALUE.toInt())
+      val clippedImpressions =
+        collectMetrics()
+          .filter { it.name == "edpa.results_fulfiller.frequency_vector_impressions_clipped" }
+          .last()
+          .longSumData
+          .points
+          .single()
+          .value
+      assertThat(clippedImpressions).isEqualTo(73L)
+      assertThat(frequencies.sumOf { it.toLong() } + clippedImpressions).isEqualTo(333L)
     }
 
   @Test

@@ -30,8 +30,6 @@ import io.grpc.Status
 import io.grpc.StatusException
 import io.opentelemetry.api.GlobalOpenTelemetry
 import io.opentelemetry.sdk.OpenTelemetrySdk
-import io.opentelemetry.sdk.metrics.SdkMeterProvider
-import io.opentelemetry.sdk.testing.exporter.InMemoryMetricReader
 import io.opentelemetry.sdk.testing.exporter.InMemorySpanExporter
 import io.opentelemetry.sdk.trace.SdkTracerProvider
 import io.opentelemetry.sdk.trace.export.SimpleSpanProcessor
@@ -106,7 +104,6 @@ import org.wfanet.measurement.internal.duchy.RequisitionDetails.RequisitionProto
 import org.wfanet.measurement.internal.duchy.RequisitionDetailsKt
 import org.wfanet.measurement.internal.duchy.RequisitionDetailsKt.RequisitionProtocolKt.TrusTeeKt.awsKmsParams as requisitionAwsKmsParams
 import org.wfanet.measurement.internal.duchy.RequisitionDetailsKt.RequisitionProtocolKt.trusTee as requisitionTrusTee
-import org.wfanet.measurement.internal.duchy.RequisitionMetadata
 import org.wfanet.measurement.internal.duchy.computationDetails
 import org.wfanet.measurement.internal.duchy.computationToken
 import org.wfanet.measurement.internal.duchy.config.RoleInComputation
@@ -567,80 +564,6 @@ class TrusTeeMillTest {
         .isEqualTo(span.attributes.get(ReportTraceAttributes.COMPUTATION_NAME))
       assertThat(succeededLog[ReportTraceAttributes.DUCHY_ID_STRING])
         .isEqualTo(span.attributes.get(ReportTraceAttributes.DUCHY_ID))
-    } finally {
-      openTelemetry.close()
-      GlobalOpenTelemetry.resetForTest()
-      Instrumentation.resetForTest()
-    }
-  }
-
-  @Test
-  fun `claimAndProcessWork records clipping for plaintext unnoised computation`(): Unit =
-    runBlocking {
-      assertThat(collectClippingMetric(listOf(REQUISITION_3), NoiseMechanism.NONE))
-        .containsExactly(7L)
-    }
-
-  @Test
-  fun `claimAndProcessWork omits clipping when a contribution is encrypted`() = runBlocking {
-    assertThat(collectClippingMetric(REQUISITIONS, NoiseMechanism.NONE)).isEmpty()
-  }
-
-  @Test
-  fun `claimAndProcessWork omits clipping for a noised computation`() = runBlocking {
-    assertThat(collectClippingMetric(listOf(REQUISITION_3), NoiseMechanism.CONTINUOUS_GAUSSIAN))
-      .isEmpty()
-  }
-
-  private suspend fun collectClippingMetric(
-    requisitions: List<RequisitionMetadata>,
-    noise: NoiseMechanism,
-  ): List<Long> {
-    writeRequisitionData()
-    val details =
-      COMPUTATION_DETAILS.copy {
-        trusTee =
-          TrusTeeKt.computationDetails {
-            role = COMPUTATION_DETAILS.trusTee.role
-            type = COMPUTATION_DETAILS.trusTee.type
-            parameters =
-              TrusTeeKt.ComputationDetailsKt.parameters {
-                maximumFrequency = TRUSTEE_PARAMETERS.maximumFrequency
-                vidSamplingIntervalWidth = TRUSTEE_PARAMETERS.vidSamplingIntervalWidth
-                reachDpParams = TRUSTEE_PARAMETERS.reachDpParams
-                frequencyDpParams = TRUSTEE_PARAMETERS.frequencyDpParams
-                noiseMechanism = noise
-              }
-          }
-      }
-    fakeComputationDb.addComputation(
-      LOCAL_ID,
-      Stage.COMPUTING.toProtocolStage(),
-      computationDetails = details,
-      requisitions = requisitions,
-    )
-    whenever(mockProcessor.clippedImpressionCount).thenReturn(7L)
-    whenever(mockProcessor.computeResult()).thenReturn(MEASUREMENT_RESULT)
-
-    GlobalOpenTelemetry.resetForTest()
-    Instrumentation.resetForTest()
-    val metricReader = InMemoryMetricReader.create()
-    val openTelemetry =
-      OpenTelemetrySdk.builder()
-        .setMeterProvider(SdkMeterProvider.builder().registerMetricReader(metricReader).build())
-        .buildAndRegisterGlobal()
-    try {
-      createMill().claimAndProcessWork()
-      assertThat(fakeComputationDb[LOCAL_ID]!!.computationDetails.endingState)
-        .isEqualTo(ComputationDetails.CompletedReason.SUCCEEDED)
-      return metricReader
-        .collectAllMetrics()
-        .filter {
-          it.name ==
-            "${Instrumentation.ROOT_NAMESPACE}.computation.trustee.frequency_vector_impressions_clipped"
-        }
-        .flatMap { it.longSumData.points }
-        .map { it.value }
     } finally {
       openTelemetry.close()
       GlobalOpenTelemetry.resetForTest()

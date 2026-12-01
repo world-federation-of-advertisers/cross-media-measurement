@@ -199,7 +199,7 @@ class DefaultFulfillerSelector(
   private val clippedImpressionCounter by lazy {
     Instrumentation.meter
       .counterBuilder("edpa.results_fulfiller.frequency_vector_impressions_clipped")
-      .setDescription("Impressions discarded by per-VID limits in sampled TrusTEE input vectors")
+      .setDescription("Impressions clipped from fulfilled TrusTEE v2 base vectors")
       .setUnit("{impression}")
       .build()
   }
@@ -248,30 +248,15 @@ class DefaultFulfillerSelector(
         resultMinimumThresholds
       }
 
-    fun sampledFrequencyData(recordClipping: Boolean = false): ByteArray {
-      val sampling =
-        FrequencyVectorSampling(
-          populationSpec,
-          measurementSpec,
-          resultMinimumThresholdsForFrequencyVector,
-          frequencyVectorCap(impressionCapMode, overrideImpressionMaxFrequencyPerUser),
-        )
-      val storageClipping =
-        if (recordClipping && logMeasurementValues) {
-          frequencyVector.countClippedImpressions(sampling.primaryRange, sampling.wrappedRange)
-        } else {
-          null
-        }
-      if (storageClipping == null) {
-        return sampling.sample(frequencyDataBytes)
-      }
-      val sampled = sampling.sampleWithClippingCount(frequencyDataBytes)
-      val clippedImpressions = storageClipping + sampled.clippedImpressionCount
-      if (clippedImpressions > 0L) {
-        clippedImpressionCounter.add(clippedImpressions)
-      }
-      return sampled.frequencies
-    }
+    fun sampling(): FrequencyVectorSampling =
+      FrequencyVectorSampling(
+        populationSpec,
+        measurementSpec,
+        resultMinimumThresholdsForFrequencyVector,
+        frequencyVectorCap(impressionCapMode, overrideImpressionMaxFrequencyPerUser),
+      )
+
+    fun sampledFrequencyData(): ByteArray = sampling().sample(frequencyDataBytes)
 
     return if (requisition.protocolConfig.protocolsList.any { it.hasDirect() }) {
       val totalUncappedImpressions = frequencyVector.getTotalUncappedImpressions()
@@ -294,10 +279,22 @@ class DefaultFulfillerSelector(
             "fulfillment is thresholded in the attested image, which carries its own values."
         )
       }
+      val vectorSampling = sampling()
+      val storageClipping =
+        if (logMeasurementValues) {
+          frequencyVector.countClippedImpressions(
+            vectorSampling.primaryRange,
+            vectorSampling.wrappedRange,
+          )
+        } else {
+          null
+        }
+      val sampled = storageClipping?.let { vectorSampling.sampleWithClippingCount(frequencyDataBytes) }
+      val clippedImpressions = (storageClipping ?: 0L) + (sampled?.clippedImpressionCount ?: 0L)
       TrusTeeMeasurementFulfiller(
         requisition,
         requisitionSpec.nonce,
-        sampledFrequencyData(recordClipping = true),
+        sampled?.frequencies ?: vectorSampling.sample(frequencyDataBytes),
         requisitionFulfillmentStubMap,
         requisitionsStub,
         requisitionsThrottler,
@@ -312,6 +309,11 @@ class DefaultFulfillerSelector(
             frequencyVector.getTotalUncappedImpressions(),
           )
         },
+        onFulfilled = {
+          if (clippedImpressions > 0L) {
+            clippedImpressionCounter.add(clippedImpressions)
+          }
+        },
       )
     } else if (requisition.protocolConfig.protocolsList.any { it.hasTrusTee() }) {
       val trusTeeProtocolConfig =
@@ -324,7 +326,7 @@ class DefaultFulfillerSelector(
         TrusTeeMeasurementFulfiller(
           requisition,
           requisitionSpec.nonce,
-          sampledFrequencyData(recordClipping = true),
+          sampledFrequencyData(),
           requisitionFulfillmentStubMap,
           requisitionsStub,
           requisitionsThrottler,
@@ -341,7 +343,7 @@ class DefaultFulfillerSelector(
           requisition,
           requisitionSpec.nonce,
           measurementSpec,
-          sampledFrequencyData(recordClipping = true),
+          sampledFrequencyData(),
           requisitionFulfillmentStubMap,
           requisitionsStub,
           requisitionsThrottler,

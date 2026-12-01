@@ -162,7 +162,7 @@ data class FilterSpecIndex(
  *   multiple requisitions specify identical filters.
  *
  * @param privateEncryptionKey Private key used to decrypt requisition specs.
- * @param trackClippedImpressions Whether to track clipping for measurement diagnostics.
+ * @param trackClippedImpressions Whether to track clipping for TrusTEE v2 measurement diagnostics.
  */
 class EventProcessingOrchestrator<T : Message>(
   private val privateEncryptionKey: PrivateKeyHandle,
@@ -223,6 +223,21 @@ class EventProcessingOrchestrator<T : Message>(
         FilterSpecIndex.fromRequisitions(requisitions, resolvedEventGroups, privateEncryptionKey)
       logger.info("Found ${filterSpecIndex.filterSpecToRequisitionNames.size} unique filter specs")
 
+      val clippingFilterSpecs =
+        if (trackClippedImpressions) {
+          requisitions.mapNotNullTo(mutableSetOf()) { requisition ->
+            val protocols = requisition.protocolConfig.protocolsList
+            // Direct takes precedence over TrusTEE v2 in the fulfiller selector.
+            if (protocols.any { it.hasTrusTeeV2() } && protocols.none { it.hasDirect() }) {
+              filterSpecIndex.requisitionNameToFilterSpec.getValue(requisition.name)
+            } else {
+              null
+            }
+          }
+        } else {
+          emptySet()
+        }
+
       // Create one sink per unique FilterSpec
       val sinkByFilterSpec =
         createSinksFromFilterSpecs(
@@ -230,6 +245,7 @@ class EventProcessingOrchestrator<T : Message>(
           vidIndexMap = vidIndexMap,
           populationSpec = populationSpec,
           eventDescriptor = eventDescriptor,
+          clippingFilterSpecs = clippingFilterSpecs,
         )
 
       val pipeline = createPipeline(config)
@@ -347,20 +363,22 @@ class EventProcessingOrchestrator<T : Message>(
    * @param vidIndexMap Mapping from VID to population index for frequency vectors.
    * @param populationSpec Population describing the vector size.
    * @param eventDescriptor Descriptor of the packed event messages.
+   * @param clippingFilterSpecs Filters for which to track impressions beyond the byte limit.
    * @return Map from [FilterSpec] to a configured [StripedByteFrequencyVectorSink].
    */
-  fun createSinksFromFilterSpecs(
+  private fun createSinksFromFilterSpecs(
     filterSpecs: Collection<FilterSpec>,
     vidIndexMap: VidIndexMap,
     populationSpec: PopulationSpec,
     eventDescriptor: Descriptors.Descriptor,
+    clippingFilterSpecs: Set<FilterSpec>,
   ): Map<FilterSpec, FrequencyVectorSink<T>> {
     return filterSpecs.associateWith { spec ->
       val filterProcessor = FilterProcessor<T>(spec, eventDescriptor)
       val frequencyVector =
         StripedByteFrequencyVector(
           populationSpec.size.toInt(),
-          trackClippedImpressions = trackClippedImpressions,
+          trackClippedImpressions = spec in clippingFilterSpecs,
         )
       FrequencyVectorSink<T>(
         filterProcessor = filterProcessor,

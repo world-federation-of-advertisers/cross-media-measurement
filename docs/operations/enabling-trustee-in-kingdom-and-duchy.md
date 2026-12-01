@@ -91,13 +91,6 @@ When using the repository's Confidential Space launcher, provide these as
 `tee-env-OTEL_*` instance metadata keys; the launcher removes the `tee-env-`
 prefix before starting the workload container.
 
-The `halo_cmm.computation.trustee.frequency_vector_impressions_clipped` counter
-counts impressions discarded when the mill combines frequency vectors and
-applies the measurement's per-VID cap (1 for reach-only, or `maximum_frequency`
-for reach and frequency). It records positive counts for completed computations
-only when all vectors are plaintext and the computation uses neither noise nor
-result minimum thresholds.
-
 #### Service Account and IAM
 
 The MIG runs with a dedicated service account. The Terraform module

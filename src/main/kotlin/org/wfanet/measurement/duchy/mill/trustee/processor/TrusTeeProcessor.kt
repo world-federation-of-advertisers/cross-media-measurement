@@ -57,9 +57,6 @@ interface TrusTeeProcessor {
   /** The [TrusTeeParams] for the computation. */
   val trusTeeParams: TrusTeeParams
 
-  /** Impressions discarded by the per-VID cap when combining accepted vectors. */
-  val clippedImpressionCount: Long
-
   /**
    * Adds a frequency vector, represented as a byte array, to the internal state of the processor.
    *

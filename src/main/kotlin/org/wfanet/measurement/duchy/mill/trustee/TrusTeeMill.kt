@@ -27,7 +27,6 @@ import java.security.GeneralSecurityException
 import java.time.Clock
 import java.time.Duration
 import java.util.logging.Logger
-import org.wfanet.measurement.common.Instrumentation
 import org.wfanet.measurement.common.crypto.SigningKeyHandle
 import org.wfanet.measurement.common.crypto.tink.ConfidentialSpaceToAwsWifCredentials
 import org.wfanet.measurement.common.crypto.tink.GCloudToAwsWifCredentials
@@ -98,17 +97,6 @@ class TrusTeeMill(
     maximumAttempts = maximumAttempts,
     clock = clock,
   ) {
-
-  private val clippedImpressionCounter =
-    Instrumentation.meter
-      .counterBuilder(
-        "${Instrumentation.ROOT_NAMESPACE}.computation.trustee.frequency_vector_impressions_clipped"
-      )
-      .setDescription(
-        "Impressions discarded by the per-VID cap in plaintext, unnoised computations"
-      )
-      .setUnit("{impression}")
-      .build()
 
   /**
    * Cache of [KmsClient] instances by [WifCredentials].
@@ -188,21 +176,7 @@ class TrusTeeMill(
 
     sendResultToKingdom(token, computationResult)
 
-    val completed = completeComputation(token, ComputationDetails.CompletedReason.SUCCEEDED)
-    // The exact count must not bypass encryption or differential privacy through telemetry.
-    if (
-      trusTeeParams.noiseMechanism == NoiseMechanism.NONE &&
-        !trusTeeDetails.parameters.hasResultMinimumThresholds() &&
-        token.requisitionsList.all {
-          it.details.protocol.trusTee.dataFormat == DataFormat.FREQUENCY_VECTOR
-        }
-    ) {
-      val clippedImpressions = processor.clippedImpressionCount
-      if (clippedImpressions > 0L) {
-        clippedImpressionCounter.add(clippedImpressions)
-      }
-    }
-    return completed
+    return completeComputation(token, ComputationDetails.CompletedReason.SUCCEEDED)
   }
 
   /** Converts internal [TrusTee.ComputationDetails] to the internal [TrusTeeParams]. */
