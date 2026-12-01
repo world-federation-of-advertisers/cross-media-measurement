@@ -68,19 +68,6 @@ message ImpressionScrubPublication {
   // Selects the raw impression registrations for the original object.
   message Raw {}
 
-  // Selects the labeled impression registrations for the original object.
-  message Labeled {
-    // The model line that produced the labeled impressions.
-    string model_line = 1 [
-      (google.api.field_behavior) = REQUIRED,
-      (google.api.resource_reference).type = "halo.wfanet.org/ModelLine"
-    ];
-
-    // The pinned metadata sidecars for the original generation. Maximum 100.
-    repeated ObjectVersion sidecars = 2
-        [(google.api.field_behavior) = REQUIRED];
-  }
-
   // The generation currently registered in Metadata Storage.
   ObjectVersion original = 1 [(google.api.field_behavior) = REQUIRED];
 
@@ -91,9 +78,6 @@ message ImpressionScrubPublication {
   oneof target {
     // A raw impression file.
     Raw raw = 3;
-
-    // A labeled impression file.
-    Labeled labeled = 4;
   }
 }
 
