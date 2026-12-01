@@ -19,10 +19,12 @@ import com.google.cloud.storage.BlobId
 import com.google.cloud.storage.BlobInfo
 import com.google.cloud.storage.Storage
 import com.google.crypto.tink.integration.gcpkms.GcpKmsClient
+import com.google.protobuf.ByteString
 import com.google.protobuf.Timestamp
 import com.google.type.Date
 import com.google.type.Interval
 import java.io.File
+import java.security.MessageDigest
 import java.time.Duration
 import java.time.LocalDate
 import java.time.ZoneOffset
@@ -38,19 +40,24 @@ import org.apache.parquet.schema.MessageTypeParser
 import org.wfanet.measurement.common.crypto.SigningCerts
 import org.wfanet.measurement.common.grpc.buildMutualTlsChannel
 import org.wfanet.measurement.edpaggregator.EncryptedStorage
-import org.wfanet.measurement.edpaggregator.rawimpressions.EncryptedRecordIoStore
+import org.wfanet.measurement.edpaggregator.rawimpressions.RankIndexStore
 import org.wfanet.measurement.edpaggregator.v1alpha.DataAvailabilitySyncLeaseServiceGrpcKt.DataAvailabilitySyncLeaseServiceCoroutineStub
 import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionMetadataServiceGrpcKt.ImpressionMetadataServiceCoroutineStub
+import org.wfanet.measurement.edpaggregator.v1alpha.RankIndexBlob.BlobType
+import org.wfanet.measurement.edpaggregator.v1alpha.RankIndexBlobServiceGrpcKt.RankIndexBlobServiceCoroutineStub
 import org.wfanet.measurement.edpaggregator.v1alpha.RawImpressionUploadFileServiceGrpcKt.RawImpressionUploadFileServiceCoroutineStub
 import org.wfanet.measurement.edpaggregator.v1alpha.RawImpressionUploadServiceGrpcKt.RawImpressionUploadServiceCoroutineStub
 import org.wfanet.measurement.edpaggregator.v1alpha.acquireDataAvailabilitySyncLeaseRequest
 import org.wfanet.measurement.edpaggregator.v1alpha.blobDetails
 import org.wfanet.measurement.edpaggregator.v1alpha.createImpressionMetadataRequest
+import org.wfanet.measurement.edpaggregator.v1alpha.createRankIndexBlobRequest
 import org.wfanet.measurement.edpaggregator.v1alpha.createRawImpressionUploadFileRequest
 import org.wfanet.measurement.edpaggregator.v1alpha.createRawImpressionUploadRequest
 import org.wfanet.measurement.edpaggregator.v1alpha.impressionMetadata
 import org.wfanet.measurement.edpaggregator.v1alpha.labeledImpression
 import org.wfanet.measurement.edpaggregator.v1alpha.markRawImpressionUploadRegistrationCompleteRequest
+import org.wfanet.measurement.edpaggregator.v1alpha.rankIndexBlob
+import org.wfanet.measurement.edpaggregator.v1alpha.rankIndexMap
 import org.wfanet.measurement.edpaggregator.v1alpha.rawImpressionUpload
 import org.wfanet.measurement.edpaggregator.v1alpha.rawImpressionUploadFile
 import org.wfanet.measurement.edpaggregator.v1alpha.releaseDataAvailabilitySyncLeaseRequest
@@ -98,6 +105,8 @@ internal object ImpressionScrubDevFixture {
       ImpressionMetadataServiceCoroutineStub(channel).withDeadlineAfter(30, TimeUnit.SECONDS)
     val leases =
       DataAvailabilitySyncLeaseServiceCoroutineStub(channel).withDeadlineAfter(30, TimeUnit.SECONDS)
+    val rankBlobs =
+      RankIndexBlobServiceCoroutineStub(channel).withDeadlineAfter(30, TimeUnit.SECONDS)
     val runId = id()
     val selectedVid = (UUID.fromString(runId).mostSignificantBits and Long.MAX_VALUE) / 2 + 1
     val selectedBucket = "test-" + runId
@@ -106,16 +115,14 @@ internal object ImpressionScrubDevFixture {
     fixture.setProperty("reference-bucket-column", "reference_bucket")
     fixture.setProperty("event-id-column", "event_id")
     fixture.setProperty("reference-bucket", selectedBucket)
-    fixture.setProperty("vid", selectedVid.toString())
-    // Keep these bounds in sync with the synthetic PopulationSpec in impression_scrub.tf.
-    fixture.setProperty("replacement-vid-min", "1")
-    fixture.setProperty("replacement-vid-max", (Long.MAX_VALUE / 2 + 1).toString())
+    fixture.setProperty("raw-only-bucket", "different-bucket")
     fixture.setProperty("input-kms-key", KEK)
     fixture.setProperty("staging-prefix", uri("requests"))
 
     val kms = GcpKmsClient().withDefaultCredentials()
     val backing = GcsStorageClient(storage, BUCKET)
-    val dek = (object : EncryptedRecordIoStore(backing, kms) {}).generateDek(KEK)
+    val rankStore = RankIndexStore(backing, kms)
+    val dek = rankStore.generateDek(KEK)
     val config =
       Configuration().apply {
         set("parquet.encryption.uniform.key", KEK)
@@ -159,7 +166,7 @@ internal object ImpressionScrubDevFixture {
       val impressions =
         flowOf(
           labeledImpression { vid = selectedVid }.toByteString(),
-          labeledImpression { vid = Long.MAX_VALUE }.toByteString(),
+          labeledImpression { vid = selectedVid + 1 }.toByteString(),
         )
       EncryptedStorage.buildEncryptedMesosStorageClient(backing, kms, KEK, dek)
         .writeBlob(name, impressions)
@@ -214,6 +221,52 @@ internal object ImpressionScrubDevFixture {
         )
         fixture.setProperty("raw-impressions-" + suffix, uri(raw))
         fixture.setProperty("raw-registration-" + suffix, registration.name)
+
+        val rank = "ranks/$runId/$suffix"
+        val checksum =
+          rankStore.writeBlob(
+            rank,
+            dek,
+            flowOf(
+              rankIndexMap {
+                poolOffset = 700
+                rankedSize = 100
+                fingerprints = fingerprint("erase-me").concat(fingerprint("keep-me"))
+                ranks += listOf(24, 31)
+                lastSeenDays = ByteString.copyFrom(byteArrayOf(0, 1, 0, 2))
+              }
+            ),
+          )
+        val oldRank = checkNotNull(storage.get(BlobId.of(BUCKET, rank)))
+        create(
+          rank,
+          storage.readAllBytes(oldRank.blobId, Storage.BlobSourceOption.generationMatch()),
+          oldRank.generation,
+        )
+        val registeredRank =
+          rankBlobs.createRankIndexBlob(
+            createRankIndexBlobRequest {
+              parent = upload.name
+              requestId = id()
+              rankIndexBlob = rankIndexBlob {
+                blobType = if (day == 1) BlobType.SNAPSHOT else BlobType.DAY_ONLY
+                cmmsModelLine =
+                  if (day == 1) MODEL_LINE else MODEL_LINE.replace("scrub-target", "scrub-other")
+                poolOffset = 700
+                blobUri = rank
+                blobChecksum = checksum
+                encryptedDek = dek
+                maxEventDate =
+                  Date.newBuilder()
+                    .setYear(date.year)
+                    .setMonth(date.monthValue)
+                    .setDay(date.dayOfMonth)
+                    .build()
+              }
+            }
+          )
+        fixture.setProperty("rank-registration-$suffix", registeredRank.name)
+        fixture.setProperty("rank-object-$suffix", uri(rank))
 
         val payload = "labeled/model-line/scrub-target/$date/" + hashName()
         val labeled = recordIo(payload)
@@ -278,6 +331,9 @@ internal object ImpressionScrubDevFixture {
       channel.shutdownNow()
     }
   }
+
+  private fun fingerprint(id: String) =
+    ByteString.copyFrom(MessageDigest.getInstance("SHA-256").digest(id.encodeToByteArray()), 0, 12)
 
   private fun id() = UUID.randomUUID().toString()
 

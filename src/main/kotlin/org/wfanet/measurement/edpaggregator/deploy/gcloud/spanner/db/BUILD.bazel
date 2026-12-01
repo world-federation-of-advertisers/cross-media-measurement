@@ -38,6 +38,7 @@ kt_jvm_library(
         "//src/main/proto/wfa/measurement/internal/edpaggregator:encrypted_dek_kt_jvm_proto",
         "//src/main/proto/wfa/measurement/internal/edpaggregator:impression_metadata_kt_jvm_proto",
         "//src/main/proto/wfa/measurement/internal/edpaggregator:impression_metadata_service_kt_jvm_proto",
+        "//src/main/proto/wfa/measurement/internal/edpaggregator:impression_scrub_publication_service_kt_jvm_grpc_proto",
         "//src/main/proto/wfa/measurement/internal/edpaggregator:pool_assignment_job_kt_jvm_proto",
         "//src/main/proto/wfa/measurement/internal/edpaggregator:pool_assignment_job_service_kt_jvm_grpc_proto",
         "//src/main/proto/wfa/measurement/internal/edpaggregator:pool_assignment_state_kt_jvm_proto",

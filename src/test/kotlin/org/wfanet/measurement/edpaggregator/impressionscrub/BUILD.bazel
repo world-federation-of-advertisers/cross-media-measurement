@@ -10,6 +10,8 @@ kt_jvm_test(
     test_class = "org.wfanet.measurement.edpaggregator.impressionscrub.ImpressionScrubAppTest",
     deps = [
         "//src/main/kotlin/org/wfanet/measurement/edpaggregator/impressionscrub:impression_scrub_app",
+        "//src/main/kotlin/org/wfanet/measurement/edpaggregator/rawimpressions:event_id_digest",
+        "//src/main/proto/wfa/measurement/edpaggregator/v1alpha:encrypted_dek_kt_jvm_proto",
         "//src/main/proto/wfa/measurement/edpaggregator/v1alpha:impression_scrub_params_kt_jvm_proto",
         "//src/main/proto/wfa/measurement/securecomputation/controlplane/v1alpha:work_item_attempts_service_kt_jvm_grpc_proto",
         "//src/main/proto/wfa/measurement/securecomputation/controlplane/v1alpha:work_item_kt_jvm_proto",
@@ -20,21 +22,6 @@ kt_jvm_test(
         "@wfa_common_jvm//imports/java/org/junit",
         "@wfa_common_jvm//imports/kotlin/kotlinx/coroutines:core",
         "@wfa_common_jvm//src/main/kotlin/org/wfanet/measurement/queue:queue_subscriber",
-    ],
-)
-
-kt_jvm_test(
-    name = "LabeledImpressionScrubberTest",
-    srcs = ["LabeledImpressionScrubberTest.kt"],
-    test_class = "org.wfanet.measurement.edpaggregator.impressionscrub.LabeledImpressionScrubberTest",
-    deps = [
-        "//src/main/kotlin/org/wfanet/measurement/edpaggregator/impressionscrub:impression_scrub_app",
-        "//src/main/proto/wfa/measurement/api/v2alpha:population_spec_kt_jvm_proto",
-        "//src/main/proto/wfa/measurement/edpaggregator/v1alpha:labeled_impression_kt_jvm_proto",
-        "@wfa_common_jvm//imports/java/com/google/common/truth",
-        "@wfa_common_jvm//imports/java/com/google/protobuf",
-        "@wfa_common_jvm//imports/java/org/junit",
-        "@wfa_common_jvm//imports/kotlin/kotlinx/coroutines:core",
     ],
 )
 
@@ -59,16 +46,15 @@ kt_jvm_test(
 )
 
 kt_jvm_test(
-    name = "EncryptedLabeledImpressionScrubberTest",
-    srcs = ["EncryptedLabeledImpressionScrubberTest.kt"],
-    test_class = "org.wfanet.measurement.edpaggregator.impressionscrub.EncryptedLabeledImpressionScrubberTest",
+    name = "EncryptedRankMapScrubberTest",
+    srcs = ["EncryptedRankMapScrubberTest.kt"],
+    test_class = "org.wfanet.measurement.edpaggregator.impressionscrub.EncryptedRankMapScrubberTest",
     deps = [
-        "//src/main/kotlin/org/wfanet/measurement/edpaggregator:encrypted_storage",
         "//src/main/kotlin/org/wfanet/measurement/edpaggregator/impressionscrub:impression_scrub_app",
-        "//src/main/kotlin/org/wfanet/measurement/edpaggregator/rawimpressions:encrypted_record_io_store",
-        "//src/main/proto/wfa/measurement/api/v2alpha:population_spec_kt_jvm_proto",
+        "//src/main/kotlin/org/wfanet/measurement/edpaggregator/rawimpressions:event_id_digest",
+        "//src/main/kotlin/org/wfanet/measurement/edpaggregator/rawimpressions:rank_index_store",
         "//src/main/proto/wfa/measurement/edpaggregator/v1alpha:encrypted_dek_kt_jvm_proto",
-        "//src/main/proto/wfa/measurement/edpaggregator/v1alpha:labeled_impression_kt_jvm_proto",
+        "//src/main/proto/wfa/measurement/edpaggregator/v1alpha:rank_index_map_kt_jvm_proto",
         "@wfa_common_jvm//imports/java/com/google/common/truth",
         "@wfa_common_jvm//imports/java/com/google/crypto/tink",
         "@wfa_common_jvm//imports/java/com/google/protobuf",
@@ -90,18 +76,19 @@ spanner_emulator_test(
     deps = [
         "//src/main/kotlin/org/wfanet/measurement/edpaggregator:encrypted_storage",
         "//src/main/kotlin/org/wfanet/measurement/edpaggregator/impressionscrub:impression_scrub_app",
-        "//src/main/kotlin/org/wfanet/measurement/edpaggregator/rawimpressions:encrypted_record_io_store",
+        "//src/main/kotlin/org/wfanet/measurement/edpaggregator/rawimpressions:event_id_digest",
+        "//src/main/kotlin/org/wfanet/measurement/edpaggregator/rawimpressions:rank_index_store",
         "//src/main/kotlin/org/wfanet/measurement/securecomputation/controlplane/v1alpha:services",
         "//src/main/kotlin/org/wfanet/measurement/securecomputation/deploy/gcloud/spanner:services",
         "//src/main/kotlin/org/wfanet/measurement/securecomputation/deploy/gcloud/spanner/testing:schemata",
         "//src/main/kotlin/org/wfanet/measurement/securecomputation/service/internal:queue_mapping",
         "//src/main/kotlin/org/wfanet/measurement/securecomputation/service/internal:services",
         "//src/main/kotlin/org/wfanet/measurement/securecomputation/service/internal:work_item_publisher",
-        "//src/main/proto/wfa/measurement/api/v2alpha:population_spec_kt_jvm_proto",
         "//src/main/proto/wfa/measurement/config/securecomputation:queues_config_kt_jvm_proto",
         "//src/main/proto/wfa/measurement/edpaggregator/v1alpha:encrypted_dek_kt_jvm_proto",
         "//src/main/proto/wfa/measurement/edpaggregator/v1alpha:impression_scrub_params_kt_jvm_proto",
         "//src/main/proto/wfa/measurement/edpaggregator/v1alpha:labeled_impression_kt_jvm_proto",
+        "//src/main/proto/wfa/measurement/edpaggregator/v1alpha:rank_index_map_kt_jvm_proto",
         "//src/main/proto/wfa/measurement/securecomputation/controlplane/v1alpha:work_item_attempts_service_kt_jvm_grpc_proto",
         "//src/main/proto/wfa/measurement/securecomputation/controlplane/v1alpha:work_item_kt_jvm_proto",
         "//src/main/proto/wfa/measurement/securecomputation/controlplane/v1alpha:work_items_service_kt_jvm_grpc_proto",
@@ -181,7 +168,7 @@ kt_jvm_test(
     deps = [
         "//imports/java/com/google/crypto/tink/integration/gcpkms",
         "//src/main/kotlin/org/wfanet/measurement/edpaggregator:encrypted_storage",
-        "//src/main/kotlin/org/wfanet/measurement/edpaggregator/rawimpressions:encrypted_record_io_store",
+        "//src/main/kotlin/org/wfanet/measurement/edpaggregator/rawimpressions:rank_index_store",
         "//src/main/kotlin/org/wfanet/measurement/edpaggregator/tools:impression_scrub_command",
         "//src/main/proto/wfa/measurement/edpaggregator/v1alpha:blob_details_kt_jvm_proto",
         "//src/main/proto/wfa/measurement/edpaggregator/v1alpha:data_availability_sync_lease_service_kt_jvm_grpc_proto",
@@ -189,6 +176,9 @@ kt_jvm_test(
         "//src/main/proto/wfa/measurement/edpaggregator/v1alpha:impression_metadata_kt_jvm_proto",
         "//src/main/proto/wfa/measurement/edpaggregator/v1alpha:impression_metadata_service_kt_jvm_grpc_proto",
         "//src/main/proto/wfa/measurement/edpaggregator/v1alpha:labeled_impression_kt_jvm_proto",
+        "//src/main/proto/wfa/measurement/edpaggregator/v1alpha:rank_index_blob_kt_jvm_proto",
+        "//src/main/proto/wfa/measurement/edpaggregator/v1alpha:rank_index_blob_service_kt_jvm_grpc_proto",
+        "//src/main/proto/wfa/measurement/edpaggregator/v1alpha:rank_index_map_kt_jvm_proto",
         "//src/main/proto/wfa/measurement/edpaggregator/v1alpha:raw_impression_upload_file_kt_jvm_proto",
         "//src/main/proto/wfa/measurement/edpaggregator/v1alpha:raw_impression_upload_file_service_kt_jvm_grpc_proto",
         "//src/main/proto/wfa/measurement/edpaggregator/v1alpha:raw_impression_upload_kt_jvm_proto",

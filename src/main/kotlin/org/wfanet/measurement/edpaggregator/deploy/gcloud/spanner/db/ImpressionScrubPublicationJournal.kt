@@ -16,6 +16,7 @@
 
 package org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db
 
+import com.google.cloud.ByteArray as GcloudByteArray
 import com.google.cloud.spanner.Key
 import com.google.cloud.spanner.Options
 import com.google.cloud.spanner.Struct
@@ -31,6 +32,7 @@ import org.wfanet.measurement.gcloud.spanner.bufferInsertMutation
 import org.wfanet.measurement.gcloud.spanner.bufferUpdateMutation
 import org.wfanet.measurement.gcloud.spanner.statement
 import org.wfanet.measurement.gcloud.spanner.toInt64Array
+import org.wfanet.measurement.internal.edpaggregator.ImpressionScrubPublication
 import org.wfanet.measurement.internal.edpaggregator.VidLabelingEvictionFenceState
 
 /** A journal owned by EDPA metadata storage. Only call it from the trusted scrub service. */
@@ -45,14 +47,13 @@ class ImpressionScrubPublicationJournal(private val database: AsyncDatabaseClien
 
   data object Raw : Target
 
-  /**
-   * All metadata sidecars known to point to the published RecordIO file. The caller must establish
-   * this relationship by reading the exact sidecar generations under the exclusive fence.
-   */
-  data class Labeled(val modelLine: String, val sidecars: List<ObjectVersion>) : Target {
+  data class Rank(val details: ImpressionScrubPublication.Rank) : Target {
     init {
-      require(modelLine.isNotBlank() && sidecars.isNotEmpty() && sidecars.size <= 200)
-      require(sidecars.map { it.uri }.distinct().size == sidecars.size)
+      require(details.rawImpressionUploadResourceId.isNotBlank())
+      require(details.rankIndexBlobResourceId.isNotBlank())
+      require(details.catalogUri.isNotBlank())
+      require(details.oldChecksum.isEmpty || details.oldChecksum.size() == 32)
+      require(details.newChecksum.size() == 32 && details.oldChecksum != details.newChecksum)
     }
   }
 
@@ -98,10 +99,10 @@ class ImpressionScrubPublicationJournal(private val database: AsyncDatabaseClien
         set("OriginalGeneration").to(publication.original.generation)
         set("StagedUri").to(publication.staged.uri)
         set("StagedGeneration").to(publication.staged.generation)
-        val target = publication.target as? Labeled
-        set("ModelLine").to(target?.modelLine)
-        set("SidecarUris").toStringArray(target?.sidecars.orEmpty().map { it.uri })
-        set("SidecarGenerations").toInt64Array(target?.sidecars.orEmpty().map { it.generation })
+        val rank = publication.target as? Rank
+        set("SidecarUris").toStringArray(emptyList())
+        set("SidecarGenerations").toInt64Array(emptyList())
+        rank?.let { set("RankPublication").to(GcloudByteArray.copyFrom(it.details.toByteArray())) }
       }
     }
   }
@@ -157,7 +158,7 @@ class ImpressionScrubPublicationJournal(private val database: AsyncDatabaseClien
       }
       val references = txn.checkReferences(provider, publication)
       for (reference in references) {
-        when (publication.target) {
+        when (val target = publication.target) {
           Raw ->
             txn.bufferUpdateMutation("RawImpressionUploadFile") {
               set("DataProviderResourceId").to(provider)
@@ -167,11 +168,13 @@ class ImpressionScrubPublicationJournal(private val database: AsyncDatabaseClien
               set("SizeBytes").to(publishedSize)
               set("UpdateTime").to(Value.COMMIT_TIMESTAMP)
             }
-          is Labeled ->
-            txn.bufferUpdateMutation("ImpressionMetadata") {
+          is Rank ->
+            txn.bufferUpdateMutation("RankIndexBlob") {
               set("DataProviderResourceId").to(provider)
-              set("ImpressionMetadataId").to(reference.getLong("ImpressionMetadataId"))
-              set("ImpressionsBlobGeneration").to(publishedGeneration)
+              set("RawImpressionUploadId").to(reference.getLong("RawImpressionUploadId"))
+              set("RankIndexBlobId").to(reference.getLong("RankIndexBlobId"))
+              set("BlobChecksum")
+                .to(GcloudByteArray.copyFrom(target.details.newChecksum.toByteArray()))
               set("UpdateTime").to(Value.COMMIT_TIMESTAMP)
             }
         }
@@ -234,34 +237,45 @@ class ImpressionScrubPublicationJournal(private val database: AsyncDatabaseClien
             check(it.isNotEmpty()) { "No raw registration points to the original generation" }
           }
       }
-      is Labeled -> {
+      is Rank -> {
+        val details = target.details
+        val originalKey = original.uri.removePrefix("gs://").substringAfter('/')
+        check(details.catalogUri == original.uri || details.catalogUri == originalKey) {
+          "The rank storage object does not match its catalog entry"
+        }
         val sql =
           """
-          SELECT ImpressionMetadataId, BlobUri, CmmsModelLine, MetadataBlobGeneration, ImpressionsBlobGeneration
-          FROM ImpressionMetadata
-          WHERE DataProviderResourceId = @provider AND BlobUri IN UNNEST(@sidecars)
+          SELECT R.RawImpressionUploadId, R.RankIndexBlobId, R.BlobUri, R.BlobChecksum
+          FROM RankIndexBlob AS R JOIN RawImpressionUpload AS U
+            ON U.DataProviderResourceId = R.DataProviderResourceId
+              AND U.RawImpressionUploadId = R.RawImpressionUploadId
+          WHERE R.DataProviderResourceId = @provider
+            AND U.RawImpressionUploadResourceId = @upload
+            AND R.RankIndexBlobResourceId = @rank AND R.DeleteTime IS NULL
           """
             .trimIndent()
-        val expected = target.sidecars.associate { it.uri to it.generation }
         val rows =
           executeQuery(
               statement(sql) {
                 bind("provider").to(provider)
-                bind("sidecars").toStringArray(expected.keys.toList())
+                bind("upload").to(details.rawImpressionUploadResourceId)
+                bind("rank").to(details.rankIndexBlobResourceId)
               }
             )
             .toList()
         check(
-          rows.size == expected.size &&
-            rows.all {
-              it.getString("CmmsModelLine") == target.modelLine &&
-                !it.isNull("MetadataBlobGeneration") &&
-                it.getLong("MetadataBlobGeneration") == expected[it.getString("BlobUri")] &&
-                !it.isNull("ImpressionsBlobGeneration") &&
-                it.getLong("ImpressionsBlobGeneration") == original.generation
+          rows.size == 1 &&
+            rows.single().let {
+              it.getString("BlobUri") == details.catalogUri &&
+                (if (it.isNull("BlobChecksum")) details.oldChecksum.isEmpty
+                else
+                  it
+                    .getBytes("BlobChecksum")
+                    .toByteArray()
+                    .contentEquals(details.oldChecksum.toByteArray()))
             }
         ) {
-          "The labeled impression registration changed or is outside the model line"
+          "The active rank-map registration or checksum changed"
         }
         rows
       }
@@ -269,15 +283,13 @@ class ImpressionScrubPublicationJournal(private val database: AsyncDatabaseClien
   }
 
   private fun Struct.asPublication(): Publication {
+    check(isNull("ModelLine")) {
+      "This older labeled-impression publication is no longer supported"
+    }
     val target =
-      if (isNull("ModelLine")) Raw
+      if (isNull("RankPublication")) Raw
       else
-        Labeled(
-          getString("ModelLine"),
-          getStringList("SidecarUris").zip(getLongList("SidecarGenerations")) { uri, generation ->
-            ObjectVersion(uri, generation)
-          },
-        )
+        Rank(ImpressionScrubPublication.Rank.parseFrom(getBytes("RankPublication").toByteArray()))
     return Publication(
       ObjectVersion(getString("OriginalUri"), getLong("OriginalGeneration")),
       ObjectVersion(getString("StagedUri"), getLong("StagedGeneration")),
@@ -293,8 +305,7 @@ class ImpressionScrubPublicationJournal(private val database: AsyncDatabaseClien
         "StagedUri",
         "StagedGeneration",
         "ModelLine",
-        "SidecarUris",
-        "SidecarGenerations",
+        "RankPublication",
         "PublishedGeneration",
       )
   }

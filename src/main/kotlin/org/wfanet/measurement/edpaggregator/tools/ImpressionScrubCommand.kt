@@ -30,7 +30,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import org.wfanet.measurement.api.v2alpha.DataProviderKey
-import org.wfanet.measurement.api.v2alpha.ModelLineKey
 import org.wfanet.measurement.common.commandLineMain
 import org.wfanet.measurement.common.crypto.SigningCerts
 import org.wfanet.measurement.common.grpc.TlsFlags
@@ -47,7 +46,6 @@ import org.wfanet.measurement.securecomputation.controlplane.v1alpha.WorkItemsGr
 import org.wfanet.measurement.securecomputation.controlplane.v1alpha.ensureWorkItemRequest
 import org.wfanet.measurement.securecomputation.controlplane.v1alpha.getWorkItemRequest
 import org.wfanet.measurement.storage.SelectedStorageClient
-import picocli.CommandLine.ArgGroup
 import picocli.CommandLine.Command
 import picocli.CommandLine.ITypeConverter
 import picocli.CommandLine.Mixin
@@ -93,14 +91,15 @@ class ImpressionScrubCommand : Runnable {
   )
   private lateinit var requestId: UUID
 
-  @ArgGroup(exclusive = true, multiplicity = "1") private lateinit var target: Target
+  @Option(names = ["--reference-bucket-column"], required = true)
+  private lateinit var parquetColumn: String
 
-  class Target {
-    @Option(names = ["--reference-bucket-column"], required = true)
-    var referenceBucketColumn: String? = null
-
-    @Option(names = ["--model-line"], required = true) var modelLine: String? = null
-  }
+  @Option(
+    names = ["--purge-rank-maps"],
+    description =
+      ["Also remove the matching event fingerprints from all of the provider's rank maps."],
+  )
+  private var purgeRanks = false
 
   class InputFormatConverter : ITypeConverter<InputFormat> {
     override fun convert(value: String): InputFormat =
@@ -120,17 +119,9 @@ class ImpressionScrubCommand : Runnable {
     val params = impressionScrubParams {
       dataProvider = edp.toName()
       inputFormat = this@ImpressionScrubCommand.inputFormat
-      val column = target.referenceBucketColumn
-      if (column != null) {
-        require(column.isNotBlank()) { "A Parquet column is required" }
-        referenceBucketColumn = column
-      } else {
-        val model =
-          requireNotNull(target.modelLine?.let { ModelLineKey.fromName(it) }) {
-            "Invalid ModelLine"
-          }
-        modelLine = model.toName()
-      }
+      require(parquetColumn.isNotBlank()) { "A Parquet column is required" }
+      referenceBucketColumn = parquetColumn
+      purgeRankMaps = purgeRanks
     }
     require(Files.isRegularFile(inputFile)) { "The input must be a local file" }
 
@@ -181,7 +172,8 @@ internal suspend fun ensureImpressionScrubWorkItem(
     )
   } catch (e: StatusException) {
     if (e.status.code != Status.Code.FAILED_PRECONDITION) throw e
-    // Ensure rejects terminal WorkItems, including a successful submission whose response was lost.
+    // Ensure rejects terminal WorkItems, including a successful submission whose response was
+    // lost.
     val existing =
       try {
         workItems.getWorkItem(getWorkItemRequest { name = "workItems/" + submission.workItemId })

@@ -19,11 +19,10 @@ variable "impression_scrub_dev_fixture" {
 }
 
 locals {
-  impression_scrub_fixture_enabled    = var.impression_scrub_dev_fixture == null ? toset([]) : toset(["fixture"])
-  impression_scrub_fixture_provider   = "edpa-scrub-cloud-fixture"
-  impression_scrub_fixture_model_line = "modelProviders/scrub-fixture/modelSuites/scrub-fixture/modelLines/scrub-target"
-  impression_scrub_fixture_bucket     = "${data.google_project.project.project_id}-edpa-scrub-fixture"
-  impression_scrub_image              = "ghcr.io/world-federation-of-advertisers/edp-aggregator/impression_scrub"
+  impression_scrub_fixture_enabled  = var.impression_scrub_dev_fixture == null ? toset([]) : toset(["fixture"])
+  impression_scrub_fixture_provider = "edpa-scrub-cloud-fixture"
+  impression_scrub_fixture_bucket   = "${data.google_project.project.project_id}-edpa-scrub-fixture"
+  impression_scrub_image            = "ghcr.io/world-federation-of-advertisers/edp-aggregator/impression_scrub"
 }
 
 module "impression_scrub_queue" {
@@ -103,22 +102,6 @@ resource "google_kms_crypto_key" "impression_scrub_fixture" {
   }
 }
 
-resource "google_storage_bucket_object" "impression_scrub_population_spec" {
-  for_each = local.impression_scrub_fixture_enabled
-
-  name         = "impression-scrub-fixture-population.textproto"
-  bucket       = module.config_files_bucket.storage_bucket.name
-  content_type = "text/plain"
-  content      = <<-EOT
-    subpopulations {
-      vid_ranges { start_vid: 1 end_vid_inclusive: 4611686018427387904 }
-    }
-    subpopulations {
-      vid_ranges { start_vid: 4611686018427387905 end_vid_inclusive: 9223372036854775807 }
-    }
-  EOT
-}
-
 resource "google_storage_bucket_object" "impression_scrub_config" {
   for_each = local.impression_scrub_fixture_enabled
 
@@ -132,9 +115,7 @@ resource "google_storage_bucket_object" "impression_scrub_config" {
     ${local.impression_scrub_fixture_provider}.private-stage=gs://${local.impression_scrub_fixture_bucket}/private-stage
     ${local.impression_scrub_fixture_provider}.raw-prefix=gs://${local.impression_scrub_fixture_bucket}/raw
     ${local.impression_scrub_fixture_provider}.event-id-columns=event_id
-    ${local.impression_scrub_fixture_provider}.labeled-prefix=gs://${local.impression_scrub_fixture_bucket}/labeled
-    ${local.impression_scrub_fixture_provider}.model-lines=${local.impression_scrub_fixture_model_line}
-    ${local.impression_scrub_fixture_provider}.${local.impression_scrub_fixture_model_line}.population-spec=gs://${google_storage_bucket_object.impression_scrub_population_spec[each.key].bucket}/${google_storage_bucket_object.impression_scrub_population_spec[each.key].name}
+    ${local.impression_scrub_fixture_provider}.rank-prefix=gs://${local.impression_scrub_fixture_bucket}/ranks
     synthetic-fixture-kms-key=gcp-kms://${google_kms_crypto_key.impression_scrub_fixture[each.key].id}
   EOT
 }
@@ -220,13 +201,8 @@ resource "google_storage_bucket_iam_member" "impression_scrub_config_access" {
   member = module.impression_scrub_tee[each.key].mig_service_account.member
 
   condition {
-    title = "Read the scrub fixture configuration only"
-    expression = join(" || ", [
-      for object in [
-        google_storage_bucket_object.impression_scrub_config[each.key],
-        google_storage_bucket_object.impression_scrub_population_spec[each.key],
-      ] : "resource.name == 'projects/_/buckets/${object.bucket}/objects/${object.name}'"
-    ])
+    title      = "Read the scrub fixture configuration only"
+    expression = "resource.name == 'projects/_/buckets/${google_storage_bucket_object.impression_scrub_config[each.key].bucket}/objects/${google_storage_bucket_object.impression_scrub_config[each.key].name}'"
   }
 }
 

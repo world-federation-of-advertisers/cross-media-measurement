@@ -43,7 +43,7 @@ import org.wfanet.measurement.internal.edpaggregator.releaseRawImpressionUploadE
 class GrpcImpressionScrubPublicationStore(
   private val publications: ImpressionScrubPublicationServiceCoroutineStub,
   private val uploads: RawImpressionUploadServiceCoroutineStub,
-  private val inventoryFor: (ImpressionScrubScope) -> Inventory,
+  private val inventoryFor: (ImpressionScrubScope.ReferenceBuckets) -> Inventory,
 ) : ImpressionScrubPublicationStore {
   interface Inventory {
     val eventIdColumns: Set<String>
@@ -51,6 +51,13 @@ class GrpcImpressionScrubPublicationStore(
     fun admitsPublication(original: ScrubObjectVersion, staged: ScrubObjectVersion): Boolean
 
     suspend fun plannedFiles(): List<PlannedFile>
+
+    suspend fun fingerprintSources(): List<ScrubObjectVersion> =
+      error("Rank-map purge is not configured")
+
+    suspend fun rankMaps(): List<PlannedFile> = error("Rank-map purge is not configured")
+
+    suspend fun retiredRankMaps(): List<String> = error("Rank-map purge is not configured")
 
     suspend fun retiredOnlyFiles(): List<ImpressionScrubPublicationStore.RetiredOnlyFile>
 
@@ -66,7 +73,12 @@ class GrpcImpressionScrubPublicationStore(
   sealed interface Target {
     data object Raw : Target
 
-    data class Labeled(val modelLine: String, val sidecars: List<ScrubObjectVersion>) : Target
+    data class Rank(
+      val uploadId: String,
+      val resourceId: String,
+      val catalogUri: String,
+      val map: ScrubRankMap,
+    ) : Target
   }
 
   override suspend fun withFencedScope(
@@ -122,7 +134,8 @@ class GrpcImpressionScrubPublicationStore(
               }
             )
         } catch (failure: Exception) {
-          // The metadata API refuses release while a prepared publication needs reconciliation.
+          // The metadata API refuses release while a prepared publication needs
+          // reconciliation.
           val earlier = earlierFailure
           if (earlier == null) throw failure
           earlier.addSuppressed(failure)
@@ -164,7 +177,7 @@ class GrpcImpressionScrubPublicationStore(
 
   private inner class Session(
     val key: ImpressionScrubOperation,
-    val scope: ImpressionScrubScope,
+    val scope: ImpressionScrubScope.ReferenceBuckets,
     val inventory: Inventory,
   ) : ImpressionScrubPublicationStore.Scope {
     override val eventIdColumns: Set<String> = inventory.eventIdColumns
@@ -177,6 +190,23 @@ class GrpcImpressionScrubPublicationStore(
       require(planned.size == files.size) { "Duplicate impression registration in scrub scope" }
       for (file in files) emit(file.live)
     }
+
+    override fun fingerprintSources() = flow {
+      // Check the live raw namespace against the catalog before reading historical
+      // generations.
+      inventory.plannedFiles()
+      for (version in inventory.fingerprintSources()) emit(version)
+    }
+
+    override fun rankMaps() = flow {
+      val files = inventory.rankMaps()
+      planned = files.associateBy { it.live }
+      for (file in files) emit((file.publicationTarget as Target.Rank).map)
+    }
+
+    override fun retainedRankMaps() = flow { for (file in inventory.rankMaps()) emit(file.live) }
+
+    override fun retiredRankMaps() = flow { for (uri in inventory.retiredRankMaps()) emit(uri) }
 
     override fun pendingPublications() = flow {
       val response =
@@ -191,13 +221,10 @@ class GrpcImpressionScrubPublicationStore(
           ImpressionScrubPublicationStore.Publication(
             proto.original.toVersion(),
             proto.staged.toVersion(),
+            if (proto.hasRank()) proto.rank.newChecksum else null,
           )
         check(inventory.admitsPublication(publication.original, publication.staged))
-        when (scope) {
-          is ImpressionScrubScope.ReferenceBuckets -> check(proto.hasRaw())
-          is ImpressionScrubScope.Vids ->
-            check(proto.hasLabeled() && proto.labeled.modelLine == scope.modelLine)
-        }
+        check(proto.hasRaw() || (scope.purgeRankMaps && proto.hasRank()))
         pending = proto
         emit(publication)
       }
@@ -214,11 +241,14 @@ class GrpcImpressionScrubPublicationStore(
           .setStaged(publication.staged.toProto())
       when (target) {
         Target.Raw -> builder.setRaw(PublicationProto.Raw.getDefaultInstance())
-        is Target.Labeled ->
-          builder.setLabeled(
-            PublicationProto.Labeled.newBuilder()
-              .setModelLine(target.modelLine)
-              .addAllSidecars(target.sidecars.map { it.toProto() })
+        is Target.Rank ->
+          builder.setRank(
+            PublicationProto.Rank.newBuilder()
+              .setRawImpressionUploadResourceId(target.uploadId)
+              .setRankIndexBlobResourceId(target.resourceId)
+              .setCatalogUri(target.catalogUri)
+              .setOldChecksum(target.map.checksum)
+              .setNewChecksum(checkNotNull(publication.rankChecksum))
           )
       }
       val proto = builder.build()

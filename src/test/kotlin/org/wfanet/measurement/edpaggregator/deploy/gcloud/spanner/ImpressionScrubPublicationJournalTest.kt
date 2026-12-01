@@ -14,10 +14,12 @@
 
 package org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner
 
+import com.google.cloud.ByteArray as CloudByteArray
 import com.google.cloud.Date
 import com.google.cloud.spanner.Key
 import com.google.cloud.spanner.Value
 import com.google.common.truth.Truth.assertThat
+import com.google.protobuf.ByteString
 import io.grpc.Status
 import io.grpc.StatusRuntimeException
 import io.grpc.inprocess.InProcessChannelBuilder
@@ -30,9 +32,9 @@ import org.junit.ClassRule
 import org.junit.Rule
 import org.junit.Test
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.ImpressionScrubPublicationJournal
-import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.ImpressionScrubPublicationJournal.Labeled
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.ImpressionScrubPublicationJournal.ObjectVersion
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.ImpressionScrubPublicationJournal.Publication
+import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.ImpressionScrubPublicationJournal.Rank
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.ImpressionScrubPublicationJournal.Raw
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.getVidLabelingEvictionFence
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.testing.Schemata
@@ -44,11 +46,13 @@ import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionScrubParams.InputF
 import org.wfanet.measurement.gcloud.spanner.insertMutation
 import org.wfanet.measurement.gcloud.spanner.testing.SpannerEmulatorDatabaseRule
 import org.wfanet.measurement.gcloud.spanner.testing.SpannerEmulatorRule
-import org.wfanet.measurement.internal.edpaggregator.ImpressionMetadataState
+import org.wfanet.measurement.internal.edpaggregator.BlobType
+import org.wfanet.measurement.internal.edpaggregator.ImpressionScrubPublicationKt.rank
 import org.wfanet.measurement.internal.edpaggregator.ImpressionScrubPublicationServiceGrpcKt.ImpressionScrubPublicationServiceCoroutineStub
 import org.wfanet.measurement.internal.edpaggregator.RawImpressionUploadServiceGrpcKt.RawImpressionUploadServiceCoroutineStub
 import org.wfanet.measurement.internal.edpaggregator.RawImpressionUploadState
 import org.wfanet.measurement.internal.edpaggregator.VidLabelingEvictionFenceState
+import org.wfanet.measurement.internal.edpaggregator.encryptedDek
 import org.wfanet.measurement.internal.edpaggregator.releaseRawImpressionUploadEvictionFenceRequest
 
 class ImpressionScrubPublicationJournalTest {
@@ -115,17 +119,7 @@ class ImpressionScrubPublicationJournalTest {
       seedFence()
       database.write(
         listOf(
-          insertMutation("RawImpressionUpload") {
-            set("DataProviderResourceId").to(PROVIDER)
-            set("RawImpressionUploadId").to(1L)
-            set("RawImpressionUploadResourceId").to("upload")
-            set("DoneBlobUri").to("gs://data/raw/done")
-            set("RegistrationComplete").to(true)
-            set("State")
-              .to(Value.protoEnum(RawImpressionUploadState.RAW_IMPRESSION_UPLOAD_STATE_ACTIVE))
-            set("CreateTime").to(Value.COMMIT_TIMESTAMP)
-            set("UpdateTime").to(Value.COMMIT_TIMESTAMP)
-          },
+          rawUpload(),
           rawFile(id = 4L, uri = RAW_URI, generation = 7L),
           rawFile(id = 5L, uri = "gs://data/raw/unrelated.parquet", generation = 8L),
         )
@@ -170,49 +164,75 @@ class ImpressionScrubPublicationJournalTest {
     }
 
   @Test
-  fun `labeled cutover preserves sidecars and rejects references in another model line`(): Unit =
+  fun `rank publish atomically advances only the scoped checksum and survives retries`(): Unit =
     runBlocking {
       seedFence()
-      val selected = ObjectVersion("gs://data/labeled/metadata", 5L)
-      val other = ObjectVersion("gs://data/other-model/metadata", 6L)
+      val selected = "rank/selected"
+      val other = "rank/untouched"
+      val oldChecksum = ByteString.copyFrom(ByteArray(32) { 1 })
+      val newChecksum = ByteString.copyFrom(ByteArray(32) { 2 })
       database.write(
-        listOf(
-          impressionMetadata(1L, selected, MODEL_LINE),
-          impressionMetadata(2L, other, OTHER_MODEL_LINE),
-        )
+        listOf(rawUpload(), rankMap(1L, selected, oldChecksum), rankMap(2L, other, oldChecksum))
       )
-      val original = ObjectVersion("gs://data/labeled/impressions", 11L)
+      val original = ObjectVersion("gs://data/$selected", 11L)
+      val target = rank {
+        rawImpressionUploadResourceId = "upload"
+        rankIndexBlobResourceId = "rank-1"
+        catalogUri = selected
+        this.oldChecksum = oldChecksum
+        this.newChecksum = newChecksum
+      }
       val journal = ImpressionScrubPublicationJournal(database)
-
+      val publication = Publication(original, STAGED, Rank(target))
       assertFailsWith<IllegalStateException> {
         journal.prepare(
           PROVIDER,
           operation,
-          Publication(original, STAGED, Labeled(MODEL_LINE, listOf(selected, other))),
+          publication.copy(target = Rank(target.toBuilder().setCatalogUri(other).build())),
         )
       }
       assertFailsWith<IllegalStateException> {
         journal.prepare(
           PROVIDER,
-          UUID.randomUUID().toString(),
-          Publication(original, STAGED, Labeled(MODEL_LINE, listOf(selected))),
+          operation,
+          publication.copy(
+            target =
+              Rank(
+                target.toBuilder().setOldChecksum(ByteString.copyFrom(ByteArray(32) { 3 })).build()
+              )
+          ),
         )
       }
 
-      val publication = Publication(original, STAGED, Labeled(MODEL_LINE, listOf(selected)))
       journal.prepare(PROVIDER, operation, publication)
-      assertThat(journal.pending(PROVIDER, operation)).containsExactly(publication)
-      journal.commit(PROVIDER, operation, publication, 14L, 67L)
+      val resumed = ImpressionScrubPublicationJournal(database)
+      assertThat(resumed.pending(PROVIDER, operation)).containsExactly(publication)
+      resumed.commit(PROVIDER, operation, publication, 14L, 67L)
+      resumed.commit(PROVIDER, operation, publication, 14L, 67L)
+      assertThat(resumed.pending(PROVIDER, operation)).isEmpty()
 
       database.readOnlyTransaction().use { txn ->
-        val cols = listOf("BlobUri", "MetadataBlobGeneration", "ImpressionsBlobGeneration")
-        val scrubbed = checkNotNull(txn.readRow("ImpressionMetadata", Key.of(PROVIDER, 1L), cols))
-        assertThat(scrubbed.getString("BlobUri")).isEqualTo(selected.uri)
-        assertThat(scrubbed.getLong("MetadataBlobGeneration")).isEqualTo(selected.generation)
-        assertThat(scrubbed.getLong("ImpressionsBlobGeneration")).isEqualTo(14L)
-        val untouched = checkNotNull(txn.readRow("ImpressionMetadata", Key.of(PROVIDER, 2L), cols))
-        assertThat(untouched.getLong("ImpressionsBlobGeneration")).isEqualTo(11L)
+        val cols = listOf("BlobUri", "BlobChecksum")
+        val cleaned = checkNotNull(txn.readRow("RankIndexBlob", Key.of(PROVIDER, 1L, 1L), cols))
+        assertThat(cleaned.getString("BlobUri")).isEqualTo(selected)
+        assertThat(cleaned.getBytes("BlobChecksum").toByteArray())
+          .isEqualTo(newChecksum.toByteArray())
+        val untouched = checkNotNull(txn.readRow("RankIndexBlob", Key.of(PROVIDER, 1L, 2L), cols))
+        assertThat(untouched.getBytes("BlobChecksum").toByteArray())
+          .isEqualTo(oldChecksum.toByteArray())
       }
+    }
+
+  private fun rawUpload() =
+    insertMutation("RawImpressionUpload") {
+      set("DataProviderResourceId").to(PROVIDER)
+      set("RawImpressionUploadId").to(1L)
+      set("RawImpressionUploadResourceId").to("upload")
+      set("DoneBlobUri").to("gs://data/raw/done")
+      set("RegistrationComplete").to(true)
+      set("State").to(Value.protoEnum(RawImpressionUploadState.RAW_IMPRESSION_UPLOAD_STATE_ACTIVE))
+      set("CreateTime").to(Value.COMMIT_TIMESTAMP)
+      set("UpdateTime").to(Value.COMMIT_TIMESTAMP)
     }
 
   private suspend fun seedFence() {
@@ -248,20 +268,19 @@ class ImpressionScrubPublicationJournalTest {
       set("UpdateTime").to(Value.COMMIT_TIMESTAMP)
     }
 
-  private fun impressionMetadata(id: Long, sidecar: ObjectVersion, line: String) =
-    insertMutation("ImpressionMetadata") {
+  private fun rankMap(id: Long, uri: String, checksum: ByteString) =
+    insertMutation("RankIndexBlob") {
       set("DataProviderResourceId").to(PROVIDER)
-      set("ImpressionMetadataId").to(id)
-      set("ImpressionMetadataResourceId").to("impressions-$id")
-      set("BlobUri").to(sidecar.uri)
-      set("BlobTypeUrl").to("test-type")
-      set("EventGroupReferenceId").to("test-group")
-      set("CmmsModelLine").to(line)
-      set("IntervalStartTime").to(com.google.cloud.Timestamp.ofTimeSecondsAndNanos(1L, 0))
-      set("IntervalEndTime").to(com.google.cloud.Timestamp.ofTimeSecondsAndNanos(2L, 0))
-      set("State").to(Value.protoEnum(ImpressionMetadataState.IMPRESSION_METADATA_STATE_ACTIVE))
-      set("MetadataBlobGeneration").to(sidecar.generation)
-      set("ImpressionsBlobGeneration").to(11L)
+      set("RawImpressionUploadId").to(1L)
+      set("RankIndexBlobId").to(id)
+      set("RankIndexBlobResourceId").to("rank-$id")
+      set("BlobUri").to(uri)
+      set("CmmsModelLine").to("modelProviders/testing/modelSuites/test/modelLines/line")
+      set("BlobType").to(Value.protoEnum(BlobType.BLOB_TYPE_DAY_ONLY))
+      set("PoolOffset").to(id)
+      set("EncryptedDek").to(Value.protoMessage(encryptedDek { kekUri = "gcp-kms://test" }))
+      set("MaxEventDate").to(Date.fromYearMonthDay(2026, 1, 1))
+      set("BlobChecksum").to(CloudByteArray.copyFrom(checksum.toByteArray()))
       set("CreateTime").to(Value.COMMIT_TIMESTAMP)
       set("UpdateTime").to(Value.COMMIT_TIMESTAMP)
     }
@@ -271,8 +290,6 @@ class ImpressionScrubPublicationJournalTest {
     private const val PROVIDER = "synthetic-edp"
     private const val ETAG = "test-etag"
     private const val RAW_URI = "gs://data/raw/source.parquet"
-    private const val MODEL_LINE = "modelProviders/testing/modelSuites/test/modelLines/scrub"
-    private const val OTHER_MODEL_LINE = "modelProviders/testing/modelSuites/test/modelLines/other"
     private val STAGED = ObjectVersion("gs://stage/verified", 81L)
   }
 }

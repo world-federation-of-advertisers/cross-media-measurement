@@ -42,12 +42,15 @@ import org.junit.rules.TemporaryFolder
 import org.wfanet.measurement.common.crypto.SigningCerts
 import org.wfanet.measurement.common.grpc.buildMutualTlsChannel
 import org.wfanet.measurement.edpaggregator.EncryptedStorage
+import org.wfanet.measurement.edpaggregator.rawimpressions.RankIndexStore
 import org.wfanet.measurement.edpaggregator.tools.ImpressionScrubCommand
 import org.wfanet.measurement.edpaggregator.v1alpha.BlobDetails
 import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionMetadataServiceGrpcKt.ImpressionMetadataServiceCoroutineStub
 import org.wfanet.measurement.edpaggregator.v1alpha.LabeledImpression
+import org.wfanet.measurement.edpaggregator.v1alpha.RankIndexBlobServiceGrpcKt.RankIndexBlobServiceCoroutineStub
 import org.wfanet.measurement.edpaggregator.v1alpha.RawImpressionUploadFileServiceGrpcKt.RawImpressionUploadFileServiceCoroutineStub
 import org.wfanet.measurement.edpaggregator.v1alpha.getImpressionMetadataRequest
+import org.wfanet.measurement.edpaggregator.v1alpha.getRankIndexBlobRequest
 import org.wfanet.measurement.edpaggregator.v1alpha.getRawImpressionUploadFileRequest
 import org.wfanet.measurement.gcloud.gcs.GcsStorageClient
 import org.wfanet.measurement.securecomputation.controlplane.v1alpha.WorkItem
@@ -61,14 +64,14 @@ import picocli.CommandLine
 /**
  * Tests the deployed scrub worker against a dedicated, preseeded synthetic DataProvider.
  *
- * The fixture must have one raw object and one labeled object across two dates each, archived
- * generations, an untouched model line and rank artifact, and no retention or soft-delete holds.
+ * The fixture has raw, rank, and labeled objects across two dates, archived generations, and
+ * unregistered objects as controls. It must have no retention or soft-delete holds.
  */
 class ImpressionScrubCloudTest {
   @get:Rule val temp = TemporaryFolder()
 
   @Test
-  fun `real TEE scrubs synthetic data and purges archived generations`() =
+  fun `real TEE clears reference buckets and conditionally removes rank entries and archived maps`() =
     runBlocking<Unit> {
       val fixtureFile =
         checkNotNull(System.getenv("IMPRESSION_SCRUB_CLOUD_FIXTURE")) {
@@ -88,6 +91,10 @@ class ImpressionScrubCloudTest {
         listOf("raw-impressions-first", "raw-impressions-second").map { blobId(setting(it)) }
       val sidecars =
         listOf("labeled-sidecar-first", "labeled-sidecar-second").map { blobId(setting(it)) }
+      val rankObjects =
+        listOf("rank-object-first", "rank-object-second").map { blobId(setting(it)) }
+      val rankRegistrations =
+        listOf("rank-registration-first", "rank-registration-second").map(::setting)
       val untouchedObjects =
         listOf("other-model-impressions", "vid-rank-object").map { blobId(setting(it)) }
       fun requireFixtureBucket(bucket: String) {
@@ -96,7 +103,7 @@ class ImpressionScrubCloudTest {
         }
       }
       for (bucket in
-        (rawObjects + untouchedObjects + sidecars + blobId(stagingPrefix))
+        (rawObjects + rankObjects + untouchedObjects + sidecars + blobId(stagingPrefix))
           .map { it.bucket }
           .toSet()) {
         requireFixtureBucket(bucket)
@@ -108,6 +115,7 @@ class ImpressionScrubCloudTest {
         listOf("impression-metadata-first", "impression-metadata-second").map(::setting)
       require(registrations.all { it.startsWith(dataProvider + "/rawImpressionUploads/") })
       require(metadata.all { it.startsWith(dataProvider + "/impressionMetadata/") })
+      require(rankRegistrations.all { it.startsWith(dataProvider + "/rawImpressionUploads/") })
       val labeled =
         sidecars.map { sidecar ->
           val details = BlobDetails.parseFrom(storage.readAllBytes(sidecar))
@@ -121,8 +129,9 @@ class ImpressionScrubCloudTest {
           requireFixtureBucket(payload.bucket)
           payload to details
         }
-      val dataObjects = rawObjects + labeled.map { it.first }
-      require(dataObjects.toSet().size == 4 && untouchedObjects.toSet().size == 2)
+      val labeledObjects = labeled.map { it.first }
+      val dataObjects = rawObjects + labeledObjects + rankObjects
+      require(dataObjects.toSet().size == 6 && untouchedObjects.toSet().size == 2)
       require(untouchedObjects.none { it in dataObjects || it in sidecars })
 
       dataObjects.map { it.bucket }.toSet().forEach { checkNoSoftDeletePolicy(storage, it) }
@@ -153,15 +162,13 @@ class ImpressionScrubCloudTest {
       check(priorRaw.values.all { rows -> rows.any { it.second == selectedBucket } }) {
         "Both synthetic Parquet inputs must contain a matching row"
       }
-      val selectedVid = setting("vid").toLong()
-      val subpopulation =
-        setting("replacement-vid-min").toLong()..setting("replacement-vid-max").toLong()
-      check(selectedVid in subpopulation && subpopulation.first < subpopulation.last)
+      val rawOnlyBucket = setting("raw-only-bucket")
+      require(
+        rawOnlyBucket != selectedBucket &&
+          priorRaw.values.all { rows -> rows.any { it.second == rawOnlyBucket } }
+      )
       val priorLabeled =
         labeled.associate { (id, details) -> id to labeledRecords(storage, kms, id, details) }
-      check(priorLabeled.values.all { records -> records.any { it.vid == selectedVid } }) {
-        "Both synthetic RecordIO inputs must contain a matching impression"
-      }
 
       val apiTarget = setting("secure-computation-target")
       val cert = File(setting("cert-file"))
@@ -183,6 +190,18 @@ class ImpressionScrubCloudTest {
       val workItems = WorkItemsCoroutineStub(channel)
       val rawCatalog = RawImpressionUploadFileServiceCoroutineStub(catalogChannel)
       val labeledCatalog = ImpressionMetadataServiceCoroutineStub(catalogChannel)
+      val rankCatalog = RankIndexBlobServiceCoroutineStub(catalogChannel)
+      suspend fun readRank(index: Int) =
+        rankCatalog.getRankIndexBlob(getRankIndexBlobRequest { name = rankRegistrations[index] })
+      suspend fun readRankMap(index: Int) =
+        readRank(index).let {
+          val location = rankObjects[index]
+          assertThat(it.blobUri).isEqualTo(location.name)
+          RankIndexStore(GcsStorageClient(storage, location.bucket), kms)
+            .readBlob(location.name, it.encryptedDek, it.blobChecksum)
+            .toList()
+            .single()
+        }
 
       suspend fun checkRawCatalog() {
         for ((name, id) in registrations.zip(rawObjects)) {
@@ -219,53 +238,65 @@ class ImpressionScrubCloudTest {
           "--staging-prefix=" + stagingPrefix,
         ) + listOfNotNull(host?.let { "--secure-computation-public-api-cert-host=" + it })
       try {
-        // Validate the synthetic fixture's own registrations before dispatching destructive work.
+        // Validate the synthetic fixture's own registrations before dispatching destructive
+        // work.
         checkRawCatalog()
         checkLabeledCatalog()
-        val quoted = "\"" + selectedBucket.replace("\"", "\"\"") + "\""
-        val rawCsv = temp.newFile().apply { writeText("reference_bucket\n" + quoted + "\n") }
-        val rawWork = submit(options, rawCsv, "--reference-bucket-column=" + column, "plaintext")
+        val originalRanks = rankObjects.indices.map { readRankMap(it) }
+        val rawCsv = temp.newFile().apply { writeText(csv(rawOnlyBucket)) }
+        val target = "--reference-bucket-column=" + column
+        val rawWork = submit(options, rawCsv, target, "plaintext")
         awaitSuccess(workItems, rawWork)
         checkRawCatalog()
-
         for (id in rawObjects) {
           val expected =
             priorRaw.getValue(id).map { (eventId, bucket) ->
-              eventId to bucket.takeUnless { it == selectedBucket }
+              eventId to bucket.takeUnless { it == rawOnlyBucket }
             }
           assertThat(rawRows(storage, id, rawConfig, column, eventIdColumn)).isEqualTo(expected)
           assertOnlyLive(storage, id, generations.getValue(id))
         }
-        for (id in labeled.map { it.first } + untouchedObjects) {
+        for (id in rankObjects + labeledObjects + untouchedObjects) {
           assertThat(live(storage, id).generation).isEqualTo(generations.getValue(id))
         }
 
-        val vidCsv =
+        val rankCsv =
           temp.newFile().apply {
             writeBytes(
               kms
                 .getAead(setting("input-kms-key"))
-                .encrypt(("vid\n" + selectedVid + "\n").encodeToByteArray(), byteArrayOf())
+                .encrypt(csv(selectedBucket).encodeToByteArray(), byteArrayOf())
             )
           }
-        val vidWork = submit(options, vidCsv, "--model-line=" + modelLine, "edp-kms")
-        awaitSuccess(workItems, vidWork)
+        val rawGenerations = rawObjects.associateWith { live(storage, it).generation }
+        val rankWork = submit(options + "--purge-rank-maps", rankCsv, target, "edp-kms")
+        awaitSuccess(workItems, rankWork)
+        checkRawCatalog()
         checkLabeledCatalog()
-        for ((id, details) in labeled) {
-          val originals = priorLabeled.getValue(id)
-          val scrubbed = labeledRecords(storage, kms, id, details)
-          assertThat(scrubbed).hasSize(originals.size)
-          for ((before, after) in originals.zip(scrubbed)) {
-            if (before.vid == selectedVid) {
-              assertThat(after.vid).isAtLeast(subpopulation.first)
-              assertThat(after.vid).isAtMost(subpopulation.last)
-              assertThat(after.vid).isNotEqualTo(selectedVid)
-              assertThat(after).isEqualTo(before.toBuilder().setVid(after.vid).build())
-            } else {
-              assertThat(after).isEqualTo(before)
+        for (id in rawObjects) {
+          val expected =
+            priorRaw.getValue(id).map { (eventId, bucket) ->
+              eventId to bucket.takeUnless { it == rawOnlyBucket || it == selectedBucket }
             }
-          }
+          assertThat(rawRows(storage, id, rawConfig, column, eventIdColumn)).isEqualTo(expected)
+          assertOnlyLive(storage, id, rawGenerations.getValue(id))
+        }
+        for ((index, id) in rankObjects.withIndex()) {
+          val original = originalRanks[index]
+          val expected =
+            original
+              .toBuilder()
+              .setFingerprints(original.fingerprints.substring(12))
+              .clearRanks()
+              .addRanks(original.getRanks(1))
+              .setLastSeenDays(original.lastSeenDays.substring(2))
+              .build()
+          assertThat(readRankMap(index)).isEqualTo(expected)
           assertOnlyLive(storage, id, generations.getValue(id))
+        }
+        for ((id, details) in labeled) {
+          assertThat(labeledRecords(storage, kms, id, details)).isEqualTo(priorLabeled.getValue(id))
+          assertThat(live(storage, id).generation).isEqualTo(generations.getValue(id))
         }
         for (id in untouchedObjects) {
           assertThat(versions(storage, id, Storage.BlobListOption.versions(true)))
@@ -282,6 +313,8 @@ class ImpressionScrubCloudTest {
         channel.shutdownNow()
       }
     }
+
+  private fun csv(value: String) = "reference_bucket\n\"" + value.replace("\"", "\"\"") + "\"\n"
 
   private fun submit(options: List<String>, file: File, target: String, encoding: String): String {
     val id = UUID.randomUUID()

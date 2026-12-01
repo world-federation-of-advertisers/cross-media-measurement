@@ -21,9 +21,9 @@ import kotlin.coroutines.CoroutineContext
 import kotlin.coroutines.EmptyCoroutineContext
 import org.wfanet.measurement.edpaggregator.deploy.common.server.ScrubPublicationPeerInterceptor
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.ImpressionScrubPublicationJournal
-import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.ImpressionScrubPublicationJournal.Labeled
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.ImpressionScrubPublicationJournal.ObjectVersion
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.ImpressionScrubPublicationJournal.Publication
+import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.ImpressionScrubPublicationJournal.Rank
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.ImpressionScrubPublicationJournal.Raw
 import org.wfanet.measurement.internal.edpaggregator.CommitImpressionScrubPublicationRequest
 import org.wfanet.measurement.internal.edpaggregator.ImpressionScrubOperation
@@ -93,8 +93,7 @@ class SpannerImpressionScrubPublicationService(
       staged.toVersion(),
       when (targetCase) {
         ImpressionScrubPublication.TargetCase.RAW -> Raw
-        ImpressionScrubPublication.TargetCase.LABELED ->
-          Labeled(labeled.modelLine, labeled.sidecarsList.map { it.toVersion() })
+        ImpressionScrubPublication.TargetCase.RANK -> Rank(rank)
         else -> throw IllegalArgumentException("A scrub target is required")
       },
     )
@@ -114,12 +113,7 @@ class SpannerImpressionScrubPublicationService(
         .setStaged(staged.toProto())
     when (val value = target) {
       Raw -> builder.setRaw(ImpressionScrubPublication.Raw.getDefaultInstance())
-      is Labeled ->
-        builder.setLabeled(
-          ImpressionScrubPublication.Labeled.newBuilder()
-            .setModelLine(value.modelLine)
-            .addAllSidecars(value.sidecars.map { it.toProto() })
-        )
+      is Rank -> builder.setRank(value.details)
     }
     return builder.build()
   }

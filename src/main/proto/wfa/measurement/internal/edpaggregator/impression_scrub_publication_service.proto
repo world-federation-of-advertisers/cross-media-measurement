@@ -34,7 +34,8 @@ service ImpressionScrubPublicationService {
       LookupPendingImpressionScrubPublicationRequest)
       returns (LookupPendingImpressionScrubPublicationResponse);
 
-  // Verifies the prepared publication and advances its registered generations.
+  // Verifies the prepared publication and advances the registered generation
+  // or rank checksum.
   rpc CommitImpressionScrubPublication(CommitImpressionScrubPublicationRequest)
       returns (google.protobuf.Empty);
 }
@@ -45,21 +46,27 @@ message ImpressionScrubOperation {
 }
 
 message ImpressionScrubPublication {
+  reserved 4;
+  reserved "labeled";
+
   message ObjectVersion {
     string uri = 1;
     int64 generation = 2;
   }
   message Raw {}
-  message Labeled {
-    string model_line = 1;
-    repeated ObjectVersion sidecars = 2;
+  message Rank {
+    string raw_impression_upload_resource_id = 1;
+    string rank_index_blob_resource_id = 2;
+    string catalog_uri = 3;
+    bytes old_checksum = 4;
+    bytes new_checksum = 5;
   }
 
   ObjectVersion original = 1;
   ObjectVersion staged = 2;
   oneof target {
     Raw raw = 3;
-    Labeled labeled = 4;
+    Rank rank = 5;
   }
 }
 

@@ -20,23 +20,17 @@ import com.google.cloud.storage.StorageOptions
 import com.google.crypto.tink.aead.AeadConfig
 import com.google.crypto.tink.integration.gcpkms.GcpKmsClient
 import com.google.crypto.tink.streamingaead.StreamingAeadConfig
-import com.google.protobuf.DescriptorProtos.FileDescriptorSet
-import com.google.protobuf.TypeRegistry
 import java.io.File
 import java.util.Properties
-import org.wfanet.measurement.api.v2alpha.ModelLineKey
-import org.wfanet.measurement.api.v2alpha.PopulationSpec
-import org.wfanet.measurement.common.ProtoReflection
 import org.wfanet.measurement.common.commandLineMain
 import org.wfanet.measurement.common.crypto.SigningCerts
 import org.wfanet.measurement.common.grpc.buildMutualTlsChannel
-import org.wfanet.measurement.common.parseTextProto
 import org.wfanet.measurement.edpaggregator.BaseTeeAppRunner
 import org.wfanet.measurement.edpaggregator.impressionscrub.GcsImpressionScrubFiles.ObjectPrefix
 import org.wfanet.measurement.edpaggregator.runBlockingWithTelemetry
 import org.wfanet.measurement.gcloud.pubsub.DefaultGooglePubSubClient
-import org.wfanet.measurement.internal.edpaggregator.ImpressionMetadataServiceGrpcKt.ImpressionMetadataServiceCoroutineStub
 import org.wfanet.measurement.internal.edpaggregator.ImpressionScrubPublicationServiceGrpcKt.ImpressionScrubPublicationServiceCoroutineStub
+import org.wfanet.measurement.internal.edpaggregator.RankIndexBlobServiceGrpcKt.RankIndexBlobServiceCoroutineStub
 import org.wfanet.measurement.internal.edpaggregator.RawImpressionUploadFileServiceGrpcKt.RawImpressionUploadFileServiceCoroutineStub
 import org.wfanet.measurement.internal.edpaggregator.RawImpressionUploadServiceGrpcKt.RawImpressionUploadServiceCoroutineStub
 import org.wfanet.measurement.securecomputation.controlplane.v1alpha.WorkItemAttemptsGrpcKt.WorkItemAttemptsCoroutineStub
@@ -109,28 +103,10 @@ class ImpressionScrubAppRunner : BaseTeeAppRunner() {
       )
     val uploads = RawImpressionUploadServiceCoroutineStub(internalApi)
     val files = RawImpressionUploadFileServiceCoroutineStub(internalApi)
-    val metadata = ImpressionMetadataServiceCoroutineStub(internalApi)
+    val ranks = RankIndexBlobServiceCoroutineStub(internalApi)
 
-    fun inventory(
-      scope: ImpressionScrubScope,
-      source: ObjectPrefix,
-      staging: ObjectPrefix,
-      columns: Set<String>,
-    ) =
-      GcsImpressionScrubInventory(
-        scope,
-        source,
-        staging,
-        storage,
-        uploads,
-        files,
-        metadata,
-        columns,
-        verifiedBuckets,
-      )
-
-    val rawInventory = mutableMapOf<String, GcsImpressionScrubInventory>()
-    val vidInventory = mutableMapOf<Pair<String, String>, GcsImpressionScrubInventory>()
+    val inventoryFor =
+      mutableMapOf<String, (ImpressionScrubScope.ReferenceBuckets) -> GcsImpressionScrubInventory>()
     val namespaces = mutableListOf(input)
     val syntheticKek = properties.getProperty("synthetic-fixture-kms-key")
     if (syntheticKek != null) {
@@ -156,42 +132,36 @@ class ImpressionScrubAppRunner : BaseTeeAppRunner() {
         }
         val staging = properties.prefix("$providerId.private-stage")
         namespaces += staging
-        val raw =
-          properties.getProperty("$providerId.raw-prefix")?.let {
-            val source = properties.prefix("$providerId.raw-prefix")
-            namespaces += source
-            val columns = properties.tokens("$providerId.event-id-columns")
-            require(columns.isNotEmpty()) { "Raw storage must specify protected event ID columns" }
-            rawInventory[name] =
-              inventory(ImpressionScrubScope.ReferenceBuckets(name, ""), source, staging, columns)
-            GcsImpressionScrubFiles.RawStorage(source, googleProjectId, kms, kekUri)
+        val rawSource = properties.prefix("$providerId.raw-prefix")
+        namespaces += rawSource
+        val columns = properties.tokens("$providerId.event-id-columns")
+        require(columns.isNotEmpty()) { "Raw storage must specify protected event ID columns" }
+        val rankSource =
+          properties.getProperty("$providerId.rank-prefix")?.let {
+            properties.prefix("$providerId.rank-prefix").also { namespaces += it }
           }
-        val labeled =
-          properties.tokens("$providerId.model-lines").associateWith { modelLine ->
-            val key = requireNotNull(ModelLineKey.fromName(modelLine))
-            val root = properties.prefix("$providerId.labeled-prefix")
-            val source = ObjectPrefix(root.bucket, root.key + "/model-line/" + key.modelLineId)
-            namespaces += source
-            val inventory =
-              inventory(ImpressionScrubScope.Vids(name, modelLine), source, staging, emptySet())
-            vidInventory[name to modelLine] = inventory
-            val configKey = "$providerId.$modelLine"
-            val populationSpec = properties.required("$configKey.population-spec")
-            val eventDescriptors = properties.getProperty("$configKey.event-descriptors")
-            GcsImpressionScrubFiles.LabeledStorage(
-              source,
-              kms,
-              loadPopulation = { loadPopulation(storage, populationSpec, eventDescriptors) },
-              readDek = inventory::getDek,
-            )
-          }
-        require(raw != null || labeled.isNotEmpty())
+        inventoryFor[name] = { scope ->
+          GcsImpressionScrubInventory(
+            scope,
+            rawSource,
+            staging,
+            storage,
+            uploads,
+            files,
+            ranks,
+            rankSource,
+            columns,
+            verifiedBuckets,
+          )
+        }
+        val raw = GcsImpressionScrubFiles.RawStorage(rawSource, googleProjectId, kms, kekUri)
+        val rankStorage = rankSource?.let { GcsImpressionScrubFiles.RankStorage(it, kms, kekUri) }
         name to
           GcsImpressionScrubFiles.ProviderStorage(
             StagedImpressionScrubIdFile(storage, input.bucket, input.key, kms, kekUri),
             staging,
             raw,
-            labeled,
+            rankStorage,
           )
       }
     for ((index, first) in namespaces.withIndex()) {
@@ -212,14 +182,11 @@ class ImpressionScrubAppRunner : BaseTeeAppRunner() {
         ImpressionScrubPublicationServiceCoroutineStub(internalApi),
         uploads,
       ) { scope ->
-        checkNotNull(
-          when (scope) {
-            is ImpressionScrubScope.ReferenceBuckets -> rawInventory[scope.dataProvider]
-            is ImpressionScrubScope.Vids -> vidInventory[scope.dataProvider to scope.modelLine]
+        val inventory =
+          checkNotNull(inventoryFor[scope.dataProvider]) {
+            "No storage scope is configured for the DataProvider"
           }
-        ) {
-          "The requested storage scope is not configured for scrub"
-        }
+        inventory(scope)
       }
 
     val workApi = buildSecureComputationPublicChannel()
@@ -245,70 +212,32 @@ class ImpressionScrubAppRunner : BaseTeeAppRunner() {
   private fun readConfiguration(storage: Storage): Properties =
     Properties().apply {
       if (configuration.startsWith("gs://")) {
-        readTrustedObject(storage, configuration, 64L * 1024L).inputStream().use { load(it) }
+        val location = SelectedStorageClient.parseBlobUri(configuration)
+        require(location.key.isNotEmpty()) { "Scrub configuration must name one object" }
+        val blob =
+          requireNotNull(storage.get(BlobId.of(location.bucket, location.key))) {
+            "Scrub storage configuration could not be read"
+          }
+        require(blob.size <= 64L * 1024L) { "Scrub storage configuration is too large" }
+        val contents = storage.readAllBytes(blob.blobId, Storage.BlobSourceOption.generationMatch())
+        contents.inputStream().use { load(it) }
       } else {
         File(configuration).inputStream().use { load(it) }
       }
-    }
-
-  private fun loadPopulation(
-    storage: Storage,
-    populationSpecUri: String,
-    eventDescriptorsUri: String?,
-  ): VidReplacementPopulation {
-    val typeRegistry = TypeRegistry.newBuilder()
-    if (eventDescriptorsUri != null) {
-      val fileDescriptorSet =
-        FileDescriptorSet.parseFrom(
-          readTrustedObject(storage, eventDescriptorsUri, MAX_MODEL_CONFIG_BYTES)
-        )
-      typeRegistry.add(
-        ProtoReflection.buildDescriptors(
-          listOf(fileDescriptorSet),
-          ProtoReflection.WELL_KNOWN_TYPES.asSequence().asIterable(),
-        )
-      )
-    }
-    val populationSpec =
-      readTrustedObject(storage, populationSpecUri, MAX_MODEL_CONFIG_BYTES)
-        .inputStream()
-        .reader(Charsets.UTF_8)
-        .use { reader ->
-          parseTextProto(reader, PopulationSpec.getDefaultInstance(), typeRegistry.build())
-        }
-    return VidReplacementPopulation(populationSpec)
-  }
-
-  private fun readTrustedObject(storage: Storage, uri: String, maximumBytes: Long): ByteArray {
-    val location = SelectedStorageClient.parseBlobUri(uri)
-    require(location.scheme == "gs" && location.key.isNotEmpty()) {
-      "Scrub configuration must name one Cloud Storage object"
-    }
-    val blob =
-      requireNotNull(storage.get(BlobId.of(location.bucket, location.key))) {
-        "Scrub configuration could not be read"
-      }
-    require(blob.size <= maximumBytes) { "Scrub configuration object is too large" }
-    return storage.readAllBytes(blob.blobId, Storage.BlobSourceOption.generationMatch())
-  }
-
-  private fun Properties.required(key: String): String =
-    requireNotNull(getProperty(key)?.takeIf { it.isNotBlank() }) {
-      "Required scrub storage setting is missing: $key"
     }
 
   private fun Properties.tokens(key: String): Set<String> =
     getProperty(key, "").split(Regex("[,\\s]+")).filter { it.isNotBlank() }.toSet()
 
   private fun Properties.prefix(key: String): ObjectPrefix {
-    val uri = SelectedStorageClient.parseBlobUri(required(key))
+    val value =
+      requireNotNull(getProperty(key)) { "Required scrub storage setting is missing: $key" }
+    val uri = SelectedStorageClient.parseBlobUri(value)
     require(uri.scheme == "gs")
     return ObjectPrefix(uri.bucket, uri.key.trimEnd('/'))
   }
 
   companion object {
-    private const val MAX_MODEL_CONFIG_BYTES = 32L * 1024 * 1024
-
     @JvmStatic fun main(args: Array<String>) = commandLineMain(ImpressionScrubAppRunner(), args)
   }
 }
