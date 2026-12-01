@@ -43,6 +43,7 @@ import org.wfanet.measurement.edpaggregator.impressionscrub.ImpressionScrubReque
 import org.wfanet.measurement.edpaggregator.impressionscrub.ImpressionScrubScope
 import org.wfanet.measurement.edpaggregator.impressionscrub.ScrubObjectVersion
 import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionScrubParams.InputFormat
+import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionScrubRequestParams.ArchivedFilesAction
 import org.wfanet.measurement.gcloud.spanner.insertMutation
 import org.wfanet.measurement.gcloud.spanner.testing.SpannerEmulatorDatabaseRule
 import org.wfanet.measurement.gcloud.spanner.testing.SpannerEmulatorRule
@@ -102,7 +103,12 @@ class ImpressionScrubPublicationJournalTest {
       database.readOnlyTransaction().use { it.getVidLabelingEvictionFence(PROVIDER) }
     val request =
       ImpressionScrubRequest(
-        ImpressionScrubScope.ReferenceBuckets("dataProviders/$PROVIDER", "reference_bucket"),
+        ImpressionScrubScope.ReferenceBuckets(
+          "dataProviders/$PROVIDER",
+          "reference_bucket",
+          false,
+          ArchivedFilesAction.DELETE_ARCHIVED_FILES,
+        ),
         ScrubObjectVersion("gs://test/ids.csv", 1L),
         InputFormat.PLAINTEXT,
       )

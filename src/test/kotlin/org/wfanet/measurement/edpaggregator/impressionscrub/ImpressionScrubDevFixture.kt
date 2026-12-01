@@ -131,6 +131,7 @@ internal object ImpressionScrubDevFixture {
     fixture.setProperty("raw-only-bucket", "different-bucket")
     fixture.setProperty("input-kms-key", KEK)
     fixture.setProperty("staging-prefix", uri("requests"))
+    fixture.setProperty("archive-prefix", uri("archive"))
 
     val kms = GcpKmsClient().withDefaultCredentials()
     val backing = GcsStorageClient(storage, BUCKET)

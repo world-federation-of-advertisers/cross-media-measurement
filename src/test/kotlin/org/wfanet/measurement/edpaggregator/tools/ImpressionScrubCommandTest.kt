@@ -100,13 +100,25 @@ class ImpressionScrubCommandTest {
     val column = "--reference-bucket-column=reference_bucket"
     val removedModelFlag = "--model-line=modelProviders/mp/modelSuites/ms/modelLines/ml"
 
-    CommandLine(ImpressionScrubCommand()).parseArgs(*options, column)
-    CommandLine(ImpressionScrubCommand()).parseArgs(*options, column, "--purge-rank-maps")
-    assertThrows(CommandLine.ParameterException::class.java) {
-      CommandLine(ImpressionScrubCommand()).parseArgs(*options, column, removedModelFlag)
+    val purgeArchives = "--purge-archived-files"
+    val deleteArchives = "--delete-archived-files"
+    assertThrows(CommandLine.MissingParameterException::class.java) {
+      CommandLine(ImpressionScrubCommand()).parseArgs(*options, column)
+    }
+    CommandLine(ImpressionScrubCommand())
+      .parseArgs(*options, column, "--purge-rank-maps", purgeArchives)
+    CommandLine(ImpressionScrubCommand()).parseArgs(*options, column, purgeArchives)
+    CommandLine(ImpressionScrubCommand()).parseArgs(*options, column, deleteArchives)
+    assertThrows(CommandLine.MutuallyExclusiveArgsException::class.java) {
+      CommandLine(ImpressionScrubCommand())
+        .parseArgs(*options, column, purgeArchives, deleteArchives)
     }
     assertThrows(CommandLine.ParameterException::class.java) {
-      CommandLine(ImpressionScrubCommand()).parseArgs(*options)
+      CommandLine(ImpressionScrubCommand())
+        .parseArgs(*options, column, purgeArchives, removedModelFlag)
+    }
+    assertThrows(CommandLine.ParameterException::class.java) {
+      CommandLine(ImpressionScrubCommand()).parseArgs(*options, deleteArchives)
     }
   }
 

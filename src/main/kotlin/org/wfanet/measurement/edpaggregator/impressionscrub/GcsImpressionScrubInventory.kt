@@ -26,6 +26,7 @@ import kotlinx.coroutines.withContext
 import org.wfanet.measurement.edpaggregator.impressionscrub.GcsImpressionScrubFiles.ObjectPrefix
 import org.wfanet.measurement.edpaggregator.impressionscrub.GrpcImpressionScrubPublicationStore.PlannedFile
 import org.wfanet.measurement.edpaggregator.impressionscrub.GrpcImpressionScrubPublicationStore.Target
+import org.wfanet.measurement.edpaggregator.impressionscrub.ImpressionScrubPublicationStore.RankArchiveFamily
 import org.wfanet.measurement.edpaggregator.impressionscrub.ImpressionScrubPublicationStore.RetiredOnlyFile
 import org.wfanet.measurement.edpaggregator.v1alpha.EncryptedDek
 import org.wfanet.measurement.internal.edpaggregator.ListRankIndexBlobsPageToken
@@ -52,6 +53,7 @@ class GcsImpressionScrubInventory(
   private val rankSource: ObjectPrefix?,
   override val eventIdColumns: Set<String>,
   private val verifiedNoSoftDeletedCopies: Set<String>,
+  private val archives: ObjectPrefix? = null,
 ) : GrpcImpressionScrubPublicationStore.Inventory {
   private val provider = scope.dataProvider.substringAfterLast('/')
   private val rankPrefix =
@@ -87,10 +89,15 @@ class GcsImpressionScrubInventory(
     withContext(Dispatchers.IO) {
       // A soft-deleted raw file cannot be opened to tell which ranks would need to be
       // removed.
-      check(softDeletedRawGenerations().none()) {
-        "Cannot identify rank entries while raw Parquet generations are soft-deleted"
+      buildList {
+        val prefixes = listOfNotNull(source, archives?.child("raw"))
+        for (prefix in prefixes) {
+          check(softDeletedRawGenerations(prefix).none()) {
+            "Cannot identify rank entries while raw Parquet generations are soft-deleted"
+          }
+          addAll(rawGenerations(prefix, Storage.BlobListOption.versions(true)))
+        }
       }
-      rawGenerations(Storage.BlobListOption.versions(true))
     }
 
   override suspend fun rankMaps(): List<PlannedFile> {
@@ -123,6 +130,22 @@ class GcsImpressionScrubInventory(
       .map { rankUri(prefix, it) }
       .distinct()
       .filterNot { it in active }
+  }
+
+  override suspend fun archivedRankMaps(): List<RankArchiveFamily> {
+    val prefix = checkNotNull(rankPrefix)
+    return rankRegistrations()
+      .groupBy { rankUri(prefix, it) }
+      .map { (uri, entries) ->
+        // Rank writers use a new attempt key for each map. We cannot guess the key
+        // of an archived generation if a URI was reused with another DEK.
+        val dek = entries.map { it.encryptedDek }.distinct().single().toRankDek()
+        val active =
+          if (entries.any { !it.hasDeleteTime() })
+            checkNotNull(current(uri)) { "A registered rank map is missing" }.generation
+          else null
+        RankArchiveFamily(uri, active, dek)
+      }
   }
 
   private fun org.wfanet.measurement.internal.edpaggregator.EncryptedDek.toRankDek(): EncryptedDek =
@@ -227,31 +250,33 @@ class GcsImpressionScrubInventory(
 
   private suspend fun scopedGenerations(): Set<String> =
     withContext(Dispatchers.IO) {
-      (rawGenerations(Storage.BlobListOption.versions(true)) + softDeletedRawGenerations())
+      (rawGenerations(source, Storage.BlobListOption.versions(true)) +
+          softDeletedRawGenerations(source))
         .map { it.uri }
         .toSet()
     }
 
-  private suspend fun rawGenerations(mode: Storage.BlobListOption): List<ScrubObjectVersion> =
-    buildList {
-      val listed =
-        storage.list(source.bucket, Storage.BlobListOption.prefix(source.key + "/"), mode)
-      for (blob in listed.iterateAll()) {
-        currentCoroutineContext().ensureActive()
-        if (isDataFile(blob.name)) {
-          add(ScrubObjectVersion("gs://" + blob.bucket + "/" + blob.name, blob.generation))
-        }
+  private suspend fun rawGenerations(
+    prefix: ObjectPrefix,
+    vararg mode: Storage.BlobListOption,
+  ): List<ScrubObjectVersion> = buildList {
+    val listed = storage.list(prefix.bucket, Storage.BlobListOption.prefix(prefix.key + "/"), *mode)
+    for (blob in listed.iterateAll()) {
+      currentCoroutineContext().ensureActive()
+      if (isDataFile(blob.name)) {
+        add(ScrubObjectVersion("gs://" + blob.bucket + "/" + blob.name, blob.generation))
       }
     }
+  }
 
-  private suspend fun softDeletedRawGenerations(): List<ScrubObjectVersion> {
+  private suspend fun softDeletedRawGenerations(prefix: ObjectPrefix): List<ScrubObjectVersion> {
     return try {
-      rawGenerations(Storage.BlobListOption.softDeleted(true))
+      rawGenerations(prefix, Storage.BlobListOption.softDeleted(true))
     } catch (e: StorageException) {
       if (
         e.code != 400 ||
-          source.bucket !in verifiedNoSoftDeletedCopies ||
-          storage.get(source.bucket)?.softDeletePolicy?.retentionDuration != Duration.ZERO
+          prefix.bucket !in verifiedNoSoftDeletedCopies ||
+          storage.get(prefix.bucket)?.softDeletePolicy?.retentionDuration != Duration.ZERO
       )
         throw e
       emptyList()

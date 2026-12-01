@@ -88,6 +88,23 @@ class EncryptedRankMapScrubberTest {
       assertThat(store.readBlob("original", dek, oldChecksum).toList())
         .containsExactlyElementsIn(input)
         .inOrder()
+      val archivedChecksum =
+        checkNotNull(
+          scrubber.stage(
+            storage,
+            "original",
+            null,
+            storage,
+            "archive-stage",
+            dek,
+            setOf(selected),
+            outputKey = "archive",
+          )
+        )
+      storage.writeBlob("archive", checkNotNull(storage.getBlob("archive-stage")).read())
+      assertThat(archivedChecksum).isEqualTo(newChecksum)
+      assertThat(store.readBlob("archive", dek, archivedChecksum).toList().first().fingerprints)
+        .isEqualTo(neighbor.bytes())
       storage.writeBlob("original", checkNotNull(storage.getBlob("stage")).read())
       assertThat(store.readBlob("original", dek, newChecksum).toList())
         .containsExactly(

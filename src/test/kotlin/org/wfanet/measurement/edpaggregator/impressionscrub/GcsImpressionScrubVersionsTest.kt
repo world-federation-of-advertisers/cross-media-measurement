@@ -33,6 +33,7 @@ import org.mockito.kotlin.any
 import org.mockito.kotlin.argumentCaptor
 import org.mockito.kotlin.mock
 import org.mockito.kotlin.never
+import org.mockito.kotlin.times
 import org.mockito.kotlin.verify
 import org.mockito.kotlin.whenever
 
@@ -60,6 +61,100 @@ class GcsImpressionScrubVersionsTest {
     assertThat(request.sourceOptions).contains(Storage.BlobSourceOption.generationMatch(81L))
     assertThat(request.target.blobId).isEqualTo(activeId)
     assertThat(request.targetOptions).contains(Storage.BlobTargetOption.generationMatch(71L))
+  }
+
+  @Test
+  fun `preserved archive compares ciphertext checksums before approving the copy`() = runBlocking {
+    val staged = ScrubObjectVersion("gs://bucket/private-stage/scrubbed", 81L)
+    val stage = blob(81L, name = "private-stage/scrubbed")
+    val archive = "gs://bucket/archive/copy"
+    val destination = BlobId.of("bucket", "archive/copy")
+    val saved = blob(51L, name = "archive/copy")
+    val copy: CopyWriter = mock()
+    whenever(stage.size).thenReturn(100L)
+    whenever(stage.crc32c).thenReturn("aaaaaa==")
+    whenever(saved.size).thenReturn(100L)
+    whenever(saved.crc32c).thenReturn("bbbbbb==", "aaaaaa==")
+    whenever(storage.get(stage.blobId)).thenReturn(stage)
+    whenever(storage.get(destination, Storage.BlobGetOption.generationMatch(51L))).thenReturn(saved)
+    whenever(copy.result).thenReturn(saved)
+    whenever(storage.copy(any<Storage.CopyRequest>())).thenReturn(copy)
+
+    assertThrows(IllegalStateException::class.java) {
+      runBlocking { versions.writeArchive(staged, archive, null, mapOf("origin" to "generation")) }
+    }
+    assertThat(versions.writeArchive(staged, archive, 19L, mapOf("origin" to "generation")))
+      .isEqualTo(ScrubObjectVersion(archive, 51L))
+
+    val requests = argumentCaptor<Storage.CopyRequest>()
+    verify(storage, times(2)).copy(requests.capture())
+    assertThat(requests.firstValue.source).isEqualTo(stage.blobId)
+    assertThat(requests.firstValue.target.blobId).isEqualTo(destination)
+    assertThat(requests.firstValue.targetOptions)
+      .contains(Storage.BlobTargetOption.generationMatch(0L))
+    assertThat(requests.secondValue.targetOptions)
+      .contains(Storage.BlobTargetOption.generationMatch(19L))
+  }
+
+  @Test
+  fun `archive rewrite never touches the current or unmatched version and waits for the verified copy`() =
+    runBlocking {
+      val current = blob(active.generation)
+      val matched = blob(94L)
+      val unmatched = blob(93L)
+      val protected = blob(92L, held = true)
+      val pinned = blob(91L)
+      whenever(storage.get(activeId, Storage.BlobGetOption.generationMatch(active.generation)))
+        .thenReturn(current)
+      val visible = page(current, matched, unmatched, protected, pinned)
+      val softDeleted = page()
+      whenever(storage.list(activeId.bucket, prefix, Storage.BlobListOption.versions(true)))
+        .thenReturn(visible)
+      whenever(storage.list(activeId.bucket, prefix, Storage.BlobListOption.softDeleted(true)))
+        .thenReturn(softDeleted)
+
+      assertThrows(IllegalStateException::class.java) {
+        runBlocking {
+          versions.transformRetired(active.uri, active.generation, setOf(91L)) {
+            error("Archive copy was not verified")
+          }
+        }
+      }
+      verify(storage, never()).delete(any<BlobId>(), any<Storage.BlobSourceOption>())
+
+      val seen = mutableListOf<ScrubObjectVersion>()
+      val recoverable =
+        versions.transformRetired(active.uri, active.generation, setOf(91L)) {
+          seen += it
+          it.generation != unmatched.generation
+        }
+
+      assertThat(seen.map { it.generation }).containsExactly(94L, 93L, 92L, 91L)
+      assertThat(recoverable).isEqualTo(2L)
+      verify(storage).delete(matched.blobId, Storage.BlobSourceOption.generationMatch(94L))
+      for (version in listOf(current, unmatched, protected, pinned)) {
+        verify(storage, never())
+          .delete(version.blobId, Storage.BlobSourceOption.generationMatch(version.generation))
+      }
+    }
+
+  @Test
+  fun `a soft deleted original blocks archive rewrite without restoring it`() = runBlocking {
+    val current = blob(active.generation)
+    whenever(storage.get(activeId, Storage.BlobGetOption.generationMatch(active.generation)))
+      .thenReturn(current)
+    val softDeleted = page(blob(94L))
+    whenever(storage.list(activeId.bucket, prefix, Storage.BlobListOption.softDeleted(true)))
+      .thenReturn(softDeleted)
+
+    assertThat(
+        versions.transformRetired(active.uri, active.generation, emptySet()) {
+          error("Soft-deleted inputs cannot be read")
+        }
+      )
+      .isEqualTo(1L)
+    verify(storage, never()).delete(any<BlobId>(), any<Storage.BlobSourceOption>())
+    Unit
   }
 
   @Test

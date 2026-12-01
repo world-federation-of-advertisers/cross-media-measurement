@@ -19,6 +19,8 @@ import com.google.protobuf.ByteString
 import kotlinx.coroutines.flow.Flow
 import org.wfanet.measurement.edpaggregator.rawimpressions.EventIdDigest
 import org.wfanet.measurement.edpaggregator.v1alpha.EncryptedDek
+import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionScrubRequestParams.ArchivedFilesAction.DELETE_ARCHIVED_FILES
+import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionScrubRequestParams.ArchivedFilesAction.PURGE_ARCHIVED_FILES
 import org.wfanet.measurement.queue.QueueSubscriber
 import org.wfanet.measurement.securecomputation.controlplane.v1alpha.WorkItem
 import org.wfanet.measurement.securecomputation.controlplane.v1alpha.WorkItemAttemptsGrpcKt.WorkItemAttemptsCoroutineStub
@@ -27,7 +29,7 @@ import org.wfanet.measurement.securecomputation.teesdk.BaseTeeApplication
 
 data class ScrubRankMap(
   val version: ScrubObjectVersion,
-  val checksum: ByteString,
+  val checksum: ByteString?,
   val encryptedDek: EncryptedDek,
 )
 
@@ -59,6 +61,14 @@ interface ImpressionScrubCatalog {
     suspend fun publish(original: ScrubObjectVersion, replacement: ScrubObjectVersion)
 
     suspend fun purgeRetiredRankMaps(): Long = error("Rank-map purge is not configured")
+
+    suspend fun clearArchivedRankMaps(
+      stage: suspend (ScrubRankMap, String) -> StagedRankMap?
+    ): Long = error("Archive rewriting is not configured")
+
+    suspend fun clearArchivedRawFiles(
+      stage: suspend (ScrubObjectVersion) -> ScrubObjectVersion?
+    ): Long = error("Archive rewriting is not configured")
 
     /** Purge retired versions in this scope; return how many are still recoverable. */
     suspend fun purgeRetiredVersions(): Long
@@ -96,6 +106,14 @@ interface ImpressionScrubFiles {
     scope: ImpressionScrubScope.ReferenceBuckets,
     fingerprints: Set<EventIdDigest>,
   ): StagedRankMap? = error("Rank-map purge is not configured")
+
+  /** Stages an archived rank map bound to the logical key where it will be kept. */
+  suspend fun stageArchivedRankMap(
+    original: ScrubRankMap,
+    destinationUri: String,
+    scope: ImpressionScrubScope.ReferenceBuckets,
+    fingerprints: Set<EventIdDigest>,
+  ): StagedRankMap? = error("Archive rewriting is not configured")
 }
 
 /** Runs a scoped, leased impression scrub from a staged ID file. */
@@ -139,13 +157,31 @@ class ImpressionScrubApp(
         }
         // Complete the rank purge before changing the source used to recover fingerprints
         // on retry.
-        check(session.purgeRetiredRankMaps() == 0L) {
-          "Purge pending: older rank-map versions remain recoverable"
+        val remainingRankArchives =
+          when (scope.archiveAction) {
+            PURGE_ARCHIVED_FILES ->
+              session.clearArchivedRankMaps { original, destination ->
+                files.stageArchivedRankMap(original, destination, scope, fingerprints)
+              }
+            DELETE_ARCHIVED_FILES -> session.purgeRetiredRankMaps()
+            else -> error("Unexpected archived files action")
+          }
+        check(remainingRankArchives == 0L) {
+          "Deletion pending: affected rank-map archives remain recoverable"
         }
       }
-      session.scrubFiles { files.stageParquet(it, scope, buckets) }
-      check(session.purgeRetiredVersions() == 0L) {
-        "Purge pending: older versions remain recoverable"
+      val stageRaw: suspend (ScrubObjectVersion) -> ScrubObjectVersion? = {
+        files.stageParquet(it, scope, buckets)
+      }
+      session.scrubFiles(stageRaw)
+      val remainingRawArchives =
+        when (scope.archiveAction) {
+          PURGE_ARCHIVED_FILES -> session.clearArchivedRawFiles(stageRaw)
+          DELETE_ARCHIVED_FILES -> session.purgeRetiredVersions()
+          else -> error("Unexpected archived files action")
+        }
+      check(remainingRawArchives == 0L) {
+        "Deletion pending: affected raw archives remain recoverable"
       }
     }
   }

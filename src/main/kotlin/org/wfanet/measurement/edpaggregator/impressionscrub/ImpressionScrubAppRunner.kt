@@ -140,6 +140,10 @@ class ImpressionScrubAppRunner : BaseTeeAppRunner() {
           properties.getProperty("$providerId.rank-prefix")?.let {
             properties.prefix("$providerId.rank-prefix").also { namespaces += it }
           }
+        val archives =
+          properties.getProperty("$providerId.archive-prefix")?.let {
+            properties.prefix("$providerId.archive-prefix").also { namespaces += it }
+          }
         inventoryFor[name] = { scope ->
           GcsImpressionScrubInventory(
             scope,
@@ -152,6 +156,7 @@ class ImpressionScrubAppRunner : BaseTeeAppRunner() {
             rankSource,
             columns,
             verifiedBuckets,
+            archives,
           )
         }
         val raw = GcsImpressionScrubFiles.RawStorage(rawSource, googleProjectId, kms, kekUri)
@@ -162,6 +167,7 @@ class ImpressionScrubAppRunner : BaseTeeAppRunner() {
             staging,
             raw,
             rankStorage,
+            archives,
           )
       }
     for ((index, first) in namespaces.withIndex()) {
@@ -199,6 +205,7 @@ class ImpressionScrubAppRunner : BaseTeeAppRunner() {
         GcsImpressionScrubCatalog(
           store,
           GcsImpressionScrubVersions(storage, verifiedNoSoftDeletedCopies = verifiedBuckets),
+          archivePrefixFor = { name -> byProvider[name]?.archives?.toUri() },
         ),
         GcsImpressionScrubFiles(storage, byProvider),
       )

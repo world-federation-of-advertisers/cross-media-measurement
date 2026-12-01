@@ -27,6 +27,7 @@ import org.wfanet.measurement.edpaggregator.impressionscrub.ImpressionScrubPubli
 import org.wfanet.measurement.edpaggregator.impressionscrub.ImpressionScrubPublicationStore.RetainedFile
 import org.wfanet.measurement.edpaggregator.impressionscrub.ImpressionScrubPublicationStore.RetiredOnlyFile
 import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionScrubParams.InputFormat
+import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionScrubRequestParams.ArchivedFilesAction
 
 class GcsImpressionScrubCatalogTest {
   @Test
@@ -39,7 +40,12 @@ class GcsImpressionScrubCatalogTest {
       val retiredOnly = "gs://test/raw/retired-only"
       val request =
         ImpressionScrubRequest(
-          ImpressionScrubScope.ReferenceBuckets("dataProviders/edp", "bucket"),
+          ImpressionScrubScope.ReferenceBuckets(
+            "dataProviders/edp",
+            "bucket",
+            false,
+            ArchivedFilesAction.DELETE_ARCHIVED_FILES,
+          ),
           ScrubObjectVersion("gs://staging/edp/input", 24L),
           InputFormat.PLAINTEXT,
         )

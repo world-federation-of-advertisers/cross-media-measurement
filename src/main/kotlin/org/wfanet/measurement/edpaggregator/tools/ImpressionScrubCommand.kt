@@ -39,6 +39,7 @@ import org.wfanet.measurement.edpaggregator.impressionscrub.ImpressionScrubWorkI
 import org.wfanet.measurement.edpaggregator.impressionscrub.ScrubObjectVersion
 import org.wfanet.measurement.edpaggregator.impressionscrub.StagedImpressionScrubIdFile
 import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionScrubParams.InputFormat
+import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionScrubRequestParams.ArchivedFilesAction
 import org.wfanet.measurement.edpaggregator.v1alpha.impressionScrubParams
 import org.wfanet.measurement.securecomputation.controlplane.v1alpha.CreateWorkItemRequest
 import org.wfanet.measurement.securecomputation.controlplane.v1alpha.WorkItem
@@ -46,6 +47,7 @@ import org.wfanet.measurement.securecomputation.controlplane.v1alpha.WorkItemsGr
 import org.wfanet.measurement.securecomputation.controlplane.v1alpha.ensureWorkItemRequest
 import org.wfanet.measurement.securecomputation.controlplane.v1alpha.getWorkItemRequest
 import org.wfanet.measurement.storage.SelectedStorageClient
+import picocli.CommandLine.ArgGroup
 import picocli.CommandLine.Command
 import picocli.CommandLine.ITypeConverter
 import picocli.CommandLine.Mixin
@@ -101,6 +103,23 @@ class ImpressionScrubCommand : Runnable {
   )
   private var purgeRanks = false
 
+  @ArgGroup(exclusive = true, multiplicity = "1") private lateinit var archives: ArchiveOptions
+
+  class ArchiveOptions {
+    @Option(
+      names = ["--purge-archived-files"],
+      description = ["Clear matching identifiers in archived files and keep their other data."],
+    )
+    var purge = false
+
+    @Option(
+      names = ["--delete-archived-files"],
+      description =
+        ["Delete entire archived files in the selected scope, even if they do not match."],
+    )
+    var delete = false
+  }
+
   class InputFormatConverter : ITypeConverter<InputFormat> {
     override fun convert(value: String): InputFormat =
       when (value) {
@@ -111,6 +130,10 @@ class ImpressionScrubCommand : Runnable {
   }
 
   override fun run() {
+    check(archives.purge != archives.delete) { "Choose exactly one archive option" }
+    val archiveAction =
+      if (archives.purge) ArchivedFilesAction.PURGE_ARCHIVED_FILES
+      else ArchivedFilesAction.DELETE_ARCHIVED_FILES
     val edp = requireNotNull(DataProviderKey.fromName(dataProvider)) { "Invalid DataProvider" }
     val prefix = SelectedStorageClient.parseBlobUri(stagingPrefix)
     require(prefix.scheme == "gs" && prefix.key.isNotBlank()) {
@@ -148,6 +171,7 @@ class ImpressionScrubCommand : Runnable {
             params,
             ScrubObjectVersion("gs://" + staged.bucket + "/" + staged.name, staged.generation),
             checkNotNull(staged.createTimeOffsetDateTime).toInstant().toProtoTime(),
+            archiveAction,
           )
         val result = ensureImpressionScrubWorkItem(WorkItemsCoroutineStub(channel), request)
         println(result.name + " " + result.state.name)

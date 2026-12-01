@@ -17,8 +17,14 @@ package org.wfanet.measurement.edpaggregator.impressionscrub
 import com.google.cloud.storage.BlobId
 import com.google.cloud.storage.Storage
 import com.google.crypto.tink.KmsClient
+import com.google.protobuf.ByteString
+import java.nio.ByteBuffer
 import java.util.UUID
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.withContext
 import org.apache.hadoop.conf.Configuration
 import org.apache.hadoop.fs.Path
@@ -45,6 +51,10 @@ class GcsImpressionScrubFiles(
     }
 
     fun contains(id: BlobId): Boolean = id.bucket == bucket && id.name.startsWith(key + "/")
+
+    fun child(name: String) = ObjectPrefix(bucket, key + "/" + name)
+
+    fun toUri(): String = "gs://$bucket/$key"
   }
 
   data class ProviderStorage(
@@ -52,6 +62,7 @@ class GcsImpressionScrubFiles(
     val privateStagingPrefix: ObjectPrefix,
     val raw: RawStorage?,
     val ranks: RankStorage?,
+    val archives: ObjectPrefix? = null,
   ) {
     init {
       for (source in listOfNotNull(raw?.source, ranks?.source)) {
@@ -106,7 +117,9 @@ class GcsImpressionScrubFiles(
     val provider = provider(scope)
     val raw = requireNotNull(provider.raw) { "The DataProvider has no raw impression storage" }
     val id = objectId(original)
-    require(raw.source.contains(id)) { "Raw impression is outside the DataProvider scope" }
+    require(raw.source.contains(id) || provider.archives?.child("raw")?.contains(id) == true) {
+      "Raw impression is outside the DataProvider scope"
+    }
     val staged = stagingObject(provider.privateStagingPrefix, "parquet")
     val uri = uri(staged)
     val pinnedPath = Path(generationMatchedBlobUri(original.uri, original.generation))
@@ -121,8 +134,10 @@ class GcsImpressionScrubFiles(
     eventIdColumns: Set<String>,
     emit: (EventIdDigest) -> Unit,
   ) {
-    val raw = requireNotNull(provider(scope).raw)
-    require(raw.source.contains(objectId(original))) {
+    val provider = provider(scope)
+    val raw = requireNotNull(provider.raw)
+    val id = objectId(original)
+    require(raw.source.contains(id) || provider.archives?.child("raw")?.contains(id) == true) {
       "Raw impressions are outside the provider scope"
     }
     raw.scrubber.collectRankFingerprints(
@@ -139,10 +154,35 @@ class GcsImpressionScrubFiles(
     scope: ImpressionScrubScope.ReferenceBuckets,
     fingerprints: Set<EventIdDigest>,
   ): StagedRankMap? {
+    requireNotNull(original.checksum)
+    return stageRankMap(original, original.version.uri, scope, fingerprints, archived = false)
+  }
+
+  override suspend fun stageArchivedRankMap(
+    original: ScrubRankMap,
+    destinationUri: String,
+    scope: ImpressionScrubScope.ReferenceBuckets,
+    fingerprints: Set<EventIdDigest>,
+  ): StagedRankMap? = stageRankMap(original, destinationUri, scope, fingerprints, archived = true)
+
+  private suspend fun stageRankMap(
+    original: ScrubRankMap,
+    destinationUri: String,
+    scope: ImpressionScrubScope.ReferenceBuckets,
+    fingerprints: Set<EventIdDigest>,
+    archived: Boolean,
+  ): StagedRankMap? {
     val provider = provider(scope)
     val rank = requireNotNull(provider.ranks) { "Rank-map storage is not configured" }
     val id = objectId(original.version)
-    require(rank.source.contains(id)) { "Rank map is outside the provider scope" }
+    val destination = objectId(destinationUri)
+    val rankArchive = provider.archives?.child("ranks")
+    if (archived) {
+      require(rankArchive != null && rankArchive.contains(destination))
+    }
+    require(rank.source.contains(id) || (archived && rankArchive?.contains(id) == true)) {
+      "Rank map is outside the provider scope"
+    }
     require(rank.kekUri == original.encryptedDek.kekUri) { "Rank map uses a different EDP key" }
     if (fingerprints.isEmpty()) return null
     val staged = stagingObject(provider.privateStagingPrefix, "rank")
@@ -151,14 +191,45 @@ class GcsImpressionScrubFiles(
       object : ConditionalOperationStorageClient by backing {
         override suspend fun getBlob(blobKey: String): StorageClient.Blob? {
           check(blobKey == id.name)
-          val blob = backing.getBlob(blobKey) ?: return null
-          check(
-            (blob as ConditionalOperationStorageClient.Blob).freshnessToken ==
-              original.version.generation.toString()
-          ) {
-            "Rank map generation changed"
+          val generation = original.version.generation
+          val exact = BlobId.of(id.bucket, id.name, generation)
+          val blob =
+            withContext(Dispatchers.IO) {
+              storage.get(exact, Storage.BlobGetOption.generationMatch(generation))
+            } ?: return null
+          return object : StorageClient.Blob {
+            override val storageClient: StorageClient
+              get() = backing
+
+            override val blobKey: String
+              get() = id.name
+
+            override val size: Long
+              get() = blob.size
+
+            override val createTime
+              get() = blob.createTimeOffsetDateTime.toInstant()
+
+            override val updateTime
+              get() = blob.updateTimeOffsetDateTime.toInstant()
+
+            override suspend fun delete(): Nothing = error("Rank map input is read-only")
+
+            override fun read() =
+              flow {
+                  val buffer = ByteBuffer.allocate(256 * 1024)
+                  storage.reader(exact, Storage.BlobSourceOption.generationMatch(generation)).use {
+                    while (true) {
+                      currentCoroutineContext().ensureActive()
+                      buffer.clear()
+                      if (it.read(buffer) < 0) break
+                      buffer.flip()
+                      if (buffer.hasRemaining()) emit(ByteString.copyFrom(buffer))
+                    }
+                  }
+                }
+                .flowOn(Dispatchers.IO)
           }
-          return blob
         }
       }
     val checksum =
@@ -170,6 +241,7 @@ class GcsImpressionScrubFiles(
         staged.name,
         original.encryptedDek,
         fingerprints,
+        outputKey = destination.name,
       ) ?: return null
     return StagedRankMap(stagedVersion(staged), checksum)
   }
@@ -187,8 +259,10 @@ class GcsImpressionScrubFiles(
   private fun stagingObject(prefix: ObjectPrefix, extension: String): BlobId =
     BlobId.of(prefix.bucket, prefix.key + "/" + UUID.randomUUID() + "." + extension)
 
-  private fun objectId(version: ScrubObjectVersion): BlobId {
-    val location = SelectedStorageClient.parseBlobUri(version.uri)
+  private fun objectId(version: ScrubObjectVersion): BlobId = objectId(version.uri)
+
+  private fun objectId(uri: String): BlobId {
+    val location = SelectedStorageClient.parseBlobUri(uri)
     return BlobId.of(location.bucket, location.key)
   }
 

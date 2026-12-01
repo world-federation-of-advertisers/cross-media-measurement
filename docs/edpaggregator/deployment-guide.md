@@ -83,8 +83,10 @@ setting as well.
 
 ## Scrubbing retained impression identifiers
 
-The impression scrub worker and its queue must be deployed before submitting
-requests. Give operators access to a private staging prefix dedicated to scrub
+Deploy the impression scrub worker and its queue before submitting requests.
+Drain WorkItems from older clients before upgrading, then deploy the new worker and CLI
+together. Workers reject a mismatched request format so archive deletion always requires
+an explicit choice. Give operators access to a private staging prefix dedicated to scrub
 requests. Do not grant public access or configure upload notifications on this
 prefix. Use a lifecycle policy to expire request files after the allowed retry
 window; a retry needs the original object generation. Configure bucket
@@ -100,6 +102,20 @@ model lines and dates, add `--purge-rank-maps`. The worker finds the assignments
 from matching rows in current and retained raw files. It completes rank cleanup before clearing
 the raw values, so include the flag on the first request. If older raw copies are soft-deleted,
 the worker cannot read them to find fingerprints and stops before changing any files.
+
+GCS Object Versioning can retain previous generations, including the files just replaced.
+Every request must choose exactly one way to handle archived copies:
+
+*   `--purge-archived-files` clears only the requested identifiers from archived raw files. GCS
+    generations are immutable, so the worker saves and verifies a replacement in the EDP's
+    configured private archive prefix before removing the original generation. Versions with
+    no matches remain in their original location. Later requests also inspect the private copies.
+*   `--delete-archived-files` deletes all archived raw files in scope, including versions with
+    no matches and any copies already in the EDP's private archive prefix.
+
+Either option also includes archived rank maps if you pass `--purge-rank-maps`. No archive option
+bypasses retention, holds, or soft delete. A request cannot report archive erasure while a copy
+it needs to remove remains recoverable.
 
 Coordinate replays, corrections, and backfills with the operator responsible for the upstream
 data. Deletion requests do not apply to future uploads.
@@ -126,6 +142,7 @@ ImpressionScrub \
   --staging-prefix=gs://PRIVATE_STAGING_BUCKET/scrub-requests \
   --request-id=REQUEST_UUID \
   --reference-bucket-column=publisher_reference_bucket \
+  --purge-archived-files \
   --input-format=plaintext \
   --input-file=REFERENCE_BUCKETS_CSV
 ```
@@ -2120,6 +2137,7 @@ example-edp.private-stage=gs://example-scrub-output/encrypted-staging
 example-edp.raw-prefix=gs://example-impressions/raw
 example-edp.event-id-columns=event_id
 example-edp.rank-prefix=gs://example-impressions/ranks
+example-edp.archive-prefix=gs://example-impressions/retained-archives
 verified-no-soft-delete-buckets=example-impressions
 ```
 
@@ -2127,6 +2145,11 @@ Use exclusive provider prefixes. Raw file names end in `.parquet`. Configure `ra
 only for providers that support `--purge-rank-maps`, and include all registered rank maps in that
 prefix. List the raw event ID columns used by ranking in the configuration. With the flag enabled,
 the worker requires access to current and older copies of raw Parquet and registered rank maps.
+Configure `archive-prefix` for providers that support `--purge-archived-files`. Give the worker
+read, list, create, and delete access there. Keep the prefix separate from other providers,
+staging, and the upload or labeling pipeline. Only the worker may write this prefix. Unlike the
+staging prefix, its contents are the retained archive snapshots; set its lifecycle according to
+your archive retention policy. Coordinate lifecycle changes with active deletion requests.
 Only set
 `verified-no-soft-delete-buckets` when the bucket's policy is disabled and you have independently
 verified that no older soft-deleted copies remain. Turning off the policy does not erase previously
