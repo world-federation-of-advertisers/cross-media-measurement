@@ -280,7 +280,9 @@ class DefaultFulfillerSelector(
         )
       }
       val vectorSampling = sampling()
-      val storageClipping =
+      // A v2 multimeasurement has no other EDP cap. Every sampled count that fits in the base
+      // vector's byte cell is retained.
+      val clippedImpressions =
         if (logMeasurementValues) {
           frequencyVector.countClippedImpressions(
             vectorSampling.primaryRange,
@@ -289,13 +291,10 @@ class DefaultFulfillerSelector(
         } else {
           null
         }
-      val sampled =
-        storageClipping?.let { vectorSampling.sampleWithClippingCount(frequencyDataBytes) }
-      val clippedImpressions = (storageClipping ?: 0L) + (sampled?.clippedImpressionCount ?: 0L)
       TrusTeeMeasurementFulfiller(
         requisition,
         requisitionSpec.nonce,
-        sampled?.frequencies ?: vectorSampling.sample(frequencyDataBytes),
+        vectorSampling.sample(frequencyDataBytes),
         requisitionFulfillmentStubMap,
         requisitionsStub,
         requisitionsThrottler,
@@ -312,7 +311,7 @@ class DefaultFulfillerSelector(
         },
         onFulfilled =
           clippedImpressions
-            .takeIf { it > 0L }
+            ?.takeIf { it > 0L }
             ?.let { count -> { clippedImpressionCounter.add(count) } },
       )
     } else if (requisition.protocolConfig.protocolsList.any { it.hasTrusTee() }) {

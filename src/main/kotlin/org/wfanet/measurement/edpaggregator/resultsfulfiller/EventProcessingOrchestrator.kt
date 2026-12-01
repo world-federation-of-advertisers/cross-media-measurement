@@ -32,6 +32,7 @@ import org.wfanet.measurement.api.v2alpha.Requisition
 import org.wfanet.measurement.api.v2alpha.RequisitionSpec
 import org.wfanet.measurement.common.ExceptionDiagnostics
 import org.wfanet.measurement.common.crypto.PrivateKeyHandle
+import org.wfanet.measurement.computation.SampledIndexRanges
 import org.wfanet.measurement.edpaggregator.RequisitionSpecs
 import org.wfanet.measurement.eventdataprovider.requisition.v2alpha.common.VidIndexMap
 import org.wfanet.measurement.eventdataprovider.requisition.v2alpha.common.size
@@ -219,14 +220,22 @@ class EventProcessingOrchestrator<T : Message>(private val privateEncryptionKey:
         FilterSpecIndex.fromRequisitions(requisitions, resolvedEventGroups, privateEncryptionKey)
       logger.info("Found ${filterSpecIndex.filterSpecToRequisitionNames.size} unique filter specs")
 
-      val clippingFilterSpecs =
-        requisitions.mapNotNullTo(mutableSetOf()) { requisition ->
-          val protocols = requisition.protocolConfig.protocolsList
-          // Direct takes precedence over TrusTEE v2 in the fulfiller selector.
-          if (protocols.any { it.hasTrusTeeV2() } && protocols.none { it.hasDirect() }) {
-            filterSpecIndex.requisitionNameToFilterSpec.getValue(requisition.name)
-          } else {
-            null
+      val clippingSamplesByFilter =
+        buildMap<FilterSpec, MutableSet<SampledIndexRanges>> {
+          for (requisition in requisitions) {
+            // The requisition specs were validated above. Only TrusTEE v2 fulfills
+            // multimeasurements.
+            if (!RequisitionSpecs.isMultimeasurement(requisition)) continue
+            val interval = requisition.unsignedMeasurementSpec.vidSamplingInterval
+            val sample =
+              try {
+                SampledIndexRanges.of(populationSpec.size.toInt(), interval.start, interval.width)
+              } catch (_: IllegalArgumentException) {
+                // Let normal per-requisition fulfillment reject an invalid sampling interval.
+                continue
+              }
+            val filter = filterSpecIndex.requisitionNameToFilterSpec.getValue(requisition.name)
+            getOrPut(filter) { mutableSetOf() }.add(sample)
           }
         }
 
@@ -237,7 +246,7 @@ class EventProcessingOrchestrator<T : Message>(private val privateEncryptionKey:
           vidIndexMap = vidIndexMap,
           populationSpec = populationSpec,
           eventDescriptor = eventDescriptor,
-          clippingFilterSpecs = clippingFilterSpecs,
+          clippingSamplesByFilter = clippingSamplesByFilter,
         )
 
       val pipeline = createPipeline(config)
@@ -355,7 +364,7 @@ class EventProcessingOrchestrator<T : Message>(private val privateEncryptionKey:
    * @param vidIndexMap Mapping from VID to population index for frequency vectors.
    * @param populationSpec Population describing the vector size.
    * @param eventDescriptor Descriptor of the packed event messages.
-   * @param clippingFilterSpecs Filters for which to track impressions beyond the byte limit.
+   * @param clippingSamplesByFilter TrusTEE v2 samples whose excess to count for each filter.
    * @return Map from [FilterSpec] to a configured [StripedByteFrequencyVectorSink].
    */
   private fun createSinksFromFilterSpecs(
@@ -363,13 +372,17 @@ class EventProcessingOrchestrator<T : Message>(private val privateEncryptionKey:
     vidIndexMap: VidIndexMap,
     populationSpec: PopulationSpec,
     eventDescriptor: Descriptors.Descriptor,
-    clippingFilterSpecs: Set<FilterSpec>,
+    clippingSamplesByFilter: Map<FilterSpec, Set<SampledIndexRanges>>,
   ): Map<FilterSpec, FrequencyVectorSink<T>> {
     return filterSpecs.associateWith { spec ->
       val filterProcessor = FilterProcessor<T>(spec, eventDescriptor)
+      val samples = clippingSamplesByFilter[spec]
       val frequencyVector =
-        if (spec in clippingFilterSpecs) {
-          StripedByteFrequencyVector.trackingClippedImpressions(populationSpec.size.toInt())
+        if (samples != null) {
+          StripedByteFrequencyVector.trackingClippedImpressions(
+            populationSpec.size.toInt(),
+            samples,
+          )
         } else {
           StripedByteFrequencyVector(populationSpec.size.toInt())
         }

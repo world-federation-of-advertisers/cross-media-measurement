@@ -120,15 +120,12 @@ class FrequencyVectorSampling(
     get() = ranges.size
 
   /** Returns the sampled, capped frequency at [sampledIndex], treating missing input as zero. */
-  fun frequencyAt(frequencyData: ByteArray, sampledIndex: Int): Int =
-    minOf(rawFrequencyAt(frequencyData, sampledIndex), maxFrequency)
-
-  private fun rawFrequencyAt(frequencyData: ByteArray, sampledIndex: Int): Int {
+  fun frequencyAt(frequencyData: ByteArray, sampledIndex: Int): Int {
     val sourceIndex =
       if (sampledIndex < primaryRangeCount) primaryRange.first + sampledIndex
       else sampledIndex - primaryRangeCount
     return if (sourceIndex < frequencyData.size) {
-      frequencyData[sourceIndex].toInt() and 0xFF
+      minOf(frequencyData[sourceIndex].toInt() and 0xFF, maxFrequency)
     } else {
       0
     }
@@ -137,19 +134,4 @@ class FrequencyVectorSampling(
   /** Copies the sampled frequencies into an independently owned byte array. */
   fun sample(frequencyData: ByteArray): ByteArray =
     ByteArray(size) { frequencyAt(frequencyData, it).toByte() }
-
-  /** Samples the vector and counts impressions discarded by the cap within the sampled indexes. */
-  fun sampleWithClippingCount(frequencyData: ByteArray): Sample {
-    var clippedImpressions = 0L
-    val frequencies =
-      ByteArray(size) { index ->
-        val frequency = rawFrequencyAt(frequencyData, index)
-        val capped = minOf(frequency, maxFrequency)
-        clippedImpressions += frequency - capped
-        capped.toByte()
-      }
-    return Sample(frequencies, clippedImpressions)
-  }
-
-  data class Sample(val frequencies: ByteArray, val clippedImpressionCount: Long)
 }

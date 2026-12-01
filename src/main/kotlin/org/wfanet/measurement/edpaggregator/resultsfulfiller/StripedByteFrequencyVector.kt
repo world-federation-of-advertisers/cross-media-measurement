@@ -16,8 +16,8 @@
 
 package org.wfanet.measurement.edpaggregator.resultsfulfiller
 
-import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
+import org.wfanet.measurement.computation.SampledIndexRanges
 
 /**
  * Thread-safe, memory-efficient frequency vector using striped byte arrays.
@@ -35,17 +35,23 @@ class StripedByteFrequencyVector
 private constructor(
   val size: Int,
   val stripeCount: Int,
-  private val clippedByIndex: ConcurrentHashMap<Int, Long>?,
+  private val clippedBySample: Map<SampledIndexRanges, AtomicLong>,
 ) {
-  constructor(size: Int, stripeCount: Int = DEFAULT_STRIPE_COUNT) : this(size, stripeCount, null)
+  constructor(
+    size: Int,
+    stripeCount: Int = DEFAULT_STRIPE_COUNT,
+  ) : this(size, stripeCount, emptyMap())
 
   companion object {
     private const val DEFAULT_STRIPE_COUNT = 1024
     private const val MAX_VALUE = Byte.MAX_VALUE.toInt()
 
-    /** Creates a vector that keeps counts of impressions discarded at the byte limit by VID. */
-    fun trackingClippedImpressions(size: Int): StripedByteFrequencyVector =
-      StripedByteFrequencyVector(size, DEFAULT_STRIPE_COUNT, ConcurrentHashMap())
+    /** Creates a vector with one byte-overflow counter per distinct sample. */
+    fun trackingClippedImpressions(
+      size: Int,
+      samples: Collection<SampledIndexRanges>,
+    ): StripedByteFrequencyVector =
+      StripedByteFrequencyVector(size, DEFAULT_STRIPE_COUNT, samples.associateWith { AtomicLong() })
   }
 
   // same as ceil(size / stripeCount) to avoid losing the last stripe
@@ -74,7 +80,7 @@ private constructor(
       if (current < MAX_VALUE) {
         data[index] = (current + 1).toByte()
       } else {
-        clippedByIndex?.merge(index, 1L, Long::plus)
+        recordClippedImpressions(index, 1L)
       }
     }
   }
@@ -90,10 +96,15 @@ private constructor(
     return totalUncappedImpressions.get()
   }
 
-  /** Returns the impressions discarded by byte saturation in the given ranges, if tracked. */
-  fun countClippedImpressions(vararg ranges: IntRange): Long? {
-    return clippedByIndex?.entries?.sumOf { (index, count) ->
-      if (ranges.any { index in it }) count else 0L
+  /** Returns the impressions discarded by byte saturation in a tracked sample. */
+  fun countClippedImpressions(primaryRange: IntRange, wrappedRange: IntRange): Long? =
+    clippedBySample[SampledIndexRanges(primaryRange, wrappedRange)]?.get()
+
+  private fun recordClippedImpressions(index: Int, count: Long) {
+    for ((sample, counter) in clippedBySample) {
+      if (index in sample.primaryRange || index in sample.wrappedRange) {
+        counter.addAndGet(count)
+      }
     }
   }
 
@@ -110,17 +121,17 @@ private constructor(
    *
    * @param other The other frequency vector to merge into this one
    * @return This frequency vector after merging
-   * @throws IllegalArgumentException if the sizes differ or clipping is tracked only in this vector
+   * @throws IllegalArgumentException if sizes differ or the other vector lacks a tracked sample
    */
   fun merge(other: StripedByteFrequencyVector): StripedByteFrequencyVector {
     require(size == other.size) {
       "Cannot merge frequency vectors of different sizes: $size != ${other.size}"
     }
-    if (clippedByIndex != null) {
-      requireNotNull(other.clippedByIndex) {
-          "Cannot merge untracked clipping into a tracked vector"
-        }
-        .forEach { (index, count) -> clippedByIndex.merge(index, count, Long::plus) }
+    require(other.clippedBySample.keys.containsAll(clippedBySample.keys)) {
+      "Cannot merge untracked clipping into a tracked sample"
+    }
+    for ((sample, counter) in clippedBySample) {
+      counter.addAndGet(other.clippedBySample.getValue(sample).get())
     }
 
     // Merge uncapped impressions counter
@@ -135,7 +146,7 @@ private constructor(
           val sum = data[i].toInt() + other.data[i].toInt()
           data[i] = minOf(sum, MAX_VALUE).toByte()
           if (sum > MAX_VALUE) {
-            clippedByIndex?.merge(i, (sum - MAX_VALUE).toLong(), Long::plus)
+            recordClippedImpressions(i, (sum - MAX_VALUE).toLong())
           }
         }
       }

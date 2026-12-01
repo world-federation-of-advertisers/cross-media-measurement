@@ -4092,6 +4092,7 @@ class ResultsFulfillerTest {
    * number of impressions it contributes. Defaults to 130 VIDs reached once each.
    */
   private suspend fun fulfillTrusTeeV2Requisition(
+    requisition: Requisition,
     resultMinimumThresholds: ResultMinimumThresholds?,
     vidCounts: Map<Long, Int> = (1L..130L).associateWith { 1 },
     trusTeeV2ImpressionCountMode: ImpressionCountMode = ImpressionCountMode.UNSPECIFIED,
@@ -4144,7 +4145,7 @@ class ResultsFulfillerTest {
       metadataTmpPath,
       requisitionsTmpPath,
       impressions,
-      listOf(TRUSTEE_V2_REQUISITION),
+      listOf(requisition),
     )
 
     val impressionsMetadataService =
@@ -4213,7 +4214,8 @@ class ResultsFulfillerTest {
   //  issuance, fulfillment ingestion and result composition are untested together.
   @Test
   fun `runWork processes TrusTeeV2 requisitions successfully`() = runBlocking {
-    val fulfillment = fulfillTrusTeeV2Requisition(resultMinimumThresholds = null)
+    val fulfillment =
+      fulfillTrusTeeV2Requisition(TRUSTEE_V2_REQUISITION, resultMinimumThresholds = null)
 
     assertThat(fulfillment.requests).hasSize(2)
     ProtoTruth.assertThat(fulfillment.requests[0])
@@ -4298,6 +4300,7 @@ class ResultsFulfillerTest {
   fun `runWork sends an unnoised TrusTeeV2 impression count`() = runBlocking {
     val fulfillment =
       fulfillTrusTeeV2Requisition(
+        TRUSTEE_V2_REQUISITION,
         resultMinimumThresholds = null,
         vidCounts = skewedVidCounts,
         trusTeeV2ImpressionCountMode = ImpressionCountMode.UNNOISED,
@@ -4316,6 +4319,7 @@ class ResultsFulfillerTest {
   fun `runWork sends a clipped and noised TrusTeeV2 impression count`() = runBlocking {
     val fulfillment =
       fulfillTrusTeeV2Requisition(
+        TRUSTEE_V2_REQUISITION,
         resultMinimumThresholds = null,
         vidCounts = skewedVidCounts,
         trusTeeV2ImpressionCountMode = ImpressionCountMode.NOISED,
@@ -4335,7 +4339,8 @@ class ResultsFulfillerTest {
     // aggregate, so the EDPA must not zero its own contribution first.
     val fulfillment =
       fulfillTrusTeeV2Requisition(
-        ResultMinimumThresholds(minUsers = 100_000, minImpressions = 100_000)
+        TRUSTEE_V2_REQUISITION,
+        ResultMinimumThresholds(minUsers = 100_000, minImpressions = 100_000),
       )
 
     assertThat(fulfillment.requests[0].header.hasTrusTeeV2()).isTrue()
@@ -4344,21 +4349,33 @@ class ResultsFulfillerTest {
   }
 
   @Test
-  fun `runWork counts impressions clipped from a fulfilled TrusTeeV2 vector`() =
+  fun `runWork counts only sampled impressions clipped from a fulfilled TrusTeeV2 vector`() =
     runBlocking<Unit> {
-      // A MultiMeasurementSpec carries no frequency cap, so a count survives up to the largest
-      // signed byte. The v1 path clamps to the cap on the MeasurementSpec instead.
+      val sampleSize = POPULATION_SPEC_SIZE / 2
+      val indexMap = MODEL_LINE_INFO.vidIndexMap
+      val inSample = (1L..POPULATION_SPEC_SIZE.toLong()).first { indexMap[it] < sampleSize }
+      val outsideSample = (1L..POPULATION_SPEC_SIZE.toLong()).first { indexMap[it] >= sampleSize }
+      val requisition =
+        TRUSTEE_V2_REQUISITION.copy {
+          unsignedMeasurementSpec =
+            MULTI_MEASUREMENT_SPEC.copy {
+              vidSamplingInterval = vidSamplingInterval {
+                start = 0f
+                width = 0.5f
+              }
+            }
+        }
       val fulfillment =
         fulfillTrusTeeV2Requisition(
+          requisition,
           resultMinimumThresholds = null,
-          vidCounts = skewedVidCounts,
+          vidCounts = mapOf(inSample to 200, outsideSample to 300),
           logMeasurementValues = true,
         )
 
       val frequencies = decryptFrequencies(fulfillment)
-      assertThat(frequencies.count { it > 0 }).isEqualTo(130)
-      assertThat(frequencies.filter { it > 0 }.map { it.toInt() }.toSet())
-        .containsExactly(1, 5, Byte.MAX_VALUE.toInt())
+      assertThat(frequencies).hasLength(sampleSize)
+      assertThat(frequencies.filter { it > 0 }).containsExactly(Byte.MAX_VALUE)
       val clippedImpressions =
         collectMetrics()
           .filter { it.name == "edpa.results_fulfiller.frequency_vector_impressions_clipped" }
@@ -4368,7 +4385,7 @@ class ResultsFulfillerTest {
           .single()
           .value
       assertThat(clippedImpressions).isEqualTo(73L)
-      assertThat(frequencies.sumOf { it.toLong() } + clippedImpressions).isEqualTo(333L)
+      assertThat(frequencies.sumOf { it.toLong() } + clippedImpressions).isEqualTo(200L)
     }
 
   @Test

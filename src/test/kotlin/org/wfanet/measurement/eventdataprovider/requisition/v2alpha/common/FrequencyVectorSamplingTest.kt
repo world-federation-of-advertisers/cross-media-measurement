@@ -39,15 +39,6 @@ class FrequencyVectorSamplingTest {
   }
 
   @Test
-  fun `sampleWithClippingCount counts all excess above the measurement cap in the sample`() {
-    val sampling = sampling(reachFrequencySpec(0.8f, 0.5f, 5), null, null)
-    val sample = sampling.sampleWithClippingCount(byteArrayOf(7, 5, 8, 120, 0, 0, 0, 0, 19, 1))
-
-    assertThat(sample.frequencies).isEqualTo(byteArrayOf(5, 1, 5, 5, 5))
-    assertThat(sample.clippedImpressionCount).isEqualTo(19L)
-  }
-
-  @Test
   fun `sample emits primary indexes before wrapped indexes`() {
     val sampling = sampling(reachFrequencySpec(0.8f, 0.5f, 100), null, null)
     assertThat(sampling.sample(FREQUENCIES)).isEqualTo(byteArrayOf(8, 9, 0, 1, 2))
