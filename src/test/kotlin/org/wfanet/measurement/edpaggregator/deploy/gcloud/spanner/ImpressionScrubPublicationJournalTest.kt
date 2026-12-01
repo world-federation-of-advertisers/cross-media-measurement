@@ -20,6 +20,9 @@ import com.google.cloud.spanner.Value
 import com.google.common.truth.Truth.assertThat
 import io.grpc.Status
 import io.grpc.StatusRuntimeException
+import io.grpc.inprocess.InProcessChannelBuilder
+import io.grpc.inprocess.InProcessServerBuilder
+import io.grpc.testing.GrpcCleanupRule
 import java.util.UUID
 import kotlin.test.assertFailsWith
 import kotlinx.coroutines.runBlocking
@@ -31,11 +34,19 @@ import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.ImpressionS
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.ImpressionScrubPublicationJournal.ObjectVersion
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.ImpressionScrubPublicationJournal.Publication
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.ImpressionScrubPublicationJournal.Raw
+import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.getVidLabelingEvictionFence
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.testing.Schemata
+import org.wfanet.measurement.edpaggregator.impressionscrub.GrpcImpressionScrubPublicationStore
+import org.wfanet.measurement.edpaggregator.impressionscrub.ImpressionScrubRequest
+import org.wfanet.measurement.edpaggregator.impressionscrub.ImpressionScrubScope
+import org.wfanet.measurement.edpaggregator.impressionscrub.ScrubObjectVersion
+import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionScrubParams.InputFormat
 import org.wfanet.measurement.gcloud.spanner.insertMutation
 import org.wfanet.measurement.gcloud.spanner.testing.SpannerEmulatorDatabaseRule
 import org.wfanet.measurement.gcloud.spanner.testing.SpannerEmulatorRule
 import org.wfanet.measurement.internal.edpaggregator.ImpressionMetadataState
+import org.wfanet.measurement.internal.edpaggregator.ImpressionScrubPublicationServiceGrpcKt.ImpressionScrubPublicationServiceCoroutineStub
+import org.wfanet.measurement.internal.edpaggregator.RawImpressionUploadServiceGrpcKt.RawImpressionUploadServiceCoroutineStub
 import org.wfanet.measurement.internal.edpaggregator.RawImpressionUploadState
 import org.wfanet.measurement.internal.edpaggregator.VidLabelingEvictionFenceState
 import org.wfanet.measurement.internal.edpaggregator.releaseRawImpressionUploadEvictionFenceRequest
@@ -45,10 +56,58 @@ class ImpressionScrubPublicationJournalTest {
   val spannerDatabase =
     SpannerEmulatorDatabaseRule(emulator, Schemata.EDP_AGGREGATOR_CHANGELOG_PATH)
 
+  @get:Rule val grpcCleanup = GrpcCleanupRule()
+
   private val database
     get() = spannerDatabase.databaseClient
 
   private val operation = UUID.randomUUID().toString()
+
+  @Test
+  fun `worker enters and releases the provider fence through the real service`() = runBlocking {
+    val serverName = InProcessServerBuilder.generateName()
+    grpcCleanup.register(
+      InProcessServerBuilder.forName(serverName)
+        .directExecutor()
+        .addService(SpannerRawImpressionUploadService(database))
+        .build()
+        .start()
+    )
+    val channel =
+      grpcCleanup.register(InProcessChannelBuilder.forName(serverName).directExecutor().build())
+    val store =
+      GrpcImpressionScrubPublicationStore(
+        ImpressionScrubPublicationServiceCoroutineStub(channel),
+        RawImpressionUploadServiceCoroutineStub(channel),
+      ) {
+        object : GrpcImpressionScrubPublicationStore.Inventory {
+          override val eventIdColumns = setOf("event_id")
+
+          override fun admitsPublication(original: ScrubObjectVersion, staged: ScrubObjectVersion) =
+            error("No publications expected")
+
+          override suspend fun plannedFiles() = error("No files expected")
+
+          override suspend fun retiredOnlyFiles() = error("No files expected")
+
+          override suspend fun exactSizeBytes(published: ScrubObjectVersion) =
+            error("No files expected")
+        }
+      }
+    suspend fun readFence() =
+      database.readOnlyTransaction().use { it.getVidLabelingEvictionFence(PROVIDER) }
+    val request =
+      ImpressionScrubRequest(
+        ImpressionScrubScope.ReferenceBuckets("dataProviders/$PROVIDER", "reference_bucket"),
+        ScrubObjectVersion("gs://test/ids.csv", 1L),
+        InputFormat.PLAINTEXT,
+      )
+    store.withFencedScope(request) {
+      assertThat(readFence()?.state)
+        .isEqualTo(VidLabelingEvictionFenceState.VID_LABELING_EVICTION_FENCE_STATE_EVICTING)
+    }
+    assertThat(readFence()).isNull()
+  }
 
   @Test
   fun `raw cutover advances exact registered versions and cannot release a pending fence`(): Unit =
