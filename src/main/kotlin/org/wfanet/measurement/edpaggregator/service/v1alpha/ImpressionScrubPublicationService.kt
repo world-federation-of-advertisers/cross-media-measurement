@@ -14,19 +14,20 @@
 
 package org.wfanet.measurement.edpaggregator.service.v1alpha
 
-import com.google.protobuf.Empty
 import io.grpc.Status
 import io.grpc.StatusException
 import java.util.UUID
 import kotlin.coroutines.CoroutineContext
 import kotlin.coroutines.EmptyCoroutineContext
 import org.wfanet.measurement.api.v2alpha.DataProviderKey
-import org.wfanet.measurement.edpaggregator.v1alpha.CommitImpressionScrubPublicationRequest
+import org.wfanet.measurement.edpaggregator.v1alpha.FinalizeImpressionScrubPublicationRequest
+import org.wfanet.measurement.edpaggregator.v1alpha.FinalizeImpressionScrubPublicationResponse
 import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionScrubPublication
 import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionScrubPublicationServiceGrpcKt.ImpressionScrubPublicationServiceCoroutineImplBase
 import org.wfanet.measurement.edpaggregator.v1alpha.LookupPendingImpressionScrubPublicationRequest
 import org.wfanet.measurement.edpaggregator.v1alpha.LookupPendingImpressionScrubPublicationResponse
 import org.wfanet.measurement.edpaggregator.v1alpha.PrepareImpressionScrubPublicationRequest
+import org.wfanet.measurement.edpaggregator.v1alpha.PrepareImpressionScrubPublicationResponse
 import org.wfanet.measurement.internal.edpaggregator.ImpressionScrubOperation
 import org.wfanet.measurement.internal.edpaggregator.ImpressionScrubPublication as InternalPublication
 import org.wfanet.measurement.internal.edpaggregator.ImpressionScrubPublicationServiceGrpcKt.ImpressionScrubPublicationServiceCoroutineStub as InternalStub
@@ -42,10 +43,10 @@ class ImpressionScrubPublicationService(
 ) : ImpressionScrubPublicationServiceCoroutineImplBase(coroutineContext) {
   override suspend fun prepareImpressionScrubPublication(
     request: PrepareImpressionScrubPublicationRequest
-  ): Empty {
+  ): PrepareImpressionScrubPublicationResponse {
     val operation = authorizeOperation(request.parent, request.operationId)
     val publication = request.publication.toInternal()
-    return backend {
+    backend {
       internalStub.prepareImpressionScrubPublication(
         internalPrepareRequest {
           this.operation = operation
@@ -53,6 +54,7 @@ class ImpressionScrubPublicationService(
         }
       )
     }
+    return PrepareImpressionScrubPublicationResponse.getDefaultInstance()
   }
 
   override suspend fun lookupPendingImpressionScrubPublication(
@@ -69,9 +71,9 @@ class ImpressionScrubPublicationService(
     return result.build()
   }
 
-  override suspend fun commitImpressionScrubPublication(
-    request: CommitImpressionScrubPublicationRequest
-  ): Empty {
+  override suspend fun finalizeImpressionScrubPublication(
+    request: FinalizeImpressionScrubPublicationRequest
+  ): FinalizeImpressionScrubPublicationResponse {
     val operation = authorizeOperation(request.parent, request.operationId)
     val publication = request.publication.toInternal()
     if (
@@ -80,7 +82,7 @@ class ImpressionScrubPublicationService(
         request.publishedSizeBytes <= 0
     )
       invalidPublication()
-    return backend {
+    backend {
       internalStub.commitImpressionScrubPublication(
         internalCommitRequest {
           this.operation = operation
@@ -90,6 +92,7 @@ class ImpressionScrubPublicationService(
         }
       )
     }
+    return FinalizeImpressionScrubPublicationResponse.getDefaultInstance()
   }
 
   private fun authorizeOperation(parent: String, operationId: String): ImpressionScrubOperation {
