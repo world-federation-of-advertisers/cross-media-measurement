@@ -23,7 +23,6 @@ import java.util.concurrent.ForkJoinWorkerThread
 import java.util.concurrent.TimeUnit
 import java.util.logging.Level
 import java.util.logging.Logger
-import kotlin.collections.toList
 import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.withContext
 import org.wfanet.measurement.api.v2alpha.EventGroupKey
@@ -33,6 +32,7 @@ import org.wfanet.measurement.api.v2alpha.RequisitionSpec
 import org.wfanet.measurement.common.ExceptionDiagnostics
 import org.wfanet.measurement.common.crypto.PrivateKeyHandle
 import org.wfanet.measurement.edpaggregator.RequisitionSpecs
+import org.wfanet.measurement.eventdataprovider.eventfiltration.validation.EventFilterValidationException
 import org.wfanet.measurement.eventdataprovider.requisition.v2alpha.common.VidIndexMap
 import org.wfanet.measurement.eventdataprovider.requisition.v2alpha.common.size
 
@@ -187,7 +187,8 @@ class EventProcessingOrchestrator<T : Message>(private val privateEncryptionKey:
    * @param eventTemplateVersion Event template version of the model line, or `null` if unknown.
    *   When specified, a filter that references a population field not present in this version fails
    *   to compile.
-   * @return Map from requisition name to computed [StripedByteFrequencyVector].
+   * @return Map from requisition name to either a [StripedByteFrequencyVector] or the
+   *   [EventFilterValidationException] for its filter.
    * @throws ImpressionReadException on impression read failures
    * @throws IllegalArgumentException if a requisition has no event groups or groups are
    *   inconsistent in expression or interval.
@@ -201,7 +202,7 @@ class EventProcessingOrchestrator<T : Message>(private val privateEncryptionKey:
     config: PipelineConfiguration,
     eventDescriptor: Descriptors.Descriptor,
     eventTemplateVersion: Int?,
-  ): Map<String, StripedByteFrequencyVector> {
+  ): Map<String, Result<StripedByteFrequencyVector>> {
     logger.info(
       """
       |Starting event processing:
@@ -233,22 +234,20 @@ class EventProcessingOrchestrator<T : Message>(private val privateEncryptionKey:
           eventTemplateVersion = eventTemplateVersion,
         )
 
-      val pipeline = createPipeline(config)
-
-      logger.info("Processing events with ${sinkByFilterSpec.size} sinks")
-      withContext(dispatcher) {
-        pipeline.processEventBatches(
-          eventSource = eventSource,
-          sinks = sinkByFilterSpec.values.toList(),
-        )
+      val sinks = sinkByFilterSpec.values.mapNotNull { it.getOrNull() }
+      if (sinks.isNotEmpty()) {
+        val pipeline = createPipeline(config)
+        logger.info("Processing events with ${sinks.size} sinks")
+        withContext(dispatcher) {
+          pipeline.processEventBatches(eventSource = eventSource, sinks = sinks)
+        }
       }
 
       // Map results back to requisition names using their FilterSpec
       val results =
         requisitions.associate { req ->
           val spec = filterSpecIndex.requisitionNameToFilterSpec.getValue(req.name)
-          val frequencyVector = sinkByFilterSpec.getValue(spec).getFrequencyVector()
-          req.name to frequencyVector
+          req.name to sinkByFilterSpec.getValue(spec).map { it.getFrequencyVector() }
         }
 
       logger.info("Completed processing ${results.size} requisitions")
@@ -349,7 +348,7 @@ class EventProcessingOrchestrator<T : Message>(private val privateEncryptionKey:
    * @param populationSpec Population describing the vector size.
    * @param eventDescriptor Descriptor of the packed event messages.
    * @param eventTemplateVersion Event template version of the model line, or `null` if unknown.
-   * @return Map from [FilterSpec] to a configured [StripedByteFrequencyVectorSink].
+   * @return Map from [FilterSpec] to a configured sink or its filter validation failure.
    */
   fun createSinksFromFilterSpecs(
     filterSpecs: Collection<FilterSpec>,
@@ -357,14 +356,20 @@ class EventProcessingOrchestrator<T : Message>(private val privateEncryptionKey:
     populationSpec: PopulationSpec,
     eventDescriptor: Descriptors.Descriptor,
     eventTemplateVersion: Int?,
-  ): Map<FilterSpec, FrequencyVectorSink<T>> {
+  ): Map<FilterSpec, Result<FrequencyVectorSink<T>>> {
     return filterSpecs.associateWith { spec ->
-      val filterProcessor = FilterProcessor<T>(spec, eventDescriptor, eventTemplateVersion)
-      val frequencyVector = StripedByteFrequencyVector(populationSpec.size.toInt())
-      FrequencyVectorSink<T>(
-        filterProcessor = filterProcessor,
-        frequencyVector = frequencyVector,
-        vidIndexMap = vidIndexMap,
+      val filterProcessor =
+        try {
+          FilterProcessor<T>(spec, eventDescriptor, eventTemplateVersion)
+        } catch (e: EventFilterValidationException) {
+          return@associateWith Result.failure(e)
+        }
+      Result.success(
+        FrequencyVectorSink<T>(
+          filterProcessor = filterProcessor,
+          frequencyVector = StripedByteFrequencyVector(populationSpec.size.toInt()),
+          vidIndexMap = vidIndexMap,
+        )
       )
     }
   }

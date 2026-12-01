@@ -65,6 +65,7 @@ import org.wfanet.measurement.common.telemetry.ReportTraceAttributes
 import org.wfanet.measurement.common.telemetry.ReportTraceLogging
 import org.wfanet.measurement.common.throttler.Throttler
 import org.wfanet.measurement.common.toInstant
+import org.wfanet.measurement.dataprovider.InvalidRequisitionException
 import org.wfanet.measurement.dataprovider.RequisitionRefusalException
 import org.wfanet.measurement.edpaggregator.EventGroupReferenceIdEntityKeyMapping
 import org.wfanet.measurement.edpaggregator.RequisitionSpecs
@@ -419,7 +420,7 @@ class ResultsFulfiller(
           .build(),
     ) {
       val span = Span.current()
-      val frequencyVectorMap =
+      val frequencyVectorResults =
         metrics.frequencyVectorDuration.measureSuspending {
           orchestrator.run(
             eventSource = eventSource,
@@ -470,7 +471,7 @@ class ResultsFulfiller(
                     val outcome =
                       fulfillSingleRequisition(
                         requisition = req,
-                        frequencyVector = frequencyVectorMap.getValue(req.name),
+                        frequencyVectorResult = frequencyVectorResults.getValue(req.name),
                         populationSpec = populationSpec,
                         requisitionsMetadata = requisitionMetadataByName,
                         kekUri = kekUri,
@@ -588,13 +589,14 @@ class ResultsFulfiller(
    * Decrypts inputs, selects a protocol implementation, and fulfills a single requisition.
    *
    * @param requisition The `Requisition` to fulfill.
-   * @param frequencyVector Pre-computed per-VID frequency vector for this requisition.
+   * @param frequencyVectorResult Pre-computed per-VID frequency vector or filter validation
+   *   failure.
    * @param populationSpec Population specification associated with the model line.
    * @throws Exception If the requisition spec cannot be decrypted or fulfillment fails.
    */
   private suspend fun fulfillSingleRequisition(
     requisition: Requisition,
-    frequencyVector: StripedByteFrequencyVector,
+    frequencyVectorResult: Result<StripedByteFrequencyVector>,
     populationSpec: PopulationSpec,
     requisitionsMetadata: Map<String, RequisitionMetadata>,
     kekUri: String?,
@@ -642,6 +644,10 @@ class ResultsFulfiller(
       val span = Span.current()
       var processingMetadata: RequisitionMetadata? = null
       try {
+        val frequencyVector =
+          frequencyVectorResult.getOrElse {
+            throw InvalidRequisitionException("Invalid event filter", it)
+          }
         processingMetadata =
           metrics.networkTasksDuration.measureSuspending {
             signalRequisitionStartProcessing(requisitionMetadata)
@@ -704,6 +710,11 @@ class ResultsFulfiller(
         )
         true
       } catch (e: RequisitionRefusalException) {
+        val filterRefusal = frequencyVectorResult.isFailure
+        if (filterRefusal) {
+          // A retry can reconcile metadata if Kingdom has already refused this requisition.
+          refuseRequisitionInCmms(requisition, e, propagateFailure = true)
+        }
         recordRequisitionFailure(
           span = span,
           throwable = e,
@@ -717,7 +728,9 @@ class ResultsFulfiller(
         }
         val metadataForRefusal = processingMetadata ?: requisitionMetadata
         signalRequisitionRefused(metadataForRefusal, publicRefusalDescription(e))
-        refuseRequisitionInCmms(requisition, e)
+        if (!filterRefusal) {
+          refuseRequisitionInCmms(requisition, e)
+        }
         false
       } catch (e: CancellationException) {
         throw e
@@ -833,6 +846,7 @@ class ResultsFulfiller(
   private suspend fun refuseRequisitionInCmms(
     requisition: Requisition,
     e: RequisitionRefusalException,
+    propagateFailure: Boolean = false,
   ) {
     Tracing.traceSuspending(
       spanName = "edp_aggregator.results_fulfiller.refuse_requisition",
@@ -891,6 +905,9 @@ class ResultsFulfiller(
           "Failed to refuse requisition ${requisition.name} in CMMS",
           ExceptionDiagnostics.forLogging(refusalError),
         )
+        if (propagateFailure) {
+          throw refusalError
+        }
       }
     }
   }
