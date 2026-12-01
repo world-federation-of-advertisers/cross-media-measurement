@@ -36,7 +36,7 @@ class CellReleaser(
   private val resultMinimumThresholds: ResultMinimumThresholds?,
   private val noise: CellNoise,
   private val vidSamplingIntervalWidth: Double,
-  private val onImpressionsClipped: ((Long) -> Unit)? = null,
+  private val onImpressionsClipped: ((Long) -> Unit)?,
 ) {
   /**
    * Returns the released [cell].

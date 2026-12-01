@@ -162,12 +162,8 @@ data class FilterSpecIndex(
  *   multiple requisitions specify identical filters.
  *
  * @param privateEncryptionKey Private key used to decrypt requisition specs.
- * @param trackClippedImpressions Whether to track clipping for TrusTEE v2 measurement diagnostics.
  */
-class EventProcessingOrchestrator<T : Message>(
-  private val privateEncryptionKey: PrivateKeyHandle,
-  private val trackClippedImpressions: Boolean = false,
-) {
+class EventProcessingOrchestrator<T : Message>(private val privateEncryptionKey: PrivateKeyHandle) {
 
   /**
    * Runs the event processing pipeline for a list of requisitions.
@@ -224,18 +220,14 @@ class EventProcessingOrchestrator<T : Message>(
       logger.info("Found ${filterSpecIndex.filterSpecToRequisitionNames.size} unique filter specs")
 
       val clippingFilterSpecs =
-        if (trackClippedImpressions) {
-          requisitions.mapNotNullTo(mutableSetOf()) { requisition ->
-            val protocols = requisition.protocolConfig.protocolsList
-            // Direct takes precedence over TrusTEE v2 in the fulfiller selector.
-            if (protocols.any { it.hasTrusTeeV2() } && protocols.none { it.hasDirect() }) {
-              filterSpecIndex.requisitionNameToFilterSpec.getValue(requisition.name)
-            } else {
-              null
-            }
+        requisitions.mapNotNullTo(mutableSetOf()) { requisition ->
+          val protocols = requisition.protocolConfig.protocolsList
+          // Direct takes precedence over TrusTEE v2 in the fulfiller selector.
+          if (protocols.any { it.hasTrusTeeV2() } && protocols.none { it.hasDirect() }) {
+            filterSpecIndex.requisitionNameToFilterSpec.getValue(requisition.name)
+          } else {
+            null
           }
-        } else {
-          emptySet()
         }
 
       // Create one sink per unique FilterSpec
@@ -376,10 +368,11 @@ class EventProcessingOrchestrator<T : Message>(
     return filterSpecs.associateWith { spec ->
       val filterProcessor = FilterProcessor<T>(spec, eventDescriptor)
       val frequencyVector =
-        StripedByteFrequencyVector(
-          populationSpec.size.toInt(),
-          trackClippedImpressions = spec in clippingFilterSpecs,
-        )
+        if (spec in clippingFilterSpecs) {
+          StripedByteFrequencyVector.trackingClippedImpressions(populationSpec.size.toInt())
+        } else {
+          StripedByteFrequencyVector(populationSpec.size.toInt())
+        }
       FrequencyVectorSink<T>(
         filterProcessor = filterProcessor,
         frequencyVector = frequencyVector,

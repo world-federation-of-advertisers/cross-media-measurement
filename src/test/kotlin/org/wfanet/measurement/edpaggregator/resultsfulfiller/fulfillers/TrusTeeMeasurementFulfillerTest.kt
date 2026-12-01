@@ -385,6 +385,7 @@ class TrusTeeMeasurementFulfillerTest {
             unfulfilledRequisitionsStub,
             FakeThrottler(),
             null,
+            onFulfilled = null,
           )
           .fulfillRequisition()
         assertThat(requisitionFulfillmentMock.fullfillRequisitionInvocations.last().requests)

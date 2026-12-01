@@ -4197,7 +4197,6 @@ class ResultsFulfillerTest {
         fulfillerSelector = fulfillerSelector,
         wholeBlobEntityTypes = emptySet(),
         metrics = metrics,
-        logMeasurementValues = logMeasurementValues,
       )
       .fulfillRequisitions()
 
@@ -4309,6 +4308,8 @@ class ResultsFulfillerTest {
     assertThat(details.impression.value).isEqualTo(333L)
     assertThat(details.impression.noiseMechanism).isEqualTo(ProtocolConfig.NoiseMechanism.NONE)
     assertThat(details.impression.deterministicCount.customMaximumFrequencyPerUser).isEqualTo(0)
+    assertThat(collectMetrics().map { it.name })
+      .doesNotContain("edpa.results_fulfiller.frequency_vector_impressions_clipped")
   }
 
   @Test

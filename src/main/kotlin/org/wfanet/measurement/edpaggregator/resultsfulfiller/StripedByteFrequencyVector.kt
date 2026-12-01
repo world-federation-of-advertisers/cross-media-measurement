@@ -30,17 +30,22 @@ import java.util.concurrent.atomic.AtomicLong
  * - Tracks total uncapped impressions for direct measurement fulfillment
  *
  * @param size Number of entries to allocate
- * @param trackClippedImpressions Whether to track impressions discarded at 127 by VID index
  */
-class StripedByteFrequencyVector(
+class StripedByteFrequencyVector
+private constructor(
   val size: Int,
-  val stripeCount: Int = DEFAULT_STRIPE_COUNT,
-  trackClippedImpressions: Boolean = false,
+  val stripeCount: Int,
+  private val clippedByIndex: ConcurrentHashMap<Int, Long>?,
 ) {
+  constructor(size: Int, stripeCount: Int = DEFAULT_STRIPE_COUNT) : this(size, stripeCount, null)
 
   companion object {
     private const val DEFAULT_STRIPE_COUNT = 1024
     private const val MAX_VALUE = Byte.MAX_VALUE.toInt()
+
+    /** Creates a vector that keeps counts of impressions discarded at the byte limit by VID. */
+    fun trackingClippedImpressions(size: Int): StripedByteFrequencyVector =
+      StripedByteFrequencyVector(size, DEFAULT_STRIPE_COUNT, ConcurrentHashMap())
   }
 
   // same as ceil(size / stripeCount) to avoid losing the last stripe
@@ -48,7 +53,6 @@ class StripedByteFrequencyVector(
   private val stripeSize = (size + stripeCount - 1) / stripeCount
   private val data = ByteArray(size)
   private val locks = Array(stripeCount) { Any() }
-  private val clippedByIndex = if (trackClippedImpressions) ConcurrentHashMap<Int, Long>() else null
 
   /** Counter for total impressions without any capping, used for uncapped direct measurements. */
   private val totalUncappedImpressions = AtomicLong(0L)

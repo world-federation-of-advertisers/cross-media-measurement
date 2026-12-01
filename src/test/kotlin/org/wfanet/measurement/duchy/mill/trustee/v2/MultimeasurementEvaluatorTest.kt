@@ -163,6 +163,7 @@ class MultimeasurementEvaluatorTest {
         FULL_SAMPLING_WIDTH,
         NO_NOISE,
         MEASUREMENT,
+        onImpressionsClipped = null,
       )
 
     assertFailsWith<IllegalArgumentException> { evaluator.evaluate(VECTORS.take(2)) }
@@ -220,6 +221,7 @@ class MultimeasurementEvaluatorTest {
         thresholds,
         CellNoise(CellPrivacyParams(NoiseMechanism.NONE, thresholds), MEASUREMENT),
         FULL_SAMPLING_WIDTH,
+        onImpressionsClipped = null,
       )
 
     assertThat(cell.reach).isEqualTo(0L)
@@ -300,6 +302,7 @@ class MultimeasurementEvaluatorTest {
           FULL_SAMPLING_WIDTH,
           params,
           MEASUREMENT,
+          onImpressionsClipped = null,
         )
         .evaluate(VECTORS)
 
@@ -325,6 +328,7 @@ class MultimeasurementEvaluatorTest {
           FULL_SAMPLING_WIDTH,
           params,
           MEASUREMENT,
+          onImpressionsClipped = null,
         )
         .evaluate(listOf(vectorA, vectorB))
 

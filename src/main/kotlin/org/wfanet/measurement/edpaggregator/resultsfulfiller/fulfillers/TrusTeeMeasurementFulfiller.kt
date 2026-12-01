@@ -41,7 +41,7 @@ private constructor(
   private val requisitionFulfillmentStubMap: Map<String, RequisitionFulfillmentCoroutineStub>,
   private val requisitionsStub: RequisitionsCoroutineStub,
   private val requisitionsThrottler: Throttler,
-  private val onFulfilled: () -> Unit = {},
+  private val onFulfilled: (() -> Unit)?,
 ) : MeasurementFulfiller {
   constructor(
     requisition: Requisition,
@@ -75,6 +75,7 @@ private constructor(
     requisitionFulfillmentStubMap = requisitionFulfillmentStubMap,
     requisitionsStub = requisitionsStub,
     requisitionsThrottler = requisitionsThrottler,
+    onFulfilled = null,
   )
 
   /** Borrows [sampledFrequencyVector]; keep it unchanged until fulfillment completes. */
@@ -87,7 +88,7 @@ private constructor(
     requisitionsThrottler: Throttler,
     encryptionParams: FulfillRequisitionRequestBuilder.EncryptionParams?,
     fulfillmentDetails: FulfillRequisitionRequest.Header.TrusTeeV2.FulfillmentDetails? = null,
-    onFulfilled: () -> Unit = {},
+    onFulfilled: (() -> Unit)?,
   ) : this(
     requisition = requisition,
     buildRequests = {
@@ -126,7 +127,7 @@ private constructor(
       if (getRequisitionResponse.state === Requisition.State.UNFULFILLED) {
         val requests: Flow<FulfillRequisitionRequest> = buildRequests().asFlow()
         requisitionFulfillmentStub.fulfillRequisition(requests)
-        onFulfilled()
+        onFulfilled?.invoke()
         logger.info("Successfully fulfilled TrusTee requisition ${requisition.name}")
       } else {
         logger.info(
@@ -227,6 +228,7 @@ private constructor(
         requisitionsStub,
         requisitionsThrottler,
         encryptionParams,
+        onFulfilled = null,
       )
     }
   }

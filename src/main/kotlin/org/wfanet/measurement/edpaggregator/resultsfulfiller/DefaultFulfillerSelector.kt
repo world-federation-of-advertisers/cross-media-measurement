@@ -310,11 +310,10 @@ class DefaultFulfillerSelector(
             frequencyVector.getTotalUncappedImpressions(),
           )
         },
-        onFulfilled = {
-          if (clippedImpressions > 0L) {
-            clippedImpressionCounter.add(clippedImpressions)
-          }
-        },
+        onFulfilled =
+          clippedImpressions
+            .takeIf { it > 0L }
+            ?.let { count -> { clippedImpressionCounter.add(count) } },
       )
     } else if (requisition.protocolConfig.protocolsList.any { it.hasTrusTee() }) {
       val trusTeeProtocolConfig =
@@ -332,6 +331,7 @@ class DefaultFulfillerSelector(
           requisitionsStub,
           requisitionsThrottler,
           trusTeeEncryptionParams,
+          onFulfilled = null,
         )
       } else {
         val protocolThresholds =

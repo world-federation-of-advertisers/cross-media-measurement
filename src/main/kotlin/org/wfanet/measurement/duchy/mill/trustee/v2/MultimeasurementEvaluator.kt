@@ -51,7 +51,7 @@ class MultimeasurementEvaluator(
   vidSamplingIntervalWidth: Double,
   private val privacyParams: CellPrivacyParams,
   measurementName: String,
-  onImpressionsClipped: ((Long) -> Unit)? = null,
+  onImpressionsClipped: ((Long) -> Unit)?,
 ) {
   init {
     require(reportedImpressions.size == dataProviders.size) {
