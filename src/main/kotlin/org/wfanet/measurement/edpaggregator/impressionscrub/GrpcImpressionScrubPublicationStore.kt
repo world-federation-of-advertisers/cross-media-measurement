@@ -24,22 +24,21 @@ import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.withContext
-import org.wfanet.measurement.internal.edpaggregator.ImpressionScrubOperation
-import org.wfanet.measurement.internal.edpaggregator.ImpressionScrubPublication as PublicationProto
-import org.wfanet.measurement.internal.edpaggregator.ImpressionScrubPublicationServiceGrpcKt.ImpressionScrubPublicationServiceCoroutineStub
-import org.wfanet.measurement.internal.edpaggregator.RawImpressionUploadServiceGrpcKt.RawImpressionUploadServiceCoroutineStub
-import org.wfanet.measurement.internal.edpaggregator.VidLabelingEvictionFenceState
-import org.wfanet.measurement.internal.edpaggregator.VidLabelingEvictionFenceState.VID_LABELING_EVICTION_FENCE_STATE_APPROVAL_PENDING as RESERVED
-import org.wfanet.measurement.internal.edpaggregator.VidLabelingEvictionFenceState.VID_LABELING_EVICTION_FENCE_STATE_DRAINING as DRAINING
-import org.wfanet.measurement.internal.edpaggregator.VidLabelingEvictionFenceState.VID_LABELING_EVICTION_FENCE_STATE_EVICTING as FENCED
-import org.wfanet.measurement.internal.edpaggregator.acquireRawImpressionUploadEvictionFenceRequest
-import org.wfanet.measurement.internal.edpaggregator.advanceRawImpressionUploadEvictionFenceRequest
-import org.wfanet.measurement.internal.edpaggregator.commitImpressionScrubPublicationRequest
-import org.wfanet.measurement.internal.edpaggregator.lookupPendingImpressionScrubPublicationRequest
-import org.wfanet.measurement.internal.edpaggregator.prepareImpressionScrubPublicationRequest
-import org.wfanet.measurement.internal.edpaggregator.releaseRawImpressionUploadEvictionFenceRequest
+import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionScrubPublication as PublicationProto
+import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionScrubPublicationServiceGrpcKt.ImpressionScrubPublicationServiceCoroutineStub
+import org.wfanet.measurement.edpaggregator.v1alpha.RawImpressionUploadServiceGrpcKt.RawImpressionUploadServiceCoroutineStub
+import org.wfanet.measurement.edpaggregator.v1alpha.VidLabelingEvictionFenceState
+import org.wfanet.measurement.edpaggregator.v1alpha.VidLabelingEvictionFenceState.VID_LABELING_EVICTION_FENCE_STATE_APPROVAL_PENDING as RESERVED
+import org.wfanet.measurement.edpaggregator.v1alpha.VidLabelingEvictionFenceState.VID_LABELING_EVICTION_FENCE_STATE_DRAINING as DRAINING
+import org.wfanet.measurement.edpaggregator.v1alpha.VidLabelingEvictionFenceState.VID_LABELING_EVICTION_FENCE_STATE_EVICTING as FENCED
+import org.wfanet.measurement.edpaggregator.v1alpha.acquireRawImpressionUploadEvictionFenceRequest
+import org.wfanet.measurement.edpaggregator.v1alpha.advanceRawImpressionUploadEvictionFenceRequest
+import org.wfanet.measurement.edpaggregator.v1alpha.commitImpressionScrubPublicationRequest
+import org.wfanet.measurement.edpaggregator.v1alpha.lookupPendingImpressionScrubPublicationRequest
+import org.wfanet.measurement.edpaggregator.v1alpha.prepareImpressionScrubPublicationRequest
+import org.wfanet.measurement.edpaggregator.v1alpha.releaseRawImpressionUploadEvictionFenceRequest
 
-/** Binds the worker to the private EDPA metadata journal and the common DataProvider fence. */
+/** Binds the worker to the public EDPA publication API and the common DataProvider fence. */
 class GrpcImpressionScrubPublicationStore(
   private val publications: ImpressionScrubPublicationServiceCoroutineStub,
   private val uploads: RawImpressionUploadServiceCoroutineStub,
@@ -74,21 +73,16 @@ class GrpcImpressionScrubPublicationStore(
     block: suspend (ImpressionScrubPublicationStore.Scope) -> Unit,
   ) {
     val inventory = inventoryFor(request.scope)
-    val provider = request.scope.dataProvider.substringAfterLast('/')
+    val provider = request.scope.dataProvider
     // The immutable input generation is stable across WorkItem attempts. Include the fully
     // qualified scope so that a different scrub cannot resume someone else's preparations.
     val operationId = request.operationId()
-    val key =
-      ImpressionScrubOperation.newBuilder()
-        .setDataProviderResourceId(provider)
-        .setOperationId(operationId)
-        .build()
     val fence =
       uploads
         .withDeadlineAfter(RPC_TIMEOUT_SECONDS, TimeUnit.SECONDS)
         .acquireRawImpressionUploadEvictionFence(
           acquireRawImpressionUploadEvictionFenceRequest {
-            dataProviderResourceId = provider
+            parent = provider
             evictionOperationId = operationId
             requestId = UUID.randomUUID().toString()
             state = RESERVED
@@ -103,7 +97,7 @@ class GrpcImpressionScrubPublicationStore(
       if (fence.state != FENCED) {
         etag = awaitDrained(provider, operationId, etag)
       }
-      block(Session(key, request.scope, inventory))
+      block(Session(provider, operationId, request.scope, inventory))
     } catch (failure: Throwable) {
       earlierFailure = failure
       throw failure
@@ -115,7 +109,7 @@ class GrpcImpressionScrubPublicationStore(
             .withDeadlineAfter(RPC_TIMEOUT_SECONDS, TimeUnit.SECONDS)
             .releaseRawImpressionUploadEvictionFence(
               releaseRawImpressionUploadEvictionFenceRequest {
-                dataProviderResourceId = provider
+                parent = provider
                 evictionOperationId = operationId
                 requestId = UUID.randomUUID().toString()
                 this.etag = guardedEtag
@@ -153,7 +147,7 @@ class GrpcImpressionScrubPublicationStore(
       .withDeadlineAfter(RPC_TIMEOUT_SECONDS, TimeUnit.SECONDS)
       .advanceRawImpressionUploadEvictionFence(
         advanceRawImpressionUploadEvictionFenceRequest {
-          dataProviderResourceId = provider
+          parent = provider
           evictionOperationId = operation
           requestId = UUID.randomUUID().toString()
           this.etag = etag
@@ -163,7 +157,8 @@ class GrpcImpressionScrubPublicationStore(
       .etag
 
   private inner class Session(
-    val key: ImpressionScrubOperation,
+    val provider: String,
+    val operationId: String,
     val scope: ImpressionScrubScope,
     val inventory: Inventory,
   ) : ImpressionScrubPublicationStore.Scope {
@@ -183,7 +178,10 @@ class GrpcImpressionScrubPublicationStore(
         publications
           .withDeadlineAfter(RPC_TIMEOUT_SECONDS, TimeUnit.SECONDS)
           .lookupPendingImpressionScrubPublication(
-            lookupPendingImpressionScrubPublicationRequest { operation = key }
+            lookupPendingImpressionScrubPublicationRequest {
+              parent = provider
+              operationId = this@Session.operationId
+            }
           )
       if (response.hasPublication()) {
         val proto = response.publication
@@ -226,7 +224,8 @@ class GrpcImpressionScrubPublicationStore(
         .withDeadlineAfter(RPC_TIMEOUT_SECONDS, TimeUnit.SECONDS)
         .prepareImpressionScrubPublication(
           prepareImpressionScrubPublicationRequest {
-            operation = key
+            parent = provider
+            operationId = this@Session.operationId
             this.publication = proto
           }
         )
@@ -248,7 +247,8 @@ class GrpcImpressionScrubPublicationStore(
         .withDeadlineAfter(RPC_TIMEOUT_SECONDS, TimeUnit.SECONDS)
         .commitImpressionScrubPublication(
           commitImpressionScrubPublicationRequest {
-            operation = key
+            parent = provider
+            operationId = this@Session.operationId
             this.publication = proto
             publishedGeneration = published.generation
             publishedSizeBytes = size

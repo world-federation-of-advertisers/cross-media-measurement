@@ -165,7 +165,6 @@ module "impression_scrub_tee" {
     "--scrub-metadata-client-key-secret-id", "edpa-scrub-metadata-tls-key",
     "--secure-computation-public-api-target", var.impression_scrub_dev_fixture.secure_computation_target,
     "--metadata-storage-public-api-target", var.impression_scrub_dev_fixture.metadata_target,
-    "--metadata-storage-internal-api-target", var.impression_scrub_dev_fixture.metadata_target,
     "--subscription-id", module.impression_scrub_queue[each.key].pubsub_subscription.name,
     "--google-project-id", data.google_project.project.project_id,
     "--scrub-storage-config", "gs://${google_storage_bucket_object.impression_scrub_config[each.key].bucket}/${google_storage_bucket_object.impression_scrub_config[each.key].name}",

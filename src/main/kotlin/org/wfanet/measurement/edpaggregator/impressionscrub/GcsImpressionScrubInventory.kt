@@ -28,18 +28,15 @@ import org.wfanet.measurement.edpaggregator.impressionscrub.GrpcImpressionScrubP
 import org.wfanet.measurement.edpaggregator.impressionscrub.ImpressionScrubPublicationStore.RetiredOnlyFile
 import org.wfanet.measurement.edpaggregator.v1alpha.BlobDetails
 import org.wfanet.measurement.edpaggregator.v1alpha.EncryptedDek
-import org.wfanet.measurement.internal.edpaggregator.ImpressionMetadataServiceGrpcKt.ImpressionMetadataServiceCoroutineStub
-import org.wfanet.measurement.internal.edpaggregator.ImpressionMetadataState
-import org.wfanet.measurement.internal.edpaggregator.ImpressionMetadataView
-import org.wfanet.measurement.internal.edpaggregator.ListImpressionMetadataPageToken
-import org.wfanet.measurement.internal.edpaggregator.ListImpressionMetadataRequestKt
-import org.wfanet.measurement.internal.edpaggregator.ListRawImpressionUploadFilesPageToken
-import org.wfanet.measurement.internal.edpaggregator.ListRawImpressionUploadsPageToken
-import org.wfanet.measurement.internal.edpaggregator.RawImpressionUploadFileServiceGrpcKt.RawImpressionUploadFileServiceCoroutineStub
-import org.wfanet.measurement.internal.edpaggregator.RawImpressionUploadServiceGrpcKt.RawImpressionUploadServiceCoroutineStub
-import org.wfanet.measurement.internal.edpaggregator.listImpressionMetadataRequest
-import org.wfanet.measurement.internal.edpaggregator.listRawImpressionUploadFilesRequest
-import org.wfanet.measurement.internal.edpaggregator.listRawImpressionUploadsRequest
+import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionMetadata
+import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionMetadataServiceGrpcKt.ImpressionMetadataServiceCoroutineStub
+import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionMetadataView
+import org.wfanet.measurement.edpaggregator.v1alpha.ListImpressionMetadataRequestKt
+import org.wfanet.measurement.edpaggregator.v1alpha.RawImpressionUploadFileServiceGrpcKt.RawImpressionUploadFileServiceCoroutineStub
+import org.wfanet.measurement.edpaggregator.v1alpha.RawImpressionUploadServiceGrpcKt.RawImpressionUploadServiceCoroutineStub
+import org.wfanet.measurement.edpaggregator.v1alpha.listImpressionMetadataRequest
+import org.wfanet.measurement.edpaggregator.v1alpha.listRawImpressionUploadFilesRequest
+import org.wfanet.measurement.edpaggregator.v1alpha.listRawImpressionUploadsRequest
 import org.wfanet.measurement.storage.SelectedStorageClient
 
 /** Matches the fenced Metadata API's exact pins against an exclusive GCS impression namespace. */
@@ -54,7 +51,7 @@ class GcsImpressionScrubInventory(
   override val eventIdColumns: Set<String>,
   private val verifiedNoSoftDeletedCopies: Set<String>,
 ) : GrpcImpressionScrubPublicationStore.Inventory {
-  private val provider = scope.dataProvider.substringAfterLast('/')
+  private val provider = scope.dataProvider
   private val records = mutableMapOf<ScrubObjectVersion, EncryptedDek>()
 
   override fun admitsPublication(
@@ -125,7 +122,7 @@ class GcsImpressionScrubInventory(
     checkNotNull(records[original]) { "The exact impression encryption metadata was not loaded" }
 
   private suspend fun rawRegistrations(): Map<String, List<Registration>> {
-    var uploadToken: ListRawImpressionUploadsPageToken? = null
+    var uploadToken: String? = null
     val results = mutableListOf<Registration>()
     do {
       val uploadPage =
@@ -133,21 +130,20 @@ class GcsImpressionScrubInventory(
           .withDeadlineAfter(30, TimeUnit.SECONDS)
           .listRawImpressionUploads(
             listRawImpressionUploadsRequest {
-              dataProviderResourceId = provider
+              parent = provider
               pageSize = 100
               uploadToken?.let { pageToken = it }
             }
           )
       for (upload in uploadPage.rawImpressionUploadsList) {
-        var fileToken: ListRawImpressionUploadFilesPageToken? = null
+        var fileToken: String? = null
         do {
           val filePage =
             files
               .withDeadlineAfter(30, TimeUnit.SECONDS)
               .listRawImpressionUploadFiles(
                 listRawImpressionUploadFilesRequest {
-                  dataProviderResourceId = provider
-                  rawImpressionUploadResourceId = upload.rawImpressionUploadResourceId
+                  parent = upload.name
                   pageSize = 100
                   fileToken?.let { pageToken = it }
                 }
@@ -159,16 +155,16 @@ class GcsImpressionScrubInventory(
             }
             results += Registration(ScrubObjectVersion(file.blobUri, file.blobGeneration))
           }
-          fileToken = filePage.nextPageToken.takeIf { filePage.hasNextPageToken() }
+          fileToken = filePage.nextPageToken.ifEmpty { null }
         } while (fileToken != null)
       }
-      uploadToken = uploadPage.nextPageToken.takeIf { uploadPage.hasNextPageToken() }
+      uploadToken = uploadPage.nextPageToken.ifEmpty { null }
     } while (uploadToken != null)
     return results.groupBy { it.version.uri }
   }
 
   private suspend fun labeledRegistrations(modelLine: String): Map<String, List<Registration>> {
-    var token: ListImpressionMetadataPageToken? = null
+    var token: String? = null
     val results = mutableListOf<Registration>()
     records.clear()
     do {
@@ -177,19 +173,18 @@ class GcsImpressionScrubInventory(
           .withDeadlineAfter(30, TimeUnit.SECONDS)
           .listImpressionMetadata(
             listImpressionMetadataRequest {
-              dataProviderResourceId = provider
+              parent = provider
               pageSize = 100
               view = ImpressionMetadataView.IMPRESSION_METADATA_VIEW_BASIC
-              filter =
-                ListImpressionMetadataRequestKt.filter {
-                  blobUriPrefix = "gs://" + source.bucket + "/" + source.key + "/"
-                  state = ImpressionMetadataState.IMPRESSION_METADATA_STATE_ACTIVE
-                }
+              filter = ListImpressionMetadataRequestKt.filter {
+                blobUriPrefix = "gs://" + source.bucket + "/" + source.key + "/"
+                state = ImpressionMetadata.State.ACTIVE
+              }
               token?.let { pageToken = it }
             }
           )
       for (registration in page.impressionMetadataList) {
-        check(registration.cmmsModelLine == modelLine) {
+        check(registration.modelLine == modelLine) {
           "A labeled registration in the scrub namespace belongs to another model line"
         }
         val sidecar = ScrubObjectVersion(registration.blobUri, registration.metadataBlobGeneration)
@@ -213,7 +208,7 @@ class GcsImpressionScrubInventory(
             Sidecar(sidecar, details.encryptedDek),
           )
       }
-      token = page.nextPageToken.takeIf { page.hasNextPageToken() }
+      token = page.nextPageToken.ifEmpty { null }
     } while (token != null)
     return results.groupBy { it.version.uri }
   }
