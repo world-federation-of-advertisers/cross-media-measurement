@@ -39,7 +39,6 @@ import org.wfanet.measurement.internal.reporting.v2.BasicReport
 import org.wfanet.measurement.internal.reporting.v2.BasicReportsGrpcKt.BasicReportsCoroutineImplBase
 import org.wfanet.measurement.internal.reporting.v2.CreateBasicReportRequest
 import org.wfanet.measurement.internal.reporting.v2.FailBasicReportRequest
-import org.wfanet.measurement.internal.reporting.v2.GetBasicReportByRequestIdRequest
 import org.wfanet.measurement.internal.reporting.v2.GetBasicReportRequest
 import org.wfanet.measurement.internal.reporting.v2.InsertBasicReportRequest
 import org.wfanet.measurement.internal.reporting.v2.ListBasicReportsPageToken
@@ -128,54 +127,26 @@ class SpannerBasicReportsService(
         .asStatusRuntimeException(Status.Code.INVALID_ARGUMENT)
     }
 
-    return try {
-      readBasicReport { txn ->
-        txn.getBasicReportByExternalId(
-          cmmsMeasurementConsumerId = request.cmmsMeasurementConsumerId,
-          externalBasicReportId = request.externalBasicReportId,
-        )
-      }
-    } catch (e: BasicReportNotFoundException) {
-      throw e.asStatusRuntimeException(Status.Code.NOT_FOUND)
-    }
-  }
+    val (basicReport: BasicReport, reportingSetResults: List<ReportingSetResult>) =
+      try {
+        spannerClient.readOnlyTransaction().use { txn ->
+          val basicReportResult =
+            txn.getBasicReportByExternalId(
+              cmmsMeasurementConsumerId = request.cmmsMeasurementConsumerId,
+              externalBasicReportId = request.externalBasicReportId,
+            )
 
-  override suspend fun getBasicReportByRequestId(
-    request: GetBasicReportByRequestIdRequest
-  ): BasicReport {
-    if (request.cmmsMeasurementConsumerId.isEmpty()) {
-      throw RequiredFieldNotSetException("cmms_measurement_consumer_id")
-        .asStatusRuntimeException(Status.Code.INVALID_ARGUMENT)
-    }
-    if (request.requestId.isEmpty()) {
-      throw RequiredFieldNotSetException("request_id")
-        .asStatusRuntimeException(Status.Code.INVALID_ARGUMENT)
-    }
+          val reportingSetResults: List<ReportingSetResult> =
+            txn.getReportingSetResults(basicReportResult)
 
-    val notFound = Status.NOT_FOUND.withDescription("No BasicReport for the supplied request ID")
-    return try {
-      readBasicReport { txn ->
-        val consumer =
-          txn.getMeasurementConsumerByCmmsMeasurementConsumerId(request.cmmsMeasurementConsumerId)
-        txn.getBasicReportByRequestId(consumer.measurementConsumerId, request.requestId)
-          ?: throw notFound.asRuntimeException()
-      }
-    } catch (_: MeasurementConsumerNotFoundException) {
-      throw notFound.asRuntimeException()
-    }
-  }
-
-  private suspend fun readBasicReport(
-    readResult: suspend (AsyncDatabaseClient.ReadContext) -> BasicReportResult
-  ): BasicReport {
-    val (basicReport, reportingSetResults) =
-      spannerClient.readOnlyTransaction().use { txn ->
-        val result = readResult(txn)
-        result.basicReport to txn.getReportingSetResults(result)
+          basicReportResult.basicReport to reportingSetResults
+        }
+      } catch (e: BasicReportNotFoundException) {
+        throw e.asStatusRuntimeException(Status.Code.NOT_FOUND)
       }
 
     val campaignGroup =
-      getCampaignGroup(basicReport.cmmsMeasurementConsumerId, basicReport.externalCampaignGroupId)
+      getCampaignGroup(request.cmmsMeasurementConsumerId, basicReport.externalCampaignGroupId)
 
     return if (basicReport.state != BasicReport.State.SUCCEEDED) {
       basicReport.copy { campaignGroupDisplayName = campaignGroup.displayName }

@@ -46,7 +46,6 @@ import org.wfanet.measurement.api.v2alpha.EventMessageDescriptor
 import org.wfanet.measurement.api.v2alpha.MeasurementConsumerKey
 import org.wfanet.measurement.api.v2alpha.ModelLine
 import org.wfanet.measurement.api.v2alpha.ModelLineEventTemplateVersions
-import org.wfanet.measurement.api.v2alpha.ModelLineKey
 import org.wfanet.measurement.api.v2alpha.ModelLinesGrpcKt.ModelLinesCoroutineStub as KingdomModelLinesCoroutineStub
 import org.wfanet.measurement.api.v2alpha.ModelSuiteKey
 import org.wfanet.measurement.api.v2alpha.enumerateValidModelLinesRequest
@@ -83,7 +82,6 @@ import org.wfanet.measurement.internal.reporting.v2.createBasicReportRequest
 import org.wfanet.measurement.internal.reporting.v2.createMetricCalculationSpecRequest
 import org.wfanet.measurement.internal.reporting.v2.createReportingSetRequest as internalCreateReportingSetRequest
 import org.wfanet.measurement.internal.reporting.v2.ensureSynthesizedCampaignGroupReportingSetRequest
-import org.wfanet.measurement.internal.reporting.v2.getBasicReportByRequestIdRequest
 import org.wfanet.measurement.internal.reporting.v2.getBasicReportRequest as internalGetBasicReportRequest
 import org.wfanet.measurement.internal.reporting.v2.getImpressionQualificationFilterRequest
 import org.wfanet.measurement.internal.reporting.v2.listBasicReportsRequest as internalListBasicReportsRequest
@@ -216,6 +214,14 @@ class BasicReportsService(
   private data class IndexedCustomImpressionQualificationFilterSpec(
     val requestIndex: Int,
     val specs: List<ImpressionQualificationFilterSpec>,
+  )
+
+  private data class PreparedBasicReport(
+    val campaignGroup: CampaignGroupResolution,
+    val reportingSetMaps: ReportingSetMaps<*>,
+    val effectiveFilters: List<ReportingImpressionQualificationFilter>,
+    val filterSpecsByName: Map<String, List<ImpressionQualificationFilterSpec>>,
+    val metricSpecsByReportingSet: Map<ReportingSet, List<InternalMetricCalculationSpec.Details>>,
   )
 
   override suspend fun createBasicReport(request: CreateBasicReportRequest): BasicReport {
@@ -378,25 +384,15 @@ class BasicReportsService(
       }
     }
 
-    val versionError = findVersionError(initialModelLine)
-    val savedRequest =
-      findBasicReportByRequestId(parentKey.measurementConsumerId, request.requestId)
-    val effectiveModelLine =
-      if (
-        versionError == null ||
-          (savedRequest != null && matchesSavedCreateRequest(savedRequest, request))
-      ) {
-        initialModelLine
-      } else {
-        val compatibleModelLine =
-          if (savedRequest == null && requestedModelLine.isEmpty()) {
-            validModelLines.asSequence().drop(1).firstOrNull { findVersionError(it) == null }
-          } else {
-            null
-          }
-        compatibleModelLine
-          ?: throw versionError.asStatusRuntimeException(Status.Code.INVALID_ARGUMENT)
+    val initialVersionError = findVersionError(initialModelLine)
+    val selectedModelLine =
+      when {
+        initialVersionError == null -> initialModelLine
+        requestedModelLine.isEmpty() ->
+          validModelLines.asSequence().drop(1).firstOrNull { findVersionError(it) == null }
+        else -> null
       }
+
     fun checkSavedRequestInputs(report: InternalBasicReport) {
       if (!matchesSavedCreateRequest(report, request)) {
         throw InvalidFieldValueException("request_id") {
@@ -404,13 +400,6 @@ class BasicReportsService(
           }
           .asStatusRuntimeException(Status.Code.INVALID_ARGUMENT)
       }
-    }
-
-    if (savedRequest != null) {
-      createResponseIfAdvanced(savedRequest)?.let {
-        return it
-      }
-      checkSavedRequestInputs(savedRequest)
     }
 
     suspend fun checkSavedModelLine(modelLineName: String, reportStart: DateTime) {
@@ -428,237 +417,272 @@ class BasicReportsService(
       }
     }
 
-    val reportModelLine = savedRequest?.savedModelLineName() ?: effectiveModelLine.name
-    val reportStart = savedRequest?.savedReportStart() ?: effectiveReportStart
-    if (reportModelLine != effectiveModelLine.name) {
-      checkSavedModelLine(reportModelLine, reportStart)
-    }
+    suspend fun prepareReport(
+      savedReport: InternalBasicReport? = null,
+      previousPreparation: PreparedBasicReport? = null,
+    ): PreparedBasicReport {
+      val campaignGroupResolution =
+        previousPreparation?.campaignGroup
+          ?: if (suppliedCampaignGroup != null) {
+            resolveSuppliedCampaignGroup(suppliedCampaignGroup)
+          } else {
+            try {
+              synthesizeCampaignGroup(reportingSetComponentsByName, parentKey)
+            } catch (e: InternalReportingSetsException) {
+              throw Status.INTERNAL.withDescription(e.message).withCause(e).asRuntimeException()
+            }
+          }
 
-    val campaignGroupResolution =
-      if (suppliedCampaignGroup != null) {
-        resolveSuppliedCampaignGroup(suppliedCampaignGroup)
-      } else {
-        try {
-          synthesizeCampaignGroup(reportingSetComponentsByName, parentKey)
-        } catch (e: InternalReportingSetsException) {
-          throw Status.INTERNAL.withDescription(e.message).withCause(e).asRuntimeException()
+      // Creates ReportingSets after authorization and validation, or when resuming a saved request.
+      val reportingSetMaps =
+        previousPreparation?.reportingSetMaps ?: buildReportingSetMaps(campaignGroupResolution)
+
+      val savedEffectiveFilters =
+        savedReport?.details?.effectiveImpressionQualificationFiltersList?.takeIf {
+          it.isNotEmpty()
         }
-      }
 
-    // Creates ReportingSets after authorization and validation, or when resuming a saved request.
-    val reportingSetMaps: ReportingSetMaps<*> = buildReportingSetMaps(campaignGroupResolution)
-
-    val savedEffectiveFilters =
-      savedRequest?.details?.effectiveImpressionQualificationFiltersList?.takeIf { it.isNotEmpty() }
-
-    val baseImpressionQualificationFilterKeys: List<ImpressionQualificationFilterKey> =
-      if (savedEffectiveFilters == null) {
-        baseExternalImpressionQualificationFilterIds.map { ImpressionQualificationFilterKey(it) }
-      } else {
-        savedEffectiveFilters
-          .mapNotNull {
-            it.externalImpressionQualificationFilterId
-              .takeIf(String::isNotEmpty)
-              ?.let(::ImpressionQualificationFilterKey)
-          }
-          .filter { it !in requestImpressionQualificationFilterKeys }
-      }
-
-    val baseImpressionQualificationFilterNames =
-      baseImpressionQualificationFilterKeys.map { it.toName() }
-
-    val impressionQualificationFilterKeyByName: Map<String, ImpressionQualificationFilterKey> =
-      (baseImpressionQualificationFilterKeys + requestImpressionQualificationFilterKeys)
-        .associateBy { it.toName() }
-    val effectiveReportingImpressionQualificationFilters:
-      List<ReportingImpressionQualificationFilter> =
-      savedEffectiveFilters?.map { it.toReportingImpressionQualificationFilter() }
-        ?: (baseImpressionQualificationFilterNames.map {
-          reportingImpressionQualificationFilter { impressionQualificationFilter = it }
-        } +
-          request.basicReport.impressionQualificationFiltersList.filter {
-            it.impressionQualificationFilter !in baseImpressionQualificationFilterNames
-          })
-    if (effectiveReportingImpressionQualificationFilters.isEmpty()) {
-      throw RequiredFieldNotSetException("basic_report.impression_qualification_filters") {
-          fieldPath ->
-          "$fieldPath must be set when there are no base ImpressionQualificationFilters configured"
+      val baseImpressionQualificationFilterKeys: List<ImpressionQualificationFilterKey> =
+        if (savedEffectiveFilters == null) {
+          baseExternalImpressionQualificationFilterIds.map { ImpressionQualificationFilterKey(it) }
+        } else {
+          savedEffectiveFilters
+            .mapNotNull {
+              it.externalImpressionQualificationFilterId
+                .takeIf(String::isNotEmpty)
+                ?.let(::ImpressionQualificationFilterKey)
+            }
+            .filter { it !in requestImpressionQualificationFilterKeys }
         }
-        .asStatusRuntimeException(Status.Code.INVALID_ARGUMENT)
-    }
 
-    // Validates that IQFs exist as in addition to creating the Map
-    val impressionQualificationFilterSpecsByName:
-      Map<String, List<ImpressionQualificationFilterSpec>> =
-      if (savedEffectiveFilters != null) {
-        savedEffectiveFilters
-          .filter { it.externalImpressionQualificationFilterId.isNotEmpty() }
-          .associate { savedFilter ->
-            ImpressionQualificationFilterKey(savedFilter.externalImpressionQualificationFilterId)
-              .toName() to
-              savedFilter.filterSpecsList.map { it.toImpressionQualificationFilterSpec() }
-          }
-      } else {
-        effectiveReportingImpressionQualificationFilters
-          .filter { it.hasImpressionQualificationFilter() }
-          .associate {
-            val impressionQualificationFilterKey =
-              impressionQualificationFilterKeyByName.getValue(it.impressionQualificationFilter)
-            val internalImpressionQualificationFilter: InternalImpressionQualificationFilter =
-              try {
-                getInternalImpressionQualificationFilter(impressionQualificationFilterKey)
-              } catch (e: ImpressionQualificationFilterNotFoundException) {
-                throw e.asStatusRuntimeException(Status.Code.FAILED_PRECONDITION)
-              }
-            val filterSpecs =
-              internalImpressionQualificationFilter.filterSpecsList.map { internalFilterSpec ->
-                internalFilterSpec.toImpressionQualificationFilterSpec()
-              }
+      val baseImpressionQualificationFilterNames =
+        baseImpressionQualificationFilterKeys.map { it.toName() }
 
-            it.impressionQualificationFilter to filterSpecs
+      val impressionQualificationFilterKeyByName: Map<String, ImpressionQualificationFilterKey> =
+        (baseImpressionQualificationFilterKeys + requestImpressionQualificationFilterKeys)
+          .associateBy { it.toName() }
+      val effectiveReportingImpressionQualificationFilters:
+        List<ReportingImpressionQualificationFilter> =
+        savedEffectiveFilters?.map { it.toReportingImpressionQualificationFilter() }
+          ?: (baseImpressionQualificationFilterNames.map {
+            reportingImpressionQualificationFilter { impressionQualificationFilter = it }
+          } +
+            request.basicReport.impressionQualificationFiltersList.filter {
+              it.impressionQualificationFilter !in baseImpressionQualificationFilterNames
+            })
+      if (effectiveReportingImpressionQualificationFilters.isEmpty()) {
+        throw RequiredFieldNotSetException("basic_report.impression_qualification_filters") {
+            fieldPath ->
+            "$fieldPath must be set when there are no base ImpressionQualificationFilters configured"
           }
+          .asStatusRuntimeException(Status.Code.INVALID_ARGUMENT)
       }
 
-    val customFilterSpecs: List<IndexedCustomImpressionQualificationFilterSpec> = buildList {
-      addAll(
+      // Validates that IQFs exist as in addition to creating the Map
+      val impressionQualificationFilterSpecsByName:
+        Map<String, List<ImpressionQualificationFilterSpec>> =
+        if (savedEffectiveFilters != null) {
+          savedEffectiveFilters
+            .filter { it.externalImpressionQualificationFilterId.isNotEmpty() }
+            .associate { savedFilter ->
+              ImpressionQualificationFilterKey(savedFilter.externalImpressionQualificationFilterId)
+                .toName() to
+                savedFilter.filterSpecsList.map { it.toImpressionQualificationFilterSpec() }
+            }
+        } else {
+          effectiveReportingImpressionQualificationFilters
+            .filter { it.hasImpressionQualificationFilter() }
+            .associate {
+              val impressionQualificationFilterKey =
+                impressionQualificationFilterKeyByName.getValue(it.impressionQualificationFilter)
+              val internalImpressionQualificationFilter: InternalImpressionQualificationFilter =
+                try {
+                  getInternalImpressionQualificationFilter(impressionQualificationFilterKey)
+                } catch (e: ImpressionQualificationFilterNotFoundException) {
+                  throw e.asStatusRuntimeException(Status.Code.FAILED_PRECONDITION)
+                }
+              val filterSpecs =
+                internalImpressionQualificationFilter.filterSpecsList.map { internalFilterSpec ->
+                  internalFilterSpec.toImpressionQualificationFilterSpec()
+                }
+
+              it.impressionQualificationFilter to filterSpecs
+            }
+        }
+
+      val customFilterSpecs: List<IndexedCustomImpressionQualificationFilterSpec> = buildList {
+        addAll(
+          request.basicReport.impressionQualificationFiltersList
+            .withIndex()
+            .filter { it.value.hasCustom() }
+            .map { (requestIndex, customIqf) ->
+              val normalizedCustomSpecs: Iterable<ImpressionQualificationFilterSpec> =
+                normalizeImpressionQualificationFilterSpecs(customIqf.custom.filterSpecList)
+
+              // Check if custom ImpressionQualificationFilter already exists
+              impressionQualificationFilterSpecsByName.forEach { (iqFName, existingIqfSpecs) ->
+                val normalizedExistingIqfSpecs =
+                  normalizeImpressionQualificationFilterSpecs(existingIqfSpecs)
+
+                if (normalizedCustomSpecs == normalizedExistingIqfSpecs) {
+                  throw InvalidFieldValueException(
+                      "basic_report.impression_qualification_filters"
+                    ) { fieldPath ->
+                      "$fieldPath contains a custom ReportingImpressionQualificationFilter that matches $iqFName"
+                    }
+                    .asStatusRuntimeException(Status.Code.INVALID_ARGUMENT)
+                }
+              }
+              IndexedCustomImpressionQualificationFilterSpec(
+                requestIndex = requestIndex,
+                specs = customIqf.custom.filterSpecList,
+              )
+            }
+        )
+      }
+
+      // Tag each effective IQF's filter specs with its provenance so CEL-validation failures inside
+      // buildReportingSetMetricCalculationSpecDetailsMap can be routed back to a meaningful error
+      // site: user-supplied entries to INVALID_ARGUMENT with the request index, server-configured
+      // base IQFs to INTERNAL. The request-index for user entries is the position in
+      // `request.basicReport.impression_qualification_filters` -- NOT the position in the merged
+      // effective list, which prepends base IQFs and reorders.
+      //
+      // Named IQFs: build a (name -> request index) map once and look up by name, so the source
+      // construction does not silently depend on `effectiveReportingImpressionQualificationFilters`
+      // preserving request order.
+      //
+      // Custom IQFs: take the index directly from `customFilterSpecs`, which carries the request
+      // index alongside the spec list (see [IndexedCustomImpressionQualificationFilterSpec]).
+      val namedRequestIndexByName: Map<String, Int> =
         request.basicReport.impressionQualificationFiltersList
           .withIndex()
-          .filter { it.value.hasCustom() }
-          .map { (requestIndex, customIqf) ->
-            val normalizedCustomSpecs: Iterable<ImpressionQualificationFilterSpec> =
-              normalizeImpressionQualificationFilterSpecs(customIqf.custom.filterSpecList)
-
-            // Check if custom ImpressionQualificationFilter already exists
-            impressionQualificationFilterSpecsByName.forEach { (iqFName, existingIqfSpecs) ->
-              val normalizedExistingIqfSpecs =
-                normalizeImpressionQualificationFilterSpecs(existingIqfSpecs)
-
-              if (normalizedCustomSpecs == normalizedExistingIqfSpecs) {
-                throw InvalidFieldValueException("basic_report.impression_qualification_filters") {
-                    fieldPath ->
-                    "$fieldPath contains a custom ReportingImpressionQualificationFilter that matches $iqFName"
-                  }
-                  .asStatusRuntimeException(Status.Code.INVALID_ARGUMENT)
+          .filter { it.value.hasImpressionQualificationFilter() }
+          .associate { (index, iqf) -> iqf.impressionQualificationFilter to index }
+      val sourcedImpressionQualificationFilterSpecs:
+        List<SourcedImpressionQualificationFilterSpecs> =
+        buildList {
+          for ((name, specs) in impressionQualificationFilterSpecsByName) {
+            val source =
+              if (name in baseImpressionQualificationFilterNames) {
+                ImpressionQualificationFilterSpecsSource.Base(
+                  externalImpressionQualificationFilterId =
+                    impressionQualificationFilterKeyByName
+                      .getValue(name)
+                      .impressionQualificationFilterId
+                )
+              } else {
+                ImpressionQualificationFilterSpecsSource.Named(
+                  requestIndex = namedRequestIndexByName.getValue(name),
+                  impressionQualificationFilterName = name,
+                )
               }
-            }
-            IndexedCustomImpressionQualificationFilterSpec(
-              requestIndex = requestIndex,
-              specs = customIqf.custom.filterSpecList,
+            add(SourcedImpressionQualificationFilterSpecs(specs, source))
+          }
+          for (indexedCustom in customFilterSpecs) {
+            add(
+              SourcedImpressionQualificationFilterSpecs(
+                specs = indexedCustom.specs,
+                source =
+                  ImpressionQualificationFilterSpecsSource.Custom(
+                    requestIndex = indexedCustom.requestIndex
+                  ),
+              )
             )
           }
+        }
+
+      // CEL compile-check the generated filter strings BEFORE the internal create call below. A
+      // bad-CEL request must surface as a failure on `createBasicReport` and leave no internal
+      // BasicReport row -- the EDP requisition path would otherwise fail at fulfillment time with
+      // an opaque "does not evaluate to a boolean" error against a row that the user thought
+      // succeeded. Any future refactor that reorders these blocks (or pushes CEL validation into a
+      // post-create step) reintroduces the orphan-row bug PR #4077 was written to prevent. The
+      // exception routing (Custom -> INVALID_ARGUMENT, Base/Named -> INTERNAL) is enforced inside
+      // `validateImpressionQualificationFilterCel` -- see its KDoc for the rationale.
+      val reportingSetsMetricCalculationSpecDetailsMap:
+        Map<ReportingSet, List<InternalMetricCalculationSpec.Details>> =
+        try {
+          buildReportingSetMetricCalculationSpecDetailsMap(
+            campaignGroupName = campaignGroupResolution.campaignGroup.name,
+            impressionQualificationFilterSpecs = sourcedImpressionQualificationFilterSpecs,
+            dataProviderPrimitiveReportingSetMap =
+              reportingSetMaps.primitiveReportingSetsByComponentKey.mapKeys { it.key.toName() },
+            resultGroupSpecs = request.basicReport.resultGroupSpecsList,
+            eventTemplateFieldsByPath = eventTemplateFieldsByPath,
+            env = filterEnv,
+            emitCelNullGuardsForNestedMembers = emitCelNullGuardsForNestedMembers,
+          )
+        } catch (e: InvalidFieldValueException) {
+          throw e.asStatusRuntimeException(Status.Code.INVALID_ARGUMENT)
+        }
+
+      return PreparedBasicReport(
+        campaignGroupResolution,
+        reportingSetMaps,
+        effectiveReportingImpressionQualificationFilters,
+        impressionQualificationFilterSpecsByName,
+        reportingSetsMetricCalculationSpecDetailsMap,
       )
     }
 
-    // Tag each effective IQF's filter specs with its provenance so CEL-validation failures inside
-    // buildReportingSetMetricCalculationSpecDetailsMap can be routed back to a meaningful error
-    // site: user-supplied entries to INVALID_ARGUMENT with the request index, server-configured
-    // base IQFs to INTERNAL. The request-index for user entries is the position in
-    // `request.basicReport.impression_qualification_filters` -- NOT the position in the merged
-    // effective list, which prepends base IQFs and reorders.
-    //
-    // Named IQFs: build a (name -> request index) map once and look up by name, so the source
-    // construction does not silently depend on `effectiveReportingImpressionQualificationFilters`
-    // preserving request order.
-    //
-    // Custom IQFs: take the index directly from `customFilterSpecs`, which carries the request
-    // index alongside the spec list (see [IndexedCustomImpressionQualificationFilterSpec]).
-    val namedRequestIndexByName: Map<String, Int> =
-      request.basicReport.impressionQualificationFiltersList
-        .withIndex()
-        .filter { it.value.hasImpressionQualificationFilter() }
-        .associate { (index, iqf) -> iqf.impressionQualificationFilter to index }
-    val sourcedImpressionQualificationFilterSpecs: List<SourcedImpressionQualificationFilterSpecs> =
-      buildList {
-        for ((name, specs) in impressionQualificationFilterSpecsByName) {
-          val source =
-            if (name in baseImpressionQualificationFilterNames) {
-              ImpressionQualificationFilterSpecsSource.Base(
-                externalImpressionQualificationFilterId =
-                  impressionQualificationFilterKeyByName
-                    .getValue(name)
-                    .impressionQualificationFilterId
-              )
-            } else {
-              ImpressionQualificationFilterSpecsSource.Named(
-                requestIndex = namedRequestIndexByName.getValue(name),
-                impressionQualificationFilterName = name,
-              )
-            }
-          add(SourcedImpressionQualificationFilterSpecs(specs, source))
+    val validationError =
+      if (selectedModelLine == null) {
+        checkNotNull(initialVersionError).asStatusRuntimeException(Status.Code.INVALID_ARGUMENT)
+      } else {
+        null
+      }
+    val preparation = if (validationError == null) prepareReport() else null
+    // An existing report with matching inputs is a candidate for a retry. Its report ID
+    // is unique within the consumer, so create can only reuse it via the request ID binding.
+    val retryCandidate =
+      validationError?.let { error ->
+        if (request.requestId.isEmpty()) {
+          throw error
         }
-        for (indexedCustom in customFilterSpecs) {
-          add(
-            SourcedImpressionQualificationFilterSpecs(
-              specs = indexedCustom.specs,
-              source =
-                ImpressionQualificationFilterSpecsSource.Custom(
-                  requestIndex = indexedCustom.requestIndex
-                ),
-            )
+        val candidate = findBasicReportById(parentKey.measurementConsumerId, request.basicReportId)
+        if (candidate == null || !matchesSavedCreateRequest(candidate, request)) {
+          throw error
+        }
+        candidate
+      }
+    val proposedBasicReport =
+      retryCandidate?.copy { clearResultDetails() }
+        ?: checkNotNull(preparation).let { prepared ->
+          request.basicReport.toInternal(
+            cmmsMeasurementConsumerId = parentKey.measurementConsumerId,
+            basicReportId = request.basicReportId,
+            campaignGroupId = prepared.campaignGroup.campaignGroupKey.reportingSetId,
+            campaignGroupSynthesized = prepared.campaignGroup.synthesized,
+            createReportRequestId = UUID.randomUUID().toString(),
+            reportingImpressionQualificationFilters =
+              request.basicReport.impressionQualificationFiltersList,
+            effectiveReportingImpressionQualificationFilters = prepared.effectiveFilters,
+            impressionQualificationFilterSpecsByName = prepared.filterSpecsByName,
+            effectiveModelLine = checkNotNull(selectedModelLine).name,
+            effectiveReportStart = effectiveReportStart,
           )
         }
-      }
-
-    val createReportRequestId = UUID.randomUUID().toString()
-
-    // CEL compile-check the generated filter strings BEFORE the internal create call below. A
-    // bad-CEL request must surface as a failure on `createBasicReport` and leave no internal
-    // BasicReport row -- the EDP requisition path would otherwise fail at fulfillment time with
-    // an opaque "does not evaluate to a boolean" error against a row that the user thought
-    // succeeded. Any future refactor that reorders these blocks (or pushes CEL validation into a
-    // post-create step) reintroduces the orphan-row bug PR #4077 was written to prevent. The
-    // exception routing (Custom -> INVALID_ARGUMENT, Base/Named -> INTERNAL) is enforced inside
-    // `validateImpressionQualificationFilterCel` -- see its KDoc for the rationale.
-    val reportingSetsMetricCalculationSpecDetailsMap:
-      Map<ReportingSet, List<InternalMetricCalculationSpec.Details>> =
-      try {
-        buildReportingSetMetricCalculationSpecDetailsMap(
-          campaignGroupName = campaignGroupResolution.campaignGroup.name,
-          impressionQualificationFilterSpecs = sourcedImpressionQualificationFilterSpecs,
-          dataProviderPrimitiveReportingSetMap =
-            reportingSetMaps.primitiveReportingSetsByComponentKey.mapKeys { it.key.toName() },
-          resultGroupSpecs = request.basicReport.resultGroupSpecsList,
-          eventTemplateFieldsByPath = eventTemplateFieldsByPath,
-          env = filterEnv,
-          emitCelNullGuardsForNestedMembers = emitCelNullGuardsForNestedMembers,
-        )
-      } catch (e: InvalidFieldValueException) {
-        throw e.asStatusRuntimeException(Status.Code.INVALID_ARGUMENT)
-      }
-
     val createdInternalBasicReport =
       try {
         internalBasicReportsStub.createBasicReport(
           createBasicReportRequest {
-            basicReport =
-              request.basicReport.toInternal(
-                cmmsMeasurementConsumerId = parentKey.measurementConsumerId,
-                basicReportId = request.basicReportId,
-                campaignGroupId = campaignGroupResolution.campaignGroupKey.reportingSetId,
-                campaignGroupSynthesized = campaignGroupResolution.synthesized,
-                createReportRequestId = createReportRequestId,
-                reportingImpressionQualificationFilters =
-                  request.basicReport.impressionQualificationFiltersList,
-                effectiveReportingImpressionQualificationFilters =
-                  effectiveReportingImpressionQualificationFilters,
-                impressionQualificationFilterSpecsByName = impressionQualificationFilterSpecsByName,
-                effectiveModelLine = reportModelLine,
-                effectiveReportStart = reportStart,
-              )
+            basicReport = proposedBasicReport
             requestId = request.requestId
           }
         )
       } catch (e: StatusException) {
         throw when (InternalErrors.getReason(e)) {
           InternalErrors.Reason.BASIC_REPORT_ALREADY_EXISTS ->
-            BasicReportAlreadyExistsException(
-                BasicReportKey(
-                    cmmsMeasurementConsumerId = parentKey.measurementConsumerId,
-                    basicReportId = request.basicReportId,
-                  )
-                  .toName()
-              )
-              .asStatusRuntimeException(Status.Code.ALREADY_EXISTS)
+            validationError
+              ?: BasicReportAlreadyExistsException(
+                  BasicReportKey(
+                      cmmsMeasurementConsumerId = parentKey.measurementConsumerId,
+                      basicReportId = request.basicReportId,
+                    )
+                    .toName()
+                )
+                .asStatusRuntimeException(Status.Code.ALREADY_EXISTS)
           InternalErrors.Reason.IMPRESSION_QUALIFICATION_FILTER_NOT_FOUND,
           InternalErrors.Reason.BASIC_REPORT_NOT_FOUND,
           InternalErrors.Reason.MEASUREMENT_CONSUMER_NOT_FOUND,
@@ -675,20 +699,32 @@ class BasicReportsService(
         }
       }
 
+    // An existing request ID can belong to a different report or a different input payload.
+    checkSavedRequestInputs(createdInternalBasicReport)
     createResponseIfAdvanced(createdInternalBasicReport)?.let {
       return it
     }
 
-    // The internal create can return a report saved concurrently after the request ID lookup.
-    val persistedModelLine = createdInternalBasicReport.savedModelLineName() ?: reportModelLine
-    val persistedReportStart =
-      if (persistedModelLine != reportModelLine) {
-        checkSavedRequestInputs(createdInternalBasicReport)
-        val savedStart = createdInternalBasicReport.savedReportStart()
-        checkSavedModelLine(persistedModelLine, savedStart)
-        savedStart
+    val selectedModelLineName = (selectedModelLine ?: initialModelLine).name
+    val persistedModelLine =
+      createdInternalBasicReport.effectiveModelLineName ?: selectedModelLineName
+    val persistedReportStart = createdInternalBasicReport.savedReportStart()
+    if (
+      persistedModelLine != selectedModelLineName || persistedReportStart != effectiveReportStart
+    ) {
+      checkSavedModelLine(persistedModelLine, persistedReportStart)
+    }
+
+    val savedFilters =
+      createdInternalBasicReport.details.effectiveImpressionQualificationFiltersList
+    val preparedReport =
+      if (
+        preparation != null &&
+          savedFilters == proposedBasicReport.details.effectiveImpressionQualificationFiltersList
+      ) {
+        preparation
       } else {
-        reportStart
+        prepareReport(createdInternalBasicReport, preparation)
       }
 
     val basicReportName =
@@ -698,9 +734,9 @@ class BasicReportsService(
         buildReport(
           request.basicReport,
           basicReportName,
-          campaignGroupResolution.campaignGroupKey,
-          reportingSetMaps.nameByReportingSetComposite,
-          reportingSetsMetricCalculationSpecDetailsMap,
+          preparedReport.campaignGroup.campaignGroupKey,
+          preparedReport.reportingSetMaps.nameByReportingSetComposite,
+          preparedReport.metricSpecsByReportingSet,
           persistedModelLine,
           persistedReportStart,
         )
@@ -865,30 +901,22 @@ class BasicReportsService(
     }
   }
 
-  /** Looks for a previously accepted request with the same request ID. */
-  private suspend fun findBasicReportByRequestId(
+  /** Finds a candidate for an idempotent retry by its public report ID. */
+  private suspend fun findBasicReportById(
     measurementConsumerId: String,
-    requestId: String,
+    basicReportId: String,
   ): InternalBasicReport? {
-    if (requestId.isEmpty()) {
-      return null
-    }
     return try {
-      internalBasicReportsStub.getBasicReportByRequestId(
-        getBasicReportByRequestIdRequest {
+      internalBasicReportsStub.getBasicReport(
+        internalGetBasicReportRequest {
           cmmsMeasurementConsumerId = measurementConsumerId
-          this.requestId = requestId
+          externalBasicReportId = basicReportId
         }
       )
     } catch (e: StatusException) {
       when (e.status.code) {
         Status.Code.NOT_FOUND -> null
-        // Older internal Reporting servers do not expose this lookup during a rolling upgrade.
-        Status.Code.UNIMPLEMENTED,
-        Status.Code.UNAVAILABLE ->
-          throw Status.UNAVAILABLE.withDescription("BasicReport request ID lookup is unavailable")
-            .withCause(e)
-            .asRuntimeException()
+        Status.Code.UNAVAILABLE -> throw e.status.asRuntimeException(e.trailers)
         else -> throw Status.INTERNAL.withCause(e).asRuntimeException()
       }
     }
@@ -913,7 +941,7 @@ class BasicReportsService(
     return existing.externalBasicReportId == request.basicReportId &&
       savedCampaignGroup == requested.campaignGroup &&
       (if (existing.hasModelLineKey() && !existing.modelLineSystemSpecified) {
-        existing.modelLineKey.toModelLineName() == requested.modelLine
+        existing.effectiveModelLineName == requested.modelLine
       } else {
         requested.modelLine.isEmpty()
       }) &&
@@ -932,17 +960,11 @@ class BasicReportsService(
   private fun ReportingImpressionQualificationFilter.toReplayInput() =
     toInternal(mapOf(impressionQualificationFilter to emptyList()))
 
-  private fun InternalBasicReport.savedModelLineName(): String? =
-    if (hasModelLineKey()) modelLineKey.toModelLineName() else null
-
   private fun InternalBasicReport.savedReportStart(): DateTime =
     details.reportingInterval.let { interval ->
       if (interval.hasEffectiveReportStart()) interval.effectiveReportStart
       else interval.reportStart
     }
-
-  private fun InternalBasicReport.ModelLineKey.toModelLineName(): String =
-    ModelLineKey(cmmsModelProviderId, cmmsModelSuiteId, cmmsModelLineId).toName()
 
   /** Returns the create response if the existing report can be replayed without resuming work. */
   private fun createResponseIfAdvanced(report: InternalBasicReport): BasicReport? {
