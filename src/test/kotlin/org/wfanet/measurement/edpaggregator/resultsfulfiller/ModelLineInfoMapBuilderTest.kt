@@ -50,6 +50,7 @@ class ModelLineInfoMapBuilderTest {
           populationSpecFileBlobUri = "population-spec-1",
           eventTemplateDescriptorBlobUri = "descriptor-x",
           eventTemplateTypeName = TestEvent.getDescriptor().fullName,
+          eventTemplateVersion = null,
         )
       val modelLineB =
         ModelLineSource(
@@ -57,6 +58,7 @@ class ModelLineInfoMapBuilderTest {
           populationSpecFileBlobUri = "population-spec-1",
           eventTemplateDescriptorBlobUri = "descriptor-y",
           eventTemplateTypeName = Person.getDescriptor().fullName,
+          eventTemplateVersion = null,
         )
       val modelLineC =
         ModelLineSource(
@@ -64,6 +66,7 @@ class ModelLineInfoMapBuilderTest {
           populationSpecFileBlobUri = "population-spec-2",
           eventTemplateDescriptorBlobUri = "descriptor-x",
           eventTemplateTypeName = TestEvent.getDescriptor().fullName,
+          eventTemplateVersion = null,
         )
 
       var loadDescriptorSetCallCount = 0
@@ -143,6 +146,7 @@ class ModelLineInfoMapBuilderTest {
           populationSpecFileBlobUri = "population-spec-1",
           eventTemplateDescriptorBlobUri = "descriptor-x",
           eventTemplateTypeName = TestEvent.getDescriptor().fullName,
+          eventTemplateVersion = null,
         )
       val modelLineC =
         ModelLineSource(
@@ -150,6 +154,7 @@ class ModelLineInfoMapBuilderTest {
           populationSpecFileBlobUri = "population-spec-2",
           eventTemplateDescriptorBlobUri = "descriptor-y",
           eventTemplateTypeName = Dummy.getDescriptor().fullName,
+          eventTemplateVersion = null,
         )
 
       val typeRegistriesByPopulationSpecUri = mutableMapOf<String, TypeRegistry>()
@@ -194,6 +199,7 @@ class ModelLineInfoMapBuilderTest {
           populationSpecFileBlobUri = "population-spec-1",
           eventTemplateDescriptorBlobUri = "descriptor-x",
           eventTemplateTypeName = TestEvent.getDescriptor().fullName,
+          eventTemplateVersion = null,
         )
       val builder =
         ModelLineInfoMapBuilder(
@@ -243,6 +249,7 @@ class ModelLineInfoMapBuilderTest {
           populationSpecFileBlobUri = "population-spec-1",
           eventTemplateDescriptorBlobUri = "descriptor-x",
           eventTemplateTypeName = TestEvent.getDescriptor().fullName,
+          eventTemplateVersion = null,
         )
       val secondModelLineSource =
         ModelLineSource(
@@ -250,6 +257,7 @@ class ModelLineInfoMapBuilderTest {
           populationSpecFileBlobUri = "population-spec-2",
           eventTemplateDescriptorBlobUri = "descriptor-x",
           eventTemplateTypeName = TestEvent.getDescriptor().fullName,
+          eventTemplateVersion = null,
         )
       val builder =
         ModelLineInfoMapBuilder(

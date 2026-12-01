@@ -34,7 +34,7 @@ data class ModelLineSource(
   val populationSpecFileBlobUri: String,
   val eventTemplateDescriptorBlobUri: String,
   val eventTemplateTypeName: String,
-  val eventTemplateVersion: Int? = null,
+  val eventTemplateVersion: Int?,
 )
 
 /**
