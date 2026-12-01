@@ -288,8 +288,10 @@ kt_jvm_library(
     name = "spanner_impression_scrub_publication_service",
     srcs = ["SpannerImpressionScrubPublicationService.kt"],
     deps = [
+        "//src/main/kotlin/org/wfanet/measurement/common/grpc:error_info",
         "//src/main/kotlin/org/wfanet/measurement/edpaggregator/deploy/common/server:scrub_publication_peer_interceptor",
         "//src/main/kotlin/org/wfanet/measurement/edpaggregator/deploy/gcloud/spanner/db",
+        "//src/main/proto/google/rpc:error_details_kt_jvm_proto",
         "//src/main/proto/wfa/measurement/internal/edpaggregator:impression_scrub_publication_service_kt_jvm_grpc_proto",
         "@wfa_common_jvm//imports/java/com/google/protobuf",
         "@wfa_common_jvm//imports/java/io/grpc:api",
