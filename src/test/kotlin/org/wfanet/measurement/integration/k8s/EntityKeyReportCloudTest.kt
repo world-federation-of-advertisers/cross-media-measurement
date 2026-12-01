@@ -712,7 +712,7 @@ class EntityKeyReportCloudTest {
                 "reporting.reportingSets.createComposite",
                 "reporting.eventGroups.list",
               ),
-            ttl = Duration.ofHours(1),
+            ttl = Duration.ofHours(3),
           )
           .token
       },
