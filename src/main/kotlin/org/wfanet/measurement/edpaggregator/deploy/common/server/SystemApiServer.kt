@@ -37,7 +37,9 @@ import org.wfanet.measurement.common.parseTextProto
 import org.wfanet.measurement.config.RateLimitConfig
 import org.wfanet.measurement.config.RateLimitConfigKt
 import org.wfanet.measurement.config.rateLimitConfig
+import org.wfanet.measurement.edpaggregator.service.v1alpha.ImpressionScrubPublicationService
 import org.wfanet.measurement.edpaggregator.service.v1alpha.Services
+import org.wfanet.measurement.internal.edpaggregator.ImpressionScrubPublicationServiceGrpcKt.ImpressionScrubPublicationServiceCoroutineStub
 import picocli.CommandLine
 
 private const val SERVER_NAME = "EdpAggregatorApiServer"
@@ -94,10 +96,7 @@ class SystemApiServer : Runnable {
 
   @CommandLine.Option(
     names = ["--impression-scrub-worker-allowlist"],
-    description =
-      [
-        "Enable the scrub metadata relay for the allowed TLS leaf fingerprints and DataProvider resource IDs."
-      ],
+    description = ["TLS leaf fingerprints and DataProvider IDs for the public publication API."],
   )
   private var impressionScrubWorkerAllowlist: File? = null
 
@@ -127,20 +126,28 @@ class SystemApiServer : Runnable {
     // protection, not per-client fairness.
     val rateLimitingInterceptor =
       RateLimitingServerInterceptor(RateLimiterProvider(rateLimitConfig) { null }::getRateLimiter)
-    val scrubPeer =
-      impressionScrubWorkerAllowlist?.let { ScrubPublicationPeerInterceptor.fromFile(it) }
-    val denyWorkerPeers = scrubPeer?.denyWorkerPeers()
+    val scrubPeer = impressionScrubWorkerAllowlist?.let(ScrubPublicationPeerInterceptor::fromFile)
+    val workerRestriction = scrubPeer?.restrictWorkerPeers()
     val services: List<ServerServiceDefinition> = buildList {
       addAll(
         Services.build(internalApiChannel, serviceDispatcher).toList().map { service ->
           val limited = service.withInterceptor(rateLimitingInterceptor)
-          if (denyWorkerPeers == null) limited
-          else ServerInterceptors.intercept(limited, denyWorkerPeers)
+          if (workerRestriction == null) limited
+          else ServerInterceptors.intercept(limited, workerRestriction)
         }
       )
       if (scrubPeer != null) {
-        addAll(
-          ImpressionScrubMetadataRelay(internalApiChannel, serviceDispatcher, scrubPeer).services()
+        val publicationService =
+          ImpressionScrubPublicationService(
+            ImpressionScrubPublicationServiceCoroutineStub(internalApiChannel),
+            ScrubPublicationPeerInterceptor::requireProvider,
+            serviceDispatcher,
+          )
+        add(
+          ServerInterceptors.intercept(
+            publicationService.withInterceptor(rateLimitingInterceptor),
+            scrubPeer,
+          )
         )
       }
     }
@@ -161,18 +168,16 @@ class SystemApiServer : Runnable {
      * Override per-environment with `--rate-limit-config-file`.
      */
     private val DEFAULT_RATE_LIMIT_CONFIG = rateLimitConfig {
-      rateLimit =
-        RateLimitConfigKt.rateLimit {
-          // maximumRequestCount < 0 short-circuits to unlimited before any token bucket is built.
-          defaultRateLimit = RateLimitConfigKt.methodRateLimit { maximumRequestCount = -1 }
-          val boundedRateLimit =
-            RateLimitConfigKt.methodRateLimit {
-              maximumRequestCount = 200
-              averageRequestRate = 100.0
-            }
-          perMethodRateLimit[LIST_IMPRESSION_METADATA_METHOD] = boundedRateLimit
-          perMethodRateLimit[LIST_REQUISITION_METADATA_METHOD] = boundedRateLimit
+      rateLimit = RateLimitConfigKt.rateLimit {
+        // maximumRequestCount < 0 short-circuits to unlimited before any token bucket is built.
+        defaultRateLimit = RateLimitConfigKt.methodRateLimit { maximumRequestCount = -1 }
+        val boundedRateLimit = RateLimitConfigKt.methodRateLimit {
+          maximumRequestCount = 200
+          averageRequestRate = 100.0
         }
+        perMethodRateLimit[LIST_IMPRESSION_METADATA_METHOD] = boundedRateLimit
+        perMethodRateLimit[LIST_REQUISITION_METADATA_METHOD] = boundedRateLimit
+      }
     }
 
     @JvmStatic fun main(args: Array<String>) = commandLineMain(SystemApiServer(), args)

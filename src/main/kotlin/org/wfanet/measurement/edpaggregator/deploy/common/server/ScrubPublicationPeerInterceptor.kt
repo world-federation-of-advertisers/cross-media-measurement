@@ -16,6 +16,7 @@ package org.wfanet.measurement.edpaggregator.deploy.common.server
 
 import io.grpc.Context
 import io.grpc.Contexts
+import io.grpc.ForwardingServerCallListener
 import io.grpc.Grpc
 import io.grpc.Metadata
 import io.grpc.ServerCall
@@ -27,6 +28,17 @@ import java.security.MessageDigest
 import java.security.cert.X509Certificate
 import java.util.HexFormat
 import javax.net.ssl.SSLPeerUnverifiedException
+import org.wfanet.measurement.api.v2alpha.DataProviderKey
+import org.wfanet.measurement.edpaggregator.service.RawImpressionUploadKey
+import org.wfanet.measurement.edpaggregator.v1alpha.AcquireRawImpressionUploadEvictionFenceRequest
+import org.wfanet.measurement.edpaggregator.v1alpha.AdvanceRawImpressionUploadEvictionFenceRequest
+import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionMetadataServiceGrpc
+import org.wfanet.measurement.edpaggregator.v1alpha.ListImpressionMetadataRequest
+import org.wfanet.measurement.edpaggregator.v1alpha.ListRawImpressionUploadFilesRequest
+import org.wfanet.measurement.edpaggregator.v1alpha.ListRawImpressionUploadsRequest
+import org.wfanet.measurement.edpaggregator.v1alpha.RawImpressionUploadFileServiceGrpc
+import org.wfanet.measurement.edpaggregator.v1alpha.RawImpressionUploadServiceGrpc
+import org.wfanet.measurement.edpaggregator.v1alpha.ReleaseRawImpressionUploadEvictionFenceRequest
 
 /** Admits only explicitly configured peer certificates, using the validated TLS session. */
 class ScrubPublicationPeerInterceptor(private val providersByLeafDigest: Map<String, Set<String>>) :
@@ -57,24 +69,63 @@ class ScrubPublicationPeerInterceptor(private val providersByLeafDigest: Map<Str
     )
   }
 
-  /** A worker leaf is a scrub-only identity, even though the TLS listener is shared. */
-  fun denyWorkerPeers(): ServerInterceptor =
+  /** Limits known worker identities on the ordinary public Metadata Storage services. */
+  fun restrictWorkerPeers(): ServerInterceptor =
     object : ServerInterceptor {
       override fun <ReqT : Any, RespT : Any> interceptCall(
         call: ServerCall<ReqT, RespT>,
         headers: Metadata,
         next: ServerCallHandler<ReqT, RespT>,
       ): ServerCall.Listener<ReqT> {
-        val digest = peerDigest(call)
-        if (digest != null && digest in providersByLeafDigest) {
-          call.close(
-            Status.PERMISSION_DENIED.withDescription("Scrub workers may use only the scrub relay"),
-            Metadata(),
-          )
+        val providers =
+          peerDigest(call)?.let(providersByLeafDigest::get) ?: return next.startCall(call, headers)
+        if (call.methodDescriptor.fullMethodName !in WORKER_METHODS) {
+          deny(call)
           return object : ServerCall.Listener<ReqT>() {}
         }
-        return next.startCall(call, headers)
+        val listener = next.startCall(call, headers)
+        return object :
+          ForwardingServerCallListener.SimpleForwardingServerCallListener<ReqT>(listener) {
+          private var rejected = false
+
+          override fun onMessage(message: ReqT) {
+            if (rejected) return
+            val provider = providerId(message)
+            if (provider == null || provider !in providers) {
+              rejected = true
+              deny(call)
+              return
+            }
+            super.onMessage(message)
+          }
+
+          override fun onHalfClose() {
+            if (!rejected) super.onHalfClose()
+          }
+        }
       }
+    }
+
+  private fun deny(call: ServerCall<*, *>) {
+    call.close(
+      Status.PERMISSION_DENIED.withDescription("Scrub worker is not authorized for this request"),
+      Metadata(),
+    )
+  }
+
+  private fun providerId(request: Any): String? =
+    when (request) {
+      is ListRawImpressionUploadsRequest -> DataProviderKey.fromName(request.parent)?.dataProviderId
+      is ListRawImpressionUploadFilesRequest ->
+        RawImpressionUploadKey.fromName(request.parent)?.dataProviderId
+      is ListImpressionMetadataRequest -> DataProviderKey.fromName(request.parent)?.dataProviderId
+      is AcquireRawImpressionUploadEvictionFenceRequest ->
+        DataProviderKey.fromName(request.parent)?.dataProviderId
+      is AdvanceRawImpressionUploadEvictionFenceRequest ->
+        DataProviderKey.fromName(request.parent)?.dataProviderId
+      is ReleaseRawImpressionUploadEvictionFenceRequest ->
+        DataProviderKey.fromName(request.parent)?.dataProviderId
+      else -> null
     }
 
   private fun peerDigest(call: ServerCall<*, *>): String? {
@@ -115,6 +166,17 @@ class ScrubPublicationPeerInterceptor(private val providersByLeafDigest: Map<Str
           .asRuntimeException()
       }
     }
+
+    private val WORKER_METHODS =
+      setOf(
+          ImpressionMetadataServiceGrpc.getListImpressionMetadataMethod(),
+          RawImpressionUploadServiceGrpc.getListRawImpressionUploadsMethod(),
+          RawImpressionUploadFileServiceGrpc.getListRawImpressionUploadFilesMethod(),
+          RawImpressionUploadServiceGrpc.getAcquireRawImpressionUploadEvictionFenceMethod(),
+          RawImpressionUploadServiceGrpc.getAdvanceRawImpressionUploadEvictionFenceMethod(),
+          RawImpressionUploadServiceGrpc.getReleaseRawImpressionUploadEvictionFenceMethod(),
+        )
+        .mapTo(mutableSetOf()) { it.fullMethodName }
 
     private val DATA_PROVIDERS = Context.key<Set<String>>("impression-scrub-data-provider-ids")
   }
