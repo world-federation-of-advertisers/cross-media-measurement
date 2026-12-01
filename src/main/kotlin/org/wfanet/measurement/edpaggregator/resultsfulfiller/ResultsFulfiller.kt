@@ -144,12 +144,20 @@ class ResultsFulfiller(
   private val metrics: ResultsFulfillerMetrics,
 ) {
 
+  private val selectedModelLine =
+    groupedRequisitions.selectedModelLine.takeIf(String::isNotEmpty)?.takeUnless { selected ->
+      // Legacy routing can persist the configured storage alias in selected_model_line.
+      // Only a recognized storage alias for a non-cutover group uses the visible Kingdom line.
+      !groupedRequisitions.requireModelLineFinalization &&
+        modelLineInfoMap[groupedRequisitions.modelLine]?.localAlias == selected
+    }
+
   init {
+    require(selectedModelLine == null || selectedModelLine in modelLineInfoMap) {
+      "Selected model line $selectedModelLine has no fulfillment configuration"
+    }
     if (groupedRequisitions.requireModelLineFinalization) {
-      val selectedModelLine =
-        checkNotNull(groupedRequisitions.selectedModelLine.takeIf(String::isNotEmpty)) {
-          "Missing selected model line for cutover fulfillment"
-        }
+      checkNotNull(selectedModelLine) { "Missing selected model line for cutover fulfillment" }
       val visibleModelInfo = modelLineInfoMap.getValue(groupedRequisitions.modelLine)
       val selectedModelInfo = modelLineInfoMap.getValue(selectedModelLine)
       require(selectedModelInfo.populationSpec == visibleModelInfo.populationSpec) {
@@ -363,12 +371,10 @@ class ResultsFulfiller(
       }
     val modelLineKey = groupedRequisitions.modelLine
     val modelInfo = modelLineInfoMap.getValue(modelLineKey)
-    val selectedModelLine = groupedRequisitions.selectedModelLine.takeIf(String::isNotEmpty)
     val modelLine = selectedModelLine ?: modelInfo.localAlias ?: modelLineKey
     val eventDescriptor = modelInfo.eventDescriptor
-    // Events are read from the selected model line when it is configured, so its version governs.
-    val versionModelLine: String =
-      selectedModelLine?.takeIf { it in modelLineInfoMap } ?: modelLineKey
+    // A selected model line controls both impression lookup and version resolution.
+    val versionModelLine = selectedModelLine ?: modelLineKey
     val eventTemplateVersion: Int =
       resolveEventTemplateVersion(
         versionModelLine,

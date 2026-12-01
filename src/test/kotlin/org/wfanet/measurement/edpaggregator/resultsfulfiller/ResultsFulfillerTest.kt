@@ -714,6 +714,27 @@ class ResultsFulfillerTest {
   }
 
   @Test
+  fun `selected model line without configuration is rejected without finalization`() {
+    val exception =
+      assertFailsWith<IllegalArgumentException> {
+        createRetryTestFulfiller(
+          groupedRequisitions =
+            groupedRequisitions {
+              groupId = "missing-selected-config"
+              modelLine = "visible"
+              selectedModelLine = "selected"
+              requireModelLineFinalization = false
+            },
+          modelLineInfoMap = mapOf("visible" to MODEL_LINE_INFO),
+        )
+      }
+
+    assertThat(exception)
+      .hasMessageThat()
+      .contains("Selected model line selected has no fulfillment configuration")
+  }
+
+  @Test
   fun `selected model line with matching processing artifacts is accepted`() {
     createRetryTestFulfiller(
       groupedRequisitions =
@@ -1426,17 +1447,34 @@ class ResultsFulfillerTest {
   }
 
   @Test
-  fun `runWork uses mapped model line when provided`() = runBlocking {
-    assertMappedModelLineFulfillment(embeddedAlias = false)
+  fun `runWork uses a storage alias when no model line was selected`() = runBlocking {
+    assertStorageAliasFulfillment(embeddedAlias = false)
   }
 
   @Test
-  fun `runWork fulfills a persisted legacy alias with visible model info only`() = runBlocking {
-    assertMappedModelLineFulfillment(embeddedAlias = true)
-  }
+  fun `runWork resolves a persisted configured storage alias through the visible Kingdom line`() =
+    runBlocking {
+      assertStorageAliasFulfillment(embeddedAlias = true)
+    }
 
-  private suspend fun assertMappedModelLineFulfillment(embeddedAlias: Boolean) {
+  @Test
+  fun `runWork still uses the visible Kingdom line when the storage alias is separately configured`() =
+    runBlocking {
+      assertStorageAliasFulfillment(embeddedAlias = true, aliasConfigured = true)
+    }
+
+  private suspend fun assertStorageAliasFulfillment(
+    embeddedAlias: Boolean,
+    aliasConfigured: Boolean = false,
+  ) {
     val mappedModelLine = "mapped-model-line"
+    whenever(modelLinesServiceMock.getModelLine(any())).thenAnswer { invocation ->
+      val requestedLine = invocation.getArgument<GetModelLineRequest>(0).name
+      modelLine {
+        name = requestedLine
+        eventTemplateVersion = if (requestedLine == mappedModelLine) 2 else 1
+      }
+    }
     val impressionsTmpPath = Files.createTempDirectory(null).toFile()
     val metadataTmpPath = Files.createTempDirectory(null).toFile()
     val requisitionsTmpPath = Files.createTempDirectory(null).toFile()
@@ -1516,7 +1554,9 @@ class ResultsFulfillerTest {
     // Load grouped requisitions from storage
     val groupedRequisitions =
       loadGroupedRequisitions(requisitionsTmpPath).copy {
-        if (embeddedAlias) selectedModelLine = mappedModelLine
+        if (embeddedAlias) {
+          selectedModelLine = mappedModelLine
+        }
       }
 
     val resultsFulfiller =
@@ -1525,11 +1565,17 @@ class ResultsFulfillerTest {
         privateEncryptionKey = PRIVATE_ENCRYPTION_KEY,
         requisitionMetadataStub = requisitionMetadataStub,
         requisitionsStub = requisitionsStub,
+        modelLinesStub = modelLinesStub,
         requisitionsThrottler = FakeThrottler(),
         kingdomThrottler = FakeThrottler(),
         groupedRequisitions = groupedRequisitions,
         modelLineInfoMap =
-          mapOf("some-model-line" to MODEL_LINE_INFO.copy(localAlias = mappedModelLine)),
+          buildMap {
+            put("some-model-line", MODEL_LINE_INFO.copy(localAlias = mappedModelLine))
+            if (aliasConfigured) {
+              put(mappedModelLine, MODEL_LINE_INFO)
+            }
+          },
         pipelineConfiguration = DEFAULT_PIPELINE_CONFIGURATION,
         impressionDataSourceProvider = impressionsMetadataService,
         impressionsStorageConfig = StorageConfig(rootDirectory = impressionsTmpPath),
@@ -1540,6 +1586,12 @@ class ResultsFulfillerTest {
       )
 
     resultsFulfiller.fulfillRequisitions()
+    verifyBlocking(modelLinesServiceMock) {
+      getModelLine(getModelLineRequest { name = "some-model-line" })
+    }
+    verifyBlocking(modelLinesServiceMock, never()) {
+      getModelLine(getModelLineRequest { name = mappedModelLine })
+    }
 
     val request: ListImpressionMetadataRequest =
       verifyAndCapture(
