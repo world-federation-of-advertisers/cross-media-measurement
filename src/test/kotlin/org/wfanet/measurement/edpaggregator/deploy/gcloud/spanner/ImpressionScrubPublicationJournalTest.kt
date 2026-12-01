@@ -40,13 +40,14 @@ import org.wfanet.measurement.edpaggregator.impressionscrub.GrpcImpressionScrubP
 import org.wfanet.measurement.edpaggregator.impressionscrub.ImpressionScrubRequest
 import org.wfanet.measurement.edpaggregator.impressionscrub.ImpressionScrubScope
 import org.wfanet.measurement.edpaggregator.impressionscrub.ScrubObjectVersion
+import org.wfanet.measurement.edpaggregator.service.v1alpha.Services
 import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionScrubParams.InputFormat
+import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionScrubPublicationServiceGrpcKt.ImpressionScrubPublicationServiceCoroutineStub
+import org.wfanet.measurement.edpaggregator.v1alpha.RawImpressionUploadServiceGrpcKt.RawImpressionUploadServiceCoroutineStub
 import org.wfanet.measurement.gcloud.spanner.insertMutation
 import org.wfanet.measurement.gcloud.spanner.testing.SpannerEmulatorDatabaseRule
 import org.wfanet.measurement.gcloud.spanner.testing.SpannerEmulatorRule
 import org.wfanet.measurement.internal.edpaggregator.ImpressionMetadataState
-import org.wfanet.measurement.internal.edpaggregator.ImpressionScrubPublicationServiceGrpcKt.ImpressionScrubPublicationServiceCoroutineStub
-import org.wfanet.measurement.internal.edpaggregator.RawImpressionUploadServiceGrpcKt.RawImpressionUploadServiceCoroutineStub
 import org.wfanet.measurement.internal.edpaggregator.RawImpressionUploadState
 import org.wfanet.measurement.internal.edpaggregator.VidLabelingEvictionFenceState
 import org.wfanet.measurement.internal.edpaggregator.releaseRawImpressionUploadEvictionFenceRequest
@@ -75,10 +76,22 @@ class ImpressionScrubPublicationJournalTest {
     )
     val channel =
       grpcCleanup.register(InProcessChannelBuilder.forName(serverName).directExecutor().build())
+    val publicServerName = InProcessServerBuilder.generateName()
+    grpcCleanup.register(
+      InProcessServerBuilder.forName(publicServerName)
+        .directExecutor()
+        .addService(Services.build(channel).rawImpressionUpload)
+        .build()
+        .start()
+    )
+    val publicChannel =
+      grpcCleanup.register(
+        InProcessChannelBuilder.forName(publicServerName).directExecutor().build()
+      )
     val store =
       GrpcImpressionScrubPublicationStore(
-        ImpressionScrubPublicationServiceCoroutineStub(channel),
-        RawImpressionUploadServiceCoroutineStub(channel),
+        ImpressionScrubPublicationServiceCoroutineStub(publicChannel),
+        RawImpressionUploadServiceCoroutineStub(publicChannel),
       ) {
         object : GrpcImpressionScrubPublicationStore.Inventory {
           override val eventIdColumns = setOf("event_id")
