@@ -145,11 +145,8 @@ jobs:
         worker_cert="$RUNNER_TEMP/edpa-scrub-metadata.pem"
         gcloud secrets versions access latest --secret=edpa-scrub-metadata-tls-pem \
           --project="$GCLOUD_PROJECT" --out-file="$worker_cert"
-        {
-          cat "$config/trusted_certs.pem"
-          printf '\n'
-          cat "$worker_cert"
-        } > "$config/scrub-system-trusted-certs.pem"
+        # Keep PEM blocks adjacent for Conscrypt's certificate collection parser.
+        awk 'NF' "$config/trusted_certs.pem" "$worker_cert" > "$config/scrub-system-trusted-certs.pem"
         provider=edpa-scrub-cloud-fixture
         fingerprint() {
           openssl x509 -in "$1" -outform DER | sha256sum | cut -d ' ' -f 1
