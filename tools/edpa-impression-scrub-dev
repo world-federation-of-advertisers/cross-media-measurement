@@ -68,10 +68,11 @@ cert-collection-file=$scratch/secure-computation.pem
 metadata-cert-collection-file=$scratch/edpa.pem
 EOF
     export IMPRESSION_SCRUB_CLOUD_FIXTURE="$scratch/fixture.properties"
+    # The fixture and Application Default Credentials are files on this runner.
     bazel test //src/test/kotlin/org/wfanet/measurement/edpaggregator/impressionscrub:ImpressionScrubCloudTest \
       --test_env="LD_LIBRARY_PATH=$(bazel info output_base)/external/cloud-spanner-emulator-bin+" \
       --test_env=IMPRESSION_SCRUB_CLOUD_FIXTURE --test_env=GOOGLE_APPLICATION_CREDENTIALS \
-      --test_env=GOOGLE_CLOUD_PROJECT --nocache_test_results --test_output=streamed
+      --test_env=GOOGLE_CLOUD_PROJECT --strategy=TestRunner=local --nocache_test_results --test_output=streamed
     ;;
   *)
     echo "Usage: $0 bootstrap-tls|test" >&2
