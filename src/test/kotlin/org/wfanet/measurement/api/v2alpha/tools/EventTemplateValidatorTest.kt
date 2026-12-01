@@ -147,6 +147,33 @@ class EventTemplateValidatorTest {
   }
 
   @Test
+  fun `exits with error when event annotation is empty`() {
+    val args =
+      arrayOf(
+        "--descriptor-set=$BAD_TEMPLATES_DESCRIPTOR_SET_RUNTIME_PATH",
+        "--event-proto=$TEST_TEMPLATES_PACKAGE.EmptyEventAnnotationEvent",
+      )
+
+    val capturedOutput: CommandLineTesting.CapturedOutput = callCli(args)
+
+    assertThat(capturedOutput).status().isNotEqualTo(0)
+    assertThat(capturedOutput).out().contains("current_version")
+  }
+
+  @Test
+  fun `runs successfully when event annotation is absent`() {
+    val args =
+      arrayOf(
+        "--descriptor-set=$BAD_TEMPLATES_DESCRIPTOR_SET_RUNTIME_PATH",
+        "--event-proto=$TEST_TEMPLATES_PACKAGE.NoEventAnnotationEvent",
+      )
+
+    val capturedOutput: CommandLineTesting.CapturedOutput = callCli(args)
+
+    assertThat(capturedOutput).status().isEqualTo(0)
+  }
+
+  @Test
   fun `exits with error when version_added is greater than current_version`() {
     val args =
       arrayOf(

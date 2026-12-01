@@ -140,6 +140,17 @@ message UnsupportedReportingFeatureEvent {
   UnsupportedReportingFeature unsupported_reporting_feature = 1;
 }
 
+message EmptyEventAnnotationEvent {
+  option (.wfa.measurement.api.v2alpha.event) = {
+  };
+
+  Dummy dummy = 1;
+}
+
+message NoEventAnnotationEvent {
+  Dummy dummy = 1;
+}
+
 message VersionAddedAfterCurrentVersionEvent {
   option (.wfa.measurement.api.v2alpha.event) = {
     current_version: 2

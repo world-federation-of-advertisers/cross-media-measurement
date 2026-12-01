@@ -75,11 +75,17 @@ class EventTemplateValidator : Runnable {
     val eventDescriptor: Descriptors.Descriptor =
       typeRegistry.find(eventProto) ?: throw ValidationException("Type not found: $eventProto")
 
-    // Field versions are relative to the event's current version, so they can only be checked
-    // when the event message declares one.
+    // Field versions can only be checked when the event annotation is present.
     val currentVersion: Int? =
       if (eventDescriptor.options.hasExtension(EventAnnotationsProto.event)) {
-        eventDescriptor.options.getExtension(EventAnnotationsProto.event).currentVersion
+        val version =
+          eventDescriptor.options.getExtension(EventAnnotationsProto.event).currentVersion
+        if (version <= 0) {
+          throw ValidationException(
+            "${eventDescriptor.fullName} current_version must be positive, found $version"
+          )
+        }
+        version
       } else {
         null
       }
