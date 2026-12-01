@@ -422,7 +422,7 @@ jobs:
       run: |
         printf 'build --remote_header=x-buildbuddy-api-key=%s\n' "$BUILDBUDDY_API_KEY" > auth.bazelrc
         printf 'common --config=ci\n' > ~/.bazelrc
-    - name: Seed the fixture and submit both scrub requests
+    - name: Seed the fixture and verify the archive options
       run: tools/edpa-impression-scrub-dev test
 
   update-aggregator-duchy:

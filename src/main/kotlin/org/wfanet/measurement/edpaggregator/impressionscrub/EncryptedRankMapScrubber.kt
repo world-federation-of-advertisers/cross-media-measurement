@@ -34,11 +34,12 @@ class EncryptedRankMapScrubber(private val kmsClient: KmsClient) {
   suspend fun stage(
     inputStorage: ConditionalOperationStorageClient,
     inputKey: String,
-    oldChecksum: ByteString,
+    oldChecksum: ByteString?,
     stagingStorage: ConditionalOperationStorageClient,
     stagingKey: String,
     encryptedDek: EncryptedDek,
     fingerprints: Set<EventIdDigest>,
+    outputKey: String = inputKey,
   ): ByteString? {
     if (fingerprints.isEmpty()) return null
     val source = RankIndexStore(inputStorage, kmsClient)
@@ -49,7 +50,7 @@ class EncryptedRankMapScrubber(private val kmsClient: KmsClient) {
 
     val output =
       EncryptedStorage.buildEncryptedMesosStorageClient(
-        StagingWriter(stagingStorage, stagingKey, inputKey),
+        StagingWriter(stagingStorage, stagingKey, outputKey),
         kmsClient,
         encryptedDek.kekUri,
         encryptedDek,
@@ -57,7 +58,7 @@ class EncryptedRankMapScrubber(private val kmsClient: KmsClient) {
     val expected = MessageDigest.getInstance("SHA-256")
     val staged =
       output.writeBlob(
-        inputKey,
+        outputKey,
         input().map { record ->
           record.without(fingerprints).toByteString().also {
             expected.update(it.asReadOnlyByteBuffer())

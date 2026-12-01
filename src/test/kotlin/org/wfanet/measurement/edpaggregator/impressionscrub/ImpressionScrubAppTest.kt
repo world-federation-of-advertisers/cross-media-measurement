@@ -15,6 +15,7 @@
 package org.wfanet.measurement.edpaggregator.impressionscrub
 
 import com.google.common.truth.Truth.assertThat
+import com.google.protobuf.Any
 import com.google.protobuf.ByteString
 import com.google.protobuf.Message
 import com.google.protobuf.Parser
@@ -32,33 +33,64 @@ import org.junit.Test
 import org.wfanet.measurement.edpaggregator.rawimpressions.EventIdDigest
 import org.wfanet.measurement.edpaggregator.v1alpha.EncryptedDek
 import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionScrubParams.InputFormat
+import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionScrubRequestParams
+import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionScrubRequestParams.ArchivedFilesAction
 import org.wfanet.measurement.edpaggregator.v1alpha.impressionScrubParams
 import org.wfanet.measurement.queue.QueueSubscriber
+import org.wfanet.measurement.securecomputation.controlplane.v1alpha.WorkItem
 import org.wfanet.measurement.securecomputation.controlplane.v1alpha.WorkItemAttemptsGrpcKt.WorkItemAttemptsCoroutineStub
 import org.wfanet.measurement.securecomputation.controlplane.v1alpha.WorkItemsGrpcKt.WorkItemsCoroutineStub
 
 class ImpressionScrubAppTest {
   @Test
-  fun `bucket work reads the staged generation and only stages Parquet`() = runBlocking {
-    val fake = FakeStorage()
-    fake.csv = "reference_bucket\r\n001\r\n\"a,b\"\r\n001\r\n"
-    app(fake).runWork(request("bucket", InputFormat.PLAINTEXT).workItemParams)
+  fun `bucket work reads the staged generation and clears raw archives without opening rank maps`() =
+    runBlocking {
+      val fake = FakeStorage()
+      fake.csv = "reference_bucket\r\n001\r\n\"a,b\"\r\n001\r\n"
+      app(fake)
+        .runWork(
+          request(
+              "bucket",
+              InputFormat.PLAINTEXT,
+              archive = ArchivedFilesAction.PURGE_ARCHIVED_FILES,
+            )
+            .workItemParams
+        )
 
-    assertThat(fake.reads.single().idFile).isEqualTo(idFile)
-    assertThat(fake.reads.single().inputFormat).isEqualTo(InputFormat.PLAINTEXT)
-    assertThat(fake.parquet.single()).containsExactly("001", "a,b")
-    assertThat(fake.catalogOperations).containsExactly("open", "list", "publish", "purge").inOrder()
-  }
+      assertThat(fake.reads.single().idFile).isEqualTo(idFile)
+      assertThat(fake.reads.single().inputFormat).isEqualTo(InputFormat.PLAINTEXT)
+      val expected = setOf("001", "a,b")
+      assertThat(fake.parquet).containsExactly(expected, expected)
+      assertThat(fake.catalogOperations)
+        .containsExactly("open", "list", "publish", "raw-clear-archives")
+        .inOrder()
+    }
 
   @Test
   fun `opt-in finds historical fingerprints and finishes rank cleanup before raw publication`() =
     runBlocking {
       val fake = FakeStorage()
       fake.csv = "reference_bucket\n001\n"
-      app(fake).runWork(request("bucket", InputFormat.EDP_KMS, purgeRanks = true).workItemParams)
+      app(fake)
+        .runWork(
+          request(
+              "bucket",
+              InputFormat.EDP_KMS,
+              purgeRanks = true,
+              archive = ArchivedFilesAction.DELETE_ARCHIVED_FILES,
+            )
+            .workItemParams
+        )
 
       assertThat(fake.reads.single().scope)
-        .isEqualTo(ImpressionScrubScope.ReferenceBuckets(PROVIDER, "bucket", purgeRankMaps = true))
+        .isEqualTo(
+          ImpressionScrubScope.ReferenceBuckets(
+            PROVIDER,
+            "bucket",
+            true,
+            ArchivedFilesAction.DELETE_ARCHIVED_FILES,
+          )
+        )
       assertThat(fake.reads.single().inputFormat).isEqualTo(InputFormat.EDP_KMS)
       assertThat(fake.catalogOperations)
         .containsExactly(
@@ -82,7 +114,15 @@ class ImpressionScrubAppTest {
     assertThrows(IllegalStateException::class.java) {
       runBlocking {
         app(fake)
-          .runWork(request("bucket", InputFormat.PLAINTEXT, purgeRanks = true).workItemParams)
+          .runWork(
+            request(
+                "bucket",
+                InputFormat.PLAINTEXT,
+                purgeRanks = true,
+                archive = ArchivedFilesAction.DELETE_ARCHIVED_FILES,
+              )
+              .workItemParams
+          )
       }
     }
     assertThat(fake.catalogOperations)
@@ -96,7 +136,15 @@ class ImpressionScrubAppTest {
     val fake = FakeStorage()
     fake.csv = "reference_bucket\n001\n"
     fake.replacement = null
-    app(fake).runWork(request("bucket", InputFormat.PLAINTEXT).workItemParams)
+    app(fake)
+      .runWork(
+        request(
+            "bucket",
+            InputFormat.PLAINTEXT,
+            archive = ArchivedFilesAction.DELETE_ARCHIVED_FILES,
+          )
+          .workItemParams
+      )
 
     assertThat(fake.catalogOperations).containsExactly("open", "list", "purge").inOrder()
   }
@@ -129,9 +177,19 @@ class ImpressionScrubAppTest {
     fake.recoverable = 1L
     val error =
       assertThrows(IllegalStateException::class.java) {
-        runBlocking { app(fake).runWork(request("bucket", InputFormat.PLAINTEXT).workItemParams) }
+        runBlocking {
+          app(fake)
+            .runWork(
+              request(
+                  "bucket",
+                  InputFormat.PLAINTEXT,
+                  archive = ArchivedFilesAction.DELETE_ARCHIVED_FILES,
+                )
+                .workItemParams
+            )
+        }
       }
-    assertThat(error).hasMessageThat().contains("Purge pending")
+    assertThat(error).hasMessageThat().contains("Deletion pending")
     assertThat(fake.catalogOperations).containsExactly("open", "list", "publish", "purge").inOrder()
   }
 
@@ -141,9 +199,79 @@ class ImpressionScrubAppTest {
     fake.csv = "reference_bucket\n001\n"
     fake.failPublish = true
     assertThrows(IllegalStateException::class.java) {
-      runBlocking { app(fake).runWork(request("bucket", InputFormat.PLAINTEXT).workItemParams) }
+      runBlocking {
+        app(fake)
+          .runWork(
+            request(
+                "bucket",
+                InputFormat.PLAINTEXT,
+                archive = ArchivedFilesAction.DELETE_ARCHIVED_FILES,
+              )
+              .workItemParams
+          )
+      }
     }
     assertThat(fake.catalogOperations).containsExactly("open", "list", "publish").inOrder()
+  }
+
+  @Test
+  fun `archive purge clears identifiers from both retained data types without deleting whole archives`() =
+    runBlocking {
+      val fake = FakeStorage().apply { csv = "reference_bucket\n001\n" }
+      app(fake)
+        .runWork(
+          request(
+              "bucket",
+              InputFormat.PLAINTEXT,
+              purgeRanks = true,
+              archive = ArchivedFilesAction.PURGE_ARCHIVED_FILES,
+            )
+            .workItemParams
+        )
+      assertThat(fake.catalogOperations)
+        .containsExactly(
+          "open",
+          "fingerprint",
+          "rank-list",
+          "rank-publish",
+          "rank-clear-archives",
+          "list",
+          "publish",
+          "raw-clear-archives",
+        )
+        .inOrder()
+    }
+
+  @Test
+  fun `unknown archive action fails before creating work`() {
+    assertThrows(IllegalArgumentException::class.java) {
+      request(
+        "bucket",
+        InputFormat.PLAINTEXT,
+        archive = ArchivedFilesAction.ARCHIVED_FILES_ACTION_UNSPECIFIED,
+      )
+    }
+  }
+
+  @Test
+  fun `legacy work items cannot delete archives without an explicit choice`() {
+    val current =
+      request("bucket", InputFormat.PLAINTEXT)
+        .workItemParams
+        .unpack(WorkItem.WorkItemParams::class.java)
+    val legacy =
+      current
+        .toBuilder()
+        .setAppParams(
+          Any.pack(current.appParams.unpack(ImpressionScrubRequestParams::class.java).target)
+        )
+        .build()
+    val fake = FakeStorage()
+    assertThrows(IllegalArgumentException::class.java) {
+      runBlocking { app(fake).runWork(Any.pack(legacy)) }
+    }
+    assertThat(fake.reads).isEmpty()
+    assertThat(fake.catalogOperations).isEmpty()
   }
 
   private class FakeStorage :
@@ -183,6 +311,32 @@ class ImpressionScrubAppTest {
       return recoverable
     }
 
+    override suspend fun clearArchivedRawFiles(
+      stage: suspend (ScrubObjectVersion) -> ScrubObjectVersion?
+    ): Long {
+      catalogOperations += "raw-clear-archives"
+      checkNotNull(stage(source.copy(generation = 8)))
+      return recoverable
+    }
+
+    override suspend fun clearArchivedRankMaps(
+      stage: suspend (ScrubRankMap, String) -> StagedRankMap?
+    ): Long {
+      catalogOperations += "rank-clear-archives"
+      checkNotNull(stage(rank, "gs://test/archive/rank"))
+      return rankRecoverable
+    }
+
+    override suspend fun stageArchivedRankMap(
+      original: ScrubRankMap,
+      destinationUri: String,
+      scope: ImpressionScrubScope.ReferenceBuckets,
+      fingerprints: Set<EventIdDigest>,
+    ): StagedRankMap {
+      assertThat(destinationUri).isEqualTo("gs://test/archive/rank")
+      return stageRankMap(original, scope, fingerprints)
+    }
+
     override suspend fun readIdFile(request: ImpressionScrubRequest): ByteArray {
       reads += request
       return csv.toByteArray()
@@ -193,7 +347,7 @@ class ImpressionScrubAppTest {
       scope: ImpressionScrubScope.ReferenceBuckets,
       buckets: Set<String>,
     ): ScrubObjectVersion? {
-      assertThat(original).isEqualTo(source)
+      assertThat(original).isAnyOf(source, source.copy(generation = 8))
       assertThat(scope.column).isEqualTo("bucket")
       parquet += buckets
       return replacement
@@ -277,7 +431,12 @@ class ImpressionScrubAppTest {
         ): ClientCall<ReqT, RespT> = error("Tests submit work directly")
       }
 
-    private fun request(column: String, format: InputFormat, purgeRanks: Boolean = false) =
+    private fun request(
+      column: String,
+      format: InputFormat,
+      purgeRanks: Boolean = false,
+      archive: ArchivedFilesAction = ArchivedFilesAction.DELETE_ARCHIVED_FILES,
+    ) =
       ImpressionScrubWorkItems.createRequest(
           "test-work",
           impressionScrubParams {
@@ -288,6 +447,7 @@ class ImpressionScrubAppTest {
           },
           idFile,
           Timestamp.newBuilder().setSeconds(1).build(),
+          archive,
         )
         .workItem
 

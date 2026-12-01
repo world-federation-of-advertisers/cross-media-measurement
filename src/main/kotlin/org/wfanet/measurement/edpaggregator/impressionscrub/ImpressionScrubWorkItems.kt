@@ -18,6 +18,9 @@ import com.google.protobuf.Any
 import com.google.protobuf.Timestamp
 import org.wfanet.measurement.api.v2alpha.DataProviderKey
 import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionScrubParams
+import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionScrubRequestParams
+import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionScrubRequestParams.ArchivedFilesAction
+import org.wfanet.measurement.edpaggregator.v1alpha.impressionScrubRequestParams
 import org.wfanet.measurement.securecomputation.controlplane.v1alpha.CreateWorkItemRequest
 import org.wfanet.measurement.securecomputation.controlplane.v1alpha.WorkItem
 import org.wfanet.measurement.securecomputation.controlplane.v1alpha.WorkItemKt.WorkItemParamsKt.dataPathParams
@@ -43,14 +46,9 @@ sealed interface ImpressionScrubScope {
   data class ReferenceBuckets(
     override val dataProvider: String,
     val column: String,
-    val purgeRankMaps: Boolean = false,
-  ) : ImpressionScrubScope {
-    // Preserve the operation ID of previously submitted raw-only work.
-    override fun toString(): String =
-      if (purgeRankMaps)
-        "ReferenceBuckets(dataProvider=$dataProvider, column=$column, purgeRankMaps=true)"
-      else "ReferenceBuckets(dataProvider=$dataProvider, column=$column)"
-  }
+    val purgeRankMaps: Boolean,
+    val archiveAction: ArchivedFilesAction,
+  ) : ImpressionScrubScope
 }
 
 data class ImpressionScrubRequest(
@@ -67,11 +65,18 @@ object ImpressionScrubWorkItems {
     params: ImpressionScrubParams,
     idFile: ScrubObjectVersion,
     createTime: Timestamp,
+    archiveAction: ArchivedFilesAction,
   ): CreateWorkItemRequest {
     val payload =
       Any.pack(
         workItemParams {
-          appParams = Any.pack(params)
+          appParams =
+            Any.pack(
+              impressionScrubRequestParams {
+                target = params
+                archivedFilesAction = archiveAction
+              }
+            )
           dataPathParams = dataPathParams {
             dataPath = idFile.uri
             generation = idFile.generation
@@ -92,7 +97,18 @@ object ImpressionScrubWorkItems {
 
   fun parse(payload: Any): ImpressionScrubRequest {
     val wrapper = payload.unpack(WorkItem.WorkItemParams::class.java)
-    val params = wrapper.appParams.unpack(ImpressionScrubParams::class.java)
+    require(wrapper.appParams.`is`(ImpressionScrubRequestParams::class.java)) {
+      "An archived files action is required"
+    }
+    val options = wrapper.appParams.unpack(ImpressionScrubRequestParams::class.java)
+    val params = options.target
+    val archiveAction = options.archivedFilesAction
+    require(
+      archiveAction != ArchivedFilesAction.ARCHIVED_FILES_ACTION_UNSPECIFIED &&
+        archiveAction != ArchivedFilesAction.UNRECOGNIZED
+    ) {
+      "An archived files action is required"
+    }
     require(DataProviderKey.fromName(params.dataProvider) != null) { "A DataProvider is required" }
     require(
       params.inputFormat == ImpressionScrubParams.InputFormat.PLAINTEXT ||
@@ -106,6 +122,7 @@ object ImpressionScrubWorkItems {
         params.dataProvider,
         params.referenceBucketColumn,
         params.purgeRankMaps,
+        archiveAction,
       )
     val file = wrapper.dataPathParams
     require(wrapper.hasDataPathParams() && file.hasCreateTime()) { "A staged ID file is required" }

@@ -59,6 +59,9 @@ class GrpcImpressionScrubPublicationStore(
 
     suspend fun retiredRankMaps(): List<String> = error("Rank-map purge is not configured")
 
+    suspend fun archivedRankMaps(): List<ImpressionScrubPublicationStore.RankArchiveFamily> =
+      error("Rank-map archive rewriting is not configured")
+
     suspend fun retiredOnlyFiles(): List<ImpressionScrubPublicationStore.RetiredOnlyFile>
 
     suspend fun exactSizeBytes(published: ScrubObjectVersion): Long
@@ -208,6 +211,10 @@ class GrpcImpressionScrubPublicationStore(
 
     override fun retiredRankMaps() = flow { for (uri in inventory.retiredRankMaps()) emit(uri) }
 
+    override fun archivedRankMaps() = flow {
+      for (family in inventory.archivedRankMaps()) emit(family)
+    }
+
     override fun pendingPublications() = flow {
       val response =
         publications
@@ -247,7 +254,7 @@ class GrpcImpressionScrubPublicationStore(
               .setRawImpressionUploadResourceId(target.uploadId)
               .setRankIndexBlobResourceId(target.resourceId)
               .setCatalogUri(target.catalogUri)
-              .setOldChecksum(target.map.checksum)
+              .setOldChecksum(checkNotNull(target.map.checksum))
               .setNewChecksum(checkNotNull(publication.rankChecksum))
           )
       }

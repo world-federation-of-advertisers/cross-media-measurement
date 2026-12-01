@@ -63,6 +63,7 @@ import org.wfanet.measurement.edpaggregator.EncryptedStorage
 import org.wfanet.measurement.edpaggregator.rawimpressions.EventIdDigest
 import org.wfanet.measurement.edpaggregator.rawimpressions.RankIndexStore
 import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionScrubParams
+import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionScrubRequestParams.ArchivedFilesAction
 import org.wfanet.measurement.edpaggregator.v1alpha.impressionScrubParams
 import org.wfanet.measurement.edpaggregator.v1alpha.labeledImpression
 import org.wfanet.measurement.edpaggregator.v1alpha.rankIndexMap
@@ -116,13 +117,25 @@ class InProcessImpressionScrubTest {
 
   @Test
   fun `only encrypted opt-in request removes ranks across maps and leaves labeled impressions intact`() =
-    runBlocking {
+    runBlocking<Unit> {
       val rawVersion = ScrubObjectVersion("gs://fixtures/raw/part.parquet", 5)
       val targetVersion = ScrubObjectVersion("gs://fixtures/labeled/target", 7)
       val raw = Path(temp.root.toPath().resolve("raw.parquet").toUri())
       val replacement = Path(temp.root.toPath().resolve("scrubbed.parquet").toUri())
-      val rawScope = ImpressionScrubScope.ReferenceBuckets(PROVIDER, "bucket")
-      val rankScope = rawScope.copy(purgeRankMaps = true)
+      val rawScope =
+        ImpressionScrubScope.ReferenceBuckets(
+          PROVIDER,
+          "bucket",
+          false,
+          ArchivedFilesAction.PURGE_ARCHIVED_FILES,
+        )
+      val rankScope =
+        ImpressionScrubScope.ReferenceBuckets(
+          PROVIDER,
+          "bucket",
+          true,
+          ArchivedFilesAction.DELETE_ARCHIVED_FILES,
+        )
       val originals =
         listOf(
           labeledImpression {
@@ -268,6 +281,7 @@ class InProcessImpressionScrubTest {
             inputFormat = ImpressionScrubParams.InputFormat.PLAINTEXT
             referenceBucketColumn = rawScope.column
           },
+          ArchivedFilesAction.PURGE_ARCHIVED_FILES,
         )
         assertThat(catalog.active).isEqualTo(rawVersion)
         assertThat(catalog.ranks.values).containsExactlyElementsIn(seededRanks)
@@ -286,6 +300,7 @@ class InProcessImpressionScrubTest {
             referenceBucketColumn = rankScope.column
             purgeRankMaps = true
           },
+          ArchivedFilesAction.DELETE_ARCHIVED_FILES,
         )
         assertThat(catalog.active).isEqualTo(rawVersion.copy(generation = 15))
         ParquetReader.builder(GroupReadSupport(), replacement).withConf(conf).build().use {
@@ -310,7 +325,8 @@ class InProcessImpressionScrubTest {
         }
         assertThat(checkNotNull(recordIo.getBlob(targetVersion.localRecordKey())).read().toList())
           .isEqualTo(recordBytes)
-        assertThat(catalog.purgedScopes).containsExactly(rawScope, rankScope).inOrder()
+        assertThat(catalog.rewrittenArchiveScopes).containsExactly(rawScope)
+        assertThat(catalog.deletedArchiveScopes).containsExactly(rankScope)
       } finally {
         worker.cancelAndJoin()
         publisher.cancelAndJoin()
@@ -338,6 +354,7 @@ class InProcessImpressionScrubTest {
     key: String,
     generation: Long,
     params: ImpressionScrubParams,
+    archiveAction: ArchivedFilesAction,
   ) {
     val request =
       ImpressionScrubWorkItems.createRequest(
@@ -345,6 +362,7 @@ class InProcessImpressionScrubTest {
         params,
         ScrubObjectVersion("gs://fixtures/submissions/edp/" + key, generation),
         Instant.now().toProtoTime(),
+        archiveAction,
       )
     val submitted =
       workItems.ensureWorkItem(
@@ -366,7 +384,8 @@ class InProcessImpressionScrubTest {
   ) : ImpressionScrubCatalog {
     var active = initial
     val ranks = initialRanks.associateBy { it.version.uri }.toMutableMap()
-    val purgedScopes = mutableListOf<ImpressionScrubScope>()
+    val rewrittenArchiveScopes = mutableListOf<ImpressionScrubScope>()
+    val deletedArchiveScopes = mutableListOf<ImpressionScrubScope>()
 
     override suspend fun withScope(
       request: ImpressionScrubRequest,
@@ -396,8 +415,15 @@ class InProcessImpressionScrubTest {
             active = replacement
           }
 
+          override suspend fun clearArchivedRawFiles(
+            stage: suspend (ScrubObjectVersion) -> ScrubObjectVersion?
+          ): Long {
+            rewrittenArchiveScopes += request.scope
+            return 0L
+          }
+
           override suspend fun purgeRetiredVersions(): Long {
-            purgedScopes += request.scope
+            deletedArchiveScopes += request.scope
             return 0L
           }
         }

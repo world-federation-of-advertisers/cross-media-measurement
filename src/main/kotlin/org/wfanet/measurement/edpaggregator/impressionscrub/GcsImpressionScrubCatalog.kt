@@ -15,7 +15,11 @@
 package org.wfanet.measurement.edpaggregator.impressionscrub
 
 import com.google.protobuf.ByteString
+import java.security.MessageDigest
+import java.util.Base64
 import kotlinx.coroutines.flow.Flow
+import org.wfanet.measurement.edpaggregator.v1alpha.EncryptedDek
+import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionScrubRequestParams.ArchivedFilesAction.PURGE_ARCHIVED_FILES
 
 /**
  * The EDPA metadata portion of impression scrub publication.
@@ -41,6 +45,8 @@ interface ImpressionScrubPublicationStore {
 
   data class RetiredOnlyFile(val uri: String, val separatelyPinnedGenerations: Set<Long>)
 
+  data class RankArchiveFamily(val uri: String, val active: Long?, val encryptedDek: EncryptedDek)
+
   interface Scope {
     val eventIdColumns: Set<String>
 
@@ -53,6 +59,8 @@ interface ImpressionScrubPublicationStore {
     fun retainedRankMaps(): Flow<ScrubObjectVersion> = error("Rank-map purge is not configured")
 
     fun retiredRankMaps(): Flow<String> = error("Rank-map purge is not configured")
+
+    fun archivedRankMaps(): Flow<RankArchiveFamily> = error("Rank-map purge is not configured")
 
     /** Prepared publications in this scope that are not committed to the authoritative catalog. */
     fun pendingPublications(): Flow<Publication>
@@ -78,11 +86,16 @@ interface ImpressionScrubPublicationStore {
 class GcsImpressionScrubCatalog(
   private val metadata: ImpressionScrubPublicationStore,
   private val versions: GcsImpressionScrubVersions,
+  private val archivePrefixFor: (String) -> String? = { null },
 ) : ImpressionScrubCatalog {
   override suspend fun withScope(
     request: ImpressionScrubRequest,
     block: suspend (ImpressionScrubCatalog.Session) -> Unit,
   ) {
+    val archivePrefix = archivePrefixFor(request.scope.dataProvider)
+    if (request.scope.archiveAction == PURGE_ARCHIVED_FILES) {
+      requireNotNull(archivePrefix) { "This DataProvider has no archive storage configured" }
+    }
     metadata.withFencedScope(request) { scope ->
       scope.pendingPublications().collect { publication ->
         val published =
@@ -112,12 +125,75 @@ class GcsImpressionScrubCatalog(
           }
 
           override suspend fun purgeRetiredRankMaps(): Long {
-            var recoverable = 0L
+            var recoverable = deleteSavedArchives(archivePrefix?.let { "$it/ranks" })
             scope.retainedRankMaps().collect { version ->
               recoverable += versions.purgeRetired(version, emptySet())
             }
             scope.retiredRankMaps().collect { uri ->
               recoverable += versions.purgeRetiredRankMap(uri)
+            }
+            return recoverable
+          }
+
+          override suspend fun clearArchivedRankMaps(
+            stage: suspend (ScrubRankMap, String) -> StagedRankMap?
+          ): Long {
+            val prefix = "${checkNotNull(archivePrefix)}/ranks"
+            var recoverable =
+              clearSavedArchives(prefix) { archive ->
+                val dek = EncryptedDek.parseFrom(decode(archive, ARCHIVE_RANK_DEK))
+                val original =
+                  ScrubRankMap(
+                    archive.version,
+                    ByteString.copyFrom(decode(archive, ARCHIVE_RANK_CHECKSUM)),
+                    dek,
+                  )
+                stage(original, archive.version.uri)?.let {
+                  Replacement(it.version, rankMetadata(dek, it.checksum))
+                }
+              }
+            scope.archivedRankMaps().collect { family ->
+              recoverable +=
+                versions.transformRetired(
+                  family.uri,
+                  family.active,
+                  emptySet(),
+                  includeRetiredLive = family.active == null,
+                ) { original ->
+                  saveArchive(prefix, "rank", original) { destination ->
+                    stage(ScrubRankMap(original, null, family.encryptedDek), destination)?.let {
+                      Replacement(it.version, rankMetadata(family.encryptedDek, it.checksum))
+                    }
+                  }
+                }
+            }
+            return recoverable
+          }
+
+          override suspend fun clearArchivedRawFiles(
+            stage: suspend (ScrubObjectVersion) -> ScrubObjectVersion?
+          ): Long {
+            val prefix = "${checkNotNull(archivePrefix)}/raw"
+            var recoverable =
+              clearSavedArchives(prefix) { archive ->
+                stage(archive.version)?.let { Replacement(it) }
+              }
+            suspend fun clearFamily(uri: String, current: Long?, pinned: Set<Long>): Long =
+              versions.transformRetired(uri, current, pinned) { original ->
+                saveArchive(prefix, "parquet", original) {
+                  stage(original)?.let { Replacement(it) }
+                }
+              }
+            scope.retainedFiles().collect { file ->
+              recoverable +=
+                clearFamily(
+                  file.active.uri,
+                  file.active.generation,
+                  file.separatelyPinnedGenerations,
+                )
+            }
+            scope.retiredOnlyFiles().collect { file ->
+              recoverable += clearFamily(file.uri, null, file.separatelyPinnedGenerations)
             }
             return recoverable
           }
@@ -136,7 +212,7 @@ class GcsImpressionScrubCatalog(
           }
 
           override suspend fun purgeRetiredVersions(): Long {
-            var recoverable = 0L
+            var recoverable = deleteSavedArchives(archivePrefix?.let { "$it/raw" })
             scope.retainedFiles().collect { file ->
               recoverable += versions.purgeRetired(file.active, file.separatelyPinnedGenerations)
             }
@@ -148,5 +224,92 @@ class GcsImpressionScrubCatalog(
         }
       )
     }
+  }
+
+  private data class Replacement(
+    val staged: ScrubObjectVersion,
+    val metadata: Map<String, String> = emptyMap(),
+  )
+
+  private suspend fun clearSavedArchives(
+    prefix: String,
+    replace: suspend (GcsImpressionScrubVersions.Archive) -> Replacement?,
+  ): Long {
+    var recoverable = 0L
+    versions.archiveUris(prefix).collect { uri ->
+      val archive = versions.currentArchive(uri)
+      if (archive == null) {
+        // A private archive with only noncurrent or soft-deleted versions cannot safely
+        // be replaced using the current copy. Report it instead of losing its data.
+        recoverable++
+      } else {
+        val origin = checkNotNull(archive.metadata[ARCHIVE_ORIGIN]) { "Missing archive provenance" }
+        val replacement = replace(archive)
+        val retained =
+          if (replacement == null) archive.version
+          else
+            versions.writeArchive(
+              replacement.staged,
+              uri,
+              archive.version.generation,
+              replacement.metadata + (ARCHIVE_ORIGIN to origin),
+            )
+        // Previous revisions of this private copy represent the same original snapshot.
+        recoverable += versions.purgeRetired(retained, emptySet())
+      }
+    }
+    return recoverable
+  }
+
+  private suspend fun deleteSavedArchives(prefix: String?): Long {
+    if (prefix == null) return 0L
+    var recoverable = 0L
+    versions.archiveUris(prefix).collect { uri -> recoverable += versions.purgeRetiredRankMap(uri) }
+    return recoverable
+  }
+
+  private suspend fun saveArchive(
+    prefix: String,
+    extension: String,
+    original: ScrubObjectVersion,
+    replace: suspend (String) -> Replacement?,
+  ): Boolean {
+    val origin = original.uri + "#" + original.generation
+    val key =
+      Base64.getUrlEncoder()
+        .withoutPadding()
+        .encodeToString(MessageDigest.getInstance("SHA-256").digest(origin.encodeToByteArray()))
+    val destination = "$prefix/$key.$extension"
+    val replacement = replace(destination) ?: return false
+    // The existing private copy was already checked (and rewritten if necessary) for
+    // this request. Reuse it after a lost acknowledgement, preserving earlier deletions.
+    val existing = versions.currentArchive(destination)
+    if (existing == null) {
+      versions.writeArchive(
+        replacement.staged,
+        destination,
+        null,
+        replacement.metadata + (ARCHIVE_ORIGIN to origin),
+      )
+    } else {
+      check(existing.metadata[ARCHIVE_ORIGIN] == origin) { "Archive provenance does not match" }
+    }
+    return true
+  }
+
+  private fun rankMetadata(dek: EncryptedDek, checksum: ByteString): Map<String, String> =
+    mapOf(
+      ARCHIVE_RANK_DEK to Base64.getEncoder().encodeToString(dek.toByteArray()),
+      ARCHIVE_RANK_CHECKSUM to Base64.getEncoder().encodeToString(checksum.toByteArray()),
+    )
+
+  private fun decode(archive: GcsImpressionScrubVersions.Archive, key: String): ByteArray =
+    Base64.getDecoder()
+      .decode(checkNotNull(archive.metadata[key]) { "Missing rank archive metadata" })
+
+  companion object {
+    private const val ARCHIVE_ORIGIN = "edpa-archive-origin"
+    private const val ARCHIVE_RANK_DEK = "edpa-archive-encrypted-dek"
+    private const val ARCHIVE_RANK_CHECKSUM = "edpa-archive-checksum"
   }
 }

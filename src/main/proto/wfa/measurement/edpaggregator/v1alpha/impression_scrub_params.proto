@@ -57,3 +57,26 @@ message ImpressionScrubParams {
   // before clearing the reference buckets.
   bool purge_rank_maps = 5 [(google.api.field_behavior) = OPTIONAL];
 }
+
+// Request parameters for operators who explicitly choose how to handle
+// archived GCS versions. This has a separate type URL so a legacy worker
+// rejects the request instead of deleting archived files unconditionally.
+message ImpressionScrubRequestParams {
+  // Provider, raw column, request encoding, and optional rank-map scope.
+  ImpressionScrubParams target = 1 [(google.api.field_behavior) = REQUIRED];
+
+  enum ArchivedFilesAction {
+    // An explicit archive action is required.
+    ARCHIVED_FILES_ACTION_UNSPECIFIED = 0;
+
+    // Remove the requested identifiers while keeping the other archive data.
+    PURGE_ARCHIVED_FILES = 1;
+
+    // Delete whole archived files in the selected scope.
+    DELETE_ARCHIVED_FILES = 2;
+  }
+
+  // How to handle older versions of raw files and, when requested, rank maps.
+  ArchivedFilesAction archived_files_action = 2
+      [(google.api.field_behavior) = REQUIRED];
+}
