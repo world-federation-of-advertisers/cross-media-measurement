@@ -185,3 +185,15 @@ image_manifest(
         registry = IMAGE_REPOSITORY_SETTINGS.container_registry,
     ) for image_spec in LOCAL_IMAGES],
 )
+
+container_push_all(
+    name = "push_release_images",
+    images = {"{}:{}".format(
+        repository,
+        IMAGE_REPOSITORY_SETTINGS.image_tag,
+    ): image for repository, image in RELEASE_IMAGES.items()},
+    tags = [
+        "manual",
+        "no-remote",
+    ],
+)
