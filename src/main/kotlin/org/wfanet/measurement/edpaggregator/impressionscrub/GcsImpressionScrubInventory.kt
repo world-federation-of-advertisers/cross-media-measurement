@@ -109,7 +109,6 @@ class GcsImpressionScrubInventory(
         emptySet(),
         Target.Rank(
           entry.name,
-          entry.blobUri,
           ScrubRankMap(version, entry.blobChecksum, entry.encryptedDek),
         ),
       )

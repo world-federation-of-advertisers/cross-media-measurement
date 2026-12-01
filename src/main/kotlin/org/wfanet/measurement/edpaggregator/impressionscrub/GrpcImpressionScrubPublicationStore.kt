@@ -26,6 +26,7 @@ import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.withContext
 import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionScrubPublication as PublicationProto
 import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionScrubPublicationServiceGrpcKt.ImpressionScrubPublicationServiceCoroutineStub
+import org.wfanet.measurement.edpaggregator.v1alpha.PreparedImpressionScrubPublication.Target as PreparedTarget
 import org.wfanet.measurement.edpaggregator.v1alpha.RawImpressionUploadServiceGrpcKt.RawImpressionUploadServiceCoroutineStub
 import org.wfanet.measurement.edpaggregator.v1alpha.VidLabelingEvictionFenceState
 import org.wfanet.measurement.edpaggregator.v1alpha.VidLabelingEvictionFenceState.VID_LABELING_EVICTION_FENCE_STATE_APPROVAL_PENDING as RESERVED
@@ -77,7 +78,6 @@ class GrpcImpressionScrubPublicationStore(
 
     data class Rank(
       val name: String,
-      val registeredBlobUri: String,
       val map: ScrubRankMap,
     ) : Target
   }
@@ -171,6 +171,13 @@ class GrpcImpressionScrubPublicationStore(
       )
       .etag
 
+  private data class Pending(
+    val token: String,
+    val original: ScrubObjectVersion,
+    val staged: ScrubObjectVersion,
+    val raw: Boolean,
+  )
+
   private inner class Session(
     val provider: String,
     val operationId: String,
@@ -179,7 +186,7 @@ class GrpcImpressionScrubPublicationStore(
   ) : ImpressionScrubPublicationStore.Scope {
     override val eventIdColumns: Set<String> = inventory.eventIdColumns
     private var planned = emptyMap<ScrubObjectVersion, PlannedFile>()
-    private var pending: PublicationProto? = null
+    private var pending: Pending? = null
 
     override fun activeFiles() = flow {
       val files = inventory.plannedFiles()
@@ -216,7 +223,7 @@ class GrpcImpressionScrubPublicationStore(
           .lookupPendingImpressionScrubPublication(
             lookupPendingImpressionScrubPublicationRequest {
               parent = provider
-              operationId = this@Session.operationId
+              evictionOperationId = this@Session.operationId
             }
           )
       if (response.hasPublication()) {
@@ -225,11 +232,11 @@ class GrpcImpressionScrubPublicationStore(
           ImpressionScrubPublicationStore.Publication(
             proto.original.toVersion(),
             proto.staged.toVersion(),
-            if (proto.hasRank()) proto.rank.newChecksum else null,
           )
         check(inventory.admitsPublication(publication.original, publication.staged))
-        check(proto.hasRaw() || (scope.purgeRankMaps && proto.hasRank()))
-        pending = proto
+        val raw = proto.target == PreparedTarget.RAW_IMPRESSION_FILE
+        check(raw || (scope.purgeRankMaps && proto.target == PreparedTarget.RANK_INDEX_MAP))
+        pending = Pending(proto.publicationToken, publication.original, publication.staged, raw)
         emit(publication)
       }
     }
@@ -249,22 +256,28 @@ class GrpcImpressionScrubPublicationStore(
           builder.setRank(
             PublicationProto.Rank.newBuilder()
               .setRankIndexBlob(target.name)
-              .setRegisteredBlobUri(target.registeredBlobUri)
               .setOldChecksum(checkNotNull(target.map.checksum))
               .setNewChecksum(checkNotNull(publication.rankChecksum))
           )
       }
       val proto = builder.build()
-      publications
-        .withDeadlineAfter(RPC_TIMEOUT_SECONDS, TimeUnit.SECONDS)
-        .prepareImpressionScrubPublication(
-          prepareImpressionScrubPublicationRequest {
-            parent = provider
-            operationId = this@Session.operationId
-            this.publication = proto
-          }
+      val response =
+        publications
+          .withDeadlineAfter(RPC_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+          .prepareImpressionScrubPublication(
+            prepareImpressionScrubPublicationRequest {
+              parent = provider
+              evictionOperationId = this@Session.operationId
+              this.publication = proto
+            }
+          )
+      pending =
+        Pending(
+          response.publicationToken,
+          publication.original,
+          publication.staged,
+          target == Target.Raw,
         )
-      pending = proto
     }
 
     override suspend fun commit(
@@ -273,20 +286,20 @@ class GrpcImpressionScrubPublicationStore(
     ) {
       val proto = checkNotNull(pending)
       check(
-        proto.original.toVersion() == publication.original &&
-          proto.staged.toVersion() == publication.staged &&
+        proto.original == publication.original &&
+          proto.staged == publication.staged &&
           published.uri == publication.original.uri
       )
-      val size = inventory.exactSizeBytes(published)
+      val size = if (proto.raw) inventory.exactSizeBytes(published) else null
       publications
         .withDeadlineAfter(RPC_TIMEOUT_SECONDS, TimeUnit.SECONDS)
         .finalizeImpressionScrubPublication(
           finalizeImpressionScrubPublicationRequest {
             parent = provider
-            operationId = this@Session.operationId
-            this.publication = proto
+            evictionOperationId = this@Session.operationId
+            publicationToken = proto.token
             publishedGeneration = published.generation
-            publishedSizeBytes = size
+            if (size != null) publishedSizeBytes = size
           }
         )
       pending = null

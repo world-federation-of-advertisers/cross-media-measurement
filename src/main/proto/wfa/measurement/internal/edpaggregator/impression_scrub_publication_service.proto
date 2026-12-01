@@ -22,12 +22,13 @@ option java_package = "org.wfanet.measurement.internal.edpaggregator";
 option java_multiple_files = true;
 option java_outer_classname = "ImpressionScrubPublicationServiceProto";
 
-// Private write API exposed only to authenticated impression scrub workers.
+// Private publication API called by the EDPA public metadata server.
 service ImpressionScrubPublicationService {
   // Durably reserves the verified staged object before copying over the
   // original.
   rpc PrepareImpressionScrubPublication(
-      PrepareImpressionScrubPublicationRequest) returns (google.protobuf.Empty);
+      PrepareImpressionScrubPublicationRequest)
+      returns (PrepareImpressionScrubPublicationResponse);
 
   // Finds a publication to reconcile on retry before processing any more files.
   rpc LookupPendingImpressionScrubPublication(
@@ -57,7 +58,8 @@ message ImpressionScrubPublication {
   message Rank {
     string raw_impression_upload_resource_id = 1;
     string rank_index_blob_resource_id = 2;
-    string catalog_uri = 3;
+    reserved 3;
+    reserved "catalog_uri";
     bytes old_checksum = 4;
     bytes new_checksum = 5;
   }
@@ -75,6 +77,10 @@ message PrepareImpressionScrubPublicationRequest {
   ImpressionScrubPublication publication = 2;
 }
 
+message PrepareImpressionScrubPublicationResponse {
+  string publication_token = 1;
+}
+
 message LookupPendingImpressionScrubPublicationRequest {
   ImpressionScrubOperation operation = 1;
 }
@@ -82,11 +88,15 @@ message LookupPendingImpressionScrubPublicationRequest {
 message LookupPendingImpressionScrubPublicationResponse {
   // Absent when the operation has no prepared publication to reconcile.
   ImpressionScrubPublication publication = 1;
+  string publication_token = 2;
 }
 
 message CommitImpressionScrubPublicationRequest {
+  reserved 2;
+  reserved "publication";
+
   ImpressionScrubOperation operation = 1;
-  ImpressionScrubPublication publication = 2;
+  string publication_token = 5;
   int64 published_generation = 3;
-  int64 published_size_bytes = 4;
+  optional int64 published_size_bytes = 4;
 }
