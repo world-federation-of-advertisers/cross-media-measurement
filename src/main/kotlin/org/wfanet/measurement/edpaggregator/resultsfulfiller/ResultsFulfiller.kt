@@ -375,6 +375,13 @@ class ResultsFulfiller(
     // A selected model line controls both impression lookup and version resolution.
     val versionModelLine = selectedModelLine ?: modelLineKey
     val eventTemplateVersion = resolveEventTemplateVersion(versionModelLine)
+    if (groupedRequisitions.requireModelLineFinalization && versionModelLine != modelLineKey) {
+      val visibleVersion = resolveEventTemplateVersion(modelLineKey)
+      require(eventTemplateVersion == visibleVersion) {
+        "Selected model line $versionModelLine resolves to event template version " +
+          "$eventTemplateVersion, but $modelLineKey resolves to version $visibleVersion"
+      }
+    }
 
     val populationSpec = modelInfo.populationSpec
     val vidIndexMap = modelInfo.vidIndexMap
