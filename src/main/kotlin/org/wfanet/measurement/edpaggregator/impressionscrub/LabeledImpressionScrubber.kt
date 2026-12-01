@@ -18,16 +18,23 @@ import com.google.protobuf.ByteString
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 import org.wfanet.measurement.edpaggregator.v1alpha.LabeledImpression
+import org.wfanet.measurement.edpaggregator.v1alpha.copy
 
-/** Clears matching VIDs without changing other fields, including unknown protobuf fields. */
+/** Reassigns matching VIDs without changing other fields, including unknown protobuf fields. */
 object LabeledImpressionScrubber {
-  fun containsMatch(record: ByteString, vids: Set<Long>): Boolean =
-    LabeledImpression.parseFrom(record).vid in vids
+  fun containsMatch(
+    record: ByteString,
+    replacements: VidReplacementPopulation.Replacements,
+  ): Boolean = LabeledImpression.parseFrom(record).vid in replacements
 
-  fun scrub(records: Flow<ByteString>, vids: Set<Long>): Flow<ByteString> =
+  fun scrub(
+    records: Flow<ByteString>,
+    replacements: VidReplacementPopulation.Replacements,
+  ): Flow<ByteString> =
     records.map { bytes ->
       val impression = LabeledImpression.parseFrom(bytes)
-      if (impression.vid in vids) impression.toBuilder().clearVid().build().toByteString()
-      else bytes
+      if (impression.vid !in replacements) return@map bytes
+      val replacement = replacements.forMatch(impression.vid)
+      impression.copy { if (replacement == null) clearVid() else vid = replacement }.toByteString()
     }
 }

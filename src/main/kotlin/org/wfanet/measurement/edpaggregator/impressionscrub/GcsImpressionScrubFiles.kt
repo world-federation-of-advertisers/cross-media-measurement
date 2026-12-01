@@ -94,10 +94,12 @@ class GcsImpressionScrubFiles(
   class LabeledStorage(
     val source: ObjectPrefix,
     kmsClient: KmsClient,
+    loadPopulation: () -> VidReplacementPopulation,
     /** Reads the exact sidecar selected by the authoritative catalog. */
     val readDek: suspend (ScrubObjectVersion) -> EncryptedDek,
   ) {
     val scrubber = EncryptedLabeledImpressionScrubber(kmsClient)
+    val population by lazy(loadPopulation)
   }
 
   override suspend fun readIdFile(request: ImpressionScrubRequest): ByteArray =
@@ -119,16 +121,25 @@ class GcsImpressionScrubFiles(
     return stagedVersion(staged)
   }
 
-  override suspend fun stageLabeled(
-    original: ScrubObjectVersion,
+  override fun prepareLabeledScrub(
     scope: ImpressionScrubScope.Vids,
     vids: Set<Long>,
-  ): ScrubObjectVersion? {
+  ): suspend (ScrubObjectVersion) -> ScrubObjectVersion? {
     val provider = provider(scope)
     val labeled =
       requireNotNull(provider.labeled[scope.modelLine]) {
         "The model line has no labeled impression storage for this DataProvider"
       }
+    val replacements = labeled.population.excluding(vids)
+    return { original -> stageLabeled(original, provider, labeled, replacements) }
+  }
+
+  private suspend fun stageLabeled(
+    original: ScrubObjectVersion,
+    provider: ProviderStorage,
+    labeled: LabeledStorage,
+    replacements: VidReplacementPopulation.Replacements,
+  ): ScrubObjectVersion? {
     val id = objectId(original)
     require(labeled.source.contains(id)) { "Labeled impression is outside the model line scope" }
 
@@ -155,7 +166,7 @@ class GcsImpressionScrubFiles(
         GcsStorageClient(storage, staged.bucket),
         staged.name,
         labeled.readDek(original),
-        vids,
+        replacements,
       )
     )
       return null

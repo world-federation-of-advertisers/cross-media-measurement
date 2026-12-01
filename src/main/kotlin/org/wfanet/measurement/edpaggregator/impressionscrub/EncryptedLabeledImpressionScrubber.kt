@@ -33,7 +33,7 @@ class EncryptedLabeledImpressionScrubber(private val kmsClient: KmsClient) {
     stagingStorage: ConditionalOperationStorageClient,
     stagingKey: String,
     encryptedDek: EncryptedDek,
-    vids: Set<Long>,
+    replacements: VidReplacementPopulation.Replacements,
   ): Boolean {
     require(inputStorage !== stagingStorage || inputKey != stagingKey) {
       "Scrub output must be staged separately"
@@ -47,7 +47,7 @@ class EncryptedLabeledImpressionScrubber(private val kmsClient: KmsClient) {
         )
         .getBlob(inputKey) ?: error("Labeled impression source no longer exists")
     val hasMatches =
-      input.read().firstOrNull { LabeledImpressionScrubber.containsMatch(it, vids) } != null
+      input.read().firstOrNull { LabeledImpressionScrubber.containsMatch(it, replacements) } != null
     if (!hasMatches) return false
 
     val output =
@@ -61,11 +61,11 @@ class EncryptedLabeledImpressionScrubber(private val kmsClient: KmsClient) {
     val staged =
       output.writeBlob(
         inputKey,
-        LabeledImpressionScrubber.scrub(input.read(), vids).onEach { expectedCount++ },
+        LabeledImpressionScrubber.scrub(input.read(), replacements).onEach { expectedCount++ },
       )
     var verifiedCount = 0L
     staged.read().collect {
-      check(!LabeledImpressionScrubber.containsMatch(it, vids)) {
+      check(!LabeledImpressionScrubber.containsMatch(it, replacements)) {
         "A staged labeled replacement still contains a matching VID"
       }
       verifiedCount++

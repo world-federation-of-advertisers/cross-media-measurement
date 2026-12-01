@@ -56,12 +56,11 @@ interface ImpressionScrubFiles {
     buckets: Set<String>,
   ): ScrubObjectVersion?
 
-  /** Returns a verified encrypted replacement, or null when no records matched. */
-  suspend fun stageLabeled(
-    original: ScrubObjectVersion,
+  /** Prepares a VID scrub; the returned operation stages one file or returns null for no match. */
+  fun prepareLabeledScrub(
     scope: ImpressionScrubScope.Vids,
     vids: Set<Long>,
-  ): ScrubObjectVersion?
+  ): suspend (ScrubObjectVersion) -> ScrubObjectVersion?
 }
 
 /** Runs a scoped, leased impression scrub from a staged ID file. */
@@ -96,7 +95,8 @@ class ImpressionScrubApp(
       }
       is ImpressionScrubScope.Vids -> {
         val vids = ImpressionScrubIdList.vids(ImpressionScrubIdList.read(idFile, "vid"))
-        execute(request) { session -> session.scrubFiles { files.stageLabeled(it, scope, vids) } }
+        val stage = files.prepareLabeledScrub(scope, vids)
+        execute(request) { session -> session.scrubFiles(stage) }
       }
     }
   }

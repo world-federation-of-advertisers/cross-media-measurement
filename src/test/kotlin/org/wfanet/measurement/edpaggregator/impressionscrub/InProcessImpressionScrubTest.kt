@@ -51,6 +51,8 @@ import org.junit.rules.TemporaryFolder
 import org.mockito.kotlin.any
 import org.mockito.kotlin.mock
 import org.mockito.kotlin.whenever
+import org.wfanet.measurement.api.v2alpha.PopulationSpecKt
+import org.wfanet.measurement.api.v2alpha.populationSpec
 import org.wfanet.measurement.common.crypto.tink.testing.FakeKmsClient
 import org.wfanet.measurement.common.grpc.testing.GrpcTestServerRule
 import org.wfanet.measurement.common.testing.chainRulesSequentially
@@ -196,25 +198,41 @@ class InProcessImpressionScrubTest {
           else null
         }
 
-        override suspend fun stageLabeled(
-          original: ScrubObjectVersion,
+        override fun prepareLabeledScrub(
           scope: ImpressionScrubScope.Vids,
           vids: Set<Long>,
-        ): ScrubObjectVersion? {
-          check(original == targetVersion)
-          val next = targetVersion.copy(generation = 17)
-          return if (
-            labeled.stage(
-              storage,
-              original.localRecordKey(),
-              storage,
-              next.stagedRecordKey(),
-              dek,
-              vids,
+        ): suspend (ScrubObjectVersion) -> ScrubObjectVersion? {
+          check(scope == vidScope)
+          val population =
+            VidReplacementPopulation(
+              populationSpec {
+                subpopulations +=
+                  PopulationSpecKt.subPopulation {
+                    vidRanges +=
+                      PopulationSpecKt.vidRange {
+                        startVid = 42
+                        endVidInclusive = 43
+                      }
+                  }
+              }
             )
-          )
-            next
-          else null
+          val replacements = population.excluding(vids)
+          return { original ->
+            check(original == targetVersion)
+            val next = targetVersion.copy(generation = 17)
+            if (
+              labeled.stage(
+                storage,
+                original.localRecordKey(),
+                storage,
+                next.stagedRecordKey(),
+                dek,
+                replacements,
+              )
+            )
+              next
+            else null
+          }
         }
       }
     val workItems = WorkItemsCoroutineStub(api.channel)
@@ -266,7 +284,7 @@ class InProcessImpressionScrubTest {
       assertThat(pruned).isEqualTo(targetVersion.copy(generation = 17))
       val records = checkNotNull(recordIo.getBlob(pruned.localRecordKey())).read().toList()
       assertThat(records.map { LabeledImpression.parseFrom(it) })
-        .containsExactly(originals[0].toBuilder().clearVid().build(), originals[1])
+        .containsExactly(originals[0].toBuilder().setVid(43).build(), originals[1])
         .inOrder()
       for (version in listOf(otherModelVersion, rankVersion)) {
         assertThat(checkNotNull(recordIo.getBlob(version.localRecordKey())).read().toList())

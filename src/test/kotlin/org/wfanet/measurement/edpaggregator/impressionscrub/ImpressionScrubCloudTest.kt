@@ -154,6 +154,9 @@ class ImpressionScrubCloudTest {
         "Both synthetic Parquet inputs must contain a matching row"
       }
       val selectedVid = setting("vid").toLong()
+      val subpopulation =
+        setting("replacement-vid-min").toLong()..setting("replacement-vid-max").toLong()
+      check(selectedVid in subpopulation && subpopulation.first < subpopulation.last)
       val priorLabeled =
         labeled.associate { (id, details) -> id to labeledRecords(storage, kms, id, details) }
       check(priorLabeled.values.all { records -> records.any { it.vid == selectedVid } }) {
@@ -249,11 +252,18 @@ class ImpressionScrubCloudTest {
         awaitSuccess(workItems, vidWork)
         checkLabeledCatalog()
         for ((id, details) in labeled) {
-          val expected =
-            priorLabeled.getValue(id).map {
-              if (it.vid == selectedVid) it.toBuilder().clearVid().build() else it
+          val originals = priorLabeled.getValue(id)
+          val scrubbed = labeledRecords(storage, kms, id, details)
+          assertThat(scrubbed).hasSize(originals.size)
+          for ((before, after) in originals.zip(scrubbed)) {
+            if (before.vid == selectedVid) {
+              assertThat(after.vid).isIn(subpopulation)
+              assertThat(after.vid).isNotEqualTo(selectedVid)
+              assertThat(after).isEqualTo(before.toBuilder().setVid(after.vid).build())
+            } else {
+              assertThat(after).isEqualTo(before)
             }
-          assertThat(labeledRecords(storage, kms, id, details)).isEqualTo(expected)
+          }
           assertOnlyLive(storage, id, generations.getValue(id))
         }
         for (id in untouchedObjects) {

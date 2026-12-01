@@ -24,6 +24,8 @@ import kotlinx.coroutines.flow.asFlow
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.runBlocking
 import org.junit.Test
+import org.wfanet.measurement.api.v2alpha.PopulationSpecKt
+import org.wfanet.measurement.api.v2alpha.populationSpec
 import org.wfanet.measurement.common.crypto.tink.testing.FakeKmsClient
 import org.wfanet.measurement.edpaggregator.EncryptedStorage
 import org.wfanet.measurement.edpaggregator.rawimpressions.EncryptedRecordIoStore
@@ -49,7 +51,21 @@ class EncryptedLabeledImpressionScrubberTest {
       val original = listOf(record(13), record(19), record(13))
       encrypted.writeBlob("original", original.map { it.toByteString() }.asFlow())
       val scrubber = EncryptedLabeledImpressionScrubber(kms)
-      assertThat(scrubber.stage(storage, "original", storage, "stage", dek, setOf(13L))).isTrue()
+      val population =
+        VidReplacementPopulation(
+          populationSpec {
+            subpopulations +=
+              PopulationSpecKt.subPopulation {
+                vidRanges +=
+                  PopulationSpecKt.vidRange {
+                    startVid = 13
+                    endVidInclusive = 14
+                  }
+              }
+          }
+        )
+      val replacements = population.excluding(setOf(13L))
+      assertThat(scrubber.stage(storage, "original", storage, "stage", dek, replacements)).isTrue()
       assertThat(checkNotNull(encrypted.getBlob("original")).read().toList())
         .containsExactlyElementsIn(original.map { it.toByteString() })
         .inOrder()
@@ -62,13 +78,13 @@ class EncryptedLabeledImpressionScrubberTest {
         }
       assertThat(records)
         .containsExactly(
-          original[0].toBuilder().clearVid().build(),
+          original[0].toBuilder().setVid(14).build(),
           original[1],
-          original[2].toBuilder().clearVid().build(),
+          original[2].toBuilder().setVid(14).build(),
         )
         .inOrder()
       assertThat(staged.read().toList()).isNotEqualTo(records.map { it.toByteString() })
-      assertThat(scrubber.stage(storage, "original", storage, "retry", dek, setOf(13L))).isFalse()
+      assertThat(scrubber.stage(storage, "original", storage, "retry", dek, replacements)).isFalse()
       assertThat(storage.getBlob("retry")).isNull()
     }
 
