@@ -14,12 +14,15 @@
 
 package org.wfanet.measurement.edpaggregator.service.v1alpha
 
+import com.google.rpc.ErrorInfo
 import io.grpc.Status
 import io.grpc.StatusException
 import java.util.UUID
 import kotlin.coroutines.CoroutineContext
 import kotlin.coroutines.EmptyCoroutineContext
 import org.wfanet.measurement.api.v2alpha.DataProviderKey
+import org.wfanet.measurement.common.grpc.asRuntimeException
+import org.wfanet.measurement.common.grpc.errorInfo
 import org.wfanet.measurement.edpaggregator.v1alpha.FinalizeImpressionScrubPublicationRequest
 import org.wfanet.measurement.edpaggregator.v1alpha.FinalizeImpressionScrubPublicationResponse
 import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionScrubPublication
@@ -28,6 +31,8 @@ import org.wfanet.measurement.edpaggregator.v1alpha.LookupPendingImpressionScrub
 import org.wfanet.measurement.edpaggregator.v1alpha.LookupPendingImpressionScrubPublicationResponse
 import org.wfanet.measurement.edpaggregator.v1alpha.PrepareImpressionScrubPublicationRequest
 import org.wfanet.measurement.edpaggregator.v1alpha.PrepareImpressionScrubPublicationResponse
+import org.wfanet.measurement.edpaggregator.v1alpha.PreparedImpressionScrubPublication
+import org.wfanet.measurement.edpaggregator.v1alpha.PreparedImpressionScrubPublication.Target
 import org.wfanet.measurement.internal.edpaggregator.ImpressionScrubOperation
 import org.wfanet.measurement.internal.edpaggregator.ImpressionScrubPublication as InternalPublication
 import org.wfanet.measurement.internal.edpaggregator.ImpressionScrubPublicationServiceGrpcKt.ImpressionScrubPublicationServiceCoroutineStub as InternalStub
@@ -44,9 +49,9 @@ class ImpressionScrubPublicationService(
   override suspend fun prepareImpressionScrubPublication(
     request: PrepareImpressionScrubPublicationRequest
   ): PrepareImpressionScrubPublicationResponse {
-    val operation = authorizeOperation(request.parent, request.operationId)
+    val operation = authorizeOperation(request.parent, request.evictionOperationId)
     val publication = request.publication.toInternal()
-    backend {
+    val response = backend {
       internalStub.prepareImpressionScrubPublication(
         internalPrepareRequest {
           this.operation = operation
@@ -54,31 +59,33 @@ class ImpressionScrubPublicationService(
         }
       )
     }
-    return PrepareImpressionScrubPublicationResponse.getDefaultInstance()
+    return PrepareImpressionScrubPublicationResponse.newBuilder()
+      .setPublicationToken(response.publicationToken)
+      .build()
   }
 
   override suspend fun lookupPendingImpressionScrubPublication(
     request: LookupPendingImpressionScrubPublicationRequest
   ): LookupPendingImpressionScrubPublicationResponse {
-    val operation = authorizeOperation(request.parent, request.operationId)
+    val operation = authorizeOperation(request.parent, request.evictionOperationId)
     val response = backend {
       internalStub.lookupPendingImpressionScrubPublication(
         internalLookupRequest { this.operation = operation }
       )
     }
     val result = LookupPendingImpressionScrubPublicationResponse.newBuilder()
-    if (response.hasPublication()) result.setPublication(response.publication.toPublic())
+    if (response.hasPublication())
+      result.setPublication(response.publication.toPrepared(response.publicationToken))
     return result.build()
   }
 
   override suspend fun finalizeImpressionScrubPublication(
     request: FinalizeImpressionScrubPublicationRequest
   ): FinalizeImpressionScrubPublicationResponse {
-    val operation = authorizeOperation(request.parent, request.operationId)
-    val publication = request.publication.toInternal()
+    val operation = authorizeOperation(request.parent, request.evictionOperationId)
     if (
-      request.publishedGeneration <= 0 ||
-        request.publishedGeneration == publication.original.generation ||
+      !PUBLICATION_TOKEN.matches(request.publicationToken) ||
+        request.publishedGeneration <= 0 ||
         request.publishedSizeBytes <= 0
     )
       invalidPublication()
@@ -86,7 +93,7 @@ class ImpressionScrubPublicationService(
       internalStub.commitImpressionScrubPublication(
         internalCommitRequest {
           this.operation = operation
-          this.publication = publication
+          publicationToken = request.publicationToken
           publishedGeneration = request.publishedGeneration
           publishedSizeBytes = request.publishedSizeBytes
         }
@@ -108,7 +115,7 @@ class ImpressionScrubPublicationService(
         null
       }
     if (id == null || id.version() != 4 || id.variant() != 2 || id.toString() != operationId) {
-      throw Status.INVALID_ARGUMENT.withDescription("operation_id must be a UUID4")
+      throw Status.INVALID_ARGUMENT.withDescription("eviction_operation_id must be a UUID4")
         .asRuntimeException()
     }
     return ImpressionScrubOperation.newBuilder()
@@ -146,18 +153,19 @@ class ImpressionScrubPublicationService(
       .build()
   }
 
-  private fun InternalPublication.toPublic(): ImpressionScrubPublication {
-    val builder =
-      ImpressionScrubPublication.newBuilder()
-        .setOriginal(original.toPublic())
-        .setStaged(staged.toPublic())
-    when (targetCase) {
-      InternalPublication.TargetCase.RAW ->
-        builder.setRaw(ImpressionScrubPublication.Raw.getDefaultInstance())
-      else ->
-        throw Status.INTERNAL.withDescription("Invalid stored publication").asRuntimeException()
-    }
-    return builder.build()
+  private fun InternalPublication.toPrepared(token: String): PreparedImpressionScrubPublication {
+    val target =
+      when (targetCase) {
+        InternalPublication.TargetCase.RAW -> Target.RAW_IMPRESSION_FILE
+        else ->
+          throw Status.INTERNAL.withDescription("Invalid stored publication").asRuntimeException()
+      }
+    return PreparedImpressionScrubPublication.newBuilder()
+      .setPublicationToken(token)
+      .setOriginal(original.toPublic())
+      .setStaged(staged.toPublic())
+      .setTarget(target)
+      .build()
   }
 
   private fun InternalPublication.ObjectVersion.toPublic():
@@ -175,6 +183,17 @@ class ImpressionScrubPublicationService(
     try {
       return block()
     } catch (e: StatusException) {
+      val detail = e.errorInfo
+      val reason = detail?.reason
+      val recognized = PUBLIC_ERRORS[reason]
+      if (detail?.domain == ERROR_DOMAIN && recognized?.first?.code == e.status.code) {
+        val (status, description) = checkNotNull(recognized)
+        throw status
+          .withDescription(description)
+          .asRuntimeException(
+            ErrorInfo.newBuilder().setDomain(ERROR_DOMAIN).setReason(reason).build()
+          )
+      }
       val status =
         when (e.status.code) {
           Status.Code.INVALID_ARGUMENT ->
@@ -188,6 +207,7 @@ class ImpressionScrubPublicationService(
           Status.Code.DEADLINE_EXCEEDED -> Status.DEADLINE_EXCEEDED
           Status.Code.RESOURCE_EXHAUSTED -> Status.RESOURCE_EXHAUSTED
           Status.Code.UNAVAILABLE -> Status.UNAVAILABLE
+          Status.Code.CANCELLED -> Status.CANCELLED
           else -> Status.INTERNAL.withDescription("Unable to access impression publications")
         }
       throw status.asRuntimeException()
@@ -195,6 +215,22 @@ class ImpressionScrubPublicationService(
   }
 
   companion object {
+    private const val ERROR_DOMAIN = "edpaggregator.halo-cmm.org"
+    private val PUBLICATION_TOKEN = Regex("[A-Za-z0-9_-]{43}")
+    private val PUBLIC_ERRORS =
+      mapOf(
+        "FENCE_NOT_READY" to (Status.FAILED_PRECONDITION to "The data provider fence is not ready"),
+        "HEALING_PINS_PRESENT" to
+          (Status.FAILED_PRECONDITION to "A correction still needs retained files"),
+        "PUBLICATION_PENDING" to
+          (Status.FAILED_PRECONDITION to "A publication still needs recovery"),
+        "REGISTRATION_CHANGED" to (Status.ABORTED to "The registered file changed"),
+        "PUBLICATION_NOT_PREPARED" to (Status.NOT_FOUND to "Publication token not found"),
+        "PUBLICATION_REPLAY_MISMATCH" to
+          (Status.ALREADY_EXISTS to "The replay differs from the stored publication"),
+        "PUBLICATION_REPLAY_UNAVAILABLE" to
+          (Status.FAILED_PRECONDITION to "The stored publication cannot verify the replay"),
+      )
     private const val MAX_URI_BYTES = 2_048
   }
 }
