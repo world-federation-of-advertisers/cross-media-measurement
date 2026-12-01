@@ -70,7 +70,7 @@ principal_rate_limit_override {
   }
 }
 
-# Exempt EDPA clients only from ListRequisitions; other RPCs use the regular shared buckets.
+# Give EDPA requisition listing separate buckets from other Kingdom calls.
 principal_rate_limit_override {
   key: "4D:B3:F8:49:40:46:55:07:5C:34:F7:2B:3D:51:7E:70:0F:7F:DE:48"  # edp7_tls.pem
   value {
@@ -78,6 +78,14 @@ principal_rate_limit_override {
       key: "wfa.measurement.api.v2alpha.Requisitions/ListRequisitions"
       value {
         maximum_request_count: -1  # Unlimited.
+      }
+    }
+    # Match bulk EventGroup reads to the fetcher's 50-ms pacing, with burst headroom.
+    per_method_rate_limit {
+      key: "wfa.measurement.api.v2alpha.EventGroups/GetEventGroup"
+      value {
+        maximum_request_count: 80
+        average_request_rate: 40
       }
     }
   }
