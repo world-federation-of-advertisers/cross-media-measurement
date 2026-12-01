@@ -18,6 +18,7 @@ package org.wfanet.measurement.reporting.service.api.v2alpha
 
 import com.google.common.truth.Truth.assertThat
 import com.google.common.truth.extensions.proto.ProtoTruth.assertThat
+import com.google.protobuf.UnknownFieldSet
 import com.google.protobuf.duration
 import com.google.protobuf.timestamp
 import com.google.rpc.errorInfo
@@ -30,6 +31,8 @@ import com.google.type.timeZone
 import io.grpc.Status
 import io.grpc.StatusException
 import io.grpc.StatusRuntimeException
+import io.grpc.inprocess.InProcessChannelBuilder
+import io.grpc.inprocess.InProcessServerBuilder
 import io.opentelemetry.api.GlobalOpenTelemetry
 import io.opentelemetry.sdk.OpenTelemetrySdk
 import io.opentelemetry.sdk.testing.exporter.InMemorySpanExporter
@@ -63,8 +66,10 @@ import org.mockito.kotlin.verify
 import org.mockito.kotlin.whenever
 import org.mockito.kotlin.wheneverBlocking
 import org.wfanet.measurement.access.client.v1alpha.Authorization
+import org.wfanet.measurement.access.client.v1alpha.TrustedPrincipalAuthInterceptor
 import org.wfanet.measurement.access.client.v1alpha.testing.Authentication.withPrincipalAndScopes
 import org.wfanet.measurement.access.client.v1alpha.testing.PrincipalMatcher.Companion.hasPrincipal
+import org.wfanet.measurement.access.client.v1alpha.withTrustedPrincipalAuthentication
 import org.wfanet.measurement.access.v1alpha.CheckPermissionsRequest
 import org.wfanet.measurement.access.v1alpha.PermissionsGrpcKt
 import org.wfanet.measurement.access.v1alpha.checkPermissionsResponse
@@ -111,6 +116,7 @@ import org.wfanet.measurement.gcloud.spanner.testing.SpannerEmulatorDatabaseRule
 import org.wfanet.measurement.gcloud.spanner.testing.SpannerEmulatorRule
 import org.wfanet.measurement.internal.reporting.v2.AddProcessedResultValuesRequestKt
 import org.wfanet.measurement.internal.reporting.v2.BasicReport as InternalBasicReport
+import org.wfanet.measurement.internal.reporting.v2.BasicReportsGrpcKt.BasicReportsCoroutineImplBase as InternalBasicReportsCoroutineImplBase
 import org.wfanet.measurement.internal.reporting.v2.BasicReportsGrpcKt.BasicReportsCoroutineStub as InternalBasicReportsCoroutineStub
 import org.wfanet.measurement.internal.reporting.v2.DimensionSpecKt as InternalDimensionSpecKt
 import org.wfanet.measurement.internal.reporting.v2.EventTemplateFieldKt as InternalEventTemplateFieldKt
@@ -191,6 +197,7 @@ import org.wfanet.measurement.reporting.service.api.BasicReportModelLineMismatch
 import org.wfanet.measurement.reporting.service.api.Errors
 import org.wfanet.measurement.reporting.service.internal.ImpressionQualificationFilterMapping
 import org.wfanet.measurement.reporting.v2alpha.BasicReport
+import org.wfanet.measurement.reporting.v2alpha.BasicReportsGrpcKt.BasicReportsCoroutineStub
 import org.wfanet.measurement.reporting.v2alpha.CreateBasicReportRequest
 import org.wfanet.measurement.reporting.v2alpha.CreateReportRequest
 import org.wfanet.measurement.reporting.v2alpha.DimensionSpec
@@ -4041,6 +4048,260 @@ class BasicReportsServiceTest {
   }
 
   @Test
+  fun `createBasicReport rejects a v2 population field when ModelLine version is unset`(): Unit =
+    runBlocking {
+      stubAvailableModelLines(listOf(PROD_MODEL_LINE))
+      val request = createVersionedEventReplayRequest()
+      val exception = withVersionedEventStub { stub ->
+        assertFailsWith<StatusException> { stub.createBasicReport(request) }
+      }
+
+      assertThat(exception).status().code().isEqualTo(Status.Code.INVALID_ARGUMENT)
+      assertThat(exception).hasMessageThat().contains("event template version 1")
+      assertNoBasicReportCreated(request)
+    }
+
+  @Test
+  fun `createBasicReport rejects a v2 field before synthesizing a campaign group`(): Unit =
+    runBlocking {
+      stubAvailableModelLines(listOf(PROD_MODEL_LINE))
+      val requestWithCampaignGroup = createVersionedEventReplayRequest()
+      val measurementConsumerKey = MeasurementConsumerKey(CMMS_MEASUREMENT_CONSUMER_ID)
+      val component = createPrimitiveReportingSet(measurementConsumerKey, "component", "dp1", "eg1")
+      val request =
+        requestWithCampaignGroup.copy {
+          basicReport =
+            basicReport.copy {
+              clearCampaignGroup()
+              resultGroupSpecs[0] =
+                resultGroupSpecs[0].copy {
+                  reportingUnit = reportingUnit { components += component }
+                }
+            }
+        }
+      val reportingSetsRequest = streamReportingSetsRequest {
+        filter =
+          StreamReportingSetsRequestKt.filter {
+            cmmsMeasurementConsumerId = measurementConsumerKey.measurementConsumerId
+          }
+      }
+      val existingSets =
+        internalReportingSetsService.streamReportingSets(reportingSetsRequest).toList()
+
+      val exception = withVersionedEventStub { stub ->
+        assertFailsWith<StatusException> { stub.createBasicReport(request) }
+      }
+
+      assertThat(exception).status().code().isEqualTo(Status.Code.INVALID_ARGUMENT)
+      assertThat(exception).hasMessageThat().contains("event template version 1")
+      assertThat(internalReportingSetsService.streamReportingSets(reportingSetsRequest).toList())
+        .containsExactlyElementsIn(existingSets)
+      assertNoBasicReportCreated(request)
+    }
+
+  @Test
+  fun `createBasicReport accepts a v1 population field when ModelLine version is unset`(): Unit =
+    runBlocking {
+      stubAvailableModelLines(listOf(PROD_MODEL_LINE))
+      val request =
+        createVersionedEventBasicReportRequest(
+          PROD_MODEL_LINE.name,
+          dimensionSpec {
+            grouping = DimensionSpecKt.grouping { eventTemplateFields += RETIRED_FIELD_PATH }
+          },
+        )
+
+      val response = withVersionedEventStub { stub -> stub.createBasicReport(request) }
+
+      assertThat(response.effectiveModelLine).isEqualTo(PROD_MODEL_LINE.name)
+      assertThat(
+          response.resultGroupSpecsList.single().dimensionSpec.grouping.eventTemplateFieldsList
+        )
+        .containsExactly(RETIRED_FIELD_PATH)
+    }
+
+  @Test
+  fun `createBasicReport replays a saved report when the v1 default rejects its fields`(): Unit =
+    runBlocking {
+      val request = createVersionedEventReplayRequest()
+      withVersionedEventStub { stub ->
+        // The old service could save this payload before the v1 check. Seed the same stored report.
+        stubAvailableModelLines(
+          listOf(versionedModelLine(PROD_MODEL_LINE, eventTemplateVersion = 2))
+        )
+        val created = stub.createBasicReport(request)
+
+        stubAvailableModelLines(listOf(PROD_MODEL_LINE))
+        val replayed = stub.createBasicReport(request)
+
+        assertThat(replayed.name).isEqualTo(created.name)
+        assertThat(replayed.createTime).isEqualTo(created.createTime)
+        verify(reportsServiceMock, times(1)).createReport(any())
+      }
+    }
+
+  @Test
+  fun `createBasicReport resumes a pending report when v1 rejects its fields`(): Unit =
+    runBlocking {
+      verifyPendingReportResumption(replacementVersion = 1)
+    }
+
+  @Test
+  fun `createBasicReport resumes a pending report when v2 accepts its fields`(): Unit =
+    runBlocking {
+      verifyPendingReportResumption(replacementVersion = 2)
+    }
+
+  private suspend fun verifyPendingReportResumption(replacementVersion: Int) {
+    val request =
+      createVersionedEventReplayRequest().copy {
+        basicReport =
+          basicReport.copy {
+            clearModelLine()
+            impressionQualificationFilters[0] =
+              impressionQualificationFilters[0]
+                .toBuilder()
+                .setUnknownFields(
+                  UnknownFieldSet.newBuilder()
+                    .addField(1000, UnknownFieldSet.Field.newBuilder().addVarint(1).build())
+                    .build()
+                )
+                .build()
+            val originalStart = reportingInterval.reportStart
+            reportingInterval =
+              reportingInterval.copy {
+                clearReportStart()
+                reportStartDate = date {
+                  year = originalStart.year
+                  month = originalStart.month
+                  day = originalStart.day
+                }
+              }
+          }
+      }
+    val reportRequests = mutableListOf<CreateReportRequest>()
+    wheneverBlocking { reportsServiceMock.createReport(any()) } doAnswer
+      { invocation ->
+        val reportRequest: CreateReportRequest = invocation.getArgument(0)
+        reportRequests += reportRequest
+        if (reportRequests.size == 1) {
+          throw Status.UNAVAILABLE.asRuntimeException()
+        }
+        reportRequest.report.copy {
+          name = "${reportRequest.parent}/reports/${reportRequest.reportId}"
+        }
+      }
+
+    stubAvailableModelLines(listOf(versionedModelLine(PROD_MODEL_LINE, eventTemplateVersion = 2)))
+    withVersionedEventStub(
+      defaultReportStartHour = BasicReportsService.ZonedHour(5, ZoneOffset.UTC)
+    ) { stub ->
+      val interrupted = assertFailsWith<StatusException> { stub.createBasicReport(request) }
+      assertThat(interrupted).status().code().isEqualTo(Status.Code.INTERNAL)
+    }
+
+    val newerModelLine = modelLine {
+      name = "modelProviders/123/modelSuites/123/modelLines/newer-prod"
+      type = ModelLine.Type.PROD
+    }
+    val replacement = versionedModelLine(newerModelLine, eventTemplateVersion = replacementVersion)
+    val savedDevLine = modelLine {
+      name = PROD_MODEL_LINE.name
+      type = ModelLine.Type.DEV
+    }
+    val newerV1 = versionedModelLine(newerModelLine, eventTemplateVersion = 1)
+    stubAvailableModelLines(listOf(newerV1, savedDevLine))
+    withVersionedEventStub(
+      defaultReportStartHour = BasicReportsService.ZonedHour(8, ZoneOffset.UTC),
+      scopes = SCOPES - BasicReportsService.Permission.CREATE_WITH_DEV_MODEL_LINE,
+    ) { stub ->
+      val denied = assertFailsWith<StatusException> { stub.createBasicReport(request) }
+      assertThat(denied).status().code().isEqualTo(Status.Code.PERMISSION_DENIED)
+    }
+    assertThat(reportRequests).hasSize(1)
+
+    stubAvailableModelLines(listOf(replacement, PROD_MODEL_LINE))
+    withVersionedEventStub(
+      defaultReportStartHour = BasicReportsService.ZonedHour(8, ZoneOffset.UTC),
+      baseExternalImpressionQualificationFilterIds = listOf("added-on-rollout"),
+    ) { stub ->
+      val changedRequests =
+        listOf(
+          request.copy { basicReportId = "different-report" },
+          request.copy {
+            basicReport =
+              basicReport.copy {
+                resultGroupSpecs[0] =
+                  resultGroupSpecs[0].copy {
+                    dimensionSpec =
+                      dimensionSpec.copy {
+                        grouping = grouping.copy { eventTemplateFields += RETIRED_FIELD_PATH }
+                      }
+                  }
+              }
+          },
+        )
+      for (changedRequest in changedRequests) {
+        val exception = assertFailsWith<StatusException> { stub.createBasicReport(changedRequest) }
+        assertThat(exception).status().code().isEqualTo(Status.Code.INVALID_ARGUMENT)
+      }
+      assertThat(reportRequests).hasSize(1)
+
+      val resumed = stub.createBasicReport(request)
+
+      assertThat(resumed.name).isEqualTo("${request.parent}/basicReports/${request.basicReportId}")
+      assertThat(reportRequests).hasSize(2)
+      assertThat(reportRequests[1].requestId).isEqualTo(reportRequests[0].requestId)
+      assertThat(resumed.effectiveModelLine).isEqualTo(PROD_MODEL_LINE.name)
+      assertThat(reportRequests[1].report.reportingMetricEntriesList)
+        .isEqualTo(reportRequests[0].report.reportingMetricEntriesList)
+      assertThat(reportRequests[0].report.reportingInterval.reportStart.hours).isEqualTo(5)
+      assertThat(reportRequests[1].report.reportingInterval.reportStart)
+        .isEqualTo(reportRequests[0].report.reportingInterval.reportStart)
+    }
+  }
+
+  @Test
+  fun `createBasicReport returns UNAVAILABLE when an older internal server lacks request ID lookup`():
+    Unit = runBlocking {
+    stubAvailableModelLines(listOf(PROD_MODEL_LINE))
+    val request = createVersionedEventReplayRequest()
+    val serverName = InProcessServerBuilder.generateName()
+    val oldServer =
+      InProcessServerBuilder.forName(serverName)
+        .directExecutor()
+        .addService(object : InternalBasicReportsCoroutineImplBase() {})
+        .build()
+        .start()
+    val oldChannel = InProcessChannelBuilder.forName(serverName).directExecutor().build()
+    try {
+      withVersionedEventStub(InternalBasicReportsCoroutineStub(oldChannel)) { stub ->
+        val invalidVersion = assertFailsWith<StatusException> { stub.createBasicReport(request) }
+        assertThat(invalidVersion).status().code().isEqualTo(Status.Code.UNAVAILABLE)
+
+        stubAvailableModelLines(
+          listOf(versionedModelLine(PROD_MODEL_LINE, eventTemplateVersion = 2))
+        )
+        val validVersion = assertFailsWith<StatusException> { stub.createBasicReport(request) }
+        assertThat(validVersion).status().code().isEqualTo(Status.Code.UNAVAILABLE)
+      }
+      assertNoBasicReportCreated(request)
+    } finally {
+      oldChannel.shutdownNow()
+      oldServer.shutdownNow()
+    }
+  }
+
+  private suspend fun createVersionedEventReplayRequest(): CreateBasicReportRequest =
+    createVersionedEventBasicReportRequest(
+        PROD_MODEL_LINE.name,
+        dimensionSpec {
+          grouping = DimensionSpecKt.grouping { eventTemplateFields += LATER_FIELD_PATH }
+        },
+      )
+      .copy { requestId = UUID.randomUUID().toString() }
+
+  @Test
   fun `createBasicReport returns basic report when grouping fields present in ModelLine version`():
     Unit = runBlocking {
     stubAvailableModelLines(listOf(versionedModelLine(PROD_MODEL_LINE, eventTemplateVersion = 2)))
@@ -4099,10 +4360,47 @@ class BasicReportsServiceTest {
       this.eventTemplateVersion = eventTemplateVersion
     }
 
+  private suspend fun <T> withVersionedEventStub(
+    internalBasicReports: InternalBasicReportsCoroutineStub = internalBasicReportsService,
+    defaultReportStartHour: BasicReportsService.ZonedHour? = null,
+    baseExternalImpressionQualificationFilterIds: List<String> = emptyList(),
+    scopes: Set<String> = SCOPES,
+    block: suspend (BasicReportsCoroutineStub) -> T,
+  ): T {
+    val serverName = InProcessServerBuilder.generateName()
+    val server =
+      InProcessServerBuilder.forName(serverName)
+        .directExecutor()
+        .addService(
+          buildVersionedEventService(
+              internalBasicReports,
+              defaultReportStartHour,
+              baseExternalImpressionQualificationFilterIds,
+            )
+            .withTrustedPrincipalAuthentication()
+        )
+        .build()
+        .start()
+    val channel = InProcessChannelBuilder.forName(serverName).directExecutor().build()
+    try {
+      val stub =
+        BasicReportsCoroutineStub(channel)
+          .withCallCredentials(TrustedPrincipalAuthInterceptor.Credentials(PRINCIPAL, scopes))
+      return block(stub)
+    } finally {
+      channel.shutdownNow()
+      server.shutdownNow()
+    }
+  }
+
   /** Builds a [BasicReportsService] for [VersionedEvent]. */
-  private fun buildVersionedEventService(): BasicReportsService {
+  private fun buildVersionedEventService(
+    internalBasicReports: InternalBasicReportsCoroutineStub = internalBasicReportsService,
+    defaultReportStartHour: BasicReportsService.ZonedHour? = null,
+    baseExternalImpressionQualificationFilterIds: List<String> = emptyList(),
+  ): BasicReportsService {
     return BasicReportsService(
-      internalBasicReportsService,
+      internalBasicReports,
       internalImpressionQualificationFiltersService,
       internalReportingSetsService,
       internalMetricCalculationSpecsService,
@@ -4113,8 +4411,8 @@ class BasicReportsServiceTest {
       SecureRandom().asKotlinRandom(),
       authorization,
       MEASUREMENT_CONSUMER_CONFIGS,
-      defaultReportStartHour = null,
-      baseExternalImpressionQualificationFilterIds = emptyList(),
+      defaultReportStartHour = defaultReportStartHour,
+      baseExternalImpressionQualificationFilterIds = baseExternalImpressionQualificationFilterIds,
       enableReportingSetReportingUnitComponents = true,
     )
   }
