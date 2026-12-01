@@ -105,19 +105,18 @@ class ImpressionScrubCloudTest {
         listOf("impression-metadata-first", "impression-metadata-second").map(::setting)
       require(registrations.all { it.startsWith(dataProvider + "/rawImpressionUploads/") })
       require(metadata.all { it.startsWith(dataProvider + "/impressionMetadata/") })
-      val labeled =
-        sidecars.map { sidecar ->
-          val details = BlobDetails.parseFrom(storage.readAllBytes(sidecar))
-          require(
-            sidecar.name.substringAfterLast('/').matches(Regex("[0-9a-f]{64}\\.metadata\\.binpb"))
-          ) {
-            "Use standard VID Labeler file names for cloud fixture sidecars"
-          }
-          require(details.modelLine == modelLine)
-          val payload = blobId(details.blobUri)
-          requireFixtureBucket(payload.bucket)
-          payload to details
+      val labeled = sidecars.map { sidecar ->
+        val details = BlobDetails.parseFrom(storage.readAllBytes(sidecar))
+        require(
+          sidecar.name.substringAfterLast('/').matches(Regex("[0-9a-f]{64}\\.metadata\\.binpb"))
+        ) {
+          "Use standard VID Labeler file names for cloud fixture sidecars"
         }
+        require(details.modelLine == modelLine)
+        val payload = blobId(details.blobUri)
+        requireFixtureBucket(payload.bucket)
+        payload to details
+      }
       val dataObjects = rawObjects + labeled.map { it.first }
       require(dataObjects.toSet().size == 4 && untouchedObjects.toSet().size == 2)
       require(untouchedObjects.none { it in dataObjects || it in sidecars })
@@ -130,10 +129,9 @@ class ImpressionScrubCloudTest {
           .isGreaterThan(1)
       }
       val originalSidecars = sidecars.associateWith { storage.readAllBytes(it) }
-      val untouchedVersions =
-        untouchedObjects.associateWith {
-          versions(storage, it, Storage.BlobListOption.versions(true))
-        }
+      val untouchedVersions = untouchedObjects.associateWith {
+        versions(storage, it, Storage.BlobListOption.versions(true))
+      }
 
       AeadConfig.register()
       val kms = GcpKmsClient().withDefaultCredentials()
@@ -145,16 +143,14 @@ class ImpressionScrubCloudTest {
       val selectedBucket = setting("reference-bucket")
       require('\r' !in selectedBucket && '\n' !in selectedBucket)
       val eventIdColumn = setting("event-id-column")
-      val priorRaw =
-        rawObjects.associateWith { id -> rawRows(storage, id, rawConfig, column, eventIdColumn) }
+      val priorRaw = rawObjects.associateWith { id ->
+        rawRows(storage, id, rawConfig, column, eventIdColumn)
+      }
       check(priorRaw.values.all { rows -> rows.any { it.second == selectedBucket } }) {
         "Both synthetic Parquet inputs must contain a matching row"
       }
-      val selectedVid = setting("vid").toLong()
-      val priorLabeled =
-        labeled.associate { (id, details) -> id to labeledRecords(storage, kms, id, details) }
-      check(priorLabeled.values.all { records -> records.any { it.vid == selectedVid } }) {
-        "Both synthetic RecordIO inputs must contain a matching impression"
+      val priorLabeled = labeled.associate { (id, details) ->
+        id to labeledRecords(storage, kms, id, details)
       }
 
       val apiTarget = setting("secure-computation-target")
@@ -230,24 +226,25 @@ class ImpressionScrubCloudTest {
           assertThat(live(storage, id).generation).isEqualTo(generations.getValue(id))
         }
 
-        val vidCsv =
+        val rawGenerations = rawObjects.associateWith { id -> live(storage, id).generation }
+        val encryptedCsv =
           temp.newFile().apply {
             writeBytes(
-              kms
-                .getAead(setting("input-kms-key"))
-                .encrypt(("vid\n" + selectedVid + "\n").encodeToByteArray(), byteArrayOf())
+              kms.getAead(setting("input-kms-key")).encrypt(rawCsv.readBytes(), byteArrayOf())
             )
           }
-        val vidWork = submit(options, vidCsv, "--model-line=" + modelLine, "edp-kms")
-        awaitSuccess(workItems, vidWork)
+        val repeatWork =
+          submit(options, encryptedCsv, "--reference-bucket-column=" + column, "edp-kms")
+        awaitSuccess(workItems, repeatWork)
+        checkRawCatalog()
+        for (id in rawObjects) {
+          assertThat(live(storage, id).generation).isEqualTo(rawGenerations.getValue(id))
+          assertOnlyLive(storage, id, generations.getValue(id))
+        }
         checkLabeledCatalog()
         for ((id, details) in labeled) {
-          val expected =
-            priorLabeled.getValue(id).map {
-              if (it.vid == selectedVid) it.toBuilder().clearVid().build() else it
-            }
-          assertThat(labeledRecords(storage, kms, id, details)).isEqualTo(expected)
-          assertOnlyLive(storage, id, generations.getValue(id))
+          assertThat(live(storage, id).generation).isEqualTo(generations.getValue(id))
+          assertThat(labeledRecords(storage, kms, id, details)).isEqualTo(priorLabeled.getValue(id))
         }
         for (id in untouchedObjects) {
           assertThat(versions(storage, id, Storage.BlobListOption.versions(true)))
