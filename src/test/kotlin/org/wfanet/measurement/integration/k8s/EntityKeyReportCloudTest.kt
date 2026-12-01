@@ -158,9 +158,8 @@ class EntityKeyReportCloudTest {
       withTimeout(150.minutes) {
         val eventGroups =
           EventGroupsCoroutineStub(
-              channel(CONFIG.kingdomPublicApiTarget, "edp7_tls", "kingdom_root")
-            )
-            .withDeadlineAfter(20, TimeUnit.SECONDS)
+            channel(CONFIG.kingdomPublicApiTarget, "edp7_tls", "kingdom_root")
+          )
         val metadataChannel =
           channel(metadataTarget, "data_availability_tls", "edp_aggregator_root")
         val metadata = ImpressionMetadataServiceCoroutineStub(metadataChannel)
@@ -327,18 +326,20 @@ class EntityKeyReportCloudTest {
     var pageToken = ""
     do {
       val page = retryKingdom {
-        stub.listEventGroups(
-          listEventGroupsRequest {
-            parent = dataProvider
-            pageSize = 50
-            this.pageToken = pageToken
-            filter =
-              ListEventGroupsRequestKt.filter {
-                measurementConsumerIn += CONFIG.measurementConsumer
-                entityTypeIn += listOf("campaign", "ad_group", "creative-id", AD_TYPE)
-              }
-          }
-        )
+        stub
+          .withDeadlineAfter(20, TimeUnit.SECONDS)
+          .listEventGroups(
+            listEventGroupsRequest {
+              parent = dataProvider
+              pageSize = 50
+              this.pageToken = pageToken
+              filter =
+                ListEventGroupsRequestKt.filter {
+                  measurementConsumerIn += CONFIG.measurementConsumer
+                  entityTypeIn += listOf("campaign", "ad_group", "creative-id", AD_TYPE)
+                }
+            }
+          )
       }
       for (group in page.eventGroupsList) {
         if (
@@ -364,27 +365,29 @@ class EntityKeyReportCloudTest {
       val group =
         existing[referenceId]
           ?: retryKingdom {
-            stub.createEventGroup(
-              createEventGroupRequest {
-                parent = dataProvider
-                this.requestId = requestId
-                eventGroup =
-                  source.copy {
-                    name = ""
-                    eventGroupReferenceId = referenceId
-                    dataAvailabilityInterval = interval {
-                      startTime =
-                        REPORT_START.atStartOfDay(ZoneOffset.UTC).toInstant().toProtoTime()
-                      endTime = REPORT_END.atStartOfDay(ZoneOffset.UTC).toInstant().toProtoTime()
-                    }
-                    entityKey =
-                      EventGroupKt.entityKey {
-                        entityType = key.entityType
-                        entityId = key.entityId
+            stub
+              .withDeadlineAfter(20, TimeUnit.SECONDS)
+              .createEventGroup(
+                createEventGroupRequest {
+                  parent = dataProvider
+                  this.requestId = requestId
+                  eventGroup =
+                    source.copy {
+                      name = ""
+                      eventGroupReferenceId = referenceId
+                      dataAvailabilityInterval = interval {
+                        startTime =
+                          REPORT_START.atStartOfDay(ZoneOffset.UTC).toInstant().toProtoTime()
+                        endTime = REPORT_END.atStartOfDay(ZoneOffset.UTC).toInstant().toProtoTime()
                       }
-                  }
-              }
-            )
+                      entityKey =
+                        EventGroupKt.entityKey {
+                          entityType = key.entityType
+                          entityId = key.entityId
+                        }
+                    }
+                }
+              )
           }
       assertThat(group.state).isEqualTo(EventGroup.State.ACTIVE)
       assertThat(group.measurementConsumer).isEqualTo(CONFIG.measurementConsumer)
