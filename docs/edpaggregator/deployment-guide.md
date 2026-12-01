@@ -2109,12 +2109,14 @@ HTTP response from consuming all three attempts while recovery is still in progr
 
 ### Deploying the impression scrub worker
 
-Scrub is opt-in. Deploy the Metadata Storage schema and server first. Give the scrub worker a
-dedicated mTLS certificate, and enable the internal publication API with
-`--impression-scrub-worker-allowlist=FILE`. Each line contains the lowercase SHA-256 fingerprint
-of that worker's leaf certificate and the resource ID (without `dataProviders/`) of one EDP it may
-scrub. Keep the internal Metadata Storage listener private. The worker must be able to reach it with
-mTLS. The operator's CLI certificate does not need access to this listener.
+Scrub is opt-in. Deploy the Metadata Storage schema, internal server, and public
+API server before enabling the worker. Give the worker a dedicated mTLS certificate.
+Set `--impression-scrub-worker-allowlist=FILE` on the public API server. Each line
+contains the lowercase SHA-256 fingerprint of the worker's leaf certificate and
+the resource ID (without `dataProviders/`) of one EDP it may serve. The public API
+server's own leaf certificate and the same EDP IDs go in the internal server's
+allowlist. The worker connects to the public Metadata Storage API over a private
+network. Only the API server connects to the internal publication service.
 
 Publish and allowlist the attested `edp-aggregator/impression_scrub` image for the EDPs it will serve.
 Provision `impression-scrub-queue`, `impression-scrub-subscription`, and the dead-letter route as
@@ -2126,7 +2128,7 @@ impression and staging storage. Set a short lifecycle on staging files, but give
 time to finish a request and reconcile any interrupted publication.
 
 Run `ImpressionScrub` with the standard EDPA TEE flags, the scrub subscription, the private
-`--metadata-storage-internal-api-target`, and `--scrub-storage-config=FILE`. The configuration is
+`--metadata-storage-public-api-target`, and `--scrub-storage-config=FILE`. The configuration is
 a Java properties file supplied by the deployment. For a Confidential Space deployment, point this
 flag at a `gs://` object in the trusted configuration bucket, for example:
 

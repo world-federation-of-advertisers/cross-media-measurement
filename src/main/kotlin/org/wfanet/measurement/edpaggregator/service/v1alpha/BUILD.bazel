@@ -196,6 +196,7 @@ kt_jvm_library(
         "//src/main/kotlin/org/wfanet/measurement/edpaggregator/deploy:__subpackages__",
         "//src/main/kotlin/org/wfanet/measurement/integration/common:__subpackages__",
         test_target(":__pkg__"),
+        "//src/test/kotlin/org/wfanet/measurement/edpaggregator/deploy/common/server:__pkg__",
         "//src/test/kotlin/org/wfanet/measurement/edpaggregator/deploy/gcloud/spanner:__pkg__",
     ],
     deps = [
@@ -306,5 +307,21 @@ kt_jvm_library(
         "//src/main/proto/wfa/measurement/internal/edpaggregator:rank_index_blob_service_kt_jvm_grpc_proto",
         "@wfa_common_jvm//imports/java/io/grpc:api",
         "@wfa_common_jvm//src/main/kotlin/org/wfanet/measurement/common",
+    ],
+)
+
+kt_jvm_library(
+    name = "impression_scrub_publication_service",
+    srcs = ["ImpressionScrubPublicationService.kt"],
+    visibility = [
+        "//src/main/kotlin/org/wfanet/measurement/edpaggregator/deploy/common/server:__pkg__",
+        "//src/test/kotlin/org/wfanet/measurement/edpaggregator:__subpackages__",
+    ],
+    deps = [
+        "//src/main/kotlin/org/wfanet/measurement/api/v2alpha:resource_key",
+        "//src/main/kotlin/org/wfanet/measurement/edpaggregator/service:resource_key",
+        "//src/main/proto/wfa/measurement/edpaggregator/v1alpha:impression_scrub_publication_service_kt_jvm_grpc_proto",
+        "//src/main/proto/wfa/measurement/internal/edpaggregator:impression_scrub_publication_service_kt_jvm_grpc_proto",
+        "@wfa_common_jvm//imports/java/io/grpc:api",
     ],
 )
