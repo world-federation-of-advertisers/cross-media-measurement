@@ -126,19 +126,6 @@ class ImpressionScrubPublicationService(
     when (targetCase) {
       ImpressionScrubPublication.TargetCase.RAW ->
         builder.setRaw(InternalPublication.Raw.getDefaultInstance())
-      ImpressionScrubPublication.TargetCase.LABELED -> {
-        if (
-          labeled.modelLine.isBlank() ||
-            labeled.modelLine.length > MAX_URI_BYTES ||
-            labeled.sidecarsCount !in 1..MAX_SIDECARS
-        )
-          invalidPublication()
-        builder.setLabeled(
-          InternalPublication.Labeled.newBuilder()
-            .setModelLine(labeled.modelLine)
-            .addAllSidecars(labeled.sidecarsList.map { it.toInternal() })
-        )
-      }
       else -> invalidPublication()
     }
     return builder.build()
@@ -167,12 +154,6 @@ class ImpressionScrubPublicationService(
     when (targetCase) {
       InternalPublication.TargetCase.RAW ->
         builder.setRaw(ImpressionScrubPublication.Raw.getDefaultInstance())
-      InternalPublication.TargetCase.LABELED ->
-        builder.setLabeled(
-          ImpressionScrubPublication.Labeled.newBuilder()
-            .setModelLine(labeled.modelLine)
-            .addAllSidecars(labeled.sidecarsList.map { it.toPublic() })
-        )
       else ->
         throw Status.INTERNAL.withDescription("Invalid stored publication").asRuntimeException()
     }
@@ -215,6 +196,5 @@ class ImpressionScrubPublicationService(
 
   companion object {
     private const val MAX_URI_BYTES = 2_048
-    private const val MAX_SIDECARS = 100
   }
 }

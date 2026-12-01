@@ -72,6 +72,9 @@ class GrpcImpressionScrubPublicationStore(
     request: ImpressionScrubRequest,
     block: suspend (ImpressionScrubPublicationStore.Scope) -> Unit,
   ) {
+    require(request.scope is ImpressionScrubScope.ReferenceBuckets) {
+      "Only reference bucket deletion is supported by the deployed worker"
+    }
     val inventory = inventoryFor(request.scope)
     val provider = request.scope.dataProvider
     // The immutable input generation is stable across WorkItem attempts. Include the fully
@@ -97,7 +100,7 @@ class GrpcImpressionScrubPublicationStore(
       if (fence.state != FENCED) {
         etag = awaitDrained(provider, operationId, etag)
       }
-      block(Session(provider, operationId, request.scope, inventory))
+      block(Session(provider, operationId, inventory))
     } catch (failure: Throwable) {
       earlierFailure = failure
       throw failure
@@ -159,7 +162,6 @@ class GrpcImpressionScrubPublicationStore(
   private inner class Session(
     val provider: String,
     val operationId: String,
-    val scope: ImpressionScrubScope,
     val inventory: Inventory,
   ) : ImpressionScrubPublicationStore.Scope {
     override val eventIdColumns: Set<String> = inventory.eventIdColumns
@@ -191,11 +193,7 @@ class GrpcImpressionScrubPublicationStore(
             proto.staged.toVersion(),
           )
         check(inventory.admitsPublication(publication.original, publication.staged))
-        when (scope) {
-          is ImpressionScrubScope.ReferenceBuckets -> check(proto.hasRaw())
-          is ImpressionScrubScope.Vids ->
-            check(proto.hasLabeled() && proto.labeled.modelLine == scope.modelLine)
-        }
+        check(proto.hasRaw())
         pending = proto
         emit(publication)
       }
@@ -205,21 +203,13 @@ class GrpcImpressionScrubPublicationStore(
       check(
         pending == null && inventory.admitsPublication(publication.original, publication.staged)
       )
-      val target = checkNotNull(planned[publication.original]?.publicationTarget)
-      val builder =
+      check(planned[publication.original]?.publicationTarget == Target.Raw)
+      val proto =
         PublicationProto.newBuilder()
           .setOriginal(publication.original.toProto())
           .setStaged(publication.staged.toProto())
-      when (target) {
-        Target.Raw -> builder.setRaw(PublicationProto.Raw.getDefaultInstance())
-        is Target.Labeled ->
-          builder.setLabeled(
-            PublicationProto.Labeled.newBuilder()
-              .setModelLine(target.modelLine)
-              .addAllSidecars(target.sidecars.map { it.toProto() })
-          )
-      }
-      val proto = builder.build()
+          .setRaw(PublicationProto.Raw.getDefaultInstance())
+          .build()
       publications
         .withDeadlineAfter(RPC_TIMEOUT_SECONDS, TimeUnit.SECONDS)
         .prepareImpressionScrubPublication(
