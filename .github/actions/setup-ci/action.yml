@@ -18,6 +18,9 @@ inputs:
   buildbuddy-api-key:
     description: BuildBuddy API key
     required: true
+  free-disk-space:
+    description: Remove unused preinstalled software to make room for build outputs
+    default: 'true'
 runs:
   using: composite
   steps:
@@ -59,6 +62,7 @@ runs:
       uses: world-federation-of-advertisers/actions/setup-bazel@390a9ea948eef416333f8c257ef6116552a42d23 # v2.6.0
 
     - uses: ./.github/actions/free-disk-space
+      if: ${{ inputs.free-disk-space == 'true' }}
 
     - name: Write auth.bazelrc
       env:

@@ -96,6 +96,7 @@ jobs:
       - uses: ./.github/actions/setup-ci
         with:
           buildbuddy-api-key: ${{ secrets.BUILDBUDDY_API_KEY }}
+          free-disk-space: 'false'
 
       - name: Download test groups
         uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
@@ -135,6 +136,7 @@ jobs:
       - uses: ./.github/actions/setup-ci
         with:
           buildbuddy-api-key: ${{ secrets.BUILDBUDDY_API_KEY }}
+          free-disk-space: 'false'
 
       - name: Materialize local Kubernetes configurations
         run: >
