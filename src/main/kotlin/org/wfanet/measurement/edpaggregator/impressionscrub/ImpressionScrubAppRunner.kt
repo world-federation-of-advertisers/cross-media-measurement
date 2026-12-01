@@ -20,12 +20,17 @@ import com.google.cloud.storage.StorageOptions
 import com.google.crypto.tink.aead.AeadConfig
 import com.google.crypto.tink.integration.gcpkms.GcpKmsClient
 import com.google.crypto.tink.streamingaead.StreamingAeadConfig
+import com.google.protobuf.DescriptorProtos.FileDescriptorSet
+import com.google.protobuf.TypeRegistry
 import java.io.File
 import java.util.Properties
 import org.wfanet.measurement.api.v2alpha.ModelLineKey
+import org.wfanet.measurement.api.v2alpha.PopulationSpec
+import org.wfanet.measurement.common.ProtoReflection
 import org.wfanet.measurement.common.commandLineMain
 import org.wfanet.measurement.common.crypto.SigningCerts
 import org.wfanet.measurement.common.grpc.buildMutualTlsChannel
+import org.wfanet.measurement.common.parseTextProto
 import org.wfanet.measurement.edpaggregator.BaseTeeAppRunner
 import org.wfanet.measurement.edpaggregator.impressionscrub.GcsImpressionScrubFiles.ObjectPrefix
 import org.wfanet.measurement.edpaggregator.runBlockingWithTelemetry
@@ -170,7 +175,15 @@ class ImpressionScrubAppRunner : BaseTeeAppRunner() {
             val inventory =
               inventory(ImpressionScrubScope.Vids(name, modelLine), source, staging, emptySet())
             vidInventory[name to modelLine] = inventory
-            GcsImpressionScrubFiles.LabeledStorage(source, kms) { inventory.getDek(it) }
+            val configKey = "$providerId.$modelLine"
+            val populationSpec = properties.required("$configKey.population-spec")
+            val eventDescriptors = properties.getProperty("$configKey.event-descriptors")
+            GcsImpressionScrubFiles.LabeledStorage(
+              source,
+              kms,
+              loadPopulation = { loadPopulation(storage, populationSpec, eventDescriptors) },
+              readDek = inventory::getDek,
+            )
           }
         require(raw != null || labeled.isNotEmpty())
         name to
@@ -232,32 +245,70 @@ class ImpressionScrubAppRunner : BaseTeeAppRunner() {
   private fun readConfiguration(storage: Storage): Properties =
     Properties().apply {
       if (configuration.startsWith("gs://")) {
-        val location = SelectedStorageClient.parseBlobUri(configuration)
-        require(location.key.isNotEmpty()) { "Scrub configuration must name one object" }
-        val blob =
-          requireNotNull(storage.get(BlobId.of(location.bucket, location.key))) {
-            "Scrub storage configuration could not be read"
-          }
-        require(blob.size <= 64L * 1024L) { "Scrub storage configuration is too large" }
-        val contents = storage.readAllBytes(blob.blobId, Storage.BlobSourceOption.generationMatch())
-        contents.inputStream().use { load(it) }
+        readTrustedObject(storage, configuration, 64L * 1024L).inputStream().use { load(it) }
       } else {
         File(configuration).inputStream().use { load(it) }
       }
+    }
+
+  private fun loadPopulation(
+    storage: Storage,
+    populationSpecUri: String,
+    eventDescriptorsUri: String?,
+  ): VidReplacementPopulation {
+    val typeRegistry = TypeRegistry.newBuilder()
+    if (eventDescriptorsUri != null) {
+      val fileDescriptorSet =
+        FileDescriptorSet.parseFrom(
+          readTrustedObject(storage, eventDescriptorsUri, MAX_MODEL_CONFIG_BYTES)
+        )
+      typeRegistry.add(
+        ProtoReflection.buildDescriptors(
+          listOf(fileDescriptorSet),
+          ProtoReflection.WELL_KNOWN_TYPES.asSequence().asIterable(),
+        )
+      )
+    }
+    val populationSpec =
+      readTrustedObject(storage, populationSpecUri, MAX_MODEL_CONFIG_BYTES)
+        .inputStream()
+        .reader(Charsets.UTF_8)
+        .use { reader ->
+          parseTextProto(reader, PopulationSpec.getDefaultInstance(), typeRegistry.build())
+        }
+    return VidReplacementPopulation(populationSpec)
+  }
+
+  private fun readTrustedObject(storage: Storage, uri: String, maximumBytes: Long): ByteArray {
+    val location = SelectedStorageClient.parseBlobUri(uri)
+    require(location.scheme == "gs" && location.key.isNotEmpty()) {
+      "Scrub configuration must name one Cloud Storage object"
+    }
+    val blob =
+      requireNotNull(storage.get(BlobId.of(location.bucket, location.key))) {
+        "Scrub configuration could not be read"
+      }
+    require(blob.size <= maximumBytes) { "Scrub configuration object is too large" }
+    return storage.readAllBytes(blob.blobId, Storage.BlobSourceOption.generationMatch())
+  }
+
+  private fun Properties.required(key: String): String =
+    requireNotNull(getProperty(key)?.takeIf { it.isNotBlank() }) {
+      "Required scrub storage setting is missing: $key"
     }
 
   private fun Properties.tokens(key: String): Set<String> =
     getProperty(key, "").split(Regex("[,\\s]+")).filter { it.isNotBlank() }.toSet()
 
   private fun Properties.prefix(key: String): ObjectPrefix {
-    val value =
-      requireNotNull(getProperty(key)) { "Required scrub storage setting is missing: $key" }
-    val uri = SelectedStorageClient.parseBlobUri(value)
+    val uri = SelectedStorageClient.parseBlobUri(required(key))
     require(uri.scheme == "gs")
     return ObjectPrefix(uri.bucket, uri.key.trimEnd('/'))
   }
 
   companion object {
+    private const val MAX_MODEL_CONFIG_BYTES = 32L * 1024 * 1024
+
     @JvmStatic fun main(args: Array<String>) = commandLineMain(ImpressionScrubAppRunner(), args)
   }
 }

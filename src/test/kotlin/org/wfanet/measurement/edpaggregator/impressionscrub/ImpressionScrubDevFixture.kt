@@ -107,6 +107,9 @@ internal object ImpressionScrubDevFixture {
     fixture.setProperty("event-id-column", "event_id")
     fixture.setProperty("reference-bucket", selectedBucket)
     fixture.setProperty("vid", selectedVid.toString())
+    // Keep these bounds in sync with the synthetic PopulationSpec in impression_scrub.tf.
+    fixture.setProperty("replacement-vid-min", "1")
+    fixture.setProperty("replacement-vid-max", (Long.MAX_VALUE / 2 + 1).toString())
     fixture.setProperty("input-kms-key", KEK)
     fixture.setProperty("staging-prefix", uri("requests"))
 
@@ -156,7 +159,7 @@ internal object ImpressionScrubDevFixture {
       val impressions =
         flowOf(
           labeledImpression { vid = selectedVid }.toByteString(),
-          labeledImpression { vid = selectedVid + 1 }.toByteString(),
+          labeledImpression { vid = Long.MAX_VALUE }.toByteString(),
         )
       EncryptedStorage.buildEncryptedMesosStorageClient(backing, kms, KEK, dek)
         .writeBlob(name, impressions)

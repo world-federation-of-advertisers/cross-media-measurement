@@ -2124,12 +2124,23 @@ example-edp.raw-prefix=gs://example-impressions/raw
 example-edp.event-id-columns=event_id
 example-edp.labeled-prefix=gs://example-impressions/labeled
 example-edp.model-lines=modelProviders/example/modelSuites/example/modelLines/example
+example-edp.modelProviders/example/modelSuites/example/modelLines/example.population-spec=gs://example-config/population.textproto
+example-edp.modelProviders/example/modelSuites/example/modelLines/example.event-descriptors=gs://example-config/event-descriptors.pb
 verified-no-soft-delete-buckets=example-impressions
 ```
 
 Use exclusive provider prefixes. Raw file names end in `.parquet`. Labeled impressions use the
 VID Labeler's `model-line/<model-line-id>/<date>/<SHA-256>` names with their registered metadata
-sidecars. List every protected raw event-ID source column in the configuration. Only set
+sidecars. For each VID scrub model line, give the worker read access to the same PopulationSpec
+textproto used to label the files. If the spec has packed event template attributes, also set
+`event-descriptors` to the labeler's binary descriptor set. Keep these objects stable for the model
+line, including across retries. Each matching impression gets an independent random VID from its
+subpopulation, excluding all VIDs in the request. If that group has no eligible VID, the worker
+clears the VID. A matching VID outside the configured population prevents publication of that file.
+
+List every protected raw event-ID source column in the configuration. For a reference ID used by
+VID labeling, configure its entity key as optional and retain other entity keys (such as campaign)
+so an impression still has a reporting entity when its reference is null. Only set
 `verified-no-soft-delete-buckets` when the bucket's policy is disabled and you have independently
 verified that no older soft-deleted copies remain. Turning off the policy does not erase previously
 soft-deleted objects.

@@ -172,15 +172,16 @@ class ImpressionScrubAppTest {
       return replacement
     }
 
-    override suspend fun stageLabeled(
-      original: ScrubObjectVersion,
+    override fun prepareLabeledScrub(
       scope: ImpressionScrubScope.Vids,
       vids: Set<Long>,
-    ): ScrubObjectVersion? {
-      assertThat(original).isEqualTo(source)
+    ): suspend (ScrubObjectVersion) -> ScrubObjectVersion? {
       assertThat(scope.modelLine).isEqualTo(MODEL_LINE)
-      this.vids += vids
-      return replacement
+      return { original ->
+        assertThat(original).isEqualTo(source)
+        this.vids += vids
+        replacement
+      }
     }
   }
 
