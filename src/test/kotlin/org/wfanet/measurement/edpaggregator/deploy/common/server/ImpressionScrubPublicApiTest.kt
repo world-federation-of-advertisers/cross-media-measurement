@@ -16,6 +16,7 @@ package org.wfanet.measurement.edpaggregator.deploy.common.server
 
 import com.google.common.truth.Truth.assertThat
 import com.google.protobuf.Empty
+import com.google.rpc.ErrorInfo
 import io.grpc.ServerInterceptors
 import io.grpc.Status
 import io.grpc.StatusException
@@ -51,13 +52,16 @@ import org.junit.rules.TemporaryFolder
 import org.wfanet.measurement.common.crypto.SigningCerts
 import org.wfanet.measurement.common.crypto.SigningKeyHandle
 import org.wfanet.measurement.common.crypto.readCertificate
+import org.wfanet.measurement.common.grpc.asRuntimeException
 import org.wfanet.measurement.common.grpc.buildMutualTlsChannel
+import org.wfanet.measurement.common.grpc.errorInfo
 import org.wfanet.measurement.common.grpc.toServerTlsContext
 import org.wfanet.measurement.edpaggregator.service.v1alpha.ImpressionScrubPublicationService
 import org.wfanet.measurement.edpaggregator.service.v1alpha.Services
 import org.wfanet.measurement.edpaggregator.v1alpha.CreateRawImpressionUploadRequest
 import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionScrubPublication
 import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionScrubPublicationServiceGrpcKt.ImpressionScrubPublicationServiceCoroutineStub
+import org.wfanet.measurement.edpaggregator.v1alpha.PreparedImpressionScrubPublication.Target
 import org.wfanet.measurement.edpaggregator.v1alpha.RawImpressionUploadServiceGrpcKt.RawImpressionUploadServiceCoroutineStub
 import org.wfanet.measurement.edpaggregator.v1alpha.finalizeImpressionScrubPublicationRequest
 import org.wfanet.measurement.edpaggregator.v1alpha.listRawImpressionUploadsRequest
@@ -71,6 +75,7 @@ import org.wfanet.measurement.internal.edpaggregator.ListRawImpressionUploadsRes
 import org.wfanet.measurement.internal.edpaggregator.LookupPendingImpressionScrubPublicationRequest as InternalLookupRequest
 import org.wfanet.measurement.internal.edpaggregator.LookupPendingImpressionScrubPublicationResponse as InternalLookupResponse
 import org.wfanet.measurement.internal.edpaggregator.PrepareImpressionScrubPublicationRequest as InternalPrepareRequest
+import org.wfanet.measurement.internal.edpaggregator.PrepareImpressionScrubPublicationResponse as InternalPrepareResponse
 import org.wfanet.measurement.internal.edpaggregator.RawImpressionUploadServiceGrpcKt.RawImpressionUploadServiceCoroutineImplBase as InternalUploadsService
 import org.wfanet.measurement.internal.edpaggregator.RawImpressionUploadServiceGrpcKt.RawImpressionUploadServiceCoroutineStub as InternalUploadsStub
 
@@ -96,6 +101,7 @@ class ImpressionScrubPublicApiTest {
           .privateKeyHandle
       val serverCerts =
         SigningCerts(serverKey, listOf(edpaRoot, workerCert.certificate, otherCert.certificate))
+      val token = "T".repeat(43)
       val backendName = InProcessServerBuilder.generateName()
       val listedProviders = mutableListOf<String>()
       var prepared: InternalPrepareRequest? = null
@@ -117,9 +123,9 @@ class ImpressionScrubPublicApiTest {
             object : InternalPublicationService() {
               override suspend fun prepareImpressionScrubPublication(
                 request: InternalPrepareRequest
-              ): Empty {
+              ): InternalPrepareResponse {
                 prepared = request
-                return Empty.getDefaultInstance()
+                return InternalPrepareResponse.newBuilder().setPublicationToken(token).build()
               }
 
               override suspend fun lookupPendingImpressionScrubPublication(
@@ -129,9 +135,16 @@ class ImpressionScrubPublicApiTest {
                 prepared?.let {
                   if (request.operation != it.operation) {
                     throw Status.FAILED_PRECONDITION.withDescription("Internal journal detail")
-                      .asRuntimeException()
+                      .asRuntimeException(
+                        ErrorInfo.newBuilder()
+                          .setDomain("edpaggregator.halo-cmm.org")
+                          .setReason("FENCE_NOT_READY")
+                          .putMetadata("private", "journal data")
+                          .build()
+                      )
                   }
-                  if (committed == null) response.setPublication(it.publication)
+                  if (committed == null)
+                    response.setPublication(it.publication).setPublicationToken(token)
                 }
                 return response.build()
               }
@@ -187,7 +200,7 @@ class ImpressionScrubPublicApiTest {
         val parent = "dataProviders/fixture-provider"
         val lookup = lookupPendingImpressionScrubPublicationRequest {
           this.parent = parent
-          operationId = operation
+          evictionOperationId = operation
         }
         assertThat(worker.lookupPendingImpressionScrubPublication(lookup).hasPublication())
           .isFalse()
@@ -219,35 +232,42 @@ class ImpressionScrubPublicApiTest {
             .setStaged(version.setUri("gs://stage/verified.parquet").setGeneration(12))
             .setRaw(ImpressionScrubPublication.Raw.getDefaultInstance())
             .build()
-        worker.prepareImpressionScrubPublication(
-          prepareImpressionScrubPublicationRequest {
-            this.parent = parent
-            operationId = operation
-            publication = replacement
-          }
-        )
+        val preparation =
+          worker.prepareImpressionScrubPublication(
+            prepareImpressionScrubPublicationRequest {
+              this.parent = parent
+              evictionOperationId = operation
+              publication = replacement
+            }
+          )
         assertThat(prepared!!.operation.dataProviderResourceId).isEqualTo("fixture-provider")
         assertThat(prepared!!.operation.operationId).isEqualTo(operation)
-        assertThat(worker.lookupPendingImpressionScrubPublication(lookup).publication)
-          .isEqualTo(replacement)
+        assertThat(preparation.publicationToken).isEqualTo(token)
+        val pending = worker.lookupPendingImpressionScrubPublication(lookup).publication
+        assertThat(pending.publicationToken).isEqualTo(token)
+        assertThat(pending.original).isEqualTo(replacement.original)
+        assertThat(pending.staged).isEqualTo(replacement.staged)
+        assertThat(pending.target).isEqualTo(Target.RAW_IMPRESSION_FILE)
         val failed =
           assertFailsWith<StatusException> {
             worker.lookupPendingImpressionScrubPublication(
-              lookup.toBuilder().setOperationId(UUID.randomUUID().toString()).build()
+              lookup.toBuilder().setEvictionOperationId(UUID.randomUUID().toString()).build()
             )
           }
         assertThat(failed.status.code).isEqualTo(Status.Code.FAILED_PRECONDITION)
         assertThat(failed.status.description).doesNotContain("Internal journal detail")
+        assertThat(failed.errorInfo?.reason).isEqualTo("FENCE_NOT_READY")
+        assertThat(failed.errorInfo?.metadataMap).isEmpty()
         worker.finalizeImpressionScrubPublication(
           finalizeImpressionScrubPublicationRequest {
             this.parent = parent
-            operationId = operation
-            publication = replacement
+            evictionOperationId = operation
+            publicationToken = pending.publicationToken
             publishedGeneration = 14
             publishedSizeBytes = 67
           }
         )
-        assertThat(committed!!.publication).isEqualTo(prepared!!.publication)
+        assertThat(committed!!.publicationToken).isEqualTo(token)
         assertThat(committed!!.publishedGeneration).isEqualTo(14L)
         assertThat(worker.lookupPendingImpressionScrubPublication(lookup).hasPublication())
           .isFalse()
