@@ -71,12 +71,17 @@ class GcsImpressionScrubCatalog(
     block: suspend (ImpressionScrubCatalog.Session) -> Unit,
   ) {
     metadata.withFencedScope(request) { scope ->
-      scope.pendingPublications().collect { publication ->
-        val published =
-          versions.reconcile(publication.original, publication.staged)
-            ?: versions.publish(publication.original, publication.staged)
-        scope.commit(publication, published)
-      }
+      do {
+        var reconciled = false
+        scope.pendingPublications().collect { publication ->
+          val published =
+            versions.reconcile(publication.original, publication.staged)
+              ?: versions.publish(publication.original, publication.staged)
+          scope.commit(publication, published)
+          reconciled = true
+        }
+        // The server checks healing pins only once there is no unfinished publication.
+      } while (reconciled)
 
       block(
         object : ImpressionScrubCatalog.Session {
