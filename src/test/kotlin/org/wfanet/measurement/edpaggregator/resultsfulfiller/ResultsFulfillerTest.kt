@@ -1263,6 +1263,28 @@ class ResultsFulfillerTest {
     verifyBlocking(requisitionMetadataServiceMock, never()) { fulfillRequisitionMetadata(any()) }
   }
 
+  @Test
+  fun `runWork rejects a persisted cutover with a different version and identical artifacts`() =
+    runBlocking {
+      val failure =
+        fulfillVersionedFilter(
+          kingdomModelLine =
+            modelLine {
+              name = "selected-model-line"
+              eventTemplateVersion = 2
+            },
+          selectedModelLine = "selected-model-line",
+          visibleVersion = 1,
+        )
+
+      assertThat(failure).isInstanceOf(IllegalArgumentException::class.java)
+      assertThat(failure)
+        .hasMessageThat()
+        .contains("Selected model line selected-model-line resolves to event template version 2")
+      verifyBlocking(impressionMetadataServiceMock, never()) { listImpressionMetadata(any()) }
+      verifyBlocking(requisitionMetadataServiceMock, never()) { fulfillRequisitionMetadata(any()) }
+    }
+
   /**
    * Runs a direct requisition against the descriptor from [VersionedEvent]. A null
    * [kingdomModelLine] represents NOT_FOUND unless [kingdomError] is supplied.
@@ -1272,6 +1294,7 @@ class ResultsFulfillerTest {
     selectedModelLine: String? = null,
     kingdomError: Status? = null,
     filterExpression: String = "versioned_common.retired == 2",
+    visibleVersion: Int? = null,
   ): Throwable? {
     whenever(modelLinesServiceMock.getModelLine(any())).thenAnswer { invocation ->
       val request = invocation.getArgument<GetModelLineRequest>(0)
@@ -1279,7 +1302,11 @@ class ResultsFulfillerTest {
         kingdomError != null -> throw StatusException(kingdomError)
         kingdomModelLine == null -> throw StatusException(Status.NOT_FOUND)
         request.name == kingdomModelLine.name -> kingdomModelLine
-        else -> modelLine { name = request.name }
+        else ->
+          modelLine {
+            name = request.name
+            visibleVersion?.let { eventTemplateVersion = it }
+          }
       }
     }
     val impressionsTmpPath = Files.createTempDirectory(null).toFile()
@@ -1349,6 +1376,7 @@ class ResultsFulfillerTest {
             if (selectedModelLine != null) {
               this.selectedModelLine = selectedModelLine
             }
+            requireModelLineFinalization = visibleVersion != null
           },
         modelLineInfoMap =
           listOfNotNull("some-model-line", selectedModelLine).associateWith {
