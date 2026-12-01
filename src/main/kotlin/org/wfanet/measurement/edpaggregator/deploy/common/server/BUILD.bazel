@@ -4,26 +4,19 @@ load("//src/main/docker:macros.bzl", "java_image")
 
 kt_jvm_library(
     name = "system_api_server",
-    srcs = [
-        "ImpressionScrubMetadataRelay.kt",
-        "SystemApiServer.kt",
-    ],
-    visibility = ["//src/test/kotlin/org/wfanet/measurement/edpaggregator/deploy/common/server:__pkg__"],
+    srcs = ["SystemApiServer.kt"],
     deps = [
         ":scrub_publication_peer_interceptor",
         "//src/main/kotlin/org/wfanet/measurement/common/grpc:interceptors",
         "//src/main/kotlin/org/wfanet/measurement/common/grpc:rate_limiter_provider",
         "//src/main/kotlin/org/wfanet/measurement/common/grpc:rate_limiting_server_interceptor",
         "//src/main/kotlin/org/wfanet/measurement/common/grpc:service_flags",
+        "//src/main/kotlin/org/wfanet/measurement/edpaggregator/service/v1alpha:impression_scrub_publication_service",
         "//src/main/kotlin/org/wfanet/measurement/edpaggregator/service/v1alpha:services",
         "//src/main/proto/wfa/measurement/config:rate_limit_config_kt_jvm_proto",
         "//src/main/proto/wfa/measurement/internal/edpaggregator:impression_scrub_publication_service_kt_jvm_grpc_proto",
-        "//src/main/proto/wfa/measurement/internal/edpaggregator:rank_index_blob_service_kt_jvm_grpc_proto",
-        "//src/main/proto/wfa/measurement/internal/edpaggregator:raw_impression_upload_file_service_kt_jvm_grpc_proto",
-        "//src/main/proto/wfa/measurement/internal/edpaggregator:raw_impression_upload_service_kt_jvm_grpc_proto",
         "@wfa_common_jvm//imports/java/io/grpc:api",
         "@wfa_common_jvm//imports/java/picocli",
-        "@wfa_common_jvm//imports/kotlin/io/grpc/kotlin:stub",
         "@wfa_common_jvm//src/main/kotlin/org/wfanet/measurement/common",
         "@wfa_common_jvm//src/main/kotlin/org/wfanet/measurement/common/grpc",
     ],
@@ -47,7 +40,14 @@ kt_jvm_library(
     srcs = ["ScrubPublicationPeerInterceptor.kt"],
     visibility = [
         "//src/main/kotlin/org/wfanet/measurement/edpaggregator:__subpackages__",
-        "//src/test/kotlin/org/wfanet/measurement/edpaggregator/deploy/common/server:__pkg__",
+        "//src/test/kotlin/org/wfanet/measurement/edpaggregator:__subpackages__",
     ],
-    deps = ["@wfa_common_jvm//imports/java/io/grpc:api"],
+    deps = [
+        "//src/main/kotlin/org/wfanet/measurement/api/v2alpha:resource_key",
+        "//src/main/kotlin/org/wfanet/measurement/edpaggregator/service:resource_key",
+        "//src/main/proto/wfa/measurement/edpaggregator/v1alpha:rank_index_blob_service_kt_jvm_grpc_proto",
+        "//src/main/proto/wfa/measurement/edpaggregator/v1alpha:raw_impression_upload_file_service_kt_jvm_grpc_proto",
+        "//src/main/proto/wfa/measurement/edpaggregator/v1alpha:raw_impression_upload_service_kt_jvm_grpc_proto",
+        "@wfa_common_jvm//imports/java/io/grpc:api",
+    ],
 )

@@ -1,21 +1,26 @@
 load("@wfa_rules_kotlin_jvm//kotlin:defs.bzl", "kt_jvm_test")
 
 kt_jvm_test(
-    name = "ImpressionScrubMetadataRelayTest",
-    srcs = ["ImpressionScrubMetadataRelayTest.kt"],
-    associates = ["//src/main/kotlin/org/wfanet/measurement/edpaggregator/deploy/common/server:system_api_server"],
+    name = "ImpressionScrubPublicApiTest",
+    srcs = ["ImpressionScrubPublicApiTest.kt"],
     data = [
         "//src/main/k8s/testing/secretfiles:edp_aggregator_public_api_tls_files",
         "//src/main/k8s/testing/secretfiles:root_certs",
     ],
-    test_class = "org.wfanet.measurement.edpaggregator.deploy.common.server.ImpressionScrubMetadataRelayTest",
+    test_class = "org.wfanet.measurement.edpaggregator.deploy.common.server.ImpressionScrubPublicApiTest",
     deps = [
         "//imports/java/org/bouncycastle:bcpkix",
         "//src/main/kotlin/org/wfanet/measurement/edpaggregator/deploy/common/server:scrub_publication_peer_interceptor",
+        "//src/main/kotlin/org/wfanet/measurement/edpaggregator/service/v1alpha:impression_scrub_publication_service",
+        "//src/main/kotlin/org/wfanet/measurement/edpaggregator/service/v1alpha:services",
+        "//src/main/proto/wfa/measurement/edpaggregator/v1alpha:impression_scrub_publication_service_kt_jvm_grpc_proto",
+        "//src/main/proto/wfa/measurement/edpaggregator/v1alpha:rank_index_blob_service_kt_jvm_grpc_proto",
         "//src/main/proto/wfa/measurement/edpaggregator/v1alpha:raw_impression_upload_service_kt_jvm_grpc_proto",
+        "//src/main/proto/wfa/measurement/internal/edpaggregator:impression_scrub_publication_service_kt_jvm_grpc_proto",
         "//src/main/proto/wfa/measurement/internal/edpaggregator:rank_index_blob_service_kt_jvm_grpc_proto",
         "//src/main/proto/wfa/measurement/internal/edpaggregator:raw_impression_upload_service_kt_jvm_grpc_proto",
         "@wfa_common_jvm//imports/java/com/google/common/truth",
+        "@wfa_common_jvm//imports/java/com/google/protobuf",
         "@wfa_common_jvm//imports/java/io/grpc:api",
         "@wfa_common_jvm//imports/java/io/grpc/inprocess",
         "@wfa_common_jvm//imports/java/io/grpc/netty",

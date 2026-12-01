@@ -28,17 +28,14 @@ import org.wfanet.measurement.edpaggregator.impressionscrub.GrpcImpressionScrubP
 import org.wfanet.measurement.edpaggregator.impressionscrub.GrpcImpressionScrubPublicationStore.Target
 import org.wfanet.measurement.edpaggregator.impressionscrub.ImpressionScrubPublicationStore.RankArchiveFamily
 import org.wfanet.measurement.edpaggregator.impressionscrub.ImpressionScrubPublicationStore.RetiredOnlyFile
-import org.wfanet.measurement.edpaggregator.v1alpha.EncryptedDek
-import org.wfanet.measurement.internal.edpaggregator.ListRankIndexBlobsPageToken
-import org.wfanet.measurement.internal.edpaggregator.ListRawImpressionUploadFilesPageToken
-import org.wfanet.measurement.internal.edpaggregator.ListRawImpressionUploadsPageToken
-import org.wfanet.measurement.internal.edpaggregator.RankIndexBlob
-import org.wfanet.measurement.internal.edpaggregator.RankIndexBlobServiceGrpcKt.RankIndexBlobServiceCoroutineStub
-import org.wfanet.measurement.internal.edpaggregator.RawImpressionUploadFileServiceGrpcKt.RawImpressionUploadFileServiceCoroutineStub
-import org.wfanet.measurement.internal.edpaggregator.RawImpressionUploadServiceGrpcKt.RawImpressionUploadServiceCoroutineStub
-import org.wfanet.measurement.internal.edpaggregator.listRankIndexBlobsRequest
-import org.wfanet.measurement.internal.edpaggregator.listRawImpressionUploadFilesRequest
-import org.wfanet.measurement.internal.edpaggregator.listRawImpressionUploadsRequest
+import org.wfanet.measurement.edpaggregator.service.RankIndexBlobKey
+import org.wfanet.measurement.edpaggregator.v1alpha.RankIndexBlob
+import org.wfanet.measurement.edpaggregator.v1alpha.RankIndexBlobServiceGrpcKt.RankIndexBlobServiceCoroutineStub
+import org.wfanet.measurement.edpaggregator.v1alpha.RawImpressionUploadFileServiceGrpcKt.RawImpressionUploadFileServiceCoroutineStub
+import org.wfanet.measurement.edpaggregator.v1alpha.RawImpressionUploadServiceGrpcKt.RawImpressionUploadServiceCoroutineStub
+import org.wfanet.measurement.edpaggregator.v1alpha.listRankIndexBlobsRequest
+import org.wfanet.measurement.edpaggregator.v1alpha.listRawImpressionUploadFilesRequest
+import org.wfanet.measurement.edpaggregator.v1alpha.listRawImpressionUploadsRequest
 import org.wfanet.measurement.storage.SelectedStorageClient
 
 /** Matches the fenced Metadata API's exact pins against an exclusive GCS impression namespace. */
@@ -55,7 +52,7 @@ class GcsImpressionScrubInventory(
   private val verifiedNoSoftDeletedCopies: Set<String>,
   private val archives: ObjectPrefix? = null,
 ) : GrpcImpressionScrubPublicationStore.Inventory {
-  private val provider = scope.dataProvider.substringAfterLast('/')
+  private val provider = scope.dataProvider
   private val rankPrefix =
     if (scope.purgeRankMaps) requireNotNull(rankSource) { "Rank-map storage is not configured" }
     else null
@@ -111,10 +108,9 @@ class GcsImpressionScrubInventory(
         version,
         emptySet(),
         Target.Rank(
-          entry.rawImpressionUploadResourceId,
-          entry.rankIndexBlobResourceId,
+          entry.name,
           entry.blobUri,
-          ScrubRankMap(version, entry.blobChecksum, entry.encryptedDek.toRankDek()),
+          ScrubRankMap(version, entry.blobChecksum, entry.encryptedDek),
         ),
       )
     }
@@ -139,7 +135,7 @@ class GcsImpressionScrubInventory(
       .map { (uri, entries) ->
         // Rank writers use a new attempt key for each map. We cannot guess the key
         // of an archived generation if a URI was reused with another DEK.
-        val dek = entries.map { it.encryptedDek }.distinct().single().toRankDek()
+        val dek = entries.map { it.encryptedDek }.distinct().single()
         val active =
           if (entries.any { !it.hasDeleteTime() })
             checkNotNull(current(uri)) { "A registered rank map is missing" }.generation
@@ -148,16 +144,8 @@ class GcsImpressionScrubInventory(
       }
   }
 
-  private fun org.wfanet.measurement.internal.edpaggregator.EncryptedDek.toRankDek(): EncryptedDek =
-    EncryptedDek.newBuilder()
-      .setKekUri(kekUri)
-      .setCiphertext(ciphertext)
-      .setTypeUrl(typeUrl)
-      .setProtobufFormatValue(protobufFormatValue)
-      .build()
-
   private fun rankUri(prefix: ObjectPrefix, blob: RankIndexBlob): String {
-    check(blob.dataProviderResourceId == provider)
+    check(RankIndexBlobKey.fromName(blob.name)?.dataProviderId == provider.substringAfterLast('/'))
     val uri =
       if (blob.blobUri.startsWith("gs://")) blob.blobUri
       else "gs://" + prefix.bucket + "/" + blob.blobUri
@@ -169,21 +157,21 @@ class GcsImpressionScrubInventory(
   }
 
   private suspend fun rankRegistrations(): List<RankIndexBlob> = buildList {
-    var token: ListRankIndexBlobsPageToken? = null
+    var token: String? = null
     do {
       val page =
         ranks
           .withDeadlineAfter(30, TimeUnit.SECONDS)
           .listRankIndexBlobs(
             listRankIndexBlobsRequest {
-              dataProviderResourceId = provider
+              parent = "$provider/rawImpressionUploads/-"
               pageSize = 100
               showDeleted = true
               token?.let { pageToken = it }
             }
           )
       addAll(page.rankIndexBlobsList)
-      token = page.nextPageToken.takeIf { page.hasNextPageToken() }
+      token = page.nextPageToken.ifEmpty { null }
     } while (token != null)
   }
 
@@ -206,7 +194,7 @@ class GcsImpressionScrubInventory(
     }
 
   private suspend fun rawRegistrations(): Map<String, List<ScrubObjectVersion>> {
-    var uploadToken: ListRawImpressionUploadsPageToken? = null
+    var uploadToken: String? = null
     val results = mutableListOf<ScrubObjectVersion>()
     do {
       val uploadPage =
@@ -214,21 +202,20 @@ class GcsImpressionScrubInventory(
           .withDeadlineAfter(30, TimeUnit.SECONDS)
           .listRawImpressionUploads(
             listRawImpressionUploadsRequest {
-              dataProviderResourceId = provider
+              parent = provider
               pageSize = 100
               uploadToken?.let { pageToken = it }
             }
           )
       for (upload in uploadPage.rawImpressionUploadsList) {
-        var fileToken: ListRawImpressionUploadFilesPageToken? = null
+        var fileToken: String? = null
         do {
           val filePage =
             files
               .withDeadlineAfter(30, TimeUnit.SECONDS)
               .listRawImpressionUploadFiles(
                 listRawImpressionUploadFilesRequest {
-                  dataProviderResourceId = provider
-                  rawImpressionUploadResourceId = upload.rawImpressionUploadResourceId
+                  parent = upload.name
                   pageSize = 100
                   fileToken?.let { pageToken = it }
                 }
@@ -240,10 +227,10 @@ class GcsImpressionScrubInventory(
             }
             results += ScrubObjectVersion(file.blobUri, file.blobGeneration)
           }
-          fileToken = filePage.nextPageToken.takeIf { filePage.hasNextPageToken() }
+          fileToken = filePage.nextPageToken.ifEmpty { null }
         } while (fileToken != null)
       }
-      uploadToken = uploadPage.nextPageToken.takeIf { uploadPage.hasNextPageToken() }
+      uploadToken = uploadPage.nextPageToken.ifEmpty { null }
     } while (uploadToken != null)
     return results.groupBy { it.uri }
   }

@@ -28,11 +28,11 @@ import org.wfanet.measurement.common.grpc.buildMutualTlsChannel
 import org.wfanet.measurement.edpaggregator.BaseTeeAppRunner
 import org.wfanet.measurement.edpaggregator.impressionscrub.GcsImpressionScrubFiles.ObjectPrefix
 import org.wfanet.measurement.edpaggregator.runBlockingWithTelemetry
+import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionScrubPublicationServiceGrpcKt.ImpressionScrubPublicationServiceCoroutineStub
+import org.wfanet.measurement.edpaggregator.v1alpha.RankIndexBlobServiceGrpcKt.RankIndexBlobServiceCoroutineStub
+import org.wfanet.measurement.edpaggregator.v1alpha.RawImpressionUploadFileServiceGrpcKt.RawImpressionUploadFileServiceCoroutineStub
+import org.wfanet.measurement.edpaggregator.v1alpha.RawImpressionUploadServiceGrpcKt.RawImpressionUploadServiceCoroutineStub
 import org.wfanet.measurement.gcloud.pubsub.DefaultGooglePubSubClient
-import org.wfanet.measurement.internal.edpaggregator.ImpressionScrubPublicationServiceGrpcKt.ImpressionScrubPublicationServiceCoroutineStub
-import org.wfanet.measurement.internal.edpaggregator.RankIndexBlobServiceGrpcKt.RankIndexBlobServiceCoroutineStub
-import org.wfanet.measurement.internal.edpaggregator.RawImpressionUploadFileServiceGrpcKt.RawImpressionUploadFileServiceCoroutineStub
-import org.wfanet.measurement.internal.edpaggregator.RawImpressionUploadServiceGrpcKt.RawImpressionUploadServiceCoroutineStub
 import org.wfanet.measurement.securecomputation.controlplane.v1alpha.WorkItemAttemptsGrpcKt.WorkItemAttemptsCoroutineStub
 import org.wfanet.measurement.securecomputation.controlplane.v1alpha.WorkItemsGrpcKt.WorkItemsCoroutineStub
 import org.wfanet.measurement.storage.SelectedStorageClient
@@ -47,16 +47,6 @@ class ImpressionScrubAppRunner : BaseTeeAppRunner() {
     required = true,
   )
   private lateinit var configuration: String
-
-  @CommandLine.Option(
-    names = ["--metadata-storage-internal-api-target"],
-    description = ["Private Metadata Storage server with scrub publications enabled."],
-    required = true,
-  )
-  private lateinit var internalApiTarget: String
-
-  @CommandLine.Option(names = ["--metadata-storage-internal-api-cert-host"])
-  private var internalApiCertHost: String? = null
 
   @CommandLine.Option(
     names = ["--scrub-metadata-client-cert-secret-id"],
@@ -91,19 +81,19 @@ class ImpressionScrubAppRunner : BaseTeeAppRunner() {
       saveSecretToFile(metadataCertId, metadataClientCert.path)
       saveSecretToFile(metadataKeyId, metadataClientKey.path)
     }
-    val internalApi =
+    val metadataApi =
       buildMutualTlsChannel(
-        internalApiTarget,
+        metadataStoragePublicApiTarget,
         SigningCerts.fromPemFiles(
           if (metadataCertId == null) File(edpaCertFilePath) else metadataClientCert,
           if (metadataKeyId == null) File(edpaPrivateKeyFilePath) else metadataClientKey,
           File(metadataStorageCertCollectionFilePath),
         ),
-        internalApiCertHost,
+        metadataStoragePublicApiCertHost,
       )
-    val uploads = RawImpressionUploadServiceCoroutineStub(internalApi)
-    val files = RawImpressionUploadFileServiceCoroutineStub(internalApi)
-    val ranks = RankIndexBlobServiceCoroutineStub(internalApi)
+    val uploads = RawImpressionUploadServiceCoroutineStub(metadataApi)
+    val files = RawImpressionUploadFileServiceCoroutineStub(metadataApi)
+    val ranks = RankIndexBlobServiceCoroutineStub(metadataApi)
 
     val inventoryFor =
       mutableMapOf<String, (ImpressionScrubScope.ReferenceBuckets) -> GcsImpressionScrubInventory>()
@@ -116,60 +106,59 @@ class ImpressionScrubAppRunner : BaseTeeAppRunner() {
           "gcp-kms://projects/halo-cmm-dev/locations/global/keyRings/edpa-scrub-fixture/cryptoKeys/impressions"
       )
     }
-    val byProvider =
-      providers.associate { providerId ->
-        val name = "dataProviders/" + providerId
-        val (kms, kekUri) =
-          if (syntheticKek == null) {
-            val edp = edpsConfig.eventDataProviderConfigList.single { it.dataProvider == name }
-            buildKmsClient(edp) to edp.kmsConfig.kekUri
-          } else {
-            // The dev fixture VM service account can use only the synthetic key.
-            GcpKmsClient().withDefaultCredentials() to syntheticKek
-          }
-        require(kekUri.startsWith("gcp-kms://") && kms.doesSupport(kekUri)) {
-          "Scrub storage requires an EDP Cloud KMS key"
+    val byProvider = providers.associate { providerId ->
+      val name = "dataProviders/" + providerId
+      val (kms, kekUri) =
+        if (syntheticKek == null) {
+          val edp = edpsConfig.eventDataProviderConfigList.single { it.dataProvider == name }
+          buildKmsClient(edp) to edp.kmsConfig.kekUri
+        } else {
+          // The dev fixture VM service account can use only the synthetic key.
+          GcpKmsClient().withDefaultCredentials() to syntheticKek
         }
-        val staging = properties.prefix("$providerId.private-stage")
-        namespaces += staging
-        val rawSource = properties.prefix("$providerId.raw-prefix")
-        namespaces += rawSource
-        val columns = properties.tokens("$providerId.event-id-columns")
-        require(columns.isNotEmpty()) { "Raw storage must specify protected event ID columns" }
-        val rankSource =
-          properties.getProperty("$providerId.rank-prefix")?.let {
-            properties.prefix("$providerId.rank-prefix").also { namespaces += it }
-          }
-        val archives =
-          properties.getProperty("$providerId.archive-prefix")?.let {
-            properties.prefix("$providerId.archive-prefix").also { namespaces += it }
-          }
-        inventoryFor[name] = { scope ->
-          GcsImpressionScrubInventory(
-            scope,
-            rawSource,
-            staging,
-            storage,
-            uploads,
-            files,
-            ranks,
-            rankSource,
-            columns,
-            verifiedBuckets,
-            archives,
-          )
-        }
-        val raw = GcsImpressionScrubFiles.RawStorage(rawSource, googleProjectId, kms, kekUri)
-        val rankStorage = rankSource?.let { GcsImpressionScrubFiles.RankStorage(it, kms, kekUri) }
-        name to
-          GcsImpressionScrubFiles.ProviderStorage(
-            StagedImpressionScrubIdFile(storage, input.bucket, input.key, kms, kekUri),
-            staging,
-            raw,
-            rankStorage,
-            archives,
-          )
+      require(kekUri.startsWith("gcp-kms://") && kms.doesSupport(kekUri)) {
+        "Scrub storage requires an EDP Cloud KMS key"
       }
+      val staging = properties.prefix("$providerId.private-stage")
+      namespaces += staging
+      val rawSource = properties.prefix("$providerId.raw-prefix")
+      namespaces += rawSource
+      val columns = properties.tokens("$providerId.event-id-columns")
+      require(columns.isNotEmpty()) { "Raw storage must specify protected event ID columns" }
+      val rankSource =
+        properties.getProperty("$providerId.rank-prefix")?.let {
+          properties.prefix("$providerId.rank-prefix").also { namespaces += it }
+        }
+      val archives =
+        properties.getProperty("$providerId.archive-prefix")?.let {
+          properties.prefix("$providerId.archive-prefix").also { namespaces += it }
+        }
+      inventoryFor[name] = { scope ->
+        GcsImpressionScrubInventory(
+          scope,
+          rawSource,
+          staging,
+          storage,
+          uploads,
+          files,
+          ranks,
+          rankSource,
+          columns,
+          verifiedBuckets,
+          archives,
+        )
+      }
+      val raw = GcsImpressionScrubFiles.RawStorage(rawSource, googleProjectId, kms, kekUri)
+      val rankStorage = rankSource?.let { GcsImpressionScrubFiles.RankStorage(it, kms, kekUri) }
+      name to
+        GcsImpressionScrubFiles.ProviderStorage(
+          StagedImpressionScrubIdFile(storage, input.bucket, input.key, kms, kekUri),
+          staging,
+          raw,
+          rankStorage,
+          archives,
+        )
+    }
     for ((index, first) in namespaces.withIndex()) {
       require(
         namespaces.drop(index + 1).none { second ->
@@ -185,7 +174,7 @@ class ImpressionScrubAppRunner : BaseTeeAppRunner() {
 
     val store =
       GrpcImpressionScrubPublicationStore(
-        ImpressionScrubPublicationServiceCoroutineStub(internalApi),
+        ImpressionScrubPublicationServiceCoroutineStub(metadataApi),
         uploads,
       ) { scope ->
         val inventory =
@@ -212,7 +201,7 @@ class ImpressionScrubAppRunner : BaseTeeAppRunner() {
     try {
       runBlockingWithTelemetry { app.run() }
     } finally {
-      internalApi.shutdownNow()
+      metadataApi.shutdownNow()
     }
   }
 
