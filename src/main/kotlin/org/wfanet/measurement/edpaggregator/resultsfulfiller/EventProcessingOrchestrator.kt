@@ -356,7 +356,7 @@ class EventProcessingOrchestrator<T : Message>(private val privateEncryptionKey:
     vidIndexMap: VidIndexMap,
     populationSpec: PopulationSpec,
     eventDescriptor: Descriptors.Descriptor,
-    eventTemplateVersion: Int? = null,
+    eventTemplateVersion: Int?,
   ): Map<FilterSpec, FrequencyVectorSink<T>> {
     return filterSpecs.associateWith { spec ->
       val filterProcessor = FilterProcessor<T>(spec, eventDescriptor, eventTemplateVersion)
