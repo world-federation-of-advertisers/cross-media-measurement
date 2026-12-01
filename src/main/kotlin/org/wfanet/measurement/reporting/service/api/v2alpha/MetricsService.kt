@@ -97,7 +97,9 @@ import org.wfanet.measurement.api.v2alpha.RequisitionSpec.EventGroupEntry
 import org.wfanet.measurement.api.v2alpha.RequisitionSpecKt
 import org.wfanet.measurement.api.v2alpha.SignedMessage
 import org.wfanet.measurement.api.v2alpha.batchCreateMeasurementsRequest
+import org.wfanet.measurement.api.v2alpha.batchCreateMeasurementsResponse
 import org.wfanet.measurement.api.v2alpha.batchGetMeasurementsRequest
+import org.wfanet.measurement.api.v2alpha.batchGetMeasurementsResponse
 import org.wfanet.measurement.api.v2alpha.createMeasurementRequest
 import org.wfanet.measurement.api.v2alpha.getCertificateRequest
 import org.wfanet.measurement.api.v2alpha.getDataProviderRequest
@@ -110,6 +112,7 @@ import org.wfanet.measurement.api.v2alpha.unpack
 import org.wfanet.measurement.api.withAuthenticationKey
 import org.wfanet.measurement.common.LoadingCache
 import org.wfanet.measurement.common.api.ResourceIds
+import org.wfanet.measurement.common.api.grpc.batchResourcesWithAdaptiveBatchSize
 import org.wfanet.measurement.common.base64UrlDecode
 import org.wfanet.measurement.common.base64UrlEncode
 import org.wfanet.measurement.common.crypto.Hashing
@@ -639,18 +642,37 @@ class MetricsService(
       pendingCmmsMeasurements: List<PendingCmmsMeasurement>,
     ): BatchCreateMeasurementsResponse {
       try {
-        return measurementsStub
-          .withCallCredentials(measurementConsumerCreds.callCredentials)
-          .batchCreateMeasurements(
-            batchCreateMeasurementsRequest {
-              parent = measurementConsumerCreds.resourceKey.toName()
-              requests += pendingCmmsMeasurements.map { it.request }
+        val responses =
+          measurementsStub
+            .withCallCredentials(measurementConsumerCreds.callCredentials)
+            .batchResourcesWithAdaptiveBatchSize(
+              items = pendingCmmsMeasurements,
+              startingBatchSize = pendingCmmsMeasurements.size,
+              onBatchSizeReduced = { oldSize, newSize ->
+                logger.info(
+                  "Reducing Kingdom BatchCreateMeasurements from $oldSize to $newSize after a message-size error"
+                )
+              },
+            ) { items ->
+              // Reuse the original requests: Kingdom may have committed before the response failed.
+              try {
+                batchCreateMeasurements(
+                    batchCreateMeasurementsRequest {
+                      parent = measurementConsumerCreds.resourceKey.toName()
+                      requests += items.map { it.request }
+                    }
+                  )
+                  .measurementsList
+              } catch (e: StatusException) {
+                if (e.status.code == Status.Code.INVALID_ARGUMENT) {
+                  throw translateInvalidArgument(e, items)
+                }
+                throw e
+              }
             }
-          )
+            .toList()
+        return batchCreateMeasurementsResponse { measurements += responses.flatten() }
       } catch (e: StatusException) {
-        if (e.status.code == Status.Code.INVALID_ARGUMENT) {
-          throw translateInvalidArgument(e, pendingCmmsMeasurements)
-        }
         throw when (e.status.code) {
             Status.Code.PERMISSION_DENIED ->
               Status.PERMISSION_DENIED.withDescription(
@@ -1427,14 +1449,28 @@ class MetricsService(
       measurementNames: List<String>,
     ): BatchGetMeasurementsResponse {
       try {
-        return measurementsStub
-          .withCallCredentials(measurementConsumerCreds.callCredentials)
-          .batchGetMeasurements(
-            batchGetMeasurementsRequest {
-              parent = measurementConsumerCreds.resourceKey.toName()
-              names += measurementNames
+        val responses =
+          measurementsStub
+            .withCallCredentials(measurementConsumerCreds.callCredentials)
+            .batchResourcesWithAdaptiveBatchSize(
+              items = measurementNames,
+              startingBatchSize = measurementNames.size,
+              onBatchSizeReduced = { oldSize, newSize ->
+                logger.info(
+                  "Reducing Kingdom BatchGetMeasurements from $oldSize to $newSize after a message-size error"
+                )
+              },
+            ) { items ->
+              batchGetMeasurements(
+                  batchGetMeasurementsRequest {
+                    parent = measurementConsumerCreds.resourceKey.toName()
+                    names += items
+                  }
+                )
+                .measurementsList
             }
-          )
+            .toList()
+        return batchGetMeasurementsResponse { measurements += responses.flatten() }
       } catch (e: StatusException) {
         throw when (e.status.code) {
             Status.Code.NOT_FOUND -> Status.NOT_FOUND.withDescription("Measurements not found.")

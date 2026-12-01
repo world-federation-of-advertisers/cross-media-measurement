@@ -1,0 +1,292 @@
+/*
+ * Copyright 2026 The Cross-Media Measurement Authors
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     https://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+package org.wfanet.measurement.common.api.grpc
+
+import com.google.common.truth.Truth.assertThat
+import com.google.protobuf.StringValue
+import io.grpc.CallOptions
+import io.grpc.Channel
+import io.grpc.ClientCall
+import io.grpc.MethodDescriptor
+import io.grpc.Status
+import io.grpc.StatusException
+import io.grpc.kotlin.AbstractCoroutineStub
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.flow.toList
+import kotlinx.coroutines.runBlocking
+import org.junit.Assert.assertThrows
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.junit.runners.JUnit4
+
+@RunWith(JUnit4::class)
+class BatchResourcesTest {
+  @Test
+  fun `batches return every resource in input order`() = runBlocking {
+    val calls = mutableListOf<List<Int>>()
+    val results =
+      FakeStub()
+        .batchResourcesWithAdaptiveBatchSize((1..7).toList(), startingBatchSize = 3) { items ->
+          calls += items.toList()
+          items.map { StringValue.of(it.toString()) }
+        }
+        .toList()
+    assertThat(calls).containsExactly(listOf(1, 2, 3), listOf(4, 5, 6), listOf(7)).inOrder()
+    assertThat(results.flatten().map { it.value })
+      .containsExactlyElementsIn((1..7).map { it.toString() })
+      .inOrder()
+  }
+
+  @Test
+  fun `oversized batches halve and retain the successful size`() = runBlocking {
+    val items = (1..10).map { StringValue.of(it.toString()) }
+    val sizes = mutableListOf<Int>()
+    val reductions = mutableListOf<Pair<Int, Int>>()
+    val results =
+      FakeStub()
+        .batchResourcesWithAdaptiveBatchSize(
+          items,
+          startingBatchSize = 8,
+          onBatchSizeReduced = { old, new -> reductions += old to new },
+        ) { batch ->
+          sizes += batch.size
+          batch.forEach { assertThat(it).isSameInstanceAs(items[it.value.toInt() - 1]) }
+          if (batch.size > 2) throw oversized()
+          batch
+        }
+        .toList()
+    assertThat(sizes).containsExactly(8, 4, 2, 2, 2, 2, 2).inOrder()
+    assertThat(reductions).containsExactly(8 to 4, 4 to 2).inOrder()
+    assertThat(results.flatten()).containsExactlyElementsIn(items).inOrder()
+  }
+
+  @Test
+  fun `failure in a later batch does not replay successful items`() = runBlocking {
+    val calls = mutableListOf<List<Int>>()
+    val results =
+      FakeStub()
+        .batchResourcesWithAdaptiveBatchSize((1..6).toList(), startingBatchSize = 3) { items ->
+          calls += items.toList()
+          if (items.first() == 4 && items.size > 1) throw oversized()
+          items.map { StringValue.of(it.toString()) }
+        }
+        .toList()
+    assertThat(calls)
+      .containsExactly(listOf(1, 2, 3), listOf(4, 5, 6), listOf(4), listOf(5), listOf(6))
+      .inOrder()
+    assertThat(results.flatten().map { it.value })
+      .containsExactlyElementsIn((1..6).map { it.toString() })
+      .inOrder()
+  }
+
+  @Test
+  fun `empty input makes no calls`() = runBlocking {
+    val result =
+      FakeStub()
+        .batchResourcesWithAdaptiveBatchSize<Int, StringValue, FakeStub>(
+          emptyList(),
+          startingBatchSize = 8,
+        ) {
+          error("Unexpected call")
+        }
+        .toList()
+    assertThat(result).isEmpty()
+  }
+
+  @Test
+  fun `quota exhaustion is rethrown without retrying`() {
+    val failure = Status.RESOURCE_EXHAUSTED.withDescription("Rate limit exceeded").asException()
+    var calls = 0
+    val actual =
+      assertThrows(StatusException::class.java) {
+        runBlocking {
+          FakeStub()
+            .batchResourcesWithAdaptiveBatchSize<Int, StringValue, FakeStub>(
+              listOf(1, 2),
+              startingBatchSize = 2,
+            ) {
+              calls++
+              throw failure
+            }
+            .toList()
+        }
+      }
+    assertThat(actual).isSameInstanceAs(failure)
+    assertThat(calls).isEqualTo(1)
+  }
+
+  @Test
+  fun `unclassified resource exhaustion is rethrown without retrying`() {
+    var calls = 0
+    assertThrows(StatusException::class.java) {
+      runBlocking {
+        FakeStub()
+          .batchResourcesWithAdaptiveBatchSize<Int, StringValue, FakeStub>(
+            listOf(1, 2),
+            startingBatchSize = 2,
+          ) {
+            calls++
+            throw Status.RESOURCE_EXHAUSTED.asException()
+          }
+          .toList()
+      }
+    }
+    assertThat(calls).isEqualTo(1)
+  }
+
+  @Test
+  fun `non-size status is rethrown without retrying`() {
+    var calls = 0
+    val failure = Status.UNAVAILABLE.asException()
+    val actual =
+      assertThrows(StatusException::class.java) {
+        runBlocking {
+          FakeStub()
+            .batchResourcesWithAdaptiveBatchSize<Int, StringValue, FakeStub>(
+              listOf(1, 2),
+              startingBatchSize = 2,
+            ) {
+              calls++
+              throw failure
+            }
+            .toList()
+        }
+      }
+    assertThat(actual).isSameInstanceAs(failure)
+    assertThat(calls).isEqualTo(1)
+  }
+
+  @Test
+  fun `a single oversized resource terminates retries`() {
+    val sizes = mutableListOf<Int>()
+    val failure = oversized()
+    val actual =
+      assertThrows(StatusException::class.java) {
+        runBlocking {
+          FakeStub()
+            .batchResourcesWithAdaptiveBatchSize<Int, StringValue, FakeStub>(
+              listOf(1, 2),
+              startingBatchSize = 2,
+            ) {
+              sizes += it.size
+              throw failure
+            }
+            .toList()
+        }
+      }
+    assertThat(sizes).containsExactly(2, 1).inOrder()
+    assertThat(actual).isSameInstanceAs(failure)
+  }
+
+  @Test
+  fun `decompressed size failures also halve batches`() = runBlocking {
+    val sizes = mutableListOf<Int>()
+    val results =
+      FakeStub()
+        .batchResourcesWithAdaptiveBatchSize(listOf(1, 2), startingBatchSize = 2) { items ->
+          sizes += items.size
+          if (items.size > 1) {
+            throw Status.RESOURCE_EXHAUSTED.withDescription(
+                "Decompressed gRPC message exceeds maximum size 4194304"
+              )
+              .asException()
+          }
+          items.map { StringValue.of(it.toString()) }
+        }
+        .toList()
+    assertThat(sizes).containsExactly(2, 1, 1).inOrder()
+    assertThat(results.flatten().map { it.value }).containsExactly("1", "2").inOrder()
+  }
+
+  @Test
+  fun `minimum batch size bounds reductions`() {
+    val sizes = mutableListOf<Int>()
+    assertThrows(StatusException::class.java) {
+      runBlocking {
+        FakeStub()
+          .batchResourcesWithAdaptiveBatchSize<Int, StringValue, FakeStub>(
+            (1..8).toList(),
+            startingBatchSize = 8,
+            minBatchSize = 3,
+          ) {
+            sizes += it.size
+            throw oversized()
+          }
+          .toList()
+      }
+    }
+    assertThat(sizes).containsExactly(8, 4, 3).inOrder()
+  }
+
+  @Test
+  fun `cancellation is preserved without retrying`() {
+    var calls = 0
+    val failure = CancellationException("Cancelled")
+    val actual =
+      assertThrows(CancellationException::class.java) {
+        runBlocking {
+          FakeStub()
+            .batchResourcesWithAdaptiveBatchSize<Int, StringValue, FakeStub>(
+              listOf(1, 2),
+              startingBatchSize = 2,
+            ) {
+              calls++
+              throw failure
+            }
+            .toList()
+        }
+      }
+    assertThat(actual).isSameInstanceAs(failure)
+    assertThat(calls).isEqualTo(1)
+  }
+
+  @Test
+  fun `invalid batch sizes are rejected`() {
+    for ((starting, minimum) in listOf(0 to 1, 4 to 0, 2 to 3)) {
+      assertThrows(IllegalArgumentException::class.java) {
+        FakeStub().batchResourcesWithAdaptiveBatchSize<Int, StringValue, FakeStub>(
+          listOf(1),
+          startingBatchSize = starting,
+          minBatchSize = minimum,
+        ) {
+          error("Unexpected call")
+        }
+      }
+    }
+  }
+
+  private fun oversized(): StatusException =
+    Status.RESOURCE_EXHAUSTED.withDescription("gRPC message exceeds maximum size 4194304: 11825848")
+      .asException()
+
+  private class FakeStub(
+    channel: Channel = NoopChannel,
+    callOptions: CallOptions = CallOptions.DEFAULT,
+  ) : AbstractCoroutineStub<FakeStub>(channel, callOptions) {
+    override fun build(channel: Channel, callOptions: CallOptions): FakeStub =
+      FakeStub(channel, callOptions)
+  }
+
+  private object NoopChannel : Channel() {
+    override fun <RequestT : Any, ResponseT : Any> newCall(
+      methodDescriptor: MethodDescriptor<RequestT, ResponseT>,
+      callOptions: CallOptions,
+    ): ClientCall<RequestT, ResponseT> = throw UnsupportedOperationException()
+
+    override fun authority(): String = "fake"
+  }
+}

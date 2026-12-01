@@ -1,0 +1,68 @@
+/*
+ * Copyright 2026 The Cross-Media Measurement Authors
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     https://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+package org.wfanet.measurement.common.api.grpc
+
+import com.google.protobuf.Message
+import io.grpc.Status
+import io.grpc.kotlin.AbstractCoroutineStub
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flow
+
+/**
+ * Calls a batch method, halving batches on gRPC transport message-size errors.
+ *
+ * Reduced sizes are retained for subsequent batches. Other errors and failures at [minBatchSize]
+ * are rethrown. Calls may have committed before their response was rejected: [batch] must replay
+ * the original items and request IDs without generating new payloads.
+ */
+fun <I, R : Message, S : AbstractCoroutineStub<S>> S.batchResourcesWithAdaptiveBatchSize(
+  items: List<I>,
+  startingBatchSize: Int,
+  minBatchSize: Int = 1,
+  onBatchSizeReduced: (oldSize: Int, newSize: Int) -> Unit = { _, _ -> },
+  batch: suspend S.(items: List<I>) -> List<R>,
+): Flow<List<R>> {
+  require(startingBatchSize >= minBatchSize) {
+    "startingBatchSize ($startingBatchSize) must be >= minBatchSize ($minBatchSize)"
+  }
+  require(minBatchSize >= 1) { "minBatchSize must be at least 1" }
+  val stub = this
+  return flow {
+    var offset = 0
+    var batchSize = startingBatchSize
+    while (offset < items.size) {
+      val remaining = items.size - offset
+      val result =
+        AdaptiveRequestSize.call(
+          startingSize = minOf(batchSize, remaining),
+          minimumSize = minOf(minBatchSize, remaining),
+          shouldReduceSize = { e ->
+            val description = e.status.description.orEmpty()
+            e.status.code == Status.Code.RESOURCE_EXHAUSTED &&
+              (description.startsWith("gRPC message exceeds maximum size ") ||
+                description.startsWith("Decompressed gRPC message exceeds maximum size "))
+          },
+          onSizeReduced = onBatchSizeReduced,
+        ) { size ->
+          batch(stub, items.subList(offset, offset + size))
+        }
+      emit(result.response)
+      offset += result.requestSize
+      batchSize = result.requestSize
+    }
+  }
+}
