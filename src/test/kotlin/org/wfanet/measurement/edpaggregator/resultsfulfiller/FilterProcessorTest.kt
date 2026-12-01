@@ -162,7 +162,8 @@ class FilterProcessorTest {
     runBlocking {
       val celExpression = "person.age_group == 1" // YEARS_18_TO_34
       val filterSpec = createTestFilterSpec(celExpression = celExpression)
-      val filterProcessor = FilterProcessor<Message>(filterSpec, testEventDescriptor)
+      val filterProcessor =
+        FilterProcessor<Message>(filterSpec, testEventDescriptor, eventTemplateVersion = null)
 
       val events =
         listOf(
@@ -254,16 +255,36 @@ class FilterProcessorTest {
   fun `constructor accepts removed population field when eventTemplateVersion is not specified`() {
     val filterSpec = createTestFilterSpec(celExpression = "versioned_common.retired == 2")
 
-    val filterProcessor = FilterProcessor<Message>(filterSpec, VersionedEvent.getDescriptor())
+    val filterProcessor =
+      FilterProcessor<Message>(
+        filterSpec,
+        VersionedEvent.getDescriptor(),
+        eventTemplateVersion = null,
+      )
 
     assertThat(filterProcessor.eventTemplateVersion).isNull()
   }
 
   @Test
-  fun `processBatch with empty CEL expression matches all events`() {
+  fun `constructor rejects an unsupported version even with an empty CEL expression`() {
+    val exception =
+      assertFailsWith<IllegalArgumentException> {
+        FilterProcessor<Message>(
+          createTestFilterSpec(celExpression = ""),
+          testEventDescriptor,
+          eventTemplateVersion = 2,
+        )
+      }
+
+    assertThat(exception).hasMessageThat().contains("exceeds current version 1")
+  }
+
+  @Test
+  fun `processBatch with empty CEL expression and supported version matches all events`() {
     runBlocking {
       val filterSpec = createTestFilterSpec(celExpression = "")
-      val filterProcessor = FilterProcessor<Message>(filterSpec, testEventDescriptor)
+      val filterProcessor =
+        FilterProcessor<Message>(filterSpec, testEventDescriptor, eventTemplateVersion = 1)
 
       val events =
         listOf(
@@ -313,7 +334,8 @@ class FilterProcessorTest {
           .build()
 
       val filterSpec = createTestFilterSpec(celExpression = "", collectionInterval = interval)
-      val filterProcessor = FilterProcessor<Message>(filterSpec, testEventDescriptor)
+      val filterProcessor =
+        FilterProcessor<Message>(filterSpec, testEventDescriptor, eventTemplateVersion = null)
 
       val events =
         listOf(
@@ -358,7 +380,8 @@ class FilterProcessorTest {
 
       val filterSpec =
         createTestFilterSpec(celExpression = "", eventGroupReferenceIds = setOf(targetEventGroupId))
-      val filterProcessor = FilterProcessor<Message>(filterSpec, testEventDescriptor)
+      val filterProcessor =
+        FilterProcessor<Message>(filterSpec, testEventDescriptor, eventTemplateVersion = null)
 
       val events =
         listOf(
@@ -404,7 +427,8 @@ class FilterProcessorTest {
           collectionInterval = interval,
           eventGroupReferenceIds = setOf(targetEventGroupId),
         )
-      val filterProcessor = FilterProcessor<Message>(filterSpec, testEventDescriptor)
+      val filterProcessor =
+        FilterProcessor<Message>(filterSpec, testEventDescriptor, eventTemplateVersion = null)
 
       val events =
         listOf(
@@ -456,7 +480,8 @@ class FilterProcessorTest {
     runBlocking {
       val celExpression = "person.age_group == 1 && person.gender == 1" // YEARS_18_TO_34 && MALE
       val filterSpec = createTestFilterSpec(celExpression = celExpression)
-      val filterProcessor = FilterProcessor<Message>(filterSpec, testEventDescriptor)
+      val filterProcessor =
+        FilterProcessor<Message>(filterSpec, testEventDescriptor, eventTemplateVersion = null)
 
       val events =
         listOf(
@@ -515,7 +540,8 @@ class FilterProcessorTest {
           .build()
 
       val filterSpec = createTestFilterSpec(celExpression = "", collectionInterval = interval)
-      val filterProcessor = FilterProcessor<Message>(filterSpec, testEventDescriptor)
+      val filterProcessor =
+        FilterProcessor<Message>(filterSpec, testEventDescriptor, eventTemplateVersion = null)
 
       // All events are outside the collection interval (before it starts)
       val events =
@@ -566,7 +592,8 @@ class FilterProcessorTest {
           .build()
 
       val filterSpec = createTestFilterSpec(celExpression = "", collectionInterval = interval)
-      val filterProcessor = FilterProcessor<Message>(filterSpec, testEventDescriptor)
+      val filterProcessor =
+        FilterProcessor<Message>(filterSpec, testEventDescriptor, eventTemplateVersion = null)
 
       // Batch spans across filter interval (some events before, some during, some after)
       val events =
@@ -618,7 +645,8 @@ class FilterProcessorTest {
           .build()
 
       val filterSpec = createTestFilterSpec(celExpression = "", collectionInterval = interval)
-      val filterProcessor = FilterProcessor<Message>(filterSpec, testEventDescriptor)
+      val filterProcessor =
+        FilterProcessor<Message>(filterSpec, testEventDescriptor, eventTemplateVersion = null)
 
       // All events are after the collection interval
       val events =
@@ -669,7 +697,8 @@ class FilterProcessorTest {
           .build()
 
       val filterSpec = createTestFilterSpec(celExpression = "", collectionInterval = interval)
-      val filterProcessor = FilterProcessor<Message>(filterSpec, testEventDescriptor)
+      val filterProcessor =
+        FilterProcessor<Message>(filterSpec, testEventDescriptor, eventTemplateVersion = null)
 
       val events =
         listOf(
@@ -722,7 +751,8 @@ class FilterProcessorTest {
     runBlocking {
       // Regression: existing behavior preserved when no entity-key filter is requested.
       val filterSpec = createTestFilterSpec()
-      val filterProcessor = FilterProcessor<Message>(filterSpec, testEventDescriptor)
+      val filterProcessor =
+        FilterProcessor<Message>(filterSpec, testEventDescriptor, eventTemplateVersion = null)
 
       val events =
         listOf(
@@ -752,7 +782,8 @@ class FilterProcessorTest {
     runBlocking {
       val targetKey = makeEntityKey("ad", "X")
       val filterSpec = createTestFilterSpec(entityKeys = setOf(targetKey))
-      val filterProcessor = FilterProcessor<Message>(filterSpec, testEventDescriptor)
+      val filterProcessor =
+        FilterProcessor<Message>(filterSpec, testEventDescriptor, eventTemplateVersion = null)
 
       val events =
         listOf(
@@ -773,7 +804,8 @@ class FilterProcessorTest {
   fun `processBatch with entityKeys filter drops events whose keys do not intersect`() {
     runBlocking {
       val filterSpec = createTestFilterSpec(entityKeys = setOf(makeEntityKey("ad", "X")))
-      val filterProcessor = FilterProcessor<Message>(filterSpec, testEventDescriptor)
+      val filterProcessor =
+        FilterProcessor<Message>(filterSpec, testEventDescriptor, eventTemplateVersion = null)
 
       val events =
         listOf(
@@ -799,7 +831,8 @@ class FilterProcessorTest {
   fun `processBatch throws EmptyEventGroupIdentifierException when batch has no selector`() {
     runBlocking {
       val filterSpec = createTestFilterSpec(entityKeys = setOf(makeEntityKey("ad", "X")))
-      val filterProcessor = FilterProcessor<Message>(filterSpec, testEventDescriptor)
+      val filterProcessor =
+        FilterProcessor<Message>(filterSpec, testEventDescriptor, eventTemplateVersion = null)
 
       val events = listOf(createTestLabeledEvent(1, entityKeys = emptyList()))
 
@@ -819,7 +852,8 @@ class FilterProcessorTest {
           eventGroupReferenceIds = emptySet(),
           entityKeys = setOf(makeEntityKey("ad", "X")),
         )
-      val filterProcessor = FilterProcessor<Message>(filterSpec, testEventDescriptor)
+      val filterProcessor =
+        FilterProcessor<Message>(filterSpec, testEventDescriptor, eventTemplateVersion = null)
 
       val events = listOf(createTestLabeledEvent(1, entityKeys = listOf(makeEntityKey("ad", "X"))))
       val batch =
@@ -844,7 +878,8 @@ class FilterProcessorTest {
   fun `processBatch returns empty when filter has reference IDs and batch has only entity keys`() {
     runBlocking {
       val filterSpec = createTestFilterSpec(eventGroupReferenceIds = setOf("test-group"))
-      val filterProcessor = FilterProcessor<Message>(filterSpec, testEventDescriptor)
+      val filterProcessor =
+        FilterProcessor<Message>(filterSpec, testEventDescriptor, eventTemplateVersion = null)
 
       val events = listOf(createTestLabeledEvent(1, entityKeys = listOf(makeEntityKey("ad", "X"))))
       val batch =
@@ -865,7 +900,8 @@ class FilterProcessorTest {
     runBlocking {
       val targetKey = makeEntityKey("ad", "X")
       val filterSpec = createTestFilterSpec(entityKeys = setOf(targetKey))
-      val filterProcessor = FilterProcessor<Message>(filterSpec, testEventDescriptor)
+      val filterProcessor =
+        FilterProcessor<Message>(filterSpec, testEventDescriptor, eventTemplateVersion = null)
 
       val events = listOf(createTestLabeledEvent(1, entityKeys = listOf(targetKey)))
       val batch =
@@ -891,7 +927,8 @@ class FilterProcessorTest {
           celExpression = "person.age_group == 1", // YEARS_18_TO_34
           entityKeys = setOf(targetKey),
         )
-      val filterProcessor = FilterProcessor<Message>(filterSpec, testEventDescriptor)
+      val filterProcessor =
+        FilterProcessor<Message>(filterSpec, testEventDescriptor, eventTemplateVersion = null)
 
       val events =
         listOf(
@@ -934,7 +971,8 @@ class FilterProcessorTest {
           eventGroupReferenceIds = setOf("some-other-group"),
           entityKeys = setOf(targetKey),
         )
-      val filterProcessor = FilterProcessor<Message>(filterSpec, testEventDescriptor)
+      val filterProcessor =
+        FilterProcessor<Message>(filterSpec, testEventDescriptor, eventTemplateVersion = null)
 
       val events =
         listOf(
@@ -1022,7 +1060,8 @@ class FilterProcessorTest {
     runBlocking {
       val targetKey = makeEntityKey("ad", "X")
       val filterSpec = createTestFilterSpec(entityKeys = setOf(targetKey))
-      val filterProcessor = FilterProcessor<Message>(filterSpec, testEventDescriptor)
+      val filterProcessor =
+        FilterProcessor<Message>(filterSpec, testEventDescriptor, eventTemplateVersion = null)
 
       // Batch carries an EntityKeyGroup that overlaps the filter — batch-level check passes.
       // Per-event check then keeps only events whose own entity_keys intersect the filter.
@@ -1044,7 +1083,8 @@ class FilterProcessorTest {
   fun `processBatch with batch entityKeys not overlapping the filter returns empty batch`() {
     runBlocking {
       val filterSpec = createTestFilterSpec(entityKeys = setOf(makeEntityKey("ad", "X")))
-      val filterProcessor = FilterProcessor<Message>(filterSpec, testEventDescriptor)
+      val filterProcessor =
+        FilterProcessor<Message>(filterSpec, testEventDescriptor, eventTemplateVersion = null)
 
       // Events would match per-event but the batch's own entity_keys do not overlap the
       // filter — the entire batch is dropped before the per-event check runs.
@@ -1063,7 +1103,8 @@ class FilterProcessorTest {
     runBlocking {
       val filterSpec =
         createTestFilterSpec(entityKeys = setOf(makeEntityKey("ad", "X"), makeEntityKey("ad", "Y")))
-      val filterProcessor = FilterProcessor<Message>(filterSpec, testEventDescriptor)
+      val filterProcessor =
+        FilterProcessor<Message>(filterSpec, testEventDescriptor, eventTemplateVersion = null)
 
       val events =
         listOf(
@@ -1098,7 +1139,8 @@ class FilterProcessorTest {
               makeEntityKey("placement", "P"),
             )
         )
-      val filterProcessor = FilterProcessor<Message>(filterSpec, testEventDescriptor)
+      val filterProcessor =
+        FilterProcessor<Message>(filterSpec, testEventDescriptor, eventTemplateVersion = null)
 
       val events =
         listOf(
@@ -1127,7 +1169,8 @@ class FilterProcessorTest {
     runBlocking {
       val filterSpec =
         createTestFilterSpec(entityKeys = setOf(makeEntityKey("ad", "X"), makeEntityKey("ad", "Y")))
-      val filterProcessor = FilterProcessor<Message>(filterSpec, testEventDescriptor)
+      val filterProcessor =
+        FilterProcessor<Message>(filterSpec, testEventDescriptor, eventTemplateVersion = null)
 
       val events =
         listOf(
@@ -1294,7 +1337,8 @@ class FilterProcessorTest {
         eventGroupReferenceIds = setOf("ref/123"),
         entityKeys = setOf(makeEntityKey("campaign", "entity/123")),
       )
-    val filterProcessor = FilterProcessor<Message>(filterSpec, testEventDescriptor)
+    val filterProcessor =
+      FilterProcessor<Message>(filterSpec, testEventDescriptor, eventTemplateVersion = null)
     val events =
       listOf(
         createTestLabeledEvent(1, entityKeys = emptyList()),
@@ -1319,7 +1363,8 @@ class FilterProcessorTest {
   @Test
   fun `processBatch accepts all events when mapped blob has one requested campaign`() {
     val filterSpec = createTestFilterSpec(eventGroupReferenceIds = setOf("ref/123"))
-    val filterProcessor = FilterProcessor<Message>(filterSpec, testEventDescriptor)
+    val filterProcessor =
+      FilterProcessor<Message>(filterSpec, testEventDescriptor, eventTemplateVersion = null)
     val events =
       listOf(
         createTestLabeledEvent(1, entityKeys = listOf(makeEntityKey("ad", "A"))),
@@ -1355,7 +1400,8 @@ class FilterProcessorTest {
         entityKeys = setOf(makeEntityKey("campaign", "entity/123")),
         eventGroupReferenceIds = setOf("ref/123"),
       )
-    val filterProcessor = FilterProcessor<Message>(filterSpec, testEventDescriptor)
+    val filterProcessor =
+      FilterProcessor<Message>(filterSpec, testEventDescriptor, eventTemplateVersion = null)
     val events =
       listOf(
         createTestLabeledEvent(1, entityKeys = listOf(makeEntityKey("ad", "A"))),
@@ -1391,7 +1437,8 @@ class FilterProcessorTest {
         eventGroupReferenceIds = setOf("ref/123"),
         entityKeys = setOf(makeEntityKey("campaign", "entity/123")),
       )
-    val filterProcessor = FilterProcessor<Message>(filterSpec, testEventDescriptor)
+    val filterProcessor =
+      FilterProcessor<Message>(filterSpec, testEventDescriptor, eventTemplateVersion = null)
     val matchingCampaign = makeEntityKey("campaign", "entity/123")
     val events =
       listOf(
@@ -1421,7 +1468,8 @@ class FilterProcessorTest {
   @Test
   fun `processBatch accepts direct reference ID when mapping is configured`() {
     val filterSpec = createTestFilterSpec(eventGroupReferenceIds = setOf("direct-reference-id"))
-    val filterProcessor = FilterProcessor<Message>(filterSpec, testEventDescriptor)
+    val filterProcessor =
+      FilterProcessor<Message>(filterSpec, testEventDescriptor, eventTemplateVersion = null)
     val events = listOf(createTestLabeledEvent(1, entityKeys = emptyList()))
 
     val result =
