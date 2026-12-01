@@ -38,5 +38,5 @@ data class ModelLineInfo(
   val eventDescriptor: Descriptor,
   val vidIndexMap: VidIndexMap,
   val localAlias: String?,
-  val eventTemplateVersion: Int? = null,
+  val eventTemplateVersion: Int?,
 )
