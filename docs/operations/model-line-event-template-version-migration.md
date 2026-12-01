@@ -26,46 +26,26 @@ memoized labeling phases. The dispatcher and monitor validate descriptor support
 before claiming work and must have read access to each configured event-template
 descriptor blob.
 
-### EDPA results fulfiller
+### EDPA Results Fulfiller
 
-The results fulfiller resolves the version once per requisition group, for the
-model line whose events it reads (the selected model line during a cutover). It
-fails the group, which is then retried, if a requisition filter references a
-population field that is not present in that version. Its local fallback is the
-Terraform map `edpa_model_line_event_template_versions`, which is passed to the
-fulfiller as `--event-template-version` in that line's `--model-line` group and
-validated against the event descriptor at startup.
-
-The Kingdom `ModelLine.event_template_version` (the repository value) is the
-source of truth. Unlike the PDP and VID labeling, the fulfiller does not fail
-when a local value differs from the repository version; it logs a warning and
-uses the repository version.
-
-| Repository field | Local config | Result |
-| --- | --- | --- |
-| Present | Omitted, equal or different | Use repository version |
-| Absent, or model line not found | Positive value | Use local version |
-| Absent, or model line not found | Omitted | Fail with a missing-version error |
-
-Other repository read failures fail the group without selecting the local
-config.
+The Results Fulfiller reads the Kingdom ModelLine before filtering requisitions.
+It uses the stored `event_template_version` or v1 when Kingdom returns a
+ModelLine with the field unset. A failed lookup, including `NOT_FOUND`, fails
+the group. The Results Fulfiller rejects population fields absent from the
+resolved version and rejects versions unsupported by the configured descriptor.
 
 ## Deployment order
 
 1. Apply the Kingdom Spanner migration adding the nullable `ModelLines.EventTemplateVersion`
    column, then deploy the Kingdom API supporting the field and initialization RPC.
-2. Update scripts and clients creating model lines to supply a positive version.
-   New public model-line creation requires it. The `ModelRepository` and
-   `MeasurementSystem` create commands require `--event-template-version`.
-   `ModelRepository populations create` also requires this flag to validate a
-   historical population with a newer descriptor set.
-3. Configure the PDP fallback for all historical lines it serves. Keep the EDPA
-   fallback versions consistent in both dispatcher and monitor configurations.
-   Set `edpa_model_line_event_template_versions` for every historical line the
-   results fulfiller serves, in the same Terraform change that deploys a results
-   fulfiller image supporting `--event-template-version`; an older image rejects
-   the flag. Deploy the updated PDP and EDPA consumers.
-4. As the owning ModelProvider, initialize each historical line using its
+2. Supply an explicit positive version when creating new model lines.
+   `ModelRepository` and `MeasurementSystem` create commands require
+   `--event-template-version`. `ModelRepository populations create` also requires
+   this flag to validate historical populations with a newer descriptor set.
+   The existing PDP and EDPA VID-labeling configurations continue to supply
+   their established versions until those consumers migrate.
+3. Before enabling the v1 default, initialize every still-usable historical
+   line whose VID outputs require v2 or later. As the owning ModelProvider, use its
    established population and labeling version:
 
    ```shell
@@ -73,12 +53,14 @@ config.
      --name=<model-line-resource-name> --event-template-version=<established-version>
    ```
 
-   Repeating the same version is idempotent; changing an initialized value fails
-   with `FAILED_PRECONDITION`. Use a new model line for a new population contract.
-5. Once a line's repository value is verified to match, remove its PDP fallback
-   entry, omit its EDPA config version, and remove its
-   `edpa_model_line_event_template_versions` entry. Other per-line EDPA settings
-   remain required. Existing queued WorkItems retain their resolved versions.
+   Repeating the same version is idempotent. Changing an initialized value fails
+   with `FAILED_PRECONDITION`. Existing v1 lines can leave the field unset.
+4. Deploy consumers that implement the shared resolution rule. Once the PDP and
+   EDPA VID labeling use it, retire their local version overrides. Keep the
+   resolved version in queued VID-labeling WorkItems. Every selected Kingdom
+   model line must have fulfillment configuration. A legacy storage alias
+   already configured for a non-cutover group can locate impressions while the
+   visible Kingdom model line supplies the version.
 
 Population validation requires every population attribute active in the selected
 version. Population filters referencing population attributes outside that

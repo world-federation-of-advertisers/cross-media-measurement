@@ -325,7 +325,12 @@ class ResultsFulfillerTest {
   private val impressionMetadataServiceMock =
     mockService<ImpressionMetadataServiceGrpcKt.ImpressionMetadataServiceCoroutineImplBase>()
 
-  private val modelLinesServiceMock: ModelLinesCoroutineImplBase = mockService()
+  private val modelLinesServiceMock: ModelLinesCoroutineImplBase = mockService {
+    onBlocking { getModelLine(any()) }
+      .thenAnswer { invocation ->
+        modelLine { name = invocation.getArgument<GetModelLineRequest>(0).name }
+      }
+  }
 
   @get:Rule
   val grpcTestServerRule = GrpcTestServerRule {
@@ -1165,13 +1170,12 @@ class ResultsFulfillerTest {
   fun `runWork fails when filter references population field removed in Kingdom version`() =
     runBlocking {
       val exception =
-        fulfillRemovedFieldFilter(
+        fulfillVersionedFilter(
           kingdomModelLine =
             modelLine {
               name = "some-model-line"
               eventTemplateVersion = 3
-            },
-          configuredVersion = null,
+            }
         )
 
       val validationException: EventFilterValidationException? =
@@ -1187,111 +1191,60 @@ class ResultsFulfillerTest {
     }
 
   @Test
-  fun `runWork uses configured version when Kingdom ModelLine has no version`() = runBlocking {
-    val exception =
-      fulfillRemovedFieldFilter(
-        kingdomModelLine = modelLine { name = "some-model-line" },
-        configuredVersion = 3,
-      )
-
-    val validationException: EventFilterValidationException? =
-      generateSequence<Throwable>(exception) { it.cause }
-        .filterIsInstance<EventFilterValidationException>()
-        .firstOrNull()
-    assertThat(validationException).isNotNull()
-    assertThat(validationException).hasMessageThat().contains("versioned_common.retired")
-    verifyBlocking(requisitionMetadataServiceMock, never()) { fulfillRequisitionMetadata(any()) }
-  }
-
-  @Test
-  fun `runWork uses Kingdom version when configured version differs`() = runBlocking {
-    // Version 2 still has the field, so using the configured version would compile the filter.
-    val exception =
-      fulfillRemovedFieldFilter(
-        kingdomModelLine =
-          modelLine {
-            name = "some-model-line"
-            eventTemplateVersion = 3
-          },
-        configuredVersion = 2,
-      )
-
-    val validationException: EventFilterValidationException? =
-      generateSequence<Throwable>(exception) { it.cause }
-        .filterIsInstance<EventFilterValidationException>()
-        .firstOrNull()
-    assertThat(validationException).isNotNull()
-    assertThat(validationException).hasMessageThat().contains("versioned_common.retired")
-    verifyBlocking(requisitionMetadataServiceMock, never()) { fulfillRequisitionMetadata(any()) }
-  }
-
-  @Test
-  fun `runWork uses lower Kingdom version when configured version differs`() = runBlocking {
-    // The field exists in version 2 but not in the configured and current version 3.
+  fun `runWork uses v1 when Kingdom returns an unset event template version`() = runBlocking {
     val failure =
-      fulfillRemovedFieldFilter(
+      fulfillVersionedFilter(
+        kingdomModelLine = modelLine { name = "some-model-line" },
+        filterExpression = "versioned_common.later == 2",
+      )
+
+    val validationException =
+      generateSequence(failure) { it.cause }
+        .filterIsInstance<EventFilterValidationException>()
+        .firstOrNull()
+    assertThat(validationException).isNotNull()
+    assertThat(validationException).hasMessageThat().contains("versioned_common.later")
+    verifyBlocking(requisitionMetadataServiceMock, never()) { fulfillRequisitionMetadata(any()) }
+  }
+
+  @Test
+  fun `runWork accepts a v2 population field with the stored Kingdom version`() = runBlocking {
+    val failure =
+      fulfillVersionedFilter(
         kingdomModelLine =
           modelLine {
             name = "some-model-line"
             eventTemplateVersion = 2
           },
-        configuredVersion = 3,
+        filterExpression = "versioned_common.later == 2",
       )
 
-    val validationException: EventFilterValidationException? =
-      generateSequence(failure) { it.cause }
-        .filterIsInstance<EventFilterValidationException>()
-        .firstOrNull()
-    assertThat(validationException).isNull()
+    assertThat(failure).isNull()
   }
 
   @Test
-  fun `runWork fails when neither Kingdom nor configuration has a version`() = runBlocking {
-    val exception =
-      fulfillRemovedFieldFilter(
-        kingdomModelLine = modelLine { name = "some-model-line" },
-        configuredVersion = null,
-      )
-
-    val missingVersionException: IllegalStateException? =
-      generateSequence<Throwable>(exception) { it.cause }
-        .filterIsInstance<IllegalStateException>()
-        .firstOrNull()
-    assertThat(missingVersionException).isNotNull()
-    assertThat(missingVersionException).hasMessageThat().contains("event_template_version missing")
+  fun `runWork fails when Kingdom does not have the ModelLine`() = runBlocking {
+    val failure = fulfillVersionedFilter(kingdomModelLine = null)
+    val status =
+      generateSequence(failure) { it.cause }.filterIsInstance<StatusException>().firstOrNull()
+    assertThat(status?.status?.code).isEqualTo(Status.Code.NOT_FOUND)
     verifyBlocking(requisitionMetadataServiceMock, never()) { fulfillRequisitionMetadata(any()) }
   }
 
   @Test
-  fun `runWork fails when Kingdom does not have the ModelLine and there is no configuration`() =
-    runBlocking {
-      val exception = fulfillRemovedFieldFilter(kingdomModelLine = null, configuredVersion = null)
-
-      val missingVersionException: IllegalStateException? =
-        generateSequence<Throwable>(exception) { it.cause }
-          .filterIsInstance<IllegalStateException>()
-          .firstOrNull()
-      assertThat(missingVersionException).isNotNull()
-      assertThat(missingVersionException)
-        .hasMessageThat()
-        .contains("event_template_version missing")
-    }
-
-  @Test
   fun `runWork checks filters against the selected model line version`() = runBlocking {
-    val exception =
-      fulfillRemovedFieldFilter(
+    val failure =
+      fulfillVersionedFilter(
         kingdomModelLine =
           modelLine {
             name = "selected-model-line"
             eventTemplateVersion = 3
           },
-        configuredVersion = null,
         selectedModelLine = "selected-model-line",
       )
 
-    val validationException: EventFilterValidationException? =
-      generateSequence<Throwable>(exception) { it.cause }
+    val validationException =
+      generateSequence(failure) { it.cause }
         .filterIsInstance<EventFilterValidationException>()
         .firstOrNull()
     assertThat(validationException).isNotNull()
@@ -1302,47 +1255,23 @@ class ResultsFulfillerTest {
   }
 
   @Test
-  fun `runWork fails without using configured version when GetModelLine fails`() = runBlocking {
-    // Version 2 still has the field, so falling back to it would compile the filter.
-    val exception =
-      fulfillRemovedFieldFilter(
-        kingdomModelLine = null,
-        configuredVersion = 2,
-        kingdomError = Status.UNAVAILABLE,
-      )
-
-    val statusException: StatusException? =
-      generateSequence<Throwable>(exception) { it.cause }
-        .filterIsInstance<StatusException>()
-        .firstOrNull()
-    assertThat(statusException?.status?.code).isEqualTo(Status.Code.UNAVAILABLE)
-    verifyBlocking(requisitionMetadataServiceMock, never()) { fulfillRequisitionMetadata(any()) }
-  }
-
-  @Test
-  fun `runWork uses configured version when Kingdom does not have the ModelLine`() = runBlocking {
-    val exception = fulfillRemovedFieldFilter(kingdomModelLine = null, configuredVersion = 3)
-
-    val validationException: EventFilterValidationException? =
-      generateSequence<Throwable>(exception) { it.cause }
-        .filterIsInstance<EventFilterValidationException>()
-        .firstOrNull()
-    assertThat(validationException).isNotNull()
-    assertThat(validationException).hasMessageThat().contains("versioned_common.retired")
+  fun `runWork fails when GetModelLine fails`() = runBlocking {
+    val failure = fulfillVersionedFilter(kingdomModelLine = null, kingdomError = Status.UNAVAILABLE)
+    val status =
+      generateSequence(failure) { it.cause }.filterIsInstance<StatusException>().firstOrNull()
+    assertThat(status?.status?.code).isEqualTo(Status.Code.UNAVAILABLE)
     verifyBlocking(requisitionMetadataServiceMock, never()) { fulfillRequisitionMetadata(any()) }
   }
 
   /**
-   * Runs fulfillment of a direct requisition whose filter references `versioned_common.retired`,
-   * which is removed in [VersionedEvent] version 3, with [kingdomModelLine] returned by the Kingdom
-   * (`null` for `NOT_FOUND`) or [kingdomError] if specified, and [configuredVersion] configured
-   * locally. Returns the exception fulfillment fails with, or `null` if it succeeds.
+   * Runs a direct requisition against the descriptor from [VersionedEvent]. A null
+   * [kingdomModelLine] represents NOT_FOUND unless [kingdomError] is supplied.
    */
-  private suspend fun fulfillRemovedFieldFilter(
+  private suspend fun fulfillVersionedFilter(
     kingdomModelLine: ModelLine?,
-    configuredVersion: Int?,
     selectedModelLine: String? = null,
     kingdomError: Status? = null,
+    filterExpression: String = "versioned_common.retired == 2",
   ): Throwable? {
     whenever(modelLinesServiceMock.getModelLine(any())).thenAnswer { invocation ->
       val request = invocation.getArgument<GetModelLineRequest>(0)
@@ -1387,7 +1316,7 @@ class ResultsFulfillerTest {
       REQUISITION_SPEC.toBuilder()
         .apply {
           eventsBuilder.getEventGroupsBuilder(0).valueBuilder.filterBuilder.expression =
-            "versioned_common.retired == 2"
+            filterExpression
         }
         .build()
     val requisition =
@@ -1423,10 +1352,7 @@ class ResultsFulfillerTest {
           },
         modelLineInfoMap =
           listOfNotNull("some-model-line", selectedModelLine).associateWith {
-            MODEL_LINE_INFO.copy(
-              eventDescriptor = VersionedEvent.getDescriptor(),
-              eventTemplateVersion = configuredVersion,
-            )
+            MODEL_LINE_INFO.copy(eventDescriptor = VersionedEvent.getDescriptor())
           },
         pipelineConfiguration = DEFAULT_PIPELINE_CONFIGURATION,
         impressionDataSourceProvider =
@@ -6454,7 +6380,6 @@ class ResultsFulfillerTest {
         populationSpec = POPULATION_SPEC,
         vidIndexMap = InMemoryVidIndexMap.build(POPULATION_SPEC),
         localAlias = null,
-        eventTemplateVersion = 1,
       )
   }
 }
