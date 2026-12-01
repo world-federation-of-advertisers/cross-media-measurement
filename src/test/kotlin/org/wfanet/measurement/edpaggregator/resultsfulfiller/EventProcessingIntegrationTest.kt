@@ -193,6 +193,7 @@ class EventProcessingIntegrationTest {
                 readConcurrency = 1,
               ),
             eventDescriptor = TestEvent.getDescriptor(),
+            eventTemplateVersion = null,
           )
         }
       assertThat(thrown.message).isEqualTo("SYNTHETIC_PRIVATE_VALUE")
@@ -290,6 +291,7 @@ class EventProcessingIntegrationTest {
           ),
         config = config,
         eventDescriptor = TestEvent.getDescriptor(),
+        eventTemplateVersion = null,
       )
 
     // Verify results
@@ -424,6 +426,7 @@ class EventProcessingIntegrationTest {
           ),
         config = config,
         eventDescriptor = TestEvent.getDescriptor(),
+        eventTemplateVersion = null,
       )
 
     // Verify results
@@ -539,6 +542,7 @@ class EventProcessingIntegrationTest {
           ),
         config = config,
         eventDescriptor = TestEvent.getDescriptor(),
+        eventTemplateVersion = null,
       )
 
     // Verify results
@@ -642,6 +646,7 @@ class EventProcessingIntegrationTest {
           ),
         config = config,
         eventDescriptor = TestEvent.getDescriptor(),
+        eventTemplateVersion = null,
       )
 
     // Verify results
@@ -778,6 +783,7 @@ class EventProcessingIntegrationTest {
           ),
         config = config,
         eventDescriptor = TestEvent.getDescriptor(),
+        eventTemplateVersion = null,
       )
 
     // Verify results
@@ -909,6 +915,7 @@ class EventProcessingIntegrationTest {
           ),
         config = config,
         eventDescriptor = TestEvent.getDescriptor(),
+        eventTemplateVersion = null,
       )
 
     // Verify results
@@ -1027,6 +1034,7 @@ class EventProcessingIntegrationTest {
           ),
         config = config,
         eventDescriptor = TestEvent.getDescriptor(),
+        eventTemplateVersion = null,
       )
 
     // Verify results
@@ -1175,6 +1183,7 @@ class EventProcessingIntegrationTest {
           ),
         config = config,
         eventDescriptor = TestEvent.getDescriptor(),
+        eventTemplateVersion = null,
       )
 
     // Verify results
@@ -1938,6 +1947,7 @@ class EventProcessingIntegrationTest {
           ),
         config = config,
         eventDescriptor = TestEvent.getDescriptor(),
+        eventTemplateVersion = null,
       )
 
     assertThat(result).hasSize(2)

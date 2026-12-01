@@ -200,7 +200,7 @@ class EventProcessingOrchestrator<T : Message>(private val privateEncryptionKey:
     resolvedEventGroups: ResolvedEventGroups,
     config: PipelineConfiguration,
     eventDescriptor: Descriptors.Descriptor,
-    eventTemplateVersion: Int? = null,
+    eventTemplateVersion: Int?,
   ): Map<String, StripedByteFrequencyVector> {
     logger.info(
       """

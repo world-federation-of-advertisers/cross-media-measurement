@@ -273,6 +273,7 @@ class VidLabelingDemoCorrectionIntegrationTest {
           readConcurrency = 2,
         ),
       eventDescriptor = TestEvent.getDescriptor(),
+      eventTemplateVersion = null,
     )
 
   private fun requisitionFilteredOn(filter: String): Requisition {
