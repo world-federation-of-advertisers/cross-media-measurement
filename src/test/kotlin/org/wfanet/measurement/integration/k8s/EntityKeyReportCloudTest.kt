@@ -43,8 +43,14 @@ import java.util.logging.Logger
 import kotlin.time.Duration.Companion.minutes
 import kotlin.time.Duration.Companion.seconds
 import kotlin.time.TimeSource
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withTimeout
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
@@ -427,63 +433,74 @@ class EntityKeyReportCloudTest {
     StreamingAeadConfig.register()
     val kms = GcpKmsClient().withDefaultCredentials()
     assertThat(REPORT_DATES).hasSize(90)
-    for (campaign in 0 until CAMPAIGNS) {
-      val missingDates =
-        REPORT_DATES.filter { date ->
-          val uri = "gs://${CONFIG.storageBucket}/${metadataBlobKey(campaign, date)}"
-          if (uri in existing) {
-            false
-          } else {
-            val storedMetadata = storage.get(CONFIG.storageBucket, metadataBlobKey(campaign, date))
-            if (storedMetadata == null) {
-              true
-            } else {
-              val details = BlobDetails.parseFrom(storedMetadata.getContent())
-              check(
-                storage.get(
-                  CONFIG.storageBucket,
-                  "$prefix/$date/impressions-${campaignSuffix(campaign)}",
-                ) != null
-              ) {
-                "The fixture metadata exists but its impressions blob is missing"
-              }
-              assertThat(details.modelLine).isEqualTo(CONFIG.modelLine)
-              assertThat(details.encryptedDek.kekUri).isEqualTo(kekUri)
-              false
+    coroutineScope {
+      val permits = Semaphore(4)
+      (0 until CAMPAIGNS)
+        .map { campaign ->
+          async(Dispatchers.IO) {
+            permits.withPermit {
+              val missingDates =
+                REPORT_DATES.filter { date ->
+                  val uri = "gs://${CONFIG.storageBucket}/${metadataBlobKey(campaign, date)}"
+                  if (uri in existing) {
+                    false
+                  } else {
+                    val storedMetadata =
+                      storage.get(CONFIG.storageBucket, metadataBlobKey(campaign, date))
+                    if (storedMetadata == null) {
+                      true
+                    } else {
+                      val details = BlobDetails.parseFrom(storedMetadata.getContent())
+                      check(
+                        storage.get(
+                          CONFIG.storageBucket,
+                          "$prefix/$date/impressions-${campaignSuffix(campaign)}",
+                        ) != null
+                      ) {
+                        "The fixture metadata exists but its impressions blob is missing"
+                      }
+                      assertThat(details.modelLine).isEqualTo(CONFIG.modelLine)
+                      assertThat(details.encryptedDek.kekUri).isEqualTo(kekUri)
+                      false
+                    }
+                  }
+                }
+              if (missingDates.isEmpty()) return@withPermit
+              val shards =
+                missingDates.asSequence().map { date ->
+                  val timestamp = date.atStartOfDay(ZoneOffset.UTC).toInstant()
+                  val day = REPORT_DATES.indexOf(date)
+                  val groups =
+                    (0 until ADS_PER_CAMPAIGN).asSequence().map { ad ->
+                      val firstIndex =
+                        ((campaign * ADS_PER_CAMPAIGN + ad) * REPORT_DATES.size + day) *
+                          IMPRESSIONS_PER_AD.toLong()
+                      EntityKeysWithLabeledEvents(
+                        listOf(campaignKey(campaign), adKey(campaign, ad)),
+                        (firstIndex until firstIndex + IMPRESSIONS_PER_AD).asSequence().map { index
+                          ->
+                          labeledEventFor(timestamp, index)
+                        },
+                      )
+                    }
+                  EntityKeyedLabeledEventDateShard(date, groups)
+                }
+              ImpressionsWriter(
+                  eventGroupReferenceId = "",
+                  eventGroupPath = "",
+                  kekUri = kekUri,
+                  kmsClient = kms,
+                  impressionsBucket = CONFIG.storageBucket,
+                  impressionsMetadataBucket = CONFIG.storageBucket,
+                  schema = "gs://",
+                  outputKey = campaignSuffix(campaign),
+                  includeEventGroupReferenceIdInImpressions = false,
+                )
+                .writeLabeledImpressionData(shards, CONFIG.modelLine, flatOutputBasePath = prefix)
             }
           }
         }
-      if (missingDates.isEmpty()) continue
-      val shards =
-        missingDates.asSequence().map { date ->
-          val timestamp = date.atStartOfDay(ZoneOffset.UTC).toInstant()
-          val day = REPORT_DATES.indexOf(date)
-          val groups =
-            (0 until ADS_PER_CAMPAIGN).asSequence().map { ad ->
-              val firstIndex =
-                ((campaign * ADS_PER_CAMPAIGN + ad) * REPORT_DATES.size + day) *
-                  IMPRESSIONS_PER_AD.toLong()
-              EntityKeysWithLabeledEvents(
-                listOf(campaignKey(campaign), adKey(campaign, ad)),
-                (firstIndex until firstIndex + IMPRESSIONS_PER_AD).asSequence().map { index ->
-                  labeledEventFor(timestamp, index)
-                },
-              )
-            }
-          EntityKeyedLabeledEventDateShard(date, groups)
-        }
-      ImpressionsWriter(
-          eventGroupReferenceId = "",
-          eventGroupPath = "",
-          kekUri = kekUri,
-          kmsClient = kms,
-          impressionsBucket = CONFIG.storageBucket,
-          impressionsMetadataBucket = CONFIG.storageBucket,
-          schema = "gs://",
-          outputKey = campaignSuffix(campaign),
-          includeEventGroupReferenceIdInImpressions = false,
-        )
-        .writeLabeledImpressionData(shards, CONFIG.modelLine, flatOutputBasePath = prefix)
+        .awaitAll()
     }
     val expected =
       (0 until CAMPAIGNS).flatMap { campaign ->
