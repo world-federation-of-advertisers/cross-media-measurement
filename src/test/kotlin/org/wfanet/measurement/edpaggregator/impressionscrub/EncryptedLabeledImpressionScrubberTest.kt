@@ -32,42 +32,45 @@ import org.wfanet.measurement.storage.testing.InMemoryStorageClient
 
 class EncryptedLabeledImpressionScrubberTest {
   @Test
-  fun `staged replacement is encrypted and keeps every impression`() = runBlocking {
-    AeadConfig.register()
-    val kms = FakeKmsClient()
-    val kek = "fake-kms://test/provider"
-    kms.setAead(
-      kek,
-      KeysetHandle.generateNew(KeyTemplates.get("AES128_GCM"))
-        .getPrimitive(RegistryConfiguration.get(), Aead::class.java),
-    )
-    val storage = InMemoryStorageClient()
-    val envelope = object : EncryptedRecordIoStore(storage, kms) {}
-    val dek = envelope.generateDek(kek)
-    val encrypted = EncryptedStorage.buildEncryptedMesosStorageClient(storage, kms, kek, dek)
-    val original = listOf(record(13), record(19), record(13))
-    encrypted.writeBlob("original", original.map { it.toByteString() }.asFlow())
-    val scrubber = EncryptedLabeledImpressionScrubber(kms)
-    assertThat(scrubber.stage(storage, "original", storage, "stage", dek, setOf(13L))).isTrue()
-    val records =
-      checkNotNull(encrypted.getBlob("stage")).read().toList().map {
-        LabeledImpression.parseFrom(it)
-      }
-    assertThat(records)
-      .containsExactly(
-        original[0].toBuilder().clearVid().build(),
-        original[1],
-        original[2].toBuilder().clearVid().build(),
+  fun `staged replacement decrypts at its published key and keeps every impression`() =
+    runBlocking {
+      AeadConfig.register()
+      val kms = FakeKmsClient()
+      val kek = "fake-kms://test/provider"
+      kms.setAead(
+        kek,
+        KeysetHandle.generateNew(KeyTemplates.get("AES128_GCM"))
+          .getPrimitive(RegistryConfiguration.get(), Aead::class.java),
       )
-      .inOrder()
-    assertThat(checkNotNull(storage.getBlob("stage")).read().toList())
-      .isNotEqualTo(records.map { it.toByteString() })
-    assertThat(checkNotNull(encrypted.getBlob("original")).read().toList())
-      .containsExactlyElementsIn(original.map { it.toByteString() })
-      .inOrder()
-    assertThat(scrubber.stage(storage, "stage", storage, "retry", dek, setOf(13L))).isFalse()
-    assertThat(storage.getBlob("retry")).isNull()
-  }
+      val storage = InMemoryStorageClient()
+      val envelope = object : EncryptedRecordIoStore(storage, kms) {}
+      val dek = envelope.generateDek(kek)
+      val encrypted = EncryptedStorage.buildEncryptedMesosStorageClient(storage, kms, kek, dek)
+      val original = listOf(record(13), record(19), record(13))
+      encrypted.writeBlob("original", original.map { it.toByteString() }.asFlow())
+      val scrubber = EncryptedLabeledImpressionScrubber(kms)
+      assertThat(scrubber.stage(storage, "original", storage, "stage", dek, setOf(13L))).isTrue()
+      assertThat(checkNotNull(encrypted.getBlob("original")).read().toList())
+        .containsExactlyElementsIn(original.map { it.toByteString() })
+        .inOrder()
+      val staged = checkNotNull(storage.getBlob("stage"))
+      // Publication copies the ciphertext without decrypting it.
+      storage.writeBlob("original", staged.read())
+      val records =
+        checkNotNull(encrypted.getBlob("original")).read().toList().map {
+          LabeledImpression.parseFrom(it)
+        }
+      assertThat(records)
+        .containsExactly(
+          original[0].toBuilder().clearVid().build(),
+          original[1],
+          original[2].toBuilder().clearVid().build(),
+        )
+        .inOrder()
+      assertThat(staged.read().toList()).isNotEqualTo(records.map { it.toByteString() })
+      assertThat(scrubber.stage(storage, "original", storage, "retry", dek, setOf(13L))).isFalse()
+      assertThat(storage.getBlob("retry")).isNull()
+    }
 
   private fun record(vid: Long): LabeledImpression =
     LabeledImpression.newBuilder().setVid(vid).setEventGroupReferenceId("example").build()
