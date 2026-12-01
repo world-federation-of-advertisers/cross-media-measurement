@@ -32,8 +32,6 @@ import org.wfanet.measurement.api.v2alpha.DataProviderKey
 import org.wfanet.measurement.edpaggregator.service.RawImpressionUploadKey
 import org.wfanet.measurement.edpaggregator.v1alpha.AcquireRawImpressionUploadEvictionFenceRequest
 import org.wfanet.measurement.edpaggregator.v1alpha.AdvanceRawImpressionUploadEvictionFenceRequest
-import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionMetadataServiceGrpc
-import org.wfanet.measurement.edpaggregator.v1alpha.ListImpressionMetadataRequest
 import org.wfanet.measurement.edpaggregator.v1alpha.ListRawImpressionUploadFilesRequest
 import org.wfanet.measurement.edpaggregator.v1alpha.ListRawImpressionUploadsRequest
 import org.wfanet.measurement.edpaggregator.v1alpha.RawImpressionUploadFileServiceGrpc
@@ -118,7 +116,6 @@ class ScrubPublicationPeerInterceptor(private val providersByLeafDigest: Map<Str
       is ListRawImpressionUploadsRequest -> DataProviderKey.fromName(request.parent)?.dataProviderId
       is ListRawImpressionUploadFilesRequest ->
         RawImpressionUploadKey.fromName(request.parent)?.dataProviderId
-      is ListImpressionMetadataRequest -> DataProviderKey.fromName(request.parent)?.dataProviderId
       is AcquireRawImpressionUploadEvictionFenceRequest ->
         DataProviderKey.fromName(request.parent)?.dataProviderId
       is AdvanceRawImpressionUploadEvictionFenceRequest ->
@@ -169,7 +166,6 @@ class ScrubPublicationPeerInterceptor(private val providersByLeafDigest: Map<Str
 
     private val WORKER_METHODS =
       setOf(
-          ImpressionMetadataServiceGrpc.getListImpressionMetadataMethod(),
           RawImpressionUploadServiceGrpc.getListRawImpressionUploadsMethod(),
           RawImpressionUploadFileServiceGrpc.getListRawImpressionUploadFilesMethod(),
           RawImpressionUploadServiceGrpc.getAcquireRawImpressionUploadEvictionFenceMethod(),
