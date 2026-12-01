@@ -46,6 +46,9 @@ class TrusTeeProcessorImpl(override val trusTeeParams: TrusTeeParams) : TrusTeeP
    */
   private var contributionCount: Int = 0
 
+  override var clippedImpressionCount = 0L
+    private set
+
   private val maxFrequency: Int
   private val vidSamplingIntervalWidth: Double
   private val resultMinimumThresholds: ResultMinimumThresholds?
@@ -100,9 +103,14 @@ class TrusTeeProcessorImpl(override val trusTeeParams: TrusTeeParams) : TrusTeeP
       return
     }
 
+    var clippedImpressions = 0L
     for (i in vector.indices) {
-      currentVector[i] = (currentVector[i] + vector[i].toInt()).coerceAtMost(maxFrequency)
+      val sum = currentVector[i] + vector[i].toInt()
+      val capped = minOf(sum, maxFrequency)
+      currentVector[i] = capped
+      clippedImpressions += sum - capped
     }
+    clippedImpressionCount += clippedImpressions
     contributionCount++
   }
 

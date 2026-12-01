@@ -122,6 +122,18 @@ class TrusTeeProcessorImplTest {
   }
 
   @Test
+  fun `addFrequencyVector counts excess impressions only once across additions`() {
+    val processor = TrusTeeProcessorImpl(REACH_AND_FREQUENCY_PARAMS)
+    processor.addFrequencyVector(byteArrayOf(5, 4, 0))
+    assertThat(processor.clippedImpressionCount).isEqualTo(0L)
+
+    processor.addFrequencyVector(byteArrayOf(2, 1, 3))
+    processor.addFrequencyVector(byteArrayOf(0, 3, 4))
+
+    assertThat(processor.clippedImpressionCount).isEqualTo(7L)
+  }
+
+  @Test
   fun `addFrequencyVector throws for mismatched vector sizes`() {
     val processor = TrusTeeProcessorImpl(REACH_AND_FREQUENCY_PARAMS)
     processor.addFrequencyVector(byteArrayOf(1, 2, 3))

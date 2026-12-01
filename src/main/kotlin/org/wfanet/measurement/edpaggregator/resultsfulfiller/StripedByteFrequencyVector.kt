@@ -54,14 +54,18 @@ class StripedByteFrequencyVector(val size: Int, val stripeCount: Int = DEFAULT_S
    * Also increments the total uncapped impressions counter.
    *
    * @param index The index to increment
+   * @return whether the impression was clipped because the entry was already at the limit
    */
-  fun increment(index: Int) {
+  fun increment(index: Int): Boolean {
     require(index in 0 until size) { "Index must be in range [0, ${size - 1}]" }
     totalUncappedImpressions.incrementAndGet()
-    synchronized(locks[getStripe(index)]) {
+    return synchronized(locks[getStripe(index)]) {
       val current = data[index].toInt()
       if (current < MAX_VALUE) {
         data[index] = (current + 1).toByte()
+        false
+      } else {
+        true
       }
     }
   }
