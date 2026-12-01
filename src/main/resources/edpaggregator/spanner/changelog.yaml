@@ -130,3 +130,6 @@ databaseChangeLog:
   - include:
       file: create-impression-scrub-publication.sql
       relativeToChangeLogFile: true
+  - include:
+      file: index-pending-impression-scrub-publications.sql
+      relativeToChangeLogFile: true

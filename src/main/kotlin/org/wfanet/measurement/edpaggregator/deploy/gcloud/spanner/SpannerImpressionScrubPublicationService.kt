@@ -15,15 +15,18 @@
 package org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner
 
 import com.google.protobuf.Empty
+import com.google.rpc.ErrorInfo
 import io.grpc.Status
 import java.util.UUID
 import kotlin.coroutines.CoroutineContext
 import kotlin.coroutines.EmptyCoroutineContext
+import org.wfanet.measurement.common.grpc.asRuntimeException
 import org.wfanet.measurement.edpaggregator.deploy.common.server.ScrubPublicationPeerInterceptor
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.ImpressionScrubPublicationJournal
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.ImpressionScrubPublicationJournal.Labeled
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.ImpressionScrubPublicationJournal.ObjectVersion
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.ImpressionScrubPublicationJournal.Publication
+import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.ImpressionScrubPublicationJournal.PublicationFailure
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.ImpressionScrubPublicationJournal.Raw
 import org.wfanet.measurement.internal.edpaggregator.CommitImpressionScrubPublicationRequest
 import org.wfanet.measurement.internal.edpaggregator.ImpressionScrubOperation
@@ -32,6 +35,7 @@ import org.wfanet.measurement.internal.edpaggregator.ImpressionScrubPublicationS
 import org.wfanet.measurement.internal.edpaggregator.LookupPendingImpressionScrubPublicationRequest
 import org.wfanet.measurement.internal.edpaggregator.LookupPendingImpressionScrubPublicationResponse
 import org.wfanet.measurement.internal.edpaggregator.PrepareImpressionScrubPublicationRequest
+import org.wfanet.measurement.internal.edpaggregator.PrepareImpressionScrubPublicationResponse
 
 /** Expose only with [ScrubPublicationPeerInterceptor] on an authenticated TLS listener. */
 class SpannerImpressionScrubPublicationService(
@@ -41,10 +45,11 @@ class SpannerImpressionScrubPublicationService(
 
   override suspend fun prepareImpressionScrubPublication(
     request: PrepareImpressionScrubPublicationRequest
-  ): Empty =
+  ): PrepareImpressionScrubPublicationResponse =
     request.operation.authorized {
-      journal.prepare(dataProviderResourceId, operationId, request.publication.toPublication())
-      Empty.getDefaultInstance()
+      val token =
+        journal.prepare(dataProviderResourceId, operationId, request.publication.toPublication())
+      PrepareImpressionScrubPublicationResponse.newBuilder().setPublicationToken(token).build()
     }
 
   override suspend fun lookupPendingImpressionScrubPublication(
@@ -53,7 +58,7 @@ class SpannerImpressionScrubPublicationService(
     request.operation.authorized {
       val builder = LookupPendingImpressionScrubPublicationResponse.newBuilder()
       journal.pending(dataProviderResourceId, operationId).singleOrNull()?.let {
-        builder.setPublication(it.toProto())
+        builder.setPublication(it.toProto()).setPublicationToken(it.token)
       }
       builder.build()
     }
@@ -65,9 +70,9 @@ class SpannerImpressionScrubPublicationService(
       journal.commit(
         dataProviderResourceId,
         operationId,
-        request.publication.toPublication(),
+        request.publicationToken,
         request.publishedGeneration,
-        request.publishedSizeBytes,
+        if (request.hasPublishedSizeBytes()) request.publishedSizeBytes else null,
       )
       Empty.getDefaultInstance()
     }
@@ -82,8 +87,21 @@ class SpannerImpressionScrubPublicationService(
     } catch (e: IllegalArgumentException) {
       throw Status.INVALID_ARGUMENT.withDescription("Invalid scrub publication request")
         .asRuntimeException()
-    } catch (e: IllegalStateException) {
-      throw Status.FAILED_PRECONDITION.withDescription(e.message).asRuntimeException()
+    } catch (e: PublicationFailure) {
+      val status =
+        when (e.reason) {
+          ImpressionScrubPublicationJournal.Failure.REGISTRATION_CHANGED -> Status.ABORTED
+          ImpressionScrubPublicationJournal.Failure.PUBLICATION_NOT_PREPARED -> Status.NOT_FOUND
+          ImpressionScrubPublicationJournal.Failure.PUBLICATION_REPLAY_MISMATCH ->
+            Status.ALREADY_EXISTS
+          else -> Status.FAILED_PRECONDITION
+        }
+      throw status.asRuntimeException(
+        ErrorInfo.newBuilder()
+          .setDomain("edpaggregator.halo-cmm.org")
+          .setReason(e.reason.name)
+          .build()
+      )
     }
   }
 
