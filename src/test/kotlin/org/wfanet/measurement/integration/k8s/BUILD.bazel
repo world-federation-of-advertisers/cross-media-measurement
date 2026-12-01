@@ -12,6 +12,45 @@ load(
 package(default_testonly = True)
 
 kt_jvm_library(
+    name = "impression_metadata_query_scale_test",
+    srcs = ["ImpressionMetadataQueryScaleTest.kt"],
+    deps = [
+        "//src/main/proto/wfa/measurement/edpaggregator/v1alpha:data_availability_sync_lease_kt_jvm_proto",
+        "//src/main/proto/wfa/measurement/edpaggregator/v1alpha:data_availability_sync_lease_service_kt_jvm_grpc_proto",
+        "//src/main/proto/wfa/measurement/edpaggregator/v1alpha:impression_metadata_kt_jvm_proto",
+        "//src/main/proto/wfa/measurement/edpaggregator/v1alpha:impression_metadata_service_kt_jvm_grpc_proto",
+        "@wfa_common_jvm//imports/java/com/google/common/truth",
+        "@wfa_common_jvm//imports/java/com/google/devtools/build/runfiles",
+        "@wfa_common_jvm//imports/java/com/google/protobuf",
+        "@wfa_common_jvm//imports/java/io/grpc:api",
+        "@wfa_common_jvm//imports/java/org/junit",
+        "@wfa_common_jvm//imports/kotlin/com/google/type:interval_kt_jvm_proto",
+        "@wfa_common_jvm//imports/kotlin/kotlinx/coroutines:core",
+        "@wfa_common_jvm//src/main/kotlin/org/wfanet/measurement/common",
+        "@wfa_common_jvm//src/main/kotlin/org/wfanet/measurement/common/crypto:signing_certs",
+        "@wfa_common_jvm//src/main/kotlin/org/wfanet/measurement/common/grpc",
+    ],
+)
+
+java_test(
+    name = "ImpressionMetadataQueryScaleTest",
+    timeout = "long",
+    data = [
+        "//src/main/k8s/testing/secretfiles:data_availability_tls.key",
+        "//src/main/k8s/testing/secretfiles:data_availability_tls.pem",
+        "//src/main/k8s/testing/secretfiles:edp_aggregator_root.pem",
+    ],
+    tags = [
+        "exclusive",
+        "external",
+        "manual",
+        "no-remote-exec",
+    ],
+    test_class = "org.wfanet.measurement.integration.k8s.ImpressionMetadataQueryScaleTest",
+    runtime_deps = [":impression_metadata_query_scale_test"],
+)
+
+kt_jvm_library(
     name = "abstract_correctness_test",
     srcs = ["AbstractCorrectnessTest.kt"],
     data = [
