@@ -128,6 +128,7 @@ jobs:
           EDPA_PUBLIC_API_TARGET: ${{ fromJSON(steps.cmms-config.outputs.config).METADATA_STORAGE_PUBLIC_API_TARGET }}
           ENTITY_KEY_REPORT_KEK_URI: ${{ fromJSON(steps.cmms-config.outputs.config).EDP7_KEK_URI }}
         run: |
+          test_args=()
           case "$TEST_SUITE" in
             high-overlap)
               target=//src/test/kotlin/org/wfanet/measurement/integration/k8s:EdpAggregatorReportingIntegrationTest
@@ -135,6 +136,7 @@ jobs:
             entity-keys)
               export ENTITY_KEY_REPORT_DATA_PROVIDER="dataProviders/$(jq -er '.edps[] | select(.name == "edp7") | .resource_id' src/main/terraform/gcloud/cmms/envs/${{ inputs.environment }}/dashboard-config.json)"
               target=//src/test/kotlin/org/wfanet/measurement/integration/k8s:EntityKeyReportCloudTest
+              test_args=(--test_timeout=10800)
               ;;
             *) exit 2 ;;
           esac
@@ -144,6 +146,7 @@ jobs:
           --test_env=EDPA_PUBLIC_API_TARGET \
           --test_env=ENTITY_KEY_REPORT_DATA_PROVIDER \
           --test_env=ENTITY_KEY_REPORT_KEK_URI \
+          "${test_args[@]}" \
           "$target"
 
       - name: Upload Bazel testlogs

@@ -65,7 +65,6 @@ import org.wfanet.measurement.api.v2alpha.copy
 import org.wfanet.measurement.api.v2alpha.createEventGroupRequest
 import org.wfanet.measurement.api.v2alpha.event_templates.testing.v1.Common
 import org.wfanet.measurement.api.v2alpha.event_templates.testing.v1.TestEvent
-import org.wfanet.measurement.api.v2alpha.event_templates.testing.v1.common
 import org.wfanet.measurement.api.v2alpha.event_templates.testing.v1.testEvent
 import org.wfanet.measurement.api.v2alpha.event_templates.testing.v1.video
 import org.wfanet.measurement.api.v2alpha.listEventGroupsRequest
@@ -99,8 +98,10 @@ import org.wfanet.measurement.loadtest.dataprovider.LabeledEvent
 import org.wfanet.measurement.loadtest.edpaggregator.testing.ImpressionsWriter
 import org.wfanet.measurement.loadtest.reporting.ReportingUserSimulator
 import org.wfanet.measurement.reporting.v2alpha.BasicReport
+import org.wfanet.measurement.reporting.v2alpha.DimensionSpecKt
 import org.wfanet.measurement.reporting.v2alpha.EventGroupsGrpcKt.EventGroupsCoroutineStub as ReportingEventGroupsCoroutineStub
 import org.wfanet.measurement.reporting.v2alpha.ReportingSetsGrpcKt.ReportingSetsCoroutineStub
+import org.wfanet.measurement.reporting.v2alpha.ResultGroup
 import org.wfanet.measurement.reporting.v2alpha.ResultGroupMetricSpecKt
 import org.wfanet.measurement.reporting.v2alpha.dimensionSpec
 import org.wfanet.measurement.reporting.v2alpha.metricFrequencySpec
@@ -131,13 +132,30 @@ class EntityKeyReportCloudTest {
       TypeRegistry.newBuilder().add(Common.getDescriptor()).build(),
     )
   }
-  private val vidRanges = populationSpec.subpopulationsList.flatMap { it.vidRangesList }
+  private val eventByVidRange =
+    populationSpec.subpopulationsList
+      .flatMap { subpopulation ->
+        val attributes =
+          subpopulation.attributesList
+            .single { it.`is`(Common::class.java) }
+            .unpack(Common::class.java)
+        val event = testEvent {
+          common = attributes.toBuilder().setMediaType(MediaType.VIDEO).build()
+          video = video {
+            completedFraction = 1.0f
+            viewableFraction = 1.0f
+          }
+        }
+        subpopulation.vidRangesList.map { it to event }
+      }
+      .toMap()
+  private val vidRanges = eventByVidRange.keys.toList()
   private val populationSize = vidRanges.sumOf { it.endVidInclusive - it.startVid + 1 }
 
   @Test
   fun `report over all 1000 ads in 4500 campaign files succeeds`() = runBlocking {
     try {
-      withTimeout(90.minutes) {
+      withTimeout(150.minutes) {
         val eventGroups =
           EventGroupsCoroutineStub(
               channel(CONFIG.kingdomPublicApiTarget, "edp7_tls", "kingdom_root")
@@ -189,16 +207,26 @@ class EntityKeyReportCloudTest {
                 resultGroupMetricSpec = resultGroupMetricSpec {
                   reportingUnit =
                     ResultGroupMetricSpecKt.reportingUnitMetricSetSpec {
-                      cumulative = ResultGroupMetricSpecKt.basicMetricSetSpec { impressions = true }
+                      cumulative =
+                        ResultGroupMetricSpecKt.basicMetricSetSpec {
+                          reach = true
+                          kPlusReach = MAX_FREQUENCY
+                          impressions = true
+                          averageFrequency = true
+                        }
                     }
                 }
-              }
+              },
+              demographicResultGroup(DEMOGRAPHIC_REACH_TITLE, reachOnly = true),
+              demographicResultGroup(DEMOGRAPHIC_FREQUENCY_TITLE, reachOnly = false),
             )
           }
         assertThat(report.state).isEqualTo(BasicReport.State.SUCCEEDED)
+        assertThat(report.resultGroupsList.map { it.title })
+          .containsExactly(RESULT_GROUP_TITLE, DEMOGRAPHIC_REACH_TITLE, DEMOGRAPHIC_FREQUENCY_TITLE)
         val resultGroup = report.resultGroupsList.single { it.title == RESULT_GROUP_TITLE }
         assertThat(resultGroup.resultsList).isNotEmpty()
-        for (result in resultGroup.resultsList) {
+        for (result in report.resultGroupsList.flatMap { it.resultsList }) {
           val components = result.metadata.reportingUnitSummary.reportingUnitComponentSummaryList
           assertThat(components).hasSize(1)
           assertThat(components.single().component).isEqualTo(dataProvider)
@@ -214,11 +242,83 @@ class EntityKeyReportCloudTest {
           .isAtLeast((EXPECTED_IMPRESSIONS * 0.85).toLong())
         assertThat(amiResult.metricSet.reportingUnit.cumulative.impressions)
           .isAtMost((EXPECTED_IMPRESSIONS * 1.15).toLong())
+        assertThat(amiResult.metricSet.reportingUnit.cumulative.reach)
+          .isAtLeast((EXPECTED_REACH * 0.85).toLong())
+        assertThat(amiResult.metricSet.reportingUnit.cumulative.reach)
+          .isAtMost((EXPECTED_REACH * 1.15).toLong())
+        assertThat(amiResult.metricSet.reportingUnit.cumulative.kPlusReachList)
+          .hasSize(MAX_FREQUENCY)
+        assertThat(amiResult.metricSet.reportingUnit.cumulative.kPlusReachList[1]).isGreaterThan(0L)
+        verifyDemographics(report)
         logger.info("Report ${report.name} SUCCEEDED for 1,000 ad keys in 4,500 campaign files")
       }
     } finally {
       channels.forEach { it.shutdown() }
     }
+  }
+
+  private fun demographicResultGroup(title: String, reachOnly: Boolean) = resultGroupSpec {
+    this.title = title
+    reportingUnit = reportingUnit { components += dataProvider }
+    metricFrequency = metricFrequencySpec { total = true }
+    dimensionSpec = dimensionSpec {
+      grouping =
+        DimensionSpecKt.grouping {
+          eventTemplateFields += GENDER_FIELD
+          eventTemplateFields += AGE_FIELD
+        }
+    }
+    resultGroupMetricSpec = resultGroupMetricSpec {
+      reportingUnit =
+        ResultGroupMetricSpecKt.reportingUnitMetricSetSpec {
+          cumulative =
+            ResultGroupMetricSpecKt.basicMetricSetSpec {
+              reach = true
+              if (!reachOnly) {
+                kPlusReach = MAX_FREQUENCY
+                impressions = true
+                averageFrequency = true
+              }
+            }
+        }
+    }
+  }
+
+  private fun verifyDemographics(report: BasicReport) {
+    val expectedCells =
+      eventByVidRange.values.map { "${it.common.gender.name}/${it.common.ageGroup.name}" }.toSet()
+    assertThat(expectedCells).hasSize(6)
+    for (title in listOf(DEMOGRAPHIC_REACH_TITLE, DEMOGRAPHIC_FREQUENCY_TITLE)) {
+      val group = report.resultGroupsList.single { it.title == title }
+      val ami =
+        group.resultsList.filter {
+          it.metadata.filter.impressionQualificationFilter == "impressionQualificationFilters/ami"
+        }
+      assertThat(ami.map { demographicOf(it) }).containsExactlyElementsIn(expectedCells)
+      for (result in ami) {
+        val metrics = result.metricSet.reportingUnit.cumulative
+        assertThat(metrics.reach).isGreaterThan(0L)
+        if (title == DEMOGRAPHIC_FREQUENCY_TITLE) {
+          assertThat(metrics.impressions).isGreaterThan(0L)
+          assertThat(metrics.kPlusReachList).hasSize(MAX_FREQUENCY)
+          assertThat(metrics.averageFrequency).isGreaterThan(0.0f)
+        }
+      }
+      // Broad bounds accommodate the independent DP noise of all six cells.
+      val reach = ami.sumOf { it.metricSet.reportingUnit.cumulative.reach }
+      assertThat(reach).isAtLeast((EXPECTED_REACH * 0.75).toLong())
+      assertThat(reach).isAtMost((EXPECTED_REACH * 1.25).toLong())
+      if (title == DEMOGRAPHIC_FREQUENCY_TITLE) {
+        val impressions = ami.sumOf { it.metricSet.reportingUnit.cumulative.impressions }
+        assertThat(impressions).isAtLeast((EXPECTED_IMPRESSIONS * 0.75).toLong())
+        assertThat(impressions).isAtMost((EXPECTED_IMPRESSIONS * 1.25).toLong())
+      }
+    }
+  }
+
+  private fun demographicOf(result: ResultGroup.Result): String {
+    val groupings = result.metadata.dimensionSpecSummary.groupingsList.associateBy { it.path }
+    return "${groupings.getValue(GENDER_FIELD).value.enumValue}/${groupings.getValue(AGE_FIELD).value.enumValue}"
   }
 
   private suspend fun ensureEventGroups(stub: EventGroupsCoroutineStub) {
@@ -323,13 +423,6 @@ class EntityKeyReportCloudTest {
     AeadConfig.register()
     StreamingAeadConfig.register()
     val kms = GcpKmsClient().withDefaultCredentials()
-    val event: TestEvent = testEvent {
-      common = common { mediaType = MediaType.VIDEO }
-      video = video {
-        completedFraction = 1.0f
-        viewableFraction = 1.0f
-      }
-    }
     assertThat(REPORT_DATES).hasSize(90)
     for (campaign in 0 until CAMPAIGNS) {
       val missingDates =
@@ -370,7 +463,7 @@ class EntityKeyReportCloudTest {
               EntityKeysWithLabeledEvents(
                 listOf(campaignKey(campaign), adKey(campaign, ad)),
                 (firstIndex until firstIndex + IMPRESSIONS_PER_AD).asSequence().map { index ->
-                  LabeledEvent(timestamp, vidFor(index), event)
+                  labeledEventFor(timestamp, index)
                 },
               )
             }
@@ -640,13 +733,21 @@ class EntityKeyReportCloudTest {
   private fun metadataBlobKey(campaign: Int, date: LocalDate): String =
     "$prefix/$date/metadata-${campaignSuffix(campaign)}.binpb"
 
-  /** Spreads distinct VIDs across the seeded population, including numerical sampling intervals. */
-  private fun vidFor(index: Long): Long {
-    check(populationSize > EXPECTED_IMPRESSIONS)
-    var offset = index * populationSize / EXPECTED_IMPRESSIONS
+  /**
+   * Spreads VIDs across the population, with two impressions per person and populated demographics.
+   */
+  private fun labeledEventFor(timestamp: java.time.Instant, index: Long): LabeledEvent<TestEvent> {
+    check(populationSize > EXPECTED_REACH)
+    val person = index / IMPRESSIONS_PER_PERSON
+    var offset = person * populationSize / EXPECTED_REACH
     for (range in vidRanges) {
       val size = range.endVidInclusive - range.startVid + 1
-      if (offset < size) return range.startVid + offset
+      if (offset < size)
+        return LabeledEvent(
+          timestamp.plusSeconds(index % IMPRESSIONS_PER_AD),
+          range.startVid + offset,
+          eventByVidRange.getValue(range),
+        )
       offset -= size
     }
     error("VID is outside the seeded population")
@@ -669,9 +770,16 @@ class EntityKeyReportCloudTest {
     private const val CAMPAIGNS = 50
     private const val ADS_PER_CAMPAIGN = 20
     private const val IMPRESSIONS_PER_AD = 100
+    private const val IMPRESSIONS_PER_PERSON = 2
     private const val AD_TYPE = "ad"
     private const val ENTITY_PREFIX = "entity-key-report-v1"
     private const val RESULT_GROUP_TITLE = "All 1,000 ads"
+    private const val DEMOGRAPHIC_REACH_TITLE = "Reach by age and gender"
+    private const val DEMOGRAPHIC_FREQUENCY_TITLE =
+      "Reach, frequency and impressions by age and gender"
+    private const val GENDER_FIELD = "common.gender"
+    private const val AGE_FIELD = "common.age_group"
+    private const val MAX_FREQUENCY = 5
     private val REPORT_START = LocalDate.of(2026, 4, 2)
     private val REPORT_END = LocalDate.of(2026, 7, 1)
     private val REPORT_DATES =
@@ -680,6 +788,7 @@ class EntityKeyReportCloudTest {
         .toList()
     private const val FILE_COUNT = 90 * CAMPAIGNS
     private const val EXPECTED_IMPRESSIONS = 90L * CAMPAIGNS * ADS_PER_CAMPAIGN * IMPRESSIONS_PER_AD
+    private const val EXPECTED_REACH = EXPECTED_IMPRESSIONS / IMPRESSIONS_PER_PERSON
     private val KINGDOM_REQUEST_INTERVAL = 0.25.seconds
 
     private fun campaignSuffix(campaign: Int): String =
