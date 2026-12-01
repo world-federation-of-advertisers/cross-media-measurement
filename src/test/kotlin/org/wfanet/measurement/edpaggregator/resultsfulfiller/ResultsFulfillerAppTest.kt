@@ -1997,7 +1997,6 @@ class ResultsFulfillerAppTest {
         populationSpec = POPULATION_SPEC,
         vidIndexMap = InMemoryVidIndexMap.build(POPULATION_SPEC),
         localAlias = null,
-        eventTemplateVersion = 1,
       )
   }
 }

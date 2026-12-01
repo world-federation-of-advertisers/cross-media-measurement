@@ -45,6 +45,7 @@ import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.withContext
 import org.wfanet.measurement.api.v2alpha.MeasurementSpec
 import org.wfanet.measurement.api.v2alpha.ModelLine
+import org.wfanet.measurement.api.v2alpha.ModelLineEventTemplateVersions
 import org.wfanet.measurement.api.v2alpha.ModelLinesGrpcKt.ModelLinesCoroutineStub
 import org.wfanet.measurement.api.v2alpha.PopulationSpec
 import org.wfanet.measurement.api.v2alpha.Requisition
@@ -109,11 +110,8 @@ import org.wfanet.measurement.edpaggregator.v1alpha.startProcessingRequisitionMe
  * @param impressionsStorageConfig Storage configuration for impression/event ingestion.
  * @param fulfillerSelector Selector for choosing the appropriate fulfiller based on protocol.
  * @param wholeBlobEntityTypes entity types whose blob metadata IDs are exhaustive at that level.
- * @param modelLinesStub used to read the event template version of the [ModelLine] whose events are
- *   read for the grouped requisitions: the selected model line if configured, otherwise the
- *   requisitions' model line. The Kingdom's version is the source of truth;
- *   [ModelLineInfo.eventTemplateVersion] is only used when the Kingdom has no version for the
- *   [ModelLine]. If `null`, only [ModelLineInfo.eventTemplateVersion] is used.
+ * @param modelLinesStub Kingdom client for the model line whose events are read. By default it uses
+ *   the requisition client's channel and credentials.
  * @param responsePageSize
  * @param listMaxAttempts maximum total attempts for each `ListRequisitionMetadata` page before
  *   giving up. Transient gRPC failures (`UNAVAILABLE` / `DEADLINE_EXCEEDED`, e.g. a server-side
@@ -136,7 +134,8 @@ class ResultsFulfiller(
   private val impressionsStorageConfig: StorageConfig,
   private val fulfillerSelector: FulfillerSelector,
   private val wholeBlobEntityTypes: Set<String>,
-  private val modelLinesStub: ModelLinesCoroutineStub? = null,
+  private val modelLinesStub: ModelLinesCoroutineStub =
+    ModelLinesCoroutineStub(requisitionsStub.channel, requisitionsStub.callOptions),
   private val eventGroupReferenceIdEntityKeyMapping: EventGroupReferenceIdEntityKeyMapping? = null,
   private val responsePageSize: Int? = null,
   private val listMaxAttempts: Int = DEFAULT_LIST_MAX_ATTEMPTS,
@@ -375,11 +374,7 @@ class ResultsFulfiller(
     val eventDescriptor = modelInfo.eventDescriptor
     // A selected model line controls both impression lookup and version resolution.
     val versionModelLine = selectedModelLine ?: modelLineKey
-    val eventTemplateVersion: Int =
-      resolveEventTemplateVersion(
-        versionModelLine,
-        modelLineInfoMap.getValue(versionModelLine).eventTemplateVersion,
-      )
+    val eventTemplateVersion = resolveEventTemplateVersion(versionModelLine)
 
     val populationSpec = modelInfo.populationSpec
     val vidIndexMap = modelInfo.vidIndexMap
@@ -520,55 +515,12 @@ class ResultsFulfiller(
     }
   }
 
-  /**
-   * Resolves the event template version of [modelLine].
-   *
-   * The Kingdom is the source of truth. [configuredVersion] is only used when the Kingdom has no
-   * version for [modelLine], either because the [ModelLine] does not specify one or because the
-   * Kingdom does not have the [ModelLine]. A [configuredVersion] that differs from the Kingdom's
-   * version is ignored.
-   *
-   * @throws IllegalStateException if neither the Kingdom nor [configuredVersion] specifies a
-   *   version
-   */
-  private suspend fun resolveEventTemplateVersion(modelLine: String, configuredVersion: Int?): Int {
-    val kingdomVersion: Int? = getKingdomEventTemplateVersion(modelLine)
-    if (kingdomVersion == null) {
-      return checkNotNull(configuredVersion) {
-        "event_template_version missing from the Kingdom and local configuration for $modelLine"
-      }
-    }
-    if (configuredVersion != null && configuredVersion != kingdomVersion) {
-      logger.warning {
-        "Configured event_template_version $configuredVersion for $modelLine differs from " +
-          "Kingdom version $kingdomVersion; using the Kingdom version"
-      }
-    }
-    return kingdomVersion
-  }
-
-  /**
-   * Returns the event template version the Kingdom specifies for [modelLine], or `null` if the
-   * [ModelLine] does not specify one, the Kingdom does not have the [ModelLine], or
-   * [modelLinesStub] is `null`.
-   */
-  private suspend fun getKingdomEventTemplateVersion(modelLine: String): Int? {
-    val stub = modelLinesStub ?: return null
+  private suspend fun resolveEventTemplateVersion(modelLine: String): Int {
     val kingdomModelLine: ModelLine =
-      try {
-        kingdomThrottler.onReady { stub.getModelLine(getModelLineRequest { name = modelLine }) }
-      } catch (e: StatusException) {
-        if (e.status.code != Status.Code.NOT_FOUND) {
-          throw e
-        }
-        logger.warning { "ModelLine $modelLine not found in the Kingdom" }
-        return null
+      kingdomThrottler.onReady {
+        modelLinesStub.getModelLine(getModelLineRequest { name = modelLine })
       }
-    return if (kingdomModelLine.hasEventTemplateVersion()) {
-      kingdomModelLine.eventTemplateVersion
-    } else {
-      null
-    }
+    return ModelLineEventTemplateVersions.resolve(kingdomModelLine)
   }
 
   private suspend fun Requisition.shouldBeProcessed(

@@ -35,6 +35,7 @@ kt_jvm_library(
         ":resolved_event_group",
         ":storage_event_source",
         ":trus_tee_v2_impression_count",
+        "//src/main/kotlin/org/wfanet/measurement/api/v2alpha:model_line_event_template_versions",
         "//src/main/kotlin/org/wfanet/measurement/api/v2alpha:packed_messages",
         "//src/main/kotlin/org/wfanet/measurement/common:exception_diagnostics",
         "//src/main/kotlin/org/wfanet/measurement/common/api/grpc:list_resources",
@@ -369,7 +370,6 @@ kt_jvm_library(
     srcs = ["ModelLineInfoMapBuilder.kt"],
     deps = [
         ":model_line_info",
-        "//src/main/kotlin/org/wfanet/measurement/api/v2alpha:event_templates",
         "//src/main/kotlin/org/wfanet/measurement/eventdataprovider/requisition/v2alpha:requisition",
         "//src/main/proto/wfa/measurement/api/v2alpha:population_spec_kt_jvm_proto",
         "@wfa_common_jvm//imports/java/com/google/protobuf",
