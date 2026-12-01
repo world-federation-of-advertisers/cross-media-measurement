@@ -25,7 +25,6 @@ import com.google.type.interval
 import com.google.type.timeZone
 import io.grpc.Status
 import io.grpc.StatusException
-import io.grpc.StatusRuntimeException
 import io.opentelemetry.api.common.Attributes
 import io.opentelemetry.api.trace.Span
 import java.time.ZoneId
@@ -343,52 +342,63 @@ class BasicReportsService(
         request.basicReport.reportingInterval.reportStart
       }
 
-    val effectiveModelLine =
-      getEffectiveModelLine(
-        request.basicReport.modelLine,
+    val requestedModelLine = request.basicReport.modelLine
+    val validModelLines =
+      enumerateDataEligibleModelLines(
+        requestedModelLine,
         request.basicReport.reportingInterval,
         effectiveReportStart,
         campaignDataProviderNames,
         parentKey,
       )
+    val initialModelLine = validModelLines.selectDataEligibleModelLine(requestedModelLine)
 
     val requiredPermissionIds = buildSet {
       add(Permission.CREATE)
 
-      if (effectiveModelLine.type == ModelLine.Type.DEV) {
+      if (initialModelLine.type == ModelLine.Type.DEV) {
         add(Permission.CREATE_WITH_DEV_MODEL_LINE)
       }
     }
 
     authorization.check(request.parent, requiredPermissionIds)
 
-    val eventTemplateVersion = ModelLineEventTemplateVersions.resolve(effectiveModelLine)
-    val versionError =
-      try {
+    fun findVersionError(modelLine: ModelLine): EventTemplateFieldInvalidException? {
+      val eventTemplateVersion = ModelLineEventTemplateVersions.resolve(modelLine)
+      return try {
         CreateBasicReportRequestValidation.validateEventTemplateVersion(
           request.basicReport,
           eventTemplateFieldsByPath,
           eventTemplateVersion,
-          effectiveModelLine.name,
+          modelLine.name,
         )
         null
       } catch (e: EventTemplateFieldInvalidException) {
         e
       }
+    }
 
+    val versionError = findVersionError(initialModelLine)
     val savedRequest =
       findBasicReportByRequestId(parentKey.measurementConsumerId, request.requestId)
-    if (
-      versionError != null &&
-        (savedRequest == null || !matchesSavedCreateRequest(savedRequest, request))
-    ) {
-      throw versionError.asStatusRuntimeException(Status.Code.INVALID_ARGUMENT)
-    }
-    if (savedRequest != null) {
-      createResponseIfAdvanced(savedRequest)?.let {
-        return it
+    val effectiveModelLine =
+      if (
+        versionError == null ||
+          (savedRequest != null && matchesSavedCreateRequest(savedRequest, request))
+      ) {
+        initialModelLine
+      } else {
+        val compatibleModelLine =
+          if (savedRequest == null && requestedModelLine.isEmpty()) {
+            validModelLines.asSequence().drop(1).firstOrNull { findVersionError(it) == null }
+          } else {
+            null
+          }
+        compatibleModelLine
+          ?: throw versionError.asStatusRuntimeException(Status.Code.INVALID_ARGUMENT)
       }
-      if (!matchesSavedCreateRequest(savedRequest, request)) {
+    fun checkSavedRequestInputs(report: InternalBasicReport) {
+      if (!matchesSavedCreateRequest(report, request)) {
         throw InvalidFieldValueException("request_id") {
             "The request ID is already associated with different report inputs"
           }
@@ -396,26 +406,32 @@ class BasicReportsService(
       }
     }
 
-    val reportModelLine =
-      savedRequest?.takeIf { it.hasModelLineKey() }?.modelLineKey?.toModelLineName()
-        ?: effectiveModelLine.name
-    val reportStart =
-      savedRequest?.details?.reportingInterval?.let { interval ->
-        if (interval.hasEffectiveReportStart()) interval.effectiveReportStart
-        else interval.reportStart
-      } ?: effectiveReportStart
-    if (reportModelLine != effectiveModelLine.name) {
+    if (savedRequest != null) {
+      createResponseIfAdvanced(savedRequest)?.let {
+        return it
+      }
+      checkSavedRequestInputs(savedRequest)
+    }
+
+    suspend fun checkSavedModelLine(modelLineName: String, reportStart: DateTime) {
       val savedModelLine =
-        getEffectiveModelLine(
-          reportModelLine,
-          request.basicReport.reportingInterval,
-          reportStart,
-          campaignDataProviderNames,
-          parentKey,
-        )
+        enumerateDataEligibleModelLines(
+            modelLineName,
+            request.basicReport.reportingInterval,
+            reportStart,
+            campaignDataProviderNames,
+            parentKey,
+          )
+          .selectDataEligibleModelLine(modelLineName)
       if (savedModelLine.type == ModelLine.Type.DEV) {
         authorization.check(request.parent, setOf(Permission.CREATE_WITH_DEV_MODEL_LINE))
       }
+    }
+
+    val reportModelLine = savedRequest?.savedModelLineName() ?: effectiveModelLine.name
+    val reportStart = savedRequest?.savedReportStart() ?: effectiveReportStart
+    if (reportModelLine != effectiveModelLine.name) {
+      checkSavedModelLine(reportModelLine, reportStart)
     }
 
     val campaignGroupResolution =
@@ -663,6 +679,18 @@ class BasicReportsService(
       return it
     }
 
+    // The internal create can return a report saved concurrently after the request ID lookup.
+    val persistedModelLine = createdInternalBasicReport.savedModelLineName() ?: reportModelLine
+    val persistedReportStart =
+      if (persistedModelLine != reportModelLine) {
+        checkSavedRequestInputs(createdInternalBasicReport)
+        val savedStart = createdInternalBasicReport.savedReportStart()
+        checkSavedModelLine(persistedModelLine, savedStart)
+        savedStart
+      } else {
+        reportStart
+      }
+
     val basicReportName =
       BasicReportKey(parentKey.measurementConsumerId, request.basicReportId).toName()
     val report: Report =
@@ -673,8 +701,8 @@ class BasicReportsService(
           campaignGroupResolution.campaignGroupKey,
           reportingSetMaps.nameByReportingSetComposite,
           reportingSetsMetricCalculationSpecDetailsMap,
-          reportModelLine,
-          reportStart,
+          persistedModelLine,
+          persistedReportStart,
         )
       } catch (e: ReportingSetNotFoundException) {
         throw e.asStatusRuntimeException(Status.Code.FAILED_PRECONDITION)
@@ -777,51 +805,14 @@ class BasicReportsService(
     }
   }
 
-  private suspend fun getAuthorizedModelLine(
-    modelLineName: String,
-    reportingInterval: ReportingInterval,
-    effectiveReportStart: DateTime,
-    dataProviderNames: Iterable<String>,
-    parentKey: MeasurementConsumerKey,
-  ): ModelLine {
-    val modelLine =
-      try {
-        getEffectiveModelLine(
-          modelLineName,
-          reportingInterval,
-          effectiveReportStart,
-          dataProviderNames,
-          parentKey,
-        )
-      } catch (e: ModelLineNotActiveException) {
-        throw e.asStatusRuntimeException(Status.Code.FAILED_PRECONDITION)
-      } catch (e: NoActiveModelLineException) {
-        throw e.asStatusRuntimeException(Status.Code.FAILED_PRECONDITION)
-      }
-    val requiredPermissionIds = buildSet {
-      add(Permission.CREATE)
-      if (modelLine.type == ModelLine.Type.DEV) {
-        add(Permission.CREATE_WITH_DEV_MODEL_LINE)
-      }
-    }
-    authorization.check(parentKey.toName(), requiredPermissionIds)
-    return modelLine
-  }
-
-  /**
-   * Returns the effective [ModelLine].
-   *
-   * @param requestModelLine resource name of the [ModelLine] from a request, which may be empty
-   * @throws StatusRuntimeException with FAILED_PRECONDITION if the requested model line is inactive
-   *   or there is no active default model line.
-   */
-  private suspend fun getEffectiveModelLine(
+  /** Returns the ranked Kingdom lines covering the requested dates and providers. */
+  private suspend fun enumerateDataEligibleModelLines(
     requestModelLine: String,
     reportingInterval: ReportingInterval,
     effectiveReportStart: DateTime,
     dataProviderNames: Iterable<String>,
     measurementConsumerKey: MeasurementConsumerKey,
-  ): ModelLine {
+  ): List<ModelLine> {
     val measurementConsumerName = measurementConsumerKey.toName()
     val measurementConsumerConfig =
       checkNotNull(measurementConsumerConfigs.configsMap[measurementConsumerName]) {
@@ -859,19 +850,22 @@ class BasicReportsService(
           throw Exception("Error enumerating valid ModelLines", e)
         }
         .modelLinesList
+    return validModelLines
+  }
 
+  private fun List<ModelLine>.selectDataEligibleModelLine(requestModelLine: String): ModelLine {
     return if (requestModelLine.isEmpty()) {
-      validModelLines.firstOrNull()
+      firstOrNull()
         ?: throw NoActiveModelLineException()
           .asStatusRuntimeException(Status.Code.FAILED_PRECONDITION)
     } else {
-      validModelLines.find { it.name == requestModelLine }
+      find { it.name == requestModelLine }
         ?: throw ModelLineNotActiveException(requestModelLine)
           .asStatusRuntimeException(Status.Code.FAILED_PRECONDITION)
     }
   }
 
-  /** Looks for a previously accepted request when the version check would now reject it. */
+  /** Looks for a previously accepted request with the same request ID. */
   private suspend fun findBasicReportByRequestId(
     measurementConsumerId: String,
     requestId: String,
@@ -937,6 +931,15 @@ class BasicReportsService(
   // for a named filter come from the server, and protobuf unknown fields are ignored on create.
   private fun ReportingImpressionQualificationFilter.toReplayInput() =
     toInternal(mapOf(impressionQualificationFilter to emptyList()))
+
+  private fun InternalBasicReport.savedModelLineName(): String? =
+    if (hasModelLineKey()) modelLineKey.toModelLineName() else null
+
+  private fun InternalBasicReport.savedReportStart(): DateTime =
+    details.reportingInterval.let { interval ->
+      if (interval.hasEffectiveReportStart()) interval.effectiveReportStart
+      else interval.reportStart
+    }
 
   private fun InternalBasicReport.ModelLineKey.toModelLineName(): String =
     ModelLineKey(cmmsModelProviderId, cmmsModelSuiteId, cmmsModelLineId).toName()

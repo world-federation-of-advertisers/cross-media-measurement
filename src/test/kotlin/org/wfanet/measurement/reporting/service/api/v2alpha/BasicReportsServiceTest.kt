@@ -118,8 +118,10 @@ import org.wfanet.measurement.internal.reporting.v2.AddProcessedResultValuesRequ
 import org.wfanet.measurement.internal.reporting.v2.BasicReport as InternalBasicReport
 import org.wfanet.measurement.internal.reporting.v2.BasicReportsGrpcKt.BasicReportsCoroutineImplBase as InternalBasicReportsCoroutineImplBase
 import org.wfanet.measurement.internal.reporting.v2.BasicReportsGrpcKt.BasicReportsCoroutineStub as InternalBasicReportsCoroutineStub
+import org.wfanet.measurement.internal.reporting.v2.CreateBasicReportRequest as InternalCreateBasicReportRequest
 import org.wfanet.measurement.internal.reporting.v2.DimensionSpecKt as InternalDimensionSpecKt
 import org.wfanet.measurement.internal.reporting.v2.EventTemplateFieldKt as InternalEventTemplateFieldKt
+import org.wfanet.measurement.internal.reporting.v2.GetBasicReportByRequestIdRequest
 import org.wfanet.measurement.internal.reporting.v2.ImpressionQualificationFilterSpec as InternalImpressionQualificationFilterSpec
 import org.wfanet.measurement.internal.reporting.v2.ImpressionQualificationFiltersGrpcKt.ImpressionQualificationFiltersCoroutineStub as InternalImpressionQualificationFiltersCoroutineStub
 import org.wfanet.measurement.internal.reporting.v2.ListBasicReportsPageTokenKt
@@ -146,6 +148,7 @@ import org.wfanet.measurement.internal.reporting.v2.ReportingUnitKt as InternalR
 import org.wfanet.measurement.internal.reporting.v2.ResultGroupKt as InternalResultGroupKt
 import org.wfanet.measurement.internal.reporting.v2.ResultGroupKt.MetricSetKt.basicMetricSet
 import org.wfanet.measurement.internal.reporting.v2.ResultGroupMetricSpecKt as InternalResultGroupMetricSpecKt
+import org.wfanet.measurement.internal.reporting.v2.SetExternalReportIdRequest
 import org.wfanet.measurement.internal.reporting.v2.StreamReportingSetsRequestKt
 import org.wfanet.measurement.internal.reporting.v2.addProcessedResultValuesRequest
 import org.wfanet.measurement.internal.reporting.v2.basicReport as internalBasicReport
@@ -4300,6 +4303,136 @@ class BasicReportsServiceTest {
         },
       )
       .copy { requestId = UUID.randomUUID().toString() }
+
+  @Test
+  fun `createBasicReport selects the first eligible PROD line supporting the population filter`():
+    Unit = runBlocking {
+    val incompatible = versionedModelLine(PROD_MODEL_LINE, eventTemplateVersion = 1)
+    val compatible =
+      versionedModelLine(
+        PROD_MODEL_LINE.copy { name = "modelProviders/123/modelSuites/123/modelLines/compatible" },
+        eventTemplateVersion = 2,
+      )
+    val otherCompatible =
+      compatible.copy { name = "modelProviders/123/modelSuites/123/modelLines/other-compatible" }
+    stubAvailableModelLines(listOf(incompatible, compatible, otherCompatible))
+    val explicitRequest =
+      createVersionedEventBasicReportRequest(
+        incompatible.name,
+        dimensionSpec {
+          filters += eventFilter {
+            terms += eventTemplateField {
+              path = LATER_FIELD_PATH
+              value = EventTemplateFieldKt.fieldValue { enumValue = "SEGMENT_A" }
+            }
+          }
+        },
+      )
+    val implicitRequest =
+      explicitRequest.copy {
+        basicReport = basicReport.copy { clearModelLine() }
+        requestId = UUID.randomUUID().toString()
+      }
+
+    withVersionedEventStub { stub ->
+      val explicitError =
+        assertFailsWith<StatusException> { stub.createBasicReport(explicitRequest) }
+      assertThat(explicitError).status().code().isEqualTo(Status.Code.INVALID_ARGUMENT)
+      assertThat(explicitError).hasMessageThat().contains(incompatible.name)
+      assertNoBasicReportCreated(explicitRequest)
+
+      stubAvailableModelLines(listOf(incompatible, compatible.copy { eventTemplateVersion = 1 }))
+      val noCompatibleLine =
+        assertFailsWith<StatusException> { stub.createBasicReport(implicitRequest) }
+      assertThat(noCompatibleLine).status().code().isEqualTo(Status.Code.INVALID_ARGUMENT)
+      assertNoBasicReportCreated(implicitRequest)
+
+      stubAvailableModelLines(listOf(incompatible, compatible, otherCompatible))
+      val response = stub.createBasicReport(implicitRequest)
+      assertThat(response.modelLine).isEmpty()
+      assertThat(response.effectiveModelLine).isEqualTo(compatible.name)
+
+      val savedReport = stub.getBasicReport(getBasicReportRequest { name = response.name })
+      assertThat(savedReport.effectiveModelLine).isEqualTo(compatible.name)
+    }
+  }
+
+  @Test
+  fun `createBasicReport uses the concurrently saved line for downstream metric specs`(): Unit =
+    runBlocking {
+      val incompatible = versionedModelLine(PROD_MODEL_LINE, eventTemplateVersion = 1)
+      val preferred =
+        versionedModelLine(
+          PROD_MODEL_LINE.copy { name = "modelProviders/123/modelSuites/123/modelLines/preferred" },
+          eventTemplateVersion = 2,
+        )
+      val persisted =
+        preferred.copy { name = "modelProviders/123/modelSuites/123/modelLines/saved" }
+      stubAvailableModelLines(listOf(incompatible, preferred, persisted))
+      val request =
+        createVersionedEventReplayRequest().copy {
+          basicReport = basicReport.copy { clearModelLine() }
+        }
+      val winningReportRequestId = UUID.randomUUID().toString()
+      val concurrentCreateService =
+        object : InternalBasicReportsCoroutineImplBase() {
+          override suspend fun getBasicReportByRequestId(
+            request: GetBasicReportByRequestIdRequest
+          ) = internalBasicReportsService.getBasicReportByRequestId(request)
+
+          override suspend fun createBasicReport(
+            request: InternalCreateBasicReportRequest
+          ): InternalBasicReport {
+            assertThat(request.basicReport.modelLineKey.cmmsModelLineId).isEqualTo("preferred")
+            // Interleave the other create after the lookup and before the deduplicating write.
+            internalBasicReportsService.createBasicReport(
+              request.copy {
+                basicReport =
+                  basicReport.copy {
+                    modelLineKey = modelLineKey.copy { cmmsModelLineId = "saved" }
+                    createReportRequestId = winningReportRequestId
+                  }
+              }
+            )
+            return internalBasicReportsService.createBasicReport(request)
+          }
+
+          override suspend fun setExternalReportId(request: SetExternalReportIdRequest) =
+            internalBasicReportsService.setExternalReportId(request)
+        }
+      val serverName = InProcessServerBuilder.generateName()
+      val server =
+        InProcessServerBuilder.forName(serverName)
+          .directExecutor()
+          .addService(concurrentCreateService)
+          .build()
+          .start()
+      val channel = InProcessChannelBuilder.forName(serverName).directExecutor().build()
+      try {
+        withVersionedEventStub(InternalBasicReportsCoroutineStub(channel)) { stub ->
+          val response = stub.createBasicReport(request)
+          assertThat(response.effectiveModelLine).isEqualTo(persisted.name)
+        }
+
+        val downstreamRequest =
+          argumentCaptor<CreateReportRequest> { verify(reportsServiceMock).createReport(capture()) }
+            .firstValue
+        assertThat(downstreamRequest.requestId).isEqualTo(winningReportRequestId)
+        val metricSpecs =
+          internalMetricCalculationSpecsService
+            .listMetricCalculationSpecs(
+              listMetricCalculationSpecsRequest {
+                cmmsMeasurementConsumerId = CMMS_MEASUREMENT_CONSUMER_ID
+                limit = 50
+              }
+            )
+            .metricCalculationSpecsList
+        assertThat(metricSpecs.map { it.cmmsModelLine }.toSet()).containsExactly(persisted.name)
+      } finally {
+        channel.shutdownNow()
+        server.shutdownNow()
+      }
+    }
 
   @Test
   fun `createBasicReport returns basic report when grouping fields present in ModelLine version`():
