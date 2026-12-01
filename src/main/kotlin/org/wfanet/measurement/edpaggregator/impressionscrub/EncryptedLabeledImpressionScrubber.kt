@@ -15,11 +15,14 @@
 package org.wfanet.measurement.edpaggregator.impressionscrub
 
 import com.google.crypto.tink.KmsClient
+import com.google.protobuf.ByteString
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.flow.onEach
 import org.wfanet.measurement.edpaggregator.EncryptedStorage
 import org.wfanet.measurement.edpaggregator.v1alpha.EncryptedDek
 import org.wfanet.measurement.storage.ConditionalOperationStorageClient
+import org.wfanet.measurement.storage.StorageClient
 
 /** Rewrites an exact labeled input to a private encrypted staging destination. */
 class EncryptedLabeledImpressionScrubber(private val kmsClient: KmsClient) {
@@ -49,7 +52,7 @@ class EncryptedLabeledImpressionScrubber(private val kmsClient: KmsClient) {
 
     val output =
       EncryptedStorage.buildEncryptedMesosStorageClient(
-        stagingStorage,
+        StagingWriter(stagingStorage, stagingKey, inputKey),
         kmsClient,
         encryptedDek.kekUri,
         encryptedDek,
@@ -57,7 +60,7 @@ class EncryptedLabeledImpressionScrubber(private val kmsClient: KmsClient) {
     var expectedCount = 0L
     val staged =
       output.writeBlob(
-        stagingKey,
+        inputKey,
         LabeledImpressionScrubber.scrub(input.read(), vids).onEach { expectedCount++ },
       )
     var verifiedCount = 0L
@@ -69,5 +72,38 @@ class EncryptedLabeledImpressionScrubber(private val kmsClient: KmsClient) {
     }
     check(verifiedCount == expectedCount) { "Staged labeled record count differs from source" }
     return true
+  }
+
+  // RecordIO encryption binds the ciphertext to its blob key. Write under the final logical
+  // key while the backing store sends those bytes only to the private staging object.
+  private class StagingWriter(
+    private val backing: ConditionalOperationStorageClient,
+    private val stagingKey: String,
+    private val finalKey: String,
+  ) : ConditionalOperationStorageClient {
+    override suspend fun writeBlob(blobKey: String, content: Flow<ByteString>): StorageClient.Blob {
+      check(blobKey == finalKey)
+      return backing.writeBlobIfNotFound(stagingKey, content)
+    }
+
+    override suspend fun getBlob(blobKey: String) = unsupported()
+
+    override suspend fun listBlobs(prefix: String?) = unsupported()
+
+    override suspend fun getFreshnessToken(blobKey: String) = unsupported()
+
+    override suspend fun writeBlobIfUnchanged(blob: StorageClient.Blob, content: Flow<ByteString>) =
+      unsupported()
+
+    override suspend fun writeBlobIfUnchanged(
+      blobKey: String,
+      freshnessToken: String,
+      content: Flow<ByteString>,
+    ) = unsupported()
+
+    override suspend fun writeBlobIfNotFound(blobKey: String, content: Flow<ByteString>) =
+      unsupported()
+
+    private fun unsupported(): Nothing = error("Only writing the private staging object is allowed")
   }
 }

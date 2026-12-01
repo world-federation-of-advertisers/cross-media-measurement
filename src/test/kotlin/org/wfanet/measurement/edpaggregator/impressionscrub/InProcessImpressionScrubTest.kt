@@ -121,7 +121,6 @@ class InProcessImpressionScrubTest {
     val replacement = Path(temp.root.toPath().resolve("scrubbed.parquet").toUri())
     val rawScope = ImpressionScrubScope.ReferenceBuckets(PROVIDER, "bucket")
     val vidScope = ImpressionScrubScope.Vids(PROVIDER, MODEL)
-    val catalog = LocalCatalog(mapOf(rawScope to rawVersion, vidScope to targetVersion))
     val originals =
       listOf(
         labeledImpression {
@@ -157,7 +156,15 @@ class InProcessImpressionScrubTest {
     val storage = InMemoryStorageClient()
     val dek = (object : EncryptedRecordIoStore(storage, kms) {}).generateDek(KEY)
     val recordIo = EncryptedStorage.buildEncryptedMesosStorageClient(storage, kms, KEY, dek)
-    fun ScrubObjectVersion.localRecordKey() = uri.substringAfterLast('/') + "-" + generation
+    fun ScrubObjectVersion.localRecordKey() = uri.substringAfterLast('/')
+    fun ScrubObjectVersion.stagedRecordKey() = "staged/" + localRecordKey() + "-" + generation
+    val catalog =
+      LocalCatalog(mapOf(rawScope to rawVersion, vidScope to targetVersion)) { original, staged ->
+        if (original == targetVersion) {
+          val ciphertext = checkNotNull(storage.getBlob(staged.stagedRecordKey()))
+          storage.writeBlob(original.localRecordKey(), ciphertext.read())
+        }
+      }
     val recordBytes = originals.map { it.toByteString() }
     recordIo.writeBlob(targetVersion.localRecordKey(), recordBytes.asFlow())
     recordIo.writeBlob(otherModelVersion.localRecordKey(), recordBytes.asFlow())
@@ -201,7 +208,7 @@ class InProcessImpressionScrubTest {
               storage,
               original.localRecordKey(),
               storage,
-              next.localRecordKey(),
+              next.stagedRecordKey(),
               dek,
               vids,
             )
@@ -256,6 +263,7 @@ class InProcessImpressionScrubTest {
         },
       )
       val pruned = catalog.active.getValue(vidScope)
+      assertThat(pruned).isEqualTo(targetVersion.copy(generation = 17))
       val records = checkNotNull(recordIo.getBlob(pruned.localRecordKey())).read().toList()
       assertThat(records.map { LabeledImpression.parseFrom(it) })
         .containsExactly(originals[0].toBuilder().clearVid().build(), originals[1])
@@ -313,8 +321,10 @@ class InProcessImpressionScrubTest {
     assertThat(completed.state).isEqualTo(WorkItem.State.SUCCEEDED)
   }
 
-  private class LocalCatalog(initial: Map<ImpressionScrubScope, ScrubObjectVersion>) :
-    ImpressionScrubCatalog {
+  private class LocalCatalog(
+    initial: Map<ImpressionScrubScope, ScrubObjectVersion>,
+    private val onPublication: suspend (ScrubObjectVersion, ScrubObjectVersion) -> Unit,
+  ) : ImpressionScrubCatalog {
     val active = initial.toMutableMap()
     val purgedScopes = mutableListOf<ImpressionScrubScope>()
 
@@ -333,6 +343,7 @@ class InProcessImpressionScrubTest {
             replacement: ScrubObjectVersion,
           ) {
             check(active.getValue(request.scope) == original)
+            onPublication(original, replacement)
             active[request.scope] = replacement
           }
 
