@@ -31,6 +31,7 @@ import org.wfanet.measurement.common.parseTextProto
 import org.wfanet.measurement.config.RateLimitConfig
 import org.wfanet.measurement.config.RateLimitConfigKt
 import org.wfanet.measurement.config.rateLimitConfig
+import org.wfanet.measurement.edpaggregator.deploy.common.server.ScrubPublicationPeerInterceptor
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.ImpressionScrubPublicationJournal
 import org.wfanet.measurement.gcloud.spanner.AsyncDatabaseClient
 import org.wfanet.measurement.gcloud.spanner.SpannerFlags
@@ -93,19 +94,6 @@ class InternalApiServer : Runnable {
               .map { it.withInterceptor(rateLimitingInterceptor) }
           )
           impressionScrubWorkerAllowlist?.let { allowlist ->
-            val providersByLeafDigest =
-              allowlist
-                .readLines()
-                .filter { it.isNotBlank() }
-                .map {
-                  val tokens = it.trim().split(Regex("\\s+"))
-                  require(tokens.size == 2 && tokens[1].length in 1..63) {
-                    "Each scrub worker allowlist line must contain a fingerprint and DataProvider resource ID"
-                  }
-                  tokens[0] to tokens[1]
-                }
-                .groupBy({ it.first }, { it.second })
-                .mapValues { it.value.toSet() }
             val service =
               SpannerImpressionScrubPublicationService(
                 ImpressionScrubPublicationJournal(databaseClient),
@@ -114,7 +102,7 @@ class InternalApiServer : Runnable {
             add(
               ServerInterceptors.intercept(
                 service,
-                ScrubPublicationPeerInterceptor(providersByLeafDigest),
+                ScrubPublicationPeerInterceptor.fromFile(allowlist),
               )
             )
           }
@@ -138,18 +126,16 @@ class InternalApiServer : Runnable {
      * Override per-environment with `--rate-limit-config-file`.
      */
     private val DEFAULT_RATE_LIMIT_CONFIG = rateLimitConfig {
-      rateLimit =
-        RateLimitConfigKt.rateLimit {
-          // maximumRequestCount < 0 short-circuits to unlimited before any token bucket is built.
-          defaultRateLimit = RateLimitConfigKt.methodRateLimit { maximumRequestCount = -1 }
-          val boundedRateLimit =
-            RateLimitConfigKt.methodRateLimit {
-              maximumRequestCount = 200
-              averageRequestRate = 100.0
-            }
-          perMethodRateLimit[LIST_IMPRESSION_METADATA_METHOD] = boundedRateLimit
-          perMethodRateLimit[LIST_REQUISITION_METADATA_METHOD] = boundedRateLimit
+      rateLimit = RateLimitConfigKt.rateLimit {
+        // maximumRequestCount < 0 short-circuits to unlimited before any token bucket is built.
+        defaultRateLimit = RateLimitConfigKt.methodRateLimit { maximumRequestCount = -1 }
+        val boundedRateLimit = RateLimitConfigKt.methodRateLimit {
+          maximumRequestCount = 200
+          averageRequestRate = 100.0
         }
+        perMethodRateLimit[LIST_IMPRESSION_METADATA_METHOD] = boundedRateLimit
+        perMethodRateLimit[LIST_REQUISITION_METADATA_METHOD] = boundedRateLimit
+      }
     }
 
     @JvmStatic fun main(args: Array<String>) = commandLineMain(InternalApiServer(), args)

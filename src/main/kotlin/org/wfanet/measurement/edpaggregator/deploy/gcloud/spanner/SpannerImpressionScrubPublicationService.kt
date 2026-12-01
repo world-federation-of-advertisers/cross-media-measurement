@@ -15,21 +15,11 @@
 package org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner
 
 import com.google.protobuf.Empty
-import io.grpc.Context
-import io.grpc.Contexts
-import io.grpc.Grpc
-import io.grpc.Metadata
-import io.grpc.ServerCall
-import io.grpc.ServerCallHandler
-import io.grpc.ServerInterceptor
 import io.grpc.Status
-import java.security.MessageDigest
-import java.security.cert.X509Certificate
-import java.util.HexFormat
 import java.util.UUID
-import javax.net.ssl.SSLPeerUnverifiedException
 import kotlin.coroutines.CoroutineContext
 import kotlin.coroutines.EmptyCoroutineContext
+import org.wfanet.measurement.edpaggregator.deploy.common.server.ScrubPublicationPeerInterceptor
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.ImpressionScrubPublicationJournal
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.ImpressionScrubPublicationJournal.Labeled
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.ImpressionScrubPublicationJournal.ObjectVersion
@@ -85,15 +75,7 @@ class SpannerImpressionScrubPublicationService(
   private suspend fun <T> ImpressionScrubOperation.authorized(
     block: suspend ImpressionScrubOperation.() -> T
   ): T {
-    if (
-      dataProviderResourceId.isEmpty() ||
-        dataProviderResourceId !in ScrubPublicationPeerInterceptor.DATA_PROVIDERS.get().orEmpty()
-    ) {
-      throw Status.PERMISSION_DENIED.withDescription(
-          "Scrub worker is not authorized for this DataProvider"
-        )
-        .asRuntimeException()
-    }
+    ScrubPublicationPeerInterceptor.requireProvider(dataProviderResourceId)
     try {
       require(UUID.fromString(operationId).toString() == operationId)
       return block()
@@ -140,50 +122,5 @@ class SpannerImpressionScrubPublicationService(
         )
     }
     return builder.build()
-  }
-}
-
-/** Admits only explicitly configured peer certificates, using the validated TLS session. */
-class ScrubPublicationPeerInterceptor(private val providersByLeafDigest: Map<String, Set<String>>) :
-  ServerInterceptor {
-  init {
-    require(providersByLeafDigest.isNotEmpty())
-    require(providersByLeafDigest.keys.all { it.matches(Regex("[0-9a-f]{64}")) })
-  }
-
-  override fun <ReqT : Any, RespT : Any> interceptCall(
-    call: ServerCall<ReqT, RespT>,
-    headers: Metadata,
-    next: ServerCallHandler<ReqT, RespT>,
-  ): ServerCall.Listener<ReqT> {
-    val leaf =
-      try {
-        call.attributes.get(Grpc.TRANSPORT_ATTR_SSL_SESSION)?.peerCertificates?.firstOrNull()
-          as? X509Certificate
-      } catch (_: SSLPeerUnverifiedException) {
-        null
-      }
-    val digest =
-      leaf?.let {
-        HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(it.encoded))
-      }
-    val providers = digest?.let(providersByLeafDigest::get)
-    if (providers.isNullOrEmpty()) {
-      call.close(
-        Status.PERMISSION_DENIED.withDescription("Unrecognized impression scrub worker"),
-        Metadata(),
-      )
-      return object : ServerCall.Listener<ReqT>() {}
-    }
-    return Contexts.interceptCall(
-      Context.current().withValue(DATA_PROVIDERS, providers),
-      call,
-      headers,
-      next,
-    )
-  }
-
-  companion object {
-    internal val DATA_PROVIDERS = Context.key<Set<String>>("impression-scrub-data-provider-ids")
   }
 }
