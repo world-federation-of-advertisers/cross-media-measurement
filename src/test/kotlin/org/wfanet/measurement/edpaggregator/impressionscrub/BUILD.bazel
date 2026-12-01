@@ -167,7 +167,11 @@ kt_jvm_test(
         "ImpressionScrubCloudTest.kt",
         "ImpressionScrubDevFixture.kt",
     ],
-    tags = ["manual"],
+    # The cloud credentials and fixture settings belong to the machine launching the test.
+    tags = [
+        "local",
+        "manual",
+    ],
     test_class = "org.wfanet.measurement.edpaggregator.impressionscrub.ImpressionScrubCloudTest",
     runtime_deps = ["@wfa_common_jvm//imports/java/org/apache/hadoop:hadoop_client_runtime"],
     deps = [
