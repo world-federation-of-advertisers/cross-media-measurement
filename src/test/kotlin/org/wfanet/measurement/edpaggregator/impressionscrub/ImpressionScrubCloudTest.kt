@@ -170,7 +170,11 @@ class ImpressionScrubCloudTest {
       val catalogChannel =
         buildMutualTlsChannel(
           setting("metadata-target"),
-          SigningCerts.fromPemFiles(cert, key, roots),
+          SigningCerts.fromPemFiles(
+            cert,
+            key,
+            fixture.getProperty("metadata-cert-collection-file")?.let { File(it) } ?: roots,
+          ),
           fixture.getProperty("metadata-cert-host"),
         )
       val workItems = WorkItemsCoroutineStub(channel)
