@@ -55,7 +55,13 @@ resolved version and rejects versions unsupported by the configured descriptor.
 
    Repeating the same version is idempotent. Changing an initialized value fails
    with `FAILED_PRECONDITION`. Existing v1 lines can leave the field unset.
-4. Deploy consumers that implement the shared resolution rule. Once the PDP and
+4. For Reporting, finish upgrading all internal Reporting replicas serving the
+   public Reporting server to a version that supports
+   `GetBasicReportByRequestId` before deploying the public server. During a mixed
+   internal rollout, a lookup routed to an older replica returns
+   `UNIMPLEMENTED`, which the public server returns as `UNAVAILABLE` even for a
+   valid new create with a nonempty `request_id`.
+5. Deploy consumers that implement the shared resolution rule. Once the PDP and
    EDPA VID labeling use it, retire their local version overrides. Keep the
    resolved version in queued VID-labeling WorkItems. Every selected Kingdom
    model line must have fulfillment configuration. A legacy storage alias
