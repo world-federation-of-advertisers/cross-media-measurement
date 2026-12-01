@@ -28,6 +28,8 @@ import org.wfanet.measurement.internal.edpaggregator.ImpressionScrubOperation
 import org.wfanet.measurement.internal.edpaggregator.ImpressionScrubPublication as PublicationProto
 import org.wfanet.measurement.internal.edpaggregator.ImpressionScrubPublicationServiceGrpcKt.ImpressionScrubPublicationServiceCoroutineStub
 import org.wfanet.measurement.internal.edpaggregator.RawImpressionUploadServiceGrpcKt.RawImpressionUploadServiceCoroutineStub
+import org.wfanet.measurement.internal.edpaggregator.VidLabelingEvictionFenceState
+import org.wfanet.measurement.internal.edpaggregator.VidLabelingEvictionFenceState.VID_LABELING_EVICTION_FENCE_STATE_APPROVAL_PENDING as RESERVED
 import org.wfanet.measurement.internal.edpaggregator.VidLabelingEvictionFenceState.VID_LABELING_EVICTION_FENCE_STATE_DRAINING as DRAINING
 import org.wfanet.measurement.internal.edpaggregator.VidLabelingEvictionFenceState.VID_LABELING_EVICTION_FENCE_STATE_EVICTING as FENCED
 import org.wfanet.measurement.internal.edpaggregator.acquireRawImpressionUploadEvictionFenceRequest
@@ -89,12 +91,15 @@ class GrpcImpressionScrubPublicationStore(
             dataProviderResourceId = provider
             evictionOperationId = operationId
             requestId = UUID.randomUUID().toString()
-            state = DRAINING
+            state = RESERVED
           }
         )
     var etag = fence.etag
     var earlierFailure: Throwable? = null
     try {
+      if (fence.state == RESERVED) {
+        etag = advanceFence(provider, operationId, etag, DRAINING)
+      }
       if (fence.state != FENCED) {
         etag = awaitDrained(provider, operationId, etag)
       }
@@ -129,18 +134,7 @@ class GrpcImpressionScrubPublicationStore(
   private suspend fun awaitDrained(provider: String, operation: String, etag: String): String {
     repeat(DRAIN_CHECKS) { index ->
       try {
-        return uploads
-          .withDeadlineAfter(RPC_TIMEOUT_SECONDS, TimeUnit.SECONDS)
-          .advanceRawImpressionUploadEvictionFence(
-            advanceRawImpressionUploadEvictionFenceRequest {
-              dataProviderResourceId = provider
-              evictionOperationId = operation
-              requestId = UUID.randomUUID().toString()
-              this.etag = etag
-              state = FENCED
-            }
-          )
-          .etag
+        return advanceFence(provider, operation, etag, FENCED)
       } catch (e: StatusException) {
         if (e.status.code != Status.Code.FAILED_PRECONDITION || index == DRAIN_CHECKS - 1) throw e
       }
@@ -148,6 +142,25 @@ class GrpcImpressionScrubPublicationStore(
     }
     error("Couldn't drain the impression scrub scope")
   }
+
+  private suspend fun advanceFence(
+    provider: String,
+    operation: String,
+    etag: String,
+    nextState: VidLabelingEvictionFenceState,
+  ): String =
+    uploads
+      .withDeadlineAfter(RPC_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+      .advanceRawImpressionUploadEvictionFence(
+        advanceRawImpressionUploadEvictionFenceRequest {
+          dataProviderResourceId = provider
+          evictionOperationId = operation
+          requestId = UUID.randomUUID().toString()
+          this.etag = etag
+          state = nextState
+        }
+      )
+      .etag
 
   private inner class Session(
     val key: ImpressionScrubOperation,
