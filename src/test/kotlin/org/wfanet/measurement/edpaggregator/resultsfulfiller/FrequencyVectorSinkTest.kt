@@ -80,7 +80,7 @@ class FrequencyVectorSinkTest {
   }
 
   @Test
-  fun `processBatch updates frequency vector correctly`() = runBlocking {
+  fun `processBatch updates frequency vector correctly`() {
     val mockFrequencyVector = mock<StripedByteFrequencyVector>()
     val mockVidIndexMap = mock<VidIndexMap>()
     val mockFilterProcessor = mock<FilterProcessor<TestEvent>>()
@@ -202,7 +202,7 @@ class FrequencyVectorSinkTest {
   }
 
   @Test
-  fun `processBatch handles empty list`() = runBlocking {
+  fun `processBatch handles empty list`() {
     val mockFrequencyVector = mock<StripedByteFrequencyVector>()
     val mockVidIndexMap = mock<VidIndexMap>()
     val mockFilterProcessor = mock<FilterProcessor<TestEvent>>()
