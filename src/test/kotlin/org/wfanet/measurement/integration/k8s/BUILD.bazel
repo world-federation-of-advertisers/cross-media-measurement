@@ -569,7 +569,9 @@ kt_jvm_library(
     srcs = ["EntityKeyReportCloudTest.kt"],
     data = [
         "//src/main/k8s/local:open_id_providers_config.json",
+        "//src/main/k8s/testing/secretfiles:edp_aggregator_root.pem",
         "//src/main/k8s/testing/secretfiles:mc_trusted_certs.pem",
+        "//src/main/k8s/testing/secretfiles:open_id_provider.tink",
         "//src/main/k8s/testing/secretfiles:reporting_root.pem",
         "//src/main/k8s/testing/secretfiles:secret_files",
         "//src/main/proto/wfa/measurement/loadtest/dataprovider:specs",
