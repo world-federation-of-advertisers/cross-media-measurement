@@ -56,11 +56,6 @@ case "${1:-}" in
     secret edpa-tee-app-tls-key "$scratch/client.key"
     secret securecomputation-root-ca "$scratch/secure-computation.pem"
     secret edpaggregator-root-ca "$scratch/edpa.pem"
-    {
-      cat "$scratch/secure-computation.pem"
-      printf '\n'
-      cat "$scratch/edpa.pem"
-    } >"$scratch/roots.pem"
     target=$(jq -er .METADATA_STORAGE_PUBLIC_API_TARGET "$config")
     secure_target=$(jq -er .SECURE_COMPUTATION_PUBLIC_API_TARGET "$config")
     cat > "$scratch/fixture.properties" <<EOF
@@ -69,7 +64,8 @@ metadata-target=$target
 secure-computation-target=$secure_target
 cert-file=$scratch/client.pem
 key-file=$scratch/client.key
-cert-collection-file=$scratch/roots.pem
+cert-collection-file=$scratch/secure-computation.pem
+metadata-cert-collection-file=$scratch/edpa.pem
 EOF
     export IMPRESSION_SCRUB_CLOUD_FIXTURE="$scratch/fixture.properties"
     bazel test //src/test/kotlin/org/wfanet/measurement/edpaggregator/impressionscrub:ImpressionScrubCloudTest \

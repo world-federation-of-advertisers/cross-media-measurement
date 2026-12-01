@@ -86,7 +86,7 @@ internal object ImpressionScrubDevFixture {
         SigningCerts.fromPemFiles(
           file("cert-file"),
           file("key-file"),
-          file("cert-collection-file"),
+          file("metadata-cert-collection-file"),
         ),
         fixture.getProperty("metadata-cert-host"),
       )
