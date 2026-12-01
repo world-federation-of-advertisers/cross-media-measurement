@@ -40,6 +40,8 @@ import org.wfanet.measurement.internal.duchy.Query
  * @param vidSamplingIntervalWidth the width of the VID sampling interval the vectors cover
  * @param privacyParams the noise mechanism and thresholds of the Mill
  * @param measurementName resource name of the `Measurement`, which seeds the noise
+ * @param onImpressionsClipped receives the exact excess above the clip for each cell whose
+ *   impression count is evaluated. Keep these counts within the trusted process.
  */
 class MultimeasurementEvaluator(
   private val queries: List<Query>,
@@ -49,6 +51,7 @@ class MultimeasurementEvaluator(
   vidSamplingIntervalWidth: Double,
   private val privacyParams: CellPrivacyParams,
   measurementName: String,
+  onImpressionsClipped: ((Long) -> Unit)? = null,
 ) {
   init {
     require(reportedImpressions.size == dataProviders.size) {
@@ -60,7 +63,12 @@ class MultimeasurementEvaluator(
   private val sliceSuppression =
     SliceSuppression(privacyParams.resultMinimumThresholds, noise, vidSamplingIntervalWidth)
   private val releaser =
-    CellReleaser(privacyParams.resultMinimumThresholds, noise, vidSamplingIntervalWidth)
+    CellReleaser(
+      privacyParams.resultMinimumThresholds,
+      noise,
+      vidSamplingIntervalWidth,
+      onImpressionsClipped,
+    )
 
   /**
    * A replayable source of the base vectors, read once per evaluation pass, so that the vectors

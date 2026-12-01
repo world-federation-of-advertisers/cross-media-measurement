@@ -91,6 +91,11 @@ When using the repository's Confidential Space launcher, provide these as
 `tee-env-OTEL_*` instance metadata keys; the launcher removes the `tee-env-`
 prefix before starting the workload container.
 
+The TrusTEE v2 mill keeps an exact count in memory of impressions above the
+per-VID cap used for each combined impression calculation. Each calculation is
+counted separately, so overlapping queries can count the same excess. The raw
+count stays in the trusted process; it is not exported through telemetry.
+
 #### Service Account and IAM
 
 The MIG runs with a dedicated service account. The Terraform module

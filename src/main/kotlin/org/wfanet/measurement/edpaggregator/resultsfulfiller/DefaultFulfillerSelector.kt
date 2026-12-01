@@ -289,7 +289,8 @@ class DefaultFulfillerSelector(
         } else {
           null
         }
-      val sampled = storageClipping?.let { vectorSampling.sampleWithClippingCount(frequencyDataBytes) }
+      val sampled =
+        storageClipping?.let { vectorSampling.sampleWithClippingCount(frequencyDataBytes) }
       val clippedImpressions = (storageClipping ?: 0L) + (sampled?.clippedImpressionCount ?: 0L)
       TrusTeeMeasurementFulfiller(
         requisition,

@@ -36,6 +36,7 @@ class CellReleaser(
   private val resultMinimumThresholds: ResultMinimumThresholds?,
   private val noise: CellNoise,
   private val vidSamplingIntervalWidth: Double,
+  private val onImpressionsClipped: ((Long) -> Unit)? = null,
 ) {
   /**
    * Returns the released [cell].
@@ -50,6 +51,9 @@ class CellReleaser(
     val noiser: ResultNoiser = noise.cellNoiser(cell)
     val reach: Long = noiser.noiseReach(cell.reach).coerceAtLeast(0L)
     val counted: CellNoise.Impressions = noise.impressions(cell)
+    if (onImpressionsClipped != null && counted.clip != null) {
+      onImpressionsClipped(cell.impressionsClippedAt(counted.clip))
+    }
     val ratio: Double = reconciler.ratio(cell, counted.clip)
     val impressions: Long = (counted.value * ratio).roundToLong().coerceAtLeast(0L)
     val bins =

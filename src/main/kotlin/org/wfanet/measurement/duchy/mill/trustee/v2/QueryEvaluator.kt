@@ -390,6 +390,16 @@ private constructor(
     val reach: Long
       get() = histogram.sum()
 
+    /**
+     * Returns the in-sample excess above a per-VID [cap], including any overflow of the last
+     * histogram bucket. For caps within the histogram, every count folded into the last bucket
+     * makes the same capped contribution.
+     */
+    fun impressionsClippedAt(cap: Int): Long {
+      require(cap in 1..histogram.size)
+      return impressions - histogram.indices.sumOf { i -> histogram[i] * minOf(i + 1, cap) }
+    }
+
     /** [histogram] folded down to [maxFrequency] bins, the last folding in higher frequencies. */
     val frequencyHistogram: LongArray by lazy {
       LongArray(maxFrequency).also { folded ->

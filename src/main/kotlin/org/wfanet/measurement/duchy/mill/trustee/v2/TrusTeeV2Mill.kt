@@ -19,6 +19,7 @@ package org.wfanet.measurement.duchy.mill.trustee.v2
 import com.google.protobuf.ByteString
 import java.time.Clock
 import java.time.Duration
+import java.util.concurrent.atomic.AtomicLong
 import java.util.logging.Logger
 import org.wfanet.measurement.api.v2alpha.EncryptedMessage
 import org.wfanet.measurement.api.v2alpha.FulfillRequisitionRequest
@@ -95,6 +96,11 @@ class TrusTeeV2Mill(
   override val endingStage = Stage.COMPLETE.toProtocolStage()
 
   private val hashRankOrders = HashRankOrderCache(hashRankOrderCacheSize)
+  private val clippedImpressions = AtomicLong()
+
+  /** Exact process-local count for completed computations. Do not export it from the TEE. */
+  val clippedImpressionCount: Long
+    get() = clippedImpressions.get()
 
   @Suppress("WHEN_ENUM_CAN_BE_NULL_IN_JAVA") // Proto enum fields are never null.
   override suspend fun processComputationImpl(token: ComputationToken) {
@@ -155,6 +161,7 @@ class TrusTeeV2Mill(
     //  DataProvider whose reported impression count, from the fulfillment details the Duchy
     //  records, is below min_users before the first pass. The slice test removes them regardless,
     //  so this only saves work.
+    var computationClippedImpressions = 0L
     val multimeasurementResult: MultimeasurementResult =
       MultimeasurementEvaluator(
           queries = details.queriesList,
@@ -164,6 +171,7 @@ class TrusTeeV2Mill(
           vidSamplingIntervalWidth = details.vidSamplingInterval.width.toDouble(),
           privacyParams = privacyParams,
           measurementName = token.computationDetails.kingdomComputation.measurement,
+          onImpressionsClipped = { computationClippedImpressions += it },
         )
         .evaluate(vectorsByIndex.map { it.counts })
 
@@ -172,7 +180,9 @@ class TrusTeeV2Mill(
       MeasurementKt.result { this.multimeasurementResult = multimeasurementResult },
     )
 
-    return completeComputation(token, ComputationDetails.CompletedReason.SUCCEEDED)
+    val completed = completeComputation(token, ComputationDetails.CompletedReason.SUCCEEDED)
+    clippedImpressions.addAndGet(computationClippedImpressions)
+    return completed
   }
 
   /**

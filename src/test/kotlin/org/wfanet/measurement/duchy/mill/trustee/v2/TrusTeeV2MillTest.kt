@@ -145,7 +145,8 @@ class TrusTeeV2MillTest {
   @get:Rule val ruleChain = chainRulesSequentially(tempDirectory, grpcTestServerRule)
 
   private fun createMill(
-    fallbackEventDescriptor: TrusTeeV2.EventDescriptor? = null
+    fallbackEventDescriptor: TrusTeeV2.EventDescriptor? = null,
+    privacyParams: CellPrivacyParams = CellPrivacyParams(NoiseMechanism.NONE, null),
   ): TrusTeeV2Mill {
     val channel = grpcTestServerRule.channel
     return TrusTeeV2Mill(
@@ -167,7 +168,7 @@ class TrusTeeV2MillTest {
           confidentialSpaceToAwsKmsClientFactory = mock(),
           attestationTokenPath = Path("attestation/token/path"),
         ),
-      privacyParams = CellPrivacyParams(NoiseMechanism.NONE, resultMinimumThresholds = null),
+      privacyParams = privacyParams,
       fallbackEventDescriptor = fallbackEventDescriptor,
     )
   }
@@ -230,7 +231,8 @@ class TrusTeeV2MillTest {
   fun `computing sets the multimeasurement result and completes`(): Unit = runBlocking {
     addComputation(Stage.COMPUTING, VECTORS)
 
-    createMill().claimAndProcessWork()
+    val mill = createMill()
+    mill.claimAndProcessWork()
 
     val token = fakeComputationDb[LOCAL_ID]!!
     assertThat(token.computationStage).isEqualTo(Stage.COMPLETE.toProtocolStage())
@@ -247,6 +249,35 @@ class TrusTeeV2MillTest {
     val cell = queryResult.cellsList.single()
     assertThat(cell.reach).isEqualTo(EXPECTED_REACH)
     assertThat(cell.impressions).isEqualTo(EXPECTED_IMPRESSIONS)
+    assertThat(mill.clippedImpressionCount).isEqualTo(0L)
+  }
+
+  @Test
+  fun `computing counts excess impressions from combined vectors in the mill`() = runBlocking {
+    val vectorSize = 512
+    val population = populationSpec {
+      subpopulations +=
+        PopulationSpecKt.subPopulation {
+          vidRanges +=
+            PopulationSpecKt.vidRange {
+              startVid = 1L
+              endVidInclusive = vectorSize.toLong()
+            }
+        }
+    }
+    val details =
+      COMPUTATION_DETAILS.copy { trusTeeV2 = trusTeeV2.copy { populationSpec = population } }
+    val vectors = List(2) { ByteArray(vectorSize) { 100 } }
+    addComputation(Stage.COMPUTING, vectors, computationDetails = details)
+    val mill = createMill(privacyParams = TrusTeeV2PrivacyParams.CELL_PRIVACY_PARAMS)
+
+    mill.claimAndProcessWork()
+
+    assertThat(fakeComputationDb[LOCAL_ID]!!.computationDetails.endingState)
+      .isEqualTo(ComputationDetails.CompletedReason.SUCCEEDED)
+    // Each input count fits in a byte. Only the combined count of 200 can exceed the cap.
+    assertThat(mill.clippedImpressionCount).isAtLeast(vectorSize * (200L - Byte.MAX_VALUE))
+    assertThat(mill.clippedImpressionCount).isAtMost(vectorSize * 199L)
   }
 
   @Test

@@ -136,6 +136,22 @@ class QueryEvaluatorTest {
   }
 
   @Test
+  fun `impressionsClippedAt includes overflow of the combined histogram`() {
+    val vectors =
+      listOf(
+        intArrayOf(100, 4, 1, 0, 0, 0),
+        intArrayOf(100, 6, 0, 0, 0, 0),
+        intArrayOf(0, 0, 0, 0, 0, 0),
+      )
+    val cell = evaluateCells(vectors, testQuery(summands = listOf(0, 1), maxFrequency = 3)).single()
+
+    // Combined counts are 200, 10, and 1. The requested frequency bucket count is independent.
+    assertThat(cell.impressions).isEqualTo(211L)
+    assertThat(cell.impressionsClippedAt(QueryEvaluator.MAX_HISTOGRAM_FREQUENCY)).isEqualTo(73L)
+    assertThat(cell.impressionsClippedAt(5)).isEqualTo(200L)
+  }
+
+  @Test
   fun `cells carry the population of their subpopulations`() {
     val cells =
       evaluateCells(

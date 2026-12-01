@@ -192,6 +192,29 @@ class CellReleaserTest {
   }
 
   @Test
+  fun `release records excess above the actual impression cap before noise`() {
+    val histogram = LongArray(QueryEvaluator.MAX_HISTOGRAM_FREQUENCY)
+    histogram[0] = 500L
+    histogram[histogram.lastIndex] = 1L
+    val cell = testCell(histogram, impressions = 700L)
+    val noise = noise(TRUNCATED_LAPLACE)
+    val clip = checkNotNull(noise.impressions(cell).clip)
+    val clippedImpressions = mutableListOf<Long>()
+    val releaser =
+      CellReleaser(
+        null,
+        noise,
+        FULL_SAMPLING_WIDTH,
+        onImpressionsClipped = { clippedImpressions += it },
+      )
+
+    releaser.release(cell, ImpressionReconciler.UNSCALED)
+
+    // 500 VIDs have one impression and one VID has 200, even though its histogram bin folds it.
+    assertThat(clippedImpressions).containsExactly(200L - clip)
+  }
+
+  @Test
   fun `suppressed returns zero metrics and sets suppressed`() {
     val releaser =
       CellReleaser(
