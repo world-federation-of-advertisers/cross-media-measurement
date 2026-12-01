@@ -77,6 +77,7 @@ import org.wfanet.measurement.internal.reporting.v2.batchGetMetricCalculationSpe
 import org.wfanet.measurement.internal.reporting.v2.createReportRequest as internalCreateReportRequest
 import org.wfanet.measurement.internal.reporting.v2.getReportRequest as internalGetReportRequest
 import org.wfanet.measurement.internal.reporting.v2.report as internalReport
+import org.wfanet.measurement.reporting.service.api.BasicReportModelLineMismatchException
 import org.wfanet.measurement.reporting.service.api.submitBatchRequests
 import org.wfanet.measurement.reporting.service.api.v2alpha.ReportScheduleInfoServerInterceptor.Companion.reportScheduleInfoFromCurrentContext
 import org.wfanet.measurement.reporting.v2alpha.BatchCreateMetricsResponse
@@ -508,6 +509,33 @@ class ReportsService(
           .asRuntimeException()
       }
 
+    // An idempotent create can return a Report with different specs from the incoming request.
+    val savedSpecIds =
+      internalReport.reportingMetricEntriesMap.values
+        .flatMap { it.metricCalculationSpecReportingMetricsList }
+        .map { it.externalMetricCalculationSpecId }
+        .toSet()
+    val missingSpecIds = savedSpecIds - externalIdToMetricCalculationSpecMap.keys
+    val savedSpecs =
+      if (missingSpecIds.isEmpty()) {
+        externalIdToMetricCalculationSpecMap
+      } else {
+        externalIdToMetricCalculationSpecMap +
+          createExternalIdToMetricCalculationSpecMap(
+            parentKey.measurementConsumerId,
+            missingSpecIds.toList(),
+          )
+      }
+    if (request.report.basicReport.isNotEmpty()) {
+      val requestedModelLines =
+        externalIdToMetricCalculationSpecMap.values.map { it.cmmsModelLine }.toSet()
+      val savedModelLines = savedSpecIds.map { savedSpecs.getValue(it).cmmsModelLine }.toSet()
+      if (savedModelLines != requestedModelLines) {
+        throw BasicReportModelLineMismatchException(request.report.basicReport)
+          .asStatusRuntimeException(Status.Code.FAILED_PRECONDITION)
+      }
+    }
+
     // Create metrics.
     Span.current()
       .setAttribute(
@@ -530,7 +558,7 @@ class ReportsService(
           metricCalculationSpecReportingMetrics ->
           metricCalculationSpecReportingMetrics.reportingMetricsList.asFlow().map {
             val metricCalculationSpec =
-              externalIdToMetricCalculationSpecMap.getValue(
+              savedSpecs.getValue(
                 metricCalculationSpecReportingMetrics.externalMetricCalculationSpecId
               )
             it.toCreateMetricRequest(

@@ -156,6 +156,7 @@ import org.wfanet.measurement.internal.reporting.v2.eventFilter as internalEvent
 import org.wfanet.measurement.internal.reporting.v2.eventTemplateField as internalEventTemplateField
 import org.wfanet.measurement.internal.reporting.v2.failBasicReportRequest as internalFailBasicReportRequest
 import org.wfanet.measurement.internal.reporting.v2.getBasicReportRequest as internalGetBasicReportRequest
+import org.wfanet.measurement.internal.reporting.v2.getMetricCalculationSpecRequest
 import org.wfanet.measurement.internal.reporting.v2.impressionQualificationFilter as internalImpressionQualificationFilter
 import org.wfanet.measurement.internal.reporting.v2.impressionQualificationFilterSpec as internalImpressionQualificationFilterSpec
 import org.wfanet.measurement.internal.reporting.v2.insertBasicReportRequest
@@ -184,6 +185,7 @@ import org.wfanet.measurement.reporting.deploy.v2.postgres.PostgresMeasurementCo
 import org.wfanet.measurement.reporting.deploy.v2.postgres.PostgresMetricCalculationSpecsService
 import org.wfanet.measurement.reporting.deploy.v2.postgres.PostgresReportingSetsService
 import org.wfanet.measurement.reporting.deploy.v2.postgres.testing.Schemata as PostgresSchemata
+import org.wfanet.measurement.reporting.service.api.BasicReportModelLineMismatchException
 import org.wfanet.measurement.reporting.service.api.Errors
 import org.wfanet.measurement.reporting.service.internal.ImpressionQualificationFilterMapping
 import org.wfanet.measurement.reporting.v2alpha.BasicReport
@@ -3652,19 +3654,131 @@ class BasicReportsServiceTest {
         }
       assertThat(exception).status().code().isEqualTo(Status.Code.INTERNAL)
 
-      val newDefault = modelLine {
-        name = "modelProviders/123/modelSuites/123/modelLines/new-prod"
-        type = ModelLine.Type.PROD
-      }
-      stubAvailableModelLines(listOf(newDefault, PROD_MODEL_LINE))
+      stubAvailableModelLines(listOf(NEW_DEFAULT_MODEL_LINE, PROD_MODEL_LINE))
       val response =
         withPrincipalAndScopes(PRINCIPAL, SCOPES) { service.createBasicReport(request) }
 
       assertThat(response.effectiveModelLine).isEqualTo(PROD_MODEL_LINE.name)
-      assertThat(reportRequests.map { it.report.modelLine })
-        .containsExactly(PROD_MODEL_LINE.name, PROD_MODEL_LINE.name)
+      assertThat(reportRequests).hasSize(2)
+      for (reportRequest in reportRequests) {
+        val specNames =
+          reportRequest.report.reportingMetricEntriesList
+            .flatMap { it.value.metricCalculationSpecsList }
+            .distinct()
+        assertThat(specNames).isNotEmpty()
+        for (specName in specNames) {
+          val specKey = checkNotNull(MetricCalculationSpecKey.fromName(specName))
+          val spec =
+            internalMetricCalculationSpecsService.getMetricCalculationSpec(
+              getMetricCalculationSpecRequest {
+                cmmsMeasurementConsumerId = CMMS_MEASUREMENT_CONSUMER_ID
+                externalMetricCalculationSpecId = specKey.metricCalculationSpecId
+              }
+            )
+          assertThat(spec.cmmsModelLine).isEqualTo(PROD_MODEL_LINE.name)
+        }
+      }
       assertThat(reportRequests[1].requestId).isEqualTo(reportRequests[0].requestId)
     }
+
+  @Test
+  fun `createBasicReport cannot resume a saved ModelLine after coverage is withdrawn`(): Unit =
+    runBlocking {
+      val request = startInterruptedBasicReport()
+      stubAvailableModelLines(listOf(NEW_DEFAULT_MODEL_LINE))
+
+      val exception =
+        assertFailsWith<StatusRuntimeException> {
+          withPrincipalAndScopes(PRINCIPAL, SCOPES) { service.createBasicReport(request) }
+        }
+
+      assertThat(exception).status().code().isEqualTo(Status.Code.FAILED_PRECONDITION)
+      assertThat(exception)
+        .errorInfo()
+        .isEqualTo(
+          errorInfo {
+            domain = Errors.DOMAIN
+            reason = Errors.Reason.MODEL_LINE_NOT_ACTIVE.name
+            metadata[Errors.Metadata.MODEL_LINE.key] = PROD_MODEL_LINE.name
+          }
+        )
+      verify(reportsServiceMock, times(1)).createReport(any())
+    }
+
+  @Test
+  fun `createBasicReport requires DEV permission when the saved ModelLine changes to DEV`(): Unit =
+    runBlocking {
+      val request = startInterruptedBasicReport()
+      stubAvailableModelLines(
+        listOf(NEW_DEFAULT_MODEL_LINE, PROD_MODEL_LINE.copy { type = ModelLine.Type.DEV })
+      )
+
+      val exception =
+        assertFailsWith<StatusRuntimeException> {
+          withPrincipalAndScopes(PRINCIPAL, setOf(BasicReportsService.Permission.CREATE)) {
+            service.createBasicReport(request)
+          }
+        }
+
+      assertThat(exception).status().code().isEqualTo(Status.Code.PERMISSION_DENIED)
+      assertThat(exception)
+        .hasMessageThat()
+        .contains(BasicReportsService.Permission.CREATE_WITH_DEV_MODEL_LINE)
+      verify(reportsServiceMock, times(1)).createReport(any())
+    }
+
+  @Test
+  fun `createBasicReport leaves a mismatched saved Report unlinked`(): Unit = runBlocking {
+    val request = startInterruptedBasicReport()
+    wheneverBlocking { reportsServiceMock.createReport(any()) } doAnswer
+      { invocation ->
+        val reportRequest: CreateReportRequest = invocation.getArgument(0)
+        throw BasicReportModelLineMismatchException(reportRequest.report.basicReport)
+          .asStatusRuntimeException(Status.Code.FAILED_PRECONDITION)
+      }
+
+    val exception =
+      assertFailsWith<StatusRuntimeException> {
+        withPrincipalAndScopes(PRINCIPAL, SCOPES) { service.createBasicReport(request) }
+      }
+
+    assertThat(exception).status().code().isEqualTo(Status.Code.FAILED_PRECONDITION)
+    assertThat(exception)
+      .errorInfo()
+      .isEqualTo(
+        errorInfo {
+          domain = Errors.DOMAIN
+          reason = Errors.Reason.BASIC_REPORT_MODEL_LINE_MISMATCH.name
+          metadata[Errors.Metadata.BASIC_REPORT.key] =
+            BasicReportKey(CMMS_MEASUREMENT_CONSUMER_ID, request.basicReportId).toName()
+        }
+      )
+    val savedBasicReport =
+      internalBasicReportsService.getBasicReport(
+        internalGetBasicReportRequest {
+          cmmsMeasurementConsumerId = CMMS_MEASUREMENT_CONSUMER_ID
+          externalBasicReportId = request.basicReportId
+        }
+      )
+    assertThat(savedBasicReport.state).isEqualTo(InternalBasicReport.State.CREATED)
+    assertThat(savedBasicReport.externalReportId).isEmpty()
+  }
+
+  private suspend fun startInterruptedBasicReport(): CreateBasicReportRequest {
+    stubAvailableModelLines(listOf(PROD_MODEL_LINE))
+    val request =
+      createModelLineBasicReportRequest("").copy { requestId = UUID.randomUUID().toString() }
+    wheneverBlocking { reportsServiceMock.createReport(any()) } doAnswer
+      {
+        throw Status.UNAVAILABLE.asRuntimeException()
+      }
+    val exception =
+      assertFailsWith<StatusRuntimeException> {
+        withPrincipalAndScopes(PRINCIPAL, SCOPES) { service.createBasicReport(request) }
+      }
+    assertThat(exception).status().code().isEqualTo(Status.Code.INTERNAL)
+    return request
+  }
 
   @Test
   fun `createBasicReport cannot resume a saved DEV ModelLine through a PROD retry`(): Unit =
@@ -13057,6 +13171,10 @@ class BasicReportsServiceTest {
 
     private val DATA_PROVIDER_KEY = DataProviderKey("1234")
 
+    private val NEW_DEFAULT_MODEL_LINE = modelLine {
+      name = "modelProviders/123/modelSuites/123/modelLines/new-prod"
+      type = ModelLine.Type.PROD
+    }
     private val PROD_MODEL_LINE = modelLine {
       name = "modelProviders/123/modelSuites/123/modelLines/prod"
       type = ModelLine.Type.PROD
