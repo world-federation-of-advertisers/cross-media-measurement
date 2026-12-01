@@ -33,7 +33,7 @@ import org.wfanet.measurement.edpaggregator.v1alpha.VidLabelingEvictionFenceStat
 import org.wfanet.measurement.edpaggregator.v1alpha.VidLabelingEvictionFenceState.VID_LABELING_EVICTION_FENCE_STATE_EVICTING as FENCED
 import org.wfanet.measurement.edpaggregator.v1alpha.acquireRawImpressionUploadEvictionFenceRequest
 import org.wfanet.measurement.edpaggregator.v1alpha.advanceRawImpressionUploadEvictionFenceRequest
-import org.wfanet.measurement.edpaggregator.v1alpha.commitImpressionScrubPublicationRequest
+import org.wfanet.measurement.edpaggregator.v1alpha.finalizeImpressionScrubPublicationRequest
 import org.wfanet.measurement.edpaggregator.v1alpha.lookupPendingImpressionScrubPublicationRequest
 import org.wfanet.measurement.edpaggregator.v1alpha.prepareImpressionScrubPublicationRequest
 import org.wfanet.measurement.edpaggregator.v1alpha.releaseRawImpressionUploadEvictionFenceRequest
@@ -245,8 +245,8 @@ class GrpcImpressionScrubPublicationStore(
       val size = inventory.exactSizeBytes(published)
       publications
         .withDeadlineAfter(RPC_TIMEOUT_SECONDS, TimeUnit.SECONDS)
-        .commitImpressionScrubPublication(
-          commitImpressionScrubPublicationRequest {
+        .finalizeImpressionScrubPublication(
+          finalizeImpressionScrubPublicationRequest {
             parent = provider
             operationId = this@Session.operationId
             this.publication = proto
