@@ -25,6 +25,7 @@ import com.google.type.interval
 import com.google.type.timeZone
 import io.grpc.Status
 import io.grpc.StatusException
+import io.grpc.StatusRuntimeException
 import io.opentelemetry.api.common.Attributes
 import io.opentelemetry.api.trace.Span
 import java.time.ZoneId
@@ -626,13 +627,29 @@ class BasicReportsService(
       )
     }
 
-    val validationError =
+    var validationError =
       if (selectedModelLine == null) {
         checkNotNull(initialVersionError).asStatusRuntimeException(Status.Code.INVALID_ARGUMENT)
       } else {
         null
       }
-    val preparation = if (validationError == null) prepareReport() else null
+    val preparation =
+      if (validationError == null) {
+        try {
+          prepareReport()
+        } catch (e: StatusRuntimeException) {
+          when (e.status.code) {
+            Status.Code.INVALID_ARGUMENT,
+            Status.Code.FAILED_PRECONDITION -> {
+              validationError = e
+              null
+            }
+            else -> throw e
+          }
+        }
+      } else {
+        null
+      }
     // An existing report with matching inputs is a candidate for a retry. Its report ID
     // is unique within the consumer, so create can only reuse it via the request ID binding.
     val retryCandidate =

@@ -4377,61 +4377,84 @@ class BasicReportsServiceTest {
   @Test
   fun `createBasicReport resumes using saved base filters after a configuration change`(): Unit =
     runBlocking {
-      stubAvailableModelLines(listOf(PROD_MODEL_LINE))
-      val request =
-        createModelLineBasicReportRequest("").copy {
-          requestId = UUID.randomUUID().toString()
-          basicReport = basicReport.copy { impressionQualificationFilters.clear() }
-        }
-      val downstreamRequests = mutableListOf<CreateReportRequest>()
-      wheneverBlocking { reportsServiceMock.createReport(any()) } doAnswer
-        { invocation ->
-          val createRequest: CreateReportRequest = invocation.getArgument(0)
-          downstreamRequests += createRequest
-          if (downstreamRequests.size == 1) {
-            throw Status.UNAVAILABLE.asRuntimeException()
-          }
-          createRequest.report.copy {
-            name = "${createRequest.parent}/reports/${createRequest.reportId}"
-          }
-        }
-      withVersionedEventStub(
-        baseExternalImpressionQualificationFilterIds = listOf("ami"),
-        eventMessageDescriptor = TEST_EVENT_DESCRIPTOR,
-      ) { stub ->
-        val interrupted = assertFailsWith<StatusException> { stub.createBasicReport(request) }
-        assertThat(interrupted).status().code().isEqualTo(Status.Code.INTERNAL)
+      verifySavedBaseFilters(newBaseFilterId = "mrc")
+    }
+
+  @Test
+  fun `createBasicReport resumes using saved base filters after the base filter is removed`():
+    Unit = runBlocking { verifySavedBaseFilters(newBaseFilterId = null) }
+
+  private suspend fun verifySavedBaseFilters(newBaseFilterId: String?) {
+    stubAvailableModelLines(listOf(PROD_MODEL_LINE))
+    val request =
+      createModelLineBasicReportRequest("").copy {
+        requestId = UUID.randomUUID().toString()
+        basicReport = basicReport.copy { impressionQualificationFilters.clear() }
       }
-      withVersionedEventStub(
-        baseExternalImpressionQualificationFilterIds = listOf("mrc"),
-        eventMessageDescriptor = TEST_EVENT_DESCRIPTOR,
-      ) { stub ->
-        val fresh =
-          stub.createBasicReport(
-            request.copy {
-              basicReportId = "new-filter-report"
-              requestId = UUID.randomUUID().toString()
-            }
-          )
+    val downstreamRequests = mutableListOf<CreateReportRequest>()
+    wheneverBlocking { reportsServiceMock.createReport(any()) } doAnswer
+      { invocation ->
+        val createRequest: CreateReportRequest = invocation.getArgument(0)
+        downstreamRequests += createRequest
+        if (downstreamRequests.size == 1) {
+          throw Status.UNAVAILABLE.asRuntimeException()
+        }
+        createRequest.report.copy {
+          name = "${createRequest.parent}/reports/${createRequest.reportId}"
+        }
+      }
+    withVersionedEventStub(
+      baseExternalImpressionQualificationFilterIds = listOf("ami"),
+      eventMessageDescriptor = TEST_EVENT_DESCRIPTOR,
+    ) { stub ->
+      val interrupted = assertFailsWith<StatusException> { stub.createBasicReport(request) }
+      assertThat(interrupted).status().code().isEqualTo(Status.Code.INTERNAL)
+    }
+    withVersionedEventStub(
+      baseExternalImpressionQualificationFilterIds = listOfNotNull(newBaseFilterId),
+      eventMessageDescriptor = TEST_EVENT_DESCRIPTOR,
+    ) { stub ->
+      val newRequest =
+        request.copy {
+          basicReportId = "new-filter-report"
+          requestId = UUID.randomUUID().toString()
+        }
+      if (newBaseFilterId != null) {
+        val fresh = stub.createBasicReport(newRequest)
         assertThat(
             fresh.effectiveImpressionQualificationFiltersList.single().impressionQualificationFilter
           )
-          .isEqualTo("impressionQualificationFilters/mrc")
-
-        val resumed = stub.createBasicReport(request)
-        assertThat(
-            resumed.effectiveImpressionQualificationFiltersList
-              .single()
-              .impressionQualificationFilter
-          )
-          .isEqualTo("impressionQualificationFilters/ami")
+          .isEqualTo("impressionQualificationFilters/$newBaseFilterId")
+      } else {
+        val invalid = assertFailsWith<StatusException> { stub.createBasicReport(newRequest) }
+        assertThat(invalid).status().code().isEqualTo(Status.Code.INVALID_ARGUMENT)
+        val missing =
+          assertFailsWith<StatusException> {
+            internalBasicReportsService.getBasicReport(
+              internalGetBasicReportRequest {
+                cmmsMeasurementConsumerId = CMMS_MEASUREMENT_CONSUMER_ID
+                externalBasicReportId = newRequest.basicReportId
+              }
+            )
+          }
+        assertThat(missing).status().code().isEqualTo(Status.Code.NOT_FOUND)
       }
-      assertThat(downstreamRequests).hasSize(3)
-      assertThat(downstreamRequests[2].report.reportingMetricEntriesList)
-        .isEqualTo(downstreamRequests[0].report.reportingMetricEntriesList)
+
+      val resumed = stub.createBasicReport(request)
+      assertThat(
+          resumed.effectiveImpressionQualificationFiltersList.single().impressionQualificationFilter
+        )
+        .isEqualTo("impressionQualificationFilters/ami")
+    }
+    assertThat(downstreamRequests).hasSize(if (newBaseFilterId == null) 2 else 3)
+    assertThat(downstreamRequests.last().requestId).isEqualTo(downstreamRequests.first().requestId)
+    assertThat(downstreamRequests.last().report.reportingMetricEntriesList)
+      .isEqualTo(downstreamRequests[0].report.reportingMetricEntriesList)
+    if (newBaseFilterId != null) {
       assertThat(downstreamRequests[1].report.reportingMetricEntriesList)
         .isNotEqualTo(downstreamRequests[0].report.reportingMetricEntriesList)
     }
+  }
 
   private suspend fun createVersionedEventReplayRequest(): CreateBasicReportRequest =
     createVersionedEventBasicReportRequest(
