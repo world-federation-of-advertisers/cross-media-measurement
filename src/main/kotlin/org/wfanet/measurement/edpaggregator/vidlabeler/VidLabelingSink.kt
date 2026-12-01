@@ -24,6 +24,8 @@ import com.google.protobuf.util.Durations
 import com.google.protobuf.util.Timestamps
 import com.google.type.interval
 import io.opentelemetry.api.common.Attributes
+import java.security.SecureRandom
+import java.util.Base64
 import java.util.concurrent.ConcurrentHashMap
 import java.util.logging.Logger
 import kotlinx.coroutines.CancellationException
@@ -171,6 +173,8 @@ abstract class BaseVidLabelingSink<E : ParquetRawEvent>(
     // ordered by event; there is NO cross-writer ordering guarantee (before or after this change),
     // so nothing may rely on how the writers' outputs interleave.
     for (context in modelLineContexts) {
+      val hasReferenceIdMapping =
+        context.config.labelerInputFieldMappingList.any { it.fieldPath == REFERENCE_ID_PATH }
       // Attributes depend only on (modelLine, reason), fixed for this context: build them once.
       val labelAttrs = labelAttributes(context.modelLine)
       val converterSkipAttrs =
@@ -197,7 +201,18 @@ abstract class BaseVidLabelingSink<E : ParquetRawEvent>(
           // Memoized vs. hash-only labeling differ ONLY here (see the subclasses'
           // resolveLabelerInput). Everything else — convert, window filter, assign, stream-write —
           // is identical and lives in this base, so neither subclass duplicates it.
-          val labelerInput = resolveLabelerInput(rawEvent, converted, context)
+          val input = converted.labelerInput
+          val labelerInput =
+            if (
+              hasReferenceIdMapping &&
+                input.profileInfo.proprietaryIdSpace1UserInfo.userId.isEmpty()
+            ) {
+              // After a raw scrub, the event ID is still present and can hit a stale rank. Use
+              // the randomized model input without a rank so it takes the normal hash path.
+              input.withRandomReferenceId()
+            } else {
+              resolveLabelerInput(rawEvent, converted, context)
+            }
 
           val output = context.assigner.assign(labelerInput)
           if (output.peopleCount == 0) {
@@ -656,3 +671,20 @@ data class ModelLineContext(
  * by model line and carry the per-blob entity-key union on `BlobDetails.entity_keys`.
  */
 private data class OutputGroupKey(val modelLine: String)
+
+// Current EDPA model lines map the publisher's person reference to this UserInfo field.
+private const val REFERENCE_ID_PATH = "profile_info.proprietary_id_space_1_user_info.user_id"
+private val referenceIdRandom = SecureRandom()
+private val referenceIdEncoder = Base64.getUrlEncoder().withoutPadding()
+
+private fun LabelerInput.withRandomReferenceId(): LabelerInput =
+  toBuilder()
+    .clearRankAssignments()
+    .apply {
+      val randomBytes = ByteArray(16)
+      referenceIdRandom.nextBytes(randomBytes)
+      profileInfoBuilder.proprietaryIdSpace1UserInfoBuilder
+        .clearUserIdFingerprint()
+        .setUserId(referenceIdEncoder.encodeToString(randomBytes))
+    }
+    .build()

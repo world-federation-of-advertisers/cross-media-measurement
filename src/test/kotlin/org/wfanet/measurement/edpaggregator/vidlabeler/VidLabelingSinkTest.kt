@@ -30,6 +30,7 @@ import io.opentelemetry.sdk.metrics.SdkMeterProvider
 import io.opentelemetry.sdk.testing.exporter.InMemoryMetricReader
 import java.time.LocalDate
 import java.time.ZoneOffset
+import java.util.Base64
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.math.max
@@ -522,6 +523,92 @@ class VidLabelingSinkTest {
       // The miss leaves its LabelerInput untouched (no rank assignments attached).
       assertThat(assigner.inputs.count { it.rankAssignmentsList.isEmpty() }).isEqualTo(1)
     }
+
+  @Test
+  fun `missing and empty reference IDs are independently randomized and bypass existing ranks`() =
+    runBlocking<Unit> {
+      tempFolder.root.resolve("labeled").mkdirs()
+      val ranks = Bytes12IntMap().apply { for (i in 1..3) put(i.toLong(), i, i + 10) }
+      val assigner = CapturingVidAssigner(VID)
+      val config =
+        VidLabelerParamsKt.modelLineConfig {
+          eventTemplateVersion = 1
+          requiredEntityKeyFieldMapping["campaign"] = "campaign"
+          optionalEntityKeyFieldMapping["person"] = "reference"
+          labelerInputFieldMapping += labelerInputFieldMapping {
+            fieldPath = "event_id.id"
+            scalar = scalarColumn { column = "event_id" }
+          }
+          labelerInputFieldMapping += labelerInputFieldMapping {
+            fieldPath = "timestamp_usec"
+            scalar = scalarColumn { column = EVENT_TIME_COLUMN }
+          }
+          labelerInputFieldMapping += labelerInputFieldMapping {
+            fieldPath = "profile_info.proprietary_id_space_1_user_info.user_id"
+            scalar = scalarColumn { column = "reference" }
+          }
+        }
+      val sink =
+        sink(
+          listOf(
+            context(
+                ActiveWindow(startMicros = 0L, endMicros = 10_000L),
+                assigner = assigner,
+                rankIndex = MemoizedRankIndex.fromMaps(mapOf(POOL_OFFSET to ranks)),
+              )
+              .copy(config = config)
+          ),
+          converter =
+            ParquetImpressionConverter(TestEvent.getDescriptor(), POPULATION_ATTRIBUTE_WRITER),
+        )
+      val rows =
+        listOf(ParquetValue.getDefaultInstance(), stringValue(""), stringValue("0")).mapIndexed {
+          index,
+          reference ->
+          val i = index + 1
+          DigestedEvent(
+            row =
+              mapOf(
+                EVENT_TIME_COLUMN to ParquetValue.newBuilder().setInt64Value(1_000L * i).build(),
+                "event_id" to stringValue("event-$i"),
+                "campaign" to stringValue("campaign-1"),
+                "reference" to reference,
+              ),
+            digest = EventIdDigest(high = i.toLong(), low = i),
+          )
+        }
+      try {
+        sink.processBatch(rows)
+        sink.commit()
+      } finally {
+        sink.close()
+      }
+
+      val inputs = assigner.inputs.associateBy { it.eventId.id }
+      assertThat(inputs.keys).containsExactly("event-1", "event-2", "event-3")
+      val missing = listOf(inputs.getValue("event-1"), inputs.getValue("event-2"))
+      val randomIds = missing.map { it.profileInfo.proprietaryIdSpace1UserInfo.userId }
+      assertThat(randomIds.toSet()).hasSize(2)
+      for ((input, id) in missing.zip(randomIds)) {
+        assertThat(Base64.getUrlDecoder().decode(id)).hasLength(16)
+        assertThat(input.rankAssignmentsList).isEmpty()
+      }
+      val real = inputs.getValue("event-3")
+      assertThat(real.profileInfo.proprietaryIdSpace1UserInfo.userId).isEqualTo("0")
+      assertThat(real.rankAssignmentsList.map { it.localRank }).containsExactly(13L)
+
+      val impressions = readImpressions(readSoleBlobDetails()).sortedBy { it.eventTime.nanos }
+      assertThat(impressions).hasSize(3)
+      assertThat(
+          impressions.take(2).map { impression -> impression.entityKeysList.map { it.entityType } }
+        )
+        .containsExactly(listOf("campaign"), listOf("campaign"))
+      assertThat(impressions.last().entityKeysList.map { it.entityType to it.entityId })
+        .containsExactly("campaign" to "campaign-1", "person" to "0")
+    }
+
+  private fun stringValue(value: String): ParquetValue =
+    ParquetValue.newBuilder().setStringValue(value).build()
 
   @Test
   fun `commit emits one labeled impression per assigned virtual person for co-viewing`() =
