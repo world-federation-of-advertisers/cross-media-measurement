@@ -21,6 +21,7 @@ import com.google.protobuf.Message
 import java.time.Instant
 import org.projectnessie.cel.Program
 import org.projectnessie.cel.common.types.BoolT
+import org.wfanet.measurement.api.v2alpha.EventTemplates
 import org.wfanet.measurement.edpaggregator.v1alpha.LabeledImpression
 import org.wfanet.measurement.eventdataprovider.eventfiltration.EventFilters
 
@@ -46,12 +47,16 @@ import org.wfanet.measurement.eventdataprovider.eventfiltration.EventFilters
 class FilterProcessor<T : Message>(
   val filterSpec: FilterSpec,
   val eventDescriptor: Descriptors.Descriptor,
-  val eventTemplateVersion: Int? = null,
+  val eventTemplateVersion: Int?,
 ) {
 
   /** Compiled CEL program for event filtering. */
   private val program: Program =
     if (filterSpec.celExpression.isEmpty()) {
+      // Unlike a compiled filter, the match-all program does not inspect the descriptor.
+      if (eventTemplateVersion != null) {
+        EventTemplates.getPopulationFields(eventDescriptor, eventTemplateVersion)
+      }
       Program { Program.newEvalResult(BoolT.True, null) }
     } else if (eventTemplateVersion == null) {
       EventFilters.compileProgram(eventDescriptor, filterSpec.celExpression)
