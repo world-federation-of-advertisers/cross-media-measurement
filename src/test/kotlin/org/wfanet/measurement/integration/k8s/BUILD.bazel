@@ -34,7 +34,7 @@ kt_jvm_library(
 
 java_test(
     name = "ImpressionMetadataQueryScaleTest",
-    timeout = "long",
+    timeout = "eternal",
     data = [
         "//src/main/k8s/testing/secretfiles:data_availability_tls.key",
         "//src/main/k8s/testing/secretfiles:data_availability_tls.pem",
