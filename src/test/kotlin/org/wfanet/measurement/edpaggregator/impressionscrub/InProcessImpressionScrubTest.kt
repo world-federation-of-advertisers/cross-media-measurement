@@ -73,10 +73,12 @@ import org.wfanet.measurement.queue.MessageConsumer
 import org.wfanet.measurement.queue.QueueSubscriber
 import org.wfanet.measurement.securecomputation.controlplane.v1alpha.Services
 import org.wfanet.measurement.securecomputation.controlplane.v1alpha.WorkItem
+import org.wfanet.measurement.securecomputation.controlplane.v1alpha.WorkItemAttempt
 import org.wfanet.measurement.securecomputation.controlplane.v1alpha.WorkItemAttemptsGrpcKt.WorkItemAttemptsCoroutineStub
 import org.wfanet.measurement.securecomputation.controlplane.v1alpha.WorkItemsGrpcKt.WorkItemsCoroutineStub
 import org.wfanet.measurement.securecomputation.controlplane.v1alpha.ensureWorkItemRequest
 import org.wfanet.measurement.securecomputation.controlplane.v1alpha.getWorkItemRequest
+import org.wfanet.measurement.securecomputation.controlplane.v1alpha.listWorkItemAttemptsRequest
 import org.wfanet.measurement.securecomputation.deploy.gcloud.spanner.InternalApiServices
 import org.wfanet.measurement.securecomputation.deploy.gcloud.spanner.testing.Schemata
 import org.wfanet.measurement.securecomputation.service.internal.QueueMapping
@@ -117,6 +119,13 @@ class InProcessImpressionScrubTest {
 
   @Test
   fun `only encrypted opt-in request removes ranks across maps and leaves labeled impressions intact`() =
+    exerciseScrub(remainingVersions = 0L)
+
+  @Test
+  fun `recoverable old generation fails the leased attempt and nacks the delivery`() =
+    exerciseScrub(remainingVersions = 1L)
+
+  private fun exerciseScrub(remainingVersions: Long) =
     runBlocking<Unit> {
       val rawVersion = ScrubObjectVersion("gs://fixtures/raw/part.parquet", 5)
       val targetVersion = ScrubObjectVersion("gs://fixtures/labeled/target", 7)
@@ -196,7 +205,7 @@ class InProcessImpressionScrubTest {
           )
         }
       val catalog =
-        LocalCatalog(rawVersion, seededRanks) { original, staged ->
+        LocalCatalog(rawVersion, seededRanks, remainingVersions) { original, staged ->
           val ciphertext = checkNotNull(storage.getBlob(staged.version.stagedRecordKey()))
           storage.writeBlob(original.version.localRecordKey(), ciphertext.read())
         }
@@ -308,6 +317,7 @@ class InProcessImpressionScrubTest {
             purgeRankMaps = true
           },
           ArchivedFilesAction.DELETE_ARCHIVED_FILES,
+          expectSuccess = remainingVersions == 0L,
         )
         assertThat(catalog.active).isEqualTo(rawVersion.copy(generation = 15))
         ParquetReader.builder(GroupReadSupport(), replacement).withConf(conf).build().use {
@@ -317,6 +327,7 @@ class InProcessImpressionScrubTest {
           assertThat(it.read().getLong("bucket", 0)).isEqualTo(19L)
           assertThat(it.read()).isNull()
         }
+        if (remainingVersions != 0L) return@runBlocking
         val expected =
           originalMap
             .toBuilder()
@@ -362,6 +373,7 @@ class InProcessImpressionScrubTest {
     generation: Long,
     params: ImpressionScrubParams,
     archiveAction: ArchivedFilesAction,
+    expectSuccess: Boolean = true,
   ) {
     val request =
       ImpressionScrubWorkItems.createRequest(
@@ -379,14 +391,27 @@ class InProcessImpressionScrubTest {
         }
       )
     val acknowledged = withTimeout(30_000L) { queue.acknowledgements.receive() }
-    assertThat(acknowledged).isEqualTo(submitted.name to true)
-    val completed = workItems.getWorkItem(getWorkItemRequest { name = submitted.name })
-    assertThat(completed.state).isEqualTo(WorkItem.State.SUCCEEDED)
+    assertThat(acknowledged).isEqualTo(submitted.name to expectSuccess)
+    val workItem = workItems.getWorkItem(getWorkItemRequest { name = submitted.name })
+    assertThat(workItem.state)
+      .isEqualTo(if (expectSuccess) WorkItem.State.SUCCEEDED else WorkItem.State.RUNNING)
+    val attempt =
+      WorkItemAttemptsCoroutineStub(api.channel)
+        .listWorkItemAttempts(listWorkItemAttemptsRequest { parent = submitted.name })
+        .workItemAttemptsList
+        .single()
+    assertThat(attempt.state)
+      .isEqualTo(
+        if (expectSuccess) WorkItemAttempt.State.SUCCEEDED else WorkItemAttempt.State.FAILED
+      )
+    assertThat(attempt.hasLeaseExpirationTime()).isTrue()
+    assertThat(attempt.workItemGeneration).isEqualTo(workItem.generation)
   }
 
   private class LocalCatalog(
     initial: ScrubObjectVersion,
     initialRanks: List<ScrubRankMap>,
+    private val remainingVersions: Long,
     private val onRankPublication: suspend (ScrubRankMap, StagedRankMap) -> Unit,
   ) : ImpressionScrubCatalog {
     var active = initial
@@ -431,7 +456,7 @@ class InProcessImpressionScrubTest {
 
           override suspend fun purgeRetiredVersions(): Long {
             deletedArchiveScopes += request.scope
-            return 0L
+            return remainingVersions
           }
         }
       )

@@ -58,10 +58,7 @@ service ImpressionScrubPublicationService {
   // domain for all three methods is edpaggregator.halo-cmm.org.
   rpc FinalizeImpressionScrubPublication(
       FinalizeImpressionScrubPublicationRequest)
-      returns (FinalizeImpressionScrubPublicationResponse) {
-    option (google.api.method_signature) =
-        "parent,eviction_operation_id,publication_token,published_generation";
-  }
+      returns (FinalizeImpressionScrubPublicationResponse);
 }
 
 // The exact storage generations associated with one publication.

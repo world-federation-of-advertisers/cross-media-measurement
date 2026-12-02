@@ -44,7 +44,8 @@ reuse buckets where soft delete was formerly enabled: disabling it does not
 erase copies already retained.
 
 Seed and register two encrypted raw Parquet files for different dates, each
-with a matching reference bucket and at least one unrelated row. Publish two
+with separate matching reference buckets for the plaintext and encrypted requests
+and at least one unrelated row. Publish two
 encrypted RecordIO impression files for different dates on one model line
 using the VID Labeler key layout,
 with the same target VID and at least one unrelated impression in each.
@@ -73,6 +74,7 @@ other-model-impressions=gs://FIXTURE_BUCKET/labeled/model-line/OTHER_ML/2026-01-
 vid-rank-object=gs://FIXTURE_BUCKET/ranks/rank-index
 reference-bucket-column=reference_bucket
 reference-bucket=42
+encrypted-reference-bucket=43
 event-id-column=event_id
 vid=19
 input-kms-key=gcp-kms://projects/PROJECT/locations/LOCATION/keyRings/RING/cryptoKeys/KEY
@@ -115,9 +117,9 @@ test. To rerun the test on an idle, already deployed dev environment, use
 Application Default Credentials that can access the fixture bucket and test key,
 and a gcloud identity that can fetch the existing dev operator TLS secrets.
 
-The test generates fresh synthetic identifiers, writes two days of actual encrypted
-impression files and their archived generations, and registers them through the
-EDPA API. It submits a plaintext reference bucket request first, followed by a
-KMS encrypted VID request for one model line, then checks the resulting files,
-catalog references, and GCS generations. The test retains its synthetic objects
-for debugging; it never uses an existing EDP.
+The test generates fresh synthetic identifiers, writes two days of encrypted
+impression files and their archived generations, and registers them through
+EDPA. It submits plaintext and EDP KMS encrypted reference-bucket CSV files,
+then verifies the raw data and catalog registrations. It also checks that
+labeled impressions and the rank artifact are unchanged. The test retains
+its synthetic objects for debugging; it never uses an existing EDP.
