@@ -1,0 +1,341 @@
+// Copyright 2026 The Cross-Media Measurement Authors
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+package org.wfanet.measurement.edpaggregator.deploy.common.server
+
+import com.google.common.truth.Truth.assertThat
+import com.google.protobuf.Empty
+import com.google.rpc.ErrorInfo
+import io.grpc.ServerInterceptors
+import io.grpc.Status
+import io.grpc.StatusException
+import io.grpc.inprocess.InProcessChannelBuilder
+import io.grpc.inprocess.InProcessServerBuilder
+import io.grpc.netty.NettyServerBuilder
+import io.netty.handler.ssl.ClientAuth
+import java.io.File
+import java.math.BigInteger
+import java.security.KeyPairGenerator
+import java.security.MessageDigest
+import java.time.Instant
+import java.time.temporal.ChronoUnit
+import java.util.Date
+import java.util.HexFormat
+import java.util.UUID
+import java.util.concurrent.TimeUnit
+import kotlin.test.assertFailsWith
+import kotlinx.coroutines.runBlocking
+import org.bouncycastle.asn1.x500.X500Name
+import org.bouncycastle.asn1.x509.BasicConstraints
+import org.bouncycastle.asn1.x509.ExtendedKeyUsage
+import org.bouncycastle.asn1.x509.Extension
+import org.bouncycastle.asn1.x509.KeyPurposeId
+import org.bouncycastle.asn1.x509.KeyUsage
+import org.bouncycastle.cert.jcajce.JcaX509CertificateConverter
+import org.bouncycastle.cert.jcajce.JcaX509ExtensionUtils
+import org.bouncycastle.cert.jcajce.JcaX509v3CertificateBuilder
+import org.bouncycastle.operator.jcajce.JcaContentSignerBuilder
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+import org.wfanet.measurement.common.crypto.SigningCerts
+import org.wfanet.measurement.common.crypto.SigningKeyHandle
+import org.wfanet.measurement.common.crypto.readCertificate
+import org.wfanet.measurement.common.grpc.asRuntimeException
+import org.wfanet.measurement.common.grpc.buildMutualTlsChannel
+import org.wfanet.measurement.common.grpc.errorInfo
+import org.wfanet.measurement.common.grpc.toServerTlsContext
+import org.wfanet.measurement.edpaggregator.service.v1alpha.ImpressionScrubPublicationService
+import org.wfanet.measurement.edpaggregator.service.v1alpha.Services
+import org.wfanet.measurement.edpaggregator.v1alpha.CreateRawImpressionUploadRequest
+import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionScrubPublication
+import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionScrubPublicationServiceGrpcKt.ImpressionScrubPublicationServiceCoroutineStub
+import org.wfanet.measurement.edpaggregator.v1alpha.PreparedImpressionScrubPublication.Target
+import org.wfanet.measurement.edpaggregator.v1alpha.RawImpressionUploadServiceGrpcKt.RawImpressionUploadServiceCoroutineStub
+import org.wfanet.measurement.edpaggregator.v1alpha.finalizeImpressionScrubPublicationRequest
+import org.wfanet.measurement.edpaggregator.v1alpha.listRawImpressionUploadsRequest
+import org.wfanet.measurement.edpaggregator.v1alpha.lookupPendingImpressionScrubPublicationRequest
+import org.wfanet.measurement.edpaggregator.v1alpha.prepareImpressionScrubPublicationRequest
+import org.wfanet.measurement.internal.edpaggregator.CommitImpressionScrubPublicationRequest as InternalCommitRequest
+import org.wfanet.measurement.internal.edpaggregator.ImpressionScrubPublicationServiceGrpcKt.ImpressionScrubPublicationServiceCoroutineImplBase as InternalPublicationService
+import org.wfanet.measurement.internal.edpaggregator.ImpressionScrubPublicationServiceGrpcKt.ImpressionScrubPublicationServiceCoroutineStub as InternalPublicationStub
+import org.wfanet.measurement.internal.edpaggregator.ListRawImpressionUploadsRequest as InternalListRequest
+import org.wfanet.measurement.internal.edpaggregator.ListRawImpressionUploadsResponse as InternalListResponse
+import org.wfanet.measurement.internal.edpaggregator.LookupPendingImpressionScrubPublicationRequest as InternalLookupRequest
+import org.wfanet.measurement.internal.edpaggregator.LookupPendingImpressionScrubPublicationResponse as InternalLookupResponse
+import org.wfanet.measurement.internal.edpaggregator.PrepareImpressionScrubPublicationRequest as InternalPrepareRequest
+import org.wfanet.measurement.internal.edpaggregator.PrepareImpressionScrubPublicationResponse as InternalPrepareResponse
+import org.wfanet.measurement.internal.edpaggregator.RawImpressionUploadServiceGrpcKt.RawImpressionUploadServiceCoroutineImplBase as InternalUploadsService
+import org.wfanet.measurement.internal.edpaggregator.RawImpressionUploadServiceGrpcKt.RawImpressionUploadServiceCoroutineStub as InternalUploadsStub
+
+class ImpressionScrubPublicApiTest {
+  @get:Rule val temp = TemporaryFolder()
+
+  @Test
+  fun `worker publishes over public RPCs scoped to its data provider`() =
+    runBlocking<Unit> {
+      val workerCert = clientCertificate("scrub-worker", 1)
+      val otherCert = clientCertificate("other-client", 2)
+      val workerDigest =
+        HexFormat.of()
+          .formatHex(MessageDigest.getInstance("SHA-256").digest(workerCert.certificate.encoded))
+      val allowlist = temp.newFile().apply { writeText("$workerDigest fixture-provider\n") }
+      val peer = ScrubPublicationPeerInterceptor.fromFile(allowlist)
+      val edpaRoot = readCertificate(certificateFile("edp_aggregator_root.pem"))
+      val serverKey =
+        SigningCerts.fromPemFiles(
+            certificateFile("edp_aggregator_tls.pem"),
+            certificateFile("edp_aggregator_tls.key"),
+          )
+          .privateKeyHandle
+      val serverCerts =
+        SigningCerts(serverKey, listOf(edpaRoot, workerCert.certificate, otherCert.certificate))
+      val token = "T".repeat(43)
+      val backendName = InProcessServerBuilder.generateName()
+      val listedProviders = mutableListOf<String>()
+      var prepared: InternalPrepareRequest? = null
+      var committed: InternalCommitRequest? = null
+      val backend =
+        InProcessServerBuilder.forName(backendName)
+          .directExecutor()
+          .addService(
+            object : InternalUploadsService() {
+              override suspend fun listRawImpressionUploads(
+                request: InternalListRequest
+              ): InternalListResponse {
+                listedProviders += request.dataProviderResourceId
+                return InternalListResponse.getDefaultInstance()
+              }
+            }
+          )
+          .addService(
+            object : InternalPublicationService() {
+              override suspend fun prepareImpressionScrubPublication(
+                request: InternalPrepareRequest
+              ): InternalPrepareResponse {
+                prepared = request
+                return InternalPrepareResponse.newBuilder().setPublicationToken(token).build()
+              }
+
+              override suspend fun lookupPendingImpressionScrubPublication(
+                request: InternalLookupRequest
+              ): InternalLookupResponse {
+                val response = InternalLookupResponse.newBuilder()
+                prepared?.let {
+                  if (request.operation != it.operation) {
+                    throw Status.FAILED_PRECONDITION.withDescription("Internal journal detail")
+                      .asRuntimeException(
+                        ErrorInfo.newBuilder()
+                          .setDomain("edpaggregator.halo-cmm.org")
+                          .setReason("FENCE_NOT_READY")
+                          .putMetadata("private", "journal data")
+                          .build()
+                      )
+                  }
+                  if (committed == null)
+                    response.setPublication(it.publication).setPublicationToken(token)
+                }
+                return response.build()
+              }
+
+              override suspend fun commitImpressionScrubPublication(
+                request: InternalCommitRequest
+              ): Empty {
+                committed = request
+                return Empty.getDefaultInstance()
+              }
+            }
+          )
+          .build()
+          .start()
+      val backendChannel = InProcessChannelBuilder.forName(backendName).directExecutor().build()
+      val server =
+        NettyServerBuilder.forPort(0)
+          .sslContext(serverCerts.toServerTlsContext(ClientAuth.REQUIRE))
+          .addService(
+            ServerInterceptors.intercept(
+              ImpressionScrubPublicationService(
+                InternalPublicationStub(backendChannel),
+                { ScrubPublicationPeerInterceptor.requireProvider(it) },
+              ),
+              peer,
+            )
+          )
+          .addService(
+            ServerInterceptors.intercept(
+              Services.build(backendChannel).rawImpressionUpload,
+              peer.restrictWorkerPeers(),
+            )
+          )
+          .build()
+          .start()
+      val address = "localhost:" + server.port
+      val workerChannel = buildMutualTlsChannel(address, SigningCerts(workerCert, listOf(edpaRoot)))
+      val otherChannel = buildMutualTlsChannel(address, SigningCerts(otherCert, listOf(edpaRoot)))
+      try {
+        val worker =
+          ImpressionScrubPublicationServiceCoroutineStub(workerChannel)
+            .withDeadlineAfter(10, TimeUnit.SECONDS)
+        val other =
+          ImpressionScrubPublicationServiceCoroutineStub(otherChannel)
+            .withDeadlineAfter(10, TimeUnit.SECONDS)
+        val workerUploads =
+          RawImpressionUploadServiceCoroutineStub(workerChannel)
+            .withDeadlineAfter(10, TimeUnit.SECONDS)
+        val otherUploads =
+          RawImpressionUploadServiceCoroutineStub(otherChannel)
+            .withDeadlineAfter(10, TimeUnit.SECONDS)
+        val operation = UUID.randomUUID().toString()
+        val parent = "dataProviders/fixture-provider"
+        val lookup = lookupPendingImpressionScrubPublicationRequest {
+          this.parent = parent
+          evictionOperationId = operation
+        }
+        assertThat(worker.lookupPendingImpressionScrubPublication(lookup).hasPublication())
+          .isFalse()
+        assertDenied { other.lookupPendingImpressionScrubPublication(lookup) }
+        assertDenied {
+          worker.lookupPendingImpressionScrubPublication(
+            lookup.toBuilder().setParent("dataProviders/other-provider").build()
+          )
+        }
+        val list = listRawImpressionUploadsRequest { this.parent = parent }
+        workerUploads.listRawImpressionUploads(list)
+        assertDenied {
+          workerUploads.listRawImpressionUploads(
+            list.toBuilder().setParent("dataProviders/other-provider").build()
+          )
+        }
+        assertDenied {
+          workerUploads.createRawImpressionUpload(
+            CreateRawImpressionUploadRequest.getDefaultInstance()
+          )
+        }
+        otherUploads.listRawImpressionUploads(
+          list.toBuilder().setParent("dataProviders/other-provider").build()
+        )
+        val version = ImpressionScrubPublication.ObjectVersion.newBuilder()
+        val replacement =
+          ImpressionScrubPublication.newBuilder()
+            .setOriginal(version.setUri("gs://source/raw.parquet").setGeneration(7))
+            .setStaged(version.setUri("gs://stage/verified.parquet").setGeneration(12))
+            .setRaw(ImpressionScrubPublication.Raw.getDefaultInstance())
+            .build()
+        val preparation =
+          worker.prepareImpressionScrubPublication(
+            prepareImpressionScrubPublicationRequest {
+              this.parent = parent
+              evictionOperationId = operation
+              publication = replacement
+            }
+          )
+        assertThat(prepared!!.operation.dataProviderResourceId).isEqualTo("fixture-provider")
+        assertThat(prepared!!.operation.operationId).isEqualTo(operation)
+        assertThat(preparation.publicationToken).isEqualTo(token)
+        val pending = worker.lookupPendingImpressionScrubPublication(lookup).publication
+        assertThat(pending.publicationToken).isEqualTo(token)
+        assertThat(pending.original).isEqualTo(replacement.original)
+        assertThat(pending.staged).isEqualTo(replacement.staged)
+        assertThat(pending.target).isEqualTo(Target.RAW_IMPRESSION_FILE)
+        val failed =
+          assertFailsWith<StatusException> {
+            worker.lookupPendingImpressionScrubPublication(
+              lookup.toBuilder().setEvictionOperationId(UUID.randomUUID().toString()).build()
+            )
+          }
+        assertThat(failed.status.code).isEqualTo(Status.Code.FAILED_PRECONDITION)
+        assertThat(failed.status.description).doesNotContain("Internal journal detail")
+        assertThat(failed.errorInfo?.reason).isEqualTo("FENCE_NOT_READY")
+        assertThat(failed.errorInfo?.metadataMap).isEmpty()
+        worker.finalizeImpressionScrubPublication(
+          finalizeImpressionScrubPublicationRequest {
+            this.parent = parent
+            evictionOperationId = operation
+            publicationToken = pending.publicationToken
+            publishedGeneration = 14
+            publishedSizeBytes = 67
+          }
+        )
+        assertThat(committed!!.publicationToken).isEqualTo(token)
+        assertThat(committed!!.publishedGeneration).isEqualTo(14L)
+        assertThat(worker.lookupPendingImpressionScrubPublication(lookup).hasPublication())
+          .isFalse()
+        val oldClient = InternalUploadsStub(workerChannel).withDeadlineAfter(10, TimeUnit.SECONDS)
+        assertThat(
+            assertFailsWith<StatusException> {
+                oldClient.listRawImpressionUploads(InternalListRequest.getDefaultInstance())
+              }
+              .status
+              .code
+          )
+          .isEqualTo(Status.Code.UNIMPLEMENTED)
+        val oldPublications =
+          InternalPublicationStub(workerChannel).withDeadlineAfter(10, TimeUnit.SECONDS)
+        assertThat(
+            assertFailsWith<StatusException> {
+                oldPublications.lookupPendingImpressionScrubPublication(
+                  InternalLookupRequest.getDefaultInstance()
+                )
+              }
+              .status
+              .code
+          )
+          .isEqualTo(Status.Code.UNIMPLEMENTED)
+        assertThat(listedProviders).containsExactly("fixture-provider", "other-provider")
+      } finally {
+        workerChannel.shutdownNow()
+        otherChannel.shutdownNow()
+        server.shutdownNow()
+        backendChannel.shutdownNow()
+        backend.shutdownNow()
+      }
+    }
+
+  private suspend fun assertDenied(call: suspend () -> Unit) {
+    assertThat(assertFailsWith<StatusException> { call() }.status.code)
+      .isEqualTo(Status.Code.PERMISSION_DENIED)
+  }
+
+  // Match the dedicated, self-signed TLS leaves used by the dev worker.
+  private fun clientCertificate(name: String, serial: Long): SigningKeyHandle {
+    val subject = X500Name("CN=$name")
+    val keyPair = KeyPairGenerator.getInstance("RSA").apply { initialize(2048) }.generateKeyPair()
+    val now = Instant.now()
+    val cert =
+      JcaX509v3CertificateBuilder(
+          subject,
+          BigInteger.valueOf(serial),
+          Date.from(now.minus(1, ChronoUnit.DAYS)),
+          Date.from(now.plus(1, ChronoUnit.DAYS)),
+          subject,
+          keyPair.public,
+        )
+        .addExtension(
+          Extension.subjectKeyIdentifier,
+          false,
+          JcaX509ExtensionUtils().createSubjectKeyIdentifier(keyPair.public),
+        )
+        .addExtension(Extension.basicConstraints, true, BasicConstraints(false))
+        .addExtension(Extension.keyUsage, true, KeyUsage(KeyUsage.digitalSignature))
+        .addExtension(
+          Extension.extendedKeyUsage,
+          false,
+          ExtendedKeyUsage(KeyPurposeId.id_kp_clientAuth),
+        )
+        .build(JcaContentSignerBuilder("SHA256withRSA").build(keyPair.private))
+    return SigningKeyHandle(JcaX509CertificateConverter().getCertificate(cert), keyPair.private)
+  }
+
+  private fun certificateFile(name: String) = File("src/main/k8s/testing/secretfiles", name)
+}

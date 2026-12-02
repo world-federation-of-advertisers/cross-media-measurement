@@ -1,0 +1,280 @@
+/*
+ * Copyright 2025 The Cross-Media Measurement Authors
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+package org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db
+
+import com.google.cloud.spanner.Key
+import com.google.cloud.spanner.Options
+import com.google.cloud.spanner.Struct
+import com.google.cloud.spanner.Value
+import java.nio.charset.StandardCharsets.UTF_8
+import java.security.MessageDigest
+import java.util.Base64
+import kotlinx.coroutines.flow.firstOrNull
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.toList
+import org.wfanet.measurement.gcloud.spanner.AsyncDatabaseClient
+import org.wfanet.measurement.gcloud.spanner.bufferInsertMutation
+import org.wfanet.measurement.gcloud.spanner.bufferUpdateMutation
+import org.wfanet.measurement.gcloud.spanner.statement
+import org.wfanet.measurement.internal.edpaggregator.VidLabelingEvictionFenceState
+
+/** A journal owned by EDPA metadata storage. Only call it from the trusted scrub service. */
+class ImpressionScrubPublicationJournal(private val database: AsyncDatabaseClient) {
+  enum class Failure {
+    FENCE_NOT_READY,
+    HEALING_PINS_PRESENT,
+    PUBLICATION_PENDING,
+    REGISTRATION_CHANGED,
+    PUBLICATION_NOT_PREPARED,
+    PUBLICATION_REPLAY_MISMATCH,
+    PUBLICATION_REPLAY_UNAVAILABLE,
+  }
+
+  class PublicationFailure(val reason: Failure) : IllegalStateException(reason.name)
+
+  data class ObjectVersion(val uri: String, val generation: Long) {
+    init {
+      require(uri.startsWith("gs://") && generation > 0)
+    }
+  }
+
+  sealed interface Target
+
+  data object Raw : Target
+
+  data class Publication(
+    val original: ObjectVersion,
+    val staged: ObjectVersion,
+    val target: Target,
+  ) {
+    init {
+      require(original.uri != staged.uri)
+    }
+
+    val token: String
+      get() =
+        Base64.getUrlEncoder()
+          .withoutPadding()
+          .encodeToString(
+            MessageDigest.getInstance("SHA-256")
+              .digest((original.generation.toString() + ":" + original.uri).toByteArray(UTF_8))
+          )
+  }
+
+  suspend fun prepare(provider: String, operation: String, publication: Publication): String =
+    database.readWriteTransaction(Options.tag("action=prepareImpressionScrubPublication")).run { txn
+      ->
+      txn.requireScrubFence(provider, operation)
+      val existing = txn.readRow(TABLE, Key.of(provider, operation, publication.token), COLUMNS)
+      if (existing != null) {
+        if (existing.asPublication() != publication) {
+          throw PublicationFailure(Failure.PUBLICATION_REPLAY_MISMATCH)
+        }
+        return@run publication.token
+      }
+      if (txn.hasPendingImpressionScrubPublication(provider, operation)) {
+        throw PublicationFailure(Failure.PUBLICATION_PENDING)
+      }
+      txn.requireNoHealingPins(provider)
+      txn.checkReferences(provider, publication)
+      txn.bufferInsertMutation(TABLE) {
+        set("DataProviderResourceId").to(provider)
+        set("OperationId").to(operation)
+        set("PublicationId").to(publication.token)
+        set("OriginalUri").to(publication.original.uri)
+        set("OriginalGeneration").to(publication.original.generation)
+        set("StagedUri").to(publication.staged.uri)
+        set("StagedGeneration").to(publication.staged.generation)
+      }
+      publication.token
+    }
+
+  /** Loads any uncommitted publication so a resumed worker can reconcile the exact staged bytes. */
+  suspend fun pending(provider: String, operation: String): List<Publication> =
+    database.readOnlyTransaction().use { txn ->
+      txn.requireScrubFence(provider, operation)
+      val pending =
+        txn
+          .executeQuery(
+            statement(
+              """
+          SELECT ${COLUMNS.joinToString(", ")} FROM $TABLE@{FORCE_INDEX=ImpressionScrubPublicationByOperationAndPublishedGeneration}
+          WHERE DataProviderResourceId = @provider AND OperationId = @operation
+            AND PublishedGeneration IS NULL LIMIT 2
+          """
+                .trimIndent()
+            ) {
+              bind("provider").to(provider)
+              bind("operation").to(operation)
+            }
+          )
+          .map { it.asPublication() }
+          .toList()
+      check(pending.size <= 1) { "Multiple publications are pending under one fence" }
+      if (pending.isEmpty()) txn.requireNoHealingPins(provider)
+      pending
+    }
+
+  /** Advances the registrations and marks the journal entry committed in the same transaction. */
+  suspend fun commit(
+    provider: String,
+    operation: String,
+    publicationToken: String,
+    publishedGeneration: Long,
+    publishedSize: Long?,
+  ) {
+    require(PUBLICATION_TOKEN.matches(publicationToken))
+    require(publishedGeneration > 0 && (publishedSize == null || publishedSize > 0))
+    database.readWriteTransaction(Options.tag("action=commitImpressionScrubPublication")).run { txn
+      ->
+      txn.requireScrubFence(provider, operation)
+      val row =
+        txn.readRow(TABLE, Key.of(provider, operation, publicationToken), COLUMNS)
+          ?: throw PublicationFailure(Failure.PUBLICATION_NOT_PREPARED)
+      val publication = row.asPublication()
+      require(publishedGeneration != publication.original.generation)
+      val sizeRequired = true
+      require((publishedSize != null) == sizeRequired)
+      if (!row.isNull("PublishedGeneration")) {
+        if (row.getLong("PublishedGeneration") != publishedGeneration) {
+          throw PublicationFailure(Failure.PUBLICATION_REPLAY_MISMATCH)
+        }
+        val committedSize =
+          if (row.isNull("PublishedSizeBytes")) null else row.getLong("PublishedSizeBytes")
+        if (sizeRequired && committedSize == null) {
+          throw PublicationFailure(Failure.PUBLICATION_REPLAY_UNAVAILABLE)
+        }
+        if (committedSize != publishedSize) {
+          throw PublicationFailure(Failure.PUBLICATION_REPLAY_MISMATCH)
+        }
+        return@run
+      }
+      val references = txn.checkReferences(provider, publication)
+      for (reference in references) {
+        when (publication.target) {
+          Raw ->
+            txn.bufferUpdateMutation("RawImpressionUploadFile") {
+              set("DataProviderResourceId").to(provider)
+              set("RawImpressionUploadId").to(reference.getLong("RawImpressionUploadId"))
+              set("FileId").to(reference.getLong("FileId"))
+              set("BlobGeneration").to(publishedGeneration)
+              set("SizeBytes").to(checkNotNull(publishedSize))
+              set("UpdateTime").to(Value.COMMIT_TIMESTAMP)
+            }
+        }
+      }
+      txn.bufferUpdateMutation(TABLE) {
+        set("DataProviderResourceId").to(provider)
+        set("OperationId").to(operation)
+        set("PublicationId").to(publicationToken)
+        set("PublishedGeneration").to(publishedGeneration)
+        set("PublishedSizeBytes").to(publishedSize)
+        set("CommitTime").to(Value.COMMIT_TIMESTAMP)
+      }
+    }
+  }
+
+  private suspend fun AsyncDatabaseClient.ReadContext.requireScrubFence(
+    provider: String,
+    operation: String,
+  ) {
+    val fence = getVidLabelingEvictionFence(provider)
+    if (
+      fence?.evictionOperationId != operation ||
+        fence?.state != VidLabelingEvictionFenceState.VID_LABELING_EVICTION_FENCE_STATE_EVICTING
+    ) {
+      throw PublicationFailure(Failure.FENCE_NOT_READY)
+    }
+  }
+
+  private suspend fun AsyncDatabaseClient.ReadContext.requireNoHealingPins(provider: String) {
+    if (hasPendingVidLabelingCorrection(provider) || hasVidLabelingHealingDispatchGate(provider)) {
+      throw PublicationFailure(Failure.HEALING_PINS_PRESENT)
+    }
+  }
+
+  private suspend fun AsyncDatabaseClient.ReadContext.checkReferences(
+    provider: String,
+    publication: Publication,
+  ): List<Struct> {
+    val original = publication.original
+    return when (publication.target) {
+      Raw -> {
+        val sql =
+          """
+          SELECT RawImpressionUploadId, FileId
+          FROM RawImpressionUploadFile
+          WHERE DataProviderResourceId = @provider AND BlobUri = @uri
+            AND BlobGeneration = @generation AND DeleteTime IS NULL
+          """
+            .trimIndent()
+        executeQuery(
+            statement(sql) {
+              bind("provider").to(provider)
+              bind("uri").to(original.uri)
+              bind("generation").to(original.generation)
+            }
+          )
+          .toList()
+          .also { if (it.isEmpty()) throw PublicationFailure(Failure.REGISTRATION_CHANGED) }
+      }
+    }
+  }
+
+  private fun Struct.asPublication(): Publication {
+    return Publication(
+      ObjectVersion(getString("OriginalUri"), getLong("OriginalGeneration")),
+      ObjectVersion(getString("StagedUri"), getLong("StagedGeneration")),
+      Raw,
+    )
+  }
+
+  companion object {
+    private val PUBLICATION_TOKEN = Regex("[A-Za-z0-9_-]{43}")
+    private val COLUMNS =
+      listOf(
+        "OriginalUri",
+        "OriginalGeneration",
+        "StagedUri",
+        "StagedGeneration",
+        "PublishedGeneration",
+        "PublishedSizeBytes",
+      )
+  }
+}
+
+private const val TABLE = "ImpressionScrubPublication"
+
+/** Used while releasing the shared DataProvider fence to prevent orphaned publications. */
+suspend fun AsyncDatabaseClient.ReadContext.hasPendingImpressionScrubPublication(
+  provider: String,
+  operation: String,
+): Boolean =
+  executeQuery(
+      statement(
+        """
+      SELECT PublicationId FROM $TABLE@{FORCE_INDEX=ImpressionScrubPublicationByOperationAndPublishedGeneration}
+      WHERE DataProviderResourceId = @provider AND OperationId = @operation
+        AND PublishedGeneration IS NULL LIMIT 1
+      """
+          .trimIndent()
+      ) {
+        bind("provider").to(provider)
+        bind("operation").to(operation)
+      }
+    )
+    .firstOrNull() != null
