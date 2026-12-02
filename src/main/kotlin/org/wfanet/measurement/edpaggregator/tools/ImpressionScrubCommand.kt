@@ -23,15 +23,16 @@ import com.google.cloud.storage.StorageOptions
 import io.grpc.ManagedChannel
 import io.grpc.Status
 import io.grpc.StatusException
+import java.io.PrintWriter
 import java.nio.file.Files
 import java.nio.file.Path
 import java.util.UUID
 import java.util.concurrent.TimeUnit
+import kotlin.system.exitProcess
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import org.wfanet.measurement.api.v2alpha.DataProviderKey
-import org.wfanet.measurement.common.commandLineMain
 import org.wfanet.measurement.common.crypto.SigningCerts
 import org.wfanet.measurement.common.grpc.TlsFlags
 import org.wfanet.measurement.common.grpc.buildMutualTlsChannel
@@ -50,6 +51,7 @@ import org.wfanet.measurement.securecomputation.controlplane.v1alpha.WorkItemsGr
 import org.wfanet.measurement.securecomputation.controlplane.v1alpha.ensureWorkItemRequest
 import org.wfanet.measurement.securecomputation.controlplane.v1alpha.getWorkItemRequest
 import org.wfanet.measurement.storage.SelectedStorageClient
+import picocli.CommandLine
 import picocli.CommandLine.ArgGroup
 import picocli.CommandLine.Command
 import picocli.CommandLine.ITypeConverter
@@ -317,4 +319,23 @@ internal fun stageImpressionScrubFile(
   }
 }
 
-fun main(args: Array<String>) = commandLineMain(ImpressionScrubCommand(), args)
+fun main(args: Array<String>) {
+  val status = main(args, ImpressionScrubCommand())
+  if (status != 0) {
+    exitProcess(status)
+  }
+}
+
+/** Runs the installed command with optional output sinks and injectable service dependencies. */
+internal fun main(
+  args: Array<String>,
+  command: ImpressionScrubCommand,
+  out: PrintWriter? = null,
+  err: PrintWriter? = null,
+): Int =
+  CommandLine(command)
+    .apply {
+      if (out != null) this.out = out
+      if (err != null) this.err = err
+    }
+    .execute(*args)
