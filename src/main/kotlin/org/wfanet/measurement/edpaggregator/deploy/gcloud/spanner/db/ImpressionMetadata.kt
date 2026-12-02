@@ -448,8 +448,9 @@ fun AsyncDatabaseClient.ReadContext.readImpressionMetadata(
         "@{FORCE_INDEX=${ImpressionMetadataEntity.LIST_FILTER_INDEX}}"
       else -> ""
     }
-  // Preserve the narrower metadata indexes for upload, prefix, and reference-ID lookups.
-  val filterFromEntityKeys = entityKeyFilter.isNotEmpty() && tableIndexDirective.isEmpty()
+  // Preserve selective metadata lookups for upload, prefix, reference IDs, and exact blob URIs.
+  val filterFromEntityKeys =
+    entityKeyFilter.isNotEmpty() && tableIndexDirective.isEmpty() && filter.blobUrisList.isEmpty()
 
   val sql = buildString {
     appendLine(
