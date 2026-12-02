@@ -55,13 +55,6 @@ interface ImpressionScrubFiles {
     scope: ImpressionScrubScope.ReferenceBuckets,
     buckets: Set<String>,
   ): ScrubObjectVersion?
-
-  /** Returns a verified encrypted replacement, or null when no records matched. */
-  suspend fun stageLabeled(
-    original: ScrubObjectVersion,
-    scope: ImpressionScrubScope.Vids,
-    vids: Set<Long>,
-  ): ScrubObjectVersion?
 }
 
 /** Runs a scoped, leased impression scrub from a staged ID file. */
@@ -84,20 +77,13 @@ class ImpressionScrubApp(
   override suspend fun runWork(message: Any) {
     val request = ImpressionScrubWorkItems.parse(message)
     val idFile = files.readIdFile(request)
-    when (val scope = request.scope) {
-      is ImpressionScrubScope.ReferenceBuckets -> {
-        val buckets = ImpressionScrubIdList.read(idFile, "reference_bucket")
-        execute(request) { session ->
-          require(scope.column !in session.eventIdColumns) {
-            "Cannot scrub a column mapped to event_id.id"
-          }
-          session.scrubFiles { files.stageParquet(it, scope, buckets) }
-        }
+    val scope = request.scope
+    val buckets = ImpressionScrubIdList.read(idFile, "reference_bucket")
+    execute(request) { session ->
+      require(scope.column !in session.eventIdColumns) {
+        "Cannot scrub a column mapped to event_id.id"
       }
-      is ImpressionScrubScope.Vids -> {
-        val vids = ImpressionScrubIdList.vids(ImpressionScrubIdList.read(idFile, "vid"))
-        execute(request) { session -> session.scrubFiles { files.stageLabeled(it, scope, vids) } }
-      }
+      session.scrubFiles { files.stageParquet(it, scope, buckets) }
     }
   }
 
