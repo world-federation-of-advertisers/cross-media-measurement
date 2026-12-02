@@ -20,7 +20,6 @@ import com.google.common.truth.Truth.assertThat
 import com.google.common.truth.Truth.assertWithMessage
 import com.google.common.truth.extensions.proto.ProtoTruth
 import com.google.common.truth.extensions.proto.ProtoTruth.assertThat
-import com.google.protobuf.kotlin.toByteStringUtf8
 import com.google.rpc.errorInfo
 import com.google.type.DayOfWeek
 import com.google.type.copy
@@ -50,8 +49,10 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.junit.runners.JUnit4
+import org.wfanet.measurement.api.v2alpha.MeasurementKt
 import org.wfanet.measurement.api.v2alpha.event_templates.testing.Person
 import org.wfanet.measurement.api.v2alpha.event_templates.testing.TestEvent
+import org.wfanet.measurement.api.v2alpha.query
 import org.wfanet.measurement.common.IdGenerator
 import org.wfanet.measurement.common.grpc.ProtobufServiceConfig
 import org.wfanet.measurement.common.grpc.errorInfo
@@ -1794,7 +1795,8 @@ abstract class ReportResultsServiceTest {
         }
         if (multimeasurement) {
           reportComputations += reportComputation {
-            this.multimeasurement = "multimeasurement-1".toByteStringUtf8()
+            this.multimeasurement =
+              MeasurementKt.multimeasurement { queries += query { id = "query-1" } }.toByteString()
             mappings += resultGroupQueryMapping {
               queryId = "query-1"
               externalImpressionQualificationFilterId =

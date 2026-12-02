@@ -18,6 +18,7 @@ package org.wfanet.measurement.reporting.deploy.v2.gcloud.spanner
 
 import com.google.cloud.spanner.ErrorCode
 import com.google.cloud.spanner.SpannerException
+import com.google.protobuf.InvalidProtocolBufferException
 import com.google.protobuf.Timestamp
 import io.grpc.Status
 import io.opentelemetry.api.metrics.LongCounter
@@ -29,6 +30,7 @@ import kotlin.coroutines.EmptyCoroutineContext
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.toList
+import org.wfanet.measurement.api.v2alpha.Measurement
 import org.wfanet.measurement.common.IdGenerator
 import org.wfanet.measurement.common.Instrumentation
 import org.wfanet.measurement.common.db.r2dbc.DatabaseClient
@@ -656,6 +658,10 @@ class SpannerBasicReportsService(
               externalBasicReportId = request.externalBasicReportId,
             )
             .also { result ->
+              // A retry whose earlier attempt committed finds the transition already made.
+              if (result.basicReport.state == BasicReport.State.MEASUREMENTS_CREATED) {
+                return@also
+              }
               checkBasicReportState(result, BasicReport.State.CREATED_MULTIMEASUREMENT)
               val reportComputations: List<ReportComputation> =
                 txn.readReportComputations(result).map { it.reportComputation }.toList()
@@ -732,6 +738,14 @@ class SpannerBasicReportsService(
       if (reportComputation.multimeasurement.isEmpty) {
         throw InvalidFieldValueException("$fieldPath.multimeasurement") { "$it is not set" }
       }
+      val multimeasurement: Measurement.Multimeasurement =
+        try {
+          Measurement.Multimeasurement.parseFrom(reportComputation.multimeasurement)
+        } catch (e: InvalidProtocolBufferException) {
+          throw InvalidFieldValueException("$fieldPath.multimeasurement", e) {
+            "$it is not a valid Multimeasurement"
+          }
+        }
       if (reportComputation.mappingsList.isEmpty()) {
         throw InvalidFieldValueException("$fieldPath.mappings") { "$it is empty" }
       }
@@ -744,6 +758,38 @@ class SpannerBasicReportsService(
           throw InvalidFieldValueException("$mappingPath.slot") { "$it is not set" }
         }
       }
+      validateMappedQueries(fieldPath, reportComputation, multimeasurement)
+    }
+  }
+
+  /**
+   * Validates that the mappings of [reportComputation] cover exactly the queries of
+   * [multimeasurement], with no mapping repeated.
+   *
+   * @throws InvalidFieldValueException
+   */
+  private fun validateMappedQueries(
+    fieldPath: String,
+    reportComputation: ReportComputation,
+    multimeasurement: Measurement.Multimeasurement,
+  ) {
+    val queryIds: Set<String> = multimeasurement.queriesList.map { it.id }.toSet()
+    val mappedQueryIds: Set<String> = reportComputation.mappingsList.map { it.queryId }.toSet()
+    for ((mappingIndex, mapping) in reportComputation.mappingsList.withIndex()) {
+      if (mapping.queryId !in queryIds) {
+        throw InvalidFieldValueException("$fieldPath.mappings[$mappingIndex].query_id") {
+          "$it is not a query of the multimeasurement"
+        }
+      }
+    }
+    val unmappedQueryIds: Set<String> = queryIds - mappedQueryIds
+    if (unmappedQueryIds.isNotEmpty()) {
+      throw InvalidFieldValueException("$fieldPath.mappings") {
+        "$it has no mapping for queries $unmappedQueryIds"
+      }
+    }
+    if (reportComputation.mappingsList.toSet().size != reportComputation.mappingsCount) {
+      throw InvalidFieldValueException("$fieldPath.mappings") { "$it repeats a mapping" }
     }
   }
 
