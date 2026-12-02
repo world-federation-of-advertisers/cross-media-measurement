@@ -133,7 +133,9 @@ kt_jvm_library(
         ":gcs_impression_scrub_catalog",
         ":gcs_impression_scrub_files",
         ":grpc_impression_scrub_publication_store",
+        ":impression_deletion_inventory",
         ":impression_scrub_app",
+        ":impression_scrub_batch_planner",
         "//src/main/kotlin/org/wfanet/measurement/edpaggregator/service:resource_key",
         "//src/main/proto/wfa/measurement/edpaggregator/v1alpha:blob_details_kt_jvm_proto",
         "//src/main/proto/wfa/measurement/edpaggregator/v1alpha:encrypted_dek_kt_jvm_proto",
@@ -240,5 +242,14 @@ kt_jvm_library(
         "@wfa_common_jvm//imports/java/com/google/protobuf",
         "@wfa_common_jvm//imports/java/io/grpc:api",
         "@wfa_common_jvm//src/main/kotlin/org/wfanet/measurement/queue:queue_subscriber",
+    ],
+)
+
+kt_jvm_library(
+    name = "impression_deletion_inventory",
+    srcs = ["ImpressionDeletionInventory.kt"],
+    deps = [
+        ":impression_scrub_batch_planner",
+        "@wfa_common_jvm//imports/kotlin/kotlinx/coroutines:core",
     ],
 )

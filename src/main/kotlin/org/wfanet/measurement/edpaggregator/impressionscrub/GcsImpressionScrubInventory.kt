@@ -18,17 +18,25 @@ import com.google.cloud.storage.BlobId
 import com.google.cloud.storage.Storage
 import com.google.cloud.storage.StorageException
 import java.time.Duration
+import java.time.LocalDate
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.withContext
 import org.wfanet.measurement.edpaggregator.impressionscrub.GcsImpressionScrubFiles.ObjectPrefix
 import org.wfanet.measurement.edpaggregator.impressionscrub.GrpcImpressionScrubPublicationStore.PlannedFile
 import org.wfanet.measurement.edpaggregator.impressionscrub.GrpcImpressionScrubPublicationStore.Target
+import org.wfanet.measurement.edpaggregator.impressionscrub.ImpressionDeletionInventory.ListedGeneration
+import org.wfanet.measurement.edpaggregator.impressionscrub.ImpressionDeletionInventory.Registration
+import org.wfanet.measurement.edpaggregator.impressionscrub.ImpressionDeletionInventory.View
 import org.wfanet.measurement.edpaggregator.impressionscrub.ImpressionScrubPublicationStore.RankArchiveFamily
 import org.wfanet.measurement.edpaggregator.impressionscrub.ImpressionScrubPublicationStore.RetiredOnlyFile
 import org.wfanet.measurement.edpaggregator.service.RankIndexBlobKey
+import org.wfanet.measurement.edpaggregator.v1alpha.ListRawImpressionUploadFilesRequestKt
 import org.wfanet.measurement.edpaggregator.v1alpha.RankIndexBlob
 import org.wfanet.measurement.edpaggregator.v1alpha.RankIndexBlobServiceGrpcKt.RankIndexBlobServiceCoroutineStub
 import org.wfanet.measurement.edpaggregator.v1alpha.RawImpressionUploadFileServiceGrpcKt.RawImpressionUploadFileServiceCoroutineStub
@@ -64,6 +72,82 @@ class GcsImpressionScrubInventory(
     staging.contains(id(staged.uri)) &&
       ((source.contains(id(original.uri)) && isDataFile(id(original.uri).name)) ||
         (rankPrefix?.contains(id(original.uri)) == true))
+
+  /** Streams generation families in object order for the deletion batch planner. */
+  fun streamRawFileFamilies(): Flow<ImpressionScrubFileFamily> =
+    ImpressionDeletionInventory(
+        objects = ImpressionDeletionInventory.Objects(::listRaw),
+        registrations =
+          object : ImpressionDeletionInventory.Registrations {
+            override fun list(uris: List<String>): Flow<Registration> = rawRegistrations(uris)
+          },
+      )
+      .list()
+      .flowOn(Dispatchers.IO)
+
+  private fun listRaw(view: View): Iterator<ListedGeneration> {
+    val prefix = Storage.BlobListOption.prefix(source.key + "/")
+    val page =
+      try {
+        when (view) {
+          View.LIVE -> storage.list(source.bucket, prefix)
+          View.VERSIONED ->
+            storage.list(source.bucket, prefix, Storage.BlobListOption.versions(true))
+          View.SOFT_DELETED ->
+            storage.list(source.bucket, prefix, Storage.BlobListOption.softDeleted(true))
+        }
+      } catch (e: StorageException) {
+        if (
+          view != View.SOFT_DELETED ||
+            e.code != 400 ||
+            source.bucket !in verifiedNoSoftDeletedCopies ||
+            storage.get(source.bucket)?.softDeletePolicy?.retentionDuration != Duration.ZERO
+        ) {
+          throw e
+        }
+        return emptyList<ListedGeneration>().iterator()
+      }
+    return page
+      .iterateAll()
+      .asSequence()
+      .filter { isDataFile(it.name) }
+      .map { ListedGeneration("gs://" + it.bucket + "/" + it.name, it.generation, it.size) }
+      .iterator()
+  }
+
+  private fun rawRegistrations(uris: List<String>): Flow<Registration> = flow {
+    var token = ""
+    do {
+      val page =
+        files
+          .withDeadlineAfter(30, TimeUnit.SECONDS)
+          .listRawImpressionUploadFiles(
+            listRawImpressionUploadFilesRequest {
+              parent = "$provider/rawImpressionUploads/-"
+              pageSize = 1000
+              pageToken = token
+              if (uris.isNotEmpty()) {
+                filter = ListRawImpressionUploadFilesRequestKt.filter { blobUriIn += uris }
+              }
+            }
+          )
+      for (file in page.rawImpressionUploadFilesList) {
+        check(source.contains(id(file.blobUri)) && isDataFile(id(file.blobUri).name)) {
+          "A raw registration is outside the configured impression namespace"
+        }
+        val date = file.eventDate
+        check(date.year > 0) { "A registered impression needs an event date" }
+        emit(
+          Registration(
+            file.blobUri,
+            file.blobGeneration,
+            LocalDate.of(date.year, date.month, date.day),
+          )
+        )
+      }
+      token = page.nextPageToken
+    } while (token.isNotEmpty())
+  }
 
   override suspend fun plannedFiles(): List<PlannedFile> {
     val registrations = rawRegistrations()
