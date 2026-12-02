@@ -32,7 +32,7 @@ class ImpressionDeletionBatchStager(
   private val files: ImpressionScrubFiles,
   private val config: ImpressionDeletionBatchConfiguration,
   private val maxFilesInParallel: Int,
-  private val contextFor: (ImpressionDeletion) -> Context,
+  private val contextFor: (ImpressionDeletion, ImpressionScrubRequest) -> Context,
   private val publisher: Publisher,
 ) : ImpressionDeletionCoordinator.Batches {
   data class Context(
@@ -41,6 +41,7 @@ class ImpressionDeletionBatchStager(
     val eligibleColumns: Set<String>,
     val protectedEventIdColumns: Set<String>,
     val canPreserveArchives: Boolean,
+    val cleanupStaging: suspend () -> Unit,
   )
 
   fun interface Publisher {
@@ -60,7 +61,7 @@ class ImpressionDeletionBatchStager(
 
   override suspend fun plan(deletion: ImpressionDeletion, attemptNumber: Int): Plan {
     val request = deletion.toRequest()
-    val context = contextFor(deletion)
+    val context = contextFor(deletion, request)
     context.manifests.getPlan()?.let {
       return it.dispatch
     }
@@ -85,7 +86,7 @@ class ImpressionDeletionBatchStager(
   }
 
   override suspend fun getPlan(deletion: ImpressionDeletion): Plan =
-    contextFor(deletion).requirePlan().dispatch
+    contextFor(deletion, deletion.toRequest()).requirePlan().dispatch
 
   @OptIn(ExperimentalCoroutinesApi::class)
   override suspend fun stage(
@@ -95,7 +96,7 @@ class ImpressionDeletionBatchStager(
     attemptNumber: Int,
   ): Boolean {
     val request = deletion.toRequest()
-    val context = contextFor(deletion)
+    val context = contextFor(deletion, request)
     val manifests = context.manifests
     val sealed = context.requirePlan(plan)
     val batch = manifests.loadBatch(sealed, index)
@@ -123,7 +124,7 @@ class ImpressionDeletionBatchStager(
   }
 
   override suspend fun allStaged(deletion: ImpressionDeletion, plan: Plan): Boolean {
-    val context = contextFor(deletion)
+    val context = contextFor(deletion, deletion.toRequest())
     return context.manifests.allStaged(context.requirePlan(plan))
   }
 
@@ -133,7 +134,7 @@ class ImpressionDeletionBatchStager(
     attemptNumber: Int,
     beginApplying: suspend () -> Unit,
   ) {
-    val context = contextFor(deletion)
+    val context = contextFor(deletion, deletion.toRequest())
     publisher.apply(
       deletion.toRequest(),
       context.requirePlan(plan),

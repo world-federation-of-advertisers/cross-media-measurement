@@ -55,6 +55,7 @@ data class ImpressionScrubFileFamily(
   val eventDate: LocalDate?,
   val live: Generation?,
   val archived: List<Generation>,
+  val pinnedArchivedGenerations: Set<Long> = emptySet(),
 ) {
   data class Generation(val number: Long, val sizeBytes: Long, val isSoftDeleted: Boolean = false) {
     init {

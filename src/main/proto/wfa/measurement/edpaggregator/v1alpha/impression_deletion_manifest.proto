@@ -41,6 +41,7 @@ message ImpressionDeletionBatchManifest {
     Generation live = 2;
     repeated Generation archived = 3;
     optional int64 event_epoch_day = 4;
+    repeated int64 pinned_archived_generations = 5;
   }
 
   int32 index = 1;
