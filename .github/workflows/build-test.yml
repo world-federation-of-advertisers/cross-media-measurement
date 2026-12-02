@@ -12,15 +12,19 @@ jobs:
       matrix:
         include:
           - scope: API
-            ref: d0889f4a6b1c4f4fc692b090b8cd7702217fe64b
+            ref: 4c34a1671da31d8dc8a1a8ccaa3d740a4f3d2e9d
           - scope: worker
-            ref: 00086990b4ca93f61862b5cf51fd056878fa2ee0
+            ref: babfdec423a0410c7c104edba54400d3dacee5f4
           - scope: stack
-            ref: acbba8e379df7a1726bcc1f506a3b0b0e5fb5aa5
+            ref: 7f6aa7360db71d0850419608a14e804a8dd37926
           - scope: cloud-contract
-            ref: 9b0b18b3d6c22c5c759bab45cbb9019ffbaba006
+            ref: fd3e2c946ca1989204079f3b3ad3a1e1fa0aae38
           - scope: cloud-fixture
-            ref: 373e2719d2c05bf7030b74fad588b0355a70381e
+            ref: 4d5d726bacdfed52da14f237e8d24f2ea45bafbf
+          - scope: cli
+            ref: 62c3ca67c3ddfbe80c1107d0bbdd746c36cd1235
+          - scope: rank-recovery
+            ref: 2dafce404b6dd143af4e5a9560be2bab2a944bdc
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
         with:
@@ -55,6 +59,13 @@ jobs:
             "$test_root/tools:ImpressionScrubCommandTest"
           )
           case "$TEST_SCOPE" in
+            cli)
+              targets=("$test_root/tools:ImpressionScrubCommandTest")
+              ;;
+            rank-recovery)
+              targets=("$test_root/deploy/gcloud/spanner:SpannerRawImpressionUploadModelLineServiceTest"
+                "$test_root/vidlabeling:HistoricalAvailabilitySnapshotsTest")
+              ;;
             API)
               targets=("${api_tests[@]}")
               ;;

@@ -135,16 +135,26 @@ class GcsImpressionScrubCatalogTest {
           ScrubObjectVersion("gs://test/raw/second", 10L),
           "gs://test/raw/retired",
         )
-      store.archiveFamilies = listOf(RankArchiveFamily(originalUri, null, dek, modelLine))
+      val retiredUri = "gs://test/rank/archived-only"
+      val expiredUri = "gs://test/rank/no-retained-versions"
+      val retiredLine = "modelProviders/models/modelSuites/suite/modelLines/archived"
+      val expiredLine = "modelProviders/models/modelSuites/suite/modelLines/expired"
+      store.archiveFamilies =
+        listOf(
+          RankArchiveFamily(originalUri, null, dek, modelLine),
+          RankArchiveFamily(retiredUri, null, dek, retiredLine),
+          RankArchiveFamily(expiredUri, null, dek, expiredLine),
+        )
       val versions: GcsImpressionScrubVersions = mock()
       val archives = flowOf(archiveVersion.uri)
       whenever(versions.archiveUris("$providerArchivePrefix/ranks")).thenReturn(archives)
       whenever(versions.currentArchive(archiveVersion.uri)).thenReturn(archive)
       whenever(versions.purgeRetired(archiveVersion, emptySet())).thenReturn(0L)
-      whenever(
-          versions.transformRetired(eq(originalUri), isNull(), eq(emptySet()), eq(true), any())
-        )
-        .thenReturn(0L)
+      whenever(versions.hasRetiredRankVersions(retiredUri, null)).thenReturn(true)
+      for (uri in listOf(originalUri, retiredUri, expiredUri)) {
+        whenever(versions.transformRetired(eq(uri), isNull(), eq(emptySet()), eq(true), any()))
+          .thenReturn(0L)
+      }
       val catalog =
         GcsImpressionScrubCatalog(
           store,
@@ -154,6 +164,9 @@ class GcsImpressionScrubCatalogTest {
         )
       var staged = 0
       catalog.withScope(request, ImpressionScrubAttempt(request, 1)) { session ->
+        assertThat(session.archivedRankModelLines(emptySet()))
+          .containsExactly(modelLine, retiredLine)
+        assertThat(session.archivedRankModelLines(setOf(retiredLine))).containsExactly(modelLine)
         assertThat(
             session.clearArchivedRankMaps { map, destination ->
               assertThat(map.modelLine).isEqualTo(modelLine)
