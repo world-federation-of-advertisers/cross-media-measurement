@@ -34,14 +34,10 @@ setup and retain the last RPC failure and pipeline state. Each RPC has a
 The worker needs the private Metadata Storage publication API and the scrub queue from the
 [EDPA deployment guide](../../../../../../../../docs/edpaggregator/deployment-guide.md).
 
-Run `ImpressionScrubCloudTest` only against an isolated test deployment with
-the attested impression scrub worker and queue enabled. The test deletes
-archived impression objects, so use a freshly seeded synthetic DataProvider
-whose entire impression scope is disposable. The test requires all its buckets
-to have the label `edpa-scrub-fixture=true`. Create the impression buckets
-with versioning enabled and a soft delete retention duration of zero. Do not
-reuse buckets where soft delete was formerly enabled: disabling it does not
-erase copies already retained.
+The acceptance test is limited to the provisioned synthetic dev deployment.
+Wait for the dev worker, queue, and fixture bucket to be deployed before running
+the test. The test may delete all archives under the fixture's EDP.
+Use the provisioned test launcher once it is available.
 
 Seed and register two encrypted raw Parquet files for different dates, each
 with separate matching reference buckets for the plaintext and encrypted requests
@@ -59,27 +55,27 @@ file, and give the test process Application Default Credentials for the
 isolated fixture's buckets and synthetic KMS key:
 
 ```properties
-data-provider=dataProviders/SYNTHETIC_EDP
+data-provider=dataProviders/edpa-scrub-cloud-fixture
 model-line=modelProviders/MP/modelSuites/MS/modelLines/ML
-staging-prefix=gs://FIXTURE_STAGING_BUCKET/scrub-requests
-raw-impressions-first=gs://FIXTURE_BUCKET/raw/date-one/file.parquet
-raw-impressions-second=gs://FIXTURE_BUCKET/raw/date-two/file.parquet
-raw-registration-first=dataProviders/SYNTHETIC_EDP/rawImpressionUploads/UPLOAD_ONE/files/FILE_ONE
-raw-registration-second=dataProviders/SYNTHETIC_EDP/rawImpressionUploads/UPLOAD_TWO/files/FILE_TWO
-impression-metadata-first=dataProviders/SYNTHETIC_EDP/impressionMetadata/METADATA_ONE
-impression-metadata-second=dataProviders/SYNTHETIC_EDP/impressionMetadata/METADATA_TWO
-labeled-sidecar-first=gs://FIXTURE_BUCKET/labeled/model-line/ML/2026-01-01/1111111111111111111111111111111111111111111111111111111111111111.metadata.binpb
-labeled-sidecar-second=gs://FIXTURE_BUCKET/labeled/model-line/ML/2026-01-02/2222222222222222222222222222222222222222222222222222222222222222.metadata.binpb
-other-model-impressions=gs://FIXTURE_BUCKET/labeled/model-line/OTHER_ML/2026-01-01/3333333333333333333333333333333333333333333333333333333333333333
-vid-rank-object=gs://FIXTURE_BUCKET/ranks/rank-index
+staging-prefix=gs://halo-cmm-dev-edpa-scrub-fixture/requests
+raw-impressions-first=gs://halo-cmm-dev-edpa-scrub-fixture/raw/2026-01-01/file.parquet
+raw-impressions-second=gs://halo-cmm-dev-edpa-scrub-fixture/raw/2026-01-02/file.parquet
+raw-registration-first=dataProviders/edpa-scrub-cloud-fixture/rawImpressionUploads/UPLOAD_ONE/files/FILE_ONE
+raw-registration-second=dataProviders/edpa-scrub-cloud-fixture/rawImpressionUploads/UPLOAD_TWO/files/FILE_TWO
+impression-metadata-first=dataProviders/edpa-scrub-cloud-fixture/impressionMetadata/METADATA_ONE
+impression-metadata-second=dataProviders/edpa-scrub-cloud-fixture/impressionMetadata/METADATA_TWO
+labeled-sidecar-first=gs://halo-cmm-dev-edpa-scrub-fixture/labeled/model-line/ML/2026-01-01/1111111111111111111111111111111111111111111111111111111111111111.metadata.binpb
+labeled-sidecar-second=gs://halo-cmm-dev-edpa-scrub-fixture/labeled/model-line/ML/2026-01-02/2222222222222222222222222222222222222222222222222222222222222222.metadata.binpb
+other-model-impressions=gs://halo-cmm-dev-edpa-scrub-fixture/labeled/model-line/OTHER_ML/2026-01-01/3333333333333333333333333333333333333333333333333333333333333333
+vid-rank-object=gs://halo-cmm-dev-edpa-scrub-fixture/ranks/rank-index
 reference-bucket-column=reference_bucket
 reference-bucket=42
 encrypted-reference-bucket=43
 event-id-column=event_id
 vid=19
-input-kms-key=gcp-kms://projects/PROJECT/locations/LOCATION/keyRings/RING/cryptoKeys/KEY
-secure-computation-target=SECURE_COMPUTATION_TEST_API_TARGET
-metadata-target=EDPA_METADATA_TEST_API_TARGET
+input-kms-key=gcp-kms://projects/halo-cmm-dev/locations/global/keyRings/edpa-scrub-fixture/cryptoKeys/impressions
+secure-computation-target=v1alpha.secure-computation.dev.halo-cmm.org:8443
+metadata-target=system.edp-aggregator.dev.halo-cmm.org:8443
 cert-file=/path/to/client.pem
 key-file=/path/to/client.key
 cert-collection-file=/path/to/roots.pem

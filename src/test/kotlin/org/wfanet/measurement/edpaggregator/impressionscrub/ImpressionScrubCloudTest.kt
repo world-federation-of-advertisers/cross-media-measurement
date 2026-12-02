@@ -80,15 +80,35 @@ class ImpressionScrubCloudTest {
         checkNotNull(fixture.getProperty(key)) {
           "Missing impression scrub fixture setting: " + key
         }
+      // Only the dev deployment provisioned by the next PR is disposable.
+      val fixtureBucket = "halo-cmm-dev-edpa-scrub-fixture"
+      val target = mapOf(
+        "data-provider" to "dataProviders/edpa-scrub-cloud-fixture",
+        "secure-computation-target" to "v1alpha.secure-computation.dev.halo-cmm.org:8443",
+        "metadata-target" to "system.edp-aggregator.dev.halo-cmm.org:8443",
+        "staging-prefix" to "gs://$fixtureBucket/requests",
+        "input-kms-key" to
+          "gcp-kms://projects/halo-cmm-dev/locations/global/keyRings/edpa-scrub-fixture/cryptoKeys/impressions",
+      )
+      for ((property, expected) in target) {
+        require(setting(property) == expected) { "Cloud test fixture has an unexpected $property" }
+      }
+      require(!fixture.containsKey("cert-host") && !fixture.containsKey("metadata-cert-host")) {
+        "Cloud test fixture cannot override server names"
+      }
       val storage = StorageOptions.getDefaultInstance().service
       val stagingPrefix = setting("staging-prefix")
       val rawObjects =
         listOf("raw-impressions-first", "raw-impressions-second").map { blobId(setting(it)) }
+      require(rawObjects.all { it.bucket == fixtureBucket && it.name.startsWith("raw/") }) {
+        "Synthetic raw files must be under the dedicated dev raw prefix"
+      }
       val sidecars =
         listOf("labeled-sidecar-first", "labeled-sidecar-second").map { blobId(setting(it)) }
       val untouchedObjects =
         listOf("other-model-impressions", "vid-rank-object").map { blobId(setting(it)) }
       fun requireFixtureBucket(bucket: String) {
+        check(bucket == fixtureBucket) { "Cloud test is limited to the dedicated dev bucket" }
         check(storage.get(bucket)?.labels?.get("edpa-scrub-fixture") == "true") {
           "Cloud scrub test may only run against buckets labeled edpa-scrub-fixture=true"
         }
