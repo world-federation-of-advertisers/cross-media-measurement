@@ -66,7 +66,7 @@ import org.wfanet.measurement.api.v2alpha.listMeasurementsPageToken
 import org.wfanet.measurement.api.v2alpha.listMeasurementsResponse
 import org.wfanet.measurement.api.v2alpha.principalFromCurrentContext
 import org.wfanet.measurement.api.v2alpha.unpack
-import org.wfanet.measurement.common.api.grpc.batchResourcesWithAdaptiveBatchSize
+import org.wfanet.measurement.common.api.grpc.BatchSizeErrors
 import org.wfanet.measurement.common.base64UrlDecode
 import org.wfanet.measurement.common.base64UrlEncode
 import org.wfanet.measurement.common.grpc.asRuntimeException
@@ -485,6 +485,9 @@ class MeasurementsService(
           )
           .measurementsList
       } catch (ex: StatusException) {
+        if (BatchSizeErrors.isMessageSizeError(ex)) {
+          throw BatchSizeErrors.asPublicException(ex)
+        }
         when (ex.status.code) {
           Status.Code.INVALID_ARGUMENT ->
             throw Status.INVALID_ARGUMENT.toExternalStatusRuntimeException(ex)
@@ -544,44 +547,28 @@ class MeasurementsService(
       externalMeasurementIds.add(apiIdToExternalId(key.measurementId))
     }
 
-    // Read repeated names once so they cannot observe different states across sub-batches.
-    val uniqueExternalMeasurementIds = externalMeasurementIds.distinct()
     val internalMeasurements =
       try {
-        // Adapt at this hop before translating internal failures to public statuses. Otherwise an
-        // oversized internal response becomes UNKNOWN and the public client cannot reduce its
-        // batch.
         internalMeasurementsStub
-          .batchResourcesWithAdaptiveBatchSize(
-            items = uniqueExternalMeasurementIds,
-            startingBatchSize = uniqueExternalMeasurementIds.size,
-            onBatchSizeReduced = { oldSize, newSize ->
-              logger.info(
-                "Reducing internal BatchGetMeasurements from $oldSize to $newSize after a message-size error"
-              )
-            },
-          ) { ids ->
-            batchGetMeasurements(
-                batchGetMeasurementsRequest {
-                  this.externalMeasurementConsumerId = externalMeasurementConsumerId
-                  this.externalMeasurementIds += ids
-                }
-              )
-              .measurementsList
-          }
-          .toList()
-          .flatten()
+          .batchGetMeasurements(
+            batchGetMeasurementsRequest {
+              this.externalMeasurementConsumerId = externalMeasurementConsumerId
+              this.externalMeasurementIds += externalMeasurementIds
+            }
+          )
+          .measurementsList
       } catch (ex: StatusException) {
+        if (BatchSizeErrors.isMessageSizeError(ex)) {
+          throw BatchSizeErrors.asPublicException(ex)
+        }
         when (ex.status.code) {
           Status.Code.NOT_FOUND -> throw Status.NOT_FOUND.toExternalStatusRuntimeException(ex)
           else -> throw Status.UNKNOWN.toExternalStatusRuntimeException(ex)
         }
       }
 
-    val measurementsById =
-      internalMeasurements.associate { it.externalMeasurementId to it.toMeasurement() }
     return batchGetMeasurementsResponse {
-      measurements += externalMeasurementIds.map { measurementsById.getValue(it) }
+      measurements += internalMeasurements.map { it.toMeasurement() }
     }
   }
 
