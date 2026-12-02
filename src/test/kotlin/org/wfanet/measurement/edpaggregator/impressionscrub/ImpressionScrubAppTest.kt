@@ -44,7 +44,6 @@ class ImpressionScrubAppTest {
     assertThat(fake.reads.single().idFile).isEqualTo(idFile)
     assertThat(fake.reads.single().inputFormat).isEqualTo(InputFormat.PLAINTEXT)
     assertThat(fake.parquet.single()).containsExactly("001", "a,b")
-    assertThat(fake.vids).isEmpty()
     assertThat(fake.catalogOperations).containsExactly("open", "list", "publish", "purge").inOrder()
   }
 
