@@ -151,6 +151,7 @@ class GcsImpressionScrubCatalogTest {
       whenever(versions.currentArchive(archiveVersion.uri)).thenReturn(archive)
       whenever(versions.purgeRetired(archiveVersion, emptySet())).thenReturn(0L)
       whenever(versions.hasRetiredRankVersions(retiredUri, null)).thenReturn(true)
+      whenever(versions.hasRetiredRankVersions(expiredUri, null)).thenReturn(false)
       for (uri in listOf(originalUri, retiredUri, expiredUri)) {
         whenever(versions.transformRetired(eq(uri), isNull(), eq(emptySet()), eq(true), any()))
           .thenReturn(0L)
