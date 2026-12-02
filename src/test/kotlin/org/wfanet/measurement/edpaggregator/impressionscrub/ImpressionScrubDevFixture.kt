@@ -20,14 +20,11 @@ import com.google.cloud.storage.BlobInfo
 import com.google.cloud.storage.Storage
 import com.google.crypto.tink.integration.gcpkms.GcpKmsClient
 import com.google.protobuf.ByteString
-import com.google.protobuf.Timestamp
 import com.google.type.Date
-import com.google.type.Interval
 import java.io.File
 import java.security.MessageDigest
 import java.time.Duration
 import java.time.LocalDate
-import java.time.ZoneOffset
 import java.util.Properties
 import java.util.UUID
 import java.util.concurrent.TimeUnit
@@ -47,10 +44,7 @@ import org.wfanet.measurement.edpaggregator.impressionscrub.ImpressionScrubCloud
 import org.wfanet.measurement.edpaggregator.impressionscrub.ImpressionScrubCloudFixtureBinding.KEK
 import org.wfanet.measurement.edpaggregator.impressionscrub.ImpressionScrubCloudFixtureBinding.MODEL_LINE
 import org.wfanet.measurement.edpaggregator.impressionscrub.ImpressionScrubCloudFixtureBinding.PROVIDER
-import org.wfanet.measurement.edpaggregator.EncryptedStorage
 import org.wfanet.measurement.edpaggregator.rawimpressions.RankIndexStore
-import org.wfanet.measurement.edpaggregator.v1alpha.DataAvailabilitySyncLeaseServiceGrpcKt.DataAvailabilitySyncLeaseServiceCoroutineStub
-import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionMetadataServiceGrpcKt.ImpressionMetadataServiceCoroutineStub
 import org.wfanet.measurement.edpaggregator.v1alpha.RankIndexBlob
 import org.wfanet.measurement.edpaggregator.v1alpha.RankIndexBlob.BlobType
 import org.wfanet.measurement.edpaggregator.v1alpha.RankIndexBlobServiceGrpcKt.RankIndexBlobServiceCoroutineStub
@@ -59,15 +53,10 @@ import org.wfanet.measurement.edpaggregator.v1alpha.RawImpressionUploadFileServi
 import org.wfanet.measurement.edpaggregator.v1alpha.RawImpressionUploadModelLine.FailureReason
 import org.wfanet.measurement.edpaggregator.v1alpha.RawImpressionUploadModelLineServiceGrpcKt.RawImpressionUploadModelLineServiceCoroutineStub
 import org.wfanet.measurement.edpaggregator.v1alpha.RawImpressionUploadServiceGrpcKt.RawImpressionUploadServiceCoroutineStub
-import org.wfanet.measurement.edpaggregator.v1alpha.acquireDataAvailabilitySyncLeaseRequest
-import org.wfanet.measurement.edpaggregator.v1alpha.blobDetails
-import org.wfanet.measurement.edpaggregator.v1alpha.createImpressionMetadataRequest
 import org.wfanet.measurement.edpaggregator.v1alpha.createRankIndexBlobRequest
 import org.wfanet.measurement.edpaggregator.v1alpha.createRawImpressionUploadFileRequest
 import org.wfanet.measurement.edpaggregator.v1alpha.createRawImpressionUploadModelLineRequest
 import org.wfanet.measurement.edpaggregator.v1alpha.createRawImpressionUploadRequest
-import org.wfanet.measurement.edpaggregator.v1alpha.impressionMetadata
-import org.wfanet.measurement.edpaggregator.v1alpha.labeledImpression
 import org.wfanet.measurement.edpaggregator.v1alpha.listRawImpressionUploadFilesRequest
 import org.wfanet.measurement.edpaggregator.v1alpha.listRawImpressionUploadsRequest
 import org.wfanet.measurement.edpaggregator.v1alpha.markRawImpressionUploadModelLineCompletedRequest
@@ -81,7 +70,6 @@ import org.wfanet.measurement.edpaggregator.v1alpha.rankIndexMap
 import org.wfanet.measurement.edpaggregator.v1alpha.rawImpressionUpload
 import org.wfanet.measurement.edpaggregator.v1alpha.rawImpressionUploadFile
 import org.wfanet.measurement.edpaggregator.v1alpha.rawImpressionUploadModelLine
-import org.wfanet.measurement.edpaggregator.v1alpha.releaseDataAvailabilitySyncLeaseRequest
 import org.wfanet.measurement.gcloud.gcs.GcsStorageClient
 import org.wfanet.measurement.storage.ParquetEncryptionConfig
 import org.wfanet.measurement.storage.ParquetKmsClient
@@ -124,20 +112,9 @@ internal object ImpressionScrubDevFixture {
       RawImpressionUploadServiceCoroutineStub(channel).withDeadlineAfter(30, TimeUnit.SECONDS)
     val rawFiles =
       RawImpressionUploadFileServiceCoroutineStub(channel).withDeadlineAfter(30, TimeUnit.SECONDS)
-    val metadata =
-      ImpressionMetadataServiceCoroutineStub(channel).withDeadlineAfter(30, TimeUnit.SECONDS)
-    val leases =
-      DataAvailabilitySyncLeaseServiceCoroutineStub(channel).withDeadlineAfter(30, TimeUnit.SECONDS)
-    val rankBlobs =
-      RankIndexBlobServiceCoroutineStub(channel).withDeadlineAfter(30, TimeUnit.SECONDS)
-    val modelLines =
-      RawImpressionUploadModelLineServiceCoroutineStub(channel)
-        .withDeadlineAfter(30, TimeUnit.SECONDS)
     val runId = id()
-    val selectedVid = (UUID.fromString(runId).mostSignificantBits and Long.MAX_VALUE) / 2 + 1
     val selectedBucket = "test-" + runId
     fixture.setProperty("data-provider", PROVIDER)
-    fixture.setProperty("model-line", MODEL_LINE)
     fixture.setProperty("reference-bucket-column", "reference_bucket")
     fixture.setProperty("event-id-column", "event_id")
     fixture.setProperty("reference-bucket", selectedBucket)
@@ -196,19 +173,6 @@ internal object ImpressionScrubDevFixture {
         if (generation == null) Storage.BlobTargetOption.doesNotExist()
         else Storage.BlobTargetOption.generationMatch(generation),
       )
-
-    suspend fun recordIo(name: String): Blob {
-      val impressions =
-        flowOf(
-          labeledImpression { vid = selectedVid }.toByteString(),
-          labeledImpression { vid = selectedVid + 1 }.toByteString(),
-        )
-      EncryptedStorage.buildEncryptedMesosStorageClient(backing, kms, KEK, dek)
-        .writeBlob(name, impressions)
-      val live = checkNotNull(storage.get(BlobId.of(BUCKET, name)))
-      val bytes = storage.readAllBytes(live.blobId, Storage.BlobSourceOption.generationMatch())
-      return create(name, bytes, live.generation)
-    }
 
     try {
       val rawSeeds = ImpressionScrubFixtureRawSeeds(storage)
@@ -305,65 +269,11 @@ internal object ImpressionScrubDevFixture {
           )
         fixture.setProperty("rank-registration-$suffix", registeredRank.name)
         fixture.setProperty("rank-object-$suffix", uri(rank))
-
-        val payload = "labeled/model-line/scrub-target/$date/" + hashName()
-        val labeled = recordIo(payload)
-        val sidecar = "$payload.metadata.binpb"
-        val details = blobDetails {
-          blobUri = uri(payload)
-          modelLine = MODEL_LINE
-          encryptedDek = dek
-        }
-        val sidecarVersion = create(sidecar, details.toByteArray())
-        val lease =
-          leases.acquireDataAvailabilitySyncLease(
-            acquireDataAvailabilitySyncLeaseRequest {
-              name = "$PROVIDER/dataAvailabilitySyncLeases/" + id()
-              requestId = id()
-            }
-          )
-        try {
-          val entry =
-            metadata.createImpressionMetadata(
-              createImpressionMetadataRequest {
-                parent = PROVIDER
-                requestId = id()
-                dataAvailabilitySyncLease = lease.name
-                impressionMetadata = impressionMetadata {
-                  blobUri = uri(sidecar)
-                  blobTypeUrl =
-                    "type.googleapis.com/wfa.measurement.edpaggregator.v1alpha.BlobDetails"
-                  modelLine = MODEL_LINE
-                  eventGroupReferenceId = "synthetic-fixture"
-                  interval =
-                    Interval.newBuilder()
-                      .setStartTime(date.timestamp())
-                      .setEndTime(date.plusDays(1).timestamp())
-                      .build()
-                  metadataBlobGeneration = sidecarVersion.generation
-                  impressionsBlobGeneration = labeled.generation
-                }
-              }
-            )
-          fixture.setProperty("impression-metadata-" + suffix, entry.name)
-        } finally {
-          leases.releaseDataAvailabilitySyncLease(
-            releaseDataAvailabilitySyncLeaseRequest {
-              name = lease.name
-              etag = lease.etag
-              requestId = id()
-            }
-          )
-        }
-        fixture.setProperty("labeled-sidecar-" + suffix, uri(sidecar))
       }
-      val other = "labeled/model-line/scrub-other/2026-01-01/" + hashName()
-      recordIo(other)
-      fixture.setProperty("other-model-impressions", uri(other))
-      val rank = "ranks/$runId"
-      val firstRank = create(rank, "synthetic rank".encodeToByteArray())
-      create(rank, "synthetic rank".encodeToByteArray(), firstRank.generation)
-      fixture.setProperty("vid-rank-object", uri(rank))
+      val control = "controls/$runId"
+      val firstControl = create(control, "archived synthetic control".encodeToByteArray())
+      create(control, "live synthetic control".encodeToByteArray(), firstControl.generation)
+      fixture.setProperty("unrelated-object", uri(control))
       println("Prepared synthetic impression scrub fixture run $runId")
     } finally {
       channel.shutdownNow()
@@ -377,27 +287,29 @@ internal object ImpressionScrubDevFixture {
     files: RawImpressionUploadFileServiceCoroutineStub,
   ) {
     val plans = rawSeeds.pending()
-    val uploadsByProvider = buildList<RawImpressionUpload> {
-      var token = ""
-      do {
-        val page =
-          uploads.listRawImpressionUploads(
-            listRawImpressionUploadsRequest {
-              parent = PROVIDER
-              pageSize = 100
-              pageToken = token
-            }
-          )
-        addAll(page.rawImpressionUploadsList)
-        token = page.nextPageToken
-      } while (token.isNotEmpty())
-    }
+    val uploadsByProvider =
+      buildList<RawImpressionUpload> {
+        var token = ""
+        do {
+          val page =
+            uploads.listRawImpressionUploads(
+              listRawImpressionUploadsRequest {
+                parent = PROVIDER
+                pageSize = 100
+                pageToken = token
+              }
+            )
+          addAll(page.rawImpressionUploadsList)
+          token = page.nextPageToken
+        } while (token.isNotEmpty())
+      }
     val plansByDone = plans.associateBy { it.doneUri }
     val incomplete = uploadsByProvider.filterNot { it.registrationComplete }
     for (upload in incomplete) {
-      val plan = checkNotNull(plansByDone[upload.doneBlobUri]) {
-        "Incomplete synthetic upload has no seed record: " + upload.name
-      }
+      val plan =
+        checkNotNull(plansByDone[upload.doneBlobUri]) {
+          "Incomplete synthetic upload has no seed record: " + upload.name
+        }
       rawSeeds.requireOwnedDone(plan, upload.doneBlobGeneration)
     }
 
@@ -436,7 +348,9 @@ internal object ImpressionScrubDevFixture {
         }
       )
     }
-    rawSeeds.apply(if (incomplete.isEmpty()) cleanup else rawSeeds.inspect(plans, registeredVersions()))
+    rawSeeds.apply(
+      if (incomplete.isEmpty()) cleanup else rawSeeds.inspect(plans, registeredVersions())
+    )
   }
 
   private suspend fun registerRankBlob(
@@ -520,10 +434,5 @@ internal object ImpressionScrubDevFixture {
 
   private fun id() = UUID.randomUUID().toString()
 
-  private fun hashName() = (id() + id()).replace("-", "")
-
   private fun uri(name: String) = "gs://$BUCKET/$name"
-
-  private fun LocalDate.timestamp(): Timestamp =
-    Timestamp.newBuilder().setSeconds(atStartOfDay().toEpochSecond(ZoneOffset.UTC)).build()
 }

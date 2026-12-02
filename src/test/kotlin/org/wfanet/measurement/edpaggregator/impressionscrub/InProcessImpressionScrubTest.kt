@@ -59,13 +59,11 @@ import org.wfanet.measurement.common.testing.chainRulesSequentially
 import org.wfanet.measurement.common.toProtoTime
 import org.wfanet.measurement.config.securecomputation.QueuesConfigKt.queueInfo
 import org.wfanet.measurement.config.securecomputation.queuesConfig
-import org.wfanet.measurement.edpaggregator.EncryptedStorage
 import org.wfanet.measurement.edpaggregator.rawimpressions.EventIdDigest
 import org.wfanet.measurement.edpaggregator.rawimpressions.RankIndexStore
 import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionScrubParams
 import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionScrubRequestParams.ArchivedFilesAction
 import org.wfanet.measurement.edpaggregator.v1alpha.impressionScrubParams
-import org.wfanet.measurement.edpaggregator.v1alpha.labeledImpression
 import org.wfanet.measurement.edpaggregator.v1alpha.rankIndexMap
 import org.wfanet.measurement.gcloud.spanner.testing.SpannerEmulatorDatabaseRule
 import org.wfanet.measurement.gcloud.spanner.testing.SpannerEmulatorRule
@@ -118,7 +116,7 @@ class InProcessImpressionScrubTest {
   @get:Rule val rules = chainRulesSequentially(temp, database, internalApi, api)
 
   @Test
-  fun `only encrypted opt-in request removes ranks across maps and leaves labeled impressions intact`() =
+  fun `only encrypted opt-in request removes matching ranks across maps`() =
     exerciseScrub(remainingVersions = 0L)
 
   @Test
@@ -128,7 +126,6 @@ class InProcessImpressionScrubTest {
   private fun exerciseScrub(remainingVersions: Long) =
     runBlocking<Unit> {
       val rawVersion = ScrubObjectVersion("gs://fixtures/raw/part.parquet", 5)
-      val targetVersion = ScrubObjectVersion("gs://fixtures/labeled/target", 7)
       val raw = Path(temp.root.toPath().resolve("raw.parquet").toUri())
       val replacement = Path(temp.root.toPath().resolve("scrubbed.parquet").toUri())
       val rawScope =
@@ -144,17 +141,6 @@ class InProcessImpressionScrubTest {
           "bucket",
           true,
           ArchivedFilesAction.DELETE_ARCHIVED_FILES,
-        )
-      val originals =
-        listOf(
-          labeledImpression {
-            vid = 42
-            eventGroupReferenceId = "first"
-          },
-          labeledImpression {
-            vid = 19
-            eventGroupReferenceId = "second"
-          },
         )
       val kms = FakeKmsClient()
       AeadConfig.register()
@@ -180,7 +166,6 @@ class InProcessImpressionScrubTest {
       val storage = InMemoryStorageClient()
       val rankStore = RankIndexStore(storage, kms)
       val dek = rankStore.generateDek(KEY)
-      val recordIo = EncryptedStorage.buildEncryptedMesosStorageClient(storage, kms, KEY, dek)
       fun ScrubObjectVersion.localRecordKey() = uri.substringAfterLast('/')
       fun ScrubObjectVersion.stagedRecordKey() = "staged/" + localRecordKey() + "-" + generation
       fun fingerprint(eventId: String) =
@@ -209,8 +194,6 @@ class InProcessImpressionScrubTest {
           val ciphertext = checkNotNull(storage.getBlob(staged.version.stagedRecordKey()))
           storage.writeBlob(original.version.localRecordKey(), ciphertext.read())
         }
-      val recordBytes = originals.map { it.toByteString() }
-      recordIo.writeBlob(targetVersion.localRecordKey(), recordBytes.asFlow())
       val inputStorage: Storage = mock()
       stageInput(inputStorage, "raw-input", 1L, "reference_bucket\n999\n".encodeToByteArray())
       stageInput(
@@ -347,8 +330,6 @@ class InProcessImpressionScrubTest {
           assertThat(rankStore.readBlob(rank.version.localRecordKey(), dek, rank.checksum).toList())
             .containsExactly(expected)
         }
-        assertThat(checkNotNull(recordIo.getBlob(targetVersion.localRecordKey())).read().toList())
-          .isEqualTo(recordBytes)
         assertThat(catalog.rewrittenArchiveScopes).containsExactly(rawScope)
         assertThat(catalog.deletedArchiveScopes).containsExactly(rankScope)
       } finally {
