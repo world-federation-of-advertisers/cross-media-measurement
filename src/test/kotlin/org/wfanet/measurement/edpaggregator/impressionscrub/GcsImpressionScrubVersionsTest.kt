@@ -331,10 +331,13 @@ class GcsImpressionScrubVersionsTest {
     whenever(prepared.size).thenReturn(3L)
     whenever(saved.size).thenReturn(3L)
     val match = Storage.BlobSourceOption.generationMatch()
-    whenever(storage.reader(stagedId, match))
-      .thenReturn(reader(byteArrayOf(1, 2, 3)), reader(byteArrayOf(1, 2, 3)))
-    whenever(storage.reader(saved.blobId, match))
-      .thenReturn(reader(byteArrayOf(1, 2, 3)), reader(byteArrayOf(1, 2, 4)))
+    val stagedFirstRead = reader(byteArrayOf(1, 2, 3))
+    val stagedSecondRead = reader(byteArrayOf(1, 2, 3))
+    val exactCopy = reader(byteArrayOf(1, 2, 3))
+    val incorrectCopy = reader(byteArrayOf(1, 2, 4))
+    val savedId = saved.blobId
+    whenever(storage.reader(stagedId, match)).thenReturn(stagedFirstRead, stagedSecondRead)
+    whenever(storage.reader(savedId, match)).thenReturn(exactCopy, incorrectCopy)
 
     assertThat(versions.reconcileRankReplacement(active, staged, replacementUri))
       .isEqualTo(expected)

@@ -85,14 +85,13 @@ message ImpressionScrubPublication {
           "edpaggregator.halo-cmm.org/RankIndexBlob"
     ];
 
-
     // The previously registered SHA-256 checksum. May be unset on older maps.
     bytes old_checksum = 3 [(google.api.field_behavior) = OPTIONAL];
 
     // The replacement's SHA-256 checksum, which must differ from the old one.
     bytes new_checksum = 4 [(google.api.field_behavior) = REQUIRED];
 
-    // A new GCS URI in the same directory as the original, using the
+    // A new Cloud Storage URI in the same directory as the original, using the
     // scrubbed-rank-{UUID4} object name. The replacement bytes are bound to
     // this URI; publication must never overwrite the original rank map.
     string replacement_blob_uri = 5 [(google.api.field_behavior) = REQUIRED];
@@ -110,7 +109,8 @@ message ImpressionScrubPublication {
     Raw raw = 3;
 
     // A registered rank index map to replace at a new URI. Use a new wire
-    // tag so legacy servers reject this target instead of preparing an overwrite.
+    // tag so legacy servers reject this target instead of preparing an
+    // overwrite.
     Rank rank = 5;
   }
 }
@@ -211,7 +211,6 @@ message FinalizeImpressionScrubPublicationRequest {
     (google.api.field_behavior) = REQUIRED,
     (google.api.field_info).format = UUID4
   ];
-
 
   // The token returned by Prepare or LookupPending for this operation.
   string publication_token = 6 [(google.api.field_behavior) = REQUIRED];
