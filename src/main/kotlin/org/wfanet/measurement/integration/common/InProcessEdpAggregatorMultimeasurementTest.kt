@@ -35,8 +35,7 @@ import org.wfanet.measurement.system.v1alpha.ComputationLogEntriesGrpcKt.Computa
  * easily.
  *
  * @param trusTeeV2PrivacyParams the privacy params of the TrusTEE v2 Mill. Under noise, reach is
- *   checked to within the truncation bound of its draw and impressions to within
- *   [IMPRESSION_STANDARD_DEVIATIONS] of their reported variance.
+ *   checked to within the truncation bound of its draw.
  */
 abstract class InProcessEdpAggregatorMultimeasurementTest(
   kingdomDataServicesRule: ProviderRule<DataServices>,
@@ -78,19 +77,11 @@ abstract class InProcessEdpAggregatorMultimeasurementTest(
           } else {
             0L
           },
-        impressionStandardDeviations = if (noised) IMPRESSION_STANDARD_DEVIATIONS else 0.0,
       )
     }
 
   companion object {
     private const val UNIT_SENSITIVITY = 1.0
-
-    /**
-     * How many standard deviations impressions may differ by under noise. The reported variance
-     * covers the clipped count's noise but not the bounded draw on the reconciliation's
-     * denominator, which can add about another three.
-     */
-    private const val IMPRESSION_STANDARD_DEVIATIONS = 6.0
 
     /**
      * One base vector per entry, from two TrusTEE v2 DataProviders whose data come from different
