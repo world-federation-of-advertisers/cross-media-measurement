@@ -18,6 +18,9 @@ package org.wfanet.measurement.computation
 
 import com.google.common.hash.Hashing
 import com.google.protobuf.ByteString
+import it.unimi.dsi.fastutil.Arrays as FastUtilArrays
+import it.unimi.dsi.fastutil.Swapper
+import it.unimi.dsi.fastutil.ints.IntComparator
 import java.nio.ByteOrder
 import org.wfanet.measurement.common.toByteString
 
@@ -35,5 +38,27 @@ object VidHashing {
   fun hash(vid: Long, salt: ByteString = SALT): Long {
     val hashInput = vid.toByteString(ByteOrder.BIG_ENDIAN).concat(salt)
     return Hashing.farmHashFingerprint64().hashBytes(hashInput.toByteArray()).asLong()
+  }
+
+  /**
+   * Sorts [vids], every VID of a population, into rank order, so that each VID's frequency vector
+   * index is its position.
+   *
+   * @param hashFunction the hash of a VID under a salt. Only tests pass another than [hash].
+   */
+  fun sortByRank(vids: IntArray, hashFunction: (Long, ByteString) -> Long = ::hash) {
+    val hashes = LongArray(vids.size) { hashFunction(vids[it].toLong(), SALT) }
+    FastUtilArrays.parallelQuickSort(
+      0,
+      vids.size,
+      IntComparator { a, b ->
+        val byHash = hashes[a].compareTo(hashes[b])
+        if (byHash != 0) byHash else vids[a].compareTo(vids[b])
+      },
+      Swapper { a, b ->
+        hashes[a] = hashes[b].also { hashes[b] = hashes[a] }
+        vids[a] = vids[b].also { vids[b] = vids[a] }
+      },
+    )
   }
 }
