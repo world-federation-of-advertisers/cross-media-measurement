@@ -63,14 +63,14 @@ class ImpressionDeletionInventory(
       val families = pending.associateBy { it.uri }
       registrations.list(families.keys.toList()).collect { entry ->
         val family = checkNotNull(families[entry.uri]) { "Unexpected impression registration" }
-        checkNotNull(family.live) { "Registered impression has no live generation" }
+        val live = checkNotNull(family.live) { "Registered impression has no live generation" }
         check(
-          family.live.number == entry.generation ||
+          live.number == entry.generation ||
             family.archived.any { it.number == entry.generation && !it.isSoftDeleted }
         ) {
           "A registered impression generation is missing"
         }
-        if (family.live.number == entry.generation) {
+        if (live.number == entry.generation) {
           val previous = dates.putIfAbsent(entry.uri, entry.eventDate)
           check(previous == null || previous == entry.eventDate) {
             "Registrations for the same generation disagree on the event date"
