@@ -91,6 +91,11 @@ internal object ImpressionScrubDevFixture {
         storage.readAllBytes(BlobId.of(CONFIG_BUCKET, CONFIG_OBJECT)).inputStream().use { load(it) }
       }
     ImpressionScrubCloudFixtureBinding.verifyWorkerStorageBinding(workerConfig)
+    fixture.setProperty(
+      "fixture-batched-deletion",
+      workerConfig.getProperty("batched-deletion-enabled", "false"),
+    )
+
     val bucket = checkNotNull(storage.get(BUCKET))
     check(bucket.labels?.get("edpa-scrub-fixture") == "true")
     check(
