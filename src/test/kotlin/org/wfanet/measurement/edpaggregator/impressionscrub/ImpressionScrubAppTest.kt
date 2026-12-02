@@ -133,6 +133,33 @@ class ImpressionScrubAppTest {
     }
 
   @Test
+  fun `archive purge reads event IDs for archive-only maps and skips unused model lines`() =
+    runBlocking {
+      val fake = FakeStorage(listOf(rank), archivedRanks = listOf(alternateRank))
+      fake.csv = "reference_bucket\n001\n"
+      val columns =
+        mapOf(
+          rank.modelLine to "event_id",
+          alternateRank.modelLine to "event_id_alt",
+          "modelProviders/models/modelSuites/suite/modelLines/unused" to "not_in_raw_schema",
+        )
+      app(fake, rankEventIdColumns = columns)
+        .execute(
+          request(
+            "bucket",
+            InputFormat.PLAINTEXT,
+            purgeRanks = true,
+            archive = ArchivedFilesAction.PURGE_ARCHIVED_FILES,
+          )
+        )
+      assertThat(fake.liveRankFingerprints)
+        .containsExactly(rank.modelLine, setOf(EventIdDigest(8, 0), EventIdDigest(9, 0)))
+      assertThat(fake.archivedRankFingerprints)
+        .containsExactly(alternateRank.modelLine, setOf(EventIdDigest(9, 0), EventIdDigest(10, 0)))
+      assertThat(fake.fingerprintScans).isEqualTo(2)
+    }
+
+  @Test
   fun `an unknown current model line stops the request before changing files`() {
     val fake = FakeStorage(listOf(rank, alternateRank))
     fake.csv = "reference_bucket\n001\n"
@@ -360,8 +387,10 @@ class ImpressionScrubAppTest {
   private suspend fun ImpressionScrubApp.execute(item: WorkItem) =
     runWorkItem(item, WorkItemAttempt.newBuilder().setAttemptNumber(1).build())
 
-  private class FakeStorage(private val ranks: List<ScrubRankMap> = listOf(rank)) :
-    ImpressionScrubCatalog, ImpressionScrubCatalog.Session, ImpressionScrubFiles {
+  private class FakeStorage(
+    private val ranks: List<ScrubRankMap> = listOf(rank),
+    private val archivedRanks: List<ScrubRankMap> = ranks,
+  ) : ImpressionScrubCatalog, ImpressionScrubCatalog.Session, ImpressionScrubFiles {
     override val eventIdColumns = setOf("event_id")
     val catalogOperations = mutableListOf<String>()
     val reads = mutableListOf<ImpressionScrubRequest>()
@@ -409,11 +438,14 @@ class ImpressionScrubAppTest {
       return recoverable
     }
 
+    override suspend fun archivedRankModelLines(liveModelLines: Set<String>) =
+      archivedRanks.mapTo(mutableSetOf()) { it.modelLine } - liveModelLines
+
     override suspend fun clearArchivedRankMaps(
       stage: suspend (ScrubRankMap, String) -> StagedRankMap?
     ): Long {
       catalogOperations += "rank-clear-archives"
-      for (original in ranks) checkNotNull(stage(original, "gs://test/archive/rank"))
+      for (original in archivedRanks) checkNotNull(stage(original, "gs://test/archive/rank"))
       return rankRecoverable
     }
 
