@@ -27,8 +27,7 @@ message EventGroupHierarchyDetails {
     // Distinct from the entity_type of every other Level of every
     // EventGroupHierarchy of the same DataProvider.
     //
-    // A new level must use a type not used by existing EventGroups unless
-    // it is the most granular level.
+    // Existing EventGroups may already use this type at activation.
     string entity_type = 1;
 
     // The entity_metadata key holding the ID of the entity at this level.
