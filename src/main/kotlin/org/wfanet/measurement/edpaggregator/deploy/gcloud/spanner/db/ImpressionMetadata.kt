@@ -432,7 +432,8 @@ fun AsyncDatabaseClient.ReadContext.readImpressionMetadata(
   includeEntityKeys: Boolean,
   after: ListImpressionMetadataPageToken.After? = null,
 ): Flow<ImpressionMetadataResult> {
-  val entityKeyFilter: List<EntityKey> = filter.entityKeysList
+  val entityKeyFilter: List<EntityKey> =
+    filter.entityKeysList.distinctBy { it.entityType to it.entityId }
   val paginateByBlobUri =
     filter.blobUriPrefix.isNotEmpty() && (after == null || after.blobUri.isNotEmpty())
 
@@ -448,8 +449,9 @@ fun AsyncDatabaseClient.ReadContext.readImpressionMetadata(
         "@{FORCE_INDEX=${ImpressionMetadataEntity.LIST_FILTER_INDEX}}"
       else -> ""
     }
-  // Preserve the narrower metadata indexes for upload, prefix, and reference-ID lookups.
-  val filterFromEntityKeys = entityKeyFilter.isNotEmpty() && tableIndexDirective.isEmpty()
+  // Preserve selective metadata lookups for upload, prefix, reference IDs, and exact blob URIs.
+  val filterFromEntityKeys =
+    entityKeyFilter.isNotEmpty() && tableIndexDirective.isEmpty() && filter.blobUrisList.isEmpty()
 
   val sql = buildString {
     appendLine(
