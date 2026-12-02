@@ -312,6 +312,29 @@ class FulfillRequisitionRequestBuilderTest {
   }
 
   @Test
+  fun `buildEncrypted sets the TrusTeeV2 fingerprint the Duchy computes`() {
+    val requests =
+      FulfillRequisitionRequestBuilder.buildEncrypted(
+          MULTIMEASUREMENT_REQUISITION,
+          NONCE,
+          FREQUENCY_VECTOR,
+          ENCRYPTED_PARAMS,
+        )
+        .toList()
+
+    val header = requests.first { it.hasHeader() }.header
+    assertThat(header.trusTeeV2.trusTee.dataFormat)
+      .isEqualTo(FulfillRequisitionRequest.Header.TrusTee.DataFormat.ENCRYPTED_FREQUENCY_VECTOR)
+    assertThat(header.requisitionFingerprint)
+      .isEqualTo(
+        computeDuchyRequisitionFingerprint(
+          MULTIMEASUREMENT_REQUISITION.unsignedMeasurementSpec.toByteString(),
+          Hashing.hashSha256(MULTIMEASUREMENT_REQUISITION.requisitionSpec.toByteString()),
+        )
+      )
+  }
+
+  @Test
   fun `buildUnencrypted sets different TrusTeeV2 fingerprints for different RequisitionSpecs`() {
     val otherRequisition =
       MULTIMEASUREMENT_REQUISITION.copy {
