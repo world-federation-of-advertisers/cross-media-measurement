@@ -20,11 +20,15 @@ import com.google.protobuf.ByteString
 import java.time.Clock
 import java.time.Duration
 import java.util.logging.Logger
+import org.wfanet.measurement.api.v2alpha.CustomDirectMethodology
 import org.wfanet.measurement.api.v2alpha.EncryptedMessage
 import org.wfanet.measurement.api.v2alpha.FulfillRequisitionRequest
+import org.wfanet.measurement.api.v2alpha.Measurement.Result.Impression
 import org.wfanet.measurement.api.v2alpha.Measurement.Result.MultimeasurementResult
 import org.wfanet.measurement.api.v2alpha.MeasurementKt
+import org.wfanet.measurement.api.v2alpha.ProtocolConfig
 import org.wfanet.measurement.common.crypto.SigningKeyHandle
+import org.wfanet.measurement.computation.DeterministicTruncatedLaplaceParams
 import org.wfanet.measurement.duchy.db.computation.ComputationDataClients
 import org.wfanet.measurement.duchy.db.computation.ComputationDataClients.PermanentErrorException
 import org.wfanet.measurement.duchy.mill.Certificate
@@ -215,12 +219,14 @@ class TrusTeeV2Mill(
   }
 
   /**
-   * Returns the impressions the `DataProvider` reported in the fulfillment details of [protocol],
-   * or `null` if it reported none.
+   * Returns the impression count the `DataProvider` reported in the fulfillment details of
+   * [protocol], or `null` if it reported none.
+   *
+   * @throws IllegalArgumentException if the count's variance cannot be derived
    */
   private fun readReportedImpressions(
     protocol: RequisitionDetails.RequisitionProtocol.TrusTeeV2
-  ): Long? {
+  ): MultimeasurementEvaluator.ReportedImpressions? {
     val details: FulfillRequisitionRequest.Header.TrusTeeV2.FulfillmentDetails =
       when (protocol.detailsCase) {
         RequisitionDetails.RequisitionProtocol.TrusTeeV2.DetailsCase.FULFILLMENT_DETAILS ->
@@ -242,21 +248,74 @@ class TrusTeeV2Mill(
         RequisitionDetails.RequisitionProtocol.TrusTeeV2.DetailsCase.DETAILS_NOT_SET,
         null -> return null
       }
-    return if (details.hasImpression()) details.impression.value else null
+    return if (details.hasImpression()) reportedImpressions(details.impression) else null
   }
+
+  /**
+   * Returns [impression] with its variance: zero for an exact count, and for a truncated-Laplace
+   * count either the variance it carries or that of a draw at its per-user clip.
+   *
+   * @throws IllegalArgumentException if [impression] has another noise mechanism or its variance
+   *   cannot be derived
+   */
+  private fun reportedImpressions(
+    impression: Impression
+  ): MultimeasurementEvaluator.ReportedImpressions =
+    when (impression.noiseMechanism) {
+      ProtocolConfig.NoiseMechanism.NONE ->
+        MultimeasurementEvaluator.ReportedImpressions(
+          impression.value,
+          variance = 0.0,
+          noised = false,
+        )
+      ProtocolConfig.NoiseMechanism.DETERMINISTIC_TRUNCATED_LAPLACE ->
+        MultimeasurementEvaluator.ReportedImpressions(
+          impression.value,
+          variance = truncatedLaplaceVariance(impression),
+          noised = true,
+        )
+      ProtocolConfig.NoiseMechanism.NOISE_MECHANISM_UNSPECIFIED,
+      ProtocolConfig.NoiseMechanism.GEOMETRIC,
+      ProtocolConfig.NoiseMechanism.DISCRETE_GAUSSIAN,
+      ProtocolConfig.NoiseMechanism.CONTINUOUS_LAPLACE,
+      ProtocolConfig.NoiseMechanism.CONTINUOUS_GAUSSIAN,
+      ProtocolConfig.NoiseMechanism.UNRECOGNIZED ->
+        throw IllegalArgumentException(
+          "Unsupported reported impression noise mechanism ${impression.noiseMechanism}"
+        )
+    }
+
+  /** Returns the variance of the truncated-Laplace noise on [impression]. */
+  private fun truncatedLaplaceVariance(impression: Impression): Double =
+    when (impression.methodologyCase) {
+      Impression.MethodologyCase.CUSTOM_DIRECT_METHODOLOGY -> {
+        val variance: CustomDirectMethodology.Variance = impression.customDirectMethodology.variance
+        require(variance.typeCase == CustomDirectMethodology.Variance.TypeCase.SCALAR) {
+          "Reported impressions must carry a scalar variance"
+        }
+        variance.scalar
+      }
+      Impression.MethodologyCase.DETERMINISTIC_COUNT -> {
+        val clip: Int = impression.deterministicCount.customMaximumFrequencyPerUser
+        require(clip > 0) { "Noised reported impressions must carry their per-user clip" }
+        DeterministicTruncatedLaplaceParams.variance(clip.toDouble())
+      }
+      Impression.MethodologyCase.METHODOLOGY_NOT_SET,
+      null -> throw IllegalArgumentException("Noised reported impressions must carry a methodology")
+    }
 
   /**
    * A base vector of the computation.
    *
    * @property dataProvider resource ID of the `DataProvider` that fulfilled it
    * @property counts one unsigned count per position
-   * @property reportedImpressions the impressions the `DataProvider` reported with it, if any
+   * @property reportedImpressions the impression count the `DataProvider` reported with it, if any
    */
   private class BaseVector(
     val index: Int,
     val dataProvider: String,
     val counts: ByteArray,
-    val reportedImpressions: Long?,
+    val reportedImpressions: MultimeasurementEvaluator.ReportedImpressions?,
   )
 
   companion object {

@@ -35,9 +35,13 @@ import org.mockito.kotlin.mock
 import org.mockito.kotlin.never
 import org.mockito.kotlin.verify
 import org.mockito.kotlin.whenever
+import org.wfanet.measurement.api.v2alpha.CustomDirectMethodologyKt
 import org.wfanet.measurement.api.v2alpha.FulfillRequisitionRequestKt
 import org.wfanet.measurement.api.v2alpha.Measurement
 import org.wfanet.measurement.api.v2alpha.MeasurementKt
+import org.wfanet.measurement.api.v2alpha.ProtocolConfig
+import org.wfanet.measurement.api.v2alpha.customDirectMethodology
+import org.wfanet.measurement.api.v2alpha.deterministicCount
 import org.wfanet.measurement.api.v2alpha.event_templates.testing.Person
 import org.wfanet.measurement.api.v2alpha.event_templates.testing.TestEvent
 import org.wfanet.measurement.api.v2alpha.event_templates.testing.person
@@ -51,6 +55,7 @@ import org.wfanet.measurement.common.grpc.testing.mockService
 import org.wfanet.measurement.common.identity.DuchyInfo
 import org.wfanet.measurement.common.testing.chainRulesSequentially
 import org.wfanet.measurement.common.testing.verifyProtoArgument
+import org.wfanet.measurement.computation.DeterministicTruncatedLaplaceParams
 import org.wfanet.measurement.duchy.db.computation.ComputationDataClients
 import org.wfanet.measurement.duchy.db.computation.testing.FakeComputationsDatabase
 import org.wfanet.measurement.duchy.mill.Certificate
@@ -250,33 +255,97 @@ class TrusTeeV2MillTest {
   }
 
   @Test
-  fun `computing scales impressions to the impressions the DataProviders reported`(): Unit =
+  fun `computing releases the exact impressions the DataProviders reported`(): Unit = runBlocking {
+    addComputation(
+      Stage.COMPUTING,
+      VECTORS,
+      requisitions =
+        listOf(
+          requisition(0, vectorIndex = 0, reportedImpressions = exactCount(3L)),
+          requisition(1, vectorIndex = 1, reportedImpressions = exactCount(5L)),
+        ),
+    )
+
+    createMill().claimAndProcessWork()
+
+    val queryResult = capturedQueryResult()
+    val cell = queryResult.cellsList.single()
+    // The vectors hold 4 impressions and the DataProviders reported 8.
+    assertThat(cell.impressions).isEqualTo(8L)
+    assertThat(cell.impressionVariance).isEqualTo(0.0)
+    assertThat(cell.reach).isEqualTo(EXPECTED_REACH)
+    assertThat(queryResult.impressionNoiseMechanism).isEqualTo(ProtocolConfig.NoiseMechanism.NONE)
+  }
+
+  @Test
+  fun `computing adds the variances of the noised impressions the DataProviders reported`(): Unit =
     runBlocking {
       addComputation(
         Stage.COMPUTING,
         VECTORS,
         requisitions =
           listOf(
-            requisition(0, vectorIndex = 0, reportedImpressions = 3L),
-            requisition(1, vectorIndex = 1, reportedImpressions = 5L),
+            requisition(
+              0,
+              vectorIndex = 0,
+              reportedImpressions =
+                MeasurementKt.ResultKt.impression {
+                  value = 3L
+                  noiseMechanism = ProtocolConfig.NoiseMechanism.DETERMINISTIC_TRUNCATED_LAPLACE
+                  deterministicCount = deterministicCount { customMaximumFrequencyPerUser = 2 }
+                },
+            ),
+            requisition(
+              1,
+              vectorIndex = 1,
+              reportedImpressions =
+                MeasurementKt.ResultKt.impression {
+                  value = 5L
+                  noiseMechanism = ProtocolConfig.NoiseMechanism.DETERMINISTIC_TRUNCATED_LAPLACE
+                  customDirectMethodology = customDirectMethodology {
+                    variance = CustomDirectMethodologyKt.variance { scalar = 1.5 }
+                  }
+                },
+            ),
           ),
       )
 
       createMill().claimAndProcessWork()
 
-      val requestCaptor = argumentCaptor<SetComputationResultRequest>()
-      verify(mockSystemComputations).setComputationResult(requestCaptor.capture())
-      val cell =
-        Measurement.Result.parseFrom(requestCaptor.firstValue.result)
-          .multimeasurementResult
-          .queryResultsList
-          .single()
-          .cellsList
-          .single()
-      // The vectors hold 4 impressions and the DataProviders reported 8.
-      assertThat(cell.impressions).isEqualTo(2 * EXPECTED_IMPRESSIONS)
-      assertThat(cell.reach).isEqualTo(EXPECTED_REACH)
+      val queryResult = capturedQueryResult()
+      val cell = queryResult.cellsList.single()
+      assertThat(cell.impressions).isEqualTo(8L)
+      assertThat(cell.impressionVariance)
+        .isWithin(1e-9)
+        .of(DeterministicTruncatedLaplaceParams.variance(2.0) + 1.5)
+      assertThat(queryResult.impressionNoiseMechanism)
+        .isEqualTo(ProtocolConfig.NoiseMechanism.DETERMINISTIC_TRUNCATED_LAPLACE)
     }
+
+  @Test
+  fun `computing fails when a noised reported count has no variance`(): Unit = runBlocking {
+    addComputation(
+      Stage.COMPUTING,
+      VECTORS,
+      requisitions =
+        listOf(
+          requisition(
+            0,
+            vectorIndex = 0,
+            reportedImpressions =
+              MeasurementKt.ResultKt.impression {
+                value = 3L
+                noiseMechanism = ProtocolConfig.NoiseMechanism.DETERMINISTIC_TRUNCATED_LAPLACE
+              },
+          ),
+          requisition(1, vectorIndex = 1),
+        ),
+    )
+
+    createMill().claimAndProcessWork()
+
+    assertFailed()
+  }
 
   @Test
   fun `computing fails when a requisition has no vector index`(): Unit = runBlocking {
@@ -338,6 +407,16 @@ class TrusTeeV2MillTest {
     createMill(fallbackEventDescriptor = null).claimAndProcessWork()
 
     assertFailed()
+  }
+
+  /** Returns the single query result of the result the Mill set. */
+  private suspend fun capturedQueryResult(): Measurement.Result.MultimeasurementResult.QueryResult {
+    val requestCaptor = argumentCaptor<SetComputationResultRequest>()
+    verify(mockSystemComputations).setComputationResult(requestCaptor.capture())
+    return Measurement.Result.parseFrom(requestCaptor.firstValue.result)
+      .multimeasurementResult
+      .queryResultsList
+      .single()
   }
 
   private suspend fun assertFailed() {
@@ -435,6 +514,13 @@ class TrusTeeV2MillTest {
     private val COMPUTATION_DETAILS_WITHOUT_EVENT_DESCRIPTOR: ComputationDetails =
       COMPUTATION_DETAILS.copy { trusTeeV2 = trusTeeV2.copy { clearEventDescriptor() } }
 
+    private fun exactCount(value: Long): Measurement.Result.Impression =
+      MeasurementKt.ResultKt.impression {
+        this.value = value
+        noiseMechanism = ProtocolConfig.NoiseMechanism.NONE
+        deterministicCount = deterministicCount {}
+      }
+
     /**
      * Returns a plaintext requisition of [DATA_PROVIDERS] entry [index], at [vectorIndex], with
      * [reportedImpressions] in its fulfillment details if set.
@@ -442,7 +528,7 @@ class TrusTeeV2MillTest {
     private fun requisition(
       index: Int,
       vectorIndex: Int?,
-      reportedImpressions: Long? = null,
+      reportedImpressions: Measurement.Result.Impression? = null,
     ): RequisitionMetadata {
       val requisitionId = "requisition-$index"
       return requisitionMetadata {
@@ -464,8 +550,7 @@ class TrusTeeV2MillTest {
                   if (reportedImpressions != null) {
                     fulfillmentDetails =
                       FulfillRequisitionRequestKt.HeaderKt.TrusTeeV2Kt.fulfillmentDetails {
-                          impression =
-                            MeasurementKt.ResultKt.impression { value = reportedImpressions }
+                          impression = reportedImpressions
                         }
                         .toByteString()
                   }
