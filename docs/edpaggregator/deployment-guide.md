@@ -1522,9 +1522,10 @@ without converting it to a duplicated unversioned wire schema. Beyond the `data_
   optional impression total. If `k_anonymity_params` is configured, the EDPA
   sends that total only if the whole vector meets `min_users` (VIDs with nonzero
   frequency) and `min_impressions` (before noise, after any methodology cap).
-  The sampled vector is still sent unchanged for the mill to calculate and
-  threshold results independently. Leave the mode `UNSPECIFIED` to send vectors
-  without EDPA impression totals.
+  The sampled vector is sent unchanged even if the optional total is withheld.
+  A mill result can combine multiple vectors from the same provider and use a
+  different per-user cap, so a single EDPA total does not bound that result.
+  Leave the mode `UNSPECIFIED` to send vectors without EDPA impression totals.
 * `k_anonymity_params.disable_multi_party_frequency_vector_suppression` — when `true`, the EDPA
   does not apply `k_anonymity_params` to HMSS or TrusTEE v1 frequency-vector contributions. Direct
   results remain thresholded, and TrusTeeV2 remains thresholded in its attested computation. The

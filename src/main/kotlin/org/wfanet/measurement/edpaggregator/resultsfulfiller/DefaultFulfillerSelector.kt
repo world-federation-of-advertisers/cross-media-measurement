@@ -260,8 +260,10 @@ class DefaultFulfillerSelector(
         totalUncappedImpressions = totalUncappedImpressions,
       )
     } else if (requisition.protocolConfig.protocolsList.any { it.hasTrusTeeV2() }) {
-      // The EDPA thresholds only the optional whole-vector total. The TEE independently thresholds
-      // results from the unchanged sampled vector.
+      // A subset of one vector cannot exceed its raw totals at the same cap. The mill can
+      // combine several vectors from one provider, use a different cap, and threshold noised
+      // estimates adjusted for sampling. The EDPA gate applies only to the optional total;
+      // keep the sampled vector even when that total is withheld.
       TrusTeeMeasurementFulfiller(
         requisition,
         requisitionSpec.nonce,

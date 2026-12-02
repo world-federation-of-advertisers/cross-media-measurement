@@ -4814,6 +4814,27 @@ class ResultsFulfillerTest {
     }
 
   @Test
+  fun `runWork preserves TrusTeeV2 frequencies when the capped total fails the impression threshold`() =
+    runBlocking {
+      val fulfillment =
+        fulfillTrusTeeV2Requisition(
+          resultMinimumThresholds = ResultMinimumThresholds(minUsers = 1, minImpressions = 200),
+          vidCounts = skewedVidCounts,
+          trusTeeV2ImpressionCountMode = ImpressionCountMode.NOISED,
+          trusTeeV2MaxFrequencyPerUser = 3,
+        )
+
+      // At cap 3 the whole vector has only 134 impressions before noise (3 + 3 + 128).
+      val details = fulfillment.requests[0].header.trusTeeV2
+      assertThat(details.hasFulfillmentDetails()).isFalse()
+      assertThat(details.hasEncryptedFulfillmentDetails()).isFalse()
+      // The mill receives 5 + 127 + 128 impressions and can count them at a different cap.
+      val frequencies = decryptFrequencies(fulfillment)
+      assertThat(frequencies.size).isEqualTo(POPULATION_SPEC_SIZE)
+      assertThat(frequencies.sum()).isEqualTo(260)
+    }
+
+  @Test
   fun `runWork does not cap a TrusTeeV2 frequency vector`() =
     runBlocking<Unit> {
       // A MultiMeasurementSpec carries no frequency cap, so a count survives up to the largest
