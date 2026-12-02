@@ -2131,6 +2131,10 @@ HTTP response from consuming all three attempts while recovery is still in progr
 
 ### Deploying the impression scrub worker
 
+If a pre-release worker supported labeled-file deletion, finish any pending
+publications with that worker before applying the Metadata Storage schema.
+The migration stops if a labeled-file publication is still pending.
+
 Scrub is opt-in. Deploy the Metadata Storage schema, internal server, and public
 API server before enabling the worker. Give the worker a dedicated mTLS certificate.
 Set `--impression-scrub-worker-allowlist=FILE` on the public API server. Each line
