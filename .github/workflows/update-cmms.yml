@@ -185,6 +185,12 @@ jobs:
         workload_identity_provider: ${{ fromJSON(steps.cmms-config.outputs.config).WORKLOAD_IDENTITY_PROVIDER }}
         service_account: ${{ fromJSON(steps.cmms-config.outputs.config).TF_SERVICE_ACCOUNT }}
 
+    - name: Verify deletion preview is drained before upgrade
+      if: inputs.apply && inputs.environment == 'dev'
+      run: |
+        python3 .github/workflows/scripts/check_impression_scrub_upgrade.py \
+          --project "$GCLOUD_PROJECT" --instance "$SPANNER_INSTANCE"
+
     - name: Pause RequisitionFetcher scheduler
       id: pause
       if: ${{ inputs.apply }}
