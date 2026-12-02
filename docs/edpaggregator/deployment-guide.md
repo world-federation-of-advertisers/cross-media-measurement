@@ -2206,7 +2206,8 @@ can scan, rewrite, and verify at once. The default is 10. Use 1 to process
 files serially. The worker publishes one verified replacement at a time.
 
 For batched deletion, apply the Impression Deletion Metadata Storage migration
-and enable the service on both Metadata Storage servers. Provision
+and start both Metadata Storage servers with `--enable-impression-deletion-api`
+and their existing deletion service credentials. Provision
 `impression-deletion-queue` and its worker subscription. Drain the prior deletion
 queue and reconcile any outstanding publications before switching a provider to
 the new mode. Deploy the worker and use the same trusted storage config with
@@ -2234,9 +2235,21 @@ synthetic archive before choosing production limits.
 
 In this mode the CLI also takes `--metadata-storage-public-api-target` and
 optionally `--metadata-storage-public-api-cert-host`. It prints the overall
-deletion resource and state. Reuse the same `--request-id` and input file to
+deletion resource and state. For a job that exhausts its attempts, use the existing
+Secure Computation WorkItem retry operation on the failed item. The renewable
+attempt lease runs without an overall timeout by default. If the worker sets
+`WORK_ITEM_ATTEMPT_MAX_RUNTIME_SECONDS`, choose a value long enough for the
+longest batch or the final cutover. Reuse the same `--request-id` and input file to
 retry a submission. Metadata Storage accepts the next deletion for the provider
 only when the current one is complete or it was rejected during preflight.
+
+For an isolated synthetic cloud run, register the queue and its dead-letter
+queue in the existing Secure Computation queue configuration. Use
+`type.googleapis.com/wfa.measurement.securecomputation.controlplane.v1alpha.WorkItem.WorkItemParams`
+as the parameter type, as for the single-worker deletion queue. Give the
+fixture worker the batched subscription and set `fixture-batched-deletion=true`
+in the cloud test's local fixture properties. The test does not provision
+or reconfigure a shared environment.
 
 Set `vid-labeling-config` to the same trusted configuration used by the VID
 Labeling Dispatcher. The worker reads it at startup. If the mapping changes,
