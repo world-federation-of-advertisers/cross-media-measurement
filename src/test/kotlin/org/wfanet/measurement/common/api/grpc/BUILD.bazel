@@ -10,9 +10,11 @@ kt_jvm_test(
         "//src/main/kotlin/org/wfanet/measurement/common/api/grpc:batch_resources",
         "@wfa_common_jvm//imports/java/com/google/common/truth",
         "@wfa_common_jvm//imports/java/com/google/protobuf",
+        "@wfa_common_jvm//imports/java/com/google/rpc",
         "@wfa_common_jvm//imports/java/io/grpc:api",
         "@wfa_common_jvm//imports/java/org/junit",
         "@wfa_common_jvm//imports/kotlin/kotlinx/coroutines:core",
+        "@wfa_common_jvm//src/main/kotlin/org/wfanet/measurement/common/grpc",
         "@wfa_rules_kotlin_jvm//imports/io/gprc/kotlin:stub",
     ],
 )

@@ -17,14 +17,13 @@
 package org.wfanet.measurement.common.api.grpc
 
 import com.google.protobuf.Message
-import io.grpc.Status
 import io.grpc.kotlin.AbstractCoroutineStub
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
 
 /**
- * Calls a batch method, halving batches on gRPC transport message-size errors.
+ * Calls a batch method, halving batches on identified request/response size errors.
  *
  * Reduced sizes are retained for subsequent batches. Size failures can close the connection, so
  * retries pause briefly and wait for readiness under the existing RPC deadline. Other errors and
@@ -54,12 +53,7 @@ fun <I, R : Message, S : AbstractCoroutineStub<S>> S.batchResourcesWithAdaptiveB
         AdaptiveRequestSize.call(
           startingSize = minOf(batchSize, remaining),
           minimumSize = minOf(minBatchSize, remaining),
-          shouldReduceSize = { e ->
-            val description = e.status.description.orEmpty()
-            e.status.code == Status.Code.RESOURCE_EXHAUSTED &&
-              (description.startsWith("gRPC message exceeds maximum size ") ||
-                description.startsWith("Decompressed gRPC message exceeds maximum size "))
-          },
+          shouldReduceSize = BatchSizeErrors::isMessageSizeError,
           onSizeReduced = { oldSize, newSize ->
             sizeReduced = true
             pauseBeforeRetry = true
