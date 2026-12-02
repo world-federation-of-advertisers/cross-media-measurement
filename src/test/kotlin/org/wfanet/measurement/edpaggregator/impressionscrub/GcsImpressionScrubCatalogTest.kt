@@ -60,31 +60,34 @@ class GcsImpressionScrubCatalogTest {
 
       val store = Store(old, unchanged, retiredOnly)
       val prefix = "gs://staging/private-stage"
+      val attempt = ImpressionScrubAttempt(request, 1)
       val catalog = GcsImpressionScrubCatalog(store, versions, stagingPrefixFor = { prefix })
       assertThrows(IllegalStateException::class.java) {
-        runBlocking { catalog.withScope(request) { it.publish(old, staged) } }
+        runBlocking { catalog.withScope(request, attempt) { it.publish(old, staged) } }
       }
       assertThat(store.active).isEqualTo(old)
       assertThat(store.prepared).isEqualTo(Publication(old, staged))
-      verifyBlocking(versions, never()) { purgeStagedReplacements(prefix) }
+      verifyBlocking(versions, never()) {
+        purgeStagedReplacements(prefix + "/" + attempt.operationId, 1)
+      }
 
       store.gateBlocked = true
       val pinned =
         assertThrows(IllegalStateException::class.java) {
           runBlocking {
-            catalog.withScope(request) { error("Must recheck before processing files") }
+            catalog.withScope(request, attempt) { error("Must recheck before processing files") }
           }
         }
       assertThat(pinned).hasMessageThat().isEqualTo("Still pinned")
       assertThat(store.prepared).isNull()
       store.gateBlocked = false
-      catalog.withScope(request) {
+      catalog.withScope(request, attempt) {
         assertThat(it.activeFiles().single()).isEqualTo(installed)
         assertThat(store.prepared).isNull()
         assertThat(it.purgeRetiredVersions()).isEqualTo(3L)
       }
 
-      verifyBlocking(versions) { purgeStagedReplacements(prefix) }
+      verifyBlocking(versions) { purgeStagedReplacements(prefix + "/" + attempt.operationId, 1) }
       verifyBlocking(versions) { publish(old, staged) }
       verifyBlocking(versions) { reconcile(old, staged) }
       verifyBlocking(versions) { purgeRetired(installed, emptySet()) }
@@ -104,6 +107,7 @@ class GcsImpressionScrubCatalogTest {
 
     override suspend fun withFencedScope(
       request: ImpressionScrubRequest,
+      attempt: ImpressionScrubAttempt,
       block: suspend (ImpressionScrubPublicationStore.Scope) -> Unit,
     ) = block(this)
 

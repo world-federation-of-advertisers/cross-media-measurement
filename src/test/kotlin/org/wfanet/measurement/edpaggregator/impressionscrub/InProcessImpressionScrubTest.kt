@@ -231,6 +231,7 @@ class InProcessImpressionScrubTest {
             original: ScrubObjectVersion,
             scope: ImpressionScrubScope.ReferenceBuckets,
             buckets: Set<String>,
+            attempt: ImpressionScrubAttempt,
           ): ScrubObjectVersion? {
             check(original == rawVersion)
             return if (parquet.stage(raw, replacement, scope.column, buckets))
@@ -260,6 +261,7 @@ class InProcessImpressionScrubTest {
             original: ScrubRankMap,
             scope: ImpressionScrubScope.ReferenceBuckets,
             fingerprints: Set<EventIdDigest>,
+            attempt: ImpressionScrubAttempt,
           ): StagedRankMap? {
             val next = original.version.copy(generation = 17)
             val checksum =
@@ -424,8 +426,10 @@ class InProcessImpressionScrubTest {
 
     override suspend fun withScope(
       request: ImpressionScrubRequest,
+      attempt: ImpressionScrubAttempt,
       block: suspend (ImpressionScrubCatalog.Session) -> Unit,
     ) {
+      check(attempt.number == 1)
       block(
         object : ImpressionScrubCatalog.Session {
           override val eventIdColumns = setOf("event_id")

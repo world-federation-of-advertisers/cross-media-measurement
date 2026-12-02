@@ -9,6 +9,7 @@ kt_jvm_test(
     srcs = ["ImpressionScrubAppTest.kt"],
     test_class = "org.wfanet.measurement.edpaggregator.impressionscrub.ImpressionScrubAppTest",
     deps = [
+        "//src/main/proto/wfa/measurement/securecomputation/controlplane/v1alpha:work_item_attempt_kt_jvm_proto",
         "//src/main/kotlin/org/wfanet/measurement/edpaggregator/impressionscrub:impression_scrub_app",
         "//src/main/kotlin/org/wfanet/measurement/edpaggregator/rawimpressions:event_id_digest",
         "//src/main/proto/wfa/measurement/edpaggregator/v1alpha:encrypted_dek_kt_jvm_proto",

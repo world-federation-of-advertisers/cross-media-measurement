@@ -32,7 +32,11 @@ import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionScrubRequestParams
  * generations returned by the session must be verified against the authorized scope.
  */
 interface ImpressionScrubPublicationStore {
-  suspend fun withFencedScope(request: ImpressionScrubRequest, block: suspend (Scope) -> Unit)
+  suspend fun withFencedScope(
+    request: ImpressionScrubRequest,
+    attempt: ImpressionScrubAttempt,
+    block: suspend (Scope) -> Unit,
+  )
 
   data class Publication(
     val original: ScrubObjectVersion,
@@ -94,14 +98,16 @@ class GcsImpressionScrubCatalog(
 ) : ImpressionScrubCatalog {
   override suspend fun withScope(
     request: ImpressionScrubRequest,
+    attempt: ImpressionScrubAttempt,
     block: suspend (ImpressionScrubCatalog.Session) -> Unit,
   ) {
-    val stagingPrefix = stagingPrefixFor(request.scope.dataProvider)
+    val stagingPrefix =
+      stagingPrefixFor(request.scope.dataProvider).trimEnd('/') + "/" + attempt.operationId
     val archivePrefix = archivePrefixFor(request.scope.dataProvider)
     if (request.scope.archiveAction == PURGE_ARCHIVED_FILES) {
       requireNotNull(archivePrefix) { "This DataProvider has no archive storage configured" }
     }
-    metadata.withFencedScope(request) { scope ->
+    metadata.withFencedScope(request, attempt) { scope ->
       do {
         var reconciled = false
         scope.pendingPublications().collect { publication ->
@@ -135,6 +141,9 @@ class GcsImpressionScrubCatalog(
           }
 
           override suspend fun purgeRetiredRankMaps(): Long {
+            check(scope.pendingPublications().firstOrNull() == null) {
+              "Deletion pending: a staged publication needs reconciliation"
+            }
             var recoverable = deleteSavedArchives(archivePrefix?.let { "$it/ranks" })
             scope.retainedRankMaps().collect { version ->
               recoverable += versions.purgeRetired(version, emptySet())
@@ -148,6 +157,9 @@ class GcsImpressionScrubCatalog(
           override suspend fun clearArchivedRankMaps(
             stage: suspend (ScrubRankMap, String) -> StagedRankMap?
           ): Long {
+            check(scope.pendingPublications().firstOrNull() == null) {
+              "Deletion pending: a staged publication needs reconciliation"
+            }
             val prefix = "${checkNotNull(archivePrefix)}/ranks"
             var recoverable =
               clearSavedArchives(prefix) { archive ->
@@ -183,6 +195,9 @@ class GcsImpressionScrubCatalog(
           override suspend fun clearArchivedRawFiles(
             stage: suspend (ScrubObjectVersion) -> ScrubObjectVersion?
           ): Long {
+            check(scope.pendingPublications().firstOrNull() == null) {
+              "Deletion pending: a staged publication needs reconciliation"
+            }
             val prefix = "${checkNotNull(archivePrefix)}/raw"
             var recoverable =
               clearSavedArchives(prefix) { archive ->
@@ -222,6 +237,9 @@ class GcsImpressionScrubCatalog(
           }
 
           override suspend fun purgeRetiredVersions(): Long {
+            check(scope.pendingPublications().firstOrNull() == null) {
+              "Deletion pending: a staged publication needs reconciliation"
+            }
             var recoverable = deleteSavedArchives(archivePrefix?.let { "$it/raw" })
             scope.retainedFiles().collect { file ->
               recoverable += versions.purgeRetired(file.active, file.separatelyPinnedGenerations)
@@ -240,7 +258,7 @@ class GcsImpressionScrubCatalog(
       check(scope.pendingPublications().firstOrNull() == null) {
         "Deletion pending: a staged publication needs reconciliation"
       }
-      versions.purgeStagedReplacements(stagingPrefix)
+      versions.purgeStagedReplacements(stagingPrefix, attempt.number)
     }
   }
 

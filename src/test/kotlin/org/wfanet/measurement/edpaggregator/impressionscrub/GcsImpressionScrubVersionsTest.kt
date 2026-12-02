@@ -329,9 +329,9 @@ class GcsImpressionScrubVersionsTest {
   fun `staging cleanup deletes exact generations and rejects recoverable staging copies`() {
     val stagedPrefix = "edp/private-stage/"
     val prefixOption = Storage.BlobListOption.prefix(stagedPrefix)
-    val live = blob(5L, stagedPrefix + "raw.parquet")
-    val previous = blob(2L, stagedPrefix + "raw.parquet")
-    val held = blob(3L, stagedPrefix + "rank", held = true)
+    val live = blob(5L, stagedPrefix + "1/raw.parquet")
+    val previous = blob(2L, stagedPrefix + "1/raw.parquet")
+    val held = blob(3L, stagedPrefix + "1/rank", held = true)
     val all = page(live, previous, held)
     val retained = page(held)
     val softened = page(previous)
@@ -344,16 +344,39 @@ class GcsImpressionScrubVersionsTest {
     repeat(2) {
       val error =
         assertThrows(IllegalStateException::class.java) {
-          runBlocking { versions.purgeStagedReplacements(staging) }
+          runBlocking { versions.purgeStagedReplacements(staging, 1) }
         }
       assertThat(error)
         .hasMessageThat()
         .contains("staged impression replacements remain recoverable")
     }
-    runBlocking { versions.purgeStagedReplacements(staging) }
+    runBlocking { versions.purgeStagedReplacements(staging, 1) }
     verify(storage).delete(live.blobId, Storage.BlobSourceOption.generationMatch(5L))
     verify(storage).delete(previous.blobId, Storage.BlobSourceOption.generationMatch(2L))
     verify(storage, never()).delete(held.blobId, Storage.BlobSourceOption.generationMatch(3L))
+  }
+
+  @Test
+  fun `delayed cleanup cannot delete the retry staging generations`() {
+    val prefix = "edp/private-stage/deletion/"
+    val old = blob(4L, prefix + "1/old.parquet")
+    val next = blob(5L, prefix + "2/pending.parquet")
+    val both = page(old, next)
+    val onlyNext = page(next)
+    val empty = page()
+    val option = Storage.BlobListOption.prefix(prefix)
+    whenever(storage.list(activeId.bucket, option, Storage.BlobListOption.versions(true)))
+      .thenReturn(both, onlyNext, onlyNext, empty)
+    whenever(storage.list(activeId.bucket, option, Storage.BlobListOption.softDeleted(true)))
+      .thenReturn(empty)
+    val uri = "gs://bucket/" + prefix.trimEnd('/')
+
+    runBlocking { versions.purgeStagedReplacements(uri, 1) }
+    verify(storage).delete(old.blobId, Storage.BlobSourceOption.generationMatch(4L))
+    verify(storage, never()).delete(next.blobId, Storage.BlobSourceOption.generationMatch(5L))
+
+    runBlocking { versions.purgeStagedReplacements(uri, 2) }
+    verify(storage).delete(next.blobId, Storage.BlobSourceOption.generationMatch(5L))
   }
 
   private fun reader(contents: ByteArray): ReadChannel {

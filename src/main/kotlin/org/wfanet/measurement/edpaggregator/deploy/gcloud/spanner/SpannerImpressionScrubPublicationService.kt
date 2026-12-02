@@ -48,7 +48,12 @@ class SpannerImpressionScrubPublicationService(
   ): PrepareImpressionScrubPublicationResponse =
     request.operation.authorized {
       val token =
-        journal.prepare(dataProviderResourceId, operationId, request.publication.toPublication())
+        journal.prepare(
+          dataProviderResourceId,
+          operationId,
+          etag,
+          request.publication.toPublication(),
+        )
       PrepareImpressionScrubPublicationResponse.newBuilder().setPublicationToken(token).build()
     }
 
@@ -57,7 +62,7 @@ class SpannerImpressionScrubPublicationService(
   ): LookupPendingImpressionScrubPublicationResponse =
     request.operation.authorized {
       val builder = LookupPendingImpressionScrubPublicationResponse.newBuilder()
-      journal.pending(dataProviderResourceId, operationId).singleOrNull()?.let {
+      journal.pending(dataProviderResourceId, operationId, etag).singleOrNull()?.let {
         builder.setPublication(it.toProto()).setPublicationToken(it.token)
       }
       builder.build()
@@ -70,6 +75,7 @@ class SpannerImpressionScrubPublicationService(
       journal.commit(
         dataProviderResourceId,
         operationId,
+        etag,
         request.publicationToken,
         request.publishedGeneration,
         if (request.hasPublishedSizeBytes()) request.publishedSizeBytes else null,
@@ -82,7 +88,7 @@ class SpannerImpressionScrubPublicationService(
   ): T {
     ScrubPublicationPeerInterceptor.requireProvider(dataProviderResourceId)
     try {
-      require(UUID.fromString(operationId).toString() == operationId)
+      require(UUID.fromString(operationId).toString() == operationId && etag.isNotBlank())
       return block()
     } catch (e: IllegalArgumentException) {
       throw Status.INVALID_ARGUMENT.withDescription("Invalid scrub publication request")
@@ -90,7 +96,8 @@ class SpannerImpressionScrubPublicationService(
     } catch (e: PublicationFailure) {
       val status =
         when (e.reason) {
-          ImpressionScrubPublicationJournal.Failure.REGISTRATION_CHANGED -> Status.ABORTED
+          ImpressionScrubPublicationJournal.Failure.REGISTRATION_CHANGED,
+          ImpressionScrubPublicationJournal.Failure.FENCE_ETAG_MISMATCH -> Status.ABORTED
           ImpressionScrubPublicationJournal.Failure.PUBLICATION_NOT_PREPARED -> Status.NOT_FOUND
           ImpressionScrubPublicationJournal.Failure.PUBLICATION_REPLAY_MISMATCH ->
             Status.ALREADY_EXISTS

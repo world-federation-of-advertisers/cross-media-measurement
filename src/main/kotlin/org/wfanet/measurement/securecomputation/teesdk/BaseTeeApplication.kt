@@ -605,7 +605,7 @@ abstract class BaseTeeApplication(
     workItem: WorkItem,
   ) = coroutineScope {
     if (!workItemAttempt.hasLeaseExpirationTime()) {
-      runWorkItem(workItem)
+      runWorkItem(workItem, workItemAttempt)
       return@coroutineScope
     }
     // Renew on a separate context so a runWork that blocks or busy-waits its thread cannot delay
@@ -618,7 +618,7 @@ abstract class BaseTeeApplication(
         }
       }
     try {
-      runWorkItem(workItem)
+      runWorkItem(workItem, workItemAttempt)
     } finally {
       renewalJob.cancelAndJoin()
     }
@@ -679,8 +679,9 @@ abstract class BaseTeeApplication(
     }
   }
 
-  /** Supplies the delivered WorkItem resource to apps that need its identity. */
-  protected open suspend fun runWorkItem(workItem: WorkItem) = runWork(workItem.workItemParams)
+  /** Supplies the delivered WorkItem and its active attempt to apps that need their identity. */
+  protected open suspend fun runWorkItem(workItem: WorkItem, attempt: WorkItemAttempt) =
+    runWork(workItem.workItemParams)
 
   abstract suspend fun runWork(message: Any)
 

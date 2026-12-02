@@ -136,3 +136,6 @@ databaseChangeLog:
   - include:
       file: add-rank-map-scrub-publication.sql
       relativeToChangeLogFile: true
+  - include:
+      file: create-impression-scrub-fence-attempt.sql
+      relativeToChangeLogFile: true
