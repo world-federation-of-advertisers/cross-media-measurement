@@ -19,15 +19,17 @@ package org.wfanet.measurement.common.api.grpc
 import com.google.protobuf.Message
 import io.grpc.Status
 import io.grpc.kotlin.AbstractCoroutineStub
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
 
 /**
  * Calls a batch method, halving batches on gRPC transport message-size errors.
  *
- * Reduced sizes are retained for subsequent batches. Other errors and failures at [minBatchSize]
- * are rethrown. Calls may have committed before their response was rejected: [batch] must replay
- * the original items and request IDs without generating new payloads.
+ * Reduced sizes are retained for subsequent batches. Size failures can close the connection, so
+ * retries pause briefly and wait for readiness under the existing RPC deadline. Other errors and
+ * failures at [minBatchSize] are rethrown. Calls may have committed before their response was
+ * rejected: [batch] must replay the original items and request IDs without generating new payloads.
  */
 fun <I, R : Message, S : AbstractCoroutineStub<S>> S.batchResourcesWithAdaptiveBatchSize(
   items: List<I>,
@@ -44,6 +46,8 @@ fun <I, R : Message, S : AbstractCoroutineStub<S>> S.batchResourcesWithAdaptiveB
   return flow {
     var offset = 0
     var batchSize = startingBatchSize
+    var sizeReduced = false
+    var pauseBeforeRetry = false
     while (offset < items.size) {
       val remaining = items.size - offset
       val result =
@@ -56,9 +60,20 @@ fun <I, R : Message, S : AbstractCoroutineStub<S>> S.batchResourcesWithAdaptiveB
               (description.startsWith("gRPC message exceeds maximum size ") ||
                 description.startsWith("Decompressed gRPC message exceeds maximum size "))
           },
-          onSizeReduced = onBatchSizeReduced,
+          onSizeReduced = { oldSize, newSize ->
+            sizeReduced = true
+            pauseBeforeRetry = true
+            onBatchSizeReduced(oldSize, newSize)
+          },
         ) { size ->
-          batch(stub, items.subList(offset, offset + size))
+          if (pauseBeforeRetry) {
+            delay(100)
+            pauseBeforeRetry = false
+          }
+          batch(
+            if (sizeReduced) stub.withWaitForReady() else stub,
+            items.subList(offset, offset + size),
+          )
         }
       emit(result.response)
       offset += result.requestSize

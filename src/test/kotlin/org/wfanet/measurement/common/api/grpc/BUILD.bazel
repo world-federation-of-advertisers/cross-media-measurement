@@ -31,3 +31,22 @@ kt_jvm_test(
         "@wfa_rules_kotlin_jvm//imports/io/gprc/kotlin:stub",
     ],
 )
+
+kt_jvm_test(
+    name = "BatchResourcesTransportTest",
+    srcs = ["BatchResourcesTransportTest.kt"],
+    test_class = "org.wfanet.measurement.common.api.grpc.BatchResourcesTransportTest",
+    deps = [
+        "//src/main/kotlin/org/wfanet/measurement/common/api/grpc:batch_resources",
+        "//src/main/proto/wfa/measurement/api/v2alpha:crypto_kt_jvm_proto",
+        "//src/main/proto/wfa/measurement/api/v2alpha:measurement_kt_jvm_proto",
+        "//src/main/proto/wfa/measurement/api/v2alpha:measurements_service_kt_jvm_grpc_proto",
+        "@wfa_common_jvm//imports/java/com/google/common/truth",
+        "@wfa_common_jvm//imports/java/com/google/protobuf",
+        "@wfa_common_jvm//imports/java/io/grpc:api",
+        "@wfa_common_jvm//imports/java/io/grpc/netty",
+        "@wfa_common_jvm//imports/java/org/junit",
+        "@wfa_common_jvm//imports/kotlin/kotlinx/coroutines:core",
+        "@wfa_common_jvm//src/main/kotlin/org/wfanet/measurement/common/grpc",
+    ],
+)

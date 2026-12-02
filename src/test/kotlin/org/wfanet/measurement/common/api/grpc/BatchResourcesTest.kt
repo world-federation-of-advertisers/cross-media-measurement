@@ -94,6 +94,53 @@ class BatchResourcesTest {
   }
 
   @Test
+  fun `a size retry retains the caller deadline and waits for connection readiness`() =
+    runBlocking {
+      val stub = FakeStub().withDeadlineAfter(5, java.util.concurrent.TimeUnit.SECONDS)
+      val deadlines = mutableListOf<io.grpc.Deadline?>()
+      val readiness = mutableListOf<Boolean>()
+      stub
+        .batchResourcesWithAdaptiveBatchSize(listOf(1, 2), startingBatchSize = 2) { items ->
+          deadlines += callOptions.deadline
+          readiness += callOptions.isWaitForReady
+          if (items.size > 1) throw oversized()
+          items.map { StringValue.of(it.toString()) }
+        }
+        .toList()
+      assertThat(deadlines)
+        .containsExactly(
+          stub.callOptions.deadline,
+          stub.callOptions.deadline,
+          stub.callOptions.deadline,
+        )
+        .inOrder()
+      assertThat(readiness).containsExactly(false, true, true).inOrder()
+    }
+
+  @Test
+  fun `non-size failure after a reduction is propagated unchanged`() {
+    val failure = Status.UNAVAILABLE.asException()
+    val sizes = mutableListOf<Int>()
+    val actual =
+      assertThrows(StatusException::class.java) {
+        runBlocking {
+          FakeStub()
+            .batchResourcesWithAdaptiveBatchSize<Int, StringValue, FakeStub>(
+              listOf(1, 2),
+              startingBatchSize = 2,
+            ) { items ->
+              sizes += items.size
+              if (items.size > 1) throw oversized()
+              throw failure
+            }
+            .toList()
+        }
+      }
+    assertThat(actual).isSameInstanceAs(failure)
+    assertThat(sizes).containsExactly(2, 1).inOrder()
+  }
+
+  @Test
   fun `empty input makes no calls`() = runBlocking {
     val result =
       FakeStub()
