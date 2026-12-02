@@ -188,6 +188,35 @@ class GcsImpressionScrubVersions(
    * pending publication journal entries before calling this method.
    */
   suspend fun purgeStagedReplacements(prefix: String, throughAttempt: Int): Unit =
+    purgeStaging(prefix) { relativeName ->
+      val attempt = relativeName.substringBefore('/').toIntOrNull()
+      check('/' in relativeName && attempt != null && attempt > 0) {
+        "Invalid deletion staging path"
+      }
+      attempt <= throughAttempt
+    }
+
+  /** Deletes the exact replacement namespace of a sealed, fully staged deletion. */
+  suspend fun purgeBatchedStaging(prefix: String) {
+    val parent = prefix.substringBeforeLast('/').substringAfterLast('/')
+    require(
+      parent == "batched" && Regex("del-[a-f0-9]{32}-plan").matches(prefix.substringAfterLast('/'))
+    )
+    purgeStaging(prefix) { relativeName ->
+      val parts = relativeName.split('/')
+      check(
+        parts.size == 3 &&
+          parts[0].toIntOrNull()?.let { it >= 0 } == true &&
+          parts[1].toIntOrNull()?.let { it > 0 } == true &&
+          parts[2].endsWith(".parquet")
+      ) {
+        "Invalid batched deletion staging path"
+      }
+      true
+    }
+  }
+
+  private suspend fun purgeStaging(prefix: String, includes: (String) -> Boolean): Unit =
     withContext(Dispatchers.IO) {
       val location = objectId(prefix)
       val objectPrefix = location.name.trimEnd('/') + "/"
@@ -200,12 +229,7 @@ class GcsImpressionScrubVersions(
           .asSequence()
           .filter { blob ->
             check(blob.bucket == location.bucket && blob.name.startsWith(objectPrefix))
-            val relativeName = blob.name.removePrefix(objectPrefix)
-            val attempt = relativeName.substringBefore('/').toIntOrNull()
-            check('/' in relativeName && attempt != null && attempt > 0) {
-              "Invalid deletion staging path"
-            }
-            attempt <= throughAttempt
+            includes(blob.name.removePrefix(objectPrefix))
           }
 
       for (candidate in list(Storage.BlobListOption.versions(true))) {

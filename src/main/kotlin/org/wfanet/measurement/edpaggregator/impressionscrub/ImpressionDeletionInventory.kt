@@ -66,6 +66,7 @@ class ImpressionDeletionInventory(
 
     suspend fun flush() {
       val dates = mutableMapOf<String, LocalDate>()
+      val pins = mutableMapOf<String, MutableSet<Long>>()
       val families = pending.associateBy { it.uri }
       registrations.list(families.keys.toList()).collect { entry ->
         val family = checkNotNull(families[entry.uri]) { "Unexpected impression registration" }
@@ -81,6 +82,8 @@ class ImpressionDeletionInventory(
           check(previous == null || previous == entry.eventDate) {
             "Registrations for the same generation disagree on the event date"
           }
+        } else {
+          pins.getOrPut(entry.uri) { mutableSetOf() }.add(entry.generation)
         }
         matched++
       }
@@ -89,7 +92,9 @@ class ImpressionDeletionInventory(
         check(family.live == null || eventDate != null) {
           "A live impression is not registered at its current generation"
         }
-        emit(family.copy(eventDate = eventDate))
+        emit(
+          family.copy(eventDate = eventDate, pinnedArchivedGenerations = pins[family.uri].orEmpty())
+        )
       }
       pending.clear()
     }

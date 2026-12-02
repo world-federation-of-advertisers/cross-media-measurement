@@ -266,6 +266,7 @@ class ImpressionDeletionManifests(private val storage: Objects) {
     eventDate?.let { file.eventEpochDay = it.toEpochDay() }
     live?.let { file.setLive(it.toManifest()) }
     file.addAllArchived(archived.map { it.toManifest() })
+    file.addAllPinnedArchivedGenerations(pinnedArchivedGenerations.sorted())
     return file.build()
   }
 
@@ -275,6 +276,7 @@ class ImpressionDeletionManifests(private val storage: Objects) {
       if (hasEventEpochDay()) LocalDate.ofEpochDay(eventEpochDay) else null,
       if (hasLive()) live.toGeneration() else null,
       archivedList.map { it.toGeneration() },
+      pinnedArchivedGenerationsList.toSet(),
     )
 
   private fun Generation.toManifest(): ImpressionDeletionBatchManifest.Generation =

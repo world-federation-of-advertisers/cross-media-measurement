@@ -54,6 +54,7 @@ class ImpressionDeletionInventoryTest {
             DAY,
             Generation(4, 400),
             listOf(Generation(1, 100, true), Generation(3, 300)),
+            pinnedArchivedGenerations = setOf(3L),
           ),
           ImpressionScrubFileFamily(B, null, null, listOf(Generation(2, 200))),
           ImpressionScrubFileFamily(C, null, null, listOf(Generation(5, 90, true))),
