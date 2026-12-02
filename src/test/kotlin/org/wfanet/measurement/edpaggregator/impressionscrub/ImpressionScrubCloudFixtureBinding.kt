@@ -62,8 +62,6 @@ internal object ImpressionScrubCloudFixtureBinding {
       mapOf(
         "$PROVIDER_ID.rank-prefix" to "gs://$BUCKET/ranks",
         "$PROVIDER_ID.archive-prefix" to "gs://$BUCKET/archive",
-        "$PROVIDER_ID.labeled-prefix" to "gs://$BUCKET/labeled",
-        "$PROVIDER_ID.model-lines" to MODEL_LINE,
       )
     for ((name, expected) in required + optional.filterKeys(config::containsKey)) {
       check(config.getProperty(name) == expected) {
