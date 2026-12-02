@@ -25,7 +25,10 @@ import io.grpc.MethodDescriptor
 import io.grpc.Status
 import io.grpc.StatusException
 import io.grpc.kotlin.AbstractCoroutineStub
+import kotlin.coroutines.coroutineContext
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertThrows
@@ -196,9 +199,9 @@ class BatchResourcesTest {
   }
 
   @Test
-  fun `non-size status is rethrown without retrying`() {
+  fun `non-transport status is rethrown without retrying`() {
     var calls = 0
-    val failure = Status.UNAVAILABLE.asException()
+    val failure = Status.INVALID_ARGUMENT.asException()
     val actual =
       assertThrows(StatusException::class.java) {
         runBlocking {
@@ -314,6 +317,116 @@ class BatchResourcesTest {
         }
       }
     }
+  }
+
+  @Test
+  fun `transport failures fall back to individual batches with unchanged items and deadline`() =
+    runBlocking {
+      for (failure in listOf(Status.CANCELLED, Status.UNAVAILABLE)) {
+        val items = listOf(StringValue.of("one"), StringValue.of("two"))
+        val stub = FakeStub().withDeadlineAfter(5, java.util.concurrent.TimeUnit.SECONDS)
+        val sizes = mutableListOf<Int>()
+        val readiness = mutableListOf<Boolean>()
+        val results =
+          stub
+            .batchResourcesWithAdaptiveBatchSize(
+              items,
+              startingBatchSize = 2,
+              onBatchSizeReduced = { _, _ -> error("Transport failure is not a size error") },
+            ) { batch ->
+              sizes += batch.size
+              readiness += callOptions.isWaitForReady
+              assertThat(callOptions.deadline).isSameInstanceAs(stub.callOptions.deadline)
+              batch.forEach { item ->
+                assertThat(item).isSameInstanceAs(items.single { it == item })
+              }
+              if (batch.size > 1) throw failure.asException()
+              batch
+            }
+            .toList()
+        assertThat(sizes).containsExactly(2, 1, 1).inOrder()
+        assertThat(readiness).containsExactly(false, true, true).inOrder()
+        assertThat(results.flatten()).containsExactlyElementsIn(items).inOrder()
+      }
+    }
+
+  @Test
+  fun `transport fallback after a size reduction skips completed items`() = runBlocking {
+    val calls = mutableListOf<List<Int>>()
+    val reductions = mutableListOf<Pair<Int, Int>>()
+    val results =
+      FakeStub()
+        .batchResourcesWithAdaptiveBatchSize(
+          (1..8).toList(),
+          startingBatchSize = 4,
+          onBatchSizeReduced = { old, new -> reductions += old to new },
+        ) { batch ->
+          calls += batch.toList()
+          if (batch.first() == 5) {
+            if (batch.size == 4) throw oversized()
+            if (batch.size == 2) throw Status.CANCELLED.asException()
+          }
+          batch.map { StringValue.of(it.toString()) }
+        }
+        .toList()
+    assertThat(calls)
+      .containsExactly(
+        listOf(1, 2, 3, 4),
+        listOf(5, 6, 7, 8),
+        listOf(5, 6),
+        listOf(5),
+        listOf(6),
+        listOf(7),
+        listOf(8),
+      )
+      .inOrder()
+    assertThat(reductions).containsExactly(4 to 2)
+    assertThat(results.flatten().map { it.value })
+      .containsExactlyElementsIn((1..8).map { it.toString() })
+      .inOrder()
+  }
+
+  @Test
+  fun `transport failure at the minimum size terminates fallback`() {
+    val failure = Status.CANCELLED.asException()
+    val sizes = mutableListOf<Int>()
+    val actual =
+      assertThrows(StatusException::class.java) {
+        runBlocking {
+          FakeStub()
+            .batchResourcesWithAdaptiveBatchSize<Int, StringValue, FakeStub>(
+              (1..8).toList(),
+              startingBatchSize = 4,
+              minBatchSize = 2,
+            ) {
+              sizes += it.size
+              throw failure
+            }
+            .toList()
+        }
+      }
+    assertThat(actual).isSameInstanceAs(failure)
+    assertThat(sizes).containsExactly(4, 2).inOrder()
+  }
+
+  @Test
+  fun `cancelled caller does not trigger transport fallback`() {
+    var calls = 0
+    assertThrows(CancellationException::class.java) {
+      runBlocking {
+        FakeStub()
+          .batchResourcesWithAdaptiveBatchSize<Int, StringValue, FakeStub>(
+            listOf(1, 2),
+            startingBatchSize = 2,
+          ) {
+            calls++
+            coroutineContext[Job]!!.cancel()
+            throw Status.CANCELLED.asException()
+          }
+          .toList()
+      }
+    }
+    assertThat(calls).isEqualTo(1)
   }
 
   private fun oversized(): StatusException =
