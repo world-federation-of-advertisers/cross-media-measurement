@@ -16,7 +16,11 @@ package org.wfanet.measurement.edpaggregator.impressionscrub
 
 import com.google.protobuf.Any
 import com.google.protobuf.ByteString
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.buffer
+import kotlinx.coroutines.flow.flatMapMerge
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.toList
 import org.wfanet.measurement.edpaggregator.rawimpressions.EventIdDigest
@@ -157,6 +161,7 @@ class ImpressionScrubApp(
   private val referenceBucketColumnsByProvider: Map<String, Set<String>>,
   private val rankEventIdColumnsByProvider: Map<String, Map<String, String>>,
   private val checkSubmission: suspend (String, ImpressionScrubRequest, Any) -> Unit,
+  private val maxFilesInParallel: Int = 1,
 ) :
   BaseTeeApplication(
     subscriptionId = subscriptionId,
@@ -165,6 +170,10 @@ class ImpressionScrubApp(
     workItemsStub = workItems,
     workItemAttemptsStub = workItemAttempts,
   ) {
+
+  init {
+    require(maxFilesInParallel > 0) { "The file processing limit must be positive" }
+  }
 
   override suspend fun runWork(message: Any): Unit =
     error("Impression deletion requires a reserved WorkItem")
@@ -266,16 +275,22 @@ class ImpressionScrubApp(
     }
   }
 
+  @OptIn(ExperimentalCoroutinesApi::class)
   private suspend fun ImpressionScrubCatalog.Session.scrubFiles(
     stage: suspend (ScrubObjectVersion) -> ScrubObjectVersion?
   ) {
-    activeFiles().collect { original ->
-      val replacement = stage(original)
-      if (replacement != null) {
-        check(original != replacement) { "A scrub replacement must be a new generation" }
-        publish(original, replacement)
+    activeFiles()
+      .flatMapMerge(concurrency = maxFilesInParallel) { original ->
+        flow {
+          val replacement = stage(original) ?: return@flow
+          check(original != replacement) { "A scrub replacement must be a new generation" }
+          emit(original to replacement)
+        }
       }
-    }
+      // A worker can stage one replacement while the sole journal writer publishes another.
+      // Backpressure keeps completed stages from accumulating when publication is slower.
+      .buffer(0)
+      .collect { (original, replacement) -> publish(original, replacement) }
   }
 
   companion object {
