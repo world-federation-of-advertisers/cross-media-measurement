@@ -2173,8 +2173,9 @@ Set `vid-labeling-config` to the same trusted configuration used by the VID
 Labeling Dispatcher. The worker reads it at startup. If the mapping changes,
 finish any active deletion requests, restart the worker with the updated mapping,
 and then resume submissions. A deletable column must feed a user ID for the EDP
-and must not also feed a different labeler field or an entity key. Configured
-event ID columns are protected, including those used by older rank maps.
+and must not also feed a different labeler field or an entity key. A source
+column mapped to `user_id` in any of the ten proprietary ID spaces can qualify.
+Configured event ID columns are protected, including those used by older rank maps.
 
 Use exclusive provider prefixes. Raw file names end in `.parquet`. Configure `rank-prefix`
 only for providers that support `--purge-rank-maps`, and include all registered rank maps in that

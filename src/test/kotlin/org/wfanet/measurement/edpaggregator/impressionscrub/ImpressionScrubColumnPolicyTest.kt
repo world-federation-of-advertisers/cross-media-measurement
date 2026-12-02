@@ -63,6 +63,24 @@ class ImpressionScrubColumnPolicyTest {
   }
 
   @Test
+  fun `all ten proprietary ID spaces can supply a deletable column`() {
+    val columnsBySpace = (1..10).associateWith { "reference_bucket_$it" }
+    val mappings =
+      columnsBySpace.map { (space, column) ->
+        mapping("profile_info.proprietary_id_space_${space}_user_info.user_id", column)
+      }
+    val fingerprint =
+      mapping("profile_info.proprietary_id_space_10_user_info.user_id_fingerprint", "fingerprint")
+    val config = config(provider("first", model("ml", *mappings.toTypedArray(), fingerprint)))
+
+    val eligible =
+      referenceBucketColumnsByProvider(config, mapOf("dataProviders/first" to setOf("event_id")))
+
+    assertThat(eligible.getValue("dataProviders/first"))
+      .containsExactlyElementsIn(columnsBySpace.values)
+  }
+
+  @Test
   fun `protects event IDs entity keys and columns with a nonidentity use in another model`() {
     val config =
       config(
