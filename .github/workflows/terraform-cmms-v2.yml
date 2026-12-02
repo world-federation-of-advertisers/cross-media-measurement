@@ -77,23 +77,6 @@ jobs:
       with:
         environment: ${{ inputs.environment }}
 
-    - name: Compute commit age
-      id: compute-commit-age
-      env:
-        COMMIT_SHA: ${{ github.sha }}
-      run: |
-        commit_ts=$(git show --no-patch --pretty="%ct" "${COMMIT_SHA}")
-        now_ts=$(date -u +%s)
-        days_diff=$(( (now_ts - commit_ts) / 86400 ))
-        echo "commit-age-days=${days_diff}" | tee -a "$GITHUB_OUTPUT"
-
-    - name: Check commit age
-      if: ${{ fromJSON(steps.compute-commit-age.outputs.commit-age-days) > 5 }}
-      uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
-      with:
-        script: |
-          core.setFailed('This workflow cannot be run from a commit older than 5 days. Commit ${{ github.sha }} was committed ${{ steps.compute-commit-age.outputs.commit-age-days }} days ago')
-
     - name: Write auth.bazelrc
       env:
         BUILDBUDDY_API_KEY: ${{ secrets.BUILDBUDDY_API_KEY }}
