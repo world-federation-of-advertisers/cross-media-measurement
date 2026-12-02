@@ -66,6 +66,12 @@ class InternalApiServer : Runnable {
   private var impressionScrubPublicationClientCertFile: File? = null
 
   @CommandLine.Option(
+    names = ["--enable-impression-deletion-api"],
+    description = ["Enables the API for coordinated impression deletions."],
+  )
+  private var enableImpressionDeletionApi: Boolean = false
+
+  @CommandLine.Option(
     names = ["--impression-scrub-rank-storage-prefix"],
     paramLabel = "PROVIDER=gs://BUCKET/PREFIX",
     description = ["Repeat for each DataProvider with bucket-relative rank map registrations."],
@@ -117,6 +123,19 @@ class InternalApiServer : Runnable {
               )
             )
           }
+
+          if (enableImpressionDeletionApi) {
+            val certFile = requireNotNull(impressionScrubPublicationClientCertFile)
+            add(
+              ServerInterceptors.intercept(
+                SpannerImpressionDeletionService(
+                  databaseClient,
+                  serviceFlags.executor.asCoroutineDispatcher(),
+                ),
+                ScrubPublicationPeerInterceptor(readCertificate(certFile)),
+              )
+            )
+          }
         }
         val server = CommonServer.fromFlags(serverFlags, SERVER_NAME, services)
 
@@ -137,16 +156,18 @@ class InternalApiServer : Runnable {
      * Override per-environment with `--rate-limit-config-file`.
      */
     private val DEFAULT_RATE_LIMIT_CONFIG = rateLimitConfig {
-      rateLimit = RateLimitConfigKt.rateLimit {
-        // maximumRequestCount < 0 short-circuits to unlimited before any token bucket is built.
-        defaultRateLimit = RateLimitConfigKt.methodRateLimit { maximumRequestCount = -1 }
-        val boundedRateLimit = RateLimitConfigKt.methodRateLimit {
-          maximumRequestCount = 200
-          averageRequestRate = 100.0
+      rateLimit =
+        RateLimitConfigKt.rateLimit {
+          // maximumRequestCount < 0 short-circuits to unlimited before any token bucket is built.
+          defaultRateLimit = RateLimitConfigKt.methodRateLimit { maximumRequestCount = -1 }
+          val boundedRateLimit =
+            RateLimitConfigKt.methodRateLimit {
+              maximumRequestCount = 200
+              averageRequestRate = 100.0
+            }
+          perMethodRateLimit[LIST_IMPRESSION_METADATA_METHOD] = boundedRateLimit
+          perMethodRateLimit[LIST_REQUISITION_METADATA_METHOD] = boundedRateLimit
         }
-        perMethodRateLimit[LIST_IMPRESSION_METADATA_METHOD] = boundedRateLimit
-        perMethodRateLimit[LIST_REQUISITION_METADATA_METHOD] = boundedRateLimit
-      }
     }
 
     @JvmStatic fun main(args: Array<String>) = commandLineMain(InternalApiServer(), args)
