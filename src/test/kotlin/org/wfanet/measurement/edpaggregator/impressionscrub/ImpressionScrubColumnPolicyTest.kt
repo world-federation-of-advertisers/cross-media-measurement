@@ -136,6 +136,28 @@ class ImpressionScrubColumnPolicyTest {
   }
 
   @Test
+  fun `rank event ID columns come from each provider and model line's scalar event ID mapping`() {
+    val config =
+      config(
+        provider(
+          "first",
+          model("ml1", mapping("event_id.id", "event_a")),
+          model("ml2", mapping("event_id.id", "event_b")),
+          model("no_event_id", mapping("event_id.id_fingerprint", "not_the_event_id")),
+          model("ambiguous", mapping("event_id.id", "event_a"), mapping("event_id.id", "event_b")),
+        ),
+        provider("second", model("ml1", mapping("event_id.id", "other_provider_event"))),
+      )
+
+    val columns = rankEventIdColumnsByProvider(config)
+
+    assertThat(columns.getValue("dataProviders/first"))
+      .containsExactly("ml1", "event_a", "ml2", "event_b")
+    assertThat(columns.getValue("dataProviders/second"))
+      .containsExactly("ml1", "other_provider_event")
+  }
+
+  @Test
   fun `does not trust a made up user ID field path`() {
     val config =
       config(provider("first", model("ml", mapping("profile_info.not_a_field.user_id", "bogus"))))

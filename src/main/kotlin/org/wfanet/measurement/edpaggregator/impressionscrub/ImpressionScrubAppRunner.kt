@@ -198,6 +198,7 @@ class ImpressionScrubAppRunner : BaseTeeAppRunner() {
         ),
         GcsImpressionScrubFiles(storage, byProvider),
         referenceBucketColumnsByProvider = config.referenceBucketColumns,
+        rankEventIdColumnsByProvider = config.rankEventIdColumns,
         checkSubmission = submissionGate::checkActive,
       )
     try {

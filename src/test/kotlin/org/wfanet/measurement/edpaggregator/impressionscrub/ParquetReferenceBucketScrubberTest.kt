@@ -168,7 +168,7 @@ class ParquetReferenceBucketScrubberTest {
         setOf("22"),
         emptySet(),
         archived = true,
-      ) {
+      ) { _, _ ->
         fingerprints++
       }
       assertThat(fingerprints).isEqualTo(0)

@@ -22,6 +22,7 @@ import java.io.InputStream
 import java.util.Properties
 import org.wfanet.measurement.config.edpaggregator.VidLabelingConfigs
 import org.wfanet.measurement.edpaggregator.rawimpressions.LabelerInputMapper
+import org.wfanet.measurement.edpaggregator.v1alpha.LabelerInputFieldMapping
 import org.wfanet.measurement.storage.SelectedStorageClient
 
 private val identityFieldPath = Regex("""profile_info\.[^.]+\.(user_id|user_id_fingerprint)""")
@@ -60,12 +61,32 @@ fun referenceBucketColumnsByProvider(
   }
 }
 
+/** Scalar columns used by the ranker, keyed by provider and model line. */
+fun rankEventIdColumnsByProvider(config: VidLabelingConfigs): Map<String, Map<String, String>> =
+  config.configsList.associate { provider ->
+    val columnsByModelLine =
+      provider.modelLineConfigsMap
+        .mapNotNull { (modelLine, model) ->
+          val mapping =
+            model.labelerInputFieldMappingList.singleOrNull { it.fieldPath == "event_id.id" }
+          val column =
+            mapping
+              ?.takeIf { it.sourceCase == LabelerInputFieldMapping.SourceCase.SCALAR }
+              ?.scalar
+              ?.column
+          if (column.isNullOrBlank()) null else modelLine to column
+        }
+        .toMap()
+    provider.dataProvider to columnsByModelLine
+  }
+
 /** Deployment-owned settings shared by the deletion worker and submission CLI. */
 class ImpressionScrubConfiguration
 private constructor(
   val properties: Properties,
   val eventIdColumnsByProvider: Map<String, Set<String>>,
   val referenceBucketColumns: Map<String, Set<String>>,
+  val rankEventIdColumns: Map<String, Map<String, String>>,
 ) {
   companion object {
     fun load(storage: Storage, uri: String): ImpressionScrubConfiguration {
@@ -87,10 +108,12 @@ private constructor(
       openConfiguration(storage, labelerConfigLocation, 16L * 1024L * 1024L).bufferedReader().use {
         TextFormat.getParser().merge(it, labelerConfig)
       }
+      val config = labelerConfig.build()
       return ImpressionScrubConfiguration(
         properties,
         eventIdColumnsByProvider,
-        referenceBucketColumnsByProvider(labelerConfig.build(), eventIdColumnsByProvider),
+        referenceBucketColumnsByProvider(config, eventIdColumnsByProvider),
+        rankEventIdColumnsByProvider(config),
       )
     }
 
