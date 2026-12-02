@@ -52,7 +52,12 @@ message ImpressionDeletionBatchManifest {
 // A contiguous piece of the raw inventory in GCS name order.
 message ImpressionDeletionInventoryChunk {
   int32 index = 1;
-  repeated ImpressionDeletionBatchManifest.FileFamily families = 2;
+  message IndexedFamily {
+    ImpressionDeletionBatchManifest.FileFamily family = 1;
+    int32 batch_index = 2;
+  }
+
+  repeated IndexedFamily families = 2;
 }
 
 // Private receipt written after every generation in a batch has been checked.

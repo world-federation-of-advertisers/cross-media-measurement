@@ -27,7 +27,9 @@ import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionDeletion
 import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionDeletion.State
 import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionDeletionTask
 import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionScrubParams.InputFormat
+import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionScrubRequestParams.ArchivedFilesAction
 import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionScrubRequestParams.ArchivedFilesAction.DELETE_ARCHIVED_FILES
+import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionScrubRequestParams.ArchivedFilesAction.PURGE_ARCHIVED_FILES
 
 class ImpressionDeletionInProcessTest {
   @Test
@@ -63,7 +65,26 @@ class ImpressionDeletionInProcessTest {
       assertThat(fixture.readDuringCutover).containsExactly(B to 3L, A to 101L, B to 103L)
     }
 
-  private class Fixture :
+  @Test
+  fun preservesArchivedMatchesAndSkipsRereadingKnownResultsUnderFence() =
+    runBlocking<Unit> {
+      val fixture = Fixture(PURGE_ARCHIVED_FILES)
+      fixture.archivesRecoverable = false
+      fixture.archived[A] = mutableSetOf(10L, 110L)
+      fixture.coordinator.run(ImpressionDeletionTasks.plan(NAME), 1)
+      fixture.coordinator.run(ImpressionDeletionTasks.batch(NAME, 0), 1)
+      fixture.coordinator.run(ImpressionDeletionTasks.batch(NAME, 1), 1)
+      // Another archived generation appeared after planning.
+      fixture.archived.getValue(A).add(20L)
+      fixture.coordinator.run(ImpressionDeletionTasks.apply(NAME), 1)
+
+      assertThat(fixture.current.state).isEqualTo(State.SUCCEEDED)
+      assertThat(fixture.readDuringStaging).containsExactly(A to 1L, A to 10L, A to 110L, B to 2L)
+      assertThat(fixture.readDuringCutover).containsExactly(A to 20L)
+      assertThat(fixture.preservedArchives).containsExactly(A to 1L, A to 10L, A to 20L, B to 2L)
+    }
+
+  private class Fixture(private val action: ArchivedFilesAction = DELETE_ARCHIVED_FILES) :
     ImpressionDeletionCoordinator.Requests,
     ImpressionDeletionCoordinator.Tasks,
     ImpressionScrubCatalog,
@@ -74,7 +95,7 @@ class ImpressionDeletionInProcessTest {
         .setName(NAME)
         .setState(State.PREPARING)
         .setReferenceBucketColumn("bucket")
-        .setArchivedFilesAction(DELETE_ARCHIVED_FILES)
+        .setArchivedFilesAction(action)
         .setInputFile(
           ImpressionDeletion.InputFile.newBuilder()
             .setUri("gs://input/edp/request.csv")
@@ -86,6 +107,8 @@ class ImpressionDeletionInProcessTest {
 
     val tasks = linkedSetOf<ImpressionDeletionTask>()
     val live = sortedMapOf(A to 1L, B to 2L)
+    val archived = mutableMapOf<String, MutableSet<Long>>()
+    val preservedArchives = mutableListOf<Pair<String, Long>>()
     val readDuringStaging = mutableListOf<Pair<String, Long>>()
     val readDuringCutover = mutableListOf<Pair<String, Long>>()
     val publications = mutableListOf<Pair<String, Long>>()
@@ -100,7 +123,7 @@ class ImpressionDeletionInProcessTest {
             uri,
             if (uri == A) LocalDate.of(2026, 1, 1) else LocalDate.of(2026, 1, 2),
             Generation(generation, 100),
-            emptyList(),
+            archived[uri].orEmpty().map { Generation(it, 100) },
           )
         )
       }
@@ -129,7 +152,7 @@ class ImpressionDeletionInProcessTest {
             inventory,
             setOf("bucket"),
             setOf("event_id"),
-            canPreserveArchives = false,
+            canPreserveArchives = action == PURGE_ARCHIVED_FILES,
             cleanupStaging = {
               check(!archivesRecoverable)
               stagingCleaned = true
@@ -186,7 +209,26 @@ class ImpressionDeletionInProcessTest {
       if (live[original.uri] != original.generation) return false
       publications += original.uri to original.generation
       live[original.uri] = replacement.generation
+      if (action == PURGE_ARCHIVED_FILES) {
+        archived.getOrPut(original.uri) { mutableSetOf() }.add(original.generation)
+      }
       return true
+    }
+
+    override suspend fun clearArchivedRawFilesFrom(
+      families: Flow<RawScrubArchiveFamily>,
+      stage: suspend (ScrubObjectVersion) -> ScrubObjectVersion?,
+    ): Long {
+      check(fenced)
+      families.collect { family ->
+        for (generation in archived[family.uri].orEmpty()) {
+          val version = ScrubObjectVersion(family.uri, generation)
+          if (family.replacementFor(version, stage) != null) {
+            preservedArchives += family.uri to generation
+          }
+        }
+      }
+      return if (archivesRecoverable) 1 else 0
     }
 
     override suspend fun purgeRetiredVersions(): Long {
