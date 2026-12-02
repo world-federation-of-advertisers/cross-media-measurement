@@ -74,6 +74,9 @@ object DeterministicTruncatedLaplaceParams {
    * rounding of draws to integers.
    */
   fun variance(scale: Double, bound: Double): Double {
+    // TODO(world-federation-of-advertisers/cross-media-measurement#5095): Return the variance of
+    // the
+    //  rounded draw that is released, computed exactly over the truncated support.
     require(scale > 0.0) { "Laplace scale must be positive, got $scale" }
     require(bound > 0.0) { "Truncation bound must be positive, got $bound" }
     val tailMass: Double = exp(-bound / scale)
