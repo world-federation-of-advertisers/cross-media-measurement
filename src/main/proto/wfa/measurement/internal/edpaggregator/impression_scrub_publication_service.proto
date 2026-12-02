@@ -47,8 +47,6 @@ message ImpressionScrubOperation {
 }
 
 message ImpressionScrubPublication {
-  reserved 4;
-  reserved "labeled";
 
   message ObjectVersion {
     string uri = 1;
@@ -58,8 +56,6 @@ message ImpressionScrubPublication {
   message Rank {
     string raw_impression_upload_resource_id = 1;
     string rank_index_blob_resource_id = 2;
-    reserved 3;
-    reserved "catalog_uri";
     bytes old_checksum = 4;
     bytes new_checksum = 5;
   }
@@ -92,8 +88,6 @@ message LookupPendingImpressionScrubPublicationResponse {
 }
 
 message CommitImpressionScrubPublicationRequest {
-  reserved 2;
-  reserved "publication";
 
   ImpressionScrubOperation operation = 1;
   string publication_token = 5;

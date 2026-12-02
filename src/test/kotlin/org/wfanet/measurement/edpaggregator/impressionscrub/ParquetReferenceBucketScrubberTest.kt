@@ -127,6 +127,36 @@ class ParquetReferenceBucketScrubberTest {
     Unit
   }
 
+  @Test
+  fun `historical files without the column remain unchanged and do not contribute fingerprints`() =
+    runBlocking {
+      val parquet = ParquetReferenceBucketScrubber(conf, conf)
+      val source = source(conf)
+      val destination = path("historical-output.pq")
+
+      assertThat(parquet.stage(source, destination, "added_later", setOf("22"), archived = true))
+        .isFalse()
+      assertThat(java.io.File(destination.toUri()).exists()).isFalse()
+      var fingerprints = 0
+      parquet.collectRankFingerprints(
+        source,
+        "added_later",
+        setOf("22"),
+        emptySet(),
+        archived = true,
+      ) {
+        fingerprints++
+      }
+      assertThat(fingerprints).isEqualTo(0)
+
+      try {
+        parquet.stage(source, destination, "added_later", setOf("22"))
+        throw AssertionError("An active raw file without the requested column must fail")
+      } catch (e: IllegalArgumentException) {
+        assertThat(e).hasMessageThat().contains("column is absent")
+      }
+    }
+
   private fun source(configuration: Configuration): Path {
     val source = path("source.pq")
     val factory = SimpleGroupFactory(schema)

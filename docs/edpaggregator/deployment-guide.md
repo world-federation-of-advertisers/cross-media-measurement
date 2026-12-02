@@ -2111,6 +2111,13 @@ Provision `impression-scrub-queue`, `impression-scrub-subscription`, and the dea
 for other EDPA WorkItems. Add this queue to the Control Plane config only when its Pub/Sub route
 and worker are ready. The queue accepts
 `type.googleapis.com/wfa.measurement.securecomputation.controlplane.v1alpha.WorkItem.WorkItemParams`.
+If upgrading an installation that ran the earlier worker, pause submissions before replacing
+it. With the earlier worker still deployed, verify that every WorkItem on the impression scrub
+queue has completed and that no provider has a pending publication or an outstanding scrub fence.
+Reconcile interrupted publications before cutover, including those whose WorkItems failed. The
+new worker cannot process the old request payload. A first installation has no old requests to
+drain.
+
 Give the worker permission to use each configured EDP's Cloud KMS key and only the required
 impression and staging storage. Set a short lifecycle on staging files, but give the worker enough
 time to finish a request and reconcile any interrupted publication.
