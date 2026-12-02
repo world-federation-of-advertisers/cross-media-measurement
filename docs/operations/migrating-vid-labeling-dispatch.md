@@ -38,11 +38,12 @@ Deploy this release as one coordinated breaking change. Choose a window with no
 raw `done` notifications in flight and no active UploadHealingOperation; the
 deployment does not drain or migrate earlier HTTP deliveries.
 
-Run **Update CMMS** once. It rolls out the control plane, including the
-`vid-labeling-dispatch-queue` registry entry and its dead-letter listener, before
-the Terraform job. Terraform creates the dispatcher, the queue with authenticated
-push delivery and a dead-letter queue, and their IAM grants before it uploads the
-DataWatcher configuration, then redeploys DataWatcher and the healing controller.
+Run **Update CMMS** once. It first rolls out the control plane with the
+`vid-labeling-dispatch-queue` registry entry while dead-letter processing is
+paused. Its first Terraform apply creates the dispatcher, the queue with
+authenticated push delivery and a dead-letter queue, and their IAM grants before
+it uploads the DataWatcher configuration, then redeploys DataWatcher and the
+healing controller. The control plane then resumes dead-letter processing.
 Deployments that do not use Update CMMS must apply the same order.
 
 The EDPA cloud test in Update CMMS writes raw `done` markers and waits for VID
