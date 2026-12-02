@@ -93,11 +93,6 @@ object TrusTeeV2Starter {
           this.role = role
           queries += multimeasurement.queriesList.map { it.toInternal() }
           populationSpec = multimeasurement.populationSpec.toInternal()
-          eventDescriptor =
-            TrusTeeV2Kt.eventDescriptor {
-              descriptorSet = multimeasurement.eventDescriptor.descriptorSet
-              eventMessageType = multimeasurement.eventDescriptor.eventMessageType
-            }
           vidSamplingInterval =
             TrusTeeV2Kt.vidSamplingInterval {
               start = measurementSpec.vidSamplingInterval.start
