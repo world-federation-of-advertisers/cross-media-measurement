@@ -84,9 +84,17 @@ setting as well.
 ## Scrubbing retained impression identifiers
 
 Deploy the impression scrub worker and its queue before submitting requests.
-Drain WorkItems from older clients and reconcile any unfinished file publications before
-upgrading. Apply the Metadata Storage schema migration and upgrade its backend and public
-service before enabling the new worker and CLI. Workers reject a mismatched request format
+Before upgrading a deployment that ran the preview worker, pause submissions and retry or finish
+earlier WorkItems while the preview worker is still deployed. Reconcile any unfinished file
+publications and release their provider fences. The CMMS dev rollout checks all three conditions
+before pausing the existing deployment. It stops if any work remains or if the check cannot read
+the Secure Computation and EDPA Spanner databases using the deployment service account. Fresh
+installations have no preview work to drain; the preview lane was only deployed in dev. To retry a
+terminal failure after upgrading, first confirm it has no unfinished publication or fence, then
+submit a new request with an explicit archive option.
+
+Apply the Metadata Storage schema migration and upgrade its backend and public service before
+enabling the new worker and CLI. Workers reject a mismatched request format
 so archive deletion always requires an explicit choice. Give operators access to a private staging prefix dedicated to scrub
 requests. Do not grant public access or configure upload notifications on this
 prefix. Grant operators `storage.objects.create` and `storage.objects.get` on the
