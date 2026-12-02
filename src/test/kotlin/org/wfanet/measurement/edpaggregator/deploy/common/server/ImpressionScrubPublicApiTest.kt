@@ -225,6 +225,7 @@ class ImpressionScrubPublicApiTest {
         val lookup = lookupPendingImpressionScrubPublicationRequest {
           this.parent = parent
           evictionOperationId = operation
+          etag = "fence-etag"
         }
         assertThat(worker.lookupPendingImpressionScrubPublication(lookup).hasPublication())
           .isFalse()
@@ -261,11 +262,13 @@ class ImpressionScrubPublicApiTest {
             prepareImpressionScrubPublicationRequest {
               this.parent = parent
               evictionOperationId = operation
+              etag = "fence-etag"
               publication = replacement
             }
           )
         assertThat(prepared!!.operation.dataProviderResourceId).isEqualTo("fixture-provider")
         assertThat(prepared!!.operation.operationId).isEqualTo(operation)
+        assertThat(prepared!!.operation.etag).isEqualTo("fence-etag")
         assertThat(preparation.publicationToken).isEqualTo(token)
         val pending = worker.lookupPendingImpressionScrubPublication(lookup).publication
         assertThat(pending.publicationToken).isEqualTo(token)
@@ -286,12 +289,14 @@ class ImpressionScrubPublicApiTest {
           finalizeImpressionScrubPublicationRequest {
             this.parent = parent
             evictionOperationId = operation
+            etag = "fence-etag"
             publicationToken = pending.publicationToken
             publishedGeneration = 14
             publishedSizeBytes = 67
           }
         )
         assertThat(committed!!.publicationToken).isEqualTo(token)
+        assertThat(committed!!.operation.etag).isEqualTo("fence-etag")
         assertThat(committed!!.publishedGeneration).isEqualTo(14L)
         assertThat(worker.lookupPendingImpressionScrubPublication(lookup).hasPublication())
           .isFalse()
@@ -324,6 +329,7 @@ class ImpressionScrubPublicApiTest {
         val prepareRank = prepareImpressionScrubPublicationRequest {
           this.parent = parent
           evictionOperationId = operation
+          etag = "fence-etag"
           publication = rankReplacement
         }
         worker.prepareImpressionScrubPublication(prepareRank)
@@ -335,6 +341,7 @@ class ImpressionScrubPublicApiTest {
           finalizeImpressionScrubPublicationRequest {
             this.parent = parent
             evictionOperationId = operation
+            etag = "fence-etag"
             publicationToken = token
             publishedGeneration = 15L
           }

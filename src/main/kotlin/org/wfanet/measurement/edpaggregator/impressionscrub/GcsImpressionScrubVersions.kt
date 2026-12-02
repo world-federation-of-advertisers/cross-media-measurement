@@ -127,18 +127,29 @@ class GcsImpressionScrubVersions(
    * Removes exact versions under an exclusive replacement staging prefix. The caller must resolve
    * pending publication journal entries before calling this method.
    */
-  suspend fun purgeStagedReplacements(prefix: String): Unit =
+  suspend fun purgeStagedReplacements(prefix: String, throughAttempt: Int): Unit =
     withContext(Dispatchers.IO) {
       val location = objectId(prefix)
       val objectPrefix = location.name.trimEnd('/') + "/"
+      // Earlier workers may already be in this loop when a retry takes over. Their scan
+      // can only remove files from this operation through their own attempt.
       fun list(mode: Storage.BlobListOption) =
         storage
           .list(location.bucket, Storage.BlobListOption.prefix(objectPrefix), mode)
           .iterateAll()
+          .asSequence()
+          .filter { blob ->
+            check(blob.bucket == location.bucket && blob.name.startsWith(objectPrefix))
+            val relativeName = blob.name.removePrefix(objectPrefix)
+            val attempt = relativeName.substringBefore('/').toIntOrNull()
+            check('/' in relativeName && attempt != null && attempt > 0) {
+              "Invalid deletion staging path"
+            }
+            attempt <= throughAttempt
+          }
 
       for (candidate in list(Storage.BlobListOption.versions(true))) {
         ensureActive()
-        check(candidate.bucket == location.bucket && candidate.name.startsWith(objectPrefix))
         val generation = requireNotNull(candidate.generation)
         if (!candidate.isHeld()) {
           storage.delete(candidate.blobId, Storage.BlobSourceOption.generationMatch(generation))

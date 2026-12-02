@@ -44,6 +44,7 @@ service ImpressionScrubPublicationService {
 message ImpressionScrubOperation {
   string data_provider_resource_id = 1;
   string operation_id = 2;
+  string etag = 3;
 }
 
 message ImpressionScrubPublication {

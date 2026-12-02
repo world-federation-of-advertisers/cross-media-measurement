@@ -84,9 +84,10 @@ setting as well.
 ## Scrubbing retained impression identifiers
 
 Deploy the impression scrub worker and its queue before submitting requests.
-Drain WorkItems from older clients before upgrading, then deploy the new worker and CLI
-together. Workers reject a mismatched request format so archive deletion always requires
-an explicit choice. Give operators access to a private staging prefix dedicated to scrub
+Drain WorkItems from older clients and reconcile any unfinished file publications before
+upgrading. Apply the Metadata Storage schema migration and upgrade its backend and public
+service before enabling the new worker and CLI. Workers reject a mismatched request format
+so archive deletion always requires an explicit choice. Give operators access to a private staging prefix dedicated to scrub
 requests. Do not grant public access or configure upload notifications on this
 prefix. Grant operators `storage.objects.create` and `storage.objects.get` on the
 private request prefix so the CLI can verify retries against the staged generation.
@@ -2138,7 +2139,10 @@ until publication finalizes.
 Give the worker permission to use each configured EDP's Cloud KMS key and only the required
 impression and staging storage. Use a dedicated private staging prefix for each EDP. The worker
 retains temporary replacements needed to recover an interrupted publication, then removes and
-verifies the remaining staged generations before reporting success. Do not use a lifecycle rule
+verifies the remaining staged generations before reporting success. When a retry takes over the
+fence, it can recover the same publication journal; the previous attempt can no longer change
+the journal or release the fence. Each attempt has a separate staging path, so delayed cleanup
+cannot delete files staged by a newer attempt. Do not use a lifecycle rule
 to delete these temporary replacements while they may be needed for recovery. The request CSV
 uses the separate input prefix and its own retry retention policy.
 

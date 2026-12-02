@@ -27,6 +27,7 @@ option java_outer_classname = "ImpressionScrubPublicationServiceProto";
 
 // Metadata Storage API for an authorized worker to publish a verified
 // impression deletion replacement under its data provider's drained fence.
+// All methods reject a stale fence etag with ABORTED (FENCE_ETAG_MISMATCH).
 service ImpressionScrubPublicationService {
   // Records the verified replacement before the worker publishes it in storage.
   // Replaying the same prepared replacement returns the same token while the
@@ -38,7 +39,7 @@ service ImpressionScrubPublicationService {
       PrepareImpressionScrubPublicationRequest)
       returns (PrepareImpressionScrubPublicationResponse) {
     option (google.api.method_signature) =
-        "parent,eviction_operation_id,publication";
+        "parent,eviction_operation_id,etag,publication";
   }
 
   // Finds the single pending publication to reconcile. Call again after
@@ -47,7 +48,7 @@ service ImpressionScrubPublicationService {
   rpc LookupPendingImpressionScrubPublication(
       LookupPendingImpressionScrubPublicationRequest)
       returns (LookupPendingImpressionScrubPublicationResponse) {
-    option (google.api.method_signature) = "parent,eviction_operation_id";
+    option (google.api.method_signature) = "parent,eviction_operation_id,etag";
   }
 
   // Advances the registered metadata after the worker publishes the verified
@@ -125,6 +126,9 @@ message PrepareImpressionScrubPublicationRequest {
   // The replacement verified by the worker.
   ImpressionScrubPublication publication = 3
       [(google.api.field_behavior) = REQUIRED];
+
+  // The current etag of the data provider's deletion fence.
+  string etag = 4 [(google.api.field_behavior) = REQUIRED];
 }
 
 // Response message for `PrepareImpressionScrubPublication`.
@@ -146,6 +150,9 @@ message LookupPendingImpressionScrubPublicationRequest {
     (google.api.field_behavior) = REQUIRED,
     (google.api.field_info).format = UUID4
   ];
+
+  // The current etag of the data provider's deletion fence.
+  string etag = 3 [(google.api.field_behavior) = REQUIRED];
 }
 
 // Response message for `LookupPendingImpressionScrubPublication`.
@@ -206,6 +213,9 @@ message FinalizeImpressionScrubPublicationRequest {
   // Required for raw impression files; omit for rank index maps.
   optional int64 published_size_bytes = 5
       [(google.api.field_behavior) = OPTIONAL];
+
+  // The current etag of the data provider's deletion fence.
+  string etag = 7 [(google.api.field_behavior) = REQUIRED];
 }
 
 // Response message for `FinalizeImpressionScrubPublication`.

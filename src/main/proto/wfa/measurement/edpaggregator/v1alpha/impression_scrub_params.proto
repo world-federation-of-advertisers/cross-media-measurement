@@ -57,12 +57,13 @@ message ImpressionScrubParams {
 }
 
 // Request parameters for operators who explicitly choose how to handle
-// archived GCS versions. This has a separate type URL so a legacy worker
+// archived Cloud Storage versions. This has a separate type URL so a legacy worker
 // rejects the request instead of deleting archived files unconditionally.
 message ImpressionScrubRequestParams {
   // Provider, raw column, request encoding, and optional rank-map scope.
   ImpressionScrubParams target = 1 [(google.api.field_behavior) = REQUIRED];
 
+  // The action to take on archived impression data.
   enum ArchivedFilesAction {
     // An explicit archive action is required.
     ARCHIVED_FILES_ACTION_UNSPECIFIED = 0;

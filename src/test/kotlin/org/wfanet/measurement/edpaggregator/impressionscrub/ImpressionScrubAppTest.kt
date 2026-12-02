@@ -38,6 +38,7 @@ import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionScrubRequestParams
 import org.wfanet.measurement.edpaggregator.v1alpha.impressionScrubParams
 import org.wfanet.measurement.queue.QueueSubscriber
 import org.wfanet.measurement.securecomputation.controlplane.v1alpha.WorkItem
+import org.wfanet.measurement.securecomputation.controlplane.v1alpha.WorkItemAttempt
 import org.wfanet.measurement.securecomputation.controlplane.v1alpha.WorkItemAttemptsGrpcKt.WorkItemAttemptsCoroutineStub
 import org.wfanet.measurement.securecomputation.controlplane.v1alpha.WorkItemsGrpcKt.WorkItemsCoroutineStub
 
@@ -48,7 +49,7 @@ class ImpressionScrubAppTest {
       val fake = FakeStorage()
       fake.csv = "reference_bucket\r\n001\r\n\"a,b\"\r\n001\r\n"
       app(fake)
-        .runWorkItem(
+        .execute(
           request(
             "bucket",
             InputFormat.PLAINTEXT,
@@ -71,7 +72,7 @@ class ImpressionScrubAppTest {
       val fake = FakeStorage()
       fake.csv = "reference_bucket\n001\n"
       app(fake)
-        .runWorkItem(
+        .execute(
           request(
             "bucket",
             InputFormat.EDP_KMS,
@@ -112,7 +113,7 @@ class ImpressionScrubAppTest {
     assertThrows(IllegalStateException::class.java) {
       runBlocking {
         app(fake)
-          .runWorkItem(
+          .execute(
             request(
               "bucket",
               InputFormat.PLAINTEXT,
@@ -134,7 +135,7 @@ class ImpressionScrubAppTest {
     fake.csv = "reference_bucket\n001\n"
     fake.replacement = null
     app(fake)
-      .runWorkItem(
+      .execute(
         request(
           "bucket",
           InputFormat.PLAINTEXT,
@@ -150,7 +151,7 @@ class ImpressionScrubAppTest {
     val fake = FakeStorage()
     fake.csv = "reference_bucket\n001\n"
     assertThrows(IllegalArgumentException::class.java) {
-      runBlocking { app(fake).runWorkItem(request("event_id", InputFormat.PLAINTEXT)) }
+      runBlocking { app(fake).execute(request("event_id", InputFormat.PLAINTEXT)) }
     }
     assertThat(fake.catalogOperations).containsExactly("open")
     assertThat(fake.parquet).isEmpty()
@@ -161,7 +162,7 @@ class ImpressionScrubAppTest {
     val fake = FakeStorage()
     fake.csv = "vid\n42\n"
     assertThrows(IllegalArgumentException::class.java) {
-      runBlocking { app(fake).runWorkItem(request("bucket", InputFormat.PLAINTEXT)) }
+      runBlocking { app(fake).execute(request("bucket", InputFormat.PLAINTEXT)) }
     }
     assertThat(fake.catalogOperations).isEmpty()
   }
@@ -175,7 +176,7 @@ class ImpressionScrubAppTest {
       assertThrows(IllegalStateException::class.java) {
         runBlocking {
           app(fake)
-            .runWorkItem(
+            .execute(
               request(
                 "bucket",
                 InputFormat.PLAINTEXT,
@@ -196,7 +197,7 @@ class ImpressionScrubAppTest {
     assertThrows(IllegalStateException::class.java) {
       runBlocking {
         app(fake)
-          .runWorkItem(
+          .execute(
             request(
               "bucket",
               InputFormat.PLAINTEXT,
@@ -213,7 +214,7 @@ class ImpressionScrubAppTest {
     runBlocking {
       val fake = FakeStorage().apply { csv = "reference_bucket\n001\n" }
       app(fake)
-        .runWorkItem(
+        .execute(
           request(
             "bucket",
             InputFormat.PLAINTEXT,
@@ -263,7 +264,7 @@ class ImpressionScrubAppTest {
     assertThrows(IllegalArgumentException::class.java) {
       runBlocking {
         val item = request("bucket", InputFormat.PLAINTEXT)
-        app(fake).runWorkItem(item.toBuilder().setWorkItemParams(Any.pack(legacy)).build())
+        app(fake).execute(item.toBuilder().setWorkItemParams(Any.pack(legacy)).build())
       }
     }
     assertThat(fake.reads).isEmpty()
@@ -280,13 +281,16 @@ class ImpressionScrubAppTest {
         assertThat(payload).isEqualTo(item.workItemParams)
         error("No active reservation")
       }
-    assertThrows(IllegalStateException::class.java) { runBlocking { app.runWorkItem(item) } }
+    assertThrows(IllegalStateException::class.java) { runBlocking { app.execute(item) } }
     assertThrows(IllegalStateException::class.java) {
       runBlocking { app.runWork(item.workItemParams) }
     }
     assertThat(fake.reads).isEmpty()
     assertThat(fake.catalogOperations).isEmpty()
   }
+
+  private suspend fun ImpressionScrubApp.execute(item: WorkItem) =
+    runWorkItem(item, WorkItemAttempt.newBuilder().setAttemptNumber(1).build())
 
   private class FakeStorage :
     ImpressionScrubCatalog, ImpressionScrubCatalog.Session, ImpressionScrubFiles {
@@ -302,6 +306,7 @@ class ImpressionScrubAppTest {
 
     override suspend fun withScope(
       request: ImpressionScrubRequest,
+      attempt: ImpressionScrubAttempt,
       block: suspend (ImpressionScrubCatalog.Session) -> Unit,
     ) {
       catalogOperations += "open"
@@ -346,9 +351,10 @@ class ImpressionScrubAppTest {
       destinationUri: String,
       scope: ImpressionScrubScope.ReferenceBuckets,
       fingerprints: Set<EventIdDigest>,
+      attempt: ImpressionScrubAttempt,
     ): StagedRankMap {
       assertThat(destinationUri).isEqualTo("gs://test/archive/rank")
-      return stageRankMap(original, scope, fingerprints)
+      return stageRankMap(original, scope, fingerprints, attempt)
     }
 
     override suspend fun readIdFile(request: ImpressionScrubRequest): ByteArray {
@@ -360,6 +366,7 @@ class ImpressionScrubAppTest {
       original: ScrubObjectVersion,
       scope: ImpressionScrubScope.ReferenceBuckets,
       buckets: Set<String>,
+      attempt: ImpressionScrubAttempt,
     ): ScrubObjectVersion? {
       assertThat(original).isAnyOf(source, source.copy(generation = 8))
       assertThat(scope.column).isEqualTo("bucket")
@@ -397,6 +404,7 @@ class ImpressionScrubAppTest {
       original: ScrubRankMap,
       scope: ImpressionScrubScope.ReferenceBuckets,
       fingerprints: Set<EventIdDigest>,
+      attempt: ImpressionScrubAttempt,
     ): StagedRankMap {
       assertThat(original).isEqualTo(rank)
       assertThat(fingerprints).containsExactly(EventIdDigest(8, 0), EventIdDigest(9, 0))
