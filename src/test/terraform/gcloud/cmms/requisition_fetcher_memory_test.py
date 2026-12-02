@@ -14,39 +14,63 @@
 
 """Plans the HTTP function using the actual CMMS and EDPA fetcher settings.
 
-Install requirements.txt and initialize the HTTP Cloud Function module before
-running this file. TERRAFORM_BIN can select the Terraform executable.
+Initialize the HTTP Cloud Function module before running this file.
+TERRAFORM_BIN can select the Terraform executable.
 """
 
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import tempfile
 import unittest
-
-import hcl2
 
 ROOT = Path(__file__).resolve().parents[5]
 TERRAFORM = os.environ.get("TERRAFORM_BIN", "terraform")
 MODULE = ROOT / "src/main/terraform/gcloud/modules/http-cloud-function"
 
 
-def expression(source, tree):
-    return source[tree.meta.start_pos : tree.meta.end_pos]
-
-
-def named(tree, kind, name):
-    return next(
-        node
-        for node in tree.find_data(kind)
-        if str(
-            next(
-                node.children[0].scan_values(lambda item: hasattr(item, "type"))
-            )
-        )
-        == name
+def formatted_source(path):
+    # Terraform parses and normalizes HCL before the test extracts its bindings.
+    return subprocess.check_output(
+        [TERRAFORM, "fmt", "-"],
+        input=path.read_text(),
+        text=True,
     )
+
+
+def attribute(source, name, required=True):
+    lines = source.splitlines(keepends=True)
+    pattern = re.compile(rf"^( *){re.escape(name)}\s*=")
+    matches = [(index, pattern.match(line)) for index, line in enumerate(lines)]
+    matches = [(index, match) for index, match in matches if match]
+    if not matches and not required:
+        return ""
+    assert len(matches) == 1, f"Expected one {name} binding"
+    first, match = matches[0]
+    indentation = len(match.group(1))
+    last = first + 1
+    while last < len(lines):
+        line = lines[last]
+        if line.strip():
+            depth = len(line) - len(line.lstrip(" "))
+            if depth < indentation or (
+                depth == indentation and re.match(r"\s*\w+\s*=", line)
+            ):
+                break
+        last += 1
+    return "".join(lines[first:last]).strip()
+
+
+def block_body(source, header):
+    lines = source.splitlines(keepends=True)
+    pattern = re.compile(rf"^{re.escape(header)} \{{$")
+    matches = [index for index, line in enumerate(lines) if pattern.match(line.strip())]
+    assert len(matches) == 1, f"Expected one {header} block"
+    first = matches[0] + 1
+    last = next(index for index in range(first, len(lines)) if lines[index].startswith("}"))
+    return "".join(lines[first:last])
 
 
 def evaluate(configuration, expression):
@@ -83,26 +107,16 @@ def evaluate(configuration, expression):
 class RequisitionFetcherMemoryTest(unittest.TestCase):
 
     def plan(self, operator_environment, expected_flags):
-        cmms_source = (
+        cmms_source = formatted_source(
             ROOT / "src/main/terraform/gcloud/cmms/edp_aggregator.tf"
-        ).read_text()
-        cmms = hcl2.parses(cmms_source)
-        configurations = named(cmms, "attribute", "cloud_function_configs")
-        function = named(configurations, "object_elem", "requisition_fetcher")
-        extra_environment = named(
-            function, "object_elem", "extra_env_vars"
-        ).children[-1]
+        )
+        cmms_locals = block_body(cmms_source, "locals")
+        configurations = attribute(cmms_locals, "cloud_function_configs")
+        function = attribute(configurations, "requisition_fetcher")
+        extra_environment = attribute(function, "extra_env_vars")
         environment_locals = "\n".join(
-            expression(cmms_source, node)
-            for node in cmms.find_data("attribute")
-            if str(
-                next(
-                    node.children[0].scan_values(
-                        lambda item: hasattr(item, "type")
-                    )
-                )
-            )
-            in (
+            attribute(cmms_locals, name)
+            for name in (
                 "requisition_fetcher_env_entries",
                 "requisition_fetcher_java_tool_options",
             )
@@ -114,29 +128,21 @@ class RequisitionFetcherMemoryTest(unittest.TestCase):
             'variable "secure_computation_public_api_target" { default = "example.test:8443" }\n'
             "locals {\n"
             + environment_locals
-            + "\nfetcher_environment = "
-            + expression(cmms_source, extra_environment)
+            + "\n"
+            + extra_environment
             + "\n}\n",
-            "local.fetcher_environment",
+            "local.extra_env_vars",
         )
 
-        edpa_source = (
+        edpa_source = formatted_source(
             ROOT / "src/main/terraform/gcloud/modules/edp-aggregator/main.tf"
-        ).read_text()
-        edpa = hcl2.parses(edpa_source)
-        call = next(
-            node
-            for node in edpa.find_data("block")
-            if node.children[0].children[0] == "module"
-            and expression(edpa_source, node.children[1])
-            == '"requisition_fetcher_cloud_function"'
         )
+        call = block_body(edpa_source, 'module "requisition_fetcher_cloud_function"')
         # Evaluate the actual parent-module bindings, including an omitted memory
         # override, which must exercise the HTTP module's default in the plan.
         bindings = "\n".join(
-            expression(edpa_source, node)
-            for node in call.find_data("attribute")
-            if node.children[0].children[0] in ("memory", "extra_env_vars")
+            attribute(call, name, required=False)
+            for name in ("memory", "extra_env_vars")
         )
         settings = evaluate(
             'variable "cloud_function_configs" { default = { requisition_fetcher = { extra_env_vars = '

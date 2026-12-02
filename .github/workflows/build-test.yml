@@ -83,11 +83,9 @@ jobs:
 
       - name: Test the CMMS fetcher memory profile
         run: |
-          python3 -m venv "$RUNNER_TEMP/fetcher-plan-venv"
-          "$RUNNER_TEMP/fetcher-plan-venv/bin/pip" install -r src/test/terraform/gcloud/cmms/requirements.txt
           terraform -chdir=src/main/terraform/gcloud/modules/http-cloud-function init -backend=false -input=false
           terraform -chdir=src/main/terraform/gcloud/modules/http-cloud-function test -filter=tests/memory.tftest.hcl -no-color
-          "$RUNNER_TEMP/fetcher-plan-venv/bin/python" src/test/terraform/gcloud/cmms/requisition_fetcher_memory_test.py
+          python3 src/test/terraform/gcloud/cmms/requisition_fetcher_memory_test.py
 
       - name: Set up Bazel
         uses: world-federation-of-advertisers/actions/setup-bazel@390a9ea948eef416333f8c257ef6116552a42d23 # v2.6.0
