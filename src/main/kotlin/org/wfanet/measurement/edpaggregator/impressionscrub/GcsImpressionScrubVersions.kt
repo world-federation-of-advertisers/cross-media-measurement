@@ -46,6 +46,10 @@ class GcsImpressionScrubVersions(
   private val verifiedNoSoftDeletedCopies: Set<String> = emptySet(),
 ) {
 
+  /** Whether an exact source from a batch receipt is still the live object. */
+  suspend fun isCurrent(version: ScrubObjectVersion): Boolean =
+    withContext(Dispatchers.IO) { storage.get(version.objectId)?.generation == version.generation }
+
   /**
    * Copies exactly [staged] over the live object if [original] is still the current generation.
    *

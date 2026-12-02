@@ -82,6 +82,9 @@ interface ImpressionScrubPublicationStore {
     /** Durably reserves the old and verified staged generations before any physical overwrite. */
     suspend fun prepare(publication: Publication)
 
+    /** Reserves an exact raw publication using the server's generation and fence validation. */
+    suspend fun prepareRaw(publication: Publication) = prepare(publication)
+
     /**
      * Atomically moves authoritative references to [published] and completes this journal entry.
      * Must compare the original generations and fence owner in the same transaction.
@@ -277,8 +280,23 @@ class GcsImpressionScrubCatalog(
             publish(ImpressionScrubPublicationStore.Publication(original, replacement))
           }
 
-          private suspend fun publish(publication: ImpressionScrubPublicationStore.Publication) {
-            scope.prepare(publication)
+          override suspend fun publishIfCurrent(
+            original: ScrubObjectVersion,
+            replacement: ScrubObjectVersion,
+          ): Boolean {
+            if (!versions.isCurrent(original)) return false
+            publish(
+              ImpressionScrubPublicationStore.Publication(original, replacement),
+              exactRaw = true,
+            )
+            return true
+          }
+
+          private suspend fun publish(
+            publication: ImpressionScrubPublicationStore.Publication,
+            exactRaw: Boolean = false,
+          ) {
+            if (exactRaw) scope.prepareRaw(publication) else scope.prepare(publication)
             val published =
               if (publication.destinationUri == publication.original.uri) {
                 versions.publish(publication.original, publication.staged)
