@@ -21,7 +21,6 @@ import com.google.devtools.build.runfiles.Runfiles
 import com.google.protobuf.timestamp
 import com.google.type.interval
 import java.nio.file.Paths
-import java.util.UUID
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.logging.Logger
@@ -30,29 +29,27 @@ import kotlin.time.Duration.Companion.seconds
 import kotlin.time.TimeSource
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
-import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import org.junit.Test
 import org.wfanet.measurement.common.crypto.SigningCerts
 import org.wfanet.measurement.common.getRuntimePath
 import org.wfanet.measurement.common.grpc.buildMutualTlsChannel
+import org.wfanet.measurement.common.grpc.withDefaultDeadline
+import org.wfanet.measurement.edpaggregator.dataavailability.DataAvailabilitySyncLeaseRunner
+import org.wfanet.measurement.edpaggregator.dataavailability.GrpcDataAvailabilitySyncLeaseClient
 import org.wfanet.measurement.edpaggregator.v1alpha.DataAvailabilitySyncLeaseServiceGrpcKt.DataAvailabilitySyncLeaseServiceCoroutineStub
 import org.wfanet.measurement.edpaggregator.v1alpha.EntityKey
 import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionMetadata
 import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionMetadataServiceGrpcKt.ImpressionMetadataServiceCoroutineStub
 import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionMetadataView
 import org.wfanet.measurement.edpaggregator.v1alpha.ListImpressionMetadataRequestKt
-import org.wfanet.measurement.edpaggregator.v1alpha.acquireDataAvailabilitySyncLeaseRequest
 import org.wfanet.measurement.edpaggregator.v1alpha.batchCreateImpressionMetadataRequest
 import org.wfanet.measurement.edpaggregator.v1alpha.createImpressionMetadataRequest
 import org.wfanet.measurement.edpaggregator.v1alpha.entityKey
 import org.wfanet.measurement.edpaggregator.v1alpha.impressionMetadata
 import org.wfanet.measurement.edpaggregator.v1alpha.listImpressionMetadataRequest
-import org.wfanet.measurement.edpaggregator.v1alpha.releaseDataAvailabilitySyncLeaseRequest
-import org.wfanet.measurement.edpaggregator.v1alpha.renewDataAvailabilitySyncLeaseRequest
 
 /** Public-API scale regression against the deployed Spanner-backed EDPA service. */
 class ImpressionMetadataQueryScaleTest {
@@ -75,7 +72,10 @@ class ImpressionMetadataQueryScaleTest {
       val channel = buildMutualTlsChannel(target, certs, "localhost")
       try {
         val stub = ImpressionMetadataServiceCoroutineStub(channel)
-        seed(stub, DataAvailabilitySyncLeaseServiceCoroutineStub(channel))
+        // The interceptor gives each lease RPC a fresh deadline, including cleanup calls.
+        val leaseChannel =
+          channel.withDefaultDeadline(MUTATION_RPC_TIMEOUT.inWholeSeconds, TimeUnit.SECONDS)
+        seed(stub, DataAvailabilitySyncLeaseServiceCoroutineStub(leaseChannel))
 
         for (campaignCount in listOf(1, 50, TARGET_CAMPAIGNS)) {
           val keys = (0 until campaignCount).flatMap { keysForCampaign(it) }
@@ -172,103 +172,71 @@ class ImpressionMetadataQueryScaleTest {
     stub: ImpressionMetadataServiceCoroutineStub,
     leases: DataAvailabilitySyncLeaseServiceCoroutineStub,
   ) {
-    var lease =
-      leases
-        .withDeadlineAfter(MUTATION_RPC_TIMEOUT.inWholeSeconds, TimeUnit.SECONDS)
-        .acquireDataAvailabilitySyncLease(
-          acquireDataAvailabilitySyncLeaseRequest {
-            name = "$PARENT/dataAvailabilitySyncLeases/${UUID.randomUUID()}"
-            requestId = UUID.randomUUID().toString()
-          }
-        )
-    try {
+    val leaseRunner =
+      DataAvailabilitySyncLeaseRunner(
+        GrpcDataAvailabilitySyncLeaseClient(leases),
+        renewalDelay = { delay(it) },
+        renewalInterval = LEASE_RENEWAL_INTERVAL,
+      )
+    leaseRunner.run(PARENT) { lease ->
       coroutineScope {
-        val renewal = launch {
-          while (true) {
-            delay(LEASE_RENEWAL_INTERVAL)
-            lease =
-              leases
-                .withDeadlineAfter(MUTATION_RPC_TIMEOUT.inWholeSeconds, TimeUnit.SECONDS)
-                .renewDataAvailabilitySyncLease(
-                  renewDataAvailabilitySyncLeaseRequest {
-                    name = lease.name
-                    etag = lease.etag
-                    requestId = UUID.randomUUID().toString()
-                  }
-                )
-          }
-        }
-        try {
-          val completed = AtomicInteger()
-          (0 until SEED_CONCURRENCY)
-            .map { worker ->
-              async {
-                val batchCount = (TOTAL_ROWS + BATCH_SIZE - 1) / BATCH_SIZE
-                for (batch in worker until batchCount step SEED_CONCURRENCY) {
-                  val first = batch * BATCH_SIZE
-                  val last = minOf(first + BATCH_SIZE, TOTAL_ROWS)
-                  val response =
-                    stub
-                      .withDeadlineAfter(MUTATION_RPC_TIMEOUT.inWholeSeconds, TimeUnit.SECONDS)
-                      .batchCreateImpressionMetadata(
-                        batchCreateImpressionMetadataRequest {
-                          parent = PARENT
-                          dataAvailabilitySyncLease = lease.name
-                          for (row in first until last) {
-                            requests += createImpressionMetadataRequest {
-                              parent = PARENT
-                              dataAvailabilitySyncLease = lease.name
-                              // Stable UUID4 request IDs reuse this isolated fixture on subsequent
-                              // runs.
-                              requestId =
-                                "50680000-0000-4000-8000-${row.toString().padStart(12, '0')}"
-                              impressionMetadata = impressionMetadata {
-                                blobUri = blobUri(row)
-                                blobTypeUrl =
-                                  "type.googleapis.com/wfa.measurement.edpaggregator.v1alpha.BlobDetails"
-                                modelLine = MODEL_LINE
-                                interval = intervalForDays(row % DAYS, 1)
-                                entityKeys += keysForCampaign(row / DAYS)
-                              }
+        val completed = AtomicInteger()
+        (0 until SEED_CONCURRENCY)
+          .map { worker ->
+            async {
+              val batchCount = (TOTAL_ROWS + BATCH_SIZE - 1) / BATCH_SIZE
+              for (batch in worker until batchCount step SEED_CONCURRENCY) {
+                val first = batch * BATCH_SIZE
+                val last = minOf(first + BATCH_SIZE, TOTAL_ROWS)
+                val response =
+                  stub
+                    .withDeadlineAfter(MUTATION_RPC_TIMEOUT.inWholeSeconds, TimeUnit.SECONDS)
+                    .batchCreateImpressionMetadata(
+                      batchCreateImpressionMetadataRequest {
+                        parent = PARENT
+                        dataAvailabilitySyncLease = lease.name
+                        for (row in first until last) {
+                          requests += createImpressionMetadataRequest {
+                            parent = PARENT
+                            dataAvailabilitySyncLease = lease.name
+                            // Stable UUID4 request IDs reuse this isolated fixture on subsequent
+                            // runs.
+                            requestId =
+                              "50680000-0000-4000-8000-${row.toString().padStart(12, '0')}"
+                            impressionMetadata = impressionMetadata {
+                              blobUri = blobUri(row)
+                              blobTypeUrl =
+                                "type.googleapis.com/wfa.measurement.edpaggregator.v1alpha.BlobDetails"
+                              modelLine = MODEL_LINE
+                              interval = intervalForDays(row % DAYS, 1)
+                              entityKeys += keysForCampaign(row / DAYS)
                             }
                           }
                         }
-                      )
-                  assertThat(response.impressionMetadataCount).isEqualTo(last - first)
-                  for ((offset, metadata) in response.impressionMetadataList.withIndex()) {
-                    val row = first + offset
-                    assertThat(metadata.state).isEqualTo(ImpressionMetadata.State.ACTIVE)
-                    assertThat(metadata.modelLine).isEqualTo(MODEL_LINE)
-                    assertThat(metadata.blobUri).isEqualTo(blobUri(row))
-                    assertThat(metadata.interval.startTime.seconds)
-                      .isEqualTo(START_SECONDS + (row % DAYS) * DAY_SECONDS)
-                    assertThat(metadata.interval.endTime.seconds)
-                      .isEqualTo(START_SECONDS + (row % DAYS + 1) * DAY_SECONDS)
-                    assertThat(metadata.entityKeysList)
-                      .containsExactlyElementsIn(keysForCampaign(row / DAYS))
-                  }
-                  val count = completed.addAndGet(last - first)
-                  if (count % 25000 < BATCH_SIZE || count == TOTAL_ROWS) {
-                    logger.info("Seeded $count / $TOTAL_ROWS isolated metadata rows")
-                  }
+                      }
+                    )
+                assertThat(response.impressionMetadataCount).isEqualTo(last - first)
+                for ((offset, metadata) in response.impressionMetadataList.withIndex()) {
+                  val row = first + offset
+                  assertThat(metadata.state).isEqualTo(ImpressionMetadata.State.ACTIVE)
+                  assertThat(metadata.modelLine).isEqualTo(MODEL_LINE)
+                  assertThat(metadata.blobUri).isEqualTo(blobUri(row))
+                  assertThat(metadata.interval.startTime.seconds)
+                    .isEqualTo(START_SECONDS + (row % DAYS) * DAY_SECONDS)
+                  assertThat(metadata.interval.endTime.seconds)
+                    .isEqualTo(START_SECONDS + (row % DAYS + 1) * DAY_SECONDS)
+                  assertThat(metadata.entityKeysList)
+                    .containsExactlyElementsIn(keysForCampaign(row / DAYS))
+                }
+                val count = completed.addAndGet(last - first)
+                if (count % 25000 < BATCH_SIZE || count == TOTAL_ROWS) {
+                  logger.info("Seeded $count / $TOTAL_ROWS isolated metadata rows")
                 }
               }
             }
-            .awaitAll()
-        } finally {
-          renewal.cancelAndJoin()
-        }
-      }
-    } finally {
-      leases
-        .withDeadlineAfter(MUTATION_RPC_TIMEOUT.inWholeSeconds, TimeUnit.SECONDS)
-        .releaseDataAvailabilitySyncLease(
-          releaseDataAvailabilitySyncLeaseRequest {
-            name = lease.name
-            etag = lease.etag
-            requestId = UUID.randomUUID().toString()
           }
-        )
+          .awaitAll()
+      }
     }
   }
 
