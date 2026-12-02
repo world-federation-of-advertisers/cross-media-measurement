@@ -85,8 +85,9 @@ setting as well.
 
 The impression scrub worker and its queue must be deployed before submitting
 requests. Give operators access to a private staging prefix dedicated to scrub
-requests. Do not grant public access or configure upload notifications on this
-prefix. Use a lifecycle policy to expire request files after the allowed retry
+requests. Grant operators both storage.objects.create and storage.objects.get
+on that prefix: the CLI reads the existing generation to verify a retry. Do
+not grant public access or configure upload notifications on this prefix. Use a lifecycle policy to expire request files after the allowed retry
 window; a retry needs the original object generation. Configure bucket
 retention and soft delete for the impression object prefixes according to the
 market's erasure obligations. A version held by these policies may remain
