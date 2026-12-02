@@ -34,7 +34,6 @@ import org.wfanet.measurement.gcloud.spanner.AsyncDatabaseClient
 import org.wfanet.measurement.gcloud.spanner.bufferInsertMutation
 import org.wfanet.measurement.gcloud.spanner.bufferUpdateMutation
 import org.wfanet.measurement.gcloud.spanner.statement
-import org.wfanet.measurement.gcloud.spanner.toInt64Array
 import org.wfanet.measurement.internal.edpaggregator.BlobType
 import org.wfanet.measurement.internal.edpaggregator.ImpressionScrubPublication
 import org.wfanet.measurement.internal.edpaggregator.VidLabelingEvictionFenceState
@@ -143,8 +142,6 @@ class ImpressionScrubPublicationJournal(
         set("StagedUri").to(publication.staged.uri)
         set("StagedGeneration").to(publication.staged.generation)
         val rank = publication.target as? Rank
-        set("SidecarUris").toStringArray(emptyList())
-        set("SidecarGenerations").toInt64Array(emptyList())
         rank?.let { set("RankPublication").to(GcloudByteArray.copyFrom(it.details.toByteArray())) }
       }
       publication.token
@@ -372,9 +369,6 @@ class ImpressionScrubPublicationJournal(
   }
 
   private fun Struct.asPublication(): Publication {
-    check(isNull("ModelLine")) {
-      "This older labeled-impression publication is no longer supported"
-    }
     val target =
       if (isNull("RankPublication")) Raw
       else
@@ -401,7 +395,6 @@ class ImpressionScrubPublicationJournal(
         "OriginalGeneration",
         "StagedUri",
         "StagedGeneration",
-        "ModelLine",
         "RankPublication",
         "PublishedGeneration",
         "PublishedSizeBytes",
