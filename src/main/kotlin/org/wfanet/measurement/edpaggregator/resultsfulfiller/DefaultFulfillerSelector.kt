@@ -196,6 +196,9 @@ class DefaultFulfillerSelector(
   private val metrics: ResultsFulfillerMetrics,
 ) : FulfillerSelector {
 
+  override val tracksTrusTeeV2Clipping: Boolean =
+    trusTeeV2ImpressionCountMode == TrusTeeV2Config.ImpressionCountMode.UNNOISED
+
   init {
     val keyNamePattern = Regex("[a-zA-Z0-9_-]{1,63}")
     for ((kekUri, keyName) in kekUriToKeyNameMap) {
@@ -272,14 +275,11 @@ class DefaultFulfillerSelector(
         )
       }
       val vectorSampling = sampling()
-      // The wire vector always saturates at the signed-byte limit. Only the explicitly uncapped
-      // impression-count mode enables reporting the raw excess.
-      val clippedImpressions =
-        if (trusTeeV2ImpressionCountMode == TrusTeeV2Config.ImpressionCountMode.UNNOISED) {
-          frequencyVector.countClippedImpressions(
-            vectorSampling.primaryRange,
-            vectorSampling.wrappedRange,
-          )
+      // This metric describes only the raw clipped sample, so use the provider's thresholds
+      // independently of any thresholds applied to the combined result in TrusTEE v2.
+      val clippingStats =
+        if (tracksTrusTeeV2Clipping) {
+          frequencyVector.clippingStats(vectorSampling.primaryRange, vectorSampling.wrappedRange)
         } else {
           null
         }
@@ -302,9 +302,13 @@ class DefaultFulfillerSelector(
           )
         },
         onFulfilled =
-          clippedImpressions
-            ?.takeIf { it > 0L }
-            ?.let { count -> { metrics.frequencyVectorImpressionsClipped.add(count) } },
+          clippingStats
+            ?.takeIf {
+              it.impressions > 0L &&
+                it.vids >= (resultMinimumThresholds?.minUsers ?: 0) &&
+                it.impressions >= (resultMinimumThresholds?.minImpressions ?: 0)
+            }
+            ?.let { stats -> { metrics.frequencyVectorImpressionsClipped.add(stats.impressions) } },
       )
     } else if (requisition.protocolConfig.protocolsList.any { it.hasTrusTee() }) {
       val trusTeeProtocolConfig =

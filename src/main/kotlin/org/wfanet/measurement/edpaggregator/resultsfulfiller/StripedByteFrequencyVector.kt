@@ -16,6 +16,7 @@
 
 package org.wfanet.measurement.edpaggregator.resultsfulfiller
 
+import java.util.BitSet
 import java.util.concurrent.atomic.AtomicLong
 import org.wfanet.measurement.eventdataprovider.requisition.v2alpha.common.FrequencyVectorSampling.IndexRanges
 
@@ -59,6 +60,10 @@ private constructor(
   private val stripeSize = (size + stripeCount - 1) / stripeCount
   private val data = ByteArray(size)
   private val locks = Array(stripeCount) { Any() }
+  // Lazy per-stripe bit sets distinguish VIDs that lost impressions from VIDs with exactly 127.
+  // Each bit set is protected by the same lock as its frequency data.
+  private val clippedVidsByStripe =
+    arrayOfNulls<BitSet>(if (clippedBySample.isEmpty()) 0 else stripeCount)
 
   /** Counter for total impressions without any capping, used for uncapped direct measurements. */
   private val totalUncappedImpressions = AtomicLong(0L)
@@ -75,12 +80,13 @@ private constructor(
   fun increment(index: Int) {
     require(index in 0 until size) { "Index must be in range [0, ${size - 1}]" }
     totalUncappedImpressions.incrementAndGet()
-    synchronized(locks[getStripe(index)]) {
+    val stripe = getStripe(index)
+    synchronized(locks[stripe]) {
       val current = data[index].toInt()
       if (current < MAX_VALUE) {
         data[index] = (current + 1).toByte()
       } else if (clippedBySample.isNotEmpty()) {
-        recordClippedImpressions(index, 1L)
+        recordClippedImpressions(index, stripe, 1L)
       }
     }
   }
@@ -96,16 +102,53 @@ private constructor(
     return totalUncappedImpressions.get()
   }
 
-  /** Returns the impressions discarded by byte saturation in a tracked sample. */
-  fun countClippedImpressions(primaryRange: IntRange, wrappedRange: IntRange): Long? =
-    clippedBySample[IndexRanges(primaryRange, wrappedRange)]?.get()
+  /** The impressions discarded by byte saturation and the distinct VIDs they came from. */
+  data class ClippingStats(val impressions: Long, val vids: Int)
 
-  private fun recordClippedImpressions(index: Int, count: Long) {
+  /** Returns the clipping totals for a tracked sample after event processing has completed. */
+  fun clippingStats(primaryRange: IntRange, wrappedRange: IntRange): ClippingStats? {
+    val impressions = clippedBySample[IndexRanges(primaryRange, wrappedRange)]?.get() ?: return null
+    if (impressions == 0L) return ClippingStats(0, 0)
+    val overlap =
+      maxOf(primaryRange.first, wrappedRange.first)..minOf(primaryRange.last, wrappedRange.last)
+    val vids =
+      countClippedVids(primaryRange) - countClippedVids(overlap) + countClippedVids(wrappedRange)
+    return ClippingStats(impressions, vids)
+  }
+
+  private fun countClippedVids(range: IntRange): Int {
+    val start = maxOf(0, range.first)
+    val end = minOf(size - 1, range.last)
+    if (start > end) return 0
+    var count = 0
+    for (stripe in getStripe(start)..getStripe(end)) {
+      val stripeStart = stripe * stripeSize
+      val firstBit = maxOf(0, start - stripeStart)
+      val lastBit = minOf(stripeSize - 1, end - stripeStart)
+      synchronized(locks[stripe]) {
+        val bits = clippedVidsByStripe[stripe] ?: return@synchronized
+        var bit = bits.nextSetBit(firstBit)
+        while (bit >= 0 && bit <= lastBit) {
+          count++
+          bit = bits.nextSetBit(bit + 1)
+        }
+      }
+    }
+    return count
+  }
+
+  private fun mutableClippedVids(stripe: Int): BitSet =
+    clippedVidsByStripe[stripe] ?: BitSet().also { clippedVidsByStripe[stripe] = it }
+
+  private fun recordClippedImpressions(index: Int, stripe: Int, count: Long) {
+    var tracked = false
     for ((sample, counter) in clippedBySample) {
       if (index in sample.primaryRange || index in sample.wrappedRange) {
         counter.addAndGet(count)
+        tracked = true
       }
     }
+    if (tracked) mutableClippedVids(stripe).set(index - stripe * stripeSize)
   }
 
   /**
@@ -140,13 +183,17 @@ private constructor(
     // Process each stripe with appropriate locking
     for (stripe in 0 until stripeCount) {
       synchronized(locks[stripe]) {
+        if (clippedBySample.isNotEmpty()) {
+          // Both tracking vectors use the default stripe layout.
+          other.clippedVidsByStripe[stripe]?.let { mutableClippedVids(stripe).or(it) }
+        }
         val start = stripe * stripeSize
         val end = minOf(start + stripeSize, size)
         for (i in start until end) {
           val sum = data[i].toInt() + other.data[i].toInt()
           data[i] = minOf(sum, MAX_VALUE).toByte()
           if (sum > MAX_VALUE && clippedBySample.isNotEmpty()) {
-            recordClippedImpressions(i, (sum - MAX_VALUE).toLong())
+            recordClippedImpressions(i, stripe, (sum - MAX_VALUE).toLong())
           }
         }
       }

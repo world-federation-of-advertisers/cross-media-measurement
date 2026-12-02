@@ -303,7 +303,7 @@ class EventProcessingIntegrationTest {
           .getOrThrow()
       val frequencies = vector.getByteArray()
       assertThat(frequencies[indexMap[vid]]).isEqualTo(Byte.MAX_VALUE)
-      assertThat(vector.countClippedImpressions(frequencies.indices, IntRange.EMPTY)).isNull()
+      assertThat(vector.clippingStats(frequencies.indices, IntRange.EMPTY)).isNull()
     }
 
   @Test

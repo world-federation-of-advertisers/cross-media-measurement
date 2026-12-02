@@ -526,7 +526,6 @@ class ResultsFulfillerTest {
           fulfillerSelector = NoOpFulfillerSelector(),
           wholeBlobEntityTypes = emptySet(),
           metrics = metrics,
-          trusTeeV2ImpressionCountMode = ImpressionCountMode.UNSPECIFIED,
         )
 
       val logRecords = mutableListOf<LogRecord>()
@@ -661,7 +660,6 @@ class ResultsFulfillerTest {
         fulfillerSelector = fulfillerSelector,
         wholeBlobEntityTypes = emptySet(),
         metrics = metrics,
-        trusTeeV2ImpressionCountMode = ImpressionCountMode.UNSPECIFIED,
       )
 
     assertFailsWith<IllegalStateException> { resultsFulfiller.fulfillRequisitions(parallelism = 2) }
@@ -723,7 +721,6 @@ class ResultsFulfillerTest {
       fulfillerSelector = NoOpFulfillerSelector(),
       wholeBlobEntityTypes = emptySet(),
       metrics = metrics,
-      trusTeeV2ImpressionCountMode = ImpressionCountMode.UNSPECIFIED,
       listMaxAttempts = listMaxAttempts,
       listRetryBackoff = listRetryBackoff,
     )
@@ -1126,7 +1123,6 @@ class ResultsFulfillerTest {
         fulfillerSelector = fulfillerSelector,
         wholeBlobEntityTypes = emptySet(),
         metrics = metrics,
-        trusTeeV2ImpressionCountMode = ImpressionCountMode.UNSPECIFIED,
       )
 
     resultsFulfiller.fulfillRequisitions()
@@ -1547,7 +1543,6 @@ class ResultsFulfillerTest {
         fulfillerSelector = fulfillerSelector,
         wholeBlobEntityTypes = emptySet(),
         modelLinesStub = modelLinesStub,
-        trusTeeV2ImpressionCountMode = ImpressionCountMode.UNSPECIFIED,
         metrics = metrics,
       )
 
@@ -1692,7 +1687,6 @@ class ResultsFulfillerTest {
         fulfillerSelector = fulfillerSelector,
         wholeBlobEntityTypes = emptySet(),
         metrics = metrics,
-        trusTeeV2ImpressionCountMode = ImpressionCountMode.UNSPECIFIED,
       )
 
     resultsFulfiller.fulfillRequisitions()
@@ -1828,7 +1822,6 @@ class ResultsFulfillerTest {
         fulfillerSelector = fulfillerSelector,
         wholeBlobEntityTypes = emptySet(),
         metrics = metrics,
-        trusTeeV2ImpressionCountMode = ImpressionCountMode.UNSPECIFIED,
       )
 
     resultsFulfiller.fulfillRequisitions()
@@ -1971,7 +1964,6 @@ class ResultsFulfillerTest {
           fulfillerSelector = fulfillerSelector,
           wholeBlobEntityTypes = emptySet(),
           metrics = metrics,
-          trusTeeV2ImpressionCountMode = ImpressionCountMode.UNSPECIFIED,
         )
 
       resultsFulfiller.fulfillRequisitions()
@@ -2125,7 +2117,6 @@ class ResultsFulfillerTest {
           fulfillerSelector = fulfillerSelector,
           wholeBlobEntityTypes = emptySet(),
           metrics = metrics,
-          trusTeeV2ImpressionCountMode = ImpressionCountMode.UNSPECIFIED,
         )
 
       resultsFulfiller.fulfillRequisitions()
@@ -2267,7 +2258,6 @@ class ResultsFulfillerTest {
           fulfillerSelector = fulfillerSelector,
           wholeBlobEntityTypes = emptySet(),
           metrics = metrics,
-          trusTeeV2ImpressionCountMode = ImpressionCountMode.UNSPECIFIED,
         )
 
       resultsFulfiller.fulfillRequisitions()
@@ -2409,7 +2399,6 @@ class ResultsFulfillerTest {
         fulfillerSelector = fulfillerSelector,
         wholeBlobEntityTypes = emptySet(),
         metrics = metrics,
-        trusTeeV2ImpressionCountMode = ImpressionCountMode.UNSPECIFIED,
       )
 
     resultsFulfiller.fulfillRequisitions()
@@ -2533,7 +2522,6 @@ class ResultsFulfillerTest {
         fulfillerSelector = fulfillerSelector,
         wholeBlobEntityTypes = emptySet(),
         metrics = metrics,
-        trusTeeV2ImpressionCountMode = ImpressionCountMode.UNSPECIFIED,
       )
 
     resultsFulfiller.fulfillRequisitions()
@@ -2650,7 +2638,6 @@ class ResultsFulfillerTest {
         fulfillerSelector = fulfillerSelector,
         wholeBlobEntityTypes = emptySet(),
         metrics = metrics,
-        trusTeeV2ImpressionCountMode = ImpressionCountMode.UNSPECIFIED,
       )
 
     // Empty metadata is treated as transient: throw so the work item nacks and retries once the
@@ -2791,7 +2778,6 @@ class ResultsFulfillerTest {
         fulfillerSelector = fulfillerSelector,
         wholeBlobEntityTypes = emptySet(),
         metrics = metrics,
-        trusTeeV2ImpressionCountMode = ImpressionCountMode.UNSPECIFIED,
       )
 
     resultsFulfiller.fulfillRequisitions()
@@ -2911,7 +2897,6 @@ class ResultsFulfillerTest {
         fulfillerSelector = fulfillerSelector,
         wholeBlobEntityTypes = emptySet(),
         metrics = metrics,
-        trusTeeV2ImpressionCountMode = ImpressionCountMode.UNSPECIFIED,
       )
 
     resultsFulfiller.fulfillRequisitions()
@@ -3029,7 +3014,6 @@ class ResultsFulfillerTest {
         fulfillerSelector = fulfillerSelector,
         wholeBlobEntityTypes = emptySet(),
         metrics = metrics,
-        trusTeeV2ImpressionCountMode = ImpressionCountMode.UNSPECIFIED,
       )
     assertFailsWith<IllegalStateException> { resultsFulfiller.fulfillRequisitions() }
 
@@ -3154,7 +3138,6 @@ class ResultsFulfillerTest {
           fulfillerSelector = fulfillerSelector,
           wholeBlobEntityTypes = emptySet(),
           metrics = metrics,
-          trusTeeV2ImpressionCountMode = ImpressionCountMode.UNSPECIFIED,
         )
 
       resultsFulfiller.fulfillRequisitions()
@@ -3296,7 +3279,6 @@ class ResultsFulfillerTest {
         fulfillerSelector = fulfillerSelector,
         wholeBlobEntityTypes = emptySet(),
         metrics = metrics,
-        trusTeeV2ImpressionCountMode = ImpressionCountMode.UNSPECIFIED,
       )
 
     resultsFulfiller.fulfillRequisitions()
@@ -3482,7 +3464,6 @@ class ResultsFulfillerTest {
         fulfillerSelector = fulfillerSelector,
         wholeBlobEntityTypes = emptySet(),
         metrics = metrics,
-        trusTeeV2ImpressionCountMode = ImpressionCountMode.UNSPECIFIED,
       )
 
     val output = java.util.concurrent.CopyOnWriteArrayList<String>()
@@ -3707,7 +3688,6 @@ class ResultsFulfillerTest {
           fulfillerSelector = fulfillerSelector,
           wholeBlobEntityTypes = emptySet(),
           metrics = metrics,
-          trusTeeV2ImpressionCountMode = ImpressionCountMode.UNSPECIFIED,
         )
 
       resultsFulfiller.fulfillRequisitions()
@@ -3824,7 +3804,6 @@ class ResultsFulfillerTest {
           fulfillerSelector = fulfillerSelector,
           wholeBlobEntityTypes = emptySet(),
           metrics = metrics,
-          trusTeeV2ImpressionCountMode = ImpressionCountMode.UNSPECIFIED,
         )
 
       resultsFulfiller.fulfillRequisitions()
@@ -3940,7 +3919,6 @@ class ResultsFulfillerTest {
           fulfillerSelector = fulfillerSelector,
           wholeBlobEntityTypes = emptySet(),
           metrics = metrics,
-          trusTeeV2ImpressionCountMode = ImpressionCountMode.UNSPECIFIED,
         )
 
       resultsFulfiller.fulfillRequisitions()
@@ -4077,7 +4055,6 @@ class ResultsFulfillerTest {
           fulfillerSelector = fulfillerSelector,
           wholeBlobEntityTypes = emptySet(),
           metrics = metrics,
-          trusTeeV2ImpressionCountMode = ImpressionCountMode.UNSPECIFIED,
         )
 
       resultsFulfiller.fulfillRequisitions()
@@ -4213,7 +4190,6 @@ class ResultsFulfillerTest {
         fulfillerSelector = fulfillerSelector,
         wholeBlobEntityTypes = emptySet(),
         metrics = testMetrics,
-        trusTeeV2ImpressionCountMode = ImpressionCountMode.UNSPECIFIED,
       )
 
     resultsFulfiller.fulfillRequisitions()
@@ -4417,7 +4393,6 @@ class ResultsFulfillerTest {
         fulfillerSelector = fulfillerSelector,
         wholeBlobEntityTypes = emptySet(),
         metrics = metrics,
-        trusTeeV2ImpressionCountMode = ImpressionCountMode.UNSPECIFIED,
       )
 
     resultsFulfiller.fulfillRequisitions()
@@ -4550,7 +4525,6 @@ class ResultsFulfillerTest {
         fulfillerSelector = fulfillerSelector,
         wholeBlobEntityTypes = emptySet(),
         metrics = metrics,
-        trusTeeV2ImpressionCountMode = ImpressionCountMode.UNSPECIFIED,
       )
 
     resultsFulfiller.fulfillRequisitions()
@@ -4701,7 +4675,6 @@ class ResultsFulfillerTest {
         fulfillerSelector = fulfillerSelector,
         wholeBlobEntityTypes = emptySet(),
         metrics = metrics,
-        trusTeeV2ImpressionCountMode = trusTeeV2ImpressionCountMode,
       )
       .fulfillRequisitions()
 
@@ -4809,11 +4782,11 @@ class ResultsFulfillerTest {
   }
 
   @Test
-  fun `runWork sends an unnoised TrusTeeV2 impression count`() = runBlocking {
+  fun `runWork records clipping at both EDP minimum thresholds for TrusTeeV2`() = runBlocking {
     val fulfillment =
       fulfillTrusTeeV2Requisition(
         TRUSTEE_V2_REQUISITION,
-        resultMinimumThresholds = null,
+        resultMinimumThresholds = ResultMinimumThresholds(minUsers = 2, minImpressions = 74),
         vidCounts = skewedVidCounts,
         trusTeeV2ImpressionCountMode = ImpressionCountMode.UNNOISED,
       )
@@ -4823,6 +4796,41 @@ class ResultsFulfillerTest {
     assertThat(details.impression.value).isEqualTo(333L)
     assertThat(details.impression.noiseMechanism).isEqualTo(ProtocolConfig.NoiseMechanism.NONE)
     assertThat(details.impression.deterministicCount.customMaximumFrequencyPerUser).isEqualTo(0)
+    val clippedImpressions =
+      collectMetrics()
+        .last { it.name == "edpa.results_fulfiller.frequency_vector_impressions_clipped" }
+        .longSumData
+        .points
+        .single()
+        .value
+    assertThat(clippedImpressions).isEqualTo(74L)
+  }
+
+  @Test
+  fun `runWork omits raw clipping below the EDP minimum users threshold`() = runBlocking {
+    fulfillTrusTeeV2Requisition(
+      TRUSTEE_V2_REQUISITION,
+      resultMinimumThresholds = ResultMinimumThresholds(minUsers = 3, minImpressions = 74),
+      vidCounts = skewedVidCounts,
+      trusTeeV2ImpressionCountMode = ImpressionCountMode.UNNOISED,
+    )
+
+    // The full vector has 130 VIDs, but only two contributed to the clipped value.
+    assertThat(collectMetrics().map { it.name })
+      .doesNotContain("edpa.results_fulfiller.frequency_vector_impressions_clipped")
+  }
+
+  @Test
+  fun `runWork omits raw clipping below the EDP minimum impressions threshold`() = runBlocking {
+    fulfillTrusTeeV2Requisition(
+      TRUSTEE_V2_REQUISITION,
+      resultMinimumThresholds = ResultMinimumThresholds(minUsers = 2, minImpressions = 75),
+      vidCounts = skewedVidCounts,
+      trusTeeV2ImpressionCountMode = ImpressionCountMode.UNNOISED,
+    )
+
+    assertThat(collectMetrics().map { it.name })
+      .doesNotContain("edpa.results_fulfiller.frequency_vector_impressions_clipped")
   }
 
   @Test
@@ -5016,7 +5024,6 @@ class ResultsFulfillerTest {
           fulfillerSelector = fulfillerSelector,
           wholeBlobEntityTypes = emptySet(),
           metrics = metrics,
-          trusTeeV2ImpressionCountMode = ImpressionCountMode.UNSPECIFIED,
         )
 
       resultsFulfiller.fulfillRequisitions()
@@ -5151,7 +5158,6 @@ class ResultsFulfillerTest {
           fulfillerSelector = fulfillerSelector,
           wholeBlobEntityTypes = emptySet(),
           metrics = metrics,
-          trusTeeV2ImpressionCountMode = ImpressionCountMode.UNSPECIFIED,
         )
 
       resultsFulfiller.fulfillRequisitions()
@@ -5266,7 +5272,6 @@ class ResultsFulfillerTest {
         fulfillerSelector = fulfillerSelector,
         wholeBlobEntityTypes = emptySet(),
         metrics = metrics,
-        trusTeeV2ImpressionCountMode = ImpressionCountMode.UNSPECIFIED,
       )
 
     resultsFulfiller.fulfillRequisitions()
@@ -5552,7 +5557,6 @@ class ResultsFulfillerTest {
           ),
         wholeBlobEntityTypes = setOf("campaign"),
         metrics = metrics,
-        trusTeeV2ImpressionCountMode = ImpressionCountMode.UNSPECIFIED,
       )
 
     resultsFulfiller.fulfillRequisitions()

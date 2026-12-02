@@ -77,10 +77,9 @@ available. The impression verifier omits raw impression fields from both sample
 and failure logs regardless of the count-logging setting.
 
 The Results Fulfiller's [TrusTEE v2 clipping counter](report-debugging-guide.md#telemetry-metrics-and-traces-check-before-grepping-logs)
-is controlled by `trus_tee_v2_config.impression_count_mode`. Only the explicit
-`UNNOISED` mode, which has no per-user impression cap, exports the raw excess
-from the signed-byte vector. The measurement-value logging flag does not
-control this counter.
+is eligible only in `UNNOISED` impression-count mode and obeys the EDP's
+configured `k_anonymity_params` for the clipped sample. The
+measurement-value logging flag does not control this counter.
 
 See [Measurement value diagnostics](/docs/edpaggregator/report-debugging-guide.md#measurement-value-diagnostics)
 for the values controlled by each flag. Full gRPC request/response debug logging

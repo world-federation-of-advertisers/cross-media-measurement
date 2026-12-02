@@ -289,7 +289,6 @@ class ResultsFulfillerApp(
         wholeBlobEntityTypes = fulfillerParams.wholeBlobEntityTypesList.toSet(),
         eventGroupReferenceIdEntityKeyMapping = eventGroupReferenceIdEntityKeyMapping,
         metrics = metrics,
-        trusTeeV2ImpressionCountMode = fulfillerParams.trusTeeV2Config.impressionCountMode,
       )
       .fulfillRequisitions()
   }

@@ -74,7 +74,7 @@ class StripedByteFrequencyVectorTest {
   }
 
   @Test
-  fun `countClippedImpressions keeps separate totals for overlapping samples`() {
+  fun `clippingStats keeps separate impression and VID counts for overlapping samples`() {
     val wrapped = IndexRanges(8..9, 0..2)
     val middle = IndexRanges(1..5, IntRange.EMPTY)
     val vector = StripedByteFrequencyVector.trackingClippedImpressions(10, listOf(wrapped, middle))
@@ -84,23 +84,29 @@ class StripedByteFrequencyVectorTest {
     repeat(148) { vector.increment(4) }
     repeat(180) { vector.increment(7) }
 
-    assertThat(vector.countClippedImpressions(8..9, 0..2)).isEqualTo(5L)
-    assertThat(vector.countClippedImpressions(1..5, IntRange.EMPTY)).isEqualTo(23L)
+    assertThat(vector.clippingStats(8..9, 0..2))
+      .isEqualTo(StripedByteFrequencyVector.ClippingStats(impressions = 5L, vids = 2))
+    assertThat(vector.clippingStats(1..5, IntRange.EMPTY))
+      .isEqualTo(StripedByteFrequencyVector.ClippingStats(impressions = 23L, vids = 2))
   }
 
   @Test
-  fun `merge counts new and previously clipped impressions`() {
+  fun `merge retains clipped impressions and deduplicates their VIDs`() {
     val samples = listOf(IndexRanges(1..2, IntRange.EMPTY), IndexRanges(6..6, IntRange.EMPTY))
     val first = StripedByteFrequencyVector.trackingClippedImpressions(10, samples)
     val second = StripedByteFrequencyVector.trackingClippedImpressions(10, samples)
     repeat(128) { first.increment(2) }
     repeat(129) { second.increment(2) }
+    repeat(64) { first.increment(1) }
+    repeat(64) { second.increment(1) }
     repeat(130) { second.increment(6) }
 
     first.merge(second)
 
-    assertThat(first.countClippedImpressions(1..2, IntRange.EMPTY)).isEqualTo(130L)
-    assertThat(first.countClippedImpressions(6..6, IntRange.EMPTY)).isEqualTo(3L)
+    assertThat(first.clippingStats(1..2, IntRange.EMPTY))
+      .isEqualTo(StripedByteFrequencyVector.ClippingStats(impressions = 131L, vids = 2))
+    assertThat(first.clippingStats(6..6, IntRange.EMPTY))
+      .isEqualTo(StripedByteFrequencyVector.ClippingStats(impressions = 3L, vids = 1))
   }
 
   @Test
