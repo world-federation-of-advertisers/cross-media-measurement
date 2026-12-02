@@ -14,12 +14,14 @@
 
 package org.wfanet.measurement.edpaggregator.impressionscrub
 
+import com.google.api.client.googleapis.json.GoogleJsonResponseException
 import com.google.cloud.storage.BlobId
 import com.google.cloud.storage.Storage
 import com.google.crypto.tink.KmsClient
 import java.io.ByteArrayOutputStream
 import java.nio.ByteBuffer
 import java.security.GeneralSecurityException
+import javax.crypto.AEADBadTagException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
@@ -60,12 +62,24 @@ class StagedImpressionScrubIdFile(
       }
       return@withContext when (request.inputFormat) {
         InputFormat.PLAINTEXT -> bytes.toByteArray()
-        InputFormat.EDP_KMS ->
+        InputFormat.EDP_KMS -> {
+          val aead = kmsClient.getAead(kekUri)
           try {
-            kmsClient.getAead(kekUri).decrypt(bytes.toByteArray(), byteArrayOf())
-          } catch (_: GeneralSecurityException) {
-            throw IllegalArgumentException("Could not decrypt the ID file using the EDP key")
+            aead.decrypt(bytes.toByteArray(), byteArrayOf())
+          } catch (e: GeneralSecurityException) {
+            // Tink wraps Cloud KMS HTTP failures in GeneralSecurityException. Only bad input can
+            // release the EDP's active request; outages, quotas and key configuration must retry.
+            val kmsError = e.cause as? GoogleJsonResponseException
+            if (
+              e is AEADBadTagException ||
+                (kmsError?.statusCode == 400 &&
+                  kmsError.details?.get("status") == "INVALID_ARGUMENT")
+            ) {
+              throw IllegalArgumentException("Could not decrypt the ID file using the EDP key")
+            }
+            throw e
           }
+        }
         else -> throw IllegalArgumentException("Unsupported ID file format")
       }
     }
