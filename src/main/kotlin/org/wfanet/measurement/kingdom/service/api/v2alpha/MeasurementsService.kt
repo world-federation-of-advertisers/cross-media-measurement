@@ -26,6 +26,7 @@ import io.grpc.StatusException
 import io.opentelemetry.api.common.Attributes
 import io.opentelemetry.api.trace.Span
 import java.util.AbstractMap
+import java.util.logging.Logger
 import kotlin.coroutines.CoroutineContext
 import kotlin.coroutines.EmptyCoroutineContext
 import kotlin.math.min
@@ -65,6 +66,7 @@ import org.wfanet.measurement.api.v2alpha.listMeasurementsPageToken
 import org.wfanet.measurement.api.v2alpha.listMeasurementsResponse
 import org.wfanet.measurement.api.v2alpha.principalFromCurrentContext
 import org.wfanet.measurement.api.v2alpha.unpack
+import org.wfanet.measurement.common.api.grpc.batchResourcesWithAdaptiveBatchSize
 import org.wfanet.measurement.common.base64UrlDecode
 import org.wfanet.measurement.common.base64UrlEncode
 import org.wfanet.measurement.common.grpc.asRuntimeException
@@ -108,6 +110,8 @@ import org.wfanet.measurement.kingdom.deploy.common.TrusTeeProtocolConfig
 import org.wfanet.measurement.reporting.service.api.v2alpha.BasicReportKey
 import org.wfanet.measurement.reporting.service.api.v2alpha.MetricKey
 import org.wfanet.measurement.reporting.service.api.v2alpha.ReportKey
+
+private val logger = Logger.getLogger(MeasurementsService::class.java.name)
 
 private const val DEFAULT_PAGE_SIZE = 50
 private const val MAX_PAGE_SIZE = 1000
@@ -542,14 +546,29 @@ class MeasurementsService(
 
     val internalMeasurements =
       try {
+        // Adapt at this hop before translating internal failures to public statuses. Otherwise an
+        // oversized internal response becomes UNKNOWN and the public client cannot reduce its
+        // batch.
         internalMeasurementsStub
-          .batchGetMeasurements(
-            batchGetMeasurementsRequest {
-              this.externalMeasurementConsumerId = externalMeasurementConsumerId
-              this.externalMeasurementIds += externalMeasurementIds
-            }
-          )
-          .measurementsList
+          .batchResourcesWithAdaptiveBatchSize(
+            items = externalMeasurementIds,
+            startingBatchSize = externalMeasurementIds.size,
+            onBatchSizeReduced = { oldSize, newSize ->
+              logger.info(
+                "Reducing internal BatchGetMeasurements from $oldSize to $newSize after a message-size error"
+              )
+            },
+          ) { ids ->
+            batchGetMeasurements(
+                batchGetMeasurementsRequest {
+                  this.externalMeasurementConsumerId = externalMeasurementConsumerId
+                  this.externalMeasurementIds += ids
+                }
+              )
+              .measurementsList
+          }
+          .toList()
+          .flatten()
       } catch (ex: StatusException) {
         when (ex.status.code) {
           Status.Code.NOT_FOUND -> throw Status.NOT_FOUND.toExternalStatusRuntimeException(ex)
