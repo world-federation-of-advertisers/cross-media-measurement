@@ -21,6 +21,7 @@ import java.util.logging.Logger
 import kotlinx.coroutines.CoroutineName
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
+import org.wfanet.measurement.common.Instrumentation
 import org.wfanet.measurement.common.crypto.SigningCerts
 import org.wfanet.measurement.common.crypto.SigningKeyHandle
 import org.wfanet.measurement.common.crypto.readCertificate
@@ -170,6 +171,18 @@ abstract class TrusTeeMillDaemon : Runnable {
           privacyParams = TrusTeeV2PrivacyParams.CELL_PRIVACY_PARAMS,
           fallbackEventDescriptor = trusTeeV2Flags.fallbackEventDescriptor?.toEventDescriptor(),
           hashRankOrderCacheSize = trusTeeV2Flags.hashRankOrderCacheSize,
+          clippedImpressionsCounter =
+            if (trusTeeV2Flags.exportClippedImpressions) {
+              Instrumentation.meter
+                .counterBuilder("duchy.trus_tee_v2.impressions_clipped")
+                .setDescription(
+                  "Impressions clipped in TrusTEE v2 computations with acknowledged completion"
+                )
+                .setUnit("{impression}")
+                .build()
+            } else {
+              null
+            },
         )
       }
 

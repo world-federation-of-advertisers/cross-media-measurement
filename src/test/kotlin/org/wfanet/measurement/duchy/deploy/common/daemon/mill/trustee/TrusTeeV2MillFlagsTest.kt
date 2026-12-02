@@ -49,6 +49,14 @@ class TrusTeeV2MillFlagsTest {
   }
 
   @Test
+  fun `clipping export is off unless enabled explicitly`() {
+    assertThat(parse().exportClippedImpressions).isFalse()
+    assertThat(parse("--trus-tee-v2-export-clipped-impressions").exportClippedImpressions).isTrue()
+    assertThat(parse("--trus-tee-v2-export-clipped-impressions=false").exportClippedImpressions)
+      .isFalse()
+  }
+
+  @Test
   fun `parse throws when half of the fallback event descriptor is set`() {
     assertFailsWith<CommandLine.ParameterException> {
       parse("--trus-tee-v2-event-message-type=wfa.Event")

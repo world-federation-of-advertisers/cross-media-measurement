@@ -91,6 +91,16 @@ When using the repository's Confidential Space launcher, provide these as
 `tee-env-OTEL_*` instance metadata keys; the launcher removes the `tee-env-`
 prefix before starting the workload container.
 
+TrusTEE v2 can export `duchy.trus_tee_v2.impressions_clipped` by adding
+`--trus-tee-v2-export-clipped-impressions` to the mill's `app_flags`. It is
+off by default. This exports the raw count of impressions above the cap
+used for combined impression calculations, with no computation or query
+labels. A short interval can still reveal one computation's count, including
+excess from a suppressed result. Enable it only when the configured metrics
+destination is approved to receive this data. This best-effort count includes
+only computations whose completion call returned successfully. A committed
+completion with a lost reply can be missed, and the count resets on restart.
+
 #### Service Account and IAM
 
 The MIG runs with a dedicated service account. The Terraform module
