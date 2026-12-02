@@ -432,7 +432,8 @@ fun AsyncDatabaseClient.ReadContext.readImpressionMetadata(
   includeEntityKeys: Boolean,
   after: ListImpressionMetadataPageToken.After? = null,
 ): Flow<ImpressionMetadataResult> {
-  val entityKeyFilter: List<EntityKey> = filter.entityKeysList
+  val entityKeyFilter: List<EntityKey> =
+    filter.entityKeysList.distinctBy { it.entityType to it.entityId }
   val paginateByBlobUri =
     filter.blobUriPrefix.isNotEmpty() && (after == null || after.blobUri.isNotEmpty())
 

@@ -36,6 +36,7 @@ import java.security.cert.CertPathValidatorException
 import java.security.cert.X509Certificate
 import java.time.Duration
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.logging.Level
 import java.util.logging.Logger
 import kotlin.collections.map
@@ -51,26 +52,26 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.asExecutor
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.asFlow
+import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.count
-import kotlinx.coroutines.flow.flattenMerge
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.flow.transform
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import org.jetbrains.annotations.BlockingExecutor
 import org.jetbrains.annotations.NonBlockingExecutor
 import org.wfanet.measurement.access.client.v1alpha.Authorization
 import org.wfanet.measurement.access.client.v1alpha.check
 import org.wfanet.measurement.api.ApiKeyCredentials
-import org.wfanet.measurement.api.v2alpha.BatchCreateMeasurementsResponse
 import org.wfanet.measurement.api.v2alpha.BatchGetMeasurementsResponse
 import org.wfanet.measurement.api.v2alpha.Certificate
 import org.wfanet.measurement.api.v2alpha.CertificatesGrpcKt.CertificatesCoroutineStub
@@ -97,7 +98,6 @@ import org.wfanet.measurement.api.v2alpha.RequisitionSpec.EventGroupEntry
 import org.wfanet.measurement.api.v2alpha.RequisitionSpecKt
 import org.wfanet.measurement.api.v2alpha.SignedMessage
 import org.wfanet.measurement.api.v2alpha.batchCreateMeasurementsRequest
-import org.wfanet.measurement.api.v2alpha.batchCreateMeasurementsResponse
 import org.wfanet.measurement.api.v2alpha.batchGetMeasurementsRequest
 import org.wfanet.measurement.api.v2alpha.batchGetMeasurementsResponse
 import org.wfanet.measurement.api.v2alpha.createMeasurementRequest
@@ -455,56 +455,8 @@ class MetricsService(
         }
       }
 
-      // Create CMMS measurements.
-      val callBatchCreateMeasurementsRpc:
-        suspend (List<PendingCmmsMeasurement>) -> BatchCreateMeasurementsResponse =
-        { items ->
-          try {
-            val response = batchCreateCmmsMeasurements(measurementConsumerCreds, items)
-            response
-              .toBuilder()
-              .clearMeasurements()
-              .addAllMeasurements(
-                response.measurementsList.mapIndexed { index, measurement ->
-                  if (measurement.measurementReferenceId.isEmpty() && index < items.size) {
-                    measurement
-                      .toBuilder()
-                      .setMeasurementReferenceId(items[index].request.requestId)
-                      .build()
-                  } else {
-                    measurement
-                  }
-                }
-              )
-              .build()
-          } catch (e: CancellationException) {
-            throw e
-          } catch (e: Exception) {
-            for (item in items) {
-              ReportTracing.recordFailure(
-                spanName = "reporting.measurement.creation_failed",
-                attributes = checkNotNull(traceAttributesByRequestId[item.request.requestId]),
-                error = e,
-              )
-            }
-            throw e
-          }
-        }
-
-      @OptIn(ExperimentalCoroutinesApi::class)
-      val cmmsMeasurements: Flow<Measurement> =
-        submitBatchRequests(
-            pendingCmmsMeasurements,
-            BATCH_KINGDOM_MEASUREMENTS_LIMIT,
-            callBatchCreateMeasurementsRpc,
-            concurrency = kingdomMeasurementBatchConcurrency,
-          ) { response: BatchCreateMeasurementsResponse ->
-            response.measurementsList
-          }
-          .map { it.asFlow() }
-          .flattenMerge()
-
       // Set CMMS measurement IDs.
+      val linkageSemaphore = Semaphore(3)
       val callBatchSetCmmsMeasurementIdsRpc: suspend (List<MeasurementIds>) -> Unit = { items ->
         try {
           batchSetCmmsMeasurementIds(
@@ -543,18 +495,45 @@ class MetricsService(
         }
       }
 
-      submitBatchRequests(
-          cmmsMeasurements.map {
-            measurementIds {
-              cmmsCreateMeasurementRequestId = it.measurementReferenceId
-              cmmsMeasurementId = MeasurementKey.fromName(it.name)!!.measurementId
+      val batchSize = AtomicInteger(BATCH_KINGDOM_MEASUREMENTS_LIMIT)
+      val callBatchCreateMeasurementsRpc: suspend (List<PendingCmmsMeasurement>) -> Unit =
+        { items ->
+          batchCreateCmmsMeasurements(measurementConsumerCreds, items, batchSize)
+            .catch { e ->
+              if (e is CancellationException) {
+                throw e
+              }
+              for (item in items) {
+                ReportTracing.recordFailure(
+                  spanName = "reporting.measurement.creation_failed",
+                  attributes = checkNotNull(traceAttributesByRequestId[item.request.requestId]),
+                  error = e,
+                )
+              }
+              throw e
             }
-          },
-          BATCH_SET_CMMS_MEASUREMENT_IDS_LIMIT,
-          callBatchSetCmmsMeasurementIdsRpc,
-          // Writes to the internal Measurements table, not Kingdom, so it doesn't share the
-          // Kingdom-dispatch concurrency flag.
-          concurrency = 3,
+            .collect { measurements ->
+              // Link each acknowledged batch before dispatching more creates that may fail.
+              val ids =
+                measurements.map {
+                  measurementIds {
+                    cmmsCreateMeasurementRequestId = it.measurementReferenceId
+                    cmmsMeasurementId = MeasurementKey.fromName(it.name)!!.measurementId
+                  }
+                }
+              linkageSemaphore.withPermit {
+                for (batch in ids.chunked(BATCH_SET_CMMS_MEASUREMENT_IDS_LIMIT)) {
+                  callBatchSetCmmsMeasurementIdsRpc(batch)
+                }
+              }
+            }
+        }
+
+      submitBatchRequests(
+          pendingCmmsMeasurements,
+          BATCH_KINGDOM_MEASUREMENTS_LIMIT,
+          callBatchCreateMeasurementsRpc,
+          concurrency = kingdomMeasurementBatchConcurrency,
         ) { _: Unit ->
           emptyList<Unit>()
         }
@@ -636,59 +615,71 @@ class MetricsService(
       }
     }
 
-    /** Batch create CMMS measurements. */
-    private suspend fun batchCreateCmmsMeasurements(
+    /** Creates CMMS measurements, emitting each acknowledged batch before the next RPC. */
+    private fun batchCreateCmmsMeasurements(
       measurementConsumerCreds: MeasurementConsumerCredentials,
       pendingCmmsMeasurements: List<PendingCmmsMeasurement>,
-    ): BatchCreateMeasurementsResponse {
-      try {
-        val responses =
-          measurementsStub
-            .withCallCredentials(measurementConsumerCreds.callCredentials)
-            .batchResourcesWithAdaptiveBatchSize(
-              items = pendingCmmsMeasurements,
-              startingBatchSize = pendingCmmsMeasurements.size,
-              onBatchSizeReduced = { oldSize, newSize ->
-                logger.info(
-                  "Reducing Kingdom BatchCreateMeasurements from $oldSize to $newSize after a message-size error"
+      batchSize: AtomicInteger,
+    ): Flow<List<Measurement>> {
+      return measurementsStub
+        .withCallCredentials(measurementConsumerCreds.callCredentials)
+        .batchResourcesWithAdaptiveBatchSize(
+          items = pendingCmmsMeasurements,
+          startingBatchSize = minOf(pendingCmmsMeasurements.size, batchSize.get()),
+          onBatchSizeReduced = { oldSize, newSize ->
+            batchSize.updateAndGet { minOf(it, newSize) }
+            logger.info(
+              "Reducing Kingdom BatchCreateMeasurements from $oldSize to $newSize after a message-size error"
+            )
+          },
+        ) { items ->
+          // Reuse the original requests: Kingdom may have committed before the response failed.
+          val measurements =
+            try {
+              batchCreateMeasurements(
+                  batchCreateMeasurementsRequest {
+                    parent = measurementConsumerCreds.resourceKey.toName()
+                    requests += items.map { it.request }
+                  }
                 )
-              },
-            ) { items ->
-              // Reuse the original requests: Kingdom may have committed before the response failed.
-              try {
-                batchCreateMeasurements(
-                    batchCreateMeasurementsRequest {
-                      parent = measurementConsumerCreds.resourceKey.toName()
-                      requests += items.map { it.request }
-                    }
-                  )
-                  .measurementsList
-              } catch (e: StatusException) {
-                if (e.status.code == Status.Code.INVALID_ARGUMENT) {
-                  throw translateInvalidArgument(e, items)
-                }
-                throw e
+                .measurementsList
+            } catch (e: StatusException) {
+              if (e.status.code == Status.Code.INVALID_ARGUMENT) {
+                throw translateInvalidArgument(e, items)
               }
+              throw e
             }
-            .toList()
-        return batchCreateMeasurementsResponse { measurements += responses.flatten() }
-      } catch (e: StatusException) {
-        throw when (e.status.code) {
-            Status.Code.PERMISSION_DENIED ->
-              Status.PERMISSION_DENIED.withDescription(
-                "Cannot create CMMS Measurements for another MeasurementConsumer."
-              )
-            Status.Code.FAILED_PRECONDITION ->
-              Status.FAILED_PRECONDITION.withDescription("Failed precondition.")
-            Status.Code.NOT_FOUND ->
-              Status.NOT_FOUND.withDescription(
-                "${measurementConsumerCreds.resourceKey.toName()} is not found."
-              )
-            else -> Status.UNKNOWN.withDescription("Unable to create CMMS Measurements.")
+          measurements.mapIndexed { index, measurement ->
+            if (measurement.measurementReferenceId.isEmpty() && index < items.size) {
+              measurement
+                .toBuilder()
+                .setMeasurementReferenceId(items[index].request.requestId)
+                .build()
+            } else {
+              measurement
+            }
           }
-          .withCause(e)
-          .asRuntimeException()
-      }
+        }
+        .catch { e ->
+          if (e !is StatusException) {
+            throw e
+          }
+          throw when (e.status.code) {
+              Status.Code.PERMISSION_DENIED ->
+                Status.PERMISSION_DENIED.withDescription(
+                  "Cannot create CMMS Measurements for another MeasurementConsumer."
+                )
+              Status.Code.FAILED_PRECONDITION ->
+                Status.FAILED_PRECONDITION.withDescription("Failed precondition.")
+              Status.Code.NOT_FOUND ->
+                Status.NOT_FOUND.withDescription(
+                  "${measurementConsumerCreds.resourceKey.toName()} is not found."
+                )
+              else -> Status.UNKNOWN.withDescription("Unable to create CMMS Measurements.")
+            }
+            .withCause(e)
+            .asRuntimeException()
+        }
     }
 
     private fun translateInvalidArgument(
@@ -1378,10 +1369,11 @@ class MetricsService(
         }
       }
 
+      val batchSize = AtomicInteger(BATCH_KINGDOM_MEASUREMENTS_LIMIT)
       val callBatchGetMeasurementsRpc: suspend (List<String>) -> BatchGetMeasurementsResponse =
         { items ->
           traceMeasurementSyncBatch(items, internalMeasurementsByName) {
-            batchGetCmmsMeasurements(measurementConsumerCreds, items)
+            batchGetCmmsMeasurements(measurementConsumerCreds, items, batchSize)
           }
         }
 
@@ -1447,6 +1439,7 @@ class MetricsService(
     private suspend fun batchGetCmmsMeasurements(
       measurementConsumerCreds: MeasurementConsumerCredentials,
       measurementNames: List<String>,
+      batchSize: AtomicInteger,
     ): BatchGetMeasurementsResponse {
       try {
         val responses =
@@ -1454,8 +1447,9 @@ class MetricsService(
             .withCallCredentials(measurementConsumerCreds.callCredentials)
             .batchResourcesWithAdaptiveBatchSize(
               items = measurementNames,
-              startingBatchSize = measurementNames.size,
+              startingBatchSize = minOf(measurementNames.size, batchSize.get()),
               onBatchSizeReduced = { oldSize, newSize ->
+                batchSize.updateAndGet { minOf(it, newSize) }
                 logger.info(
                   "Reducing Kingdom BatchGetMeasurements from $oldSize to $newSize after a message-size error"
                 )
