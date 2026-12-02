@@ -30,7 +30,6 @@ import org.wfanet.measurement.gcloud.spanner.AsyncDatabaseClient
 import org.wfanet.measurement.gcloud.spanner.bufferInsertMutation
 import org.wfanet.measurement.gcloud.spanner.bufferUpdateMutation
 import org.wfanet.measurement.gcloud.spanner.statement
-import org.wfanet.measurement.gcloud.spanner.toInt64Array
 import org.wfanet.measurement.internal.edpaggregator.VidLabelingEvictionFenceState
 
 /** A journal owned by EDPA metadata storage. Only call it from the trusted scrub service. */
@@ -56,17 +55,6 @@ class ImpressionScrubPublicationJournal(private val database: AsyncDatabaseClien
   sealed interface Target
 
   data object Raw : Target
-
-  /**
-   * All metadata sidecars known to point to the published RecordIO file. The caller must establish
-   * this relationship by reading the exact sidecar generations under the exclusive fence.
-   */
-  data class Labeled(val modelLine: String, val sidecars: List<ObjectVersion>) : Target {
-    init {
-      require(modelLine.isNotBlank() && sidecars.isNotEmpty() && sidecars.size <= 200)
-      require(sidecars.map { it.uri }.distinct().size == sidecars.size)
-    }
-  }
 
   data class Publication(
     val original: ObjectVersion,
@@ -111,10 +99,6 @@ class ImpressionScrubPublicationJournal(private val database: AsyncDatabaseClien
         set("OriginalGeneration").to(publication.original.generation)
         set("StagedUri").to(publication.staged.uri)
         set("StagedGeneration").to(publication.staged.generation)
-        val target = publication.target as? Labeled
-        set("ModelLine").to(target?.modelLine)
-        set("SidecarUris").toStringArray(target?.sidecars.orEmpty().map { it.uri })
-        set("SidecarGenerations").toInt64Array(target?.sidecars.orEmpty().map { it.generation })
       }
       publication.token
     }
@@ -191,13 +175,6 @@ class ImpressionScrubPublicationJournal(private val database: AsyncDatabaseClien
               set("SizeBytes").to(checkNotNull(publishedSize))
               set("UpdateTime").to(Value.COMMIT_TIMESTAMP)
             }
-          is Labeled ->
-            txn.bufferUpdateMutation("ImpressionMetadata") {
-              set("DataProviderResourceId").to(provider)
-              set("ImpressionMetadataId").to(reference.getLong("ImpressionMetadataId"))
-              set("ImpressionsBlobGeneration").to(publishedGeneration)
-              set("UpdateTime").to(Value.COMMIT_TIMESTAMP)
-            }
         }
       }
       txn.bufferUpdateMutation(TABLE) {
@@ -235,7 +212,7 @@ class ImpressionScrubPublicationJournal(private val database: AsyncDatabaseClien
     publication: Publication,
   ): List<Struct> {
     val original = publication.original
-    return when (val target = publication.target) {
+    return when (publication.target) {
       Raw -> {
         val sql =
           """
@@ -253,58 +230,16 @@ class ImpressionScrubPublicationJournal(private val database: AsyncDatabaseClien
             }
           )
           .toList()
-          .also {
-            if (it.isEmpty()) throw PublicationFailure(Failure.REGISTRATION_CHANGED)
-          }
-      }
-      is Labeled -> {
-        val sql =
-          """
-          SELECT ImpressionMetadataId, BlobUri, CmmsModelLine, MetadataBlobGeneration, ImpressionsBlobGeneration
-          FROM ImpressionMetadata
-          WHERE DataProviderResourceId = @provider AND BlobUri IN UNNEST(@sidecars)
-          """
-            .trimIndent()
-        val expected = target.sidecars.associate { it.uri to it.generation }
-        val rows =
-          executeQuery(
-              statement(sql) {
-                bind("provider").to(provider)
-                bind("sidecars").toStringArray(expected.keys.toList())
-              }
-            )
-            .toList()
-        check(
-          rows.size == expected.size &&
-            rows.all {
-              it.getString("CmmsModelLine") == target.modelLine &&
-                !it.isNull("MetadataBlobGeneration") &&
-                it.getLong("MetadataBlobGeneration") == expected[it.getString("BlobUri")] &&
-                !it.isNull("ImpressionsBlobGeneration") &&
-                it.getLong("ImpressionsBlobGeneration") == original.generation
-            }
-        ) {
-          "The labeled impression registration changed or is outside the model line"
-        }
-        rows
+          .also { if (it.isEmpty()) throw PublicationFailure(Failure.REGISTRATION_CHANGED) }
       }
     }
   }
 
   private fun Struct.asPublication(): Publication {
-    val target =
-      if (isNull("ModelLine")) Raw
-      else
-        Labeled(
-          getString("ModelLine"),
-          getStringList("SidecarUris").zip(getLongList("SidecarGenerations")) { uri, generation ->
-            ObjectVersion(uri, generation)
-          },
-        )
     return Publication(
       ObjectVersion(getString("OriginalUri"), getLong("OriginalGeneration")),
       ObjectVersion(getString("StagedUri"), getLong("StagedGeneration")),
-      target,
+      Raw,
     )
   }
 
@@ -316,9 +251,6 @@ class ImpressionScrubPublicationJournal(private val database: AsyncDatabaseClien
         "OriginalGeneration",
         "StagedUri",
         "StagedGeneration",
-        "ModelLine",
-        "SidecarUris",
-        "SidecarGenerations",
         "PublishedGeneration",
         "PublishedSizeBytes",
       )

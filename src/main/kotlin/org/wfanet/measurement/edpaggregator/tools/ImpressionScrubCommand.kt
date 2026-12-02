@@ -31,7 +31,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import org.wfanet.measurement.api.v2alpha.DataProviderKey
-import org.wfanet.measurement.api.v2alpha.ModelLineKey
 import org.wfanet.measurement.common.commandLineMain
 import org.wfanet.measurement.common.crypto.SigningCerts
 import org.wfanet.measurement.common.grpc.TlsFlags
@@ -48,7 +47,6 @@ import org.wfanet.measurement.securecomputation.controlplane.v1alpha.WorkItemsGr
 import org.wfanet.measurement.securecomputation.controlplane.v1alpha.ensureWorkItemRequest
 import org.wfanet.measurement.securecomputation.controlplane.v1alpha.getWorkItemRequest
 import org.wfanet.measurement.storage.SelectedStorageClient
-import picocli.CommandLine.ArgGroup
 import picocli.CommandLine.Command
 import picocli.CommandLine.ITypeConverter
 import picocli.CommandLine.Mixin
@@ -104,14 +102,8 @@ internal constructor(
   )
   private lateinit var requestId: UUID
 
-  @ArgGroup(exclusive = true, multiplicity = "1") private lateinit var target: Target
-
-  class Target {
-    @Option(names = ["--reference-bucket-column"], required = true)
-    var referenceBucketColumn: String? = null
-
-    @Option(names = ["--model-line"], required = true) var modelLine: String? = null
-  }
+  @Option(names = ["--reference-bucket-column"], required = true)
+  private lateinit var referenceBucketColumn: String
 
   class InputFormatConverter : ITypeConverter<InputFormat> {
     override fun convert(value: String): InputFormat =
@@ -131,17 +123,10 @@ internal constructor(
     val params = impressionScrubParams {
       dataProvider = edp.toName()
       inputFormat = this@ImpressionScrubCommand.inputFormat
-      val column = target.referenceBucketColumn
-      if (column != null) {
-        require(column.isNotBlank()) { "A Parquet column is required" }
-        referenceBucketColumn = column
-      } else {
-        val model =
-          requireNotNull(target.modelLine?.let { ModelLineKey.fromName(it) }) {
-            "Invalid ModelLine"
-          }
-        modelLine = model.toName()
+      require(this@ImpressionScrubCommand.referenceBucketColumn.isNotBlank()) {
+        "A Parquet column is required"
       }
+      referenceBucketColumn = this@ImpressionScrubCommand.referenceBucketColumn
     }
     require(Files.isRegularFile(inputFile)) { "The input must be a local file" }
 

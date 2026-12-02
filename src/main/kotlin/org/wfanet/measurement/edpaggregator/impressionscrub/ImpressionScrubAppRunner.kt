@@ -22,14 +22,12 @@ import com.google.crypto.tink.integration.gcpkms.GcpKmsClient
 import com.google.crypto.tink.streamingaead.StreamingAeadConfig
 import java.io.File
 import java.util.Properties
-import org.wfanet.measurement.api.v2alpha.ModelLineKey
 import org.wfanet.measurement.common.commandLineMain
 import org.wfanet.measurement.common.crypto.SigningCerts
 import org.wfanet.measurement.common.grpc.buildMutualTlsChannel
 import org.wfanet.measurement.edpaggregator.BaseTeeAppRunner
 import org.wfanet.measurement.edpaggregator.impressionscrub.GcsImpressionScrubFiles.ObjectPrefix
 import org.wfanet.measurement.edpaggregator.runBlockingWithTelemetry
-import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionMetadataServiceGrpcKt.ImpressionMetadataServiceCoroutineStub
 import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionScrubPublicationServiceGrpcKt.ImpressionScrubPublicationServiceCoroutineStub
 import org.wfanet.measurement.edpaggregator.v1alpha.RawImpressionUploadFileServiceGrpcKt.RawImpressionUploadFileServiceCoroutineStub
 import org.wfanet.measurement.edpaggregator.v1alpha.RawImpressionUploadServiceGrpcKt.RawImpressionUploadServiceCoroutineStub
@@ -94,7 +92,6 @@ class ImpressionScrubAppRunner : BaseTeeAppRunner() {
       )
     val uploads = RawImpressionUploadServiceCoroutineStub(metadataApi)
     val files = RawImpressionUploadFileServiceCoroutineStub(metadataApi)
-    val metadata = ImpressionMetadataServiceCoroutineStub(metadataApi)
 
     fun inventory(
       scope: ImpressionScrubScope,
@@ -109,13 +106,11 @@ class ImpressionScrubAppRunner : BaseTeeAppRunner() {
         storage,
         uploads,
         files,
-        metadata,
         columns,
         verifiedBuckets,
       )
 
     val rawInventory = mutableMapOf<String, GcsImpressionScrubInventory>()
-    val vidInventory = mutableMapOf<Pair<String, String>, GcsImpressionScrubInventory>()
     val namespaces = mutableListOf(input)
     val syntheticKek = properties.getProperty("synthetic-fixture-kms-key")
     if (syntheticKek != null) {
@@ -125,51 +120,36 @@ class ImpressionScrubAppRunner : BaseTeeAppRunner() {
           "gcp-kms://projects/halo-cmm-dev/locations/global/keyRings/edpa-scrub-fixture/cryptoKeys/impressions"
       )
     }
-    val byProvider = providers.associate { providerId ->
-      val name = "dataProviders/" + providerId
-      val (kms, kekUri) =
-        if (syntheticKek == null) {
-          val edp = edpsConfig.eventDataProviderConfigList.single { it.dataProvider == name }
-          buildKmsClient(edp) to edp.kmsConfig.kekUri
-        } else {
-          // The dev fixture VM service account can use only the synthetic key.
-          GcpKmsClient().withDefaultCredentials() to syntheticKek
+    val byProvider =
+      providers.associate { providerId ->
+        val name = "dataProviders/" + providerId
+        val (kms, kekUri) =
+          if (syntheticKek == null) {
+            val edp = edpsConfig.eventDataProviderConfigList.single { it.dataProvider == name }
+            buildKmsClient(edp) to edp.kmsConfig.kekUri
+          } else {
+            // The dev fixture VM service account can use only the synthetic key.
+            GcpKmsClient().withDefaultCredentials() to syntheticKek
+          }
+        require(kekUri.startsWith("gcp-kms://") && kms.doesSupport(kekUri)) {
+          "Scrub storage requires an EDP Cloud KMS key"
         }
-      require(kekUri.startsWith("gcp-kms://") && kms.doesSupport(kekUri)) {
-        "Scrub storage requires an EDP Cloud KMS key"
+        val staging = properties.prefix("$providerId.private-stage")
+        namespaces += staging
+        val source = properties.prefix("$providerId.raw-prefix")
+        namespaces += source
+        val columns = properties.tokens("$providerId.event-id-columns")
+        require(columns.isNotEmpty()) { "Raw storage must specify protected event ID columns" }
+        rawInventory[name] =
+          inventory(ImpressionScrubScope.ReferenceBuckets(name, ""), source, staging, columns)
+        val raw = GcsImpressionScrubFiles.RawStorage(source, googleProjectId, kms, kekUri)
+        name to
+          GcsImpressionScrubFiles.ProviderStorage(
+            StagedImpressionScrubIdFile(storage, input.bucket, input.key, kms, kekUri),
+            staging,
+            raw,
+          )
       }
-      val staging = properties.prefix("$providerId.private-stage")
-      namespaces += staging
-      val raw =
-        properties.getProperty("$providerId.raw-prefix")?.let {
-          val source = properties.prefix("$providerId.raw-prefix")
-          namespaces += source
-          val columns = properties.tokens("$providerId.event-id-columns")
-          require(columns.isNotEmpty()) { "Raw storage must specify protected event ID columns" }
-          rawInventory[name] =
-            inventory(ImpressionScrubScope.ReferenceBuckets(name, ""), source, staging, columns)
-          GcsImpressionScrubFiles.RawStorage(source, googleProjectId, kms, kekUri)
-        }
-      val labeled =
-        properties.tokens("$providerId.model-lines").associateWith { modelLine ->
-          val key = requireNotNull(ModelLineKey.fromName(modelLine))
-          val root = properties.prefix("$providerId.labeled-prefix")
-          val source = ObjectPrefix(root.bucket, root.key + "/model-line/" + key.modelLineId)
-          namespaces += source
-          val inventory =
-            inventory(ImpressionScrubScope.Vids(name, modelLine), source, staging, emptySet())
-          vidInventory[name to modelLine] = inventory
-          GcsImpressionScrubFiles.LabeledStorage(source, kms) { inventory.getDek(it) }
-        }
-      require(raw != null || labeled.isNotEmpty())
-      name to
-        GcsImpressionScrubFiles.ProviderStorage(
-          StagedImpressionScrubIdFile(storage, input.bucket, input.key, kms, kekUri),
-          staging,
-          raw,
-          labeled,
-        )
-    }
     for ((index, first) in namespaces.withIndex()) {
       require(
         namespaces.drop(index + 1).none { second ->
@@ -188,12 +168,7 @@ class ImpressionScrubAppRunner : BaseTeeAppRunner() {
         ImpressionScrubPublicationServiceCoroutineStub(metadataApi),
         uploads,
       ) { scope ->
-        checkNotNull(
-          when (scope) {
-            is ImpressionScrubScope.ReferenceBuckets -> rawInventory[scope.dataProvider]
-            is ImpressionScrubScope.Vids -> vidInventory[scope.dataProvider to scope.modelLine]
-          }
-        ) {
+        checkNotNull(rawInventory[scope.dataProvider]) {
           "The requested storage scope is not configured for scrub"
         }
       }

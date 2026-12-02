@@ -116,8 +116,6 @@ resource "google_storage_bucket_object" "impression_scrub_config" {
     ${local.impression_scrub_fixture_provider}.private-stage=gs://${local.impression_scrub_fixture_bucket}/private-stage
     ${local.impression_scrub_fixture_provider}.raw-prefix=gs://${local.impression_scrub_fixture_bucket}/raw
     ${local.impression_scrub_fixture_provider}.event-id-columns=event_id
-    ${local.impression_scrub_fixture_provider}.labeled-prefix=gs://${local.impression_scrub_fixture_bucket}/labeled
-    ${local.impression_scrub_fixture_provider}.model-lines=modelProviders/scrub-fixture/modelSuites/scrub-fixture/modelLines/scrub-target
     synthetic-fixture-kms-key=gcp-kms://${google_kms_crypto_key.impression_scrub_fixture[each.key].id}
   EOT
 }

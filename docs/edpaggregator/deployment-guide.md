@@ -2106,14 +2106,11 @@ input-prefix=gs://example-scrub-input/requests
 example-edp.private-stage=gs://example-scrub-output/encrypted-staging
 example-edp.raw-prefix=gs://example-impressions/raw
 example-edp.event-id-columns=event_id
-example-edp.labeled-prefix=gs://example-impressions/labeled
-example-edp.model-lines=modelProviders/example/modelSuites/example/modelLines/example
 verified-no-soft-delete-buckets=example-impressions
 ```
 
-Use exclusive provider prefixes. Raw file names end in `.parquet`. Labeled impressions use the
-VID Labeler's `model-line/<model-line-id>/<date>/<SHA-256>` names with their registered metadata
-sidecars. List every protected raw event-ID source column in the configuration. Only set
+Use exclusive provider prefixes. Raw file names end in `.parquet`. List every
+protected raw event-ID source column in the configuration. Only set
 `verified-no-soft-delete-buckets` when the bucket's policy is disabled and you have independently
 verified that no older soft-deleted copies remain. Turning off the policy does not erase previously
 soft-deleted objects.

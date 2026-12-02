@@ -54,7 +54,7 @@ class ImpressionScrubCommandTest {
   fun `stages plaintext and ciphertext byte for byte`() {
     whenever(storage.create(any<BlobInfo>(), any<ByteArray>(), any<Storage.BlobTargetOption>()))
       .thenReturn(current)
-    val plaintext = "vid\n12345\n".encodeToByteArray()
+    val plaintext = "reference_bucket\n12345\n".encodeToByteArray()
     val ciphertext = byteArrayOf(0, -1, 24, 32, 0, 4)
 
     assertThat(stageImpressionScrubFile(storage, id, input(plaintext), InputFormat.PLAINTEXT))
@@ -72,7 +72,7 @@ class ImpressionScrubCommandTest {
   @Test
   fun `only identical staged bytes may reuse a request ID`() {
     val existingId = BlobId.of(id.bucket, id.name, 17L)
-    val plaintext = "vid\n12345\n".encodeToByteArray()
+    val plaintext = "reference_bucket\n12345\n".encodeToByteArray()
     whenever(storage.create(any<BlobInfo>(), any<ByteArray>(), any<Storage.BlobTargetOption>()))
       .thenThrow(StorageException(412, "Object exists"))
     whenever(storage.get(id)).thenReturn(current)
@@ -87,14 +87,14 @@ class ImpressionScrubCommandTest {
       stageImpressionScrubFile(
         storage,
         id,
-        input("vid\n98765\n".encodeToByteArray()),
+        input("reference_bucket\n98765\n".encodeToByteArray()),
         InputFormat.PLAINTEXT,
       )
     }
   }
 
   @Test
-  fun `requires exactly one scrub target`() {
+  fun `requires the reference bucket column`() {
     val options =
       arrayOf(
         "--tls-cert-file=cert.pem",
@@ -111,7 +111,6 @@ class ImpressionScrubCommandTest {
     val model = "--model-line=modelProviders/mp/modelSuites/ms/modelLines/ml"
 
     CommandLine(ImpressionScrubCommand()).parseArgs(*options, column)
-    CommandLine(ImpressionScrubCommand()).parseArgs(*options, model)
     assertThrows(CommandLine.ParameterException::class.java) {
       CommandLine(ImpressionScrubCommand()).parseArgs(*options, column, model)
     }
