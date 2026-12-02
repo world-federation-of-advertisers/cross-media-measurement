@@ -1,0 +1,110 @@
+// Copyright 2026 The Cross-Media Measurement Authors
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     https://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+package org.wfanet.measurement.edpaggregator.impressionscrub
+
+import java.util.Properties
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertThrows
+import org.junit.Test
+
+class ImpressionScrubCloudFixtureBindingTest {
+  @Test
+  fun `credentials only can target the provisioned dev deployment`() {
+    val settings = ImpressionScrubCloudFixtureBinding.seedSettings(credentials())
+    assertEquals(
+      "system.edp-aggregator.dev.halo-cmm.org:8443",
+      settings.getProperty("metadata-target"),
+    )
+    assertEquals(
+      "v1alpha.secure-computation.dev.halo-cmm.org:8443",
+      settings.getProperty("secure-computation-target"),
+    )
+    assertEquals(
+      "gs://edpa-configs-storage-dev-bucket/impression-scrub-fixture.properties",
+      settings.getProperty("scrub-storage-config"),
+    )
+  }
+
+  @Test
+  fun `preseeded data and destination overrides are rejected`() {
+    val overrides =
+      listOf(
+        "data-provider",
+        "raw-impressions-first",
+        "seed-dev-fixture",
+        "scrub-storage-config",
+        "staging-prefix",
+        "metadata-target",
+        "secure-computation-target",
+        "cert-host",
+        "metadata-cert-host",
+      )
+    for (name in overrides) {
+      assertThrows(name, IllegalArgumentException::class.java) {
+        ImpressionScrubCloudFixtureBinding.seedSettings(
+          credentials().apply { setProperty(name, "override") }
+        )
+      }
+    }
+  }
+
+  @Test
+  fun `an altered worker configuration cannot widen the fixture scope`() {
+    val provisioned =
+      Properties().apply {
+        setProperty("providers", "edpa-scrub-cloud-fixture")
+        setProperty("input-prefix", "gs://halo-cmm-dev-edpa-scrub-fixture/requests")
+        setProperty(
+          "edpa-scrub-cloud-fixture.raw-prefix",
+          "gs://halo-cmm-dev-edpa-scrub-fixture/raw",
+        )
+        setProperty(
+          "edpa-scrub-cloud-fixture.private-stage",
+          "gs://halo-cmm-dev-edpa-scrub-fixture/private-stage",
+        )
+        setProperty(
+          "synthetic-fixture-kms-key",
+          "gcp-kms://projects/halo-cmm-dev/locations/global/keyRings/edpa-scrub-fixture/cryptoKeys/impressions",
+        )
+        setProperty(
+          "edpa-scrub-cloud-fixture.rank-prefix",
+          "gs://halo-cmm-dev-edpa-scrub-fixture/ranks",
+        )
+        setProperty(
+          "edpa-scrub-cloud-fixture.archive-prefix",
+          "gs://halo-cmm-dev-edpa-scrub-fixture/archive",
+        )
+      }
+    ImpressionScrubCloudFixtureBinding.verifyWorkerStorageBinding(provisioned)
+    for (name in provisioned.stringPropertyNames()) {
+      assertThrows(name, IllegalStateException::class.java) {
+        ImpressionScrubCloudFixtureBinding.verifyWorkerStorageBinding(
+          Properties().apply {
+            putAll(provisioned)
+            setProperty(name, "wrong")
+          }
+        )
+      }
+    }
+  }
+
+  private fun credentials() =
+    Properties().apply {
+      for (name in
+        listOf("cert-file", "key-file", "cert-collection-file", "metadata-cert-collection-file")) {
+        setProperty(name, "test.pem")
+      }
+    }
+}
