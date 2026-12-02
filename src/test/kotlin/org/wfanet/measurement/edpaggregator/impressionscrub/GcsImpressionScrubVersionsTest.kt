@@ -49,6 +49,9 @@ class GcsImpressionScrubVersionsTest {
     val copy: CopyWriter = mock()
     val published = blob(generation = 15L)
     whenever(copy.result).thenReturn(published)
+    val bucket: Bucket = mock()
+    whenever(storage.get(activeId.bucket)).thenReturn(bucket)
+    whenever(bucket.versioningEnabled()).thenReturn(true)
     whenever(storage.copy(any<Storage.CopyRequest>())).thenReturn(copy)
 
     assertThat(versions.publish(active, staged)).isEqualTo(active.copy(generation = 15L))
@@ -60,6 +63,18 @@ class GcsImpressionScrubVersionsTest {
     assertThat(request.sourceOptions).contains(Storage.BlobSourceOption.generationMatch(81L))
     assertThat(request.target.blobId).isEqualTo(activeId)
     assertThat(request.targetOptions).contains(Storage.BlobTargetOption.generationMatch(71L))
+  }
+
+  @Test
+  fun `does not overwrite when the destination bucket is unversioned`() {
+    val bucket: Bucket = mock()
+    whenever(storage.get(activeId.bucket)).thenReturn(bucket)
+    whenever(bucket.versioningEnabled()).thenReturn(false)
+
+    assertThrows(IllegalStateException::class.java) {
+      runBlocking { versions.publish(active, ScrubObjectVersion("gs://staging/verified", 81L)) }
+    }
+    verify(storage, never()).copy(any<Storage.CopyRequest>())
   }
 
   @Test

@@ -92,18 +92,13 @@ retention and soft delete for the impression object prefixes according to the
 market's erasure obligations. A version held by these policies may remain
 recoverable even after Cloud Storage accepts a delete.
 
-First submit **reference buckets**, when available, to remove the upstream
-identifiers from raw Parquet. The request applies to the exact top-level
-Parquet column specified and leaves labeled records unchanged. After that
-request succeeds, optionally submit a separate **VID** request with the VIDs
-you already have for one model line. The worker does not derive VIDs from
-reference buckets. VID rank files are outside the scope of both operations.
-Coordinate replays, corrections, and backfills with the operator responsible
-for the upstream data; scrub requests do not filter future uploads.
+Submit reference buckets to remove identifiers from the selected top-level
+column in raw Parquet. The worker leaves labeled records and rank files
+unchanged. Coordinate replays, corrections, and backfills with the upstream
+data owner so they do not restore deleted reference buckets.
 
-Create a one-column UTF-8 CSV file with a header of `reference_bucket` or
-`vid`, as appropriate, and one identifier per row. VIDs must be positive
-integers. Use `--input-format plaintext` for an unencrypted file; the CLI
+Create a one-column UTF-8 CSV file with the header `reference_bucket` and one
+identifier per row. Use `--input-format plaintext` for an unencrypted file; the CLI
 uploads it unchanged. Use `--input-format edp-kms` for a file encrypted
 directly with the DataProvider's Cloud KMS key and no additional authenticated
 data. The CLI uploads that ciphertext unchanged; only the worker decrypts it.
@@ -127,11 +122,6 @@ ImpressionScrub \
   --input-format=plaintext \
   --input-file=REFERENCE_BUCKETS_CSV
 ```
-
-For a VID request, use a new request UUID and replace
-`--reference-bucket-column` with
-`--model-line=modelProviders/MP/modelSuites/MS/modelLines/ML`. Pass the VID
-file with the matching `--input-format`.
 
 The command prints the submitted WorkItem name and state. Submission does not
 mean the scrub or purge is complete. Track the WorkItem until it succeeds.
@@ -2097,6 +2087,9 @@ Provision `impression-scrub-queue`, `impression-scrub-subscription`, and the dea
 for other EDPA WorkItems. Add this queue to the Control Plane config only when its Pub/Sub route
 and worker are ready. The queue accepts
 `type.googleapis.com/wfa.measurement.securecomputation.controlplane.v1alpha.WorkItem.WorkItemParams`.
+Enable Object Versioning on the raw destination bucket before processing requests. Give the
+worker storage.buckets.get there so it can verify that the registered generation will remain
+available until publication finalizes.
 Give the worker permission to use each configured EDP's Cloud KMS key and only the required
 impression and staging storage. Set a short lifecycle on staging files, but give the worker enough
 time to finish a request and reconcile any interrupted publication.
