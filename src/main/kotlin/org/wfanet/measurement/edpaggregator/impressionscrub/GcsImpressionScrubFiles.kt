@@ -24,13 +24,9 @@ import org.apache.hadoop.conf.Configuration
 import org.apache.hadoop.fs.Path
 import org.wfanet.measurement.edpaggregator.rawimpressions.gcsHadoopConfiguration
 import org.wfanet.measurement.edpaggregator.rawimpressions.generationMatchedBlobUri
-import org.wfanet.measurement.edpaggregator.v1alpha.EncryptedDek
-import org.wfanet.measurement.gcloud.gcs.GcsStorageClient
-import org.wfanet.measurement.storage.ConditionalOperationStorageClient
 import org.wfanet.measurement.storage.ParquetEncryptionConfig
 import org.wfanet.measurement.storage.ParquetKmsClient
 import org.wfanet.measurement.storage.SelectedStorageClient
-import org.wfanet.measurement.storage.StorageClient
 
 /** Storage access for a scrub runner with a trusted, per-DataProvider configuration. */
 class GcsImpressionScrubFiles(
@@ -50,19 +46,17 @@ class GcsImpressionScrubFiles(
   data class ProviderStorage(
     val inputs: StagedImpressionScrubIdFile,
     val privateStagingPrefix: ObjectPrefix,
-    val raw: RawStorage?,
-    val labeled: Map<String, LabeledStorage>,
+    val raw: RawStorage,
   ) {
     init {
-      for (source in listOfNotNull(raw?.source) + labeled.values.map { it.source }) {
-        require(
-          source.bucket != privateStagingPrefix.bucket ||
-            !(source.key == privateStagingPrefix.key ||
-              source.key.startsWith(privateStagingPrefix.key + "/") ||
-              privateStagingPrefix.key.startsWith(source.key + "/"))
-        ) {
-          "Scrub staging must be separate from active impression storage"
-        }
+      val source = raw.source
+      require(
+        source.bucket != privateStagingPrefix.bucket ||
+          !(source.key == privateStagingPrefix.key ||
+            source.key.startsWith(privateStagingPrefix.key + "/") ||
+            privateStagingPrefix.key.startsWith(source.key + "/"))
+      ) {
+        "Scrub staging must be separate from active impression storage"
       }
     }
   }
@@ -91,15 +85,6 @@ class GcsImpressionScrubFiles(
     val scrubber = ParquetReferenceBucketScrubber(readConf, writeConf)
   }
 
-  class LabeledStorage(
-    val source: ObjectPrefix,
-    kmsClient: KmsClient,
-    /** Reads the exact sidecar selected by the authoritative catalog. */
-    val readDek: suspend (ScrubObjectVersion) -> EncryptedDek,
-  ) {
-    val scrubber = EncryptedLabeledImpressionScrubber(kmsClient)
-  }
-
   override suspend fun readIdFile(request: ImpressionScrubRequest): ByteArray =
     provider(request.scope).inputs.read(request)
 
@@ -109,56 +94,13 @@ class GcsImpressionScrubFiles(
     buckets: Set<String>,
   ): ScrubObjectVersion? {
     val provider = provider(scope)
-    val raw = requireNotNull(provider.raw) { "The DataProvider has no raw impression storage" }
+    val raw = provider.raw
     val id = objectId(original)
     require(raw.source.contains(id)) { "Raw impression is outside the DataProvider scope" }
     val staged = stagingObject(provider.privateStagingPrefix, "parquet")
     val uri = uri(staged)
     val pinnedPath = Path(generationMatchedBlobUri(original.uri, original.generation))
     if (!raw.scrubber.stage(pinnedPath, Path(uri), scope.column, buckets)) return null
-    return stagedVersion(staged)
-  }
-
-  override suspend fun stageLabeled(
-    original: ScrubObjectVersion,
-    scope: ImpressionScrubScope.Vids,
-    vids: Set<Long>,
-  ): ScrubObjectVersion? {
-    val provider = provider(scope)
-    val labeled =
-      requireNotNull(provider.labeled[scope.modelLine]) {
-        "The model line has no labeled impression storage for this DataProvider"
-      }
-    val id = objectId(original)
-    require(labeled.source.contains(id)) { "Labeled impression is outside the model line scope" }
-
-    val staged = stagingObject(provider.privateStagingPrefix, "recordio")
-    val backing = GcsStorageClient(storage, id.bucket)
-    val pinned =
-      object : ConditionalOperationStorageClient by backing {
-        override suspend fun getBlob(blobKey: String): StorageClient.Blob? {
-          check(blobKey == id.name) { "The labeled impression source changed during scrub" }
-          val blob = backing.getBlob(blobKey) ?: return null
-          check(
-            (blob as ConditionalOperationStorageClient.Blob).freshnessToken ==
-              original.generation.toString()
-          ) {
-            "The labeled impression generation changed during scrub"
-          }
-          return blob
-        }
-      }
-    if (
-      !labeled.scrubber.stage(
-        pinned,
-        id.name,
-        GcsStorageClient(storage, staged.bucket),
-        staged.name,
-        labeled.readDek(original),
-        vids,
-      )
-    )
-      return null
     return stagedVersion(staged)
   }
 

@@ -41,8 +41,7 @@ worker's storage configuration before seeding. The launcher supplies only
 TLS credential file paths.
 
 The test submits through the CLI, waits for each WorkItem, checks both rewrite
-results, the EDPA catalog references, and archived generations. It verifies that the other model line and
-rank artifact retain their original generations.
+results, the EDPA catalog references, and archived generations. It also checks that an unrelated object keeps its original generations.
 
 ### Running the synthetic dev lane
 
@@ -80,6 +79,5 @@ It stops if it finds a raw file or incomplete upload it cannot attribute.
 The test generates fresh synthetic identifiers, writes two days of encrypted
 impression files and their archived generations, and registers them through
 EDPA. It submits plaintext and EDP KMS encrypted reference-bucket CSV files,
-then verifies the raw data and catalog registrations. It also checks that
-labeled impressions and the rank artifact are unchanged. The test retains
+then verifies the raw data and catalog registrations. It also checks that the unrelated object is unchanged. The test retains
 its synthetic objects for debugging; it never uses an existing EDP.
