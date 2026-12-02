@@ -67,10 +67,9 @@ edpAggregator: #EdpAggregator & {
 	_verboseGrpcServerLogging: true
 
 	if #ImpressionScrubEnabled == "true" {
-		_systemTrustedCertCollectionFile: "scrub-system-trusted-certs.pem"
-		_scrubRelayAllowlistFile:         "scrub-relay-allowlist"
-		_scrubRankStoragePrefixes:       ["edpa-scrub-cloud-fixture=gs://halo-cmm-dev-edpa-scrub-fixture/ranks"]
-		_scrubWorkerAllowlistFile:        "scrub-worker-allowlist"
+		_enableScrubRelay:         true
+		_scrubRankStoragePrefixes: ["edpa-scrub-cloud-fixture=gs://halo-cmm-dev-edpa-scrub-fixture/ranks"]
+		_scrubOperatorCertFile:    "edpa_tee_app_tls.pem"
 	}
 
 	_spannerConfig: database: "edp-aggregator"

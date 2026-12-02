@@ -28,11 +28,9 @@ import io.netty.handler.ssl.ClientAuth
 import java.io.File
 import java.math.BigInteger
 import java.security.KeyPairGenerator
-import java.security.MessageDigest
 import java.time.Instant
 import java.time.temporal.ChronoUnit
 import java.util.Date
-import java.util.HexFormat
 import java.util.UUID
 import java.util.concurrent.TimeUnit
 import kotlin.test.assertFailsWith
@@ -47,9 +45,7 @@ import org.bouncycastle.cert.jcajce.JcaX509CertificateConverter
 import org.bouncycastle.cert.jcajce.JcaX509ExtensionUtils
 import org.bouncycastle.cert.jcajce.JcaX509v3CertificateBuilder
 import org.bouncycastle.operator.jcajce.JcaContentSignerBuilder
-import org.junit.Rule
 import org.junit.Test
-import org.junit.rules.TemporaryFolder
 import org.wfanet.measurement.common.crypto.SigningCerts
 import org.wfanet.measurement.common.crypto.SigningKeyHandle
 import org.wfanet.measurement.common.crypto.readCertificate
@@ -59,7 +55,6 @@ import org.wfanet.measurement.common.grpc.errorInfo
 import org.wfanet.measurement.common.grpc.toServerTlsContext
 import org.wfanet.measurement.edpaggregator.service.v1alpha.ImpressionScrubPublicationService
 import org.wfanet.measurement.edpaggregator.service.v1alpha.Services
-import org.wfanet.measurement.edpaggregator.v1alpha.CreateRawImpressionUploadRequest
 import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionScrubPublication
 import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionScrubPublicationServiceGrpcKt.ImpressionScrubPublicationServiceCoroutineStub
 import org.wfanet.measurement.edpaggregator.v1alpha.PreparedImpressionScrubPublication.Target
@@ -86,18 +81,15 @@ import org.wfanet.measurement.internal.edpaggregator.RawImpressionUploadServiceG
 import org.wfanet.measurement.internal.edpaggregator.RawImpressionUploadServiceGrpcKt.RawImpressionUploadServiceCoroutineStub as InternalUploadsStub
 
 class ImpressionScrubPublicApiTest {
-  @get:Rule val temp = TemporaryFolder()
-
   @Test
-  fun `worker publishes over public RPCs scoped to its data provider`() =
+  fun `the operator uses one certificate for ordinary calls and publications across providers`() =
     runBlocking<Unit> {
-      val workerCert = clientCertificate("scrub-worker", 1)
+      val operatorCert = certificateFile("edpa_tee_app_tls.pem")
+      val workerCert =
+        SigningCerts.fromPemFiles(operatorCert, certificateFile("edpa_tee_app_tls.key"))
+          .privateKeyHandle
       val otherCert = clientCertificate("other-client", 2)
-      val workerDigest =
-        HexFormat.of()
-          .formatHex(MessageDigest.getInstance("SHA-256").digest(workerCert.certificate.encoded))
-      val allowlist = temp.newFile().apply { writeText("$workerDigest fixture-provider\n") }
-      val peer = ScrubPublicationPeerInterceptor.fromFile(allowlist)
+      val peer = ScrubPublicationPeerInterceptor(readCertificate(operatorCert))
       val edpaRoot = readCertificate(certificateFile("edp_aggregator_root.pem"))
       val serverKey =
         SigningCerts.fromPemFiles(
@@ -105,8 +97,9 @@ class ImpressionScrubPublicApiTest {
             certificateFile("edp_aggregator_tls.key"),
           )
           .privateKeyHandle
+      val secureComputationRoot = readCertificate(certificateFile("secure_computation_root.pem"))
       val serverCerts =
-        SigningCerts(serverKey, listOf(edpaRoot, workerCert.certificate, otherCert.certificate))
+        SigningCerts(serverKey, listOf(edpaRoot, secureComputationRoot, otherCert.certificate))
       val token = "T".repeat(43)
       val backendName = InProcessServerBuilder.generateName()
       val listedProviders = mutableListOf<String>()
@@ -183,25 +176,12 @@ class ImpressionScrubPublicApiTest {
           .sslContext(serverCerts.toServerTlsContext(ClientAuth.REQUIRE))
           .addService(
             ServerInterceptors.intercept(
-              ImpressionScrubPublicationService(
-                InternalPublicationStub(backendChannel),
-                { ScrubPublicationPeerInterceptor.requireProvider(it) },
-              ),
+              ImpressionScrubPublicationService(InternalPublicationStub(backendChannel)),
               peer,
             )
           )
-          .addService(
-            ServerInterceptors.intercept(
-              Services.build(backendChannel).rawImpressionUpload,
-              peer.restrictWorkerPeers(),
-            )
-          )
-          .addService(
-            ServerInterceptors.intercept(
-              Services.build(backendChannel).rankIndexBlob,
-              peer.restrictWorkerPeers(),
-            )
-          )
+          .addService(Services.build(backendChannel).rawImpressionUpload)
+          .addService(Services.build(backendChannel).rankIndexBlob)
           .build()
           .start()
       val address = "localhost:" + server.port
@@ -230,26 +210,20 @@ class ImpressionScrubPublicApiTest {
         assertThat(worker.lookupPendingImpressionScrubPublication(lookup).hasPublication())
           .isFalse()
         assertDenied { other.lookupPendingImpressionScrubPublication(lookup) }
-        assertDenied {
-          worker.lookupPendingImpressionScrubPublication(
-            lookup.toBuilder().setParent("dataProviders/other-provider").build()
+        val otherParent = "dataProviders/other-provider"
+        assertThat(
+            worker
+              .lookupPendingImpressionScrubPublication(
+                lookup.toBuilder().setParent(otherParent).build()
+              )
+              .hasPublication()
           )
-        }
+          .isFalse()
         val list = listRawImpressionUploadsRequest { this.parent = parent }
+        val otherList = list.toBuilder().setParent(otherParent).build()
         workerUploads.listRawImpressionUploads(list)
-        assertDenied {
-          workerUploads.listRawImpressionUploads(
-            list.toBuilder().setParent("dataProviders/other-provider").build()
-          )
-        }
-        assertDenied {
-          workerUploads.createRawImpressionUpload(
-            CreateRawImpressionUploadRequest.getDefaultInstance()
-          )
-        }
-        otherUploads.listRawImpressionUploads(
-          list.toBuilder().setParent("dataProviders/other-provider").build()
-        )
+        workerUploads.listRawImpressionUploads(otherList)
+        otherUploads.listRawImpressionUploads(otherList)
         val version = ImpressionScrubPublication.ObjectVersion.newBuilder()
         val replacement =
           ImpressionScrubPublication.newBuilder()
@@ -307,14 +281,6 @@ class ImpressionScrubPublicApiTest {
           showDeleted = true
         }
         workerRanks.listRankIndexBlobs(rankList)
-        assertDenied {
-          workerRanks.listRankIndexBlobs(
-            rankList
-              .toBuilder()
-              .setParent("dataProviders/other-provider/rawImpressionUploads/-")
-              .build()
-          )
-        }
         val listedRanks = rankLists.single()
         assertThat(listedRanks.dataProviderResourceId).isEqualTo("fixture-provider")
         assertThat(listedRanks.rawImpressionUploadResourceId).isEmpty()
@@ -404,7 +370,8 @@ class ImpressionScrubPublicApiTest {
               .code
           )
           .isEqualTo(Status.Code.UNIMPLEMENTED)
-        assertThat(listedProviders).containsExactly("fixture-provider", "other-provider")
+        assertThat(listedProviders)
+          .containsExactly("fixture-provider", "other-provider", "other-provider")
       } finally {
         workerChannel.shutdownNow()
         otherChannel.shutdownNow()
@@ -419,7 +386,6 @@ class ImpressionScrubPublicApiTest {
       .isEqualTo(Status.Code.PERMISSION_DENIED)
   }
 
-  // Match the dedicated, self-signed TLS leaves used by the dev worker.
   private fun clientCertificate(name: String, serial: Long): SigningKeyHandle {
     val subject = X500Name("CN=$name")
     val keyPair = KeyPairGenerator.getInstance("RSA").apply { initialize(2048) }.generateKeyPair()
