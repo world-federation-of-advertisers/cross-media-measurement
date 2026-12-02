@@ -19,7 +19,6 @@ import com.google.cloud.storage.BlobId
 import com.google.cloud.storage.Storage
 import com.google.cloud.storage.StorageOptions
 import com.google.common.truth.Truth.assertThat
-import com.google.crypto.tink.KmsClient
 import com.google.crypto.tink.aead.AeadConfig
 import com.google.crypto.tink.integration.gcpkms.GcpKmsClient
 import java.io.File
@@ -42,15 +41,9 @@ import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import org.wfanet.measurement.common.crypto.SigningCerts
 import org.wfanet.measurement.common.grpc.buildMutualTlsChannel
-import org.wfanet.measurement.edpaggregator.EncryptedStorage
 import org.wfanet.measurement.edpaggregator.tools.ImpressionScrubCommand
-import org.wfanet.measurement.edpaggregator.v1alpha.BlobDetails
-import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionMetadataServiceGrpcKt.ImpressionMetadataServiceCoroutineStub
-import org.wfanet.measurement.edpaggregator.v1alpha.LabeledImpression
 import org.wfanet.measurement.edpaggregator.v1alpha.RawImpressionUploadFileServiceGrpcKt.RawImpressionUploadFileServiceCoroutineStub
-import org.wfanet.measurement.edpaggregator.v1alpha.getImpressionMetadataRequest
 import org.wfanet.measurement.edpaggregator.v1alpha.getRawImpressionUploadFileRequest
-import org.wfanet.measurement.gcloud.gcs.GcsStorageClient
 import org.wfanet.measurement.securecomputation.controlplane.v1alpha.WorkItem
 import org.wfanet.measurement.securecomputation.controlplane.v1alpha.WorkItemsGrpcKt.WorkItemsCoroutineStub
 import org.wfanet.measurement.securecomputation.controlplane.v1alpha.getWorkItemRequest
@@ -62,8 +55,8 @@ import picocli.CommandLine
 /**
  * Tests the deployed scrub worker against a dedicated, preseeded synthetic DataProvider.
  *
- * The fixture must have one raw object and one labeled object across two dates each, archived
- * generations, an untouched model line and rank artifact, and no retention or soft-delete holds.
+ * The fixture has raw data from two dates, archived versions, and an unrelated object. It must have
+ * no retention or soft-delete holds.
  */
 class ImpressionScrubCloudTest {
   @get:Rule val temp = TemporaryFolder()
@@ -82,14 +75,15 @@ class ImpressionScrubCloudTest {
         }
       // Only the dev deployment provisioned by the next PR is disposable.
       val fixtureBucket = "halo-cmm-dev-edpa-scrub-fixture"
-      val target = mapOf(
-        "data-provider" to "dataProviders/edpa-scrub-cloud-fixture",
-        "secure-computation-target" to "v1alpha.secure-computation.dev.halo-cmm.org:8443",
-        "metadata-target" to "system.edp-aggregator.dev.halo-cmm.org:8443",
-        "staging-prefix" to "gs://$fixtureBucket/requests",
-        "input-kms-key" to
-          "gcp-kms://projects/halo-cmm-dev/locations/global/keyRings/edpa-scrub-fixture/cryptoKeys/impressions",
-      )
+      val target =
+        mapOf(
+          "data-provider" to "dataProviders/edpa-scrub-cloud-fixture",
+          "secure-computation-target" to "v1alpha.secure-computation.dev.halo-cmm.org:8443",
+          "metadata-target" to "system.edp-aggregator.dev.halo-cmm.org:8443",
+          "staging-prefix" to "gs://$fixtureBucket/requests",
+          "input-kms-key" to
+            "gcp-kms://projects/halo-cmm-dev/locations/global/keyRings/edpa-scrub-fixture/cryptoKeys/impressions",
+        )
       for ((property, expected) in target) {
         require(setting(property) == expected) { "Cloud test fixture has an unexpected $property" }
       }
@@ -103,10 +97,7 @@ class ImpressionScrubCloudTest {
       require(rawObjects.all { it.bucket == fixtureBucket && it.name.startsWith("raw/") }) {
         "Synthetic raw files must be under the dedicated dev raw prefix"
       }
-      val sidecars =
-        listOf("labeled-sidecar-first", "labeled-sidecar-second").map { blobId(setting(it)) }
-      val untouchedObjects =
-        listOf("other-model-impressions", "vid-rank-object").map { blobId(setting(it)) }
+      val untouchedObject = blobId(setting("unrelated-object"))
       fun requireFixtureBucket(bucket: String) {
         check(bucket == fixtureBucket) { "Cloud test is limited to the dedicated dev bucket" }
         check(storage.get(bucket)?.labels?.get("edpa-scrub-fixture") == "true") {
@@ -114,47 +105,25 @@ class ImpressionScrubCloudTest {
         }
       }
       for (bucket in
-        (rawObjects + untouchedObjects + sidecars + blobId(stagingPrefix))
-          .map { it.bucket }
-          .toSet()) {
+        (rawObjects + untouchedObject + blobId(stagingPrefix)).map { it.bucket }.toSet()) {
         requireFixtureBucket(bucket)
       }
-      val modelLine = setting("model-line")
       val dataProvider = setting("data-provider")
       val registrations = listOf("raw-registration-first", "raw-registration-second").map(::setting)
-      val metadata =
-        listOf("impression-metadata-first", "impression-metadata-second").map(::setting)
       require(registrations.all { it.startsWith(dataProvider + "/rawImpressionUploads/") })
-      require(metadata.all { it.startsWith(dataProvider + "/impressionMetadata/") })
-      val labeled =
-        sidecars.map { sidecar ->
-          val details = BlobDetails.parseFrom(storage.readAllBytes(sidecar))
-          require(
-            sidecar.name.substringAfterLast('/').matches(Regex("[0-9a-f]{64}\\.metadata\\.binpb"))
-          ) {
-            "Use standard VID Labeler file names for cloud fixture sidecars"
-          }
-          require(details.modelLine == modelLine)
-          val payload = blobId(details.blobUri)
-          requireFixtureBucket(payload.bucket)
-          payload to details
-        }
-      val dataObjects = rawObjects + labeled.map { it.first }
-      require(dataObjects.toSet().size == 4 && untouchedObjects.toSet().size == 2)
-      require(untouchedObjects.none { it in dataObjects || it in sidecars })
+      val dataObjects = rawObjects
+      require(dataObjects.toSet().size == dataObjects.size && untouchedObject !in dataObjects)
 
       dataObjects.map { it.bucket }.toSet().forEach { checkNoSoftDeletePolicy(storage, it) }
-      val allObjects = dataObjects + untouchedObjects + sidecars
+      val allObjects = dataObjects + untouchedObject
       val generations = allObjects.associateWith { live(storage, it).generation }
       for (id in dataObjects) {
         assertThat(versions(storage, id, Storage.BlobListOption.versions(true)).size)
           .isGreaterThan(1)
       }
-      val originalSidecars = sidecars.associateWith { storage.readAllBytes(it) }
       val preservedVersions =
-        (untouchedObjects + labeled.map { it.first }).associateWith {
-          versions(storage, it, Storage.BlobListOption.versions(true))
-        }
+        versions(storage, untouchedObject, Storage.BlobListOption.versions(true))
+      val preservedBytes = storage.readAllBytes(untouchedObject)
 
       AeadConfig.register()
       val kms = GcpKmsClient().withDefaultCredentials()
@@ -178,8 +147,6 @@ class ImpressionScrubCloudTest {
       check(priorRaw.values.all { rows -> rows.any { it.second == encryptedBucket } }) {
         "Both synthetic Parquet inputs must contain a separate match for the encrypted request"
       }
-      val priorLabeled =
-        labeled.associate { (id, details) -> id to labeledRecords(storage, kms, id, details) }
 
       val apiTarget = setting("secure-computation-target")
       val cert = File(setting("cert-file"))
@@ -196,7 +163,6 @@ class ImpressionScrubCloudTest {
         )
       val workItems = WorkItemsCoroutineStub(channel)
       val rawCatalog = RawImpressionUploadFileServiceCoroutineStub(catalogChannel)
-      val labeledCatalog = ImpressionMetadataServiceCoroutineStub(catalogChannel)
 
       suspend fun checkRawCatalog() {
         for ((name, id) in registrations.zip(rawObjects)) {
@@ -211,18 +177,6 @@ class ImpressionScrubCloudTest {
         }
       }
 
-      suspend fun checkLabeledCatalog() {
-        for ((index, name) in metadata.withIndex()) {
-          val published =
-            labeledCatalog.getImpressionMetadata(getImpressionMetadataRequest { this.name = name })
-          val sidecar = sidecars[index]
-          assertThat(blobId(published.blobUri)).isEqualTo(sidecar)
-          assertThat(published.modelLine).isEqualTo(modelLine)
-          assertThat(published.metadataBlobGeneration).isEqualTo(live(storage, sidecar).generation)
-          assertThat(published.impressionsBlobGeneration)
-            .isEqualTo(live(storage, labeled[index].first).generation)
-        }
-      }
       val options =
         listOf(
           "--secure-computation-public-api-target=" + apiTarget,
@@ -235,7 +189,6 @@ class ImpressionScrubCloudTest {
       try {
         // Validate the synthetic fixture's own registrations before dispatching destructive work.
         checkRawCatalog()
-        checkLabeledCatalog()
         fun csvFor(bucket: String): ByteArray {
           val quoted = "\"" + bucket.replace("\"", "\"\"") + "\""
           return ("reference_bucket\n" + quoted + "\n").encodeToByteArray()
@@ -254,9 +207,8 @@ class ImpressionScrubCloudTest {
           assertOnlyLive(storage, id, generations.getValue(id))
           assertParquetRequiresKeys(storage, live(storage, id))
         }
-        for (id in labeled.map { it.first } + untouchedObjects) {
-          assertThat(live(storage, id).generation).isEqualTo(generations.getValue(id))
-        }
+        assertThat(live(storage, untouchedObject).generation)
+          .isEqualTo(generations.getValue(untouchedObject))
 
         val rawGenerations = rawObjects.associateWith { id -> live(storage, id).generation }
         val encryptedCsv =
@@ -277,20 +229,11 @@ class ImpressionScrubCloudTest {
           assertThat(rawRows(storage, id, rawConfig, column, eventIdColumn)).isEqualTo(expected)
           assertOnlyLive(storage, id, rawGenerations.getValue(id))
         }
-        checkLabeledCatalog()
-        for ((id, details) in labeled) {
-          assertThat(live(storage, id).generation).isEqualTo(generations.getValue(id))
-          assertThat(labeledRecords(storage, kms, id, details)).isEqualTo(priorLabeled.getValue(id))
-        }
-        for ((id, before) in preservedVersions) {
-          assertThat(versions(storage, id, Storage.BlobListOption.versions(true))).isEqualTo(before)
-        }
-        for (id in untouchedObjects + sidecars) {
-          assertThat(live(storage, id).generation).isEqualTo(generations.getValue(id))
-        }
-        for (id in sidecars) {
-          assertThat(storage.readAllBytes(id)).isEqualTo(originalSidecars.getValue(id))
-        }
+        assertThat(live(storage, untouchedObject).generation)
+          .isEqualTo(generations.getValue(untouchedObject))
+        assertThat(versions(storage, untouchedObject, Storage.BlobListOption.versions(true)))
+          .isEqualTo(preservedVersions)
+        assertThat(storage.readAllBytes(untouchedObject)).isEqualTo(preservedBytes)
       } finally {
         catalogChannel.shutdownNow()
         channel.shutdownNow()
@@ -380,26 +323,6 @@ class ImpressionScrubCloudTest {
   private fun Group.valueOrNull(column: String): String? =
     if (getFieldRepetitionCount(column) == 0) null
     else getValueToString(type.getFieldIndex(column), 0)
-
-  private suspend fun labeledRecords(
-    storage: Storage,
-    kms: KmsClient,
-    id: BlobId,
-    details: BlobDetails,
-  ): List<LabeledImpression> {
-    val objectVersion = live(storage, id)
-    check(objectVersion.size < 16 * 1024 * 1024) { "Synthetic fixture is too large" }
-    val recordIo =
-      EncryptedStorage.buildEncryptedMesosStorageClient(
-        GcsStorageClient(storage, id.bucket),
-        kms,
-        details.encryptedDek.kekUri,
-        details.encryptedDek,
-      )
-    return checkNotNull(recordIo.getBlob(id.name)).read().toList().map {
-      LabeledImpression.parseFrom(it)
-    }
-  }
 
   private fun live(storage: Storage, id: BlobId): Blob =
     checkNotNull(storage.get(id)) { "Synthetic impression object is missing" }

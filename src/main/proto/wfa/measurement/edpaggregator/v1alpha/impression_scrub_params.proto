@@ -47,12 +47,6 @@ message ImpressionScrubParams {
   // Encoding of the staged one-column CSV.
   InputFormat input_format = 2 [(google.api.field_behavior) = REQUIRED];
 
-  oneof target {
-    // Top-level Parquet column containing reference buckets.
-    string reference_bucket_column = 3;
-
-    // Model line whose labeled RecordIO files contain the supplied VIDs.
-    string model_line = 4
-        [(google.api.resource_reference).type = "halo.wfanet.org/ModelLine"];
-  }
+  // Top-level Parquet column containing reference buckets.
+  string reference_bucket_column = 3 [(google.api.field_behavior) = REQUIRED];
 }

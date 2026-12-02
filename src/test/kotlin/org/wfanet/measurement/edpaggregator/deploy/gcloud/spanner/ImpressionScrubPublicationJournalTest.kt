@@ -28,7 +28,6 @@ import org.junit.Rule
 import org.junit.Test
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.ImpressionScrubPublicationJournal
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.ImpressionScrubPublicationJournal.Failure
-import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.ImpressionScrubPublicationJournal.Labeled
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.ImpressionScrubPublicationJournal.ObjectVersion
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.ImpressionScrubPublicationJournal.Publication
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.ImpressionScrubPublicationJournal.PublicationFailure
@@ -37,9 +36,7 @@ import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.testing.Schema
 import org.wfanet.measurement.gcloud.spanner.insertMutation
 import org.wfanet.measurement.gcloud.spanner.testing.SpannerEmulatorDatabaseRule
 import org.wfanet.measurement.gcloud.spanner.testing.SpannerEmulatorRule
-import org.wfanet.measurement.internal.edpaggregator.ImpressionMetadataState
 import org.wfanet.measurement.internal.edpaggregator.RawImpressionUploadState
-import org.wfanet.measurement.internal.edpaggregator.VidLabelingEvictionFenceState
 import org.wfanet.measurement.internal.edpaggregator.releaseRawImpressionUploadEvictionFenceRequest
 
 class ImpressionScrubPublicationJournalTest {
@@ -139,71 +136,6 @@ class ImpressionScrubPublicationJournalTest {
       }
     }
 
-  @Test
-  fun `labeled cutover preserves sidecars and rejects references in another model line`(): Unit =
-    runBlocking {
-      seedFence()
-      val selected = ObjectVersion("gs://data/labeled/metadata", 5L)
-      val other = ObjectVersion("gs://data/other-model/metadata", 6L)
-      database.write(
-        listOf(
-          impressionMetadata(1L, selected, MODEL_LINE),
-          impressionMetadata(2L, other, OTHER_MODEL_LINE),
-        )
-      )
-      val original = ObjectVersion("gs://data/labeled/impressions", 11L)
-      val journal = ImpressionScrubPublicationJournal(database)
-
-      assertFailsWith<IllegalStateException> {
-        journal.prepare(
-          PROVIDER,
-          operation,
-          Publication(original, STAGED, Labeled(MODEL_LINE, listOf(selected, other))),
-        )
-      }
-      assertFailsWith<IllegalStateException> {
-        journal.prepare(
-          PROVIDER,
-          UUID.randomUUID().toString(),
-          Publication(original, STAGED, Labeled(MODEL_LINE, listOf(selected))),
-        )
-      }
-
-      val publication = Publication(original, STAGED, Labeled(MODEL_LINE, listOf(selected)))
-      journal.prepare(PROVIDER, operation, publication)
-      assertThat(journal.pending(PROVIDER, operation)).containsExactly(publication)
-      journal.commit(PROVIDER, operation, publication.token, 14L, 67L)
-
-      database.readOnlyTransaction().use { txn ->
-        val cols = listOf("BlobUri", "MetadataBlobGeneration", "ImpressionsBlobGeneration")
-        val scrubbed = checkNotNull(txn.readRow("ImpressionMetadata", Key.of(PROVIDER, 1L), cols))
-        assertThat(scrubbed.getString("BlobUri")).isEqualTo(selected.uri)
-        assertThat(scrubbed.getLong("MetadataBlobGeneration")).isEqualTo(selected.generation)
-        assertThat(scrubbed.getLong("ImpressionsBlobGeneration")).isEqualTo(14L)
-        val untouched = checkNotNull(txn.readRow("ImpressionMetadata", Key.of(PROVIDER, 2L), cols))
-        assertThat(untouched.getLong("ImpressionsBlobGeneration")).isEqualTo(11L)
-      }
-    }
-
-  private suspend fun seedFence() {
-    database.write(
-      listOf(
-        insertMutation("VidLabelingEvictionFence") {
-          set("DataProviderResourceId").to(PROVIDER)
-          set("EvictionOperationId").to(operation)
-          set("State")
-            .to(
-              Value.protoEnum(
-                VidLabelingEvictionFenceState.VID_LABELING_EVICTION_FENCE_STATE_EVICTING
-              )
-            )
-          set("Etag").to(ETAG)
-          set("CreateTime").to(Value.COMMIT_TIMESTAMP)
-        }
-      )
-    )
-  }
-
   private fun rawFile(id: Long, uri: String, generation: Long) =
     insertMutation("RawImpressionUploadFile") {
       set("DataProviderResourceId").to(PROVIDER)
@@ -218,31 +150,11 @@ class ImpressionScrubPublicationJournalTest {
       set("UpdateTime").to(Value.COMMIT_TIMESTAMP)
     }
 
-  private fun impressionMetadata(id: Long, sidecar: ObjectVersion, line: String) =
-    insertMutation("ImpressionMetadata") {
-      set("DataProviderResourceId").to(PROVIDER)
-      set("ImpressionMetadataId").to(id)
-      set("ImpressionMetadataResourceId").to("impressions-$id")
-      set("BlobUri").to(sidecar.uri)
-      set("BlobTypeUrl").to("test-type")
-      set("EventGroupReferenceId").to("test-group")
-      set("CmmsModelLine").to(line)
-      set("IntervalStartTime").to(com.google.cloud.Timestamp.ofTimeSecondsAndNanos(1L, 0))
-      set("IntervalEndTime").to(com.google.cloud.Timestamp.ofTimeSecondsAndNanos(2L, 0))
-      set("State").to(Value.protoEnum(ImpressionMetadataState.IMPRESSION_METADATA_STATE_ACTIVE))
-      set("MetadataBlobGeneration").to(sidecar.generation)
-      set("ImpressionsBlobGeneration").to(11L)
-      set("CreateTime").to(Value.COMMIT_TIMESTAMP)
-      set("UpdateTime").to(Value.COMMIT_TIMESTAMP)
-    }
-
   companion object {
     @get:ClassRule @JvmStatic val emulator = SpannerEmulatorRule()
     private const val PROVIDER = "synthetic-edp"
     private const val ETAG = "test-etag"
     private const val RAW_URI = "gs://data/raw/source.parquet"
-    private const val MODEL_LINE = "modelProviders/testing/modelSuites/test/modelLines/scrub"
-    private const val OTHER_MODEL_LINE = "modelProviders/testing/modelSuites/test/modelLines/other"
     private val STAGED = ObjectVersion("gs://stage/verified", 81L)
   }
 }
