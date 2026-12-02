@@ -61,7 +61,12 @@ fun referenceBucketColumnsByProvider(
   }
 }
 
-/** Scalar columns used by the ranker, keyed by provider and model line. */
+/**
+ * Scalar columns used by the ranker, keyed by provider and model line.
+ *
+ * TODO(world-federation-of-advertisers/cross-media-measurement#5089): Resolve the account identity
+ * for maps that use it once their key scheme is versioned. Existing maps are keyed by event ID.
+ */
 fun rankEventIdColumnsByProvider(config: VidLabelingConfigs): Map<String, Map<String, String>> =
   config.configsList.associate { provider ->
     val columnsByModelLine =
