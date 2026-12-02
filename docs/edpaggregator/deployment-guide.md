@@ -2131,6 +2131,10 @@ HTTP response from consuming all three attempts while recovery is still in progr
 
 ### Deploying the impression scrub worker
 
+If a pre-release worker supported labeled-file deletion, finish any pending
+publications with that worker before applying the Metadata Storage schema.
+The migration stops if a labeled-file publication is still pending.
+
 The deletion worker is opt-in. Deploy the Metadata Storage schema, internal
 server, and public API server before enabling it. Give the worker the standard
 EDPA operator client certificate and key used by the other EDPA workers for
