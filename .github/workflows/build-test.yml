@@ -4,11 +4,21 @@ on:
 permissions:
   contents: read
 jobs:
-  preview-deletion-upgrade:
-    name: Preview deletion upgrade
+  rank-snapshot-selection:
+    name: Rank snapshot selection
     runs-on: ubuntu-24.04
     steps:
     - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
       with:
-        ref: 0dcc560f0732e099e683e10907abcf36dd46dec5
-    - run: python3 -m unittest discover -s src/test/github/workflows/scripts -p '*_test.py'
+        ref: 1ac9a5138e562e811780421ed809d03493ac2ef8
+    - uses: world-federation-of-advertisers/actions/setup-bazel@390a9ea948eef416333f8c257ef6116552a42d23
+    - name: Configure Bazel
+      env:
+        BUILDBUDDY_API_KEY: ${{ secrets.BUILDBUDDY_API_KEY }}
+      run: |
+        printf 'build --remote_header=x-buildbuddy-api-key=%s\n' "$BUILDBUDDY_API_KEY" > auth.bazelrc
+        printf 'common --config=ci\nbuild --remote_upload_local_results\n' > ~/.bazelrc
+    - name: Test prior snapshots and backfills
+      run: >
+        bazel test --test_output=errors
+        //src/test/kotlin/org/wfanet/measurement/edpaggregator/vidrankbuilder:SubpoolRankerTest
