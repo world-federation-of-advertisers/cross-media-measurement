@@ -26,15 +26,8 @@ import org.wfanet.measurement.edpaggregator.impressionscrub.GcsImpressionScrubFi
 import org.wfanet.measurement.edpaggregator.impressionscrub.GrpcImpressionScrubPublicationStore.PlannedFile
 import org.wfanet.measurement.edpaggregator.impressionscrub.GrpcImpressionScrubPublicationStore.Target
 import org.wfanet.measurement.edpaggregator.impressionscrub.ImpressionScrubPublicationStore.RetiredOnlyFile
-import org.wfanet.measurement.edpaggregator.v1alpha.BlobDetails
-import org.wfanet.measurement.edpaggregator.v1alpha.EncryptedDek
-import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionMetadata
-import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionMetadataServiceGrpcKt.ImpressionMetadataServiceCoroutineStub
-import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionMetadataView
-import org.wfanet.measurement.edpaggregator.v1alpha.ListImpressionMetadataRequestKt
 import org.wfanet.measurement.edpaggregator.v1alpha.RawImpressionUploadFileServiceGrpcKt.RawImpressionUploadFileServiceCoroutineStub
 import org.wfanet.measurement.edpaggregator.v1alpha.RawImpressionUploadServiceGrpcKt.RawImpressionUploadServiceCoroutineStub
-import org.wfanet.measurement.edpaggregator.v1alpha.listImpressionMetadataRequest
 import org.wfanet.measurement.edpaggregator.v1alpha.listRawImpressionUploadFilesRequest
 import org.wfanet.measurement.edpaggregator.v1alpha.listRawImpressionUploadsRequest
 import org.wfanet.measurement.storage.SelectedStorageClient
@@ -47,12 +40,10 @@ class GcsImpressionScrubInventory(
   private val storage: Storage,
   private val uploads: RawImpressionUploadServiceCoroutineStub,
   private val files: RawImpressionUploadFileServiceCoroutineStub,
-  private val metadata: ImpressionMetadataServiceCoroutineStub,
   override val eventIdColumns: Set<String>,
   private val verifiedNoSoftDeletedCopies: Set<String>,
 ) : GrpcImpressionScrubPublicationStore.Inventory {
   private val provider = scope.dataProvider
-  private val records = mutableMapOf<ScrubObjectVersion, EncryptedDek>()
 
   override fun admitsPublication(
     original: ScrubObjectVersion,
@@ -63,11 +54,7 @@ class GcsImpressionScrubInventory(
       staging.contains(id(staged.uri))
 
   override suspend fun plannedFiles(): List<PlannedFile> {
-    val registrations =
-      when (scope) {
-        is ImpressionScrubScope.ReferenceBuckets -> rawRegistrations()
-        is ImpressionScrubScope.Vids -> labeledRegistrations(scope.modelLine)
-      }
+    val registrations = rawRegistrations()
     val objectNames = scopedGenerations()
     val live = mutableListOf<PlannedFile>()
     for ((uri, pins) in registrations) {
@@ -77,22 +64,12 @@ class GcsImpressionScrubInventory(
       check(pins.any { it.version == active }) {
         "The live impression generation is not registered"
       }
-      val matching = pins.filter { it.version == active }
-      val target =
-        when (scope) {
-          is ImpressionScrubScope.ReferenceBuckets -> Target.Raw
-          is ImpressionScrubScope.Vids -> {
-            val labeled = matching.map { checkNotNull(it.sidecar) }
-            val dek = labeled.first().encryptedDek
-            check(labeled.all { it.encryptedDek == dek }) {
-              "The impression has conflicting encryption metadata"
-            }
-            records[active] = dek
-            Target.Labeled(scope.modelLine, labeled.map { it.version })
-          }
-        }
       live +=
-        PlannedFile(active, pins.map { it.version.generation }.toSet() - active.generation, target)
+        PlannedFile(
+          active,
+          pins.map { it.version.generation }.toSet() - active.generation,
+          Target.Raw,
+        )
     }
     for (uri in objectNames - registrations.keys) {
       check(current(uri) == null) { "A live impression in the scrub scope is not registered" }
@@ -117,9 +94,6 @@ class GcsImpressionScrubInventory(
       check(blob.generation == published.generation)
       blob.size
     }
-
-  fun getDek(original: ScrubObjectVersion): EncryptedDek =
-    checkNotNull(records[original]) { "The exact impression encryption metadata was not loaded" }
 
   private suspend fun rawRegistrations(): Map<String, List<Registration>> {
     var uploadToken: String? = null
@@ -163,56 +137,6 @@ class GcsImpressionScrubInventory(
     return results.groupBy { it.version.uri }
   }
 
-  private suspend fun labeledRegistrations(modelLine: String): Map<String, List<Registration>> {
-    var token: String? = null
-    val results = mutableListOf<Registration>()
-    records.clear()
-    do {
-      val page =
-        metadata
-          .withDeadlineAfter(30, TimeUnit.SECONDS)
-          .listImpressionMetadata(
-            listImpressionMetadataRequest {
-              parent = provider
-              pageSize = 100
-              view = ImpressionMetadataView.IMPRESSION_METADATA_VIEW_BASIC
-              filter = ListImpressionMetadataRequestKt.filter {
-                blobUriPrefix = "gs://" + source.bucket + "/" + source.key + "/"
-                state = ImpressionMetadata.State.ACTIVE
-              }
-              token?.let { pageToken = it }
-            }
-          )
-      for (registration in page.impressionMetadataList) {
-        check(registration.modelLine == modelLine) {
-          "A labeled registration in the scrub namespace belongs to another model line"
-        }
-        val sidecar = ScrubObjectVersion(registration.blobUri, registration.metadataBlobGeneration)
-        val details =
-          withContext(Dispatchers.IO) {
-            BlobDetails.parseFrom(storage.readAllBytes(id(sidecar.uri, sidecar.generation)))
-          }
-        val objectId = id(details.blobUri)
-        check(
-          details.modelLine == modelLine &&
-            details.hasEncryptedDek() &&
-            source.contains(objectId) &&
-            isDataFile(objectId.name) &&
-            registration.blobUri == details.blobUri + ".metadata.binpb"
-        ) {
-          "The labeled impression sidecar does not match its registered storage scope"
-        }
-        results +=
-          Registration(
-            ScrubObjectVersion(details.blobUri, registration.impressionsBlobGeneration),
-            Sidecar(sidecar, details.encryptedDek),
-          )
-      }
-      token = page.nextPageToken.ifEmpty { null }
-    } while (token != null)
-    return results.groupBy { it.version.uri }
-  }
-
   private suspend fun scopedGenerations(): Set<String> =
     withContext(Dispatchers.IO) {
       val names = mutableSetOf<String>()
@@ -238,13 +162,7 @@ class GcsImpressionScrubInventory(
       names
     }
 
-  private fun isDataFile(key: String): Boolean =
-    when (scope) {
-      is ImpressionScrubScope.ReferenceBuckets -> key.endsWith(".parquet")
-      // VidLabelingSink uses a 64-character SHA256 filename. Rank files, done markers and
-      // metadata sidecars are never selected, even if in the same bucket.
-      is ImpressionScrubScope.Vids -> key.substringAfterLast('/').matches(LABELED_FILE_NAME)
-    }
+  private fun isDataFile(key: String): Boolean = key.endsWith(".parquet")
 
   private suspend fun current(uri: String): ScrubObjectVersion? =
     withContext(Dispatchers.IO) {
@@ -257,11 +175,5 @@ class GcsImpressionScrubInventory(
     return BlobId.of(location.bucket, location.key, generation)
   }
 
-  private data class Registration(val version: ScrubObjectVersion, val sidecar: Sidecar? = null)
-
-  private data class Sidecar(val version: ScrubObjectVersion, val encryptedDek: EncryptedDek)
-
-  companion object {
-    private val LABELED_FILE_NAME = Regex("[0-9a-f]{64}")
-  }
+  private data class Registration(val version: ScrubObjectVersion)
 }

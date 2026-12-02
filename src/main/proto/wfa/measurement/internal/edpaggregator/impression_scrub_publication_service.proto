@@ -51,16 +51,10 @@ message ImpressionScrubPublication {
     int64 generation = 2;
   }
   message Raw {}
-  message Labeled {
-    string model_line = 1;
-    repeated ObjectVersion sidecars = 2;
-  }
-
   ObjectVersion original = 1;
   ObjectVersion staged = 2;
   oneof target {
     Raw raw = 3;
-    Labeled labeled = 4;
   }
 }
 

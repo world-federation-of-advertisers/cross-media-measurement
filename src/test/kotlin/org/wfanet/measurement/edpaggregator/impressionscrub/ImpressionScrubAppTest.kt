@@ -49,23 +49,11 @@ class ImpressionScrubAppTest {
   }
 
   @Test
-  fun `VID work only stages labeled files for the one requested model line`() = runBlocking {
-    val fake = FakeStorage()
-    fake.csv = "vid\n3\n9223372036854775807\n"
-    app(fake).runWork(request(null, InputFormat.EDP_KMS).workItemParams)
-
-    assertThat(fake.reads.single().scope).isEqualTo(ImpressionScrubScope.Vids(PROVIDER, MODEL_LINE))
-    assertThat(fake.reads.single().inputFormat).isEqualTo(InputFormat.EDP_KMS)
-    assertThat(fake.vids.single()).containsExactly(3L, Long.MAX_VALUE)
-    assertThat(fake.parquet).isEmpty()
-  }
-
-  @Test
   fun `attempts with no new matches still sweep retired versions`() = runBlocking {
     val fake = FakeStorage()
-    fake.csv = "vid\n3\n"
+    fake.csv = "reference_bucket\n3\n"
     fake.replacement = null
-    app(fake).runWork(request(null, InputFormat.PLAINTEXT).workItemParams)
+    app(fake).runWork(request("bucket", InputFormat.PLAINTEXT).workItemParams)
 
     assertThat(fake.catalogOperations).containsExactly("open", "list", "purge").inOrder()
   }
@@ -82,13 +70,13 @@ class ImpressionScrubAppTest {
   }
 
   @Test
-  fun `malformed or nonpositive VIDs do not reach catalog or error messages`() {
-    for (value in listOf("not-an-id", "0", "-5", "9223372036854775808", "1,2", "1,\n2")) {
+  fun `malformed reference bucket CSV do not reach catalog or error messages`() {
+    for (value in listOf("private,value", "\"unclosed-private-value", "private\"value")) {
       val fake = FakeStorage()
-      fake.csv = "vid\n" + value
+      fake.csv = "reference_bucket\n" + value
       val error =
         assertThrows(IllegalArgumentException::class.java) {
-          runBlocking { app(fake).runWork(request(null, InputFormat.PLAINTEXT).workItemParams) }
+          runBlocking { app(fake).runWork(request("bucket", InputFormat.PLAINTEXT).workItemParams) }
         }
       assertThat(error.message).doesNotContain(value)
       assertThat(fake.catalogOperations).isEmpty()
@@ -98,11 +86,11 @@ class ImpressionScrubAppTest {
   @Test
   fun `a recoverable retired version prevents successful completion`() {
     val fake = FakeStorage()
-    fake.csv = "vid\n3\n"
+    fake.csv = "reference_bucket\n3\n"
     fake.recoverable = 1L
     val error =
       assertThrows(IllegalStateException::class.java) {
-        runBlocking { app(fake).runWork(request(null, InputFormat.PLAINTEXT).workItemParams) }
+        runBlocking { app(fake).runWork(request("bucket", InputFormat.PLAINTEXT).workItemParams) }
       }
     assertThat(error).hasMessageThat().contains("Purge pending")
     assertThat(fake.catalogOperations).containsExactly("open", "list", "publish", "purge").inOrder()
@@ -111,10 +99,10 @@ class ImpressionScrubAppTest {
   @Test
   fun `a failed publication cannot trigger the purge`() {
     val fake = FakeStorage()
-    fake.csv = "vid\n3\n"
+    fake.csv = "reference_bucket\n3\n"
     fake.failPublish = true
     assertThrows(IllegalStateException::class.java) {
-      runBlocking { app(fake).runWork(request(null, InputFormat.PLAINTEXT).workItemParams) }
+      runBlocking { app(fake).runWork(request("bucket", InputFormat.PLAINTEXT).workItemParams) }
     }
     assertThat(fake.catalogOperations).containsExactly("open", "list", "publish").inOrder()
   }
@@ -125,7 +113,6 @@ class ImpressionScrubAppTest {
     val catalogOperations = mutableListOf<String>()
     val reads = mutableListOf<ImpressionScrubRequest>()
     val parquet = mutableListOf<Set<String>>()
-    val vids = mutableListOf<Set<Long>>()
     var csv = ""
     var replacement: ScrubObjectVersion? = ScrubObjectVersion("gs://test/staged-impressions", 10)
     var recoverable = 0L
@@ -171,22 +158,10 @@ class ImpressionScrubAppTest {
       parquet += buckets
       return replacement
     }
-
-    override suspend fun stageLabeled(
-      original: ScrubObjectVersion,
-      scope: ImpressionScrubScope.Vids,
-      vids: Set<Long>,
-    ): ScrubObjectVersion? {
-      assertThat(original).isEqualTo(source)
-      assertThat(scope.modelLine).isEqualTo(MODEL_LINE)
-      this.vids += vids
-      return replacement
-    }
   }
 
   companion object {
     private const val PROVIDER = "dataProviders/edp"
-    private const val MODEL_LINE = "modelProviders/mp/modelSuites/ms/modelLines/ml"
     private val idFile = ScrubObjectVersion("gs://test/manifest", 42)
     private val source = ScrubObjectVersion("gs://test/impressions", 9)
     private val queue =
@@ -208,13 +183,13 @@ class ImpressionScrubAppTest {
         ): ClientCall<ReqT, RespT> = error("Tests submit work directly")
       }
 
-    private fun request(column: String?, format: InputFormat) =
+    private fun request(column: String, format: InputFormat) =
       ImpressionScrubWorkItems.createRequest(
           "test-work",
           impressionScrubParams {
             dataProvider = PROVIDER
             inputFormat = format
-            if (column != null) referenceBucketColumn = column else modelLine = MODEL_LINE
+            referenceBucketColumn = column
           },
           idFile,
           Timestamp.newBuilder().setSeconds(1).build(),
