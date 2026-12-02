@@ -79,22 +79,23 @@ import org.wfanet.measurement.common.crypto.readPrivateKey
 import org.wfanet.measurement.common.getRuntimePath
 import org.wfanet.measurement.common.grpc.buildMutualTlsChannel
 import org.wfanet.measurement.common.grpc.testing.OpenIdProvider
+import org.wfanet.measurement.common.grpc.withDefaultDeadline
 import org.wfanet.measurement.common.parseTextProto
 import org.wfanet.measurement.common.toProtoTime
 import org.wfanet.measurement.config.access.OpenIdProvidersConfig
+import org.wfanet.measurement.edpaggregator.dataavailability.DataAvailabilitySyncLeaseRunner
+import org.wfanet.measurement.edpaggregator.dataavailability.GrpcDataAvailabilitySyncLeaseClient
 import org.wfanet.measurement.edpaggregator.v1alpha.BlobDetails
 import org.wfanet.measurement.edpaggregator.v1alpha.DataAvailabilitySyncLeaseServiceGrpcKt.DataAvailabilitySyncLeaseServiceCoroutineStub
 import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionMetadata
 import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionMetadataServiceGrpcKt.ImpressionMetadataServiceCoroutineStub
 import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionMetadataView
 import org.wfanet.measurement.edpaggregator.v1alpha.ListImpressionMetadataRequestKt
-import org.wfanet.measurement.edpaggregator.v1alpha.acquireDataAvailabilitySyncLeaseRequest
 import org.wfanet.measurement.edpaggregator.v1alpha.batchCreateImpressionMetadataRequest
 import org.wfanet.measurement.edpaggregator.v1alpha.createImpressionMetadataRequest
 import org.wfanet.measurement.edpaggregator.v1alpha.entityKey
 import org.wfanet.measurement.edpaggregator.v1alpha.impressionMetadata
 import org.wfanet.measurement.edpaggregator.v1alpha.listImpressionMetadataRequest
-import org.wfanet.measurement.edpaggregator.v1alpha.releaseDataAvailabilitySyncLeaseRequest
 import org.wfanet.measurement.integration.common.HighOverlapDataset
 import org.wfanet.measurement.integration.common.ImpressionTestDataConfigs
 import org.wfanet.measurement.loadtest.dataprovider.EntityKey
@@ -169,7 +170,10 @@ class EntityKeyReportCloudTest {
         val metadataChannel =
           channel(metadataTarget, "data_availability_tls", "edp_aggregator_root")
         val metadata = ImpressionMetadataServiceCoroutineStub(metadataChannel)
-        val leases = DataAvailabilitySyncLeaseServiceCoroutineStub(metadataChannel)
+        val leases =
+          DataAvailabilitySyncLeaseServiceCoroutineStub(
+            metadataChannel.withDefaultDeadline(20, TimeUnit.SECONDS)
+          )
 
         ensureEventGroups(eventGroups)
         seedImpressions(metadata, leases)
@@ -253,7 +257,14 @@ class EntityKeyReportCloudTest {
           .isAtMost((EXPECTED_REACH * 1.15).toLong())
         assertThat(amiResult.metricSet.reportingUnit.cumulative.kPlusReachList)
           .hasSize(MAX_FREQUENCY)
-        assertThat(amiResult.metricSet.reportingUnit.cumulative.kPlusReachList[1]).isGreaterThan(0L)
+        // Every reached person has two impressions; use the same 15% noise allowance.
+        assertThat(amiResult.metricSet.reportingUnit.cumulative.kPlusReachList[1])
+          .isAtLeast((EXPECTED_REACH * 0.85).toLong())
+        assertThat(amiResult.metricSet.reportingUnit.cumulative.kPlusReachList[1])
+          .isAtMost((EXPECTED_REACH * 1.15).toLong())
+        assertThat(amiResult.metricSet.reportingUnit.cumulative.averageFrequency)
+          .isWithin(0.3f)
+          .of(IMPRESSIONS_PER_PERSON.toFloat())
         verifyDemographics(report)
         logger.info("Report ${report.name} SUCCEEDED for 1,000 ad keys in 4,500 campaign files")
       }
@@ -525,17 +536,13 @@ class EntityKeyReportCloudTest {
           }
         }
       }
+    val leaseRunner =
+      DataAvailabilitySyncLeaseRunner(
+        GrpcDataAvailabilitySyncLeaseClient(leases),
+        renewalDelay = { delay(it) },
+      )
     for (batch in expected.filter { it.blobUri !in existing }.chunked(100)) {
-      val lease =
-        leases
-          .withDeadlineAfter(20, TimeUnit.SECONDS)
-          .acquireDataAvailabilitySyncLease(
-            acquireDataAvailabilitySyncLeaseRequest {
-              name = "$dataProvider/dataAvailabilitySyncLeases/${UUID.randomUUID()}"
-              requestId = UUID.randomUUID().toString()
-            }
-          )
-      try {
+      leaseRunner.run(dataProvider) { lease ->
         val response =
           metadata
             .withDeadlineAfter(20, TimeUnit.SECONDS)
@@ -556,16 +563,6 @@ class EntityKeyReportCloudTest {
             )
         assertThat(response.impressionMetadataCount).isEqualTo(batch.size)
         existing.putAll(response.impressionMetadataList.associateBy { it.blobUri })
-      } finally {
-        leases
-          .withDeadlineAfter(20, TimeUnit.SECONDS)
-          .releaseDataAvailabilitySyncLease(
-            releaseDataAvailabilitySyncLeaseRequest {
-              name = lease.name
-              etag = lease.etag
-              requestId = UUID.randomUUID().toString()
-            }
-          )
       }
     }
     for (row in expected) {
