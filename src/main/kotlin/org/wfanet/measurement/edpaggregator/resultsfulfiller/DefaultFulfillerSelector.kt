@@ -173,6 +173,7 @@ internal fun frequencyVectorCap(
  *   carries alongside the frequency vector; UNSPECIFIED sends no count, leaving the TEE to derive
  *   one from the vector
  * @param trusTeeV2MaxFrequencyPerUser the per-user clip under NOISED; null clips dynamically
+ * @param omitTrusTeeV2ClippingMetric whether this data provider opts out of raw clipping telemetry
  */
 class DefaultFulfillerSelector(
   private val requisitionsStub: RequisitionsGrpcKt.RequisitionsCoroutineStub,
@@ -194,10 +195,12 @@ class DefaultFulfillerSelector(
   private val trusTeeV2MaxFrequencyPerUser: Int?,
   private val logMeasurementValues: Boolean,
   private val metrics: ResultsFulfillerMetrics,
+  private val omitTrusTeeV2ClippingMetric: Boolean = false,
 ) : FulfillerSelector {
 
   override val tracksTrusTeeV2Clipping: Boolean =
-    trusTeeV2ImpressionCountMode == TrusTeeV2Config.ImpressionCountMode.UNNOISED
+    !omitTrusTeeV2ClippingMetric &&
+      trusTeeV2ImpressionCountMode == TrusTeeV2Config.ImpressionCountMode.UNNOISED
 
   init {
     val keyNamePattern = Regex("[a-zA-Z0-9_-]{1,63}")

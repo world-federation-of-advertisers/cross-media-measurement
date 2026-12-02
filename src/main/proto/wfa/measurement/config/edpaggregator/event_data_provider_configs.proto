@@ -128,6 +128,12 @@ message EventDataProviderConfig {
   // collision memoization exists to prevent). Only set for EDPs that use the
   // memoized VID ranker; read by VidRankBuilderAppRunner at startup.
   int32 retention_days = 6;
+
+  // Whether the Results Fulfiller omits raw TrusTEE v2 frequency-vector
+  // clipping telemetry for this data provider. When false or unset, the
+  // metric is still subject to the provider's impression-count mode and
+  // minimum thresholds.
+  bool omit_trus_tee_v2_clipping_metric = 7;
 }
 
 message EventDataProviderConfigs {

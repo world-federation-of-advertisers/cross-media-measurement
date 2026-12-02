@@ -4574,6 +4574,7 @@ class ResultsFulfillerTest {
     trusTeeV2ImpressionCountMode: ImpressionCountMode = ImpressionCountMode.UNSPECIFIED,
     trusTeeV2MaxFrequencyPerUser: Int? = null,
     logMeasurementValues: Boolean = false,
+    omitTrusTeeV2ClippingMetric: Boolean = false,
   ): TrusTeeFulfillment {
     val impressionsTmpPath = Files.createTempDirectory(null).toFile()
     val metadataTmpPath = Files.createTempDirectory(null).toFile()
@@ -4656,6 +4657,7 @@ class ResultsFulfillerTest {
         trusTeeV2MaxFrequencyPerUser = trusTeeV2MaxFrequencyPerUser,
         logMeasurementValues = logMeasurementValues,
         metrics = metrics,
+        omitTrusTeeV2ClippingMetric = omitTrusTeeV2ClippingMetric,
       )
 
     val groupedRequisitions = loadGroupedRequisitions(requisitionsTmpPath)
@@ -4805,6 +4807,23 @@ class ResultsFulfillerTest {
         .value
     assertThat(clippedImpressions).isEqualTo(74L)
   }
+
+  @Test
+  fun `runWork omits threshold-eligible raw clipping when a TrusTeeV2 data provider opts out`() =
+    runBlocking {
+      val fulfillment =
+        fulfillTrusTeeV2Requisition(
+          TRUSTEE_V2_REQUISITION,
+          resultMinimumThresholds = ResultMinimumThresholds(minUsers = 2, minImpressions = 74),
+          vidCounts = skewedVidCounts,
+          trusTeeV2ImpressionCountMode = ImpressionCountMode.UNNOISED,
+          omitTrusTeeV2ClippingMetric = true,
+        )
+
+      assertThat(decryptFulfillmentDetails(fulfillment).impression.value).isEqualTo(333L)
+      assertThat(collectMetrics().map { it.name })
+        .doesNotContain("edpa.results_fulfiller.frequency_vector_impressions_clipped")
+    }
 
   @Test
   fun `runWork omits raw clipping below the EDP minimum users threshold`() = runBlocking {
