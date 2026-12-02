@@ -544,6 +544,8 @@ class MeasurementsService(
       externalMeasurementIds.add(apiIdToExternalId(key.measurementId))
     }
 
+    // Read repeated names once so they cannot observe different states across sub-batches.
+    val uniqueExternalMeasurementIds = externalMeasurementIds.distinct()
     val internalMeasurements =
       try {
         // Adapt at this hop before translating internal failures to public statuses. Otherwise an
@@ -551,8 +553,8 @@ class MeasurementsService(
         // batch.
         internalMeasurementsStub
           .batchResourcesWithAdaptiveBatchSize(
-            items = externalMeasurementIds,
-            startingBatchSize = externalMeasurementIds.size,
+            items = uniqueExternalMeasurementIds,
+            startingBatchSize = uniqueExternalMeasurementIds.size,
             onBatchSizeReduced = { oldSize, newSize ->
               logger.info(
                 "Reducing internal BatchGetMeasurements from $oldSize to $newSize after a message-size error"
@@ -576,8 +578,10 @@ class MeasurementsService(
         }
       }
 
+    val measurementsById =
+      internalMeasurements.associate { it.externalMeasurementId to it.toMeasurement() }
     return batchGetMeasurementsResponse {
-      measurements += internalMeasurements.map { it.toMeasurement() }
+      measurements += externalMeasurementIds.map { measurementsById.getValue(it) }
     }
   }
 
