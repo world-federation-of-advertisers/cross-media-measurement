@@ -16,7 +16,6 @@ syntax = "proto3";
 
 package wfa.measurement.internal.duchy.protocol;
 
-import "google/protobuf/descriptor.proto";
 import "wfa/measurement/internal/duchy/config/protocols_setup_config.proto";
 import "wfa/measurement/internal/duchy/population_spec.proto";
 import "wfa/measurement/internal/duchy/query.proto";
@@ -61,16 +60,10 @@ message TrusTeeV2 {
     // Copied likewise. What attribute filters and groupings resolve against.
     wfa.measurement.internal.duchy.PopulationSpec population_spec = 3;
 
-    // Copied likewise. Schema for reading a named field out of a
-    // [PopulationSpec.SubPopulation.attributes][] entry, which is a packed
-    // event template message, so that the Duchy needs no event template
-    // configuration of its own.
-    EventDescriptor event_descriptor = 4;
-
     // Copied from the `MeasurementSpec`'s `vid_sampling_interval`. Every base
     // vector covers this interval, so it fixes which VID each vector position
     // holds.
-    VidSamplingInterval vid_sampling_interval = 5;
+    VidSamplingInterval vid_sampling_interval = 4;
   }
 
   // A range of VIDs sampled by every base vector, as fractions of the
@@ -81,17 +74,6 @@ message TrusTeeV2 {
 
     // Width of the interval, in (0, 1]. The interval wraps past 1 to 0.
     float width = 2;
-  }
-
-  // The event message type that a computation's `PopulationSpec` subpopulation
-  // attributes are written against.
-  message EventDescriptor {
-    // `FileDescriptorSet` including the `FileDescriptorProto` of the event
-    // message type and the transitive closure of its dependencies.
-    google.protobuf.FileDescriptorSet descriptor_set = 1;
-
-    // Full name of the event message type within `descriptor_set`.
-    string event_message_type = 2;
   }
 
   // Every stage reads the computation's own details.
