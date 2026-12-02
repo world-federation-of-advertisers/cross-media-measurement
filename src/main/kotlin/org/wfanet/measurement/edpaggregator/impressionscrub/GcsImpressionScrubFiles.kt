@@ -140,7 +140,7 @@ class GcsImpressionScrubFiles(
     }
     val staged =
       stagingObject(
-        provider.privateStagingPrefix.child(attempt.operationId).child(attempt.number.toString()),
+        attempt.rawStagingPath.fold(provider.privateStagingPrefix, ObjectPrefix::child),
         "parquet",
       )
     val uri = uri(staged)
