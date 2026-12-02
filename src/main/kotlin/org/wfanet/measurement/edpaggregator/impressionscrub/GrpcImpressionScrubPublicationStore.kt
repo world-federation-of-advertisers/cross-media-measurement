@@ -63,8 +63,6 @@ class GrpcImpressionScrubPublicationStore(
 
   sealed interface Target {
     data object Raw : Target
-
-    data class Labeled(val modelLine: String, val sidecars: List<ScrubObjectVersion>) : Target
   }
 
   override suspend fun withFencedScope(
