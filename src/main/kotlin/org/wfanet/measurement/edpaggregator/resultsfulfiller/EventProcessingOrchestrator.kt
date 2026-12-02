@@ -163,8 +163,12 @@ data class FilterSpecIndex(
  *   multiple requisitions specify identical filters.
  *
  * @param privateEncryptionKey Private key used to decrypt requisition specs.
+ * @param logMeasurementValues Whether to collect measurement-value diagnostics.
  */
-class EventProcessingOrchestrator<T : Message>(private val privateEncryptionKey: PrivateKeyHandle) {
+class EventProcessingOrchestrator<T : Message>(
+  private val privateEncryptionKey: PrivateKeyHandle,
+  private val logMeasurementValues: Boolean,
+) {
 
   /**
    * Runs the event processing pipeline for a list of requisitions.
@@ -221,22 +225,26 @@ class EventProcessingOrchestrator<T : Message>(private val privateEncryptionKey:
       logger.info("Found ${filterSpecIndex.filterSpecToRequisitionNames.size} unique filter specs")
 
       val clippingSamplesByFilter =
-        buildMap<FilterSpec, MutableSet<SampledIndexRanges>> {
-          for (requisition in requisitions) {
-            // The requisition specs were validated above. Only TrusTEE v2 fulfills
-            // multimeasurements.
-            if (!RequisitionSpecs.isMultimeasurement(requisition)) continue
-            val interval = requisition.unsignedMeasurementSpec.vidSamplingInterval
-            val sample =
-              try {
-                SampledIndexRanges.of(populationSpec.size.toInt(), interval.start, interval.width)
-              } catch (_: IllegalArgumentException) {
-                // Let normal per-requisition fulfillment reject an invalid sampling interval.
-                continue
-              }
-            val filter = filterSpecIndex.requisitionNameToFilterSpec.getValue(requisition.name)
-            getOrPut(filter) { mutableSetOf() }.add(sample)
+        if (logMeasurementValues) {
+          buildMap<FilterSpec, MutableSet<SampledIndexRanges>> {
+            for (requisition in requisitions) {
+              // The requisition specs were validated above. Only TrusTEE v2 fulfills
+              // multimeasurements.
+              if (!RequisitionSpecs.isMultimeasurement(requisition)) continue
+              val interval = requisition.unsignedMeasurementSpec.vidSamplingInterval
+              val sample =
+                try {
+                  SampledIndexRanges.of(populationSpec.size.toInt(), interval.start, interval.width)
+                } catch (_: IllegalArgumentException) {
+                  // Let normal per-requisition fulfillment reject an invalid sampling interval.
+                  continue
+                }
+              val filter = filterSpecIndex.requisitionNameToFilterSpec.getValue(requisition.name)
+              getOrPut(filter) { mutableSetOf() }.add(sample)
+            }
           }
+        } else {
+          emptyMap()
         }
 
       // Create one sink per unique FilterSpec

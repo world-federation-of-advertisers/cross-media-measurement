@@ -79,7 +79,7 @@ private constructor(
       val current = data[index].toInt()
       if (current < MAX_VALUE) {
         data[index] = (current + 1).toByte()
-      } else {
+      } else if (clippedBySample.isNotEmpty()) {
         recordClippedImpressions(index, 1L)
       }
     }
@@ -145,7 +145,7 @@ private constructor(
         for (i in start until end) {
           val sum = data[i].toInt() + other.data[i].toInt()
           data[i] = minOf(sum, MAX_VALUE).toByte()
-          if (sum > MAX_VALUE) {
+          if (sum > MAX_VALUE && clippedBySample.isNotEmpty()) {
             recordClippedImpressions(i, (sum - MAX_VALUE).toLong())
           }
         }

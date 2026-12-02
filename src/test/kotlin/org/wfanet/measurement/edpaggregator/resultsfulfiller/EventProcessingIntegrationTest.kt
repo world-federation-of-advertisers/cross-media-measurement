@@ -48,6 +48,7 @@ import org.wfanet.measurement.api.v2alpha.ProtocolConfigKt
 import org.wfanet.measurement.api.v2alpha.Requisition
 import org.wfanet.measurement.api.v2alpha.RequisitionSpec
 import org.wfanet.measurement.api.v2alpha.RequisitionSpecKt
+import org.wfanet.measurement.api.v2alpha.copy
 import org.wfanet.measurement.api.v2alpha.differentialPrivacyParams
 import org.wfanet.measurement.api.v2alpha.event_templates.testing.v1.Common
 import org.wfanet.measurement.api.v2alpha.event_templates.testing.v1.TestEvent
@@ -122,7 +123,10 @@ class EventProcessingIntegrationTest {
 
     // Create EventProcessingOrchestrator
     eventProcessingOrchestrator =
-      EventProcessingOrchestrator(privateEncryptionKey = privateEncryptionKey)
+      EventProcessingOrchestrator(
+        privateEncryptionKey = privateEncryptionKey,
+        logMeasurementValues = false,
+      )
   }
 
   @Test
@@ -213,6 +217,91 @@ class EventProcessingIntegrationTest {
       logger.removeHandler(handler)
     }
   }
+
+  @Test
+  fun `run returns a saturated TrusTEE v2 vector without clipping trackers with diagnostics off`() =
+    runBlocking {
+      val eventGroup = "event-group-1"
+      val interval = createTimeRange(LocalDate.of(2025, 1, 1))
+      val legacyRequisition =
+        createRequisition("requisitions/trustee-v2", mapOf(eventGroup to interval), filter = "")
+      val plainSpec: RequisitionSpec =
+        decryptRequisitionSpec(legacyRequisition.encryptedRequisitionSpec, privateEncryptionKey)
+          .unpack()
+      val requisition =
+        legacyRequisition.copy {
+          clearMeasurementSpec()
+          clearEncryptedRequisitionSpec()
+          unsignedMeasurementSpec = measurementSpec {
+            multi = MeasurementSpecKt.multiMeasurementSpec {}
+            vidSamplingInterval =
+              MeasurementSpecKt.vidSamplingInterval {
+                start = 0f
+                width = 1f
+              }
+          }
+          requisitionSpec =
+            plainSpec.copy {
+              clearMeasurementPublicKey()
+              clearNonce()
+            }
+          protocolConfig = protocolConfig {
+            measurementType = ProtocolConfig.MeasurementType.MULTI
+            protocols +=
+              ProtocolConfigKt.protocol {
+                trusTeeV2 = ProtocolConfig.TrusTeeV2.getDefaultInstance()
+              }
+          }
+        }
+
+      val population = loadPopulationSpecFromFile(TEST_DATA_RUNTIME_PATH.toString(), true)
+      val indexMap = InMemoryVidIndexMap.build(population)
+      val vid = population.subpopulationsList.first().vidRangesList.first().startVid
+      val time = interval.start.plusSeconds(1)
+      val event = LabeledEvent<Message>(time, vid, TestEvent.getDefaultInstance(), emptyList())
+      val source =
+        object : EventSource<Message> {
+          override fun generateEventBatches(): Flow<EventBatch<Message>> = flow {
+            emit(
+              EventBatch(
+                events = List(200) { event },
+                minTime = time,
+                maxTime = time,
+                eventGroupIdentifier =
+                  EventGroupIdentifier(
+                    eventGroupReferenceId = eventGroup,
+                    entityKeys = emptySet(),
+                    wholeBlobEntityKeyGroups = emptySet(),
+                  ),
+              )
+            )
+          }
+        }
+
+      val vector =
+        eventProcessingOrchestrator
+          .run(
+            eventSource = source,
+            vidIndexMap = indexMap,
+            populationSpec = population,
+            requisitions = listOf(requisition),
+            resolvedEventGroups =
+              createResolvedEventGroups(mapOf(eventGroup to eventGroup), emptyMap()),
+            config =
+              PipelineConfiguration(
+                batchSize = 256,
+                channelCapacity = 10,
+                threadPoolSize = 1,
+                workers = 1,
+                readConcurrency = 1,
+              ),
+            eventDescriptor = TestEvent.getDescriptor(),
+          )
+          .getValue(requisition.name)
+      val frequencies = vector.getByteArray()
+      assertThat(frequencies[indexMap[vid]]).isEqualTo(Byte.MAX_VALUE)
+      assertThat(vector.countClippedImpressions(frequencies.indices, IntRange.EMPTY)).isNull()
+    }
 
   @Test
   fun `process multiple requisitions with different event groups`() = runBlocking {

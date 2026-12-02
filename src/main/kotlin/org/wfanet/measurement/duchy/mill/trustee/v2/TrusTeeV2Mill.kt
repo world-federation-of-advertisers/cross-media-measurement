@@ -19,7 +19,6 @@ package org.wfanet.measurement.duchy.mill.trustee.v2
 import com.google.protobuf.ByteString
 import java.time.Clock
 import java.time.Duration
-import java.util.concurrent.atomic.AtomicLong
 import java.util.logging.Logger
 import org.wfanet.measurement.api.v2alpha.EncryptedMessage
 import org.wfanet.measurement.api.v2alpha.FulfillRequisitionRequest
@@ -96,11 +95,6 @@ class TrusTeeV2Mill(
   override val endingStage = Stage.COMPLETE.toProtocolStage()
 
   private val hashRankOrders = HashRankOrderCache(hashRankOrderCacheSize)
-  private val clippedImpressions = AtomicLong()
-
-  /** Exact process-local count for completed computations. Do not export it from the TEE. */
-  val clippedImpressionCount: Long
-    get() = clippedImpressions.get()
 
   @Suppress("WHEN_ENUM_CAN_BE_NULL_IN_JAVA") // Proto enum fields are never null.
   override suspend fun processComputationImpl(token: ComputationToken) {
@@ -111,7 +105,9 @@ class TrusTeeV2Mill(
     val updatedToken: ComputationToken =
       when (stage) {
         Stage.INITIALIZED -> initializationPhase(token)
-        Stage.COMPUTING -> computingPhase(token)
+        // TODO(world-federation-of-advertisers/cross-media-measurement#5082): Wire an approved
+        //  in-TEE consumer for clipping diagnostics.
+        Stage.COMPUTING -> computingPhase(token, onClippingCount = null)
         Stage.WAIT_TO_START,
         Stage.COMPLETE,
         Stage.STAGE_UNSPECIFIED,
@@ -132,7 +128,15 @@ class TrusTeeV2Mill(
     )
   }
 
-  private suspend fun computingPhase(token: ComputationToken): ComputationToken {
+  /**
+   * Computes and sends the result. A consumer inside the TEE can receive the number of clipped
+   * impressions after the completion call returns successfully. A lost reply can leave a committed
+   * completion uncounted. Any in-memory aggregate resets on process restart.
+   */
+  internal suspend fun computingPhase(
+    token: ComputationToken,
+    onClippingCount: ((Long) -> Unit)?,
+  ): ComputationToken {
     val details: TrusTeeV2.ComputationDetails = token.computationDetails.trusTeeV2
     val eventDescriptor: TrusTeeV2.EventDescriptor = resolveEventDescriptor(details)
 
@@ -171,7 +175,8 @@ class TrusTeeV2Mill(
           vidSamplingIntervalWidth = details.vidSamplingInterval.width.toDouble(),
           privacyParams = privacyParams,
           measurementName = token.computationDetails.kingdomComputation.measurement,
-          onImpressionsClipped = { computationClippedImpressions += it },
+          onImpressionsClipped =
+            onClippingCount?.let { { count -> computationClippedImpressions += count } },
         )
         .evaluate(vectorsByIndex.map { it.counts })
 
@@ -181,7 +186,7 @@ class TrusTeeV2Mill(
     )
 
     val completed = completeComputation(token, ComputationDetails.CompletedReason.SUCCEEDED)
-    clippedImpressions.addAndGet(computationClippedImpressions)
+    onClippingCount?.invoke(computationClippedImpressions)
     return completed
   }
 

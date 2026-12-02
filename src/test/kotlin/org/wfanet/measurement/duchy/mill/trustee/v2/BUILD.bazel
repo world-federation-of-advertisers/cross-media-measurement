@@ -161,6 +161,7 @@ java_test(
 kt_jvm_library(
     name = "trus_tee_v2_mill_test",
     srcs = ["TrusTeeV2MillTest.kt"],
+    associates = ["//src/main/kotlin/org/wfanet/measurement/duchy/mill/trustee/v2:trus_tee_v2_mill"],
     deps = [
         "//src/main/kotlin/org/wfanet/measurement/duchy:computation_stage",
         "//src/main/kotlin/org/wfanet/measurement/duchy/db/computation",
@@ -168,7 +169,6 @@ kt_jvm_library(
         "//src/main/kotlin/org/wfanet/measurement/duchy/mill:mill_base",
         "//src/main/kotlin/org/wfanet/measurement/duchy/mill/trustee:trus_tee_requisition_decryptor",
         "//src/main/kotlin/org/wfanet/measurement/duchy/mill/trustee/v2:multimeasurement_evaluator",
-        "//src/main/kotlin/org/wfanet/measurement/duchy/mill/trustee/v2:trus_tee_v2_mill",
         "//src/main/kotlin/org/wfanet/measurement/duchy/service/internal/computations",
         "//src/main/kotlin/org/wfanet/measurement/duchy/storage:computation_store",
         "//src/main/kotlin/org/wfanet/measurement/duchy/storage:requisition_store",

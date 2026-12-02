@@ -116,6 +116,7 @@ object ResultsFulfillerTestHelper {
       )
       .fetchAndStoreRequisitions()
     check(groupedBlobs.isNotEmpty()) { "No requisitions were fetched" }
+    val metrics = ResultsFulfillerMetrics(Instrumentation.meter)
     val delegate =
       DefaultFulfillerSelector(
         requisitions,
@@ -133,6 +134,7 @@ object ResultsFulfillerTestHelper {
           ResultsFulfillerParams.TrusTeeV2Config.ImpressionCountMode.UNSPECIFIED,
         trusTeeV2MaxFrequencyPerUser = null,
         logMeasurementValues = false,
+        metrics = metrics,
       )
     for (uri in groupedBlobs) {
       val group =
@@ -179,7 +181,8 @@ object ResultsFulfillerTestHelper {
           StorageConfig(rootDirectory = File("/")),
           selection,
           emptySet(),
-          metrics = ResultsFulfillerMetrics(Instrumentation.meter),
+          metrics = metrics,
+          logMeasurementValues = false,
         )
         .fulfillRequisitions()
       for (entry in group.requisitionsList) {

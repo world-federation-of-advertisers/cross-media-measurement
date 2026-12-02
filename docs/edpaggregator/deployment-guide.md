@@ -76,8 +76,8 @@ applicable processes. Identifiers, stages, verdicts, and failure types remain
 available. The impression verifier omits raw impression fields from both sample
 and failure logs regardless of the count-logging setting.
 
-ResultsFulfiller also uses this setting to control whether it exports exact
-counts of impressions clipped from fulfilled TrusTEE v2 base vectors.
+Results Fulfiller also uses this setting to control whether it tracks and
+exports the [best-effort TrusTEE v2 clipping counter](report-debugging-guide.md#telemetry-metrics-and-traces-check-before-grepping-logs).
 
 See [Measurement value diagnostics](/docs/edpaggregator/report-debugging-guide.md#measurement-value-diagnostics)
 for the values controlled by each flag. Full gRPC request/response debug logging

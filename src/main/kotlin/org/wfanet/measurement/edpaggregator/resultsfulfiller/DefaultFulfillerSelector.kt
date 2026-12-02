@@ -29,7 +29,6 @@ import org.wfanet.measurement.api.v2alpha.Requisition
 import org.wfanet.measurement.api.v2alpha.RequisitionFulfillmentGrpcKt
 import org.wfanet.measurement.api.v2alpha.RequisitionSpec
 import org.wfanet.measurement.api.v2alpha.RequisitionsGrpcKt
-import org.wfanet.measurement.common.Instrumentation
 import org.wfanet.measurement.common.crypto.SigningKeyHandle
 import org.wfanet.measurement.common.throttler.Throttler
 import org.wfanet.measurement.computation.ResultMinimumThresholds
@@ -194,15 +193,8 @@ class DefaultFulfillerSelector(
   private val trusTeeV2ImpressionCountMode: TrusTeeV2Config.ImpressionCountMode,
   private val trusTeeV2MaxFrequencyPerUser: Int?,
   private val logMeasurementValues: Boolean,
+  private val metrics: ResultsFulfillerMetrics,
 ) : FulfillerSelector {
-
-  private val clippedImpressionCounter by lazy {
-    Instrumentation.meter
-      .counterBuilder("edpa.results_fulfiller.frequency_vector_impressions_clipped")
-      .setDescription("Impressions clipped from fulfilled TrusTEE v2 base vectors")
-      .setUnit("{impression}")
-      .build()
-  }
 
   init {
     val keyNamePattern = Regex("[a-zA-Z0-9_-]{1,63}")
@@ -312,7 +304,7 @@ class DefaultFulfillerSelector(
         onFulfilled =
           clippedImpressions
             ?.takeIf { it > 0L }
-            ?.let { count -> { clippedImpressionCounter.add(count) } },
+            ?.let { count -> { metrics.frequencyVectorImpressionsClipped.add(count) } },
       )
     } else if (requisition.protocolConfig.protocolsList.any { it.hasTrusTee() }) {
       val trusTeeProtocolConfig =

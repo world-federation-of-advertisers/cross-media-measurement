@@ -125,7 +125,11 @@ class VidLabelingDemoCorrectionIntegrationTest {
   @Before
   fun initOrchestrator() {
     kmsClient = TestEncryptedStorage.buildFakeKmsClient(kekUri, keyTemplate = "AES128_GCM")
-    orchestrator = EventProcessingOrchestrator(privateEncryptionKey = PRIVATE_ENCRYPTION_KEY)
+    orchestrator =
+      EventProcessingOrchestrator(
+        privateEncryptionKey = PRIVATE_ENCRYPTION_KEY,
+        logMeasurementValues = false,
+      )
   }
 
   @Test

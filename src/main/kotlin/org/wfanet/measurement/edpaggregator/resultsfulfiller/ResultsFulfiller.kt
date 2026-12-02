@@ -132,6 +132,7 @@ class ResultsFulfiller(
   private val listMaxAttempts: Int = DEFAULT_LIST_MAX_ATTEMPTS,
   private val listRetryBackoff: ExponentialBackoff = ExponentialBackoff(),
   private val metrics: ResultsFulfillerMetrics,
+  private val logMeasurementValues: Boolean,
 ) {
 
   init {
@@ -183,7 +184,10 @@ class ResultsFulfiller(
   }
 
   private val orchestrator: EventProcessingOrchestrator<Message> by lazy {
-    EventProcessingOrchestrator<Message>(privateEncryptionKey = privateEncryptionKey)
+    EventProcessingOrchestrator<Message>(
+      privateEncryptionKey = privateEncryptionKey,
+      logMeasurementValues = logMeasurementValues,
+    )
   }
 
   /**
