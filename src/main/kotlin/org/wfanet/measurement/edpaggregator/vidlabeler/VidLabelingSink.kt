@@ -19,6 +19,7 @@ package org.wfanet.measurement.edpaggregator.vidlabeler
 import com.google.crypto.tink.KmsClient
 import com.google.crypto.tink.aead.AeadConfig
 import com.google.crypto.tink.streamingaead.StreamingAeadConfig
+import com.google.protobuf.Descriptors.FieldDescriptor
 import com.google.protobuf.Timestamp
 import com.google.protobuf.util.Durations
 import com.google.protobuf.util.Timestamps
@@ -52,6 +53,7 @@ import org.wfanet.measurement.edpaggregator.rawimpressions.RawImpressionFileMeta
 import org.wfanet.measurement.edpaggregator.rawimpressions.RawImpressionSource
 import org.wfanet.measurement.edpaggregator.v1alpha.EncryptedDek
 import org.wfanet.measurement.edpaggregator.v1alpha.LabeledImpression
+import org.wfanet.measurement.edpaggregator.v1alpha.LabelerInputFieldMapping
 import org.wfanet.measurement.edpaggregator.v1alpha.VidLabelerParams
 import org.wfanet.measurement.edpaggregator.v1alpha.blobDetails
 import org.wfanet.measurement.edpaggregator.v1alpha.encryptedDek
@@ -61,6 +63,8 @@ import org.wfanet.measurement.edpaggregator.vidlabeler.utils.ActiveWindow
 import org.wfanet.measurement.storage.MesosRecordIoStorageClient
 import org.wfanet.measurement.storage.SelectedStorageClient
 import org.wfanet.virtualpeople.common.LabelerInput
+import org.wfanet.virtualpeople.common.ProfileInfo
+import org.wfanet.virtualpeople.common.UserInfo
 
 /** One durable labeled-output or metadata-sidecar publication attempt. */
 data class LabeledOutputPublication(
@@ -161,6 +165,11 @@ abstract class BaseVidLabelingSink<E : ParquetRawEvent>(
   /** One streaming writer per model-line output group, created on the group's first record. */
   private val writers = ConcurrentHashMap<OutputGroupKey, GroupWriter>()
 
+  private val referenceIdFallbacks =
+    modelLineContexts.associate { context ->
+      context.modelLine to ReferenceIdFallback(context.config.labelerInputFieldMappingList)
+    }
+
   override suspend fun processBatch(events: List<E>) {
     // Label (CPU work; the canonical Labeler is stateless) and stream each produced record straight
     // into its group's writer. processBatch is invoked concurrently for this blob. Iterating model
@@ -173,8 +182,7 @@ abstract class BaseVidLabelingSink<E : ParquetRawEvent>(
     // ordered by event; there is NO cross-writer ordering guarantee (before or after this change),
     // so nothing may rely on how the writers' outputs interleave.
     for (context in modelLineContexts) {
-      val hasReferenceIdMapping =
-        context.config.labelerInputFieldMappingList.any { it.fieldPath == REFERENCE_ID_PATH }
+      val referenceIdFallback = referenceIdFallbacks.getValue(context.modelLine)
       // Attributes depend only on (modelLine, reason), fixed for this context: build them once.
       val labelAttrs = labelAttributes(context.modelLine)
       val converterSkipAttrs =
@@ -201,17 +209,12 @@ abstract class BaseVidLabelingSink<E : ParquetRawEvent>(
           // Memoized vs. hash-only labeling differ ONLY here (see the subclasses'
           // resolveLabelerInput). Everything else — convert, window filter, assign, stream-write —
           // is identical and lives in this base, so neither subclass duplicates it.
-          val input = converted.labelerInput
-          val useRandomReferenceId =
-            hasReferenceIdMapping && input.profileInfo.proprietaryIdSpace1UserInfo.userId.isEmpty()
-          val labelerInput =
-            if (useRandomReferenceId) {
-              // After a raw scrub, the event ID is still present and can hit a stale rank. Use
-              // the randomized model input without a rank so it takes the normal hash path.
-              input.withRandomReferenceId()
-            } else {
-              resolveLabelerInput(rawEvent, converted, context)
-            }
+          // TODO(world-federation-of-advertisers/cross-media-measurement#5089): Key the
+          // rank lookup by the configured account identity. A surviving event ID can
+          // otherwise
+          // retrieve an old rank, so a replacement ID must use the model's unranked path.
+          val randomizedInput = referenceIdFallback.replaceMissingIds(converted.labelerInput)
+          val labelerInput = randomizedInput ?: resolveLabelerInput(rawEvent, converted, context)
 
           val output = context.assigner.assign(labelerInput)
           if (output.peopleCount == 0) {
@@ -249,8 +252,8 @@ abstract class BaseVidLabelingSink<E : ParquetRawEvent>(
             )
           }
           metrics.impressionsLabeledCounter.add(output.peopleList.size.toLong(), labelAttrs)
-          if (useRandomReferenceId) {
-            // One random ID is generated per source impression, even for co-viewing.
+          if (randomizedInput != null) {
+            // Count the source impression once, even if several identities or viewers are present.
             metrics.randomReferenceIdImpressionsCounter.add(1, labelAttrs)
           }
         } catch (e: CancellationException) {
@@ -675,19 +678,62 @@ data class ModelLineContext(
  */
 private data class OutputGroupKey(val modelLine: String)
 
-// Current EDPA model lines map the publisher's person reference to this UserInfo field.
-private const val REFERENCE_ID_PATH = "profile_info.proprietary_id_space_1_user_info.user_id"
-private val referenceIdRandom = SecureRandom()
-private val referenceIdEncoder = Base64.getUrlEncoder().withoutPadding()
+/**
+ * Restores only missing identities defined by this model line's mapping, on the transient model
+ * input. Population attributes, event identity, and the entity keys projected from Parquet are
+ * independent of the replacement.
+ */
+private class ReferenceIdFallback(mappings: List<LabelerInputFieldMapping>) {
+  private data class Slot(
+    val field: FieldDescriptor,
+    val mapsId: Boolean,
+    val mapsFingerprint: Boolean,
+  )
 
-private fun LabelerInput.withRandomReferenceId(): LabelerInput =
-  toBuilder()
-    .clearRankAssignments()
-    .apply {
-      val randomBytes = ByteArray(16)
-      referenceIdRandom.nextBytes(randomBytes)
-      profileInfoBuilder.proprietaryIdSpace1UserInfoBuilder
-        .clearUserIdFingerprint()
-        .setUserId(referenceIdEncoder.encodeToString(randomBytes))
+  private val slots: List<Slot> =
+    ProfileInfo.getDescriptor().fields.mapNotNull { field ->
+      if (
+        field.type != FieldDescriptor.Type.MESSAGE ||
+          field.isRepeated ||
+          field.messageType != UserInfo.getDescriptor()
+      ) {
+        return@mapNotNull null
+      }
+      val prefix = "profile_info.${field.name}."
+      val mapsId = mappings.any { it.fieldPath == prefix + "user_id" }
+      val mapsFingerprint = mappings.any { it.fieldPath == prefix + "user_id_fingerprint" }
+      if (mapsId || mapsFingerprint) Slot(field, mapsId, mapsFingerprint) else null
     }
-    .build()
+
+  /** Returns null when the input already has the mapped identities and can use saved ranks. */
+  fun replaceMissingIds(input: LabelerInput): LabelerInput? {
+    var replacement: LabelerInput.Builder? = null
+    for (slot in slots) {
+      val userInfo = input.profileInfo.getField(slot.field) as UserInfo
+      val missingId = slot.mapsId && userInfo.userId.isEmpty()
+      // Serving derives a fingerprint from any supplied user ID. Only supply a synthetic
+      // numeric
+      // fingerprint if the model maps that field and there is no string ID to derive it from.
+      val missingFingerprint =
+        slot.mapsFingerprint && userInfo.userId.isEmpty() && userInfo.userIdFingerprint == 0L
+      if (!missingId && !missingFingerprint) continue
+
+      val userInfoBuilder = userInfo.toBuilder()
+      if (missingId) {
+        userInfoBuilder.userId = ENCODER.encodeToString(ByteArray(16).also(RANDOM::nextBytes))
+        userInfoBuilder.clearUserIdFingerprint()
+      } else {
+        userInfoBuilder.userIdFingerprint = generateSequence(RANDOM::nextLong).first { it != 0L }
+      }
+      val builder =
+        replacement ?: input.toBuilder().clearRankAssignments().also { replacement = it }
+      builder.profileInfoBuilder.setField(slot.field, userInfoBuilder.build())
+    }
+    return replacement?.build()
+  }
+
+  private companion object {
+    val RANDOM = SecureRandom()
+    val ENCODER = Base64.getUrlEncoder().withoutPadding()
+  }
+}
