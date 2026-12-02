@@ -175,6 +175,27 @@ class GcsImpressionScrubCatalog(
             return recoverable
           }
 
+          override suspend fun archivedRankModelLines(liveModelLines: Set<String>): Set<String> {
+            val prefix = "${checkNotNull(archivePrefix)}/ranks"
+            val families = scope.archivedRankMaps().toList().associateBy { it.uri }
+            val modelLines = liveModelLines.toMutableSet()
+            versions.archiveUris(prefix).collect { uri ->
+              val archive = versions.currentArchive(uri)
+              if (archive != null) {
+                modelLines += rankArchiveFamily(families, archive).modelLine
+              }
+            }
+            for (family in families.values) {
+              if (
+                family.modelLine !in modelLines &&
+                  versions.hasRetiredRankVersions(family.uri, family.active)
+              ) {
+                modelLines += family.modelLine
+              }
+            }
+            return modelLines - liveModelLines
+          }
+
           override suspend fun clearArchivedRankMaps(
             stage: suspend (ScrubRankMap, String) -> StagedRankMap?
           ): Long {
@@ -186,10 +207,7 @@ class GcsImpressionScrubCatalog(
             val families = scope.archivedRankMaps().toList().associateBy { it.uri }
             var recoverable =
               clearSavedArchives(prefix) { archive ->
-                val family =
-                  checkNotNull(families[rankArchiveOriginUri(archive)]) {
-                    "Cannot find the original registration for a retained rank archive"
-                  }
+                val family = rankArchiveFamily(families, archive)
                 val dek = EncryptedDek.parseFrom(decode(archive, ARCHIVE_RANK_DEK))
                 val original =
                   ScrubRankMap(
@@ -370,6 +388,14 @@ class GcsImpressionScrubCatalog(
     }
     return true
   }
+
+  private fun rankArchiveFamily(
+    families: Map<String, ImpressionScrubPublicationStore.RankArchiveFamily>,
+    archive: GcsImpressionScrubVersions.Archive,
+  ) =
+    checkNotNull(families[rankArchiveOriginUri(archive)]) {
+      "Cannot find the original registration for a retained rank archive"
+    }
 
   private fun rankArchiveOriginUri(archive: GcsImpressionScrubVersions.Archive): String {
     val origin = checkNotNull(archive.metadata[ARCHIVE_ORIGIN]) { "Missing archive provenance" }
