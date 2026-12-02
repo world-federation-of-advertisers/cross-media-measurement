@@ -359,7 +359,7 @@ class ImpressionScrubPublicationJournal(
           blobChecksum = target.details.newChecksum
         },
       snapshotTime =
-        if (rank.blobType != BlobType.SNAPSHOT) null
+        if (rank.blobType != BlobType.BLOB_TYPE_SNAPSHOT) null
         else if (rank.hasSnapshotTime()) rank.snapshotTime else rank.createTime,
     )
   }

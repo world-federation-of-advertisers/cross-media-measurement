@@ -48,7 +48,6 @@ message ImpressionScrubOperation {
 }
 
 message ImpressionScrubPublication {
-
   message ObjectVersion {
     string uri = 1;
     int64 generation = 2;
@@ -91,7 +90,6 @@ message LookupPendingImpressionScrubPublicationResponse {
 }
 
 message CommitImpressionScrubPublicationRequest {
-
   ImpressionScrubOperation operation = 1;
   string publication_token = 5;
   int64 published_generation = 3;
