@@ -18,7 +18,7 @@ import java.nio.ByteBuffer
 import java.nio.charset.CodingErrorAction
 
 /** Validates a bounded one-column UTF-8 CSV without retaining values in error messages. */
-internal object ImpressionScrubIdList {
+object ImpressionScrubIdList {
   const val MAX_BYTES = 16 * 1024 * 1024
   private const val MAX_ROWS = 1_000_000
 
