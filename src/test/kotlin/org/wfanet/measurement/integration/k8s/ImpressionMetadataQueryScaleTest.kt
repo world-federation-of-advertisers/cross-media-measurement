@@ -20,6 +20,7 @@ import com.google.common.truth.Truth.assertThat
 import com.google.devtools.build.runfiles.Runfiles
 import com.google.protobuf.timestamp
 import com.google.type.interval
+import io.grpc.ManagedChannel
 import java.nio.file.Paths
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
@@ -32,6 +33,8 @@ import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
+import org.junit.AfterClass
+import org.junit.BeforeClass
 import org.junit.Test
 import org.wfanet.measurement.common.crypto.SigningCerts
 import org.wfanet.measurement.common.getRuntimePath
@@ -54,8 +57,206 @@ import org.wfanet.measurement.edpaggregator.v1alpha.listImpressionMetadataReques
 /** Public-API scale regression against the deployed Spanner-backed EDPA service. */
 class ImpressionMetadataQueryScaleTest {
   @Test
-  fun `listImpressionMetadata paginates selective entity keys within the RPC deadline`() =
+  fun `listImpressionMetadata paginates accounts with a year of campaign-day history`(): Unit =
     runBlocking {
+      // One account owns most of the inventory. Narrow windows must not return its full history,
+      // and later pages must still finish within the fulfiller's per-RPC deadline.
+      for (day in listOf(0, DAYS / 2, DAYS - 1)) {
+        list(
+          "dense account, day $day",
+          listOf(accountKey(0)),
+          0 until DENSE_ACCOUNT_CAMPAIGNS,
+          day = day,
+          days = 1,
+          pageSize = 128,
+        )
+      }
+      list(
+        "smaller account",
+        listOf(accountKey(1)),
+        DENSE_ACCOUNT_CAMPAIGNS until CAMPAIGNS,
+        days = 1,
+        pageSize = 64,
+      )
+      list("both accounts", listOf(accountKey(0), accountKey(1)), 0 until CAMPAIGNS, days = 1)
+    }
+
+  @Test
+  fun `listImpressionMetadata paginates selective campaigns across narrow and long windows`():
+    Unit = runBlocking {
+    for (days in listOf(1, REPORT_DAYS, DAYS)) {
+      list("one campaign, $days days", listOf(campaignKey(0)), 0..0, days = days)
+    }
+    for (count in listOf(50, 64)) {
+      list(
+        "$count campaigns",
+        (0 until count).map(::campaignKey),
+        0 until count,
+        days = REPORT_DAYS,
+      )
+    }
+  }
+
+  @Test
+  fun `listImpressionMetadata deduplicates adsets sharing files including 1000 selectors`(): Unit =
+    runBlocking {
+      list("one adset", listOf(adsetKey(0, 0)), 0..0, days = 1)
+      list("20 adsets sharing one file", adsetKeys(0), 0..0, days = 1)
+      list("20 adsets over 90 days", adsetKeys(0), 0..0, days = REPORT_DAYS)
+      list(
+        "1000 adsets over 90 days",
+        (0 until 50).flatMap(::adsetKeys),
+        0 until 50,
+        days = REPORT_DAYS,
+      )
+    }
+
+  @Test
+  fun `listImpressionMetadata preserves typed OR selectors and both views`(): Unit = runBlocking {
+    val keys = keysForCampaign(0)
+    val selectors = keys.filter { it.entityType != "account" }
+    list(
+      "overlapping and duplicate campaign and adsets",
+      selectors + selectors,
+      0..0,
+      days = REPORT_DAYS,
+    )
+
+    // An account, a campaign outside that account, and an adset in a third campaign are an OR,
+    // rather than an intersection. All three selector types can coexist in one request.
+    list(
+      "mixed account campaign and adset",
+      listOf(
+        accountKey(0),
+        campaignKey(DENSE_ACCOUNT_CAMPAIGNS),
+        adsetKey(DENSE_ACCOUNT_CAMPAIGNS + 1, 0),
+      ),
+      0 until DENSE_ACCOUNT_CAMPAIGNS + 2,
+      days = 1,
+      pageSize = 128,
+    )
+    list(
+      "same IDs with the wrong type",
+      keys.map { key ->
+        entityKey {
+          entityType = "unrequested-type"
+          entityId = key.entityId
+        }
+      },
+      IntRange.EMPTY,
+      days = DAYS,
+    )
+    val full =
+      list(
+        "full view",
+        listOf(campaignKey(0)),
+        0..0,
+        days = REPORT_DAYS,
+        pageSize = 64,
+        view = ImpressionMetadataView.IMPRESSION_METADATA_VIEW_FULL,
+      )
+    for (metadata in full) {
+      assertThat(metadata.entityKeysList).containsExactlyElementsIn(keys)
+    }
+  }
+
+  private suspend fun list(
+    case: String,
+    keys: List<EntityKey>,
+    campaigns: IntRange,
+    day: Int = 0,
+    days: Int,
+    pageSize: Int = 1000,
+    view: ImpressionMetadataView = ImpressionMetadataView.IMPRESSION_METADATA_VIEW_BASIC,
+  ): List<ImpressionMetadata> {
+    val expectedUris =
+      campaigns.flatMap { campaign -> (day until day + days).map { blobUri(campaign * DAYS + it) } }
+    val results = mutableListOf<ImpressionMetadata>()
+    val tokens = mutableSetOf<String>()
+    val timer = TimeSource.Monotonic.markNow()
+    var maxPageDuration = 0.seconds
+    var pageToken = ""
+    var page = 0
+    do {
+      // No retries: a slow page must fail this regression, as it would in the fulfiller.
+      // Change the second page's size to check that the continuation preserves its position.
+      val requestedSize = if (page == 1) 137 else pageSize
+      val pageTimer = TimeSource.Monotonic.markNow()
+      val response =
+        stub
+          .withDeadlineAfter(LIST_RPC_TIMEOUT.inWholeSeconds, TimeUnit.SECONDS)
+          .listImpressionMetadata(
+            listImpressionMetadataRequest {
+              parent = PARENT
+              this.pageSize = requestedSize
+              this.pageToken = pageToken
+              this.view = view
+              filter =
+                ListImpressionMetadataRequestKt.filter {
+                  modelLine = MODEL_LINE
+                  intervalOverlaps = intervalForDays(day, days)
+                  entityKeys += keys
+                }
+            }
+          )
+      val duration = pageTimer.elapsedNow()
+      maxPageDuration = maxOf(maxPageDuration, duration)
+      logger.info(
+        "Query case=$case page=$page rows=${response.impressionMetadataCount} elapsed=$duration"
+      )
+      assertThat(response.impressionMetadataCount).isAtMost(requestedSize)
+      results += response.impressionMetadataList
+      assertThat(results.size).isAtMost(expectedUris.size)
+      pageToken = response.nextPageToken
+      if (pageToken.isNotEmpty()) {
+        assertThat(tokens.add(pageToken)).isTrue()
+        assertThat(response.impressionMetadataList).isNotEmpty()
+      }
+      page++
+      // Allow the changed second page and an empty final page; reject looping continuations.
+      assertThat(page).isAtMost((expectedUris.size + pageSize - 1) / pageSize + 2)
+    } while (pageToken.isNotEmpty())
+    assertThat(results.map { it.blobUri }).containsExactlyElementsIn(expectedUris)
+    assertThat(results.map { it.name }).isInOrder()
+    assertThat(results.map { it.name }.toSet()).hasSize(expectedUris.size)
+    if (view == ImpressionMetadataView.IMPRESSION_METADATA_VIEW_BASIC) {
+      assertThat(results.all { it.entityKeysCount == 0 }).isTrue()
+    }
+    logger.info(
+      "Listed case=$case blobs=${results.size} pages=$page keys=${keys.size} days=$days " +
+        "elapsed=${timer.elapsedNow()} slowestPage=$maxPageDuration"
+    )
+    return results
+  }
+
+  companion object {
+    private val logger = Logger.getLogger(ImpressionMetadataQueryScaleTest::class.java.name)
+    // A reserved synthetic provider/model line isolates this metadata-only inventory. Versioned
+    // IDs and URIs keep reruns idempotent without changing the previous fixture's immutable rows.
+    private const val PARENT = "dataProviders/impression-metadata-query-test"
+    private const val MODEL_LINE =
+      "modelProviders/query-test/modelSuites/query-test/modelLines/query-test-v2"
+    private const val CONTROL_MODEL_LINE =
+      "modelProviders/query-test/modelSuites/query-test/modelLines/query-test-v2-control"
+    private const val DAYS = 365
+    private const val REPORT_DAYS = 90
+    private const val DENSE_ACCOUNT_CAMPAIGNS = 1000
+    private const val CAMPAIGNS = DENSE_ACCOUNT_CAMPAIGNS + 128
+    private const val ADSETS_PER_CAMPAIGN = 20
+    private const val TOTAL_ROWS = CAMPAIGNS * DAYS
+    private const val BATCH_SIZE = 100
+    private const val SEED_CONCURRENCY = 8
+    private val LIST_RPC_TIMEOUT = 20.seconds
+    private val MUTATION_RPC_TIMEOUT = 60.seconds
+    private val LEASE_RENEWAL_INTERVAL = 5.minutes
+    private const val START_SECONDS = 1735689600L
+    private const val DAY_SECONDS = 86400L
+    private var channel: ManagedChannel? = null
+    private lateinit var stub: ImpressionMetadataServiceCoroutineStub
+
+    @BeforeClass
+    @JvmStatic
+    fun seedFixture(): Unit = runBlocking {
       val target = checkNotNull(System.getenv("EDPA_PUBLIC_API_TARGET"))
       val secretFiles =
         checkNotNull(
@@ -69,208 +270,120 @@ class ImpressionMetadataQueryScaleTest {
           secretFiles.resolve("data_availability_tls.key").toFile(),
           secretFiles.resolve("edp_aggregator_root.pem").toFile(),
         )
-      val channel = buildMutualTlsChannel(target, certs, "localhost")
-      try {
-        val stub = ImpressionMetadataServiceCoroutineStub(channel)
-        // The interceptor gives each lease RPC a fresh deadline, including cleanup calls.
-        val leaseChannel =
-          channel.withDefaultDeadline(MUTATION_RPC_TIMEOUT.inWholeSeconds, TimeUnit.SECONDS)
-        seed(stub, DataAvailabilitySyncLeaseServiceCoroutineStub(leaseChannel))
-
-        for (campaignCount in listOf(1, 50, TARGET_CAMPAIGNS)) {
-          val keys = (0 until campaignCount).flatMap { keysForCampaign(it) }
-          for (days in listOf(70, DAYS)) {
-            val expectedUris =
-              (0 until campaignCount).flatMap { campaign ->
-                (0 until days).map { day -> blobUri(campaign * DAYS + day) }
-              }
-            val result = list(stub, keys, days)
-            assertThat(result.map { it.blobUri }).containsExactlyElementsIn(expectedUris)
-            assertThat(result.map { it.name }).isInOrder()
-            assertThat(result.map { it.name }.toSet()).hasSize(expectedUris.size)
-            assertThat(result.all { it.entityKeysCount == 0 }).isTrue()
-          }
-        }
-
-        // Repeated selectors and two keys matching each blob must not duplicate results.
-        val keys = keysForCampaign(0)
-        assertThat(list(stub, keys + keys, DAYS).map { it.blobUri })
-          .containsExactlyElementsIn((0 until DAYS).map(::blobUri))
-
-        // A same-ID/different-type key must not match, even across the large inventory.
-        val missingKeys =
-          (0 until TARGET_CAMPAIGNS).map { campaign ->
-            entityKey {
-              entityType = "unrequested-type"
-              entityId = "campaign-$campaign"
-            }
-          }
-        assertThat(list(stub, missingKeys, DAYS)).isEmpty()
-
-        val full = list(stub, keys, DAYS, ImpressionMetadataView.IMPRESSION_METADATA_VIEW_FULL)
-        assertThat(full.map { it.blobUri }).containsExactlyElementsIn((0 until DAYS).map(::blobUri))
-        for (metadata in full) {
-          assertThat(metadata.entityKeysList).containsExactlyElementsIn(keys)
-        }
-      } finally {
-        channel.shutdownNow()
-      }
-    }
-
-  private suspend fun list(
-    stub: ImpressionMetadataServiceCoroutineStub,
-    keys: List<EntityKey>,
-    days: Int,
-    view: ImpressionMetadataView = ImpressionMetadataView.IMPRESSION_METADATA_VIEW_BASIC,
-  ): List<ImpressionMetadata> {
-    val results = mutableListOf<ImpressionMetadata>()
-    val tokens = mutableSetOf<String>()
-    val timer = TimeSource.Monotonic.markNow()
-    var maxPageDuration = 0.seconds
-    var pageToken = ""
-    var page = 0
-    do {
-      // No retries: a slow page must fail this regression, as it would in the fulfiller.
-      val pageTimer = TimeSource.Monotonic.markNow()
-      val response =
-        stub
-          .withDeadlineAfter(LIST_RPC_TIMEOUT.inWholeSeconds, TimeUnit.SECONDS)
-          .listImpressionMetadata(
-            listImpressionMetadataRequest {
-              parent = PARENT
-              pageSize = if (page == 1) 137 else 1000
-              this.pageToken = pageToken
-              this.view = view
-              filter =
-                ListImpressionMetadataRequestKt.filter {
-                  modelLine = MODEL_LINE
-                  intervalOverlaps = intervalForDays(0, days)
-                  entityKeys += keys
-                }
-            }
-          )
-      maxPageDuration = maxOf(maxPageDuration, pageTimer.elapsedNow())
-      assertThat(response.impressionMetadataCount).isAtMost(if (page == 1) 137 else 1000)
-      results += response.impressionMetadataList
-      pageToken = response.nextPageToken
-      if (pageToken.isNotEmpty()) {
-        assertThat(tokens.add(pageToken)).isTrue()
-        assertThat(response.impressionMetadataList).isNotEmpty()
-      }
-      check(results.size <= TARGET_CAMPAIGNS * DAYS) { "Unexpected metadata outside the fixture" }
-      page++
-    } while (pageToken.isNotEmpty())
-    assertThat(page).isAtMost(8)
-    logger.info(
-      "Listed ${results.size} blobs in $page pages for ${keys.size} keys over $days days; " +
-        "elapsed=${timer.elapsedNow()}, slowestPage=$maxPageDuration"
-    )
-    return results
-  }
-
-  private suspend fun seed(
-    stub: ImpressionMetadataServiceCoroutineStub,
-    leases: DataAvailabilitySyncLeaseServiceCoroutineStub,
-  ) {
-    val leaseRunner =
-      DataAvailabilitySyncLeaseRunner(
-        GrpcDataAvailabilitySyncLeaseClient(leases),
-        renewalDelay = { delay(it) },
-        renewalInterval = LEASE_RENEWAL_INTERVAL,
-      )
-    leaseRunner.run(PARENT) { lease ->
-      coroutineScope {
-        val completed = AtomicInteger()
-        (0 until SEED_CONCURRENCY)
-          .map { worker ->
-            async {
-              val batchCount = (TOTAL_ROWS + BATCH_SIZE - 1) / BATCH_SIZE
-              for (batch in worker until batchCount step SEED_CONCURRENCY) {
-                val first = batch * BATCH_SIZE
-                val last = minOf(first + BATCH_SIZE, TOTAL_ROWS)
-                val response =
-                  stub
-                    .withDeadlineAfter(MUTATION_RPC_TIMEOUT.inWholeSeconds, TimeUnit.SECONDS)
-                    .batchCreateImpressionMetadata(
-                      batchCreateImpressionMetadataRequest {
-                        parent = PARENT
-                        dataAvailabilitySyncLease = lease.name
-                        for (row in first until last) {
-                          requests += createImpressionMetadataRequest {
-                            parent = PARENT
-                            dataAvailabilitySyncLease = lease.name
-                            // Stable UUID4 request IDs reuse this isolated fixture on subsequent
-                            // runs.
-                            requestId =
-                              "50680000-0000-4000-8000-${row.toString().padStart(12, '0')}"
-                            impressionMetadata = impressionMetadata {
-                              blobUri = blobUri(row)
-                              blobTypeUrl =
-                                "type.googleapis.com/wfa.measurement.edpaggregator.v1alpha.BlobDetails"
-                              modelLine = MODEL_LINE
-                              interval = intervalForDays(row % DAYS, 1)
-                              entityKeys += keysForCampaign(row / DAYS)
+      val managedChannel = buildMutualTlsChannel(target, certs, "localhost")
+      channel = managedChannel
+      stub = ImpressionMetadataServiceCoroutineStub(managedChannel)
+      // The interceptor gives each lease RPC a fresh deadline, including cleanup calls.
+      val leaseChannel =
+        managedChannel.withDefaultDeadline(MUTATION_RPC_TIMEOUT.inWholeSeconds, TimeUnit.SECONDS)
+      val leaseRunner =
+        DataAvailabilitySyncLeaseRunner(
+          GrpcDataAvailabilitySyncLeaseClient(
+            DataAvailabilitySyncLeaseServiceCoroutineStub(leaseChannel)
+          ),
+          renewalDelay = { delay(it) },
+          renewalInterval = LEASE_RENEWAL_INTERVAL,
+        )
+      leaseRunner.run(PARENT) { lease ->
+        coroutineScope {
+          val completed = AtomicInteger()
+          (0 until SEED_CONCURRENCY)
+            .map { worker ->
+              async {
+                // One extra row has the same keys and interval under a different model line.
+                val batchCount = (TOTAL_ROWS + 1 + BATCH_SIZE - 1) / BATCH_SIZE
+                for (batch in worker until batchCount step SEED_CONCURRENCY) {
+                  val first = batch * BATCH_SIZE
+                  val last = minOf(first + BATCH_SIZE, TOTAL_ROWS + 1)
+                  val response =
+                    stub
+                      .withDeadlineAfter(MUTATION_RPC_TIMEOUT.inWholeSeconds, TimeUnit.SECONDS)
+                      .batchCreateImpressionMetadata(
+                        batchCreateImpressionMetadataRequest {
+                          parent = PARENT
+                          dataAvailabilitySyncLease = lease.name
+                          for (row in first until last) {
+                            requests += createImpressionMetadataRequest {
+                              parent = PARENT
+                              dataAvailabilitySyncLease = lease.name
+                              requestId =
+                                "50680002-0000-4000-8000-${row.toString().padStart(12, '0')}"
+                              impressionMetadata = impressionMetadata {
+                                blobUri = blobUri(row)
+                                blobTypeUrl =
+                                  "type.googleapis.com/wfa.measurement.edpaggregator.v1alpha.BlobDetails"
+                                modelLine =
+                                  if (row == TOTAL_ROWS) CONTROL_MODEL_LINE else MODEL_LINE
+                                interval =
+                                  intervalForDays(if (row == TOTAL_ROWS) 0 else row % DAYS, 1)
+                                entityKeys +=
+                                  keysForCampaign(if (row == TOTAL_ROWS) 0 else row / DAYS)
+                              }
                             }
                           }
                         }
-                      }
-                    )
-                assertThat(response.impressionMetadataCount).isEqualTo(last - first)
-                for ((offset, metadata) in response.impressionMetadataList.withIndex()) {
-                  val row = first + offset
-                  assertThat(metadata.state).isEqualTo(ImpressionMetadata.State.ACTIVE)
-                  assertThat(metadata.modelLine).isEqualTo(MODEL_LINE)
-                  assertThat(metadata.blobUri).isEqualTo(blobUri(row))
-                  assertThat(metadata.interval.startTime.seconds)
-                    .isEqualTo(START_SECONDS + (row % DAYS) * DAY_SECONDS)
-                  assertThat(metadata.interval.endTime.seconds)
-                    .isEqualTo(START_SECONDS + (row % DAYS + 1) * DAY_SECONDS)
-                  assertThat(metadata.entityKeysList)
-                    .containsExactlyElementsIn(keysForCampaign(row / DAYS))
-                }
-                val count = completed.addAndGet(last - first)
-                if (count % 25000 < BATCH_SIZE || count == TOTAL_ROWS) {
-                  logger.info("Seeded $count / $TOTAL_ROWS isolated metadata rows")
+                      )
+                  assertThat(response.impressionMetadataCount).isEqualTo(last - first)
+                  for ((offset, metadata) in response.impressionMetadataList.withIndex()) {
+                    val row = first + offset
+                    val day = if (row == TOTAL_ROWS) 0 else row % DAYS
+                    val campaign = if (row == TOTAL_ROWS) 0 else row / DAYS
+                    assertThat(metadata.state).isEqualTo(ImpressionMetadata.State.ACTIVE)
+                    assertThat(metadata.modelLine)
+                      .isEqualTo(if (row == TOTAL_ROWS) CONTROL_MODEL_LINE else MODEL_LINE)
+                    assertThat(metadata.blobUri).isEqualTo(blobUri(row))
+                    assertThat(metadata.interval.startTime.seconds)
+                      .isEqualTo(START_SECONDS + day * DAY_SECONDS)
+                    assertThat(metadata.interval.endTime.seconds)
+                      .isEqualTo(START_SECONDS + (day + 1) * DAY_SECONDS)
+                    assertThat(metadata.entityKeysList)
+                      .containsExactlyElementsIn(keysForCampaign(campaign))
+                  }
+                  val count = completed.addAndGet(last - first)
+                  if (count % 25000 < BATCH_SIZE || count == TOTAL_ROWS + 1) {
+                    logger.info("Seeded $count / ${TOTAL_ROWS + 1} isolated metadata rows")
+                  }
                 }
               }
             }
-          }
-          .awaitAll()
+            .awaitAll()
+        }
       }
     }
-  }
 
-  companion object {
-    private val logger = Logger.getLogger(ImpressionMetadataQueryScaleTest::class.java.name)
-    // A reserved synthetic provider/model line keeps the reusable inventory outside real reports.
-    private const val PARENT = "dataProviders/impression-metadata-query-test"
-    private const val MODEL_LINE =
-      "modelProviders/query-test/modelSuites/query-test/modelLines/query-test"
-    private const val DAYS = 90
-    private const val TARGET_CAMPAIGNS = 64
-    private const val BACKGROUND_CAMPAIGNS = 4500
-    private const val TOTAL_ROWS = (TARGET_CAMPAIGNS + BACKGROUND_CAMPAIGNS) * DAYS
-    private const val BATCH_SIZE = 100
-    private const val SEED_CONCURRENCY = 8
-    private val LIST_RPC_TIMEOUT = 20.seconds
-    private val MUTATION_RPC_TIMEOUT = 60.seconds
-    private val LEASE_RENEWAL_INTERVAL = 5.minutes
-    private const val START_SECONDS = 1735689600L
-    private const val DAY_SECONDS = 86400L
+    @AfterClass
+    @JvmStatic
+    fun closeChannel() {
+      channel?.shutdownNow()
+    }
 
-    private fun blobUri(row: Int): String = "gs://impression-metadata-query-test/v1/metadata-$row"
+    private fun blobUri(row: Int): String = "gs://impression-metadata-query-test/v2/metadata-$row"
 
     private fun intervalForDays(day: Int, days: Int) = interval {
       startTime = timestamp { seconds = START_SECONDS + day * DAY_SECONDS }
       endTime = timestamp { seconds = START_SECONDS + (day + days) * DAY_SECONDS }
     }
 
+    private fun accountKey(account: Int): EntityKey = entityKey {
+      entityType = "account"
+      entityId = "v2-account-$account"
+    }
+
+    private fun campaignKey(campaign: Int): EntityKey = entityKey {
+      entityType = "campaign"
+      entityId = "v2-campaign-$campaign"
+    }
+
+    private fun adsetKey(campaign: Int, adset: Int): EntityKey = entityKey {
+      entityType = "adset"
+      entityId = "v2-campaign-$campaign-adset-$adset"
+    }
+
+    private fun adsetKeys(campaign: Int): List<EntityKey> =
+      (0 until ADSETS_PER_CAMPAIGN).map { adsetKey(campaign, it) }
+
     private fun keysForCampaign(campaign: Int): List<EntityKey> =
-      listOf("campaign", "adset").map { type ->
-        entityKey {
-          entityType = type
-          entityId = "campaign-$campaign"
-        }
-      }
+      listOf(accountKey(if (campaign < DENSE_ACCOUNT_CAMPAIGNS) 0 else 1), campaignKey(campaign)) +
+        adsetKeys(campaign)
   }
 }
