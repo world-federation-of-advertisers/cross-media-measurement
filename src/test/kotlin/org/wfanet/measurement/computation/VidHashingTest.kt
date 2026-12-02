@@ -30,6 +30,27 @@ class VidHashingTest {
   }
 
   @Test
+  fun `sortByRank orders VIDs by hash`() {
+    val vids = IntArray(1000) { it + 1 }
+
+    VidHashing.sortByRank(vids)
+
+    val hashes = vids.map { VidHashing.hash(it.toLong()) }
+    assertThat(hashes).isInStrictOrder()
+    assertThat(vids.sorted()).isEqualTo((1..1000).toList())
+  }
+
+  @Test
+  fun `sortByRank breaks hash collisions by VID`() {
+    val vids = intArrayOf(5, 2, 4, 1, 3)
+
+    VidHashing.sortByRank(vids) { vid, _ -> vid % 2 }
+
+    // Even VIDs hash to 0 and odd ones to 1.
+    assertThat(vids.toList()).containsExactly(2, 4, 1, 3, 5).inOrder()
+  }
+
+  @Test
   fun `hash depends on the salt`() {
     assertThat(VidHashing.hash(1L, ByteString.copyFromUtf8("other salt")))
       .isNotEqualTo(VidHashing.hash(1L))

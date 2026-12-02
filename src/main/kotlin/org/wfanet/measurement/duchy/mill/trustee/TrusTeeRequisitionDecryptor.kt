@@ -21,7 +21,9 @@ import com.google.crypto.tink.StreamingAead
 import com.google.crypto.tink.aead.AeadConfig
 import com.google.crypto.tink.streamingaead.StreamingAeadConfig
 import com.google.protobuf.ByteString
+import java.io.FilterInputStream
 import java.io.IOException
+import java.io.InputStream
 import java.nio.file.Path
 import java.security.GeneralSecurityException
 import org.wfanet.measurement.common.crypto.tink.ConfidentialSpaceToAwsWifCredentials
@@ -57,19 +59,38 @@ class TrusTeeRequisitionDecryptor(
         size > MAX_CACHED_KMS_CLIENTS
     }
 
+  /** A reopenable source of a requisition's frequency vector, one byte per position. */
+  fun interface FrequencyVectorSource {
+    /**
+     * Opens the vector at its first position. Each call reads the requisition blob afresh.
+     *
+     * Reading the returned stream throws [PermanentErrorException] if the blob fails to decrypt.
+     */
+    fun open(): InputStream
+  }
+
   /**
-   * Returns the frequency vector held in [data], the requisition blob, as one byte per position.
+   * Returns a source of the frequency vector in the requisition blob that [openData] opens,
+   * decrypted as it is read where it is encrypted, so that the vector is never held whole.
+   *
+   * The DEK is resolved once, here. Each [FrequencyVectorSource.open] calls [openData] again.
    *
    * @param protocol the TrusTEE parameters the `DataProvider` fulfilled the requisition with
-   * @throws PermanentErrorException if the vector cannot be decrypted
+   * @throws PermanentErrorException if the DEK cannot be resolved
    * @throws IllegalArgumentException if [protocol] has no supported data format
    */
-  fun readFrequencyVector(protocol: TrusTee, data: ByteString): ByteArray {
+  fun openFrequencyVector(protocol: TrusTee, openData: () -> InputStream): FrequencyVectorSource {
     return when (protocol.dataFormat) {
-      DataFormat.FREQUENCY_VECTOR -> data.toByteArray()
+      DataFormat.FREQUENCY_VECTOR -> FrequencyVectorSource(openData)
       DataFormat.ENCRYPTED_FREQUENCY_VECTOR -> {
         val dek: KeysetHandle = getDekKeysetHandle(getKmsClient(protocol), protocol)
-        decrypt(dek, data)
+        val streamingAead: StreamingAead =
+          try {
+            dek.getPrimitive(StreamingAead::class.java)
+          } catch (e: GeneralSecurityException) {
+            throw PermanentErrorException("DEK is not a StreamingAead keyset", e)
+          }
+        FrequencyVectorSource { openDecryptingStream(streamingAead, openData) }
       }
       DataFormat.DATA_FORMAT_UNSPECIFIED,
       DataFormat.UNRECOGNIZED ->
@@ -78,6 +99,16 @@ class TrusTeeRequisitionDecryptor(
         )
     }
   }
+
+  /**
+   * Returns the frequency vector held in [data], the requisition blob, as one byte per position.
+   *
+   * @param protocol the TrusTEE parameters the `DataProvider` fulfilled the requisition with
+   * @throws PermanentErrorException if the vector cannot be decrypted
+   * @throws IllegalArgumentException if [protocol] has no supported data format
+   */
+  fun readFrequencyVector(protocol: TrusTee, data: ByteString): ByteArray =
+    openFrequencyVector(protocol) { data.newInput() }.open().use { it.readAllBytes() }
 
   private fun getKmsClient(protocol: TrusTee): KmsClient {
     try {
@@ -149,25 +180,41 @@ class TrusTeeRequisitionDecryptor(
     }
   }
 
-  private fun decrypt(dek: KeysetHandle, data: ByteString): ByteArray {
-    try {
-      // TODO(world-federation-of-advertisers/cross-media-measurement#3347): decrypt data by chunks
-      //  while reading from the storage to improve the performance.
-      // The frequency vector is encrypted with no associated data.
-      val streamingAead = dek.getPrimitive(StreamingAead::class.java)
-      return streamingAead.newDecryptingStream(data.newInput(), byteArrayOf()).use {
-        it.readAllBytes()
+  private fun openDecryptingStream(
+    streamingAead: StreamingAead,
+    openData: () -> InputStream,
+  ): InputStream {
+    val decrypting: InputStream =
+      try {
+        // The frequency vector is encrypted with no associated data.
+        streamingAead.newDecryptingStream(openData(), byteArrayOf())
+      } catch (e: GeneralSecurityException) {
+        throw PermanentErrorException(
+          "Failed to decrypt requisition data due to a cryptographic error",
+          e,
+        )
       }
-    } catch (e: GeneralSecurityException) {
-      throw PermanentErrorException(
-        "Failed to decrypt requisition data due to a cryptographic error",
-        e,
-      )
-    } catch (e: IOException) {
-      // The decrypting stream reports authentication failures as IOException. The data is in
-      // memory, so this is not a transient I/O error.
-      throw PermanentErrorException("Failed to decrypt requisition data", e)
+    return DecryptionFailureMappingStream(decrypting)
+  }
+
+  /**
+   * Rethrows the [IOException]s of [decrypting] as [PermanentErrorException]s, since the decrypting
+   * stream reports authentication failures as [IOException].
+   */
+  private class DecryptionFailureMappingStream(decrypting: InputStream) :
+    FilterInputStream(decrypting) {
+    override fun read(): Int = mapFailure { super.read() }
+
+    override fun read(b: ByteArray, off: Int, len: Int): Int = mapFailure {
+      super.read(b, off, len)
     }
+
+    private inline fun <T> mapFailure(block: () -> T): T =
+      try {
+        block()
+      } catch (e: IOException) {
+        throw PermanentErrorException("Failed to decrypt requisition data", e)
+      }
   }
 
   companion object {
