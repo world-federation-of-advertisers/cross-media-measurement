@@ -61,7 +61,7 @@ import org.wfanet.measurement.storage.SelectedStorageClient
 import picocli.CommandLine
 
 /**
- * Tests the deployed scrub worker against a dedicated, preseeded synthetic DataProvider.
+ * Tests the deployed scrub worker against the provisioned synthetic dev DataProvider.
  *
  * The fixture must have one raw object and one labeled object across two dates each, archived
  * generations, an untouched model line and rank artifact, and no retention or soft-delete holds.
@@ -76,14 +76,10 @@ class ImpressionScrubCloudTest {
         checkNotNull(System.getenv("IMPRESSION_SCRUB_CLOUD_FIXTURE")) {
           "Set IMPRESSION_SCRUB_CLOUD_FIXTURE to a dedicated synthetic fixture properties file"
         }
-      val fixture = Properties().apply { File(fixtureFile).inputStream().use { load(it) } }
+      val settings = Properties().apply { File(fixtureFile).inputStream().use { load(it) } }
+      val fixture = ImpressionScrubCloudFixtureBinding.seedSettings(settings)
       val storage = StorageOptions.getDefaultInstance().service
-      val provisionedBucket =
-        if (fixture.getProperty("seed-dev-fixture") == "true") {
-          ImpressionScrubDevFixture.seed(storage, fixture, temp.newFolder())
-        } else {
-          null
-        }
+      val provisionedBucket = ImpressionScrubDevFixture.seed(storage, fixture, temp.newFolder())
       fun setting(key: String): String =
         checkNotNull(fixture.getProperty(key)) {
           "Missing impression scrub fixture setting: " + key
@@ -172,18 +168,16 @@ class ImpressionScrubCloudTest {
       val cert = File(setting("cert-file"))
       val key = File(setting("key-file"))
       val roots = File(setting("cert-collection-file"))
-      val host = fixture.getProperty("cert-host")
       val channel =
-        buildMutualTlsChannel(apiTarget, SigningCerts.fromPemFiles(cert, key, roots), host)
+        buildMutualTlsChannel(apiTarget, SigningCerts.fromPemFiles(cert, key, roots))
       val catalogChannel =
         buildMutualTlsChannel(
           setting("metadata-target"),
           SigningCerts.fromPemFiles(
             cert,
             key,
-            fixture.getProperty("metadata-cert-collection-file")?.let { File(it) } ?: roots,
+            File(setting("metadata-cert-collection-file")),
           ),
-          fixture.getProperty("metadata-cert-host"),
         )
       val workItems = WorkItemsCoroutineStub(channel)
       val rawCatalog = RawImpressionUploadFileServiceCoroutineStub(catalogChannel)
@@ -222,7 +216,7 @@ class ImpressionScrubCloudTest {
           "--cert-collection-file=" + roots,
           "--data-provider=" + setting("data-provider"),
           "--staging-prefix=" + stagingPrefix,
-        ) + listOfNotNull(host?.let { "--secure-computation-public-api-cert-host=" + it })
+        )
       try {
         // Validate the synthetic fixture's own registrations before dispatching destructive work.
         checkRawCatalog()
