@@ -31,6 +31,7 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import org.mockito.kotlin.any
+import org.mockito.kotlin.argThat
 import org.mockito.kotlin.argumentCaptor
 import org.mockito.kotlin.eq
 import org.mockito.kotlin.mock
@@ -138,9 +139,23 @@ class ImpressionScrubCommandTest {
     val name = "workItems/impression-scrub-" + requestId
     val input = input("reference_bucket\n42\n".encodeToByteArray()).toFile()
     val stagedId = BlobId.of("test-staging", "test-prefix/edp/impression-scrub-" + requestId, 17L)
-    whenever(storage.create(any<BlobInfo>(), any<ByteArray>(), any<Storage.BlobTargetOption>()))
+    whenever(
+        storage.create(
+          argThat<BlobInfo> { this.name == stagedId.name },
+          any<ByteArray>(),
+          any<Storage.BlobTargetOption>(),
+        )
+      )
       .thenReturn(current)
       .thenThrow(StorageException(412, "Object exists"))
+    whenever(
+        storage.create(
+          argThat<BlobInfo> { this.name == "test-prefix-deletion-control/edp" },
+          any<ByteArray>(),
+          any<Storage.BlobTargetOption>(),
+        )
+      )
+      .thenReturn(current)
     whenever(storage.get(BlobId.of(stagedId.bucket, stagedId.name))).thenReturn(current)
     whenever(current.bucket).thenReturn(stagedId.bucket)
     whenever(current.name).thenReturn(stagedId.name)
@@ -165,7 +180,7 @@ class ImpressionScrubCommandTest {
 
         override suspend fun getWorkItem(request: GetWorkItemRequest): WorkItem {
           assertThat(request.name).isEqualTo(name)
-          return checkNotNull(saved)
+          return saved ?: throw Status.NOT_FOUND.asException()
         }
       }
     val serverName = InProcessServerBuilder.generateName()

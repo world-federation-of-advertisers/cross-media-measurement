@@ -68,6 +68,7 @@ class ImpressionScrubAppRunner : BaseTeeAppRunner() {
     val providers = properties.tokens("providers")
     require(providers.isNotEmpty())
     val input = properties.prefix("input-prefix")
+    val submissionGate = GcsImpressionScrubSubmissionGate(storage, input.bucket, input.key)
     val verifiedBuckets = properties.tokens("verified-no-soft-delete-buckets")
     saveCommonEdpaCerts()
     val metadataCertId = metadataClientCertSecretId
@@ -97,7 +98,7 @@ class ImpressionScrubAppRunner : BaseTeeAppRunner() {
 
     val inventoryFor =
       mutableMapOf<String, (ImpressionScrubScope.ReferenceBuckets) -> GcsImpressionScrubInventory>()
-    val namespaces = mutableListOf(input)
+    val namespaces = mutableListOf(input, ObjectPrefix(input.bucket, submissionGate.controlPrefix))
     val syntheticKek = properties.getProperty("synthetic-fixture-kms-key")
     if (syntheticKek != null) {
       require(googleProjectId == "halo-cmm-dev" && providers == setOf("edpa-scrub-cloud-fixture"))
@@ -106,59 +107,60 @@ class ImpressionScrubAppRunner : BaseTeeAppRunner() {
           "gcp-kms://projects/halo-cmm-dev/locations/global/keyRings/edpa-scrub-fixture/cryptoKeys/impressions"
       )
     }
-    val byProvider = providers.associate { providerId ->
-      val name = "dataProviders/" + providerId
-      val (kms, kekUri) =
-        if (syntheticKek == null) {
-          val edp = edpsConfig.eventDataProviderConfigList.single { it.dataProvider == name }
-          buildKmsClient(edp) to edp.kmsConfig.kekUri
-        } else {
-          // The dev fixture VM service account can use only the synthetic key.
-          GcpKmsClient().withDefaultCredentials() to syntheticKek
+    val byProvider =
+      providers.associate { providerId ->
+        val name = "dataProviders/" + providerId
+        val (kms, kekUri) =
+          if (syntheticKek == null) {
+            val edp = edpsConfig.eventDataProviderConfigList.single { it.dataProvider == name }
+            buildKmsClient(edp) to edp.kmsConfig.kekUri
+          } else {
+            // The dev fixture VM service account can use only the synthetic key.
+            GcpKmsClient().withDefaultCredentials() to syntheticKek
+          }
+        require(kekUri.startsWith("gcp-kms://") && kms.doesSupport(kekUri)) {
+          "Scrub storage requires an EDP Cloud KMS key"
         }
-      require(kekUri.startsWith("gcp-kms://") && kms.doesSupport(kekUri)) {
-        "Scrub storage requires an EDP Cloud KMS key"
+        val staging = properties.prefix("$providerId.private-stage")
+        namespaces += staging
+        val rawSource = properties.prefix("$providerId.raw-prefix")
+        namespaces += rawSource
+        val columns = properties.tokens("$providerId.event-id-columns")
+        require(columns.isNotEmpty()) { "Raw storage must specify protected event ID columns" }
+        val rankSource =
+          properties.getProperty("$providerId.rank-prefix")?.let {
+            properties.prefix("$providerId.rank-prefix").also { namespaces += it }
+          }
+        val archives =
+          properties.getProperty("$providerId.archive-prefix")?.let {
+            properties.prefix("$providerId.archive-prefix").also { namespaces += it }
+          }
+        inventoryFor[name] = { scope ->
+          GcsImpressionScrubInventory(
+            scope,
+            rawSource,
+            staging,
+            storage,
+            uploads,
+            files,
+            ranks,
+            rankSource,
+            columns,
+            verifiedBuckets,
+            archives,
+          )
+        }
+        val raw = GcsImpressionScrubFiles.RawStorage(rawSource, googleProjectId, kms, kekUri)
+        val rankStorage = rankSource?.let { GcsImpressionScrubFiles.RankStorage(it, kms, kekUri) }
+        name to
+          GcsImpressionScrubFiles.ProviderStorage(
+            StagedImpressionScrubIdFile(storage, input.bucket, input.key, kms, kekUri),
+            staging,
+            raw,
+            rankStorage,
+            archives,
+          )
       }
-      val staging = properties.prefix("$providerId.private-stage")
-      namespaces += staging
-      val rawSource = properties.prefix("$providerId.raw-prefix")
-      namespaces += rawSource
-      val columns = properties.tokens("$providerId.event-id-columns")
-      require(columns.isNotEmpty()) { "Raw storage must specify protected event ID columns" }
-      val rankSource =
-        properties.getProperty("$providerId.rank-prefix")?.let {
-          properties.prefix("$providerId.rank-prefix").also { namespaces += it }
-        }
-      val archives =
-        properties.getProperty("$providerId.archive-prefix")?.let {
-          properties.prefix("$providerId.archive-prefix").also { namespaces += it }
-        }
-      inventoryFor[name] = { scope ->
-        GcsImpressionScrubInventory(
-          scope,
-          rawSource,
-          staging,
-          storage,
-          uploads,
-          files,
-          ranks,
-          rankSource,
-          columns,
-          verifiedBuckets,
-          archives,
-        )
-      }
-      val raw = GcsImpressionScrubFiles.RawStorage(rawSource, googleProjectId, kms, kekUri)
-      val rankStorage = rankSource?.let { GcsImpressionScrubFiles.RankStorage(it, kms, kekUri) }
-      name to
-        GcsImpressionScrubFiles.ProviderStorage(
-          StagedImpressionScrubIdFile(storage, input.bucket, input.key, kms, kekUri),
-          staging,
-          raw,
-          rankStorage,
-          archives,
-        )
-    }
     for ((index, first) in namespaces.withIndex()) {
       require(
         namespaces.drop(index + 1).none { second ->
@@ -194,9 +196,11 @@ class ImpressionScrubAppRunner : BaseTeeAppRunner() {
         GcsImpressionScrubCatalog(
           store,
           GcsImpressionScrubVersions(storage, verifiedNoSoftDeletedCopies = verifiedBuckets),
+          stagingPrefixFor = { name -> byProvider.getValue(name).privateStagingPrefix.toUri() },
           archivePrefixFor = { name -> byProvider[name]?.archives?.toUri() },
         ),
         GcsImpressionScrubFiles(storage, byProvider),
+        checkSubmission = submissionGate::checkActive,
       )
     try {
       runBlockingWithTelemetry { app.run() }

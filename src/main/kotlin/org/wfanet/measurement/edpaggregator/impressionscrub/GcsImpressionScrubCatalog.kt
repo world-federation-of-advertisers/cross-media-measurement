@@ -18,6 +18,7 @@ import com.google.protobuf.ByteString
 import java.security.MessageDigest
 import java.util.Base64
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.flow.map
 import org.wfanet.measurement.edpaggregator.v1alpha.EncryptedDek
 import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionScrubRequestParams.ArchivedFilesAction.PURGE_ARCHIVED_FILES
@@ -88,12 +89,14 @@ interface ImpressionScrubPublicationStore {
 class GcsImpressionScrubCatalog(
   private val metadata: ImpressionScrubPublicationStore,
   private val versions: GcsImpressionScrubVersions,
+  private val stagingPrefixFor: (String) -> String,
   private val archivePrefixFor: (String) -> String? = { null },
 ) : ImpressionScrubCatalog {
   override suspend fun withScope(
     request: ImpressionScrubRequest,
     block: suspend (ImpressionScrubCatalog.Session) -> Unit,
   ) {
+    val stagingPrefix = stagingPrefixFor(request.scope.dataProvider)
     val archivePrefix = archivePrefixFor(request.scope.dataProvider)
     if (request.scope.archiveAction == PURGE_ARCHIVED_FILES) {
       requireNotNull(archivePrefix) { "This DataProvider has no archive storage configured" }
@@ -230,6 +233,14 @@ class GcsImpressionScrubCatalog(
           }
         }
       )
+
+      // A recovered or newly prepared publication must be finalized before erasing
+      // the exact staged version it needs. Deletion does not succeed while a staged
+      // copy is recoverable, even if the impression and archive files are complete.
+      check(scope.pendingPublications().firstOrNull() == null) {
+        "Deletion pending: a staged publication needs reconciliation"
+      }
+      versions.purgeStagedReplacements(stagingPrefix)
     }
   }
 

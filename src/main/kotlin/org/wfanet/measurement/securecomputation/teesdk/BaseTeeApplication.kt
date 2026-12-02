@@ -267,7 +267,7 @@ abstract class BaseTeeApplication(
     val body: WorkItem = queueMessage.body
     try {
       logger.info("Starting runWork for WorkItemAttempt: ${workItemAttempt.name}")
-      if (!runWorkGuarded(workItemAttempt, body.workItemParams, guard) || !guard.finish()) {
+      if (!runWorkGuarded(workItemAttempt, body, guard) || !guard.finish()) {
         return
       }
       logger.info("Completed runWork for WorkItemAttempt: ${workItemAttempt.name}")
@@ -500,13 +500,13 @@ abstract class BaseTeeApplication(
    */
   private suspend fun runWorkGuarded(
     workItemAttempt: WorkItemAttempt,
-    message: Any,
+    workItem: WorkItem,
     guard: AttemptGuard,
   ): Boolean = coroutineScope {
     // Attach before starting, so the watchdog can see any work that has started. Work cancelled
     // by attachWork (the attempt was already abandoned) never starts.
     val work =
-      async(start = CoroutineStart.LAZY) { runWorkWithLeaseRenewal(workItemAttempt, message) }
+      async(start = CoroutineStart.LAZY) { runWorkWithLeaseRenewal(workItemAttempt, workItem) }
     guard.attachWork(work)
     work.start()
     try {
@@ -600,27 +600,29 @@ abstract class BaseTeeApplication(
     }
   }
 
-  private suspend fun runWorkWithLeaseRenewal(workItemAttempt: WorkItemAttempt, message: Any) =
-    coroutineScope {
-      if (!workItemAttempt.hasLeaseExpirationTime()) {
-        runWork(message)
-        return@coroutineScope
-      }
-      // Renew on a separate context so a runWork that blocks or busy-waits its thread cannot delay
-      // renewal past lease expiry.
-      val renewalJob =
-        launch(attemptLeaseRenewalContext) {
-          while (isActive) {
-            delay(attemptLeaseRenewalInterval.toMillis())
-            renewWorkItemAttempt(workItemAttempt)
-          }
-        }
-      try {
-        runWork(message)
-      } finally {
-        renewalJob.cancelAndJoin()
-      }
+  private suspend fun runWorkWithLeaseRenewal(
+    workItemAttempt: WorkItemAttempt,
+    workItem: WorkItem,
+  ) = coroutineScope {
+    if (!workItemAttempt.hasLeaseExpirationTime()) {
+      runWorkItem(workItem)
+      return@coroutineScope
     }
+    // Renew on a separate context so a runWork that blocks or busy-waits its thread cannot delay
+    // renewal past lease expiry.
+    val renewalJob =
+      launch(attemptLeaseRenewalContext) {
+        while (isActive) {
+          delay(attemptLeaseRenewalInterval.toMillis())
+          renewWorkItemAttempt(workItemAttempt)
+        }
+      }
+    try {
+      runWorkItem(workItem)
+    } finally {
+      renewalJob.cancelAndJoin()
+    }
+  }
 
   private suspend fun renewWorkItemAttempt(workItemAttempt: WorkItemAttempt) {
     try {
@@ -676,6 +678,9 @@ abstract class BaseTeeApplication(
       throw ControlPlaneApiException("Failed to set WorkItem $workItemName as failed", e)
     }
   }
+
+  /** Supplies the delivered WorkItem resource to apps that need its identity. */
+  protected open suspend fun runWorkItem(workItem: WorkItem) = runWork(workItem.workItemParams)
 
   abstract suspend fun runWork(message: Any)
 

@@ -60,6 +60,7 @@ data-provider=dataProviders/SYNTHETIC_EDP
 model-line=modelProviders/MP/modelSuites/MS/modelLines/ML
 staging-prefix=gs://FIXTURE_STAGING_BUCKET/scrub-requests
 archive-prefix=gs://FIXTURE_BUCKET/retained-archives
+private-staging-prefix=gs://FIXTURE_BUCKET/private-stage
 raw-impressions-first=gs://FIXTURE_BUCKET/raw/date-one/file.parquet
 raw-impressions-second=gs://FIXTURE_BUCKET/raw/date-two/file.parquet
 raw-registration-first=dataProviders/SYNTHETIC_EDP/rawImpressionUploads/UPLOAD_ONE/files/FILE_ONE
@@ -89,7 +90,8 @@ cert-collection-file=/path/to/roots.pem
 Pass the environment variable through Bazel's `--test_env` and run the
 `//src/test/kotlin/org/wfanet/measurement/edpaggregator/impressionscrub:ImpressionScrubCloudTest` target explicitly.
 The test submits through the CLI, waits for each WorkItem, and checks the
-published data, catalog registrations, and GCS archive generations. Labeled
+published data, catalog registrations, GCS archive generations, and the absence
+of recoverable temporary replacements after each request. Labeled
 files and the unregistered controls must remain unchanged.
 
 ### Running the synthetic dev lane

@@ -325,6 +325,37 @@ class GcsImpressionScrubVersionsTest {
     }
   }
 
+  @Test
+  fun `staging cleanup deletes exact generations and rejects recoverable staging copies`() {
+    val stagedPrefix = "edp/private-stage/"
+    val prefixOption = Storage.BlobListOption.prefix(stagedPrefix)
+    val live = blob(5L, stagedPrefix + "raw.parquet")
+    val previous = blob(2L, stagedPrefix + "raw.parquet")
+    val held = blob(3L, stagedPrefix + "rank", held = true)
+    val all = page(live, previous, held)
+    val retained = page(held)
+    val softened = page(previous)
+    val empty = page()
+    whenever(storage.list(activeId.bucket, prefixOption, Storage.BlobListOption.versions(true)))
+      .thenReturn(all, retained, empty)
+    whenever(storage.list(activeId.bucket, prefixOption, Storage.BlobListOption.softDeleted(true)))
+      .thenReturn(empty, softened, empty)
+    val staging = "gs://bucket/edp/private-stage"
+    repeat(2) {
+      val error =
+        assertThrows(IllegalStateException::class.java) {
+          runBlocking { versions.purgeStagedReplacements(staging) }
+        }
+      assertThat(error)
+        .hasMessageThat()
+        .contains("staged impression replacements remain recoverable")
+    }
+    runBlocking { versions.purgeStagedReplacements(staging) }
+    verify(storage).delete(live.blobId, Storage.BlobSourceOption.generationMatch(5L))
+    verify(storage).delete(previous.blobId, Storage.BlobSourceOption.generationMatch(2L))
+    verify(storage, never()).delete(held.blobId, Storage.BlobSourceOption.generationMatch(3L))
+  }
+
   private fun reader(contents: ByteArray): ReadChannel {
     val channel: ReadChannel = mock()
     var exhausted = false

@@ -284,6 +284,9 @@ class InProcessImpressionScrubTest {
           WorkItemAttemptsCoroutineStub(api.channel),
           catalog,
           files,
+          checkSubmission = { name, request, _ ->
+            assertThat(name).isEqualTo("workItems/" + request.idFile.uri.substringAfterLast('/'))
+          },
         )
       val publisher = launch { services.workItemPublicationRunner.run() }
       val worker = launch { app.run() }

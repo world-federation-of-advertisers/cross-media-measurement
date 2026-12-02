@@ -36,6 +36,7 @@ import org.wfanet.measurement.common.crypto.SigningCerts
 import org.wfanet.measurement.common.grpc.TlsFlags
 import org.wfanet.measurement.common.grpc.buildMutualTlsChannel
 import org.wfanet.measurement.common.toProtoTime
+import org.wfanet.measurement.edpaggregator.impressionscrub.GcsImpressionScrubSubmissionGate
 import org.wfanet.measurement.edpaggregator.impressionscrub.ImpressionScrubWorkItems
 import org.wfanet.measurement.edpaggregator.impressionscrub.ScrubObjectVersion
 import org.wfanet.measurement.edpaggregator.impressionscrub.StagedImpressionScrubIdFile
@@ -178,7 +179,13 @@ internal constructor(
             checkNotNull(staged.createTimeOffsetDateTime).toInstant().toProtoTime(),
             archiveAction,
           )
-        val result = ensureImpressionScrubWorkItem(WorkItemsCoroutineStub(channel), request)
+        val workItems = WorkItemsCoroutineStub(channel)
+        val result =
+          submitImpressionScrubWorkItem(
+            workItems,
+            GcsImpressionScrubSubmissionGate(storage, prefix.bucket, prefix.key),
+            request,
+          )
         commandSpec.commandLine().out.println(result.name + " " + result.state.name)
       }
     } finally {
@@ -201,6 +208,39 @@ private fun buildSubmissionChannel(
     )
   return buildMutualTlsChannel(apiTarget, signingCerts, certHost)
 }
+
+internal suspend fun submitImpressionScrubWorkItem(
+  workItems: WorkItemsCoroutineStub,
+  gate: GcsImpressionScrubSubmissionGate,
+  request: CreateWorkItemRequest,
+): WorkItem {
+  val existing = getImpressionScrubWorkItem(workItems, "workItems/" + request.workItemId)
+  if (existing != null) {
+    require(existing.matches(request)) {
+      "This request ID is already associated with different options or input"
+    }
+    // A retry of an already completed request must work even if another request now owns the gate.
+    if (existing.state in setOf(WorkItem.State.SUCCEEDED, WorkItem.State.FAILED)) return existing
+  }
+  gate.reserve(request) { getImpressionScrubWorkItem(workItems, it) }
+  return ensureImpressionScrubWorkItem(workItems, request)
+}
+
+private suspend fun getImpressionScrubWorkItem(
+  workItems: WorkItemsCoroutineStub,
+  name: String,
+): WorkItem? =
+  try {
+    workItems.getWorkItem(getWorkItemRequest { this.name = name })
+  } catch (e: StatusException) {
+    if (e.status.code != Status.Code.NOT_FOUND) throw e
+    null
+  }
+
+private fun WorkItem.matches(request: CreateWorkItemRequest): Boolean =
+  queue == request.workItem.queue &&
+    workItemParams == request.workItem.workItemParams &&
+    serializationKey == request.workItem.serializationKey
 
 internal suspend fun ensureImpressionScrubWorkItem(
   workItems: WorkItemsCoroutineStub,
@@ -225,9 +265,7 @@ internal suspend fun ensureImpressionScrubWorkItem(
       }
     if (
       existing.state !in setOf(WorkItem.State.SUCCEEDED, WorkItem.State.FAILED) ||
-        existing.queue != submission.workItem.queue ||
-        existing.workItemParams != submission.workItem.workItemParams ||
-        existing.serializationKey != submission.workItem.serializationKey
+        !existing.matches(submission)
     ) {
       throw e
     }
