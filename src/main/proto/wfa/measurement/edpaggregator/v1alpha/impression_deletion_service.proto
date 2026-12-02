@@ -1,0 +1,182 @@
+// Copyright 2026 The Cross-Media Measurement Authors
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+syntax = "proto3";
+
+package wfa.measurement.edpaggregator.v1alpha;
+
+import "google/api/client.proto";
+import "google/api/field_behavior.proto";
+import "google/api/resource.proto";
+import "google/protobuf/timestamp.proto";
+import "wfa/measurement/edpaggregator/v1alpha/impression_scrub_params.proto";
+
+option java_package = "org.wfanet.measurement.edpaggregator.v1alpha";
+option java_multiple_files = true;
+option java_outer_classname = "ImpressionDeletionServiceProto";
+
+// Manages a complete impression deletion, independent of individual WorkItems.
+service ImpressionDeletionService {
+  // Admits a deletion. Replaying the same ID and inputs returns that deletion.
+  // A different deletion can be admitted only after the current one succeeds
+  // or is rejected before any publication or cleanup begins.
+  rpc CreateImpressionDeletion(CreateImpressionDeletionRequest)
+      returns (ImpressionDeletion) {
+    option (google.api.method_signature) =
+        "parent,impression_deletion,impression_deletion_id";
+  }
+
+  // Gets the state of a deletion, including one that has completed.
+  rpc GetImpressionDeletion(GetImpressionDeletionRequest)
+      returns (ImpressionDeletion) {
+    option (google.api.method_signature) = "name";
+  }
+
+  // Changes the deletion phase. Called by the deletion coordinator.
+  // Requires the current etag. Replaying the same transition request is safe
+  // until another transition changes the deletion.
+  rpc AdvanceImpressionDeletion(AdvanceImpressionDeletionRequest)
+      returns (ImpressionDeletion) {
+    option (google.api.method_signature) = "name,state,etag";
+  }
+}
+
+// An admitted deletion, including all of its batches and cleanup.
+message ImpressionDeletion {
+  option (google.api.resource) = {
+    type: "edpaggregator.halo-cmm.org/ImpressionDeletion"
+    pattern: "dataProviders/{data_provider}/impressionDeletions/{impression_deletion}"
+    singular: "impressionDeletion"
+    plural: "impressionDeletions"
+  };
+
+  // Resource name. The DataProvider determines which scope can be modified.
+  string name = 1 [(google.api.field_behavior) = IDENTIFIER];
+
+  // The Parquet identity column to clear.
+  string reference_bucket_column = 2 [
+    (google.api.field_behavior) = REQUIRED,
+    (google.api.field_behavior) = IMMUTABLE
+  ];
+
+  // The exact staged input. The worker validates the location before reading.
+  message InputFile {
+    // Google Cloud Storage URI of the request CSV or its ciphertext.
+    string uri = 1 [(google.api.field_behavior) = REQUIRED];
+
+    // The positive Google Cloud Storage generation.
+    int64 generation = 2 [(google.api.field_behavior) = REQUIRED];
+
+    // How to interpret the staged bytes.
+    ImpressionScrubParams.InputFormat format = 3
+        [(google.api.field_behavior) = REQUIRED];
+  }
+
+  // Staged input for this deletion.
+  InputFile input_file = 3 [
+    (google.api.field_behavior) = REQUIRED,
+    (google.api.field_behavior) = IMMUTABLE
+  ];
+
+  // How the request treats older Cloud Storage generations.
+  ImpressionScrubRequestParams.ArchivedFilesAction archived_files_action = 4 [
+    (google.api.field_behavior) = REQUIRED,
+    (google.api.field_behavior) = IMMUTABLE
+  ];
+
+  // Whether the request also removes associated rank map entries.
+  bool purge_rank_maps = 5 [
+    (google.api.field_behavior) = OPTIONAL,
+    (google.api.field_behavior) = IMMUTABLE
+  ];
+
+  // Current phase of the entire deletion.
+  enum State {
+    // Unspecified state.
+    STATE_UNSPECIFIED = 0;
+
+    // The submission holds the DataProvider's slot while it validates and
+    // stages work.
+    PREPARING = 1;
+
+    // File changes may have begun. The same deletion must complete through
+    // cleanup.
+    APPLYING = 2;
+
+    // Publication and cleanup are complete.
+    SUCCEEDED = 3;
+
+    // The request failed validation before any file changes began.
+    REJECTED = 4;
+  }
+
+  // Current phase.
+  State state = 6 [(google.api.field_behavior) = OUTPUT_ONLY];
+
+  // Time at which the request was admitted.
+  google.protobuf.Timestamp create_time = 7
+      [(google.api.field_behavior) = OUTPUT_ONLY];
+
+  // Time of the latest phase change.
+  google.protobuf.Timestamp update_time = 8
+      [(google.api.field_behavior) = OUTPUT_ONLY];
+
+  // Concurrency token to use when advancing the state.
+  string etag = 9 [(google.api.field_behavior) = OUTPUT_ONLY];
+}
+
+// Admits a deletion for one DataProvider.
+message CreateImpressionDeletionRequest {
+  // The owning DataProvider resource.
+  string parent = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (google.api.resource_reference).child_type =
+        "edpaggregator.halo-cmm.org/ImpressionDeletion"
+  ];
+
+  // The deletion request to admit.
+  ImpressionDeletion impression_deletion = 2
+      [(google.api.field_behavior) = REQUIRED];
+
+  // Resource ID chosen by the submitter. Use the same ID when retrying
+  // creation.
+  string impression_deletion_id = 3 [(google.api.field_behavior) = REQUIRED];
+}
+
+// Gets a deletion by its resource name.
+message GetImpressionDeletionRequest {
+  // The deletion resource name.
+  string name = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (google.api.resource_reference).type =
+        "edpaggregator.halo-cmm.org/ImpressionDeletion"
+  ];
+}
+
+// Moves a deletion into its next phase.
+message AdvanceImpressionDeletionRequest {
+  // The deletion resource name.
+  string name = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (google.api.resource_reference).type =
+        "edpaggregator.halo-cmm.org/ImpressionDeletion"
+  ];
+
+  // The new phase. PREPARING may advance to APPLYING or REJECTED; APPLYING
+  // may advance to SUCCEEDED after all cleanup finishes.
+  ImpressionDeletion.State state = 2 [(google.api.field_behavior) = REQUIRED];
+
+  // The current etag of the deletion.
+  string etag = 3 [(google.api.field_behavior) = REQUIRED];
+}

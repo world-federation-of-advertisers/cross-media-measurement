@@ -38,8 +38,10 @@ import org.wfanet.measurement.common.parseTextProto
 import org.wfanet.measurement.config.RateLimitConfig
 import org.wfanet.measurement.config.RateLimitConfigKt
 import org.wfanet.measurement.config.rateLimitConfig
+import org.wfanet.measurement.edpaggregator.service.v1alpha.ImpressionDeletionService
 import org.wfanet.measurement.edpaggregator.service.v1alpha.ImpressionScrubPublicationService
 import org.wfanet.measurement.edpaggregator.service.v1alpha.Services
+import org.wfanet.measurement.internal.edpaggregator.ImpressionDeletionServiceGrpcKt.ImpressionDeletionServiceCoroutineStub
 import org.wfanet.measurement.internal.edpaggregator.ImpressionScrubPublicationServiceGrpcKt.ImpressionScrubPublicationServiceCoroutineStub
 import picocli.CommandLine
 
@@ -102,6 +104,12 @@ class SystemApiServer : Runnable {
   )
   private var impressionScrubPublicationClientCertFile: File? = null
 
+  @CommandLine.Option(
+    names = ["--enable-impression-deletion-api"],
+    description = ["Enables the API for coordinated impression deletions."],
+  )
+  private var enableImpressionDeletionApi: Boolean = false
+
   private val rateLimitConfig: RateLimitConfig by lazy {
     val configFile = rateLimitConfigFile
     if (configFile == null) {
@@ -147,6 +155,21 @@ class SystemApiServer : Runnable {
           )
         )
       }
+
+      if (enableImpressionDeletionApi) {
+        val certFile = requireNotNull(impressionScrubPublicationClientCertFile)
+        val service =
+          ImpressionDeletionService(
+            ImpressionDeletionServiceCoroutineStub(internalApiChannel),
+            serviceDispatcher,
+          )
+        add(
+          ServerInterceptors.intercept(
+            service.withInterceptor(rateLimitingInterceptor),
+            ScrubPublicationPeerInterceptor(readCertificate(certFile)),
+          )
+        )
+      }
     }
 
     val server: CommonServer = CommonServer.fromFlags(serverFlags, SERVER_NAME, services)
@@ -165,16 +188,18 @@ class SystemApiServer : Runnable {
      * Override per-environment with `--rate-limit-config-file`.
      */
     private val DEFAULT_RATE_LIMIT_CONFIG = rateLimitConfig {
-      rateLimit = RateLimitConfigKt.rateLimit {
-        // maximumRequestCount < 0 short-circuits to unlimited before any token bucket is built.
-        defaultRateLimit = RateLimitConfigKt.methodRateLimit { maximumRequestCount = -1 }
-        val boundedRateLimit = RateLimitConfigKt.methodRateLimit {
-          maximumRequestCount = 200
-          averageRequestRate = 100.0
+      rateLimit =
+        RateLimitConfigKt.rateLimit {
+          // maximumRequestCount < 0 short-circuits to unlimited before any token bucket is built.
+          defaultRateLimit = RateLimitConfigKt.methodRateLimit { maximumRequestCount = -1 }
+          val boundedRateLimit =
+            RateLimitConfigKt.methodRateLimit {
+              maximumRequestCount = 200
+              averageRequestRate = 100.0
+            }
+          perMethodRateLimit[LIST_IMPRESSION_METADATA_METHOD] = boundedRateLimit
+          perMethodRateLimit[LIST_REQUISITION_METADATA_METHOD] = boundedRateLimit
         }
-        perMethodRateLimit[LIST_IMPRESSION_METADATA_METHOD] = boundedRateLimit
-        perMethodRateLimit[LIST_REQUISITION_METADATA_METHOD] = boundedRateLimit
-      }
     }
 
     @JvmStatic fun main(args: Array<String>) = commandLineMain(SystemApiServer(), args)
