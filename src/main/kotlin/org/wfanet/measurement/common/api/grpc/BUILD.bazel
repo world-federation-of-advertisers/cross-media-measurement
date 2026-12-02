@@ -20,12 +20,15 @@ kt_jvm_library(
     srcs = [
         "AdaptiveRequestSize.kt",
         "BatchResources.kt",
+        "BatchSizeErrors.kt",
         "ListResources.kt",
     ],
     deps = [
         "@wfa_common_jvm//imports/java/com/google/protobuf",
+        "@wfa_common_jvm//imports/java/com/google/rpc",
         "@wfa_common_jvm//imports/java/io/grpc:api",
         "@wfa_common_jvm//imports/kotlin/kotlinx/coroutines:core",
+        "@wfa_common_jvm//src/main/kotlin/org/wfanet/measurement/common/grpc",
         "@wfa_rules_kotlin_jvm//imports/io/gprc/kotlin:stub",
     ],
 )
