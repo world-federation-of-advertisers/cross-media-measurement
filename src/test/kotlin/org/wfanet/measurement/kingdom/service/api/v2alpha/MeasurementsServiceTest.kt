@@ -3192,7 +3192,7 @@ class MeasurementsServiceTest {
   }
 
   @Test
-  fun `batchCreateMeasurements translates internal size failure for exact client replay`() {
+  fun `batchCreateMeasurements translates internal size failure into public batch size error`() {
     val internalDescription = "Decompressed gRPC message exceeds maximum size 4194304: 6000000"
     internalMeasurementsMock.stub {
       onBlocking { batchCreateMeasurements(any()) }
