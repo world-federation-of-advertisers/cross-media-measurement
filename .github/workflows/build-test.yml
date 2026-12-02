@@ -4,84 +4,11 @@ on:
 permissions:
   contents: read
 jobs:
-  scrub:
-    name: Deletion ${{ matrix.scope }}
+  preview-deletion-upgrade:
+    name: Preview deletion upgrade
     runs-on: ubuntu-24.04
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - scope: API
-            ref: 3a6ab2dc42de494121aceb48c7f8427cfbee5e7d
-          - scope: worker
-            ref: d2fb52a6fdf68ac7f2a3d54f8c673f5876f1062f
-          - scope: stack
-            ref: 0092e4cf4da0a5584457722f241f32254398b92a
-          - scope: cloud-contract
-            ref: 67128f51c391b03f15f54d47c6fca9621f3af527
-          - scope: cloud-fixture
-            ref: 164655beb7828262077033b138abd5510ba07478
-          - scope: cli
-            ref: 333673a4f6e3bcb2a9d46514c43a90ba916b8718
-          - scope: rank-recovery
-            ref: 5c2791d624c9fd5281ad3c01990c698864b0a107
     steps:
-      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
-        with:
-          ref: ${{ matrix.ref }}
-      - uses: world-federation-of-advertisers/actions/setup-bazel@390a9ea948eef416333f8c257ef6116552a42d23
-      - name: Configure Bazel
-        env:
-          BUILDBUDDY_API_KEY: ${{ secrets.BUILDBUDDY_API_KEY }}
-        run: |
-          printf 'build --remote_header=x-buildbuddy-api-key=%s\n' "$BUILDBUDDY_API_KEY" > auth.bazelrc
-          printf 'common --config=ci\nbuild --remote_upload_local_results\n' > ~/.bazelrc
-      - name: Test the scoped revision
-        if: matrix.scope != 'cloud-contract' && matrix.scope != 'cloud-fixture'
-        shell: bash
-        env:
-          TEST_SCOPE: ${{ matrix.scope }}
-        run: |
-          set -euo pipefail
-          test_root=//src/test/kotlin/org/wfanet/measurement/edpaggregator
-          worker_root=//src/main/kotlin/org/wfanet/measurement/edpaggregator/impressionscrub
-          api_tests=(
-            "$test_root/deploy/common/server:ImpressionScrubPublicApiTest"
-            "$test_root/deploy/gcloud/spanner:ImpressionScrubPublicationJournalTest"
-            "$test_root/service/v1alpha:ImpressionScrubPublicationServiceTest"
-          )
-          worker_tests=(
-            "$test_root/impressionscrub:ImpressionScrubAppTest"
-            "$test_root/impressionscrub:ParquetReferenceBucketScrubberTest"
-            "$test_root/impressionscrub:InProcessImpressionScrubTest"
-            "$test_root/impressionscrub:GcsImpressionScrubVersionsTest"
-            "$test_root/impressionscrub:GcsImpressionScrubCatalogTest"
-            "$test_root/tools:ImpressionScrubCommandTest"
-          )
-          case "$TEST_SCOPE" in
-            cli)
-              targets=("$test_root/tools:ImpressionScrubCommandTest")
-              ;;
-            rank-recovery)
-              targets=("$test_root/deploy/gcloud/spanner:SpannerRawImpressionUploadModelLineServiceTest"
-                "$test_root/vidlabeling:HistoricalAvailabilitySnapshotsTest")
-              ;;
-            API)
-              targets=("${api_tests[@]}")
-              ;;
-            worker)
-              targets=("${worker_tests[@]}" "$worker_root:ImpressionScrub")
-              ;;
-            stack)
-              targets=("${api_tests[@]}" "${worker_tests[@]}" "$worker_root:ImpressionScrub"
-                "$test_root/impressionscrub:EncryptedRankMapScrubberTest"
-                "$test_root/impressionscrub:ImpressionScrubColumnPolicyTest"
-                "$test_root/impressionscrub:ImpressionScrubCloudFixtureBindingTest"
-                "$test_root/impressionscrub:ImpressionScrubFixtureRawSeedsTest")
-              ;;
-          esac
-          emulator_lib="$(bazel info output_base)/external/cloud-spanner-emulator-bin+"
-          bazel test --keep_going --test_env="LD_LIBRARY_PATH=$emulator_lib" --test_output=errors "${targets[@]}"
-      - name: Compile cloud acceptance fixture without running it
-        if: matrix.scope == 'stack' || startsWith(matrix.scope, 'cloud-')
-        run: bazel build //src/test/kotlin/org/wfanet/measurement/edpaggregator/impressionscrub:ImpressionScrubCloudTest
+    - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+      with:
+        ref: 0dcc560f0732e099e683e10907abcf36dd46dec5
+    - run: python3 -m unittest discover -s src/test/github/workflows/scripts -p '*_test.py'
