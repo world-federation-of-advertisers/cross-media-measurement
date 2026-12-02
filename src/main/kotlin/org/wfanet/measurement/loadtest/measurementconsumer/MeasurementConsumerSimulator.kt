@@ -768,10 +768,11 @@ abstract class MeasurementConsumerSimulator(
    * grouped by [groupingPaths], and checks the results against the figures computed from the
    * events.
    *
-   * Each ungrouped query's reach and impressions are checked against the exact figures, and without
-   * noise its frequency bins too. Without noise, the grouped query's cells must partition the
-   * union's figures and include an unreached group. Under noise, some grouped cell must be
-   * suppressed with zero figures, and some must not.
+   * Each ungrouped query is a total query, so its impressions must be the DataProviders' exact
+   * totals with no variance. Its reach is checked against the exact reach, and without noise its
+   * frequency bins too. Without noise, the grouped query's cells must partition the union's figures
+   * and include an unreached group. Under noise, some grouped cell must be suppressed with zero
+   * figures, and some must not, each released one with noised impressions.
    *
    * The DataProviders of the vectors must fulfill without noise and report exact impression totals.
    *
@@ -779,8 +780,6 @@ abstract class MeasurementConsumerSimulator(
    *   least one group that no vector reaches
    * @param noiseMechanism the mechanism every query's figures must report
    * @param reachTolerance the most a reach may differ from the exact reach
-   * @param impressionStandardDeviations the most standard deviations, by the cell's reported
-   *   impression variance, impressions may differ from the exact impressions
    */
   suspend fun testMultimeasurement(
     runId: String,
@@ -789,7 +788,6 @@ abstract class MeasurementConsumerSimulator(
     maxFrequency: Int = DEFAULT_MULTIMEASUREMENT_MAX_FREQUENCY,
     noiseMechanism: ProtocolConfig.NoiseMechanism = ProtocolConfig.NoiseMechanism.NONE,
     reachTolerance: Long = 0L,
-    impressionStandardDeviations: Double = 0.0,
   ) {
     val measurementConsumer: MeasurementConsumer =
       getMeasurementConsumer(measurementConsumerData.name)
@@ -900,7 +898,8 @@ abstract class MeasurementConsumerSimulator(
     fun assertQueryResult(queryId: String, requisitions: List<RequisitionInfo>): Long {
       val queryResult = queryResultsById.getValue(queryId)
       assertThat(queryResult.reachNoiseMechanism).isEqualTo(noiseMechanism)
-      assertThat(queryResult.impressionNoiseMechanism).isEqualTo(noiseMechanism)
+      // The DataProviders' exact totals replace the Mill's impressions.
+      assertThat(queryResult.impressionNoiseMechanism).isEqualTo(ProtocolConfig.NoiseMechanism.NONE)
       val cell = queryResult.cellsList.single()
       assertWithMessage("Query $queryId suppressed").that(cell.suppressed).isFalse()
       val vids: List<Long> = filteredVids(requisitions)
@@ -908,11 +907,12 @@ abstract class MeasurementConsumerSimulator(
       assertWithMessage("Reach of query $queryId, expected $expectedReach")
         .that(abs(cell.reach - expectedReach))
         .isAtMost(reachTolerance)
-      // The Mill reconciles impressions to the DataProviders' exact totals, which are uncapped.
+      // The DataProviders' exact totals are uncapped.
       val expectedImpressions: Long = MeasurementResults.computeImpression(vids, Int.MAX_VALUE)
-      assertWithMessage("Impressions of query $queryId, expected $expectedImpressions")
-        .that(abs(cell.impressions - expectedImpressions).toDouble())
-        .isAtMost(impressionStandardDeviations * sqrt(cell.impressionVariance))
+      assertWithMessage("Impressions of query $queryId")
+        .that(cell.impressions)
+        .isEqualTo(expectedImpressions)
+      assertThat(cell.impressionVariance).isEqualTo(0.0)
       if (exact) {
         val expectedBins = LongArray(maxFrequency)
         for (frequency in vids.groupingBy { it }.eachCount().values) {
@@ -935,7 +935,9 @@ abstract class MeasurementConsumerSimulator(
     // one.
     assertThat(expectedUnionReach).isGreaterThan(expectedVectorReaches.max())
 
-    val groupedCells = queryResultsById.getValue(GROUPED_UNION_QUERY_ID).cellsList
+    val groupedResult = queryResultsById.getValue(GROUPED_UNION_QUERY_ID)
+    assertThat(groupedResult.impressionNoiseMechanism).isEqualTo(noiseMechanism)
+    val groupedCells = groupedResult.cellsList
     assertThat(groupedCells.size).isGreaterThan(1)
     if (exact) {
       val unionCell = queryResultsById.getValue(unionQueryId).cellsList.single()
@@ -958,6 +960,9 @@ abstract class MeasurementConsumerSimulator(
         assertThat(cell.reach).isEqualTo(0L)
         assertThat(cell.impressions).isEqualTo(0L)
         assertThat(cell.frequencyBinsList.all { it == 0L }).isTrue()
+      }
+      for (cell in released) {
+        assertThat(cell.impressionVariance).isGreaterThan(0.0)
       }
     }
     logger.info("Multimeasurement results match the expected figures. Correctness Test passes.")

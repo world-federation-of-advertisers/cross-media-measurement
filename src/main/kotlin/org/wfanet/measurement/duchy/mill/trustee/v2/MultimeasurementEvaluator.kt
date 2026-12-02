@@ -17,10 +17,14 @@
 package org.wfanet.measurement.duchy.mill.trustee.v2
 
 import org.wfanet.measurement.api.v2alpha.Measurement.Result.MultimeasurementResult
+import org.wfanet.measurement.api.v2alpha.Measurement.Result.MultimeasurementResult.QueryResult
 import org.wfanet.measurement.api.v2alpha.MeasurementKt.ResultKt.MultimeasurementResultKt
 import org.wfanet.measurement.api.v2alpha.MeasurementKt.ResultKt.multimeasurementResult
+import org.wfanet.measurement.api.v2alpha.ProtocolConfig
 import org.wfanet.measurement.api.v2alpha.TrusTeeV2Methodology
+import org.wfanet.measurement.api.v2alpha.copy
 import org.wfanet.measurement.internal.duchy.Query
+import org.wfanet.measurement.internal.duchy.VidFilter
 
 /**
  * Evaluates every [Query] of a TrusTEE v2 multimeasurement over its base vectors and returns the
@@ -30,12 +34,16 @@ import org.wfanet.measurement.internal.duchy.Query
  * of [SliceSuppression]; the cells that lost some slices are rebuilt in a corrective pass. Every
  * cell that is not suppressed is noised and thresholded by [CellReleaser].
  *
+ * A total query, one with no grouping and no VID filter, whose summands all carry a reported
+ * impression count releases the sum of those counts as its impressions, with the sum of their
+ * variances. The cell is released or suppressed on its own noised figures first, so a reported
+ * count never decides whether the cell is shown. Every other cell's impressions come from the
+ * vectors.
+ *
  * @param queries the queries of the multimeasurement
  * @param dataProviders the `DataProvider` that fulfilled each base vector, indexed by vector index
- * @param reportedImpressions the impressions the `DataProvider` reported with each base vector,
- *   indexed by vector index, or `null` where it reported none. A query's cell impressions are
- *   scaled to add up to its summands' reported impressions; a summand that reported none counts its
- *   own noised vector total instead, and a query none of whose summands reported any is unscaled.
+ * @param reportedImpressions the impression count the `DataProvider` reported with each base
+ *   vector, indexed by vector index, or `null` where it reported none
  * @param subpopulations the subpopulation of each vector position and its attribute values
  * @param vidSamplingIntervalWidth the width of the VID sampling interval the vectors cover
  * @param privacyParams the noise mechanism and thresholds of the Mill
@@ -44,7 +52,7 @@ import org.wfanet.measurement.internal.duchy.Query
 class MultimeasurementEvaluator(
   private val queries: List<Query>,
   private val dataProviders: List<String>,
-  private val reportedImpressions: List<Long?>,
+  private val reportedImpressions: List<ReportedImpressions?>,
   private val subpopulations: SubpopulationIndex,
   vidSamplingIntervalWidth: Double,
   private val privacyParams: CellPrivacyParams,
@@ -103,7 +111,6 @@ class MultimeasurementEvaluator(
     val firstPass = QueryEvaluator(queries, dataProviders, subpopulations)
     addAll(firstPass, vectors)
     val firstPassCells: List<QueryEvaluator.Cell> = firstPass.cells()
-    val reconcilers: Map<String, ImpressionReconciler> = reconcilers(firstPass)
 
     val verdicts: Map<QueryEvaluator.CellKey, SliceSuppression.Verdict> =
       firstPassCells.associate { it.key to sliceSuppression.verdict(it) }
@@ -125,46 +132,68 @@ class MultimeasurementEvaluator(
     val cellsByQuery: Map<String, List<QueryEvaluator.Cell>> = firstPassCells.groupBy { it.queryId }
     return multimeasurementResult {
       for (query in queries) {
+        val released: List<QueryResult.Cell> =
+          cellsByQuery[query.id].orEmpty().map { cell ->
+            when (verdicts.getValue(cell.key)) {
+              SliceSuppression.Verdict.Release -> releaser.release(cell)
+              SliceSuppression.Verdict.Suppress -> releaser.suppressed(cell)
+              is SliceSuppression.Verdict.Correct ->
+                releaser.release(correctedCells.getValue(cell.key))
+            }
+          }
+        // Only a released cell takes the reported impressions.
+        val reportedTotal: ReportedImpressions? =
+          reportedTotal(query)?.takeIf { released.any { !it.suppressed } }
         queryResults +=
           MultimeasurementResultKt.queryResult {
             queryId = query.id
             groupingPaths += query.groupingPathsList
             maxFrequency = query.maxFrequency
-            val reconciler: ImpressionReconciler = reconcilers.getValue(query.id)
-            for (cell in cellsByQuery[query.id].orEmpty()) {
-              cells +=
-                when (verdicts.getValue(cell.key)) {
-                  SliceSuppression.Verdict.Release -> releaser.release(cell, reconciler)
-                  SliceSuppression.Verdict.Suppress -> releaser.suppressed(cell)
-                  is SliceSuppression.Verdict.Correct ->
-                    releaser.release(correctedCells.getValue(cell.key), reconciler)
-                }
-            }
+            cells +=
+              if (reportedTotal == null) {
+                released
+              } else {
+                released.map { cell -> withImpressions(cell, reportedTotal) }
+              }
             reachNoiseMechanism = noise.publicNoiseMechanism
             frequencyNoiseMechanism = noise.publicNoiseMechanism
-            impressionNoiseMechanism = noise.publicNoiseMechanism
+            impressionNoiseMechanism = reportedTotal?.noiseMechanism ?: noise.publicNoiseMechanism
             trusTeeV2 = TrusTeeV2Methodology.getDefaultInstance()
           }
       }
     }
   }
 
-  /** Returns the [ImpressionReconciler] of each query by id, from [firstPass]'s totals. */
-  private fun reconcilers(firstPass: QueryEvaluator): Map<String, ImpressionReconciler> {
-    val vectorTotals: LongArray = firstPass.vectorTotals()
-    val populationHistograms: Map<String, LongArray> = firstPass.populationHistograms()
-    return queries.associate { query ->
-      val summands: List<Int> = query.summands.baseVectorsList
-      val reportedTotal: Long? =
-        if (summands.all { reportedImpressions[it] == null }) {
-          null
-        } else {
-          summands.sumOf { reportedImpressions[it] ?: noise.vectorTotal(it, vectorTotals[it]) }
-        }
-      query.id to
-        ImpressionReconciler.of(noise, reportedTotal, populationHistograms.getValue(query.id))
+  /**
+   * Returns the sum of the reported impression counts of [query]'s summands if [query] is a total
+   * query and every summand carries a count, or `null` otherwise.
+   */
+  private fun reportedTotal(query: Query): ReportedImpressions? {
+    if (query.groupingPathsCount > 0 || query.vidFilter != VidFilter.getDefaultInstance()) {
+      return null
     }
+    val counts: List<ReportedImpressions> =
+      query.summands.baseVectorsList.map { reportedImpressions[it] ?: return null }
+    return ReportedImpressions(
+      value = counts.sumOf { it.value },
+      variance = counts.sumOf { it.variance },
+      noised = counts.any { it.noised },
+    )
   }
+
+  /** Returns [cell] with [reported] as its impressions, unless [cell] is suppressed. */
+  private fun withImpressions(
+    cell: QueryResult.Cell,
+    reported: ReportedImpressions,
+  ): QueryResult.Cell =
+    if (cell.suppressed) {
+      cell
+    } else {
+      cell.copy {
+        impressions = reported.value
+        impressionVariance = reported.variance
+      }
+    }
 
   private fun addAll(evaluator: QueryEvaluator, vectors: VectorSource) {
     for (chunk in vectors.chunks()) {
@@ -184,6 +213,29 @@ class MultimeasurementEvaluator(
         vectors.map { vector -> IntArray(length) { vector[start + it].toInt() and 0xFF } },
       )
     }
+
+  /**
+   * An impression count a `DataProvider` reported with a base vector.
+   *
+   * @property value the count, at least zero
+   * @property variance the variance of [value], zero for an exact count
+   * @property noised whether [value] was noised
+   */
+  data class ReportedImpressions(val value: Long, val variance: Double, val noised: Boolean) {
+    init {
+      require(value >= 0L) { "Reported impressions must be non-negative, got $value" }
+      require(variance >= 0.0) { "Reported impression variance must be non-negative" }
+    }
+
+    /** The mechanism [value] was noised with, as the public API reports it. */
+    val noiseMechanism: ProtocolConfig.NoiseMechanism
+      get() =
+        if (noised) {
+          ProtocolConfig.NoiseMechanism.DETERMINISTIC_TRUNCATED_LAPLACE
+        } else {
+          ProtocolConfig.NoiseMechanism.NONE
+        }
+  }
 
   companion object {
     /** Number of positions converted and evaluated at a time. */
