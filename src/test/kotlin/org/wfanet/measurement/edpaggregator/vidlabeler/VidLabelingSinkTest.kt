@@ -789,19 +789,22 @@ class VidLabelingSinkTest {
             for ((genderIndex, gender) in genders.withIndex()) {
               for ((ageIndex, ageGroup) in ageGroups.withIndex()) {
                 val poolStart = 10_000L + (3 * genderIndex + ageIndex) * 100L
-                subpopulations += PopulationSpecKt.subPopulation {
-                  attributes += Any.pack(
-                    person {
-                      this.gender = gender
-                      this.ageGroup = ageGroup
-                      socialGradeGroup = Person.SocialGradeGroup.C2_D_E
-                    }
-                  )
-                  vidRanges += PopulationSpecKt.vidRange {
-                    startVid = poolStart
-                    endVidInclusive = poolStart + 99L
+                subpopulations +=
+                  PopulationSpecKt.subPopulation {
+                    attributes +=
+                      Any.pack(
+                        person {
+                          this.gender = gender
+                          this.ageGroup = ageGroup
+                          socialGradeGroup = Person.SocialGradeGroup.C2_D_E
+                        }
+                      )
+                    vidRanges +=
+                      PopulationSpecKt.vidRange {
+                        startVid = poolStart
+                        endVidInclusive = poolStart + 99L
+                      }
                   }
-                }
               }
             }
           },
