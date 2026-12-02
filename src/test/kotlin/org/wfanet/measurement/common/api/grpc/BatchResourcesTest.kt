@@ -18,6 +18,7 @@ package org.wfanet.measurement.common.api.grpc
 
 import com.google.common.truth.Truth.assertThat
 import com.google.protobuf.StringValue
+import com.google.rpc.ErrorInfo
 import io.grpc.CallOptions
 import io.grpc.Channel
 import io.grpc.ClientCall
@@ -35,6 +36,8 @@ import org.junit.Assert.assertThrows
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.junit.runners.JUnit4
+import org.wfanet.measurement.common.grpc.asRuntimeException
+import org.wfanet.measurement.common.grpc.errorInfo
 
 @RunWith(JUnit4::class)
 class BatchResourcesTest {
@@ -155,6 +158,102 @@ class BatchResourcesTest {
         }
         .toList()
     assertThat(result).isEmpty()
+  }
+
+  @Test
+  fun `public size errors halve batches without parsing the public description`() = runBlocking {
+    val publicFailure = BatchSizeErrors.asPublicException(Status.RESOURCE_EXHAUSTED.asException())
+    val sizes = mutableListOf<Int>()
+    val results =
+      FakeStub()
+        .batchResourcesWithAdaptiveBatchSize(listOf(1, 2, 3, 4), startingBatchSize = 4) { items ->
+          sizes += items.size
+          if (items.size > 2) {
+            throw StatusException(publicFailure.status, publicFailure.trailers)
+          }
+          items.map { StringValue.of(it.toString()) }
+        }
+        .toList()
+    assertThat(sizes).containsExactly(4, 2, 2).inOrder()
+    assertThat(results.flatten().map { it.value }).containsExactly("1", "2", "3", "4").inOrder()
+  }
+
+  @Test
+  fun `public size error for one resource terminates retries`() {
+    val publicFailure = BatchSizeErrors.asPublicException(Status.RESOURCE_EXHAUSTED.asException())
+    val failure = StatusException(publicFailure.status, publicFailure.trailers)
+    val sizes = mutableListOf<Int>()
+    val actual =
+      assertThrows(StatusException::class.java) {
+        runBlocking {
+          FakeStub()
+            .batchResourcesWithAdaptiveBatchSize<Int, StringValue, FakeStub>(
+              listOf(1, 2),
+              startingBatchSize = 2,
+            ) {
+              sizes += it.size
+              throw failure
+            }
+            .toList()
+        }
+      }
+    assertThat(sizes).containsExactly(2, 1).inOrder()
+    assertThat(actual).isSameInstanceAs(failure)
+  }
+
+  @Test
+  fun `wrong domain reason or status does not trigger size retries`() {
+    val cases =
+      listOf(
+        Triple(Status.RESOURCE_EXHAUSTED, "other.example", BatchSizeErrors.REASON),
+        Triple(Status.RESOURCE_EXHAUSTED, BatchSizeErrors.DOMAIN, "QUOTA_EXCEEDED"),
+        Triple(Status.INVALID_ARGUMENT, BatchSizeErrors.DOMAIN, BatchSizeErrors.REASON),
+      )
+    for ((status, domain, reason) in cases) {
+      val publicFailure =
+        status
+          .withDescription("gRPC message exceeds maximum size 4194304: 6000000")
+          .asRuntimeException(ErrorInfo.newBuilder().setDomain(domain).setReason(reason).build())
+      val failure = StatusException(publicFailure.status, publicFailure.trailers)
+      var calls = 0
+      val actual =
+        assertThrows(StatusException::class.java) {
+          runBlocking {
+            FakeStub()
+              .batchResourcesWithAdaptiveBatchSize<Int, StringValue, FakeStub>(
+                listOf(1, 2),
+                startingBatchSize = 2,
+              ) {
+                calls++
+                throw failure
+              }
+              .toList()
+          }
+        }
+      assertThat(actual).isSameInstanceAs(failure)
+      assertThat(calls).isEqualTo(1)
+    }
+  }
+
+  @Test
+  fun `public size error contains only the stable public reason`() {
+    val internal =
+      Status.RESOURCE_EXHAUSTED.withDescription("Internal storage secret")
+        .asRuntimeException(
+          ErrorInfo.newBuilder()
+            .setDomain("internal.example")
+            .setReason("INTERNAL_SIZE")
+            .putMetadata("private", "secret")
+            .build()
+        )
+    val result =
+      BatchSizeErrors.asPublicException(StatusException(internal.status, internal.trailers))
+    assertThat(result.status.code).isEqualTo(Status.Code.RESOURCE_EXHAUSTED)
+    assertThat(result.status.description)
+      .isEqualTo("Batch request or response is too large. Retry with fewer resources.")
+    assertThat(result.errorInfo?.domain).isEqualTo(BatchSizeErrors.DOMAIN)
+    assertThat(result.errorInfo?.reason).isEqualTo(BatchSizeErrors.REASON)
+    assertThat(result.errorInfo?.metadataMap).isEmpty()
   }
 
   @Test
