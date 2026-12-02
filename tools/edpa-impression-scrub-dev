@@ -56,12 +56,7 @@ case "${1:-}" in
     secret edpa-tee-app-tls-key "$scratch/client.key"
     secret securecomputation-root-ca "$scratch/secure-computation.pem"
     secret edpaggregator-root-ca "$scratch/edpa.pem"
-    target=$(jq -er .METADATA_STORAGE_PUBLIC_API_TARGET "$config")
-    secure_target=$(jq -er .SECURE_COMPUTATION_PUBLIC_API_TARGET "$config")
     cat > "$scratch/fixture.properties" <<EOF
-seed-dev-fixture=true
-metadata-target=$target
-secure-computation-target=$secure_target
 cert-file=$scratch/client.pem
 key-file=$scratch/client.key
 cert-collection-file=$scratch/secure-computation.pem

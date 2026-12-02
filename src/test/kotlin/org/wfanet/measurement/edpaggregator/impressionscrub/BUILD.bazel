@@ -162,10 +162,21 @@ kt_jvm_test(
 )
 
 kt_jvm_test(
+    name = "ImpressionScrubCloudFixtureBindingTest",
+    srcs = [
+        "ImpressionScrubCloudFixtureBinding.kt",
+        "ImpressionScrubCloudFixtureBindingTest.kt",
+    ],
+    test_class = "org.wfanet.measurement.edpaggregator.impressionscrub.ImpressionScrubCloudFixtureBindingTest",
+    deps = ["@wfa_common_jvm//imports/java/org/junit"],
+)
+
+kt_jvm_test(
     name = "ImpressionScrubCloudTest",
     size = "large",
     timeout = "eternal",
     srcs = [
+        "ImpressionScrubCloudFixtureBinding.kt",
         "ImpressionScrubCloudTest.kt",
         "ImpressionScrubDevFixture.kt",
     ],
