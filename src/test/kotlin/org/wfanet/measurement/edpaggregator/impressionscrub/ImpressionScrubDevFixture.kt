@@ -106,6 +106,8 @@ internal object ImpressionScrubDevFixture {
     fixture.setProperty("reference-bucket-column", "reference_bucket")
     fixture.setProperty("event-id-column", "event_id")
     fixture.setProperty("reference-bucket", selectedBucket)
+    val encryptedBucket = "encrypted-" + runId
+    fixture.setProperty("encrypted-reference-bucket", encryptedBucket)
     fixture.setProperty("vid", selectedVid.toString())
     fixture.setProperty("input-kms-key", KEK)
     fixture.setProperty("staging-prefix", uri("requests"))
@@ -135,6 +137,12 @@ internal object ImpressionScrubDevFixture {
             .newGroup()
             .append("event_id", "erase-me")
             .append("reference_bucket", selectedBucket)
+        )
+        it.write(
+          groups
+            .newGroup()
+            .append("event_id", "erase-encrypted")
+            .append("reference_bucket", encryptedBucket)
         )
         it.write(
           groups
