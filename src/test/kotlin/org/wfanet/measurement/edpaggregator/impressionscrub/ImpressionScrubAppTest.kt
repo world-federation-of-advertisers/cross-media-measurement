@@ -48,13 +48,12 @@ class ImpressionScrubAppTest {
       val fake = FakeStorage()
       fake.csv = "reference_bucket\r\n001\r\n\"a,b\"\r\n001\r\n"
       app(fake)
-        .runWork(
+        .runWorkItem(
           request(
-              "bucket",
-              InputFormat.PLAINTEXT,
-              archive = ArchivedFilesAction.PURGE_ARCHIVED_FILES,
-            )
-            .workItemParams
+            "bucket",
+            InputFormat.PLAINTEXT,
+            archive = ArchivedFilesAction.PURGE_ARCHIVED_FILES,
+          )
         )
 
       assertThat(fake.reads.single().idFile).isEqualTo(idFile)
@@ -72,14 +71,13 @@ class ImpressionScrubAppTest {
       val fake = FakeStorage()
       fake.csv = "reference_bucket\n001\n"
       app(fake)
-        .runWork(
+        .runWorkItem(
           request(
-              "bucket",
-              InputFormat.EDP_KMS,
-              purgeRanks = true,
-              archive = ArchivedFilesAction.DELETE_ARCHIVED_FILES,
-            )
-            .workItemParams
+            "bucket",
+            InputFormat.EDP_KMS,
+            purgeRanks = true,
+            archive = ArchivedFilesAction.DELETE_ARCHIVED_FILES,
+          )
         )
 
       assertThat(fake.reads.single().scope)
@@ -114,14 +112,13 @@ class ImpressionScrubAppTest {
     assertThrows(IllegalStateException::class.java) {
       runBlocking {
         app(fake)
-          .runWork(
+          .runWorkItem(
             request(
-                "bucket",
-                InputFormat.PLAINTEXT,
-                purgeRanks = true,
-                archive = ArchivedFilesAction.DELETE_ARCHIVED_FILES,
-              )
-              .workItemParams
+              "bucket",
+              InputFormat.PLAINTEXT,
+              purgeRanks = true,
+              archive = ArchivedFilesAction.DELETE_ARCHIVED_FILES,
+            )
           )
       }
     }
@@ -137,13 +134,12 @@ class ImpressionScrubAppTest {
     fake.csv = "reference_bucket\n001\n"
     fake.replacement = null
     app(fake)
-      .runWork(
+      .runWorkItem(
         request(
-            "bucket",
-            InputFormat.PLAINTEXT,
-            archive = ArchivedFilesAction.DELETE_ARCHIVED_FILES,
-          )
-          .workItemParams
+          "bucket",
+          InputFormat.PLAINTEXT,
+          archive = ArchivedFilesAction.DELETE_ARCHIVED_FILES,
+        )
       )
 
     assertThat(fake.catalogOperations).containsExactly("open", "list", "purge").inOrder()
@@ -154,7 +150,7 @@ class ImpressionScrubAppTest {
     val fake = FakeStorage()
     fake.csv = "reference_bucket\n001\n"
     assertThrows(IllegalArgumentException::class.java) {
-      runBlocking { app(fake).runWork(request("event_id", InputFormat.PLAINTEXT).workItemParams) }
+      runBlocking { app(fake).runWorkItem(request("event_id", InputFormat.PLAINTEXT)) }
     }
     assertThat(fake.catalogOperations).containsExactly("open")
     assertThat(fake.parquet).isEmpty()
@@ -165,7 +161,7 @@ class ImpressionScrubAppTest {
     val fake = FakeStorage()
     fake.csv = "vid\n42\n"
     assertThrows(IllegalArgumentException::class.java) {
-      runBlocking { app(fake).runWork(request("bucket", InputFormat.PLAINTEXT).workItemParams) }
+      runBlocking { app(fake).runWorkItem(request("bucket", InputFormat.PLAINTEXT)) }
     }
     assertThat(fake.catalogOperations).isEmpty()
   }
@@ -179,13 +175,12 @@ class ImpressionScrubAppTest {
       assertThrows(IllegalStateException::class.java) {
         runBlocking {
           app(fake)
-            .runWork(
+            .runWorkItem(
               request(
-                  "bucket",
-                  InputFormat.PLAINTEXT,
-                  archive = ArchivedFilesAction.DELETE_ARCHIVED_FILES,
-                )
-                .workItemParams
+                "bucket",
+                InputFormat.PLAINTEXT,
+                archive = ArchivedFilesAction.DELETE_ARCHIVED_FILES,
+              )
             )
         }
       }
@@ -201,13 +196,12 @@ class ImpressionScrubAppTest {
     assertThrows(IllegalStateException::class.java) {
       runBlocking {
         app(fake)
-          .runWork(
+          .runWorkItem(
             request(
-                "bucket",
-                InputFormat.PLAINTEXT,
-                archive = ArchivedFilesAction.DELETE_ARCHIVED_FILES,
-              )
-              .workItemParams
+              "bucket",
+              InputFormat.PLAINTEXT,
+              archive = ArchivedFilesAction.DELETE_ARCHIVED_FILES,
+            )
           )
       }
     }
@@ -219,14 +213,13 @@ class ImpressionScrubAppTest {
     runBlocking {
       val fake = FakeStorage().apply { csv = "reference_bucket\n001\n" }
       app(fake)
-        .runWork(
+        .runWorkItem(
           request(
-              "bucket",
-              InputFormat.PLAINTEXT,
-              purgeRanks = true,
-              archive = ArchivedFilesAction.PURGE_ARCHIVED_FILES,
-            )
-            .workItemParams
+            "bucket",
+            InputFormat.PLAINTEXT,
+            purgeRanks = true,
+            archive = ArchivedFilesAction.PURGE_ARCHIVED_FILES,
+          )
         )
       assertThat(fake.catalogOperations)
         .containsExactly(
@@ -268,7 +261,28 @@ class ImpressionScrubAppTest {
         .build()
     val fake = FakeStorage()
     assertThrows(IllegalArgumentException::class.java) {
-      runBlocking { app(fake).runWork(Any.pack(legacy)) }
+      runBlocking {
+        val item = request("bucket", InputFormat.PLAINTEXT)
+        app(fake).runWorkItem(item.toBuilder().setWorkItemParams(Any.pack(legacy)).build())
+      }
+    }
+    assertThat(fake.reads).isEmpty()
+    assertThat(fake.catalogOperations).isEmpty()
+  }
+
+  @Test
+  fun `unreserved requests cannot open input or impression storage`() {
+    val fake = FakeStorage()
+    val item = request("bucket", InputFormat.PLAINTEXT)
+    val app =
+      app(fake) { name, _, payload ->
+        assertThat(name).isEqualTo(item.name)
+        assertThat(payload).isEqualTo(item.workItemParams)
+        error("No active reservation")
+      }
+    assertThrows(IllegalStateException::class.java) { runBlocking { app.runWorkItem(item) } }
+    assertThrows(IllegalStateException::class.java) {
+      runBlocking { app.runWork(item.workItemParams) }
     }
     assertThat(fake.reads).isEmpty()
     assertThat(fake.catalogOperations).isEmpty()
@@ -454,8 +468,14 @@ class ImpressionScrubAppTest {
           archive,
         )
         .workItem
+        .toBuilder()
+        .setName("workItems/test-work")
+        .build()
 
-    private fun app(storage: FakeStorage) =
+    private fun app(
+      storage: FakeStorage,
+      checkSubmission: suspend (String, ImpressionScrubRequest, Any) -> Unit = { _, _, _ -> },
+    ) =
       ImpressionScrubApp(
         "test-sub",
         queue,
@@ -463,6 +483,7 @@ class ImpressionScrubAppTest {
         WorkItemAttemptsCoroutineStub(channel),
         storage,
         storage,
+        checkSubmission = checkSubmission,
       )
   }
 }

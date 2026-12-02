@@ -96,6 +96,7 @@ class ImpressionScrubCloudTest {
         }
       val stagingPrefix = setting("staging-prefix")
       val archivePrefix = blobId(setting("archive-prefix"))
+      val privateStaging = blobId(setting("private-staging-prefix"))
       val rawObjects =
         listOf("raw-impressions-first", "raw-impressions-second").map { blobId(setting(it)) }
       val sidecars =
@@ -117,10 +118,28 @@ class ImpressionScrubCloudTest {
             untouchedObjects +
             sidecars +
             blobId(stagingPrefix) +
-            archivePrefix)
+            archivePrefix +
+            privateStaging)
           .map { it.bucket }
           .toSet()) {
         requireFixtureBucket(bucket)
+      }
+      fun checkPrivateStagingCleared() {
+        val prefix = Storage.BlobListOption.prefix(privateStaging.name.trimEnd('/') + "/")
+        assertThat(
+            storage
+              .list(privateStaging.bucket, prefix, Storage.BlobListOption.versions(true))
+              .iterateAll()
+          )
+          .isEmpty()
+        try {
+          val recoverable =
+            storage.list(privateStaging.bucket, prefix, Storage.BlobListOption.softDeleted(true))
+          assertThat(recoverable.iterateAll()).isEmpty()
+        } catch (e: StorageException) {
+          if (e.code != 400 || privateStaging.bucket != provisionedBucket) throw e
+          checkNoSoftDeletePolicy(storage, privateStaging.bucket)
+        }
       }
       val modelLine = setting("model-line")
       val dataProvider = setting("data-provider")
@@ -281,6 +300,7 @@ class ImpressionScrubCloudTest {
         val target = "--reference-bucket-column=" + column
         val rawWork = submit(options + "--purge-archived-files", rawCsv, target, "plaintext")
         awaitSuccess(workItems, rawWork)
+        checkPrivateStagingCleared()
         checkRawCatalog()
         for (id in rawObjects) {
           val expected =
@@ -319,6 +339,7 @@ class ImpressionScrubCloudTest {
             "edp-kms",
           )
         awaitSuccess(workItems, rankWork)
+        checkPrivateStagingCleared()
         checkRawCatalog()
         checkLabeledCatalog()
         val expectedRawArchives = mutableMapOf<String, List<Pair<String, String?>>>()

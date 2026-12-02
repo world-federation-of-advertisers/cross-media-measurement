@@ -21,6 +21,7 @@ import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertThrows
 import org.junit.Test
 import org.mockito.kotlin.mock
+import org.mockito.kotlin.never
 import org.mockito.kotlin.verifyBlocking
 import org.mockito.kotlin.whenever
 import org.wfanet.measurement.edpaggregator.impressionscrub.ImpressionScrubPublicationStore.Publication
@@ -58,12 +59,14 @@ class GcsImpressionScrubCatalogTest {
       whenever(versions.purgeRetiredOnly(retiredOnly, emptySet())).thenReturn(2L)
 
       val store = Store(old, unchanged, retiredOnly)
-      val catalog = GcsImpressionScrubCatalog(store, versions)
+      val prefix = "gs://staging/private-stage"
+      val catalog = GcsImpressionScrubCatalog(store, versions, stagingPrefixFor = { prefix })
       assertThrows(IllegalStateException::class.java) {
         runBlocking { catalog.withScope(request) { it.publish(old, staged) } }
       }
       assertThat(store.active).isEqualTo(old)
       assertThat(store.prepared).isEqualTo(Publication(old, staged))
+      verifyBlocking(versions, never()) { purgeStagedReplacements(prefix) }
 
       store.gateBlocked = true
       val pinned =
@@ -81,6 +84,7 @@ class GcsImpressionScrubCatalogTest {
         assertThat(it.purgeRetiredVersions()).isEqualTo(3L)
       }
 
+      verifyBlocking(versions) { purgeStagedReplacements(prefix) }
       verifyBlocking(versions) { publish(old, staged) }
       verifyBlocking(versions) { reconcile(old, staged) }
       verifyBlocking(versions) { purgeRetired(installed, emptySet()) }
@@ -107,9 +111,7 @@ class GcsImpressionScrubCatalogTest {
 
     override fun pendingPublications() =
       listOfNotNull(prepared)
-        .also {
-          check(it.isNotEmpty() || !gateBlocked) { "Still pinned" }
-        }
+        .also { check(it.isNotEmpty() || !gateBlocked) { "Still pinned" } }
         .asFlow()
 
     override suspend fun prepare(publication: Publication) {

@@ -135,6 +135,7 @@ class ImpressionScrubApp(
   workItemAttempts: WorkItemAttemptsCoroutineStub,
   private val catalog: ImpressionScrubCatalog,
   private val files: ImpressionScrubFiles,
+  private val checkSubmission: suspend (String, ImpressionScrubRequest, Any) -> Unit,
 ) :
   BaseTeeApplication(
     subscriptionId = subscriptionId,
@@ -144,8 +145,13 @@ class ImpressionScrubApp(
     workItemAttemptsStub = workItemAttempts,
   ) {
 
-  override suspend fun runWork(message: Any) {
+  override suspend fun runWork(message: Any): Unit =
+    error("Impression deletion requires a reserved WorkItem")
+
+  public override suspend fun runWorkItem(workItem: WorkItem) {
+    val message = workItem.workItemParams
     val request = ImpressionScrubWorkItems.parse(message)
+    checkSubmission(workItem.name, request, message)
     val buckets = ImpressionScrubIdList.read(files.readIdFile(request), "reference_bucket")
     val scope = request.scope
     catalog.withScope(request) { session ->

@@ -90,6 +90,14 @@ an explicit choice. Give operators access to a private staging prefix dedicated 
 requests. Do not grant public access or configure upload notifications on this
 prefix. Grant operators `storage.objects.create` and `storage.objects.get` on the
 private request prefix so the CLI can verify retries against the staged generation.
+Use the worker's configured `input-prefix` as the CLI's `--staging-prefix`.
+The CLI also reserves the request using a small control object in a sibling
+prefix and checks the previous request with the public `GetWorkItem` method.
+For input `gs://BUCKET/requests`, grant `storage.objects.create`,
+`storage.objects.get`, and `storage.objects.update` on
+`gs://BUCKET/requests-deletion-control/EDP_ID`. The worker needs read access
+there. Keep this prefix outside input lifecycle rules because its reservation
+must survive failed requests and lost submissions.
 Use a lifecycle policy to expire request files after the allowed retry
 window; a retry needs the original object generation. Configure bucket
 retention and soft delete for the impression object prefixes according to the
@@ -151,10 +159,14 @@ ImpressionScrub \
 
 The command prints the submitted WorkItem name and state. Submission does not
 mean the scrub or purge is complete. Track the WorkItem until it succeeds.
-When retrying a submission whose outcome is unknown, keep the request UUID,
-input file, and options unchanged. Use a new UUID when submitting an amended
-request. Do not treat a purge still pending under a retention policy as an
-erasure confirmation.
+Only one deletion request for an EDP can be active. Submit the next request
+after the previous WorkItem reaches `SUCCEEDED`. Retrying an interrupted submission
+means keeping the same request UUID, input file, and options. If the WorkItem
+reaches `FAILED`, resolve the cause and use `RetryWorkItem` on the same WorkItem.
+If submission stops before the WorkItem is created, rerun the original command
+with the same UUID to complete it. Use a new UUID for the next request after
+the previous one succeeds. Do not treat a purge still pending under a retention
+policy as an erasure confirmation.
 
 ## Architecture
 
@@ -2136,8 +2148,11 @@ Enable Object Versioning on the raw and rank publication destination buckets. Gi
 `storage.buckets.get` there so it can verify that the registered generation will remain available
 until publication finalizes.
 Give the worker permission to use each configured EDP's Cloud KMS key and only the required
-impression and staging storage. Set a short lifecycle on staging files, but give the worker enough
-time to finish a request and reconcile any interrupted publication.
+impression and staging storage. Use a dedicated private staging prefix for each EDP. The worker
+retains temporary replacements needed to recover an interrupted publication, then removes and
+verifies the remaining staged generations before reporting success. Do not use a lifecycle rule
+to delete these temporary replacements while they may be needed for recovery. The request CSV
+uses the separate input prefix and its own retry retention policy.
 
 Run `ImpressionScrub` with the standard EDPA TEE flags, the scrub subscription, the private
 `--metadata-storage-public-api-target`, and `--scrub-storage-config=FILE`. The configuration is

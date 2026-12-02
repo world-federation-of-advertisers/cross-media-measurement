@@ -123,6 +123,40 @@ class GcsImpressionScrubVersions(
   suspend fun purgeRetiredOnly(uri: String, pinnedGenerations: Set<Long>): Long =
     purgeRetired(objectId(uri), null, pinnedGenerations)
 
+  /**
+   * Removes exact versions under an exclusive replacement staging prefix. The caller must resolve
+   * pending publication journal entries before calling this method.
+   */
+  suspend fun purgeStagedReplacements(prefix: String): Unit =
+    withContext(Dispatchers.IO) {
+      val location = objectId(prefix)
+      val objectPrefix = location.name.trimEnd('/') + "/"
+      fun list(mode: Storage.BlobListOption) =
+        storage
+          .list(location.bucket, Storage.BlobListOption.prefix(objectPrefix), mode)
+          .iterateAll()
+
+      for (candidate in list(Storage.BlobListOption.versions(true))) {
+        ensureActive()
+        check(candidate.bucket == location.bucket && candidate.name.startsWith(objectPrefix))
+        val generation = requireNotNull(candidate.generation)
+        if (!candidate.isHeld()) {
+          storage.delete(candidate.blobId, Storage.BlobSourceOption.generationMatch(generation))
+        }
+      }
+      val hasRecoverableCopies = list(Storage.BlobListOption.versions(true)).iterator().hasNext()
+      val hasSoftDeletedCopies =
+        try {
+          list(Storage.BlobListOption.softDeleted(true)).iterator().hasNext()
+        } catch (e: StorageException) {
+          if (!isVerifiedSoftDeleteDisabled(location.bucket, e)) throw e
+          false
+        }
+      check(!hasRecoverableCopies && !hasSoftDeletedCopies) {
+        "Deletion pending: staged impression replacements remain recoverable"
+      }
+    }
+
   /** A soft-deleted rank registration no longer has a live catalog reference. */
   suspend fun purgeRetiredRankMap(uri: String): Long =
     withContext(Dispatchers.IO) {

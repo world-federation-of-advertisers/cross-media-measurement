@@ -47,6 +47,23 @@ kt_jvm_library(
 )
 
 kt_jvm_library(
+    name = "gcs_impression_scrub_submission_gate",
+    srcs = ["GcsImpressionScrubSubmissionGate.kt"],
+    visibility = [
+        "//src/main/kotlin/org/wfanet/measurement/edpaggregator/tools:__pkg__",
+        "//src/test/kotlin/org/wfanet/measurement/edpaggregator/impressionscrub:__pkg__",
+    ],
+    deps = [
+        ":impression_scrub_app",
+        "//src/main/proto/wfa/measurement/securecomputation/controlplane/v1alpha:work_item_kt_jvm_proto",
+        "//src/main/proto/wfa/measurement/securecomputation/controlplane/v1alpha:work_items_service_kt_jvm_grpc_proto",
+        "@wfa_common_jvm//imports/java/com/google/cloud/storage",
+        "@wfa_common_jvm//imports/java/com/google/protobuf",
+        "@wfa_common_jvm//imports/kotlin/kotlinx/coroutines:core",
+    ],
+)
+
+kt_jvm_library(
     name = "gcs_impression_scrub_versions",
     srcs = ["GcsImpressionScrubVersions.kt"],
     deps = [
@@ -139,6 +156,7 @@ kt_jvm_library(
     srcs = ["ImpressionScrubAppRunner.kt"],
     runtime_deps = ["@wfa_common_jvm//imports/java/com/google/cloud/bigdataoss:gcs_connector"],
     deps = [
+        ":gcs_impression_scrub_submission_gate",
         ":gcs_impression_scrub_catalog",
         ":gcs_impression_scrub_files",
         ":gcs_impression_scrub_inventory",
