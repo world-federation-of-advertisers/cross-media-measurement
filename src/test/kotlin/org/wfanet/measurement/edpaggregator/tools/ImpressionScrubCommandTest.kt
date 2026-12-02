@@ -205,7 +205,7 @@ class ImpressionScrubCommandTest {
       val output = StringWriter()
       val exit =
         main(
-          options + "--reference-bucket-column=" + column,
+          options + ("--reference-bucket-column=" + column),
           ImpressionScrubCommand({ storage }) { _, _, _ ->
             InProcessChannelBuilder.forName(serverName).build()
           },
