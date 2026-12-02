@@ -43,8 +43,9 @@ class ImpressionScrubFixtureRawSeedsTest {
   @Test
   fun `the seed record is exclusive and supplies the ownership tag before writes`() {
     val info = BlobInfo.newBuilder(BUCKET, marker.name).build()
+    val created = blob(marker)
     whenever(storage.create(info, byteArrayOf(), Storage.BlobTargetOption.doesNotExist()))
-      .thenReturn(blob(marker))
+      .thenReturn(created)
     val plan = recovery.begin(rawName)
     assertEquals(marker, plan.marker)
     assertEquals(rawName, plan.rawName)
@@ -56,6 +57,8 @@ class ImpressionScrubFixtureRawSeedsTest {
   fun `cleans only the exact owned generations of an interrupted unregistered file`() {
     val plan = plan()
     setLive(blob(live, ownership))
+    val before = page(blob(older, ownership), blob(live, ownership))
+    val after = page()
     whenever(
         storage.list(
           BUCKET,
@@ -63,7 +66,7 @@ class ImpressionScrubFixtureRawSeedsTest {
           Storage.BlobListOption.versions(true),
         )
       )
-      .thenReturn(page(blob(older, ownership), blob(live, ownership)), page())
+      .thenReturn(before, after)
     recovery.apply(recovery.inspect(listOf(plan), emptyMap()))
     verify(storage).delete(older, Storage.BlobSourceOption.generationMatch(20L))
     verify(storage).delete(live, Storage.BlobSourceOption.generationMatch(21L))
@@ -84,6 +87,7 @@ class ImpressionScrubFixtureRawSeedsTest {
   fun `does not delete anything if the manifest cannot prove ownership of every version`() {
     val plan = plan()
     setLive(blob(live, ownership))
+    val versions = page(blob(older), blob(live, ownership))
     whenever(
         storage.list(
           BUCKET,
@@ -91,7 +95,7 @@ class ImpressionScrubFixtureRawSeedsTest {
           Storage.BlobListOption.versions(true),
         )
       )
-      .thenReturn(page(blob(older), blob(live, ownership)))
+      .thenReturn(versions)
     assertThrows(IllegalStateException::class.java) {
       recovery.apply(recovery.inspect(listOf(plan), emptyMap()))
     }
@@ -115,19 +119,43 @@ class ImpressionScrubFixtureRawSeedsTest {
   fun `incomplete registration must point to the exact owned done generation`() {
     val plan = plan()
     val done = BlobId.of(BUCKET, doneName, 22L)
-    whenever(storage.get(done)).thenReturn(blob(done, ownership), blob(done))
+    val owned = blob(done, ownership)
+    val unknown = blob(done)
+    whenever(storage.get(done)).thenReturn(owned, unknown)
     recovery.requireOwnedDone(plan, 22L)
     assertThrows(IllegalStateException::class.java) { recovery.requireOwnedDone(plan, 22L) }
   }
 
+  @Test
+  fun `retains the seed record when a generation still exists after cleanup`() {
+    val plan = plan()
+    val ownedLive = blob(live, ownership)
+    setLive(ownedLive)
+    val listing = page(ownedLive)
+    whenever(
+        storage.list(
+          BUCKET,
+          Storage.BlobListOption.prefix(rawName),
+          Storage.BlobListOption.versions(true),
+        )
+      )
+      .thenReturn(listing)
+    assertThrows(IllegalStateException::class.java) {
+      recovery.apply(recovery.inspect(listOf(plan), emptyMap()))
+    }
+    verify(storage, never()).delete(marker, Storage.BlobSourceOption.generationMatch(10L))
+  }
+
   private fun plan(): ImpressionScrubFixtureRawSeeds.Plan {
+    val markers = page(blob(marker))
     whenever(storage.list(BUCKET, Storage.BlobListOption.prefix("fixture-raw-seeds/")))
-      .thenReturn(page(blob(marker)))
+      .thenReturn(markers)
     return recovery.pending().single()
   }
 
   private fun setLive(vararg blobs: Blob) {
-    whenever(storage.list(BUCKET, Storage.BlobListOption.prefix("raw/"))).thenReturn(page(*blobs))
+    val listing = page(*blobs)
+    whenever(storage.list(BUCKET, Storage.BlobListOption.prefix("raw/"))).thenReturn(listing)
   }
 
   private fun blob(id: BlobId, tags: Map<String, String> = emptyMap()): Blob = mock {
