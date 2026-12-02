@@ -2180,6 +2180,7 @@ flag at a `gs://` object in the trusted configuration bucket, for example:
 providers=example-edp
 vid-labeling-config=gs://example-edpa-config/vid-labeling-dispatcher-config.textproto
 input-prefix=gs://example-scrub-input/requests
+max-files-in-parallel=10
 example-edp.private-stage=gs://example-scrub-output/encrypted-staging
 example-edp.raw-prefix=gs://example-impressions/raw
 example-edp.event-id-columns=event_id
@@ -2187,6 +2188,10 @@ example-edp.rank-prefix=gs://example-impressions/ranks
 example-edp.archive-prefix=gs://example-impressions/retained-archives
 verified-no-soft-delete-buckets=example-impressions
 ```
+
+Set `max-files-in-parallel` to cap how many current raw Parquet files a worker
+can scan, rewrite, and verify at once. The default is 10. Use 1 to process
+files serially. The worker publishes one verified replacement at a time.
 
 Set `vid-labeling-config` to the same trusted configuration used by the VID
 Labeling Dispatcher. The worker reads it at startup. If the mapping changes,

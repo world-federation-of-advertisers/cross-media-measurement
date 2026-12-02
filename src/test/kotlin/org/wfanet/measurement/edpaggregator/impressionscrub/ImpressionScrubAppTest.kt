@@ -24,10 +24,14 @@ import io.grpc.CallOptions
 import io.grpc.Channel
 import io.grpc.ClientCall
 import io.grpc.MethodDescriptor
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.channels.Channel as CoroutineChannel
 import kotlinx.coroutines.channels.ReceiveChannel
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.asFlow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertThrows
 import org.junit.Test
 import org.wfanet.measurement.edpaggregator.rawimpressions.EventIdDigest
@@ -43,6 +47,71 @@ import org.wfanet.measurement.securecomputation.controlplane.v1alpha.WorkItemAtt
 import org.wfanet.measurement.securecomputation.controlplane.v1alpha.WorkItemsGrpcKt.WorkItemsCoroutineStub
 
 class ImpressionScrubAppTest {
+  @Test
+  fun `stages only the configured number of files and publishes them one at a time`() =
+    runBlocking<Unit> {
+      val originals = (1..3).map { index -> ScrubObjectVersion("gs://test/raw/$index", 9) }
+      val stageStarted = CoroutineChannel<ScrubObjectVersion>(CoroutineChannel.UNLIMITED)
+      val releaseStage = CompletableDeferred<Unit>()
+      val publishStarted = CoroutineChannel<ScrubObjectVersion>(CoroutineChannel.UNLIMITED)
+      val releasePublication = CoroutineChannel<Unit>()
+      val fake =
+        object : FakeStorage() {
+          private var publishing = false
+
+          override fun activeFiles(): Flow<ScrubObjectVersion> = originals.asFlow()
+
+          override suspend fun stageParquet(
+            original: ScrubObjectVersion,
+            scope: ImpressionScrubScope.ReferenceBuckets,
+            buckets: Set<String>,
+            attempt: ImpressionScrubAttempt,
+          ): ScrubObjectVersion {
+            stageStarted.send(original)
+            releaseStage.await()
+            return original.copy(generation = 10)
+          }
+
+          override suspend fun publish(
+            original: ScrubObjectVersion,
+            replacement: ScrubObjectVersion,
+          ) {
+            check(!publishing) { "Two publications overlapped" }
+            publishing = true
+            try {
+              assertThat(replacement).isEqualTo(original.copy(generation = 10))
+              publishStarted.send(original)
+              releasePublication.receive()
+            } finally {
+              publishing = false
+            }
+          }
+        }
+      fake.csv = "reference_bucket\n001\n"
+
+      withTimeout(10_000) {
+        val work = launch {
+          app(fake, maxFilesInParallel = 2).execute(request("bucket", InputFormat.PLAINTEXT))
+        }
+        assertThat(listOf(stageStarted.receive(), stageStarted.receive()))
+          .containsExactlyElementsIn(originals.take(2))
+        assertThat(stageStarted.tryReceive().isFailure).isTrue()
+
+        releaseStage.complete(Unit)
+        val published = mutableListOf(publishStarted.receive())
+        assertThat(stageStarted.receive()).isEqualTo(originals.last())
+        assertThat(publishStarted.tryReceive().isFailure).isTrue()
+        repeat(originals.size - 1) {
+          releasePublication.send(Unit)
+          published += publishStarted.receive()
+        }
+        releasePublication.send(Unit)
+        work.join()
+
+        assertThat(published).containsExactlyElementsIn(originals)
+      }
+    }
+
   @Test
   fun `bucket work reads the staged generation and clears raw archives without opening rank maps`() =
     runBlocking {
@@ -387,7 +456,7 @@ class ImpressionScrubAppTest {
   private suspend fun ImpressionScrubApp.execute(item: WorkItem) =
     runWorkItem(item, WorkItemAttempt.newBuilder().setAttemptNumber(1).build())
 
-  private class FakeStorage(
+  private open class FakeStorage(
     private val ranks: List<ScrubRankMap> = listOf(rank),
     private val archivedRanks: List<ScrubRankMap> = ranks,
   ) : ImpressionScrubCatalog, ImpressionScrubCatalog.Session, ImpressionScrubFiles {
@@ -603,6 +672,7 @@ class ImpressionScrubAppTest {
       referenceBucketColumns: Map<String, Set<String>> = mapOf(PROVIDER to setOf("bucket")),
       rankEventIdColumns: Map<String, String> = mapOf(rank.modelLine to "event_id"),
       checkSubmission: suspend (String, ImpressionScrubRequest, Any) -> Unit = { _, _, _ -> },
+      maxFilesInParallel: Int = 1,
     ) =
       ImpressionScrubApp(
         "test-sub",
@@ -614,6 +684,7 @@ class ImpressionScrubAppTest {
         referenceBucketColumnsByProvider = referenceBucketColumns,
         rankEventIdColumnsByProvider = mapOf(PROVIDER to rankEventIdColumns),
         checkSubmission = checkSubmission,
+        maxFilesInParallel = maxFilesInParallel,
       )
   }
 }
