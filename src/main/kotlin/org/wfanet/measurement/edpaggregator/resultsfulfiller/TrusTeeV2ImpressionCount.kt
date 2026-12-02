@@ -26,6 +26,7 @@ import org.wfanet.measurement.api.v2alpha.deterministicCount
 import org.wfanet.measurement.computation.DeterministicTruncatedLaplaceResultNoiser
 import org.wfanet.measurement.computation.HistogramComputations
 import org.wfanet.measurement.computation.ImpressionComputations
+import org.wfanet.measurement.computation.ResultMinimumThresholds
 import org.wfanet.measurement.edpaggregator.resultsfulfiller.compute.protocols.direct.DirectDynamicClipping
 import org.wfanet.measurement.edpaggregator.v1alpha.ResultsFulfillerParams.TrusTeeV2Config
 
@@ -48,6 +49,9 @@ object TrusTeeV2ImpressionCount {
    * `StripedByteFrequencyVector` accumulates before a cell saturates
    * at 127. [TrusTeeV2Config.ImpressionCountMode.NOISED] sums the saturated cells under a clip.
    *
+   * @return the approved total, or null if counts are disabled, thresholds are missing, or the
+   *   whole vector fails either threshold. The thresholds use raw reach and the impression count
+   *   before noise at the selected clip, if any.
    * @throws IllegalArgumentException if [mode] and [maxFrequencyPerUser] are a combination
    *   [validateConfig] rejects
    */
@@ -56,67 +60,86 @@ object TrusTeeV2ImpressionCount {
     maxFrequencyPerUser: Int?,
     frequencyData: ByteArray,
     totalUncappedImpressions: Long,
-  ): FulfillRequisitionRequest.Header.TrusTeeV2.FulfillmentDetails {
+    resultMinimumThresholds: ResultMinimumThresholds?,
+  ): FulfillRequisitionRequest.Header.TrusTeeV2.FulfillmentDetails? {
     validateConfig(mode, maxFrequencyPerUser)
+    if (
+      mode == TrusTeeV2Config.ImpressionCountMode.UNSPECIFIED || resultMinimumThresholds == null
+    ) {
+      return null
+    }
 
-    return FulfillRequisitionRequestKt.HeaderKt.TrusTeeV2Kt.fulfillmentDetails {
-      impression =
-        when {
-          mode == TrusTeeV2Config.ImpressionCountMode.UNNOISED ->
-            impression {
-              value = totalUncappedImpressions
-              noiseMechanism = ProtocolConfig.NoiseMechanism.NONE
-              // No per-user clip accompanies an uncapped count, so none is reported with it.
-              deterministicCount = deterministicCount {}
-            }
-          maxFrequencyPerUser != null -> {
-            val clip: Int = maxFrequencyPerUser
-            val perVidFrequencies: ByteArray = frequencyData
-            val histogram: LongArray =
-              HistogramComputations.buildHistogram(
-                frequencyVector = perVidFrequencies,
-                maxFrequency = clip,
-              )
-            impression {
-              value =
-                ImpressionComputations.computeImpressionCount(
-                  rawHistogram = histogram,
-                  // The count spans the whole population, so nothing scales it.
-                  vidSamplingIntervalWidth = 1.0,
-                  noiser =
-                    DeterministicTruncatedLaplaceResultNoiser(
-                      combinedFrequencyVector = perVidFrequencies,
-                      contributionCount = CONTRIBUTION_COUNT,
-                      maxFrequencyPerUser = clip,
-                    ),
-                  // This count is not thresholded here.
-                  resultMinimumThresholds = null,
-                )
-              noiseMechanism = ProtocolConfig.NoiseMechanism.DETERMINISTIC_TRUNCATED_LAPLACE
-              deterministicCount = deterministicCount { customMaximumFrequencyPerUser = clip }
-            }
+    val approvedImpression =
+      when {
+        mode == TrusTeeV2Config.ImpressionCountMode.UNNOISED -> {
+          if (
+            totalUncappedImpressions < resultMinimumThresholds.minImpressions ||
+              frequencyData.count { it > 0 } < resultMinimumThresholds.minUsers
+          ) {
+            return null
           }
-          else -> {
-            val clipped =
-              DirectDynamicClipping.computeDeterministicImpressions(
-                frequencyData = frequencyData,
+          impression {
+            value = totalUncappedImpressions
+            noiseMechanism = ProtocolConfig.NoiseMechanism.NONE
+            // No per-user clip accompanies an uncapped count, so none is reported with it.
+            deterministicCount = deterministicCount {}
+          }
+        }
+        maxFrequencyPerUser != null -> {
+          val histogram = HistogramComputations.buildHistogram(frequencyData, maxFrequencyPerUser)
+          if (!resultMinimumThresholds.permits(histogram)) {
+            return null
+          }
+          impression {
+            value =
+              ImpressionComputations.computeImpressionCount(
+                rawHistogram = histogram,
                 // The count spans the whole population, so nothing scales it.
                 vidSamplingIntervalWidth = 1.0,
-                // This count is not thresholded here.
+                noiser =
+                  DeterministicTruncatedLaplaceResultNoiser(
+                    combinedFrequencyVector = frequencyData,
+                    contributionCount = CONTRIBUTION_COUNT,
+                    maxFrequencyPerUser = maxFrequencyPerUser,
+                  ),
                 resultMinimumThresholds = null,
               )
-            impression {
-              value = clipped.value
-              noiseMechanism = ProtocolConfig.NoiseMechanism.DETERMINISTIC_TRUNCATED_LAPLACE
-              // The clip came from the data, so the variance travels instead of the clip.
-              customDirectMethodology = customDirectMethodology {
-                variance = CustomDirectMethodologyKt.variance { scalar = clipped.variance }
-              }
+            noiseMechanism = ProtocolConfig.NoiseMechanism.DETERMINISTIC_TRUNCATED_LAPLACE
+            deterministicCount = deterministicCount {
+              customMaximumFrequencyPerUser = maxFrequencyPerUser
             }
           }
         }
+        else -> {
+          val clipped =
+            DirectDynamicClipping.computeDeterministicImpressions(
+              frequencyData = frequencyData,
+              vidSamplingIntervalWidth = 1.0,
+              resultMinimumThresholds = null,
+            )
+          // Use the selected clip on the raw frequencies for the threshold decision.
+          val histogram = HistogramComputations.buildHistogram(frequencyData, clipped.clip)
+          if (!resultMinimumThresholds.permits(histogram)) {
+            return null
+          }
+          impression {
+            value = clipped.value
+            noiseMechanism = ProtocolConfig.NoiseMechanism.DETERMINISTIC_TRUNCATED_LAPLACE
+            // The clip came from the data, so the variance travels instead of the clip.
+            customDirectMethodology = customDirectMethodology {
+              variance = CustomDirectMethodologyKt.variance { scalar = clipped.variance }
+            }
+          }
+        }
+      }
+    return FulfillRequisitionRequestKt.HeaderKt.TrusTeeV2Kt.fulfillmentDetails {
+      impression = approvedImpression
     }
   }
+
+  private fun ResultMinimumThresholds.permits(histogram: LongArray): Boolean =
+    histogram.sum() >= minUsers &&
+      histogram.indices.sumOf { index -> (index + 1L) * histogram[index] } >= minImpressions
 
   /**
    * Checks that [mode] and [maxFrequencyPerUser] are a combination a count can be built from.

@@ -4550,6 +4550,7 @@ class ResultsFulfillerTest {
     vidCounts: Map<Long, Int> = (1L..130L).associateWith { 1 },
     trusTeeV2ImpressionCountMode: ImpressionCountMode = ImpressionCountMode.UNSPECIFIED,
     trusTeeV2MaxFrequencyPerUser: Int? = null,
+    samplingWidth: Float = 1.0f,
   ): TrusTeeFulfillment {
     val impressionsTmpPath = Files.createTempDirectory(null).toFile()
     val metadataTmpPath = Files.createTempDirectory(null).toFile()
@@ -4590,6 +4591,16 @@ class ResultsFulfillerTest {
     val kekUri = FakeKmsClient.KEY_URI_PREFIX + "kek"
     val kmsKeyHandle = KeysetHandle.generateNew(KeyTemplates.get("AES128_GCM"))
     kmsClient.setAead(kekUri, kmsKeyHandle.getPrimitive(Aead::class.java))
+    val requisition =
+      TRUSTEE_V2_REQUISITION.copy {
+        unsignedMeasurementSpec =
+          MULTI_MEASUREMENT_SPEC.copy {
+            vidSamplingInterval = vidSamplingInterval {
+              start = 0.0f
+              width = samplingWidth
+            }
+          }
+      }
     createData(
       kmsClient,
       kekUri,
@@ -4597,7 +4608,7 @@ class ResultsFulfillerTest {
       metadataTmpPath,
       requisitionsTmpPath,
       impressions,
-      listOf(TRUSTEE_V2_REQUISITION),
+      listOf(requisition),
     )
 
     val impressionsMetadataService =
@@ -4748,12 +4759,13 @@ class ResultsFulfillerTest {
   }
 
   @Test
-  fun `runWork sends an unnoised TrusTeeV2 impression count`() = runBlocking {
+  fun `runWork uses the whole TrusTeeV2 vector for the threshold and total`() = runBlocking {
     val fulfillment =
       fulfillTrusTeeV2Requisition(
-        resultMinimumThresholds = null,
+        resultMinimumThresholds = ResultMinimumThresholds(minUsers = 130, minImpressions = 333),
         vidCounts = skewedVidCounts,
         trusTeeV2ImpressionCountMode = ImpressionCountMode.UNNOISED,
+        samplingWidth = 0.125f,
       )
 
     val details = decryptFulfillmentDetails(fulfillment)
@@ -4761,13 +4773,14 @@ class ResultsFulfillerTest {
     assertThat(details.impression.value).isEqualTo(333L)
     assertThat(details.impression.noiseMechanism).isEqualTo(ProtocolConfig.NoiseMechanism.NONE)
     assertThat(details.impression.deterministicCount.customMaximumFrequencyPerUser).isEqualTo(0)
+    assertThat(decryptFrequencies(fulfillment).size).isEqualTo(125)
   }
 
   @Test
   fun `runWork sends a clipped and noised TrusTeeV2 impression count`() = runBlocking {
     val fulfillment =
       fulfillTrusTeeV2Requisition(
-        resultMinimumThresholds = null,
+        resultMinimumThresholds = ResultMinimumThresholds(minUsers = 130, minImpressions = 134),
         vidCounts = skewedVidCounts,
         trusTeeV2ImpressionCountMode = ImpressionCountMode.NOISED,
         trusTeeV2MaxFrequencyPerUser = 3,
@@ -4781,18 +4794,25 @@ class ResultsFulfillerTest {
   }
 
   @Test
-  fun `runWork does not suppress a TrusTeeV2 vector below the minimum thresholds`() = runBlocking {
-    // Far above the 130 impressions in the fixture. The TEE applies the thresholds to the noised
-    // aggregate, so the EDPA must not zero its own contribution first.
-    val fulfillment =
-      fulfillTrusTeeV2Requisition(
-        ResultMinimumThresholds(minUsers = 100_000, minImpressions = 100_000)
-      )
+  fun `runWork omits a TrusTeeV2 total below the user threshold but sends the same vector`() =
+    runBlocking {
+      val fulfillment =
+        fulfillTrusTeeV2Requisition(
+          resultMinimumThresholds = ResultMinimumThresholds(minUsers = 131, minImpressions = 1),
+          vidCounts = skewedVidCounts,
+          trusTeeV2ImpressionCountMode = ImpressionCountMode.UNNOISED,
+        )
 
-    assertThat(fulfillment.requests[0].header.hasTrusTeeV2()).isTrue()
-    val frequencies = decryptFrequencies(fulfillment)
-    assertThat(frequencies.count { it > 0 }).isEqualTo(130)
-  }
+      val header = fulfillment.requests[0].header
+      assertThat(header.hasTrusTeeV2()).isTrue()
+      assertThat(header.trusTeeV2.hasFulfillmentDetails()).isFalse()
+      assertThat(header.trusTeeV2.hasEncryptedFulfillmentDetails()).isFalse()
+      val expected =
+        ByteArray(POPULATION_SPEC_SIZE) { index ->
+          minOf(skewedVidCounts[index + 1L] ?: 0, Byte.MAX_VALUE.toInt()).toByte()
+        }
+      assertThat(decryptFrequencies(fulfillment)).isEqualTo(expected)
+    }
 
   @Test
   fun `runWork does not cap a TrusTeeV2 frequency vector`() =

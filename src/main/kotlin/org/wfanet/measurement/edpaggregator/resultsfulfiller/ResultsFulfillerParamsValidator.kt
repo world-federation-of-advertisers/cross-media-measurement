@@ -23,6 +23,7 @@ import org.wfanet.measurement.common.toLocalDate
 import org.wfanet.measurement.edpaggregator.v1alpha.ResultsFulfillerParams
 import org.wfanet.measurement.edpaggregator.v1alpha.ResultsFulfillerParams.ImpressionCapMode
 import org.wfanet.measurement.edpaggregator.v1alpha.ResultsFulfillerParams.NoiseParams.NoiseType
+import org.wfanet.measurement.edpaggregator.v1alpha.ResultsFulfillerParams.TrusTeeV2Config.ImpressionCountMode
 import org.wfanet.measurement.storage.SelectedStorageClient
 
 /** Validates configuration carried in a ResultsFulfiller WorkItem. */
@@ -147,10 +148,17 @@ object ResultsFulfillerParamsValidator {
       }
     }
 
+    val trusTeeV2Config = params.trusTeeV2Config
     TrusTeeV2ImpressionCount.validateConfig(
-      params.trusTeeV2Config.impressionCountMode,
-      params.trusTeeV2Config.maxFrequencyPerUserOrNull,
+      trusTeeV2Config.impressionCountMode,
+      trusTeeV2Config.maxFrequencyPerUserOrNull,
     )
+    require(
+      trusTeeV2Config.impressionCountMode == ImpressionCountMode.UNSPECIFIED ||
+        params.hasKAnonymityParams()
+    ) {
+      "k_anonymity_params must be set when enabling TrusTeeV2 impression counts"
+    }
 
     if (params.hasEventGroupReferenceIdEntityKeyMapping()) {
       require(params.eventGroupReferenceIdEntityKeyMapping.entityType.isNotBlank()) {

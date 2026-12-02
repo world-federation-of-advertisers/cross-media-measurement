@@ -260,15 +260,8 @@ class DefaultFulfillerSelector(
         totalUncappedImpressions = totalUncappedImpressions,
       )
     } else if (requisition.protocolConfig.protocolsList.any { it.hasTrusTeeV2() }) {
-      // `ProtocolConfig.TrusTeeV2` carries no fields. The noise mechanism and the result minimum
-      // thresholds are fixed in the attested image, so there is nothing to validate here and the
-      // TEE applies the thresholds after noising rather than this EDP applying them first.
-      if (resultMinimumThresholds != null) {
-        logger.warning(
-          "Configured result minimum thresholds do not apply to ${requisition.name}: a TrusTeeV2 " +
-            "fulfillment is thresholded in the attested image, which carries its own values."
-        )
-      }
+      // The EDPA thresholds only the optional whole-vector total. The TEE independently thresholds
+      // results from the unchanged sampled vector.
       TrusTeeMeasurementFulfiller(
         requisition,
         requisitionSpec.nonce,
@@ -277,16 +270,13 @@ class DefaultFulfillerSelector(
         requisitionsStub,
         requisitionsThrottler,
         buildTrusTeeEncryptionParams(kekUri, frequencyVector),
-        if (trusTeeV2ImpressionCountMode == TrusTeeV2Config.ImpressionCountMode.UNSPECIFIED) {
-          null
-        } else {
-          TrusTeeV2ImpressionCount.buildFulfillmentDetails(
-            trusTeeV2ImpressionCountMode,
-            trusTeeV2MaxFrequencyPerUser,
-            frequencyDataBytes,
-            frequencyVector.getTotalUncappedImpressions(),
-          )
-        },
+        TrusTeeV2ImpressionCount.buildFulfillmentDetails(
+          trusTeeV2ImpressionCountMode,
+          trusTeeV2MaxFrequencyPerUser,
+          frequencyDataBytes,
+          frequencyVector.getTotalUncappedImpressions(),
+          resultMinimumThresholds,
+        ),
       )
     } else if (requisition.protocolConfig.protocolsList.any { it.hasTrusTee() }) {
       val trusTeeProtocolConfig =
