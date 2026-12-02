@@ -66,6 +66,13 @@ test. To rerun the test on an idle, already deployed dev environment, use
 Application Default Credentials that can access the fixture bucket and test key,
 and a gcloud identity that can fetch the existing dev operator TLS secrets.
 
+Run only one acceptance job at a time; the dev workflow holds the deployment
+slot throughout the test. A new run recovers a prior interrupted raw seed
+before starting. It checks actual catalog registrations and finishes only a
+verified incomplete fixture upload. It keeps registered objects and removes
+only exact unregistered generations that carry the matching seed record.
+It stops if it finds a raw file or incomplete upload it cannot attribute.
+
 The test generates fresh synthetic identifiers, writes two days of encrypted
 impression files and their archived generations, and registers them through
 EDPA. The plaintext and EDP KMS encrypted requests each clear a different
