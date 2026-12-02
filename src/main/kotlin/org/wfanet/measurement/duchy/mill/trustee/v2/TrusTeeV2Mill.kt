@@ -18,6 +18,7 @@ package org.wfanet.measurement.duchy.mill.trustee.v2
 
 import com.google.protobuf.ByteString
 import com.google.protobuf.Descriptors
+import java.io.InputStream
 import java.time.Clock
 import java.time.Duration
 import java.util.logging.Logger
@@ -147,13 +148,6 @@ class TrusTeeV2Mill(
         details.vidSamplingInterval.start,
         details.vidSamplingInterval.width,
       )
-    for (vector in vectorsByIndex) {
-      require(vector.counts.size == subpopulations.vectorSize) {
-        "Base vector ${vector.index} has ${vector.counts.size} positions, expected " +
-          "${subpopulations.vectorSize} for the PopulationSpec and VID sampling interval"
-      }
-    }
-
     // TODO(world-federation-of-advertisers/cross-media-measurement#4532): Remove the slices of a
     //  DataProvider whose reported impression count, from the fulfillment details the Duchy
     //  records, is below min_users before the first pass. The slice test removes them regardless,
@@ -168,7 +162,9 @@ class TrusTeeV2Mill(
           privacyParams = privacyParams,
           measurementName = token.computationDetails.kingdomComputation.measurement,
         )
-        .evaluate(vectorsByIndex.map { it.counts })
+        .evaluate(
+          StreamingVectorSource(vectorsByIndex.map { it.source }, subpopulations.vectorSize)
+        )
 
     sendUnencryptedResultToKingdom(
       token,
@@ -194,7 +190,7 @@ class TrusTeeV2Mill(
     return BaseVector(
       index = details.vectorIndex,
       dataProvider = protocol.dataProviderResourceId,
-      counts = requisitionDecryptor.readFrequencyVector(protocol.trusTee, data),
+      source = requisitionDecryptor.openFrequencyVector(protocol.trusTee) { data.newInput() },
       reportedImpressions = readReportedImpressions(protocol),
     )
   }
@@ -289,15 +285,63 @@ class TrusTeeV2Mill(
    * A base vector of the computation.
    *
    * @property dataProvider resource ID of the `DataProvider` that fulfilled it
-   * @property counts one unsigned count per position
+   * @property source the vector, one unsigned count per position
    * @property reportedImpressions the impression count the `DataProvider` reported with it, if any
    */
   private class BaseVector(
     val index: Int,
     val dataProvider: String,
-    val counts: ByteArray,
+    val source: TrusTeeRequisitionDecryptor.FrequencyVectorSource,
     val reportedImpressions: MultimeasurementEvaluator.ReportedImpressions?,
   )
+
+  /**
+   * The base vectors read from [sources] in aligned chunks, reopened for each evaluation pass, so
+   * that no vector is decrypted whole.
+   *
+   * @param sources the source of each base vector, indexed by vector index
+   * @param vectorSize the number of positions every vector must hold
+   */
+  private class StreamingVectorSource(
+    private val sources: List<TrusTeeRequisitionDecryptor.FrequencyVectorSource>,
+    private val vectorSize: Int,
+  ) : MultimeasurementEvaluator.VectorSource {
+    /** @throws IllegalArgumentException if a vector does not hold exactly [vectorSize] positions */
+    override fun chunks(): Sequence<QueryEvaluator.VectorChunk> = sequence {
+      val streams: List<InputStream> = sources.map { it.open() }
+      try {
+        val buffer = ByteArray(CHUNK_SIZE)
+        var start = 0
+        while (start < vectorSize) {
+          val length: Int = minOf(CHUNK_SIZE, vectorSize - start)
+          val counts: List<IntArray> =
+            streams.mapIndexed { vector, stream ->
+              val read: Int = stream.readNBytes(buffer, 0, length)
+              require(read == length) { wrongSizeMessage(vector) }
+              IntArray(length) { buffer[it].toInt() and 0xFF }
+            }
+          yield(QueryEvaluator.VectorChunk(start, counts))
+          start += length
+        }
+        for ((vector, stream) in streams.withIndex()) {
+          require(stream.read() == -1) { wrongSizeMessage(vector) }
+        }
+      } finally {
+        for (stream in streams) {
+          stream.close()
+        }
+      }
+    }
+
+    private fun wrongSizeMessage(vector: Int): String =
+      "Base vector $vector does not have $vectorSize positions, as the PopulationSpec and VID " +
+        "sampling interval require"
+
+    companion object {
+      /** Number of positions read from each vector at a time. */
+      private const val CHUNK_SIZE = 64 * 1024
+    }
+  }
 
   companion object {
     private val logger: Logger = Logger.getLogger(this::class.java.name)

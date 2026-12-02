@@ -193,11 +193,11 @@ private constructor(
       hashFunction: (Long, ByteString) -> Long,
     ): InMemoryVidIndexMap {
       VidIndexMap.validatePopulationSpec(populationSpec)
+      val vids: IntArray = VidIndexMap.collectVids(populationSpec)
+      VidHashing.sortByRank(vids, hashFunction)
       val indexMap = hashMapOf<Int, Int>()
-      val hashes = generateHashes(populationSpec, hashFunction).sortedBy { it }
-
-      for ((index, vidAndHash) in hashes.withIndex()) {
-        indexMap[vidAndHash.vid] = index
+      for ((index, vid) in vids.withIndex()) {
+        indexMap[vid] = index
       }
       return InMemoryVidIndexMap(populationSpec, indexMap)
     }

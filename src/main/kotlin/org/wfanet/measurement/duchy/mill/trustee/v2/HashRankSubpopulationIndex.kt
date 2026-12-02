@@ -16,9 +16,8 @@
 
 package org.wfanet.measurement.duchy.mill.trustee.v2
 
-import it.unimi.dsi.fastutil.Arrays as FastUtilArrays
-import it.unimi.dsi.fastutil.Swapper
-import it.unimi.dsi.fastutil.ints.IntComparator
+import com.google.common.annotations.VisibleForTesting
+import com.google.protobuf.ByteString
 import org.wfanet.measurement.computation.SampledIndexRanges
 import org.wfanet.measurement.computation.VidHashing
 import org.wfanet.measurement.internal.duchy.PopulationSpec
@@ -130,7 +129,19 @@ private constructor(
      * @throws IllegalArgumentException if [populationSpec] has overlapping, empty or out-of-range
      *   VID ranges
      */
-    fun build(populationSpec: PopulationSpec): HashRankOrder {
+    fun build(populationSpec: PopulationSpec): HashRankOrder =
+      build(populationSpec, VidHashing::hash)
+
+    /**
+     * Builds the order of [populationSpec] under [hashFunction].
+     *
+     * Only tests pass another hash function than [VidHashing.hash].
+     */
+    @VisibleForTesting
+    fun build(
+      populationSpec: PopulationSpec,
+      hashFunction: (Long, ByteString) -> Long,
+    ): HashRankOrder {
       val ranges: List<SubpopulationRange> = sortedRanges(populationSpec)
       val populationSizeLong: Long = ranges.sumOf { it.last - it.first + 1 }
       require(populationSizeLong in 1 until Int.MAX_VALUE) {
@@ -138,29 +149,15 @@ private constructor(
       }
       val populationSize = populationSizeLong.toInt()
 
-      val hashes = LongArray(populationSize)
       // Holds each VID, then once sorted, each VID's subpopulation.
       val vids = IntArray(populationSize)
       var next = 0
       for (range in ranges) {
         for (vid in range.first..range.last) {
-          vids[next] = vid.toInt()
-          hashes[next] = VidHashing.hash(vid)
-          next++
+          vids[next++] = vid.toInt()
         }
       }
-      FastUtilArrays.parallelQuickSort(
-        0,
-        populationSize,
-        IntComparator { a, b ->
-          val byHash = hashes[a].compareTo(hashes[b])
-          if (byHash != 0) byHash else vids[a].compareTo(vids[b])
-        },
-        Swapper { a, b ->
-          hashes[a] = hashes[b].also { hashes[b] = hashes[a] }
-          vids[a] = vids[b].also { vids[b] = vids[a] }
-        },
-      )
+      VidHashing.sortByRank(vids, hashFunction)
       val firsts = LongArray(ranges.size) { ranges[it].first }
       for (index in vids.indices) {
         // The range starting at or before the VID, which holds it since ranges cover every VID.
