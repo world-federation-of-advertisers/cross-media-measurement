@@ -59,27 +59,42 @@ class ImpressionMetadataQueryScaleTest {
   @Test
   fun `listImpressionMetadata paginates accounts with a year of campaign-day history`(): Unit =
     runBlocking {
-      // One account owns most of the inventory. Narrow windows must not return its full history,
-      // and later pages must still finish within the fulfiller's per-RPC deadline.
+      // The largest account has 128 campaigns' daily history. Narrow windows and later pages
+      // must still finish within the fulfiller's per-RPC deadline.
       for (day in listOf(0, DAYS / 2, DAYS - 1)) {
         list(
           "dense account, day $day",
-          listOf(accountKey(0)),
-          0 until DENSE_ACCOUNT_CAMPAIGNS,
+          listOf(accountKey(DISTRIBUTED_ACCOUNTS)),
+          DISTRIBUTED_CAMPAIGNS until CAMPAIGNS,
           day = day,
           days = 1,
-          pageSize = 128,
+          pageSize = 64,
         )
       }
       list(
         "smaller account",
-        listOf(accountKey(1)),
-        DENSE_ACCOUNT_CAMPAIGNS until CAMPAIGNS,
+        listOf(accountKey(0)),
+        0 until CAMPAIGNS_PER_ACCOUNT,
         days = 1,
-        pageSize = 64,
+        pageSize = 4,
       )
-      list("both accounts", listOf(accountKey(0), accountKey(1)), 0 until CAMPAIGNS, days = 1)
+      list("all accounts", (0..DISTRIBUTED_ACCOUNTS).map(::accountKey), 0 until CAMPAIGNS, days = 1)
     }
+
+  @Test
+  fun `listImpressionMetadata paginates tens of distributed accounts`(): Unit = runBlocking {
+    for (count in listOf(10, 20, 50)) {
+      for (days in listOf(1, REPORT_DAYS)) {
+        list(
+          "$count distributed accounts, $days days",
+          (0 until count).map(::accountKey),
+          0 until count * CAMPAIGNS_PER_ACCOUNT,
+          days = days,
+          pageSize = if (days == 1) 64 else 1000,
+        )
+      }
+    }
+  }
 
   @Test
   fun `listImpressionMetadata paginates selective campaigns across narrow and long windows`():
@@ -87,13 +102,16 @@ class ImpressionMetadataQueryScaleTest {
     for (days in listOf(1, REPORT_DAYS, DAYS)) {
       list("one campaign, $days days", listOf(campaignKey(0)), 0..0, days = days)
     }
-    for (count in listOf(50, 64)) {
-      list(
-        "$count campaigns",
-        (0 until count).map(::campaignKey),
-        0 until count,
-        days = REPORT_DAYS,
-      )
+    for (count in listOf(50, 64, 100, 200, 500)) {
+      for (days in listOf(1, REPORT_DAYS)) {
+        list(
+          "$count campaigns, $days days",
+          (0 until count).map(::campaignKey),
+          0 until count,
+          days = days,
+          pageSize = if (days == 1) 64 else 1000,
+        )
+      }
     }
   }
 
@@ -109,6 +127,19 @@ class ImpressionMetadataQueryScaleTest {
         0 until 50,
         days = REPORT_DAYS,
       )
+      // Select ten adsets in each of 100 campaigns: this returns the same files as ten accounts
+      // or 100 campaign selectors, while exercising 1,000 distinct keys.
+      for (days in listOf(1, REPORT_DAYS)) {
+        list(
+          "1000 adsets across 100 campaigns, $days days",
+          (0 until 100).flatMap { campaign ->
+            (0 until 10).map { adset -> adsetKey(campaign, adset) }
+          },
+          0 until 100,
+          days = days,
+          pageSize = if (days == 1) 64 else 1000,
+        )
+      }
     }
 
   @Test
@@ -128,12 +159,12 @@ class ImpressionMetadataQueryScaleTest {
       "mixed account campaign and adset",
       listOf(
         accountKey(0),
-        campaignKey(DENSE_ACCOUNT_CAMPAIGNS),
-        adsetKey(DENSE_ACCOUNT_CAMPAIGNS + 1, 0),
+        campaignKey(CAMPAIGNS_PER_ACCOUNT),
+        adsetKey(CAMPAIGNS_PER_ACCOUNT + 1, 0),
       ),
-      0 until DENSE_ACCOUNT_CAMPAIGNS + 2,
+      0 until CAMPAIGNS_PER_ACCOUNT + 2,
       days = 1,
-      pageSize = 128,
+      pageSize = 4,
     )
     list(
       "same IDs with the wrong type",
@@ -235,13 +266,16 @@ class ImpressionMetadataQueryScaleTest {
     // IDs and URIs keep reruns idempotent without changing the previous fixture's immutable rows.
     private const val PARENT = "dataProviders/impression-metadata-query-test"
     private const val MODEL_LINE =
-      "modelProviders/query-test/modelSuites/query-test/modelLines/query-test-v2"
+      "modelProviders/query-test/modelSuites/query-test/modelLines/query-test-v3"
     private const val CONTROL_MODEL_LINE =
-      "modelProviders/query-test/modelSuites/query-test/modelLines/query-test-v2-control"
+      "modelProviders/query-test/modelSuites/query-test/modelLines/query-test-v3-control"
     private const val DAYS = 365
     private const val REPORT_DAYS = 90
-    private const val DENSE_ACCOUNT_CAMPAIGNS = 1000
-    private const val CAMPAIGNS = DENSE_ACCOUNT_CAMPAIGNS + 128
+    private const val DISTRIBUTED_ACCOUNTS = 100
+    private const val CAMPAIGNS_PER_ACCOUNT = 10
+    private const val DISTRIBUTED_CAMPAIGNS = DISTRIBUTED_ACCOUNTS * CAMPAIGNS_PER_ACCOUNT
+    private const val DENSE_ACCOUNT_CAMPAIGNS = 128
+    private const val CAMPAIGNS = DISTRIBUTED_CAMPAIGNS + DENSE_ACCOUNT_CAMPAIGNS
     private const val ADSETS_PER_CAMPAIGN = 20
     private const val TOTAL_ROWS = CAMPAIGNS * DAYS
     private const val BATCH_SIZE = 100
@@ -307,7 +341,7 @@ class ImpressionMetadataQueryScaleTest {
                               parent = PARENT
                               dataAvailabilitySyncLease = lease.name
                               requestId =
-                                "50680002-0000-4000-8000-${row.toString().padStart(12, '0')}"
+                                "50680003-0000-4000-8000-${row.toString().padStart(12, '0')}"
                               impressionMetadata = impressionMetadata {
                                 blobUri = blobUri(row)
                                 blobTypeUrl =
@@ -357,7 +391,7 @@ class ImpressionMetadataQueryScaleTest {
       channel?.shutdownNow()
     }
 
-    private fun blobUri(row: Int): String = "gs://impression-metadata-query-test/v2/metadata-$row"
+    private fun blobUri(row: Int): String = "gs://impression-metadata-query-test/v3/metadata-$row"
 
     private fun intervalForDays(day: Int, days: Int) = interval {
       startTime = timestamp { seconds = START_SECONDS + day * DAY_SECONDS }
@@ -366,24 +400,29 @@ class ImpressionMetadataQueryScaleTest {
 
     private fun accountKey(account: Int): EntityKey = entityKey {
       entityType = "account"
-      entityId = "v2-account-$account"
+      entityId = "v3-account-$account"
     }
 
     private fun campaignKey(campaign: Int): EntityKey = entityKey {
       entityType = "campaign"
-      entityId = "v2-campaign-$campaign"
+      entityId = "v3-campaign-$campaign"
     }
 
     private fun adsetKey(campaign: Int, adset: Int): EntityKey = entityKey {
       entityType = "adset"
-      entityId = "v2-campaign-$campaign-adset-$adset"
+      entityId = "v3-campaign-$campaign-adset-$adset"
     }
 
     private fun adsetKeys(campaign: Int): List<EntityKey> =
       (0 until ADSETS_PER_CAMPAIGN).map { adsetKey(campaign, it) }
 
     private fun keysForCampaign(campaign: Int): List<EntityKey> =
-      listOf(accountKey(if (campaign < DENSE_ACCOUNT_CAMPAIGNS) 0 else 1), campaignKey(campaign)) +
-        adsetKeys(campaign)
+      listOf(
+        accountKey(
+          if (campaign < DISTRIBUTED_CAMPAIGNS) campaign / CAMPAIGNS_PER_ACCOUNT
+          else DISTRIBUTED_ACCOUNTS
+        ),
+        campaignKey(campaign),
+      ) + adsetKeys(campaign)
   }
 }
