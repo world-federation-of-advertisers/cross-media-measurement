@@ -49,6 +49,21 @@ Each fulfilled requisition carries a `vector_index`. Queries address base
 vectors by that index, and the indexes of a computation's requisitions cover
 `0` to `N - 1` exactly once.
 
+The Mill fails the computation, without retrying, when its inputs are
+inconsistent:
+
+*   the vector indexes do not cover `0` to `N - 1` exactly once;
+*   a vector's length does not match the `PopulationSpec` and the sampling
+    interval;
+*   a query names a vector the computation does not hold;
+*   a vector was built against a different `PopulationSpec`. Each fulfillment
+    carries the fingerprint of the `PopulationSpec` the `DataProvider` built its
+    vector from, which the Mill compares with the fingerprint of the
+    `PopulationSpec` the Kingdom pinned for the measurement. Both are the same
+    hash over the serialized public `PopulationSpec`.
+
+Every byte of a vector is a valid count, so its values need no further check.
+
 ## Frequency vector layout
 
 A `DataProvider` builds its vector with `FrequencyVectorBuilder`. The global
