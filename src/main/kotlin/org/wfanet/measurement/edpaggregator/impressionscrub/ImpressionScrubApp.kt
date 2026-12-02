@@ -179,7 +179,7 @@ class ImpressionScrubApp(
       require(scope.column !in session.eventIdColumns) {
         "Cannot scrub a column mapped to event_id.id"
       }
-      if (scope.purgeRankMaps) clearRankAssignments(scope, buckets, deletionAttempt)
+      if (scope.purgeRankMaps) session.clearRankAssignments(scope, buckets, deletionAttempt)
       val stageRaw: suspend (ScrubObjectVersion) -> ScrubObjectVersion? = {
         files.stageParquet(it, scope, buckets, deletionAttempt)
       }
