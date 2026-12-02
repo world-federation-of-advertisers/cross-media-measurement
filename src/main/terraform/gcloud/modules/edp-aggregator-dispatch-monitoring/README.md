@@ -17,7 +17,6 @@ least one event is observed. Logging ingestion can be delayed; no exact delivery
 or notification deadline is promised.
 
 Pass approved notification channels when configured. Empty channels create
-incidents without notifications. Channel ownership, configuration, receipt
-verification and dispatch cutover readiness remain tracked by
+incidents without notifications. Channel ownership, configuration and receipt
+verification remain tracked by
 [issue #4912](https://github.com/world-federation-of-advertisers/cross-media-measurement/issues/4912).
-Do not activate queued VID dispatch until that readiness is verified.

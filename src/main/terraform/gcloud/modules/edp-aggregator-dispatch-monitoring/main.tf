@@ -91,6 +91,6 @@ resource "google_monitoring_alert_policy" "dispatch" {
   }
 
   documentation {
-    content = "${each.value.action} Correct the underlying configuration/input before RetryWorkItem, using the execution generation inspected. Individual task IDs stay in payload-free logs, not metric labels. Notification routing and verified dispatch cutover readiness are tracked in cross-media-measurement#4912; empty channels create incidents without notifying an operator."
+    content = "${each.value.action} Correct the underlying configuration/input before RetryWorkItem, using the execution generation inspected. Individual task IDs stay in payload-free logs, not metric labels. Notification routing is tracked in cross-media-measurement#4912; empty channels create incidents without notifying an operator."
   }
 }

@@ -60,10 +60,6 @@ import picocli.CommandLine.Option
     [
       GetDispatchWorkItemCommand::class,
       RetryDispatchWorkItemCommand::class,
-      PreflightDispatchCutoverCommand::class,
-      SmokeDispatchCutoverCommand::class,
-      PrepareDispatchCanaryConfigCommand::class,
-      InspectDispatchCutoverConfigCommand::class,
       MarkFailedCommand::class,
       RetryFailedCommand::class,
       BackfillModelLineCommand::class,

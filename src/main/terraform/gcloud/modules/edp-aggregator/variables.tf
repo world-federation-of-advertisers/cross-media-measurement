@@ -736,7 +736,7 @@ variable "data_availability_publication_status_storage_roots" {
 }
 
 variable "vid_labeling_dispatch_work_item_queue" {
-  description = "Optional Pub/Sub queue for durable VID dispatch; deploy before switching watcher routes."
+  description = "Optional Pub/Sub queue for durable VID dispatch. The DataWatcher configuration upload waits for it."
   type = object({
     topic_name            = string
     subscription_name     = string
@@ -746,10 +746,4 @@ variable "vid_labeling_dispatch_work_item_queue" {
     maximum_backoff       = string
   })
   default = null
-}
-
-variable "activate_vid_labeling_dispatch_config" {
-  description = "Select the v2 watcher configuration while retaining the legacy configuration object."
-  type        = bool
-  default     = false
 }
