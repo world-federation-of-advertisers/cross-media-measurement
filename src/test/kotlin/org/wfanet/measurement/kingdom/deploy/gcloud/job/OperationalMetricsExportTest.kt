@@ -43,9 +43,13 @@ import com.google.rpc.Code
 import com.google.rpc.Status
 import io.grpc.StatusException
 import io.grpc.StatusRuntimeException
+import java.time.Clock
 import java.time.Duration
+import java.time.Instant
+import java.time.ZoneOffset
 import kotlin.test.assertFailsWith
 import kotlinx.coroutines.flow.asFlow
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.runBlocking
 import org.junit.Before
@@ -71,6 +75,7 @@ import org.wfanet.measurement.common.grpc.testing.mockService
 import org.wfanet.measurement.common.identity.externalIdToApiId
 import org.wfanet.measurement.common.pack
 import org.wfanet.measurement.common.toInstant
+import org.wfanet.measurement.common.toProtoTime
 import org.wfanet.measurement.internal.kingdom.ComputationParticipant
 import org.wfanet.measurement.internal.kingdom.Measurement
 import org.wfanet.measurement.internal.kingdom.MeasurementsGrpcKt
@@ -672,6 +677,7 @@ class OperationalMetricsExportTest {
           latestComputationReadTableId = LATEST_COMPUTATION_READ_TABLE_ID,
           computationParticipantStagesTableId = COMPUTATION_PARTICIPANT_STAGES_TABLE_ID,
           streamWriterFactory = streamWriterFactoryTestImpl,
+          clock = MEASUREMENT_TEST_CLOCK,
         )
 
       operationalMetricsExport.execute()
@@ -689,6 +695,9 @@ class OperationalMetricsExportTest {
                 StreamMeasurementsRequestKt.filter {
                   states += Measurement.State.SUCCEEDED
                   states += Measurement.State.FAILED
+                  updatedAfter =
+                    directMeasurement.updateTime.toInstant().minusNanos(1).toProtoTime()
+                  updatedBefore = MEASUREMENT_TEST_CLOCK.instant().toProtoTime()
                   after =
                     StreamMeasurementsRequestKt.FilterKt.after {
                       updateTime = directMeasurement.updateTime
@@ -761,6 +770,7 @@ class OperationalMetricsExportTest {
         computationParticipantStagesTableId = COMPUTATION_PARTICIPANT_STAGES_TABLE_ID,
         streamWriterFactory = streamWriterFactoryTestImpl,
         batchSize = 100,
+        clock = MEASUREMENT_TEST_CLOCK,
       )
 
     operationalMetricsExport.execute()
@@ -778,6 +788,8 @@ class OperationalMetricsExportTest {
               StreamMeasurementsRequestKt.filter {
                 states += Measurement.State.SUCCEEDED
                 states += Measurement.State.FAILED
+                updatedAfter = directMeasurement.updateTime.toInstant().minusNanos(1).toProtoTime()
+                updatedBefore = MEASUREMENT_TEST_CLOCK.instant().toProtoTime()
                 after =
                   StreamMeasurementsRequestKt.FilterKt.after {
                     updateTime = directMeasurement.updateTime
@@ -792,6 +804,197 @@ class OperationalMetricsExportTest {
           }
         )
     }
+  }
+
+  @Test
+  fun `job resumes within a window and continues past an empty window`() = runBlocking {
+    val start = DIRECT_MEASUREMENT.updateTime.toInstant()
+    val day = Duration.ofDays(1)
+    val runEnd = start.plus(day.multipliedBy(2)).plusSeconds(3600)
+    val first = DIRECT_MEASUREMENT.copy { externalMeasurementId += 1 }
+    val second = DIRECT_MEASUREMENT.copy { externalMeasurementId += 2 }
+    val third = DIRECT_MEASUREMENT.copy { externalMeasurementId += 3 }
+    val atBoundary =
+      DIRECT_MEASUREMENT.copy {
+        externalMeasurementId += 4
+        updateTime = start.plus(day.multipliedBy(2)).toProtoTime()
+      }
+    whenever(measurementsMock.streamMeasurements(any()))
+      .thenReturn(
+        flowOf(first, second),
+        flowOf(third),
+        flowOf(),
+        flowOf(atBoundary),
+        flowOf(), // Computation export is unchanged.
+      )
+
+    measurementExportJob(checkpointOf(DIRECT_MEASUREMENT), runEnd, batchSize = 2).execute()
+
+    val requests = argumentCaptor<StreamMeasurementsRequest>()
+    verify(measurementsMock, times(5)).streamMeasurements(requests.capture())
+    val filters = requests.allValues.take(4).map { it.filter }
+    assertThat(filters.map { it.updatedAfter })
+      .containsExactly(
+        start.minusNanos(1).toProtoTime(),
+        start.minusNanos(1).toProtoTime(),
+        start.plus(day).minusNanos(1).toProtoTime(),
+        atBoundary.updateTime.toInstant().minusNanos(1).toProtoTime(),
+      )
+      .inOrder()
+    assertThat(filters.map { it.updatedBefore })
+      .containsExactly(
+        start.plus(day).toProtoTime(),
+        start.plus(day).toProtoTime(),
+        atBoundary.updateTime,
+        runEnd.toProtoTime(),
+      )
+      .inOrder()
+    assertThat(filters.map { it.after.measurement.externalMeasurementId })
+      .containsExactly(
+        DIRECT_MEASUREMENT.externalMeasurementId,
+        second.externalMeasurementId,
+        third.externalMeasurementId,
+        third.externalMeasurementId,
+      )
+      .inOrder()
+
+    val exported = argumentCaptor<ProtoRows>()
+    verify(measurementsStreamWriterMock, times(3)).append(exported.capture())
+    assertThat(
+        exported.allValues.flatMap { batch ->
+          batch.serializedRowsList.map { MeasurementsTableRow.parseFrom(it).measurementId }
+        }
+      )
+      .containsExactlyElementsIn(
+        listOf(first, second, third, atBoundary).map { externalIdToApiId(it.externalMeasurementId) }
+      )
+      .inOrder()
+
+    val checkpoints = argumentCaptor<ProtoRows>()
+    verify(latestMeasurementReadStreamWriterMock, times(3)).append(checkpoints.capture())
+    assertThat(
+        checkpoints.allValues.map {
+          LatestMeasurementReadTableRow.parseFrom(it.serializedRowsList.single())
+        }
+      )
+      .containsExactly(checkpointOf(second), checkpointOf(third), checkpointOf(atBoundary))
+      .inOrder()
+  }
+
+  @Test
+  fun `job restarts at the last complete page after a stream failure`() = runBlocking {
+    val checkpoint = DIRECT_MEASUREMENT
+    val first = checkpoint.copy { externalMeasurementId += 1 }
+    val second = checkpoint.copy { externalMeasurementId += 2 }
+    val runEnd = MEASUREMENT_TEST_CLOCK.instant()
+    whenever(measurementsMock.streamMeasurements(any()))
+      .thenReturn(
+        flowOf(first),
+        flow {
+          emit(second)
+          throw io.grpc.Status.DEADLINE_EXCEEDED.asException()
+        },
+        flowOf(second),
+        flowOf(),
+        flowOf(),
+      )
+
+    val error =
+      assertFailsWith<StatusException> {
+        measurementExportJob(checkpointOf(checkpoint), runEnd, batchSize = 1).execute()
+      }
+    assertThat(error.status.code).isEqualTo(io.grpc.Status.Code.DEADLINE_EXCEEDED)
+
+    val checkpointWrites = argumentCaptor<ProtoRows>()
+    verify(latestMeasurementReadStreamWriterMock).append(checkpointWrites.capture())
+    verify(measurementsStreamWriterMock).append(any())
+    val savedCheckpoint =
+      LatestMeasurementReadTableRow.parseFrom(
+        checkpointWrites.allValues.single().serializedRowsList.single()
+      )
+    assertThat(savedCheckpoint).isEqualTo(checkpointOf(first))
+
+    measurementExportJob(savedCheckpoint, runEnd, batchSize = 1).execute()
+
+    val requests = argumentCaptor<StreamMeasurementsRequest>()
+    verify(measurementsMock, times(5)).streamMeasurements(requests.capture())
+    assertThat(requests.allValues[2]).isEqualTo(requests.allValues[1])
+    val checkpoints = argumentCaptor<ProtoRows>()
+    verify(latestMeasurementReadStreamWriterMock, times(2)).append(checkpoints.capture())
+    assertThat(
+        checkpoints.allValues.map {
+          LatestMeasurementReadTableRow.parseFrom(it.serializedRowsList.single())
+        }
+      )
+      .containsExactly(checkpointOf(first), checkpointOf(second))
+      .inOrder()
+  }
+
+  @Test
+  fun `job starts windowing after the first page on a fresh export`(): Unit = runBlocking {
+    whenever(measurementsMock.streamMeasurements(any()))
+      .thenReturn(flowOf(DIRECT_MEASUREMENT), flowOf(), flowOf())
+    val runEnd = MEASUREMENT_TEST_CLOCK.instant()
+
+    measurementExportJob(null, runEnd, batchSize = 1).execute()
+
+    val requests = argumentCaptor<StreamMeasurementsRequest>()
+    verify(measurementsMock, times(3)).streamMeasurements(requests.capture())
+    val (initial, resumed) = requests.allValues.take(2).map { it.filter }
+    assertThat(initial.hasAfter()).isFalse()
+    assertThat(initial.hasUpdatedBefore()).isFalse()
+    assertThat(resumed.after.updateTime).isEqualTo(DIRECT_MEASUREMENT.updateTime)
+    assertThat(resumed.after.measurement.externalMeasurementId)
+      .isEqualTo(DIRECT_MEASUREMENT.externalMeasurementId)
+    assertThat(resumed.updatedBefore).isEqualTo(runEnd.toProtoTime())
+    verify(latestMeasurementReadStreamWriterMock).append(any())
+  }
+
+  private fun checkpointOf(measurement: Measurement): LatestMeasurementReadTableRow =
+    latestMeasurementReadTableRow {
+      updateTime = Timestamps.toNanos(measurement.updateTime)
+      externalMeasurementConsumerId = measurement.externalMeasurementConsumerId
+      externalMeasurementId = measurement.externalMeasurementId
+    }
+
+  private fun measurementExportJob(
+    checkpoint: LatestMeasurementReadTableRow?,
+    runEnd: Instant,
+    batchSize: Int,
+  ): OperationalMetricsExport {
+    val tableResult: TableResult = mock {
+      whenever(it.iterateAll())
+        .thenReturn(
+          listOfNotNull(
+            checkpoint?.let {
+              FieldValueList.of(
+                listOf(it.updateTime, it.externalMeasurementConsumerId, it.externalMeasurementId)
+                  .map { value -> FieldValue.of(FieldValue.Attribute.PRIMITIVE, value.toString()) },
+                LATEST_MEASUREMENT_FIELD_LIST,
+              )
+            }
+          )
+        )
+        .thenReturn(emptyList())
+    }
+    val bigQuery: BigQuery = mock { whenever(it.query(any())).thenReturn(tableResult) }
+    return OperationalMetricsExport(
+      measurementsClient = measurementsClient,
+      requisitionsClient = requisitionsClient,
+      bigQuery = bigQuery,
+      bigQueryWriteClient = bigQueryWriteClientMock,
+      projectId = PROJECT_ID,
+      datasetId = DATASET_ID,
+      latestMeasurementReadTableId = LATEST_MEASUREMENT_READ_TABLE_ID,
+      measurementsTableId = MEASUREMENTS_TABLE_ID,
+      latestRequisitionReadTableId = LATEST_REQUISITION_READ_TABLE_ID,
+      requisitionsTableId = REQUISITIONS_TABLE_ID,
+      latestComputationReadTableId = LATEST_COMPUTATION_READ_TABLE_ID,
+      computationParticipantStagesTableId = COMPUTATION_PARTICIPANT_STAGES_TABLE_ID,
+      streamWriterFactory = streamWriterFactoryTestImpl,
+      batchSize = batchSize,
+      clock = Clock.fixed(runEnd, ZoneOffset.UTC),
+    )
   }
 
   @Test
@@ -1456,6 +1659,8 @@ class OperationalMetricsExportTest {
   }
 
   companion object {
+    private val MEASUREMENT_TEST_CLOCK = Clock.fixed(Instant.ofEpochSecond(3600), ZoneOffset.UTC)
+
     private const val PROJECT_ID = "project"
     private const val DATASET_ID = "dataset"
     private const val MEASUREMENTS_TABLE_ID = "measurements"

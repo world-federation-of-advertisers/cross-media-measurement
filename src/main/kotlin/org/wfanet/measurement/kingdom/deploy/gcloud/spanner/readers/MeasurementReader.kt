@@ -45,8 +45,10 @@ import org.wfanet.measurement.kingdom.deploy.common.DuchyIds
 import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.common.ETags
 import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.common.MeasurementNotFoundException
 
-class MeasurementReader(private val view: Measurement.View, measurementsIndex: Index = Index.NONE) :
-  SpannerReader<MeasurementReader.Result>() {
+class MeasurementReader(
+  private val view: Measurement.View,
+  private val measurementsIndex: Index = Index.NONE,
+) : SpannerReader<MeasurementReader.Result>() {
 
   data class Result(
     val measurementConsumerId: InternalId,
@@ -59,18 +61,42 @@ class MeasurementReader(private val view: Measurement.View, measurementsIndex: I
     NONE(""),
     CREATE_REQUEST_ID("@{FORCE_INDEX=MeasurementsByCreateRequestId}"),
     CONTINUATION_TOKEN("@{FORCE_INDEX=MeasurementsByContinuationToken}"),
+    SHARD_STATE_UPDATE_TIME("@{FORCE_INDEX=MeasurementsByShardStateUpdateTime}"),
   }
 
   override val baseSql: String =
-    """
-    @{spanner_emulator.disable_query_null_filtered_index_check=true}
-    WITH FilteredMeasurements AS (
-      SELECT *
-      FROM
-        Measurements${measurementsIndex.sql}
+    if (measurementsIndex == Index.SHARD_STATE_UPDATE_TIME) {
+      // Enumerate the shards from the generated MeasurementIndexShardId column so Spanner can
+      // seek to the requested time range separately for each shard and state.
+      """
+      @{spanner_emulator.disable_query_null_filtered_index_check=true}
+      WITH ShardStates AS (
+        SELECT shard, state
+        FROM UNNEST(GENERATE_ARRAY(0, 63)) AS shard
+        CROSS JOIN UNNEST(@states) AS state
+      ), FilteredMeasurements AS (
+        SELECT
+          Measurements.MeasurementConsumerId,
+          Measurements.MeasurementId,
+          ExternalMeasurementConsumerId
+        FROM ShardStates
+        JOIN@{JOIN_METHOD=APPLY_JOIN, FORCE_JOIN_ORDER=TRUE} Measurements${measurementsIndex.sql}
+          ON Measurements.MeasurementIndexShardId = ShardStates.shard
+            AND Measurements.State = ShardStates.state
         JOIN MeasurementConsumers USING (MeasurementConsumerId)
-    """
-      .trimIndent()
+      """
+        .trimIndent()
+    } else {
+      """
+      @{spanner_emulator.disable_query_null_filtered_index_check=true}
+      WITH FilteredMeasurements AS (
+        SELECT *
+        FROM
+          Measurements${measurementsIndex.sql}
+          JOIN MeasurementConsumers USING (MeasurementConsumerId)
+      """
+        .trimIndent()
+    }
 
   private var filled = false
 
@@ -96,7 +122,13 @@ class MeasurementReader(private val view: Measurement.View, measurementsIndex: I
 
       val sql =
         when (view) {
-          Measurement.View.DEFAULT -> DEFAULT_VIEW_SQL
+          Measurement.View.DEFAULT -> {
+            if (measurementsIndex == Index.SHARD_STATE_UPDATE_TIME) {
+              DEFAULT_VIEW_WITH_INDEX_SQL
+            } else {
+              DEFAULT_VIEW_SQL
+            }
+          }
           Measurement.View.COMPUTATION -> COMPUTATION_VIEW_SQL
           Measurement.View.COMPUTATION_STATS -> COMPUTATION_STATS_VIEW_SQL
           Measurement.View.UNRECOGNIZED -> error("Invalid view $view")
@@ -264,7 +296,14 @@ class MeasurementReader(private val view: Measurement.View, measurementsIndex: I
       return ETags.computeETag(updateTime)
     }
 
-    private val DEFAULT_VIEW_SQL =
+    private val DEFAULT_VIEW_SQL = defaultViewSql("FilteredMeasurements AS Measurements")
+
+    private val DEFAULT_VIEW_WITH_INDEX_SQL =
+      defaultViewSql(
+        "FilteredMeasurements JOIN Measurements USING (MeasurementConsumerId, MeasurementId)"
+      )
+
+    private fun defaultViewSql(fromClause: String): String =
       """
       SELECT
         Measurements.MeasurementId,
@@ -309,7 +348,7 @@ class MeasurementReader(private val view: Measurement.View, measurementsIndex: I
             AND DuchyMeasurementResults.MeasurementId = Measurements.MeasurementId
         ) AS DuchyResults
       FROM
-        FilteredMeasurements AS Measurements
+        $fromClause
         JOIN MeasurementConsumerCertificates USING (MeasurementConsumerId, CertificateId)
       """
         .trimIndent()

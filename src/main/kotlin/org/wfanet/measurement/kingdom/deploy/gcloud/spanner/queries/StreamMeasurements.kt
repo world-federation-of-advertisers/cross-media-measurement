@@ -59,18 +59,20 @@ class StreamMeasurements(
       limit: Int,
     ): MeasurementReader {
       val orderByClause = getOrderByClause(view)
-      val index: MeasurementReader.Index =
-        if (requiresExternalComputationId(view, requestFilter)) {
+      val useWindowIndex = usesWindowIndex(view, requestFilter, limit)
+      val index =
+        when {
+          useWindowIndex -> MeasurementReader.Index.SHARD_STATE_UPDATE_TIME
           // This is a NULL_FILTERED sharded index, so it can only be used when
           // ExternalComputationId is not null.
-          MeasurementReader.Index.CONTINUATION_TOKEN
-        } else {
-          MeasurementReader.Index.NONE
+          requiresExternalComputationId(view, requestFilter) ->
+            MeasurementReader.Index.CONTINUATION_TOKEN
+          else -> MeasurementReader.Index.NONE
         }
       return MeasurementReader(view, index).apply {
         this.orderByClause = orderByClause
         fillStatementBuilder {
-          appendWhereClause(view, requestFilter)
+          appendWhereClause(view, requestFilter, useWindowIndex)
           appendClause(orderByClause)
           if (limit > 0) {
             appendClause("LIMIT @$LIMIT_PARAM")
@@ -78,6 +80,28 @@ class StreamMeasurements(
           }
         }
       }
+    }
+
+    // The covering index selects candidate keys before loading the full Measurements. Keep this
+    // path for cross-consumer terminal-state pages with a bounded time range.
+    private fun usesWindowIndex(
+      view: Measurement.View,
+      filter: StreamMeasurementsRequest.Filter,
+      limit: Int,
+    ): Boolean {
+      return view == Measurement.View.DEFAULT &&
+        limit > 0 &&
+        filter.hasUpdatedBefore() &&
+        (filter.hasUpdatedAfter() || filter.after.hasMeasurement()) &&
+        filter.statesCount == 2 &&
+        Measurement.State.SUCCEEDED in filter.statesList &&
+        Measurement.State.FAILED in filter.statesList &&
+        filter.externalMeasurementConsumerId == 0L &&
+        filter.externalMeasurementConsumerCertificateId == 0L &&
+        filter.externalDuchyId.isEmpty() &&
+        !filter.hasExternalComputationId &&
+        !filter.hasCreatedAfter() &&
+        !filter.hasCreatedBefore()
     }
 
     private fun requiresExternalComputationId(
@@ -104,6 +128,7 @@ class StreamMeasurements(
     private fun Statement.Builder.appendWhereClause(
       view: Measurement.View,
       filter: StreamMeasurementsRequest.Filter,
+      useWindowIndex: Boolean,
     ) {
       val conjuncts = mutableListOf<String>()
 
@@ -137,7 +162,9 @@ class StreamMeasurements(
       }
 
       if (filter.statesValueList.isNotEmpty()) {
-        conjuncts.add("Measurements.State IN UNNEST(@$STATES_PARAM)")
+        if (!useWindowIndex) {
+          conjuncts.add("Measurements.State IN UNNEST(@$STATES_PARAM)")
+        }
         bind(STATES_PARAM).toInt64Array(filter.statesValueList.map { it.toLong() })
       }
 
@@ -184,6 +211,10 @@ class StreamMeasurements(
         @Suppress("WHEN_ENUM_CAN_BE_NULL_IN_JAVA") // Protobuf case fields cannot be null.
         when (filter.after.keyCase) {
           StreamMeasurementsRequest.Filter.After.KeyCase.MEASUREMENT -> {
+            if (useWindowIndex) {
+              // The inclusive timestamp is a seek bound; the tuple below still breaks ties.
+              conjuncts.add("Measurements.UpdateTime >= @${AfterParams.UPDATE_TIME}")
+            }
             // CASE implements short-circuiting, which fixes performance issues with this filter.
             conjuncts.add(
               """

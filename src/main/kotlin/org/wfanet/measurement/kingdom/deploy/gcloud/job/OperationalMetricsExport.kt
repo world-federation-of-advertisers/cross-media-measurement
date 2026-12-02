@@ -29,6 +29,7 @@ import com.google.protobuf.Timestamp
 import com.google.protobuf.util.Timestamps
 import com.google.rpc.Code
 import io.grpc.StatusException
+import java.time.Clock
 import java.time.Duration
 import java.util.concurrent.ExecutionException
 import java.util.logging.Logger
@@ -39,6 +40,7 @@ import org.wfanet.measurement.api.v2alpha.MeasurementSpec
 import org.wfanet.measurement.common.identity.apiIdToExternalId
 import org.wfanet.measurement.common.identity.externalIdToApiId
 import org.wfanet.measurement.common.toInstant
+import org.wfanet.measurement.common.toProtoTime
 import org.wfanet.measurement.internal.kingdom.DuchyMeasurementLogEntry
 import org.wfanet.measurement.internal.kingdom.Measurement
 import org.wfanet.measurement.internal.kingdom.MeasurementsGrpcKt
@@ -81,6 +83,7 @@ class OperationalMetricsExport(
   private val computationParticipantStagesTableId: String,
   private val streamWriterFactory: StreamWriterFactory = StreamWriterFactoryImpl(),
   private val batchSize: Int = DEFAULT_BATCH_SIZE,
+  private val clock: Clock = Clock.systemUTC(),
 ) {
   suspend fun execute() {
     exportMeasurements()
@@ -89,7 +92,7 @@ class OperationalMetricsExport(
   }
 
   private suspend fun exportMeasurements() {
-    var measurementsQueryResponseSize: Int
+    val runEnd = clock.instant()
 
     val query =
       """
@@ -154,23 +157,38 @@ class OperationalMetricsExport(
             streamWriterFactory = streamWriterFactory,
           )
           .use { latestMeasurementReadDataWriter ->
-            do {
-              measurementsQueryResponseSize = 0
-
+            var windowStart =
+              if (streamMeasurementsRequest.filter.hasAfter()) {
+                streamMeasurementsRequest.filter.after.updateTime.toInstant()
+              } else {
+                null
+              }
+            while (windowStart == null || windowStart < runEnd) {
+              val windowEnd =
+                windowStart?.let { start ->
+                  val end = minOf(start.plus(MEASUREMENT_WINDOW), runEnd)
+                  streamMeasurementsRequest =
+                    streamMeasurementsRequest.copy {
+                      filter =
+                        filter.copy {
+                          // The RPC's lower bound is exclusive; include the start of this window.
+                          updatedAfter = start.minusNanos(1).toProtoTime()
+                          updatedBefore = end.toProtoTime()
+                        }
+                    }
+                  end
+                }
               val measurementsProtoRowsBuilder: ProtoRows.Builder = ProtoRows.newBuilder()
-              var latestUpdateTime: Timestamp = Timestamp.getDefaultInstance()
+              var lastMeasurement: Measurement? = null
 
               measurementsClient
                 .streamMeasurements(streamMeasurementsRequest)
                 .catch { e ->
-                  if (e is StatusException) {
-                    logger.warning("Failed to retrieved Measurements")
-                    throw e
-                  }
+                  logger.warning("Failed to retrieve Measurements")
+                  throw e
                 }
                 .collect { measurement ->
-                  measurementsQueryResponseSize++
-                  latestUpdateTime = measurement.updateTime
+                  lastMeasurement = measurement
 
                   val measurementType =
                     getMeasurementType(
@@ -225,49 +243,46 @@ class OperationalMetricsExport(
 
               logger.info("Measurements read from the Kingdom Internal Server")
 
-              if (measurementsProtoRowsBuilder.serializedRowsCount > 0) {
+              val last = lastMeasurement
+              if (last != null) {
                 measurementsDataWriter.appendRows(measurementsProtoRowsBuilder.build())
-              } else {
-                logger.info("No more Measurements to process")
-                break
-              }
+                logger.info("Measurement Metrics written to BigQuery")
 
-              logger.info("Measurement Metrics written to BigQuery")
-
-              val lastMeasurement =
-                MeasurementsTableRow.parseFrom(
-                  measurementsProtoRowsBuilder.serializedRowsList.last()
-                )
-              val latestMeasurementReadTableRow = latestMeasurementReadTableRow {
-                updateTime = Timestamps.toNanos(latestUpdateTime)
-                externalMeasurementConsumerId =
-                  apiIdToExternalId(lastMeasurement.measurementConsumerId)
-                externalMeasurementId = apiIdToExternalId(lastMeasurement.measurementId)
-              }
-
-              latestMeasurementReadDataWriter.appendRows(
-                ProtoRows.newBuilder()
-                  .addSerializedRows(latestMeasurementReadTableRow.toByteString())
-                  .build()
-              )
-
-              streamMeasurementsRequest =
-                streamMeasurementsRequest.copy {
-                  filter =
-                    filter.copy {
-                      after =
-                        StreamMeasurementsRequestKt.FilterKt.after {
-                          updateTime = latestUpdateTime
-                          measurement = measurementKey {
-                            externalMeasurementConsumerId =
-                              latestMeasurementReadTableRow.externalMeasurementConsumerId
-                            externalMeasurementId =
-                              latestMeasurementReadTableRow.externalMeasurementId
-                          }
-                        }
-                    }
+                val checkpoint = latestMeasurementReadTableRow {
+                  updateTime = Timestamps.toNanos(last.updateTime)
+                  externalMeasurementConsumerId = last.externalMeasurementConsumerId
+                  externalMeasurementId = last.externalMeasurementId
                 }
-            } while (measurementsQueryResponseSize == batchSize)
+                latestMeasurementReadDataWriter.appendRows(
+                  ProtoRows.newBuilder().addSerializedRows(checkpoint.toByteString()).build()
+                )
+
+                streamMeasurementsRequest =
+                  streamMeasurementsRequest.copy {
+                    filter =
+                      filter.copy {
+                        after =
+                          StreamMeasurementsRequestKt.FilterKt.after {
+                            updateTime = last.updateTime
+                            measurement = measurementKey {
+                              externalMeasurementConsumerId = last.externalMeasurementConsumerId
+                              externalMeasurementId = last.externalMeasurementId
+                            }
+                          }
+                      }
+                  }
+              }
+
+              val fullPage = measurementsProtoRowsBuilder.serializedRowsCount == batchSize
+              if (windowEnd == null) {
+                // An empty checkpoint table still needs one unbounded page to find the oldest row.
+                if (!fullPage || last == null) break
+                windowStart = last.updateTime.toInstant()
+              } else if (!fullPage) {
+                // Keep the durable checkpoint at the last exported row, including across gaps.
+                windowStart = windowEnd
+              }
+            }
           }
       }
   }
@@ -688,6 +703,7 @@ class OperationalMetricsExport(
   companion object {
     private val logger: Logger = Logger.getLogger(this::class.java.name)
     private const val DEFAULT_BATCH_SIZE = 1000
+    private val MEASUREMENT_WINDOW = Duration.ofDays(1)
 
     private fun getMeasurementType(
       measurementSpecByteString: com.google.protobuf.ByteString,
