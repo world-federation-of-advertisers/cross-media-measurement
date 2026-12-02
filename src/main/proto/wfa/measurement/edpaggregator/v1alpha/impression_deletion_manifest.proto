@@ -1,0 +1,62 @@
+// Copyright 2026 The Cross-Media Measurement Authors
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     https://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+syntax = "proto3";
+
+package wfa.measurement.edpaggregator.v1alpha;
+
+option java_package = "org.wfanet.measurement.edpaggregator.v1alpha";
+option java_multiple_files = true;
+option java_outer_classname = "ImpressionDeletionManifestProto";
+
+// Private immutable header written once all batch manifests have been saved.
+message ImpressionDeletionPlanManifest {
+  int32 planner_attempt = 1;
+  int32 batch_count = 2;
+  int32 max_concurrent_batches = 3;
+}
+
+// Private immutable inventory for one batch, containing no impression values.
+message ImpressionDeletionBatchManifest {
+  message Generation {
+    int64 number = 1;
+    int64 size_bytes = 2;
+    bool soft_deleted = 3;
+  }
+
+  message FileFamily {
+    string uri = 1;
+    Generation live = 2;
+    repeated Generation archived = 3;
+  }
+
+  int32 index = 1;
+  optional int64 event_epoch_day = 2;
+  repeated FileFamily families = 3;
+}
+
+// Private receipt written after every generation in a batch has been checked.
+message ImpressionDeletionBatchReceipt {
+  message StagedReplacement {
+    string original_uri = 1;
+    int64 original_generation = 2;
+    string staged_uri = 3;
+    int64 staged_generation = 4;
+  }
+
+  int32 index = 1;
+
+  // Includes only generations for which a verified replacement was staged.
+  repeated StagedReplacement replacements = 2;
+}
