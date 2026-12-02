@@ -25,6 +25,7 @@ import kotlinx.coroutines.runBlocking
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.junit.runners.JUnit4
+import org.wfanet.measurement.eventdataprovider.requisition.v2alpha.common.FrequencyVectorSampling.IndexRanges
 
 @RunWith(JUnit4::class)
 class StripedByteFrequencyVectorTest {
@@ -70,6 +71,36 @@ class StripedByteFrequencyVectorTest {
 
     val array = vector.getByteArray()
     assertThat(array[index]).isEqualTo(127) // Should be capped at 127
+  }
+
+  @Test
+  fun `countClippedImpressions keeps separate totals for overlapping samples`() {
+    val wrapped = IndexRanges(8..9, 0..2)
+    val middle = IndexRanges(1..5, IntRange.EMPTY)
+    val vector = StripedByteFrequencyVector.trackingClippedImpressions(10, listOf(wrapped, middle))
+    repeat(127) { vector.increment(8) }
+    repeat(130) { vector.increment(9) }
+    repeat(129) { vector.increment(1) }
+    repeat(148) { vector.increment(4) }
+    repeat(180) { vector.increment(7) }
+
+    assertThat(vector.countClippedImpressions(8..9, 0..2)).isEqualTo(5L)
+    assertThat(vector.countClippedImpressions(1..5, IntRange.EMPTY)).isEqualTo(23L)
+  }
+
+  @Test
+  fun `merge counts new and previously clipped impressions`() {
+    val samples = listOf(IndexRanges(1..2, IntRange.EMPTY), IndexRanges(6..6, IntRange.EMPTY))
+    val first = StripedByteFrequencyVector.trackingClippedImpressions(10, samples)
+    val second = StripedByteFrequencyVector.trackingClippedImpressions(10, samples)
+    repeat(128) { first.increment(2) }
+    repeat(129) { second.increment(2) }
+    repeat(130) { second.increment(6) }
+
+    first.merge(second)
+
+    assertThat(first.countClippedImpressions(1..2, IntRange.EMPTY)).isEqualTo(130L)
+    assertThat(first.countClippedImpressions(6..6, IntRange.EMPTY)).isEqualTo(3L)
   }
 
   @Test

@@ -526,6 +526,7 @@ class ResultsFulfillerTest {
           fulfillerSelector = NoOpFulfillerSelector(),
           wholeBlobEntityTypes = emptySet(),
           metrics = metrics,
+          trusTeeV2ImpressionCountMode = ImpressionCountMode.UNSPECIFIED,
         )
 
       val logRecords = mutableListOf<LogRecord>()
@@ -660,6 +661,7 @@ class ResultsFulfillerTest {
         fulfillerSelector = fulfillerSelector,
         wholeBlobEntityTypes = emptySet(),
         metrics = metrics,
+        trusTeeV2ImpressionCountMode = ImpressionCountMode.UNSPECIFIED,
       )
 
     assertFailsWith<IllegalStateException> { resultsFulfiller.fulfillRequisitions(parallelism = 2) }
@@ -721,6 +723,7 @@ class ResultsFulfillerTest {
       fulfillerSelector = NoOpFulfillerSelector(),
       wholeBlobEntityTypes = emptySet(),
       metrics = metrics,
+      trusTeeV2ImpressionCountMode = ImpressionCountMode.UNSPECIFIED,
       listMaxAttempts = listMaxAttempts,
       listRetryBackoff = listRetryBackoff,
     )
@@ -1100,6 +1103,7 @@ class ResultsFulfillerTest {
         trusTeeV2ImpressionCountMode = ImpressionCountMode.UNSPECIFIED,
         trusTeeV2MaxFrequencyPerUser = null,
         logMeasurementValues = false,
+        metrics = metrics,
       )
 
     // Load grouped requisitions from storage
@@ -1122,6 +1126,7 @@ class ResultsFulfillerTest {
         fulfillerSelector = fulfillerSelector,
         wholeBlobEntityTypes = emptySet(),
         metrics = metrics,
+        trusTeeV2ImpressionCountMode = ImpressionCountMode.UNSPECIFIED,
       )
 
     resultsFulfiller.fulfillRequisitions()
@@ -1542,6 +1547,7 @@ class ResultsFulfillerTest {
         fulfillerSelector = fulfillerSelector,
         wholeBlobEntityTypes = emptySet(),
         modelLinesStub = modelLinesStub,
+        trusTeeV2ImpressionCountMode = ImpressionCountMode.UNSPECIFIED,
         metrics = metrics,
       )
 
@@ -1651,6 +1657,7 @@ class ResultsFulfillerTest {
         trusTeeV2ImpressionCountMode = ImpressionCountMode.UNSPECIFIED,
         trusTeeV2MaxFrequencyPerUser = null,
         logMeasurementValues = false,
+        metrics = metrics,
       )
 
     // Load grouped requisitions from storage
@@ -1685,6 +1692,7 @@ class ResultsFulfillerTest {
         fulfillerSelector = fulfillerSelector,
         wholeBlobEntityTypes = emptySet(),
         metrics = metrics,
+        trusTeeV2ImpressionCountMode = ImpressionCountMode.UNSPECIFIED,
       )
 
     resultsFulfiller.fulfillRequisitions()
@@ -1797,6 +1805,7 @@ class ResultsFulfillerTest {
         trusTeeV2ImpressionCountMode = ImpressionCountMode.UNSPECIFIED,
         trusTeeV2MaxFrequencyPerUser = null,
         logMeasurementValues = false,
+        metrics = metrics,
       )
 
     // Load grouped requisitions from storage
@@ -1819,6 +1828,7 @@ class ResultsFulfillerTest {
         fulfillerSelector = fulfillerSelector,
         wholeBlobEntityTypes = emptySet(),
         metrics = metrics,
+        trusTeeV2ImpressionCountMode = ImpressionCountMode.UNSPECIFIED,
       )
 
     resultsFulfiller.fulfillRequisitions()
@@ -1938,6 +1948,7 @@ class ResultsFulfillerTest {
           trusTeeV2ImpressionCountMode = ImpressionCountMode.UNSPECIFIED,
           trusTeeV2MaxFrequencyPerUser = null,
           logMeasurementValues = false,
+          metrics = metrics,
         )
 
       // Load grouped requisitions from storage
@@ -1960,6 +1971,7 @@ class ResultsFulfillerTest {
           fulfillerSelector = fulfillerSelector,
           wholeBlobEntityTypes = emptySet(),
           metrics = metrics,
+          trusTeeV2ImpressionCountMode = ImpressionCountMode.UNSPECIFIED,
         )
 
       resultsFulfiller.fulfillRequisitions()
@@ -2090,6 +2102,7 @@ class ResultsFulfillerTest {
           trusTeeV2ImpressionCountMode = ImpressionCountMode.UNSPECIFIED,
           trusTeeV2MaxFrequencyPerUser = null,
           logMeasurementValues = false,
+          metrics = metrics,
         )
 
       // Load grouped requisitions from storage
@@ -2112,6 +2125,7 @@ class ResultsFulfillerTest {
           fulfillerSelector = fulfillerSelector,
           wholeBlobEntityTypes = emptySet(),
           metrics = metrics,
+          trusTeeV2ImpressionCountMode = ImpressionCountMode.UNSPECIFIED,
         )
 
       resultsFulfiller.fulfillRequisitions()
@@ -2230,6 +2244,7 @@ class ResultsFulfillerTest {
           trusTeeV2ImpressionCountMode = ImpressionCountMode.UNSPECIFIED,
           trusTeeV2MaxFrequencyPerUser = null,
           logMeasurementValues = false,
+          metrics = metrics,
         )
 
       // Load grouped requisitions from storage
@@ -2252,6 +2267,7 @@ class ResultsFulfillerTest {
           fulfillerSelector = fulfillerSelector,
           wholeBlobEntityTypes = emptySet(),
           metrics = metrics,
+          trusTeeV2ImpressionCountMode = ImpressionCountMode.UNSPECIFIED,
         )
 
       resultsFulfiller.fulfillRequisitions()
@@ -2368,6 +2384,7 @@ class ResultsFulfillerTest {
         trusTeeV2ImpressionCountMode = ImpressionCountMode.UNSPECIFIED,
         trusTeeV2MaxFrequencyPerUser = null,
         logMeasurementValues = false,
+        metrics = metrics,
       )
 
     val resultsFulfiller =
@@ -2392,6 +2409,7 @@ class ResultsFulfillerTest {
         fulfillerSelector = fulfillerSelector,
         wholeBlobEntityTypes = emptySet(),
         metrics = metrics,
+        trusTeeV2ImpressionCountMode = ImpressionCountMode.UNSPECIFIED,
       )
 
     resultsFulfiller.fulfillRequisitions()
@@ -2492,6 +2510,7 @@ class ResultsFulfillerTest {
         trusTeeV2ImpressionCountMode = ImpressionCountMode.UNSPECIFIED,
         trusTeeV2MaxFrequencyPerUser = null,
         logMeasurementValues = false,
+        metrics = metrics,
       )
 
     // Load grouped requisitions from storage
@@ -2514,6 +2533,7 @@ class ResultsFulfillerTest {
         fulfillerSelector = fulfillerSelector,
         wholeBlobEntityTypes = emptySet(),
         metrics = metrics,
+        trusTeeV2ImpressionCountMode = ImpressionCountMode.UNSPECIFIED,
       )
 
     resultsFulfiller.fulfillRequisitions()
@@ -2608,6 +2628,7 @@ class ResultsFulfillerTest {
         trusTeeV2ImpressionCountMode = ImpressionCountMode.UNSPECIFIED,
         trusTeeV2MaxFrequencyPerUser = null,
         logMeasurementValues = false,
+        metrics = metrics,
       )
 
     val groupedRequisitions = loadGroupedRequisitions(requisitionsTmpPath)
@@ -2629,6 +2650,7 @@ class ResultsFulfillerTest {
         fulfillerSelector = fulfillerSelector,
         wholeBlobEntityTypes = emptySet(),
         metrics = metrics,
+        trusTeeV2ImpressionCountMode = ImpressionCountMode.UNSPECIFIED,
       )
 
     // Empty metadata is treated as transient: throw so the work item nacks and retries once the
@@ -2746,6 +2768,7 @@ class ResultsFulfillerTest {
         trusTeeV2ImpressionCountMode = ImpressionCountMode.UNSPECIFIED,
         trusTeeV2MaxFrequencyPerUser = null,
         logMeasurementValues = false,
+        metrics = metrics,
       )
 
     // Load grouped requisitions from storage
@@ -2768,6 +2791,7 @@ class ResultsFulfillerTest {
         fulfillerSelector = fulfillerSelector,
         wholeBlobEntityTypes = emptySet(),
         metrics = metrics,
+        trusTeeV2ImpressionCountMode = ImpressionCountMode.UNSPECIFIED,
       )
 
     resultsFulfiller.fulfillRequisitions()
@@ -2864,6 +2888,7 @@ class ResultsFulfillerTest {
         trusTeeV2ImpressionCountMode = ImpressionCountMode.UNSPECIFIED,
         trusTeeV2MaxFrequencyPerUser = null,
         logMeasurementValues = false,
+        metrics = metrics,
       )
 
     // Load grouped requisitions from storage
@@ -2886,6 +2911,7 @@ class ResultsFulfillerTest {
         fulfillerSelector = fulfillerSelector,
         wholeBlobEntityTypes = emptySet(),
         metrics = metrics,
+        trusTeeV2ImpressionCountMode = ImpressionCountMode.UNSPECIFIED,
       )
 
     resultsFulfiller.fulfillRequisitions()
@@ -2980,6 +3006,7 @@ class ResultsFulfillerTest {
         trusTeeV2ImpressionCountMode = ImpressionCountMode.UNSPECIFIED,
         trusTeeV2MaxFrequencyPerUser = null,
         logMeasurementValues = false,
+        metrics = metrics,
       )
 
     // Load grouped requisitions from storage
@@ -3002,6 +3029,7 @@ class ResultsFulfillerTest {
         fulfillerSelector = fulfillerSelector,
         wholeBlobEntityTypes = emptySet(),
         metrics = metrics,
+        trusTeeV2ImpressionCountMode = ImpressionCountMode.UNSPECIFIED,
       )
     assertFailsWith<IllegalStateException> { resultsFulfiller.fulfillRequisitions() }
 
@@ -3104,6 +3132,7 @@ class ResultsFulfillerTest {
           trusTeeV2ImpressionCountMode = ImpressionCountMode.UNSPECIFIED,
           trusTeeV2MaxFrequencyPerUser = null,
           logMeasurementValues = false,
+          metrics = metrics,
         )
 
       val groupedRequisitions = loadGroupedRequisitions(requisitionsTmpPath)
@@ -3125,6 +3154,7 @@ class ResultsFulfillerTest {
           fulfillerSelector = fulfillerSelector,
           wholeBlobEntityTypes = emptySet(),
           metrics = metrics,
+          trusTeeV2ImpressionCountMode = ImpressionCountMode.UNSPECIFIED,
         )
 
       resultsFulfiller.fulfillRequisitions()
@@ -3244,6 +3274,7 @@ class ResultsFulfillerTest {
         trusTeeV2ImpressionCountMode = ImpressionCountMode.UNSPECIFIED,
         trusTeeV2MaxFrequencyPerUser = null,
         logMeasurementValues = false,
+        metrics = metrics,
       )
 
     val groupedRequisitions = loadGroupedRequisitions(requisitionsTmpPath)
@@ -3265,6 +3296,7 @@ class ResultsFulfillerTest {
         fulfillerSelector = fulfillerSelector,
         wholeBlobEntityTypes = emptySet(),
         metrics = metrics,
+        trusTeeV2ImpressionCountMode = ImpressionCountMode.UNSPECIFIED,
       )
 
     resultsFulfiller.fulfillRequisitions()
@@ -3428,6 +3460,7 @@ class ResultsFulfillerTest {
         trusTeeV2ImpressionCountMode = ImpressionCountMode.UNSPECIFIED,
         trusTeeV2MaxFrequencyPerUser = null,
         logMeasurementValues = logMeasurementValues,
+        metrics = metrics,
       )
 
     val groupedRequisitions = loadGroupedRequisitions(requisitionsTmpPath)
@@ -3449,6 +3482,7 @@ class ResultsFulfillerTest {
         fulfillerSelector = fulfillerSelector,
         wholeBlobEntityTypes = emptySet(),
         metrics = metrics,
+        trusTeeV2ImpressionCountMode = ImpressionCountMode.UNSPECIFIED,
       )
 
     val output = java.util.concurrent.CopyOnWriteArrayList<String>()
@@ -3651,6 +3685,7 @@ class ResultsFulfillerTest {
           trusTeeV2ImpressionCountMode = ImpressionCountMode.UNSPECIFIED,
           trusTeeV2MaxFrequencyPerUser = null,
           logMeasurementValues = false,
+          metrics = metrics,
         )
 
       val groupedRequisitions = loadGroupedRequisitions(requisitionsTmpPath)
@@ -3672,6 +3707,7 @@ class ResultsFulfillerTest {
           fulfillerSelector = fulfillerSelector,
           wholeBlobEntityTypes = emptySet(),
           metrics = metrics,
+          trusTeeV2ImpressionCountMode = ImpressionCountMode.UNSPECIFIED,
         )
 
       resultsFulfiller.fulfillRequisitions()
@@ -3766,6 +3802,7 @@ class ResultsFulfillerTest {
           trusTeeV2ImpressionCountMode = ImpressionCountMode.UNSPECIFIED,
           trusTeeV2MaxFrequencyPerUser = null,
           logMeasurementValues = false,
+          metrics = metrics,
         )
 
       val groupedRequisitions = loadGroupedRequisitions(requisitionsTmpPath)
@@ -3787,6 +3824,7 @@ class ResultsFulfillerTest {
           fulfillerSelector = fulfillerSelector,
           wholeBlobEntityTypes = emptySet(),
           metrics = metrics,
+          trusTeeV2ImpressionCountMode = ImpressionCountMode.UNSPECIFIED,
         )
 
       resultsFulfiller.fulfillRequisitions()
@@ -3879,6 +3917,7 @@ class ResultsFulfillerTest {
           trusTeeV2ImpressionCountMode = ImpressionCountMode.UNSPECIFIED,
           trusTeeV2MaxFrequencyPerUser = null,
           logMeasurementValues = false,
+          metrics = metrics,
         )
 
       // Load grouped requisitions from storage
@@ -3901,6 +3940,7 @@ class ResultsFulfillerTest {
           fulfillerSelector = fulfillerSelector,
           wholeBlobEntityTypes = emptySet(),
           metrics = metrics,
+          trusTeeV2ImpressionCountMode = ImpressionCountMode.UNSPECIFIED,
         )
 
       resultsFulfiller.fulfillRequisitions()
@@ -4014,6 +4054,7 @@ class ResultsFulfillerTest {
           trusTeeV2ImpressionCountMode = ImpressionCountMode.UNSPECIFIED,
           trusTeeV2MaxFrequencyPerUser = null,
           logMeasurementValues = false,
+          metrics = metrics,
         )
 
       // Load grouped requisitions from storage
@@ -4036,6 +4077,7 @@ class ResultsFulfillerTest {
           fulfillerSelector = fulfillerSelector,
           wholeBlobEntityTypes = emptySet(),
           metrics = metrics,
+          trusTeeV2ImpressionCountMode = ImpressionCountMode.UNSPECIFIED,
         )
 
       resultsFulfiller.fulfillRequisitions()
@@ -4147,6 +4189,7 @@ class ResultsFulfillerTest {
         trusTeeV2ImpressionCountMode = ImpressionCountMode.UNSPECIFIED,
         trusTeeV2MaxFrequencyPerUser = null,
         logMeasurementValues = false,
+        metrics = metrics,
       )
 
     val groupedRequisitions = loadGroupedRequisitions(requisitionsTmpPath)
@@ -4170,6 +4213,7 @@ class ResultsFulfillerTest {
         fulfillerSelector = fulfillerSelector,
         wholeBlobEntityTypes = emptySet(),
         metrics = testMetrics,
+        trusTeeV2ImpressionCountMode = ImpressionCountMode.UNSPECIFIED,
       )
 
     resultsFulfiller.fulfillRequisitions()
@@ -4351,6 +4395,7 @@ class ResultsFulfillerTest {
         trusTeeV2ImpressionCountMode = ImpressionCountMode.UNSPECIFIED,
         trusTeeV2MaxFrequencyPerUser = null,
         logMeasurementValues = false,
+        metrics = metrics,
       )
 
     // Load grouped requisitions from storage
@@ -4372,6 +4417,7 @@ class ResultsFulfillerTest {
         fulfillerSelector = fulfillerSelector,
         wholeBlobEntityTypes = emptySet(),
         metrics = metrics,
+        trusTeeV2ImpressionCountMode = ImpressionCountMode.UNSPECIFIED,
       )
 
     resultsFulfiller.fulfillRequisitions()
@@ -4482,6 +4528,7 @@ class ResultsFulfillerTest {
         trusTeeV2ImpressionCountMode = ImpressionCountMode.UNSPECIFIED,
         trusTeeV2MaxFrequencyPerUser = null,
         logMeasurementValues = false,
+        metrics = metrics,
       )
 
     // Load grouped requisitions from storage
@@ -4503,6 +4550,7 @@ class ResultsFulfillerTest {
         fulfillerSelector = fulfillerSelector,
         wholeBlobEntityTypes = emptySet(),
         metrics = metrics,
+        trusTeeV2ImpressionCountMode = ImpressionCountMode.UNSPECIFIED,
       )
 
     resultsFulfiller.fulfillRequisitions()
@@ -4546,10 +4594,12 @@ class ResultsFulfillerTest {
    * number of impressions it contributes. Defaults to 130 VIDs reached once each.
    */
   private suspend fun fulfillTrusTeeV2Requisition(
+    requisition: Requisition,
     resultMinimumThresholds: ResultMinimumThresholds?,
     vidCounts: Map<Long, Int> = (1L..130L).associateWith { 1 },
     trusTeeV2ImpressionCountMode: ImpressionCountMode = ImpressionCountMode.UNSPECIFIED,
     trusTeeV2MaxFrequencyPerUser: Int? = null,
+    logMeasurementValues: Boolean = false,
   ): TrusTeeFulfillment {
     val impressionsTmpPath = Files.createTempDirectory(null).toFile()
     val metadataTmpPath = Files.createTempDirectory(null).toFile()
@@ -4597,7 +4647,7 @@ class ResultsFulfillerTest {
       metadataTmpPath,
       requisitionsTmpPath,
       impressions,
-      listOf(TRUSTEE_V2_REQUISITION),
+      listOf(requisition),
     )
 
     val impressionsMetadataService =
@@ -4630,7 +4680,8 @@ class ResultsFulfillerTest {
         kekUriToKeyNameMap = emptyMap(),
         trusTeeV2ImpressionCountMode = trusTeeV2ImpressionCountMode,
         trusTeeV2MaxFrequencyPerUser = trusTeeV2MaxFrequencyPerUser,
-        logMeasurementValues = false,
+        logMeasurementValues = logMeasurementValues,
+        metrics = metrics,
       )
 
     val groupedRequisitions = loadGroupedRequisitions(requisitionsTmpPath)
@@ -4650,6 +4701,7 @@ class ResultsFulfillerTest {
         fulfillerSelector = fulfillerSelector,
         wholeBlobEntityTypes = emptySet(),
         metrics = metrics,
+        trusTeeV2ImpressionCountMode = trusTeeV2ImpressionCountMode,
       )
       .fulfillRequisitions()
 
@@ -4665,34 +4717,43 @@ class ResultsFulfillerTest {
   //  duchy accepts them. These cases construct the requisition, so capability negotiation, v2
   //  issuance, fulfillment ingestion and result composition are untested together.
   @Test
-  fun `runWork processes TrusTeeV2 requisitions successfully`() = runBlocking {
-    val fulfillment = fulfillTrusTeeV2Requisition(resultMinimumThresholds = null)
+  fun `runWork fulfills TrusTeeV2 with no impression count or clipping metric by default`() =
+    runBlocking {
+      val fulfillment =
+        fulfillTrusTeeV2Requisition(
+          TRUSTEE_V2_REQUISITION,
+          resultMinimumThresholds = null,
+          vidCounts = skewedVidCounts,
+          logMeasurementValues = true,
+        )
+      assertThat(collectMetrics().map { it.name })
+        .doesNotContain("edpa.results_fulfiller.frequency_vector_impressions_clipped")
 
-    assertThat(fulfillment.requests).hasSize(2)
-    ProtoTruth.assertThat(fulfillment.requests[0])
-      .comparingExpectedFieldsOnly()
-      .isEqualTo(
-        fulfillRequisitionRequest {
-          header = FulfillRequisitionRequestKt.header { name = TRUSTEE_V2_REQUISITION.name }
-        }
-      )
-    val header = fulfillment.requests[0].header
-    // A multimeasurement RequisitionSpec carries no nonce.
-    assertThat(header.nonce).isEqualTo(0L)
-    assertThat(header.hasTrusTeeV2()).isTrue()
-    assertThat(header.hasTrusTee()).isFalse()
-    assertThat(header.trusTeeV2.trusTee.dataFormat)
-      .isEqualTo(FulfillRequisitionRequest.Header.TrusTee.DataFormat.ENCRYPTED_FREQUENCY_VECTOR)
-    assertThat(header.trusTeeV2.trusTee.envelopeEncryption.hasEncryptedDek()).isTrue()
-    // No impression_counts_params is configured here, so the TEE derives the count itself.
-    assertThat(header.trusTeeV2.hasFulfillmentDetails()).isFalse()
-    assertThat(header.trusTeeV2.hasEncryptedFulfillmentDetails()).isFalse()
-    assertThat(fulfillment.requests[1].bodyChunk.data).isNotEmpty()
-    verifyBlocking(requisitionMetadataServiceMock, times(1)) {
-      startProcessingRequisitionMetadata(any())
+      assertThat(fulfillment.requests).hasSize(2)
+      ProtoTruth.assertThat(fulfillment.requests[0])
+        .comparingExpectedFieldsOnly()
+        .isEqualTo(
+          fulfillRequisitionRequest {
+            header = FulfillRequisitionRequestKt.header { name = TRUSTEE_V2_REQUISITION.name }
+          }
+        )
+      val header = fulfillment.requests[0].header
+      // A multimeasurement RequisitionSpec carries no nonce.
+      assertThat(header.nonce).isEqualTo(0L)
+      assertThat(header.hasTrusTeeV2()).isTrue()
+      assertThat(header.hasTrusTee()).isFalse()
+      assertThat(header.trusTeeV2.trusTee.dataFormat)
+        .isEqualTo(FulfillRequisitionRequest.Header.TrusTee.DataFormat.ENCRYPTED_FREQUENCY_VECTOR)
+      assertThat(header.trusTeeV2.trusTee.envelopeEncryption.hasEncryptedDek()).isTrue()
+      // No impression_counts_params is configured here, so the TEE derives the count itself.
+      assertThat(header.trusTeeV2.hasFulfillmentDetails()).isFalse()
+      assertThat(header.trusTeeV2.hasEncryptedFulfillmentDetails()).isFalse()
+      assertThat(fulfillment.requests[1].bodyChunk.data).isNotEmpty()
+      verifyBlocking(requisitionMetadataServiceMock, times(1)) {
+        startProcessingRequisitionMetadata(any())
+      }
+      verifyBlocking(requisitionMetadataServiceMock, times(1)) { fulfillRequisitionMetadata(any()) }
     }
-    verifyBlocking(requisitionMetadataServiceMock, times(1)) { fulfillRequisitionMetadata(any()) }
-  }
 
   /** Unwraps the DEK from the header and decrypts the frequency vector the fulfillment carried. */
   private fun decryptFrequencies(fulfillment: TrusTeeFulfillment): ByteArray {
@@ -4751,6 +4812,7 @@ class ResultsFulfillerTest {
   fun `runWork sends an unnoised TrusTeeV2 impression count`() = runBlocking {
     val fulfillment =
       fulfillTrusTeeV2Requisition(
+        TRUSTEE_V2_REQUISITION,
         resultMinimumThresholds = null,
         vidCounts = skewedVidCounts,
         trusTeeV2ImpressionCountMode = ImpressionCountMode.UNNOISED,
@@ -4767,10 +4829,12 @@ class ResultsFulfillerTest {
   fun `runWork sends a clipped and noised TrusTeeV2 impression count`() = runBlocking {
     val fulfillment =
       fulfillTrusTeeV2Requisition(
+        TRUSTEE_V2_REQUISITION,
         resultMinimumThresholds = null,
         vidCounts = skewedVidCounts,
         trusTeeV2ImpressionCountMode = ImpressionCountMode.NOISED,
         trusTeeV2MaxFrequencyPerUser = 3,
+        logMeasurementValues = true,
       )
 
     val details = decryptFulfillmentDetails(fulfillment)
@@ -4778,6 +4842,22 @@ class ResultsFulfillerTest {
     assertThat(details.impression.noiseMechanism)
       .isEqualTo(ProtocolConfig.NoiseMechanism.DETERMINISTIC_TRUNCATED_LAPLACE)
     assertThat(details.impression.deterministicCount.customMaximumFrequencyPerUser).isEqualTo(3)
+    assertThat(collectMetrics().map { it.name })
+      .doesNotContain("edpa.results_fulfiller.frequency_vector_impressions_clipped")
+  }
+
+  @Test
+  fun `runWork does not report raw clipping when the TrusTeeV2 cap is dynamic`() = runBlocking {
+    fulfillTrusTeeV2Requisition(
+      TRUSTEE_V2_REQUISITION,
+      resultMinimumThresholds = null,
+      vidCounts = skewedVidCounts,
+      trusTeeV2ImpressionCountMode = ImpressionCountMode.NOISED,
+      logMeasurementValues = true,
+    )
+
+    assertThat(collectMetrics().map { it.name })
+      .doesNotContain("edpa.results_fulfiller.frequency_vector_impressions_clipped")
   }
 
   @Test
@@ -4786,7 +4866,8 @@ class ResultsFulfillerTest {
     // aggregate, so the EDPA must not zero its own contribution first.
     val fulfillment =
       fulfillTrusTeeV2Requisition(
-        ResultMinimumThresholds(minUsers = 100_000, minImpressions = 100_000)
+        TRUSTEE_V2_REQUISITION,
+        ResultMinimumThresholds(minUsers = 100_000, minImpressions = 100_000),
       )
 
     assertThat(fulfillment.requests[0].header.hasTrusTeeV2()).isTrue()
@@ -4795,25 +4876,44 @@ class ResultsFulfillerTest {
   }
 
   @Test
-  fun `runWork does not cap a TrusTeeV2 frequency vector`() =
+  fun `runWork counts only sampled impressions clipped from a fulfilled TrusTeeV2 vector`() =
     runBlocking<Unit> {
-      // A MultiMeasurementSpec carries no frequency cap, so a count survives up to the largest
-      // signed byte. The v1 path clamps to the cap on the MeasurementSpec instead.
-      val vidCounts = buildMap {
-        put(1L, 5)
-        put(2L, 200)
-        for (vid in 3L..130L) {
-          put(vid, 1)
+      val sampleSize = POPULATION_SPEC_SIZE / 2
+      val indexMap = MODEL_LINE_INFO.vidIndexMap
+      val inSample = (1L..POPULATION_SPEC_SIZE.toLong()).first { indexMap[it] < sampleSize }
+      val outsideSample = (1L..POPULATION_SPEC_SIZE.toLong()).first { indexMap[it] >= sampleSize }
+      val requisition =
+        TRUSTEE_V2_REQUISITION.copy {
+          unsignedMeasurementSpec =
+            MULTI_MEASUREMENT_SPEC.copy {
+              vidSamplingInterval = vidSamplingInterval {
+                start = 0f
+                width = 0.5f
+              }
+            }
         }
-      }
-
       val fulfillment =
-        fulfillTrusTeeV2Requisition(resultMinimumThresholds = null, vidCounts = vidCounts)
+        fulfillTrusTeeV2Requisition(
+          requisition,
+          resultMinimumThresholds = null,
+          vidCounts = mapOf(inSample to 200, outsideSample to 300),
+          trusTeeV2ImpressionCountMode = ImpressionCountMode.UNNOISED,
+          logMeasurementValues = false,
+        )
 
       val frequencies = decryptFrequencies(fulfillment)
-      assertThat(frequencies.count { it > 0 }).isEqualTo(130)
-      assertThat(frequencies.filter { it > 0 }.map { it.toInt() }.toSet())
-        .containsExactly(1, 5, Byte.MAX_VALUE.toInt())
+      assertThat(frequencies).hasLength(sampleSize)
+      assertThat(frequencies.filter { it > 0 }).containsExactly(Byte.MAX_VALUE)
+      val clippedImpressions =
+        collectMetrics()
+          .filter { it.name == "edpa.results_fulfiller.frequency_vector_impressions_clipped" }
+          .last()
+          .longSumData
+          .points
+          .single()
+          .value
+      assertThat(clippedImpressions).isEqualTo(73L)
+      assertThat(frequencies.sumOf { it.toLong() } + clippedImpressions).isEqualTo(200L)
     }
 
   @Test
@@ -4894,6 +4994,7 @@ class ResultsFulfillerTest {
           trusTeeV2ImpressionCountMode = ImpressionCountMode.UNSPECIFIED,
           trusTeeV2MaxFrequencyPerUser = null,
           logMeasurementValues = false,
+          metrics = metrics,
         )
 
       // Load grouped requisitions from storage
@@ -4915,6 +5016,7 @@ class ResultsFulfillerTest {
           fulfillerSelector = fulfillerSelector,
           wholeBlobEntityTypes = emptySet(),
           metrics = metrics,
+          trusTeeV2ImpressionCountMode = ImpressionCountMode.UNSPECIFIED,
         )
 
       resultsFulfiller.fulfillRequisitions()
@@ -5008,6 +5110,7 @@ class ResultsFulfillerTest {
           trusTeeV2ImpressionCountMode = ImpressionCountMode.UNSPECIFIED,
           trusTeeV2MaxFrequencyPerUser = null,
           logMeasurementValues = false,
+          metrics = metrics,
         )
 
       val groupedReqs = groupedRequisitions {
@@ -5048,6 +5151,7 @@ class ResultsFulfillerTest {
           fulfillerSelector = fulfillerSelector,
           wholeBlobEntityTypes = emptySet(),
           metrics = metrics,
+          trusTeeV2ImpressionCountMode = ImpressionCountMode.UNSPECIFIED,
         )
 
       resultsFulfiller.fulfillRequisitions()
@@ -5122,6 +5226,7 @@ class ResultsFulfillerTest {
         trusTeeV2ImpressionCountMode = ImpressionCountMode.UNSPECIFIED,
         trusTeeV2MaxFrequencyPerUser = null,
         logMeasurementValues = false,
+        metrics = metrics,
       )
 
     val groupedReqs = groupedRequisitions {
@@ -5161,6 +5266,7 @@ class ResultsFulfillerTest {
         fulfillerSelector = fulfillerSelector,
         wholeBlobEntityTypes = emptySet(),
         metrics = metrics,
+        trusTeeV2ImpressionCountMode = ImpressionCountMode.UNSPECIFIED,
       )
 
     resultsFulfiller.fulfillRequisitions()
@@ -5421,6 +5527,7 @@ class ResultsFulfillerTest {
         trusTeeV2ImpressionCountMode = ImpressionCountMode.UNSPECIFIED,
         trusTeeV2MaxFrequencyPerUser = null,
         logMeasurementValues = false,
+        metrics = metrics,
       )
     val resultsFulfiller =
       ResultsFulfiller(
@@ -5445,6 +5552,7 @@ class ResultsFulfillerTest {
           ),
         wholeBlobEntityTypes = setOf("campaign"),
         metrics = metrics,
+        trusTeeV2ImpressionCountMode = ImpressionCountMode.UNSPECIFIED,
       )
 
     resultsFulfiller.fulfillRequisitions()
@@ -5793,6 +5901,7 @@ class ResultsFulfillerTest {
         trusTeeV2ImpressionCountMode = ImpressionCountMode.UNSPECIFIED,
         trusTeeV2MaxFrequencyPerUser = null,
         logMeasurementValues = false,
+        metrics = metrics,
       )
     }
   }
@@ -5819,6 +5928,7 @@ class ResultsFulfillerTest {
         trusTeeV2ImpressionCountMode = ImpressionCountMode.UNSPECIFIED,
         trusTeeV2MaxFrequencyPerUser = null,
         logMeasurementValues = false,
+        metrics = metrics,
       )
     }
   }
@@ -5847,6 +5957,7 @@ class ResultsFulfillerTest {
           trusTeeV2ImpressionCountMode = ImpressionCountMode.UNSPECIFIED,
           trusTeeV2MaxFrequencyPerUser = null,
           logMeasurementValues = false,
+          metrics = metrics,
         )
 
       val frequencyVector = StripedByteFrequencyVector(POPULATION_SPEC_SIZE)
@@ -5884,6 +5995,7 @@ class ResultsFulfillerTest {
           trusTeeV2ImpressionCountMode = ImpressionCountMode.UNSPECIFIED,
           trusTeeV2MaxFrequencyPerUser = null,
           logMeasurementValues = false,
+          metrics = metrics,
         )
 
       val frequencyVector = StripedByteFrequencyVector(POPULATION_SPEC_SIZE)
@@ -5921,6 +6033,7 @@ class ResultsFulfillerTest {
           trusTeeV2ImpressionCountMode = ImpressionCountMode.UNSPECIFIED,
           trusTeeV2MaxFrequencyPerUser = null,
           logMeasurementValues = false,
+          metrics = metrics,
         )
 
       val frequencyVector = StripedByteFrequencyVector(POPULATION_SPEC_SIZE)
@@ -5963,6 +6076,7 @@ class ResultsFulfillerTest {
           trusTeeV2ImpressionCountMode = ImpressionCountMode.UNSPECIFIED,
           trusTeeV2MaxFrequencyPerUser = null,
           logMeasurementValues = false,
+          metrics = metrics,
         )
 
       val frequencyVector = StripedByteFrequencyVector(POPULATION_SPEC_SIZE)
@@ -6002,6 +6116,7 @@ class ResultsFulfillerTest {
           trusTeeV2ImpressionCountMode = ImpressionCountMode.UNSPECIFIED,
           trusTeeV2MaxFrequencyPerUser = null,
           logMeasurementValues = false,
+          metrics = metrics,
         )
 
       val frequencyVector = StripedByteFrequencyVector(POPULATION_SPEC_SIZE)
@@ -6040,6 +6155,7 @@ class ResultsFulfillerTest {
           trusTeeV2ImpressionCountMode = ImpressionCountMode.UNSPECIFIED,
           trusTeeV2MaxFrequencyPerUser = null,
           logMeasurementValues = false,
+          metrics = metrics,
         )
 
       val frequencyVector = StripedByteFrequencyVector(POPULATION_SPEC_SIZE)
@@ -6074,6 +6190,7 @@ class ResultsFulfillerTest {
           trusTeeV2ImpressionCountMode = ImpressionCountMode.UNSPECIFIED,
           trusTeeV2MaxFrequencyPerUser = null,
           logMeasurementValues = false,
+          metrics = metrics,
         )
 
       val frequencyVector = StripedByteFrequencyVector(POPULATION_SPEC_SIZE)

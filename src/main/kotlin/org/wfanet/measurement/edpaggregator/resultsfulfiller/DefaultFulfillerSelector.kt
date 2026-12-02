@@ -193,6 +193,7 @@ class DefaultFulfillerSelector(
   private val trusTeeV2ImpressionCountMode: TrusTeeV2Config.ImpressionCountMode,
   private val trusTeeV2MaxFrequencyPerUser: Int?,
   private val logMeasurementValues: Boolean,
+  private val metrics: ResultsFulfillerMetrics,
 ) : FulfillerSelector {
 
   init {
@@ -239,14 +240,15 @@ class DefaultFulfillerSelector(
         resultMinimumThresholds
       }
 
-    fun sampledFrequencyData(): ByteArray =
+    fun sampling(): FrequencyVectorSampling =
       FrequencyVectorSampling(
-          populationSpec,
-          measurementSpec,
-          resultMinimumThresholdsForFrequencyVector,
-          frequencyVectorCap(impressionCapMode, overrideImpressionMaxFrequencyPerUser),
-        )
-        .sample(frequencyDataBytes)
+        populationSpec,
+        measurementSpec,
+        resultMinimumThresholdsForFrequencyVector,
+        frequencyVectorCap(impressionCapMode, overrideImpressionMaxFrequencyPerUser),
+      )
+
+    fun sampledFrequencyData(): ByteArray = sampling().sample(frequencyDataBytes)
 
     return if (requisition.protocolConfig.protocolsList.any { it.hasDirect() }) {
       val totalUncappedImpressions = frequencyVector.getTotalUncappedImpressions()
@@ -269,10 +271,22 @@ class DefaultFulfillerSelector(
             "fulfillment is thresholded in the attested image, which carries its own values."
         )
       }
+      val vectorSampling = sampling()
+      // The wire vector always saturates at the signed-byte limit. Only the explicitly uncapped
+      // impression-count mode enables reporting the raw excess.
+      val clippedImpressions =
+        if (trusTeeV2ImpressionCountMode == TrusTeeV2Config.ImpressionCountMode.UNNOISED) {
+          frequencyVector.countClippedImpressions(
+            vectorSampling.primaryRange,
+            vectorSampling.wrappedRange,
+          )
+        } else {
+          null
+        }
       TrusTeeMeasurementFulfiller(
         requisition,
         requisitionSpec.nonce,
-        sampledFrequencyData(),
+        vectorSampling.sample(frequencyDataBytes),
         requisitionFulfillmentStubMap,
         requisitionsStub,
         requisitionsThrottler,
@@ -287,6 +301,10 @@ class DefaultFulfillerSelector(
             frequencyVector.getTotalUncappedImpressions(),
           )
         },
+        onFulfilled =
+          clippedImpressions
+            ?.takeIf { it > 0L }
+            ?.let { count -> { metrics.frequencyVectorImpressionsClipped.add(count) } },
       )
     } else if (requisition.protocolConfig.protocolsList.any { it.hasTrusTee() }) {
       val trusTeeProtocolConfig =
@@ -304,6 +322,7 @@ class DefaultFulfillerSelector(
           requisitionsStub,
           requisitionsThrottler,
           trusTeeEncryptionParams,
+          onFulfilled = null,
         )
       } else {
         val protocolThresholds =

@@ -17,6 +17,7 @@
 package org.wfanet.measurement.edpaggregator.resultsfulfiller
 
 import java.util.concurrent.atomic.AtomicLong
+import org.wfanet.measurement.eventdataprovider.requisition.v2alpha.common.FrequencyVectorSampling.IndexRanges
 
 /**
  * Thread-safe, memory-efficient frequency vector using striped byte arrays.
@@ -30,11 +31,27 @@ import java.util.concurrent.atomic.AtomicLong
  *
  * @param size Number of entries to allocate
  */
-class StripedByteFrequencyVector(val size: Int, val stripeCount: Int = DEFAULT_STRIPE_COUNT) {
+class StripedByteFrequencyVector
+private constructor(
+  val size: Int,
+  val stripeCount: Int,
+  private val clippedBySample: Map<IndexRanges, AtomicLong>,
+) {
+  constructor(
+    size: Int,
+    stripeCount: Int = DEFAULT_STRIPE_COUNT,
+  ) : this(size, stripeCount, emptyMap())
 
   companion object {
     private const val DEFAULT_STRIPE_COUNT = 1024
     private const val MAX_VALUE = Byte.MAX_VALUE.toInt()
+
+    /** Creates a vector with one byte-overflow counter per distinct sample. */
+    fun trackingClippedImpressions(
+      size: Int,
+      samples: Collection<IndexRanges>,
+    ): StripedByteFrequencyVector =
+      StripedByteFrequencyVector(size, DEFAULT_STRIPE_COUNT, samples.associateWith { AtomicLong() })
   }
 
   // same as ceil(size / stripeCount) to avoid losing the last stripe
@@ -62,6 +79,8 @@ class StripedByteFrequencyVector(val size: Int, val stripeCount: Int = DEFAULT_S
       val current = data[index].toInt()
       if (current < MAX_VALUE) {
         data[index] = (current + 1).toByte()
+      } else if (clippedBySample.isNotEmpty()) {
+        recordClippedImpressions(index, 1L)
       }
     }
   }
@@ -77,6 +96,18 @@ class StripedByteFrequencyVector(val size: Int, val stripeCount: Int = DEFAULT_S
     return totalUncappedImpressions.get()
   }
 
+  /** Returns the impressions discarded by byte saturation in a tracked sample. */
+  fun countClippedImpressions(primaryRange: IntRange, wrappedRange: IntRange): Long? =
+    clippedBySample[IndexRanges(primaryRange, wrappedRange)]?.get()
+
+  private fun recordClippedImpressions(index: Int, count: Long) {
+    for ((sample, counter) in clippedBySample) {
+      if (index in sample.primaryRange || index in sample.wrappedRange) {
+        counter.addAndGet(count)
+      }
+    }
+  }
+
   /**
    * Thread-safe merge of another StripedByteFrequencyVector into this one.
    *
@@ -90,11 +121,17 @@ class StripedByteFrequencyVector(val size: Int, val stripeCount: Int = DEFAULT_S
    *
    * @param other The other frequency vector to merge into this one
    * @return This frequency vector after merging
-   * @throws IllegalArgumentException if the vectors have different sizes
+   * @throws IllegalArgumentException if sizes differ or the other vector lacks a tracked sample
    */
   fun merge(other: StripedByteFrequencyVector): StripedByteFrequencyVector {
     require(size == other.size) {
       "Cannot merge frequency vectors of different sizes: $size != ${other.size}"
+    }
+    require(other.clippedBySample.keys.containsAll(clippedBySample.keys)) {
+      "Cannot merge untracked clipping into a tracked sample"
+    }
+    for ((sample, counter) in clippedBySample) {
+      counter.addAndGet(other.clippedBySample.getValue(sample).get())
     }
 
     // Merge uncapped impressions counter
@@ -108,6 +145,9 @@ class StripedByteFrequencyVector(val size: Int, val stripeCount: Int = DEFAULT_S
         for (i in start until end) {
           val sum = data[i].toInt() + other.data[i].toInt()
           data[i] = minOf(sum, MAX_VALUE).toByte()
+          if (sum > MAX_VALUE && clippedBySample.isNotEmpty()) {
+            recordClippedImpressions(i, (sum - MAX_VALUE).toLong())
+          }
         }
       }
     }

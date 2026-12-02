@@ -96,32 +96,12 @@ class FrequencyVectorSampling(
 
   init {
     val vidSamplingInterval = measurementSpec.vidSamplingInterval
-    require(vidSamplingInterval.width > 0 && vidSamplingInterval.width <= 1.0) {
-      "MeasurementSpec.VidSamplingInterval.width must be > 0 and <= 1"
-    }
-    require(vidSamplingInterval.start in 0.0..1.0) {
-      "MeasurementSpec.VidSamplingInterval.start must be >= 0 and <= 1"
-    }
-
+    validateSamplingInterval(vidSamplingInterval)
     validateVidRangesList(populationSpec).getOrThrow()
-    val populationSizeLong = populationSpec.size
-    require(populationSizeLong > 0 && populationSizeLong < Int.MAX_VALUE) {
-      "population size must be > 0 and < Int.MAX_VALUE"
-    }
-    val populationSize = populationSizeLong.toInt()
-
-    // If we have a wrapping interval globalEndIndex will be larger than the populationSize
-    val globalStartIndex = (populationSize * vidSamplingInterval.start).toInt()
-    val globalEndIndex =
-      (populationSize * (vidSamplingInterval.start + vidSamplingInterval.width)).toInt() - 1
-    primaryRange = globalStartIndex..minOf(globalEndIndex, populationSize - 1)
+    val ranges = computeIndexRanges(populationSpec.size, vidSamplingInterval)
+    primaryRange = ranges.primaryRange
     primaryRangeCount = primaryRange.count()
-    wrappedRange =
-      if (globalEndIndex >= populationSize) {
-        0..(globalEndIndex - populationSize)
-      } else {
-        IntRange.EMPTY
-      }
+    wrappedRange = ranges.wrappedRange
   }
 
   val size: Int
@@ -142,4 +122,44 @@ class FrequencyVectorSampling(
   /** Copies the sampled frequencies into an independently owned byte array. */
   fun sample(frequencyData: ByteArray): ByteArray =
     ByteArray(size) { frequencyAt(frequencyData, it).toByte() }
+
+  /** Global VID indexes in frequency vector order. */
+  data class IndexRanges(val primaryRange: IntRange, val wrappedRange: IntRange)
+
+  companion object {
+    /** Returns the indexes the sampled vector will contain for a validated population. */
+    fun indexRanges(
+      populationSize: Long,
+      vidSamplingInterval: MeasurementSpec.VidSamplingInterval,
+    ): IndexRanges {
+      validateSamplingInterval(vidSamplingInterval)
+      return computeIndexRanges(populationSize, vidSamplingInterval)
+    }
+
+    private fun validateSamplingInterval(vidSamplingInterval: MeasurementSpec.VidSamplingInterval) {
+      require(vidSamplingInterval.width > 0 && vidSamplingInterval.width <= 1.0) {
+        "MeasurementSpec.VidSamplingInterval.width must be > 0 and <= 1"
+      }
+      require(vidSamplingInterval.start in 0.0..1.0) {
+        "MeasurementSpec.VidSamplingInterval.start must be >= 0 and <= 1"
+      }
+    }
+
+    private fun computeIndexRanges(
+      populationSize: Long,
+      vidSamplingInterval: MeasurementSpec.VidSamplingInterval,
+    ): IndexRanges {
+      require(populationSize > 0 && populationSize < Int.MAX_VALUE) {
+        "population size must be > 0 and < Int.MAX_VALUE"
+      }
+      val size = populationSize.toInt()
+      val globalStartIndex = (size * vidSamplingInterval.start).toInt()
+      val globalEndIndex =
+        (size * (vidSamplingInterval.start + vidSamplingInterval.width)).toInt() - 1
+      return IndexRanges(
+        primaryRange = globalStartIndex..minOf(globalEndIndex, size - 1),
+        wrappedRange = if (globalEndIndex >= size) 0..(globalEndIndex - size) else IntRange.EMPTY,
+      )
+    }
+  }
 }
