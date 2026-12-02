@@ -161,7 +161,7 @@ class ImpressionScrubAppTest {
       assertThrows(IllegalArgumentException::class.java) {
         runBlocking { worker.execute(request("campaign", InputFormat.PLAINTEXT)) }
       }
-    assertThat(failure).hasMessageThat().contains("VID labeler user ID column")
+    assertThat(failure).hasMessageThat().contains("VID labeler identity column")
     assertThat(fake.reads).isEmpty()
     assertThat(fake.catalogOperations).isEmpty()
   }

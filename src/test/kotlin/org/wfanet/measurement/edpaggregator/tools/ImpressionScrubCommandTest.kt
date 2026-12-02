@@ -251,7 +251,7 @@ class ImpressionScrubCommandTest {
       )
 
     assertThat(exit).isNotEqualTo(0)
-    assertThat(errors.toString()).contains("VID labeler user ID column")
+    assertThat(errors.toString()).contains("VID labeler identity column")
     verifyNoInteractions(storage)
   }
 

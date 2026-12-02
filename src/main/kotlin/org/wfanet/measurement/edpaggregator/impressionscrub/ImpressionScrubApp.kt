@@ -163,7 +163,7 @@ class ImpressionScrubApp(
     val request = ImpressionScrubWorkItems.parse(message)
     val scope = request.scope
     require(referenceBucketColumnsByProvider[scope.dataProvider]?.contains(scope.column) == true) {
-      "The requested column is not configured as a VID labeler user ID column for the DataProvider"
+      "The requested column is not configured as a VID labeler identity column for the DataProvider"
     }
     checkSubmission(workItem.name, request, message)
     val deletionAttempt = ImpressionScrubAttempt(request, attempt.attemptNumber)

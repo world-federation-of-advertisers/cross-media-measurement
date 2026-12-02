@@ -78,6 +78,30 @@ class ParquetReferenceBucketScrubberTest {
     }
 
   @Test
+  fun `clears an unsigned fingerprint above the signed 64-bit range`() = runBlocking {
+    val fingerprintSchema =
+      MessageTypeParser.parseMessageType(
+        "message input { optional int64 user_id_fingerprint (UINT_64); }"
+      )
+    val rows = SimpleGroupFactory(fingerprintSchema)
+    val source = path("fingerprints.pq")
+    ExampleParquetWriter.builder(source).withConf(conf).withType(fingerprintSchema).build().use {
+      it.write(rows.newGroup().append("user_id_fingerprint", ULong.MAX_VALUE.toLong()))
+      it.write(rows.newGroup().append("user_id_fingerprint", 7L))
+    }
+
+    val output = path("output.pq")
+    assertThat(
+        scrubber.stage(source, output, "user_id_fingerprint", setOf(ULong.MAX_VALUE.toString()))
+      )
+      .isTrue()
+
+    val rewritten = read(output, conf)
+    assertThat(rewritten[0].getFieldRepetitionCount("user_id_fingerprint")).isEqualTo(0)
+    assertThat(rewritten[1].getLong("user_id_fingerprint", 0)).isEqualTo(7L)
+  }
+
+  @Test
   fun `makes no replacement for an unmatched Parquet file`() = runBlocking {
     val source = source(conf)
     val output = path("output.pq")
