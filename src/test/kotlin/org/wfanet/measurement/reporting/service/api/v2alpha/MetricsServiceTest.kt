@@ -2778,6 +2778,7 @@ class MetricsServiceTest {
     variances: Variances,
     signingPrivateKeyDir: File = SECRETS_DIR,
     logMeasurementValues: Boolean,
+    kingdomMeasurementBatchConcurrency: Int = 8,
   ): MetricsService {
     return MetricsService(
       METRIC_SPEC_CONFIG,
@@ -2801,7 +2802,7 @@ class MetricsServiceTest {
       DEFAULT_VID_MODEL_LINE,
       MEASUREMENT_CONSUMER_MODEL_LINES,
       POPULATION_DATA_PROVIDER_NAME,
-      kingdomMeasurementBatchConcurrency = 8,
+      kingdomMeasurementBatchConcurrency = kingdomMeasurementBatchConcurrency,
       logMeasurementValues = logMeasurementValues,
     )
   }
@@ -4631,6 +4632,7 @@ class MetricsServiceTest {
       weightedMeasurements.associate { weightedMeasurement ->
         weightedMeasurement.measurement.cmmsCreateMeasurementRequestId to
           PENDING_UNION_ALL_REACH_MEASUREMENT.copy {
+            measurementReferenceId = ""
             name =
               MeasurementKey(
                   MEASUREMENT_CONSUMERS.keys.first().measurementConsumerId,
@@ -4687,9 +4689,18 @@ class MetricsServiceTest {
     // Verify proto argument of internal MeasurementsCoroutineImplBase::batchSetCmmsMeasurementIds
     val batchSetCmmsMeasurementIdsCaptor: KArgumentCaptor<BatchSetCmmsMeasurementIdsRequest> =
       argumentCaptor()
-    verifyBlocking(internalMeasurementsMock, times(2)) {
+    verifyBlocking(internalMeasurementsMock, times(21)) {
       batchSetCmmsMeasurementIds(batchSetCmmsMeasurementIdsCaptor.capture())
     }
+    assertThat(batchSetCmmsMeasurementIdsCaptor.allValues.flatMap { it.measurementIdsList })
+      .containsExactlyElementsIn(
+        measurementsMap.map { (requestId, measurement) ->
+          measurementIds {
+            cmmsCreateMeasurementRequestId = requestId
+            cmmsMeasurementId = MeasurementKey.fromName(measurement.name)!!.measurementId
+          }
+        }
+      )
   }
 
   @Test
@@ -5589,6 +5600,211 @@ class MetricsServiceTest {
         .containsExactlyElementsIn(batches.firstValue.namesList)
         .inOrder()
     }
+
+  @Test
+  fun `createMetric links acknowledged sub-batches before a later permanent failure`(): Unit =
+    runBlocking {
+      wheneverBlocking {
+        permissionsServiceMock.checkPermissions(hasPrincipal(PRINCIPAL.name))
+      } doReturn checkPermissionsResponse { permissions += PermissionName.CREATE }
+      val events = mutableListOf<String>()
+      whenever(internalMeasurementsMock.batchSetCmmsMeasurementIds(any())).thenAnswer {
+        events += "linked"
+        Empty.getDefaultInstance()
+      }
+      var successfulCreates = 0
+      whenever(measurementsMock.batchCreateMeasurements(any())).thenAnswer {
+        val request = it.arguments[0] as BatchCreateMeasurementsRequest
+        if (request.requestsCount > 1) {
+          events += "oversized"
+          throw Status.RESOURCE_EXHAUSTED.withDescription(
+              "gRPC message exceeds maximum size 4194304: 5000000"
+            )
+            .asRuntimeException()
+        }
+        if (successfulCreates++ > 0) {
+          events += "failed"
+          throw Status.FAILED_PRECONDITION.asRuntimeException()
+        }
+        events += "created"
+        batchCreateMeasurementsResponse { measurements += PENDING_UNION_ALL_REACH_MEASUREMENT }
+      }
+      val request = createMetricRequest {
+        parent = MEASUREMENT_CONSUMERS.values.first().name
+        metric = REQUESTING_INCREMENTAL_REACH_METRIC
+        metricId = METRIC_ID
+      }
+      val exception =
+        assertFailsWith<StatusRuntimeException> {
+          withPrincipalAndScopes(PRINCIPAL, SCOPES) { service.createMetric(request) }
+        }
+      assertThat(exception.status.code).isEqualTo(Status.Code.FAILED_PRECONDITION)
+      assertThat(events).containsExactly("oversized", "created", "linked", "failed").inOrder()
+      val batches = argumentCaptor<BatchCreateMeasurementsRequest>()
+      verifyBlocking(measurementsMock, times(3)) { batchCreateMeasurements(batches.capture()) }
+      val links = argumentCaptor<BatchSetCmmsMeasurementIdsRequest>()
+      verifyBlocking(internalMeasurementsMock, times(1)) {
+        batchSetCmmsMeasurementIds(links.capture())
+      }
+      val confirmed = links.firstValue.measurementIdsList.single()
+      assertThat(confirmed.cmmsCreateMeasurementRequestId)
+        .isEqualTo(batches.allValues[1].requestsList.single().requestId)
+      assertThat(confirmed.cmmsMeasurementId)
+        .isEqualTo(
+          MeasurementKey.fromName(PENDING_UNION_ALL_REACH_MEASUREMENT.name)!!.measurementId
+        )
+      assertThat(batches.allValues[2].requestsList.single())
+        .isEqualTo(batches.firstValue.requestsList[1])
+    }
+
+  @Test
+  fun `createMetric carries reduced batch size across outer chunks`(): Unit = runBlocking {
+    service =
+      createService(
+        variancesMock,
+        logMeasurementValues = false,
+        kingdomMeasurementBatchConcurrency = 1,
+      )
+    wheneverBlocking {
+      permissionsServiceMock.checkPermissions(hasPrincipal(PRINCIPAL.name))
+    } doReturn checkPermissionsResponse { permissions += PermissionName.CREATE }
+    val weighted =
+      (0 until 100).map { id ->
+        weightedMeasurement {
+          weight = 1
+          binaryRepresentation = 1
+          measurement =
+            INTERNAL_PENDING_UNION_ALL_REACH_MEASUREMENT.copy {
+              cmmsCreateMeasurementRequestId = "$id"
+              clearCmmsMeasurementId()
+            }
+        }
+      }
+    whenever(internalMetricsMock.createMetric(any()))
+      .thenReturn(
+        INTERNAL_PENDING_INITIAL_INCREMENTAL_REACH_METRIC.copy {
+          weightedMeasurements.clear()
+          weightedMeasurements += weighted
+        }
+      )
+    whenever(measurementsMock.batchCreateMeasurements(any())).thenAnswer {
+      val request = it.arguments[0] as BatchCreateMeasurementsRequest
+      if (request.requestsCount > 25) {
+        throw Status.RESOURCE_EXHAUSTED.withDescription(
+            "gRPC message exceeds maximum size 4194304: 5000000"
+          )
+          .asRuntimeException()
+      }
+      batchCreateMeasurementsResponse {
+        measurements +=
+          request.requestsList.map { row ->
+            PENDING_UNION_ALL_REACH_MEASUREMENT.copy {
+              measurementReferenceId = ""
+              name =
+                MeasurementKey(
+                    MEASUREMENT_CONSUMERS.keys.first().measurementConsumerId,
+                    externalIdToApiId(100L + row.requestId.toLong()),
+                  )
+                  .toName()
+            }
+          }
+      }
+    }
+    withPrincipalAndScopes(PRINCIPAL, SCOPES) {
+      service.createMetric(
+        createMetricRequest {
+          parent = MEASUREMENT_CONSUMERS.values.first().name
+          metric = REQUESTING_INCREMENTAL_REACH_METRIC
+          metricId = METRIC_ID
+        }
+      )
+    }
+    val batches = argumentCaptor<BatchCreateMeasurementsRequest>()
+    verifyBlocking(measurementsMock, times(5)) { batchCreateMeasurements(batches.capture()) }
+    assertThat(batches.allValues.map { it.requestsCount })
+      .containsExactly(50, 25, 25, 25, 25)
+      .inOrder()
+    assertThat(batches.allValues.drop(1).flatMap { it.requestsList }.map { it.requestId })
+      .containsExactlyElementsIn((0 until 100).map { "$it" })
+      .inOrder()
+    val links = argumentCaptor<BatchSetCmmsMeasurementIdsRequest>()
+    verifyBlocking(internalMeasurementsMock, times(4)) {
+      batchSetCmmsMeasurementIds(links.capture())
+    }
+    assertThat(
+        links.allValues.flatMap { it.measurementIdsList }.map { it.cmmsCreateMeasurementRequestId }
+      )
+      .containsExactlyElementsIn((0 until 100).map { "$it" })
+      .inOrder()
+  }
+
+  @Test
+  fun `getMetric carries reduced batch size across outer chunks`(): Unit = runBlocking {
+    service =
+      createService(
+        variancesMock,
+        logMeasurementValues = false,
+        kingdomMeasurementBatchConcurrency = 1,
+      )
+    wheneverBlocking {
+      permissionsServiceMock.checkPermissions(hasPrincipal(PRINCIPAL.name))
+    } doReturn checkPermissionsResponse { permissions += PermissionName.GET }
+    val weighted =
+      (0 until 100).map { id ->
+        weightedMeasurement {
+          weight = 1
+          binaryRepresentation = 1
+          measurement =
+            INTERNAL_PENDING_UNION_ALL_REACH_MEASUREMENT.copy {
+              cmmsCreateMeasurementRequestId = "$id"
+              cmmsMeasurementId = externalIdToApiId(100L + id)
+            }
+        }
+      }
+    val pendingMetric =
+      INTERNAL_PENDING_INCREMENTAL_REACH_METRIC.copy {
+        weightedMeasurements.clear()
+        weightedMeasurements += weighted
+      }
+    whenever(internalMetricsMock.batchGetMetrics(any()))
+      .thenReturn(internalBatchGetMetricsResponse { metrics += pendingMetric })
+    val names =
+      weighted.map {
+        MeasurementKey(
+            MEASUREMENT_CONSUMERS.keys.first().measurementConsumerId,
+            it.measurement.cmmsMeasurementId,
+          )
+          .toName()
+      }
+    whenever(measurementsMock.batchGetMeasurements(any())).thenAnswer {
+      val request = it.arguments[0] as BatchGetMeasurementsRequest
+      if (request.namesCount > 25) {
+        throw Status.RESOURCE_EXHAUSTED.withDescription(
+            "gRPC message exceeds maximum size 4194304: 5000000"
+          )
+          .asRuntimeException()
+      }
+      batchGetMeasurementsResponse {
+        measurements +=
+          request.namesList.map { requested ->
+            PENDING_UNION_ALL_REACH_MEASUREMENT.copy { name = requested }
+          }
+      }
+    }
+    val result =
+      withPrincipalAndScopes(PRINCIPAL, SCOPES) {
+        service.getMetric(getMetricRequest { name = PENDING_INCREMENTAL_REACH_METRIC.name })
+      }
+    assertThat(result.state).isEqualTo(Metric.State.RUNNING)
+    val batches = argumentCaptor<BatchGetMeasurementsRequest>()
+    verifyBlocking(measurementsMock, times(5)) { batchGetMeasurements(batches.capture()) }
+    assertThat(batches.allValues.map { it.namesCount })
+      .containsExactly(50, 25, 25, 25, 25)
+      .inOrder()
+    assertThat(batches.allValues.drop(1).flatMap { it.namesList })
+      .containsExactlyElementsIn(names)
+      .inOrder()
+  }
 
   @Test
   fun `createMetric does not split batches for quota exhaustion`() = runBlocking {
