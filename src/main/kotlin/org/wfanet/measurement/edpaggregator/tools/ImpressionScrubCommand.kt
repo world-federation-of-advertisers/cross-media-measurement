@@ -20,6 +20,7 @@ import com.google.cloud.storage.BlobInfo
 import com.google.cloud.storage.Storage
 import com.google.cloud.storage.StorageException
 import com.google.cloud.storage.StorageOptions
+import io.grpc.ManagedChannel
 import io.grpc.Status
 import io.grpc.StatusException
 import java.nio.file.Files
@@ -51,14 +52,24 @@ import picocli.CommandLine.ArgGroup
 import picocli.CommandLine.Command
 import picocli.CommandLine.ITypeConverter
 import picocli.CommandLine.Mixin
+import picocli.CommandLine.Model.CommandSpec
 import picocli.CommandLine.Option
+import picocli.CommandLine.Spec
 
 @Command(
   name = "impression-scrub",
   description = ["Submits a staged ID file to the EDPA impression scrub queue."],
   mixinStandardHelpOptions = true,
 )
-class ImpressionScrubCommand : Runnable {
+class ImpressionScrubCommand
+internal constructor(
+  private val storageProvider: () -> Storage,
+  private val channelFactory: (String, TlsFlags, String?) -> ManagedChannel,
+) : Runnable {
+  constructor() : this({ StorageOptions.getDefaultInstance().service }, ::buildSubmissionChannel)
+
+  @Spec private lateinit var commandSpec: CommandSpec
+
   @Mixin private lateinit var tls: TlsFlags
 
   @Option(names = ["--secure-computation-public-api-target"], required = true)
@@ -134,18 +145,12 @@ class ImpressionScrubCommand : Runnable {
     }
     require(Files.isRegularFile(inputFile)) { "The input must be a local file" }
 
-    val signingCerts =
-      SigningCerts.fromPemFiles(
-        certificateFile = tls.certFile,
-        privateKeyFile = tls.privateKeyFile,
-        trustedCertCollectionFile = tls.certCollectionFile,
-      )
-    val channel = buildMutualTlsChannel(apiTarget, signingCerts, certHost)
+    val channel = channelFactory(apiTarget, tls, certHost)
     try {
       runBlocking {
         val name = "impression-scrub-" + requestId
         val key = prefix.key.trimEnd('/') + "/" + edp.dataProviderId + "/" + name
-        val storage = StorageOptions.getDefaultInstance().service
+        val storage = storageProvider()
         val id = BlobId.of(prefix.bucket, key)
         val staged =
           withContext(Dispatchers.IO) {
@@ -159,13 +164,27 @@ class ImpressionScrubCommand : Runnable {
             checkNotNull(staged.createTimeOffsetDateTime).toInstant().toProtoTime(),
           )
         val result = ensureImpressionScrubWorkItem(WorkItemsCoroutineStub(channel), request)
-        println(result.name + " " + result.state.name)
+        commandSpec.commandLine().out.println(result.name + " " + result.state.name)
       }
     } finally {
       channel.shutdown()
       channel.awaitTermination(5, TimeUnit.SECONDS)
     }
   }
+}
+
+private fun buildSubmissionChannel(
+  apiTarget: String,
+  tls: TlsFlags,
+  certHost: String?,
+): ManagedChannel {
+  val signingCerts =
+    SigningCerts.fromPemFiles(
+      certificateFile = tls.certFile,
+      privateKeyFile = tls.privateKeyFile,
+      trustedCertCollectionFile = tls.certCollectionFile,
+    )
+  return buildMutualTlsChannel(apiTarget, signingCerts, certHost)
 }
 
 internal suspend fun ensureImpressionScrubWorkItem(

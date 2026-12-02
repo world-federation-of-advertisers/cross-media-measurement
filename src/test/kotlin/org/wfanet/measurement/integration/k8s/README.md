@@ -44,7 +44,8 @@ reuse buckets where soft delete was formerly enabled: disabling it does not
 erase copies already retained.
 
 Seed and register two encrypted raw Parquet files for different dates, each
-with a matching reference bucket and at least one unrelated row. Publish two
+with separate matching reference buckets for the plaintext and encrypted requests
+and at least one unrelated row. Publish two
 encrypted RecordIO impression files for different dates on one model line
 using the VID Labeler key layout,
 with the same target VID and at least one unrelated impression in each.
@@ -73,6 +74,7 @@ other-model-impressions=gs://FIXTURE_BUCKET/labeled/model-line/OTHER_ML/2026-01-
 vid-rank-object=gs://FIXTURE_BUCKET/ranks/rank-index
 reference-bucket-column=reference_bucket
 reference-bucket=42
+encrypted-reference-bucket=43
 event-id-column=event_id
 vid=19
 input-kms-key=gcp-kms://projects/PROJECT/locations/LOCATION/keyRings/RING/cryptoKeys/KEY
