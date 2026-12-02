@@ -12,11 +12,15 @@ jobs:
       matrix:
         include:
           - scope: API
-            ref: 3e34b7de1f919fc5d563d7f4dda71d020d3b1483
+            ref: 49527e9668049ffb00f11b2b7030fa094039ab60
           - scope: worker
-            ref: eeefc375193b3f682e2dbc65e875373453281ffe
+            ref: b7cdffc3ca6a59a23d4fc55ddc65ab6dcca98c1e
           - scope: stack
-            ref: e62f993e4aea2ac4d0b71ed045ba1d2e4158ec4a
+            ref: 3219c72f7286aeb0f8238f1170f4682270ac529b
+          - scope: cloud-contract
+            ref: 177cf0e115f2b6fc018709c82b20379c8bb153a2
+          - scope: cloud-fixture
+            ref: d1b888f78c5b8edb88d6905a26bc6d9dd0a07a0f
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
         with:
@@ -29,6 +33,7 @@ jobs:
           printf 'build --remote_header=x-buildbuddy-api-key=%s\n' "$BUILDBUDDY_API_KEY" > auth.bazelrc
           printf 'common --config=ci\nbuild --remote_upload_local_results\n' > ~/.bazelrc
       - name: Test the scoped revision
+        if: matrix.scope != 'cloud-contract' && matrix.scope != 'cloud-fixture'
         shell: bash
         env:
           TEST_SCOPE: ${{ matrix.scope }}
@@ -65,7 +70,7 @@ jobs:
               ;;
           esac
           emulator_lib="$(bazel info output_base)/external/cloud-spanner-emulator-bin+"
-          bazel test --test_env="LD_LIBRARY_PATH=$emulator_lib" --test_output=errors "${targets[@]}"
+          bazel test --keep_going --test_env="LD_LIBRARY_PATH=$emulator_lib" --test_output=errors "${targets[@]}"
       - name: Compile cloud acceptance fixture without running it
-        if: matrix.scope == 'stack'
+        if: matrix.scope == 'stack' || startsWith(matrix.scope, 'cloud-')
         run: bazel build //src/test/kotlin/org/wfanet/measurement/edpaggregator/impressionscrub:ImpressionScrubCloudTest
