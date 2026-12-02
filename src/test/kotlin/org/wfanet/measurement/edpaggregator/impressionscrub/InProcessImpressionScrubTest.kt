@@ -245,7 +245,7 @@ class InProcessImpressionScrubTest {
             eventIdColumns: Set<String>,
             emit: (EventIdDigest) -> Unit,
           ) {
-            check(original == rawVersion)
+            check(original.version == rawVersion)
             parquet.collectRankFingerprints(
               raw,
               scope.column,

@@ -43,16 +43,13 @@ with versioning enabled and a soft delete retention duration of zero. Do not
 reuse buckets where soft delete was formerly enabled: disabling it does not
 erase copies already retained.
 
-Seed and register two encrypted raw Parquet files for different dates, each
-with separate matching reference buckets for the plaintext and encrypted requests
-and at least one unrelated row. Publish two
-encrypted RecordIO impression files for different dates on one model line
-using the VID Labeler key layout,
-with the same target VID and at least one unrelated impression in each.
-Create at least one archived generation of each of those four objects. Also
-seed one payload on a separate model line and one VID rank artifact. The
-test reads binary `BlobDetails` files for the labeled inputs. The fixture
-DataProvider must only contain synthetic impressions.
+Seed and register two encrypted raw Parquet files for different dates. Each
+needs the same two distinct reference buckets that the plaintext and encrypted
+requests will clear, plus an unrelated row. Register two encrypted rank maps
+that contain assignments for the encrypted request's matching rows. Publish
+two labeled files with their `BlobDetails` sidecars as controls. Create an
+archived generation of each raw, rank, and labeled file. Add an unrelated
+labeled object and an unregistered rank artifact as additional controls.
 
 Set `IMPRESSION_SCRUB_CLOUD_FIXTURE` to an absolute path to a Java properties
 file, and give the test process Application Default Credentials for the
@@ -62,6 +59,7 @@ isolated fixture's buckets and synthetic KMS key:
 data-provider=dataProviders/SYNTHETIC_EDP
 model-line=modelProviders/MP/modelSuites/MS/modelLines/ML
 staging-prefix=gs://FIXTURE_STAGING_BUCKET/scrub-requests
+archive-prefix=gs://FIXTURE_BUCKET/retained-archives
 raw-impressions-first=gs://FIXTURE_BUCKET/raw/date-one/file.parquet
 raw-impressions-second=gs://FIXTURE_BUCKET/raw/date-two/file.parquet
 raw-registration-first=dataProviders/SYNTHETIC_EDP/rawImpressionUploads/UPLOAD_ONE/files/FILE_ONE
@@ -71,12 +69,15 @@ impression-metadata-second=dataProviders/SYNTHETIC_EDP/impressionMetadata/METADA
 labeled-sidecar-first=gs://FIXTURE_BUCKET/labeled/model-line/ML/2026-01-01/1111111111111111111111111111111111111111111111111111111111111111.metadata.binpb
 labeled-sidecar-second=gs://FIXTURE_BUCKET/labeled/model-line/ML/2026-01-02/2222222222222222222222222222222222222222222222222222222222222222.metadata.binpb
 other-model-impressions=gs://FIXTURE_BUCKET/labeled/model-line/OTHER_ML/2026-01-01/3333333333333333333333333333333333333333333333333333333333333333
-vid-rank-object=gs://FIXTURE_BUCKET/ranks/rank-index
+rank-object-first=gs://FIXTURE_BUCKET/ranks/first
+rank-object-second=gs://FIXTURE_BUCKET/ranks/second
+rank-registration-first=dataProviders/SYNTHETIC_EDP/rawImpressionUploads/UPLOAD_ONE/rankIndexBlobs/RANK_ONE
+rank-registration-second=dataProviders/SYNTHETIC_EDP/rawImpressionUploads/UPLOAD_TWO/rankIndexBlobs/RANK_TWO
+vid-rank-object=gs://FIXTURE_BUCKET/ranks/unregistered-control
 reference-bucket-column=reference_bucket
 reference-bucket=42
-encrypted-reference-bucket=43
+raw-only-bucket=43
 event-id-column=event_id
-vid=19
 input-kms-key=gcp-kms://projects/PROJECT/locations/LOCATION/keyRings/RING/cryptoKeys/KEY
 secure-computation-target=SECURE_COMPUTATION_TEST_API_TARGET
 metadata-target=EDPA_METADATA_TEST_API_TARGET
@@ -87,18 +88,18 @@ cert-collection-file=/path/to/roots.pem
 
 Pass the environment variable through Bazel's `--test_env` and run the
 `//src/test/kotlin/org/wfanet/measurement/edpaggregator/impressionscrub:ImpressionScrubCloudTest` target explicitly.
-The test submits through the CLI, waits for each WorkItem, checks both rewrite
-results, the EDPA catalog references, and archived generations. It verifies that the other model line and
-rank artifact retain their original generations.
+The test submits through the CLI, waits for each WorkItem, and checks the
+published data, catalog registrations, and GCS archive generations. Labeled
+files and the unregistered controls must remain unchanged.
 
 ### Running the synthetic dev lane
 
 The dev stack provisions a Pub/Sub queue, a Confidential Space worker that scales
 to zero, and a dedicated versioned bucket and Cloud KMS key. Its only provider is
-`dataProviders/edpa-scrub-cloud-fixture`. The worker connects to the existing system
-API over mutual TLS. That server checks the worker's exact certificate and provider
-on every scrub call, then forwards nine scrub methods over its private connection
-to the internal catalog. The worker identity has no access to the shared impression
+`dataProviders/edpa-scrub-cloud-fixture`. The worker connects to the public Metadata Storage
+API over mutual TLS. The API limits the worker's certificate to the synthetic
+provider and its allowed methods. Only the public server calls the internal
+publication journal. The worker identity has no access to the shared impression
 or rank buckets. The fixture key uses the worker's Google Cloud service account;
 ordinary providers keep their existing EDP key authentication.
 
