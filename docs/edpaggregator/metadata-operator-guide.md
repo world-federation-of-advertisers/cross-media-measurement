@@ -115,7 +115,9 @@ variable (see the memory row).
 | `PAGE_SIZE` | env var | `50` | Starting page size for `listRequisitions`. Halved and retried only for identified oversized gRPC responses (surfaced by the `page_size_reductions` metric), down to a floor of 1. |
 | function timeout | terraform `timeout_seconds` | `600s` | How long a single invocation may run. **Must exceed `FLUSH_INTERVAL`** so at least one drain happens. Max for an HTTP-triggered gen2 function is **3600s (60m)**. |
 | max instances | terraform `max_instances` | `1` | Concurrency cap. `1` prevents overlapping invocations from processing the same `UNFULFILLED` requisitions. |
-| function memory | **hardcoded** `--memory=512MB` in `http-cloud-function/main.tf` | `512MB` | Heap ceiling. **Not a terraform variable** — sizing it per environment currently requires editing the module. Must be above the peak buffered working set (see scale section). |
+| function memory | terraform `memory` on the HTTP Cloud Function module | `1GiB` for the requisition-fetcher | Container allocation, shared by heap, direct buffers, thread stacks, and other JVM overhead. The generic module default remains `512MB`. |
+| JVM heap | `JAVA_TOOL_OPTIONS` in CMMS | `-Xmx512M` (512 MiB) | Heap ceiling. Tune `MAX_TOTAL_BUFFERED_BYTES` below the available heap after allowing for unpacked protobuf objects and other live data. |
+| JVM direct memory | `JAVA_TOOL_OPTIONS` in CMMS | `-XX:MaxDirectMemorySize=128M` (128 MiB) | Separate ceiling for direct buffers, including gRPC transport buffers. It consumes container memory outside the heap. |
 
 ### The timeout / drain / schedule relationship
 
@@ -135,20 +137,24 @@ These three values interact and must be set together:
 
 ### Production sizing
 
-The 512MB / 600s defaults suit test environments. A production data provider
-with a large `UNFULFILLED` backlog needs more:
+The requisition-fetcher uses a 1 GiB container with a 512 MiB heap and 128 MiB
+direct-memory ceiling. The remaining container memory accommodates thread stacks,
+metaspace, and other native allocations. A data provider with a large
+`UNFULFILLED` backlog may need further tuning:
 
 - **Timeout**: raise `timeout_seconds` toward **3600s** (the gen2 HTTP maximum)
   so a large backlog can drain in one run.
-- **Memory vs. buffer cap**: two dials bound peak heap. `MAX_TOTAL_BUFFERED_BYTES`
-  is an env var (lower it to drain sooner, less heap, more splits); function
-  `--memory` is currently **hardcoded to 512MB** in the module, so raising it
-  per environment requires a module edit (raising it lets buffers hold more with
-  fewer splits). Do **not** set `MAX_TOTAL_BUFFERED_BYTES` below a single
-  report's working set, or the backstop fires mid-report and refragments — the
-  exact failure this design removed. The safe band is: above the largest
-  expected single-report working set, below what the heap can hold given
-  unpacked-proto overhead.
+- **Memory vs. buffer cap**: `MAX_TOTAL_BUFFERED_BYTES` bounds serialized
+  buffered data; unpacked protobuf objects use additional heap. Increasing only
+  the container's `memory` allocation does not raise the heap or direct-memory
+  ceilings. To enlarge buffers, tune the heap ceiling, container allocation, and
+  buffer cap together, retaining space outside the heap for direct buffers and
+  JVM overhead. Do **not** set `MAX_TOTAL_BUFFERED_BYTES` below a single report's
+  working set, or the backstop fires mid-report and refragments. Keep it above
+  that working set and below what the heap can hold after unpacked-proto overhead.
+  CMMS preserves unrelated operator-supplied `JAVA_TOOL_OPTIONS` flags and appends
+  its heap and direct-memory ceilings; changing those ceilings requires changing
+  the CMMS configuration, rather than setting an earlier conflicting JVM flag.
 
 ## RequisitionFetcher: behavior at scale
 
