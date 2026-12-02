@@ -56,7 +56,6 @@ private constructor(
 
   private val vectorCount: Int = dataProviders.size
   private val compiledQueries: List<CompiledQuery>
-  private val vectorTotals = LongArray(vectorCount)
 
   init {
     require(queries.map { it.id }.toSet().size == queries.size) { "Query ids must be distinct" }
@@ -80,13 +79,6 @@ private constructor(
     }
     val length = chunk.counts.firstOrNull()?.size ?: 0
     require(chunk.counts.all { it.size == length }) { "Chunk vectors must have the same length" }
-    for ((vector, counts) in chunk.counts.withIndex()) {
-      var total = 0L
-      for (count in counts) {
-        total += count
-      }
-      vectorTotals[vector] += total
-    }
     for (offset in 0 until length) {
       val position = chunk.startPosition + offset
       val subpopulation = subpopulations.subpopulationOf(position)
@@ -98,17 +90,6 @@ private constructor(
 
   /** Returns the evaluated cells so far, in query order, then grouping-combination order. */
   fun cells(): List<Cell> = compiledQueries.flatMap { it.cells() }
-
-  /** Returns the sum of each base vector's counts over the positions added so far. */
-  fun vectorTotals(): LongArray = vectorTotals.copyOf()
-
-  /**
-   * Returns, for each query by id, the histogram over every position added so far of the summed
-   * count of its summands, ignoring its VID filter, grouping and any zeroed vectors. Bin `k - 1`
-   * counts the positions with sum `k`, the last bin folding in higher sums.
-   */
-  fun populationHistograms(): Map<String, LongArray> =
-    compiledQueries.associate { it.queryId to it.populationHistogram.copyOf() }
 
   /** A [Query] with its per-subpopulation filter and grouping resolved. */
   private inner class CompiledQuery(
@@ -130,8 +111,6 @@ private constructor(
       query.vidFilter.reachClausesList.map { CompiledReachClause(it) }
     private val maxFrequency: Int = query.maxFrequency
     val queryId: String = query.id
-    /** See [populationHistograms]. */
-    val populationHistogram = LongArray(MAX_HISTOGRAM_FREQUENCY)
 
     /** Whether each subpopulation passes [VidFilter.getAttributesMap]. */
     private val passesAttributes: BooleanArray
@@ -202,15 +181,6 @@ private constructor(
     }
 
     fun add(counts: List<IntArray>, offset: Int, position: Int, subpopulation: Int) {
-      var populationFrequency = 0L
-      for (vector in summands) {
-        populationFrequency += counts[vector][offset]
-      }
-      if (populationFrequency > 0L) {
-        populationHistogram[
-          (minOf(populationFrequency, MAX_HISTOGRAM_FREQUENCY.toLong()) - 1).toInt()]++
-      }
-
       if (!passesAttributes[subpopulation]) return
       val group = groupOfSubpopulation[subpopulation]
       if (!evaluated[group]) return
