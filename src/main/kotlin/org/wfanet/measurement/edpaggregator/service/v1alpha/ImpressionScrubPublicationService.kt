@@ -23,6 +23,7 @@ import kotlin.coroutines.EmptyCoroutineContext
 import org.wfanet.measurement.api.v2alpha.DataProviderKey
 import org.wfanet.measurement.common.grpc.asRuntimeException
 import org.wfanet.measurement.common.grpc.errorInfo
+import org.wfanet.measurement.edpaggregator.service.InvalidFieldValueException
 import org.wfanet.measurement.edpaggregator.service.RankIndexBlobKey
 import org.wfanet.measurement.edpaggregator.v1alpha.FinalizeImpressionScrubPublicationRequest
 import org.wfanet.measurement.edpaggregator.v1alpha.FinalizeImpressionScrubPublicationResponse
@@ -85,12 +86,11 @@ class ImpressionScrubPublicationService(
     request: FinalizeImpressionScrubPublicationRequest
   ): FinalizeImpressionScrubPublicationResponse {
     val operation = authorizeOperation(request.parent, request.evictionOperationId)
-    if (
-      !PUBLICATION_TOKEN.matches(request.publicationToken) ||
-        request.publishedGeneration <= 0 ||
-        (request.hasPublishedSizeBytes() && request.publishedSizeBytes <= 0)
-    )
-      invalidPublication()
+    if (!PUBLICATION_TOKEN.matches(request.publicationToken)) invalidField("publication_token")
+    if (request.publishedGeneration <= 0) invalidField("published_generation")
+    if (request.hasPublishedSizeBytes() && request.publishedSizeBytes <= 0) {
+      invalidField("published_size_bytes")
+    }
     backend {
       internalStub.commitImpressionScrubPublication(
         internalCommitRequest {
@@ -105,10 +105,7 @@ class ImpressionScrubPublicationService(
   }
 
   private fun authorizeOperation(parent: String, operationId: String): ImpressionScrubOperation {
-    val provider =
-      DataProviderKey.fromName(parent)
-        ?: throw Status.INVALID_ARGUMENT.withDescription("Invalid data provider resource name")
-          .asRuntimeException()
+    val provider = DataProviderKey.fromName(parent) ?: invalidField("parent")
     authorizeProvider(provider.dataProviderId)
     val id =
       try {
@@ -117,8 +114,7 @@ class ImpressionScrubPublicationService(
         null
       }
     if (id == null || id.version() != 4 || id.variant() != 2 || id.toString() != operationId) {
-      throw Status.INVALID_ARGUMENT.withDescription("eviction_operation_id must be a UUID4")
-        .asRuntimeException()
+      invalidField("eviction_operation_id")
     }
     return ImpressionScrubOperation.newBuilder()
       .setDataProviderResourceId(provider.dataProviderId)
@@ -127,24 +123,26 @@ class ImpressionScrubPublicationService(
   }
 
   private fun ImpressionScrubPublication.toInternal(providerId: String): InternalPublication {
-    if (!hasOriginal() || !hasStaged() || original.uri == staged.uri) invalidPublication()
+    if (!hasOriginal()) invalidField("publication.original")
+    if (!hasStaged() || original.uri == staged.uri) invalidField("publication.staged")
     val builder =
       InternalPublication.newBuilder()
-        .setOriginal(original.toInternal())
-        .setStaged(staged.toInternal())
+        .setOriginal(original.toInternal("publication.original"))
+        .setStaged(staged.toInternal("publication.staged"))
     when (targetCase) {
       ImpressionScrubPublication.TargetCase.RAW ->
         builder.setRaw(InternalPublication.Raw.getDefaultInstance())
       ImpressionScrubPublication.TargetCase.RANK -> {
         val key = RankIndexBlobKey.fromName(rank.rankIndexBlob)
-        if (
-          key == null ||
-            key.dataProviderId != providerId ||
-            (!rank.oldChecksum.isEmpty && rank.oldChecksum.size() != SHA256_BYTES) ||
-            rank.newChecksum.size() != SHA256_BYTES ||
-            rank.oldChecksum == rank.newChecksum
-        )
-          invalidPublication()
+        if (key == null || key.dataProviderId != providerId) {
+          invalidField("publication.rank.rank_index_blob")
+        }
+        if (!rank.oldChecksum.isEmpty && rank.oldChecksum.size() != SHA256_BYTES) {
+          invalidField("publication.rank.old_checksum")
+        }
+        if (rank.newChecksum.size() != SHA256_BYTES || rank.oldChecksum == rank.newChecksum) {
+          invalidField("publication.rank.new_checksum")
+        }
         builder.setRank(
           InternalPublication.Rank.newBuilder()
             .setRawImpressionUploadResourceId(key.rawImpressionUploadId)
@@ -153,20 +151,21 @@ class ImpressionScrubPublicationService(
             .setNewChecksum(rank.newChecksum)
         )
       }
-      else -> invalidPublication()
+      else -> invalidField("publication.target")
     }
     return builder.build()
   }
 
-  private fun ImpressionScrubPublication.ObjectVersion.toInternal():
-    InternalPublication.ObjectVersion {
+  private fun ImpressionScrubPublication.ObjectVersion.toInternal(
+    fieldName: String
+  ): InternalPublication.ObjectVersion {
+    if (generation <= 0) invalidField("$fieldName.generation")
     if (
-      generation <= 0 ||
-        uri.encodeToByteArray().size > MAX_URI_BYTES ||
+      uri.encodeToByteArray().size > MAX_URI_BYTES ||
         !uri.startsWith("gs://") ||
         uri.indexOf('/', startIndex = 5) !in 6 until uri.lastIndex
     )
-      invalidPublication()
+      invalidField("$fieldName.uri")
     return InternalPublication.ObjectVersion.newBuilder()
       .setUri(uri)
       .setGeneration(generation)
@@ -196,9 +195,9 @@ class ImpressionScrubPublicationService(
       .setGeneration(generation)
       .build()
 
-  private fun invalidPublication(): Nothing =
-    throw Status.INVALID_ARGUMENT.withDescription("Invalid impression publication")
-      .asRuntimeException()
+  private fun invalidField(fieldName: String): Nothing =
+    throw InvalidFieldValueException(fieldName)
+      .asStatusRuntimeException(Status.Code.INVALID_ARGUMENT)
 
   private suspend fun <T> backend(block: suspend () -> T): T {
     try {

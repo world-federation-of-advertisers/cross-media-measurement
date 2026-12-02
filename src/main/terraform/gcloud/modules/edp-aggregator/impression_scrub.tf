@@ -29,12 +29,13 @@ module "impression_scrub_queue" {
   for_each = local.impression_scrub_fixture_enabled
   source   = "../pubsub"
 
-  topic_name            = "impression-scrub-queue"
-  subscription_name     = "impression-scrub-subscription"
-  ack_deadline_seconds  = 600
-  max_delivery_attempts = 5
-  minimum_backoff       = "10s"
-  maximum_backoff       = "600s"
+  topic_name                 = "impression-scrub-queue"
+  subscription_name          = "impression-scrub-subscription"
+  subscription_never_expires = true
+  ack_deadline_seconds       = 600
+  max_delivery_attempts      = 5
+  minimum_backoff            = "10s"
+  maximum_backoff            = "600s"
 }
 
 resource "google_pubsub_topic_iam_member" "impression_scrub_publisher" {

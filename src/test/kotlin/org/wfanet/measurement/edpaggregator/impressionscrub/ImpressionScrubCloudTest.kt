@@ -17,7 +17,6 @@ package org.wfanet.measurement.edpaggregator.impressionscrub
 import com.google.cloud.storage.Blob
 import com.google.cloud.storage.BlobId
 import com.google.cloud.storage.Storage
-import com.google.cloud.storage.StorageException
 import com.google.cloud.storage.StorageOptions
 import com.google.common.truth.Truth.assertThat
 import com.google.crypto.tink.KmsClient
@@ -35,9 +34,11 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.apache.hadoop.conf.Configuration
 import org.apache.hadoop.fs.Path
+import org.apache.parquet.crypto.ParquetCryptoRuntimeException
 import org.apache.parquet.example.data.Group
 import org.apache.parquet.hadoop.ParquetReader
 import org.apache.parquet.hadoop.example.GroupReadSupport
+import org.junit.Assert.assertThrows
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
@@ -171,8 +172,8 @@ class ImpressionScrubCloudTest {
           .iterateAll()
           .toList()
       val originalSidecars = sidecars.associateWith { storage.readAllBytes(it) }
-      val untouchedVersions =
-        untouchedObjects.associateWith {
+      val preservedVersions =
+        (untouchedObjects + labeledObjects).associateWith {
           versions(storage, it, Storage.BlobListOption.versions(true))
         }
 
@@ -284,6 +285,7 @@ class ImpressionScrubCloudTest {
             }
           assertThat(rawRows(storage, id, rawConfig, column, eventIdColumn)).isEqualTo(expected)
           assertOnlyLive(storage, id, generations.getValue(id))
+          assertParquetRequiresKeys(storage, live(storage, id))
           val origins = seededRawVersions.getValue(id).map { origin(id, it) }.toSet()
           val archives = savedArchives("raw", origins)
           assertThat(archives.keys).containsExactlyElementsIn(origins)
@@ -401,9 +403,8 @@ class ImpressionScrubCloudTest {
           assertThat(labeledRecords(storage, kms, id, details)).isEqualTo(priorLabeled.getValue(id))
           assertThat(live(storage, id).generation).isEqualTo(generations.getValue(id))
         }
-        for (id in untouchedObjects) {
-          assertThat(versions(storage, id, Storage.BlobListOption.versions(true)))
-            .isEqualTo(untouchedVersions.getValue(id))
+        for ((id, before) in preservedVersions) {
+          assertThat(versions(storage, id, Storage.BlobListOption.versions(true))).isEqualTo(before)
         }
         for (id in untouchedObjects + sidecars) {
           assertThat(live(storage, id).generation).isEqualTo(generations.getValue(id))
@@ -451,13 +452,7 @@ class ImpressionScrubCloudTest {
     assertThat(current).isNotEqualTo(oldGeneration)
     assertThat(versions(storage, id, Storage.BlobListOption.versions(true)))
       .containsExactly(current)
-    try {
-      assertThat(versions(storage, id, Storage.BlobListOption.softDeleted(true))).isEmpty()
-    } catch (e: StorageException) {
-      if (e.code != 400) throw e
-      // Buckets created with soft delete disabled may reject the soft-deleted listing.
-      checkNoSoftDeletePolicy(storage, id.bucket)
-    }
+    assertThat(versions(storage, id, Storage.BlobListOption.softDeleted(true))).isEmpty()
   }
 
   private fun checkNoSoftDeletePolicy(storage: Storage, bucket: String) {
@@ -474,6 +469,24 @@ class ImpressionScrubCloudTest {
       .map { it.generation }
       .toSet()
 
+  private fun assertParquetRequiresKeys(storage: Storage, objectVersion: Blob) {
+    val path = downloadParquet(storage, objectVersion)
+    assertThrows(ParquetCryptoRuntimeException::class.java) {
+      ParquetReader.builder(GroupReadSupport(), path).withConf(Configuration(false)).build().use {
+        it.read()
+      }
+    }
+  }
+
+  private fun downloadParquet(storage: Storage, objectVersion: Blob): Path {
+    check(objectVersion.size < 16 * 1024 * 1024) { "Synthetic fixture is too large" }
+    val local = temp.newFile()
+    local.writeBytes(
+      storage.readAllBytes(objectVersion.blobId, Storage.BlobSourceOption.generationMatch())
+    )
+    return Path(local.toURI())
+  }
+
   private fun rawRows(
     storage: Storage,
     id: BlobId,
@@ -481,22 +494,14 @@ class ImpressionScrubCloudTest {
     bucket: String,
     eventId: String,
   ): List<Pair<String, String?>> {
-    val objectVersion = live(storage, id)
-    check(objectVersion.size < 16 * 1024 * 1024) { "Synthetic fixture is too large" }
-    val local = temp.newFile()
-    local.writeBytes(
-      storage.readAllBytes(objectVersion.blobId, Storage.BlobSourceOption.generationMatch())
-    )
-    return ParquetReader.builder(GroupReadSupport(), Path(local.toURI()))
-      .withConf(conf)
-      .build()
-      .use { reader ->
-        generateSequence { reader.read() }
-          .map { row ->
-            row.getValueToString(row.type.getFieldIndex(eventId), 0) to row.valueOrNull(bucket)
-          }
-          .toList()
-      }
+    val path = downloadParquet(storage, live(storage, id))
+    return ParquetReader.builder(GroupReadSupport(), path).withConf(conf).build().use { reader ->
+      generateSequence { reader.read() }
+        .map { row ->
+          row.getValueToString(row.type.getFieldIndex(eventId), 0) to row.valueOrNull(bucket)
+        }
+        .toList()
+    }
   }
 
   private fun Group.valueOrNull(column: String): String? =

@@ -88,7 +88,9 @@ Drain WorkItems from older clients before upgrading, then deploy the new worker 
 together. Workers reject a mismatched request format so archive deletion always requires
 an explicit choice. Give operators access to a private staging prefix dedicated to scrub
 requests. Do not grant public access or configure upload notifications on this
-prefix. Use a lifecycle policy to expire request files after the allowed retry
+prefix. Grant operators `storage.objects.create` and `storage.objects.get` on the
+private request prefix so the CLI can verify retries against the staged generation.
+Use a lifecycle policy to expire request files after the allowed retry
 window; a retry needs the original object generation. Configure bucket
 retention and soft delete for the impression object prefixes according to the
 market's erasure obligations. A version held by these policies may remain
@@ -2130,6 +2132,9 @@ Reconcile interrupted publications before cutover, including those whose WorkIte
 new worker cannot process the old request payload. A first installation has no old requests to
 drain.
 
+Enable Object Versioning on the raw and rank publication destination buckets. Give the worker
+`storage.buckets.get` there so it can verify that the registered generation will remain available
+until publication finalizes.
 Give the worker permission to use each configured EDP's Cloud KMS key and only the required
 impression and staging storage. Set a short lifecycle on staging files, but give the worker enough
 time to finish a request and reconcile any interrupted publication.
