@@ -140,6 +140,7 @@ class GcsImpressionScrubCatalogTest {
       val archives = flowOf(archiveVersion.uri)
       whenever(versions.archiveUris("$providerArchivePrefix/ranks")).thenReturn(archives)
       whenever(versions.currentArchive(archiveVersion.uri)).thenReturn(archive)
+      whenever(versions.purgeRetired(archiveVersion, emptySet())).thenReturn(0L)
       whenever(
           versions.transformRetired(eq(originalUri), isNull(), eq(emptySet()), eq(true), any())
         )

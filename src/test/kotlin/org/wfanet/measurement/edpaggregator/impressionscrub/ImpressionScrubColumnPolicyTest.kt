@@ -141,12 +141,16 @@ class ImpressionScrubColumnPolicyTest {
       config(
         provider(
           "first",
-          model("ml1", mapping("event_id.id", "event_a")),
-          model("ml2", mapping("event_id.id", "event_b")),
-          model("no_event_id", mapping("event_id.id_fingerprint", "not_the_event_id")),
-          model("ambiguous", mapping("event_id.id", "event_a"), mapping("event_id.id", "event_b")),
+          modelConfig("ml1", mapping("event_id.id", "event_a")),
+          modelConfig("ml2", mapping("event_id.id", "event_b")),
+          modelConfig("no_event_id", mapping("event_id.id_fingerprint", "not_the_event_id")),
+          modelConfig(
+            "ambiguous",
+            mapping("event_id.id", "event_a"),
+            mapping("event_id.id", "event_b"),
+          ),
         ),
-        provider("second", model("ml1", mapping("event_id.id", "other_provider_event"))),
+        provider("second", modelConfig("ml1", mapping("event_id.id", "other_provider_event"))),
       )
 
     val columns = rankEventIdColumnsByProvider(config)
@@ -187,11 +191,13 @@ class ImpressionScrubColumnPolicyTest {
     "configs { data_provider: \"dataProviders/$id\" ${models.joinToString("\n")} }"
 
   private fun model(key: String, vararg mappings: String): String =
+    modelConfig(key, mapping("event_id.id", "event_id"), *mappings)
+
+  private fun modelConfig(key: String, vararg mappings: String): String =
     """
     model_line_configs {
       key: "$key"
       value {
-        ${mapping("event_id.id", "event_id")}
         ${mappings.joinToString("\n")}
       }
     }
