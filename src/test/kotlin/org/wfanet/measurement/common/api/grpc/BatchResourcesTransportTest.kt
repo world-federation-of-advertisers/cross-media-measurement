@@ -20,7 +20,12 @@ import com.google.common.truth.Truth.assertThat
 import com.google.devtools.build.runfiles.Runfiles
 import com.google.protobuf.ByteString
 import io.grpc.ManagedChannel
+import io.grpc.Metadata
 import io.grpc.Server
+import io.grpc.ServerCall
+import io.grpc.ServerCallHandler
+import io.grpc.ServerInterceptor
+import io.grpc.ServerInterceptors
 import io.grpc.Status
 import io.grpc.StatusException
 import io.grpc.netty.GrpcSslContexts
@@ -31,6 +36,7 @@ import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.nio.file.Paths
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.runBlocking
 import org.junit.After
@@ -135,6 +141,88 @@ class BatchResourcesTransportTest {
     }
 
   @Test
+  fun `oversized retry with a cancelled stream falls back to individual requests`(): Unit =
+    runBlocking {
+      val dispatched = mutableListOf<String>()
+      val calls = AtomicInteger()
+      val stub =
+        startServer(
+          object : MeasurementsCoroutineImplBase() {
+            override suspend fun batchCreateMeasurements(
+              request: BatchCreateMeasurementsRequest
+            ): BatchCreateMeasurementsResponse {
+              dispatched += request.requestsList.map { it.requestId }
+              return batchCreateMeasurementsResponse {
+                measurements +=
+                  request.requestsList.map { row ->
+                    measurement { name = "$PARENT/measurements/${row.requestId}" }
+                  }
+              }
+            }
+          },
+          object : ServerInterceptor {
+            override fun <ReqT, RespT> interceptCall(
+              call: ServerCall<ReqT, RespT>,
+              headers: Metadata,
+              next: ServerCallHandler<ReqT, RespT>,
+            ): ServerCall.Listener<ReqT> {
+              // Inject the lost-size-status case before dispatch, over the real mTLS channel.
+              val status =
+                when (calls.getAndIncrement()) {
+                  0 ->
+                    Status.RESOURCE_EXHAUSTED.withDescription(
+                      "gRPC message exceeds maximum size 4194304: 12000000"
+                    )
+                  1 -> Status.CANCELLED.withDescription("RST_STREAM closed stream")
+                  else -> return next.startCall(call, headers)
+                }
+              call.close(status, Metadata())
+              return object : ServerCall.Listener<ReqT>() {}
+            }
+          },
+        )
+      val items =
+        (1..35).map { id ->
+          createMeasurementRequest {
+            parent = PARENT
+            requestId = "00000000-0000-4000-8000-${id.toString().padStart(12, '0')}"
+            measurement = largeMeasurement(payload = REQUEST_PAYLOAD)
+          }
+        }
+      val sizes = mutableListOf<Int>()
+      val errors = mutableListOf<Status.Code>()
+      val responses =
+        stub
+          .withDeadlineAfter(20, TimeUnit.SECONDS)
+          .batchResourcesWithAdaptiveBatchSize(items, startingBatchSize = 35) { batch ->
+            sizes += batch.size
+            val request = batchCreateMeasurementsRequest {
+              parent = PARENT
+              requests += batch
+            }
+            if (batch.size > 1) {
+              assertThat(request.serializedSize).isGreaterThan(MESSAGE_LIMIT)
+            }
+            batch.forEach { row -> assertThat(row).isSameInstanceAs(items.single { it == row }) }
+            try {
+              batchCreateMeasurements(request).measurementsList
+            } catch (e: StatusException) {
+              errors += e.status.code
+              throw e
+            }
+          }
+          .toList()
+      assertThat(errors)
+        .containsExactly(Status.Code.RESOURCE_EXHAUSTED, Status.Code.CANCELLED)
+        .inOrder()
+      assertThat(sizes).containsExactlyElementsIn(listOf(35, 17) + List(35) { 1 }).inOrder()
+      assertThat(dispatched).containsExactlyElementsIn(items.map { it.requestId }).inOrder()
+      assertThat(responses.flatten().map { it.name })
+        .containsExactlyElementsIn(items.map { "$PARENT/measurements/${it.requestId}" })
+        .inOrder()
+    }
+
+  @Test
   fun `oversized responses are rejected by the client and smaller batches succeed`() = runBlocking {
     val dispatchedSizes = mutableListOf<Int>()
     val responseSizes = mutableListOf<Int>()
@@ -187,7 +275,10 @@ class BatchResourcesTransportTest {
     assertThat(responses.flatten().map { it.name }).containsExactlyElementsIn(names).inOrder()
   }
 
-  private fun startServer(service: MeasurementsCoroutineImplBase): MeasurementsCoroutineStub {
+  private fun startServer(
+    service: MeasurementsCoroutineImplBase,
+    vararg interceptors: ServerInterceptor,
+  ): MeasurementsCoroutineStub {
     val address = InetAddress.getLoopbackAddress()
     val files =
       checkNotNull(
@@ -208,7 +299,7 @@ class BatchResourcesTransportTest {
             .build()
         )
         .directExecutor()
-        .addService(service)
+        .addService(ServerInterceptors.intercept(service, *interceptors))
         .build()
         .start()
     server = startedServer
