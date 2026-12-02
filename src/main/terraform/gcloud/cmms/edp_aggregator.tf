@@ -379,6 +379,7 @@ locals {
       entry_point   = "org.wfanet.measurement.edpaggregator.deploy.gcloud.requisitionfetcher.RequisitionFetcherFunction"
       extra_env_vars = join(",", compact([
         var.requisition_fetcher_env_var,
+        "JAVA_TOOL_OPTIONS=-Xmx512M -XX:MaxDirectMemorySize=128M",
         "SECURE_COMPUTATION_CONTROL_PLANE_TARGET=${var.secure_computation_public_api_target}",
         # Below the module's timeout_seconds, so the drain ticker fires before the function dies.
         "FLUSH_INTERVAL=1m",
