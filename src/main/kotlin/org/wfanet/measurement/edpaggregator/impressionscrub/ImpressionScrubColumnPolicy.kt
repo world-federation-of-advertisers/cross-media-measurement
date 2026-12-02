@@ -65,7 +65,7 @@ fun referenceBucketColumnsByProvider(
  * Scalar columns used by the ranker, keyed by provider and model line.
  *
  * TODO(world-federation-of-advertisers/cross-media-measurement#5089): Resolve the account identity
- * for maps that use it once their key scheme is versioned. Existing maps are keyed by event ID.
+ *   for maps that use it once their key scheme is versioned. Existing maps are keyed by event ID.
  */
 fun rankEventIdColumnsByProvider(config: VidLabelingConfigs): Map<String, Map<String, String>> =
   config.configsList.associate { provider ->
@@ -92,6 +92,7 @@ private constructor(
   val eventIdColumnsByProvider: Map<String, Set<String>>,
   val referenceBucketColumns: Map<String, Set<String>>,
   val rankEventIdColumns: Map<String, Map<String, String>>,
+  val maxFilesInParallel: Int,
 ) {
   companion object {
     fun load(storage: Storage, uri: String): ImpressionScrubConfiguration {
@@ -119,7 +120,15 @@ private constructor(
         eventIdColumnsByProvider,
         referenceBucketColumnsByProvider(config, eventIdColumnsByProvider),
         rankEventIdColumnsByProvider(config),
+        properties.positiveInt("max-files-in-parallel", 10),
       )
+    }
+
+    private fun Properties.positiveInt(key: String, default: Int): Int {
+      val value = getProperty(key)?.trim() ?: return default
+      return requireNotNull(value.toIntOrNull()?.takeIf { it > 0 }) {
+        "$key must be a positive integer"
+      }
     }
 
     private fun Properties.tokens(key: String): Set<String> =
