@@ -58,6 +58,9 @@ class GcsImpressionScrubVersions(
       require(destination.bucket != source.bucket || destination.name != source.name) {
         "The verified scrub file must be staged under a separate object name"
       }
+      check(storage.get(destination.bucket)?.versioningEnabled() == true) {
+        "Object Versioning is required on the publication destination bucket"
+      }
       val request =
         Storage.CopyRequest.newBuilder()
           .setSource(source)
