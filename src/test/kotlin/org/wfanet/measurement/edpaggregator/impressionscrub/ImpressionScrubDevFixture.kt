@@ -39,6 +39,14 @@ import org.apache.parquet.hadoop.example.ExampleParquetWriter
 import org.apache.parquet.schema.MessageTypeParser
 import org.wfanet.measurement.common.crypto.SigningCerts
 import org.wfanet.measurement.common.grpc.buildMutualTlsChannel
+import org.wfanet.measurement.edpaggregator.impressionscrub.ImpressionScrubCloudFixtureBinding.BUCKET
+import org.wfanet.measurement.edpaggregator.impressionscrub.ImpressionScrubCloudFixtureBinding.CATALOG
+import org.wfanet.measurement.edpaggregator.impressionscrub.ImpressionScrubCloudFixtureBinding.CONFIG_BUCKET
+import org.wfanet.measurement.edpaggregator.impressionscrub.ImpressionScrubCloudFixtureBinding.CONFIG_OBJECT
+import org.wfanet.measurement.edpaggregator.impressionscrub.ImpressionScrubCloudFixtureBinding.CONTROL_PLANE
+import org.wfanet.measurement.edpaggregator.impressionscrub.ImpressionScrubCloudFixtureBinding.KEK
+import org.wfanet.measurement.edpaggregator.impressionscrub.ImpressionScrubCloudFixtureBinding.MODEL_LINE
+import org.wfanet.measurement.edpaggregator.impressionscrub.ImpressionScrubCloudFixtureBinding.PROVIDER
 import org.wfanet.measurement.edpaggregator.EncryptedStorage
 import org.wfanet.measurement.edpaggregator.rawimpressions.RankIndexStore
 import org.wfanet.measurement.edpaggregator.v1alpha.DataAvailabilitySyncLeaseServiceGrpcKt.DataAvailabilitySyncLeaseServiceCoroutineStub
@@ -77,24 +85,21 @@ import org.wfanet.measurement.storage.ParquetKmsClient
 
 /** Prepares a new run in the dedicated dev bucket and provider, using the real catalog API. */
 internal object ImpressionScrubDevFixture {
-  private const val BUCKET = "halo-cmm-dev-edpa-scrub-fixture"
-  private const val PROVIDER = "dataProviders/edpa-scrub-cloud-fixture"
-  private const val MODEL_LINE =
-    "modelProviders/scrub-fixture/modelSuites/scrub-fixture/modelLines/scrub-target"
-  private const val KEK =
-    "gcp-kms://projects/halo-cmm-dev/locations/global/keyRings/edpa-scrub-fixture/cryptoKeys/impressions"
-  private const val CATALOG = "system.edp-aggregator.dev.halo-cmm.org:8443"
-  private const val CONTROL_PLANE = "v1alpha.secure-computation.dev.halo-cmm.org:8443"
 
   /**
    * Prepares the dedicated Terraform fixture bucket, provisioned with soft delete disabled.
    *
    * Its identity is returned for cloud assertions that cannot list soft-deleted versions on a
-   * bucket created with soft delete disabled. Preseeded fixtures do not use this provenance.
+   * bucket created with soft delete disabled.
    */
   suspend fun seed(storage: Storage, fixture: Properties, directory: File): String {
     require(fixture.getProperty("metadata-target") == CATALOG)
     require(fixture.getProperty("secure-computation-target") == CONTROL_PLANE)
+    val workerConfig =
+      Properties().apply {
+        storage.readAllBytes(BlobId.of(CONFIG_BUCKET, CONFIG_OBJECT)).inputStream().use { load(it) }
+      }
+    ImpressionScrubCloudFixtureBinding.verifyWorkerStorageBinding(workerConfig)
     val bucket = checkNotNull(storage.get(BUCKET))
     check(bucket.labels?.get("edpa-scrub-fixture") == "true")
     check(
@@ -111,7 +116,6 @@ internal object ImpressionScrubDevFixture {
           file("key-file"),
           file("metadata-cert-collection-file"),
         ),
-        fixture.getProperty("metadata-cert-host"),
       )
     val rawUploads =
       RawImpressionUploadServiceCoroutineStub(channel).withDeadlineAfter(30, TimeUnit.SECONDS)
@@ -129,10 +133,6 @@ internal object ImpressionScrubDevFixture {
     val runId = id()
     val selectedVid = (UUID.fromString(runId).mostSignificantBits and Long.MAX_VALUE) / 2 + 1
     val selectedBucket = "test-" + runId
-    fixture.putIfAbsent(
-      "scrub-storage-config",
-      "gs://edpa-configs-storage-dev-bucket/impression-scrub-fixture.properties",
-    )
     fixture.setProperty("data-provider", PROVIDER)
     fixture.setProperty("model-line", MODEL_LINE)
     fixture.setProperty("reference-bucket-column", "reference_bucket")
