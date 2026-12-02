@@ -21,11 +21,13 @@ import com.google.cloud.storage.Storage
 import com.google.cloud.storage.StorageException
 import com.google.common.truth.Truth.assertThat
 import io.grpc.Status
+import io.grpc.StatusException
 import io.grpc.inprocess.InProcessChannelBuilder
 import io.grpc.inprocess.InProcessServerBuilder
 import java.io.PrintWriter
 import java.io.StringWriter
 import java.time.OffsetDateTime
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertThrows
 import org.junit.Rule
 import org.junit.Test
@@ -39,7 +41,17 @@ import org.mockito.kotlin.times
 import org.mockito.kotlin.verify
 import org.mockito.kotlin.verifyNoInteractions
 import org.mockito.kotlin.whenever
+import org.wfanet.measurement.edpaggregator.impressionscrub.ImpressionDeletionCoordinator
+import org.wfanet.measurement.edpaggregator.impressionscrub.ImpressionDeletionTasks
+import org.wfanet.measurement.edpaggregator.impressionscrub.ScrubObjectVersion
+import org.wfanet.measurement.edpaggregator.v1alpha.CreateImpressionDeletionRequest
+import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionDeletion
+import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionDeletionServiceGrpcKt.ImpressionDeletionServiceCoroutineImplBase
+import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionDeletionServiceGrpcKt.ImpressionDeletionServiceCoroutineStub
+import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionDeletionTask
 import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionScrubParams.InputFormat
+import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionScrubRequestParams.ArchivedFilesAction
+import org.wfanet.measurement.edpaggregator.v1alpha.impressionScrubParams
 import org.wfanet.measurement.securecomputation.controlplane.v1alpha.EnsureWorkItemRequest
 import org.wfanet.measurement.securecomputation.controlplane.v1alpha.GetWorkItemRequest
 import org.wfanet.measurement.securecomputation.controlplane.v1alpha.WorkItem
@@ -252,6 +264,83 @@ class ImpressionScrubCommandTest {
 
     assertThat(exit).isNotEqualTo(0)
     assertThat(errors.toString()).contains("VID labeler identity column")
+    verifyNoInteractions(storage)
+  }
+
+  @Test
+  fun batchedSubmissionCanResumeAfterFailedEnqueue() =
+    runBlocking<Unit> {
+      val id = "deletion-test"
+      val provider = "dataProviders/edp"
+      val name = "$provider/impressionDeletions/$id"
+      val expectedInput = ScrubObjectVersion("gs://staging/edp/file", 17)
+      val inputs = mutableListOf<CreateImpressionDeletionRequest>()
+      var state = ImpressionDeletion.State.PREPARING
+      val service =
+        object : ImpressionDeletionServiceCoroutineImplBase() {
+          override suspend fun createImpressionDeletion(
+            request: CreateImpressionDeletionRequest
+          ): ImpressionDeletion {
+            inputs += request
+            return request.impressionDeletion.toBuilder().setName(name).setState(state).build()
+          }
+        }
+      val serverName = InProcessServerBuilder.generateName()
+      val server = InProcessServerBuilder.forName(serverName).addService(service).build().start()
+      val channel = InProcessChannelBuilder.forName(serverName).build()
+      val dispatched = mutableListOf<ImpressionDeletionTask>()
+      val tasks =
+        ImpressionDeletionCoordinator.Tasks { task ->
+          dispatched += task
+          if (dispatched.size == 1) throw Status.UNAVAILABLE.asException()
+        }
+      suspend fun submit() =
+        submitBatchedDeletion(
+          ImpressionDeletionServiceCoroutineStub(channel),
+          tasks,
+          id,
+          impressionScrubParams {
+            dataProvider = provider
+            inputFormat = InputFormat.PLAINTEXT
+            referenceBucketColumn = "bucket"
+          },
+          expectedInput,
+          ArchivedFilesAction.DELETE_ARCHIVED_FILES,
+        )
+
+      try {
+        try {
+          submit()
+          error("Expected the first enqueue to fail")
+        } catch (e: StatusException) {
+          assertThat(e.status.code).isEqualTo(Status.Code.UNAVAILABLE)
+        }
+        assertThat(submit().state).isEqualTo(ImpressionDeletion.State.PREPARING)
+        state = ImpressionDeletion.State.SUCCEEDED
+        assertThat(submit().state).isEqualTo(ImpressionDeletion.State.SUCCEEDED)
+        val original = inputs.first()
+        assertThat(original.impressionDeletionId).isEqualTo(id)
+        assertThat(original.impressionDeletion.inputFile.generation).isEqualTo(17)
+        assertThat(inputs).containsExactly(original, original, original)
+        val planner = ImpressionDeletionTasks.plan(name)
+        assertThat(dispatched).containsExactly(planner, planner)
+      } finally {
+        channel.shutdownNow()
+        server.shutdownNow()
+      }
+    }
+
+  @Test
+  fun invalidBatchedPlaintextIsRejectedBeforeStaging() {
+    assertThrows(IllegalArgumentException::class.java) {
+      stageImpressionScrubFile(
+        storage,
+        id,
+        input("invalid_header\n123\n".encodeToByteArray()),
+        InputFormat.PLAINTEXT,
+        validatePlaintext = true,
+      )
+    }
     verifyNoInteractions(storage)
   }
 

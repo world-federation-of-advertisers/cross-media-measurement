@@ -2205,6 +2205,37 @@ Set `max-files-in-parallel` to cap how many current raw Parquet files a worker
 can scan, rewrite, and verify at once. The default is 10. Use 1 to process
 files serially. The worker publishes one verified replacement at a time.
 
+For batched deletion, apply the Impression Deletion Metadata Storage migration
+and enable the service on both Metadata Storage servers. Provision
+`impression-deletion-queue` and its worker subscription. Drain the prior deletion
+queue and reconcile any outstanding publications before switching a provider to
+the new mode. Deploy the worker and use the same trusted storage config with
+these additional settings:
+
+```properties
+batched-deletion-enabled=true
+max-files-per-batch=500
+max-bytes-per-batch=68719476736
+max-concurrent-batches=10
+```
+
+The planner keeps all GCS generations of one object together and groups live
+files by impression date. The limits are 500 object families and 64 GiB per
+batch by default; a single larger family gets its own batch. The deployment
+can run up to ten batches of a deletion at once, each bounded by
+`max-files-in-parallel`. Existing plans retain the concurrency limit captured
+at admission. Active labeling can continue during staging. The cutover
+then holds the provider fence, checks for changed generations, publishes the
+verified replacements, and verifies cleanup. Archive preservation and
+optional rank cleanup may add work during the fenced phase. Measure that
+phase on a representative synthetic archive before choosing production limits.
+
+In this mode the CLI also takes `--metadata-storage-public-api-target` and
+optionally `--metadata-storage-public-api-cert-host`. It prints the overall
+deletion resource and state. Reuse the same `--request-id` and input file to
+retry a submission. Metadata Storage accepts the next deletion for the provider
+only when the current one is complete or it was rejected during preflight.
+
 Set `vid-labeling-config` to the same trusted configuration used by the VID
 Labeling Dispatcher. The worker reads it at startup. If the mapping changes,
 finish any active deletion requests, restart the worker with the updated mapping,
