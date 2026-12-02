@@ -1,0 +1,222 @@
+// Copyright 2026 The Cross-Media Measurement Authors
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     https://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+package org.wfanet.measurement.edpaggregator.impressionscrub
+
+import com.google.common.truth.Truth.assertThat
+import java.time.LocalDate
+import kotlin.test.assertFailsWith
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.emptyFlow
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.runBlocking
+import org.junit.Test
+import org.wfanet.measurement.edpaggregator.impressionscrub.ImpressionScrubFileFamily.Generation
+import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionDeletion
+import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionDeletion.State
+import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionDeletionTask
+import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionScrubParams.InputFormat
+import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionScrubRequestParams.ArchivedFilesAction.DELETE_ARCHIVED_FILES
+
+class ImpressionDeletionInProcessTest {
+  @Test
+  fun keepsDeletionActiveThroughFailedCleanupAndResumesExactCutover() =
+    runBlocking<Unit> {
+      val fixture = Fixture()
+      val plan = ImpressionDeletionTasks.plan(NAME)
+      val first = ImpressionDeletionTasks.batch(NAME, 0)
+      val second = ImpressionDeletionTasks.batch(NAME, 1)
+      val apply = ImpressionDeletionTasks.apply(NAME)
+      fixture.coordinator.run(plan, 1)
+      assertThat(fixture.tasks).containsExactly(first, second)
+      fixture.coordinator.run(second, 1)
+      assertThat(fixture.tasks).doesNotContain(apply)
+      fixture.coordinator.run(first, 1)
+      assertThat(fixture.tasks).contains(apply)
+      assertThat(fixture.readDuringStaging).containsExactly(A to 1L, B to 2L)
+
+      // A new upload replaces a staged source before the publisher acquires its fence.
+      fixture.live[B] = 3
+      assertFailsWith<IllegalStateException> { fixture.coordinator.run(apply, 1) }
+
+      assertThat(fixture.current.state).isEqualTo(State.APPLYING)
+      assertThat(fixture.publications).containsExactly(A to 1L, B to 3L)
+      assertThat(fixture.stagingCleaned).isFalse()
+
+      fixture.archivesRecoverable = false
+      fixture.coordinator.run(apply, 2)
+
+      assertThat(fixture.current.state).isEqualTo(State.SUCCEEDED)
+      assertThat(fixture.stagingCleaned).isTrue()
+      assertThat(fixture.publications).containsExactly(A to 1L, B to 3L)
+      assertThat(fixture.readDuringCutover).containsExactly(B to 3L, A to 101L, B to 103L)
+    }
+
+  private class Fixture :
+    ImpressionDeletionCoordinator.Requests,
+    ImpressionDeletionCoordinator.Tasks,
+    ImpressionScrubCatalog,
+    ImpressionScrubCatalog.Session,
+    ImpressionScrubFiles {
+    var current: ImpressionDeletion =
+      ImpressionDeletion.newBuilder()
+        .setName(NAME)
+        .setState(State.PREPARING)
+        .setReferenceBucketColumn("bucket")
+        .setArchivedFilesAction(DELETE_ARCHIVED_FILES)
+        .setInputFile(
+          ImpressionDeletion.InputFile.newBuilder()
+            .setUri("gs://input/edp/request.csv")
+            .setGeneration(42)
+            .setFormat(InputFormat.PLAINTEXT)
+        )
+        .build()
+      private set
+
+    val tasks = linkedSetOf<ImpressionDeletionTask>()
+    val live = sortedMapOf(A to 1L, B to 2L)
+    val readDuringStaging = mutableListOf<Pair<String, Long>>()
+    val readDuringCutover = mutableListOf<Pair<String, Long>>()
+    val publications = mutableListOf<Pair<String, Long>>()
+    var stagingCleaned = false
+    var archivesRecoverable = true
+    private var fenced = false
+
+    private val inventory = flow {
+      for ((uri, generation) in live.toMap()) {
+        emit(
+          ImpressionScrubFileFamily(
+            uri,
+            if (uri == A) LocalDate.of(2026, 1, 1) else LocalDate.of(2026, 1, 2),
+            Generation(generation, 100),
+            emptyList(),
+          )
+        )
+      }
+    }
+    private val manifests =
+      ImpressionDeletionManifests(
+        object : ImpressionDeletionManifests.Objects {
+          private val contents = mutableMapOf<String, ByteArray>()
+
+          override suspend fun read(key: String): ByteArray? = contents[key]
+
+          override suspend fun create(key: String, value: ByteArray): ByteArray =
+            contents.getOrPut(key) { value }
+        }
+      )
+    private val finalizer =
+      ImpressionDeletionFinalizer(this, this, ImpressionDeletionLivePublisher(this, 2), emptyMap())
+    private val stager =
+      ImpressionDeletionBatchStager(
+        this,
+        ImpressionDeletionBatchConfiguration(maxConcurrentBatches = 2),
+        2,
+        contextFor = { _, _ ->
+          ImpressionDeletionBatchStager.Context(
+            manifests,
+            inventory,
+            setOf("bucket"),
+            setOf("event_id"),
+            canPreserveArchives = false,
+            cleanupStaging = {
+              check(!archivesRecoverable)
+              stagingCleaned = true
+            },
+          )
+        },
+        publisher = finalizer,
+      )
+    val coordinator = ImpressionDeletionCoordinator(this, this, stager)
+
+    override suspend fun get(name: String): ImpressionDeletion {
+      check(name == NAME)
+      return current
+    }
+
+    override suspend fun advance(current: ImpressionDeletion, state: State): ImpressionDeletion {
+      check(current == this.current)
+      check(state != State.APPLYING || fenced)
+      check(state != State.SUCCEEDED || stagingCleaned)
+      this.current = current.toBuilder().setState(state).build()
+      return this.current
+    }
+
+    override suspend fun ensure(task: ImpressionDeletionTask) {
+      tasks += task
+    }
+
+    override val eventIdColumns = setOf("event_id")
+
+    override suspend fun withScope(
+      request: ImpressionScrubRequest,
+      attempt: ImpressionScrubAttempt,
+      block: suspend (ImpressionScrubCatalog.Session) -> Unit,
+    ) {
+      check(!fenced)
+      fenced = true
+      try {
+        block(this)
+      } finally {
+        fenced = false
+      }
+    }
+
+    override fun activeFiles(): Flow<ScrubObjectVersion> = emptyFlow()
+
+    override suspend fun publish(original: ScrubObjectVersion, replacement: ScrubObjectVersion) =
+      error("Batched publication must check the live generation")
+
+    override suspend fun publishIfCurrent(
+      original: ScrubObjectVersion,
+      replacement: ScrubObjectVersion,
+    ): Boolean {
+      check(fenced && current.state == State.APPLYING)
+      if (live[original.uri] != original.generation) return false
+      publications += original.uri to original.generation
+      live[original.uri] = replacement.generation
+      return true
+    }
+
+    override suspend fun purgeRetiredVersions(): Long {
+      check(fenced)
+      return if (archivesRecoverable) 1 else 0
+    }
+
+    override suspend fun readIdFile(request: ImpressionScrubRequest): ByteArray =
+      "reference_bucket\nexample\n".encodeToByteArray()
+
+    override suspend fun stageParquet(
+      original: ScrubObjectVersion,
+      scope: ImpressionScrubScope.ReferenceBuckets,
+      buckets: Set<String>,
+      attempt: ImpressionScrubAttempt,
+    ): ScrubObjectVersion? {
+      check(buckets == setOf("example"))
+      if (fenced) readDuringCutover += original.uri to original.generation
+      else readDuringStaging += original.uri to original.generation
+      if (original.generation >= 100) return null
+      return ScrubObjectVersion(
+        "gs://private/staging/" + original.generation,
+        100 + original.generation,
+      )
+    }
+  }
+
+  private companion object {
+    private const val NAME = "dataProviders/edp/impressionDeletions/deletion"
+    private const val A = "gs://raw/impressions/a.parquet"
+    private const val B = "gs://raw/impressions/b.parquet"
+  }
+}
