@@ -5,6 +5,19 @@ load(
 load("@wfa_rules_kotlin_jvm//kotlin:defs.bzl", "kt_jvm_test")
 
 kt_jvm_test(
+    name = "ImpressionScrubColumnPolicyTest",
+    srcs = ["ImpressionScrubColumnPolicyTest.kt"],
+    test_class = "org.wfanet.measurement.edpaggregator.impressionscrub.ImpressionScrubColumnPolicyTest",
+    deps = [
+        "//src/main/kotlin/org/wfanet/measurement/edpaggregator/impressionscrub:impression_scrub_column_policy",
+        "//src/main/proto/wfa/measurement/config/edpaggregator:vid_labeling_config_kt_jvm_proto",
+        "@wfa_common_jvm//imports/java/com/google/common/truth",
+        "@wfa_common_jvm//imports/java/com/google/protobuf",
+        "@wfa_common_jvm//imports/java/org/junit",
+    ],
+)
+
+kt_jvm_test(
     name = "ImpressionScrubAppTest",
     srcs = ["ImpressionScrubAppTest.kt"],
     test_class = "org.wfanet.measurement.edpaggregator.impressionscrub.ImpressionScrubAppTest",

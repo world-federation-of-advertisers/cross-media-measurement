@@ -37,6 +37,7 @@ import org.wfanet.measurement.common.grpc.TlsFlags
 import org.wfanet.measurement.common.grpc.buildMutualTlsChannel
 import org.wfanet.measurement.common.toProtoTime
 import org.wfanet.measurement.edpaggregator.impressionscrub.GcsImpressionScrubSubmissionGate
+import org.wfanet.measurement.edpaggregator.impressionscrub.ImpressionScrubConfiguration
 import org.wfanet.measurement.edpaggregator.impressionscrub.ImpressionScrubWorkItems
 import org.wfanet.measurement.edpaggregator.impressionscrub.ScrubObjectVersion
 import org.wfanet.measurement.edpaggregator.impressionscrub.StagedImpressionScrubIdFile
@@ -109,6 +110,13 @@ internal constructor(
   private lateinit var parquetColumn: String
 
   @Option(
+    names = ["--scrub-storage-config"],
+    description = ["The deployment's scrub storage configuration, as a local path or gs:// URI."],
+    required = true,
+  )
+  private lateinit var configuration: String
+
+  @Option(
     names = ["--purge-rank-maps"],
     description =
       ["Also remove the matching event fingerprints from all of the provider's rank maps."],
@@ -160,12 +168,16 @@ internal constructor(
     }
     require(Files.isRegularFile(inputFile)) { "The input must be a local file" }
 
+    val storage = storageProvider()
+    val config = ImpressionScrubConfiguration.load(storage, configuration)
+    require(config.referenceBucketColumns[edp.toName()]?.contains(parquetColumn) == true) {
+      "The requested column is not configured as a VID labeler user ID column for the DataProvider"
+    }
     val channel = channelFactory(apiTarget, tls, certHost)
     try {
       runBlocking {
         val name = "impression-scrub-" + requestId
         val key = prefix.key.trimEnd('/') + "/" + edp.dataProviderId + "/" + name
-        val storage = storageProvider()
         val id = BlobId.of(prefix.bucket, key)
         val staged =
           withContext(Dispatchers.IO) {

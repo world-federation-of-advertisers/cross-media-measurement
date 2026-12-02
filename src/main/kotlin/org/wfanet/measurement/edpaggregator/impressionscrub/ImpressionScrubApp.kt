@@ -144,6 +144,7 @@ class ImpressionScrubApp(
   workItemAttempts: WorkItemAttemptsCoroutineStub,
   private val catalog: ImpressionScrubCatalog,
   private val files: ImpressionScrubFiles,
+  private val referenceBucketColumnsByProvider: Map<String, Set<String>>,
   private val checkSubmission: suspend (String, ImpressionScrubRequest, Any) -> Unit,
 ) :
   BaseTeeApplication(
@@ -160,10 +161,13 @@ class ImpressionScrubApp(
   public override suspend fun runWorkItem(workItem: WorkItem, attempt: WorkItemAttempt) {
     val message = workItem.workItemParams
     val request = ImpressionScrubWorkItems.parse(message)
+    val scope = request.scope
+    require(referenceBucketColumnsByProvider[scope.dataProvider]?.contains(scope.column) == true) {
+      "The requested column is not configured as a VID labeler user ID column for the DataProvider"
+    }
     checkSubmission(workItem.name, request, message)
     val deletionAttempt = ImpressionScrubAttempt(request, attempt.attemptNumber)
     val buckets = ImpressionScrubIdList.read(files.readIdFile(request), "reference_bucket")
-    val scope = request.scope
     catalog.withScope(request, deletionAttempt) { session ->
       require(scope.column !in session.eventIdColumns) {
         "Cannot scrub a column mapped to event_id.id"
