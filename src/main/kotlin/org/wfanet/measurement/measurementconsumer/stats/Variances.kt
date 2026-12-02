@@ -421,6 +421,9 @@ object VariancesImpl : Variances {
         GaussianNoiser(dpParams, Random.asJavaRandom()).variance
       }
       NoiseMechanism.DETERMINISTIC_TRUNCATED_LAPLACE -> {
+        // TODO(world-federation-of-advertisers/cross-media-measurement#5095): Compute the variance
+        //  of the rounded draw at the released quantity's sensitivity, rather than scaling the
+        //  sensitivity-1 variance by the sensitivity squared.
         // The noise is deterministic in the data, so this is the variance of the draw treating the
         // seed as unknown: the uncertainty a consumer has before seeing the result. epsilon and the
         // truncation bound are the system's compiled params, not taken from the measurement.
