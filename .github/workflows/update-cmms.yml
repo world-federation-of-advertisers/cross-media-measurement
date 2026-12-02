@@ -71,25 +71,7 @@ jobs:
     - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
 
     - name: Check deployment revision
-      shell: bash
-      run: |
-        set -euo pipefail
-        commit_ts=$(git show -s --format=%ct "$GITHUB_SHA")
-        age_days=$(( ($(date -u +%s) - commit_ts) / 86400 ))
-        if (( age_days <= 5 )); then
-          exit 0
-        fi
-
-        # A nightly tag can point to the current main commit after a quiet week.
-        main_ref=$(git ls-remote --exit-code origin refs/heads/main)
-        read -r main_sha _ <<< "$main_ref"
-        if [[ "$GITHUB_SHA" == "$main_sha" ]]; then
-          echo "Deploying the current main revision ($GITHUB_SHA, $age_days days old)."
-          exit 0
-        fi
-
-        echo "::error::Commit $GITHUB_SHA is $age_days days old and is not current main ($main_sha). Start a new Update CMMS run from main."
-        exit 1
+      run: bash .github/workflows/scripts/check-cmms-deployment-revision.sh
 
   publish-images:
     uses: ./.github/workflows/maybe-push-images.yml
@@ -696,6 +678,6 @@ jobs:
           printf '## Rollout incomplete\n\n'
           printf 'Image tag: `%s`. Quiescence: `%s`. Activation: `%s`.\n\n' "$IMAGE_TAG" "$QUIESCE_RESULT" "$ACTIVATION_RESULT"
           printf 'WorkItem publication, consumers, or RequisitionFetcher may remain paused after partial changes.\n\n'
-          printf 'After correcting the failure, use **Re-run failed jobs** on [this Update CMMS run](%s). This completes the original rollout and its consumer-stop and API compatibility barriers before activation.\n\n' "$RUN_URL"
-          printf 'If a newer rollout has started, start a fresh full Update CMMS rollout from main instead. Keep consumers paused until that rollout reaches activation. Do not enable consumers through a standalone Terraform apply during a partial upgrade.\n'
+          printf 'If no newer rollout has started, correct the failure and use **Re-run failed jobs** on [this Update CMMS run](%s). This completes the original rollout and its consumer-stop and API compatibility barriers before activation.\n\n' "$RUN_URL"
+          printf 'If a newer rollout has started or the retry rejects the original revision, start a fresh full Update CMMS rollout from main. Keep consumers paused until that rollout reaches activation. Do not enable consumers through a standalone Terraform apply during a partial upgrade.\n'
         } >> "$GITHUB_STEP_SUMMARY"

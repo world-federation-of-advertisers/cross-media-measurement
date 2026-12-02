@@ -71,6 +71,11 @@ jobs:
     steps:
     - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
 
+    # GitHub can skip a successful preflight when rerunning failed jobs.
+    - name: Recheck deployment revision on retry
+      if: ${{ fromJSON(github.run_attempt) > 1 }}
+      run: bash .github/workflows/scripts/check-cmms-deployment-revision.sh
+
     - name: Load CMMS environment configuration
       id: cmms-config
       uses: ./.github/actions/load-cmms-environment
