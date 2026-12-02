@@ -203,6 +203,29 @@ class SubpoolRankerTest {
     )
   }
 
+  /** Seeds tied snapshots whose upload names sort in the opposite order from their blob IDs. */
+  private suspend fun seedTiedSnapshots(maxEventDate: Date? = null): String {
+    val earlierUploadName = "$DP/rawImpressionUploads/a-upload"
+    val laterUploadName = "$DP/rawImpressionUploads/z-upload"
+    val firstBlobName = "$laterUploadName/rankIndexBlobs/snap-a"
+    seedPriorSnapshot(
+      listOf(Triple(1L to 0, 4, 75)),
+      uploadName = earlierUploadName,
+      createTimeSeconds = 1L,
+      rowName = "$earlierUploadName/rankIndexBlobs/snap-z",
+      maxEventDate = maxEventDate,
+    )
+    seedPriorSnapshot(
+      listOf(Triple(1L to 0, 5, 75)),
+      uploadName = laterUploadName,
+      createTimeSeconds = 10L,
+      rowName = firstBlobName,
+      snapshotTimeSeconds = 1L,
+      maxEventDate = maxEventDate,
+    )
+    return firstBlobName
+  }
+
   /** Reads back the SNAPSHOT row's blob under [upload] as `(hi, lo) -> (rank, lastSeen)`. */
   private suspend fun readSnapshot(upload: String = UPLOAD): Map<Pair<Long, Int>, Pair<Int, Int>> {
     val row =
@@ -354,6 +377,18 @@ class SubpoolRankerTest {
 
       // The allocator loaded the newer snapshot (99), not the older one (10).
       assertThat(readSnapshot().keys).containsExactly(99L to 0)
+    }
+
+  @Test
+  fun `prior snapshots with the same ranking time are ordered by blob ID`() =
+    runBlocking<Unit> {
+      val expectedSnapshot = seedTiedSnapshots()
+      val key = writePhase0(emptyList())
+
+      val result = ranker().rank(POOL, key, rankedSize = 100)
+
+      assertThat(result.priorSnapshotName).isEqualTo(expectedSnapshot)
+      assertThat(readSnapshot().getValue(1L to 0).first).isEqualTo(5)
     }
 
   @Test
@@ -547,6 +582,24 @@ class SubpoolRankerTest {
       assertThat(readDayOnly()).containsExactly(1L to 0, 5 to 80)
       // The snapshot is the latest cumulative plus F1 at its reclaimed rank.
       assertThat(readSnapshot()).containsExactly(2L to 0, 0 to 90, 1L to 0, 5 to 80)
+    }
+
+  @Test
+  fun `backfill snapshots with the same event date and ranking time are ordered by blob ID`() =
+    runBlocking<Unit> {
+      val expectedSnapshot = seedTiedSnapshots(epochDayToDate(75))
+      seedPriorSnapshot(
+        listOf(Triple(2L to 0, 0, 90)),
+        uploadName = "$DP/rawImpressionUploads/latest",
+        createTimeSeconds = 5L,
+        maxEventDate = epochDayToDate(100),
+      )
+      val key = writePhase0(listOf(1L to 0))
+
+      val result = ranker(maxEventDate = epochDayToDate(80)).rank(POOL, key, rankedSize = 100)
+
+      assertThat(result.backfillSnapshotName).isEqualTo(expectedSnapshot)
+      assertThat(readDayOnly().getValue(1L to 0).first).isEqualTo(5)
     }
 
   @Test
