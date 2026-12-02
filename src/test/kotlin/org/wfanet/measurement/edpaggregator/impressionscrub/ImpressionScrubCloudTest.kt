@@ -17,7 +17,6 @@ package org.wfanet.measurement.edpaggregator.impressionscrub
 import com.google.cloud.storage.Blob
 import com.google.cloud.storage.BlobId
 import com.google.cloud.storage.Storage
-import com.google.cloud.storage.StorageException
 import com.google.cloud.storage.StorageOptions
 import com.google.common.truth.Truth.assertThat
 import com.google.crypto.tink.KmsClient
@@ -33,9 +32,11 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.apache.hadoop.conf.Configuration
 import org.apache.hadoop.fs.Path
+import org.apache.parquet.crypto.ParquetCryptoRuntimeException
 import org.apache.parquet.example.data.Group
 import org.apache.parquet.hadoop.ParquetReader
 import org.apache.parquet.hadoop.example.GroupReadSupport
+import org.junit.Assert.assertThrows
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
@@ -105,18 +106,19 @@ class ImpressionScrubCloudTest {
         listOf("impression-metadata-first", "impression-metadata-second").map(::setting)
       require(registrations.all { it.startsWith(dataProvider + "/rawImpressionUploads/") })
       require(metadata.all { it.startsWith(dataProvider + "/impressionMetadata/") })
-      val labeled = sidecars.map { sidecar ->
-        val details = BlobDetails.parseFrom(storage.readAllBytes(sidecar))
-        require(
-          sidecar.name.substringAfterLast('/').matches(Regex("[0-9a-f]{64}\\.metadata\\.binpb"))
-        ) {
-          "Use standard VID Labeler file names for cloud fixture sidecars"
+      val labeled =
+        sidecars.map { sidecar ->
+          val details = BlobDetails.parseFrom(storage.readAllBytes(sidecar))
+          require(
+            sidecar.name.substringAfterLast('/').matches(Regex("[0-9a-f]{64}\\.metadata\\.binpb"))
+          ) {
+            "Use standard VID Labeler file names for cloud fixture sidecars"
+          }
+          require(details.modelLine == modelLine)
+          val payload = blobId(details.blobUri)
+          requireFixtureBucket(payload.bucket)
+          payload to details
         }
-        require(details.modelLine == modelLine)
-        val payload = blobId(details.blobUri)
-        requireFixtureBucket(payload.bucket)
-        payload to details
-      }
       val dataObjects = rawObjects + labeled.map { it.first }
       require(dataObjects.toSet().size == 4 && untouchedObjects.toSet().size == 2)
       require(untouchedObjects.none { it in dataObjects || it in sidecars })
@@ -129,9 +131,10 @@ class ImpressionScrubCloudTest {
           .isGreaterThan(1)
       }
       val originalSidecars = sidecars.associateWith { storage.readAllBytes(it) }
-      val untouchedVersions = untouchedObjects.associateWith {
-        versions(storage, it, Storage.BlobListOption.versions(true))
-      }
+      val preservedVersions =
+        (untouchedObjects + labeled.map { it.first }).associateWith {
+          versions(storage, it, Storage.BlobListOption.versions(true))
+        }
 
       AeadConfig.register()
       val kms = GcpKmsClient().withDefaultCredentials()
@@ -141,17 +144,22 @@ class ImpressionScrubCloudTest {
         }
       val column = setting("reference-bucket-column")
       val selectedBucket = setting("reference-bucket")
+      val encryptedBucket = setting("encrypted-reference-bucket")
+      require(
+        encryptedBucket != selectedBucket && '\r' !in encryptedBucket && '\n' !in encryptedBucket
+      )
       require('\r' !in selectedBucket && '\n' !in selectedBucket)
       val eventIdColumn = setting("event-id-column")
-      val priorRaw = rawObjects.associateWith { id ->
-        rawRows(storage, id, rawConfig, column, eventIdColumn)
-      }
+      val priorRaw =
+        rawObjects.associateWith { id -> rawRows(storage, id, rawConfig, column, eventIdColumn) }
       check(priorRaw.values.all { rows -> rows.any { it.second == selectedBucket } }) {
         "Both synthetic Parquet inputs must contain a matching row"
       }
-      val priorLabeled = labeled.associate { (id, details) ->
-        id to labeledRecords(storage, kms, id, details)
+      check(priorRaw.values.all { rows -> rows.any { it.second == encryptedBucket } }) {
+        "Both synthetic Parquet inputs must contain a separate match for the encrypted request"
       }
+      val priorLabeled =
+        labeled.associate { (id, details) -> id to labeledRecords(storage, kms, id, details) }
 
       val apiTarget = setting("secure-computation-target")
       val cert = File(setting("cert-file"))
@@ -208,8 +216,11 @@ class ImpressionScrubCloudTest {
         // Validate the synthetic fixture's own registrations before dispatching destructive work.
         checkRawCatalog()
         checkLabeledCatalog()
-        val quoted = "\"" + selectedBucket.replace("\"", "\"\"") + "\""
-        val rawCsv = temp.newFile().apply { writeText("reference_bucket\n" + quoted + "\n") }
+        fun csvFor(bucket: String): ByteArray {
+          val quoted = "\"" + bucket.replace("\"", "\"\"") + "\""
+          return ("reference_bucket\n" + quoted + "\n").encodeToByteArray()
+        }
+        val rawCsv = temp.newFile().apply { writeBytes(csvFor(selectedBucket)) }
         val rawWork = submit(options, rawCsv, "--reference-bucket-column=" + column, "plaintext")
         awaitSuccess(workItems, rawWork)
         checkRawCatalog()
@@ -221,6 +232,7 @@ class ImpressionScrubCloudTest {
             }
           assertThat(rawRows(storage, id, rawConfig, column, eventIdColumn)).isEqualTo(expected)
           assertOnlyLive(storage, id, generations.getValue(id))
+          assertParquetRequiresKeys(storage, live(storage, id))
         }
         for (id in labeled.map { it.first } + untouchedObjects) {
           assertThat(live(storage, id).generation).isEqualTo(generations.getValue(id))
@@ -230,7 +242,7 @@ class ImpressionScrubCloudTest {
         val encryptedCsv =
           temp.newFile().apply {
             writeBytes(
-              kms.getAead(setting("input-kms-key")).encrypt(rawCsv.readBytes(), byteArrayOf())
+              kms.getAead(setting("input-kms-key")).encrypt(csvFor(encryptedBucket), byteArrayOf())
             )
           }
         val repeatWork =
@@ -238,17 +250,20 @@ class ImpressionScrubCloudTest {
         awaitSuccess(workItems, repeatWork)
         checkRawCatalog()
         for (id in rawObjects) {
-          assertThat(live(storage, id).generation).isEqualTo(rawGenerations.getValue(id))
-          assertOnlyLive(storage, id, generations.getValue(id))
+          val expected =
+            priorRaw.getValue(id).map { (eventId, bucket) ->
+              eventId to bucket.takeUnless { it == selectedBucket || it == encryptedBucket }
+            }
+          assertThat(rawRows(storage, id, rawConfig, column, eventIdColumn)).isEqualTo(expected)
+          assertOnlyLive(storage, id, rawGenerations.getValue(id))
         }
         checkLabeledCatalog()
         for ((id, details) in labeled) {
           assertThat(live(storage, id).generation).isEqualTo(generations.getValue(id))
           assertThat(labeledRecords(storage, kms, id, details)).isEqualTo(priorLabeled.getValue(id))
         }
-        for (id in untouchedObjects) {
-          assertThat(versions(storage, id, Storage.BlobListOption.versions(true)))
-            .isEqualTo(untouchedVersions.getValue(id))
+        for ((id, before) in preservedVersions) {
+          assertThat(versions(storage, id, Storage.BlobListOption.versions(true))).isEqualTo(before)
         }
         for (id in untouchedObjects + sidecars) {
           assertThat(live(storage, id).generation).isEqualTo(generations.getValue(id))
@@ -290,13 +305,7 @@ class ImpressionScrubCloudTest {
     assertThat(current).isNotEqualTo(oldGeneration)
     assertThat(versions(storage, id, Storage.BlobListOption.versions(true)))
       .containsExactly(current)
-    try {
-      assertThat(versions(storage, id, Storage.BlobListOption.softDeleted(true))).isEmpty()
-    } catch (e: StorageException) {
-      if (e.code != 400) throw e
-      // Buckets created with soft delete disabled may reject the soft-deleted listing.
-      checkNoSoftDeletePolicy(storage, id.bucket)
-    }
+    assertThat(versions(storage, id, Storage.BlobListOption.softDeleted(true))).isEmpty()
   }
 
   private fun checkNoSoftDeletePolicy(storage: Storage, bucket: String) {
@@ -313,6 +322,24 @@ class ImpressionScrubCloudTest {
       .map { it.generation }
       .toSet()
 
+  private fun assertParquetRequiresKeys(storage: Storage, objectVersion: Blob) {
+    val path = downloadParquet(storage, objectVersion)
+    assertThrows(ParquetCryptoRuntimeException::class.java) {
+      ParquetReader.builder(GroupReadSupport(), path).withConf(Configuration(false)).build().use {
+        it.read()
+      }
+    }
+  }
+
+  private fun downloadParquet(storage: Storage, objectVersion: Blob): Path {
+    check(objectVersion.size < 16 * 1024 * 1024) { "Synthetic fixture is too large" }
+    val local = temp.newFile()
+    local.writeBytes(
+      storage.readAllBytes(objectVersion.blobId, Storage.BlobSourceOption.generationMatch())
+    )
+    return Path(local.toURI())
+  }
+
   private fun rawRows(
     storage: Storage,
     id: BlobId,
@@ -320,22 +347,14 @@ class ImpressionScrubCloudTest {
     bucket: String,
     eventId: String,
   ): List<Pair<String, String?>> {
-    val objectVersion = live(storage, id)
-    check(objectVersion.size < 16 * 1024 * 1024) { "Synthetic fixture is too large" }
-    val local = temp.newFile()
-    local.writeBytes(
-      storage.readAllBytes(objectVersion.blobId, Storage.BlobSourceOption.generationMatch())
-    )
-    return ParquetReader.builder(GroupReadSupport(), Path(local.toURI()))
-      .withConf(conf)
-      .build()
-      .use { reader ->
-        generateSequence { reader.read() }
-          .map { row ->
-            row.getValueToString(row.type.getFieldIndex(eventId), 0) to row.valueOrNull(bucket)
-          }
-          .toList()
-      }
+    val path = downloadParquet(storage, live(storage, id))
+    return ParquetReader.builder(GroupReadSupport(), path).withConf(conf).build().use { reader ->
+      generateSequence { reader.read() }
+        .map { row ->
+          row.getValueToString(row.type.getFieldIndex(eventId), 0) to row.valueOrNull(bucket)
+        }
+        .toList()
+    }
   }
 
   private fun Group.valueOrNull(column: String): String? =
