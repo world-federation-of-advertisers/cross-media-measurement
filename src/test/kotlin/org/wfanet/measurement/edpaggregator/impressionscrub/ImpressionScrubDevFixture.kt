@@ -49,6 +49,7 @@ import org.wfanet.measurement.edpaggregator.EncryptedStorage
 import org.wfanet.measurement.edpaggregator.rawimpressions.EncryptedRecordIoStore
 import org.wfanet.measurement.edpaggregator.v1alpha.DataAvailabilitySyncLeaseServiceGrpcKt.DataAvailabilitySyncLeaseServiceCoroutineStub
 import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionMetadataServiceGrpcKt.ImpressionMetadataServiceCoroutineStub
+import org.wfanet.measurement.edpaggregator.v1alpha.RawImpressionUpload
 import org.wfanet.measurement.edpaggregator.v1alpha.RawImpressionUploadFileServiceGrpcKt.RawImpressionUploadFileServiceCoroutineStub
 import org.wfanet.measurement.edpaggregator.v1alpha.RawImpressionUploadServiceGrpcKt.RawImpressionUploadServiceCoroutineStub
 import org.wfanet.measurement.edpaggregator.v1alpha.acquireDataAvailabilitySyncLeaseRequest
@@ -58,6 +59,8 @@ import org.wfanet.measurement.edpaggregator.v1alpha.createRawImpressionUploadFil
 import org.wfanet.measurement.edpaggregator.v1alpha.createRawImpressionUploadRequest
 import org.wfanet.measurement.edpaggregator.v1alpha.impressionMetadata
 import org.wfanet.measurement.edpaggregator.v1alpha.labeledImpression
+import org.wfanet.measurement.edpaggregator.v1alpha.listRawImpressionUploadFilesRequest
+import org.wfanet.measurement.edpaggregator.v1alpha.listRawImpressionUploadsRequest
 import org.wfanet.measurement.edpaggregator.v1alpha.markRawImpressionUploadRegistrationCompleteRequest
 import org.wfanet.measurement.edpaggregator.v1alpha.rawImpressionUpload
 import org.wfanet.measurement.edpaggregator.v1alpha.rawImpressionUploadFile
@@ -162,9 +165,16 @@ internal object ImpressionScrubDevFixture {
         )
       }
     val parquetBytes = parquet.readBytes()
-    fun create(name: String, bytes: ByteArray, generation: Long? = null): Blob =
+    fun create(
+      name: String,
+      bytes: ByteArray,
+      generation: Long? = null,
+      seedPlan: ImpressionScrubFixtureRawSeeds.Plan? = null,
+    ): Blob =
       storage.create(
-        BlobInfo.newBuilder(BlobId.of(BUCKET, name)).build(),
+        BlobInfo.newBuilder(BlobId.of(BUCKET, name))
+          .apply { seedPlan?.let { setMetadata(it.ownershipMetadata) } }
+          .build(),
         bytes,
         if (generation == null) Storage.BlobTargetOption.doesNotExist()
         else Storage.BlobTargetOption.generationMatch(generation),
@@ -184,13 +194,16 @@ internal object ImpressionScrubDevFixture {
     }
 
     try {
+      val rawSeeds = ImpressionScrubFixtureRawSeeds(storage)
+      recoverRawSeeds(rawSeeds, rawUploads, rawFiles)
       for ((day, suffix) in listOf(1 to "first", 2 to "second")) {
         val date = LocalDate.of(2026, 1, day)
         val raw = "raw/$date/$runId.parquet"
-        val archived = create(raw, parquetBytes)
-        val published = create(raw, parquetBytes, archived.generation)
-        val doneName = "fixture-done/$date/$runId"
-        val done = create(doneName, "synthetic fixture".encodeToByteArray())
+        val seedPlan = rawSeeds.begin(raw)
+        val archived = create(raw, parquetBytes, seedPlan = seedPlan)
+        val published = create(raw, parquetBytes, archived.generation, seedPlan)
+        val doneName = seedPlan.doneName
+        val done = create(doneName, "synthetic fixture".encodeToByteArray(), seedPlan = seedPlan)
         val upload =
           rawUploads.createRawImpressionUpload(
             createRawImpressionUploadRequest {
@@ -227,6 +240,7 @@ internal object ImpressionScrubDevFixture {
             requestId = id()
           }
         )
+        rawSeeds.finish(seedPlan)
         fixture.setProperty("raw-impressions-" + suffix, uri(raw))
         fixture.setProperty("raw-registration-" + suffix, registration.name)
 
@@ -293,6 +307,74 @@ internal object ImpressionScrubDevFixture {
       channel.shutdownNow()
     }
     return BUCKET
+  }
+
+  private suspend fun recoverRawSeeds(
+    rawSeeds: ImpressionScrubFixtureRawSeeds,
+    uploads: RawImpressionUploadServiceCoroutineStub,
+    files: RawImpressionUploadFileServiceCoroutineStub,
+  ) {
+    val plans = rawSeeds.pending()
+    val uploadsByProvider = buildList<RawImpressionUpload> {
+      var token = ""
+      do {
+        val page =
+          uploads.listRawImpressionUploads(
+            listRawImpressionUploadsRequest {
+              parent = PROVIDER
+              pageSize = 100
+              pageToken = token
+            }
+          )
+        addAll(page.rawImpressionUploadsList)
+        token = page.nextPageToken
+      } while (token.isNotEmpty())
+    }
+    val plansByDone = plans.associateBy { it.doneUri }
+    val incomplete = uploadsByProvider.filterNot { it.registrationComplete }
+    for (upload in incomplete) {
+      val plan = checkNotNull(plansByDone[upload.doneBlobUri]) {
+        "Incomplete synthetic upload has no seed record: " + upload.name
+      }
+      rawSeeds.requireOwnedDone(plan, upload.doneBlobGeneration)
+    }
+
+    suspend fun registeredVersions(): Map<String, Set<Long>> {
+      val pins = mutableMapOf<String, MutableSet<Long>>()
+      for (upload in uploadsByProvider) {
+        var token = ""
+        do {
+          val page =
+            files.listRawImpressionUploadFiles(
+              listRawImpressionUploadFilesRequest {
+                parent = upload.name
+                pageSize = 100
+                pageToken = token
+                showDeleted = true
+              }
+            )
+          for (file in page.rawImpressionUploadFilesList) {
+            pins.getOrPut(file.blobUri) { mutableSetOf() }.add(file.blobGeneration)
+          }
+          token = page.nextPageToken
+        } while (token.isNotEmpty())
+      }
+      return pins
+    }
+
+    val cleanup = rawSeeds.inspect(plans, registeredVersions())
+    for (upload in incomplete) {
+      // A sealed upload cannot accept a late file registration. The catalog
+      // is read again after sealing, before any GCS versions are removed.
+      uploads.markRawImpressionUploadRegistrationComplete(
+        markRawImpressionUploadRegistrationCompleteRequest {
+          name = upload.name
+          etag = upload.etag
+          requestId = id()
+        }
+      )
+    }
+    rawSeeds.apply(if (incomplete.isEmpty()) cleanup else rawSeeds.inspect(plans, registeredVersions()))
   }
 
   private fun id() = UUID.randomUUID().toString()
