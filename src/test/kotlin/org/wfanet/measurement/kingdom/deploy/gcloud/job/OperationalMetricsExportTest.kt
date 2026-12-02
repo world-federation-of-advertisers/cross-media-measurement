@@ -61,6 +61,7 @@ import org.mockito.ArgumentMatchers
 import org.mockito.kotlin.any
 import org.mockito.kotlin.argumentCaptor
 import org.mockito.kotlin.mock
+import org.mockito.kotlin.never
 import org.mockito.kotlin.times
 import org.mockito.kotlin.verify
 import org.mockito.kotlin.whenever
@@ -123,7 +124,14 @@ import org.wfanet.measurement.internal.kingdom.streamRequisitionsRequest
 class OperationalMetricsExportTest {
   private val measurementsMock: MeasurementsGrpcKt.MeasurementsCoroutineImplBase = mockService {
     onBlocking { streamMeasurements(any()) }
-      .thenReturn(flowOf(DIRECT_MEASUREMENT, COMPUTATION_MEASUREMENT))
+      .thenAnswer {
+        val request: StreamMeasurementsRequest? = it.getArgument(0)
+        if (request?.limit == 1) {
+          flowOf(DIRECT_MEASUREMENT)
+        } else {
+          flowOf(DIRECT_MEASUREMENT, COMPUTATION_MEASUREMENT)
+        }
+      }
   }
 
   private val requisitionsMock: RequisitionsGrpcKt.RequisitionsCoroutineImplBase = mockService {
@@ -245,6 +253,7 @@ class OperationalMetricsExportTest {
         latestComputationReadTableId = LATEST_COMPUTATION_READ_TABLE_ID,
         computationParticipantStagesTableId = COMPUTATION_PARTICIPANT_STAGES_TABLE_ID,
         streamWriterFactory = streamWriterFactoryTestImpl,
+        clock = MEASUREMENT_TEST_CLOCK,
       )
 
     operationalMetricsExport.execute()
@@ -528,6 +537,7 @@ class OperationalMetricsExportTest {
         latestComputationReadTableId = LATEST_COMPUTATION_READ_TABLE_ID,
         computationParticipantStagesTableId = COMPUTATION_PARTICIPANT_STAGES_TABLE_ID,
         streamWriterFactory = streamWriterFactoryTestImpl,
+        clock = MEASUREMENT_TEST_CLOCK,
       )
 
     operationalMetricsExport.execute()
@@ -807,23 +817,24 @@ class OperationalMetricsExportTest {
   }
 
   @Test
-  fun `job resumes within a window and continues past an empty window`() = runBlocking {
+  fun `job resumes within a window and seeks across a long gap`() = runBlocking {
     val start = DIRECT_MEASUREMENT.updateTime.toInstant()
     val day = Duration.ofDays(1)
-    val runEnd = start.plus(day.multipliedBy(2)).plusSeconds(3600)
+    val runEnd = start.plus(day.multipliedBy(182)).plusSeconds(3600)
     val first = DIRECT_MEASUREMENT.copy { externalMeasurementId += 1 }
     val second = DIRECT_MEASUREMENT.copy { externalMeasurementId += 2 }
     val third = DIRECT_MEASUREMENT.copy { externalMeasurementId += 3 }
     val atBoundary =
       DIRECT_MEASUREMENT.copy {
         externalMeasurementId += 4
-        updateTime = start.plus(day.multipliedBy(2)).toProtoTime()
+        updateTime = start.plus(day.multipliedBy(182)).toProtoTime()
       }
     whenever(measurementsMock.streamMeasurements(any()))
       .thenReturn(
         flowOf(first, second),
         flowOf(third),
         flowOf(),
+        flowOf(atBoundary), // Seek locates the next timestamp without exporting a row.
         flowOf(atBoundary),
         flowOf(), // Computation export is unchanged.
       )
@@ -831,13 +842,16 @@ class OperationalMetricsExportTest {
     measurementExportJob(checkpointOf(DIRECT_MEASUREMENT), runEnd, batchSize = 2).execute()
 
     val requests = argumentCaptor<StreamMeasurementsRequest>()
-    verify(measurementsMock, times(5)).streamMeasurements(requests.capture())
-    val filters = requests.allValues.take(4).map { it.filter }
+    verify(measurementsMock, times(6)).streamMeasurements(requests.capture())
+    val measurementRequests = requests.allValues.take(5)
+    assertThat(measurementRequests.map { it.limit }).containsExactly(2, 2, 2, 1, 2).inOrder()
+    val filters = measurementRequests.map { it.filter }
     assertThat(filters.map { it.updatedAfter })
       .containsExactly(
         start.minusNanos(1).toProtoTime(),
         start.minusNanos(1).toProtoTime(),
         start.plus(day).minusNanos(1).toProtoTime(),
+        start.plus(day.multipliedBy(2)).minusNanos(1).toProtoTime(),
         atBoundary.updateTime.toInstant().minusNanos(1).toProtoTime(),
       )
       .inOrder()
@@ -845,15 +859,19 @@ class OperationalMetricsExportTest {
       .containsExactly(
         start.plus(day).toProtoTime(),
         start.plus(day).toProtoTime(),
-        atBoundary.updateTime,
+        start.plus(day.multipliedBy(2)).toProtoTime(),
+        runEnd.toProtoTime(),
         runEnd.toProtoTime(),
       )
       .inOrder()
-    assertThat(filters.map { it.after.measurement.externalMeasurementId })
+    assertThat(
+        filters.map { if (it.hasAfter()) it.after.measurement.externalMeasurementId else null }
+      )
       .containsExactly(
         DIRECT_MEASUREMENT.externalMeasurementId,
         second.externalMeasurementId,
         third.externalMeasurementId,
+        null,
         third.externalMeasurementId,
       )
       .inOrder()
@@ -879,6 +897,23 @@ class OperationalMetricsExportTest {
       )
       .containsExactly(checkpointOf(second), checkpointOf(third), checkpointOf(atBoundary))
       .inOrder()
+  }
+
+  @Test
+  fun `gap with no later Measurements leaves the checkpoint alone`(): Unit = runBlocking {
+    whenever(measurementsMock.streamMeasurements(any())).thenReturn(flowOf(), flowOf(), flowOf())
+    val runEnd = DIRECT_MEASUREMENT.updateTime.toInstant().plus(Duration.ofDays(180))
+
+    measurementExportJob(checkpointOf(DIRECT_MEASUREMENT), runEnd, batchSize = 2).execute()
+
+    val requests = argumentCaptor<StreamMeasurementsRequest>()
+    verify(measurementsMock, times(3)).streamMeasurements(requests.capture())
+    val (_, seek, computationExport) = requests.allValues
+    assertThat(seek.limit).isEqualTo(1)
+    assertThat(seek.filter.updatedBefore).isEqualTo(runEnd.toProtoTime())
+    assertThat(computationExport.measurementView).isEqualTo(Measurement.View.COMPUTATION_STATS)
+    verify(measurementsStreamWriterMock, never()).append(any())
+    verify(latestMeasurementReadStreamWriterMock, never()).append(any())
   }
 
   @Test
@@ -931,22 +966,25 @@ class OperationalMetricsExportTest {
   }
 
   @Test
-  fun `job starts windowing after the first page on a fresh export`(): Unit = runBlocking {
+  fun `fresh export seeks to the first Measurement before fetching a page`(): Unit = runBlocking {
     whenever(measurementsMock.streamMeasurements(any()))
-      .thenReturn(flowOf(DIRECT_MEASUREMENT), flowOf(), flowOf())
+      .thenReturn(flowOf(DIRECT_MEASUREMENT), flowOf(DIRECT_MEASUREMENT), flowOf())
     val runEnd = MEASUREMENT_TEST_CLOCK.instant()
 
-    measurementExportJob(null, runEnd, batchSize = 1).execute()
+    measurementExportJob(null, runEnd, batchSize = 2).execute()
 
     val requests = argumentCaptor<StreamMeasurementsRequest>()
     verify(measurementsMock, times(3)).streamMeasurements(requests.capture())
-    val (initial, resumed) = requests.allValues.take(2).map { it.filter }
-    assertThat(initial.hasAfter()).isFalse()
-    assertThat(initial.hasUpdatedBefore()).isFalse()
-    assertThat(resumed.after.updateTime).isEqualTo(DIRECT_MEASUREMENT.updateTime)
-    assertThat(resumed.after.measurement.externalMeasurementId)
-      .isEqualTo(DIRECT_MEASUREMENT.externalMeasurementId)
-    assertThat(resumed.updatedBefore).isEqualTo(runEnd.toProtoTime())
+    val (seek, page) = requests.allValues
+    assertThat(seek.limit).isEqualTo(1)
+    assertThat(seek.filter.hasAfter()).isFalse()
+    assertThat(seek.filter.hasUpdatedAfter()).isFalse()
+    assertThat(seek.filter.updatedBefore).isEqualTo(runEnd.toProtoTime())
+    assertThat(page.limit).isEqualTo(2)
+    assertThat(page.filter.hasAfter()).isFalse()
+    assertThat(page.filter.updatedAfter)
+      .isEqualTo(DIRECT_MEASUREMENT.updateTime.toInstant().minusNanos(1).toProtoTime())
+    assertThat(page.filter.updatedBefore).isEqualTo(runEnd.toProtoTime())
     verify(latestMeasurementReadStreamWriterMock).append(any())
   }
 
@@ -1051,6 +1089,7 @@ class OperationalMetricsExportTest {
           latestComputationReadTableId = LATEST_COMPUTATION_READ_TABLE_ID,
           computationParticipantStagesTableId = COMPUTATION_PARTICIPANT_STAGES_TABLE_ID,
           streamWriterFactory = streamWriterFactoryTestImpl,
+          clock = MEASUREMENT_TEST_CLOCK,
         )
 
       operationalMetricsExport.execute()
@@ -1131,6 +1170,7 @@ class OperationalMetricsExportTest {
         computationParticipantStagesTableId = COMPUTATION_PARTICIPANT_STAGES_TABLE_ID,
         streamWriterFactory = streamWriterFactoryTestImpl,
         batchSize = 100,
+        clock = MEASUREMENT_TEST_CLOCK,
       )
 
     operationalMetricsExport.execute()
@@ -1213,12 +1253,13 @@ class OperationalMetricsExportTest {
           latestComputationReadTableId = LATEST_COMPUTATION_READ_TABLE_ID,
           computationParticipantStagesTableId = COMPUTATION_PARTICIPANT_STAGES_TABLE_ID,
           streamWriterFactory = streamWriterFactoryTestImpl,
+          clock = MEASUREMENT_TEST_CLOCK,
         )
 
       operationalMetricsExport.execute()
 
       with(argumentCaptor<StreamMeasurementsRequest>()) {
-        verify(measurementsMock, times(2)).streamMeasurements(capture())
+        verify(measurementsMock, times(3)).streamMeasurements(capture())
         val streamMeasurementsRequest = allValues.last()
 
         assertThat(streamMeasurementsRequest)
@@ -1296,12 +1337,13 @@ class OperationalMetricsExportTest {
         computationParticipantStagesTableId = COMPUTATION_PARTICIPANT_STAGES_TABLE_ID,
         streamWriterFactory = streamWriterFactoryTestImpl,
         batchSize = 100,
+        clock = MEASUREMENT_TEST_CLOCK,
       )
 
     operationalMetricsExport.execute()
 
     with(argumentCaptor<StreamMeasurementsRequest>()) {
-      verify(measurementsMock, times(2)).streamMeasurements(capture())
+      verify(measurementsMock, times(3)).streamMeasurements(capture())
       val streamMeasurementsRequest = allValues.last()
 
       assertThat(streamMeasurementsRequest)
@@ -1330,7 +1372,7 @@ class OperationalMetricsExportTest {
   @Test
   fun `job skips direct measurements when attempting to export stages`() = runBlocking {
     whenever(measurementsMock.streamMeasurements(any()))
-      .thenReturn(flowOf(DIRECT_MEASUREMENT, COMPUTATION_MEASUREMENT))
+      .thenReturn(flowOf(DIRECT_MEASUREMENT), flowOf(DIRECT_MEASUREMENT, COMPUTATION_MEASUREMENT))
       .thenReturn(
         buildList {
             for (i in 1..1000) {
@@ -1364,12 +1406,13 @@ class OperationalMetricsExportTest {
         latestComputationReadTableId = LATEST_COMPUTATION_READ_TABLE_ID,
         computationParticipantStagesTableId = COMPUTATION_PARTICIPANT_STAGES_TABLE_ID,
         streamWriterFactory = streamWriterFactoryTestImpl,
+        clock = MEASUREMENT_TEST_CLOCK,
       )
 
     operationalMetricsExport.execute()
 
     with(argumentCaptor<StreamMeasurementsRequest>()) {
-      verify(measurementsMock, times(3)).streamMeasurements(capture())
+      verify(measurementsMock, times(4)).streamMeasurements(capture())
     }
 
     with(argumentCaptor<ProtoRows>()) {
@@ -1408,6 +1451,7 @@ class OperationalMetricsExportTest {
         latestComputationReadTableId = LATEST_COMPUTATION_READ_TABLE_ID,
         computationParticipantStagesTableId = COMPUTATION_PARTICIPANT_STAGES_TABLE_ID,
         streamWriterFactory = streamWriterFactoryTestImpl,
+        clock = MEASUREMENT_TEST_CLOCK,
       )
 
     operationalMetricsExport.execute()
@@ -1448,6 +1492,7 @@ class OperationalMetricsExportTest {
         latestComputationReadTableId = LATEST_COMPUTATION_READ_TABLE_ID,
         computationParticipantStagesTableId = COMPUTATION_PARTICIPANT_STAGES_TABLE_ID,
         streamWriterFactory = streamWriterFactoryTestImpl,
+        clock = MEASUREMENT_TEST_CLOCK,
       )
 
     operationalMetricsExport.execute()
@@ -1482,6 +1527,7 @@ class OperationalMetricsExportTest {
           latestComputationReadTableId = LATEST_COMPUTATION_READ_TABLE_ID,
           computationParticipantStagesTableId = COMPUTATION_PARTICIPANT_STAGES_TABLE_ID,
           streamWriterFactory = streamWriterFactoryTestImpl,
+          clock = MEASUREMENT_TEST_CLOCK,
         )
 
       assertFailsWith<StatusException> { operationalMetricsExport.execute() }
@@ -1517,6 +1563,7 @@ class OperationalMetricsExportTest {
           latestComputationReadTableId = LATEST_COMPUTATION_READ_TABLE_ID,
           computationParticipantStagesTableId = COMPUTATION_PARTICIPANT_STAGES_TABLE_ID,
           streamWriterFactory = streamWriterFactoryTestImpl,
+          clock = MEASUREMENT_TEST_CLOCK,
         )
 
       assertFailsWith<StatusException> { operationalMetricsExport.execute() }
@@ -1576,6 +1623,7 @@ class OperationalMetricsExportTest {
           latestComputationReadTableId = LATEST_COMPUTATION_READ_TABLE_ID,
           computationParticipantStagesTableId = COMPUTATION_PARTICIPANT_STAGES_TABLE_ID,
           streamWriterFactory = streamWriterFactoryTestImpl,
+          clock = MEASUREMENT_TEST_CLOCK,
         )
 
       assertFailsWith<IllegalStateException> { operationalMetricsExport.execute() }
@@ -1617,6 +1665,7 @@ class OperationalMetricsExportTest {
           latestComputationReadTableId = LATEST_COMPUTATION_READ_TABLE_ID,
           computationParticipantStagesTableId = COMPUTATION_PARTICIPANT_STAGES_TABLE_ID,
           streamWriterFactory = streamWriterFactoryTestImpl,
+          clock = MEASUREMENT_TEST_CLOCK,
         )
 
       assertFailsWith<IllegalStateException> { operationalMetricsExport.execute() }
@@ -1652,6 +1701,7 @@ class OperationalMetricsExportTest {
           latestComputationReadTableId = LATEST_COMPUTATION_READ_TABLE_ID,
           computationParticipantStagesTableId = COMPUTATION_PARTICIPANT_STAGES_TABLE_ID,
           streamWriterFactory = streamWriterFactoryTestImpl,
+          clock = MEASUREMENT_TEST_CLOCK,
         )
 
       assertFailsWith<AppendSerializationError> { operationalMetricsExport.execute() }

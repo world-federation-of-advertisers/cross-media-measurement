@@ -19,6 +19,7 @@ import com.google.cloud.spanner.Statement
 import com.google.common.truth.Truth.assertThat
 import com.google.protobuf.ByteString
 import java.time.Instant
+import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.runBlocking
 import org.junit.ClassRule
@@ -26,8 +27,15 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.junit.runners.JUnit4
+import org.mockito.kotlin.any
+import org.mockito.kotlin.argumentCaptor
+import org.mockito.kotlin.mock
+import org.mockito.kotlin.times
+import org.mockito.kotlin.verify
+import org.mockito.kotlin.whenever
 import org.wfanet.measurement.common.identity.IdGenerator
 import org.wfanet.measurement.common.toProtoTime
+import org.wfanet.measurement.gcloud.spanner.AsyncDatabaseClient
 import org.wfanet.measurement.gcloud.spanner.testing.SpannerEmulatorDatabaseRule
 import org.wfanet.measurement.gcloud.spanner.testing.SpannerEmulatorRule
 import org.wfanet.measurement.internal.kingdom.Measurement
@@ -36,6 +44,7 @@ import org.wfanet.measurement.internal.kingdom.copy
 import org.wfanet.measurement.internal.kingdom.measurementKey
 import org.wfanet.measurement.internal.kingdom.setMeasurementResultRequest
 import org.wfanet.measurement.internal.kingdom.streamMeasurementsRequest
+import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.queries.StreamMeasurements
 import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.testing.Schemata
 import org.wfanet.measurement.kingdom.service.internal.testing.MeasurementsServiceTest
 import org.wfanet.measurement.kingdom.service.internal.testing.Population
@@ -139,6 +148,14 @@ class SpannerMeasurementsServiceTest : MeasurementsServiceTest<SpannerMeasuremen
     val firstPage = request.copy { limit = 1 }
     assertThat(measurementsService.streamMeasurements(firstPage).toList())
       .containsExactly(baseline.first())
+    val noLowerBound = firstPage.copy { filter = filter.copy { clearUpdatedAfter() } }
+    assertThat(
+        measurementsService.streamMeasurements(noLowerBound).toList().single().externalMeasurementId
+      )
+      .isEqualTo(atLowerBound.externalMeasurementId)
+    val noMatchingRows =
+      firstPage.copy { filter = filter.copy { updatedAfter = upper.toProtoTime() } }
+    assertThat(measurementsService.streamMeasurements(noMatchingRows).toList()).isEmpty()
     for ((previous, current) in baseline.zipWithNext()) {
       val nextPage =
         firstPage.copy {
@@ -155,6 +172,43 @@ class SpannerMeasurementsServiceTest : MeasurementsServiceTest<SpannerMeasuremen
             }
         }
       assertThat(measurementsService.streamMeasurements(nextPage).toList()).containsExactly(current)
+    }
+  }
+
+  @Test
+  fun `export page and initial seek force the window index`() = runBlocking {
+    val start = Instant.parse("2026-01-01T00:00:00Z")
+    val filter =
+      StreamMeasurementsRequestKt.filter {
+        states += listOf(Measurement.State.SUCCEEDED, Measurement.State.FAILED)
+        updatedAfter = start.minusNanos(1).toProtoTime()
+        updatedBefore = start.plusSeconds(86400).toProtoTime()
+        after =
+          StreamMeasurementsRequestKt.FilterKt.after {
+            updateTime = start.toProtoTime()
+            measurement = measurementKey {
+              externalMeasurementConsumerId = 1
+              externalMeasurementId = 2
+            }
+          }
+      }
+    val readContext = mock<AsyncDatabaseClient.ReadContext>()
+    whenever(readContext.executeQuery(any(), any())).thenReturn(emptyFlow())
+
+    StreamMeasurements(Measurement.View.DEFAULT, filter, limit = 500).execute(readContext).toList()
+    val initialSeek =
+      filter.copy {
+        clearAfter()
+        clearUpdatedAfter()
+      }
+    StreamMeasurements(Measurement.View.DEFAULT, initialSeek, limit = 1)
+      .execute(readContext)
+      .toList()
+
+    val statements = argumentCaptor<Statement>()
+    verify(readContext, times(2)).executeQuery(statements.capture(), any())
+    for (statement in statements.allValues) {
+      assertThat(statement.sql).contains("FORCE_INDEX=MeasurementsByShardStateUpdateTime")
     }
   }
 

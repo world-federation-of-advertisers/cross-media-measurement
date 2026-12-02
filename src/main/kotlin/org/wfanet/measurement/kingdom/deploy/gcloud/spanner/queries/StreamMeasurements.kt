@@ -59,7 +59,14 @@ class StreamMeasurements(
       limit: Int,
     ): MeasurementReader {
       val orderByClause = getOrderByClause(view)
-      val useWindowIndex = usesWindowIndex(view, requestFilter, limit)
+      val terminalPage = isBoundedTerminalPage(view, requestFilter, limit)
+      // A one-row request without a tuple cursor can find the earliest timestamp first.
+      val seekFirstUpdate = terminalPage && limit == 1 && !requestFilter.hasAfter()
+      val useWindowIndex =
+        terminalPage &&
+          (seekFirstUpdate ||
+            requestFilter.hasUpdatedAfter() ||
+            requestFilter.after.hasMeasurement())
       val index =
         when {
           useWindowIndex -> MeasurementReader.Index.SHARD_STATE_UPDATE_TIME
@@ -69,7 +76,19 @@ class StreamMeasurements(
             MeasurementReader.Index.CONTINUATION_TOKEN
           else -> MeasurementReader.Index.NONE
         }
-      return MeasurementReader(view, index).apply {
+      val firstUpdateTimeBounds =
+        if (seekFirstUpdate) {
+          buildList {
+              if (requestFilter.hasUpdatedAfter()) {
+                add("Measurements.UpdateTime > @$UPDATED_AFTER")
+              }
+              add("Measurements.UpdateTime < @$UPDATED_BEFORE")
+            }
+            .joinToString(" AND ")
+        } else {
+          null
+        }
+      return MeasurementReader(view, index, firstUpdateTimeBounds).apply {
         this.orderByClause = orderByClause
         fillStatementBuilder {
           appendWhereClause(view, requestFilter, useWindowIndex)
@@ -84,7 +103,7 @@ class StreamMeasurements(
 
     // The covering index selects candidate keys before loading the full Measurements. Keep this
     // path for cross-consumer terminal-state pages with a bounded time range.
-    private fun usesWindowIndex(
+    private fun isBoundedTerminalPage(
       view: Measurement.View,
       filter: StreamMeasurementsRequest.Filter,
       limit: Int,
@@ -92,7 +111,6 @@ class StreamMeasurements(
       return view == Measurement.View.DEFAULT &&
         limit > 0 &&
         filter.hasUpdatedBefore() &&
-        (filter.hasUpdatedAfter() || filter.after.hasMeasurement()) &&
         filter.statesCount == 2 &&
         Measurement.State.SUCCEEDED in filter.statesList &&
         Measurement.State.FAILED in filter.statesList &&

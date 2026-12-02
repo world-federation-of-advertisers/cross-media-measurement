@@ -31,9 +31,11 @@ import com.google.rpc.Code
 import io.grpc.StatusException
 import java.time.Clock
 import java.time.Duration
+import java.time.Instant
 import java.util.concurrent.ExecutionException
 import java.util.logging.Logger
 import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.singleOrNull
 import org.jetbrains.annotations.Blocking
 import org.wfanet.measurement.api.Version
 import org.wfanet.measurement.api.v2alpha.MeasurementSpec
@@ -46,6 +48,7 @@ import org.wfanet.measurement.internal.kingdom.Measurement
 import org.wfanet.measurement.internal.kingdom.MeasurementsGrpcKt
 import org.wfanet.measurement.internal.kingdom.Requisition
 import org.wfanet.measurement.internal.kingdom.RequisitionsGrpcKt
+import org.wfanet.measurement.internal.kingdom.StreamMeasurementsRequest
 import org.wfanet.measurement.internal.kingdom.StreamMeasurementsRequestKt
 import org.wfanet.measurement.internal.kingdom.StreamRequisitionsRequestKt
 import org.wfanet.measurement.internal.kingdom.bigquerytables.ComputationParticipantStagesTableRow
@@ -161,28 +164,26 @@ class OperationalMetricsExport(
               if (streamMeasurementsRequest.filter.hasAfter()) {
                 streamMeasurementsRequest.filter.after.updateTime.toInstant()
               } else {
-                null
+                findNextMeasurementTime(streamMeasurementsRequest, runEnd)
               }
-            while (windowStart == null || windowStart < runEnd) {
-              val windowEnd =
-                windowStart?.let { start ->
-                  val end = minOf(start.plus(MEASUREMENT_WINDOW), runEnd)
-                  streamMeasurementsRequest =
-                    streamMeasurementsRequest.copy {
-                      filter =
-                        filter.copy {
-                          // The RPC's lower bound is exclusive; include the start of this window.
-                          updatedAfter = start.minusNanos(1).toProtoTime()
-                          updatedBefore = end.toProtoTime()
-                        }
+            while (true) {
+              val start = windowStart ?: break
+              if (start >= runEnd) break
+              val windowEnd = minOf(start.plus(MEASUREMENT_WINDOW), runEnd)
+              val pageRequest =
+                streamMeasurementsRequest.copy {
+                  filter =
+                    filter.copy {
+                      // The RPC's lower bound is exclusive; include the start of this window.
+                      updatedAfter = start.minusNanos(1).toProtoTime()
+                      updatedBefore = windowEnd.toProtoTime()
                     }
-                  end
                 }
               val measurementsProtoRowsBuilder: ProtoRows.Builder = ProtoRows.newBuilder()
               var lastMeasurement: Measurement? = null
 
               measurementsClient
-                .streamMeasurements(streamMeasurementsRequest)
+                .streamMeasurements(pageRequest)
                 .catch { e ->
                   logger.warning("Failed to retrieve Measurements")
                   throw e
@@ -274,17 +275,41 @@ class OperationalMetricsExport(
               }
 
               val fullPage = measurementsProtoRowsBuilder.serializedRowsCount == batchSize
-              if (windowEnd == null) {
-                // An empty checkpoint table still needs one unbounded page to find the oldest row.
-                if (!fullPage || last == null) break
-                windowStart = last.updateTime.toInstant()
+              if (last == null) {
+                // Skip an entire gap without moving the durable Measurement checkpoint.
+                windowStart =
+                  if (windowEnd < runEnd) {
+                    findNextMeasurementTime(streamMeasurementsRequest, runEnd, windowEnd)
+                  } else {
+                    null
+                  }
               } else if (!fullPage) {
-                // Keep the durable checkpoint at the last exported row, including across gaps.
                 windowStart = windowEnd
               }
             }
           }
       }
+  }
+
+  private suspend fun findNextMeasurementTime(
+    request: StreamMeasurementsRequest,
+    runEnd: Instant,
+    start: Instant? = null,
+  ): Instant? {
+    val seek =
+      request.copy {
+        limit = 1
+        filter =
+          filter.copy {
+            // The previous Measurement cursor is strictly before a gap's end.
+            clearAfter()
+            if (start != null) {
+              updatedAfter = start.minusNanos(1).toProtoTime()
+            }
+            updatedBefore = runEnd.toProtoTime()
+          }
+      }
+    return measurementsClient.streamMeasurements(seek).singleOrNull()?.updateTime?.toInstant()
   }
 
   private suspend fun exportRequisitions() {
