@@ -2228,8 +2228,8 @@ another column. With `--purge-rank-maps` enabled, the worker requires access to 
 copies of raw Parquet and registered rank maps.
 
 When a registered rank map changes, the worker writes it at a new object name. Metadata Storage
-then switches the registration in one transaction, preserving the snapshot's original order.
-The worker applies the selected archive option to the retired map, including its formerly current
+then switches the registration in one transaction and retains the snapshot's original computation
+time. The worker applies the selected archive option to the retired map, including its formerly current
 object version, before the deletion request can succeed. Raw Parquet still uses the same object
 name for the replacement generation.
 
