@@ -171,7 +171,7 @@ internal constructor(
     val storage = storageProvider()
     val config = ImpressionScrubConfiguration.load(storage, configuration)
     require(config.referenceBucketColumns[edp.toName()]?.contains(parquetColumn) == true) {
-      "The requested column is not configured as a VID labeler user ID column for the DataProvider"
+      "The requested column is not configured as a VID labeler identity column for the DataProvider"
     }
     val channel = channelFactory(apiTarget, tls, certHost)
     try {

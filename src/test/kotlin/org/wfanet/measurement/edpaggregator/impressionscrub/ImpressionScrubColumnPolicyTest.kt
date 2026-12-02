@@ -63,21 +63,38 @@ class ImpressionScrubColumnPolicyTest {
   }
 
   @Test
-  fun `all ten proprietary ID spaces can supply a deletable column`() {
-    val columnsBySpace = (1..10).associateWith { "reference_bucket_$it" }
-    val mappings =
-      columnsBySpace.map { (space, column) ->
-        mapping("profile_info.proprietary_id_space_${space}_user_info.user_id", column)
-      }
-    val fingerprint =
-      mapping("profile_info.proprietary_id_space_10_user_info.user_id_fingerprint", "fingerprint")
-    val config = config(provider("first", model("ml", *mappings.toTypedArray(), fingerprint)))
+  fun `all ten proprietary ID spaces can supply a deletable user ID or fingerprint`() {
+    val fields = listOf("user_id", "user_id_fingerprint")
+    val columnsByPath =
+      (1..10)
+        .flatMap { space ->
+          fields.map { field ->
+            "profile_info.proprietary_id_space_${space}_user_info.$field" to "${field}_$space"
+          }
+        }
+        .toMap()
+    val mappings = columnsByPath.map { (path, column) -> mapping(path, column) }
+    val config =
+      config(
+        provider(
+          "first",
+          model(
+            "ml",
+            *mappings.toTypedArray(),
+            mapping("event_id.id_fingerprint", "event_fingerprint"),
+            mapping(
+              "profile_info.proprietary_id_space_10_user_info.profile_version",
+              "profile_version",
+            ),
+          ),
+        )
+      )
 
     val eligible =
       referenceBucketColumnsByProvider(config, mapOf("dataProviders/first" to setOf("event_id")))
 
     assertThat(eligible.getValue("dataProviders/first"))
-      .containsExactlyElementsIn(columnsBySpace.values)
+      .containsExactlyElementsIn(columnsByPath.values)
   }
 
   @Test

@@ -159,10 +159,11 @@ ImpressionScrub \
   --input-file=REFERENCE_BUCKETS_CSV
 ```
 
-Use the deletion worker's storage configuration. The CLI rejects columns that are not
-mapped to a VID labeler user ID for the selected EDP before staging the request or
-reserving its WorkItem. Make sure the submitting account can read the storage
-configuration and the VID labeling configuration it references.
+Use the deletion worker's storage configuration. Before staging the request or
+reserving its WorkItem, the CLI checks that the column supplies a VID labeler
+user ID or user ID fingerprint for the selected EDP. Make sure the submitting
+account can read the storage configuration and the VID labeling configuration
+it references.
 
 The command prints the submitted WorkItem name and state. Submission does not
 mean the scrub or purge is complete. Track the WorkItem until it succeeds.
@@ -2184,10 +2185,12 @@ verified-no-soft-delete-buckets=example-impressions
 Set `vid-labeling-config` to the same trusted configuration used by the VID
 Labeling Dispatcher. The worker reads it at startup. If the mapping changes,
 finish any active deletion requests, restart the worker with the updated mapping,
-and then resume submissions. A deletable column must feed a user ID for the EDP
-and must not also feed a different labeler field or an entity key. A source
-column mapped to `user_id` in any of the ten proprietary ID spaces can qualify.
-Configured event ID columns are protected, including those used by older rank maps.
+and then resume submissions. A deletable column must feed `user_id` or
+`user_id_fingerprint` for the EDP. Either field in any of the ten proprietary ID
+spaces can qualify. If a column also feeds a nonidentity labeler field or an
+entity key, it is protected. Event IDs and event ID fingerprints are protected,
+including configured event ID columns used by older rank maps. For a Parquet
+column annotated as an unsigned integer, use unsigned decimal values in the CSV.
 
 Use exclusive provider prefixes. Raw file names end in `.parquet`. Configure `rank-prefix`
 only for providers that support `--purge-rank-maps`, and include all registered rank maps in that

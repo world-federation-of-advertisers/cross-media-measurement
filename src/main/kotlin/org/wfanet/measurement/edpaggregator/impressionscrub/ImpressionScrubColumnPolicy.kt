@@ -24,7 +24,7 @@ import org.wfanet.measurement.config.edpaggregator.VidLabelingConfigs
 import org.wfanet.measurement.edpaggregator.rawimpressions.LabelerInputMapper
 import org.wfanet.measurement.storage.SelectedStorageClient
 
-private val userIdFieldPath = Regex("""profile_info\.[^.]+\.user_id""")
+private val identityFieldPath = Regex("""profile_info\.[^.]+\.(user_id|user_id_fingerprint)""")
 
 /**
  * Derives eligible raw Parquet columns from the trusted dispatcher config. Protects columns used
@@ -41,14 +41,14 @@ fun referenceBucketColumnsByProvider(
       requireNotNull(configsByProvider[provider]?.singleOrNull()) {
         "Expected exactly one VID labeling configuration for $provider"
       }
-    val userIdColumns = mutableSetOf<String>()
+    val identityColumns = mutableSetOf<String>()
     val protectedColumns = eventIdColumns.toMutableSet()
     for (model in edpConfig.modelLineConfigsMap.values) {
       val sources =
         LabelerInputMapper(model.labelerInputFieldMappingList).sourceColumnsByFieldPath()
       for ((path, columns) in sources) {
-        if (userIdFieldPath.matches(path)) {
-          userIdColumns += columns
+        if (identityFieldPath.matches(path)) {
+          identityColumns += columns
         } else {
           protectedColumns += columns
         }
@@ -56,7 +56,7 @@ fun referenceBucketColumnsByProvider(
       protectedColumns += model.requiredEntityKeyFieldMappingMap.values
       protectedColumns += model.optionalEntityKeyFieldMappingMap.values
     }
-    userIdColumns.filterTo(mutableSetOf()) { it.isNotBlank() && it !in protectedColumns }
+    identityColumns.filterTo(mutableSetOf()) { it.isNotBlank() && it !in protectedColumns }
   }
 }
 
