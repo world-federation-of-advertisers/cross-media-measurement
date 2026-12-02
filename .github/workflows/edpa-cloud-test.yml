@@ -36,7 +36,7 @@ on:
           - qa
           - head
       impression-metadata-query-scale:
-        description: "Run the metadata query scale test with a reusable 410,760-row fixture"
+        description: "Run the metadata query scale test with a reusable 411,720-file account/campaign/adset fixture"
         type: boolean
         default: false
 
