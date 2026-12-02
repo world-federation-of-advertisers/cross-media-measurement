@@ -17,6 +17,7 @@ package org.wfanet.measurement.edpaggregator.impressionscrub
 import com.google.cloud.storage.Blob
 import com.google.cloud.storage.BlobId
 import com.google.cloud.storage.Storage
+import com.google.cloud.storage.StorageException
 import com.google.cloud.storage.StorageOptions
 import com.google.common.truth.Truth.assertThat
 import com.google.crypto.tink.KmsClient
@@ -77,9 +78,12 @@ class ImpressionScrubCloudTest {
         }
       val fixture = Properties().apply { File(fixtureFile).inputStream().use { load(it) } }
       val storage = StorageOptions.getDefaultInstance().service
-      if (fixture.getProperty("seed-dev-fixture") == "true") {
-        ImpressionScrubDevFixture.seed(storage, fixture, temp.newFolder())
-      }
+      val provisionedBucket =
+        if (fixture.getProperty("seed-dev-fixture") == "true") {
+          ImpressionScrubDevFixture.seed(storage, fixture, temp.newFolder())
+        } else {
+          null
+        }
       fun setting(key: String): String =
         checkNotNull(fixture.getProperty(key)) {
           "Missing impression scrub fixture setting: " + key
@@ -238,7 +242,7 @@ class ImpressionScrubCloudTest {
               eventId to bucket.takeUnless { it == selectedBucket }
             }
           assertThat(rawRows(storage, id, rawConfig, column, eventIdColumn)).isEqualTo(expected)
-          assertOnlyLive(storage, id, generations.getValue(id))
+          assertOnlyLive(storage, id, generations.getValue(id), provisionedBucket)
           assertParquetRequiresKeys(storage, live(storage, id))
         }
         for (id in labeled.map { it.first } + untouchedObjects) {
@@ -262,7 +266,7 @@ class ImpressionScrubCloudTest {
               eventId to bucket.takeUnless { it == selectedBucket || it == encryptedBucket }
             }
           assertThat(rawRows(storage, id, rawConfig, column, eventIdColumn)).isEqualTo(expected)
-          assertOnlyLive(storage, id, rawGenerations.getValue(id))
+          assertOnlyLive(storage, id, rawGenerations.getValue(id), provisionedBucket)
         }
         checkLabeledCatalog()
         for ((id, details) in labeled) {
@@ -311,12 +315,23 @@ class ImpressionScrubCloudTest {
     }
   }
 
-  private fun assertOnlyLive(storage: Storage, id: BlobId, oldGeneration: Long) {
+  private fun assertOnlyLive(
+    storage: Storage,
+    id: BlobId,
+    oldGeneration: Long,
+    provisionedBucket: String?,
+  ) {
     val current = live(storage, id).generation
     assertThat(current).isNotEqualTo(oldGeneration)
     assertThat(versions(storage, id, Storage.BlobListOption.versions(true)))
       .containsExactly(current)
-    assertThat(versions(storage, id, Storage.BlobListOption.softDeleted(true))).isEmpty()
+    try {
+      assertThat(versions(storage, id, Storage.BlobListOption.softDeleted(true))).isEmpty()
+    } catch (e: StorageException) {
+      // A current zero-retention setting does not show the history of a preseeded bucket.
+      if (e.code != 400 || id.bucket != provisionedBucket) throw e
+      checkNoSoftDeletePolicy(storage, id.bucket)
+    }
   }
 
   private fun checkNoSoftDeletePolicy(storage: Storage, bucket: String) {
