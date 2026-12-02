@@ -28,6 +28,7 @@ import com.google.type.date
 import com.google.type.dateTime
 import com.google.type.interval
 import com.google.type.timeZone
+import io.grpc.Metadata
 import io.grpc.Status
 import io.grpc.StatusException
 import io.grpc.StatusRuntimeException
@@ -4194,6 +4195,36 @@ class BasicReportsServiceTest {
         }
         verify(reportsServiceMock, times(2)).createReport(any())
       }
+    }
+
+  @Test
+  fun `createBasicReport does not expose details of an unavailable retry lookup`(): Unit =
+    runBlocking {
+      stubAvailableModelLines(listOf(PROD_MODEL_LINE))
+      val request = createVersionedEventReplayRequest()
+      val internalDetail = "Internal lookup diagnostic"
+      val internalTrailer = Metadata.Key.of("x-internal-detail", Metadata.ASCII_STRING_MARSHALLER)
+      val lookupService =
+        object : InternalBasicReportsCoroutineImplBase() {
+          override suspend fun getBasicReport(
+            request: InternalGetBasicReportRequest
+          ): InternalBasicReport {
+            val trailers = Metadata().apply { put(internalTrailer, internalDetail) }
+            throw Status.UNAVAILABLE.withDescription(internalDetail).asException(trailers)
+          }
+        }
+
+      val exception =
+        withInternalBasicReportsStub(lookupService) { internalStub ->
+          withVersionedEventStub(internalStub) { publicStub ->
+            assertFailsWith<StatusException> { publicStub.createBasicReport(request) }
+          }
+        }
+
+      assertThat(exception).status().code().isEqualTo(Status.Code.UNAVAILABLE)
+      assertThat(exception).hasMessageThat().contains("Retry the request")
+      assertThat(exception).hasMessageThat().doesNotContain(internalDetail)
+      assertThat(exception.trailers?.get(internalTrailer)).isNull()
     }
 
   @Test

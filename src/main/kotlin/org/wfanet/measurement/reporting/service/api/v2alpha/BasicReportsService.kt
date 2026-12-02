@@ -933,7 +933,11 @@ class BasicReportsService(
     } catch (e: StatusException) {
       when (e.status.code) {
         Status.Code.NOT_FOUND -> null
-        Status.Code.UNAVAILABLE -> throw e.status.asRuntimeException(e.trailers)
+        Status.Code.UNAVAILABLE ->
+          throw Status.UNAVAILABLE.withDescription(
+              "Could not check the existing BasicReport. Retry the request."
+            )
+            .asRuntimeException()
         else -> throw Status.INTERNAL.withCause(e).asRuntimeException()
       }
     }
