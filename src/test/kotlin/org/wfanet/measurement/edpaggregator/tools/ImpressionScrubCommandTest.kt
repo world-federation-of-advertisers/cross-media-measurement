@@ -171,15 +171,15 @@ class ImpressionScrubCommandTest {
       )
     fun submit(column: String): Pair<Int, String> {
       val output = StringWriter()
-      val cli =
-        CommandLine(
+      val exit =
+        main(
+          options + "--reference-bucket-column=" + column,
           ImpressionScrubCommand({ storage }) { _, _, _ ->
             InProcessChannelBuilder.forName(serverName).build()
-          }
+          },
+          PrintWriter(output),
+          PrintWriter(StringWriter()),
         )
-      cli.out = PrintWriter(output)
-      cli.err = PrintWriter(StringWriter())
-      val exit = cli.execute(*options, "--reference-bucket-column=" + column)
       return exit to output.toString().trim()
     }
     try {
