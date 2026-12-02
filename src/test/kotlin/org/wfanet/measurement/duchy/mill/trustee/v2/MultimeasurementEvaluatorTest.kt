@@ -69,39 +69,132 @@ class MultimeasurementEvaluatorTest {
   }
 
   @Test
-  fun `evaluate scales cell impressions to add up to the reported impressions`() {
-    // The vectors hold 11 impressions, 8 of them at even positions; the DataProviders reported 22.
+  fun `evaluate releases the reported impressions of a total query`() {
+    // The vectors hold 11 impressions; the DataProviders reported 22.
+    val queryResult =
+      evaluate(
+          testQuery(groupingPaths = listOf()),
+          NO_NOISE,
+          reportedImpressions =
+            listOf(
+              exactCount(10L),
+              noisedCount(4L, variance = 2.0),
+              noisedCount(8L, variance = 3.0),
+            ),
+        )
+        .queryResultsList
+        .single()
+
+    val cell = queryResult.cellsList.single()
+    assertThat(cell.impressions).isEqualTo(22L)
+    assertThat(cell.impressionVariance).isEqualTo(5.0)
+    assertThat(cell.reach).isEqualTo(5L)
+    assertThat(queryResult.impressionNoiseMechanism)
+      .isEqualTo(ProtocolConfig.NoiseMechanism.DETERMINISTIC_TRUNCATED_LAPLACE)
+    assertThat(queryResult.reachNoiseMechanism).isEqualTo(ProtocolConfig.NoiseMechanism.NONE)
+  }
+
+  @Test
+  fun `evaluate reports no impression noise for a total of exact counts`() {
+    val queryResult =
+      evaluate(
+          testQuery(groupingPaths = listOf()),
+          NO_NOISE,
+          reportedImpressions = listOf(exactCount(10L), exactCount(4L), exactCount(8L)),
+        )
+        .queryResultsList
+        .single()
+
+    assertThat(queryResult.cellsList.single().impressions).isEqualTo(22L)
+    assertThat(queryResult.cellsList.single().impressionVariance).isEqualTo(0.0)
+    assertThat(queryResult.impressionNoiseMechanism).isEqualTo(ProtocolConfig.NoiseMechanism.NONE)
+  }
+
+  @Test
+  fun `evaluate keeps the counted impressions of a total query missing a reported count`() {
+    val cell =
+      evaluate(
+          testQuery(groupingPaths = listOf()),
+          NO_NOISE,
+          reportedImpressions = listOf(null, exactCount(4L), exactCount(8L)),
+        )
+        .queryResultsList
+        .single()
+        .cellsList
+        .single()
+
+    assertThat(cell.impressions).isEqualTo(11L)
+  }
+
+  @Test
+  fun `evaluate keeps the counted impressions of a grouped query`() {
     val result =
       evaluate(
         testQuery(groupingPaths = listOf(AGE_GROUP_PATH)),
         NO_NOISE,
-        reportedImpressions = listOf(10L, 4L, 8L),
+        reportedImpressions = listOf(exactCount(10L), exactCount(4L), exactCount(8L)),
       )
 
     assertThat(result.queryResultsList.single().cellsList.map { it.impressions })
-      .containsExactly(16L, 6L)
+      .containsExactly(8L, 3L)
       .inOrder()
   }
 
   @Test
-  fun `evaluate counts the vector total of a summand that reported no impressions`() {
-    // Vectors 0 and 1 hold 6 and 2 impressions, so the summands count 6 + 2 + 8 = 16 of the 11.
-    val result =
+  fun `evaluate keeps the counted impressions of a filtered query`() {
+    // Reach of vector 2 only: positions 2 and 3 hold 4 and 2 impressions.
+    val query =
+      testQuery(groupingPaths = listOf()).copy {
+        vidFilter = vidFilter {
+          reachClauses += VidFilterKt.reachClause { reachedSets += vectorSet { baseVectors += 2 } }
+        }
+      }
+
+    val cell =
       evaluate(
-        testQuery(groupingPaths = listOf(AGE_GROUP_PATH)),
-        NO_NOISE,
-        reportedImpressions = listOf(null, null, 8L),
+          query,
+          NO_NOISE,
+          reportedImpressions = listOf(exactCount(10L), exactCount(4L), exactCount(8L)),
+        )
+        .queryResultsList
+        .single()
+        .cellsList
+        .single()
+
+    assertThat(cell.impressions).isEqualTo(6L)
+  }
+
+  @Test
+  fun `evaluate suppresses a total query on its own figures despite the reported impressions`() {
+    // The vectors reach 5 VIDs with 11 impressions, below min_impressions; the reported counts
+    // would clear it.
+    val params =
+      CellPrivacyParams(
+        NoiseMechanism.NONE,
+        ResultMinimumThresholds(minUsers = 1, minImpressions = 20),
       )
 
-    assertThat(result.queryResultsList.single().cellsList.map { it.impressions })
-      .containsExactly(12L, 4L)
-      .inOrder()
+    val queryResult =
+      evaluate(
+          testQuery(groupingPaths = listOf()),
+          params,
+          reportedImpressions = listOf(exactCount(10L), exactCount(4L), exactCount(8L)),
+        )
+        .queryResultsList
+        .single()
+
+    assertThat(queryResult.cellsList.single().suppressed).isTrue()
+    assertThat(queryResult.cellsList.single().impressions).isEqualTo(0L)
   }
 
   @Test
   fun `evaluate throws when the reported impressions do not match the vectors`() {
     assertFailsWith<IllegalArgumentException> {
-      evaluate(testQuery(groupingPaths = listOf()), NO_NOISE, reportedImpressions = listOf(1L))
+      evaluate(
+        testQuery(groupingPaths = listOf()),
+        NO_NOISE,
+        reportedImpressions = listOf(exactCount(1L)),
+      )
     }
   }
 
@@ -223,7 +316,7 @@ class MultimeasurementEvaluatorTest {
       )
 
     assertThat(cell.reach).isEqualTo(0L)
-    assertThat(releaser.release(cell, ImpressionReconciler.UNSCALED).suppressed).isTrue()
+    assertThat(releaser.release(cell).suppressed).isTrue()
   }
 
   @Test
@@ -272,7 +365,15 @@ class MultimeasurementEvaluatorTest {
 
     /** Base vectors 0 and 1 come from [DATA_PROVIDER_A], vector 2 from [DATA_PROVIDER_B]. */
     private val DATA_PROVIDERS = listOf(DATA_PROVIDER_A, DATA_PROVIDER_A, DATA_PROVIDER_B)
-    private val NO_REPORTED_IMPRESSIONS: List<Long?> = listOf(null, null, null)
+    private val NO_REPORTED_IMPRESSIONS: List<MultimeasurementEvaluator.ReportedImpressions?> =
+      listOf(null, null, null)
+
+    private fun exactCount(value: Long) =
+      MultimeasurementEvaluator.ReportedImpressions(value, variance = 0.0, noised = false)
+
+    private fun noisedCount(value: Long, variance: Double) =
+      MultimeasurementEvaluator.ReportedImpressions(value, variance, noised = true)
+
     private val VECTORS: List<ByteArray> =
       listOf(
         byteArrayOf(1, 0, 2, 0, 3, 0),
@@ -290,7 +391,8 @@ class MultimeasurementEvaluatorTest {
     private fun evaluate(
       query: Query,
       params: CellPrivacyParams,
-      reportedImpressions: List<Long?> = NO_REPORTED_IMPRESSIONS,
+      reportedImpressions: List<MultimeasurementEvaluator.ReportedImpressions?> =
+        NO_REPORTED_IMPRESSIONS,
     ): MultimeasurementResult =
       MultimeasurementEvaluator(
           listOf(query),

@@ -38,11 +38,7 @@ class CellReleaserTest {
         vidSamplingIntervalWidth = FULL_SAMPLING_WIDTH,
       )
 
-    val released =
-      releaser.release(
-        testCell(longArrayOf(3L, 1L, 2L), impressions = 13L),
-        ImpressionReconciler.UNSCALED,
-      )
+    val released = releaser.release(testCell(longArrayOf(3L, 1L, 2L), impressions = 13L))
 
     assertThat(released)
       .isEqualTo(
@@ -69,11 +65,7 @@ class CellReleaserTest {
         FULL_SAMPLING_WIDTH,
       )
 
-    val released =
-      releaser.release(
-        testCell(longArrayOf(3L, 1L, 2L), impressions = 13L),
-        ImpressionReconciler.UNSCALED,
-      )
+    val released = releaser.release(testCell(longArrayOf(3L, 1L, 2L), impressions = 13L))
 
     assertThat(released).isEqualTo(suppressedCell(binCount = 3))
   }
@@ -87,11 +79,7 @@ class CellReleaserTest {
         vidSamplingIntervalWidth = 0.5,
       )
 
-    val released =
-      releaser.release(
-        testCell(longArrayOf(3L, 1L, 2L), impressions = 13L),
-        ImpressionReconciler.UNSCALED,
-      )
+    val released = releaser.release(testCell(longArrayOf(3L, 1L, 2L), impressions = 13L))
 
     assertThat(released.suppressed).isFalse()
     assertThat(released.reach).isEqualTo(6L)
@@ -106,11 +94,7 @@ class CellReleaserTest {
         FULL_SAMPLING_WIDTH,
       )
 
-    val released =
-      releaser.release(
-        testCell(longArrayOf(3L, 1L, 2L), impressions = 13L),
-        ImpressionReconciler.UNSCALED,
-      )
+    val released = releaser.release(testCell(longArrayOf(3L, 1L, 2L), impressions = 13L))
 
     assertThat(released).isEqualTo(suppressedCell(binCount = 3))
   }
@@ -124,11 +108,7 @@ class CellReleaserTest {
         FULL_SAMPLING_WIDTH,
       )
 
-    val released =
-      releaser.release(
-        testCell(longArrayOf(5L, 1L, 1L), impressions = 10L),
-        ImpressionReconciler.UNSCALED,
-      )
+    val released = releaser.release(testCell(longArrayOf(5L, 1L, 1L), impressions = 10L))
 
     // Bin 3 fails and folds into bin 2, which then holds 2 and passes.
     assertThat(released.frequencyBinsList).containsExactly(5L, 2L, 0L).inOrder()
@@ -145,11 +125,7 @@ class CellReleaserTest {
         FULL_SAMPLING_WIDTH,
       )
 
-    val released =
-      releaser.release(
-        testCell(longArrayOf(9L, 3L, 2L), impressions = 21L),
-        ImpressionReconciler.UNSCALED,
-      )
+    val released = releaser.release(testCell(longArrayOf(9L, 3L, 2L), impressions = 21L))
 
     // Bin 3 holds 3 * 2 = 6 impressions and folds into bin 2, which then holds 2 * 5 = 10.
     assertThat(released.frequencyBinsList).containsExactly(9L, 5L, 0L).inOrder()
@@ -167,7 +143,7 @@ class CellReleaserTest {
 
     // The top bin stays below 50 and the others above it whatever the bounded draws are.
     val cell = testCell(longArrayOf(1_000L, 1_000L, 1L), impressions = 3_003L)
-    val released = releaser.release(cell, ImpressionReconciler.UNSCALED)
+    val released = releaser.release(cell)
 
     assertThat(released.frequencyBinsList.last()).isEqualTo(0L)
     assertThat(released.frequencyBinVarianceList)
@@ -181,12 +157,8 @@ class CellReleaserTest {
   fun `release is deterministic under truncated Laplace noise`() {
     val cell = testCell(longArrayOf(100L, 50L, 25L), impressions = 275L)
 
-    val first =
-      CellReleaser(null, noise(TRUNCATED_LAPLACE), FULL_SAMPLING_WIDTH)
-        .release(cell, ImpressionReconciler.UNSCALED)
-    val second =
-      CellReleaser(null, noise(TRUNCATED_LAPLACE), FULL_SAMPLING_WIDTH)
-        .release(cell, ImpressionReconciler.UNSCALED)
+    val first = CellReleaser(null, noise(TRUNCATED_LAPLACE), FULL_SAMPLING_WIDTH).release(cell)
+    val second = CellReleaser(null, noise(TRUNCATED_LAPLACE), FULL_SAMPLING_WIDTH).release(cell)
 
     assertThat(first).isEqualTo(second)
   }
