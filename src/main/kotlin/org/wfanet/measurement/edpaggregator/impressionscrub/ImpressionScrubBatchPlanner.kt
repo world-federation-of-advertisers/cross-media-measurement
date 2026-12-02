@@ -87,10 +87,14 @@ data class ImpressionScrubBatch(
 /**
  * Groups an inventory stream by event day, target file count, and bytes. Date-less archives use
  * their own batches. Object families are indivisible, so a family over the byte budget is emitted
- * as a single batch. Offsets are stable if the inventory and limits are unchanged.
+ * as a single batch. Indices are allocated at first assignment, so batches can be emitted out of
+ * index order. Indices are stable if the inventory and limits are unchanged.
  */
 class ImpressionScrubBatchPlanner(private val limits: ImpressionScrubBatchLimits) {
-  fun plan(inventory: Flow<ImpressionScrubFileFamily>): Flow<ImpressionScrubBatch> = flow {
+  fun plan(
+    inventory: Flow<ImpressionScrubFileFamily>,
+    onAssigned: suspend (ImpressionScrubFileFamily, Long) -> Unit = { _, _ -> },
+  ): Flow<ImpressionScrubBatch> = flow {
     var nextIndex = 0L
     // Inventory listing order need not be sorted by event day. Flush the eldest open batch if
     // the input interleaves many days, so memory does not grow with data retention.
@@ -98,7 +102,7 @@ class ImpressionScrubBatchPlanner(private val limits: ImpressionScrubBatchLimits
 
     suspend fun flush(date: LocalDate?) {
       val batch = checkNotNull(open.remove(date))
-      emit(ImpressionScrubBatch(nextIndex++, date, batch.families.toList()))
+      emit(ImpressionScrubBatch(batch.index, date, batch.families.toList()))
     }
 
     inventory.collect { family ->
@@ -110,7 +114,8 @@ class ImpressionScrubBatchPlanner(private val limits: ImpressionScrubBatchLimits
       if (date !in open && open.size == MAX_OPEN_BATCHES) {
         flush(open.keys.first())
       }
-      val batch = open.getOrPut(date) { OpenBatch() }
+      val batch = open.getOrPut(date) { OpenBatch(nextIndex++) }
+      onAssigned(family, batch.index)
       batch.families += family
       batch.sizeBytes = Math.addExact(batch.sizeBytes, family.sizeBytes)
       if (
@@ -122,7 +127,7 @@ class ImpressionScrubBatchPlanner(private val limits: ImpressionScrubBatchLimits
     while (open.isNotEmpty()) flush(open.keys.first())
   }
 
-  private class OpenBatch {
+  private class OpenBatch(val index: Long) {
     val families = mutableListOf<ImpressionScrubFileFamily>()
     var sizeBytes: Long = 0L
   }
