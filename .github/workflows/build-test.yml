@@ -12,15 +12,15 @@ jobs:
       matrix:
         include:
           - scope: API
-            ref: 49527e9668049ffb00f11b2b7030fa094039ab60
+            ref: d0889f4a6b1c4f4fc692b090b8cd7702217fe64b
           - scope: worker
-            ref: b7cdffc3ca6a59a23d4fc55ddc65ab6dcca98c1e
+            ref: 00086990b4ca93f61862b5cf51fd056878fa2ee0
           - scope: stack
-            ref: 3219c72f7286aeb0f8238f1170f4682270ac529b
+            ref: acbba8e379df7a1726bcc1f506a3b0b0e5fb5aa5
           - scope: cloud-contract
-            ref: 177cf0e115f2b6fc018709c82b20379c8bb153a2
+            ref: 9b0b18b3d6c22c5c759bab45cbb9019ffbaba006
           - scope: cloud-fixture
-            ref: d1b888f78c5b8edb88d6905a26bc6d9dd0a07a0f
+            ref: 373e2719d2c05bf7030b74fad588b0355a70381e
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
         with:
