@@ -36,7 +36,8 @@ message ReportComputation {
   // ID of the `Measurement` from the CMMS public API. Empty until created.
   string cmms_measurement_id = 4;
 
-  // One per `Query` of this computation's multimeasurement.
+  // Where the cells of each `Query` of this computation's multimeasurement
+  // land, at least one per `Query`. A `Query` may fill several slots.
   repeated ResultGroupQueryMapping mappings = 6;
 
   // Serialized public API `Measurement.Multimeasurement`, whose
