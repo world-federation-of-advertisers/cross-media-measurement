@@ -14,12 +14,26 @@
 
 package org.wfanet.measurement.edpaggregator.impressionscrub
 
+import com.google.api.client.googleapis.json.GoogleJsonError
+import com.google.api.client.googleapis.json.GoogleJsonResponseException
+import com.google.api.client.http.HttpHeaders
+import com.google.api.client.http.HttpResponseException
+import com.google.cloud.ReadChannel
+import com.google.cloud.storage.BlobId
+import com.google.cloud.storage.Storage
 import com.google.common.truth.Truth.assertThat
+import com.google.crypto.tink.Aead
+import com.google.crypto.tink.KmsClient
+import java.nio.ByteBuffer
+import java.security.GeneralSecurityException
 import java.time.LocalDate
 import kotlin.test.assertFailsWith
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.runBlocking
 import org.junit.Test
+import org.mockito.kotlin.any
+import org.mockito.kotlin.mock
+import org.mockito.kotlin.whenever
 import org.wfanet.measurement.edpaggregator.impressionscrub.ImpressionDeletionCoordinator.InvalidInput
 import org.wfanet.measurement.edpaggregator.impressionscrub.ImpressionScrubFileFamily.Generation
 import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionDeletion
@@ -74,6 +88,32 @@ class ImpressionDeletionBatchStagerTest {
       assertThat(fixture.checked).isEmpty()
     }
 
+  @Test
+  fun `temporary KMS errors leave an encrypted deletion retryable`() =
+    runBlocking<Unit> {
+      val fixture = Fixture(DELETE_ARCHIVED_FILES)
+      val failure = fixture.kmsFailure(503, "UNAVAILABLE")
+
+      assertThat(
+          assertFailsWith<GeneralSecurityException> {
+            fixture.stager.plan(fixture.encryptedRequest, 1)
+          }
+        )
+        .isSameInstanceAs(failure)
+      assertThat(fixture.manifests.getPlan()).isNull()
+    }
+
+  @Test
+  fun `invalid KMS ciphertext rejects the request before any files are staged`() =
+    runBlocking<Unit> {
+      val fixture = Fixture(DELETE_ARCHIVED_FILES)
+      fixture.kmsFailure(400, "INVALID_ARGUMENT")
+
+      assertFailsWith<InvalidInput> { fixture.stager.plan(fixture.encryptedRequest, 1) }
+      assertThat(fixture.manifests.getPlan()).isNull()
+      assertThat(fixture.checked).isEmpty()
+    }
+
   private class Fixture(action: ArchivedFilesAction) {
     val deletion =
       ImpressionDeletion.newBuilder()
@@ -89,6 +129,42 @@ class ImpressionDeletionBatchStagerTest {
         .build()
 
     var input = "reference_bucket\nvalue\n"
+    private var inputReader: suspend (ImpressionScrubRequest) -> ByteArray = {
+      input.encodeToByteArray()
+    }
+    val encryptedRequest: ImpressionDeletion =
+      deletion
+        .toBuilder()
+        .setInputFile(
+          deletion.inputFile
+            .toBuilder()
+            .setUri("gs://input/requests/sample/encrypted")
+            .setFormat(InputFormat.EDP_KMS)
+        )
+        .build()
+
+    fun kmsFailure(code: Int, status: String): GeneralSecurityException {
+      val storage: Storage = mock()
+      val channel: ReadChannel = mock()
+      whenever(channel.read(any<ByteBuffer>())).thenReturn(-1)
+      val id = BlobId.of("input", "requests/sample/encrypted", 1L)
+      whenever(storage.reader(id, Storage.BlobSourceOption.generationMatch())).thenReturn(channel)
+
+      val response =
+        GoogleJsonResponseException(
+          HttpResponseException.Builder(code, status, HttpHeaders()),
+          GoogleJsonError().set("status", status),
+        )
+      val failure = GeneralSecurityException("Tink decrypt failure", response)
+      val kms: KmsClient = mock()
+      val aead: Aead = mock()
+      val key = "gcp-kms://test-key"
+      whenever(kms.getAead(key)).thenReturn(aead)
+      whenever(aead.decrypt(any(), any())).thenThrow(failure)
+      inputReader = StagedImpressionScrubIdFile(storage, "input", "requests", kms, key)::read
+      return failure
+    }
+
     val checked = mutableListOf<Pair<Long, Boolean>>()
     val manifests =
       ImpressionDeletionManifests(
@@ -106,7 +182,7 @@ class ImpressionDeletionBatchStagerTest {
         files =
           object : ImpressionScrubFiles {
             override suspend fun readIdFile(request: ImpressionScrubRequest): ByteArray =
-              input.encodeToByteArray()
+              inputReader(request)
 
             override suspend fun stageParquet(
               original: ScrubObjectVersion,
