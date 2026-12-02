@@ -209,6 +209,25 @@ class ImpressionScrubPublicationJournalTest {
       }
     }
 
+  private suspend fun seedFence() {
+    database.write(
+      listOf(
+        insertMutation("VidLabelingEvictionFence") {
+          set("DataProviderResourceId").to(PROVIDER)
+          set("EvictionOperationId").to(operation)
+          set("State")
+            .to(
+              Value.protoEnum(
+                VidLabelingEvictionFenceState.VID_LABELING_EVICTION_FENCE_STATE_EVICTING
+              )
+            )
+          set("Etag").to(ETAG)
+          set("CreateTime").to(Value.COMMIT_TIMESTAMP)
+        }
+      )
+    )
+  }
+
   private fun rawFile(id: Long, uri: String, generation: Long) =
     insertMutation("RawImpressionUploadFile") {
       set("DataProviderResourceId").to(PROVIDER)
