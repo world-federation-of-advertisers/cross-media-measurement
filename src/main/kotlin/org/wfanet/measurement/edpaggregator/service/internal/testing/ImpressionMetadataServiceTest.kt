@@ -3161,6 +3161,19 @@ abstract class ImpressionMetadataServiceTest {
         }
       )
     }
+    // Matches both the reference and prefix filters, but must be excluded by its entity key.
+    service.createImpressionMetadata(
+      createImpressionMetadataRequest {
+        synchronizationAttemptId = SYNCHRONIZATION_ATTEMPT_ID
+        impressionMetadata =
+          IMPRESSION_METADATA_2.copy {
+            impressionMetadataResourceId = "nonmatching-key"
+            blobUri = "${IMPRESSION_METADATA_2.blobUri}/nonmatching-key"
+            eventGroupReferenceId = IMPRESSION_METADATA_3.eventGroupReferenceId
+            entityKeys += ENTITY_KEY_AD_2
+          }
+      }
+    )
     val request = listImpressionMetadataRequest {
       dataProviderResourceId = DATA_PROVIDER_RESOURCE_ID
       filter =
@@ -3186,6 +3199,46 @@ abstract class ImpressionMetadataServiceTest {
     assertThat(byPrefix.impressionMetadataList.map { it.impressionMetadataResourceId })
       .containsExactly(IMPRESSION_METADATA_2.impressionMetadataResourceId)
   }
+
+  @Test
+  fun `listImpressionMetadata combines entity keys with exact blob URI filters`(): Unit =
+    runBlocking {
+      val matching = IMPRESSION_METADATA_2.copy { entityKeys += ENTITY_KEY_AD_1 }
+      val nonmatchingKey =
+        IMPRESSION_METADATA_2.copy {
+          impressionMetadataResourceId = "nonmatching-key"
+          blobUri = "nonmatching-key"
+          entityKeys += ENTITY_KEY_AD_2
+        }
+      val inputs =
+        listOf(
+          matching,
+          IMPRESSION_METADATA_3.copy { entityKeys += ENTITY_KEY_AD_1 },
+          nonmatchingKey,
+        )
+      for (input in inputs) {
+        service.createImpressionMetadata(
+          createImpressionMetadataRequest {
+            synchronizationAttemptId = SYNCHRONIZATION_ATTEMPT_ID
+            impressionMetadata = input
+          }
+        )
+      }
+      val response =
+        service.listImpressionMetadata(
+          listImpressionMetadataRequest {
+            dataProviderResourceId = DATA_PROVIDER_RESOURCE_ID
+            filter =
+              ListImpressionMetadataRequestKt.filter {
+                cmmsModelLine = MODEL_LINE_2
+                entityKeys += ENTITY_KEY_AD_1
+                blobUris += listOf(matching.blobUri, nonmatchingKey.blobUri)
+              }
+          }
+        )
+      assertThat(response.impressionMetadataList.map { it.impressionMetadataResourceId })
+        .containsExactly(matching.impressionMetadataResourceId)
+    }
 
   @Test
   fun `listImpressionMetadata without entity_key filter returns all rows`() = runBlocking {
