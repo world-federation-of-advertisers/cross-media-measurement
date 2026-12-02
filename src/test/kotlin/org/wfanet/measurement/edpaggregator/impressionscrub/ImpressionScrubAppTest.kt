@@ -353,13 +353,17 @@ class ImpressionScrubAppTest {
       return replacement
     }
 
-    override fun fingerprintSources(): Flow<ScrubObjectVersion> {
+    override fun fingerprintSources(): Flow<RawFingerprintSource> {
       catalogOperations += "fingerprint"
-      return listOf(source.copy(generation = 8), source).asFlow()
+      return listOf(
+          RawFingerprintSource(source.copy(generation = 8), true),
+          RawFingerprintSource(source, false),
+        )
+        .asFlow()
     }
 
     override suspend fun collectRankFingerprints(
-      original: ScrubObjectVersion,
+      original: RawFingerprintSource,
       scope: ImpressionScrubScope.ReferenceBuckets,
       buckets: Set<String>,
       eventIdColumns: Set<String>,
@@ -367,7 +371,7 @@ class ImpressionScrubAppTest {
     ) {
       assertThat(eventIdColumns).containsExactly("event_id")
       assertThat(buckets).containsExactly("001")
-      emit(EventIdDigest(original.generation, 0))
+      emit(EventIdDigest(original.version.generation, 0))
     }
 
     override fun rankMaps(): Flow<ScrubRankMap> {

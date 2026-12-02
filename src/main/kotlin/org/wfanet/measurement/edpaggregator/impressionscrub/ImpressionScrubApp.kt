@@ -17,6 +17,7 @@ package org.wfanet.measurement.edpaggregator.impressionscrub
 import com.google.protobuf.Any
 import com.google.protobuf.ByteString
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.map
 import org.wfanet.measurement.edpaggregator.rawimpressions.EventIdDigest
 import org.wfanet.measurement.edpaggregator.v1alpha.EncryptedDek
 import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionScrubRequestParams.ArchivedFilesAction.DELETE_ARCHIVED_FILES
@@ -26,6 +27,8 @@ import org.wfanet.measurement.securecomputation.controlplane.v1alpha.WorkItem
 import org.wfanet.measurement.securecomputation.controlplane.v1alpha.WorkItemAttemptsGrpcKt.WorkItemAttemptsCoroutineStub
 import org.wfanet.measurement.securecomputation.controlplane.v1alpha.WorkItemsGrpcKt.WorkItemsCoroutineStub
 import org.wfanet.measurement.securecomputation.teesdk.BaseTeeApplication
+
+data class RawFingerprintSource(val version: ScrubObjectVersion, val archived: Boolean)
 
 data class ScrubRankMap(
   val version: ScrubObjectVersion,
@@ -48,7 +51,8 @@ interface ImpressionScrubCatalog {
     fun activeFiles(): Flow<ScrubObjectVersion>
 
     /** Raw generations from which retained rank maps could have been built. */
-    fun fingerprintSources(): Flow<ScrubObjectVersion> = activeFiles()
+    fun fingerprintSources(): Flow<RawFingerprintSource> =
+      activeFiles().map { RawFingerprintSource(it, archived = false) }
 
     /** All current rank maps belonging to the provider, across models and dates. */
     fun rankMaps(): Flow<ScrubRankMap> = error("Rank-map purge is not configured")
@@ -89,9 +93,16 @@ interface ImpressionScrubFiles {
     buckets: Set<String>,
   ): ScrubObjectVersion?
 
+  /** Returns null when the archive has no match or predates the requested column. */
+  suspend fun stageArchivedParquet(
+    original: ScrubObjectVersion,
+    scope: ImpressionScrubScope.ReferenceBuckets,
+    buckets: Set<String>,
+  ): ScrubObjectVersion? = stageParquet(original, scope, buckets)
+
   /** Finds the fingerprints used by rankers without changing the raw impression. */
   suspend fun collectRankFingerprints(
-    original: ScrubObjectVersion,
+    original: RawFingerprintSource,
     scope: ImpressionScrubScope.ReferenceBuckets,
     buckets: Set<String>,
     eventIdColumns: Set<String>,
@@ -176,7 +187,8 @@ class ImpressionScrubApp(
       session.scrubFiles(stageRaw)
       val remainingRawArchives =
         when (scope.archiveAction) {
-          PURGE_ARCHIVED_FILES -> session.clearArchivedRawFiles(stageRaw)
+          PURGE_ARCHIVED_FILES ->
+            session.clearArchivedRawFiles { files.stageArchivedParquet(it, scope, buckets) }
           DELETE_ARCHIVED_FILES -> session.purgeRetiredVersions()
           else -> error("Unexpected archived files action")
         }

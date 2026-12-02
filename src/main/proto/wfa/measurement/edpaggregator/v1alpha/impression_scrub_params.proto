@@ -26,8 +26,6 @@ option java_outer_classname = "ImpressionScrubParamsProto";
 // Parameters for an EDPA impression scrub. DataPathParams identifies the exact
 // ID file.
 message ImpressionScrubParams {
-  reserved 4;
-  reserved "model_line";
 
   // DataProvider whose retained impression data the worker may scrub.
   string data_provider = 1 [

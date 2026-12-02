@@ -48,7 +48,13 @@ class ParquetReferenceBucketScrubber(
   private val writeConfig: Configuration,
 ) {
   /** Returns false without writing [destination] when no value matches. */
-  suspend fun stage(source: Path, destination: Path, column: String, values: Set<String>): Boolean =
+  suspend fun stage(
+    source: Path,
+    destination: Path,
+    column: String,
+    values: Set<String>,
+    archived: Boolean = false,
+  ): Boolean =
     withContext(Dispatchers.IO) {
       require(source != destination) { "Scrub output must be staged separately" }
       val input = HadoopInputFile.fromPath(source, readConfig)
@@ -57,6 +63,7 @@ class ParquetReferenceBucketScrubber(
           it.footer.fileMetaData
         }
       val schema = metadata.schema
+      if (archived && !schema.containsField(column)) return@withContext false
       require(schema.containsField(column)) { "Reference bucket column is absent" }
       val index = schema.getFieldIndex(column)
       val field = schema.getType(index)
@@ -133,6 +140,7 @@ class ParquetReferenceBucketScrubber(
     column: String,
     values: Set<String>,
     eventIdColumns: Set<String>,
+    archived: Boolean = false,
     emit: (EventIdDigest) -> Unit,
   ) =
     withContext(Dispatchers.IO) {
@@ -141,6 +149,7 @@ class ParquetReferenceBucketScrubber(
         ParquetFileReader.open(input, HadoopReadOptions.builder(readConfig, source).build()).use {
           it.footer.fileMetaData.schema
         }
+      if (archived && !schema.containsField(column)) return@withContext
       require(schema.containsField(column)) { "Reference bucket column is absent" }
       val index = schema.getFieldIndex(column)
       val field = schema.getType(index)

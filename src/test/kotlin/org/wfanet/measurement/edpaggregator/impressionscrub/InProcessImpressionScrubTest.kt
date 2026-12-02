@@ -230,14 +230,21 @@ class InProcessImpressionScrubTest {
           }
 
           override suspend fun collectRankFingerprints(
-            original: ScrubObjectVersion,
+            original: RawFingerprintSource,
             scope: ImpressionScrubScope.ReferenceBuckets,
             buckets: Set<String>,
             eventIdColumns: Set<String>,
             emit: (EventIdDigest) -> Unit,
           ) {
             check(original == rawVersion)
-            parquet.collectRankFingerprints(raw, scope.column, buckets, eventIdColumns, emit)
+            parquet.collectRankFingerprints(
+              raw,
+              scope.column,
+              buckets,
+              eventIdColumns,
+              original.archived,
+              emit,
+            )
           }
 
           override suspend fun stageRankMap(

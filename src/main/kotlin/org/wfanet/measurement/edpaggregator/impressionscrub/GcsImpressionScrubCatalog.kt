@@ -18,6 +18,7 @@ import com.google.protobuf.ByteString
 import java.security.MessageDigest
 import java.util.Base64
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.map
 import org.wfanet.measurement.edpaggregator.v1alpha.EncryptedDek
 import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionScrubRequestParams.ArchivedFilesAction.PURGE_ARCHIVED_FILES
 
@@ -52,7 +53,8 @@ interface ImpressionScrubPublicationStore {
 
     fun activeFiles(): Flow<ScrubObjectVersion>
 
-    fun fingerprintSources(): Flow<ScrubObjectVersion> = activeFiles()
+    fun fingerprintSources(): Flow<RawFingerprintSource> =
+      activeFiles().map { RawFingerprintSource(it, archived = false) }
 
     fun rankMaps(): Flow<ScrubRankMap> = error("Rank-map purge is not configured")
 

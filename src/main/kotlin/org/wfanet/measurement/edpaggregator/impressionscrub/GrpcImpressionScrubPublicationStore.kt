@@ -76,10 +76,7 @@ class GrpcImpressionScrubPublicationStore(
   sealed interface Target {
     data object Raw : Target
 
-    data class Rank(
-      val name: String,
-      val map: ScrubRankMap,
-    ) : Target
+    data class Rank(val name: String, val map: ScrubRankMap) : Target
   }
 
   override suspend fun withFencedScope(
@@ -198,8 +195,10 @@ class GrpcImpressionScrubPublicationStore(
     override fun fingerprintSources() = flow {
       // Check the live raw namespace against the catalog before reading historical
       // generations.
-      inventory.plannedFiles()
-      for (version in inventory.fingerprintSources()) emit(version)
+      val active = inventory.plannedFiles().mapTo(hashSetOf()) { it.live }
+      for (version in inventory.fingerprintSources()) {
+        emit(RawFingerprintSource(version, archived = version !in active))
+      }
     }
 
     override fun rankMaps() = flow {

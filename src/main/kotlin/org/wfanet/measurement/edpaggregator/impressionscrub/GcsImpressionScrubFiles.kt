@@ -113,6 +113,19 @@ class GcsImpressionScrubFiles(
     original: ScrubObjectVersion,
     scope: ImpressionScrubScope.ReferenceBuckets,
     buckets: Set<String>,
+  ): ScrubObjectVersion? = stageParquet(original, scope, buckets, archived = false)
+
+  override suspend fun stageArchivedParquet(
+    original: ScrubObjectVersion,
+    scope: ImpressionScrubScope.ReferenceBuckets,
+    buckets: Set<String>,
+  ): ScrubObjectVersion? = stageParquet(original, scope, buckets, archived = true)
+
+  private suspend fun stageParquet(
+    original: ScrubObjectVersion,
+    scope: ImpressionScrubScope.ReferenceBuckets,
+    buckets: Set<String>,
+    archived: Boolean,
   ): ScrubObjectVersion? {
     val provider = provider(scope)
     val raw = requireNotNull(provider.raw) { "The DataProvider has no raw impression storage" }
@@ -123,12 +136,12 @@ class GcsImpressionScrubFiles(
     val staged = stagingObject(provider.privateStagingPrefix, "parquet")
     val uri = uri(staged)
     val pinnedPath = Path(generationMatchedBlobUri(original.uri, original.generation))
-    if (!raw.scrubber.stage(pinnedPath, Path(uri), scope.column, buckets)) return null
+    if (!raw.scrubber.stage(pinnedPath, Path(uri), scope.column, buckets, archived)) return null
     return stagedVersion(staged)
   }
 
   override suspend fun collectRankFingerprints(
-    original: ScrubObjectVersion,
+    original: RawFingerprintSource,
     scope: ImpressionScrubScope.ReferenceBuckets,
     buckets: Set<String>,
     eventIdColumns: Set<String>,
@@ -136,15 +149,17 @@ class GcsImpressionScrubFiles(
   ) {
     val provider = provider(scope)
     val raw = requireNotNull(provider.raw)
-    val id = objectId(original)
+    val version = original.version
+    val id = objectId(version)
     require(raw.source.contains(id) || provider.archives?.child("raw")?.contains(id) == true) {
       "Raw impressions are outside the provider scope"
     }
     raw.scrubber.collectRankFingerprints(
-      Path(generationMatchedBlobUri(original.uri, original.generation)),
+      Path(generationMatchedBlobUri(version.uri, version.generation)),
       scope.column,
       buckets,
       eventIdColumns,
+      original.archived,
       emit,
     )
   }
