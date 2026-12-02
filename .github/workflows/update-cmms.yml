@@ -64,8 +64,18 @@ permissions:
   contents: read
 
 jobs:
+  validate-deployment-revision:
+    name: Validate deployment revision
+    runs-on: ubuntu-24.04
+    steps:
+    - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+
+    - name: Check deployment revision
+      run: bash .github/workflows/scripts/check-cmms-deployment-revision.sh
+
   publish-images:
     uses: ./.github/workflows/maybe-push-images.yml
+    needs: [validate-deployment-revision]
     secrets: inherit
     permissions:
       contents: read
@@ -90,6 +100,7 @@ jobs:
   validate-direct-dispatch-config:
     name: Validate direct-dispatch configuration
     runs-on: ubuntu-24.04
+    needs: [validate-deployment-revision]
     environment: ${{ inputs.environment }}
     permissions:
       contents: read
@@ -671,6 +682,6 @@ jobs:
           printf '## Rollout incomplete\n\n'
           printf 'Image tag: `%s`. Quiescence: `%s`. Activation: `%s`.\n\n' "$IMAGE_TAG" "$QUIESCE_RESULT" "$ACTIVATION_RESULT"
           printf 'WorkItem publication, consumers, or RequisitionFetcher may remain paused after partial changes.\n\n'
-          printf 'After correcting the failure, use **Re-run failed jobs** on [this Update CMMS run](%s). This completes the original rollout and its consumer-stop and API compatibility barriers before activation.\n\n' "$RUN_URL"
-          printf 'If the commit is older than the deployment age limit, start a fresh full Update CMMS rollout from main. Keep consumers paused until that rollout reaches activation. Do not enable consumers through a standalone Terraform apply during a partial upgrade.\n'
+          printf 'If no newer rollout has started, correct the failure and use **Re-run failed jobs** on [this Update CMMS run](%s). This completes the original rollout and its consumer-stop and API compatibility barriers before activation.\n\n' "$RUN_URL"
+          printf 'If a newer rollout has started or the retry rejects the original revision, start a fresh full Update CMMS rollout from main. Keep consumers paused until that rollout reaches activation. Do not enable consumers through a standalone Terraform apply during a partial upgrade.\n'
         } >> "$GITHUB_STEP_SUMMARY"
