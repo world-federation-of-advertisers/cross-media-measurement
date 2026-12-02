@@ -2203,10 +2203,11 @@ cleanup, the worker uses the scalar Parquet column mapped to `event_id.id` in ea
 VID labeling configuration. A rank map is checked only against IDs from that column.
 
 Keep the `event_id.id` column fixed for each provider and model line while any of its current
-or archived rank maps are retained. Keep the original map registrations and their model line
-mappings available for archive cleanup. If the worker can't determine the mapping for a map,
-it fails the request rather than using IDs from another column. With `--purge-rank-maps` enabled,
-the worker requires access to current and older copies of raw Parquet and registered rank maps.
+or archived rank maps are retained. Keep mappings for retired model lines in the worker's
+VID labeling configuration, and retain the original registrations for archive cleanup. If the
+worker can't determine the mapping for a map, it fails the request rather than using IDs from
+another column. With `--purge-rank-maps` enabled, the worker requires access to current and older
+copies of raw Parquet and registered rank maps.
 
 When a registered rank map changes, the worker writes it at a new object name. Metadata Storage
 then switches the registration in one transaction, preserving the snapshot's original order.
