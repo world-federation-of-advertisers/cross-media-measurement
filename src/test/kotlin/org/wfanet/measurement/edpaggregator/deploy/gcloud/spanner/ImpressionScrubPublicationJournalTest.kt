@@ -1,0 +1,160 @@
+// Copyright 2026 The Cross-Media Measurement Authors
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+package org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner
+
+import com.google.cloud.Date
+import com.google.cloud.spanner.Key
+import com.google.cloud.spanner.Value
+import com.google.common.truth.Truth.assertThat
+import io.grpc.Status
+import io.grpc.StatusRuntimeException
+import java.util.UUID
+import kotlin.test.assertFailsWith
+import kotlinx.coroutines.runBlocking
+import org.junit.ClassRule
+import org.junit.Rule
+import org.junit.Test
+import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.ImpressionScrubPublicationJournal
+import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.ImpressionScrubPublicationJournal.Failure
+import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.ImpressionScrubPublicationJournal.ObjectVersion
+import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.ImpressionScrubPublicationJournal.Publication
+import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.ImpressionScrubPublicationJournal.PublicationFailure
+import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.ImpressionScrubPublicationJournal.Raw
+import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.testing.Schemata
+import org.wfanet.measurement.gcloud.spanner.insertMutation
+import org.wfanet.measurement.gcloud.spanner.testing.SpannerEmulatorDatabaseRule
+import org.wfanet.measurement.gcloud.spanner.testing.SpannerEmulatorRule
+import org.wfanet.measurement.internal.edpaggregator.RawImpressionUploadState
+import org.wfanet.measurement.internal.edpaggregator.releaseRawImpressionUploadEvictionFenceRequest
+
+class ImpressionScrubPublicationJournalTest {
+  @get:Rule
+  val spannerDatabase =
+    SpannerEmulatorDatabaseRule(emulator, Schemata.EDP_AGGREGATOR_CHANGELOG_PATH)
+
+  private val database
+    get() = spannerDatabase.databaseClient
+
+  private val operation = UUID.randomUUID().toString()
+
+  @Test
+  fun `raw cutover advances exact registered versions and cannot release a pending fence`(): Unit =
+    runBlocking {
+      seedFence()
+      database.write(
+        listOf(
+          insertMutation("RawImpressionUpload") {
+            set("DataProviderResourceId").to(PROVIDER)
+            set("RawImpressionUploadId").to(1L)
+            set("RawImpressionUploadResourceId").to("upload")
+            set("DoneBlobUri").to("gs://data/raw/done")
+            set("RegistrationComplete").to(true)
+            set("State")
+              .to(Value.protoEnum(RawImpressionUploadState.RAW_IMPRESSION_UPLOAD_STATE_ACTIVE))
+            set("CreateTime").to(Value.COMMIT_TIMESTAMP)
+            set("UpdateTime").to(Value.COMMIT_TIMESTAMP)
+          },
+          rawFile(id = 4L, uri = RAW_URI, generation = 7L),
+          rawFile(id = 5L, uri = "gs://data/raw/unrelated.parquet", generation = 8L),
+        )
+      )
+      val publication = Publication(ObjectVersion(RAW_URI, 7L), STAGED, Raw)
+      val service = SpannerRawImpressionUploadService(database)
+      val release = releaseRawImpressionUploadEvictionFenceRequest {
+        dataProviderResourceId = PROVIDER
+        evictionOperationId = operation
+        requestId = UUID.randomUUID().toString()
+        etag = ETAG
+      }
+
+      val token =
+        ImpressionScrubPublicationJournal(database).prepare(PROVIDER, operation, publication)
+      val resumed = ImpressionScrubPublicationJournal(database)
+      assertThat(resumed.prepare(PROVIDER, operation, publication)).isEqualTo(token)
+      assertThat(
+          assertFailsWith<PublicationFailure> {
+              resumed.prepare(
+                PROVIDER,
+                operation,
+                publication.copy(staged = STAGED.copy(generation = 19L)),
+              )
+            }
+            .reason
+        )
+        .isEqualTo(Failure.PUBLICATION_REPLAY_MISMATCH)
+      assertThat(resumed.pending(PROVIDER, operation)).containsExactly(publication)
+      assertThat(
+          assertFailsWith<StatusRuntimeException> {
+              service.releaseRawImpressionUploadEvictionFence(release)
+            }
+            .status
+            .code
+        )
+        .isEqualTo(Status.Code.FAILED_PRECONDITION)
+
+      resumed.commit(PROVIDER, operation, token, 14L, 67L)
+      resumed.commit(PROVIDER, operation, token, 14L, 67L)
+      assertThat(
+          assertFailsWith<PublicationFailure> {
+              resumed.commit(PROVIDER, operation, token, 14L, 68L)
+            }
+            .reason
+        )
+        .isEqualTo(Failure.PUBLICATION_REPLAY_MISMATCH)
+      assertThat(
+          assertFailsWith<PublicationFailure> {
+              resumed.commit(PROVIDER, operation, "A".repeat(43), 14L, 67L)
+            }
+            .reason
+        )
+        .isEqualTo(Failure.PUBLICATION_NOT_PREPARED)
+      assertThat(resumed.pending(PROVIDER, operation)).isEmpty()
+      service.releaseRawImpressionUploadEvictionFence(release)
+
+      database.readOnlyTransaction().use { txn ->
+        val cols = listOf("BlobGeneration", "SizeBytes")
+        val scrubbed =
+          checkNotNull(txn.readRow("RawImpressionUploadFile", Key.of(PROVIDER, 1L, 4L), cols))
+        assertThat(scrubbed.getLong("BlobGeneration")).isEqualTo(14L)
+        assertThat(scrubbed.getLong("SizeBytes")).isEqualTo(67L)
+        val other =
+          checkNotNull(txn.readRow("RawImpressionUploadFile", Key.of(PROVIDER, 1L, 5L), cols))
+        assertThat(other.getLong("BlobGeneration")).isEqualTo(8L)
+        assertThat(other.getLong("SizeBytes")).isEqualTo(50L)
+      }
+    }
+
+  private fun rawFile(id: Long, uri: String, generation: Long) =
+    insertMutation("RawImpressionUploadFile") {
+      set("DataProviderResourceId").to(PROVIDER)
+      set("RawImpressionUploadId").to(1L)
+      set("FileId").to(id)
+      set("FileResourceId").to("file-$id")
+      set("BlobUri").to(uri)
+      set("BlobGeneration").to(generation)
+      set("SizeBytes").to(50L)
+      set("EventDate").to(Date.fromYearMonthDay(2026, 1, 1))
+      set("CreateTime").to(Value.COMMIT_TIMESTAMP)
+      set("UpdateTime").to(Value.COMMIT_TIMESTAMP)
+    }
+
+  companion object {
+    @get:ClassRule @JvmStatic val emulator = SpannerEmulatorRule()
+    private const val PROVIDER = "synthetic-edp"
+    private const val ETAG = "test-etag"
+    private const val RAW_URI = "gs://data/raw/source.parquet"
+    private val STAGED = ObjectVersion("gs://stage/verified", 81L)
+  }
+}
