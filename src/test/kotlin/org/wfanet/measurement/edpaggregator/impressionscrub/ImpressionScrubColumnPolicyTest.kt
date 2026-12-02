@@ -63,14 +63,15 @@ class ImpressionScrubColumnPolicyTest {
   }
 
   @Test
-  fun `all ten proprietary ID spaces can supply a deletable user ID or fingerprint`() {
+  fun `every profile ID space can supply a deletable user ID or fingerprint`() {
     val fields = listOf("user_id", "user_id_fingerprint")
+    val idSpaces =
+      listOf("email", "phone", "logged_in_id", "logged_out_id") +
+        (1..10).map { "proprietary_id_space_$it" }
     val columnsByPath =
-      (1..10)
+      idSpaces
         .flatMap { space ->
-          fields.map { field ->
-            "profile_info.proprietary_id_space_${space}_user_info.$field" to "${field}_$space"
-          }
+          fields.map { field -> "profile_info.${space}_user_info.$field" to "${field}_$space" }
         }
         .toMap()
     val mappings = columnsByPath.map { (path, column) -> mapping(path, column) }
