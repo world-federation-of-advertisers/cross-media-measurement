@@ -216,3 +216,12 @@ java_image(
     },
     visibility = ["//src:docker_image_deployment"],
 )
+
+kt_jvm_library(
+    name = "impression_scrub_batch_planner",
+    srcs = ["ImpressionScrubBatchPlanner.kt"],
+    deps = [
+        ":impression_scrub_app",
+        "@wfa_common_jvm//imports/kotlin/kotlinx/coroutines:core",
+    ],
+)

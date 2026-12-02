@@ -1,0 +1,95 @@
+// Copyright 2026 The Cross-Media Measurement Authors
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     https://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+package org.wfanet.measurement.edpaggregator.impressionscrub
+
+import com.google.common.truth.Truth.assertThat
+import java.time.LocalDate
+import java.util.Properties
+import kotlinx.coroutines.flow.asFlow
+import kotlinx.coroutines.flow.toList
+import kotlinx.coroutines.runBlocking
+import org.junit.Assert.assertThrows
+import org.junit.Test
+
+class ImpressionScrubBatchPlannerTest {
+  @Test
+  fun `keeps versions together and groups interleaved file families by event day`() =
+    runBlocking<Unit> {
+      val a = family("a", FIRST_DATE)
+      val b = family("b", SECOND_DATE)
+      val c = family("c", FIRST_DATE)
+      val d = family("d", SECOND_DATE)
+      val retired = family("retired", null)
+      val planner = ImpressionScrubBatchPlanner(ImpressionScrubBatchLimits(maxFilesPerBatch = 2))
+
+      val batches = planner.plan(listOf(a, b, c, d, retired).asFlow()).toList()
+
+      assertThat(batches)
+        .containsExactly(
+          ImpressionScrubBatch(0, FIRST_DATE, listOf(a, c)),
+          ImpressionScrubBatch(1, SECOND_DATE, listOf(b, d)),
+          ImpressionScrubBatch(2, null, listOf(retired)),
+        )
+        .inOrder()
+    }
+
+  @Test
+  fun `counts archived sizes and isolates a family over the byte budget`() =
+    runBlocking<Unit> {
+      val a = family("a", FIRST_DATE, 4)
+      val b = family("b", FIRST_DATE, 3)
+      val oversized = family("large", FIRST_DATE, 15)
+      val c = family("c", FIRST_DATE, 3)
+      val planner = ImpressionScrubBatchPlanner(ImpressionScrubBatchLimits(maxBytesPerBatch = 10))
+
+      val batches = planner.plan(listOf(a, b, oversized, c).asFlow()).toList()
+
+      assertThat(batches.map { it.families })
+        .containsExactly(listOf(a), listOf(b), listOf(oversized), listOf(c))
+        .inOrder()
+    }
+
+  @Test
+  fun `uses the configured budgets and rejects invalid settings`() {
+    val properties =
+      Properties().apply {
+        setProperty("max-files-per-batch", "1000")
+        setProperty("max-bytes-per-batch", "85899345920")
+      }
+
+    assertThat(ImpressionScrubBatchLimits.fromProperties(properties))
+      .isEqualTo(ImpressionScrubBatchLimits(1000, 80L * 1024 * 1024 * 1024))
+    assertThat(ImpressionScrubBatchLimits.fromProperties(Properties()))
+      .isEqualTo(ImpressionScrubBatchLimits(500, 64L * 1024 * 1024 * 1024))
+
+    properties.setProperty("max-files-per-batch", "0")
+    assertThrows(IllegalArgumentException::class.java) {
+      ImpressionScrubBatchLimits.fromProperties(properties)
+    }
+  }
+
+  private companion object {
+    private val FIRST_DATE = LocalDate.of(2026, 1, 1)
+    private val SECOND_DATE = FIRST_DATE.plusDays(1)
+
+    fun family(key: String, date: LocalDate?, bytes: Long = 2): ImpressionScrubFileFamily =
+      ImpressionScrubFileFamily(
+        "gs://impressions/raw/$key.parquet",
+        date,
+        if (date == null) null else ImpressionScrubFileFamily.Generation(5, bytes),
+        listOf(ImpressionScrubFileFamily.Generation(2, bytes)),
+      )
+  }
+}
