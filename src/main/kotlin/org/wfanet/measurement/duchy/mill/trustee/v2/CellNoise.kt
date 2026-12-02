@@ -115,40 +115,6 @@ class CellNoise(private val params: CellPrivacyParams, private val measurementNa
    */
   data class Impressions(val value: Long, val variance: Double, val clip: Int?)
 
-  /**
-   * Returns [impressions], a whole-population impression count of [cell]'s query clipped at [clip],
-   * noised at sensitivity [clip], or exactly when cells are not noised.
-   */
-  fun populationImpressions(cell: QueryEvaluator.Cell, impressions: Long, clip: Int?): Long =
-    if (noised) {
-      DeterministicTruncatedLaplaceResultNoiser.fromSeed(
-          seed = seed(POPULATION_DOMAIN, cell, cell.fingerprint, dataProvider = null),
-          maxFrequencyPerUser = checkNotNull(clip),
-        )
-        .noiseImpressions(impressions)
-    } else {
-      impressions
-    }
-
-  /**
-   * Returns [total], the sum of the counts of base vector [vector], noised at the sensitivity of a
-   * saturated count, or exactly when cells are not noised.
-   */
-  fun vectorTotal(vector: Int, total: Long): Long =
-    if (noised) {
-      val digest = MessageDigest.getInstance(SEED_ALGORITHM)
-      digest.updatePart(VECTOR_DOMAIN.toByteArray(Charsets.UTF_8))
-      digest.updatePart(measurementName.toByteArray(Charsets.UTF_8))
-      digest.updateLength(vector)
-      DeterministicTruncatedLaplaceResultNoiser.fromSeed(
-          seed = digest.digest(),
-          maxFrequencyPerUser = QueryEvaluator.MAX_HISTOGRAM_FREQUENCY,
-        )
-        .noiseImpressions(total)
-    } else {
-      total
-    }
-
   private fun noiser(computeSeed: () -> ByteArray): ResultNoiser =
     if (noised) {
       DeterministicTruncatedLaplaceResultNoiser.fromSeed(
@@ -208,8 +174,6 @@ class CellNoise(private val params: CellPrivacyParams, private val measurementNa
     private const val CELL_DOMAIN = "cell"
     private const val SLICE_DOMAIN = "slice"
     private const val IMPRESSION_DOMAIN = "impressions"
-    private const val POPULATION_DOMAIN = "population"
-    private const val VECTOR_DOMAIN = "vector"
     private const val UNSET_LENGTH = -1
     private const val UNIT_SENSITIVITY = 1.0
 
