@@ -48,6 +48,7 @@ import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.common.MeasurementNo
 class MeasurementReader(
   private val view: Measurement.View,
   private val measurementsIndex: Index = Index.NONE,
+  private val firstUpdateTimeBounds: String? = null,
 ) : SpannerReader<MeasurementReader.Result>() {
 
   data class Result(
@@ -66,6 +67,42 @@ class MeasurementReader(
 
   override val baseSql: String =
     if (measurementsIndex == Index.SHARD_STATE_UPDATE_TIME) {
+      // Get one timestamp in index order per shard/state before comparing the timestamps
+      // across shards. Only rows tied at the first timestamp need the full pagination order.
+      val firstUpdatesSql =
+        if (firstUpdateTimeBounds == null) {
+          ""
+        } else {
+          """
+          FirstUpdates AS (
+            SELECT (
+              SELECT Measurements.UpdateTime
+              FROM Measurements${measurementsIndex.sql}
+              WHERE
+                Measurements.MeasurementIndexShardId = ShardStates.shard
+                AND Measurements.State = ShardStates.state
+                AND $firstUpdateTimeBounds
+              ORDER BY Measurements.UpdateTime
+              LIMIT 1
+            ) AS UpdateTime
+            FROM ShardStates
+          ),
+          FirstUpdate AS (
+            SELECT MIN(UpdateTime) AS UpdateTime FROM FirstUpdates
+          ),
+          ShardStatesAtFirstUpdate AS (
+            SELECT shard, state, FirstUpdate.UpdateTime
+            FROM FirstUpdate CROSS JOIN ShardStates
+            WHERE FirstUpdate.UpdateTime IS NOT NULL
+          ),
+          """
+            .trimIndent()
+        }
+      val pageBounds =
+        if (firstUpdateTimeBounds == null) "ShardStates" else "ShardStatesAtFirstUpdate"
+      val seekCondition =
+        if (firstUpdateTimeBounds == null) ""
+        else "AND Measurements.UpdateTime = PageBounds.UpdateTime"
       // Enumerate the shards from the generated MeasurementIndexShardId column so Spanner can
       // seek to the requested time range separately for each shard and state.
       """
@@ -74,15 +111,18 @@ class MeasurementReader(
         SELECT shard, state
         FROM UNNEST(GENERATE_ARRAY(0, 63)) AS shard
         CROSS JOIN UNNEST(@states) AS state
-      ), FilteredMeasurements AS (
+      ),
+      $firstUpdatesSql
+      FilteredMeasurements AS (
         SELECT
           Measurements.MeasurementConsumerId,
           Measurements.MeasurementId,
           ExternalMeasurementConsumerId
-        FROM ShardStates
+        FROM $pageBounds AS PageBounds
         JOIN@{JOIN_METHOD=APPLY_JOIN, FORCE_JOIN_ORDER=TRUE} Measurements${measurementsIndex.sql}
-          ON Measurements.MeasurementIndexShardId = ShardStates.shard
-            AND Measurements.State = ShardStates.state
+          ON Measurements.MeasurementIndexShardId = PageBounds.shard
+            AND Measurements.State = PageBounds.state
+            $seekCondition
         JOIN MeasurementConsumers USING (MeasurementConsumerId)
       """
         .trimIndent()

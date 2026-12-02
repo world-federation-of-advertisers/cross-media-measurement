@@ -14,7 +14,7 @@
 -- See the License for the specific language governing permissions and
 -- limitations under the License.
 
--- changeset stevenwarejones:1 dbms:cloudspanner
+-- changeset stevenwarejones:38 dbms:cloudspanner
 -- comment: Cover bounded cross-consumer terminal Measurement reads, including direct Measurements.
 CREATE INDEX MeasurementsByShardStateUpdateTime
 ON Measurements (MeasurementIndexShardId, State, UpdateTime)
