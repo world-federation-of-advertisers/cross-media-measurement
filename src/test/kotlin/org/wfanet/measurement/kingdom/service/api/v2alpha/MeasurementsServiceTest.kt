@@ -3125,8 +3125,10 @@ class MeasurementsServiceTest {
   }
 
   @Test
-  fun `batchGetMeasurements reduces oversized internal batches and preserves names`() {
+  fun `batchGetMeasurements reduces oversized internal batches and preserves repeated measurement states`() {
     val internalRequests = mutableListOf<InternalBatchGetMeasurementsRequest>()
+    var repeatedMeasurement =
+      INTERNAL_MEASUREMENT.copy { externalMeasurementId = EXTERNAL_MEASUREMENT_ID_2 }
     internalMeasurementsMock.stub {
       onBlocking { batchGetMeasurements(any()) }
         .thenAnswer { invocation ->
@@ -3138,12 +3140,17 @@ class MeasurementsServiceTest {
               )
               .asRuntimeException()
           }
-          internalBatchGetMeasurementsResponse {
+          val response = internalBatchGetMeasurementsResponse {
             measurements +=
               request.externalMeasurementIdsList.map { id ->
-                INTERNAL_MEASUREMENT.copy { externalMeasurementId = id }
+                if (id == EXTERNAL_MEASUREMENT_ID_2) repeatedMeasurement
+                else INTERNAL_MEASUREMENT.copy { externalMeasurementId = id }
               }
           }
+          // Simulate a state transition after the first successful read. A later read of
+          // this ID would return CANCELLED, while the first response keeps the original state.
+          repeatedMeasurement = repeatedMeasurement.copy { state = InternalState.CANCELLED }
+          response
         }
     }
     val names = listOf(MEASUREMENT_NAME_2, MEASUREMENT_NAME, MEASUREMENT_NAME_2)
@@ -3161,14 +3168,15 @@ class MeasurementsServiceTest {
       }
 
     assertThat(result.measurementsList.map { it.name }).containsExactlyElementsIn(names).inOrder()
+    assertThat(result.measurementsList.first()).isEqualTo(result.measurementsList.last())
+    assertThat(result.measurementsList.first().state).isEqualTo(MEASUREMENT.state)
     assertThat(internalRequests.map { it.externalMeasurementConsumerId })
-      .containsExactlyElementsIn(List(4) { EXTERNAL_MEASUREMENT_CONSUMER_ID })
+      .containsExactlyElementsIn(List(3) { EXTERNAL_MEASUREMENT_CONSUMER_ID })
     assertThat(internalRequests.map { it.externalMeasurementIdsList })
       .containsExactly(
-        listOf(EXTERNAL_MEASUREMENT_ID_2, EXTERNAL_MEASUREMENT_ID, EXTERNAL_MEASUREMENT_ID_2),
+        listOf(EXTERNAL_MEASUREMENT_ID_2, EXTERNAL_MEASUREMENT_ID),
         listOf(EXTERNAL_MEASUREMENT_ID_2),
         listOf(EXTERNAL_MEASUREMENT_ID),
-        listOf(EXTERNAL_MEASUREMENT_ID_2),
       )
       .inOrder()
   }
