@@ -128,11 +128,7 @@ set of failed `DataProviders` for each cell.
 ```
 for each position p, in order:
   s = subpopulation[p]
-  for each vector v:
-    total[v] += count of v at p
   for each query q:
-    g = sum of counts at p over q's summands
-    if g > 0: q.population_histogram[min(g, 127) - 1] += 1
     skip if q's attribute filter fails for s
     skip if q has reach clauses and none holds at p
     f = sum of counts at p over q's summands
@@ -156,9 +152,6 @@ and the subpopulation table, so the vectors never need to be held whole.
 Each cell's histogram has 127 bins, the most a base vector holds for one VID,
 and the query's `max_frequency` bins are folded from it, the last bin taking
 every higher frequency. The same histogram feeds the impression clip below.
-Each query also keeps a histogram over the whole population, before its
-filter and grouping, and the Mill keeps each vector's total; both serve only
-to reconcile impressions.
 
 The result of evaluation is one unnoised cell per query per group, with reach as
 the sum of the histogram. Every group the `PopulationSpec`'s subpopulations
@@ -224,33 +217,58 @@ methodology.
 
 ## Impressions
 
-A cell's impressions are counted, noised and reconciled in three steps.
+Every cell's impressions come from the vectors. The **total cell** of a query
+also reports the `DataProviders`' own impression counts, which nothing else in
+the result changes.
 
-1.  **Clip.** The clip search the EDP Aggregator uses for a `DataProvider`'s
-    own impression count runs over the cell's 127-bin histogram. It charges
-    the attested image's privacy parameters, draws Gaussian noise seeded like
-    the cell's other noise in a separate domain, and returns the impressions
-    counted at a per-VID clip `c` it chooses from the data, with their
-    variance. The clip is chosen from noised figures, so it may be used
-    downstream.
-2.  **Reconcile.** Base vectors saturate each VID at 127 and the clip drops
-    more from heavy VIDs, so a query's cells undercount what its `DataProviders`
-    reported. Each fulfillment may carry the `DataProvider`'s impression count
-    for the vector, exact or noised as the `DataProvider` chose; a
-    `DataProvider` that sends an exact count accepts what the scaling reveals
-    of it. The cell's impressions are scaled by
-    `ratio = T / D(c)`, where `T` is the sum of the counts its query's summands
-    reported and `D(c)` is the query's whole-population impressions clipped at
-    the same `c`, with one truncated-Laplace draw at sensitivity `c`. A summand
-    with no reported count contributes its own vector total, noised at
-    sensitivity 127; a query none of whose summands reported a count is not
-    scaled. The variance is scaled by `ratio²`. The cells of a query that
-    partition the population therefore add up to about `T`.
-3.  **Threshold.** The reconciled impressions are thresholded as below.
+### Cell impressions
 
-Without noise, as in tests, the impressions are the exact sum of the summed
-counts and `D` is the exact population total, so the ratio is 1 whenever the
-reported counts are exact and no VID saturates.
+The clip search the EDP Aggregator uses for a `DataProvider`'s own impression
+count runs over the cell's 127-bin histogram. It charges the attested image's
+privacy parameters, draws Gaussian noise seeded like the cell's other noise in a
+separate domain, and returns the impressions counted at a per-VID clip `c` it
+chooses from the data, with their variance. The clip is chosen from noised
+figures, so it may be used downstream. No cell is scaled or otherwise adjusted:
+the impressions of a breakdown may add up to less than the `DataProviders`'
+counts, because base vectors saturate each VID at 127 and the clip drops more
+from heavy VIDs.
+
+Without noise, as in tests, a cell's impressions are the exact sum of its summed
+counts.
+
+### Total cell
+
+A query with no `grouping_paths` and no `vid_filter` has a single cell, which
+covers every VID its summands reached: its **total cell**. Each fulfillment may
+carry the `DataProvider`'s impression count for its vector, exact or noised as
+the `DataProvider` chose; a `DataProvider` that sends an exact count accepts its
+release. Impressions add across vectors, so when every summand vector of a total
+cell carries a count, and all of the counts share one noise mechanism, the cell
+reports:
+
+*   impressions: the sum of the counts;
+*   `impression_variance`: the sum of their reported variances, zero for exact
+    counts;
+*   the query's `impression_noise_mechanism`: the counts' shared mechanism.
+
+Otherwise, when a summand carries no count or the mechanisms differ, the cell
+keeps its own impressions from the vectors. Reach and the frequency histogram
+always come from the vectors.
+
+The cell is released or suppressed on its own noised figures (see below)
+*before* the counts replace its impressions, so a `DataProvider`'s count, which
+may be exact, never decides whether the cell is shown.
+
+### Totals in reports
+
+A BasicReport carries a total for every result group, window and reporting unit
+or component, even when its `ResultGroupSpec` groups or filters by demographics:
+the report compiler adds a total query, with the same summands and no grouping
+or demographic filter, wherever one does not already exist. Filters that are not
+demographic, such as the impression qualification filter, are applied by the
+`DataProvider` when it builds the vector, so a vector's count already reflects
+them. How the total appears in the BasicReport follows the Reporting result
+format.
 
 ## Result thresholding
 
@@ -264,9 +282,10 @@ TrusTEE v1 and the EDP Aggregator threshold a result:
     `min_impressions`, is zeroed and its count is added to the next lower bin,
     which is then tested in turn.
 
-This is the second of two levels. The slice test in the previous section is the
-first: it decides which `DataProviders` contribute to the cell, as each
-`DataProvider` decides whether it contributes to a TrusTEE v1 measurement.
+This is the second of two levels. The slice test, under Suppression and the
+corrective pass, is the first: it decides which `DataProviders` contribute to
+the cell, as each `DataProvider` decides whether it contributes to a TrusTEE v1
+measurement.
 
 ## Result
 
