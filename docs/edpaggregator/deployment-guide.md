@@ -218,20 +218,11 @@ The watched-path types per EDP:
    supplies the exact source identity and recovery authorization. The source is application-owned
    so approved historical recovery can reuse its original generation.
 
-Use **Update CMMS** with the default online VID dispatch cutover. It verifies compatible
-code and queue delivery, then uses a versioned configuration to queue only the isolated
-test provider. Fresh storage-object finalizations must produce their deterministic
-DataWatcher WorkItems and successful ordinary/recovery outcomes before live routes switch.
-The recovery fixture uses the controller-recorded operator-recovery generation; queue-write
-evidence from the DataWatcher function is required for both storage events.
-EDPs can continue publishing raw done markers. For a shorter maintenance cutover, pause
-new raw done markers and select maintenance mode; one fail-closed preflight and one
-final-stack apply precede readiness and the same storage-event smoke.
-Follow [the VID dispatch migration guide](../operations/migrating-vid-labeling-dispatch.md)
-for committed environment configuration, fresh one-run source/approval inputs, fallback
-sequencing, generation-checked CLI retries and rollback. Legacy revisions drain at zero
-traffic using their captured maximum request lifetimes and source-subscription checks;
-the compatible HTTP adapter remains available.
+Deploy the release that introduces queued routes with one **Update CMMS** run, during a window
+with no raw `done` notifications in flight and no active healing operation. Terraform creates the
+dispatch queue and its IAM grants before it uploads the DataWatcher configuration. Follow
+[the VID dispatch migration guide](../operations/migrating-vid-labeling-dispatch.md) for the
+deployment order, generation-checked CLI retries and rollback.
 
 Requisition blobs are not watched in the recommended configuration. RequisitionFetcher creates
 their WorkItems directly after the blob and all associated metadata rows are durable.
