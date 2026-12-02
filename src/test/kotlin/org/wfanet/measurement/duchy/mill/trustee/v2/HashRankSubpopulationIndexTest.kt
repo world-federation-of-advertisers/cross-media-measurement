@@ -18,6 +18,7 @@ package org.wfanet.measurement.duchy.mill.trustee.v2
 
 import com.google.common.truth.Truth.assertThat
 import com.google.protobuf.Any as ProtoAny
+import com.google.protobuf.ByteString
 import kotlin.test.assertFailsWith
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -54,6 +55,27 @@ class HashRankSubpopulationIndexTest {
   @Test
   fun `subpopulationOf matches DataProvider frequency vectors over an inexact interval`() {
     assertMatchesDataProviderVectors(samplingStart = 0.1f, samplingWidth = 0.33f)
+  }
+
+  @Test
+  fun `subpopulationOf matches the DataProvider VID index map under hash collisions`() {
+    val order = HashRankOrder.build(POPULATION_SPEC.toInternal(), COLLIDING_HASH)
+    val index =
+      HashRankSubpopulationIndex.build(
+        order,
+        attributesOf(POPULATION_SPEC),
+        samplingStart = 0.0f,
+        samplingWidth = 1.0f,
+      )
+    val vidIndexMap = InMemoryVidIndexMap.buildInternal(POPULATION_SPEC, COLLIDING_HASH)
+
+    for ((subpopulation, spec) in POPULATION_SPEC.subpopulationsList.withIndex()) {
+      for (range in spec.vidRangesList) {
+        for (vid in range.startVid..range.endVidInclusive) {
+          assertThat(index.subpopulationOf(vidIndexMap[vid])).isEqualTo(subpopulation)
+        }
+      }
+    }
   }
 
   @Test
@@ -121,6 +143,9 @@ class HashRankSubpopulationIndexTest {
   }
 
   companion object {
+    /** Hashes every VID to one of three values, so that most VIDs collide. */
+    private val COLLIDING_HASH: (Long, ByteString) -> Long = { vid, _ -> vid % 3 }
+
     /**
      * Two subpopulations, the first split across two VID ranges around the second, listed out of
      * VID order.
