@@ -93,18 +93,13 @@ retention and soft delete for the impression object prefixes according to the
 market's erasure obligations. A version held by these policies may remain
 recoverable even after Cloud Storage accepts a delete.
 
-First submit **reference buckets**, when available, to remove the upstream
-identifiers from raw Parquet. The request applies to the exact top-level
-Parquet column specified and leaves labeled records unchanged. After that
-request succeeds, optionally submit a separate **VID** request with the VIDs
-you already have for one model line. The worker does not derive VIDs from
-reference buckets. VID rank files are outside the scope of both operations.
+Submit the **reference buckets** to delete from raw Parquet. The request applies
+to the specified top-level column and preserves impression rows and their event IDs.
 Coordinate replays, corrections, and backfills with the operator responsible
 for the upstream data; scrub requests do not filter future uploads.
 
-Create a one-column UTF-8 CSV file with a header of `reference_bucket` or
-`vid`, as appropriate, and one identifier per row. VIDs must be positive
-integers. Use `--input-format plaintext` for an unencrypted file; the CLI
+Create a one-column UTF-8 CSV file with a header of `reference_bucket` and one bucket per row.
+Use `--input-format plaintext` for an unencrypted file; the CLI
 uploads it unchanged. Use `--input-format edp-kms` for a file encrypted
 directly with the DataProvider's Cloud KMS key and no additional authenticated
 data. The CLI uploads that ciphertext unchanged; only the worker decrypts it.
@@ -128,11 +123,6 @@ ImpressionScrub \
   --input-format=plaintext \
   --input-file=REFERENCE_BUCKETS_CSV
 ```
-
-For a VID request, use a new request UUID and replace
-`--reference-bucket-column` with
-`--model-line=modelProviders/MP/modelSuites/MS/modelLines/ML`. Pass the VID
-file with the matching `--input-format`.
 
 The command prints the submitted WorkItem name and state. Submission does not
 mean the scrub or purge is complete. Track the WorkItem until it succeeds.
