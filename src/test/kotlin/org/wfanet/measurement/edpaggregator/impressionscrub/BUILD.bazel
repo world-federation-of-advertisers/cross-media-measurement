@@ -195,6 +195,22 @@ kt_jvm_test(
 )
 
 kt_jvm_test(
+    name = "ImpressionScrubFixtureRawSeedsTest",
+    srcs = [
+        "ImpressionScrubCloudFixtureBinding.kt",
+        "ImpressionScrubFixtureRawSeeds.kt",
+        "ImpressionScrubFixtureRawSeedsTest.kt",
+    ],
+    test_class = "org.wfanet.measurement.edpaggregator.impressionscrub.ImpressionScrubFixtureRawSeedsTest",
+    deps = [
+        "@wfa_common_jvm//imports/java/com/google/api/gax",
+        "@wfa_common_jvm//imports/java/com/google/cloud/storage",
+        "@wfa_common_jvm//imports/java/org/junit",
+        "@wfa_common_jvm//imports/kotlin/org/mockito/kotlin",
+    ],
+)
+
+kt_jvm_test(
     name = "ImpressionScrubCloudTest",
     size = "large",
     timeout = "eternal",
@@ -202,6 +218,7 @@ kt_jvm_test(
         "ImpressionScrubCloudFixtureBinding.kt",
         "ImpressionScrubCloudTest.kt",
         "ImpressionScrubDevFixture.kt",
+        "ImpressionScrubFixtureRawSeeds.kt",
     ],
     # The cloud credentials and fixture settings belong to the machine launching the test.
     tags = [
