@@ -109,4 +109,4 @@ fun <I, R : Message, S : AbstractCoroutineStub<S>> S.batchResourcesWithAdaptiveB
   }
 }
 
-private val logger = Logger.getLogger("org.wfanet.measurement.common.api.grpc.BatchResources")
+private val logger = Logger.getLogger("BatchResources")
