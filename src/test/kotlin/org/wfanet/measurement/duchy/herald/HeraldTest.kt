@@ -21,8 +21,6 @@ import com.google.crypto.tink.KeyTemplates
 import com.google.crypto.tink.KeysetHandle
 import com.google.crypto.tink.aead.AeadConfig
 import com.google.protobuf.ByteString
-import com.google.protobuf.DescriptorProtos.FileDescriptorProto
-import com.google.protobuf.DescriptorProtos.FileDescriptorSet
 import com.google.protobuf.Empty
 import com.google.protobuf.kotlin.toByteStringUtf8
 import io.grpc.Status
@@ -157,7 +155,6 @@ import org.wfanet.measurement.system.v1alpha.ComputationKt.MpcProtocolConfigKt.h
 import org.wfanet.measurement.system.v1alpha.ComputationKt.MpcProtocolConfigKt.liquidLegionsV2
 import org.wfanet.measurement.system.v1alpha.ComputationKt.MpcProtocolConfigKt.trusTee
 import org.wfanet.measurement.system.v1alpha.ComputationKt.MpcProtocolConfigKt.trusTeeV2
-import org.wfanet.measurement.system.v1alpha.ComputationKt.MultimeasurementKt.eventDescriptor
 import org.wfanet.measurement.system.v1alpha.ComputationKt.mpcProtocolConfig
 import org.wfanet.measurement.system.v1alpha.ComputationKt.multimeasurement
 import org.wfanet.measurement.system.v1alpha.ComputationLogEntriesGrpcKt.ComputationLogEntriesCoroutineImplBase
@@ -451,11 +448,6 @@ private val MULTI_REQUISITION_2 = TestRequisition("2") { SERIALIZED_MULTI_MEASUR
 
 private val TRUS_TEE_V2_MPC_PROTOCOL_CONFIG = mpcProtocolConfig { trusTeeV2 = trusTeeV2 {} }
 
-private val EVENT_DESCRIPTOR_SET: FileDescriptorSet =
-  FileDescriptorSet.newBuilder()
-    .addFile(FileDescriptorProto.newBuilder().setName("event.proto").setPackage("test"))
-    .build()
-
 private val SYSTEM_MULTIMEASUREMENT = multimeasurement {
   queries += query {
     id = "union"
@@ -485,10 +477,6 @@ private val SYSTEM_MULTIMEASUREMENT = multimeasurement {
             endVidInclusive = 100
           }
       }
-  }
-  eventDescriptor = eventDescriptor {
-    descriptorSet = EVENT_DESCRIPTOR_SET
-    eventMessageType = "test.Event"
   }
 }
 
@@ -2814,11 +2802,6 @@ class HeraldTest {
                   }
               }
           }
-          eventDescriptor =
-            TrusTeeV2Kt.eventDescriptor {
-              descriptorSet = EVENT_DESCRIPTOR_SET
-              eventMessageType = "test.Event"
-            }
           vidSamplingInterval =
             TrusTeeV2Kt.vidSamplingInterval {
               start = 0.1f

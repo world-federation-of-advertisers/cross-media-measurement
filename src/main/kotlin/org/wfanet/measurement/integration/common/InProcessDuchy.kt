@@ -19,6 +19,7 @@ import com.google.crypto.tink.KeyTemplates
 import com.google.crypto.tink.KeysetHandle
 import com.google.crypto.tink.KmsClient
 import com.google.protobuf.ByteString
+import com.google.protobuf.Descriptors
 import io.grpc.Channel
 import io.grpc.inprocess.InProcessChannelBuilder
 import io.grpc.testing.GrpcCleanupRule
@@ -85,7 +86,6 @@ import org.wfanet.measurement.internal.duchy.ComputationStatsGrpcKt.ComputationS
 import org.wfanet.measurement.internal.duchy.ComputationsGrpcKt.ComputationsCoroutineStub
 import org.wfanet.measurement.internal.duchy.ContinuationTokensGrpcKt.ContinuationTokensCoroutineStub
 import org.wfanet.measurement.internal.duchy.NoiseMechanism
-import org.wfanet.measurement.internal.duchy.protocol.TrusTeeV2
 import org.wfanet.measurement.storage.StorageClient
 import org.wfanet.measurement.storage.testing.InMemoryStorageClient
 import org.wfanet.measurement.system.v1alpha.ComputationControlGrpcKt.ComputationControlCoroutineStub as SystemComputationControlCoroutineStub
@@ -101,8 +101,8 @@ import org.wfanet.measurement.system.v1alpha.RequisitionsGrpcKt.RequisitionsCoro
  * @param kingdomSystemApiChannel a gRPC channel to the Kingdom
  * @param duchyDependenciesRule provides the data services and storage client
  * @param verboseGrpcLogging whether to do verboseGrpcLogging
- * @param trusTeeV2FallbackEventDescriptor the event descriptor the TrusTEE v2 Mill resolves
- *   population attributes against when a computation carries none
+ * @param trusTeeV2EventMessageDescriptor the event message type the TrusTEE v2 Mill resolves
+ *   population attributes against, or `null` to run no TrusTEE v2 Mill
  */
 class InProcessDuchy(
   val externalDuchyId: String,
@@ -114,7 +114,7 @@ class InProcessDuchy(
   private val trusTeeKmsClient: KmsClient,
   val verboseGrpcLogging: Boolean = true,
   daemonContext: CoroutineContext = Dispatchers.Default,
-  private val trusTeeV2FallbackEventDescriptor: TrusTeeV2.EventDescriptor? = null,
+  private val trusTeeV2EventMessageDescriptor: Descriptors.Descriptor? = null,
   private val trusTeeV2PrivacyParams: CellPrivacyParams = EXACT_TRUS_TEE_V2_PRIVACY_PARAMS,
 ) : TestRule {
   data class DuchyDependencies(
@@ -377,30 +377,32 @@ class InProcessDuchy(
             trusTeeProcessorFactory = TrusTeeProcessorImpl,
             requisitionDecryptor = trusTeeRequisitionDecryptor,
           )
-        val trusTeeV2Mill =
-          TrusTeeV2Mill(
-            millId = "$externalDuchyId trusTeeV2Mill",
-            duchyId = externalDuchyId,
-            signingKey = signingKey,
-            consentSignalCert =
-              Certificate(duchyCertMap.getValue(externalDuchyId), consentSignal509Cert),
-            dataClients = computationDataClients,
-            systemComputationParticipantsClient = systemComputationParticipantsClient,
-            systemComputationsClient = systemComputationsClient,
-            systemComputationLogEntriesClient = systemComputationLogEntriesClient,
-            computationStatsClient = computationStatsClient,
-            workLockDuration = Duration.ofMinutes(5),
-            requisitionDecryptor = trusTeeRequisitionDecryptor,
-            privacyParams = trusTeeV2PrivacyParams,
-            fallbackEventDescriptor = trusTeeV2FallbackEventDescriptor,
-          )
+        val trusTeeV2Mill: TrusTeeV2Mill? =
+          trusTeeV2EventMessageDescriptor?.let { eventMessageDescriptor ->
+            TrusTeeV2Mill(
+              millId = "$externalDuchyId trusTeeV2Mill",
+              duchyId = externalDuchyId,
+              signingKey = signingKey,
+              consentSignalCert =
+                Certificate(duchyCertMap.getValue(externalDuchyId), consentSignal509Cert),
+              dataClients = computationDataClients,
+              systemComputationParticipantsClient = systemComputationParticipantsClient,
+              systemComputationsClient = systemComputationsClient,
+              systemComputationLogEntriesClient = systemComputationLogEntriesClient,
+              computationStatsClient = computationStatsClient,
+              workLockDuration = Duration.ofMinutes(5),
+              requisitionDecryptor = trusTeeRequisitionDecryptor,
+              privacyParams = trusTeeV2PrivacyParams,
+              eventMessageDescriptor = eventMessageDescriptor,
+            )
+          }
         val throttler = MinimumIntervalThrottler(Clock.systemUTC(), Duration.ofSeconds(1))
         throttler.loopOnReady {
           reachFrequencyLiquidLegionsV2Mill.claimAndProcessWork()
           reachOnlyLiquidLegionsV2Mill.claimAndProcessWork()
           honestMajorityShareShuffleMill.claimAndProcessWork()
           trusTeeMill.claimAndProcessWork()
-          trusTeeV2Mill.claimAndProcessWork()
+          trusTeeV2Mill?.claimAndProcessWork()
         }
       }
   }

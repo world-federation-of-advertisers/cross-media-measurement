@@ -17,16 +17,11 @@
 package org.wfanet.measurement.duchy.mill.trustee.v2
 
 import com.google.protobuf.Any as ProtoAny
-import com.google.protobuf.DescriptorProtos
 import com.google.protobuf.Descriptors
 import com.google.protobuf.DynamicMessage
-import com.google.protobuf.ExtensionRegistry
 import com.google.protobuf.TypeRegistry
-import org.wfanet.measurement.api.v2alpha.EventAnnotationsProto
 import org.wfanet.measurement.api.v2alpha.EventTemplates
-import org.wfanet.measurement.common.ProtoReflection
 import org.wfanet.measurement.internal.duchy.PopulationSpec
-import org.wfanet.measurement.internal.duchy.protocol.TrusTeeV2
 
 /**
  * The enum-valued population attributes of each subpopulation of a [PopulationSpec].
@@ -44,37 +39,19 @@ class SubpopulationAttributes private constructor(private val values: List<Map<S
   fun attributeValue(subpopulation: Int, path: String): String? = values[subpopulation][path]
 
   companion object {
-    private val EXTENSION_REGISTRY: ExtensionRegistry =
-      ExtensionRegistry.newInstance()
-        .also { EventAnnotationsProto.registerAllExtensions(it) }
-        .unmodifiable
-
     /**
      * Resolves the attributes of every subpopulation of [populationSpec], each attribute being a
-     * packed event template message of the event message type in [eventDescriptor].
+     * packed event template message of [eventMessageDescriptor].
      *
-     * @throws IllegalArgumentException if [eventDescriptor] does not describe an event message type
-     *   or an attribute is not one of its event templates
+     * @param eventMessageDescriptor the event message type, whose options carry the event
+     *   annotations as extensions rather than unknown fields
+     * @throws IllegalArgumentException if an attribute is not one of the event templates of
+     *   [eventMessageDescriptor]
      */
     fun build(
       populationSpec: PopulationSpec,
-      eventDescriptor: TrusTeeV2.EventDescriptor,
+      eventMessageDescriptor: Descriptors.Descriptor,
     ): SubpopulationAttributes {
-      // Reparse so the event annotations on the descriptors' options read as extensions rather than
-      // unknown fields.
-      val descriptorSet =
-        DescriptorProtos.FileDescriptorSet.parseFrom(
-          eventDescriptor.descriptorSet.toByteString(),
-          EXTENSION_REGISTRY,
-        )
-      val eventMessageDescriptor: Descriptors.Descriptor =
-        requireNotNull(
-          ProtoReflection.buildDescriptors(listOf(descriptorSet)).find {
-            it.fullName == eventDescriptor.eventMessageType
-          }
-        ) {
-          "Event message type ${eventDescriptor.eventMessageType} not found in descriptor_set"
-        }
       val typeRegistry: TypeRegistry = TypeRegistry.newBuilder().add(eventMessageDescriptor).build()
       val populationFieldsByTemplate: Map<String, List<Descriptors.FieldDescriptor>> =
         EventTemplates.getPopulationFieldsByTemplateType(eventMessageDescriptor).mapKeys {
@@ -88,7 +65,7 @@ class SubpopulationAttributes private constructor(private val values: List<Map<S
               val attribute: ProtoAny = ProtoAny.parseFrom(serializedAttribute)
               val templateType: Descriptors.Descriptor =
                 requireNotNull(typeRegistry.getDescriptorForTypeUrl(attribute.typeUrl)) {
-                  "Attribute type ${attribute.typeUrl} not found in descriptor_set"
+                  "Attribute type ${attribute.typeUrl} is not an event template type"
                 }
               val populationFields: List<Descriptors.FieldDescriptor> =
                 requireNotNull(populationFieldsByTemplate[templateType.fullName]) {

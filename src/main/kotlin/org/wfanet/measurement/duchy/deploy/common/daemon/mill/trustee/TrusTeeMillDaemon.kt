@@ -15,7 +15,6 @@
 package org.wfanet.measurement.duchy.deploy.common.daemon.mill.trustee
 
 import com.google.protobuf.ByteString
-import com.google.protobuf.DescriptorProtos
 import io.grpc.Channel
 import java.util.logging.Logger
 import kotlinx.coroutines.CoroutineName
@@ -44,8 +43,6 @@ import org.wfanet.measurement.duchy.mill.trustee.v2.TrusTeeV2Mill
 import org.wfanet.measurement.duchy.mill.trustee.v2.TrusTeeV2PrivacyParams
 import org.wfanet.measurement.internal.duchy.ComputationStatsGrpcKt.ComputationStatsCoroutineStub
 import org.wfanet.measurement.internal.duchy.ComputationsGrpcKt.ComputationsCoroutineStub
-import org.wfanet.measurement.internal.duchy.protocol.TrusTeeV2
-import org.wfanet.measurement.internal.duchy.protocol.TrusTeeV2Kt
 import org.wfanet.measurement.storage.StorageClient
 import org.wfanet.measurement.system.v1alpha.ComputationLogEntriesGrpcKt.ComputationLogEntriesCoroutineStub as SystemComputationLogEntriesCoroutineStub
 import org.wfanet.measurement.system.v1alpha.ComputationParticipantsGrpcKt.ComputationParticipantsCoroutineStub as SystemComputationParticipantsCoroutineStub
@@ -168,7 +165,12 @@ abstract class TrusTeeMillDaemon : Runnable {
           workLockDuration = flags.workLockDuration,
           requisitionDecryptor = requisitionDecryptor,
           privacyParams = TrusTeeV2PrivacyParams.CELL_PRIVACY_PARAMS,
-          fallbackEventDescriptor = trusTeeV2Flags.fallbackEventDescriptor?.toEventDescriptor(),
+          eventMessageDescriptor =
+            requireNotNull(trusTeeV2Flags.eventDescriptor) {
+                "--trus-tee-v2-enabled requires --trus-tee-v2-event-descriptor-set and " +
+                  "--trus-tee-v2-event-message-type"
+              }
+              .loadEventMessageDescriptor(),
           hashRankOrderCacheSize = trusTeeV2Flags.hashRankOrderCacheSize,
         )
       }
@@ -186,17 +188,5 @@ abstract class TrusTeeMillDaemon : Runnable {
 
   companion object {
     private val logger: Logger = Logger.getLogger(TrusTeeMillDaemon::class.java.name)
-
-    private fun TrusTeeV2MillFlags.EventDescriptorFlags.toEventDescriptor():
-      TrusTeeV2.EventDescriptor {
-      val source = this
-      return TrusTeeV2Kt.eventDescriptor {
-        descriptorSet =
-          source.descriptorSetFile.inputStream().use {
-            DescriptorProtos.FileDescriptorSet.parseFrom(it)
-          }
-        eventMessageType = source.eventMessageType
-      }
-    }
   }
 }

@@ -30,11 +30,9 @@ import org.wfanet.measurement.api.v2alpha.event_templates.testing.TestEvent
 import org.wfanet.measurement.api.v2alpha.event_templates.testing.person
 import org.wfanet.measurement.api.v2alpha.measurementSpec
 import org.wfanet.measurement.api.v2alpha.populationSpec
-import org.wfanet.measurement.common.ProtoReflection
 import org.wfanet.measurement.eventdataprovider.requisition.v2alpha.common.FrequencyVectorBuilder
 import org.wfanet.measurement.eventdataprovider.requisition.v2alpha.common.InMemoryVidIndexMap
 import org.wfanet.measurement.internal.duchy.PopulationSpec as InternalPopulationSpec
-import org.wfanet.measurement.internal.duchy.protocol.TrusTeeV2Kt
 
 @RunWith(JUnit4::class)
 class HashRankSubpopulationIndexTest {
@@ -151,13 +149,7 @@ class HashRankSubpopulationIndexTest {
       InternalPopulationSpec.parseFrom(toByteString())
 
     private fun attributesOf(populationSpec: PopulationSpec): SubpopulationAttributes =
-      SubpopulationAttributes.build(
-        populationSpec.toInternal(),
-        TrusTeeV2Kt.eventDescriptor {
-          descriptorSet = ProtoReflection.buildFileDescriptorSet(TestEvent.getDescriptor())
-          eventMessageType = TestEvent.getDescriptor().fullName
-        },
-      )
+      SubpopulationAttributes.build(populationSpec.toInternal(), TestEvent.getDescriptor())
 
     private fun buildIndex(samplingStart: Float, samplingWidth: Float): HashRankSubpopulationIndex =
       HashRankSubpopulationIndex.build(

@@ -26,13 +26,9 @@ import org.junit.runners.JUnit4
 import org.wfanet.measurement.api.v2alpha.event_templates.testing.Person
 import org.wfanet.measurement.api.v2alpha.event_templates.testing.TestEvent
 import org.wfanet.measurement.api.v2alpha.event_templates.testing.person
-import org.wfanet.measurement.common.ProtoReflection
 import org.wfanet.measurement.internal.duchy.PopulationSpec
 import org.wfanet.measurement.internal.duchy.PopulationSpecKt
 import org.wfanet.measurement.internal.duchy.populationSpec
-import org.wfanet.measurement.internal.duchy.protocol.TrusTeeV2
-import org.wfanet.measurement.internal.duchy.protocol.TrusTeeV2Kt
-import org.wfanet.measurement.internal.duchy.protocol.copy
 
 @RunWith(JUnit4::class)
 class SubpopulationAttributesTest {
@@ -79,15 +75,6 @@ class SubpopulationAttributesTest {
   }
 
   @Test
-  fun `build throws when the event message type is not in the descriptor set`() {
-    val eventDescriptor = EVENT_DESCRIPTOR.copy { eventMessageType = "wfa.NotAnEvent" }
-
-    assertFailsWith<IllegalArgumentException> {
-      SubpopulationAttributes.build(populationSpecOf(person {}), eventDescriptor)
-    }
-  }
-
-  @Test
   fun `build throws when an attribute is not an event template`() {
     assertFailsWith<IllegalArgumentException> {
       SubpopulationAttributes.build(
@@ -98,18 +85,7 @@ class SubpopulationAttributesTest {
   }
 
   companion object {
-    /**
-     * The [TestEvent] descriptor, after a serialization round trip that drops the event annotation
-     * extensions to unknown fields, as when it is read back from storage.
-     */
-    private val EVENT_DESCRIPTOR: TrusTeeV2.EventDescriptor =
-      TrusTeeV2.EventDescriptor.parseFrom(
-        TrusTeeV2Kt.eventDescriptor {
-            descriptorSet = ProtoReflection.buildFileDescriptorSet(TestEvent.getDescriptor())
-            eventMessageType = TestEvent.getDescriptor().fullName
-          }
-          .toByteString()
-      )
+    private val EVENT_DESCRIPTOR = TestEvent.getDescriptor()
 
     /** Returns a [PopulationSpec] with one subpopulation per attribute in [attributes]. */
     private fun populationSpecOf(vararg attributes: Message): PopulationSpec = populationSpec {
