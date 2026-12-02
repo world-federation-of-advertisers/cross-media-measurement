@@ -49,9 +49,9 @@ object TrusTeeV2ImpressionCount {
    * `StripedByteFrequencyVector` accumulates before a cell saturates
    * at 127. [TrusTeeV2Config.ImpressionCountMode.NOISED] sums the saturated cells under a clip.
    *
-   * @return the approved total, or null if counts are disabled, thresholds are missing, or the
-   *   whole vector fails either threshold. The thresholds use raw reach and the impression count
-   *   before noise at the selected clip, if any.
+   * @return the total, or null if counts are disabled or the whole vector fails a configured
+   *   threshold. Configured thresholds use raw reach and the impression count before noise at the
+   *   selected clip, if any.
    * @throws IllegalArgumentException if [mode] and [maxFrequencyPerUser] are a combination
    *   [validateConfig] rejects
    */
@@ -63,9 +63,7 @@ object TrusTeeV2ImpressionCount {
     resultMinimumThresholds: ResultMinimumThresholds?,
   ): FulfillRequisitionRequest.Header.TrusTeeV2.FulfillmentDetails? {
     validateConfig(mode, maxFrequencyPerUser)
-    if (
-      mode == TrusTeeV2Config.ImpressionCountMode.UNSPECIFIED || resultMinimumThresholds == null
-    ) {
+    if (mode == TrusTeeV2Config.ImpressionCountMode.UNSPECIFIED) {
       return null
     }
 
@@ -73,8 +71,9 @@ object TrusTeeV2ImpressionCount {
       when {
         mode == TrusTeeV2Config.ImpressionCountMode.UNNOISED -> {
           if (
-            totalUncappedImpressions < resultMinimumThresholds.minImpressions ||
-              frequencyData.count { it > 0 } < resultMinimumThresholds.minUsers
+            resultMinimumThresholds != null &&
+              (totalUncappedImpressions < resultMinimumThresholds.minImpressions ||
+                frequencyData.count { it > 0 } < resultMinimumThresholds.minUsers)
           ) {
             return null
           }
@@ -87,7 +86,7 @@ object TrusTeeV2ImpressionCount {
         }
         maxFrequencyPerUser != null -> {
           val histogram = HistogramComputations.buildHistogram(frequencyData, maxFrequencyPerUser)
-          if (!resultMinimumThresholds.permits(histogram)) {
+          if (resultMinimumThresholds?.permits(histogram) == false) {
             return null
           }
           impression {
@@ -117,10 +116,12 @@ object TrusTeeV2ImpressionCount {
               vidSamplingIntervalWidth = 1.0,
               resultMinimumThresholds = null,
             )
-          // Use the selected clip on the raw frequencies for the threshold decision.
-          val histogram = HistogramComputations.buildHistogram(frequencyData, clipped.clip)
-          if (!resultMinimumThresholds.permits(histogram)) {
-            return null
+          if (resultMinimumThresholds != null) {
+            // Use the selected clip on the raw frequencies for the threshold decision.
+            val histogram = HistogramComputations.buildHistogram(frequencyData, clipped.clip)
+            if (!resultMinimumThresholds.permits(histogram)) {
+              return null
+            }
           }
           impression {
             value = clipped.value

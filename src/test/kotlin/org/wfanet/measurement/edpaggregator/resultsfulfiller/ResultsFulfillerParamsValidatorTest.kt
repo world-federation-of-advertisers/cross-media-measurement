@@ -24,7 +24,6 @@ import org.junit.runner.RunWith
 import org.junit.runners.JUnit4
 import org.wfanet.measurement.edpaggregator.v1alpha.ResultsFulfillerParams
 import org.wfanet.measurement.edpaggregator.v1alpha.ResultsFulfillerParams.NoiseParams.NoiseType
-import org.wfanet.measurement.edpaggregator.v1alpha.ResultsFulfillerParams.TrusTeeV2Config.ImpressionCountMode
 import org.wfanet.measurement.edpaggregator.v1alpha.ResultsFulfillerParamsKt
 import org.wfanet.measurement.edpaggregator.v1alpha.copy
 import org.wfanet.measurement.edpaggregator.v1alpha.resultsFulfillerParams
@@ -284,28 +283,9 @@ class ResultsFulfillerParamsValidatorTest {
   }
 
   @Test
-  fun `TrusTeeV2 impression counts require k-anonymity thresholds`() {
-    for (mode in listOf(ImpressionCountMode.UNNOISED, ImpressionCountMode.NOISED)) {
-      val params =
-        VALID_PARAMS.copy {
-          trusTeeV2Config = ResultsFulfillerParamsKt.trusTeeV2Config { impressionCountMode = mode }
-        }
-
-      val exception =
-        assertFailsWith<IllegalArgumentException> {
-          ResultsFulfillerParamsValidator.validate(params)
-        }
-
-      assertThat(exception).hasMessageThat().contains("k_anonymity_params")
-    }
-  }
-
-  @Test
   fun `a TrusTeeV2 impression count passes validation under the noised mode`() {
     ResultsFulfillerParamsValidator.validate(
       VALID_PARAMS.copy {
-        noiseParams = ResultsFulfillerParamsKt.noiseParams { noiseType = NoiseType.NONE }
-        kAnonymityParams = VALID_K_ANONYMITY_PARAMS
         trusTeeV2Config =
           ResultsFulfillerParamsKt.trusTeeV2Config {
             impressionCountMode = ResultsFulfillerParams.TrusTeeV2Config.ImpressionCountMode.NOISED

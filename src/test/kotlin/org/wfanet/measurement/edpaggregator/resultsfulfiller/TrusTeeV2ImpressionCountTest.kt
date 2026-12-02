@@ -104,9 +104,19 @@ class TrusTeeV2ImpressionCountTest {
   }
 
   @Test
-  fun `an impression count is never built without thresholds`() {
-    assertThat(buildDetails(ImpressionCountMode.UNNOISED, thresholds = null)).isNull()
-    assertThat(buildDetails(ImpressionCountMode.NOISED, thresholds = null)).isNull()
+  fun `an unnoised total is sent without thresholds`() {
+    val details = assertNotNull(buildDetails(ImpressionCountMode.UNNOISED, thresholds = null))
+
+    assertThat(details.hasImpression()).isTrue()
+    assertThat(details.impression.value).isEqualTo(213L)
+  }
+
+  @Test
+  fun `a dynamically clipped total is sent without thresholds`() {
+    val details = assertNotNull(buildDetails(ImpressionCountMode.NOISED, thresholds = null))
+
+    assertThat(details.hasImpression()).isTrue()
+    assertThat(details.impression.hasCustomDirectMethodology()).isTrue()
   }
 
   @Test

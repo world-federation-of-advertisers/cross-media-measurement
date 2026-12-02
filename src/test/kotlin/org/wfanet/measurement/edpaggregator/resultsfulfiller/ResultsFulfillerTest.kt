@@ -4777,17 +4777,16 @@ class ResultsFulfillerTest {
   }
 
   @Test
-  fun `runWork sends a clipped and noised TrusTeeV2 impression count`() = runBlocking {
+  fun `runWork sends noised TrusTeeV2 totals without thresholds`() = runBlocking {
     val fulfillment =
       fulfillTrusTeeV2Requisition(
-        resultMinimumThresholds = ResultMinimumThresholds(minUsers = 130, minImpressions = 134),
+        resultMinimumThresholds = null,
         vidCounts = skewedVidCounts,
         trusTeeV2ImpressionCountMode = ImpressionCountMode.NOISED,
         trusTeeV2MaxFrequencyPerUser = 3,
       )
 
     val details = decryptFulfillmentDetails(fulfillment)
-    // Clipped to 3 + 3 + 128 before a seeded draw, so the clip travels rather than the value.
     assertThat(details.impression.noiseMechanism)
       .isEqualTo(ProtocolConfig.NoiseMechanism.DETERMINISTIC_TRUNCATED_LAPLACE)
     assertThat(details.impression.deterministicCount.customMaximumFrequencyPerUser).isEqualTo(3)
