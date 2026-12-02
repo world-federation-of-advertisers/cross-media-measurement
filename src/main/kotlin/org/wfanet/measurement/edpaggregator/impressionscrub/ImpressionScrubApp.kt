@@ -79,6 +79,12 @@ interface ImpressionScrubCatalog {
     /** Compare-and-set the original generation to a verified replacement. */
     suspend fun publish(original: ScrubObjectVersion, replacement: ScrubObjectVersion)
 
+    /** Applies a batch receipt only if its exact source is still the live generation. */
+    suspend fun publishIfCurrent(
+      original: ScrubObjectVersion,
+      replacement: ScrubObjectVersion,
+    ): Boolean = error("Batched publication is not configured")
+
     suspend fun purgeRetiredRankMaps(): Long = error("Rank-map purge is not configured")
 
     /** Additional model lines with recoverable rank archives, excluding [liveModelLines]. */

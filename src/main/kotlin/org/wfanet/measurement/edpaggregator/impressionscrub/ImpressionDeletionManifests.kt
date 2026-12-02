@@ -22,12 +22,15 @@ import java.time.LocalDate
 import java.util.Properties
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.withContext
 import org.wfanet.measurement.edpaggregator.impressionscrub.GcsImpressionScrubFiles.ObjectPrefix
 import org.wfanet.measurement.edpaggregator.impressionscrub.ImpressionScrubFileFamily.Generation
 import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionDeletionBatchManifest
 import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionDeletionBatchManifest.FileFamily
 import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionDeletionBatchReceipt
+import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionDeletionInventoryChunk
 import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionDeletionPlanManifest
 
 data class ImpressionDeletionBatchConfiguration(
@@ -70,9 +73,14 @@ class ImpressionDeletionManifests(private val storage: Objects) {
     }
   }
 
-  data class SealedPlan(val attempt: Int, val dispatch: ImpressionDeletionCoordinator.Plan) {
+  data class SealedPlan(
+    val attempt: Int,
+    val dispatch: ImpressionDeletionCoordinator.Plan,
+    val inventoryChunkCount: Int,
+  ) {
     init {
-      require(attempt > 0)
+      require(attempt > 0 && inventoryChunkCount >= 0)
+      require((dispatch.batchCount == 0) == (inventoryChunkCount == 0))
     }
   }
 
@@ -87,7 +95,29 @@ class ImpressionDeletionManifests(private val storage: Objects) {
     }
     require(attempt > 0)
     var batchCount = 0
-    ImpressionScrubBatchPlanner(config.limits).plan(inventory).collect { batch ->
+    var chunkCount = 0
+    val chunk = ArrayList<ImpressionScrubFileFamily>(INVENTORY_CHUNK_SIZE)
+    suspend fun writeChunk() {
+      val encoded =
+        ImpressionDeletionInventoryChunk.newBuilder()
+          .setIndex(chunkCount)
+          .addAllFamilies(chunk.map { it.toManifest() })
+          .build()
+          .toByteArray()
+      val previous = storage.create(inventoryChunkKey(attempt, chunkCount), encoded)
+      check(previous.contentEquals(encoded)) {
+        "Inventory changed during the same planning attempt"
+      }
+      chunkCount = Math.incrementExact(chunkCount)
+      chunk.clear()
+    }
+    val captured =
+      inventory.onEach { family ->
+        chunk += family
+        if (chunk.size == INVENTORY_CHUNK_SIZE) writeChunk()
+      }
+
+    ImpressionScrubBatchPlanner(config.limits).plan(captured).collect { batch ->
       check(batch.index == batchCount.toLong())
       val encoded = batch.toManifest().toByteArray()
       val recorded = storage.create(batchKey(attempt, batchCount), encoded)
@@ -96,11 +126,13 @@ class ImpressionDeletionManifests(private val storage: Objects) {
       }
       batchCount = Math.incrementExact(batchCount)
     }
+    if (chunk.isNotEmpty()) writeChunk()
     val plan =
       ImpressionDeletionPlanManifest.newBuilder()
         .setPlannerAttempt(attempt)
         .setBatchCount(batchCount)
         .setMaxConcurrentBatches(config.maxConcurrentBatches)
+        .setInventoryChunkCount(chunkCount)
         .build()
     return storage.create(PLAN, plan.toByteArray()).toPlan()
   }
@@ -116,17 +148,25 @@ class ImpressionDeletionManifests(private val storage: Objects) {
     check(manifest.index == index)
     val date =
       if (manifest.hasEventEpochDay()) LocalDate.ofEpochDay(manifest.eventEpochDay) else null
-    val families =
-      manifest.familiesList.map { family ->
-        ImpressionScrubFileFamily(
-          family.uri,
-          date,
-          if (family.hasLive()) family.live.toGeneration() else null,
-          family.archivedList.map { it.toGeneration() },
-        )
-      }
-    check(families.isNotEmpty()) { "A batch manifest has no files" }
+    val families = manifest.familiesList.map { it.toFileFamily() }
+    check(families.isNotEmpty() && families.all { it.eventDate == date }) {
+      "A batch manifest must contain files from one day"
+    }
     return ImpressionScrubBatch(index.toLong(), date, families)
+  }
+
+  /** Replays the original inventory without building a provider-wide in-memory map. */
+  fun baseline(plan: SealedPlan): Flow<ImpressionScrubFileFamily> = flow {
+    for (index in 0 until plan.inventoryChunkCount) {
+      val chunk =
+        ImpressionDeletionInventoryChunk.parseFrom(
+          checkNotNull(storage.read(inventoryChunkKey(plan.attempt, index))) {
+            "A deletion inventory chunk is missing"
+          }
+        )
+      check(chunk.index == index && chunk.familiesCount in 1..INVENTORY_CHUNK_SIZE)
+      for (family in chunk.familiesList) emit(family.toFileFamily())
+    }
   }
 
   /** Returns null when the batch has not been checked, or an empty list when no rows matched. */
@@ -211,20 +251,31 @@ class ImpressionDeletionManifests(private val storage: Objects) {
     return SealedPlan(
       plan.plannerAttempt,
       ImpressionDeletionCoordinator.Plan(plan.batchCount, plan.maxConcurrentBatches),
+      plan.inventoryChunkCount,
     )
   }
 
   private fun ImpressionScrubBatch.toManifest(): ImpressionDeletionBatchManifest {
     val manifest = ImpressionDeletionBatchManifest.newBuilder().setIndex(Math.toIntExact(index))
     eventDate?.let { manifest.eventEpochDay = it.toEpochDay() }
-    for (family in families) {
-      val file = FileFamily.newBuilder().setUri(family.uri)
-      family.live?.let { file.setLive(it.toManifest()) }
-      file.addAllArchived(family.archived.map { it.toManifest() })
-      manifest.addFamilies(file)
-    }
-    return manifest.build()
+    return manifest.addAllFamilies(families.map { it.toManifest() }).build()
   }
+
+  private fun ImpressionScrubFileFamily.toManifest(): FileFamily {
+    val file = FileFamily.newBuilder().setUri(uri)
+    eventDate?.let { file.eventEpochDay = it.toEpochDay() }
+    live?.let { file.setLive(it.toManifest()) }
+    file.addAllArchived(archived.map { it.toManifest() })
+    return file.build()
+  }
+
+  private fun FileFamily.toFileFamily() =
+    ImpressionScrubFileFamily(
+      uri,
+      if (hasEventEpochDay()) LocalDate.ofEpochDay(eventEpochDay) else null,
+      if (hasLive()) live.toGeneration() else null,
+      archivedList.map { it.toGeneration() },
+    )
 
   private fun Generation.toManifest(): ImpressionDeletionBatchManifest.Generation =
     ImpressionDeletionBatchManifest.Generation.newBuilder()
@@ -238,6 +289,9 @@ class ImpressionDeletionManifests(private val storage: Objects) {
 
   private companion object {
     private const val PLAN = "plan.pb"
+    private const val INVENTORY_CHUNK_SIZE = 500
+
+    private fun inventoryChunkKey(attempt: Int, index: Int) = "attempt-$attempt/inventory/$index.pb"
 
     private fun batchKey(attempt: Int, index: Int) = "attempt-$attempt/batches/$index.pb"
 
