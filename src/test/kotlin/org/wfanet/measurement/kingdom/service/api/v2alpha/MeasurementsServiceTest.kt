@@ -120,6 +120,7 @@ import org.wfanet.measurement.common.testing.verifyProtoArgument
 import org.wfanet.measurement.common.toByteString
 import org.wfanet.measurement.common.toProtoTime
 import org.wfanet.measurement.internal.kingdom.BatchGetDataProvidersRequest
+import org.wfanet.measurement.internal.kingdom.BatchGetMeasurementsRequest as InternalBatchGetMeasurementsRequest
 import org.wfanet.measurement.internal.kingdom.CreateMeasurementRequest as InternalCreateMeasurementRequest
 import org.wfanet.measurement.internal.kingdom.DataProvider as InternalDataProvider
 import org.wfanet.measurement.internal.kingdom.DataProvidersGrpcKt
@@ -3121,6 +3122,158 @@ class MeasurementsServiceTest {
       )
 
     assertThat(result).ignoringRepeatedFieldOrder().isEqualTo(expected)
+  }
+
+  @Test
+  fun `batchGetMeasurements reduces oversized internal batches and preserves names`() {
+    val internalRequests = mutableListOf<InternalBatchGetMeasurementsRequest>()
+    internalMeasurementsMock.stub {
+      onBlocking { batchGetMeasurements(any()) }
+        .thenAnswer { invocation ->
+          val request: InternalBatchGetMeasurementsRequest = invocation.getArgument(0)
+          internalRequests += request
+          if (request.externalMeasurementIdsCount > 1) {
+            throw Status.RESOURCE_EXHAUSTED.withDescription(
+                "gRPC message exceeds maximum size 4194304: 6000000"
+              )
+              .asRuntimeException()
+          }
+          internalBatchGetMeasurementsResponse {
+            measurements +=
+              request.externalMeasurementIdsList.map { id ->
+                INTERNAL_MEASUREMENT.copy { externalMeasurementId = id }
+              }
+          }
+        }
+    }
+    val names = listOf(MEASUREMENT_NAME_2, MEASUREMENT_NAME, MEASUREMENT_NAME_2)
+
+    val result =
+      withMeasurementConsumerPrincipal(MEASUREMENT_CONSUMER_NAME) {
+        runBlocking {
+          service.batchGetMeasurements(
+            batchGetMeasurementsRequest {
+              parent = MEASUREMENT_CONSUMER_NAME
+              this.names += names
+            }
+          )
+        }
+      }
+
+    assertThat(result.measurementsList.map { it.name }).containsExactlyElementsIn(names).inOrder()
+    assertThat(internalRequests.map { it.externalMeasurementConsumerId })
+      .containsExactlyElementsIn(List(4) { EXTERNAL_MEASUREMENT_CONSUMER_ID })
+    assertThat(internalRequests.map { it.externalMeasurementIdsList })
+      .containsExactly(
+        listOf(EXTERNAL_MEASUREMENT_ID_2, EXTERNAL_MEASUREMENT_ID, EXTERNAL_MEASUREMENT_ID_2),
+        listOf(EXTERNAL_MEASUREMENT_ID_2),
+        listOf(EXTERNAL_MEASUREMENT_ID),
+        listOf(EXTERNAL_MEASUREMENT_ID_2),
+      )
+      .inOrder()
+  }
+
+  @Test
+  fun `batchGetMeasurements does not retry or expose internal quota errors`() {
+    val internalDescription = "Internal quota exceeded for backend"
+    internalMeasurementsMock.stub {
+      onBlocking { batchGetMeasurements(any()) }
+        .thenThrow(
+          Status.RESOURCE_EXHAUSTED.withDescription(internalDescription).asRuntimeException()
+        )
+    }
+
+    val exception =
+      assertFailsWith<StatusRuntimeException> {
+        withMeasurementConsumerPrincipal(MEASUREMENT_CONSUMER_NAME) {
+          runBlocking {
+            service.batchGetMeasurements(
+              batchGetMeasurementsRequest {
+                parent = MEASUREMENT_CONSUMER_NAME
+                names += listOf(MEASUREMENT_NAME, MEASUREMENT_NAME_2)
+              }
+            )
+          }
+        }
+      }
+
+    assertThat(exception.status.code).isEqualTo(Status.Code.UNKNOWN)
+    assertThat(exception.status.description.orEmpty()).doesNotContain(internalDescription)
+    runBlocking { verify(internalMeasurementsMock, times(1)).batchGetMeasurements(any()) }
+  }
+
+  @Test
+  fun `batchGetMeasurements fails if one internal measurement exceeds size limit`() {
+    val internalDescription = "gRPC message exceeds maximum size 4194304: 6000000"
+    internalMeasurementsMock.stub {
+      onBlocking { batchGetMeasurements(any()) }
+        .thenThrow(
+          Status.RESOURCE_EXHAUSTED.withDescription(internalDescription).asRuntimeException()
+        )
+    }
+
+    val exception =
+      assertFailsWith<StatusRuntimeException> {
+        withMeasurementConsumerPrincipal(MEASUREMENT_CONSUMER_NAME) {
+          runBlocking {
+            service.batchGetMeasurements(
+              batchGetMeasurementsRequest {
+                parent = MEASUREMENT_CONSUMER_NAME
+                names += MEASUREMENT_NAME
+              }
+            )
+          }
+        }
+      }
+
+    assertThat(exception.status.code).isEqualTo(Status.Code.UNKNOWN)
+    assertThat(exception.status.description.orEmpty()).doesNotContain(internalDescription)
+    runBlocking { verify(internalMeasurementsMock, times(1)).batchGetMeasurements(any()) }
+  }
+
+  @Test
+  fun `batchGetMeasurements fails whole public call if reduced batch is missing a measurement`() {
+    val internalRequests = mutableListOf<InternalBatchGetMeasurementsRequest>()
+    internalMeasurementsMock.stub {
+      onBlocking { batchGetMeasurements(any()) }
+        .thenAnswer { invocation ->
+          val request: InternalBatchGetMeasurementsRequest = invocation.getArgument(0)
+          internalRequests += request
+          if (request.externalMeasurementIdsCount > 1) {
+            throw Status.RESOURCE_EXHAUSTED.withDescription(
+                "gRPC message exceeds maximum size 4194304: 6000000"
+              )
+              .asRuntimeException()
+          }
+          if (EXTERNAL_MEASUREMENT_ID_2 in request.externalMeasurementIdsList) {
+            throw Status.NOT_FOUND.asRuntimeException()
+          }
+          internalBatchGetMeasurementsResponse { measurements += INTERNAL_MEASUREMENT }
+        }
+    }
+
+    val exception =
+      assertFailsWith<StatusRuntimeException> {
+        withMeasurementConsumerPrincipal(MEASUREMENT_CONSUMER_NAME) {
+          runBlocking {
+            service.batchGetMeasurements(
+              batchGetMeasurementsRequest {
+                parent = MEASUREMENT_CONSUMER_NAME
+                names += listOf(MEASUREMENT_NAME, MEASUREMENT_NAME_2, MEASUREMENT_NAME_3)
+              }
+            )
+          }
+        }
+      }
+
+    assertThat(exception.status.code).isEqualTo(Status.Code.NOT_FOUND)
+    assertThat(internalRequests.map { it.externalMeasurementIdsList })
+      .containsExactly(
+        listOf(EXTERNAL_MEASUREMENT_ID, EXTERNAL_MEASUREMENT_ID_2, EXTERNAL_MEASUREMENT_ID_3),
+        listOf(EXTERNAL_MEASUREMENT_ID),
+        listOf(EXTERNAL_MEASUREMENT_ID_2),
+      )
+      .inOrder()
   }
 
   @Test
