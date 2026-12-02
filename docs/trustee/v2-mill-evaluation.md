@@ -258,17 +258,17 @@ covers every VID its summands reached: its **total cell**. Each fulfillment may
 carry the `DataProvider`'s impression count for its vector, exact or noised as
 the `DataProvider` chose; a `DataProvider` that sends an exact count accepts its
 release. Impressions add across vectors, so when every summand vector of a total
-cell carries a count, and all of the counts share one noise mechanism, the cell
-reports:
+cell carries a count, the cell reports:
 
 *   impressions: the sum of the counts;
 *   `impression_variance`: the sum of their reported variances, zero for exact
-    counts;
-*   the query's `impression_noise_mechanism`: the counts' shared mechanism.
+    counts. Reporting uses this variance as given, as it does for a custom
+    direct methodology, whatever mix of exact and noised counts it covers;
+*   the query's `impression_noise_mechanism`: `DETERMINISTIC_TRUNCATED_LAPLACE`
+    if any count was noised, otherwise `NONE`.
 
-Otherwise, when a summand carries no count or the mechanisms differ, the cell
-keeps its own impressions from the vectors. Reach and the frequency histogram
-always come from the vectors.
+When a summand carries no count, the cell keeps its own impressions from the
+vectors. Reach and the frequency histogram always come from the vectors.
 
 The cell is released or suppressed on its own noised figures (see below)
 *before* the counts replace its impressions, so a `DataProvider`'s count, which
