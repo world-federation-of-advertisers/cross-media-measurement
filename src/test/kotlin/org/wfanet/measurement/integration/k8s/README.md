@@ -42,8 +42,8 @@ TLS credential file paths.
 
 The test submits through the CLI, waits for each WorkItem, and checks the
 published data, catalog registrations, GCS archive generations, and the absence
-of recoverable temporary replacements after each request. Labeled
-files and the unregistered controls must remain unchanged.
+of recoverable temporary replacements after each request. The unrelated object
+must remain unchanged.
 
 ### Running the synthetic dev lane
 
@@ -83,6 +83,6 @@ impression files and their archived generations, and registers them through
 EDPA. The plaintext and EDP KMS encrypted requests each clear a different
 reference bucket. The test checks that the first request preserves the rank
 maps, the second removes only matching rank assignments, and a final request
-deletes the remaining archives. It verifies that labeled files and their
+deletes the remaining archives. It verifies that the unrelated object and its
 archived generations are unchanged. The test retains its synthetic fixtures
 for debugging.
