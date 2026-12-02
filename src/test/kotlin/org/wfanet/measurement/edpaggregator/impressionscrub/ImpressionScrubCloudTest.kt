@@ -228,6 +228,7 @@ class ImpressionScrubCloudTest {
             }
           assertThat(rawRows(storage, id, rawConfig, column, eventIdColumn)).isEqualTo(expected)
           assertOnlyLive(storage, id, rawGenerations.getValue(id))
+          assertParquetRequiresKeys(storage, live(storage, id))
         }
         assertThat(live(storage, untouchedObject).generation)
           .isEqualTo(generations.getValue(untouchedObject))
