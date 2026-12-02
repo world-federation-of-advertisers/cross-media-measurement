@@ -35,8 +35,10 @@ import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.junit.runners.JUnit4
+import org.wfanet.measurement.api.v2alpha.MeasurementKt
 import org.wfanet.measurement.api.v2alpha.event_templates.testing.Person
 import org.wfanet.measurement.api.v2alpha.event_templates.testing.TestEvent
+import org.wfanet.measurement.api.v2alpha.query
 import org.wfanet.measurement.common.grpc.errorInfo
 import org.wfanet.measurement.common.identity.IdGenerator
 import org.wfanet.measurement.common.identity.RandomIdGenerator
@@ -4318,6 +4320,7 @@ abstract class BasicReportsServiceTest<T : BasicReportsCoroutineImplBase> {
           valid.copy { mappings.clear() },
           valid.copy { mappings[0] = mappings[0].copy { clearQueryId() } },
           valid.copy { mappings[0] = mappings[0].copy { clearSlot() } },
+          valid.copy { multimeasurement = "not a multimeasurement".toByteStringUtf8() },
         )
 
       createCampaignGroup()
@@ -4559,6 +4562,61 @@ abstract class BasicReportsServiceTest<T : BasicReportsCoroutineImplBase> {
           )
         )
         .isEqualTo(response)
+    }
+
+  @Test
+  fun `setMeasurementsCreated returns the BasicReport when it is already MEASUREMENTS_CREATED`():
+    Unit = runBlocking {
+    val basicReport =
+      createMultimeasurementBasicReport(AMI_IQF.externalImpressionQualificationFilterId)
+    val reportComputation: ReportComputation = listReportComputations(basicReport).single()
+    service.setReportComputationMeasurementId(
+      setReportComputationMeasurementIdRequest {
+        cmmsMeasurementConsumerId = basicReport.cmmsMeasurementConsumerId
+        externalBasicReportId = basicReport.externalBasicReportId
+        externalReportComputationId = reportComputation.externalReportComputationId
+        cmmsMeasurementId = "measurement-1"
+      }
+    )
+    val request = setMeasurementsCreatedRequest {
+      cmmsMeasurementConsumerId = basicReport.cmmsMeasurementConsumerId
+      externalBasicReportId = basicReport.externalBasicReportId
+    }
+    val first = service.setMeasurementsCreated(request)
+
+    val retried = service.setMeasurementsCreated(request)
+
+    assertThat(retried.state).isEqualTo(BasicReport.State.MEASUREMENTS_CREATED)
+    assertThat(retried).isEqualTo(first)
+  }
+
+  @Test
+  fun `createBasicReport throws INVALID_ARGUMENT when mappings do not match the queries`(): Unit =
+    runBlocking {
+      val valid: ReportComputation =
+        newReportComputation(AMI_IQF.externalImpressionQualificationFilterId)
+      val mismatchedComputations: List<ReportComputation> =
+        listOf(
+          // A query without a mapping.
+          valid.copy {
+            val kept = mappings[0]
+            mappings.clear()
+            mappings += kept
+          },
+          // A mapping to a query the multimeasurement does not have.
+          valid.copy { mappings[1] = mappings[1].copy { queryId = "unknown" } },
+          // The same mapping twice.
+          valid.copy { mappings += mappings[0] },
+        )
+
+      createCampaignGroup()
+      for (mismatched in mismatchedComputations) {
+        assertCreateInvalid(
+          multimeasurementBasicReportRequest(AMI_IQF.externalImpressionQualificationFilterId).copy {
+            reportComputations[0] = mismatched
+          }
+        )
+      }
     }
 
   @Test
@@ -4829,7 +4887,16 @@ abstract class BasicReportsServiceTest<T : BasicReportsCoroutineImplBase> {
       externalImpressionQualificationFilterId: String
     ): ReportComputation = reportComputation {
       multimeasurement =
-        "multimeasurement-$externalImpressionQualificationFilterId".toByteStringUtf8()
+        MeasurementKt.multimeasurement {
+            // Distinguishes the computations of different impression qualification filters.
+            dataProviderVectors +=
+              MeasurementKt.MultimeasurementKt.dataProviderVectors {
+                dataProvider = "dataProviders/$externalImpressionQualificationFilterId"
+              }
+            queries += query { id = "reporting-unit" }
+            queries += query { id = "component" }
+          }
+          .toByteString()
       mappings += resultGroupQueryMapping {
         queryId = "reporting-unit"
         windowStart = date {
