@@ -115,9 +115,9 @@ test. To rerun the test on an idle, already deployed dev environment, use
 Application Default Credentials that can access the fixture bucket and test key,
 and a gcloud identity that can fetch the existing dev operator TLS secrets.
 
-The test generates fresh synthetic identifiers, writes two days of actual encrypted
-impression files and their archived generations, and registers them through the
-EDPA API. It submits a plaintext reference bucket request first, followed by a
-KMS encrypted VID request for one model line, then checks the resulting files,
-catalog references, and GCS generations. The test retains its synthetic objects
-for debugging; it never uses an existing EDP.
+The test generates fresh synthetic identifiers, writes two days of encrypted
+impression files and their archived generations, and registers them through
+EDPA. It submits plaintext and EDP KMS encrypted reference-bucket CSV files,
+then verifies the raw data and catalog registrations. It also checks that
+labeled impressions and the rank artifact are unchanged. The test retains
+its synthetic objects for debugging; it never uses an existing EDP.
