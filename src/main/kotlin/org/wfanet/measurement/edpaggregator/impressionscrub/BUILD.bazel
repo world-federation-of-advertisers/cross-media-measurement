@@ -153,6 +153,19 @@ kt_jvm_library(
 )
 
 kt_jvm_library(
+    name = "impression_scrub_column_policy",
+    srcs = ["ImpressionScrubColumnPolicy.kt"],
+    deps = [
+        "//src/main/kotlin/org/wfanet/measurement/edpaggregator/rawimpressions:labeler_input_mapper",
+        "//src/main/proto/wfa/measurement/config/edpaggregator:vid_labeling_config_kt_jvm_proto",
+        "//src/main/proto/wfa/measurement/edpaggregator/v1alpha:labeler_input_field_mapping_kt_jvm_proto",
+        "@wfa_common_jvm//imports/java/com/google/cloud/storage",
+        "@wfa_common_jvm//imports/java/com/google/protobuf",
+        "@wfa_common_jvm//src/main/kotlin/org/wfanet/measurement/storage:selected_storage_client",
+    ],
+)
+
+kt_jvm_library(
     name = "impression_scrub_app_runner",
     srcs = ["ImpressionScrubAppRunner.kt"],
     runtime_deps = ["@wfa_common_jvm//imports/java/com/google/cloud/bigdataoss:gcs_connector"],
@@ -164,6 +177,7 @@ kt_jvm_library(
         ":gcs_impression_scrub_versions",
         ":grpc_impression_scrub_publication_store",
         ":impression_scrub_app",
+        ":impression_scrub_column_policy",
         "//imports/java/com/google/crypto/tink/integration/gcpkms",
         "//src/main/kotlin/org/wfanet/measurement/api/v2alpha:resource_key",
         "//src/main/kotlin/org/wfanet/measurement/common/edpaggregator:edp_aggregator_config",

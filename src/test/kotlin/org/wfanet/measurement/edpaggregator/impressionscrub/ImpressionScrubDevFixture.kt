@@ -129,6 +129,10 @@ internal object ImpressionScrubDevFixture {
     val runId = id()
     val selectedVid = (UUID.fromString(runId).mostSignificantBits and Long.MAX_VALUE) / 2 + 1
     val selectedBucket = "test-" + runId
+    fixture.putIfAbsent(
+      "scrub-storage-config",
+      "gs://edpa-configs-storage-dev-bucket/impression-scrub-fixture.properties",
+    )
     fixture.setProperty("data-provider", PROVIDER)
     fixture.setProperty("model-line", MODEL_LINE)
     fixture.setProperty("reference-bucket-column", "reference_bucket")

@@ -147,11 +147,34 @@ class ImpressionScrubAppTest {
   }
 
   @Test
+  fun `a column used only by another DataProvider is rejected before reading the request`() {
+    val fake = FakeStorage()
+    fake.csv = "reference_bucket\n001\n"
+    val worker =
+      app(
+        fake,
+        referenceBucketColumns =
+          mapOf(PROVIDER to setOf("bucket"), "dataProviders/other" to setOf("campaign")),
+        checkSubmission = { _, _, _ -> error("Invalid requests must not check the reservation") },
+      )
+    val failure =
+      assertThrows(IllegalArgumentException::class.java) {
+        runBlocking { worker.execute(request("campaign", InputFormat.PLAINTEXT)) }
+      }
+    assertThat(failure).hasMessageThat().contains("VID labeler user ID column")
+    assertThat(fake.reads).isEmpty()
+    assertThat(fake.catalogOperations).isEmpty()
+  }
+
+  @Test
   fun `protected event ID column is rejected before reading impressions`() {
     val fake = FakeStorage()
     fake.csv = "reference_bucket\n001\n"
     assertThrows(IllegalArgumentException::class.java) {
-      runBlocking { app(fake).execute(request("event_id", InputFormat.PLAINTEXT)) }
+      runBlocking {
+        app(fake, referenceBucketColumns = mapOf(PROVIDER to setOf("event_id")))
+          .execute(request("event_id", InputFormat.PLAINTEXT))
+      }
     }
     assertThat(fake.catalogOperations).containsExactly("open")
     assertThat(fake.parquet).isEmpty()
@@ -482,6 +505,7 @@ class ImpressionScrubAppTest {
 
     private fun app(
       storage: FakeStorage,
+      referenceBucketColumns: Map<String, Set<String>> = mapOf(PROVIDER to setOf("bucket")),
       checkSubmission: suspend (String, ImpressionScrubRequest, Any) -> Unit = { _, _, _ -> },
     ) =
       ImpressionScrubApp(
@@ -491,6 +515,7 @@ class ImpressionScrubAppTest {
         WorkItemAttemptsCoroutineStub(channel),
         storage,
         storage,
+        referenceBucketColumnsByProvider = referenceBucketColumns,
         checkSubmission = checkSubmission,
       )
   }

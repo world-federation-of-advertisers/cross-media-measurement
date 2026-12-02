@@ -152,11 +152,17 @@ ImpressionScrub \
   --data-provider=dataProviders/DATA_PROVIDER_ID \
   --staging-prefix=gs://PRIVATE_STAGING_BUCKET/scrub-requests \
   --request-id=REQUEST_UUID \
+  --scrub-storage-config=gs://EDPA_CONFIG_BUCKET/impression-scrub.properties \
   --reference-bucket-column=publisher_reference_bucket \
   --purge-archived-files \
   --input-format=plaintext \
   --input-file=REFERENCE_BUCKETS_CSV
 ```
+
+Use the deletion worker's storage configuration. The CLI rejects columns that are not
+mapped to a VID labeler user ID for the selected EDP before staging the request or
+reserving its WorkItem. Make sure the submitting account can read the storage
+configuration and the VID labeling configuration it references.
 
 The command prints the submitted WorkItem name and state. Submission does not
 mean the scrub or purge is complete. Track the WorkItem until it succeeds.
@@ -2153,6 +2159,7 @@ flag at a `gs://` object in the trusted configuration bucket, for example:
 
 ```properties
 providers=example-edp
+vid-labeling-config=gs://example-edpa-config/vid-labeling-dispatcher-config.textproto
 input-prefix=gs://example-scrub-input/requests
 example-edp.private-stage=gs://example-scrub-output/encrypted-staging
 example-edp.raw-prefix=gs://example-impressions/raw
@@ -2161,6 +2168,13 @@ example-edp.rank-prefix=gs://example-impressions/ranks
 example-edp.archive-prefix=gs://example-impressions/retained-archives
 verified-no-soft-delete-buckets=example-impressions
 ```
+
+Set `vid-labeling-config` to the same trusted configuration used by the VID
+Labeling Dispatcher. The worker reads it at startup. If the mapping changes,
+finish any active deletion requests, restart the worker with the updated mapping,
+and then resume submissions. A deletable column must feed a user ID for the EDP
+and must not also feed a different labeler field or an entity key. Configured
+event ID columns are protected, including those used by older rank maps.
 
 Use exclusive provider prefixes. Raw file names end in `.parquet`. Configure `rank-prefix`
 only for providers that support `--purge-rank-maps`, and include all registered rank maps in that

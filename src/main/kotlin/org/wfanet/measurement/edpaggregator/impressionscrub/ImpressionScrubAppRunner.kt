@@ -14,8 +14,6 @@
 
 package org.wfanet.measurement.edpaggregator.impressionscrub
 
-import com.google.cloud.storage.BlobId
-import com.google.cloud.storage.Storage
 import com.google.cloud.storage.StorageOptions
 import com.google.crypto.tink.aead.AeadConfig
 import com.google.crypto.tink.integration.gcpkms.GcpKmsClient
@@ -64,9 +62,9 @@ class ImpressionScrubAppRunner : BaseTeeAppRunner() {
     AeadConfig.register()
     StreamingAeadConfig.register()
     val storage = StorageOptions.newBuilder().setProjectId(googleProjectId).build().service
-    val properties = readConfiguration(storage)
-    val providers = properties.tokens("providers")
-    require(providers.isNotEmpty())
+    val config = ImpressionScrubConfiguration.load(storage, configuration)
+    val properties = config.properties
+    val providers = config.eventIdColumnsByProvider.keys.map { it.substringAfterLast('/') }.toSet()
     val input = properties.prefix("input-prefix")
     val submissionGate = GcsImpressionScrubSubmissionGate(storage, input.bucket, input.key)
     val verifiedBuckets = properties.tokens("verified-no-soft-delete-buckets")
@@ -125,8 +123,7 @@ class ImpressionScrubAppRunner : BaseTeeAppRunner() {
         namespaces += staging
         val rawSource = properties.prefix("$providerId.raw-prefix")
         namespaces += rawSource
-        val columns = properties.tokens("$providerId.event-id-columns")
-        require(columns.isNotEmpty()) { "Raw storage must specify protected event ID columns" }
+        val columns = config.eventIdColumnsByProvider.getValue(name)
         val rankSource =
           properties.getProperty("$providerId.rank-prefix")?.let {
             properties.prefix("$providerId.rank-prefix").also { namespaces += it }
@@ -200,6 +197,7 @@ class ImpressionScrubAppRunner : BaseTeeAppRunner() {
           archivePrefixFor = { name -> byProvider[name]?.archives?.toUri() },
         ),
         GcsImpressionScrubFiles(storage, byProvider),
+        referenceBucketColumnsByProvider = config.referenceBucketColumns,
         checkSubmission = submissionGate::checkActive,
       )
     try {
@@ -209,30 +207,16 @@ class ImpressionScrubAppRunner : BaseTeeAppRunner() {
     }
   }
 
-  private fun readConfiguration(storage: Storage): Properties =
-    Properties().apply {
-      if (configuration.startsWith("gs://")) {
-        val location = SelectedStorageClient.parseBlobUri(configuration)
-        require(location.key.isNotEmpty()) { "Scrub configuration must name one object" }
-        val blob =
-          requireNotNull(storage.get(BlobId.of(location.bucket, location.key))) {
-            "Scrub storage configuration could not be read"
-          }
-        require(blob.size <= 64L * 1024L) { "Scrub storage configuration is too large" }
-        val contents = storage.readAllBytes(blob.blobId, Storage.BlobSourceOption.generationMatch())
-        contents.inputStream().use { load(it) }
-      } else {
-        File(configuration).inputStream().use { load(it) }
-      }
-    }
-
   private fun Properties.tokens(key: String): Set<String> =
     getProperty(key, "").split(Regex("[,\\s]+")).filter { it.isNotBlank() }.toSet()
 
+  private fun Properties.setting(key: String): String =
+    requireNotNull(getProperty(key)?.takeIf { it.isNotBlank() }) {
+      "Required scrub storage setting is missing: $key"
+    }
+
   private fun Properties.prefix(key: String): ObjectPrefix {
-    val value =
-      requireNotNull(getProperty(key)) { "Required scrub storage setting is missing: $key" }
-    val uri = SelectedStorageClient.parseBlobUri(value)
+    val uri = SelectedStorageClient.parseBlobUri(setting(key))
     require(uri.scheme == "gs")
     return ObjectPrefix(uri.bucket, uri.key.trimEnd('/'))
   }

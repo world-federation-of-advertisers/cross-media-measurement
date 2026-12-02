@@ -286,6 +286,7 @@ class InProcessImpressionScrubTest {
           WorkItemAttemptsCoroutineStub(api.channel),
           catalog,
           files,
+          referenceBucketColumnsByProvider = mapOf(PROVIDER to setOf(rawScope.column)),
           checkSubmission = { name, request, _ ->
             assertThat(name).isEqualTo("workItems/" + request.idFile.uri.substringAfterLast('/'))
           },

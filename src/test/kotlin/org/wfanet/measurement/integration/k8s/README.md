@@ -53,7 +53,8 @@ labeled object and an unregistered rank artifact as additional controls.
 
 Set `IMPRESSION_SCRUB_CLOUD_FIXTURE` to an absolute path to a Java properties
 file, and give the test process Application Default Credentials for the
-isolated fixture's buckets and synthetic KMS key:
+isolated fixture's buckets, synthetic KMS key, and the fixture's two configuration
+objects:
 
 ```properties
 data-provider=dataProviders/SYNTHETIC_EDP
@@ -75,6 +76,7 @@ rank-object-second=gs://FIXTURE_BUCKET/ranks/second
 rank-registration-first=dataProviders/SYNTHETIC_EDP/rawImpressionUploads/UPLOAD_ONE/rankIndexBlobs/RANK_ONE
 rank-registration-second=dataProviders/SYNTHETIC_EDP/rawImpressionUploads/UPLOAD_TWO/rankIndexBlobs/RANK_TWO
 vid-rank-object=gs://FIXTURE_BUCKET/ranks/unregistered-control
+scrub-storage-config=gs://EDPA_CONFIG_BUCKET/impression-scrub-fixture.properties
 reference-bucket-column=reference_bucket
 reference-bucket=42
 raw-only-bucket=43

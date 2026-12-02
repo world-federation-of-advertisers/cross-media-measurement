@@ -60,6 +60,7 @@ class LabelerInputMapper(mappings: List<LabelerInputFieldMapping>) {
 
   private val appliers: List<Applier>
   private val referencedColumnKinds: Map<String, Set<KindCase>>
+  private val sourceColumnsByFieldPath: Map<String, Set<String>>
 
   init {
     val fieldPaths = mappings.map { it.fieldPath }
@@ -72,8 +73,19 @@ class LabelerInputMapper(mappings: List<LabelerInputFieldMapping>) {
       }
     }
     val columnKinds = LinkedHashMap<String, Set<KindCase>>()
-    appliers = mappings.map { buildApplier(it, columnKinds) }
+    val sources = LinkedHashMap<String, Set<String>>()
+    appliers =
+      mappings.map { mapping ->
+        val fieldColumnKinds = LinkedHashMap<String, Set<KindCase>>()
+        val applier = buildApplier(mapping, fieldColumnKinds)
+        for ((column, kinds) in fieldColumnKinds) {
+          record(columnKinds, column, kinds)
+        }
+        sources[mapping.fieldPath] = fieldColumnKinds.keys
+        applier
+      }
     referencedColumnKinds = columnKinds
+    sourceColumnsByFieldPath = sources
   }
 
   /** Builds a [LabelerInput] from [row], setting only the mapped, non-NULL columns. */
@@ -93,6 +105,9 @@ class LabelerInputMapper(mappings: List<LabelerInputFieldMapping>) {
    * or throwing on every row — during labeling.
    */
   fun referencedColumnKinds(): Map<String, Set<KindCase>> = referencedColumnKinds
+
+  /** The validated source columns for each mapped field, including all fallback candidates. */
+  fun sourceColumnsByFieldPath(): Map<String, Set<String>> = sourceColumnsByFieldPath
 
   companion object {
     // Field paths a model line MUST map. event_id.id feeds EventIdDigestExtractor; without it the

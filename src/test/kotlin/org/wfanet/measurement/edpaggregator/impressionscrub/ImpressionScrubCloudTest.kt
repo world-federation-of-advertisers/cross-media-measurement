@@ -289,6 +289,7 @@ class ImpressionScrubCloudTest {
           "--cert-collection-file=" + roots,
           "--data-provider=" + setting("data-provider"),
           "--staging-prefix=" + stagingPrefix,
+          "--scrub-storage-config=" + setting("scrub-storage-config"),
         ) + listOfNotNull(host?.let { "--secure-computation-public-api-cert-host=" + it })
       try {
         // Validate the synthetic fixture's own registrations before dispatching destructive

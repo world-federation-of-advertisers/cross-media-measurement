@@ -37,6 +37,7 @@ import org.mockito.kotlin.eq
 import org.mockito.kotlin.mock
 import org.mockito.kotlin.times
 import org.mockito.kotlin.verify
+import org.mockito.kotlin.verifyNoInteractions
 import org.mockito.kotlin.whenever
 import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionScrubParams.InputFormat
 import org.wfanet.measurement.securecomputation.controlplane.v1alpha.EnsureWorkItemRequest
@@ -104,6 +105,7 @@ class ImpressionScrubCommandTest {
         "--secure-computation-public-api-target=localhost:8443",
         "--data-provider=dataProviders/edp1",
         "--input-file=ids.csv",
+        "--scrub-storage-config=deployment.properties",
         "--input-format=plaintext",
         "--staging-prefix=gs://sample/staging",
         "--request-id=2dad4cd7-007b-4e64-a59b-e3b2ecad109e",
@@ -193,6 +195,7 @@ class ImpressionScrubCommandTest {
         "--secure-computation-public-api-target=localhost",
         "--data-provider=dataProviders/edp",
         "--input-file=" + input.absolutePath,
+        "--scrub-storage-config=" + deploymentConfig(),
         "--input-format=plaintext",
         "--staging-prefix=gs://test-staging/test-prefix",
         "--request-id=" + requestId,
@@ -221,6 +224,71 @@ class ImpressionScrubCommandTest {
     } finally {
       server.shutdownNow()
     }
+  }
+
+  @Test
+  fun `rejects an unrelated column without staging or calling the API`() {
+    val file = input("reference_bucket\n42\n".encodeToByteArray())
+    val errors = StringWriter()
+    val cli =
+      CommandLine(ImpressionScrubCommand({ storage }) { _, _, _ -> error("Unexpected RPC") })
+    cli.err = PrintWriter(errors)
+
+    val exit =
+      cli.execute(
+        "--tls-cert-file=cert.pem",
+        "--tls-key-file=key.pem",
+        "--cert-collection-file=roots.pem",
+        "--secure-computation-public-api-target=localhost",
+        "--data-provider=dataProviders/edp",
+        "--input-file=$file",
+        "--scrub-storage-config=${deploymentConfig()}",
+        "--input-format=plaintext",
+        "--staging-prefix=gs://test-staging/test-prefix",
+        "--request-id=2dad4cd7-007b-4e64-a59b-e3b2ecad109e",
+        "--delete-archived-files",
+        "--reference-bucket-column=campaign",
+      )
+
+    assertThat(exit).isNotEqualTo(0)
+    assertThat(errors.toString()).contains("VID labeler user ID column")
+    verifyNoInteractions(storage)
+  }
+
+  private fun deploymentConfig(): String {
+    val labeler =
+      temporaryFolder.newFile().apply {
+        writeText(
+          """
+          configs {
+            data_provider: "dataProviders/edp"
+            model_line_configs {
+              key: "ml"
+              value {
+                labeler_input_field_mapping {
+                  field_path: "event_id.id"
+                  scalar { column: "event_id" }
+                }
+                labeler_input_field_mapping {
+                  field_path: "profile_info.proprietary_id_space_1_user_info.user_id"
+                  composite_identity { columns: "bucket" columns: "different_bucket" }
+                }
+                required_entity_key_field_mapping { key: "campaign" value: "campaign" }
+              }
+            }
+          }
+          """
+            .trimIndent()
+        )
+      }
+    return temporaryFolder
+      .newFile()
+      .apply {
+        writeText(
+          "providers=edp\nedp.event-id-columns=event_id\nvid-labeling-config=${labeler.absolutePath}\n"
+        )
+      }
+      .absolutePath
   }
 
   private fun input(contents: ByteArray) =
