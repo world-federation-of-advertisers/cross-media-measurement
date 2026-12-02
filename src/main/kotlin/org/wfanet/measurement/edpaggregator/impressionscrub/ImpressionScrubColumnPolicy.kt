@@ -29,8 +29,8 @@ private val identityFieldPath = Regex("""profile_info\.[^.]+\.(user_id|user_id_f
 
 /**
  * Derives eligible raw Parquet columns from the trusted dispatcher config. Protects columns used
- * for any other labeler field or entity key in any of the provider's model lines, and historical
- * event ID columns needed for rank-map cleanup.
+ * for any other labeler field, event template, or entity key in any of the provider's model lines,
+ * and historical event ID columns needed for rank-map cleanup.
  */
 fun referenceBucketColumnsByProvider(
   config: VidLabelingConfigs,
@@ -54,6 +54,7 @@ fun referenceBucketColumnsByProvider(
           protectedColumns += columns
         }
       }
+      protectedColumns += model.eventTemplateFieldMappingMap.values
       protectedColumns += model.requiredEntityKeyFieldMappingMap.values
       protectedColumns += model.optionalEntityKeyFieldMappingMap.values
     }

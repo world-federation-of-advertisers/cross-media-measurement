@@ -153,6 +153,7 @@ class ImpressionDeletionInProcessTest {
             setOf("bucket"),
             setOf("event_id"),
             canPreserveArchives = action == PURGE_ARCHIVED_FILES,
+            canPurgeRankMaps = false,
             cleanupStaging = {
               check(!archivesRecoverable)
               stagingCleaned = true
