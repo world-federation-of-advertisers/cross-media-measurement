@@ -503,6 +503,7 @@ internal fun InternalRankIndexBlob.toPublic(): RankIndexBlob {
       maxEventDate = source.maxEventDate
     }
     createTime = source.createTime
+    if (source.hasSnapshotTime()) snapshotTime = source.snapshotTime
     if (source.hasDeleteTime()) {
       deleteTime = source.deleteTime
     }

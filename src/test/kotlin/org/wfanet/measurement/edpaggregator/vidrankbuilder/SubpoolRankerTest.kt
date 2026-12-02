@@ -172,6 +172,7 @@ class SubpoolRankerTest {
     maxEventDate: Date? = null,
     blobKey: String = "ranks/prior/snapshot/$POOL/$createTimeSeconds",
     rowName: String = "$uploadName/rankIndexBlobs/snap-$createTimeSeconds",
+    snapshotTimeSeconds: Long? = null,
   ) {
     val dek = rankStore.generateDek(kekUri)
     val lastSeenBytes = ByteArray(entries.size * LastSeenDayBytes.WIDTH)
@@ -196,6 +197,7 @@ class SubpoolRankerTest {
         blobChecksum = checksum
         encryptedDek = dek
         createTime = timestamp { seconds = createTimeSeconds }
+        if (snapshotTimeSeconds != null) snapshotTime = timestamp { seconds = snapshotTimeSeconds }
         if (maxEventDate != null) this.maxEventDate = maxEventDate
       }
     )
@@ -332,13 +334,14 @@ class SubpoolRankerTest {
     }
 
   @Test
-  fun `loads the newest prior snapshot across uploads`() =
+  fun `a replacement of an older snapshot does not become the newest prior snapshot`() =
     runBlocking<Unit> {
-      // Two prior SNAPSHOTs for this subpool under different uploads; the newer create_time wins.
+      // The older snapshot was republished after the newer snapshot was created.
       seedPriorSnapshot(
         listOf(Triple(10L to 0, 0, 90)),
         uploadName = "dataProviders/dp/rawImpressionUploads/upOld",
-        createTimeSeconds = 1L,
+        createTimeSeconds = 10L,
+        snapshotTimeSeconds = 1L,
       )
       seedPriorSnapshot(
         listOf(Triple(99L to 0, 0, 90)),

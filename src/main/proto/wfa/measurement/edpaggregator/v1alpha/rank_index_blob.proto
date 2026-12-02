@@ -113,6 +113,12 @@ message RankIndexBlob {
   google.protobuf.Timestamp create_time = 9
       [(google.api.field_behavior) = OUTPUT_ONLY];
 
+  // For a replacement SNAPSHOT, the creation time of the original ranking
+  // snapshot. This stays stable across replacements. If absent, use
+  // create_time to order the snapshot.
+  google.protobuf.Timestamp snapshot_time = 11
+      [(google.api.field_behavior) = OUTPUT_ONLY];
+
   // The timestamp when this blob was soft-deleted.
   // Only populated if the blob has been deleted.
   google.protobuf.Timestamp delete_time = 10

@@ -306,6 +306,7 @@ fun AsyncDatabaseClient.TransactionContext.insertRankIndexBlob(
   dataProviderResourceId: String,
   createRequestId: String,
   rankIndexBlob: RankIndexBlob,
+  snapshotTime: com.google.protobuf.Timestamp? = null,
 ) {
   bufferInsertMutation("RankIndexBlob") {
     set("DataProviderResourceId").to(dataProviderResourceId)
@@ -325,6 +326,9 @@ fun AsyncDatabaseClient.TransactionContext.insertRankIndexBlob(
     }
     if (!rankIndexBlob.blobChecksum.isEmpty()) {
       set("BlobChecksum").to(rankIndexBlob.blobChecksum.toGcloudByteArray())
+    }
+    if (snapshotTime != null) {
+      set("SnapshotTime").to(snapshotTime.toGcloudTimestamp())
     }
     set("CreateTime").to(Value.COMMIT_TIMESTAMP)
     set("UpdateTime").to(Value.COMMIT_TIMESTAMP)
@@ -367,6 +371,7 @@ private object RankIndexBlobEntity {
       RankIndexBlob.BlobChecksum,
       RankIndexBlob.CreateTime,
       RankIndexBlob.DeleteTime,
+      RankIndexBlob.SnapshotTime,
     FROM
       RankIndexBlob
     JOIN RawImpressionUpload USING (DataProviderResourceId, RawImpressionUploadId)
@@ -391,6 +396,9 @@ private object RankIndexBlobEntity {
           blobChecksum = struct.getBytes("BlobChecksum").toByteArray().toByteString()
         }
         createTime = struct.getTimestamp("CreateTime").toProto()
+        if (!struct.isNull("SnapshotTime")) {
+          snapshotTime = struct.getTimestamp("SnapshotTime").toProto()
+        }
         if (!struct.isNull("DeleteTime")) {
           deleteTime = struct.getTimestamp("DeleteTime").toProto()
         }

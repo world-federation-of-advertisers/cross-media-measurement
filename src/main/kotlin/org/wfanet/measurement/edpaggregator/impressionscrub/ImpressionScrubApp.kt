@@ -37,7 +37,11 @@ data class ScrubRankMap(
   val encryptedDek: EncryptedDek,
 )
 
-data class StagedRankMap(val version: ScrubObjectVersion, val checksum: ByteString)
+data class StagedRankMap(
+  val version: ScrubObjectVersion,
+  val checksum: ByteString,
+  val destinationUri: String,
+)
 
 /** The authoritative catalog and fencing boundary for a scrub scope. */
 interface ImpressionScrubCatalog {

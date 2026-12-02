@@ -182,9 +182,9 @@ private constructor(
      * Discovery mirrors the Phase-1 ranker's prior-snapshot resolution: list every non-deleted
      * `SNAPSHOT` blob for the `(dataProvider, modelLine)` across all uploads and keep, per
      * `pool_offset`, the one with the greatest `create_time` (the current cumulative state — a
-     * backfill writes a `SNAPSHOT` too, so newest `create_time` is always the most complete). Each
-     * selected blob is then decrypted and decoded into a [Bytes12IntMap], up to [readerParallelism]
-     * blobs at a time.
+     * backfill writes a `SNAPSHOT` too, so newest ranking snapshot is always the most complete).
+     * Each selected blob is then decrypted and decoded into a [Bytes12IntMap], up to
+     * [readerParallelism] blobs at a time.
      *
      * Memory: the entire cumulative index is held in heap for the WorkItem's lifetime — every
      * subpool's latest `SNAPSHOT` is decoded into a [Bytes12IntMap] and retained until the WorkItem
@@ -455,7 +455,10 @@ private constructor(
      * one.
      */
     private fun isNewerSnapshot(candidate: RankIndexBlob, current: RankIndexBlob): Boolean {
-      val comparison = Timestamps.compare(candidate.createTime, current.createTime)
+      val candidateTime =
+        if (candidate.hasSnapshotTime()) candidate.snapshotTime else candidate.createTime
+      val currentTime = if (current.hasSnapshotTime()) current.snapshotTime else current.createTime
+      val comparison = Timestamps.compare(candidateTime, currentTime)
       return comparison > 0 || (comparison == 0 && candidate.name > current.name)
     }
 

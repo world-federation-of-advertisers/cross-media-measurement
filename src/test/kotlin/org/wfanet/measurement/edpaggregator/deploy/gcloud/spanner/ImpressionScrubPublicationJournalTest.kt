@@ -291,11 +291,12 @@ class ImpressionScrubPublicationJournalTest {
     }
 
   @Test
-  fun `rank publish atomically advances only the scoped checksum and survives retries`(): Unit =
+  fun `rank publish swaps immutable registrations atomically and survives retries`(): Unit =
     runBlocking {
       seedFence()
       val selected = "rank/selected"
       val other = "rank/untouched"
+      val destination = "rank/scrubbed-rank-" + UUID.randomUUID()
       val oldChecksum = ByteString.copyFrom(ByteArray(32) { 1 })
       val newChecksum = ByteString.copyFrom(ByteArray(32) { 2 })
       database.write(
@@ -307,15 +308,19 @@ class ImpressionScrubPublicationJournalTest {
         rankIndexBlobResourceId = "rank-1"
         this.oldChecksum = oldChecksum
         this.newChecksum = newChecksum
+        replacementBlobUri = "gs://data/$destination"
       }
       val journal = ImpressionScrubPublicationJournal(database, mapOf(PROVIDER to "gs://data/rank"))
       val publication = Publication(original, STAGED, Rank(target))
-      assertFailsWith<IllegalStateException> {
-        journal.prepare(
-          PROVIDER,
-          operation,
-          ETAG,
-          publication.copy(original = original.copy(uri = "gs://wrong-bucket/$selected")),
+      assertFailsWith<IllegalArgumentException> {
+        publication.copy(
+          target = Rank(target.toBuilder().setReplacementBlobUri(original.uri).build())
+        )
+      }
+      assertFailsWith<IllegalArgumentException> {
+        publication.copy(
+          target =
+            Rank(target.toBuilder().setReplacementBlobUri("gs://wrong-bucket/$destination").build())
         )
       }
       assertFailsWith<IllegalStateException> {
@@ -343,11 +348,31 @@ class ImpressionScrubPublicationJournalTest {
       assertThat(resumed.pending(PROVIDER, operation, ETAG)).isEmpty()
 
       database.readOnlyTransaction().use { txn ->
-        val cols = listOf("BlobUri", "BlobChecksum")
-        val cleaned = checkNotNull(txn.readRow("RankIndexBlob", Key.of(PROVIDER, 1L, 1L), cols))
-        assertThat(cleaned.getString("BlobUri")).isEqualTo(selected)
+        val cols =
+          listOf(
+            "BlobUri",
+            "BlobChecksum",
+            "RankIndexBlobResourceId",
+            "ReplacementRankIndexBlobId",
+            "DeleteTime",
+            "CreateTime",
+            "SnapshotTime",
+            "PoolOffset",
+          )
+        val old = checkNotNull(txn.readRow("RankIndexBlob", Key.of(PROVIDER, 1L, 1L), cols))
+        assertThat(old.getString("BlobUri")).isEqualTo(selected)
+        assertThat(old.getBytes("BlobChecksum").toByteArray()).isEqualTo(oldChecksum.toByteArray())
+        assertThat(old.isNull("DeleteTime")).isFalse()
+        val replacementId = old.getLong("ReplacementRankIndexBlobId")
+        val cleaned =
+          checkNotNull(txn.readRow("RankIndexBlob", Key.of(PROVIDER, 1L, replacementId), cols))
+        assertThat(cleaned.getString("RankIndexBlobResourceId")).isNotEqualTo("rank-1")
+        assertThat(cleaned.getString("BlobUri")).isEqualTo(destination)
         assertThat(cleaned.getBytes("BlobChecksum").toByteArray())
           .isEqualTo(newChecksum.toByteArray())
+        assertThat(cleaned.isNull("DeleteTime")).isTrue()
+        assertThat(cleaned.getLong("PoolOffset")).isEqualTo(old.getLong("PoolOffset"))
+        assertThat(cleaned.getTimestamp("SnapshotTime")).isEqualTo(old.getTimestamp("CreateTime"))
         val untouched = checkNotNull(txn.readRow("RankIndexBlob", Key.of(PROVIDER, 1L, 2L), cols))
         assertThat(untouched.getBytes("BlobChecksum").toByteArray())
           .isEqualTo(oldChecksum.toByteArray())
@@ -407,7 +432,7 @@ class ImpressionScrubPublicationJournalTest {
       set("RankIndexBlobResourceId").to("rank-$id")
       set("BlobUri").to(uri)
       set("CmmsModelLine").to("modelProviders/testing/modelSuites/test/modelLines/line")
-      set("BlobType").to(Value.protoEnum(BlobType.BLOB_TYPE_DAY_ONLY))
+      set("BlobType").to(Value.protoEnum(BlobType.BLOB_TYPE_SNAPSHOT))
       set("PoolOffset").to(id)
       set("EncryptedDek").to(Value.protoMessage(encryptedDek { kekUri = "gcp-kms://test" }))
       set("MaxEventDate").to(Date.fromYearMonthDay(2026, 1, 1))
