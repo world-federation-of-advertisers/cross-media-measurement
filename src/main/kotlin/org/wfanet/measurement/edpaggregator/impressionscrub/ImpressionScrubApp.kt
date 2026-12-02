@@ -77,6 +77,10 @@ interface ImpressionScrubCatalog {
 
     suspend fun purgeRetiredRankMaps(): Long = error("Rank-map purge is not configured")
 
+    /** Additional model lines with recoverable rank archives, excluding [liveModelLines]. */
+    suspend fun archivedRankModelLines(liveModelLines: Set<String>): Set<String> =
+      error("Archive rewriting is not configured")
+
     suspend fun clearArchivedRankMaps(
       stage: suspend (ScrubRankMap, String) -> StagedRankMap?
     ): Long = error("Archive rewriting is not configured")
@@ -205,17 +209,21 @@ class ImpressionScrubApp(
     attempt: ImpressionScrubAttempt,
   ) {
     val columnsByModelLine = rankEventIdColumnsByProvider[scope.dataProvider].orEmpty()
-    fun columnFor(map: ScrubRankMap): String =
-      checkNotNull(columnsByModelLine[map.modelLine]) {
-        "No scalar event_id.id column configured for rank map model line " + map.modelLine
+    fun columnFor(modelLine: String): String =
+      checkNotNull(columnsByModelLine[modelLine]) {
+        "No scalar event_id.id column configured for rank map model line " + modelLine
       }
 
     val maps = rankMaps().toList()
-    // Validate every current rank map before publishing any new replacement.
-    val activeColumns = maps.mapTo(mutableSetOf(), ::columnFor)
-    val columns =
-      if (scope.archiveAction == PURGE_ARCHIVED_FILES) columnsByModelLine.values.toSet()
-      else activeColumns
+    val liveModelLines = maps.mapTo(mutableSetOf()) { it.modelLine }
+    // Validate every model line needed for live or archived maps before publishing a replacement.
+    val modelLines =
+      if (scope.archiveAction == PURGE_ARCHIVED_FILES) {
+        liveModelLines + archivedRankModelLines(liveModelLines)
+      } else {
+        liveModelLines
+      }
+    val columns = modelLines.mapTo(mutableSetOf(), ::columnFor)
     val fingerprintsByColumn = columns.associateWith { mutableSetOf<EventIdDigest>() }
     if (fingerprintsByColumn.isNotEmpty()) {
       var numFingerprints = 0
@@ -231,7 +239,7 @@ class ImpressionScrubApp(
       }
     }
     fun fingerprintsFor(map: ScrubRankMap): Set<EventIdDigest> =
-      fingerprintsByColumn.getValue(columnFor(map))
+      fingerprintsByColumn.getValue(columnFor(map.modelLine))
 
     for (original in maps) {
       val replacement = files.stageRankMap(original, scope, fingerprintsFor(original), attempt)
