@@ -125,7 +125,7 @@ class EventProcessingIntegrationTest {
     eventProcessingOrchestrator =
       EventProcessingOrchestrator(
         privateEncryptionKey = privateEncryptionKey,
-        logMeasurementValues = false,
+        trackTrusTeeV2Clipping = false,
       )
   }
 
@@ -219,7 +219,7 @@ class EventProcessingIntegrationTest {
   }
 
   @Test
-  fun `run returns a saturated TrusTEE v2 vector without clipping trackers with diagnostics off`() =
+  fun `run saturates a TrusTEE v2 vector without trackers when clipping diagnostics are off`() =
     runBlocking {
       val eventGroup = "event-group-1"
       val interval = createTimeRange(LocalDate.of(2025, 1, 1))

@@ -182,7 +182,8 @@ object ResultsFulfillerTestHelper {
           selection,
           emptySet(),
           metrics = metrics,
-          logMeasurementValues = false,
+          trusTeeV2ImpressionCountMode =
+            ResultsFulfillerParams.TrusTeeV2Config.ImpressionCountMode.UNSPECIFIED,
         )
         .fulfillRequisitions()
       for (entry in group.requisitionsList) {

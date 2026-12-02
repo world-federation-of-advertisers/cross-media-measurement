@@ -163,11 +163,11 @@ data class FilterSpecIndex(
  *   multiple requisitions specify identical filters.
  *
  * @param privateEncryptionKey Private key used to decrypt requisition specs.
- * @param logMeasurementValues Whether to collect measurement-value diagnostics.
+ * @param trackTrusTeeV2Clipping Whether uncapped TrusTEE v2 fulfillments track byte saturation.
  */
 class EventProcessingOrchestrator<T : Message>(
   private val privateEncryptionKey: PrivateKeyHandle,
-  private val logMeasurementValues: Boolean,
+  private val trackTrusTeeV2Clipping: Boolean,
 ) {
 
   /**
@@ -225,7 +225,7 @@ class EventProcessingOrchestrator<T : Message>(
       logger.info("Found ${filterSpecIndex.filterSpecToRequisitionNames.size} unique filter specs")
 
       val clippingSamplesByFilter =
-        if (logMeasurementValues) {
+        if (trackTrusTeeV2Clipping) {
           buildMap<FilterSpec, MutableSet<SampledIndexRanges>> {
             for (requisition in requisitions) {
               // The requisition specs were validated above. Only TrusTEE v2 fulfills

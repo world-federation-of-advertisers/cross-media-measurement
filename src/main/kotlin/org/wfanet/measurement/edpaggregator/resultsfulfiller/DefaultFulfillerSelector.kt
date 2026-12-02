@@ -272,10 +272,10 @@ class DefaultFulfillerSelector(
         )
       }
       val vectorSampling = sampling()
-      // A v2 multimeasurement has no other EDP cap. Every sampled count that fits in the base
-      // vector's byte cell is retained.
+      // The wire vector always saturates at the signed-byte limit. Only the explicitly uncapped
+      // impression-count mode enables reporting the raw excess.
       val clippedImpressions =
-        if (logMeasurementValues) {
+        if (trusTeeV2ImpressionCountMode == TrusTeeV2Config.ImpressionCountMode.UNNOISED) {
           frequencyVector.countClippedImpressions(
             vectorSampling.primaryRange,
             vectorSampling.wrappedRange,

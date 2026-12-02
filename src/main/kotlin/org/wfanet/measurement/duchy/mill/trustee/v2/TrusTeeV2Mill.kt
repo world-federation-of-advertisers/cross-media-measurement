@@ -17,6 +17,7 @@
 package org.wfanet.measurement.duchy.mill.trustee.v2
 
 import com.google.protobuf.ByteString
+import io.opentelemetry.api.metrics.LongCounter
 import java.time.Clock
 import java.time.Duration
 import java.util.logging.Logger
@@ -52,6 +53,9 @@ import org.wfanet.measurement.system.v1alpha.ComputationsGrpcKt
  *
  * @param requisitionDecryptor reads, and where encrypted decrypts, each requisition's vector
  * @param privacyParams the noise mechanism and thresholds fixed in the attested image
+ * @param clippedImpressionsCounter optional telemetry for raw clipped impressions. Counts only
+ *   acknowledged completions. Committed completions with lost replies can be missed and the
+ *   in-memory count resets on process restart.
  * @param fallbackEventDescriptor the event descriptor to resolve population attributes against when
  *   a computation carries none, or `null` to fail such a computation
  * @param hashRankOrderCacheSize how many PopulationSpecs' VID hash rank orders are kept between
@@ -71,6 +75,7 @@ class TrusTeeV2Mill(
   private val requisitionDecryptor: TrusTeeRequisitionDecryptor,
   private val privacyParams: CellPrivacyParams,
   private val fallbackEventDescriptor: TrusTeeV2.EventDescriptor?,
+  private val clippedImpressionsCounter: LongCounter?,
   hashRankOrderCacheSize: Int = 1,
   requestChunkSizeBytes: Int = 1024 * 32,
   maximumAttempts: Int = 10,
@@ -105,9 +110,7 @@ class TrusTeeV2Mill(
     val updatedToken: ComputationToken =
       when (stage) {
         Stage.INITIALIZED -> initializationPhase(token)
-        // TODO(world-federation-of-advertisers/cross-media-measurement#5082): Wire an approved
-        //  in-TEE consumer for clipping diagnostics.
-        Stage.COMPUTING -> computingPhase(token, onClippingCount = null)
+        Stage.COMPUTING -> computingPhase(token)
         Stage.WAIT_TO_START,
         Stage.COMPLETE,
         Stage.STAGE_UNSPECIFIED,
@@ -128,15 +131,7 @@ class TrusTeeV2Mill(
     )
   }
 
-  /**
-   * Computes and sends the result. A consumer inside the TEE can receive the number of clipped
-   * impressions after the completion call returns successfully. A lost reply can leave a committed
-   * completion uncounted. Any in-memory aggregate resets on process restart.
-   */
-  internal suspend fun computingPhase(
-    token: ComputationToken,
-    onClippingCount: ((Long) -> Unit)?,
-  ): ComputationToken {
+  private suspend fun computingPhase(token: ComputationToken): ComputationToken {
     val details: TrusTeeV2.ComputationDetails = token.computationDetails.trusTeeV2
     val eventDescriptor: TrusTeeV2.EventDescriptor = resolveEventDescriptor(details)
 
@@ -176,7 +171,7 @@ class TrusTeeV2Mill(
           privacyParams = privacyParams,
           measurementName = token.computationDetails.kingdomComputation.measurement,
           onImpressionsClipped =
-            onClippingCount?.let { { count -> computationClippedImpressions += count } },
+            clippedImpressionsCounter?.let { { count -> computationClippedImpressions += count } },
         )
         .evaluate(vectorsByIndex.map { it.counts })
 
@@ -186,7 +181,9 @@ class TrusTeeV2Mill(
     )
 
     val completed = completeComputation(token, ComputationDetails.CompletedReason.SUCCEEDED)
-    onClippingCount?.invoke(computationClippedImpressions)
+    if (computationClippedImpressions > 0L) {
+      clippedImpressionsCounter?.add(computationClippedImpressions)
+    }
     return completed
   }
 

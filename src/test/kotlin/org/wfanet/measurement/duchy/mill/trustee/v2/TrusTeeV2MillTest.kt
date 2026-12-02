@@ -20,6 +20,7 @@ import com.google.common.truth.Truth.assertThat
 import com.google.protobuf.Any as ProtoAny
 import com.google.protobuf.ByteString
 import com.google.protobuf.kotlin.toByteString
+import io.opentelemetry.api.metrics.LongCounter
 import java.time.Clock
 import java.time.Duration
 import kotlin.io.path.Path
@@ -31,9 +32,11 @@ import org.junit.runner.RunWith
 import org.junit.runners.JUnit4
 import org.mockito.kotlin.any
 import org.mockito.kotlin.argumentCaptor
+import org.mockito.kotlin.doAnswer
 import org.mockito.kotlin.mock
 import org.mockito.kotlin.never
 import org.mockito.kotlin.verify
+import org.mockito.kotlin.verifyNoMoreInteractions
 import org.mockito.kotlin.whenever
 import org.wfanet.measurement.api.v2alpha.FulfillRequisitionRequestKt
 import org.wfanet.measurement.api.v2alpha.Measurement
@@ -147,6 +150,7 @@ class TrusTeeV2MillTest {
   private fun createMill(
     fallbackEventDescriptor: TrusTeeV2.EventDescriptor? = null,
     privacyParams: CellPrivacyParams = CellPrivacyParams(NoiseMechanism.NONE, null),
+    clippedImpressionsCounter: LongCounter? = null,
   ): TrusTeeV2Mill {
     val channel = grpcTestServerRule.channel
     return TrusTeeV2Mill(
@@ -170,6 +174,7 @@ class TrusTeeV2MillTest {
         ),
       privacyParams = privacyParams,
       fallbackEventDescriptor = fallbackEventDescriptor,
+      clippedImpressionsCounter = clippedImpressionsCounter,
     )
   }
 
@@ -269,17 +274,25 @@ class TrusTeeV2MillTest {
         COMPUTATION_DETAILS.copy { trusTeeV2 = trusTeeV2.copy { populationSpec = population } }
       val vectors = List(2) { ByteArray(vectorSize) { 100 } }
       addComputation(Stage.COMPUTING, vectors, computationDetails = details)
-      val mill = createMill(privacyParams = TrusTeeV2PrivacyParams.CELL_PRIVACY_PARAMS)
+      val clippedImpressionsCounter: LongCounter = mock()
+      doAnswer {
+          assertThat(fakeComputationDb[LOCAL_ID]!!.computationDetails.endingState)
+            .isEqualTo(ComputationDetails.CompletedReason.SUCCEEDED)
+          null
+        }
+        .whenever(clippedImpressionsCounter)
+        .add(any<Long>())
+      val mill =
+        createMill(
+          privacyParams = TrusTeeV2PrivacyParams.CELL_PRIVACY_PARAMS,
+          clippedImpressionsCounter = clippedImpressionsCounter,
+        )
 
-      val clipped = mutableListOf<Long>()
-      mill.computingPhase(checkNotNull(fakeComputationDb[LOCAL_ID])) { count ->
-        assertThat(fakeComputationDb[LOCAL_ID]!!.computationDetails.endingState)
-          .isEqualTo(ComputationDetails.CompletedReason.SUCCEEDED)
-        clipped += count
-      }
+      mill.claimAndProcessWork()
 
       // Each of the 512 combined frequencies is 200; the seeded calculation chooses a cap of 127.
-      assertThat(clipped).containsExactly(37_376L)
+      verify(clippedImpressionsCounter).add(37_376L)
+      verifyNoMoreInteractions(clippedImpressionsCounter)
     }
 
   @Test

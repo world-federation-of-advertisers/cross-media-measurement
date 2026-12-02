@@ -71,6 +71,7 @@ import org.wfanet.measurement.edpaggregator.v1alpha.ListRequisitionMetadataReque
 import org.wfanet.measurement.edpaggregator.v1alpha.ListRequisitionMetadataResponse
 import org.wfanet.measurement.edpaggregator.v1alpha.RequisitionMetadata
 import org.wfanet.measurement.edpaggregator.v1alpha.RequisitionMetadataServiceGrpcKt.RequisitionMetadataServiceCoroutineStub
+import org.wfanet.measurement.edpaggregator.v1alpha.ResultsFulfillerParams.TrusTeeV2Config.ImpressionCountMode
 import org.wfanet.measurement.edpaggregator.v1alpha.fulfillRequisitionMetadataRequest
 import org.wfanet.measurement.edpaggregator.v1alpha.listRequisitionMetadataRequest
 import org.wfanet.measurement.edpaggregator.v1alpha.markWithdrawnRequisitionMetadataRequest
@@ -132,7 +133,7 @@ class ResultsFulfiller(
   private val listMaxAttempts: Int = DEFAULT_LIST_MAX_ATTEMPTS,
   private val listRetryBackoff: ExponentialBackoff = ExponentialBackoff(),
   private val metrics: ResultsFulfillerMetrics,
-  private val logMeasurementValues: Boolean,
+  private val trusTeeV2ImpressionCountMode: ImpressionCountMode,
 ) {
 
   init {
@@ -186,7 +187,7 @@ class ResultsFulfiller(
   private val orchestrator: EventProcessingOrchestrator<Message> by lazy {
     EventProcessingOrchestrator<Message>(
       privateEncryptionKey = privateEncryptionKey,
-      logMeasurementValues = logMeasurementValues,
+      trackTrusTeeV2Clipping = trusTeeV2ImpressionCountMode == ImpressionCountMode.UNNOISED,
     )
   }
 

@@ -128,7 +128,7 @@ class VidLabelingDemoCorrectionIntegrationTest {
     orchestrator =
       EventProcessingOrchestrator(
         privateEncryptionKey = PRIVATE_ENCRYPTION_KEY,
-        logMeasurementValues = false,
+        trackTrusTeeV2Clipping = false,
       )
   }
 

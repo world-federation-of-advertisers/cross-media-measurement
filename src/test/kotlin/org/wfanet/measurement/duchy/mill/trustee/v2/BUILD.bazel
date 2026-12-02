@@ -161,7 +161,6 @@ java_test(
 kt_jvm_library(
     name = "trus_tee_v2_mill_test",
     srcs = ["TrusTeeV2MillTest.kt"],
-    associates = ["//src/main/kotlin/org/wfanet/measurement/duchy/mill/trustee/v2:trus_tee_v2_mill"],
     deps = [
         "//src/main/kotlin/org/wfanet/measurement/duchy:computation_stage",
         "//src/main/kotlin/org/wfanet/measurement/duchy/db/computation",
@@ -169,6 +168,7 @@ kt_jvm_library(
         "//src/main/kotlin/org/wfanet/measurement/duchy/mill:mill_base",
         "//src/main/kotlin/org/wfanet/measurement/duchy/mill/trustee:trus_tee_requisition_decryptor",
         "//src/main/kotlin/org/wfanet/measurement/duchy/mill/trustee/v2:multimeasurement_evaluator",
+        "//src/main/kotlin/org/wfanet/measurement/duchy/mill/trustee/v2:trus_tee_v2_mill",
         "//src/main/kotlin/org/wfanet/measurement/duchy/service/internal/computations",
         "//src/main/kotlin/org/wfanet/measurement/duchy/storage:computation_store",
         "//src/main/kotlin/org/wfanet/measurement/duchy/storage:requisition_store",
@@ -192,6 +192,7 @@ kt_jvm_library(
         "//src/main/proto/wfa/measurement/system/v1alpha:computations_service_kt_jvm_grpc_proto",
         "@wfa_common_jvm//imports/java/com/google/common/truth",
         "@wfa_common_jvm//imports/java/com/google/protobuf",
+        "@wfa_common_jvm//imports/java/io/opentelemetry/api",
         "@wfa_common_jvm//imports/java/org/junit",
         "@wfa_common_jvm//imports/kotlin/com/google/protobuf/kotlin",
         "@wfa_common_jvm//imports/kotlin/kotlinx/coroutines:core",

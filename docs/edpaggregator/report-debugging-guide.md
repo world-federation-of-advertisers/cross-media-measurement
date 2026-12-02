@@ -817,13 +817,19 @@ Useful metric families (all under the `edpa.*` namespace unless noted):
 | Fetcher throughput/health | `edpa.requisition_fetcher.requisitions_fetched`, `edpa.requisition_fetcher.storage_writes`, `edpa.requisition_fetcher.report_failures`, `edpa.requisition_fetcher.report_refusals`, `edpa.requisition_fetcher.fetch_latency` | whether S4-A stage 2 is fetching, storing, and how many reports it is failing/refusing |
 | Impression data availability | `edpa.data_availability.records_synced`, `edpa.data_availability.cmms_rpc_errors`, `edpa.data_availability.sync_duration`, `edpa.data_availability.date_count` | whether the EDP's impression metadata is being registered (a precondition for S4-A fulfillment), and Kingdom RPC errors during sync |
 | Fulfillment | `edpa.results_fulfiller.requisitions_processed` (dimensioned by `status`=`success`/`failure`), `edpa.results_fulfiller.requisition_fulfillment_latency`, `edpa.results_fulfiller.report_fulfillment_latency` | whether S4-A stage 4 is processing and succeeding (`status=failure` counts failures) |
-| Frequency vector clipping | `edpa.results_fulfiller.frequency_vector_impressions_clipped` | impressions clipped from sampled TrusTEE v2 base vectors whose successful fulfillment replies reached the EDPA; available when `--log-measurement-values` is enabled |
+| Frequency vector clipping | `edpa.results_fulfiller.frequency_vector_impressions_clipped` | impressions clipped from sampled TrusTEE v2 base vectors whose successful fulfillment replies reached the EDPA; only in the uncapped `UNNOISED` impression-count mode |
 | Work dispatch | RequisitionFetcher logs and `RequisitionMetadata.WorkItem` | whether S4-A dispatched a WorkItem to the results-fulfiller queue |
 | Event-group sync | `edpa.event_group.sync_success`, `edpa.event_group.sync_failure`, `edpa.event_group.invalid_event_group_failure`, `edpa.event_group.sync_deleted`, `edpa.event_group.sync_latency` | event-group registration health; invalid input is counted separately from operational sync failures |
 | Duchy computation | Duchy mill emits `stage_wall_clock_duration_ms`, `crypto_wall_clock_duration_ms`, `crypto_cpu_duration_ms` | S5 stage progress / where a computation spends time or stalls |
 
-The EDPA clipping counter is a best-effort diagnostic. A committed fulfillment
-whose reply is lost can be missed. The count resets when the process restarts.
+The EDPA clipping counter is a best-effort diagnostic. It exports raw sampled
+impression excess to the configured metrics backend when
+`trus_tee_v2_config.impression_count_mode` is explicitly `UNNOISED`, regardless
+of `--log-measurement-values`. `NOISED` (including a dynamically chosen cap)
+and `UNSPECIFIED` emit no clipping counts. The counter has no report or
+requisition labels, but increases over short intervals can expose an
+individual fulfillment's clipped total. A committed fulfillment whose reply
+is lost can be missed. The count resets when the process restarts.
 
 The Kingdom also runs a synthetic end-to-end health prober
 (`MeasurementSystemProber`) that periodically creates and watches a probe

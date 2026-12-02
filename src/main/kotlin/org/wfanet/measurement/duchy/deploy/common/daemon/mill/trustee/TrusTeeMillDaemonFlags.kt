@@ -79,6 +79,15 @@ class TrusTeeV2MillFlags {
   var hashRankOrderCacheSize: Int by Delegates.notNull()
     private set
 
+  @set:CommandLine.Option(
+    names = ["--trus-tee-v2-export-clipped-impressions"],
+    description =
+      ["Export raw TrusTEE v2 impression clipping counts to configured metrics telemetry."],
+    defaultValue = "false",
+  )
+  var exportClippedImpressions: Boolean by Delegates.notNull()
+    private set
+
   class EventDescriptorFlags {
     @CommandLine.Option(
       names = ["--trus-tee-v2-event-descriptor-set"],
