@@ -69,10 +69,12 @@ import org.wfanet.measurement.queue.MessageConsumer
 import org.wfanet.measurement.queue.QueueSubscriber
 import org.wfanet.measurement.securecomputation.controlplane.v1alpha.Services
 import org.wfanet.measurement.securecomputation.controlplane.v1alpha.WorkItem
+import org.wfanet.measurement.securecomputation.controlplane.v1alpha.WorkItemAttempt
 import org.wfanet.measurement.securecomputation.controlplane.v1alpha.WorkItemAttemptsGrpcKt.WorkItemAttemptsCoroutineStub
 import org.wfanet.measurement.securecomputation.controlplane.v1alpha.WorkItemsGrpcKt.WorkItemsCoroutineStub
 import org.wfanet.measurement.securecomputation.controlplane.v1alpha.ensureWorkItemRequest
 import org.wfanet.measurement.securecomputation.controlplane.v1alpha.getWorkItemRequest
+import org.wfanet.measurement.securecomputation.controlplane.v1alpha.listWorkItemAttemptsRequest
 import org.wfanet.measurement.securecomputation.deploy.gcloud.spanner.InternalApiServices
 import org.wfanet.measurement.securecomputation.deploy.gcloud.spanner.testing.Schemata
 import org.wfanet.measurement.securecomputation.service.internal.QueueMapping
@@ -112,7 +114,14 @@ class InProcessImpressionScrubTest {
   @get:Rule val rules = chainRulesSequentially(temp, database, internalApi, api)
 
   @Test
-  fun `plaintext raw and KMS encrypted VID submissions scrub their own scope`() = runBlocking {
+  fun `plaintext raw and KMS encrypted VID submissions scrub their own scope`() =
+    exerciseScrub(remainingVersions = 0L)
+
+  @Test
+  fun `recoverable old generation fails the leased attempt and nacks the delivery`() =
+    exerciseScrub(remainingVersions = 1L)
+
+  private fun exerciseScrub(remainingVersions: Long) = runBlocking {
     val rawVersion = ScrubObjectVersion("gs://fixtures/raw/part.parquet", 5)
     val targetVersion = ScrubObjectVersion("gs://fixtures/labeled/target", 7)
     val otherModelVersion = ScrubObjectVersion("gs://fixtures/labeled/other", 8)
@@ -121,7 +130,8 @@ class InProcessImpressionScrubTest {
     val replacement = Path(temp.root.toPath().resolve("scrubbed.parquet").toUri())
     val rawScope = ImpressionScrubScope.ReferenceBuckets(PROVIDER, "bucket")
     val vidScope = ImpressionScrubScope.Vids(PROVIDER, MODEL)
-    val catalog = LocalCatalog(mapOf(rawScope to rawVersion, vidScope to targetVersion))
+    val catalog =
+      LocalCatalog(mapOf(rawScope to rawVersion, vidScope to targetVersion), remainingVersions)
     val originals =
       listOf(
         labeledImpression {
@@ -232,6 +242,7 @@ class InProcessImpressionScrubTest {
           inputFormat = ImpressionScrubParams.InputFormat.PLAINTEXT
           referenceBucketColumn = rawScope.column
         },
+        expectSuccess = remainingVersions == 0L,
       )
       assertThat(catalog.active[rawScope]).isEqualTo(rawVersion.copy(generation = 15))
       ParquetReader.builder(GroupReadSupport(), replacement).withConf(conf).build().use {
@@ -241,6 +252,7 @@ class InProcessImpressionScrubTest {
         assertThat(it.read().getLong("bucket", 0)).isEqualTo(19L)
         assertThat(it.read()).isNull()
       }
+      if (remainingVersions != 0L) return@runBlocking
       assertThat(catalog.active[vidScope]).isEqualTo(targetVersion)
       assertThat(checkNotNull(recordIo.getBlob(targetVersion.localRecordKey())).read().toList())
         .isEqualTo(recordBytes)
@@ -292,6 +304,7 @@ class InProcessImpressionScrubTest {
     key: String,
     generation: Long,
     params: ImpressionScrubParams,
+    expectSuccess: Boolean = true,
   ) {
     val request =
       ImpressionScrubWorkItems.createRequest(
@@ -308,13 +321,27 @@ class InProcessImpressionScrubTest {
         }
       )
     val acknowledged = withTimeout(30_000L) { queue.acknowledgements.receive() }
-    assertThat(acknowledged).isEqualTo(submitted.name to true)
-    val completed = workItems.getWorkItem(getWorkItemRequest { name = submitted.name })
-    assertThat(completed.state).isEqualTo(WorkItem.State.SUCCEEDED)
+    assertThat(acknowledged).isEqualTo(submitted.name to expectSuccess)
+    val workItem = workItems.getWorkItem(getWorkItemRequest { name = submitted.name })
+    assertThat(workItem.state)
+      .isEqualTo(if (expectSuccess) WorkItem.State.SUCCEEDED else WorkItem.State.RUNNING)
+    val attempt =
+      WorkItemAttemptsCoroutineStub(api.channel)
+        .listWorkItemAttempts(listWorkItemAttemptsRequest { parent = submitted.name })
+        .workItemAttemptsList
+        .single()
+    assertThat(attempt.state)
+      .isEqualTo(
+        if (expectSuccess) WorkItemAttempt.State.SUCCEEDED else WorkItemAttempt.State.FAILED
+      )
+    assertThat(attempt.hasLeaseExpirationTime()).isTrue()
+    assertThat(attempt.workItemGeneration).isEqualTo(workItem.generation)
   }
 
-  private class LocalCatalog(initial: Map<ImpressionScrubScope, ScrubObjectVersion>) :
-    ImpressionScrubCatalog {
+  private class LocalCatalog(
+    initial: Map<ImpressionScrubScope, ScrubObjectVersion>,
+    private val remainingVersions: Long,
+  ) : ImpressionScrubCatalog {
     val active = initial.toMutableMap()
     val purgedScopes = mutableListOf<ImpressionScrubScope>()
 
@@ -338,7 +365,7 @@ class InProcessImpressionScrubTest {
 
           override suspend fun purgeRetiredVersions(): Long {
             purgedScopes += request.scope
-            return 0L
+            return remainingVersions
           }
         }
       )
