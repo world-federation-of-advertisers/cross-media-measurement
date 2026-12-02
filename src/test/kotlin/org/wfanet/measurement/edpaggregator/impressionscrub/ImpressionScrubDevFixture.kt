@@ -112,6 +112,11 @@ internal object ImpressionScrubDevFixture {
       RawImpressionUploadServiceCoroutineStub(channel).withDeadlineAfter(30, TimeUnit.SECONDS)
     val rawFiles =
       RawImpressionUploadFileServiceCoroutineStub(channel).withDeadlineAfter(30, TimeUnit.SECONDS)
+    val rankBlobs =
+      RankIndexBlobServiceCoroutineStub(channel).withDeadlineAfter(30, TimeUnit.SECONDS)
+    val modelLines =
+      RawImpressionUploadModelLineServiceCoroutineStub(channel)
+        .withDeadlineAfter(30, TimeUnit.SECONDS)
     val runId = id()
     val selectedBucket = "test-" + runId
     fixture.setProperty("data-provider", PROVIDER)
