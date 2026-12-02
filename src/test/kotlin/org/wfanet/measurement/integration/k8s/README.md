@@ -119,7 +119,9 @@ and a gcloud identity that can fetch the existing dev operator TLS secrets.
 
 The test generates fresh synthetic identifiers, writes two days of encrypted
 impression files and their archived generations, and registers them through
-EDPA. It submits plaintext and EDP KMS encrypted reference-bucket CSV files,
-then verifies the raw data and catalog registrations. It also checks that
-labeled impressions and the rank artifact are unchanged. The test retains
-its synthetic objects for debugging; it never uses an existing EDP.
+EDPA. The plaintext and EDP KMS encrypted requests each clear a different
+reference bucket. The test checks that the first request preserves the rank
+maps, the second removes only matching rank assignments, and a final request
+deletes the remaining archives. It verifies that labeled files and their
+archived generations are unchanged. The test retains its synthetic fixtures
+for debugging.
