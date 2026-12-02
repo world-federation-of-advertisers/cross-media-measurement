@@ -45,7 +45,6 @@ import org.wfanet.measurement.api.v2alpha.deterministicCount
 import org.wfanet.measurement.api.v2alpha.event_templates.testing.Person
 import org.wfanet.measurement.api.v2alpha.event_templates.testing.TestEvent
 import org.wfanet.measurement.api.v2alpha.event_templates.testing.person
-import org.wfanet.measurement.common.ProtoReflection
 import org.wfanet.measurement.common.crypto.SigningKeyHandle
 import org.wfanet.measurement.common.crypto.readCertificate
 import org.wfanet.measurement.common.crypto.readPrivateKey
@@ -79,13 +78,10 @@ import org.wfanet.measurement.internal.duchy.RequisitionDetailsKt.RequisitionPro
 import org.wfanet.measurement.internal.duchy.RequisitionMetadata
 import org.wfanet.measurement.internal.duchy.computationDetails
 import org.wfanet.measurement.internal.duchy.config.RoleInComputation
-import org.wfanet.measurement.internal.duchy.copy
 import org.wfanet.measurement.internal.duchy.externalRequisitionKey
 import org.wfanet.measurement.internal.duchy.populationSpec
-import org.wfanet.measurement.internal.duchy.protocol.TrusTeeV2
 import org.wfanet.measurement.internal.duchy.protocol.TrusTeeV2.Stage
 import org.wfanet.measurement.internal.duchy.protocol.TrusTeeV2Kt
-import org.wfanet.measurement.internal.duchy.protocol.copy
 import org.wfanet.measurement.internal.duchy.query
 import org.wfanet.measurement.internal.duchy.requisitionDetails
 import org.wfanet.measurement.internal.duchy.requisitionMetadata
@@ -149,9 +145,7 @@ class TrusTeeV2MillTest {
 
   @get:Rule val ruleChain = chainRulesSequentially(tempDirectory, grpcTestServerRule)
 
-  private fun createMill(
-    fallbackEventDescriptor: TrusTeeV2.EventDescriptor? = null
-  ): TrusTeeV2Mill {
+  private fun createMill(): TrusTeeV2Mill {
     val channel = grpcTestServerRule.channel
     return TrusTeeV2Mill(
       millId = MILL_ID,
@@ -173,7 +167,7 @@ class TrusTeeV2MillTest {
           attestationTokenPath = Path("attestation/token/path"),
         ),
       privacyParams = CellPrivacyParams(NoiseMechanism.NONE, resultMinimumThresholds = null),
-      fallbackEventDescriptor = fallbackEventDescriptor,
+      eventMessageDescriptor = TestEvent.getDescriptor(),
     )
   }
 
@@ -382,33 +376,6 @@ class TrusTeeV2MillTest {
     assertFailed()
   }
 
-  @Test
-  fun `computing resolves attributes with the fallback event descriptor`(): Unit = runBlocking {
-    addComputation(
-      Stage.COMPUTING,
-      VECTORS,
-      computationDetails = COMPUTATION_DETAILS_WITHOUT_EVENT_DESCRIPTOR,
-    )
-
-    createMill(fallbackEventDescriptor = EVENT_DESCRIPTOR).claimAndProcessWork()
-
-    assertThat(fakeComputationDb[LOCAL_ID]!!.computationDetails.endingState)
-      .isEqualTo(ComputationDetails.CompletedReason.SUCCEEDED)
-  }
-
-  @Test
-  fun `computing fails without an event descriptor or a fallback`(): Unit = runBlocking {
-    addComputation(
-      Stage.COMPUTING,
-      VECTORS,
-      computationDetails = COMPUTATION_DETAILS_WITHOUT_EVENT_DESCRIPTOR,
-    )
-
-    createMill(fallbackEventDescriptor = null).claimAndProcessWork()
-
-    assertFailed()
-  }
-
   /** Returns the single query result of the result the Mill set. */
   private suspend fun capturedQueryResult(): Measurement.Result.MultimeasurementResult.QueryResult {
     val requestCaptor = argumentCaptor<SetComputationResultRequest>()
@@ -480,12 +447,6 @@ class TrusTeeV2MillTest {
         }
     }
 
-    private val EVENT_DESCRIPTOR: TrusTeeV2.EventDescriptor =
-      TrusTeeV2Kt.eventDescriptor {
-        descriptorSet = ProtoReflection.buildFileDescriptorSet(TestEvent.getDescriptor())
-        eventMessageType = TestEvent.getDescriptor().fullName
-      }
-
     private val COMPUTATION_DETAILS = computationDetails {
       kingdomComputation =
         ComputationDetailsKt.kingdomComputationDetails {
@@ -502,7 +463,6 @@ class TrusTeeV2MillTest {
             maxFrequency = 2
           }
           populationSpec = POPULATION_SPEC
-          eventDescriptor = EVENT_DESCRIPTOR
           vidSamplingInterval =
             TrusTeeV2Kt.vidSamplingInterval {
               start = 0f
@@ -510,9 +470,6 @@ class TrusTeeV2MillTest {
             }
         }
     }
-
-    private val COMPUTATION_DETAILS_WITHOUT_EVENT_DESCRIPTOR: ComputationDetails =
-      COMPUTATION_DETAILS.copy { trusTeeV2 = trusTeeV2.copy { clearEventDescriptor() } }
 
     private fun exactCount(value: Long): Measurement.Result.Impression =
       MeasurementKt.ResultKt.impression {

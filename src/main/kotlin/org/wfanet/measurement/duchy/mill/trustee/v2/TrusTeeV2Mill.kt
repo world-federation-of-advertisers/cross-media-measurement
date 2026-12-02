@@ -17,6 +17,7 @@
 package org.wfanet.measurement.duchy.mill.trustee.v2
 
 import com.google.protobuf.ByteString
+import com.google.protobuf.Descriptors
 import java.time.Clock
 import java.time.Duration
 import java.util.logging.Logger
@@ -30,7 +31,6 @@ import org.wfanet.measurement.api.v2alpha.ProtocolConfig
 import org.wfanet.measurement.common.crypto.SigningKeyHandle
 import org.wfanet.measurement.computation.DeterministicTruncatedLaplaceParams
 import org.wfanet.measurement.duchy.db.computation.ComputationDataClients
-import org.wfanet.measurement.duchy.db.computation.ComputationDataClients.PermanentErrorException
 import org.wfanet.measurement.duchy.mill.Certificate
 import org.wfanet.measurement.duchy.mill.MillBase
 import org.wfanet.measurement.duchy.mill.trustee.TrusTeeRequisitionDecryptor
@@ -56,8 +56,8 @@ import org.wfanet.measurement.system.v1alpha.ComputationsGrpcKt
  *
  * @param requisitionDecryptor reads, and where encrypted decrypts, each requisition's vector
  * @param privacyParams the noise mechanism and thresholds fixed in the attested image
- * @param fallbackEventDescriptor the event descriptor to resolve population attributes against when
- *   a computation carries none, or `null` to fail such a computation
+ * @param eventMessageDescriptor the event message type that population attributes are written
+ *   against
  * @param hashRankOrderCacheSize how many PopulationSpecs' VID hash rank orders are kept between
  *   computations, each of which holds an `Int` per VID
  */
@@ -74,7 +74,7 @@ class TrusTeeV2Mill(
   workLockDuration: Duration,
   private val requisitionDecryptor: TrusTeeRequisitionDecryptor,
   private val privacyParams: CellPrivacyParams,
-  private val fallbackEventDescriptor: TrusTeeV2.EventDescriptor?,
+  private val eventMessageDescriptor: Descriptors.Descriptor,
   hashRankOrderCacheSize: Int = 1,
   requestChunkSizeBytes: Int = 1024 * 32,
   maximumAttempts: Int = 10,
@@ -132,7 +132,6 @@ class TrusTeeV2Mill(
 
   private suspend fun computingPhase(token: ComputationToken): ComputationToken {
     val details: TrusTeeV2.ComputationDetails = token.computationDetails.trusTeeV2
-    val eventDescriptor: TrusTeeV2.EventDescriptor = resolveEventDescriptor(details)
 
     val vectors: List<BaseVector> = token.requisitionsList.map { readBaseVector(it) }
     val vectorsByIndex: List<BaseVector> = vectors.sortedBy { it.index }
@@ -140,7 +139,7 @@ class TrusTeeV2Mill(
       "Vector indexes ${vectors.map { it.index }} do not cover 0 until ${vectors.size} exactly once"
     }
 
-    val attributes = SubpopulationAttributes.build(details.populationSpec, eventDescriptor)
+    val attributes = SubpopulationAttributes.build(details.populationSpec, eventMessageDescriptor)
     val subpopulations =
       HashRankSubpopulationIndex.build(
         hashRankOrders.get(details.populationSpec),
@@ -177,24 +176,6 @@ class TrusTeeV2Mill(
     )
 
     return completeComputation(token, ComputationDetails.CompletedReason.SUCCEEDED)
-  }
-
-  /**
-   * Returns the event descriptor of [details], or [fallbackEventDescriptor] if it carries none.
-   *
-   * @throws PermanentErrorException if neither is present
-   */
-  private fun resolveEventDescriptor(
-    details: TrusTeeV2.ComputationDetails
-  ): TrusTeeV2.EventDescriptor {
-    if (details.eventDescriptor.eventMessageType.isNotEmpty()) {
-      return details.eventDescriptor
-    }
-    return fallbackEventDescriptor
-      ?: throw PermanentErrorException(
-        "Computation has no event_descriptor and this Mill has no fallback event descriptor, so " +
-          "population attributes cannot be resolved"
-      )
   }
 
   /** Reads the base vector [requisition] was fulfilled with. */

@@ -14,9 +14,14 @@
 
 package org.wfanet.measurement.duchy.deploy.common.daemon.mill.trustee
 
+import com.google.protobuf.DescriptorProtos
+import com.google.protobuf.Descriptors
+import com.google.protobuf.ExtensionRegistry
 import java.io.File
 import java.time.Duration
 import kotlin.properties.Delegates
+import org.wfanet.measurement.api.v2alpha.EventAnnotationsProto
+import org.wfanet.measurement.common.ProtoReflection
 import org.wfanet.measurement.duchy.deploy.common.CommonDuchyFlags
 import org.wfanet.measurement.duchy.deploy.common.ComputationsServiceFlags
 import org.wfanet.measurement.duchy.deploy.common.SystemApiFlags
@@ -67,8 +72,9 @@ class TrusTeeMillFlags : MillFlags() {
 }
 
 class TrusTeeV2MillFlags {
+  /** The event message type, which `--trus-tee-v2-enabled` requires. */
   @CommandLine.ArgGroup(exclusive = false, multiplicity = "0..1")
-  var fallbackEventDescriptor: EventDescriptorFlags? = null
+  var eventDescriptor: EventDescriptorFlags? = null
     private set
 
   @set:CommandLine.Option(
@@ -84,8 +90,8 @@ class TrusTeeV2MillFlags {
       names = ["--trus-tee-v2-event-descriptor-set"],
       description =
         [
-          "Serialized FileDescriptorSet of the event message type, for computations that carry no " +
-            "event descriptor."
+          "Serialized FileDescriptorSet of the event message type that PopulationSpec " +
+            "subpopulation attributes are written against."
         ],
       required = true,
     )
@@ -99,5 +105,34 @@ class TrusTeeV2MillFlags {
     )
     lateinit var eventMessageType: String
       private set
+
+    /**
+     * Returns the descriptor of [eventMessageType] read from [descriptorSetFile].
+     *
+     * @throws IllegalArgumentException if [eventMessageType] is not in [descriptorSetFile]
+     */
+    fun loadEventMessageDescriptor(): Descriptors.Descriptor {
+      // The event annotations on the descriptors' options are read as extensions rather than
+      // unknown fields.
+      val descriptorSet: DescriptorProtos.FileDescriptorSet =
+        descriptorSetFile.inputStream().use {
+          DescriptorProtos.FileDescriptorSet.parseFrom(it, EXTENSION_REGISTRY)
+        }
+      return requireNotNull(
+        ProtoReflection.buildDescriptors(listOf(descriptorSet)).find {
+          it.fullName == eventMessageType
+        }
+      ) {
+        "--trus-tee-v2-event-message-type $eventMessageType is not in " +
+          "--trus-tee-v2-event-descriptor-set"
+      }
+    }
+
+    companion object {
+      private val EXTENSION_REGISTRY: ExtensionRegistry =
+        ExtensionRegistry.newInstance()
+          .also { EventAnnotationsProto.registerAllExtensions(it) }
+          .unmodifiable
+    }
   }
 }
