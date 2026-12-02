@@ -2198,7 +2198,14 @@ prefix. If the provider registers bucket-relative rank map paths, configure the 
 prefix on the internal Metadata Storage server using
 `--impression-scrub-rank-storage-prefix=example-edp=gs://example-impressions/ranks`.
 This is a server setting; a request cannot choose the bucket for a relative registration.
-List the raw event ID columns used by ranking in the configuration. With the flag enabled,
+List raw event ID columns in `event-id-columns` to protect them from deletion. For rank map
+cleanup, the worker uses the scalar Parquet column mapped to `event_id.id` in each model line's
+VID labeling configuration. A rank map is checked only against IDs from that column.
+
+Keep the `event_id.id` column fixed for each provider and model line while any of its current
+or archived rank maps are retained. Keep the original map registrations and their model line
+mappings available for archive cleanup. If the worker can't determine the mapping for a map,
+it fails the request rather than using IDs from another column. With `--purge-rank-maps` enabled,
 the worker requires access to current and older copies of raw Parquet and registered rank maps.
 
 When a registered rank map changes, the worker writes it at a new object name. Metadata Storage

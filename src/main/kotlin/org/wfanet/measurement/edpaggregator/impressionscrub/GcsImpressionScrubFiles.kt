@@ -154,7 +154,7 @@ class GcsImpressionScrubFiles(
     scope: ImpressionScrubScope.ReferenceBuckets,
     buckets: Set<String>,
     eventIdColumns: Set<String>,
-    emit: (EventIdDigest) -> Unit,
+    emit: (column: String, digest: EventIdDigest) -> Unit,
   ) {
     val provider = provider(scope)
     val raw = requireNotNull(provider.raw)

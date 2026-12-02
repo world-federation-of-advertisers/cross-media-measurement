@@ -16,17 +16,23 @@ package org.wfanet.measurement.edpaggregator.impressionscrub
 
 import com.google.common.truth.Truth.assertThat
 import kotlinx.coroutines.flow.asFlow
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.single
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertThrows
 import org.junit.Test
+import org.mockito.kotlin.any
+import org.mockito.kotlin.eq
+import org.mockito.kotlin.isNull
 import org.mockito.kotlin.mock
 import org.mockito.kotlin.never
 import org.mockito.kotlin.verifyBlocking
 import org.mockito.kotlin.whenever
 import org.wfanet.measurement.edpaggregator.impressionscrub.ImpressionScrubPublicationStore.Publication
+import org.wfanet.measurement.edpaggregator.impressionscrub.ImpressionScrubPublicationStore.RankArchiveFamily
 import org.wfanet.measurement.edpaggregator.impressionscrub.ImpressionScrubPublicationStore.RetainedFile
 import org.wfanet.measurement.edpaggregator.impressionscrub.ImpressionScrubPublicationStore.RetiredOnlyFile
+import org.wfanet.measurement.edpaggregator.v1alpha.EncryptedDek
 import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionScrubParams.InputFormat
 import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionScrubRequestParams.ArchivedFilesAction
 
@@ -95,6 +101,85 @@ class GcsImpressionScrubCatalogTest {
       verifyBlocking(versions) { purgeRetiredOnly(retiredOnly, emptySet()) }
     }
 
+  @Test
+  fun `a saved archive uses the model line from its original rank registration`() =
+    runBlocking<Unit> {
+      val request =
+        ImpressionScrubRequest(
+          ImpressionScrubScope.ReferenceBuckets(
+            "dataProviders/edp",
+            "bucket",
+            true,
+            ArchivedFilesAction.PURGE_ARCHIVED_FILES,
+          ),
+          ScrubObjectVersion("gs://staging/edp/input", 24L),
+          InputFormat.PLAINTEXT,
+        )
+      val providerArchivePrefix = "gs://test/retained"
+      val originalUri = "gs://test/rank/original#snapshot"
+      val archiveVersion = ScrubObjectVersion("$providerArchivePrefix/ranks/saved", 23L)
+      val archive =
+        GcsImpressionScrubVersions.Archive(
+          archiveVersion,
+          mapOf(
+            "edpa-archive-origin" to "$originalUri#16",
+            "edpa-archive-encrypted-dek" to "",
+            "edpa-archive-checksum" to "",
+          ),
+        )
+      val modelLine = "modelProviders/models/modelSuites/suite/modelLines/second"
+      val dek = EncryptedDek.getDefaultInstance()
+      val store =
+        Store(
+          ScrubObjectVersion("gs://test/raw/first", 11L),
+          ScrubObjectVersion("gs://test/raw/second", 10L),
+          "gs://test/raw/retired",
+        )
+      store.archiveFamilies = listOf(RankArchiveFamily(originalUri, null, dek, modelLine))
+      val versions: GcsImpressionScrubVersions = mock()
+      val archives = flowOf(archiveVersion.uri)
+      whenever(versions.archiveUris("$providerArchivePrefix/ranks")).thenReturn(archives)
+      whenever(versions.currentArchive(archiveVersion.uri)).thenReturn(archive)
+      whenever(
+          versions.transformRetired(eq(originalUri), isNull(), eq(emptySet()), eq(true), any())
+        )
+        .thenReturn(0L)
+      val catalog =
+        GcsImpressionScrubCatalog(
+          store,
+          versions,
+          stagingPrefixFor = { "gs://staging/private-stage" },
+          archivePrefixFor = { providerArchivePrefix },
+        )
+      var staged = 0
+      catalog.withScope(request, ImpressionScrubAttempt(request, 1)) { session ->
+        assertThat(
+            session.clearArchivedRankMaps { map, destination ->
+              assertThat(map.modelLine).isEqualTo(modelLine)
+              assertThat(map.version).isEqualTo(archiveVersion)
+              assertThat(destination).isEqualTo(archiveVersion.uri)
+              staged++
+              null
+            }
+          )
+          .isEqualTo(0L)
+      }
+      assertThat(staged).isEqualTo(1)
+
+      store.archiveFamilies = emptyList()
+      val missing =
+        assertThrows(IllegalStateException::class.java) {
+          runBlocking {
+            catalog.withScope(request, ImpressionScrubAttempt(request, 2)) { session ->
+              session.clearArchivedRankMaps { _, _ ->
+                throw AssertionError("Cannot stage an orphan")
+              }
+            }
+          }
+        }
+      assertThat(missing).hasMessageThat().contains("original registration")
+    }
+
   private class Store(
     var active: ScrubObjectVersion,
     val unchanged: ScrubObjectVersion,
@@ -102,6 +187,7 @@ class GcsImpressionScrubCatalogTest {
   ) : ImpressionScrubPublicationStore, ImpressionScrubPublicationStore.Scope {
     var prepared: Publication? = null
     var gateBlocked = false
+    var archiveFamilies = emptyList<RankArchiveFamily>()
     private var failFirstCommit = true
     override val eventIdColumns: Set<String> = setOf("event_id")
 
@@ -112,6 +198,8 @@ class GcsImpressionScrubCatalogTest {
     ) = block(this)
 
     override fun activeFiles() = listOf(active).asFlow()
+
+    override fun archivedRankMaps() = archiveFamilies.asFlow()
 
     override fun pendingPublications() =
       listOfNotNull(prepared)

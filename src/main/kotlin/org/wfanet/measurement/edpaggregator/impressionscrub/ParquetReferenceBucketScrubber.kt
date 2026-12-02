@@ -141,7 +141,7 @@ class ParquetReferenceBucketScrubber(
     values: Set<String>,
     eventIdColumns: Set<String>,
     archived: Boolean = false,
-    emit: (EventIdDigest) -> Unit,
+    emit: (column: String, digest: EventIdDigest) -> Unit,
   ) =
     withContext(Dispatchers.IO) {
       val input = HadoopInputFile.fromPath(source, readConfig)
@@ -157,8 +157,9 @@ class ParquetReferenceBucketScrubber(
         "Reference bucket column must contain a single scalar"
       }
       val matches = matcher(field.asPrimitiveType(), index, values)
-      val eventFields = eventIdColumns.filter(schema::containsField).map(schema::getFieldIndex)
-      for (eventIndex in eventFields) {
+      val eventFields =
+        eventIdColumns.filter(schema::containsField).associateWith(schema::getFieldIndex)
+      for (eventIndex in eventFields.values) {
         val eventField = schema.getType(eventIndex)
         require(
           eventField.isPrimitive &&
@@ -175,7 +176,7 @@ class ParquetReferenceBucketScrubber(
           val row = reader.read() ?: break
           if (!matches(row)) continue
           var identified = false
-          for (eventIndex in eventFields) {
+          for ((eventColumn, eventIndex) in eventFields) {
             if (row.getFieldRepetitionCount(eventIndex) == 0) continue
             val eventId = row.getBinary(eventIndex, 0)
             val bytes =
@@ -184,7 +185,7 @@ class ParquetReferenceBucketScrubber(
               } else {
                 eventId.toByteBuffer()
               }
-            emit(digests.extract(bytes))
+            emit(eventColumn, digests.extract(bytes))
             identified = true
           }
           check(identified) {
