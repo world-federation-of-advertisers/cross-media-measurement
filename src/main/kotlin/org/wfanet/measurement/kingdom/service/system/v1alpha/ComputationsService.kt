@@ -264,9 +264,6 @@ class ComputationsService(
       return computation
     }
     val resolvedPopulationSpec: PopulationSpec = getPopulationSpec(this)
-    // TODO(world-federation-of-advertisers/cross-media-measurement#4532): Set `event_descriptor`
-    //  once the Kingdom stores the event message `FileDescriptorSet` for a model line's
-    //  event-template version. The Kingdom stores only the version number.
     return computation.copy {
       multimeasurement = multimeasurement.copy { populationSpec = resolvedPopulationSpec }
     }
