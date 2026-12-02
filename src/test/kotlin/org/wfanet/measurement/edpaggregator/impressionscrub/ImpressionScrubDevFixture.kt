@@ -86,7 +86,13 @@ internal object ImpressionScrubDevFixture {
   private const val CATALOG = "system.edp-aggregator.dev.halo-cmm.org:8443"
   private const val CONTROL_PLANE = "v1alpha.secure-computation.dev.halo-cmm.org:8443"
 
-  suspend fun seed(storage: Storage, fixture: Properties, directory: File) {
+  /**
+   * Prepares the dedicated Terraform fixture bucket, provisioned with soft delete disabled.
+   *
+   * Its identity is returned for cloud assertions that cannot list soft-deleted versions on a
+   * bucket created with soft delete disabled. Preseeded fixtures do not use this provenance.
+   */
+  suspend fun seed(storage: Storage, fixture: Properties, directory: File): String {
     require(fixture.getProperty("metadata-target") == CATALOG)
     require(fixture.getProperty("secure-computation-target") == CONTROL_PLANE)
     val bucket = checkNotNull(storage.get(BUCKET))
@@ -343,6 +349,7 @@ internal object ImpressionScrubDevFixture {
     } finally {
       channel.shutdownNow()
     }
+    return BUCKET
   }
 
   private suspend fun registerRankBlob(
