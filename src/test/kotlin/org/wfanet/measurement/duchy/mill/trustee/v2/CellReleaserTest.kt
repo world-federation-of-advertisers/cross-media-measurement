@@ -36,6 +36,7 @@ class CellReleaserTest {
         resultMinimumThresholds = null,
         noise = noise(NO_NOISE),
         vidSamplingIntervalWidth = FULL_SAMPLING_WIDTH,
+        onImpressionsClipped = null,
       )
 
     val released =
@@ -67,6 +68,7 @@ class CellReleaserTest {
         ResultMinimumThresholds(minUsers = 7, minImpressions = 1),
         noise(NO_NOISE),
         FULL_SAMPLING_WIDTH,
+        onImpressionsClipped = null,
       )
 
     val released =
@@ -85,6 +87,7 @@ class CellReleaserTest {
         ResultMinimumThresholds(minUsers = 7, minImpressions = 1),
         noise(NO_NOISE),
         vidSamplingIntervalWidth = 0.5,
+        onImpressionsClipped = null,
       )
 
     val released =
@@ -104,6 +107,7 @@ class CellReleaserTest {
         ResultMinimumThresholds(minUsers = 1, minImpressions = 14),
         noise(NO_NOISE),
         FULL_SAMPLING_WIDTH,
+        onImpressionsClipped = null,
       )
 
     val released =
@@ -122,6 +126,7 @@ class CellReleaserTest {
         ResultMinimumThresholds(minUsers = 2, minImpressions = 1),
         noise(NO_NOISE),
         FULL_SAMPLING_WIDTH,
+        onImpressionsClipped = null,
       )
 
     val released =
@@ -143,6 +148,7 @@ class CellReleaserTest {
         ResultMinimumThresholds(minUsers = 1, minImpressions = 7),
         noise(NO_NOISE),
         FULL_SAMPLING_WIDTH,
+        onImpressionsClipped = null,
       )
 
     val released =
@@ -163,6 +169,7 @@ class CellReleaserTest {
         ResultMinimumThresholds(minUsers = 50, minImpressions = 1),
         noise,
         FULL_SAMPLING_WIDTH,
+        onImpressionsClipped = null,
       )
 
     // The top bin stays below 50 and the others above it whatever the bounded draws are.
@@ -182,13 +189,36 @@ class CellReleaserTest {
     val cell = testCell(longArrayOf(100L, 50L, 25L), impressions = 275L)
 
     val first =
-      CellReleaser(null, noise(TRUNCATED_LAPLACE), FULL_SAMPLING_WIDTH)
+      CellReleaser(null, noise(TRUNCATED_LAPLACE), FULL_SAMPLING_WIDTH, onImpressionsClipped = null)
         .release(cell, ImpressionReconciler.UNSCALED)
     val second =
-      CellReleaser(null, noise(TRUNCATED_LAPLACE), FULL_SAMPLING_WIDTH)
+      CellReleaser(null, noise(TRUNCATED_LAPLACE), FULL_SAMPLING_WIDTH, onImpressionsClipped = null)
         .release(cell, ImpressionReconciler.UNSCALED)
 
     assertThat(first).isEqualTo(second)
+  }
+
+  @Test
+  fun `release records excess above the actual impression cap before noise`() {
+    val histogram = LongArray(QueryEvaluator.MAX_HISTOGRAM_FREQUENCY)
+    histogram[0] = 500L
+    histogram[histogram.lastIndex] = 1L
+    val cell = testCell(histogram, impressions = 700L)
+    val noise = noise(TRUNCATED_LAPLACE)
+    val clip = checkNotNull(noise.impressions(cell).clip)
+    val clippedImpressions = mutableListOf<Long>()
+    val releaser =
+      CellReleaser(
+        null,
+        noise,
+        FULL_SAMPLING_WIDTH,
+        onImpressionsClipped = { clippedImpressions += it },
+      )
+
+    releaser.release(cell, ImpressionReconciler.UNSCALED)
+
+    // 500 VIDs have one impression and one VID has 200, even though its histogram bin folds it.
+    assertThat(clippedImpressions).containsExactly(200L - clip)
   }
 
   @Test
@@ -198,6 +228,7 @@ class CellReleaserTest {
         resultMinimumThresholds = null,
         noise = noise(NO_NOISE),
         vidSamplingIntervalWidth = FULL_SAMPLING_WIDTH,
+        onImpressionsClipped = null,
       )
 
     val suppressed = releaser.suppressed(testCell(longArrayOf(3L, 1L), impressions = 5L))

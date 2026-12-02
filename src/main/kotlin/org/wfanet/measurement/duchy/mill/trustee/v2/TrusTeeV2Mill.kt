@@ -17,6 +17,7 @@
 package org.wfanet.measurement.duchy.mill.trustee.v2
 
 import com.google.protobuf.ByteString
+import io.opentelemetry.api.metrics.LongCounter
 import java.time.Clock
 import java.time.Duration
 import java.util.logging.Logger
@@ -52,6 +53,9 @@ import org.wfanet.measurement.system.v1alpha.ComputationsGrpcKt
  *
  * @param requisitionDecryptor reads, and where encrypted decrypts, each requisition's vector
  * @param privacyParams the noise mechanism and thresholds fixed in the attested image
+ * @param clippedImpressionsCounter optional telemetry for raw clipped impressions. Counts only
+ *   acknowledged completions. Committed completions with lost replies can be missed and the
+ *   in-memory count resets on process restart.
  * @param fallbackEventDescriptor the event descriptor to resolve population attributes against when
  *   a computation carries none, or `null` to fail such a computation
  * @param hashRankOrderCacheSize how many PopulationSpecs' VID hash rank orders are kept between
@@ -71,6 +75,7 @@ class TrusTeeV2Mill(
   private val requisitionDecryptor: TrusTeeRequisitionDecryptor,
   private val privacyParams: CellPrivacyParams,
   private val fallbackEventDescriptor: TrusTeeV2.EventDescriptor?,
+  private val clippedImpressionsCounter: LongCounter?,
   hashRankOrderCacheSize: Int = 1,
   requestChunkSizeBytes: Int = 1024 * 32,
   maximumAttempts: Int = 10,
@@ -155,6 +160,7 @@ class TrusTeeV2Mill(
     //  DataProvider whose reported impression count, from the fulfillment details the Duchy
     //  records, is below min_users before the first pass. The slice test removes them regardless,
     //  so this only saves work.
+    var computationClippedImpressions = 0L
     val multimeasurementResult: MultimeasurementResult =
       MultimeasurementEvaluator(
           queries = details.queriesList,
@@ -164,6 +170,8 @@ class TrusTeeV2Mill(
           vidSamplingIntervalWidth = details.vidSamplingInterval.width.toDouble(),
           privacyParams = privacyParams,
           measurementName = token.computationDetails.kingdomComputation.measurement,
+          onImpressionsClipped =
+            clippedImpressionsCounter?.let { { count -> computationClippedImpressions += count } },
         )
         .evaluate(vectorsByIndex.map { it.counts })
 
@@ -172,7 +180,11 @@ class TrusTeeV2Mill(
       MeasurementKt.result { this.multimeasurementResult = multimeasurementResult },
     )
 
-    return completeComputation(token, ComputationDetails.CompletedReason.SUCCEEDED)
+    val completed = completeComputation(token, ComputationDetails.CompletedReason.SUCCEEDED)
+    if (computationClippedImpressions > 0L) {
+      clippedImpressionsCounter?.add(computationClippedImpressions)
+    }
+    return completed
   }
 
   /**
