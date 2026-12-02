@@ -131,6 +131,3 @@ databaseChangeLog:
 - include:
     file: add-event-group-hierarchy.sql
     relativeToChangeLogFile: true
-- include:
-    file: add-event-group-metadata-versions.sql
-    relativeToChangeLogFile: true
