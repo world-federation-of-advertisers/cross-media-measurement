@@ -37,6 +37,7 @@ import org.wfanet.measurement.gcloud.spanner.insertMutation
 import org.wfanet.measurement.gcloud.spanner.testing.SpannerEmulatorDatabaseRule
 import org.wfanet.measurement.gcloud.spanner.testing.SpannerEmulatorRule
 import org.wfanet.measurement.internal.edpaggregator.RawImpressionUploadState
+import org.wfanet.measurement.internal.edpaggregator.VidLabelingEvictionFenceState
 import org.wfanet.measurement.internal.edpaggregator.releaseRawImpressionUploadEvictionFenceRequest
 
 class ImpressionScrubPublicationJournalTest {
@@ -135,6 +136,25 @@ class ImpressionScrubPublicationJournalTest {
         assertThat(other.getLong("SizeBytes")).isEqualTo(50L)
       }
     }
+
+  private suspend fun seedFence() {
+    database.write(
+      listOf(
+        insertMutation("VidLabelingEvictionFence") {
+          set("DataProviderResourceId").to(PROVIDER)
+          set("EvictionOperationId").to(operation)
+          set("State")
+            .to(
+              Value.protoEnum(
+                VidLabelingEvictionFenceState.VID_LABELING_EVICTION_FENCE_STATE_EVICTING
+              )
+            )
+          set("Etag").to(ETAG)
+          set("CreateTime").to(Value.COMMIT_TIMESTAMP)
+        }
+      )
+    )
+  }
 
   private fun rawFile(id: Long, uri: String, generation: Long) =
     insertMutation("RawImpressionUploadFile") {
