@@ -1,0 +1,150 @@
+// Copyright 2026 The Cross-Media Measurement Authors
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     https://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+package org.wfanet.measurement.edpaggregator.impressionscrub
+
+import com.google.common.truth.Truth.assertThat
+import java.time.LocalDate
+import kotlin.test.assertFailsWith
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.asFlow
+import kotlinx.coroutines.flow.toList
+import kotlinx.coroutines.runBlocking
+import org.junit.Test
+import org.wfanet.measurement.edpaggregator.impressionscrub.ImpressionDeletionInventory.ListedGeneration
+import org.wfanet.measurement.edpaggregator.impressionscrub.ImpressionDeletionInventory.Registration
+import org.wfanet.measurement.edpaggregator.impressionscrub.ImpressionDeletionInventory.View
+import org.wfanet.measurement.edpaggregator.impressionscrub.ImpressionScrubFileFamily.Generation
+
+class ImpressionDeletionInventoryTest {
+  @Test
+  fun `all exact generations travel together using the live event date`() =
+    runBlocking<Unit> {
+      val result =
+        inventory(
+            live = listOf(ListedGeneration(A, 4, 400)),
+            versioned =
+              listOf(
+                ListedGeneration(A, 4, 400),
+                ListedGeneration(A, 3, 300),
+                ListedGeneration(B, 2, 200),
+              ),
+            softDeleted = listOf(ListedGeneration(A, 1, 100), ListedGeneration(C, 5, 90)),
+            registered = listOf(Registration(A, 3, DAY.minusDays(1)), Registration(A, 4, DAY)),
+          )
+          .list()
+          .toList()
+
+      assertThat(result)
+        .containsExactly(
+          ImpressionScrubFileFamily(
+            A,
+            DAY,
+            Generation(4, 400),
+            listOf(Generation(1, 100, true), Generation(3, 300)),
+          ),
+          ImpressionScrubFileFamily(B, null, null, listOf(Generation(2, 200))),
+          ImpressionScrubFileFamily(C, null, null, listOf(Generation(5, 90, true))),
+        )
+        .inOrder()
+    }
+
+  @Test
+  fun `a changed live generation cannot be accepted using an older registration`() =
+    runBlocking<Unit> {
+      val active = ListedGeneration(A, 2, 200)
+      assertFailsWith<IllegalStateException> {
+        inventory(
+            live = listOf(active),
+            versioned = listOf(active, ListedGeneration(A, 1, 100)),
+            registered = listOf(Registration(A, 1, DAY)),
+          )
+          .list()
+          .collect {}
+      }
+    }
+
+  @Test
+  fun `a missing registered object fails validation even if none of its versions appear`() =
+    runBlocking<Unit> {
+      val active = ListedGeneration(A, 2, 200)
+      assertFailsWith<IllegalStateException> {
+        inventory(
+            live = listOf(active),
+            versioned = listOf(active),
+            registered = listOf(Registration(A, 2, DAY), Registration(B, 1, DAY)),
+          )
+          .list()
+          .collect {}
+      }
+    }
+
+  @Test
+  fun `registration lookups stay bounded by the number of object families`() =
+    runBlocking<Unit> {
+      val entries =
+        (1..1207).map {
+          ListedGeneration(
+            "gs://bucket/" + it.toString().padStart(4, '0') + ".parquet",
+            it.toLong(),
+            100,
+          )
+        }
+      val lookups = mutableListOf<List<String>>()
+      val result =
+        inventory(
+            live = entries,
+            versioned = entries,
+            registered = entries.map { Registration(it.uri, it.generation, DAY) },
+            lookups = lookups,
+          )
+          .list()
+          .toList()
+
+      assertThat(result.map { it.uri }).containsExactlyElementsIn(entries.map { it.uri }).inOrder()
+      assertThat(lookups.map { it.size }).containsExactly(500, 500, 207, 0).inOrder()
+    }
+
+  private fun inventory(
+    live: List<ListedGeneration>,
+    versioned: List<ListedGeneration>,
+    softDeleted: List<ListedGeneration> = emptyList(),
+    registered: List<Registration>,
+    lookups: MutableList<List<String>> = mutableListOf(),
+  ) =
+    ImpressionDeletionInventory(
+      objects =
+        ImpressionDeletionInventory.Objects {
+          when (it) {
+            View.LIVE -> live
+            View.VERSIONED -> versioned
+            View.SOFT_DELETED -> softDeleted
+          }.iterator()
+        },
+      registrations =
+        object : ImpressionDeletionInventory.Registrations {
+          override fun list(uris: List<String>): Flow<Registration> {
+            lookups += uris
+            return registered.filter { uris.isEmpty() || it.uri in uris }.asFlow()
+          }
+        },
+    )
+
+  private companion object {
+    private const val A = "gs://bucket/a.parquet"
+    private const val B = "gs://bucket/b.parquet"
+    private const val C = "gs://bucket/c.parquet"
+    private val DAY = LocalDate.of(2026, 12, 2)
+  }
+}
