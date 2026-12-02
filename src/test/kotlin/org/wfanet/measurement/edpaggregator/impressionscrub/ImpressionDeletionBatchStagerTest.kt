@@ -62,6 +62,18 @@ class ImpressionDeletionBatchStagerTest {
       assertThat(fixture.checked).isEmpty()
     }
 
+  @Test
+  fun `rank cleanup without provider rank storage is rejected before staging`() =
+    runBlocking<Unit> {
+      val fixture = Fixture(DELETE_ARCHIVED_FILES)
+      val request = fixture.deletion.toBuilder().setPurgeRankMaps(true).build()
+      val error = assertFailsWith<InvalidInput> { fixture.stager.plan(request, 1) }
+
+      assertThat(error).hasMessageThat().contains("no rank map storage configured")
+      assertThat(fixture.manifests.getPlan()).isNull()
+      assertThat(fixture.checked).isEmpty()
+    }
+
   private class Fixture(action: ArchivedFilesAction) {
     val deletion =
       ImpressionDeletion.newBuilder()
@@ -135,6 +147,7 @@ class ImpressionDeletionBatchStagerTest {
             eligibleColumns = setOf("bucket"),
             protectedEventIdColumns = setOf("event_id"),
             canPreserveArchives = true,
+            canPurgeRankMaps = false,
             cleanupStaging = { error("Staging should not clean up") },
           )
         },

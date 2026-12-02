@@ -2232,8 +2232,9 @@ finish any active deletion requests, restart the worker with the updated mapping
 and then resume submissions. A deletable column must feed `user_id` or
 `user_id_fingerprint` for the EDP. This includes email, phone, logged-in and
 logged-out IDs, and all ten proprietary ID spaces. If a column also feeds a
-nonidentity labeler field or an entity key, it is protected. Event IDs and event ID fingerprints are protected,
-including configured event ID columns used by older rank maps. For a Parquet
+nonidentity labeler field, an event template, or an entity key, it is protected.
+Event IDs and event ID fingerprints are protected, including configured event ID
+columns used by older rank maps. For a Parquet
 column annotated as an unsigned integer, use unsigned decimal values in the CSV.
 
 Use exclusive provider prefixes. Raw file names end in `.parquet`. Configure `rank-prefix`
