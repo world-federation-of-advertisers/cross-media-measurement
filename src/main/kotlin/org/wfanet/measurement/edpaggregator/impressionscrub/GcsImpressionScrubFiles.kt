@@ -180,9 +180,11 @@ class GcsImpressionScrubFiles(
     attempt: ImpressionScrubAttempt,
   ): StagedRankMap? {
     requireNotNull(original.checksum)
+    val destination =
+      original.version.uri.substringBeforeLast('/') + "/scrubbed-rank-" + UUID.randomUUID()
     return stageRankMap(
       original,
-      original.version.uri,
+      destination,
       scope,
       fingerprints,
       archived = false,
@@ -214,6 +216,8 @@ class GcsImpressionScrubFiles(
     val rankArchive = provider.archives?.child("ranks")
     if (archived) {
       require(rankArchive != null && rankArchive.contains(destination))
+    } else {
+      require(rank.source.contains(destination))
     }
     require(rank.source.contains(id) || (archived && rankArchive?.contains(id) == true)) {
       "Rank map is outside the provider scope"
@@ -282,7 +286,7 @@ class GcsImpressionScrubFiles(
         fingerprints,
         outputKey = destination.name,
       ) ?: return null
-    return StagedRankMap(stagedVersion(staged), checksum)
+    return StagedRankMap(stagedVersion(staged), checksum, destinationUri)
   }
 
   private fun provider(scope: ImpressionScrubScope): ProviderStorage =

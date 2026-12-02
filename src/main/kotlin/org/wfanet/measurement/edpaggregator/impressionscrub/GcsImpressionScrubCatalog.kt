@@ -42,6 +42,7 @@ interface ImpressionScrubPublicationStore {
     val original: ScrubObjectVersion,
     val staged: ScrubObjectVersion,
     val rankChecksum: ByteString? = null,
+    val destinationUri: String = original.uri,
   )
 
   data class RetainedFile(
@@ -112,8 +113,21 @@ class GcsImpressionScrubCatalog(
         var reconciled = false
         scope.pendingPublications().collect { publication ->
           val published =
-            versions.reconcile(publication.original, publication.staged)
-              ?: versions.publish(publication.original, publication.staged)
+            if (publication.destinationUri == publication.original.uri) {
+              versions.reconcile(publication.original, publication.staged)
+                ?: versions.publish(publication.original, publication.staged)
+            } else {
+              versions.reconcileRankReplacement(
+                publication.original,
+                publication.staged,
+                publication.destinationUri,
+              )
+                ?: versions.publishRankReplacement(
+                  publication.original,
+                  publication.staged,
+                  publication.destinationUri,
+                )
+            }
           scope.commit(publication, published)
           reconciled = true
         }
@@ -136,6 +150,7 @@ class GcsImpressionScrubCatalog(
                 original.version,
                 replacement.version,
                 replacement.checksum,
+                replacement.destinationUri,
               )
             )
           }
@@ -232,7 +247,16 @@ class GcsImpressionScrubCatalog(
 
           private suspend fun publish(publication: ImpressionScrubPublicationStore.Publication) {
             scope.prepare(publication)
-            val published = versions.publish(publication.original, publication.staged)
+            val published =
+              if (publication.destinationUri == publication.original.uri) {
+                versions.publish(publication.original, publication.staged)
+              } else {
+                versions.publishRankReplacement(
+                  publication.original,
+                  publication.staged,
+                  publication.destinationUri,
+                )
+              }
             scope.commit(publication, published)
           }
 

@@ -221,6 +221,48 @@ class MemoizedRankIndexTest {
   }
 
   @Test
+  fun `warm cache reloads the replaced current snapshot without promoting a rewritten older one`() =
+    runBlocking<Unit> {
+      val removed = fp(0x11)
+      val retained = fp(0x22)
+      val older = seedSnapshot("ranks/old", 10L, retained, 99, createTimeSeconds = 1L)
+      val current = seedSnapshot("ranks/current", 10L, removed, 5, createTimeSeconds = 2L)
+      val olderCleaned =
+        seedSnapshot("ranks/old-cleaned", 10L, retained, 99, createTimeSeconds = 10L)
+          .toBuilder()
+          .setSnapshotTime(older.createTime)
+          .build()
+      val currentCleaned =
+        seedSnapshot("ranks/current-cleaned", 10L, retained, 7, createTimeSeconds = 11L)
+          .toBuilder()
+          .setSnapshotTime(current.createTime)
+          .build()
+      val cache = MemoizedRankIndexCache()
+
+      suspend fun index(rows: List<RankIndexBlob>): MemoizedRankIndex {
+        val resolved =
+          MemoizedRankIndex.resolveLatestBlobs(
+            stubReturning(rows),
+            DP,
+            MODEL_LINE,
+            metadataReadThrottler,
+          )
+        return cache.getOrBuild(resolved.key) {
+          MemoizedRankIndex.buildFrom(rankStore, DP, MODEL_LINE, resolved.blobs)
+        }
+      }
+
+      val warm = index(listOf(older, current))
+      assertThat(warm.lookup(digestOf(removed)).single().localRank).isEqualTo(5L)
+      assertThat(index(listOf(olderCleaned, current))).isSameInstanceAs(warm)
+
+      val after = index(listOf(olderCleaned, currentCleaned))
+      assertThat(after).isNotSameInstanceAs(warm)
+      assertThat(after.lookup(digestOf(removed))).isEmpty()
+      assertThat(after.lookup(digestOf(retained)).single().localRank).isEqualTo(7L)
+    }
+
+  @Test
   fun `load merges snapshots across pages`() {
     val fpA = fp(0x11)
     val fpB = fp(0x22)

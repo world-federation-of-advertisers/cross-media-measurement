@@ -205,9 +205,9 @@ class InProcessImpressionScrubTest {
           )
         }
       val catalog =
-        LocalCatalog(rawVersion, seededRanks, remainingVersions) { original, staged ->
+        LocalCatalog(rawVersion, seededRanks, remainingVersions) { _, staged ->
           val ciphertext = checkNotNull(storage.getBlob(staged.version.stagedRecordKey()))
-          storage.writeBlob(original.version.localRecordKey(), ciphertext.read())
+          storage.writeBlob(staged.destinationUri.substringAfterLast('/'), ciphertext.read())
         }
       val recordBytes = originals.map { it.toByteString() }
       recordIo.writeBlob(targetVersion.localRecordKey(), recordBytes.asFlow())
@@ -263,7 +263,7 @@ class InProcessImpressionScrubTest {
             fingerprints: Set<EventIdDigest>,
             attempt: ImpressionScrubAttempt,
           ): StagedRankMap? {
-            val next = original.version.copy(generation = 17)
+            val next = ScrubObjectVersion(original.version.uri + "-cleaned", 17)
             val checksum =
               rankScrubber.stage(
                 storage,
@@ -273,8 +273,9 @@ class InProcessImpressionScrubTest {
                 next.stagedRecordKey(),
                 original.encryptedDek,
                 fingerprints,
+                outputKey = next.localRecordKey(),
               ) ?: return null
-            return StagedRankMap(next, checksum)
+            return StagedRankMap(next, checksum, next.uri)
           }
         }
       val workItems = WorkItemsCoroutineStub(api.channel)
@@ -342,6 +343,8 @@ class InProcessImpressionScrubTest {
             .addRanks(9)
             .setLastSeenDays(ByteString.copyFrom(byteArrayOf(0, 20)))
             .build()
+        assertThat(catalog.ranks.keys)
+          .containsExactlyElementsIn(seededRanks.map { it.version.uri + "-cleaned" })
         for (rank in catalog.ranks.values) {
           assertThat(rank.version.generation).isEqualTo(17)
           assertThat(rankStore.readBlob(rank.version.localRecordKey(), dek, rank.checksum).toList())
@@ -441,7 +444,8 @@ class InProcessImpressionScrubTest {
 
           override suspend fun publishRankMap(original: ScrubRankMap, replacement: StagedRankMap) {
             onRankPublication(original, replacement)
-            ranks[original.version.uri] =
+            check(ranks.remove(original.version.uri) == original)
+            ranks[replacement.destinationUri] =
               original.copy(version = replacement.version, checksum = replacement.checksum)
           }
 
