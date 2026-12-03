@@ -14,8 +14,6 @@
 
 package org.wfanet.measurement.edpaggregator.impressionscrub
 
-import com.google.api.client.googleapis.json.GoogleJsonError
-import com.google.api.client.googleapis.json.GoogleJsonResponseException
 import com.google.api.client.http.HttpHeaders
 import com.google.api.client.http.HttpResponseException
 import com.google.cloud.ReadChannel
@@ -91,16 +89,18 @@ class ImpressionDeletionBatchStagerTest {
   @Test
   fun `temporary KMS errors leave an encrypted deletion retryable`() =
     runBlocking<Unit> {
-      val fixture = Fixture(DELETE_ARCHIVED_FILES)
-      val failure = fixture.kmsFailure(503, "UNAVAILABLE")
+      for ((code, status) in listOf(503 to "UNAVAILABLE", 400 to "FAILED_PRECONDITION")) {
+        val fixture = Fixture(DELETE_ARCHIVED_FILES)
+        val failure = fixture.kmsFailure(code, status)
 
-      assertThat(
-          assertFailsWith<GeneralSecurityException> {
-            fixture.stager.plan(fixture.encryptedRequest, 1)
-          }
-        )
-        .isSameInstanceAs(failure)
-      assertThat(fixture.manifests.getPlan()).isNull()
+        assertThat(
+            assertFailsWith<GeneralSecurityException> {
+              fixture.stager.plan(fixture.encryptedRequest, 1)
+            }
+          )
+          .isSameInstanceAs(failure)
+        assertThat(fixture.manifests.getPlan()).isNull()
+      }
     }
 
   @Test
@@ -151,9 +151,9 @@ class ImpressionDeletionBatchStagerTest {
       whenever(storage.reader(id, Storage.BlobSourceOption.generationMatch())).thenReturn(channel)
 
       val response =
-        GoogleJsonResponseException(
-          HttpResponseException.Builder(code, status, HttpHeaders()),
-          GoogleJsonError().set("status", status),
+        HttpResponseException(
+          HttpResponseException.Builder(code, status, HttpHeaders())
+            .setContent("""{"error":{"code":$code,"status":"$status"}}""")
         )
       val failure = GeneralSecurityException("Tink decrypt failure", response)
       val kms: KmsClient = mock()
