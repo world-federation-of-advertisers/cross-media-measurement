@@ -30,7 +30,7 @@ import kotlinx.coroutines.flow.asFlow
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertThrows
 import org.junit.Test
-import org.wfanet.measurement.edpaggregator.rawimpressions.EventIdDigest
+import org.wfanet.measurement.edpaggregator.rawimpressions.UserIdDigest
 import org.wfanet.measurement.edpaggregator.v1alpha.EncryptedDek
 import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionScrubParams.InputFormat
 import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionScrubRequestParams
@@ -373,7 +373,7 @@ class ImpressionScrubAppTest {
       original: ScrubRankMap,
       destinationUri: String,
       scope: ImpressionScrubScope.ReferenceBuckets,
-      fingerprints: Set<EventIdDigest>,
+      fingerprints: Set<UserIdDigest>,
       attempt: ImpressionScrubAttempt,
     ): StagedRankMap {
       assertThat(destinationUri).isEqualTo("gs://test/archive/rank")
@@ -411,11 +411,11 @@ class ImpressionScrubAppTest {
       scope: ImpressionScrubScope.ReferenceBuckets,
       buckets: Set<String>,
       eventIdColumns: Set<String>,
-      emit: (EventIdDigest) -> Unit,
+      emit: (UserIdDigest) -> Unit,
     ) {
       assertThat(eventIdColumns).containsExactly("event_id")
       assertThat(buckets).containsExactly("001")
-      emit(EventIdDigest(original.version.generation, 0))
+      emit(UserIdDigest(original.version.generation, 0))
     }
 
     override fun rankMaps(): Flow<ScrubRankMap> {
@@ -426,11 +426,11 @@ class ImpressionScrubAppTest {
     override suspend fun stageRankMap(
       original: ScrubRankMap,
       scope: ImpressionScrubScope.ReferenceBuckets,
-      fingerprints: Set<EventIdDigest>,
+      fingerprints: Set<UserIdDigest>,
       attempt: ImpressionScrubAttempt,
     ): StagedRankMap {
       assertThat(original).isEqualTo(rank)
-      assertThat(fingerprints).containsExactly(EventIdDigest(8, 0), EventIdDigest(9, 0))
+      assertThat(fingerprints).containsExactly(UserIdDigest(8, 0), UserIdDigest(9, 0))
       return stagedRank
     }
 
