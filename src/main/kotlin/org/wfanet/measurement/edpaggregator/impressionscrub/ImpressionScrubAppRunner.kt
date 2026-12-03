@@ -165,7 +165,8 @@ class ImpressionScrubAppRunner : BaseTeeAppRunner() {
         stagingPrefixFor = { name -> byProvider.getValue(name).privateStagingPrefix.toUri() },
         archivePrefixFor = { name -> byProvider[name]?.archives?.toUri() },
       )
-    val impressionFiles = GcsImpressionScrubFiles(storage, byProvider)
+    val stagingUploads = GcsStagingUploads(storage)
+    val impressionFiles = GcsImpressionScrubFiles(storage, byProvider, stagingUploads)
     val batchConfig = ImpressionDeletionBatchConfiguration.fromProperties(properties)
     val publisher =
       ImpressionDeletionFinalizer(
@@ -191,7 +192,9 @@ class ImpressionScrubAppRunner : BaseTeeAppRunner() {
             manifests =
               ImpressionDeletionManifests(
                 GcsImpressionDeletionManifestObjects(storage, manifestPrefix)
-              ),
+              ) { session ->
+                stagingUploads.settle(session, staging)
+              },
             inventory = inventory.streamRawFileFamilies(request.rawVersionCutoff),
             eligibleColumns = config.referenceBucketColumns.getValue(provider),
             protectedEventIdColumns = config.eventIdColumnsByProvider.getValue(provider),

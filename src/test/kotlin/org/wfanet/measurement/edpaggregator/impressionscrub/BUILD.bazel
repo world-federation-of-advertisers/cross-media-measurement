@@ -5,6 +5,24 @@ load(
 load("@wfa_rules_kotlin_jvm//kotlin:defs.bzl", "kt_jvm_library", "kt_jvm_test")
 
 kt_jvm_test(
+    name = "GcsStagingUploadsTest",
+    srcs = ["GcsStagingUploadsTest.kt"],
+    test_class = "org.wfanet.measurement.edpaggregator.impressionscrub.GcsStagingUploadsTest",
+    deps = [
+        "//src/main/kotlin/org/wfanet/measurement/edpaggregator/impressionscrub:gcs_impression_scrub_files",
+        "//src/main/kotlin/org/wfanet/measurement/edpaggregator/impressionscrub:impression_scrub_app",
+        "@maven//:com_google_auth_google_auth_library_credentials",
+        "@wfa_common_jvm//imports/java/com/google/cloud/storage",
+        "@wfa_common_jvm//imports/java/com/google/common/truth",
+        "@wfa_common_jvm//imports/java/com/google/protobuf",
+        "@wfa_common_jvm//imports/java/org/junit",
+        "@wfa_common_jvm//imports/kotlin/kotlin/test",
+        "@wfa_common_jvm//imports/kotlin/kotlinx/coroutines:core",
+        "@wfa_common_jvm//imports/kotlin/org/mockito/kotlin",
+    ],
+)
+
+kt_jvm_test(
     name = "ImpressionScrubColumnPolicyTest",
     srcs = ["ImpressionScrubColumnPolicyTest.kt"],
     test_class = "org.wfanet.measurement.edpaggregator.impressionscrub.ImpressionScrubColumnPolicyTest",
