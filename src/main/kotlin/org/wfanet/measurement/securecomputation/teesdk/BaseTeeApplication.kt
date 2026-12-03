@@ -267,7 +267,7 @@ abstract class BaseTeeApplication(
     val body: WorkItem = queueMessage.body
     try {
       logger.info("Starting runWork for WorkItemAttempt: ${workItemAttempt.name}")
-      if (!runWorkGuarded(workItemAttempt, body.workItemParams, guard) || !guard.finish()) {
+      if (!runWorkGuarded(workItemAttempt, body, guard) || !guard.finish()) {
         return
       }
       logger.info("Completed runWork for WorkItemAttempt: ${workItemAttempt.name}")
@@ -500,13 +500,13 @@ abstract class BaseTeeApplication(
    */
   private suspend fun runWorkGuarded(
     workItemAttempt: WorkItemAttempt,
-    message: Any,
+    workItem: WorkItem,
     guard: AttemptGuard,
   ): Boolean = coroutineScope {
     // Attach before starting, so the watchdog can see any work that has started. Work cancelled
     // by attachWork (the attempt was already abandoned) never starts.
     val work =
-      async(start = CoroutineStart.LAZY) { runWorkWithLeaseRenewal(workItemAttempt, message) }
+      async(start = CoroutineStart.LAZY) { runWorkWithLeaseRenewal(workItemAttempt, workItem) }
     guard.attachWork(work)
     work.start()
     try {
@@ -600,10 +600,13 @@ abstract class BaseTeeApplication(
     }
   }
 
-  private suspend fun runWorkWithLeaseRenewal(workItemAttempt: WorkItemAttempt, message: Any) =
+  private suspend fun runWorkWithLeaseRenewal(
+    workItemAttempt: WorkItemAttempt,
+    workItem: WorkItem,
+  ) =
     coroutineScope {
       if (!workItemAttempt.hasLeaseExpirationTime()) {
-        runWork(message)
+        runWorkItem(workItem, workItemAttempt)
         return@coroutineScope
       }
       // Renew on a separate context so a runWork that blocks or busy-waits its thread cannot delay
@@ -616,7 +619,7 @@ abstract class BaseTeeApplication(
           }
         }
       try {
-        runWork(message)
+        runWorkItem(workItem, workItemAttempt)
       } finally {
         renewalJob.cancelAndJoin()
       }
@@ -676,6 +679,10 @@ abstract class BaseTeeApplication(
       throw ControlPlaneApiException("Failed to set WorkItem $workItemName as failed", e)
     }
   }
+
+  /** Supplies the delivered WorkItem and its active attempt to apps that need their identity. */
+  protected open suspend fun runWorkItem(workItem: WorkItem, attempt: WorkItemAttempt) =
+    runWork(workItem.workItemParams)
 
   abstract suspend fun runWork(message: Any)
 

@@ -36,6 +36,7 @@ import org.wfanet.measurement.internal.edpaggregator.VidLabelingEvictionFenceSta
 class ImpressionScrubPublicationJournal(private val database: AsyncDatabaseClient) {
   enum class Failure {
     FENCE_NOT_READY,
+    FENCE_ETAG_MISMATCH,
     HEALING_PINS_PRESENT,
     PUBLICATION_PENDING,
     REGISTRATION_CHANGED,
@@ -75,10 +76,15 @@ class ImpressionScrubPublicationJournal(private val database: AsyncDatabaseClien
           )
   }
 
-  suspend fun prepare(provider: String, operation: String, publication: Publication): String =
+  suspend fun prepare(
+    provider: String,
+    operation: String,
+    etag: String,
+    publication: Publication,
+  ): String =
     database.readWriteTransaction(Options.tag("action=prepareImpressionScrubPublication")).run { txn
       ->
-      txn.requireScrubFence(provider, operation)
+      txn.requireScrubFence(provider, operation, etag)
       val existing = txn.readRow(TABLE, Key.of(provider, operation, publication.token), COLUMNS)
       if (existing != null) {
         if (existing.asPublication() != publication) {
@@ -104,9 +110,9 @@ class ImpressionScrubPublicationJournal(private val database: AsyncDatabaseClien
     }
 
   /** Loads any uncommitted publication so a resumed worker can reconcile the exact staged bytes. */
-  suspend fun pending(provider: String, operation: String): List<Publication> =
+  suspend fun pending(provider: String, operation: String, etag: String): List<Publication> =
     database.readOnlyTransaction().use { txn ->
-      txn.requireScrubFence(provider, operation)
+      txn.requireScrubFence(provider, operation, etag)
       val pending =
         txn
           .executeQuery(
@@ -133,6 +139,7 @@ class ImpressionScrubPublicationJournal(private val database: AsyncDatabaseClien
   suspend fun commit(
     provider: String,
     operation: String,
+    etag: String,
     publicationToken: String,
     publishedGeneration: Long,
     publishedSize: Long?,
@@ -141,7 +148,7 @@ class ImpressionScrubPublicationJournal(private val database: AsyncDatabaseClien
     require(publishedGeneration > 0 && (publishedSize == null || publishedSize > 0))
     database.readWriteTransaction(Options.tag("action=commitImpressionScrubPublication")).run { txn
       ->
-      txn.requireScrubFence(provider, operation)
+      txn.requireScrubFence(provider, operation, etag)
       val row =
         txn.readRow(TABLE, Key.of(provider, operation, publicationToken), COLUMNS)
           ?: throw PublicationFailure(Failure.PUBLICATION_NOT_PREPARED)
@@ -171,6 +178,9 @@ class ImpressionScrubPublicationJournal(private val database: AsyncDatabaseClien
               set("DataProviderResourceId").to(provider)
               set("RawImpressionUploadId").to(reference.getLong("RawImpressionUploadId"))
               set("FileId").to(reference.getLong("FileId"))
+              // Preserve the part of the Create request that publication changes.
+              set("CreateBlobGeneration").to(reference.getLong("CreateBlobGeneration"))
+              set("CreateSizeBytes").to(reference.getLong("CreateSizeBytes"))
               set("BlobGeneration").to(publishedGeneration)
               set("SizeBytes").to(checkNotNull(publishedSize))
               set("UpdateTime").to(Value.COMMIT_TIMESTAMP)
@@ -191,6 +201,7 @@ class ImpressionScrubPublicationJournal(private val database: AsyncDatabaseClien
   private suspend fun AsyncDatabaseClient.ReadContext.requireScrubFence(
     provider: String,
     operation: String,
+    etag: String,
   ) {
     val fence = getVidLabelingEvictionFence(provider)
     if (
@@ -199,6 +210,7 @@ class ImpressionScrubPublicationJournal(private val database: AsyncDatabaseClien
     ) {
       throw PublicationFailure(Failure.FENCE_NOT_READY)
     }
+    if (fence.etag != etag) throw PublicationFailure(Failure.FENCE_ETAG_MISMATCH)
   }
 
   private suspend fun AsyncDatabaseClient.ReadContext.requireNoHealingPins(provider: String) {
@@ -216,7 +228,9 @@ class ImpressionScrubPublicationJournal(private val database: AsyncDatabaseClien
       Raw -> {
         val sql =
           """
-          SELECT RawImpressionUploadId, FileId
+          SELECT RawImpressionUploadId, FileId,
+                 COALESCE(CreateBlobGeneration, BlobGeneration) AS CreateBlobGeneration,
+                 COALESCE(CreateSizeBytes, SizeBytes) AS CreateSizeBytes
           FROM RawImpressionUploadFile
           WHERE DataProviderResourceId = @provider AND BlobUri = @uri
             AND BlobGeneration = @generation AND DeleteTime IS NULL

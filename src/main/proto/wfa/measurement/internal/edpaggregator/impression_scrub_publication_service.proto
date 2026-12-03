@@ -43,6 +43,7 @@ service ImpressionScrubPublicationService {
 message ImpressionScrubOperation {
   string data_provider_resource_id = 1;
   string operation_id = 2;
+  string etag = 3;
 }
 
 message ImpressionScrubPublication {
@@ -78,9 +79,6 @@ message LookupPendingImpressionScrubPublicationResponse {
 }
 
 message CommitImpressionScrubPublicationRequest {
-  reserved 2;
-  reserved "publication";
-
   ImpressionScrubOperation operation = 1;
   string publication_token = 5;
   int64 published_generation = 3;
