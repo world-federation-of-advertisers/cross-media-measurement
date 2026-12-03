@@ -514,8 +514,8 @@ class VidLabelerApp(
         MemoizedRankIndex.buildFrom(rankIndexStore, dataProvider, modelLine, resolvedBlobs.blobs)
       }
 
-    // The raw event-id column is the raw-impression field mapped to LabelerInput's `event_id.id`.
-    val eventIdColumn = resolveEventIdColumn(config)
+    // Memoized ranks are keyed by the model line's user ID column (the same key Phase 0 hashed).
+    val userIdColumn = resolveUserIdColumn(config)
 
     // File-list mode: label exactly the RawImpressionUploadFiles carried on this WorkItem's
     // VidLabelingJob (the bin-packed batch), each read whole (no fingerprint-shard filter).
@@ -529,18 +529,13 @@ class VidLabelerApp(
         rawImpressionUploadFilesStub = rawImpressionUploadFilesStub,
         metadataReadThrottler = rpcThrottlers.metadataRead,
         rawImpressionUpload = parentUpload(params.vidLabelingJob),
-        eventIdColumn = eventIdColumn,
+        keyColumn = userIdColumn,
         eventIdDigestExtractor = eventIdDigestExtractor,
         inputFiles = inputFiles,
-        // The memoized path probes the rank index per impression by its event-id digest, so the
-        // digest must be computed.
+        // The memoized path probes the rank index per impression by its user-ID digest, so the
+        // digest must be computed. It is null for an impression without a user ID.
         needsDigest = true,
-        toEvent = { row, digest ->
-          DigestedEvent(
-            row,
-            checkNotNull(digest) { "needsDigest=true must produce a digest for the memoized path" },
-          )
-        },
+        toEvent = { row, digest -> DigestedEvent(row, digest) },
       )
 
     // Schema-drift guard (#3993): fail fast if a mapped raw column is missing from the file schema
@@ -656,7 +651,7 @@ class VidLabelerApp(
         rawImpressionUploadFilesStub = rawImpressionUploadFilesStub,
         metadataReadThrottler = rpcThrottlers.metadataRead,
         rawImpressionUpload = parentUpload(params.vidLabelingJob),
-        eventIdColumn = eventIdColumn,
+        keyColumn = eventIdColumn,
         eventIdDigestExtractor = eventIdDigestExtractor,
         inputFiles = inputFiles,
         // The non-memoized path has no rank index (rankIndex = null for every model line) and runs
@@ -1787,6 +1782,29 @@ class VidLabelerApp(
       require(mapping.sourceCase == LabelerInputFieldMapping.SourceCase.SCALAR) {
         "labeler_input_field_mapping '$EVENT_ID_FIELD_PATH' must be a scalar column for the digest, " +
           "got ${mapping.sourceCase}"
+      }
+      return mapping.scalar.column
+    }
+
+    /** LabelerInput field paths whose mapped raw column carries the memoized rank key. */
+    private val USER_ID_FIELD_PATH = Regex("""profile_info\.\w+_user_info\.user_id""")
+
+    /**
+     * The memoized rank-key column: the scalar column mapped to the model line's single
+     * [USER_ID_FIELD_PATH] field. SubpoolAssignerApp resolves the same column, so both phases hash
+     * the same key.
+     */
+    private fun resolveUserIdColumn(config: VidLabelerParams.ModelLineConfig): String {
+      val mappings =
+        config.labelerInputFieldMappingList.filter { USER_ID_FIELD_PATH.matches(it.fieldPath) }
+      require(mappings.size == 1) {
+        "labeler_input_field_mapping must map exactly one profile_info user_id field for the " +
+          "memoized rank key, got ${mappings.map { it.fieldPath }}"
+      }
+      val mapping = mappings.single()
+      require(mapping.sourceCase == LabelerInputFieldMapping.SourceCase.SCALAR) {
+        "labeler_input_field_mapping '${mapping.fieldPath}' must be a scalar column for the " +
+          "memoized rank key, got ${mapping.sourceCase}"
       }
       return mapping.scalar.column
     }
