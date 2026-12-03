@@ -90,6 +90,8 @@ class MultimeasurementCompiler(
    *
    * @param reportingUnitReportingSetIds the external ID of the `ReportingSet` each
    *   `ResultGroupSpec`'s reporting unit as a whole is written under, by `ResultGroupSpec` index
+   * @param componentUnionReportingSetIds the external ID of the composite `ReportingSet` each union
+   *   in [Plan.componentUnions] is written under
    * @throws IllegalArgumentException if [basicReport] uses a feature with no multimeasurement form,
    *   or references a component missing from [components]
    */
@@ -97,13 +99,27 @@ class MultimeasurementCompiler(
     basicReport: BasicReport,
     components: Map<String, ReportingUnitComponent>,
     reportingUnitReportingSetIds: List<String>,
+    componentUnionReportingSetIds: Map<ComponentUnionKey, String> = emptyMap(),
   ): List<ReportComputation> {
     require(reportingUnitReportingSetIds.size == basicReport.details.resultGroupSpecsCount) {
       "Expected a reporting unit ReportingSet per ResultGroupSpec"
     }
     return plan(basicReport, components)
-      .compile(reportingUnitReportingSetIds.withIndex().associate { it.index to it.value })
+      .compile(
+        reportingUnitReportingSetIds.withIndex().associate { it.index to it.value },
+        componentUnionReportingSetIds,
+      )
   }
+
+  /**
+   * Identifies a union of some but not all of the components of a `ResultGroupSpec`'s reporting
+   * unit, from which unique and stacked incremental reach are derived.
+   *
+   * @property resultGroupSpecIndex index of the `ResultGroupSpec`
+   * @property componentIndexes the ascending indexes of the components in the union, in the order
+   *   of `ReportingUnit.components`
+   */
+  data class ComponentUnionKey(val resultGroupSpecIndex: Int, val componentIndexes: List<Int>)
 
   /**
    * Checks that [basicReport] has a multimeasurement form and plans its multimeasurements, without
@@ -150,8 +166,12 @@ class MultimeasurementCompiler(
   ) {
     /** Indexes of the `ResultGroupSpec`s that write their reporting unit as a whole. */
     val reportingUnitSpecIndexes: Set<Int> =
-      specPlans.indices.filterTo(mutableSetOf()) {
-        specPlans[it].spec.resultGroupMetricSpec.hasReportingUnit()
+      specPlans.indices.filterTo(mutableSetOf()) { specPlans[it].writesReportingUnit }
+
+    /** The unions of some but not all of a reporting unit's components that are written. */
+    val componentUnions: Set<ComponentUnionKey> =
+      specPlans.withIndex().flatMapTo(mutableSetOf()) { (specIndex, specPlan) ->
+        specPlan.componentUnions.map { ComponentUnionKey(specIndex, it) }
       }
 
     /**
@@ -160,13 +180,21 @@ class MultimeasurementCompiler(
      * @param reportingUnitReportingSetIds the external ID of the `ReportingSet` each
      *   `ResultGroupSpec` in [reportingUnitSpecIndexes] writes its reporting unit under, by
      *   `ResultGroupSpec` index
+     * @param componentUnionReportingSetIds the external ID of the composite `ReportingSet` each of
+     *   [componentUnions] is written under
      * @return one [ReportComputation] per effective impression qualification filter, in order,
      *   without request or `Measurement` IDs, whose multimeasurement's `RequisitionSpec`s have no
      *   `measurement_public_key`
      */
-    fun compile(reportingUnitReportingSetIds: Map<Int, String>): List<ReportComputation> {
+    fun compile(
+      reportingUnitReportingSetIds: Map<Int, String>,
+      componentUnionReportingSetIds: Map<ComponentUnionKey, String>,
+    ): List<ReportComputation> {
       require(reportingUnitReportingSetIds.keys.containsAll(reportingUnitSpecIndexes)) {
         "Missing a reporting unit ReportingSet for a ResultGroupSpec"
+      }
+      require(componentUnionReportingSetIds.keys.containsAll(componentUnions)) {
+        "Missing a composite ReportingSet for a union of components"
       }
       val effectiveFilters = basicReport.details.effectiveImpressionQualificationFiltersList
       val reportComputations: List<ReportComputation> =
@@ -181,7 +209,13 @@ class MultimeasurementCompiler(
           for ((specIndex, specPlan) in specPlans.withIndex()) {
             builder.addSpec(
               specIndex,
-              specPlan.copy(reportingUnitReportingSetId = reportingUnitReportingSetIds[specIndex]),
+              specPlan.copy(
+                reportingUnitReportingSetId = reportingUnitReportingSetIds[specIndex],
+                componentUnionReportingSetIds =
+                  specPlan.componentUnions.associateWith {
+                    componentUnionReportingSetIds.getValue(ComponentUnionKey(specIndex, it))
+                  },
+              ),
               iqf.externalImpressionQualificationFilterId,
               iqfFilter,
             )
@@ -214,17 +248,6 @@ class MultimeasurementCompiler(
     components: Map<String, ReportingUnitComponent>,
   ): SpecPlan {
     require(spec.reportingUnit.componentsCount > 0) { "ResultGroupSpec has no components" }
-    // TODO(world-federation-of-advertisers/cross-media-measurement#4532): Compile these once
-    // ReportingSetResult can hold their results.
-    require(!spec.resultGroupMetricSpec.reportingUnit.stackedIncrementalReach) {
-      "stacked_incremental_reach has no ResultGroup slot in a ResultGroupQueryMapping"
-    }
-    require(
-      !spec.resultGroupMetricSpec.component.hasNonCumulativeUnique() &&
-        !spec.resultGroupMetricSpec.component.hasCumulativeUnique()
-    ) {
-      "Component unique metrics are not supported for multimeasurements"
-    }
     require(!spec.resultGroupMetricSpec.hasComponentIntersection()) {
       "Component intersection metrics are not supported for multimeasurements"
     }
@@ -254,6 +277,7 @@ class MultimeasurementCompiler(
       spec = spec,
       components = resolvedComponents,
       reportingUnitReportingSetId = null,
+      componentUnionReportingSetIds = emptyMap(),
       reportStart = reportStart,
       windowEnds = windowEnds,
       attributes = attributes,
@@ -289,6 +313,8 @@ class MultimeasurementCompiler(
     val components: List<ReportingUnitComponent>,
     /** Set only once the reporting unit's `ReportingSet` is resolved. */
     val reportingUnitReportingSetId: String?,
+    /** The composite `ReportingSet` of each of [componentUnions], once resolved. */
+    val componentUnionReportingSetIds: Map<List<Int>, String>,
     val reportStart: LocalDate,
     /** Ends of the windows, ascending, the last being the report end. */
     val windowEnds: List<LocalDate>,
@@ -305,6 +331,61 @@ class MultimeasurementCompiler(
 
     val cumulativeWindows: List<Window>
       get() = windowEnds.map { Window(reportStart, it, cumulative = true) }
+
+    private val writesUniqueReach: Boolean
+      get() {
+        val component = spec.resultGroupMetricSpec.component
+        return components.size >= 2 &&
+          (component.hasCumulativeUnique() || component.hasNonCumulativeUnique())
+      }
+
+    private val writesStackedIncrementalReach: Boolean
+      get() = spec.resultGroupMetricSpec.reportingUnit.stackedIncrementalReach
+
+    /** Whether the reporting unit as a whole is written, as itself or to derive unique reach. */
+    val writesReportingUnit: Boolean
+      get() = spec.resultGroupMetricSpec.hasReportingUnit() || writesUniqueReach
+
+    /**
+     * The unions of some but not all of the components that are written, each as ascending
+     * component indexes: every component but one for unique reach, and every prefix of the
+     * components for stacked incremental reach. A union of one component is the component itself,
+     * and of all of them the reporting unit.
+     */
+    val componentUnions: Set<List<Int>>
+      get() = buildSet {
+        val count = components.size
+        if (writesUniqueReach && count >= 3) {
+          for (excluded in 0 until count) {
+            add((0 until count).filter { it != excluded })
+          }
+        }
+        if (writesStackedIncrementalReach) {
+          for (size in 2 until count) {
+            add((0 until size).toList())
+          }
+        }
+      }
+
+    /** The slots whose reach unique reach is derived from: the whole and each all-but-one. */
+    val uniqueReachSlots: List<Slot>
+      get() = buildList {
+        add(Slot.ReportingUnit)
+        for (excluded in components.indices) {
+          add(unionSlot(components.indices.filter { it != excluded }))
+        }
+      }
+
+    /** The slots whose reach stacked incremental reach is derived from: each prefix. */
+    val stackedIncrementalReachSlots: List<Slot>
+      get() = (1..components.size).map { size -> unionSlot((0 until size).toList()) }
+
+    private fun unionSlot(componentIndexes: List<Int>): Slot =
+      when (componentIndexes.size) {
+        1 -> Slot.Component(componentIndexes.single())
+        components.size -> Slot.ReportingUnit
+        else -> Slot.ComponentUnion(componentIndexes)
+      }
   }
 
   private data class VectorKey(
@@ -315,10 +396,13 @@ class MultimeasurementCompiler(
   )
 
   /** The `ResultGroup` slot a query fills, identified within its window by [id]. */
-  private sealed class Slot(val id: String) {
+  internal sealed class Slot(val id: String) {
     object ReportingUnit : Slot("ru")
 
     class Component(val index: Int) : Slot("c$index")
+
+    /** A union of some but not all of the components, by ascending index. */
+    class ComponentUnion(val indexes: List<Int>) : Slot("u" + indexes.joinToString("-"))
   }
 
   /** Accumulates the vectors, queries, and mappings of one multimeasurement. */
@@ -398,6 +482,16 @@ class MultimeasurementCompiler(
             component.cumulative.maxFrequency,
           )
         }
+        // Unique reach is derived from reach alone, so one frequency bin suffices.
+        if (component.hasNonCumulativeUnique() && plan.components.size >= 2) {
+          addWindows(plan.nonCumulativeWindows, plan.uniqueReachSlots, maxFrequency = 1)
+        }
+        if (component.hasCumulativeUnique() && plan.components.size >= 2) {
+          addWindows(plan.cumulativeWindows, plan.uniqueReachSlots, maxFrequency = 1)
+        }
+      }
+      if (metricSpec.reportingUnit.stackedIncrementalReach) {
+        addWindows(plan.cumulativeWindows, plan.stackedIncrementalReachSlots, maxFrequency = 1)
       }
     }
 
@@ -425,6 +519,7 @@ class MultimeasurementCompiler(
         when (slot) {
           is Slot.ReportingUnit -> vectorsOf(allIndexes)
           is Slot.Component -> vectorsOf(listOf(slot.index))
+          is Slot.ComponentUnion -> vectorsOf(slot.indexes)
         }
 
       val cells: Query = query {
@@ -451,7 +546,7 @@ class MultimeasurementCompiler(
           }
           existing.id
         }
-      mappings += resultGroupQueryMapping {
+      val mapping = resultGroupQueryMapping {
         this.queryId = mappedQueryId
         resultGroupSpecIndex = specIndex
         windowStart = window.start.toProtoDate()
@@ -472,7 +567,17 @@ class MultimeasurementCompiler(
               ResultGroupQueryMappingKt.reportingSet {
                 externalReportingSetId = plan.components[slot.index].externalReportingSetId
               }
+          is Slot.ComponentUnion ->
+            componentUnion =
+              ResultGroupQueryMappingKt.reportingSet {
+                externalReportingSetId = plan.componentUnionReportingSetIds.getValue(slot.indexes)
+              }
         }
+      }
+      // A slot that several metrics need, such as the reporting unit for its own metrics and for
+      // unique reach, is mapped once.
+      if (mapping !in mappings) {
+        mappings += mapping
       }
     }
 

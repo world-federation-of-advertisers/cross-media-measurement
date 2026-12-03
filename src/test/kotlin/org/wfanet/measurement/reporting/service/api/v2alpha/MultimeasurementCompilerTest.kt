@@ -79,14 +79,15 @@ class MultimeasurementCompilerTest {
       emitCelNullGuardsForNestedMembers = false,
     )
 
-  private fun compile(basicReport: BasicReport): List<Compiled> =
-    compiler
+  private fun compile(basicReport: BasicReport): List<Compiled> {
+    val plan: MultimeasurementCompiler.Plan = compiler.plan(basicReport, COMPONENTS)
+    return plan
       .compile(
-        basicReport,
-        COMPONENTS,
-        List(basicReport.details.resultGroupSpecsCount) { REPORTING_UNIT_REPORTING_SET_ID },
+        plan.reportingUnitSpecIndexes.associateWith { REPORTING_UNIT_REPORTING_SET_ID },
+        plan.componentUnions.associateWith { unionReportingSetId(it.componentIndexes) },
       )
       .map { Compiled(it) }
+  }
 
   private fun compileSingle(vararg resultGroupSpecs: ResultGroupSpec) =
     compile(buildBasicReport(listOf(AMI_IQF), resultGroupSpecs.toList())).single()
@@ -452,11 +453,11 @@ class MultimeasurementCompilerTest {
   }
 
   @Test
-  fun `compile throws for component unique reach`() {
-    assertFailsWith<IllegalArgumentException> {
+  fun `compile maps unique reach to the reporting unit and each union of all but one component`() {
+    val compiled =
       compileSingle(
         buildSpec(
-          BOTH_COMPONENTS,
+          ALL_THREE_COMPONENTS,
           resultGroupMetricSpec {
             component =
               ResultGroupMetricSpecKt.componentMetricSetSpec {
@@ -465,7 +466,90 @@ class MultimeasurementCompilerTest {
           },
         )
       )
-    }
+    val window = WindowDates(REPORT_START_DATE, REPORT_END_DATE)
+
+    assertThat(compiled.reportComputation.mappingsList)
+      .containsExactly(
+        buildMapping("0/c/2026-01-05/2026-01-19/ru", window, cumulative = true) {
+          reportingUnit =
+            ResultGroupQueryMappingKt.reportingSet {
+              externalReportingSetId = REPORTING_UNIT_REPORTING_SET_ID
+            }
+        },
+        buildMapping("0/c/2026-01-05/2026-01-19/u1-2", window, cumulative = true) {
+          componentUnion =
+            ResultGroupQueryMappingKt.reportingSet {
+              externalReportingSetId = unionReportingSetId(listOf(1, 2))
+            }
+        },
+        buildMapping("0/c/2026-01-05/2026-01-19/u0-2", window, cumulative = true) {
+          componentUnion =
+            ResultGroupQueryMappingKt.reportingSet {
+              externalReportingSetId = unionReportingSetId(listOf(0, 2))
+            }
+        },
+        buildMapping("0/c/2026-01-05/2026-01-19/u0-1", window, cumulative = true) {
+          componentUnion =
+            ResultGroupQueryMappingKt.reportingSet {
+              externalReportingSetId = unionReportingSetId(listOf(0, 1))
+            }
+        },
+      )
+      .inOrder()
+    // Unique reach is derived from reach alone.
+    assertThat(compiled.multimeasurement.queriesList.map { it.maxFrequency }.toSet())
+      .containsExactly(1)
+    assertThat(compiled.multimeasurement.queriesList.single { it.id.endsWith("/u1-2") }.summands)
+      .isEqualTo(vectorSet { baseVectors += listOf(1, 2) })
+  }
+
+  @Test
+  fun `compile maps unique reach of two components to the reporting unit and the other component`() {
+    val compiled =
+      compileSingle(
+        buildSpec(
+          BOTH_COMPONENTS,
+          resultGroupMetricSpec {
+            component =
+              ResultGroupMetricSpecKt.componentMetricSetSpec {
+                nonCumulativeUnique = ResultGroupMetricSpecKt.uniqueMetricSetSpec { reach = true }
+              }
+          },
+        )
+      )
+
+    assertThat(compiled.reportComputation.mappingsList.map { it.slotCase to it.queryId })
+      .containsExactly(
+        ResultGroupQueryMapping.SlotCase.REPORTING_UNIT to "0/n/2026-01-05/2026-01-19/ru",
+        ResultGroupQueryMapping.SlotCase.COMPONENT to "0/n/2026-01-05/2026-01-19/c1",
+        ResultGroupQueryMapping.SlotCase.COMPONENT to "0/n/2026-01-05/2026-01-19/c0",
+      )
+      .inOrder()
+  }
+
+  @Test
+  fun `compile maps the reporting unit once when its metrics and unique reach both need it`() {
+    val compiled =
+      compileSingle(
+        buildSpec(
+          BOTH_COMPONENTS,
+          resultGroupMetricSpec {
+            reportingUnit =
+              ResultGroupMetricSpecKt.reportingUnitMetricSetSpec { cumulative = REACH }
+            component =
+              ResultGroupMetricSpecKt.componentMetricSetSpec {
+                cumulativeUnique = ResultGroupMetricSpecKt.uniqueMetricSetSpec { reach = true }
+              }
+          },
+        )
+      )
+
+    assertThat(
+        compiled.reportComputation.mappingsList.count {
+          it.slotCase == ResultGroupQueryMapping.SlotCase.REPORTING_UNIT
+        }
+      )
+      .isEqualTo(1)
   }
 
   @Test
@@ -487,18 +571,39 @@ class MultimeasurementCompilerTest {
   }
 
   @Test
-  fun `compile throws for stacked incremental reach`() {
-    assertFailsWith<IllegalArgumentException> {
+  fun `compile maps stacked incremental reach to each prefix of the components`() {
+    val compiled =
       compileSingle(
         buildSpec(
-          BOTH_COMPONENTS,
+          ALL_THREE_COMPONENTS,
           resultGroupMetricSpec {
             reportingUnit =
               ResultGroupMetricSpecKt.reportingUnitMetricSetSpec { stackedIncrementalReach = true }
           },
         )
       )
-    }
+    val window = WindowDates(REPORT_START_DATE, REPORT_END_DATE)
+
+    assertThat(compiled.reportComputation.mappingsList)
+      .containsExactly(
+        buildMapping("0/c/2026-01-05/2026-01-19/c0", window, cumulative = true) {
+          component =
+            ResultGroupQueryMappingKt.reportingSet { externalReportingSetId = REPORTING_SET_ID_1 }
+        },
+        buildMapping("0/c/2026-01-05/2026-01-19/u0-1", window, cumulative = true) {
+          componentUnion =
+            ResultGroupQueryMappingKt.reportingSet {
+              externalReportingSetId = unionReportingSetId(listOf(0, 1))
+            }
+        },
+        buildMapping("0/c/2026-01-05/2026-01-19/ru", window, cumulative = true) {
+          reportingUnit =
+            ResultGroupQueryMappingKt.reportingSet {
+              externalReportingSetId = REPORTING_UNIT_REPORTING_SET_ID
+            }
+        },
+      )
+      .inOrder()
   }
 
   @Test
@@ -529,7 +634,17 @@ class MultimeasurementCompilerTest {
     private const val EVENT_GROUP_NAME_2 = "$DATA_PROVIDER_NAME_2/eventGroups/eg2"
     private const val REPORTING_SET_ID_1 = "rs-1"
     private const val REPORTING_SET_ID_2 = "rs-2"
+    private const val DATA_PROVIDER_ID_3 = "dp3"
+    private const val DATA_PROVIDER_NAME_3 = "dataProviders/$DATA_PROVIDER_ID_3"
+    private const val EVENT_GROUP_NAME_3 = "$DATA_PROVIDER_NAME_3/eventGroups/eg3"
+    private const val REPORTING_SET_ID_3 = "rs-3"
     private val BOTH_COMPONENTS = listOf(DATA_PROVIDER_ID_1, DATA_PROVIDER_ID_2)
+    private val ALL_THREE_COMPONENTS =
+      listOf(DATA_PROVIDER_ID_1, DATA_PROVIDER_ID_2, DATA_PROVIDER_ID_3)
+
+    /** The external ID of the composite `ReportingSet` of the components at [componentIndexes]. */
+    private fun unionReportingSetId(componentIndexes: List<Int>): String =
+      "union-" + componentIndexes.joinToString("-")
 
     private val COMPONENTS =
       mapOf(
@@ -542,6 +657,11 @@ class MultimeasurementCompilerTest {
           MultimeasurementCompiler.ReportingUnitComponent(
             REPORTING_SET_ID_2,
             listOf(EVENT_GROUP_NAME_2),
+          ),
+        DATA_PROVIDER_NAME_3 to
+          MultimeasurementCompiler.ReportingUnitComponent(
+            REPORTING_SET_ID_3,
+            listOf(EVENT_GROUP_NAME_3),
           ),
       )
 
