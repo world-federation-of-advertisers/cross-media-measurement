@@ -112,6 +112,59 @@ class GcsImpressionScrubVersions(
       published
     }
 
+  /** Identifies an in-scope source that is no longer the live upload generation. */
+  suspend fun isDisplacedRaw(original: ScrubObjectVersion, cutoff: Instant): Boolean =
+    withContext(Dispatchers.IO) {
+      val live = storage.get(original.objectId)
+      if (live?.generation == original.generation) {
+        return@withContext false
+      }
+      val source = storage.get(original.versionId) ?: return@withContext false
+      source.generation == original.generation && !source.isNewerThan(cutoff)
+    }
+
+  /** Copies a verified replacement to protected raw storage without modifying the upload URI. */
+  suspend fun relocateRaw(
+    original: ScrubObjectVersion,
+    staged: ScrubObjectVersion,
+    destinationUri: String,
+    cutoff: Instant,
+  ): ScrubObjectVersion =
+    withContext(Dispatchers.IO) {
+      check(isDisplacedRaw(original, cutoff)) { "The registered raw source is not displaced" }
+      val destination = objectId(destinationUri)
+      check(destinationUri != original.uri && destinationUri != staged.uri)
+      val live = storage.get(destination)
+      if (live != null) {
+        val stagedInfo =
+          checkNotNull(storage.get(staged.versionId)) { "The prepared raw replacement is missing" }
+        check(
+          live.metadata?.get(RAW_RELOCATION_ORIGIN) == rawRelocationOrigin(original) &&
+            live.size == stagedInfo.size &&
+            MessageDigest.isEqual(sha256(live.blobId), sha256(staged.versionId))
+        ) {
+          "The managed raw file differs from the prepared replacement"
+        }
+        return@withContext ScrubObjectVersion(destinationUri, live.generation)
+      }
+      writeArchive(
+        staged,
+        destinationUri,
+        null,
+        mapOf(RAW_RELOCATION_ORIGIN to rawRelocationOrigin(original)),
+      )
+    }
+
+  /** The private, deterministic destination exists for this exact original generation. */
+  suspend fun hasRelocatedRaw(original: ScrubObjectVersion, destinationUri: String): Boolean =
+    withContext(Dispatchers.IO) {
+      storage.get(objectId(destinationUri))?.metadata?.get(RAW_RELOCATION_ORIGIN) ==
+        rawRelocationOrigin(original)
+    }
+
+  private fun rawRelocationOrigin(version: ScrubObjectVersion) =
+    "${version.generation}:${version.uri}"
+
   /** Publishes the verified rank blob at a fresh name without changing the original. */
   suspend fun publishRankReplacement(
     original: ScrubObjectVersion,
@@ -520,3 +573,5 @@ class GcsImpressionScrubVersions(
   private val ScrubObjectVersion.versionId: BlobId
     get() = objectId.let { BlobId.of(it.bucket, it.name, generation) }
 }
+
+private const val RAW_RELOCATION_ORIGIN = "edpa-raw-relocation-origin"

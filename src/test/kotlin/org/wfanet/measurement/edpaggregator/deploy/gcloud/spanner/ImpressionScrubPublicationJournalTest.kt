@@ -38,6 +38,8 @@ import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.ImpressionS
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.ImpressionScrubPublicationJournal.PublicationFailure
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.ImpressionScrubPublicationJournal.Rank
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.ImpressionScrubPublicationJournal.Raw
+import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.ImpressionScrubPublicationJournal.RelocatedRaw
+import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.getRawImpressionUploadFileByResourceId
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.getVidLabelingEvictionFence
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.testing.Schemata
 import org.wfanet.measurement.edpaggregator.impressionscrub.GrpcImpressionScrubPublicationStore
@@ -297,24 +299,29 @@ class ImpressionScrubPublicationJournalTest {
       assertThat(single.fileResourceId).isEqualTo("file-4")
       assertThat(single.blobGeneration).isEqualTo(14L)
       assertThat(single.sizeBytes).isEqualTo(67L)
-      val batch = creates.batchCreateRawImpressionUploadFiles(
-        batchCreateRawImpressionUploadFilesRequest {
-          dataProviderResourceId = PROVIDER
-          rawImpressionUploadResourceId = "upload"
-          requests += originalRequest
-        }
-      )
+      val batch =
+        creates.batchCreateRawImpressionUploadFiles(
+          batchCreateRawImpressionUploadFilesRequest {
+            dataProviderResourceId = PROVIDER
+            rawImpressionUploadResourceId = "upload"
+            requests += originalRequest
+          }
+        )
       assertThat(batch.rawImpressionUploadFilesList).containsExactly(single)
-      val changedRequest = originalRequest.copy {
-        rawImpressionUploadFile = rawImpressionUploadFile.copy {
-          blobGeneration = 14L
-          sizeBytes = 67L
+      val changedRequest =
+        originalRequest.copy {
+          rawImpressionUploadFile =
+            rawImpressionUploadFile.copy {
+              blobGeneration = 14L
+              sizeBytes = 67L
+            }
         }
-      }
       assertThat(
           assertFailsWith<StatusRuntimeException> {
-            creates.createRawImpressionUploadFile(changedRequest)
-          }.status.code
+              creates.createRawImpressionUploadFile(changedRequest)
+            }
+            .status
+            .code
         )
         .isEqualTo(Status.Code.ALREADY_EXISTS)
 
@@ -420,6 +427,48 @@ class ImpressionScrubPublicationJournalTest {
         assertThat(untouched.getBytes("BlobChecksum").toByteArray())
           .isEqualTo(oldChecksum.toByteArray())
       }
+    }
+
+  @Test
+  fun `an in-place preparation can recover at a managed URI and preserves the original create identity`() =
+    runBlocking {
+      val prefix = "gs://private/managed"
+      val journal =
+        ImpressionScrubPublicationJournal(
+          database,
+          managedRawStoragePrefixes = mapOf(PROVIDER to prefix),
+        )
+      database.write(listOf(rawUpload(), rawFile(4L, RAW_URI, 7L)))
+      seedFence()
+      val prepared =
+        Publication(ObjectVersion(RAW_URI, 7L), ObjectVersion("gs://private/staged", 6L), Raw)
+      val token = journal.prepare(PROVIDER, operation, ETAG, prepared)
+      val destination = "$prefix/impression-$token.parquet"
+      val relocated = prepared.copy(target = RelocatedRaw(destination))
+      assertFailsWith<IllegalArgumentException> {
+        journal.prepare(
+          PROVIDER,
+          operation,
+          ETAG,
+          prepared.copy(target = RelocatedRaw("gs://wrong/file.parquet")),
+        )
+      }
+      assertThat(journal.prepare(PROVIDER, operation, ETAG, relocated)).isEqualTo(token)
+      assertThat(journal.pending(PROVIDER, operation, ETAG)).containsExactly(relocated)
+      assertFailsWith<PublicationFailure> { journal.prepare(PROVIDER, operation, ETAG, prepared) }
+      journal.commit(PROVIDER, operation, ETAG, token, 14L, 49L)
+      journal.commit(PROVIDER, operation, ETAG, token, 14L, 49L)
+      assertThat(journal.pending(PROVIDER, operation, ETAG)).isEmpty()
+
+      val file =
+        database.singleUse().use {
+          it.getRawImpressionUploadFileByResourceId(PROVIDER, "upload", "file-4")
+        }
+      assertThat(file.rawImpressionUploadFile.blobUri).isEqualTo(destination)
+      assertThat(file.rawImpressionUploadFile.blobGeneration).isEqualTo(14L)
+      assertThat(file.createBlobUri).isEqualTo(RAW_URI)
+      assertThat(file.createBlobGeneration).isEqualTo(7L)
+      assertThat(file.createSizeBytes).isEqualTo(50L)
     }
 
   private fun rawUpload() =

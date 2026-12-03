@@ -44,6 +44,7 @@ class ImpressionScrubPublicationJournal(
   private val database: AsyncDatabaseClient,
   private val rankStoragePrefixes: Map<String, String> = emptyMap(),
   private val requireAcceptedDeletion: Boolean = false,
+  private val managedRawStoragePrefixes: Map<String, String> = emptyMap(),
 ) {
   enum class Failure {
     DELETION_NOT_ACTIVE,
@@ -68,6 +69,8 @@ class ImpressionScrubPublicationJournal(
   sealed interface Target
 
   data object Raw : Target
+
+  data class RelocatedRaw(val uri: String) : Target
 
   data class Rank(val details: ImpressionScrubPublication.Rank) : Target {
     init {
@@ -118,10 +121,42 @@ class ImpressionScrubPublicationJournal(
       ->
       txn.requireActiveDeletion(provider, operation, allowPreparing = false)
       txn.requireScrubFence(provider, operation, etag)
+      val relocationUri = (publication.target as? RelocatedRaw)?.uri
+      if (relocationUri != null) {
+        val prefix =
+          requireNotNull(managedRawStoragePrefixes[provider]) {
+              "The provider has no managed raw storage"
+            }
+            .trimEnd('/')
+        require(
+          relocationUri == "$prefix/impression-${publication.token}.parquet" &&
+            relocationUri != publication.original.uri &&
+            relocationUri != publication.staged.uri
+        ) {
+          "The relocated raw replacement is outside the provider's managed storage"
+        }
+      }
       val existing = txn.readRow(TABLE, Key.of(provider, operation, publication.token), COLUMNS)
       if (existing != null) {
-        if (existing.asPublication() != publication) {
-          throw PublicationFailure(Failure.PUBLICATION_REPLAY_MISMATCH)
+        val previous = existing.asPublication()
+        if (previous != publication) {
+          // An EDP upload can displace an in-place publication after Prepare. The replacement
+          // stays pinned; only an uncommitted journal entry may switch to its managed destination.
+          if (
+            relocationUri == null ||
+              !existing.isNull("PublishedGeneration") ||
+              previous.copy(target = publication.target) != publication ||
+              previous.target != Raw
+          ) {
+            throw PublicationFailure(Failure.PUBLICATION_REPLAY_MISMATCH)
+          }
+          txn.checkRawReferences(provider, publication.original)
+          txn.bufferUpdateMutation(TABLE) {
+            set("DataProviderResourceId").to(provider)
+            set("OperationId").to(operation)
+            set("PublicationId").to(publication.token)
+            set("RawReplacementUri").to(relocationUri)
+          }
         }
         return@run publication.token
       }
@@ -130,7 +165,8 @@ class ImpressionScrubPublicationJournal(
       }
       txn.requireNoHealingPins(provider)
       when (val target = publication.target) {
-        Raw -> txn.checkRawReferences(provider, publication.original)
+        Raw,
+        is RelocatedRaw -> txn.checkRawReferences(provider, publication.original)
         is Rank -> {
           txn.checkRankReference(provider, publication.original, target)
           txn.checkNewRankUri(provider, target)
@@ -144,6 +180,7 @@ class ImpressionScrubPublicationJournal(
         set("OriginalGeneration").to(publication.original.generation)
         set("StagedUri").to(publication.staged.uri)
         set("StagedGeneration").to(publication.staged.generation)
+        if (relocationUri != null) set("RawReplacementUri").to(relocationUri)
         val rank = publication.target as? Rank
         rank?.let { set("RankPublication").to(GcloudByteArray.copyFrom(it.details.toByteArray())) }
       }
@@ -196,9 +233,9 @@ class ImpressionScrubPublicationJournal(
         txn.readRow(TABLE, Key.of(provider, operation, publicationToken), COLUMNS)
           ?: throw PublicationFailure(Failure.PUBLICATION_NOT_PREPARED)
       val publication = row.asPublication()
-      val sizeRequired = publication.target is Raw
+      val sizeRequired = publication.target == Raw || publication.target is RelocatedRaw
       require((publishedSize != null) == sizeRequired)
-      if (sizeRequired) require(publishedGeneration != publication.original.generation)
+      if (publication.target == Raw) require(publishedGeneration != publication.original.generation)
       if (!row.isNull("PublishedGeneration")) {
         if (row.getLong("PublishedGeneration") != publishedGeneration) {
           throw PublicationFailure(Failure.PUBLICATION_REPLAY_MISMATCH)
@@ -214,7 +251,8 @@ class ImpressionScrubPublicationJournal(
         return@run
       }
       when (val target = publication.target) {
-        Raw -> {
+        Raw,
+        is RelocatedRaw -> {
           for (reference in txn.checkRawReferences(provider, publication.original)) {
             txn.bufferUpdateMutation("RawImpressionUploadFile") {
               set("DataProviderResourceId").to(provider)
@@ -223,6 +261,10 @@ class ImpressionScrubPublicationJournal(
               // Preserve the part of the Create request that publication changes.
               set("CreateBlobGeneration").to(reference.getLong("CreateBlobGeneration"))
               set("CreateSizeBytes").to(reference.getLong("CreateSizeBytes"))
+              if (target is RelocatedRaw) {
+                set("CreateBlobUri").to(reference.getString("CreateBlobUri"))
+                set("BlobUri").to(target.uri)
+              }
               set("BlobGeneration").to(publishedGeneration)
               set("SizeBytes").to(checkNotNull(publishedSize))
               set("UpdateTime").to(Value.COMMIT_TIMESTAMP)
@@ -295,6 +337,7 @@ class ImpressionScrubPublicationJournal(
         statement(
           """
         SELECT RawImpressionUploadId, FileId,
+               COALESCE(CreateBlobUri, BlobUri) AS CreateBlobUri,
                COALESCE(CreateBlobGeneration, BlobGeneration) AS CreateBlobGeneration,
                COALESCE(CreateSizeBytes, SizeBytes) AS CreateSizeBytes
         FROM RawImpressionUploadFile
@@ -405,14 +448,17 @@ class ImpressionScrubPublicationJournal(
 
   private fun Struct.asPublication(): Publication {
     val target =
-      if (isNull("RankPublication")) Raw
-      else
-        Rank(
-          ImpressionScrubPublication.Rank.parseFrom(getBytes("RankPublication").toByteArray())
-            .toBuilder()
-            .setUnknownFields(com.google.protobuf.UnknownFieldSet.getDefaultInstance())
-            .build()
-        )
+      when {
+        !isNull("RawReplacementUri") -> RelocatedRaw(getString("RawReplacementUri"))
+        !isNull("RankPublication") ->
+          Rank(
+            ImpressionScrubPublication.Rank.parseFrom(getBytes("RankPublication").toByteArray())
+              .toBuilder()
+              .setUnknownFields(com.google.protobuf.UnknownFieldSet.getDefaultInstance())
+              .build()
+          )
+        else -> Raw
+      }
     return Publication(
       ObjectVersion(getString("OriginalUri"), getLong("OriginalGeneration")),
       ObjectVersion(getString("StagedUri"), getLong("StagedGeneration")),
@@ -431,6 +477,7 @@ class ImpressionScrubPublicationJournal(
         "StagedUri",
         "StagedGeneration",
         "RankPublication",
+        "RawReplacementUri",
         "PublishedGeneration",
         "PublishedSizeBytes",
       )

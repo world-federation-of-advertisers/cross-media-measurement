@@ -28,7 +28,6 @@ import kotlinx.coroutines.flow.asFlow
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
-import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
@@ -252,6 +251,53 @@ class ImpressionDeletionInProcessTest {
       assertThat(fixture.current.state).isEqualTo(State.SUCCEEDED)
     }
 
+  @Test
+  fun keepsNewSameNameUploadAndMovesTheOlderRegisteredImpressions() =
+    runBlocking<Unit> {
+      for (archiveAction in listOf(PURGE_ARCHIVED_FILES, DELETE_ARCHIVED_FILES)) {
+        val fixture = Fixture(archiveAction)
+        fixture.archivesRecoverable = false
+        fixture.coordinator.run(ImpressionDeletionTasks.plan(NAME), 1)
+        fixture.coordinator.run(ImpressionDeletionTasks.batch(NAME, 0), 1)
+        fixture.coordinator.run(ImpressionDeletionTasks.batch(NAME, 1), 1)
+        fixture.registeredArchives[A] = setOf(1L)
+        fixture.archived[A] = mutableSetOf(1L)
+        fixture.live[A] = 501L
+        fixture.postCutoff.add(A)
+
+        fixture.coordinator.run(ImpressionDeletionTasks.apply(NAME), 1)
+
+        assertThat(fixture.current.state).isEqualTo(State.SUCCEEDED)
+        assertThat(fixture.live[A]).isEqualTo(501L)
+        assertThat(fixture.publications).doesNotContain(A to 501L)
+        assertThat(fixture.managedPublications).containsExactly(ScrubObjectVersion(A, 1L))
+        assertThat(fixture.archived[A]).isEmpty()
+      }
+    }
+
+  @Test
+  fun keepsRegisteredImpressionsWithNoMatchingBucketWhenDeletingArchives() =
+    runBlocking<Unit> {
+      val fixture = Fixture()
+      fixture.archivesRecoverable = false
+      fixture.coordinator.run(ImpressionDeletionTasks.plan(NAME), 1)
+      fixture.coordinator.run(ImpressionDeletionTasks.batch(NAME, 0), 1)
+      fixture.coordinator.run(ImpressionDeletionTasks.batch(NAME, 1), 1)
+      fixture.registeredArchives[A] = setOf(110L)
+      fixture.archived[A] = mutableSetOf(110L)
+      fixture.live[A] = 501L
+      fixture.postCutoff.add(A)
+
+      fixture.coordinator.run(ImpressionDeletionTasks.apply(NAME), 1)
+
+      val original = ScrubObjectVersion(A, 110L)
+      assertThat(fixture.current.state).isEqualTo(State.SUCCEEDED)
+      assertThat(fixture.live[A]).isEqualTo(501L)
+      assertThat(fixture.copiedUnchanged).containsExactly(original)
+      assertThat(fixture.managedPublications).containsExactly(original)
+      assertThat(fixture.archived[A]).isEmpty()
+    }
+
   private class Fixture(
     private val action: ArchivedFilesAction = DELETE_ARCHIVED_FILES,
     private val purgeRanks: Boolean = false,
@@ -282,6 +328,10 @@ class ImpressionDeletionInProcessTest {
     val tasks = linkedSetOf<ImpressionDeletionTask>()
     val live = sortedMapOf(A to 1L, B to 2L)
     val archived = mutableMapOf<String, MutableSet<Long>>()
+    val registeredArchives = mutableMapOf<String, Set<Long>>()
+    val postCutoff = mutableSetOf<String>()
+    val managedPublications = mutableListOf<ScrubObjectVersion>()
+    val copiedUnchanged = mutableListOf<ScrubObjectVersion>()
     val preservedArchives = mutableListOf<Pair<String, Long>>()
     val readDuringStaging = mutableListOf<Pair<String, Long>>()
     val readDuringCutover = mutableListOf<Pair<String, Long>>()
@@ -335,12 +385,16 @@ class ImpressionDeletionInProcessTest {
         return@flow
       }
       for ((uri, generation) in live.toMap()) {
+        val active = if (uri in postCutoff) null else Generation(generation, 100)
+        val retired = archived[uri].orEmpty().map { Generation(it, 100) }
+        if (active == null && retired.isEmpty()) continue
         emit(
           ImpressionScrubFileFamily(
             uri,
             day(uri),
-            Generation(generation, 100),
-            archived[uri].orEmpty().map { Generation(it, 100) },
+            active,
+            retired,
+            registeredArchives[uri].orEmpty(),
           )
         )
       }
@@ -439,15 +493,39 @@ class ImpressionDeletionInProcessTest {
       return true
     }
 
+    override suspend fun publishRelocatedRaw(
+      original: ScrubObjectVersion,
+      replacement: ScrubObjectVersion,
+    ) {
+      check(fenced && original.uri != replacement.uri)
+      val pins = registeredArchives.getValue(original.uri)
+      check(original.generation in pins)
+      registeredArchives[original.uri] = pins - original.generation
+      managedPublications += original
+    }
+
+    override suspend fun stageUnchangedRaw(
+      original: ScrubObjectVersion,
+      scope: ImpressionScrubScope.ReferenceBuckets,
+      attempt: ImpressionScrubAttempt,
+    ): ScrubObjectVersion {
+      copiedUnchanged += original
+      return ScrubObjectVersion("gs://private/unchanged", original.generation)
+    }
+
     override suspend fun clearArchivedRawFilesFrom(
       families: Flow<RawScrubArchiveFamily>,
       stage: suspend (ScrubObjectVersion) -> ScrubObjectVersion?,
     ): Long {
       check(fenced)
       families.collect { family ->
-        for (generation in archived[family.uri].orEmpty()) {
+        val generations = archived[family.uri] ?: return@collect
+        for (generation in generations.toList()) {
           val version = ScrubObjectVersion(family.uri, generation)
-          if (family.replacementFor(version, stage) != null) {
+          if (version in managedPublications) {
+            check(generation !in family.pinnedGenerations)
+            if (!archivesRecoverable) generations.remove(generation)
+          } else if (family.replacementFor(version, stage) != null) {
             preservedArchives += family.uri to generation
           }
         }
@@ -456,8 +534,15 @@ class ImpressionDeletionInProcessTest {
     }
 
     override suspend fun purgeRetiredVersionsFrom(families: Flow<RawScrubArchiveFamily>): Long {
-      if (!movingArchive) return purgeRetiredVersions()
-      return families.toList().count { it.uri == ARCHIVE }.toLong()
+      check(fenced)
+      var movedArchives = 0L
+      families.collect { family ->
+        if (family.uri == ARCHIVE) movedArchives++
+        if (!movingArchive && !archivesRecoverable) {
+          archived[family.uri]?.retainAll(family.pinnedGenerations)
+        }
+      }
+      return if (movingArchive) movedArchives else purgeRetiredVersions()
     }
 
     override suspend fun purgeRetiredVersions(): Long {
