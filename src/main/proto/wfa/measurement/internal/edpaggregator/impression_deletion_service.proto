@@ -86,6 +86,6 @@ message GetImpressionDeletionRequest {
 
 message AdvanceImpressionDeletionRequest {
   ImpressionDeletionKey key = 1;
-  ImpressionDeletion.State state = 2;
+  ImpressionDeletion.State target_state = 2;
   string etag = 3;
 }
