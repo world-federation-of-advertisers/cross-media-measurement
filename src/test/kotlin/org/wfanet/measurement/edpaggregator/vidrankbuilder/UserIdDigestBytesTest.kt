@@ -23,16 +23,16 @@ import org.junit.runner.RunWith
 import org.junit.runners.JUnit4
 
 @RunWith(JUnit4::class)
-class EventIdDigestBytesTest {
+class UserIdDigestBytesTest {
   @Test
   fun `read round-trips the high and low halves written`() {
-    val buffer = ByteArray(EventIdDigestBytes.WIDTH)
-    EventIdDigestBytes.writeHi(buffer, 0, 0x0102030405060708L)
-    EventIdDigestBytes.writeLo(buffer, 8, 0x090A0B0C)
+    val buffer = ByteArray(UserIdDigestBytes.WIDTH)
+    UserIdDigestBytes.writeHi(buffer, 0, 0x0102030405060708L)
+    UserIdDigestBytes.writeLo(buffer, 8, 0x090A0B0C)
     val bytes = ByteString.copyFrom(buffer)
 
-    assertThat(EventIdDigestBytes.readHi(bytes, 0)).isEqualTo(0x0102030405060708L)
-    assertThat(EventIdDigestBytes.readLo(bytes, 8)).isEqualTo(0x090A0B0C)
+    assertThat(UserIdDigestBytes.readHi(bytes, 0)).isEqualTo(0x0102030405060708L)
+    assertThat(UserIdDigestBytes.readLo(bytes, 8)).isEqualTo(0x090A0B0C)
   }
 
   @Test
@@ -40,18 +40,18 @@ class EventIdDigestBytesTest {
     // High = bytes 0..7, low = bytes 8..11, most-significant byte first.
     val bytes = ByteString.copyFrom(byteArrayOf(0, 0, 0, 0, 0, 0, 0, 5, 0, 0, 0, 9))
 
-    assertThat(EventIdDigestBytes.readHi(bytes, 0)).isEqualTo(5L)
-    assertThat(EventIdDigestBytes.readLo(bytes, 8)).isEqualTo(9)
+    assertThat(UserIdDigestBytes.readHi(bytes, 0)).isEqualTo(5L)
+    assertThat(UserIdDigestBytes.readLo(bytes, 8)).isEqualTo(9)
   }
 
   @Test
   fun `handles the maximum unsigned byte pattern without sign extension`() {
-    val buffer = ByteArray(EventIdDigestBytes.WIDTH)
-    EventIdDigestBytes.writeHi(buffer, 0, -1L) // all 0xFF
-    EventIdDigestBytes.writeLo(buffer, 8, -1) // all 0xFF
+    val buffer = ByteArray(UserIdDigestBytes.WIDTH)
+    UserIdDigestBytes.writeHi(buffer, 0, -1L) // all 0xFF
+    UserIdDigestBytes.writeLo(buffer, 8, -1) // all 0xFF
     val bytes = ByteString.copyFrom(buffer)
 
-    assertThat(EventIdDigestBytes.readHi(bytes, 0)).isEqualTo(-1L)
-    assertThat(EventIdDigestBytes.readLo(bytes, 8)).isEqualTo(-1)
+    assertThat(UserIdDigestBytes.readHi(bytes, 0)).isEqualTo(-1L)
+    assertThat(UserIdDigestBytes.readLo(bytes, 8)).isEqualTo(-1)
   }
 }
