@@ -28,3 +28,7 @@ CREATE UNIQUE NULL_FILTERED INDEX RankIndexBlobByLogicalKey
 
 -- changeset stevenwarejones:drop-rank-index-blob-natural-key dbms:cloudspanner
 DROP INDEX RankIndexBlobByNaturalKey;
+
+-- changeset stevenwarejones:13 dbms:cloudspanner
+-- comment: Carry stable ordering across journaled replacements of tied snapshots.
+ALTER TABLE RankIndexBlob ADD COLUMN SnapshotOrderKey STRING(MAX);
