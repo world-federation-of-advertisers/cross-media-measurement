@@ -146,16 +146,18 @@ typealias ParquetUndigestedEvent = UndigestedEvent<Map<String, ParquetValue>>
  * @property metadataReadThrottler shared rate limiter for metadata discovery RPCs.
  * @property rawImpressionUpload resource name of the upload to read, format
  *   `dataProviders/{data_provider}/rawImpressionUploads/{raw_impression_upload}`.
- * @property eventIdColumn parquet column holding the event id (used for the digest). A `STRING`
- *   (BINARY+STRING) or raw `BINARY` column; both are accepted. Downstream reads any other columns
- *   it needs (e.g. event time for per-model-line windowing) from [DigestedEvent.row].
+ * @property keyColumn parquet column hashed into each row's [EventIdDigest]: the shard key and, on
+ *   the memoized path, the rank key. A `STRING` (BINARY+STRING) or raw `BINARY` column; both are
+ *   accepted. A NULL or empty value yields a null digest, and such rows are kept only by shard 0.
+ *   Downstream reads any other columns it needs (e.g. event time for per-model-line windowing) from
+ *   [DigestedEvent.row].
  */
 class RawImpressionSource<E : ParquetRawEvent>(
   private val parquetStorageClient: ParquetStorageClient,
   private val rawImpressionUploadFilesStub: RawImpressionUploadFileServiceCoroutineStub,
   private val metadataReadThrottler: Throttler,
   private val rawImpressionUpload: String,
-  private val eventIdColumn: String,
+  private val keyColumn: String,
   private val shardIndex: Int = 0,
   private val totalShards: Int = 1,
   private val eventIdDigestExtractor: EventIdDigestExtractor,
@@ -190,10 +192,10 @@ class RawImpressionSource<E : ParquetRawEvent>(
   // (Phase-0 subpool assignment and memoized Phase-2, which key on the digest). When [totalShards]
   // > 1 the digest is always computed regardless, since the shard filter needs it.
   private val needsDigest: Boolean = true,
-  // Builds the reader's event type from a decoded row and the (nullable) computed digest.
-  // Digested readers pass `{ row, digest -> DigestedEvent(row, checkNotNull(digest)) }`; the
-  // non-memoized single-shard reader passes `{ row, _ -> UndigestedEvent(row) }`. Concentrating
-  // the digest-presence check here lets the digested consumers get a compile-time-non-null digest.
+  // Builds the reader's event type from a decoded row and the (nullable) computed digest. The
+  // digest is null when it was not computed or when the row's [keyColumn] is NULL or empty.
+  // Digested readers pass `{ row, digest -> DigestedEvent(row, digest) }`; the non-memoized
+  // single-shard reader passes `{ row, _ -> UndigestedEvent(row) }`.
   private val toEvent: (Map<String, ParquetValue>, EventIdDigest?) -> E,
 ) {
   init {
@@ -208,7 +210,7 @@ class RawImpressionSource<E : ParquetRawEvent>(
       "maxInFlightBatches must be positive, got $maxInFlightBatches"
     }
     require(rawImpressionUpload.isNotBlank()) { "rawImpressionUpload must be non-blank" }
-    require(eventIdColumn.isNotBlank()) { "eventIdColumn must be non-blank" }
+    require(keyColumn.isNotBlank()) { "keyColumn must be non-blank" }
     if (inputFiles != null) {
       // File-list mode reads exactly the given files (an empty list reads nothing, matching the
       // prior whole-upload behavior for an upload with no files); it never applies the shard
@@ -426,11 +428,13 @@ class RawImpressionSource<E : ParquetRawEvent>(
       read++
       val digest =
         if (computeDigest) {
-          eventIdDigestExtractor.extract(readEventIdBytes(row, blobUri))
+          readKeyBytes(row, blobUri)?.let { eventIdDigestExtractor.extract(it) }
         } else {
           null
         }
-      if (digest != null && !belongsToShard(digest)) {
+      // A row without a key has no shard hash; shard 0 keeps it so it is delivered exactly once.
+      val inShard = if (digest != null) belongsToShard(digest) else shardIndex == 0
+      if (!inShard) {
         droppedOtherShard++
         return@collect
       }
@@ -511,20 +515,24 @@ class RawImpressionSource<E : ParquetRawEvent>(
     .toRawImpressionBlob(): RawImpressionBlob = RawImpressionBlob(blobUri, blobGeneration)
 
   /**
-   * Reads the [eventIdColumn] from [row] as bytes. Parquet may surface it either as a
-   * `STRING_VALUE` (BINARY+STRING) or a `BYTES_VALUE` (raw BINARY); both are accepted.
+   * Reads the [keyColumn] from [row] as bytes, or returns null when it is NULL or empty. Parquet
+   * may surface it either as a `STRING_VALUE` (BINARY+STRING) or a `BYTES_VALUE` (raw BINARY); both
+   * are accepted.
    */
-  private fun readEventIdBytes(row: Map<String, ParquetValue>, blobUri: String): ByteString {
-    val v = row.getValue(eventIdColumn)
-    return when (v.kindCase) {
-      ParquetValue.KindCase.STRING_VALUE -> ByteString.copyFromUtf8(v.stringValue)
-      ParquetValue.KindCase.BYTES_VALUE -> v.bytesValue
-      else ->
-        error(
-          "event-id column '$eventIdColumn' of '$blobUri' has unexpected kind " +
-            "${v.kindCase} (expected STRING_VALUE or BYTES_VALUE)"
-        )
-    }
+  private fun readKeyBytes(row: Map<String, ParquetValue>, blobUri: String): ByteString? {
+    val v = row.getValue(keyColumn)
+    val bytes =
+      when (v.kindCase) {
+        ParquetValue.KindCase.KIND_NOT_SET -> return null
+        ParquetValue.KindCase.STRING_VALUE -> ByteString.copyFromUtf8(v.stringValue)
+        ParquetValue.KindCase.BYTES_VALUE -> v.bytesValue
+        else ->
+          error(
+            "key column '$keyColumn' of '$blobUri' has unexpected kind " +
+              "${v.kindCase} (expected STRING_VALUE or BYTES_VALUE)"
+          )
+      }
+    return if (bytes.isEmpty) null else bytes
   }
 
   /** Per-file row tallies returned by [readEventsFromBlob]. */
