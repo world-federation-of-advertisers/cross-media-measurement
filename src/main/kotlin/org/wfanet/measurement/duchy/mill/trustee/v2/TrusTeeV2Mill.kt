@@ -313,7 +313,7 @@ class TrusTeeV2Mill(
             streams.mapIndexed { vector, stream ->
               val read: Int = stream.readNBytes(buffer, 0, length)
               require(read == length) { wrongSizeMessage(vector) }
-              IntArray(length) { buffer[it].toInt() and 0xFF }
+              IntArray(length) { buffer[it].toInt() }
             }
           yield(QueryEvaluator.VectorChunk(start, counts))
           start += length
