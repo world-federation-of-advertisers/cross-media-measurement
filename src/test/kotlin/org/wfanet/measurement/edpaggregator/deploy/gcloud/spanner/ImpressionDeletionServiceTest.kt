@@ -39,7 +39,6 @@ import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.ImpressionS
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.ImpressionScrubPublicationJournal.PublicationFailure
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.ImpressionScrubPublicationJournal.Raw
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.testing.Schemata
-import org.wfanet.measurement.edpaggregator.service.Errors
 import org.wfanet.measurement.edpaggregator.service.v1alpha.ImpressionDeletionService
 import org.wfanet.measurement.edpaggregator.v1alpha.AdvanceImpressionDeletionRequest
 import org.wfanet.measurement.edpaggregator.v1alpha.CreateImpressionDeletionRequest
@@ -206,9 +205,8 @@ class ImpressionDeletionServiceTest {
 
       val outdated = assertFailsWith<StatusException> { advance(applying, State.SUCCEEDED, 1) }
       assertThat(outdated.status.code).isEqualTo(Status.Code.ABORTED)
-      assertThat(outdated.errorInfo?.domain).isEqualTo(Errors.DOMAIN)
-      assertThat(outdated.errorInfo?.reason)
-        .isEqualTo(Errors.Reason.IMPRESSION_DELETION_ATTEMPT_SUPERSEDED.name)
+      assertThat(outdated.errorInfo?.domain).isEqualTo("edpaggregator.halo-cmm.org")
+      assertThat(outdated.errorInfo?.reason).isEqualTo("IMPRESSION_DELETION_ATTEMPT_SUPERSEDED")
 
       release(applying, secondFence)
       val delayed = assertFailsWith<StatusException> { advance(applying, State.SUCCEEDED, 1) }
@@ -230,13 +228,13 @@ class ImpressionDeletionServiceTest {
     val created = client.createImpressionDeletion(submit("first"))
     for ((state, attempt, reason) in
       listOf(
-        Triple(State.SUCCEEDED, null, Errors.Reason.REQUIRED_FIELD_NOT_SET),
-        Triple(State.SUCCEEDED, 0, Errors.Reason.INVALID_FIELD_VALUE),
-        Triple(State.APPLYING, 1, Errors.Reason.INVALID_FIELD_VALUE),
+        Triple(State.SUCCEEDED, null, "REQUIRED_FIELD_NOT_SET"),
+        Triple(State.SUCCEEDED, 0, "INVALID_FIELD_VALUE"),
+        Triple(State.APPLYING, 1, "INVALID_FIELD_VALUE"),
       )) {
       val error = assertFailsWith<StatusException> { advance(created, state, attempt) }
       assertThat(error.status.code).isEqualTo(Status.Code.INVALID_ARGUMENT)
-      assertThat(error.errorInfo?.reason).isEqualTo(reason.name)
+      assertThat(error.errorInfo?.reason).isEqualTo(reason)
       assertThat(error.errorInfo?.metadataMap)
         .containsEntry("fieldName", "work_item_attempt_number")
     }
