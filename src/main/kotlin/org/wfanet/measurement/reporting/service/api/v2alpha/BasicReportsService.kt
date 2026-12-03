@@ -1510,7 +1510,7 @@ class BasicReportsService(
    *   `ReportingUnit` component, by component resource name
    * @param nameByReportingSetComposite the resource name of each composite [ReportingSet],
    *   including the union of each `ReportingUnit` with more than one component whose reporting unit
-   *   as a whole is written
+   *   as a whole is written, and the unions unique and stacked incremental reach are derived from
    */
   private fun compileMultimeasurements(
     plan: MultimeasurementCompiler.Plan,
@@ -1521,24 +1521,39 @@ class BasicReportsService(
   ): List<ReportComputation> {
     // Written under the same ReportingSet that `GetBasicReport` reads a ReportingUnit from. Only a
     // spec that writes its reporting unit as a whole has one.
+    /**
+     * Returns the external ID of the `ReportingSet` of the union of the components of
+     * `ResultGroupSpec` [specIndex] at [componentIndexes]: the primitive of a single component,
+     * otherwise the composite union that results are also read from.
+     */
+    fun unionReportingSetId(specIndex: Int, componentIndexes: List<Int>): String {
+      val spec: ResultGroupSpec = publicBasicReport.resultGroupSpecsList[specIndex]
+      val primitiveNames: List<String> =
+        componentIndexes.map {
+          primitiveReportingSetsByComponentName.getValue(spec.reportingUnit.componentsList[it]).name
+        }
+      val name: String =
+        if (primitiveNames.size == 1) {
+          primitiveNames.single()
+        } else {
+          nameByReportingSetComposite.getValue(
+            buildUnionCompositeReportingSet(campaignGroupName, primitiveNames).composite
+          )
+        }
+      return checkNotNull(ReportingSetKey.fromName(name)).reportingSetId
+    }
+
     val reportingUnitReportingSetIds: Map<Int, String> =
       plan.reportingUnitSpecIndexes.associateWith { specIndex ->
-        val spec: ResultGroupSpec = publicBasicReport.resultGroupSpecsList[specIndex]
-        val primitiveNames: List<String> =
-          spec.reportingUnit.componentsList.map {
-            primitiveReportingSetsByComponentName.getValue(it).name
-          }
-        val name: String =
-          if (primitiveNames.size == 1) {
-            primitiveNames.single()
-          } else {
-            nameByReportingSetComposite.getValue(
-              buildUnionCompositeReportingSet(campaignGroupName, primitiveNames).composite
-            )
-          }
-        checkNotNull(ReportingSetKey.fromName(name)).reportingSetId
+        val componentCount: Int =
+          publicBasicReport.resultGroupSpecsList[specIndex].reportingUnit.componentsCount
+        unionReportingSetId(specIndex, (0 until componentCount).toList())
       }
-    return plan.compile(reportingUnitReportingSetIds)
+    val componentUnionReportingSetIds: Map<MultimeasurementCompiler.ComponentUnionKey, String> =
+      plan.componentUnions.associateWith {
+        unionReportingSetId(it.resultGroupSpecIndex, it.componentIndexes)
+      }
+    return plan.compile(reportingUnitReportingSetIds, componentUnionReportingSetIds)
   }
 
   private fun Map<String, ReportingSet>.toCompilerComponents():
