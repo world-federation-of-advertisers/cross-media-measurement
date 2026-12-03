@@ -94,11 +94,10 @@ Splits are counted in the `buffer_splits` metric.
 
 ## RequisitionFetcher: tuning knobs
 
-All are environment variables on the Cloud Function (set via the
-`requisition_fetcher_env_var` terraform variable), plus two deploy-level knobs on
-the function resource (`timeout_seconds`, `max_instances`). Function memory is a
-third deploy-level input but is **hardcoded** in the module, not a per-environment
-variable (see the memory row).
+Runtime knobs are environment variables on the Cloud Function, set through
+`requisition_fetcher_env_var`. Function memory, timeout, and instance limits are
+inputs to the HTTP Cloud Function module. The EDP Aggregator module sets fetcher
+memory to `1GiB`; the generic HTTP module defaults to `512MB`.
 
 | Knob | Where | Default | Effect |
 |------|-------|---------|--------|
@@ -179,7 +178,8 @@ throttled RPCs). The costs that actually scale with the 5,000 total are:
 2. **Blob and metadata-batch size.** A large report groups into a large blob
    (hundreds of unpacked `Requisition` protos held in memory) and one metadata
    `BatchCreate` of hundreds of rows. Memory is bounded by
-   `MAX_TOTAL_BUFFERED_BYTES` / `--memory`; the batch size is bounded by
+   `MAX_TOTAL_BUFFERED_BYTES`, the JVM heap ceiling, and the function allocation;
+   the batch size is bounded by
    `MAX_REQUISITIONS_PER_GROUP` (see mutation limits below).
 3. **Registration and WorkItem RPCs.** Direct dispatch adds one atomic metadata
    registration RPC and one Secure Computation `EnsureWorkItem` RPC per group.
@@ -190,7 +190,7 @@ throttled RPCs). The costs that actually scale with the 5,000 total are:
 
 | Failure | Trigger | Consequence | Recovery |
 |---------|---------|-------------|----------|
-| **OOM** | Peak buffered heap exceeds `--memory` (all 5k arrive within one drain window and unpacked size exceeds the serialized cap) | Instance killed mid-run | Requisitions stay `UNFULFILLED`; re-fetched next run. Fix by raising `--memory` or lowering `MAX_TOTAL_BUFFERED_BYTES`. |
+| **OOM** | Unpacked buffers exhaust the JVM heap, or process memory exceeds the container allocation | Invocation fails or instance is killed mid-run | Requisitions are retried next run. Lower `MAX_TOTAL_BUFFERED_BYTES` for heap pressure; a larger heap requires raising the CMMS `-Xmx` ceiling and function `memory` together. Check direct and native allocations for container OOM kills. |
 | **Timeout** | Run exceeds `timeout_seconds` (large backlog, serial decrypt) | Instance killed mid-drain | Completed groups are consistent; incomplete work re-fetched next run. Fix by raising `timeout_seconds` toward 3600s. |
 | **Oversized metadata batch** | A single group exceeds the Spanner mutation limit | `BatchCreate` fails every run → wedge | Prevented by `MAX_REQUISITIONS_PER_GROUP` chunking; do not raise it past the safe bound. |
 | **Queue RPC failure** | Metadata service is unavailable or a row update conflicts | No WorkItem is created for the partially queued group | The next invocation lists the group, queues the remaining `STORED` rows, and then dispatches it. |
@@ -357,10 +357,12 @@ Check metrics and traces before grepping logs — see the
 
 ### Fetcher OOMs
 
-- Peak buffered heap exceeded `--memory`. Either raise `--memory` or lower
-  `MAX_TOTAL_BUFFERED_BYTES`. Check `buffered_bytes_high_water_mark` to size it.
-  Remember unpacked protos exceed their serialized size, so the heap needs margin
-  above the byte cap.
+- Distinguish a JVM heap allocation failure from a container OOM kill. Lower
+  `MAX_TOTAL_BUFFERED_BYTES` to reduce buffered heap; check
+  `buffered_bytes_high_water_mark` and leave room for unpacked protobuf objects.
+  A larger heap requires changing the CMMS `-Xmx` ceiling and function `memory`
+  together. Increasing the container allocation alone leaves `-Xmx512M` unchanged.
+  For container OOM kills, also inspect direct buffers and other native memory.
 
 ### `BatchCreate` fails citing transaction/mutation size
 
@@ -392,9 +394,9 @@ Check metrics and traces before grepping logs — see the
 | Symptom | First knob to reach for |
 |---------|-------------------------|
 | Periodic drain never happens | Raise `timeout_seconds` above `FLUSH_INTERVAL` |
-| OOM | Lower `MAX_TOTAL_BUFFERED_BYTES` or raise `--memory` |
+| OOM | Lower `MAX_TOTAL_BUFFERED_BYTES`; a larger heap requires raising CMMS `-Xmx` and function `memory` together |
 | Timeout on large backlog | Raise `timeout_seconds` toward 3600s; widen scheduler interval |
-| Too many `buffer_splits` | Raise `MAX_TOTAL_BUFFERED_BYTES` / `--memory`, or lengthen `FLUSH_INTERVAL` |
+| Too many `buffer_splits` | Raise `MAX_TOTAL_BUFFERED_BYTES` within heap headroom, or lengthen `FLUSH_INTERVAL` |
 | Metadata RPCs too slow | Lower `METADATA_REQUEST_INTERVAL` (if the service can take the load) |
 | WorkItem API RPCs too slow | Lower `CONTROL_PLANE_REQUEST_INTERVAL` (if the Control Plane can take the load) |
 | Requisitions remain `STORED` / `QUEUED` | Check RequisitionFetcher queue/dispatch logs and the deterministic `WorkItem` value |
