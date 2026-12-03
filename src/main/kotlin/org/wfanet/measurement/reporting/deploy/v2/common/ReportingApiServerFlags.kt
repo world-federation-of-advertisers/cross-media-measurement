@@ -183,6 +183,23 @@ class ReportingApiServerFlags {
   var systemMeasurementConsumerName: String? = null
     private set
 
+  // A Metric can expand into several Measurements and filter rows. Smaller batches shorten
+  // database transactions and retries when concurrent report creation causes serialization
+  // conflicts.
+  @set:CommandLine.Option(
+    names = ["--reporting-metric-batch-size"],
+    description =
+      [
+        "Maximum number of Metrics per Reporting BatchCreateMetrics or BatchGetMetrics request (1-1000)."
+      ],
+    defaultValue = "100",
+  )
+  var reportingMetricBatchSize: Int = 100
+    private set(value) {
+      require(value in 1..1000) { "--reporting-metric-batch-size must be between 1 and 1000" }
+      field = value
+    }
+
   // Encrypted requisition specs can make even a few Measurements exceed the gRPC message limit.
   // Single-item batches reduce size failures; concurrency independently controls parallel requests.
   @set:CommandLine.Option(
