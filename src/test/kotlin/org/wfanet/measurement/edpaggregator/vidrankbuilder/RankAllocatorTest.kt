@@ -395,8 +395,8 @@ class RankAllocatorTest {
 
   private fun packFingerprint(hi: Long, lo: Int): com.google.protobuf.ByteString {
     val fp = ByteArray(12)
-    EventIdDigestBytes.writeHi(fp, 0, hi)
-    EventIdDigestBytes.writeLo(fp, 8, lo)
+    UserIdDigestBytes.writeHi(fp, 0, hi)
+    UserIdDigestBytes.writeLo(fp, 8, lo)
     return com.google.protobuf.ByteString.copyFrom(fp)
   }
 
@@ -405,8 +405,8 @@ class RankAllocatorTest {
     val lastSeen = ByteArray(entries.size * LastSeenDayBytes.WIDTH)
     val builder = RankIndexMap.newBuilder().setPoolOffset(poolOffset).setRankedSize(rankedSize)
     entries.forEachIndexed { i, e ->
-      EventIdDigestBytes.writeHi(fps, i * 12, e.hi)
-      EventIdDigestBytes.writeLo(fps, i * 12 + 8, e.lo)
+      UserIdDigestBytes.writeHi(fps, i * 12, e.hi)
+      UserIdDigestBytes.writeLo(fps, i * 12 + 8, e.lo)
       builder.addRanks(e.rank)
       LastSeenDayBytes.write(lastSeen, i * LastSeenDayBytes.WIDTH, e.day)
     }

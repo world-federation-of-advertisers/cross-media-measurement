@@ -149,6 +149,16 @@ kingdom: #Kingdom & {
 			}
 		}
 		"v2alpha-public-api-server": {
+			_container: {
+				_javaOptions: {
+					maxHeapSize:         "384M"
+					maxDirectMemorySize: "192M"
+				}
+				resources: {
+					requests: memory: "768Mi"
+					limits: memory:   "768Mi"
+				}
+			}
 			_rateLimitConfigPath: "/etc/\(#AppName)/config-files/rate_limit_config.textproto"
 			spec: {
 				replicas: 2
