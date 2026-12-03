@@ -107,10 +107,17 @@ fun AsyncDatabaseClient.TransactionContext.insertReportComputation(
     set("ExternalReportComputationId").to(reportComputation.externalReportComputationId)
     set("CmmsCreateMeasurementRequestId").to(reportComputation.cmmsCreateMeasurementRequestId)
     set("Multimeasurement").to(reportComputation.multimeasurement.toGcloudByteArray())
-    set("ResultGroupQueryMappings")
-      .toProtoMessageArray(reportComputation.mappingsList, ResultGroupQueryMapping.getDescriptor())
     set("CreateTime").to(Value.COMMIT_TIMESTAMP)
     set("UpdateTime").to(Value.COMMIT_TIMESTAMP)
+  }
+  for ((mappingIndex, mapping) in reportComputation.mappingsList.withIndex()) {
+    bufferInsertMutation("ResultGroupQueryMappings") {
+      set("MeasurementConsumerId").to(measurementConsumerId)
+      set("BasicReportId").to(basicReportId)
+      set("ReportComputationId").to(reportComputationId)
+      set("MappingIndex").to(mappingIndex.toLong())
+      set("ResultGroupQueryMapping").to(mapping)
+    }
   }
 }
 
@@ -162,6 +169,18 @@ private object ReportComputationsInternal {
       "CmmsCreateMeasurementRequestId",
       "CmmsMeasurementId",
       "Multimeasurement",
-      "ResultGroupQueryMappings",
+      // The mappings in their original order, from the child table.
+      """
+      ARRAY(
+        SELECT ResultGroupQueryMapping
+        FROM ResultGroupQueryMappings
+        WHERE
+          ResultGroupQueryMappings.MeasurementConsumerId = ReportComputations.MeasurementConsumerId
+          AND ResultGroupQueryMappings.BasicReportId = ReportComputations.BasicReportId
+          AND ResultGroupQueryMappings.ReportComputationId = ReportComputations.ReportComputationId
+        ORDER BY MappingIndex
+      ) AS ResultGroupQueryMappings
+      """
+        .trimIndent(),
     )
 }
