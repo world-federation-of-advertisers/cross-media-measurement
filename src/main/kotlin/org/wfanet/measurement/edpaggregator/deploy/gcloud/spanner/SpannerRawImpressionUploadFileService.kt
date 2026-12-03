@@ -18,6 +18,7 @@ import com.google.cloud.spanner.ErrorCode
 import com.google.cloud.spanner.Options
 import com.google.cloud.spanner.SpannerException
 import com.google.protobuf.Timestamp
+import com.google.protobuf.util.Timestamps
 import io.grpc.Status
 import java.util.UUID
 import kotlin.coroutines.CoroutineContext
@@ -82,6 +83,7 @@ class SpannerRawImpressionUploadFileService(
     request: CreateRawImpressionUploadFileRequest
   ): RawImpressionUploadFile {
     val file: RawImpressionUploadFile = request.rawImpressionUploadFile
+    requireValidSourceBlobCreateTime(file, "raw_impression_upload_file.source_blob_create_time")
     if (file.dataProviderResourceId.isEmpty()) {
       throw RequiredFieldNotSetException("raw_impression_upload_file.data_provider_resource_id")
         .asStatusRuntimeException(Status.Code.INVALID_ARGUMENT)
@@ -157,6 +159,7 @@ class SpannerRawImpressionUploadFileService(
             file.eventDate,
             requestId,
             file.blobGeneration,
+            file.sourceBlobCreateTime.takeIf { file.hasSourceBlobCreateTime() },
           )
           rawImpressionUploadFile {
             dataProviderResourceId = file.dataProviderResourceId
@@ -164,6 +167,7 @@ class SpannerRawImpressionUploadFileService(
             this.fileResourceId = fileResourceId
             blobUri = file.blobUri
             blobGeneration = file.blobGeneration
+            if (file.hasSourceBlobCreateTime()) sourceBlobCreateTime = file.sourceBlobCreateTime
             sizeBytes = file.sizeBytes
             eventDate = file.eventDate
           }
@@ -204,6 +208,10 @@ class SpannerRawImpressionUploadFileService(
     val requestIdSet = mutableSetOf<String>()
     request.requestsList.forEachIndexed { index, subRequest ->
       val file: RawImpressionUploadFile = subRequest.rawImpressionUploadFile
+      requireValidSourceBlobCreateTime(
+        file,
+        "requests.$index.raw_impression_upload_file.source_blob_create_time",
+      )
       if (
         file.dataProviderResourceId.isNotEmpty() &&
           file.dataProviderResourceId != request.dataProviderResourceId
@@ -309,6 +317,9 @@ class SpannerRawImpressionUploadFileService(
               fileProto.eventDate,
               subRequest.requestId,
               fileProto.blobGeneration,
+              fileProto.sourceBlobCreateTime.takeIf {
+                fileProto.hasSourceBlobCreateTime()
+              },
             )
             rawImpressionUploadFile {
               dataProviderResourceId = request.dataProviderResourceId
@@ -316,6 +327,8 @@ class SpannerRawImpressionUploadFileService(
               this.fileResourceId = fileResourceId
               this.blobUri = blobUri
               blobGeneration = fileProto.blobGeneration
+              if (fileProto.hasSourceBlobCreateTime())
+                sourceBlobCreateTime = fileProto.sourceBlobCreateTime
               this.sizeBytes = sizeBytes
               eventDate = fileProto.eventDate
             }
@@ -353,6 +366,9 @@ class SpannerRawImpressionUploadFileService(
     if (
       existing.blobUri != requested.blobUri ||
         existing.blobGeneration != requested.blobGeneration ||
+        (existing.hasSourceBlobCreateTime() &&
+          requested.hasSourceBlobCreateTime() &&
+          existing.sourceBlobCreateTime != requested.sourceBlobCreateTime) ||
         existing.sizeBytes != requested.sizeBytes ||
         existing.eventDate != requested.eventDate
     ) {
@@ -608,6 +624,12 @@ class SpannerRawImpressionUploadFileService(
             deleteTime = commitTimestamp
           }
         }
+    }
+  }
+
+  private fun requireValidSourceBlobCreateTime(file: RawImpressionUploadFile, field: String) {
+    if (file.hasSourceBlobCreateTime() && !Timestamps.isValid(file.sourceBlobCreateTime)) {
+      throw InvalidFieldValueException(field).asStatusRuntimeException(Status.Code.INVALID_ARGUMENT)
     }
   }
 

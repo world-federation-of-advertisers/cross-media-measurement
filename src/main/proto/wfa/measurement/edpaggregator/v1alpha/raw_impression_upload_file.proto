@@ -70,6 +70,13 @@ message RawImpressionUploadFile {
     (google.api.field_behavior) = IMMUTABLE
   ];
 
+  // Cloud Storage creation time of the original generation registered for this
+  // upload. Omitted for legacy registrations that did not record it.
+  google.protobuf.Timestamp source_blob_create_time = 9 [
+    (google.api.field_behavior) = OPTIONAL,
+    (google.api.field_behavior) = IMMUTABLE
+  ];
+
   // The timestamp when this file was created.
   google.protobuf.Timestamp create_time = 3
       [(google.api.field_behavior) = OUTPUT_ONLY];

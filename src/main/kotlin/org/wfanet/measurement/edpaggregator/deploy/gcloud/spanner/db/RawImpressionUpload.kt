@@ -14,6 +14,7 @@
 
 package org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db
 
+import com.google.cloud.Timestamp as CloudTimestamp
 import com.google.cloud.spanner.Key
 import com.google.cloud.spanner.Options
 import com.google.cloud.spanner.Statement
@@ -36,13 +37,43 @@ import org.wfanet.measurement.internal.edpaggregator.ListRawImpressionUploadsReq
 import org.wfanet.measurement.internal.edpaggregator.RawImpressionUpload
 import org.wfanet.measurement.internal.edpaggregator.RawImpressionUploadModelLineState
 import org.wfanet.measurement.internal.edpaggregator.RawImpressionUploadState
+import org.wfanet.measurement.internal.edpaggregator.copy
 import org.wfanet.measurement.internal.edpaggregator.rawImpressionUpload
 
 data class RawImpressionUploadResult(
   val rawImpressionUpload: RawImpressionUpload,
   val rawImpressionUploadId: Long,
   val markRegistrationCompleteRequestId: String,
-)
+  val oldestSourceBlobCreateTime: CloudTimestamp?,
+) {
+  fun isHeldForImpressionDeletion(cutoff: CloudTimestamp?): Boolean =
+    cutoff != null && (oldestSourceBlobCreateTime == null || oldestSourceBlobCreateTime <= cutoff)
+
+  fun withImpressionDeletionHold(cutoff: CloudTimestamp?): RawImpressionUpload =
+    rawImpressionUpload.copy {
+      heldForImpressionDeletion = isHeldForImpressionDeletion(cutoff)
+    }
+}
+
+/** Reads the active deletion slot and timestamp in the caller's transaction. */
+suspend fun AsyncDatabaseClient.ReadContext.getImpressionDeletionCutoff(
+  dataProviderResourceId: String,
+): CloudTimestamp? {
+  val sql =
+    """
+    SELECT deletion.CreateTime
+    FROM ActiveImpressionDeletions AS active
+    JOIN ImpressionDeletions AS deletion
+      USING (DataProviderResourceId, ImpressionDeletionResourceId)
+    WHERE active.DataProviderResourceId = @dataProviderResourceId
+    """
+      .trimIndent()
+  return executeQuery(
+      statement(sql) { bind("dataProviderResourceId").to(dataProviderResourceId) },
+    )
+    .singleOrNullIfEmpty()
+    ?.getTimestamp("CreateTime")
+}
 
 /** Reads a [RawImpressionUpload] by its resource IDs. */
 suspend fun AsyncDatabaseClient.ReadContext.getRawImpressionUploadByResourceId(
@@ -64,6 +95,7 @@ suspend fun AsyncDatabaseClient.ReadContext.getRawImpressionUploadByResourceId(
       ProcessingDeferred,
       CorrectionCandidateId,
       MarkRegistrationCompleteRequestId,
+      OldestSourceBlobCreateTime,
       State,
       CreateTime,
       UpdateTime,
@@ -113,6 +145,7 @@ suspend fun AsyncDatabaseClient.ReadContext.findUploadByCreateRequestId(
       ProcessingDeferred,
       CorrectionCandidateId,
       MarkRegistrationCompleteRequestId,
+      OldestSourceBlobCreateTime,
       State,
       CreateTime,
       UpdateTime,
@@ -156,6 +189,7 @@ suspend fun AsyncDatabaseClient.ReadContext.findUploadByMarkRegistrationComplete
       ProcessingDeferred,
       CorrectionCandidateId,
       MarkRegistrationCompleteRequestId,
+      OldestSourceBlobCreateTime,
       State,
       CreateTime,
       UpdateTime,
@@ -199,6 +233,7 @@ suspend fun AsyncDatabaseClient.ReadContext.findLatestUploadByDoneBlobUri(
       ProcessingDeferred,
       CorrectionCandidateId,
       MarkRegistrationCompleteRequestId,
+      OldestSourceBlobCreateTime,
       State,
       CreateTime,
       UpdateTime,
@@ -239,6 +274,7 @@ suspend fun AsyncDatabaseClient.ReadContext.findLatestUploadByDoneBlobUri(
       ProcessingDeferred,
       CorrectionCandidateId,
       MarkRegistrationCompleteRequestId,
+      OldestSourceBlobCreateTime,
       State,
       CreateTime,
       UpdateTime,
@@ -340,6 +376,7 @@ fun AsyncDatabaseClient.ReadContext.readRawImpressionUploads(
         ProcessingDeferred,
         CorrectionCandidateId,
         MarkRegistrationCompleteRequestId,
+        OldestSourceBlobCreateTime,
         State,
         CreateTime,
         UpdateTime,
@@ -448,6 +485,8 @@ private fun buildRawImpressionUploadResult(struct: Struct): RawImpressionUploadR
     } else {
       struct.getString("MarkRegistrationCompleteRequestId")
     },
+    if (struct.isNull("OldestSourceBlobCreateTime")) null
+    else struct.getTimestamp("OldestSourceBlobCreateTime"),
   )
 }
 
@@ -569,17 +608,40 @@ fun AsyncDatabaseClient.TransactionContext.activateQuarantinedRawImpressionUploa
 }
 
 /** Marks registration of an upload's children complete. */
-fun AsyncDatabaseClient.TransactionContext.updateRawImpressionUploadRegistrationComplete(
+suspend fun AsyncDatabaseClient.TransactionContext.updateRawImpressionUploadRegistrationComplete(
   dataProviderResourceId: String,
   rawImpressionUploadId: Long,
   requestId: String,
   state: RawImpressionUploadState? = null,
 ) {
+  val sql =
+    """
+    SELECT IF(COUNTIF(SourceBlobCreateTime IS NULL) = 0, MIN(SourceBlobCreateTime), NULL)
+      AS OldestSourceBlobCreateTime
+    FROM RawImpressionUploadFile
+    WHERE DataProviderResourceId = @dataProviderResourceId
+      AND RawImpressionUploadId = @rawImpressionUploadId
+      AND DeleteTime IS NULL
+    """
+      .trimIndent()
+  val times =
+    executeQuery(
+        statement(sql) {
+          bind("dataProviderResourceId").to(dataProviderResourceId)
+          bind("rawImpressionUploadId").to(rawImpressionUploadId)
+        },
+      )
+      .singleOrNullIfEmpty()
+  val oldestSourceBlobCreateTime =
+    times
+      ?.takeUnless { it.isNull("OldestSourceBlobCreateTime") }
+      ?.getTimestamp("OldestSourceBlobCreateTime")
   bufferUpdateMutation("RawImpressionUpload") {
     set("DataProviderResourceId").to(dataProviderResourceId)
     set("RawImpressionUploadId").to(rawImpressionUploadId)
     set("RegistrationComplete").to(true)
     set("MarkRegistrationCompleteRequestId").to(requestId)
+    set("OldestSourceBlobCreateTime").to(oldestSourceBlobCreateTime)
     if (state != null) {
       set("State").to(state)
     }

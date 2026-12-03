@@ -20,6 +20,7 @@ import com.google.cloud.spanner.Options
 import com.google.cloud.spanner.Statement
 import com.google.cloud.spanner.Struct
 import com.google.cloud.spanner.Value
+import com.google.protobuf.Timestamp
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 import org.wfanet.measurement.common.singleOrNullIfEmpty
@@ -56,6 +57,7 @@ private const val BASE_SQL =
     RawImpressionUploadFile.CreateRequestId,
     RawImpressionUploadFile.BlobUri,
     RawImpressionUploadFile.BlobGeneration,
+    RawImpressionUploadFile.SourceBlobCreateTime,
     RawImpressionUploadFile.SizeBytes,
     RawImpressionUploadFile.EventDate,
     RawImpressionUploadFile.CreateTime,
@@ -222,6 +224,7 @@ fun AsyncDatabaseClient.TransactionContext.insertRawImpressionUploadFile(
   eventDate: com.google.type.Date,
   createRequestId: String,
   blobGeneration: Long,
+  sourceBlobCreateTime: Timestamp?,
 ) {
   bufferInsertMutation("RawImpressionUploadFile") {
     set("DataProviderResourceId").to(dataProviderResourceId)
@@ -231,6 +234,7 @@ fun AsyncDatabaseClient.TransactionContext.insertRawImpressionUploadFile(
     set("CreateRequestId").to(createRequestId)
     set("BlobUri").to(blobUri)
     set("BlobGeneration").to(blobGeneration)
+    set("SourceBlobCreateTime").to(sourceBlobCreateTime?.toGcloudTimestamp())
     set("SizeBytes").to(sizeBytes)
     set("EventDate").to(eventDate.toCloudDate())
     set("CreateTime").to(Value.COMMIT_TIMESTAMP)
@@ -367,6 +371,9 @@ private fun buildRawImpressionUploadFileResult(struct: Struct): RawImpressionUpl
       blobUri = struct.getString("BlobUri")
       if (!struct.isNull("BlobGeneration")) {
         blobGeneration = struct.getLong("BlobGeneration")
+      }
+      if (!struct.isNull("SourceBlobCreateTime")) {
+        sourceBlobCreateTime = struct.getTimestamp("SourceBlobCreateTime").toProto()
       }
       sizeBytes = struct.getLong("SizeBytes")
       eventDate = struct.getDate("EventDate").toProtoDate()
