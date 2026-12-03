@@ -27,6 +27,7 @@ import org.wfanet.measurement.internal.reporting.v2.BasicReport as InternalBasic
 import org.wfanet.measurement.kingdom.deploy.common.service.DataServices
 import org.wfanet.measurement.reporting.deploy.v2.common.service.Services
 import org.wfanet.measurement.reporting.v2alpha.BasicReport
+import org.wfanet.measurement.reporting.v2alpha.ResultGroupMetricSpecKt
 import org.wfanet.measurement.reporting.v2alpha.copy
 import org.wfanet.measurement.reporting.v2alpha.getBasicReportRequest
 import org.wfanet.measurement.reporting.v2alpha.reportingImpressionQualificationFilter
@@ -64,14 +65,28 @@ abstract class InProcessEdpAggregatorMultimeasurementReportTest(
     check(eventGroups.size > 1)
     val createBasicReportRequest =
       buildCreateBasicReportRequest(
-        eventGroups,
-        "multimeasurement-campaign",
-        "multimeasurement-basicreport",
-        includeIqfFilter = false,
-        // TODO(world-federation-of-advertisers/cross-media-measurement#4532): Request stacked
-        // incremental reach once multimeasurements compute it.
-        stackedIncrementalReach = false,
-      )
+          eventGroups,
+          "multimeasurement-campaign",
+          "multimeasurement-basicreport",
+          includeIqfFilter = false,
+          stackedIncrementalReach = true,
+        )
+        .copy {
+          basicReport =
+            basicReport.copy {
+              resultGroupSpecs[0] =
+                resultGroupSpecs[0].copy {
+                  resultGroupMetricSpec =
+                    resultGroupMetricSpec.copy {
+                      component =
+                        component.copy {
+                          cumulativeUnique =
+                            ResultGroupMetricSpecKt.uniqueMetricSetSpec { reach = true }
+                        }
+                    }
+                }
+            }
+        }
     val createdBasicReport =
       reportingBasicReportsClient
         .withCallCredentials(credentials)
@@ -102,6 +117,21 @@ abstract class InProcessEdpAggregatorMultimeasurementReportTest(
       .isEqualTo(EXPECTED_CROSS_PUBLISHER_IMPRESSIONS)
     assertThat(metricSet.componentsList.map { it.value.cumulative.reach })
       .containsExactly(EXPECTED_EDP_SPEC1_REACH, EXPECTED_EDP_SPEC2_REACH)
+    // With two components, the unique reach of each is the union minus the other's reach.
+    val reachByComponent: Map<String, Long> =
+      metricSet.componentsList.associate { it.key to it.value.cumulative.reach }
+    for (component in metricSet.componentsList) {
+      val otherReach: Long = reachByComponent.filterKeys { it != component.key }.values.single()
+      assertWithMessage("Unique reach of ${component.key}")
+        .that(component.value.cumulativeUnique.reach)
+        .isEqualTo(EXPECTED_CROSS_PUBLISHER_REACH - otherReach)
+    }
+    // Stacked incremental reach adds the components in order: the first's reach, then the rest
+    // of the union.
+    val stacked: List<Long> = metricSet.reportingUnit.stackedIncrementalReachList
+    assertThat(stacked).hasSize(2)
+    assertThat(stacked.first()).isIn(reachByComponent.values)
+    assertThat(stacked.sum()).isEqualTo(EXPECTED_CROSS_PUBLISHER_REACH)
   }
 
   @Test
