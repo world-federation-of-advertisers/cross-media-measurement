@@ -63,6 +63,42 @@ class ImpressionDeletionInventoryTest {
     }
 
   @Test
+  fun `inventory discovers an unregistered archive that becomes soft deleted during listing`() =
+    runBlocking<Unit> {
+      for (visibleInVersioned in listOf(false, true)) {
+        var moved = false
+        val archive = ListedGeneration(B, 2, 200)
+        val source =
+          ImpressionDeletionInventory(
+            objects =
+              ImpressionDeletionInventory.Objects { view, _, _ ->
+                when (view) {
+                  View.LIVE -> emptyList<ListedGeneration>().iterator()
+                  View.VERSIONED ->
+                    sequence {
+                        yield(ListedGeneration(A, 1, 100))
+                        if (visibleInVersioned) yield(archive)
+                        moved = true
+                      }
+                      .iterator()
+                  View.SOFT_DELETED -> listOfNotNull(archive.takeIf { moved }).iterator()
+                }
+              },
+            registrations =
+              object : ImpressionDeletionInventory.Registrations {
+                override fun list(uris: List<String>): Flow<Registration> =
+                  emptyList<Registration>().asFlow()
+              },
+          )
+
+        val result = source.list().toList()
+
+        assertThat(result.single { it.uri == B }.archived)
+          .containsExactly(Generation(2, 200, isSoftDeleted = true))
+      }
+    }
+
+  @Test
   fun `a changed live generation cannot be accepted using an older registration`() =
     runBlocking<Unit> {
       val active = ListedGeneration(A, 2, 200)
@@ -160,12 +196,17 @@ class ImpressionDeletionInventoryTest {
   ) =
     ImpressionDeletionInventory(
       objects =
-        ImpressionDeletionInventory.Objects {
-          when (it) {
-            View.LIVE -> live
-            View.VERSIONED -> versioned
-            View.SOFT_DELETED -> softDeleted
-          }.iterator()
+        ImpressionDeletionInventory.Objects { view, startUri, endUri ->
+          when (view) {
+              View.LIVE -> live
+              View.VERSIONED -> versioned
+              View.SOFT_DELETED -> softDeleted
+            }
+            .asSequence()
+            .filter {
+              (startUri == null || it.uri >= startUri) && (endUri == null || it.uri < endUri)
+            }
+            .iterator()
         },
       registrations =
         object : ImpressionDeletionInventory.Registrations {
