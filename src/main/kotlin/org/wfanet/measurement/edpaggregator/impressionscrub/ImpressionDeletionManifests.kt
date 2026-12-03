@@ -64,7 +64,7 @@ class ImpressionDeletionManifests(private val storage: Objects) {
     suspend fun read(key: String): ByteArray?
 
     /** Checks existence without downloading the object. */
-    suspend fun exists(key: String): Boolean
+    suspend fun exists(key: String): Boolean = read(key) != null
 
     /** Writes only if absent. If already present, returns the existing contents. */
     suspend fun create(key: String, value: ByteArray): ByteArray
