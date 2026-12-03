@@ -14,7 +14,24 @@
 
 package org.wfanet.measurement.kingdom.deploy.gcloud.spanner.common
 
+import org.wfanet.measurement.internal.kingdom.EventGroup
+import org.wfanet.measurement.internal.kingdom.EventGroupKt.entityKey
+
 object EventGroupHierarchyPath {
+  fun encode(path: List<EventGroup.EntityKey>): String =
+    path.joinToString(separator = "") { "${it.entityType}/${it.entityId}/" }
+
+  fun decode(storedPath: String): List<EventGroup.EntityKey> {
+    val segments = storedPath.removeSuffix("/").split('/')
+    check(storedPath.endsWith('/') && segments.size % 2 == 0 && segments.none(String::isEmpty))
+    return segments.chunked(2).map { (type, id) ->
+      entityKey {
+        entityType = type
+        entityId = id
+      }
+    }
+  }
+
   private const val MAX_INDEX_KEY_BYTES = 8 * 1024
 
   /** Checks the full `EventGroupsByEntityTypePath` key, including its base-table key suffix. */

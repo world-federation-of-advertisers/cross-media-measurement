@@ -103,4 +103,8 @@ message EventGroup {
   // specific to the (DataProvider, EntityKey.entity_type) pair. Stored
   // serialized in the EntityMetadata column on the EventGroups Spanner table.
   google.protobuf.Struct entity_metadata = 17;
+
+  // Ordered hierarchy keys from the root through this EventGroup. On create
+  // this is supplied by the caller. Reads may return the stored path.
+  repeated EntityKey entity_path = 18;
 }

@@ -27,31 +27,24 @@ message EventGroupHierarchyDetails {
     // Distinct from the entity_type of every other Level of every
     // EventGroupHierarchy of the same DataProvider.
     //
-    // A new level must use a type not used by existing EventGroups unless
-    // it is the most granular level.
+    // Existing EventGroups may already use this type at activation.
     string entity_type = 1;
 
     // The entity_metadata key holding the ID of the entity at this level.
     //
-    // Its value forms one segment of EventGroups.EntityPath.
+    // Its value must match the entity ID at this level of the path.
     string id_entity_metadata_key = 2;
 
-    // The entity_metadata keys which describe the entity at this level.
-    //
-    // These are copied onto the EventGroup representing an entity at this
-    // level. Keys which no Level claims are not interpreted.
-    //
-    // Descendants must agree on shared ancestor values; conflicts prevent
-    // activation, leaving the hierarchy PENDING.
+    // The `entity_metadata` keys owned by this level. Descendants inherit their
+    // values from the EventGroup at this level. Unclaimed keys are local to
+    // the EventGroup that stores them.
     repeated string entity_metadata_keys = 3;
   }
 
   // The levels of this hierarchy, least granular first.
   //
-  // A level may be added at the most granular end. Existing paths stay
-  // unchanged; EventGroups.EntityPath is backfilled for existing EventGroups
-  // of the new type during activation. Levels are never reordered, removed,
-  // or added at the least granular end.
+  // Levels may only be appended at the most granular end. Existing paths
+  // are preserved.
   repeated Level levels = 1;
 }
 
@@ -59,9 +52,9 @@ message EventGroupHierarchyDetails {
 enum EventGroupHierarchyState {
   EVENT_GROUP_HIERARCHY_STATE_UNSPECIFIED = 0;
 
-  // Paths and ancestors are being derived. The hierarchy is not served.
+  // The hierarchy is awaiting activation and is not served.
   PENDING = 1;
 
-  // Paths and ancestors are complete. The hierarchy is served.
+  // The hierarchy is served.
   ACTIVE = 2;
 }

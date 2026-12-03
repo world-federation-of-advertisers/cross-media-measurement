@@ -15,15 +15,12 @@
 package org.wfanet.measurement.kingdom.deploy.gcloud.spanner.writers
 
 import com.google.cloud.spanner.Value as SpannerValue
-import com.google.protobuf.Struct
 import com.google.protobuf.Value
-import com.google.protobuf.struct
 import com.google.protobuf.util.Timestamps
 import com.google.type.Interval
 import com.google.type.endTimeOrNull
 import com.google.type.interval
 import com.google.type.startTimeOrNull
-import org.wfanet.measurement.api.Version
 import org.wfanet.measurement.common.identity.InternalId
 import org.wfanet.measurement.gcloud.common.toGcloudTimestamp
 import org.wfanet.measurement.gcloud.spanner.bind
@@ -39,9 +36,7 @@ import org.wfanet.measurement.internal.kingdom.EventGroupHierarchyDetails.Level
 import org.wfanet.measurement.internal.kingdom.EventGroupHierarchyState
 import org.wfanet.measurement.internal.kingdom.EventGroupKt.entityKey
 import org.wfanet.measurement.internal.kingdom.MediaType
-import org.wfanet.measurement.internal.kingdom.createEventGroupRequest
-import org.wfanet.measurement.internal.kingdom.eventGroup
-import org.wfanet.measurement.internal.kingdom.eventGroupDetails
+import org.wfanet.measurement.internal.kingdom.copy
 import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.common.EventGroupHierarchyConflictException
 import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.common.EventGroupHierarchyPath
 import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.common.InvalidFieldValueException
@@ -64,86 +59,169 @@ internal class EventGroupHierarchyWriter(
     }
   }
 
-  private data class PathEntry(
-    val key: HierarchyKey,
-    val path: String,
-    val depth: Int,
-    val metadata: Struct,
-  )
+  private data class Member(
+    val measurementConsumerId: InternalId,
+    val path: List<EventGroup.EntityKey>,
+  ) {
+    val key: HierarchyKey
+      get() = HierarchyKey(measurementConsumerId, path.last())
 
-  private class Ancestor(val entry: PathEntry, val externalMeasurementConsumerId: Long) {
-    val mediaTypes = mutableSetOf<MediaType>()
-    var availability: Interval = Interval.getDefaultInstance()
+    val parent: Member?
+      get() = if (path.size > 1) copy(path = path.dropLast(1)) else null
   }
+
+  private data class Child(val member: Member, val eventGroup: EventGroup)
+
+  private data class Rollup(val mediaTypes: Set<MediaType>, val availability: Interval)
 
   suspend fun create(creations: List<Creation>): List<EventGroup> {
     val activeHierarchies =
-      if (creations.any { it.request.eventGroup.entityKey.canBelongToHierarchy() }) {
+      if (creations.any { it.request.eventGroup.hasEntityKey() }) {
         readActiveHierarchyLevelsByType()
       } else {
         emptyMap()
       }
-    val paths = creations.map { creation -> derivePath(creation, activeHierarchies) }
-    val requestedLeaves = paths.mapNotNull { it.lastOrNull()?.key }.toSet()
-    val ancestors = collectAncestors(creations, paths, requestedLeaves)
-    val existing =
+    val members = creations.map { validateCreatePath(it, activeHierarchies) }
+    val ancestorPaths =
+      members.filterNotNull().flatMap { member ->
+        (1 until member.path.size).map { depth -> member.copy(path = member.path.take(depth)) }
+      }
+    val storedMembers =
       EventGroupReader()
         .readHierarchyMembers(
           transaction.transactionContext,
           dataProviderId,
-          requestedLeaves + ancestors.keys,
+          ancestorPaths.map { it.key }.toSet(),
         )
+    val ancestors =
+      ancestorPaths
+        .distinct()
+        .mapNotNull { ancestor ->
+          val stored = storedMembers[ancestor.key] ?: return@mapNotNull null
+          if (
+            stored.eventGroup.state == EventGroup.State.ACTIVE &&
+              effectivePath(stored.eventGroup, activeHierarchies) == ancestor.path
+          ) {
+            ancestor to stored
+          } else {
+            null
+          }
+        }
+        .toMap()
+    for (member in members.filterNotNull()) {
+      val parent = member.parent ?: continue
+      if (parent !in ancestors) {
+        throw EventGroupHierarchyConflictException(
+          "No live EventGroup exists at the supplied parent path for this DataProvider and MeasurementConsumer."
+        )
+      }
+    }
 
-    for (key in requestedLeaves) {
-      if (existing[key]?.isLeaf == false) {
-        throw EventGroupHierarchyConflictException(
-          "A derived ancestor already occupies the requested EventGroup's entity key."
-        )
+    val affected = members.filterNotNull().toSet() + ancestors.keys
+    val children = readChildren(affected, activeHierarchies)
+    val newChildren =
+      members
+        .zip(creations)
+        .mapNotNull { (member, creation) -> member?.let { Child(it, creation.request.eventGroup) } }
+        .groupBy { it.member.parent }
+
+    // Buffered mutations are not visible to reads in this transaction. Include new children and
+    // use their planned rollups while aggregating existing ancestors from the bottom up.
+    val rollups = mutableMapOf<Member, Rollup>()
+    for (member in affected.sortedByDescending { it.path.size }) {
+      val directChildren = children[member].orEmpty() + newChildren[member].orEmpty()
+      if (directChildren.isEmpty()) continue
+
+      val mediaTypes = mutableSetOf<MediaType>()
+      var availability = Interval.getDefaultInstance()
+      for (child in directChildren) {
+        val rollup = rollups[child.member]
+        mediaTypes.addAll(rollup?.mediaTypes ?: child.eventGroup.mediaTypesList)
+        availability =
+          availability.span(rollup?.availability ?: child.eventGroup.dataAvailabilityInterval)
       }
-    }
-    for ((key, ancestor) in ancestors) {
-      val stored = existing[key] ?: continue
-      if (stored.isLeaf || stored.eventGroup.state != EventGroup.State.ACTIVE) {
-        throw EventGroupHierarchyConflictException(
-          "An ordinary or inactive EventGroup already occupies a requested ancestor's entity key."
-        )
-      }
-      if (
-        stored.entityPath != ancestor.entry.path ||
-          stored.eventGroup.entityMetadata != ancestor.entry.metadata
-      ) {
-        throw EventGroupHierarchyConflictException(
-          "A requested ancestor's path or metadata conflicts with the stored ancestor."
-        )
-      }
+      rollups[member] = Rollup(mediaTypes, availability)
     }
 
-    for (ancestor in ancestors.values.sortedBy { it.entry.depth }) {
-      val stored = existing[ancestor.entry.key]
-      if (stored == null) {
-        insertAncestor(ancestor)
-      } else {
-        updateAncestorRollup(ancestor, stored)
-      }
+    for ((ancestor, stored) in ancestors) {
+      val rollup = rollups[ancestor] ?: continue
+      updateAncestorRollup(stored, rollup)
     }
+
     return creations.mapIndexed { index, creation ->
+      val member = members[index]
+      val rollup = member?.let(rollups::get)
+      val request =
+        if (rollup == null) creation.request
+        else
+          creation.request.copy {
+            eventGroup =
+              eventGroup.copy {
+                mediaTypes.clear()
+                mediaTypes += rollup.mediaTypes
+                if (rollup.availability.hasStartTime()) {
+                  dataAvailabilityInterval = rollup.availability
+                } else {
+                  clearDataAvailabilityInterval()
+                }
+              }
+          }
       transaction.createEventGroup(
         dataProviderId,
         creation.measurementConsumerId,
-        creation.request,
-        entityPath = paths[index].lastOrNull()?.path,
+        request,
+        entityPath = member?.path?.let(EventGroupHierarchyPath::encode),
+        isLeaf = rollup == null,
       )
     }
+  }
+
+  private suspend fun readChildren(
+    members: Set<Member>,
+    hierarchies: Map<String, List<Level>>,
+  ): Map<Member, List<Child>> {
+    val parentsByScope =
+      members
+        .mapNotNull { member ->
+          val childType =
+            hierarchies.getValue(member.key.entityKey.entityType).getOrNull(member.path.size)
+              ?: return@mapNotNull null
+          (member.measurementConsumerId to childType.entityType) to member
+        }
+        .groupBy({ it.first }, { it.second })
+
+    val children = mutableMapOf<Member, MutableList<Child>>()
+    for ((scope, parents) in parentsByScope) {
+      val (measurementConsumerId, childType) = scope
+      val candidates =
+        EventGroupReader()
+          .readHierarchyChildCandidates(
+            transaction.transactionContext,
+            dataProviderId,
+            measurementConsumerId,
+            childType,
+            parents.map { EventGroupHierarchyPath.encode(it.path) },
+          )
+      for (candidate in candidates) {
+        val path = effectivePath(candidate.eventGroup, hierarchies) ?: continue
+        val child = Member(measurementConsumerId, path)
+        val parent = child.parent ?: continue
+        if (parent in members) {
+          children.getOrPut(parent) { mutableListOf() }.add(Child(child, candidate.eventGroup))
+        }
+      }
+    }
+    return children
   }
 
   private suspend fun readActiveHierarchyLevelsByType(): Map<String, List<Level>> {
     val query =
       statement(
         """
-      SELECT EventGroupHierarchyDetails
-      FROM EventGroupHierarchies
-      WHERE DataProviderId = @dataProviderId AND State = @state
-      """
+        SELECT EventGroupHierarchyDetails
+        FROM EventGroupHierarchies
+        WHERE DataProviderId = @dataProviderId AND State = @state
+        """
           .trimIndent()
       ) {
         bind("dataProviderId" to dataProviderId)
@@ -170,141 +248,100 @@ internal class EventGroupHierarchyWriter(
     }
   }
 
-  private fun derivePath(
+  private fun validateCreatePath(
     creation: Creation,
-    activeHierarchies: Map<String, List<Level>>,
-  ): List<PathEntry> {
+    hierarchies: Map<String, List<Level>>,
+  ): Member? {
     val eventGroup = creation.request.eventGroup
-    val requestKey = eventGroup.entityKey
-    if (!requestKey.canBelongToHierarchy()) return emptyList()
-    val levels = activeHierarchies[requestKey.entityType] ?: return emptyList()
-    if (requestKey.entityId.isEmpty()) {
-      throw InvalidFieldValueException(creation.eventGroupFieldPath("entity_key.entity_id")) {
-        "$it is required for EventGroups in an active hierarchy."
+    val suppliedPath = eventGroup.entityPathList
+    val pathField = creation.eventGroupFieldPath("entity_path")
+    val levels = hierarchies[eventGroup.entityKey.entityType]
+    if (levels == null) {
+      if (suppliedPath.isNotEmpty()) {
+        throw InvalidFieldValueException(pathField) {
+          "$it requires an active hierarchy for the requested entity type."
+        }
+      }
+      return null
+    }
+
+    val expectedLevels =
+      levels.take(levels.indexOfFirst { it.entityType == eventGroup.entityKey.entityType } + 1)
+    if (
+      suppliedPath.map { it.entityType } != expectedLevels.map { it.entityType } ||
+        suppliedPath.lastOrNull() != eventGroup.entityKey ||
+        suppliedPath.any { !URL_SAFE_ID.matches(it.entityId) }
+    ) {
+      throw InvalidFieldValueException(pathField) {
+        "$it must follow the hierarchy from the root, end at the entity key, and contain URL-safe IDs."
       }
     }
+
     val metadata = eventGroup.entityMetadata.fieldsMap
-    val metadataFieldPath = creation.eventGroupFieldPath("entity_metadata")
-    val levelIndex = levels.indexOfFirst { it.entityType == requestKey.entityType }
-    val path = StringBuilder()
-    val idsByMetadataKey = mutableMapOf<String, Value>()
-    return levels.take(levelIndex + 1).mapIndexed { index, level ->
-      val metadataKey = level.idEntityMetadataKey
-      val id = metadata[metadataKey]
-      if (
-        id == null ||
-          id.kindCase != Value.KindCase.STRING_VALUE ||
-          !URL_SAFE_ID.matches(id.stringValue)
-      ) {
-        throw InvalidFieldValueException(metadataFieldPath) {
-          "$it must contain a URL-safe string for the hierarchy ID key '$metadataKey'."
-        }
-      }
-      if (index == levelIndex && id.stringValue != requestKey.entityId) {
-        throw InvalidFieldValueException(metadataFieldPath) {
-          "$it must provide the request's entity ID at hierarchy ID key '$metadataKey'."
-        }
-      }
-      val memberKey = entityKey {
-        entityType = level.entityType
-        entityId = id.stringValue
-      }
-      path.append(memberKey.entityType).append('/').append(memberKey.entityId).append('/')
-      val entityPath = path.toString()
-      if (!EventGroupHierarchyPath.fitsIndexKey(memberKey.entityType, entityPath)) {
-        throw InvalidFieldValueException(metadataFieldPath) {
-          "$it specifies a hierarchy path that exceeds the Spanner index key size limit."
-        }
-      }
-      idsByMetadataKey[metadataKey] = id
-      PathEntry(
-        HierarchyKey(creation.measurementConsumerId, memberKey),
-        entityPath,
-        index,
-        struct {
-          fields.putAll(idsByMetadataKey)
-          for (key in level.entityMetadataKeysList) {
-            metadata[key]?.let { fields[key] = it }
-          }
-        },
-      )
-    }
-  }
-
-  private fun EventGroup.EntityKey.canBelongToHierarchy(): Boolean {
-    return entityType.isNotEmpty() &&
-      (entityType != Table.DEFAULT_ENTITY_TYPE || entityId.isNotEmpty())
-  }
-
-  private fun collectAncestors(
-    creations: List<Creation>,
-    paths: List<List<PathEntry>>,
-    requestedLeaves: Set<HierarchyKey>,
-  ): Map<HierarchyKey, Ancestor> {
-    val ancestors = mutableMapOf<HierarchyKey, Ancestor>()
-    for ((index, creation) in creations.withIndex()) {
-      val eventGroup = creation.request.eventGroup
-      for (entry in paths[index].dropLast(1)) {
-        if (entry.key in requestedLeaves) {
-          throw EventGroupHierarchyConflictException(
-            "A requested EventGroup cannot also be created as a derived ancestor."
-          )
-        }
-        val ancestor =
-          ancestors.getOrPut(entry.key) {
-            Ancestor(entry, eventGroup.externalMeasurementConsumerId)
-          }
-        if (ancestor.entry.path != entry.path || ancestor.entry.metadata != entry.metadata) {
-          throw InvalidFieldValueException(creation.eventGroupFieldPath("entity_metadata")) {
-            "$it conflicts with another request's path or metadata for a shared ancestor."
-          }
-        }
-        ancestor.mediaTypes.addAll(eventGroup.mediaTypesList)
-        ancestor.availability = ancestor.availability.span(eventGroup.dataAvailabilityInterval)
-      }
-    }
-    return ancestors
-  }
-
-  private fun insertAncestor(ancestor: Ancestor) {
-    val request = createEventGroupRequest {
-      eventGroup = eventGroup {
-        externalMeasurementConsumerId = ancestor.externalMeasurementConsumerId
-        entityKey = ancestor.entry.key.entityKey
-        entityMetadata = ancestor.entry.metadata
-        details = eventGroupDetails { apiVersion = Version.V2_ALPHA.string }
-        mediaTypes += ancestor.mediaTypes
-        if (ancestor.availability.hasStartTime()) {
-          dataAvailabilityInterval = ancestor.availability
+    for ((level, key) in expectedLevels.zip(suppliedPath)) {
+      val value = metadata[level.idEntityMetadataKey]
+      if (value?.kindCase != Value.KindCase.STRING_VALUE || value.stringValue != key.entityId) {
+        throw InvalidFieldValueException(creation.eventGroupFieldPath("entity_metadata")) {
+          "$it must contain the path's ID at hierarchy ID key '${level.idEntityMetadataKey}'."
         }
       }
     }
-    transaction.createEventGroup(
-      dataProviderId,
-      ancestor.entry.key.measurementConsumerId,
-      request,
-      entityPath = ancestor.entry.path,
-      isLeaf = false,
-    )
+    val encodedPath = EventGroupHierarchyPath.encode(suppliedPath)
+    if (!EventGroupHierarchyPath.fitsIndexKey(eventGroup.entityKey.entityType, encodedPath)) {
+      throw InvalidFieldValueException(pathField) {
+        "$it exceeds the Spanner index key size limit."
+      }
+    }
+    return Member(creation.measurementConsumerId, suppliedPath)
   }
 
-  private fun updateAncestorRollup(ancestor: Ancestor, stored: EventGroupReader.Result) {
-    val newMediaTypes = ancestor.mediaTypes - stored.eventGroup.mediaTypesList.toSet()
-    val oldAvailability = stored.eventGroup.dataAvailabilityInterval
-    val availability = oldAvailability.span(ancestor.availability)
-    if (newMediaTypes.isEmpty() && availability == oldAvailability) return
+  private fun effectivePath(
+    eventGroup: EventGroup,
+    hierarchies: Map<String, List<Level>>,
+  ): List<EventGroup.EntityKey>? {
+    if (eventGroup.entityPathCount > 0) return eventGroup.entityPathList
+    val levels = hierarchies[eventGroup.entityKey.entityType] ?: return null
+    val metadata = eventGroup.entityMetadata.fieldsMap
+    val levelIndex = levels.indexOfFirst { it.entityType == eventGroup.entityKey.entityType }
+    val path =
+      levels.take(levelIndex + 1).map { level ->
+        val value = metadata[level.idEntityMetadataKey]
+        if (
+          value?.kindCase != Value.KindCase.STRING_VALUE || !URL_SAFE_ID.matches(value.stringValue)
+        ) {
+          return null
+        }
+        entityKey {
+          entityType = level.entityType
+          entityId = value.stringValue
+        }
+      }
+    return path.takeIf { it.lastOrNull() == eventGroup.entityKey }
+  }
+
+  private fun updateAncestorRollup(stored: EventGroupReader.Result, rollup: Rollup) {
+    val oldMediaTypes = stored.eventGroup.mediaTypesList.toSet()
+    if (
+      !stored.isLeaf &&
+        oldMediaTypes == rollup.mediaTypes &&
+        stored.eventGroup.dataAvailabilityInterval == rollup.availability
+    ) {
+      return
+    }
 
     transaction.transactionContext.bufferUpdateMutation(Table.EVENT_GROUPS) {
       set("DataProviderId").to(dataProviderId)
       set("EventGroupId").to(stored.internalEventGroupId)
+      set("IsLeaf").to(false)
       set("UpdateTime").to(SpannerValue.COMMIT_TIMESTAMP)
-      set("DataAvailabilityStartTime").to(availability.startTimeOrNull?.toGcloudTimestamp())
-      set("DataAvailabilityEndTime").to(availability.endTimeOrNull?.toGcloudTimestamp())
+      set("DataAvailabilityStartTime").to(rollup.availability.startTimeOrNull?.toGcloudTimestamp())
+      set("DataAvailabilityEndTime").to(rollup.availability.endTimeOrNull?.toGcloudTimestamp())
     }
-    transaction.insertEventGroupMediaTypes(
+    transaction.transactionContext.syncMediaTypes(
       dataProviderId,
       stored.internalEventGroupId,
-      newMediaTypes,
+      oldMediaTypes,
+      rollup.mediaTypes,
     )
   }
 

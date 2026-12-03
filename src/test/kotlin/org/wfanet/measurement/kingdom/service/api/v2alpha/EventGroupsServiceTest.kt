@@ -2050,11 +2050,13 @@ class EventGroupsServiceTest {
   }
 
   @Test
-  fun `batchCreateEventGroups preserves FAILED_PRECONDITION for an ancestor conflict`() {
+  fun `batchCreateEventGroups preserves FAILED_PRECONDITION for a missing parent`() {
     internalEventGroupsMock.stub {
       onBlocking { batchCreateEventGroups(any()) }
         .thenThrow(
-          EventGroupHierarchyConflictException("An ordinary EventGroup occupies an ancestor key.")
+          EventGroupHierarchyConflictException(
+              "No live EventGroup exists at the supplied parent path."
+            )
             .asStatusRuntimeException(Status.Code.FAILED_PRECONDITION)
         )
     }
@@ -2071,7 +2073,7 @@ class EventGroupsServiceTest {
       }
 
     assertThat(exception.status.code).isEqualTo(Status.Code.FAILED_PRECONDITION)
-    assertThat(exception.status.description).contains("ordinary EventGroup")
+    assertThat(exception.status.description).contains("supplied parent path")
   }
 
   @Test

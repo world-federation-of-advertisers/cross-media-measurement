@@ -17,6 +17,7 @@ package org.wfanet.measurement.kingdom.deploy.gcloud.spanner
 import com.google.cloud.spanner.Mutation
 import com.google.cloud.spanner.Statement
 import com.google.cloud.spanner.Value
+import com.google.protobuf.Struct
 import java.time.Clock
 import kotlinx.coroutines.flow.single
 import kotlinx.coroutines.flow.toList
@@ -92,11 +93,13 @@ class SpannerEventGroupsServiceTest : EventGroupsServiceTest<SpannerEventGroupsS
     databaseClient.write(hierarchy)
   }
 
-  override suspend fun readStoredEntityPaths(externalDataProviderId: Long): Map<Long, String?> {
+  override suspend fun readStoredHierarchyRows(
+    externalDataProviderId: Long
+  ): Map<Long, StoredHierarchyRow> {
     val statement =
       Statement.newBuilder(
           """
-          SELECT ExternalEventGroupId, EntityPath
+          SELECT ExternalEventGroupId, EntityPath, EntityMetadata, IsLeaf
           FROM EventGroups
           JOIN DataProviders USING (DataProviderId)
           WHERE ExternalDataProviderId = @externalId
@@ -109,7 +112,14 @@ class SpannerEventGroupsServiceTest : EventGroupsServiceTest<SpannerEventGroupsS
     return spannerDatabase.databaseClient.singleUse().use { context ->
       context.executeQuery(statement).toList().associate { row ->
         val path = if (row.isNull("EntityPath")) null else row.getString("EntityPath")
-        row.getLong("ExternalEventGroupId") to path
+        val metadata =
+          if (row.isNull("EntityMetadata")) {
+            Struct.getDefaultInstance()
+          } else {
+            row.getProtoMessage("EntityMetadata", Struct.getDefaultInstance())
+          }
+        row.getLong("ExternalEventGroupId") to
+          StoredHierarchyRow(path, metadata, row.getBoolean("IsLeaf"))
       }
     }
   }

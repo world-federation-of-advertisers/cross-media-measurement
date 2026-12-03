@@ -34,6 +34,7 @@ import org.wfanet.measurement.gcloud.spanner.appendClause
 import org.wfanet.measurement.gcloud.spanner.bind
 import org.wfanet.measurement.gcloud.spanner.getInternalId
 import org.wfanet.measurement.gcloud.spanner.getNullableTimestamp
+import org.wfanet.measurement.gcloud.spanner.toInt64
 import org.wfanet.measurement.internal.kingdom.EventGroup
 import org.wfanet.measurement.internal.kingdom.EventGroupDetails
 import org.wfanet.measurement.internal.kingdom.EventGroupKt.aggregatedActivity
@@ -41,6 +42,7 @@ import org.wfanet.measurement.internal.kingdom.EventGroupKt.entityKey
 import org.wfanet.measurement.internal.kingdom.MediaType
 import org.wfanet.measurement.internal.kingdom.dateInterval
 import org.wfanet.measurement.internal.kingdom.eventGroup
+import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.common.EventGroupHierarchyPath
 
 class EventGroupReader
 private constructor(private val view: EventGroup.View, private val index: Index) :
@@ -57,7 +59,6 @@ private constructor(private val view: EventGroup.View, private val index: Index)
     val internalEventGroupId: InternalId,
     val internalDataProviderId: InternalId,
     val createRequestId: String?,
-    val entityPath: String?,
     val isLeaf: Boolean,
   )
 
@@ -147,6 +148,44 @@ private constructor(private val view: EventGroup.View, private val index: Index)
         )
       }
   }
+
+  /**
+   * Reads live rows at the child level which match a stored parent prefix or need legacy path
+   * derivation. The caller checks the exact parent of each candidate.
+   */
+  suspend fun readHierarchyChildCandidates(
+    readContext: AsyncDatabaseClient.ReadContext,
+    dataProviderId: InternalId,
+    measurementConsumerId: InternalId,
+    childType: String,
+    parentPaths: List<String>,
+  ): List<Result> =
+    fillStatementBuilder {
+        appendClause(
+          """
+          WHERE EventGroups.DataProviderId = @dataProviderId
+            AND EventGroups.MeasurementConsumerId = @measurementConsumerId
+            AND EventGroups.EntityType = @childType
+            AND EventGroups.State = @state
+            AND (
+              EventGroups.EntityPath IS NULL
+              OR EXISTS(
+                SELECT 1
+                FROM UNNEST(@parentPaths) AS parentPath
+                WHERE STARTS_WITH(EventGroups.EntityPath, parentPath)
+              )
+            )
+          """
+            .trimIndent()
+        )
+        bind("dataProviderId" to dataProviderId)
+        bind("measurementConsumerId" to measurementConsumerId)
+        bind("childType").to(childType)
+        bind("state").toInt64(EventGroup.State.ACTIVE)
+        bind("parentPaths").toStringArray(parentPaths)
+      }
+      .execute(readContext)
+      .toList()
 
   suspend fun readByCreateRequestIds(
     readContext: AsyncDatabaseClient.ReadContext,
@@ -247,7 +286,6 @@ private constructor(private val view: EventGroup.View, private val index: Index)
       InternalId(struct.getLong("EventGroupId")),
       InternalId(struct.getLong("DataProviderId")),
       if (struct.isNull("CreateRequestId")) null else struct.getString("CreateRequestId"),
-      if (struct.isNull("EntityPath")) null else struct.getString("EntityPath"),
       struct.getBoolean("IsLeaf"),
     )
 
@@ -291,6 +329,9 @@ private constructor(private val view: EventGroup.View, private val index: Index)
       if (!struct.isNull("EntityMetadata")) {
         entityMetadata =
           struct.getProtoMessage("EntityMetadata", ProtobufStruct.getDefaultInstance())
+      }
+      if (!struct.isNull("EntityPath")) {
+        entityPath += EventGroupHierarchyPath.decode(struct.getString("EntityPath"))
       }
       state = struct.getProtoEnum("State", EventGroup.State::forNumber)
       if (view == EventGroup.View.WITH_ACTIVITY_SUMMARY) {
