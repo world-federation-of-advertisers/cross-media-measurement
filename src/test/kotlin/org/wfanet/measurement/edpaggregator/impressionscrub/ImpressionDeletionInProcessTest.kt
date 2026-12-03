@@ -482,12 +482,12 @@ class ImpressionDeletionInProcessTest {
       original: RawFingerprintSource,
       scope: ImpressionScrubScope.ReferenceBuckets,
       buckets: Set<String>,
-      eventIdColumns: Set<String>,
+      userIdColumns: Set<String>,
       emit: (String, UserIdDigest) -> Unit,
     ) {
       check(fenced)
       assertThat(buckets).containsExactly("example")
-      assertThat(eventIdColumns).containsExactly("event_id")
+      assertThat(userIdColumns).containsExactly("event_id")
       rankLookups += original
       if (original.version.generation < 100) {
         emit("event_id", UserIdDigest(original.version.generation, 0))

@@ -38,11 +38,15 @@ import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.math.max
 import kotlin.test.assertFailsWith
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.sync.Semaphore
 import org.apache.hadoop.conf.Configuration
 import org.apache.hadoop.fs.Path
+import org.apache.parquet.example.data.simple.SimpleGroupFactory
+import org.apache.parquet.hadoop.example.ExampleParquetWriter
+import org.apache.parquet.schema.MessageTypeParser
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
@@ -57,17 +61,24 @@ import org.wfanet.measurement.api.v2alpha.populationSpec
 import org.wfanet.measurement.common.crypto.tink.testing.FakeKmsClient
 import org.wfanet.measurement.common.crypto.tink.withEnvelopeEncryption
 import org.wfanet.measurement.edpaggregator.StorageConfig
+import org.wfanet.measurement.edpaggregator.impressionscrub.EncryptedRankMapScrubber
+import org.wfanet.measurement.edpaggregator.impressionscrub.ParquetReferenceBucketScrubber
 import org.wfanet.measurement.edpaggregator.rawimpressions.DigestedEvent
 import org.wfanet.measurement.edpaggregator.rawimpressions.ParquetDigestedEvent
 import org.wfanet.measurement.edpaggregator.rawimpressions.ParquetRawEvent
+import org.wfanet.measurement.edpaggregator.rawimpressions.RankIndexStore
+import org.wfanet.measurement.edpaggregator.rawimpressions.RankUserIdColumn
 import org.wfanet.measurement.edpaggregator.rawimpressions.RawImpressionFileMetadata
 import org.wfanet.measurement.edpaggregator.rawimpressions.UserIdDigest
+import org.wfanet.measurement.edpaggregator.rawimpressions.UserIdDigestExtractor
 import org.wfanet.measurement.edpaggregator.v1alpha.BlobDetails
 import org.wfanet.measurement.edpaggregator.v1alpha.LabeledImpression
 import org.wfanet.measurement.edpaggregator.v1alpha.LabeledImpressionKt
 import org.wfanet.measurement.edpaggregator.v1alpha.VidLabelerParams
 import org.wfanet.measurement.edpaggregator.v1alpha.VidLabelerParamsKt
 import org.wfanet.measurement.edpaggregator.v1alpha.labelerInputFieldMapping
+import org.wfanet.measurement.edpaggregator.v1alpha.rankIndexBlob
+import org.wfanet.measurement.edpaggregator.v1alpha.rankIndexMap
 import org.wfanet.measurement.edpaggregator.v1alpha.scalarColumn
 import org.wfanet.measurement.edpaggregator.vidlabeler.utils.ActiveWindow
 import org.wfanet.measurement.edpaggregator.vidlabeler.utils.Bytes12IntMap
@@ -82,6 +93,7 @@ import org.wfanet.measurement.storage.ParquetEncryptionConfig
 import org.wfanet.measurement.storage.ParquetStorageClient
 import org.wfanet.measurement.storage.ParquetValue
 import org.wfanet.measurement.storage.SelectedStorageClient
+import org.wfanet.measurement.storage.testing.InMemoryStorageClient
 import org.wfanet.virtualpeople.common.LabelerInput
 import org.wfanet.virtualpeople.common.LabelerOutput
 import org.wfanet.virtualpeople.common.ProfileInfo
@@ -756,7 +768,7 @@ class VidLabelingSinkTest {
     }
 
   @Test
-  fun `compiled memoized model labels and counts a Parquet row with a cleared reference bucket`() =
+  fun `deletion removes the user rank and the compiled model still counts the cleared impression`() =
     runBlocking<Unit> {
       tempFolder.root.resolve("labeled").mkdirs()
       val model =
@@ -775,14 +787,14 @@ class VidLabelingSinkTest {
         VidLabelerParamsKt.modelLineConfig {
           eventTemplateVersion = 1
           requiredEntityKeyFieldMapping["campaign"] = "campaign"
-          optionalEntityKeyFieldMapping["person"] = "reference"
           val identityPath = "profile_info.proprietary_id_space_1_user_info"
           val demoPath = "$identityPath.demo.demo_bucket"
           val sources =
             mapOf(
               "event_id.id" to "event_id",
               "timestamp_usec" to EVENT_TIME_COLUMN,
-              "$identityPath.user_id" to "reference",
+              "$identityPath.user_id" to "rank_user",
+              "profile_info.phone_user_info.user_id_fingerprint" to "reference",
               "$demoPath.gender" to "gender",
               "$demoPath.age.min_age" to "min_age",
               "$demoPath.age.max_age" to "max_age",
@@ -794,13 +806,85 @@ class VidLabelingSinkTest {
             }
           }
         }
-      val digest = UserIdDigest(10L, 10)
-      val rankIndex =
-        MemoizedRankIndex.fromMaps(
-          (10_000L until 10_600L step 100L).associateWith {
-            Bytes12IntMap().apply { put(digest.high, digest.low, 1) }
-          }
+      val source = Path(tempFolder.root.resolve("before.parquet").toURI())
+      val cleared = Path(tempFolder.root.resolve("after.parquet").toURI())
+      val conf = Configuration()
+      val schema =
+        MessageTypeParser.parseMessageType(
+          "message impressions { required binary event_id (STRING); required int64 " +
+            EVENT_TIME_COLUMN +
+            "; required binary campaign (STRING); required binary rank_user " +
+            "(STRING); optional int64 reference (UINT_64); required binary gender " +
+            "(STRING); required int32 min_age; required int32 max_age; }"
         )
+      ExampleParquetWriter.builder(source).withType(schema).withConf(conf).build().use {
+        it.write(
+          SimpleGroupFactory(schema)
+            .newGroup()
+            .append("event_id", "impression-1")
+            .append(EVENT_TIME_COLUMN, 1_000L)
+            .append("campaign", "campaign-1")
+            .append("rank_user", "rank-user-1")
+            .append("reference", 42L)
+            .append("gender", "GENDER_MALE")
+            .append("min_age", 16)
+            .append("max_age", 34)
+        )
+      }
+      val key = RankUserIdColumn.require(config.labelerInputFieldMappingList)
+      val rankDigest = UserIdDigestExtractor().extract(ByteString.copyFromUtf8("rank-user-1"))
+      val unaffectedDigest = UserIdDigestExtractor().extract(ByteString.copyFromUtf8("rank-user-2"))
+      fun bytes(digest: UserIdDigest) =
+        ByteString.copyFrom(
+          java.nio.ByteBuffer.allocate(12).putLong(digest.high).putInt(digest.low).array()
+        )
+      val store = InMemoryStorageClient()
+      val rankStore = RankIndexStore(store, kmsClient)
+      val dek = rankStore.generateDek(kekUri)
+      val rankMap = rankIndexMap {
+        poolOffset = 10_000L
+        rankedSize = 90
+        fingerprints = bytes(rankDigest).concat(bytes(unaffectedDigest))
+        ranks += listOf(1, 2)
+      }
+      val originalChecksum = rankStore.writeBlob("ranks-original", dek, flowOf(rankMap))
+      val scrubber = ParquetReferenceBucketScrubber(conf, conf)
+      val fingerprints = mutableSetOf<UserIdDigest>()
+      scrubber.collectRankFingerprints(source, "reference", setOf("42"), setOf(key)) { _, digest ->
+        fingerprints += digest
+      }
+      assertThat(fingerprints).containsExactly(rankDigest)
+      assertThat(scrubber.stage(source, cleared, "reference", setOf("42"))).isTrue()
+      val cleanedChecksum =
+        checkNotNull(
+          EncryptedRankMapScrubber(kmsClient)
+            .stage(
+              store,
+              "ranks-original",
+              originalChecksum,
+              store,
+              "ranks-cleared",
+              dek,
+              fingerprints,
+              outputKey = "ranks-cleared",
+            )
+        )
+      val rankIndex =
+        MemoizedRankIndex.buildFrom(
+          rankStore,
+          DATA_PROVIDER,
+          "modelProviders/mp/modelSuites/ms/modelLines/ml",
+          listOf(
+            rankIndexBlob {
+              poolOffset = 10_000L
+              encryptedDek = dek
+              blobUri = "ranks-cleared"
+              blobChecksum = cleanedChecksum
+            }
+          ),
+        )
+      assertThat(rankIndex.lookup(rankDigest)).isEmpty()
+      assertThat(rankIndex.lookup(unaffectedDigest).single().localRank).isEqualTo(2L)
       val population =
         PopulationAttributeWriter(
           TestEvent.getDescriptor(),
@@ -848,22 +932,13 @@ class VidLabelingSinkTest {
           converter = ParquetImpressionConverter(TestEvent.getDescriptor(), population),
         )
 
-      // A cleared Parquet field arrives as KIND_NOT_SET, with the event and population data
-      // intact.
-      val clearedRow =
-        DigestedEvent(
-          row =
-            mapOf(
-              "event_id" to stringValue("retained-event"),
-              EVENT_TIME_COLUMN to ParquetValue.newBuilder().setInt64Value(1_000L).build(),
-              "campaign" to stringValue("campaign-1"),
-              "reference" to ParquetValue.getDefaultInstance(),
-              "gender" to stringValue("GENDER_MALE"),
-              "min_age" to ParquetValue.newBuilder().setInt32Value(16).build(),
-              "max_age" to ParquetValue.newBuilder().setInt32Value(34).build(),
-            ),
-          digest = digest,
-        )
+      val output =
+        ParquetStorageClient(conf, Path(tempFolder.root.toURI())).getBlob("after.parquet")
+      val row = checkNotNull(output).readRows().toList().single()
+      assertThat((row["reference"] ?: ParquetValue.getDefaultInstance()).kindCase)
+        .isEqualTo(ParquetValue.KindCase.KIND_NOT_SET)
+      assertThat(row.getValue(key).stringValue).isEqualTo("rank-user-1")
+      val clearedRow = DigestedEvent(row = row, digest = rankDigest)
       try {
         sink.processBatch(listOf(clearedRow))
         sink.commit()
