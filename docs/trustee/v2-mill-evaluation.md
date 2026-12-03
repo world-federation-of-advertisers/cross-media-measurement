@@ -249,14 +249,14 @@ the result changes.
 ### Cell impressions
 
 The clip search the EDP Aggregator uses for a `DataProvider`'s own impression
-count runs over the cell's histogram folded to 127 bins. It charges the attested image's
-privacy parameters, draws Gaussian noise seeded like the cell's other noise in a
-separate domain, and returns the impressions counted at a per-VID clip `c` it
-chooses from the data, with their variance. The clip is chosen from noised
-figures, so it may be used downstream. No cell is scaled or otherwise adjusted:
-the impressions of a breakdown may add up to less than the `DataProviders`'
-counts, because base vectors saturate each VID at 127 and the clip drops more
-from heavy VIDs.
+count runs over the cell's histogram folded to 127 bins. It charges the attested
+image's privacy parameters, draws Gaussian noise seeded like the cell's other
+noise in a separate domain, and returns the impressions counted at a per-VID
+clip `c` it chooses from the data, with their variance. The clip is chosen from
+noised figures, so it may be used downstream. No cell is scaled or otherwise
+adjusted: the impressions of a breakdown may add up to less than the
+`DataProviders`' counts, because base vectors saturate each VID at 127 and the
+clip drops more from heavy VIDs.
 
 Without noise, as in tests, a cell's impressions are the exact sum of its summed
 counts.
