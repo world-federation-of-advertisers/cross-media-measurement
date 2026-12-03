@@ -20,6 +20,7 @@ import io.grpc.StatusException
 import java.security.MessageDigest
 import java.util.HexFormat
 import java.util.concurrent.TimeUnit
+import java.util.logging.Logger
 import org.wfanet.measurement.edpaggregator.v1alpha.AdvanceImpressionDeletionRequest
 import org.wfanet.measurement.edpaggregator.v1alpha.GetImpressionDeletionRequest
 import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionDeletion
@@ -268,9 +269,17 @@ class GrpcImpressionDeletionTaskQueue(private val client: WorkItemsCoroutineStub
     ) {
       "An existing WorkItem has a different deletion task"
     }
-    check(work.state != WorkItem.State.FAILED) {
-      "The deletion WorkItem must be retried: " + work.name
+    if (work.state == WorkItem.State.FAILED) {
+      check(task.assignmentCase == ImpressionDeletionTask.AssignmentCase.BATCH_INDEX) {
+        "The deletion WorkItem must be retried: " + work.name
+      }
+      // The child was dispatched. Other lanes can proceed, but apply still requires its receipt.
+      logger.warning("The deletion batch WorkItem must be retried: " + work.name)
     }
+  }
+
+  private companion object {
+    val logger: Logger = Logger.getLogger(GrpcImpressionDeletionTaskQueue::class.java.name)
   }
 }
 
