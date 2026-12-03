@@ -298,6 +298,7 @@ private object V2AlphaPublicApiServer {
         metricSpecConfig,
         authorization,
         SecureRandom().asKotlinRandom(),
+        metricBatchSize = reportingApiServerFlags.reportingMetricBatchSize,
         reportingApiServerFlags.allowSamplingIntervalWrapping,
         serviceDispatcher,
       )
