@@ -70,6 +70,7 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.supervisorScope
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestCoroutineScheduler
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.yield
 import org.junit.After
 import org.junit.Before
@@ -5713,11 +5714,11 @@ class MetricsServiceTest {
           ) {
             service.createMetric(request)
           }
-        driveUntil(scheduler, createFailed, result)
+        driveUntil(scheduler, createFailed, "sibling create failure", result)
         assertThat(result.isCompleted).isFalse()
         assertThat(saved).isEmpty()
         releaseSave.complete(Unit)
-        driveUntil(scheduler, result)
+        driveUntil(scheduler, result, "createMetric completion")
         val exception = assertFailsWith<StatusRuntimeException> { result.await() }
         assertThat(exception.status.code).isEqualTo(Status.Code.FAILED_PRECONDITION)
       }
@@ -5768,12 +5769,12 @@ class MetricsServiceTest {
           ) {
             service.createMetric(request)
           }
-        driveUntil(scheduler, saveStarted, result)
+        driveUntil(scheduler, saveStarted, "acknowledged linkage start", result)
         result.cancel()
         scheduler.runCurrent()
         assertThat(result.isCompleted).isFalse()
         releaseSave.complete(Unit)
-        driveUntil(scheduler, result)
+        driveUntil(scheduler, result, "createMetric completion")
         assertFailsWith<CancellationException> { result.await() }
       }
       assertThat(saved.single().measurementIdsCount).isEqualTo(50)
@@ -5812,13 +5813,13 @@ class MetricsServiceTest {
             async(StandardTestDispatcher(scheduler) + GrpcContextElement(incoming)) {
               service.createMetric(request)
             }
-          driveUntil(scheduler, saveStarted, result)
+          driveUntil(scheduler, saveStarted, "acknowledged linkage start", result)
           incoming.cancel(null)
           result.cancel()
           scheduler.runCurrent()
           assertThat(result.isCompleted).isFalse()
           releaseSave.complete(Unit)
-          driveUntil(scheduler, result)
+          driveUntil(scheduler, result, "createMetric completion")
           assertFailsWith<CancellationException> { result.await() }
         }
       } finally {
@@ -5862,16 +5863,16 @@ class MetricsServiceTest {
           ) {
             service.createMetric(request)
           }
-        driveUntil(scheduler, saveStarted, result)
+        driveUntil(scheduler, saveStarted, "acknowledged linkage start", result)
         scheduler.advanceTimeBy(29_999)
         scheduler.runCurrent()
         assertThat(result.isCompleted).isFalse()
         scheduler.advanceTimeBy(1)
         scheduler.runCurrent()
-        driveUntil(scheduler, result)
+        driveUntil(scheduler, result, "createMetric completion")
         val exception = assertFailsWith<StatusRuntimeException> { result.await() }
         assertThat(exception.status.code).isEqualTo(Status.Code.DEADLINE_EXCEEDED)
-        driveUntil(scheduler, saveCancelled)
+        driveUntil(scheduler, saveCancelled, "linkage RPC cancellation")
       }
       verifyBlocking(client, times(1)) { batchCreateMeasurements(any(), any()) }
     }
@@ -5914,11 +5915,11 @@ class MetricsServiceTest {
           ) {
             service.createMetric(request)
           }
-        driveUntil(scheduler, createFailed, result)
+        driveUntil(scheduler, createFailed, "sibling create failure", result)
         assertThat(result.isCompleted).isFalse()
         scheduler.advanceTimeBy(30_000)
         scheduler.runCurrent()
-        driveUntil(scheduler, result)
+        driveUntil(scheduler, result, "createMetric completion")
         val exception = assertFailsWith<StatusRuntimeException> { result.await() }
         assertThat(exception.status.code).isEqualTo(Status.Code.FAILED_PRECONDITION)
       }
@@ -5952,9 +5953,9 @@ class MetricsServiceTest {
           ) {
             service.createMetric(request)
           }
-        driveUntil(scheduler, createStarted, result)
+        driveUntil(scheduler, createStarted, "Kingdom create start", result)
         result.cancel()
-        driveUntil(scheduler, result)
+        driveUntil(scheduler, result, "createMetric completion")
         assertFailsWith<CancellationException> { result.await() }
       }
       verifyBlocking(client, times(1)) { batchCreateMeasurements(any(), any()) }
@@ -6020,18 +6021,23 @@ class MetricsServiceTest {
   private suspend fun driveUntil(
     scheduler: TestCoroutineScheduler,
     completion: Job,
+    expectedCallback: String,
     operation: Deferred<*>? = null,
   ) {
-    // In-process RPCs finish on another dispatcher. Drain callbacks without advancing the clock.
-    while (!completion.isCompleted) {
-      scheduler.runCurrent()
-      if (!completion.isCompleted && operation?.isCompleted == true) {
-        operation.await()
-        error("createMetric completed before the expected RPC was reached")
+    // The watchdog only detects missing in-process callbacks; assertions use the virtual clock.
+    val completed =
+      withTimeoutOrNull(Duration.ofSeconds(30).toMillis()) {
+        while (!completion.isCompleted) {
+          scheduler.runCurrent()
+          if (!completion.isCompleted && operation?.isCompleted == true) {
+            operation.await()
+            error("createMetric completed before $expectedCallback")
+          }
+          yield()
+        }
+        scheduler.runCurrent()
       }
-      yield()
-    }
-    scheduler.runCurrent()
+    checkNotNull(completed) { "Timed out waiting for $expectedCallback" }
   }
 
   @Test
