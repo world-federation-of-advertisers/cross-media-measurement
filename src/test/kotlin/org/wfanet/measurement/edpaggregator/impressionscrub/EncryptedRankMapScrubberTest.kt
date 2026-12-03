@@ -28,8 +28,8 @@ import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertThrows
 import org.junit.Test
 import org.wfanet.measurement.common.crypto.tink.testing.FakeKmsClient
-import org.wfanet.measurement.edpaggregator.rawimpressions.EventIdDigest
 import org.wfanet.measurement.edpaggregator.rawimpressions.RankIndexStore
+import org.wfanet.measurement.edpaggregator.rawimpressions.UserIdDigest
 import org.wfanet.measurement.edpaggregator.v1alpha.rankIndexMap
 import org.wfanet.measurement.storage.testing.InMemoryStorageClient
 
@@ -48,8 +48,8 @@ class EncryptedRankMapScrubberTest {
       val storage = InMemoryStorageClient()
       val store = RankIndexStore(storage, kms)
       val dek = store.generateDek(kek)
-      val selected = EventIdDigest(13, 1)
-      val neighbor = EventIdDigest(19, 2)
+      val selected = UserIdDigest(13, 1)
+      val neighbor = UserIdDigest(19, 2)
       val legacy = rankIndexMap {
         poolOffset = 10
         rankedSize = 100
@@ -119,6 +119,6 @@ class EncryptedRankMapScrubberTest {
       assertThat(storage.getBlob("retry")).isNull()
     }
 
-  private fun EventIdDigest.bytes(): ByteString =
+  private fun UserIdDigest.bytes(): ByteString =
     ByteString.copyFrom(ByteBuffer.allocate(12).putLong(high).putInt(low).array())
 }
