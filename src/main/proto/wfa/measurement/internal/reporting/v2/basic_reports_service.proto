@@ -93,7 +93,8 @@ service BasicReports {
   // If the field already has the requested value, returns the
   // `ReportComputation` unchanged. Otherwise the `BasicReport` must be in the
   // `BasicReport.State.CREATED_MULTIMEASUREMENT` state and the field must be
-  // unset.
+  // unset. Setting the last unset `cmms_measurement_id` of the `BasicReport`
+  // also transitions it to the `BasicReport.State.MEASUREMENTS_CREATED` state.
   //
   // Error reasons:
   // * `REQUIRED_FIELD_NOT_SET`
@@ -104,21 +105,6 @@ service BasicReports {
   //   different value
   rpc SetReportComputationMeasurementId(
       SetReportComputationMeasurementIdRequest) returns (ReportComputation);
-
-  // Transitions the `BasicReport` to the
-  // `BasicReport.State.MEASUREMENTS_CREATED` state.
-  //
-  // The `BasicReport` must be in the
-  // `BasicReport.State.CREATED_MULTIMEASUREMENT` state, and have at least one
-  // `ReportComputation`, every one of which has `cmms_measurement_id` set.
-  //
-  // Error reasons:
-  // * `REQUIRED_FIELD_NOT_SET`
-  // * `BASIC_REPORT_NOT_FOUND`
-  // * `BASIC_REPORT_STATE_INVALID`
-  // * `REPORT_COMPUTATION_STATE_INVALID` if one has no `cmms_measurement_id`
-  rpc SetMeasurementsCreated(SetMeasurementsCreatedRequest)
-      returns (BasicReport);
 }
 
 message InsertBasicReportRequest {
@@ -218,9 +204,4 @@ message SetReportComputationMeasurementIdRequest {
   int64 external_report_computation_id = 3;
   // ID of the `Measurement` from the CMMS public API. Required.
   string cmms_measurement_id = 4;
-}
-
-message SetMeasurementsCreatedRequest {
-  string cmms_measurement_consumer_id = 1;
-  string external_basic_report_id = 2;
 }
