@@ -86,17 +86,12 @@ data class ImpressionScrubFileFamily(
   }
 }
 
-data class ImpressionScrubBatch(
-  val index: Long,
-  val eventDate: LocalDate?,
-  val families: List<ImpressionScrubFileFamily>,
-)
+data class ImpressionScrubBatch(val index: Long, val families: List<ImpressionScrubFileFamily>)
 
 /**
- * Groups an inventory stream by event day, target file count, and bytes. Date-less archives use
- * their own batches. Object families are indivisible, so a family over the byte budget is emitted
- * as a single batch. Indices are allocated at first assignment, so batches can be emitted out of
- * index order. Indices are stable if the inventory and limits are unchanged.
+ * Packs object families in inventory order up to the configured file and byte limits. An object
+ * family is indivisible, so a family over the byte budget gets its own batch. Impression dates do
+ * not affect grouping or the deletion cutoff.
  */
 class ImpressionScrubBatchPlanner(
   private val limits: ImpressionScrubBatchLimits,
@@ -106,45 +101,30 @@ class ImpressionScrubBatchPlanner(
     inventory: Flow<ImpressionScrubFileFamily>,
     onAssigned: suspend (ImpressionScrubFileFamily, Long) -> Unit = { _, _ -> },
   ): Flow<ImpressionScrubBatch> = flow {
-    var nextIndex = 0L
-    // Inventory listing order need not be sorted by event day. Flush the eldest open batch if
-    // the input interleaves many days, so memory does not grow with data retention.
-    val open = linkedMapOf<LocalDate?, OpenBatch>()
+    var batchIndex = 0L
+    var families = mutableListOf<ImpressionScrubFileFamily>()
+    var sizeBytes = 0L
 
-    suspend fun flush(date: LocalDate?) {
-      val batch = checkNotNull(open.remove(date))
-      emit(ImpressionScrubBatch(batch.index, date, batch.families.toList()))
+    suspend fun flush() {
+      if (families.isEmpty()) return
+      emit(ImpressionScrubBatch(batchIndex, families))
+      batchIndex = Math.incrementExact(batchIndex)
+      families = mutableListOf()
+      sizeBytes = 0L
     }
 
     inventory.collect { family ->
-      val date = family.eventDate
       val stagingBytes = family.stagingBytes(keepArchives)
-      val existing = open[date]
-      if (existing != null && stagingBytes > limits.maxBytesPerBatch - existing.sizeBytes) {
-        flush(date)
+      if (families.isNotEmpty() && stagingBytes > limits.maxBytesPerBatch - sizeBytes) {
+        flush()
       }
-      if (date !in open && open.size == MAX_OPEN_BATCHES) {
-        flush(open.keys.first())
-      }
-      val batch = open.getOrPut(date) { OpenBatch(nextIndex++) }
-      onAssigned(family, batch.index)
-      batch.families += family
-      batch.sizeBytes = Math.addExact(batch.sizeBytes, stagingBytes)
-      if (
-        batch.families.size == limits.maxFilesPerBatch || batch.sizeBytes >= limits.maxBytesPerBatch
-      ) {
-        flush(date)
+      onAssigned(family, batchIndex)
+      families += family
+      sizeBytes = Math.addExact(sizeBytes, stagingBytes)
+      if (families.size == limits.maxFilesPerBatch || sizeBytes >= limits.maxBytesPerBatch) {
+        flush()
       }
     }
-    while (open.isNotEmpty()) flush(open.keys.first())
-  }
-
-  private class OpenBatch(val index: Long) {
-    val families = mutableListOf<ImpressionScrubFileFamily>()
-    var sizeBytes: Long = 0L
-  }
-
-  private companion object {
-    private const val MAX_OPEN_BATCHES = 32
+    flush()
   }
 }
