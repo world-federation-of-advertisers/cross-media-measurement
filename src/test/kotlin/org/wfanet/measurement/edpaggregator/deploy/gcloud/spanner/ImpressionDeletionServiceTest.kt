@@ -150,7 +150,7 @@ class ImpressionDeletionServiceTest {
       AdvanceImpressionDeletionRequest.newBuilder()
         .setName(deletion.name)
         .setEtag(deletion.etag)
-        .setState(state)
+        .setTargetState(state)
         .build()
     )
 
