@@ -21,8 +21,6 @@ import com.google.rpc.ErrorInfo
 import io.grpc.ServerInterceptors
 import io.grpc.Status
 import io.grpc.StatusException
-import io.grpc.inprocess.InProcessChannelBuilder
-import io.grpc.inprocess.InProcessServerBuilder
 import io.grpc.netty.NettyServerBuilder
 import io.netty.handler.ssl.ClientAuth
 import java.io.File
@@ -32,7 +30,9 @@ import java.time.Instant
 import java.time.temporal.ChronoUnit
 import java.util.Date
 import java.util.UUID
+import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicReference
 import kotlin.test.assertFailsWith
 import kotlinx.coroutines.runBlocking
 import org.bouncycastle.asn1.x500.X500Name
@@ -101,14 +101,13 @@ class ImpressionScrubPublicApiTest {
       val serverCerts =
         SigningCerts(serverKey, listOf(edpaRoot, secureComputationRoot, otherCert.certificate))
       val token = "T".repeat(43)
-      val backendName = InProcessServerBuilder.generateName()
-      val listedProviders = mutableListOf<String>()
-      val rankLists = mutableListOf<InternalListRanksRequest>()
-      var prepared: InternalPrepareRequest? = null
-      var committed: InternalCommitRequest? = null
+      val listedProviders = CopyOnWriteArrayList<String>()
+      val rankLists = CopyOnWriteArrayList<InternalListRanksRequest>()
+      val prepared = AtomicReference<InternalPrepareRequest?>(null)
+      val committed = AtomicReference<InternalCommitRequest?>(null)
       val backend =
-        InProcessServerBuilder.forName(backendName)
-          .directExecutor()
+        NettyServerBuilder.forPort(0)
+          .sslContext(serverCerts.toServerTlsContext(ClientAuth.REQUIRE))
           .addService(
             object : InternalUploadsService() {
               override suspend fun listRawImpressionUploads(
@@ -130,47 +129,54 @@ class ImpressionScrubPublicApiTest {
             }
           )
           .addService(
-            object : InternalPublicationService() {
-              override suspend fun prepareImpressionScrubPublication(
-                request: InternalPrepareRequest
-              ): InternalPrepareResponse {
-                prepared = request
-                committed = null
-                return InternalPrepareResponse.newBuilder().setPublicationToken(token).build()
-              }
-
-              override suspend fun lookupPendingImpressionScrubPublication(
-                request: InternalLookupRequest
-              ): InternalLookupResponse {
-                val response = InternalLookupResponse.newBuilder()
-                prepared?.let {
-                  if (request.operation != it.operation) {
-                    throw Status.FAILED_PRECONDITION.withDescription("Internal journal detail")
-                      .asRuntimeException(
-                        ErrorInfo.newBuilder()
-                          .setDomain("edpaggregator.halo-cmm.org")
-                          .setReason("FENCE_NOT_READY")
-                          .putMetadata("private", "journal data")
-                          .build()
-                      )
-                  }
-                  if (committed == null)
-                    response.setPublication(it.publication).setPublicationToken(token)
+            ServerInterceptors.intercept(
+              object : InternalPublicationService() {
+                override suspend fun prepareImpressionScrubPublication(
+                  request: InternalPrepareRequest
+                ): InternalPrepareResponse {
+                  prepared.set(request)
+                  committed.set(null)
+                  return InternalPrepareResponse.newBuilder().setPublicationToken(token).build()
                 }
-                return response.build()
-              }
 
-              override suspend fun commitImpressionScrubPublication(
-                request: InternalCommitRequest
-              ): Empty {
-                committed = request
-                return Empty.getDefaultInstance()
-              }
-            }
+                override suspend fun lookupPendingImpressionScrubPublication(
+                  request: InternalLookupRequest
+                ): InternalLookupResponse {
+                  val response = InternalLookupResponse.newBuilder()
+                  prepared.get()?.let {
+                    if (request.operation != it.operation) {
+                      throw Status.FAILED_PRECONDITION.withDescription("Internal journal detail")
+                        .asRuntimeException(
+                          ErrorInfo.newBuilder()
+                            .setDomain("edpaggregator.halo-cmm.org")
+                            .setReason("FENCE_NOT_READY")
+                            .putMetadata("private", "journal data")
+                            .build()
+                        )
+                    }
+                    if (committed.get() == null)
+                      response.setPublication(it.publication).setPublicationToken(token)
+                  }
+                  return response.build()
+                }
+
+                override suspend fun commitImpressionScrubPublication(
+                  request: InternalCommitRequest
+                ): Empty {
+                  committed.set(request)
+                  return Empty.getDefaultInstance()
+                }
+              },
+              ScrubPublicationPeerInterceptor(serverKey.certificate),
+            )
           )
           .build()
           .start()
-      val backendChannel = InProcessChannelBuilder.forName(backendName).directExecutor().build()
+      val backendAddress = "localhost:" + backend.port
+      val backendChannel =
+        buildMutualTlsChannel(backendAddress, SigningCerts(serverKey, listOf(edpaRoot)))
+      val workerBackendChannel =
+        buildMutualTlsChannel(backendAddress, SigningCerts(workerCert, listOf(edpaRoot)))
       val server =
         NettyServerBuilder.forPort(0)
           .sslContext(serverCerts.toServerTlsContext(ClientAuth.REQUIRE))
@@ -209,6 +215,13 @@ class ImpressionScrubPublicApiTest {
         }
         assertThat(worker.lookupPendingImpressionScrubPublication(lookup).hasPublication())
           .isFalse()
+        val directWorker =
+          InternalPublicationStub(workerBackendChannel).withDeadlineAfter(10, TimeUnit.SECONDS)
+        assertDenied {
+          directWorker.lookupPendingImpressionScrubPublication(
+            InternalLookupRequest.getDefaultInstance()
+          )
+        }
         assertDenied { other.lookupPendingImpressionScrubPublication(lookup) }
         val otherParent = "dataProviders/other-provider"
         assertThat(
@@ -240,9 +253,9 @@ class ImpressionScrubPublicApiTest {
               publication = replacement
             }
           )
-        assertThat(prepared!!.operation.dataProviderResourceId).isEqualTo("fixture-provider")
-        assertThat(prepared!!.operation.operationId).isEqualTo(operation)
-        assertThat(prepared!!.operation.etag).isEqualTo("fence-etag")
+        assertThat(prepared.get()!!.operation.dataProviderResourceId).isEqualTo("fixture-provider")
+        assertThat(prepared.get()!!.operation.operationId).isEqualTo(operation)
+        assertThat(prepared.get()!!.operation.etag).isEqualTo("fence-etag")
         assertThat(preparation.publicationToken).isEqualTo(token)
         val pending = worker.lookupPendingImpressionScrubPublication(lookup).publication
         assertThat(pending.publicationToken).isEqualTo(token)
@@ -269,9 +282,9 @@ class ImpressionScrubPublicApiTest {
             publishedSizeBytes = 67
           }
         )
-        assertThat(committed!!.publicationToken).isEqualTo(token)
-        assertThat(committed!!.operation.etag).isEqualTo("fence-etag")
-        assertThat(committed!!.publishedGeneration).isEqualTo(14L)
+        assertThat(committed.get()!!.publicationToken).isEqualTo(token)
+        assertThat(committed.get()!!.operation.etag).isEqualTo("fence-etag")
+        assertThat(committed.get()!!.publishedGeneration).isEqualTo(14L)
         assertThat(worker.lookupPendingImpressionScrubPublication(lookup).hasPublication())
           .isFalse()
         val workerRanks =
@@ -316,9 +329,9 @@ class ImpressionScrubPublicApiTest {
           }
         assertThat(missingDestination.status.code).isEqualTo(Status.Code.INVALID_ARGUMENT)
         worker.prepareImpressionScrubPublication(prepareRank)
-        assertThat(prepared!!.publication.rank.rawImpressionUploadResourceId).isEqualTo("upload")
-        assertThat(prepared!!.publication.rank.rankIndexBlobResourceId).isEqualTo("map")
-        assertThat(prepared!!.publication.rank.replacementBlobUri)
+        assertThat(prepared.get()!!.publication.rank.rawImpressionUploadResourceId).isEqualTo("upload")
+        assertThat(prepared.get()!!.publication.rank.rankIndexBlobResourceId).isEqualTo("map")
+        assertThat(prepared.get()!!.publication.rank.replacementBlobUri)
           .isEqualTo(rank.replacementBlobUri)
         val pendingRank = worker.lookupPendingImpressionScrubPublication(lookup).publication
         assertThat(pendingRank.target).isEqualTo(Target.RANK_INDEX_MAP)
@@ -332,7 +345,7 @@ class ImpressionScrubPublicApiTest {
             publishedGeneration = 15L
           }
         )
-        assertThat(committed!!.hasPublishedSizeBytes()).isFalse()
+        assertThat(committed.get()!!.hasPublishedSizeBytes()).isFalse()
         val crossProviderRank =
           rank
             .toBuilder()
@@ -376,6 +389,7 @@ class ImpressionScrubPublicApiTest {
         workerChannel.shutdownNow()
         otherChannel.shutdownNow()
         server.shutdownNow()
+        workerBackendChannel.shutdownNow()
         backendChannel.shutdownNow()
         backend.shutdownNow()
       }
