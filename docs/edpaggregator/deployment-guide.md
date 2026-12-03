@@ -2080,6 +2080,21 @@ For tracing a specific report and the full failure-mode catalog (model-line mism
 missing impression blobs, KMS-type mismatch, MIG scaling, capacity exhaustion), see
 the [Report Debugging Guide](report-debugging-guide.md).
 
+### Upgrade from the prerelease labeled-file deletion worker
+
+Skip this procedure on installations that never ran the prerelease worker that
+rewrote labeled files. On installations that ran it, complete these steps before
+applying `relax-legacy-publication-sidecar-requirements.sql`:
+
+1. Pause deletion submissions. Let the old worker finish accepted requests and
+   reconcile any prepared labeled-file publications with the old worker.
+2. Stop all old deletion workers and disable their access to the old publication
+   API. Verify that no labeled-file publication remains prepared and uncommitted.
+   The migration checks the journal but cannot prevent an old writer from adding
+   an entry after that check.
+3. Apply the migration and deploy the new Metadata Storage service and deletion
+   worker before resuming deletion submissions. Keep the old workers stopped.
+
 ### VID labeling dispatch recovery
 
 Newly registered uploads normally start through fast-path dispatch. Registration
