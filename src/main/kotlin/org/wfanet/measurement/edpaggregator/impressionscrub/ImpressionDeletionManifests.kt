@@ -89,6 +89,7 @@ class ImpressionDeletionManifests(private val storage: Objects) {
     attempt: Int,
     config: ImpressionDeletionBatchConfiguration,
     inventory: Flow<ImpressionScrubFileFamily>,
+    keepArchives: Boolean = true,
   ): SealedPlan {
     getPlan()?.let {
       return it
@@ -117,10 +118,9 @@ class ImpressionDeletionManifests(private val storage: Objects) {
         if (chunk.size == INVENTORY_CHUNK_SIZE) writeChunk()
       }
 
-    ImpressionScrubBatchPlanner(config.limits).plan(captured).collect { batch ->
-      check(batch.index == batchCount.toLong())
+    ImpressionScrubBatchPlanner(config.limits, keepArchives).plan(captured).collect { batch ->
       val encoded = batch.toManifest().toByteArray()
-      val recorded = storage.create(batchKey(attempt, batchCount), encoded)
+      val recorded = storage.create(batchKey(attempt, Math.toIntExact(batch.index)), encoded)
       check(recorded.contentEquals(encoded)) {
         "Inventory changed during the same planning attempt"
       }
