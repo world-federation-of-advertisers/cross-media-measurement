@@ -2331,7 +2331,6 @@ sustain 100 active workers under load. Set these properties before
 submitting the request:
 
 ```properties
-batched-deletion-enabled=true
 max-concurrent-batches=100
 max-files-in-parallel=20
 ```
