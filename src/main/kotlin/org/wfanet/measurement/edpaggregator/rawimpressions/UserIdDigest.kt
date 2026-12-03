@@ -17,7 +17,7 @@
 package org.wfanet.measurement.edpaggregator.rawimpressions
 
 /**
- * 12-byte truncation of a SHA-256 digest of an event id, split into the natural `(Long, Int)` pair
+ * 12-byte truncation of a SHA-256 digest of a user ID, split into the natural `(Long, Int)` pair
  * used as keys by `Bytes12IntMap`.
  *
  * Named to distinguish it from the labeler's `acting_fingerprint` (a FarmHash used for model-tree
@@ -35,4 +35,4 @@ package org.wfanet.measurement.edpaggregator.rawimpressions
  * @property high big-endian bytes 0..7 of the SHA-256 output.
  * @property low big-endian bytes 8..11 of the SHA-256 output.
  */
-data class EventIdDigest(val high: Long, val low: Int)
+data class UserIdDigest(val high: Long, val low: Int)
