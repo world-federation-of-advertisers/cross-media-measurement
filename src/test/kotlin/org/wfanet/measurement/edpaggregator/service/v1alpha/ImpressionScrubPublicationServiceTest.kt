@@ -46,6 +46,7 @@ class ImpressionScrubPublicationServiceTest {
               lookupPendingImpressionScrubPublicationRequest {
                 parent = "dataProviders/test"
                 evictionOperationId = "not-a-uuid"
+                etag = "fence-etag"
               }
             )
           }
@@ -57,6 +58,7 @@ class ImpressionScrubPublicationServiceTest {
               finalizeImpressionScrubPublicationRequest {
                 parent = "dataProviders/test"
                 evictionOperationId = "2dad4cd7-007b-4e64-a59b-e3b2ecad109e"
+                etag = "fence-etag"
                 publicationToken = "not-a-token"
               }
             )

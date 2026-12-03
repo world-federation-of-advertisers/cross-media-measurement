@@ -50,7 +50,7 @@ class ImpressionScrubPublicationService(
   override suspend fun prepareImpressionScrubPublication(
     request: PrepareImpressionScrubPublicationRequest
   ): PrepareImpressionScrubPublicationResponse {
-    val operation = authorizeOperation(request.parent, request.evictionOperationId)
+    val operation = authorizeOperation(request.parent, request.evictionOperationId, request.etag)
     val publication = request.publication.toInternal()
     val response = backend {
       internalStub.prepareImpressionScrubPublication(
@@ -68,7 +68,7 @@ class ImpressionScrubPublicationService(
   override suspend fun lookupPendingImpressionScrubPublication(
     request: LookupPendingImpressionScrubPublicationRequest
   ): LookupPendingImpressionScrubPublicationResponse {
-    val operation = authorizeOperation(request.parent, request.evictionOperationId)
+    val operation = authorizeOperation(request.parent, request.evictionOperationId, request.etag)
     val response = backend {
       internalStub.lookupPendingImpressionScrubPublication(
         internalLookupRequest { this.operation = operation }
@@ -83,7 +83,7 @@ class ImpressionScrubPublicationService(
   override suspend fun finalizeImpressionScrubPublication(
     request: FinalizeImpressionScrubPublicationRequest
   ): FinalizeImpressionScrubPublicationResponse {
-    val operation = authorizeOperation(request.parent, request.evictionOperationId)
+    val operation = authorizeOperation(request.parent, request.evictionOperationId, request.etag)
     if (!PUBLICATION_TOKEN.matches(request.publicationToken)) invalidField("publication_token")
     if (request.publishedGeneration <= 0) invalidField("published_generation")
     if (request.publishedSizeBytes <= 0) invalidField("published_size_bytes")
@@ -100,7 +100,11 @@ class ImpressionScrubPublicationService(
     return FinalizeImpressionScrubPublicationResponse.getDefaultInstance()
   }
 
-  private fun authorizeOperation(parent: String, operationId: String): ImpressionScrubOperation {
+  private fun authorizeOperation(
+    parent: String,
+    operationId: String,
+    etag: String,
+  ): ImpressionScrubOperation {
     val provider = DataProviderKey.fromName(parent) ?: invalidField("parent")
     authorizeProvider(provider.dataProviderId)
     val id =
@@ -112,9 +116,11 @@ class ImpressionScrubPublicationService(
     if (id == null || id.version() != 4 || id.variant() != 2 || id.toString() != operationId) {
       invalidField("eviction_operation_id")
     }
+    if (etag.isBlank()) invalidField("etag")
     return ImpressionScrubOperation.newBuilder()
       .setDataProviderResourceId(provider.dataProviderId)
       .setOperationId(operationId)
+      .setEtag(etag)
       .build()
   }
 
@@ -215,6 +221,7 @@ class ImpressionScrubPublicationService(
     private val PUBLICATION_TOKEN = Regex("[A-Za-z0-9_-]{43}")
     private val PUBLIC_ERRORS =
       mapOf(
+        "FENCE_ETAG_MISMATCH" to (Status.ABORTED to "The deletion fence changed ownership"),
         "FENCE_NOT_READY" to (Status.FAILED_PRECONDITION to "The data provider fence is not ready"),
         "HEALING_PINS_PRESENT" to
           (Status.FAILED_PRECONDITION to "A correction still needs retained files"),
