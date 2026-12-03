@@ -52,7 +52,7 @@ class SpannerImpressionDeletionService(
     val key = validatedKey(request.key)
     validateDetails(request.details)
     val runner = databaseClient.readWriteTransaction(Options.tag("action=createImpressionDeletion"))
-    val replay =
+    val result =
       runner.run { txn ->
         txn.find(key)?.let { row ->
           val existing = row.toDeletion(key)
@@ -60,7 +60,7 @@ class SpannerImpressionDeletionService(
             throw Status.ALREADY_EXISTS.withDescription("Deletion ID is already in use")
               .asRuntimeException()
           }
-          return@run existing
+          return@run CreateResult(existing)
         }
 
         if (txn.findActive(key.dataProviderResourceId) != null) {
@@ -81,9 +81,9 @@ class SpannerImpressionDeletionService(
           set("DataProviderResourceId").to(key.dataProviderResourceId)
           set("ImpressionDeletionResourceId").to(key.impressionDeletionResourceId)
         }
-        null
+        CreateResult(replay = null)
       }
-    if (replay != null) return replay
+    result.replay?.let { return it }
     val commitTime = runner.getCommitTimestamp()
     return deletion(key, request.details, State.PREPARING, commitTime, commitTime)
   }
@@ -222,6 +222,8 @@ class SpannerImpressionDeletionService(
         .asRuntimeException()
     }
   }
+
+  private data class CreateResult(val replay: ImpressionDeletion?)
 
   private data class AdvanceResult(val previous: ImpressionDeletion, val changed: Boolean)
 
