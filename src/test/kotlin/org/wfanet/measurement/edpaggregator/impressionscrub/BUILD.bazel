@@ -374,6 +374,7 @@ kt_jvm_test(
         "//src/main/kotlin/org/wfanet/measurement/edpaggregator/impressionscrub:impression_deletion_batch_stager",
         "//src/main/kotlin/org/wfanet/measurement/edpaggregator/impressionscrub:impression_deletion_coordinator",
         "//src/main/kotlin/org/wfanet/measurement/edpaggregator/impressionscrub:impression_deletion_finalizer",
+        "//src/main/kotlin/org/wfanet/measurement/edpaggregator/impressionscrub:impression_deletion_inventory",
         "//src/main/kotlin/org/wfanet/measurement/edpaggregator/impressionscrub:impression_deletion_live_publisher",
         "//src/main/kotlin/org/wfanet/measurement/edpaggregator/impressionscrub:impression_deletion_manifests",
         "//src/main/kotlin/org/wfanet/measurement/edpaggregator/impressionscrub:impression_scrub_app",
