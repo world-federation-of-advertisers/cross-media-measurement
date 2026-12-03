@@ -310,6 +310,7 @@ class InProcessReportingServer(
                 metricSpecConfig,
                 authorization,
                 SecureRandom().asKotlinRandom(),
+                metricBatchSize = 100,
               )
               .withTrustedPrincipalAuthentication(),
             BasicReportsService(

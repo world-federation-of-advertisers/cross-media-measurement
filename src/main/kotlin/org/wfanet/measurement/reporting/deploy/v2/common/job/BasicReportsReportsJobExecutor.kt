@@ -188,6 +188,7 @@ private fun run(
         metricSpecConfig,
         authorization,
         SecureRandom().asKotlinRandom(),
+        metricBatchSize = reportingApiServerFlags.reportingMetricBatchSize,
       )
       .withTrustedPrincipalAuthentication()
 
