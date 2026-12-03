@@ -397,6 +397,11 @@ class VidLabelerAppTest {
             .setFieldPath("event_id.id")
             .setScalar(ScalarColumn.newBuilder().setColumn("event_id_column"))
             .build()
+        labelerInputFieldMapping +=
+          LabelerInputFieldMapping.newBuilder()
+            .setFieldPath("profile_info.proprietary_id_space_1_user_info.user_id")
+            .setScalar(ScalarColumn.newBuilder().setColumn("person_id_column"))
+            .build()
       },
     )
     // Shared payload is top-level; MemoizedParams carries only the rank-index storage.
