@@ -366,6 +366,19 @@ locals {
     destination = "vid-labeler-population-spec.textproto"
   }
 
+  # Keep operator-supplied JVM flags, then apply the fetcher's memory ceilings.
+  requisition_fetcher_env_entries = [
+    for entry in split(",", var.requisition_fetcher_env_var) : entry
+    if !startswith(trimspace(entry), "JAVA_TOOL_OPTIONS=")
+  ]
+  requisition_fetcher_java_tool_options = join(" ", compact(concat(
+    [
+      for entry in split(",", var.requisition_fetcher_env_var) : trimprefix(trimspace(entry), "JAVA_TOOL_OPTIONS=")
+      if startswith(trimspace(entry), "JAVA_TOOL_OPTIONS=")
+    ],
+    ["-Xmx2G", "-XX:MaxDirectMemorySize=256M"],
+  )))
+
   cloud_function_configs = {
     data_watcher = {
       function_name   = "data-watcher"
@@ -378,7 +391,8 @@ locals {
       function_name = "requisition-fetcher"
       entry_point   = "org.wfanet.measurement.edpaggregator.deploy.gcloud.requisitionfetcher.RequisitionFetcherFunction"
       extra_env_vars = join(",", compact([
-        var.requisition_fetcher_env_var,
+        join(",", local.requisition_fetcher_env_entries),
+        "JAVA_TOOL_OPTIONS=${local.requisition_fetcher_java_tool_options}",
         "SECURE_COMPUTATION_CONTROL_PLANE_TARGET=${var.secure_computation_public_api_target}",
         # Below the module's timeout_seconds, so the drain ticker fires before the function dies.
         "FLUSH_INTERVAL=1m",
