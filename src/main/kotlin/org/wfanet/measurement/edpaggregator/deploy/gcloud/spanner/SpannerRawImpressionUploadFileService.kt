@@ -22,9 +22,7 @@ import io.grpc.Status
 import java.util.UUID
 import kotlin.coroutines.CoroutineContext
 import kotlin.coroutines.EmptyCoroutineContext
-import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.collectIndexed
-import kotlinx.coroutines.flow.map
 import org.wfanet.measurement.common.IdGenerator
 import org.wfanet.measurement.common.generateNewId
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.RawImpressionUploadFileResult
@@ -34,6 +32,7 @@ import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.getRawImpre
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.getUploadFilesByResourceIds
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.insertRawImpressionUploadFile
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.rawImpressionUploadFileExists
+import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.readIndexedProviderUploadFiles
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.readRawImpressionUploadFiles
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.softDeleteRawImpressionUploadFile
 import org.wfanet.measurement.edpaggregator.service.internal.DataProviderMismatchException
@@ -411,10 +410,43 @@ class SpannerRawImpressionUploadFileService(
       }
     val after: ListRawImpressionUploadFilesPageToken.After? =
       if (request.hasPageToken()) request.pageToken.after else null
-    databaseClient.singleUse().use { txn ->
-      val fileFlow: Flow<RawImpressionUploadFile> =
-        txn
-          .readRawImpressionUploadFiles(
+    // Keep the ordering of any page tokens issued by an older server.
+    val indexedOrder =
+      request.rawImpressionUploadResourceId.isEmpty() &&
+        request.filter.blobUriInCount == 0 &&
+        (!request.hasPageToken() || request.pageToken.indexedOrder)
+    val readContext =
+      if (indexedOrder && after != null) databaseClient.readOnlyTransaction()
+      else databaseClient.singleUse()
+    readContext.use { txn ->
+      val fileFlow =
+        if (indexedOrder) {
+          val cursor =
+            after?.let {
+              try {
+                txn.getRawImpressionUploadFileByResourceId(
+                  request.dataProviderResourceId,
+                  it.rawImpressionUploadResourceId,
+                  it.fileResourceId,
+                )
+              } catch (e: RawImpressionUploadFileNotFoundException) {
+                throw InvalidFieldValueException("page_token", e)
+                  .asStatusRuntimeException(Status.Code.INVALID_ARGUMENT)
+              }
+            }
+          if (cursor != null && cursor.rawImpressionUploadFile.createTime != after?.createTime) {
+            throw InvalidFieldValueException("page_token")
+              .asStatusRuntimeException(Status.Code.INVALID_ARGUMENT)
+          }
+          txn.readIndexedProviderUploadFiles(
+            request.dataProviderResourceId,
+            request.filter,
+            pageSize + 1,
+            request.showDeleted,
+            cursor,
+          )
+        } else {
+          txn.readRawImpressionUploadFiles(
             request.dataProviderResourceId,
             request.rawImpressionUploadResourceId,
             request.filter,
@@ -422,11 +454,13 @@ class SpannerRawImpressionUploadFileService(
             request.showDeleted,
             after,
           )
-          .map { it.rawImpressionUploadFile }
+        }
       return listRawImpressionUploadFilesResponse {
-        fileFlow.collectIndexed { index, file ->
+        fileFlow.collectIndexed { index, result ->
+          val file = result.rawImpressionUploadFile
           if (index == pageSize) {
             nextPageToken = listRawImpressionUploadFilesPageToken {
+              this.indexedOrder = indexedOrder
               this.after =
                 ListRawImpressionUploadFilesPageTokenKt.after {
                   createTime =
