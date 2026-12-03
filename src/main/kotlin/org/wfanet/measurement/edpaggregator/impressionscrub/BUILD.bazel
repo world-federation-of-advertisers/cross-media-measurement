@@ -81,7 +81,10 @@ kt_jvm_library(
 
 kt_jvm_library(
     name = "gcs_impression_scrub_files",
-    srcs = ["GcsImpressionScrubFiles.kt"],
+    srcs = [
+        "GcsImpressionScrubFiles.kt",
+        "GcsStagingUploads.kt",
+    ],
     deps = [
         ":impression_scrub_app",
         "//src/main/kotlin/org/wfanet/measurement/edpaggregator/rawimpressions:gcs_hadoop_configuration",
@@ -92,7 +95,9 @@ kt_jvm_library(
         "@wfa_common_jvm//imports/java/com/google/cloud/storage",
         "@wfa_common_jvm//imports/java/com/google/crypto/tink",
         "@wfa_common_jvm//imports/java/com/google/protobuf",
+        "@maven//:com_google_auth_google_auth_library_credentials",
         "@wfa_common_jvm//imports/java/org/apache/hadoop:hadoop_client_api",
+        "@wfa_common_jvm//imports/java/org/apache/parquet:parquet_common",
         "@wfa_common_jvm//imports/kotlin/kotlinx/coroutines:core",
         "@wfa_common_jvm//src/main/kotlin/org/wfanet/measurement/gcloud/gcs",
         "@wfa_common_jvm//src/main/kotlin/org/wfanet/measurement/storage:client",
