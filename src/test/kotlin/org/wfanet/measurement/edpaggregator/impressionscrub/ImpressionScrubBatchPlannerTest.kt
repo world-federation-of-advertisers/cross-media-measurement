@@ -25,7 +25,7 @@ import org.junit.Test
 
 class ImpressionScrubBatchPlannerTest {
   @Test
-  fun `keeps versions together and groups interleaved file families by event day`() =
+  fun `keeps exact generations together without splitting on impression dates`() =
     runBlocking<Unit> {
       val a = family("a", FIRST_DATE)
       val b = family("b", SECOND_DATE)
@@ -38,9 +38,31 @@ class ImpressionScrubBatchPlannerTest {
 
       assertThat(batches)
         .containsExactly(
-          ImpressionScrubBatch(0, FIRST_DATE, listOf(a, c)),
-          ImpressionScrubBatch(1, SECOND_DATE, listOf(b, d)),
-          ImpressionScrubBatch(2, null, listOf(retired)),
+          ImpressionScrubBatch(0, listOf(a, b)),
+          ImpressionScrubBatch(1, listOf(c, d)),
+          ImpressionScrubBatch(2, listOf(retired)),
+        )
+        .inOrder()
+    }
+
+  @Test
+  fun `repeating more than 32 dates still fills batches and assigns each family once`() =
+    runBlocking<Unit> {
+      val families =
+        List(1200) { index ->
+          family(index.toString().padStart(4, '0'), FIRST_DATE.plusDays((index % 33).toLong()))
+        }
+      val assignments = mutableListOf<Pair<ImpressionScrubFileFamily, Long>>()
+      val planner = ImpressionScrubBatchPlanner(ImpressionScrubBatchLimits())
+
+      val batches =
+        planner.plan(families.asFlow()) { family, index -> assignments += family to index }.toList()
+
+      assertThat(batches.map { it.families.size }).containsExactly(500, 500, 200).inOrder()
+      assertThat(batches.flatMap { it.families }).containsExactlyElementsIn(families).inOrder()
+      assertThat(assignments)
+        .containsExactlyElementsIn(
+          batches.flatMap { batch -> batch.families.map { it to batch.index } }
         )
         .inOrder()
     }

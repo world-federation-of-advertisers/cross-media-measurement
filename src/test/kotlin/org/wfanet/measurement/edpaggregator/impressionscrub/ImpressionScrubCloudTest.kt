@@ -257,7 +257,7 @@ class ImpressionScrubCloudTest {
         val id = submit(options + flags, file, target, encoding)
         val name = "$dataProvider/impressionDeletions/$id"
         awaitDeletionSuccess(deletionApi, name)
-        // The fixture contains two distinct event dates. Each is scheduled as its own WorkItem.
+        // In the synthetic worker config, max-files-per-batch=1 forces two WorkItems.
         for (index in 0..1) {
           val batchId = ImpressionDeletionTasks.id(ImpressionDeletionTasks.batch(name, index))
           awaitSuccess(workItems, "workItems/$batchId")

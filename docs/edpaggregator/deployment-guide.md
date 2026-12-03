@@ -2228,9 +2228,10 @@ max-bytes-per-batch=68719476736
 max-concurrent-batches=10
 ```
 
-The planner keeps all GCS generations of one object together and groups live
-files by impression date. The limits are 500 object families and 64 GiB per
-batch by default; a single larger family gets its own batch. The deployment
+The planner reads files in GCS object name order and keeps all generations of
+one object together. Batches can include files from different impression dates.
+The limits are 500 object families and 64 GiB per batch by default; a single
+larger family gets its own batch. The deployment
 can run up to ten batches of a deletion at once, each bounded by
 `max-files-in-parallel`. Existing plans retain the concurrency limit captured
 at admission. The request's admission time is the cutoff for raw versions.
@@ -2356,7 +2357,9 @@ the unresolved attempt and its writer record under the request's private manifes
 prefix. Escalate an unresolved upload to the storage operator; do not delete
 the writer record or treat elapsed time as proof of cleanup. Keep writer records
 available for the whole request. Before rolling out this worker, finish any
-existing requests that used a worker without writer tracking.
+existing requests that used a worker without writer tracking. Upgrade the
+deletion worker pool together before submitting a request: older workers cannot
+read a batch that contains multiple impression dates.
 
 #### Sizing a deletion for a 48-hour target
 
