@@ -30,7 +30,7 @@ import kotlinx.coroutines.flow.asFlow
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertThrows
 import org.junit.Test
-import org.wfanet.measurement.edpaggregator.rawimpressions.EventIdDigest
+import org.wfanet.measurement.edpaggregator.rawimpressions.UserIdDigest
 import org.wfanet.measurement.edpaggregator.v1alpha.EncryptedDek
 import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionScrubParams.InputFormat
 import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionScrubRequestParams
@@ -124,8 +124,8 @@ class ImpressionScrubAppTest {
 
       val expected =
         mapOf(
-          rank.modelLine to setOf(EventIdDigest(8, 0), EventIdDigest(9, 0)),
-          alternateRank.modelLine to setOf(EventIdDigest(9, 0), EventIdDigest(10, 0)),
+          rank.modelLine to setOf(UserIdDigest(8, 0), UserIdDigest(9, 0)),
+          alternateRank.modelLine to setOf(UserIdDigest(9, 0), UserIdDigest(10, 0)),
         )
       assertThat(fake.liveRankFingerprints).isEqualTo(expected)
       assertThat(fake.archivedRankFingerprints).isEqualTo(expected)
@@ -153,9 +153,9 @@ class ImpressionScrubAppTest {
           )
         )
       assertThat(fake.liveRankFingerprints)
-        .containsExactly(rank.modelLine, setOf(EventIdDigest(8, 0), EventIdDigest(9, 0)))
+        .containsExactly(rank.modelLine, setOf(UserIdDigest(8, 0), UserIdDigest(9, 0)))
       assertThat(fake.archivedRankFingerprints)
-        .containsExactly(alternateRank.modelLine, setOf(EventIdDigest(9, 0), EventIdDigest(10, 0)))
+        .containsExactly(alternateRank.modelLine, setOf(UserIdDigest(9, 0), UserIdDigest(10, 0)))
       assertThat(fake.fingerprintScans).isEqualTo(2)
     }
 
@@ -395,8 +395,8 @@ class ImpressionScrubAppTest {
     val catalogOperations = mutableListOf<String>()
     val reads = mutableListOf<ImpressionScrubRequest>()
     val parquet = mutableListOf<Set<String>>()
-    val liveRankFingerprints = mutableMapOf<String, Set<EventIdDigest>>()
-    val archivedRankFingerprints = mutableMapOf<String, Set<EventIdDigest>>()
+    val liveRankFingerprints = mutableMapOf<String, Set<UserIdDigest>>()
+    val archivedRankFingerprints = mutableMapOf<String, Set<UserIdDigest>>()
     var fingerprintScans = 0
     var csv = ""
     var replacement: ScrubObjectVersion? = ScrubObjectVersion("gs://test/staged-impressions", 10)
@@ -453,7 +453,7 @@ class ImpressionScrubAppTest {
       original: ScrubRankMap,
       destinationUri: String,
       scope: ImpressionScrubScope.ReferenceBuckets,
-      fingerprints: Set<EventIdDigest>,
+      fingerprints: Set<UserIdDigest>,
       attempt: ImpressionScrubAttempt,
     ): StagedRankMap {
       assertThat(destinationUri).isEqualTo("gs://test/archive/rank")
@@ -492,7 +492,7 @@ class ImpressionScrubAppTest {
       scope: ImpressionScrubScope.ReferenceBuckets,
       buckets: Set<String>,
       eventIdColumns: Set<String>,
-      emit: (String, EventIdDigest) -> Unit,
+      emit: (String, UserIdDigest) -> Unit,
     ) {
       assertThat(buckets).containsExactly("001")
       fingerprintScans++
@@ -503,7 +503,7 @@ class ImpressionScrubAppTest {
             "event_id_alt" -> 1L
             else -> error("Unexpected event ID column")
           }
-        emit(column, EventIdDigest(original.version.generation + offset, 0))
+        emit(column, UserIdDigest(original.version.generation + offset, 0))
       }
     }
 
@@ -515,7 +515,7 @@ class ImpressionScrubAppTest {
     override suspend fun stageRankMap(
       original: ScrubRankMap,
       scope: ImpressionScrubScope.ReferenceBuckets,
-      fingerprints: Set<EventIdDigest>,
+      fingerprints: Set<UserIdDigest>,
       attempt: ImpressionScrubAttempt,
     ): StagedRankMap {
       liveRankFingerprints[original.modelLine] = fingerprints
