@@ -173,6 +173,7 @@ class SubpoolRankerTest {
     blobKey: String = "ranks/prior/snapshot/$POOL/$createTimeSeconds",
     rowName: String = "$uploadName/rankIndexBlobs/snap-$createTimeSeconds",
     snapshotTimeSeconds: Long? = null,
+    snapshotOrderKey: String = "",
   ) {
     val dek = rankStore.generateDek(kekUri)
     val lastSeenBytes = ByteArray(entries.size * LastSeenDayBytes.WIDTH)
@@ -198,16 +199,21 @@ class SubpoolRankerTest {
         encryptedDek = dek
         createTime = timestamp { seconds = createTimeSeconds }
         if (snapshotTimeSeconds != null) snapshotTime = timestamp { seconds = snapshotTimeSeconds }
+        this.snapshotOrderKey = snapshotOrderKey
         if (maxEventDate != null) this.maxEventDate = maxEventDate
       }
     )
   }
 
   /** Seeds tied snapshots whose upload names sort in the opposite order from their blob IDs. */
-  private suspend fun seedTiedSnapshots(maxEventDate: Date? = null): String {
+  private suspend fun seedTiedSnapshots(
+    maxEventDate: Date? = null,
+    replaceWinner: Boolean = false,
+  ): String {
     val earlierUploadName = "$DP/rawImpressionUploads/a-upload"
     val laterUploadName = "$DP/rawImpressionUploads/z-upload"
-    val firstBlobName = "$laterUploadName/rankIndexBlobs/snap-a"
+    val winningBlobId = if (replaceWinner) "snap-zz" else "snap-a"
+    val firstBlobName = "$laterUploadName/rankIndexBlobs/$winningBlobId"
     seedPriorSnapshot(
       listOf(Triple(1L to 0, 4, 75)),
       uploadName = earlierUploadName,
@@ -221,6 +227,7 @@ class SubpoolRankerTest {
       createTimeSeconds = 10L,
       rowName = firstBlobName,
       snapshotTimeSeconds = 1L,
+      snapshotOrderKey = if (replaceWinner) "snap-a" else "",
       maxEventDate = maxEventDate,
     )
     return firstBlobName
@@ -390,6 +397,17 @@ class SubpoolRankerTest {
       assertThat(result.priorSnapshotName).isEqualTo(expectedSnapshot)
       assertThat(readSnapshot().getValue(1L to 0).first).isEqualTo(5)
     }
+
+  @Test
+  fun `replacing a tied prior snapshot keeps it first`() = runBlocking<Unit> {
+    val expectedSnapshot = seedTiedSnapshots(replaceWinner = true)
+    val key = writePhase0(emptyList())
+
+    val result = ranker().rank(POOL, key, rankedSize = 100)
+
+    assertThat(result.priorSnapshotName).isEqualTo(expectedSnapshot)
+    assertThat(readSnapshot().getValue(1L to 0).first).isEqualTo(5)
+  }
 
   @Test
   fun `ignores a newer snapshot owned by a failed model line`() =
@@ -585,9 +603,9 @@ class SubpoolRankerTest {
     }
 
   @Test
-  fun `backfill snapshots with the same event date and ranking time are ordered by blob ID`() =
+  fun `replacing a tied backfill snapshot keeps it first`() =
     runBlocking<Unit> {
-      val expectedSnapshot = seedTiedSnapshots(epochDayToDate(75))
+      val expectedSnapshot = seedTiedSnapshots(epochDayToDate(75), replaceWinner = true)
       seedPriorSnapshot(
         listOf(Triple(2L to 0, 0, 90)),
         uploadName = "$DP/rawImpressionUploads/latest",

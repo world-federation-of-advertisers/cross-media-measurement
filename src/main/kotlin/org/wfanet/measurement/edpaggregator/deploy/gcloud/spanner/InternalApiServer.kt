@@ -113,7 +113,11 @@ class InternalApiServer : Runnable {
           impressionScrubPublicationClientCertFile?.let { certFile ->
             val service =
               SpannerImpressionScrubPublicationService(
-                ImpressionScrubPublicationJournal(databaseClient, scrubRankStoragePrefixes),
+                ImpressionScrubPublicationJournal(
+                  databaseClient,
+                  scrubRankStoragePrefixes,
+                  requireAcceptedDeletion = enableImpressionDeletionApi,
+                ),
                 serviceFlags.executor.asCoroutineDispatcher(),
               )
             add(
