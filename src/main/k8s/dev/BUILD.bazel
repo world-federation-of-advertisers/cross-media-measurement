@@ -691,6 +691,14 @@ config_setting(
     define_values = {"impression_scrub_enabled": "true"},
 )
 
+config_setting(
+    name = "coordinated_impression_deletion_enabled",
+    define_values = {
+        "impression_deletion_enabled": "true",
+        "impression_scrub_enabled": "true",
+    },
+)
+
 _EDPA_CUE_TAGS = {
     "container_registry": IMAGE_REPOSITORY_SETTINGS.container_registry,
     "image_repo_prefix": IMAGE_REPOSITORY_SETTINGS.repository_prefix,
@@ -704,6 +712,10 @@ cue_dump(
     name = "edp_aggregator_gke",
     srcs = ["edp_aggregator_gke.cue"],
     cue_tags = select({
+        ":coordinated_impression_deletion_enabled": _EDPA_CUE_TAGS | {
+            "impression_deletion_enabled": "true",
+            "impression_scrub_enabled": "true",
+        },
         ":impression_scrub_enabled": _EDPA_CUE_TAGS | {"impression_scrub_enabled": "true"},
         "//conditions:default": _EDPA_CUE_TAGS,
     }),
