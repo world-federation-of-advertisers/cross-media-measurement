@@ -277,6 +277,7 @@ class InProcessImpressionScrubTest {
 
     override suspend fun withScope(
       request: ImpressionScrubRequest,
+      attempt: ImpressionScrubAttempt,
       block: suspend (ImpressionScrubCatalog.Session) -> Unit,
     ) {
       block(

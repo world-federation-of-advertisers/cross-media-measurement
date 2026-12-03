@@ -95,6 +95,11 @@ message AcquireRawImpressionUploadEvictionFenceRequest {
     (google.api.field_behavior) = REQUIRED,
     (google.api.field_info).format = UUID4
   ];
+
+  // The WorkItem attempt number for a deletion operation. For the same
+  // operation, a newer attempt takes over and invalidates the previous etag.
+  // Omit for eviction operations that do not run as WorkItems.
+  optional int32 work_item_attempt_number = 5 [(google.api.field_behavior) = OPTIONAL];
 }
 
 // Response from acquiring the VID-labeling eviction fence.

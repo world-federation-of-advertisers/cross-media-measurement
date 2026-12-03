@@ -67,6 +67,7 @@ message AcquireRawImpressionUploadEvictionFenceRequest {
   string eviction_operation_id = 2;
   VidLabelingEvictionFenceState state = 3;
   string request_id = 4;
+  optional int32 work_item_attempt_number = 5;
 }
 
 message AcquireRawImpressionUploadEvictionFenceResponse {

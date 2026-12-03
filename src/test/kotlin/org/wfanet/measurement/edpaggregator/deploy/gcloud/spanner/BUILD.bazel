@@ -432,10 +432,13 @@ spanner_emulator_test(
     srcs = ["ImpressionScrubPublicationJournalTest.kt"],
     test_class = "org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.ImpressionScrubPublicationJournalTest",
     deps = [
+        "//src/main/kotlin/org/wfanet/measurement/edpaggregator/deploy/gcloud/spanner:spanner_raw_impression_upload_file_service",
         "//src/main/kotlin/org/wfanet/measurement/edpaggregator/deploy/gcloud/spanner:spanner_raw_impression_upload_service",
         "//src/main/kotlin/org/wfanet/measurement/edpaggregator/deploy/gcloud/spanner/db",
         "//src/main/kotlin/org/wfanet/measurement/edpaggregator/deploy/gcloud/spanner/testing:schemata",
         "//src/main/proto/wfa/measurement/internal/edpaggregator:impression_metadata_state_kt_jvm_proto",
+        "//src/main/proto/wfa/measurement/internal/edpaggregator:raw_impression_upload_file_kt_jvm_proto",
+        "//src/main/proto/wfa/measurement/internal/edpaggregator:raw_impression_upload_file_service_kt_jvm_grpc_proto",
         "//src/main/proto/wfa/measurement/internal/edpaggregator:raw_impression_upload_service_kt_jvm_proto",
         "//src/main/proto/wfa/measurement/internal/edpaggregator:raw_impression_upload_state_kt_jvm_proto",
         "//src/main/proto/wfa/measurement/internal/edpaggregator:vid_labeling_eviction_fence_state_kt_jvm_proto",

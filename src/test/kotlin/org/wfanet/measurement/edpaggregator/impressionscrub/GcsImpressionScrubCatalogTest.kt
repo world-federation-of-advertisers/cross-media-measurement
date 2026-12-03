@@ -54,7 +54,7 @@ class GcsImpressionScrubCatalogTest {
       val store = Store(old, unchanged, retiredOnly)
       val catalog = GcsImpressionScrubCatalog(store, versions)
       assertThrows(IllegalStateException::class.java) {
-        runBlocking { catalog.withScope(request) { it.publish(old, staged) } }
+        runBlocking { catalog.withScope(request, ImpressionScrubAttempt(request, 1)) { it.publish(old, staged) } }
       }
       assertThat(store.active).isEqualTo(old)
       assertThat(store.prepared).isEqualTo(Publication(old, staged))
@@ -63,13 +63,13 @@ class GcsImpressionScrubCatalogTest {
       val pinned =
         assertThrows(IllegalStateException::class.java) {
           runBlocking {
-            catalog.withScope(request) { error("Must recheck before processing files") }
+            catalog.withScope(request, ImpressionScrubAttempt(request, 1)) { error("Must recheck before processing files") }
           }
         }
       assertThat(pinned).hasMessageThat().isEqualTo("Still pinned")
       assertThat(store.prepared).isNull()
       store.gateBlocked = false
-      catalog.withScope(request) {
+      catalog.withScope(request, ImpressionScrubAttempt(request, 1)) {
         assertThat(it.activeFiles().single()).isEqualTo(installed)
         assertThat(store.prepared).isNull()
         assertThat(it.purgeRetiredVersions()).isEqualTo(3L)
@@ -94,6 +94,7 @@ class GcsImpressionScrubCatalogTest {
 
     override suspend fun withFencedScope(
       request: ImpressionScrubRequest,
+      attempt: ImpressionScrubAttempt,
       block: suspend (ImpressionScrubPublicationStore.Scope) -> Unit,
     ) = block(this)
 
