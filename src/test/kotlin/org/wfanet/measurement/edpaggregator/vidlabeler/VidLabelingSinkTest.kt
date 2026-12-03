@@ -58,10 +58,10 @@ import org.wfanet.measurement.common.crypto.tink.testing.FakeKmsClient
 import org.wfanet.measurement.common.crypto.tink.withEnvelopeEncryption
 import org.wfanet.measurement.edpaggregator.StorageConfig
 import org.wfanet.measurement.edpaggregator.rawimpressions.DigestedEvent
-import org.wfanet.measurement.edpaggregator.rawimpressions.EventIdDigest
 import org.wfanet.measurement.edpaggregator.rawimpressions.ParquetDigestedEvent
 import org.wfanet.measurement.edpaggregator.rawimpressions.ParquetRawEvent
 import org.wfanet.measurement.edpaggregator.rawimpressions.RawImpressionFileMetadata
+import org.wfanet.measurement.edpaggregator.rawimpressions.UserIdDigest
 import org.wfanet.measurement.edpaggregator.v1alpha.BlobDetails
 import org.wfanet.measurement.edpaggregator.v1alpha.LabeledImpression
 import org.wfanet.measurement.edpaggregator.v1alpha.LabeledImpressionKt
@@ -530,6 +530,32 @@ class VidLabelingSinkTest {
     }
 
   @Test
+  fun `memoized path skips the rank lookup for an impression without a user id`() =
+    runBlocking<Unit> {
+      tempFolder.root.resolve("labeled").mkdirs()
+      // A zero digest is ranked, so a lookup with a placeholder key would attach this rank.
+      val subpoolMap = Bytes12IntMap().apply { put(0L, 0, 7) }
+      val rankIndex = MemoizedRankIndex.fromMaps(mapOf(POOL_OFFSET to subpoolMap))
+      val assigner = CapturingVidAssigner { FixedVidAssigner(VID).assign(it) }
+      val sink =
+        sink(
+          listOf(
+            context(
+              ActiveWindow(startMicros = 0L, endMicros = 10_000L),
+              assigner = assigner,
+              rankIndex = rankIndex,
+            )
+          )
+        )
+
+      sink.processBatch(listOf(rawEvent(eventTimeMicros = 1_000L, idByte = 0).copy(digest = null)))
+      sink.commit()
+      sink.close()
+
+      assertThat(assigner.inputs.single().rankAssignmentsList).isEmpty()
+    }
+
+  @Test
   fun `missing and empty reference IDs are independently randomized and bypass existing ranks`() =
     runBlocking<Unit> {
       tempFolder.root.resolve("labeled").mkdirs()
@@ -603,7 +629,7 @@ class VidLabelingSinkTest {
                   "campaign" to stringValue("campaign-1"),
                   "reference" to reference,
                 ),
-              digest = EventIdDigest(high = i.toLong(), low = i),
+              digest = UserIdDigest(high = i.toLong(), low = i),
             )
           }
       try {
@@ -705,7 +731,7 @@ class VidLabelingSinkTest {
                   "email" to stringValue("real-email"),
                   "phone_fp" to fingerprint,
                 ),
-              digest = EventIdDigest(i.toLong(), i),
+              digest = UserIdDigest(i.toLong(), i),
             )
           }
         sink.processBatch(rows)
@@ -768,7 +794,7 @@ class VidLabelingSinkTest {
             }
           }
         }
-      val digest = EventIdDigest(10L, 10)
+      val digest = UserIdDigest(10L, 10)
       val rankIndex =
         MemoizedRankIndex.fromMaps(
           (10_000L until 10_600L step 100L).associateWith {
@@ -1237,7 +1263,7 @@ class VidLabelingSinkTest {
     try {
       sink.processBatch(
         rows.mapIndexed { index, row ->
-          DigestedEvent(row, EventIdDigest(high = index.toLong(), low = index))
+          DigestedEvent(row, UserIdDigest(high = index.toLong(), low = index))
         }
       )
       sink.commit()
@@ -1338,7 +1364,7 @@ class VidLabelingSinkTest {
           EVENT_TIME_COLUMN to ParquetValue.newBuilder().setInt64Value(eventTimeMicros).build(),
           HOUSEHOLD_ID_COLUMN to ParquetValue.newBuilder().setInt64Value(idByte.toLong()).build(),
         ),
-      digest = EventIdDigest(high = idByte.toLong(), low = idByte),
+      digest = UserIdDigest(high = idByte.toLong(), low = idByte),
     )
 
   companion object {
