@@ -53,9 +53,8 @@ CREATE TABLE EventGroupHierarchies (
 CREATE UNIQUE INDEX EventGroupHierarchiesByExternalId
   ON EventGroupHierarchies(DataProviderId, ExternalEventGroupHierarchyId);
 
--- True for a leaf EventGroup, false for an ancestor with descendants. An
--- ancestor reverts to TRUE when its last descendant is deleted. Legacy rows
--- without a stored path default to TRUE even when they have children.
+-- An EventGroup outside a hierarchy is always a leaf. Within a hierarchy,
+-- an EventGroup is a leaf when it has no live children.
 ALTER TABLE EventGroups
   ADD COLUMN IsLeaf BOOL NOT NULL DEFAULT (TRUE);
 
