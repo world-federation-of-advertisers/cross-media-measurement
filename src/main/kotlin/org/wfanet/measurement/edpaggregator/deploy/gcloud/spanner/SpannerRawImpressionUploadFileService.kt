@@ -135,9 +135,9 @@ class SpannerRawImpressionUploadFileService(
               listOf(requestId),
             )
           if (existingByRequestId.containsKey(requestId)) {
-            val existing = existingByRequestId.getValue(requestId).rawImpressionUploadFile
+            val existing = existingByRequestId.getValue(requestId)
             validateIdempotentCreate(existing, file)
-            return@run existing
+            return@run existing.rawImpressionUploadFile
           }
           requireMutableManifest(uploadResult.rawImpressionUpload)
           val fileId: Long =
@@ -289,10 +289,9 @@ class SpannerRawImpressionUploadFileService(
               subRequest.requestId.isNotEmpty() &&
                 existingByRequestId.containsKey(subRequest.requestId)
             ) {
-              val existing =
-                existingByRequestId.getValue(subRequest.requestId).rawImpressionUploadFile
+              val existing = existingByRequestId.getValue(subRequest.requestId)
               validateIdempotentCreate(existing, subRequest.rawImpressionUploadFile)
-              return@map existing
+              return@map existing.rawImpressionUploadFile
             }
             requireMutableManifest(uploadResult.rawImpressionUpload)
             val blobUri: String = subRequest.rawImpressionUploadFile.blobUri
@@ -360,17 +359,17 @@ class SpannerRawImpressionUploadFileService(
   }
 
   private fun validateIdempotentCreate(
-    existing: RawImpressionUploadFile,
+    existing: RawImpressionUploadFileResult,
     requested: RawImpressionUploadFile,
   ) {
     if (
-      existing.blobUri != requested.blobUri ||
-        existing.blobGeneration != requested.blobGeneration ||
-        (existing.hasSourceBlobCreateTime() &&
+      existing.rawImpressionUploadFile.blobUri != requested.blobUri ||
+        existing.createBlobGeneration != requested.blobGeneration ||
+        (existing.rawImpressionUploadFile.hasSourceBlobCreateTime() &&
           requested.hasSourceBlobCreateTime() &&
-          existing.sourceBlobCreateTime != requested.sourceBlobCreateTime) ||
-        existing.sizeBytes != requested.sizeBytes ||
-        existing.eventDate != requested.eventDate
+          existing.rawImpressionUploadFile.sourceBlobCreateTime != requested.sourceBlobCreateTime) ||
+        existing.createSizeBytes != requested.sizeBytes ||
+        existing.rawImpressionUploadFile.eventDate != requested.eventDate
     ) {
       throw RawImpressionUploadFileAlreadyExistsException()
         .asStatusRuntimeException(Status.Code.ALREADY_EXISTS)

@@ -30,6 +30,13 @@ import kotlinx.coroutines.runBlocking
 import org.junit.ClassRule
 import org.junit.Rule
 import org.junit.Test
+import org.wfanet.measurement.edpaggregator.deletionPublicationOperationId
+import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.ImpressionScrubPublicationJournal
+import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.ImpressionScrubPublicationJournal.Failure
+import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.ImpressionScrubPublicationJournal.ObjectVersion
+import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.ImpressionScrubPublicationJournal.Publication
+import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.ImpressionScrubPublicationJournal.PublicationFailure
+import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.ImpressionScrubPublicationJournal.Raw
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.testing.Schemata
 import org.wfanet.measurement.edpaggregator.service.v1alpha.ImpressionDeletionService
 import org.wfanet.measurement.edpaggregator.v1alpha.AdvanceImpressionDeletionRequest
@@ -169,6 +176,40 @@ class ImpressionDeletionServiceTest {
     val completed = advance(applying, State.SUCCEEDED)
     assertThat(get(completed).state).isEqualTo(State.SUCCEEDED)
     assertThat(client.createImpressionDeletion(submit("next")).state).isEqualTo(State.PREPARING)
+  }
+
+  @Test
+  fun `publication is scoped to the active deletion and only apply can write`() = runBlocking {
+    val journal = ImpressionScrubPublicationJournal(
+      spannerDatabase.databaseClient, requireAcceptedDeletion = true
+    )
+    val provider = PROVIDER.substringAfter('/')
+    val operation = deletionPublicationOperationId(provider, "first")
+    val publication = Publication(
+      ObjectVersion("gs://raw/file.parquet", 1L),
+      ObjectVersion("gs://stage/file.parquet", 2L),
+      Raw,
+    )
+
+    suspend fun pending(op: String = operation): Failure =
+      assertFailsWith<PublicationFailure> { journal.pending(provider, op, "etag") }.reason
+    suspend fun prepare(): Failure =
+      assertFailsWith<PublicationFailure> {
+        journal.prepare(provider, operation, "etag", publication)
+      }.reason
+
+    assertThat(pending()).isEqualTo(Failure.DELETION_NOT_ACTIVE)
+    val created = client.createImpressionDeletion(submit("first"))
+    assertThat(pending()).isEqualTo(Failure.FENCE_NOT_READY)
+    assertThat(pending(deletionPublicationOperationId(provider, "not-approved")))
+      .isEqualTo(Failure.DELETION_NOT_ACTIVE)
+    assertThat(prepare()).isEqualTo(Failure.DELETION_NOT_ACTIVE)
+
+    val applying = advance(created, State.APPLYING)
+    assertThat(prepare()).isEqualTo(Failure.FENCE_NOT_READY)
+    advance(applying, State.SUCCEEDED)
+    assertThat(pending()).isEqualTo(Failure.DELETION_NOT_ACTIVE)
+    assertThat(prepare()).isEqualTo(Failure.DELETION_NOT_ACTIVE)
   }
 
   @Test
