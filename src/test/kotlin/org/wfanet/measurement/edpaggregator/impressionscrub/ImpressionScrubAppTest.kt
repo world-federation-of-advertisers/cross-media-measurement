@@ -25,9 +25,9 @@ import io.grpc.Channel
 import io.grpc.ClientCall
 import io.grpc.MethodDescriptor
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.async
 import kotlinx.coroutines.channels.Channel as CoroutineChannel
 import kotlinx.coroutines.channels.ReceiveChannel
-import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.asFlow
 import kotlinx.coroutines.launch
@@ -124,29 +124,33 @@ class ImpressionScrubAppTest {
       val releasePublication = CompletableDeferred<Unit>()
       val failure = IllegalStateException("second file could not be staged")
       val published = mutableListOf<ScrubObjectVersion>()
-      val fake = object : FakeStorage() {
-        override fun activeFiles(): Flow<ScrubObjectVersion> = listOf(first, second).asFlow()
+      val fake =
+        object : FakeStorage() {
+          override fun activeFiles(): Flow<ScrubObjectVersion> = listOf(first, second).asFlow()
 
-        override suspend fun stageParquet(
-          original: ScrubObjectVersion,
-          scope: ImpressionScrubScope.ReferenceBuckets,
-          buckets: Set<String>,
-          attempt: ImpressionScrubAttempt,
-        ): ScrubObjectVersion {
-          if (original == second) {
-            publishStarted.await()
-            stageFailed.complete(Unit)
-            throw failure
+          override suspend fun stageParquet(
+            original: ScrubObjectVersion,
+            scope: ImpressionScrubScope.ReferenceBuckets,
+            buckets: Set<String>,
+            attempt: ImpressionScrubAttempt,
+          ): ScrubObjectVersion {
+            if (original == second) {
+              publishStarted.await()
+              stageFailed.complete(Unit)
+              throw failure
+            }
+            return original.copy(generation = 10)
           }
-          return original.copy(generation = 10)
-        }
 
-        override suspend fun publish(original: ScrubObjectVersion, replacement: ScrubObjectVersion) {
-          publishStarted.complete(Unit)
-          releasePublication.await()
-          published += original
+          override suspend fun publish(
+            original: ScrubObjectVersion,
+            replacement: ScrubObjectVersion,
+          ) {
+            publishStarted.complete(Unit)
+            releasePublication.await()
+            published += original
+          }
         }
-      }
       fake.csv = "reference_bucket\n001\n"
 
       withTimeout(10_000) {
@@ -157,41 +161,48 @@ class ImpressionScrubAppTest {
         }
         stageFailed.await()
         releasePublication.complete(Unit)
-        assertThat(work.await().exceptionOrNull()).isSameInstanceAs(failure)
+        val thrown = work.await().exceptionOrNull()
+        assertThat(thrown).isInstanceOf(IllegalStateException::class.java)
+        assertThat(thrown).hasMessageThat().isEqualTo(failure.message)
         assertThat(published).containsExactly(first)
       }
     }
 
   @Test
-  fun `a limit of one publishes the first file before staging the second`() = runBlocking<Unit> {
-    val originals = (1..2).map { ScrubObjectVersion("gs://test/raw/$it", 9) }
-    val actions = mutableListOf<Pair<String, ScrubObjectVersion>>()
-    val fake = object : FakeStorage() {
-      override fun activeFiles(): Flow<ScrubObjectVersion> = originals.asFlow()
+  fun `a limit of one publishes the first file before staging the second`() =
+    runBlocking<Unit> {
+      val originals = (1..2).map { ScrubObjectVersion("gs://test/raw/$it", 9) }
+      val actions = mutableListOf<Pair<String, ScrubObjectVersion>>()
+      val fake =
+        object : FakeStorage() {
+          override fun activeFiles(): Flow<ScrubObjectVersion> = originals.asFlow()
 
-      override suspend fun stageParquet(
-        original: ScrubObjectVersion,
-        scope: ImpressionScrubScope.ReferenceBuckets,
-        buckets: Set<String>,
-        attempt: ImpressionScrubAttempt,
-      ): ScrubObjectVersion {
-        actions += "stage" to original
-        return original.copy(generation = 10)
-      }
+          override suspend fun stageParquet(
+            original: ScrubObjectVersion,
+            scope: ImpressionScrubScope.ReferenceBuckets,
+            buckets: Set<String>,
+            attempt: ImpressionScrubAttempt,
+          ): ScrubObjectVersion {
+            actions += "stage" to original
+            return original.copy(generation = 10)
+          }
 
-      override suspend fun publish(original: ScrubObjectVersion, replacement: ScrubObjectVersion) {
-        yield()
-        actions += "publish" to original
-      }
+          override suspend fun publish(
+            original: ScrubObjectVersion,
+            replacement: ScrubObjectVersion,
+          ) {
+            yield()
+            actions += "publish" to original
+          }
+        }
+      fake.csv = "reference_bucket\n001\n"
+
+      app(fake, maxFilesInParallel = 1).execute(request("bucket", InputFormat.PLAINTEXT))
+
+      assertThat(actions)
+        .containsExactlyElementsIn(originals.flatMap { listOf("stage" to it, "publish" to it) })
+        .inOrder()
     }
-    fake.csv = "reference_bucket\n001\n"
-
-    app(fake, maxFilesInParallel = 1).execute(request("bucket", InputFormat.PLAINTEXT))
-
-    assertThat(actions)
-      .containsExactlyElementsIn(originals.flatMap { listOf("stage" to it, "publish" to it) })
-      .inOrder()
-  }
 
   @Test
   fun `bucket work reads the staged generation and clears raw archives without opening rank maps`() =
