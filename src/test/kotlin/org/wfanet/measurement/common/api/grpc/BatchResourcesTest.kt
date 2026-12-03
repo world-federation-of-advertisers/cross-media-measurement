@@ -86,7 +86,7 @@ class BatchResourcesTest {
 
   @Test
   fun `successful callback failures never retry an acknowledged RPC`() {
-    for (failure in listOf(oversized(), Status.UNAVAILABLE.asException())) {
+    for (failure in listOf(oversized(), Status.UNAVAILABLE.asException(), goaway().asException())) {
       val calls = mutableListOf<List<Int>>()
       val actual =
         assertFailsWith<StatusException> {
@@ -471,7 +471,7 @@ class BatchResourcesTest {
   @Test
   fun `transport failures fall back to individual batches with unchanged items and deadline`() =
     runTest {
-      for (failure in listOf(Status.CANCELLED, Status.UNAVAILABLE)) {
+      for (failure in listOf(Status.CANCELLED, Status.UNAVAILABLE, goaway())) {
         val items = listOf(StringValue.of("one"), StringValue.of("two"))
         val stub = FakeStub().withDeadlineAfter(5, java.util.concurrent.TimeUnit.SECONDS)
         val sizes = mutableListOf<Int>()
@@ -577,6 +577,87 @@ class BatchResourcesTest {
     }
     assertThat(calls).isEqualTo(1)
   }
+
+  @Test
+  fun `INTERNAL failures outside the GOAWAY transport prefix are not retried`() {
+    for (status in
+      listOf(
+        Status.INTERNAL,
+        Status.INTERNAL.withDescription("Connection closed after GOAWAYish"),
+      )) {
+      val failure = status.asException()
+      val sizes = mutableListOf<Int>()
+      val actual =
+        assertFailsWith<StatusException> {
+          runTest {
+            FakeStub()
+              .batchResourcesWithAdaptiveBatchSize<Int, StringValue, FakeStub>(
+                listOf(1, 2, 3, 4),
+                startingBatchSize = 4,
+              ) { items ->
+                sizes += items.size
+                if (items.size == 4) throw oversized()
+                throw failure
+              }
+              .toList()
+          }
+        }
+      assertThat(actual).isSameInstanceAs(failure)
+      assertThat(sizes).containsExactly(4, 2).inOrder()
+    }
+  }
+
+  @Test
+  fun `GOAWAY failure at minimum size preserves acknowledged items and stops the operation`() {
+    val failure = goaway().asException()
+    val calls = mutableListOf<List<Int>>()
+    val acknowledged = mutableListOf<StringValue>()
+    val actual =
+      assertFailsWith<StatusException> {
+        runTest {
+          FakeStub()
+            .batchResourcesWithAdaptiveBatchSize(
+              (1..6).toList(),
+              startingBatchSize = 3,
+              onBatchSucceeded = { resources: List<StringValue> -> acknowledged += resources },
+            ) { items ->
+              calls += items.toList()
+              if (items.first() == 4) throw failure
+              items.map { StringValue.of(it.toString()) }
+            }
+            .toList()
+        }
+      }
+    assertThat(actual).isSameInstanceAs(failure)
+    assertThat(calls).containsExactly(listOf(1, 2, 3), listOf(4, 5, 6), listOf(4)).inOrder()
+    assertThat(acknowledged.map { it.value }).containsExactly("1", "2", "3").inOrder()
+  }
+
+  @Test
+  fun `cancelled caller does not retry an INTERNAL GOAWAY`() {
+    var calls = 0
+    assertFailsWith<CancellationException> {
+      runTest {
+        FakeStub()
+          .batchResourcesWithAdaptiveBatchSize<Int, StringValue, FakeStub>(
+            listOf(1, 2),
+            startingBatchSize = 2,
+          ) {
+            calls++
+            coroutineContext[Job]!!.cancel()
+            throw goaway().asException()
+          }
+          .toList()
+      }
+    }
+    assertThat(calls).isEqualTo(1)
+  }
+
+  private fun goaway(): Status =
+    Status.INTERNAL.withDescription(
+      "Connection closed after GOAWAY. HTTP/2 error code: INTERNAL_ERROR, " +
+        "debug data: Stream 51 in unexpected state HALF_CLOSED_LOCAL"
+    )
 
   private fun oversized(): StatusException =
     Status.RESOURCE_EXHAUSTED.withDescription("gRPC message exceeds maximum size 4194304: 11825848")
