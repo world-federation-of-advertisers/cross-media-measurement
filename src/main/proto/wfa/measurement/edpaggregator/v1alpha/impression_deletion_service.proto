@@ -27,6 +27,11 @@ option java_multiple_files = true;
 option java_outer_classname = "ImpressionDeletionServiceProto";
 
 // Manages a complete impression deletion, independent of individual WorkItems.
+//
+// (-- api-linter: core::0121::resource-must-support-list=disabled
+//     aip.dev/not-precedent: The CLI supplies and reports the deletion ID.
+//     Operators and workers retrieve that exact request. Enumerating
+//     deletion history is outside the service's current contract. --)
 service ImpressionDeletionService {
   // Admits a deletion. Replaying the same ID and inputs returns that deletion.
   // A different deletion can be admitted only after the current one succeeds
@@ -48,7 +53,7 @@ service ImpressionDeletionService {
   // until another transition changes the deletion.
   rpc AdvanceImpressionDeletion(AdvanceImpressionDeletionRequest)
       returns (ImpressionDeletion) {
-    option (google.api.method_signature) = "name,state,etag";
+    option (google.api.method_signature) = "name,target_state,etag";
   }
 }
 
@@ -175,7 +180,12 @@ message AdvanceImpressionDeletionRequest {
 
   // The new phase. PREPARING may advance to APPLYING or REJECTED; APPLYING
   // may advance to SUCCEEDED after all cleanup finishes.
-  ImpressionDeletion.State state = 2 [(google.api.field_behavior) = REQUIRED];
+  //
+  // (-- api-linter: core::0216::state-field-output-only=disabled
+  //     aip.dev/not-precedent: This field is the requested destination.
+  //     The resource's current state remains output only. --)
+  ImpressionDeletion.State target_state = 2
+      [(google.api.field_behavior) = REQUIRED];
 
   // The current etag of the deletion.
   string etag = 3 [(google.api.field_behavior) = REQUIRED];
