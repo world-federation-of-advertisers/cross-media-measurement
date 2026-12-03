@@ -31,7 +31,7 @@ import org.wfanet.measurement.edpaggregator.deletionPublicationOperationId
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.getActiveImpressionDeletionId
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.getImpressionScrubFenceAttempt
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.getVidLabelingEvictionFence
-import org.wfanet.measurement.edpaggregator.service.internal.ImpressionDeletionAttemptSupersededException
+import org.wfanet.measurement.edpaggregator.service.internal.Errors
 import org.wfanet.measurement.edpaggregator.service.internal.InvalidFieldValueException
 import org.wfanet.measurement.edpaggregator.service.internal.RequiredFieldNotSetException
 import org.wfanet.measurement.gcloud.spanner.AsyncDatabaseClient
@@ -152,8 +152,7 @@ class SpannerImpressionDeletionService(
                 )
                 .asRuntimeException()
           if (latest != request.workItemAttemptNumber.toLong()) {
-            throw ImpressionDeletionAttemptSupersededException()
-              .asStatusRuntimeException(Status.Code.ABORTED)
+            throw Errors.impressionDeletionAttemptSuperseded()
           }
         }
         if (
