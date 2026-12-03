@@ -153,6 +153,91 @@ class ImpressionDeletionServiceTest {
     }
 
   @Test
+  fun `healing and deletion cannot both reserve the same provider`() = runBlocking {
+    val healing = acquireRawImpressionUploadEvictionFenceRequest {
+      dataProviderResourceId = PROVIDER_ID
+      evictionOperationId = UUID.randomUUID().toString()
+      requestId = UUID.randomUUID().toString()
+      state = VID_LABELING_EVICTION_FENCE_STATE_APPROVAL_PENDING
+    }
+    val request = submit("first")
+    val deletion = async { runCatching { client.createImpressionDeletion(request) } }
+    val eviction = async {
+      runCatching { uploads.acquireRawImpressionUploadEvictionFence(healing) }
+    }
+    val deletionResult = deletion.await()
+    val evictionResult = eviction.await()
+    assertThat(listOf(deletionResult.isSuccess, evictionResult.isSuccess))
+      .containsExactly(true, false)
+    val admitted =
+      if (evictionResult.isSuccess) {
+        val error = deletionResult.exceptionOrNull() as StatusException
+        assertThat(error.status.code).isEqualTo(Status.Code.FAILED_PRECONDITION)
+        assertThat(error.errorInfo?.reason).isEqualTo("UPLOAD_HEALING_IN_PROGRESS")
+        uploads.releaseRawImpressionUploadEvictionFence(
+          releaseRawImpressionUploadEvictionFenceRequest {
+            dataProviderResourceId = PROVIDER_ID
+            evictionOperationId = healing.evictionOperationId
+            etag = evictionResult.getOrThrow().etag
+            requestId = UUID.randomUUID().toString()
+          }
+        )
+        client.createImpressionDeletion(request)
+      } else {
+        deletionResult.getOrThrow()
+      }
+
+    val applying = advance(admitted, State.APPLYING)
+    val etag = acquire(applying, 1)
+    release(applying, etag)
+    // Even after the short storage fence is released, the deletion still owns the provider.
+    val error =
+      assertFailsWith<StatusException> {
+        uploads.acquireRawImpressionUploadEvictionFence(
+          healing.toBuilder().setRequestId(UUID.randomUUID().toString()).build()
+        )
+      }
+    assertThat(error.status.code).isEqualTo(Status.Code.FAILED_PRECONDITION)
+    advance(applying, State.SUCCEEDED, 1)
+    assertThat(
+        uploads
+          .acquireRawImpressionUploadEvictionFence(
+            healing.toBuilder().setRequestId(UUID.randomUUID().toString()).build()
+          )
+          .newlyAcquired
+      )
+      .isTrue()
+  }
+
+  @Test
+  fun `a correction received during deletion is deferred without stopping clean labeling`() =
+    runBlocking {
+      val deletion = client.createImpressionDeletion(submit("first"))
+      val later = Timestamp.newBuilder().setSeconds(deletion.createTime.seconds + 60).build()
+      val correction =
+        uploads.createRawImpressionUpload(
+          createRawImpressionUploadRequest {
+            dataProviderResourceId = PROVIDER_ID
+            requestId = UUID.randomUUID().toString()
+            correctionCandidateId = UUID.randomUUID().toString()
+            rawImpressionUpload = rawImpressionUpload {
+              doneBlobUri = "gs://raw/corrected/done"
+              doneBlobGeneration = 1L
+            }
+          }
+        )
+      assertThat(correction.processingDeferred).isTrue()
+      assertThat(start(register("fresh", listOf(later))).state)
+        .isEqualTo(
+          RawImpressionUploadModelLineState.RAW_IMPRESSION_UPLOAD_MODEL_LINE_STATE_POOL_ASSIGNING
+        )
+      // A queued correction did not acquire a competing fence.
+      val applying = advance(deletion, State.APPLYING)
+      release(applying, acquire(applying, 1))
+      assertThat(advance(applying, State.SUCCEEDED, 1).state).isEqualTo(State.SUCCEEDED)
+    }
+
+  @Test
   fun `rejecting before applying releases the slot and a stale attempt cannot touch the next request`() =
     runBlocking {
       val created = client.createImpressionDeletion(submit("first"))

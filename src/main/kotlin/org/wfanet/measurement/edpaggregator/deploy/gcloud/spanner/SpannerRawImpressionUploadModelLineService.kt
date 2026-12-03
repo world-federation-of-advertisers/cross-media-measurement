@@ -1118,9 +1118,9 @@ class SpannerRawImpressionUploadModelLineService(
               result.rawImpressionUploadId,
               RawImpressionUploadState.RAW_IMPRESSION_UPLOAD_STATE_FAILED,
             )
-        State.RAW_IMPRESSION_UPLOAD_MODEL_LINE_STATE_COMPLETED -> {
-          // This line's COMPLETED write is buffered (not visible to the read), so exclude
-          // it.
+          State.RAW_IMPRESSION_UPLOAD_MODEL_LINE_STATE_COMPLETED -> {
+            // This line's COMPLETED write is buffered (not visible to the read), so exclude
+            // it.
             if (
               txn.countNonCompletedRawImpressionUploadModelLines(
                 dataProviderResourceId,
@@ -1138,9 +1138,9 @@ class SpannerRawImpressionUploadModelLineService(
           State.RAW_IMPRESSION_UPLOAD_MODEL_LINE_STATE_POOL_ASSIGNING,
           State.RAW_IMPRESSION_UPLOAD_MODEL_LINE_STATE_RANKING,
           State.RAW_IMPRESSION_UPLOAD_MODEL_LINE_STATE_LABELING,
-        State.RAW_IMPRESSION_UPLOAD_MODEL_LINE_STATE_AVAILABILITY_SYNCING -> {
-          // Guard on CREATED|FAILED so a retry re-activates a FAILED upload, but a
-          // processing
+          State.RAW_IMPRESSION_UPLOAD_MODEL_LINE_STATE_AVAILABILITY_SYNCING -> {
+            // Guard on CREATED|FAILED so a retry re-activates a FAILED upload, but a
+            // processing
             // transition never resurrects a just-set COMPLETED.
             val parentState =
               txn.getRawImpressionUploadState(dataProviderResourceId, result.rawImpressionUploadId)
@@ -1160,7 +1160,7 @@ class SpannerRawImpressionUploadModelLineService(
         TransactionResult(
           result.rawImpressionUploadModelLine.copy { if (clearError) clearErrorMessage() }
         )
-    }
+      }
 
     // Carry the replay flag in the transaction's return value (not a var mutated inside the
     // lambda)
@@ -1207,14 +1207,10 @@ class SpannerRawImpressionUploadModelLineService(
     val result =
       getRawImpressionUploadByResourceId(dataProviderResourceId, rawImpressionUploadResourceId)
     val upload = result.rawImpressionUpload
-    if (
-      currentState !in PROCESSING_STATES &&
-        result.isHeldForImpressionDeletion(
-          getImpressionDeletionCutoff(dataProviderResourceId),
-        )
-    ) {
+    val deletionCutoff = getImpressionDeletionCutoff(dataProviderResourceId)
+    if (currentState !in PROCESSING_STATES && result.isHeldForImpressionDeletion(deletionCutoff)) {
       throw Status.FAILED_PRECONDITION.withDescription(
-          "RawImpressionUpload $rawImpressionUploadResourceId is held for impression deletion",
+          "RawImpressionUpload $rawImpressionUploadResourceId is held for impression deletion"
         )
         .asRuntimeException()
     }
@@ -1223,8 +1219,9 @@ class SpannerRawImpressionUploadModelLineService(
         if (
           upload.evictionOperationId.isNotEmpty() ||
             upload.correctionCandidateId.isNotEmpty() ||
-            hasVidLabelingHealingDispatchGate(dataProviderResourceId) ||
-            hasPendingVidLabelingCorrection(dataProviderResourceId)
+            (deletionCutoff == null &&
+              (hasVidLabelingHealingDispatchGate(dataProviderResourceId) ||
+                hasPendingVidLabelingCorrection(dataProviderResourceId)))
         ) {
           throw Status.FAILED_PRECONDITION.withDescription(
               "RawImpressionUpload $rawImpressionUploadResourceId remains deferred for correction healing"
