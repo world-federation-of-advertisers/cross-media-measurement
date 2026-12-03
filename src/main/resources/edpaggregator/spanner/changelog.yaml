@@ -137,6 +137,9 @@ databaseChangeLog:
       file: index-pending-impression-scrub-publications.sql
       relativeToChangeLogFile: true
   - include:
+      file: add-raw-impression-file-create-identity.sql
+      relativeToChangeLogFile: true
+  - include:
       file: add-rank-map-scrub-publication.sql
       relativeToChangeLogFile: true
   - include:

@@ -59,7 +59,11 @@ import org.wfanet.measurement.internal.edpaggregator.RawImpressionUploadState
 import org.wfanet.measurement.internal.edpaggregator.VidLabelingEvictionFenceState
 import org.wfanet.measurement.internal.edpaggregator.acquireRawImpressionUploadEvictionFenceRequest
 import org.wfanet.measurement.internal.edpaggregator.advanceRawImpressionUploadEvictionFenceRequest
+import org.wfanet.measurement.internal.edpaggregator.batchCreateRawImpressionUploadFilesRequest
+import org.wfanet.measurement.internal.edpaggregator.copy
+import org.wfanet.measurement.internal.edpaggregator.createRawImpressionUploadFileRequest
 import org.wfanet.measurement.internal.edpaggregator.encryptedDek
+import org.wfanet.measurement.internal.edpaggregator.rawImpressionUploadFile
 import org.wfanet.measurement.internal.edpaggregator.releaseRawImpressionUploadEvictionFenceRequest
 
 class ImpressionScrubPublicationJournalTest {
@@ -277,6 +281,43 @@ class ImpressionScrubPublicationJournalTest {
       assertThat(resumed.pending(PROVIDER, operation, ETAG)).isEmpty()
       service.releaseRawImpressionUploadEvictionFence(release)
 
+      val creates = SpannerRawImpressionUploadFileService(database)
+      val originalRequest = createRawImpressionUploadFileRequest {
+        requestId = RAW_CREATE_REQUEST_ID
+        rawImpressionUploadFile = rawImpressionUploadFile {
+          dataProviderResourceId = PROVIDER
+          rawImpressionUploadResourceId = "upload"
+          blobUri = RAW_URI
+          blobGeneration = 7L
+          sizeBytes = 50L
+          eventDate = com.google.type.Date.newBuilder().setYear(2026).setMonth(1).setDay(1).build()
+        }
+      }
+      val single = creates.createRawImpressionUploadFile(originalRequest)
+      assertThat(single.fileResourceId).isEqualTo("file-4")
+      assertThat(single.blobGeneration).isEqualTo(14L)
+      assertThat(single.sizeBytes).isEqualTo(67L)
+      val batch = creates.batchCreateRawImpressionUploadFiles(
+        batchCreateRawImpressionUploadFilesRequest {
+          dataProviderResourceId = PROVIDER
+          rawImpressionUploadResourceId = "upload"
+          requests += originalRequest
+        }
+      )
+      assertThat(batch.rawImpressionUploadFilesList).containsExactly(single)
+      val changedRequest = originalRequest.copy {
+        rawImpressionUploadFile = rawImpressionUploadFile.copy {
+          blobGeneration = 14L
+          sizeBytes = 67L
+        }
+      }
+      assertThat(
+          assertFailsWith<StatusRuntimeException> {
+            creates.createRawImpressionUploadFile(changedRequest)
+          }.status.code
+        )
+        .isEqualTo(Status.Code.ALREADY_EXISTS)
+
       database.readOnlyTransaction().use { txn ->
         val cols = listOf("BlobGeneration", "SizeBytes")
         val scrubbed =
@@ -390,6 +431,7 @@ class ImpressionScrubPublicationJournalTest {
       set("DataProviderResourceId").to(PROVIDER)
       set("RawImpressionUploadId").to(1L)
       set("FileId").to(id)
+      if (uri == RAW_URI) set("CreateRequestId").to(RAW_CREATE_REQUEST_ID)
       set("FileResourceId").to("file-$id")
       set("BlobUri").to(uri)
       set("BlobGeneration").to(generation)
@@ -421,6 +463,7 @@ class ImpressionScrubPublicationJournalTest {
     private const val PROVIDER = "synthetic-edp"
     private const val ETAG = "test-etag"
     private const val RAW_URI = "gs://data/raw/source.parquet"
+    private const val RAW_CREATE_REQUEST_ID = "aa622f5b-40e2-4ef4-ad15-54ccb0d50405"
     private val STAGED = ObjectVersion("gs://stage/verified", 81L)
   }
 }

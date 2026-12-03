@@ -194,6 +194,9 @@ class ImpressionScrubPublicationJournal(
               set("DataProviderResourceId").to(provider)
               set("RawImpressionUploadId").to(reference.getLong("RawImpressionUploadId"))
               set("FileId").to(reference.getLong("FileId"))
+              // Preserve the part of the Create request that publication changes.
+              set("CreateBlobGeneration").to(reference.getLong("CreateBlobGeneration"))
+              set("CreateSizeBytes").to(reference.getLong("CreateSizeBytes"))
               set("BlobGeneration").to(publishedGeneration)
               set("SizeBytes").to(checkNotNull(publishedSize))
               set("UpdateTime").to(Value.COMMIT_TIMESTAMP)
@@ -250,7 +253,9 @@ class ImpressionScrubPublicationJournal(
       Raw -> {
         val sql =
           """
-          SELECT RawImpressionUploadId, FileId
+          SELECT RawImpressionUploadId, FileId,
+                 COALESCE(CreateBlobGeneration, BlobGeneration) AS CreateBlobGeneration,
+                 COALESCE(CreateSizeBytes, SizeBytes) AS CreateSizeBytes
           FROM RawImpressionUploadFile
           WHERE DataProviderResourceId = @provider AND BlobUri = @uri
             AND BlobGeneration = @generation AND DeleteTime IS NULL
