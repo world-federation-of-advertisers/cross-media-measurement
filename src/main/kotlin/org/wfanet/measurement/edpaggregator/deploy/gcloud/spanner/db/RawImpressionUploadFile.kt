@@ -48,7 +48,7 @@ data class RawImpressionUploadFileResult(
   val createSizeBytes: Long,
 )
 
-private const val BASE_SQL =
+private const val SELECT_FILE =
   """
   SELECT
     RawImpressionUploadFile.DataProviderResourceId,
@@ -68,6 +68,11 @@ private const val BASE_SQL =
     RawImpressionUploadFile.UpdateTime,
     RawImpressionUploadFile.DeleteTime,
     RawImpressionUpload.RawImpressionUploadResourceId,
+  """
+
+private const val BASE_SQL =
+  """
+  $SELECT_FILE
   FROM
     RawImpressionUploadFile
     JOIN RawImpressionUpload USING (DataProviderResourceId, RawImpressionUploadId)
@@ -360,6 +365,75 @@ fun AsyncDatabaseClient.ReadContext.readRawImpressionUploadFiles(
   return executeQuery(query, Options.tag("action=readRawImpressionUploadFiles")).map { row ->
     buildRawImpressionUploadFileResult(row)
   }
+}
+
+/**
+ * Seeks into the provider's creation-time index before joining the page to the upload and file
+ * tables. The last row's storage keys break same-commit ties; page tokens still use resource IDs.
+ */
+fun AsyncDatabaseClient.ReadContext.readIndexedProviderUploadFiles(
+  dataProviderResourceId: String,
+  filter: ListRawImpressionUploadFilesRequest.Filter,
+  limit: Int,
+  showDeleted: Boolean,
+  cursor: RawImpressionUploadFileResult?,
+): Flow<RawImpressionUploadFileResult> {
+  val sql = buildString {
+    appendLine(
+      """
+      WITH Page AS (
+        SELECT DataProviderResourceId, CreateTime, RawImpressionUploadId, FileId
+        FROM RawImpressionUploadFile@{FORCE_INDEX=RawImpressionUploadFileByProviderAndCreateTime}
+        WHERE DataProviderResourceId = @dataProviderResourceId
+      """
+        .trimIndent()
+    )
+    if (!showDeleted) appendLine("AND DeleteTime IS NULL")
+    if (filter.createTimeIn.hasStartTime()) appendLine("AND CreateTime >= @createTimeStart")
+    if (filter.createTimeIn.hasEndTime()) appendLine("AND CreateTime < @createTimeEnd")
+    if (cursor != null) {
+      appendLine(
+        """
+        AND CreateTime >= @afterCreateTime
+        AND (CreateTime > @afterCreateTime
+          OR RawImpressionUploadId > @afterUploadId
+          OR (RawImpressionUploadId = @afterUploadId AND FileId > @afterFileId))
+        """
+          .trimIndent()
+      )
+    }
+    appendLine(
+      """
+        ORDER BY CreateTime, RawImpressionUploadId, FileId
+        LIMIT @limit
+      )
+      $SELECT_FILE
+      FROM Page
+      JOIN RawImpressionUploadFile USING (DataProviderResourceId, RawImpressionUploadId, FileId)
+      JOIN RawImpressionUpload USING (DataProviderResourceId, RawImpressionUploadId)
+      ORDER BY Page.CreateTime, Page.RawImpressionUploadId, Page.FileId
+      """
+        .trimIndent()
+    )
+  }
+  val query =
+    statement(sql) {
+      bind("dataProviderResourceId").to(dataProviderResourceId)
+      bind("limit").to(limit.toLong())
+      if (filter.createTimeIn.hasStartTime()) {
+        bind("createTimeStart").to(filter.createTimeIn.startTime.toGcloudTimestamp())
+      }
+      if (filter.createTimeIn.hasEndTime()) {
+        bind("createTimeEnd").to(filter.createTimeIn.endTime.toGcloudTimestamp())
+      }
+      if (cursor != null) {
+        bind("afterCreateTime").to(cursor.rawImpressionUploadFile.createTime.toGcloudTimestamp())
+        bind("afterUploadId").to(cursor.rawImpressionUploadId)
+        bind("afterFileId").to(cursor.fileId)
+      }
+    }
+  return executeQuery(query, Options.tag("action=readIndexedProviderUploadFiles"))
+    .map(::buildRawImpressionUploadFileResult)
 }
 
 private fun com.google.type.Date.toCloudDate(): Date = Date.fromYearMonthDay(year, month, day)
