@@ -45,6 +45,7 @@ data class RawImpressionUploadFileResult(
   val rawImpressionUploadFile: RawImpressionUploadFile,
   val rawImpressionUploadId: Long,
   val fileId: Long,
+  val createBlobUri: String,
   val createBlobGeneration: Long,
   val createSizeBytes: Long,
 )
@@ -58,6 +59,7 @@ private const val SELECT_FILE =
     RawImpressionUploadFile.FileResourceId,
     RawImpressionUploadFile.CreateRequestId,
     RawImpressionUploadFile.BlobUri,
+    COALESCE(RawImpressionUploadFile.CreateBlobUri, RawImpressionUploadFile.BlobUri) AS CreateBlobUri,
     RawImpressionUploadFile.BlobGeneration,
     RawImpressionUploadFile.SourceBlobCreateTime,
     RawImpressionUploadFile.SizeBytes,
@@ -465,6 +467,7 @@ private fun buildRawImpressionUploadFileResult(struct: Struct): RawImpressionUpl
     },
     struct.getLong("RawImpressionUploadId"),
     struct.getLong("FileId"),
+    struct.getString("CreateBlobUri"),
     if (struct.isNull("CreateBlobGeneration")) 0L else struct.getLong("CreateBlobGeneration"),
     struct.getLong("CreateSizeBytes"),
   )

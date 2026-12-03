@@ -59,6 +59,8 @@ data class RawScrubArchiveFamily(
   val pinnedGenerations: Set<Long>,
   // A present key with a null value proves that this exact generation had no matches.
   val stagedGenerations: Map<Long, ScrubObjectVersion?> = emptyMap(),
+  // The authoritative registrations now point to managed copies.
+  val relocatedGenerations: Set<Long> = emptySet(),
 ) {
   suspend fun replacementFor(
     version: ScrubObjectVersion,
@@ -109,6 +111,12 @@ interface ImpressionScrubCatalog {
       replacement: ScrubObjectVersion,
     ): Boolean = error("Batched publication is not configured")
 
+    /** Moves the exact registered archive to a managed raw location under the same fence. */
+    suspend fun publishRelocatedRaw(
+      original: ScrubObjectVersion,
+      replacement: ScrubObjectVersion,
+    ): Unit = error("Managed raw publication is not configured")
+
     suspend fun purgeRetiredRankMaps(): Long = error("Rank-map purge is not configured")
 
     /** Additional model lines with recoverable rank archives, excluding [liveModelLines]. */
@@ -158,6 +166,13 @@ interface ImpressionScrubFiles {
     buckets: Set<String>,
     attempt: ImpressionScrubAttempt,
   ): ScrubObjectVersion? = stageParquet(original, scope, buckets, attempt)
+
+  /** Stages an exact registered generation already scanned and found to contain no matches. */
+  suspend fun stageUnchangedRaw(
+    original: ScrubObjectVersion,
+    scope: ImpressionScrubScope.ReferenceBuckets,
+    attempt: ImpressionScrubAttempt,
+  ): ScrubObjectVersion = error("Managed raw publication is not configured")
 
   /** Finds the fingerprints used by rankers without changing the raw impression. */
   suspend fun collectRankFingerprints(

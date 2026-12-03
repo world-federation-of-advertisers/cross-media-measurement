@@ -95,8 +95,7 @@ class ImpressionDeletionInventory(
         val family = checkNotNull(families[entry.uri]) { "Unexpected impression registration" }
         val live = family.actualLive
         if (live == null && newer(entry.sourceCreatedAt)) return@collect
-        checkNotNull(live) { "Registered impression has no live generation" }
-        if (live.generation == entry.generation) {
+        if (live != null && live.generation == entry.generation) {
           if (!newer(live.createdAt)) {
             val previous = dates.putIfAbsent(entry.uri, entry.eventDate)
             check(previous == null || previous == entry.eventDate) {

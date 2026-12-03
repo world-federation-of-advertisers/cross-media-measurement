@@ -65,9 +65,13 @@ class GcsImpressionScrubFiles(
     val raw: RawStorage?,
     val ranks: RankStorage?,
     val archives: ObjectPrefix? = null,
+    val managedRaw: ObjectPrefix? = null,
   ) {
+    fun admitsRaw(id: BlobId): Boolean =
+      raw?.source?.contains(id) == true || managedRaw?.contains(id) == true
+
     init {
-      for (source in listOfNotNull(raw?.source, ranks?.source)) {
+      for (source in listOfNotNull(raw?.source, ranks?.source, managedRaw)) {
         require(
           source.bucket != privateStagingPrefix.bucket ||
             !(source.key == privateStagingPrefix.key ||
@@ -137,7 +141,7 @@ class GcsImpressionScrubFiles(
     val provider = provider(scope)
     val raw = requireNotNull(provider.raw) { "The DataProvider has no raw impression storage" }
     val id = objectId(original)
-    require(raw.source.contains(id) || provider.archives?.child("raw")?.contains(id) == true) {
+    require(provider.admitsRaw(id) || provider.archives?.child("raw")?.contains(id) == true) {
       "Raw impression is outside the DataProvider scope"
     }
     val staged =
@@ -165,6 +169,48 @@ class GcsImpressionScrubFiles(
     return stagedVersion(staged)
   }
 
+  override suspend fun stageUnchangedRaw(
+    original: ScrubObjectVersion,
+    scope: ImpressionScrubScope.ReferenceBuckets,
+    attempt: ImpressionScrubAttempt,
+  ): ScrubObjectVersion {
+    val provider = provider(scope)
+    val id = objectId(original)
+    require(provider.admitsRaw(id))
+    val staged =
+      stagingObject(
+        attempt.rawStagingPath.fold(provider.privateStagingPrefix, ObjectPrefix::child),
+        "parquet",
+      )
+    val generation = original.generation
+    val source = BlobId.of(id.bucket, id.name, generation)
+    val uploader = checkNotNull(staging)
+    val writer = checkNotNull(attempt.stagingUploads)
+    val content = flow {
+      val buffer = ByteBuffer.allocate(256 * 1024)
+      storage.reader(source, Storage.BlobSourceOption.generationMatch(generation)).use {
+        while (true) {
+          currentCoroutineContext().ensureActive()
+          buffer.clear()
+          if (it.read(buffer) < 0) break
+          buffer.flip()
+          if (buffer.hasRemaining()) emit(ByteString.copyFrom(buffer))
+        }
+      }
+    }
+    uploader.write(staged, writer, content)
+    return withContext(Dispatchers.IO) {
+      val expected = checkNotNull(storage.get(source))
+      val actual = checkNotNull(storage.get(staged))
+      check(
+        expected.crc32c != null && expected.crc32c == actual.crc32c && expected.size == actual.size
+      ) {
+        "The preserved raw replacement differs from its source"
+      }
+      ScrubObjectVersion(uri(staged), actual.generation)
+    }
+  }
+
   override suspend fun collectRankFingerprints(
     original: RawFingerprintSource,
     scope: ImpressionScrubScope.ReferenceBuckets,
@@ -176,7 +222,7 @@ class GcsImpressionScrubFiles(
     val raw = requireNotNull(provider.raw)
     val version = original.version
     val id = objectId(version)
-    require(raw.source.contains(id) || provider.archives?.child("raw")?.contains(id) == true) {
+    require(provider.admitsRaw(id) || provider.archives?.child("raw")?.contains(id) == true) {
       "Raw impressions are outside the provider scope"
     }
     raw.scrubber.collectRankFingerprints(

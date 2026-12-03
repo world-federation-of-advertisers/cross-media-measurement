@@ -31,7 +31,9 @@ option java_outer_classname = "ImpressionScrubPublicationServiceProto";
 service ImpressionScrubPublicationService {
   // Records the verified replacement before the worker publishes it in storage.
   // Replaying the same prepared replacement returns the same token while the
-  // operation owns the fence. FENCE_NOT_READY, HEALING_PINS_PRESENT, and
+  // operation owns the fence. An unfinalized raw preparation can switch to a
+  // relocated target for the same original and staged generations.
+  // FENCE_NOT_READY, HEALING_PINS_PRESENT, and
   // PUBLICATION_PENDING are FAILED_PRECONDITION errors. REGISTRATION_CHANGED
   // is ABORTED; a conflicting replay is ALREADY_EXISTS
   // (PUBLICATION_REPLAY_MISMATCH).
@@ -76,6 +78,12 @@ message ImpressionScrubPublication {
   // Selects the raw impression registrations for the original object.
   message Raw {}
 
+  // Moves an older registered raw generation to a trusted managed location.
+  message RelocatedRaw {
+    // The new location under the provider's managed raw storage prefix.
+    string replacement_blob_uri = 1 [(google.api.field_behavior) = REQUIRED];
+  }
+
   // Selects the registered rank index map for the original object.
   message Rank {
     // The rank index blob under the same data provider as the request.
@@ -100,7 +108,7 @@ message ImpressionScrubPublication {
   // The generation currently registered in Metadata Storage.
   ObjectVersion original = 1 [(google.api.field_behavior) = REQUIRED];
 
-  // The verified replacement to publish. Raw files retain their original URI.
+  // The verified replacement to publish.
   ObjectVersion staged = 2 [(google.api.field_behavior) = REQUIRED];
 
   // Exactly one registration target is required.
@@ -112,6 +120,9 @@ message ImpressionScrubPublication {
     // tag so legacy servers reject this target instead of preparing an
     // overwrite.
     Rank rank = 5;
+
+    // A registered raw generation displaced by a newer upload at the same URI.
+    RelocatedRaw relocated_raw = 6;
   }
 }
 
@@ -179,6 +190,9 @@ message PreparedImpressionScrubPublication {
 
     // A registered rank index map.
     RANK_INDEX_MAP = 2;
+
+    // A registered raw file moving to managed storage.
+    RELOCATED_RAW_IMPRESSION_FILE = 3;
   }
 
   // Opaque token returned by the original preparation.
@@ -193,8 +207,7 @@ message PreparedImpressionScrubPublication {
   // The kind of registration to update.
   Target target = 4;
 
-  // Destination of the replacement. Set for rank maps; raw files retain their
-  // original URI.
+  // Destination for rank maps and raw files moving to managed storage.
   string replacement_blob_uri = 5 [(google.api.field_behavior) = OUTPUT_ONLY];
 }
 

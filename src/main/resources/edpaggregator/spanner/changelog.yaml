@@ -157,3 +157,6 @@ databaseChangeLog:
   - include:
       file: index-raw-impression-upload-files-by-provider-and-create-time.sql
       relativeToChangeLogFile: true
+  - include:
+      file: add-impression-scrub-raw-relocation.sql
+      relativeToChangeLogFile: true
