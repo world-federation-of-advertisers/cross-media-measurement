@@ -11,10 +11,12 @@ kt_jvm_test(
     deps = [
         "//imports/java/org/bouncycastle:bcpkix",
         "//src/main/kotlin/org/wfanet/measurement/common/grpc:error_info",
+        "//src/main/kotlin/org/wfanet/measurement/edpaggregator/deploy/common/server:impression_deletion_peer_interceptor",
         "//src/main/kotlin/org/wfanet/measurement/edpaggregator/deploy/common/server:scrub_publication_peer_interceptor",
         "//src/main/kotlin/org/wfanet/measurement/edpaggregator/service/v1alpha:impression_scrub_publication_service",
         "//src/main/kotlin/org/wfanet/measurement/edpaggregator/service/v1alpha:services",
         "//src/main/proto/google/rpc:error_details_kt_jvm_proto",
+        "//src/main/proto/wfa/measurement/edpaggregator/v1alpha:impression_deletion_service_kt_jvm_grpc_proto",
         "//src/main/proto/wfa/measurement/edpaggregator/v1alpha:impression_scrub_publication_service_kt_jvm_grpc_proto",
         "//src/main/proto/wfa/measurement/edpaggregator/v1alpha:rank_index_blob_service_kt_jvm_grpc_proto",
         "//src/main/proto/wfa/measurement/edpaggregator/v1alpha:raw_impression_upload_service_kt_jvm_grpc_proto",
