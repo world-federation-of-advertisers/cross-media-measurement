@@ -282,9 +282,21 @@ fun AsyncDatabaseClient.ReadContext.readRawImpressionUploadFiles(
   limit: Int,
   showDeleted: Boolean,
   after: ListRawImpressionUploadFilesPageToken.After? = null,
+  pageEnd: Timestamp? = null,
 ): Flow<RawImpressionUploadFileResult> {
   val sql: String = buildString {
-    appendLine(BASE_SQL.trimIndent())
+    if (pageEnd == null) {
+      appendLine(BASE_SQL.trimIndent())
+    } else {
+      appendLine(
+        """
+        $SELECT_FILE
+        FROM RawImpressionUploadFile@{FORCE_INDEX=RawImpressionUploadFileByProviderAndCreateTime}
+        JOIN RawImpressionUpload USING (DataProviderResourceId, RawImpressionUploadId)
+        """
+          .trimIndent()
+      )
+    }
 
     val conjuncts: MutableList<String> =
       mutableListOf("RawImpressionUploadFile.DataProviderResourceId = @dataProviderResourceId")
@@ -310,6 +322,11 @@ fun AsyncDatabaseClient.ReadContext.readRawImpressionUploadFiles(
       if (filter.createTimeIn.hasEndTime()) {
         conjuncts.add("RawImpressionUploadFile.CreateTime < @createTimeEnd")
       }
+    }
+
+    if (pageEnd != null) {
+      conjuncts.add("RawImpressionUploadFile.CreateTime <= @pageEnd")
+      if (after != null) conjuncts.add("RawImpressionUploadFile.CreateTime >= @afterCreateTime")
     }
 
     if (after != null) {
@@ -359,6 +376,8 @@ fun AsyncDatabaseClient.ReadContext.readRawImpressionUploadFiles(
         }
       }
 
+      if (pageEnd != null) bind("pageEnd").to(pageEnd.toGcloudTimestamp())
+
       if (after != null) {
         bind("afterCreateTime").to(after.createTime.toGcloudTimestamp())
         bind("afterRawImpressionUploadResourceId").to(after.rawImpressionUploadResourceId)
@@ -372,21 +391,22 @@ fun AsyncDatabaseClient.ReadContext.readRawImpressionUploadFiles(
 }
 
 /**
- * Seeks into the provider's creation-time index before joining the page to the upload and file
- * tables. The last row's storage keys break same-commit ties; page tokens still use resource IDs.
+ * Bounds a provider-wide page using the creation-time index. Include the entire boundary timestamp
+ * in the second read so it can preserve the existing resource-ID ordering for ties.
  */
-fun AsyncDatabaseClient.ReadContext.readIndexedProviderUploadFiles(
+suspend fun AsyncDatabaseClient.ReadContext.findProviderUploadFilePageEnd(
   dataProviderResourceId: String,
   filter: ListRawImpressionUploadFilesRequest.Filter,
   limit: Int,
   showDeleted: Boolean,
-  cursor: RawImpressionUploadFileResult?,
-): Flow<RawImpressionUploadFileResult> {
+  after: ListRawImpressionUploadFilesPageToken.After?,
+): Timestamp? {
   val sql = buildString {
     appendLine(
       """
-      WITH Page AS (
-        SELECT DataProviderResourceId, CreateTime, RawImpressionUploadId, FileId
+      SELECT MAX(CreateTime) AS PageEnd
+      FROM (
+        SELECT CreateTime
         FROM RawImpressionUploadFile@{FORCE_INDEX=RawImpressionUploadFileByProviderAndCreateTime}
         WHERE DataProviderResourceId = @dataProviderResourceId
       """
@@ -395,30 +415,8 @@ fun AsyncDatabaseClient.ReadContext.readIndexedProviderUploadFiles(
     if (!showDeleted) appendLine("AND DeleteTime IS NULL")
     if (filter.createTimeIn.hasStartTime()) appendLine("AND CreateTime >= @createTimeStart")
     if (filter.createTimeIn.hasEndTime()) appendLine("AND CreateTime < @createTimeEnd")
-    if (cursor != null) {
-      appendLine(
-        """
-        AND CreateTime >= @afterCreateTime
-        AND (CreateTime > @afterCreateTime
-          OR RawImpressionUploadId > @afterUploadId
-          OR (RawImpressionUploadId = @afterUploadId AND FileId > @afterFileId))
-        """
-          .trimIndent()
-      )
-    }
-    appendLine(
-      """
-        ORDER BY CreateTime, RawImpressionUploadId, FileId
-        LIMIT @limit
-      )
-      $SELECT_FILE
-      FROM Page
-      JOIN RawImpressionUploadFile USING (DataProviderResourceId, RawImpressionUploadId, FileId)
-      JOIN RawImpressionUpload USING (DataProviderResourceId, RawImpressionUploadId)
-      ORDER BY Page.CreateTime, Page.RawImpressionUploadId, Page.FileId
-      """
-        .trimIndent()
-    )
+    if (after != null) appendLine("AND CreateTime > @afterCreateTime")
+    appendLine("ORDER BY CreateTime, RawImpressionUploadId, FileId LIMIT @limit)")
   }
   val query =
     statement(sql) {
@@ -430,14 +428,16 @@ fun AsyncDatabaseClient.ReadContext.readIndexedProviderUploadFiles(
       if (filter.createTimeIn.hasEndTime()) {
         bind("createTimeEnd").to(filter.createTimeIn.endTime.toGcloudTimestamp())
       }
-      if (cursor != null) {
-        bind("afterCreateTime").to(cursor.rawImpressionUploadFile.createTime.toGcloudTimestamp())
-        bind("afterUploadId").to(cursor.rawImpressionUploadId)
-        bind("afterFileId").to(cursor.fileId)
+      if (after != null) {
+        bind("afterCreateTime").to(after.createTime.toGcloudTimestamp())
       }
     }
-  return executeQuery(query, Options.tag("action=readIndexedProviderUploadFiles"))
-    .map(::buildRawImpressionUploadFileResult)
+  val result =
+    checkNotNull(
+      executeQuery(query, Options.tag("action=findProviderUploadFilePageEnd")).singleOrNullIfEmpty()
+    )
+  return if (result.isNull("PageEnd")) after?.createTime
+  else result.getTimestamp("PageEnd").toProto()
 }
 
 private fun com.google.type.Date.toCloudDate(): Date = Date.fromYearMonthDay(year, month, day)
