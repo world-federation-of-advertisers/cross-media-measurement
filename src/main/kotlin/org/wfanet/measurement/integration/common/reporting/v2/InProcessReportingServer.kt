@@ -297,6 +297,7 @@ class InProcessReportingServer(
                 cacheLoaderContext = Dispatchers.Default,
                 populationDataProvider = populationDataProviderName,
                 kingdomMeasurementBatchConcurrency = 3,
+                kingdomMeasurementBatchSize = 1,
                 logMeasurementValues = true,
               )
               .withTrustedPrincipalAuthentication(),

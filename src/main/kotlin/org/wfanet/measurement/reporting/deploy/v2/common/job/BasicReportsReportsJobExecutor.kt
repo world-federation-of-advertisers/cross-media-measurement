@@ -166,6 +166,7 @@ private fun run(
         // which is gated by this same concurrency value.
         kingdomMeasurementBatchConcurrency =
           reportingApiServerFlags.kingdomMeasurementBatchConcurrency,
+        kingdomMeasurementBatchSize = reportingApiServerFlags.kingdomMeasurementBatchSize,
         logMeasurementValues = v2AlphaFlags.logMeasurementValues,
       )
       .withTrustedPrincipalAuthentication()
