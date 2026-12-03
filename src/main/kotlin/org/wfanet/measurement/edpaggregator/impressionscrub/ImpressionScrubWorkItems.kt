@@ -16,6 +16,9 @@ package org.wfanet.measurement.edpaggregator.impressionscrub
 
 import com.google.protobuf.Any
 import com.google.protobuf.Timestamp
+import java.nio.ByteBuffer
+import java.security.MessageDigest
+import java.util.UUID
 import org.wfanet.measurement.api.v2alpha.DataProviderKey
 import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionScrubParams
 import org.wfanet.measurement.securecomputation.controlplane.v1alpha.CreateWorkItemRequest
@@ -102,4 +105,24 @@ object ImpressionScrubWorkItems {
       params.inputFormat,
     )
   }
+}
+
+/** Stable journal identity and the attempt's ordered ownership of that journal. */
+class ImpressionScrubAttempt(request: ImpressionScrubRequest, val number: Int) {
+  val operationId = request.operationId()
+
+  init {
+    require(number > 0) { "Impression deletion requires a real WorkItem attempt" }
+  }
+}
+
+/** Stable across all WorkItem attempts. */
+fun ImpressionScrubRequest.operationId(): String {
+  val material = listOf(scope, idFile, inputFormat).joinToString("\u0000").encodeToByteArray()
+  val digest = MessageDigest.getInstance("SHA-256").digest(material)
+  // Format the deterministic identifier as a UUID4 for the common fence API.
+  digest[6] = ((digest[6].toInt() and 0x0f) or 0x40).toByte()
+  digest[8] = ((digest[8].toInt() and 0x3f) or 0x80).toByte()
+  val uuid = ByteBuffer.wrap(digest)
+  return UUID(uuid.long, uuid.long).toString()
 }
