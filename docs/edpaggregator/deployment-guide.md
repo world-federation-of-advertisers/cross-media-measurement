@@ -1084,6 +1084,9 @@ direct-dispatch block for every configured data provider, a control-plane target
 valid ResultsFulfiller parameters, and disjoint storage prefixes. Do not invoke the child deployment
 workflows independently.
 
+RequisitionFetcher loads its configuration before it reports ready. Upload the config and grant
+the function's service account read access before deploying the function.
+
 When upgrading from a release that used a ResultsFulfiller DataWatcher route, pause the fetcher
 and drain or repair legacy requisition groups before removing the route. The new fetcher cannot
 recover groups under the old watched prefix.

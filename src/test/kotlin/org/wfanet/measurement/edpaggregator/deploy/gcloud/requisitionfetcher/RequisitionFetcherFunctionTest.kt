@@ -39,6 +39,7 @@ import java.time.LocalDate
 import java.util.Base64
 import java.util.logging.Logger
 import kotlin.random.Random
+import kotlin.test.assertFailsWith
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Before
@@ -498,7 +499,7 @@ class RequisitionFetcherFunctionTest {
   }
 
   @Test
-  fun `service rejects a config containing the removed storage path prefix`() {
+  fun `function fails to start when config contains the removed storage path prefix`() {
     functionProcess.close()
     ensureWorkItemRequest = null
     val configFile =
@@ -506,12 +507,9 @@ class RequisitionFetcherFunctionTest {
     configFile.writeText(
       configFile.readText().replaceFirst("configs {", "configs {\n  storage_path_prefix: \"\"")
     )
-    startFunction()
+    val exception = assertFailsWith<IllegalStateException> { startFunction() }
 
-    val response = invokeFunction()
-
-    assertThat(response.statusCode()).isEqualTo(500)
-    assertThat(response.body()).contains("Invalid config")
+    assertThat(exception).hasMessageThat().isEqualTo("Google Cloud Function stopped unexpectedly")
     assertThat(ensureWorkItemRequest).isNull()
     assertThat(tempFolder.root.listFiles()).isEmpty()
   }

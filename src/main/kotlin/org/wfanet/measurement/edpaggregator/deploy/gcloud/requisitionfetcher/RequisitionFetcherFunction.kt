@@ -466,10 +466,8 @@ class RequisitionFetcherFunction : HttpFunction {
       )
 
     private const val CONFIG_BLOB_KEY = "requisition-fetcher-config.textproto"
-    private val requisitionFetcherConfig by lazy {
-      runBlocking {
-        getConfigAsProtoMessage(CONFIG_BLOB_KEY, RequisitionFetcherConfig.getDefaultInstance())
-      }
+    private val requisitionFetcherConfig = runBlocking {
+      getConfigAsProtoMessage(CONFIG_BLOB_KEY, RequisitionFetcherConfig.getDefaultInstance())
     }
     private val requisitionRefusalDuration by lazy {
       RequisitionFetcherConfigValidator.requisitionRefusalDuration(requisitionFetcherConfig)
