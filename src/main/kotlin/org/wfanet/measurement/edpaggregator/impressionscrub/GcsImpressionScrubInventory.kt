@@ -18,6 +18,7 @@ import com.google.cloud.storage.BlobId
 import com.google.cloud.storage.Storage
 import com.google.cloud.storage.StorageException
 import java.time.Duration
+import java.time.Instant
 import java.time.LocalDate
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.Dispatchers
@@ -74,7 +75,7 @@ class GcsImpressionScrubInventory(
         (rankPrefix?.contains(id(original.uri)) == true))
 
   /** Streams generation families in object order for the deletion batch planner. */
-  fun streamRawFileFamilies(): Flow<ImpressionScrubFileFamily> =
+  fun streamRawFileFamilies(cutoff: Instant? = null): Flow<ImpressionScrubFileFamily> =
     ImpressionDeletionInventory(
         objects = ImpressionDeletionInventory.Objects(::listRaw),
         registrations =
@@ -82,7 +83,7 @@ class GcsImpressionScrubInventory(
             override fun list(uris: List<String>): Flow<Registration> = rawRegistrations(uris)
           },
       )
-      .list()
+      .list(cutoff)
       .flowOn(Dispatchers.IO)
 
   /** Private archive copies fall outside the batch planner's raw-file namespace. */
@@ -137,7 +138,14 @@ class GcsImpressionScrubInventory(
       .iterateAll()
       .asSequence()
       .filter { isDataFile(it.name) }
-      .map { ListedGeneration("gs://" + it.bucket + "/" + it.name, it.generation, it.size) }
+      .map {
+        ListedGeneration(
+          "gs://" + it.bucket + "/" + it.name,
+          it.generation,
+          it.size,
+          it.createTimeOffsetDateTime?.toInstant(),
+        )
+      }
       .iterator()
   }
 
@@ -168,6 +176,16 @@ class GcsImpressionScrubInventory(
             file.blobUri,
             file.blobGeneration,
             LocalDate.of(date.year, date.month, date.day),
+            file.createTime
+              .takeIf { file.hasCreateTime() }
+              ?.let {
+                Instant.ofEpochSecond(it.seconds, it.nanos.toLong())
+              },
+            file.sourceBlobCreateTime
+              .takeIf { file.hasSourceBlobCreateTime() }
+              ?.let {
+                Instant.ofEpochSecond(it.seconds, it.nanos.toLong())
+              },
           )
         )
       }

@@ -266,6 +266,7 @@ class GcsImpressionScrubCatalog(
                   family.uri,
                   family.live?.generation,
                   family.pinnedGenerations,
+                  cutoff = request.rawVersionCutoff,
                 ) { original ->
                   saveArchive(prefix, "parquet", original) {
                     family.replacementFor(original, stage)?.let { Replacement(it) }
@@ -336,12 +337,25 @@ class GcsImpressionScrubCatalog(
             check(scope.pendingPublications().firstOrNull() == null) {
               "Deletion pending: a staged publication needs reconciliation"
             }
+            // Only the deletion worker writes this private prefix, so these copies stem
+            // from earlier requests for this EDP. Later EDP uploads cannot add to it.
             var recoverable = deleteSavedArchives(archivePrefix?.let { "$it/raw" })
             families.collect { family ->
               val active = family.live
               recoverable +=
-                if (active == null) versions.purgeRetiredOnly(family.uri, family.pinnedGenerations)
-                else versions.purgeRetired(active, family.pinnedGenerations)
+                if (active == null) {
+                  versions.purgeRetiredOnly(
+                    family.uri,
+                    family.pinnedGenerations,
+                    request.rawVersionCutoff,
+                  )
+                } else {
+                  versions.purgeRetired(
+                    active,
+                    family.pinnedGenerations,
+                    request.rawVersionCutoff,
+                  )
+                }
             }
             return recoverable
           }

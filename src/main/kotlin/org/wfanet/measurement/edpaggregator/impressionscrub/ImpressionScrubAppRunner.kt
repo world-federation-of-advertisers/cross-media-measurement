@@ -62,7 +62,10 @@ class ImpressionScrubAppRunner : BaseTeeAppRunner() {
     val ranks = RankIndexBlobServiceCoroutineStub(metadataApi)
 
     val inventoryFor =
-      mutableMapOf<String, (ImpressionScrubScope.ReferenceBuckets) -> GcsImpressionScrubInventory>()
+      mutableMapOf<
+        String,
+        (ImpressionScrubScope.ReferenceBuckets) -> GcsImpressionScrubInventory,
+      >()
     val namespaces = mutableListOf(input, ObjectPrefix(input.bucket, submissionGate.controlPrefix))
     val syntheticKek = properties.getProperty("synthetic-fixture-kms-key")
     if (syntheticKek != null) {
@@ -192,7 +195,7 @@ class ImpressionScrubAppRunner : BaseTeeAppRunner() {
                   ImpressionDeletionManifests(
                     GcsImpressionDeletionManifestObjects(storage, manifestPrefix)
                   ),
-                inventory = inventory.streamRawFileFamilies(),
+                inventory = inventory.streamRawFileFamilies(request.rawVersionCutoff),
                 eligibleColumns = config.referenceBucketColumns.getValue(provider),
                 protectedEventIdColumns = config.eventIdColumnsByProvider.getValue(provider),
                 canPreserveArchives = providerStorage.archives != null,
