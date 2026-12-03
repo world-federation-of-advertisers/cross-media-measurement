@@ -31,10 +31,7 @@ import org.wfanet.measurement.edpaggregator.ConfigLoader
 import org.wfanet.measurement.edpaggregator.v1alpha.ExternalDataAvailabilitySyncParams
 import org.wfanet.measurement.edpaggregator.vidlabeling.DataAvailabilitySyncWorkItems
 
-/**
- * LabelerInput field path the Phase-2 TEE requires: the raw event-id column that feeds
- * `EventIdDigestExtractor` (`VidLabelerApp` and `SubpoolAssignerApp` both `require` it at runtime).
- */
+/** LabelerInput field path required for impression identity. */
 private const val EVENT_ID_FIELD_PATH = "event_id.id"
 
 /**
