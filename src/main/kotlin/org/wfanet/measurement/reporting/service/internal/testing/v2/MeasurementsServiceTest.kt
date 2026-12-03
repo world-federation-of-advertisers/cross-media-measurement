@@ -408,17 +408,27 @@ abstract class MeasurementsServiceTest<T : MeasurementsGrpcKt.MeasurementsCorout
           }
       }
     )
+    val completedRequestId =
+      metric.weightedMeasurementsList[0].measurement.cmmsCreateMeasurementRequestId
+    val siblingRequestId =
+      metric.weightedMeasurementsList[1].measurement.cmmsCreateMeasurementRequestId
     val before = readMetricForReplayTest(metric)
-    val completed = before.weightedMeasurementsList[0]
+    // Database reads do not guarantee row order; use the IDs in the linkage requests.
+    val beforeByRequestId =
+      before.weightedMeasurementsList.associateBy { it.measurement.cmmsCreateMeasurementRequestId }
+    val completed = beforeByRequestId.getValue(completedRequestId)
     assertThat(completed.measurement.state).isEqualTo(Measurement.State.SUCCEEDED)
     service.batchSetCmmsMeasurementIds(
       cmmsIdsForReplayTest(metric, mapOf(0 to "1234", 1 to "1235"))
     )
     val after = readMetricForReplayTest(metric)
-    assertThat(after.weightedMeasurementsList[0]).isEqualTo(completed)
-    assertThat(after.weightedMeasurementsList[1])
+    val afterByRequestId =
+      after.weightedMeasurementsList.associateBy { it.measurement.cmmsCreateMeasurementRequestId }
+    assertThat(afterByRequestId.keys).containsExactlyElementsIn(beforeByRequestId.keys)
+    assertThat(afterByRequestId.getValue(completedRequestId)).isEqualTo(completed)
+    assertThat(afterByRequestId.getValue(siblingRequestId))
       .isEqualTo(
-        before.weightedMeasurementsList[1].copy {
+        beforeByRequestId.getValue(siblingRequestId).copy {
           measurement =
             measurement.copy {
               cmmsMeasurementId = "1235"
