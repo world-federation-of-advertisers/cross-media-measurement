@@ -22,6 +22,13 @@ option java_package = "org.wfanet.measurement.internal.reporting.v2";
 option java_multiple_files = true;
 
 // One multimeasurement a `BasicReport` is computed by.
+//
+// `CreateBasicReport` stores it with the compiled `multimeasurement` and
+// `cmms_create_measurement_request_id`; nothing is sent to the CMMS then. The
+// BasicReports create job later sends that request and records the returned
+// `cmms_measurement_id`, which marks the computation as created. Recording the
+// last one moves the `BasicReport` to `MEASUREMENTS_CREATED`. The results job
+// then writes each `Measurement`'s result to the slots in `mappings`.
 message ReportComputation {
   // ID of the `MeasurementConsumer` from the CMMS public API.
   string cmms_measurement_consumer_id = 1;
