@@ -37,10 +37,10 @@ import java.net.InetSocketAddress
 import java.nio.file.Paths
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
+import kotlin.test.assertFailsWith
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.runBlocking
 import org.junit.After
-import org.junit.Assert.assertThrows
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.junit.runners.JUnit4
@@ -248,9 +248,7 @@ class BatchResourcesTransportTest {
     }
     assertThat(request.serializedSize).isLessThan(1_024)
     val failure =
-      assertThrows(StatusException::class.java) {
-        runBlocking { stub.batchGetMeasurements(request) }
-      }
+      assertFailsWith<StatusException> { runBlocking { stub.batchGetMeasurements(request) } }
     assertThat(failure.status.code).isEqualTo(Status.Code.RESOURCE_EXHAUSTED)
     assertThat(dispatchedSizes).containsExactly(2)
     assertThat(responseSizes.single()).isGreaterThan(MESSAGE_LIMIT)
