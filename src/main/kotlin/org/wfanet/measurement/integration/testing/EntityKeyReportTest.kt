@@ -757,7 +757,9 @@ class EntityKeyReportTest(private val scenario: EntityKeyReportTestScenario) {
           handshakeCertificates.trustManager,
         )
         .connectTimeout(Duration.ofMinutes(1))
-        .readTimeout(Duration.ofMinutes(1))
+        // The cross-publisher report creates thousands of Metrics before returning. Its total
+        // creation time is distinct from the deadline on each individual metric RPC.
+        .readTimeout(Duration.ofMinutes(if (scenario.dataProviders.size > 1) 10 else 1))
         .writeTimeout(Duration.ofMinutes(1))
         .build()
     val providers =
