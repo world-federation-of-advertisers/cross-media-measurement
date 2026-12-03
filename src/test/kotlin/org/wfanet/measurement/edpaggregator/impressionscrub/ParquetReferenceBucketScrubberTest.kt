@@ -110,6 +110,32 @@ class ParquetReferenceBucketScrubberTest {
   }
 
   @Test
+  fun `finds a match after the first row group`() = runBlocking {
+    val input = path("multi-group.pq")
+    val output = path("output.pq")
+    val rows = SimpleGroupFactory(schema)
+    ExampleParquetWriter.builder(input)
+      .withConf(conf)
+      .withType(schema)
+      .withRowGroupSize(1024L)
+      .build()
+      .use { writer ->
+        repeat(400) { i ->
+          writer.write(rows.newGroup().append("bucket", i.toLong()).append("other", i.toString()))
+        }
+      }
+    ParquetFileReader.open(HadoopInputFile.fromPath(input, conf)).use { file ->
+      assertThat(file.footer.blocks.size).isGreaterThan(1)
+    }
+
+    assertThat(scrubber.stage(input, output, "bucket", setOf("399"))).isTrue()
+    val rewritten = read(output, conf)
+    assertThat(rewritten).hasSize(400)
+    assertThat(rewritten.last().getFieldRepetitionCount("bucket")).isEqualTo(0)
+    assertThat(rewritten.first().getLong("bucket", 0)).isEqualTo(0)
+  }
+
+  @Test
   fun `rejects missing columns and invalid typed inputs before writing`() {
     val source = source(conf)
     val output = path("output.pq")
@@ -149,6 +175,69 @@ class ParquetReferenceBucketScrubberTest {
       .inOrder()
     assertThrows(Exception::class.java) { read(output, conf) }
     Unit
+  }
+
+  @Test
+  fun `an encrypted miss does not require access to unrelated column data`() = runBlocking {
+    AeadConfig.register()
+    val kms = FakeKmsClient()
+    val bucketKey = "fake-kms://test/bucket"
+    val payloadKey = "fake-kms://test/payload"
+    for (key in listOf(bucketKey, payloadKey)) {
+      kms.setAead(
+        key,
+        KeysetHandle.generateNew(KeyTemplates.get("AES128_GCM"))
+          .getPrimitive(RegistryConfiguration.get(), Aead::class.java),
+      )
+    }
+    val writeConf =
+      Configuration().apply {
+        set("parquet.encryption.footer.key", "ids")
+        set("parquet.encryption.column.keys", "ids:bucket;payload:other")
+        setBoolean("parquet.encryption.plaintext.footer", true)
+      }
+    ParquetKmsClient.register(
+      writeConf,
+      ParquetEncryptionConfig(
+        kmsProvider = { kms },
+        keyMapping = mapOf("ids" to bucketKey, "payload" to payloadKey),
+      ),
+    )
+    val scanConf = Configuration()
+    ParquetKmsClient.register(
+      scanConf,
+      ParquetEncryptionConfig(kmsProvider = { kms }, keyMapping = mapOf("ids" to bucketKey)),
+    )
+    val schema =
+      MessageTypeParser.parseMessageType(
+        "message input { required binary other (STRING); optional int64 bucket; }"
+      )
+    val input = path("split-keys.pq")
+    val rows = SimpleGroupFactory(schema)
+    ExampleParquetWriter.builder(input).withConf(writeConf).withType(schema).build().use {
+      it.write(rows.newGroup().append("other", "anonymous"))
+      it.write(rows.newGroup().append("other", "matched").append("bucket", 22L))
+    }
+    // A full read needs the payload key. The lookup should only need the bucket key.
+    assertThrows(Exception::class.java) { read(input, scanConf) }
+    val output = path("output.pq")
+    assertThat(
+        ParquetReferenceBucketScrubber(scanConf, writeConf)
+          .stage(input, output, "bucket", setOf("11"))
+      )
+      .isFalse()
+    assertThat(Files.exists(temp.root.toPath().resolve("output.pq"))).isFalse()
+
+    assertThat(
+        ParquetReferenceBucketScrubber(writeConf, writeConf)
+          .stage(input, output, "bucket", setOf("22"))
+      )
+      .isTrue()
+    val rewritten = read(output, writeConf)
+    assertThat(rewritten.map { it.getString("other", 0) })
+      .containsExactly("anonymous", "matched")
+      .inOrder()
+    assertThat(rewritten.all { it.getFieldRepetitionCount("bucket") == 0 }).isTrue()
   }
 
   @Test
