@@ -75,14 +75,14 @@ internal class VidLabelingRankRetentionIntegrationTest :
   fun `expired rank is reallocated without colliding with a returning fingerprint`() = runBlocking {
     setToday(EVENT_DATE)
     val first = processSingleEventUpload("expiry-d1", EVENT_DATE, "alice-event", "alice")
-    val aliceRank = rankFor(first, "alice-event", RankIndexBlob.BlobType.SNAPSHOT)
+    val aliceRank = rankFor(first, "alice", RankIndexBlob.BlobType.SNAPSHOT)
 
     setToday(EVENT_DATE.plusDays(1))
     val renewal =
       processSingleEventUpload("expiry-d2", EVENT_DATE.plusDays(1), "alice-event", "alice")
-    assertThat(rankFor(renewal, "alice-event", RankIndexBlob.BlobType.SNAPSHOT).rank)
+    assertThat(rankFor(renewal, "alice", RankIndexBlob.BlobType.SNAPSHOT).rank)
       .isEqualTo(aliceRank.rank)
-    assertThat(rankFor(renewal, "alice-event", RankIndexBlob.BlobType.SNAPSHOT).lastSeen)
+    assertThat(rankFor(renewal, "alice", RankIndexBlob.BlobType.SNAPSHOT).lastSeen)
       .isEqualTo(EVENT_DATE.plusDays(1))
 
     val reuseDate = EVENT_DATE.plusDays(3)
@@ -92,14 +92,14 @@ internal class VidLabelingRankRetentionIntegrationTest :
         RawEventFixture("reuser-event-$index", "reuser-$index", reuseDate)
       }
     val reused = processUpload("expiry-d33", candidates)
-    val candidateIdsByDigest = candidates.associate { digest(it.eventId) to it.eventId }
+    val candidateDigests = candidates.map { digest(it.personId) }.toSet()
     val reuser =
       rankEntries(reused, RankIndexBlob.BlobType.SNAPSHOT).single {
         it.poolOffset == aliceRank.poolOffset &&
           it.rank == aliceRank.rank &&
-          it.digest in candidateIdsByDigest
+          it.digest in candidateDigests
       }
-    val reuserPerson = candidates.single { digest(it.eventId) == reuser.digest }.personId
+    val reuserPerson = candidates.single { digest(it.personId) == reuser.digest }.personId
     val reuserVid = vidFor(reuseDate, reuserPerson)
 
     val returnDate = EVENT_DATE.plusDays(4)
@@ -107,6 +107,41 @@ internal class VidLabelingRankRetentionIntegrationTest :
     processSingleEventUpload("expiry-d34", returnDate, "alice-event", "alice")
 
     assertThat(vidFor(returnDate, "alice")).isNotEqualTo(reuserVid)
+  }
+
+  @Test
+  fun `repeated impressions of one person share one rank and VID`() = runBlocking {
+    setToday(EVENT_DATE)
+    val upload =
+      processUpload(
+        "repeat",
+        listOf(
+          RawEventFixture("repeat-event-1", "repeat-person", EVENT_DATE),
+          RawEventFixture("repeat-event-2", "repeat-person", EVENT_DATE),
+        ),
+      )
+
+    assertThat(rankEntries(upload, RankIndexBlob.BlobType.DAY_ONLY).map { it.digest })
+      .containsExactly(digest("repeat-person"))
+    val vids = readLabeledPeople(MEMOIZED_MODEL_LINE).map { it.vid }
+    assertThat(vids).hasSize(2)
+    assertThat(vids.toSet()).hasSize(1)
+    assertThat(Math.floorMod(vids.first(), 100L)).isLessThan(90L)
+  }
+
+  @Test
+  fun `returning person reuses the retained rank and VID with a new event id`() = runBlocking {
+    setToday(EVENT_DATE)
+    val first = processSingleEventUpload("return-d1", EVENT_DATE, "return-event-1", "returner")
+    val firstRank = rankFor(first, "returner", RankIndexBlob.BlobType.SNAPSHOT)
+
+    setToday(EVENT_DATE.plusDays(1))
+    val second =
+      processSingleEventUpload("return-d2", EVENT_DATE.plusDays(1), "return-event-2", "returner")
+
+    assertThat(rankFor(second, "returner", RankIndexBlob.BlobType.SNAPSHOT).rank)
+      .isEqualTo(firstRank.rank)
+    assertThat(vidFor(EVENT_DATE.plusDays(1), "returner")).isEqualTo(vidFor(EVENT_DATE, "returner"))
   }
 
   @Test
@@ -201,9 +236,9 @@ internal class VidLabelingRankRetentionIntegrationTest :
 
   private suspend fun rankFor(
     upload: RawImpressionUpload,
-    eventId: String,
+    personId: String,
     blobType: RankIndexBlob.BlobType,
-  ): RankEntryFixture = rankEntries(upload, blobType).single { it.digest == digest(eventId) }
+  ): RankEntryFixture = rankEntries(upload, blobType).single { it.digest == digest(personId) }
 
   private suspend fun vidFor(date: java.time.LocalDate, personId: String): Long =
     readLabeledPeople(MEMOIZED_MODEL_LINE)
