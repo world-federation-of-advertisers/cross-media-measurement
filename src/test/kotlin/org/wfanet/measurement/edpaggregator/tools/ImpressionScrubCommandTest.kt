@@ -20,6 +20,7 @@ import com.google.cloud.storage.BlobInfo
 import com.google.cloud.storage.Storage
 import com.google.cloud.storage.StorageException
 import com.google.common.truth.Truth.assertThat
+import com.google.common.truth.Truth.assertWithMessage
 import io.grpc.Status
 import io.grpc.StatusException
 import io.grpc.inprocess.InProcessChannelBuilder
@@ -123,11 +124,14 @@ class ImpressionScrubCommandTest {
       )
     val column = "--reference-bucket-column=reference_bucket"
     assertThrows(CommandLine.MissingParameterException::class.java) {
-      CommandLine(ImpressionScrubCommand()).parseArgs(
-        *options.filterNot { it.startsWith("--metadata-storage-public-api-target=") }.toTypedArray(),
-        column,
-        "--delete-archived-files",
-      )
+      CommandLine(ImpressionScrubCommand())
+        .parseArgs(
+          *options
+            .filterNot { it.startsWith("--metadata-storage-public-api-target=") }
+            .toTypedArray(),
+          column,
+          "--delete-archived-files",
+        )
     }
     val removedModelFlag = "--model-line=modelProviders/mp/modelSuites/ms/modelLines/ml"
 
@@ -201,6 +205,10 @@ class ImpressionScrubCommandTest {
           assertThat(saved).isNotNull()
           plannerRequests += request.workItem
           return request.workItem
+            .toBuilder()
+            .setName("workItems/${request.workItemId}")
+            .setState(WorkItem.State.QUEUED)
+            .build()
         }
       }
     val serverName = InProcessServerBuilder.generateName()
@@ -225,8 +233,9 @@ class ImpressionScrubCommandTest {
         "--request-id=" + requestId,
         "--delete-archived-files",
       )
-    fun submit(column: String): Pair<Int, String> {
+    fun submit(column: String): Triple<Int, String, String> {
       val output = StringWriter()
+      val errors = StringWriter()
       val exit =
         main(
           options + ("--reference-bucket-column=" + column),
@@ -234,19 +243,23 @@ class ImpressionScrubCommandTest {
             InProcessChannelBuilder.forName(serverName).build()
           },
           PrintWriter(output),
-          PrintWriter(StringWriter()),
+          PrintWriter(errors),
         )
-      return exit to output.toString().trim()
+      return Triple(exit, output.toString().trim(), errors.toString().trim())
     }
     try {
-      assertThat(submit("bucket")).isEqualTo(0 to (name + " PREPARING"))
-      assertThat(submit("bucket")).isEqualTo(0 to (name + " SUCCEEDED"))
-      val (exit, output) = submit("different_bucket")
+      val (firstExit, firstOutput, firstErrors) = submit("bucket")
+      assertWithMessage(firstErrors).that(firstExit).isEqualTo(0)
+      assertThat(firstOutput).isEqualTo("$name PREPARING")
+      val (retryExit, retryOutput, retryErrors) = submit("bucket")
+      assertWithMessage(retryErrors).that(retryExit).isEqualTo(0)
+      assertThat(retryOutput).isEqualTo("$name SUCCEEDED")
+      val (exit, output, errors) = submit("different_bucket")
       assertThat(exit).isNotEqualTo(0)
       assertThat(output).isEmpty()
-      assertThat(plannerRequests).containsExactly(
-        ImpressionDeletionTasks.toWorkItem(ImpressionDeletionTasks.plan(name))
-      )
+      assertThat(errors).contains("ALREADY_EXISTS")
+      assertThat(plannerRequests)
+        .containsExactly(ImpressionDeletionTasks.toWorkItem(ImpressionDeletionTasks.plan(name)))
       verify(storage, times(2)).readAllBytes(stagedId, Storage.BlobSourceOption.generationMatch())
     } finally {
       server.shutdownNow()
