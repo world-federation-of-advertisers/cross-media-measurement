@@ -110,9 +110,10 @@ Submit the **reference buckets** to delete from raw Parquet. The request applies
 specified top-level column and preserves impression rows, their event IDs, and labeled files.
 
 To also remove matching assignments from the DataProvider’s registered rank index maps across
-model lines and dates, add `--purge-rank-maps`. The worker finds the assignments using event IDs
-from matching rows in current and retained raw files. It completes rank cleanup before clearing
-the raw values, so include the flag on the first request. If older raw copies are soft-deleted,
+model lines and dates, add `--purge-rank-maps` after meeting the rank cleanup rollout
+prerequisite below. The worker uses each model line's configured account ID to find the
+assignments for matching rows in current and retained raw files. It completes rank cleanup before
+clearing the raw values, so include the flag on the first request. If older raw copies are soft-deleted,
 the worker cannot read them to find fingerprints and stops before changing any files.
 
 GCS Object Versioning can retain previous generations, including the files just replaced.
@@ -2073,6 +2074,21 @@ For tracing a specific report and the full failure-mode catalog (model-line mism
 missing impression blobs, KMS-type mismatch, MIG scaling, capacity exhaustion), see
 the [Report Debugging Guide](report-debugging-guide.md).
 
+### Upgrade from the prerelease labeled-file deletion worker
+
+Skip this procedure on installations that never ran the prerelease worker that
+rewrote labeled files. On installations that ran it, complete these steps before
+applying `relax-legacy-publication-sidecar-requirements.sql`:
+
+1. Pause deletion submissions. Let the old worker finish accepted requests and
+   reconcile any prepared labeled-file publications with the old worker.
+2. Stop all old deletion workers and disable their access to the old publication
+   API. Verify that no labeled-file publication remains prepared and uncommitted.
+   The migration checks the journal but cannot prevent an old writer from adding
+   an entry after that check.
+3. Apply the migration and deploy the new Metadata Storage service and deletion
+   worker before resuming deletion submissions. Keep the old workers stopped.
+
 ### VID labeling dispatch recovery
 
 Newly registered uploads normally start through fast-path dispatch. Registration
@@ -2125,19 +2141,29 @@ publications with that worker before applying the Metadata Storage schema.
 The migration stops if a labeled-file publication is still pending.
 
 The deletion worker is opt-in. Deploy the Metadata Storage schema, internal
-server, and public API server before enabling it. Give the worker the standard
-EDPA operator client certificate and key used by the other EDPA workers for
-Secure Computation and Metadata Storage. One operator certificate works for all
-EDPs configured for the worker. Its trusted configuration and Cloud Storage and
-KMS permissions govern which providers' files it can change.
+server, and public API server before enabling it. The operator CLI uses a dedicated
+deletion submitter certificate. It can create and track a deletion for a configured
+EDP. Store its private key in Secret Manager and grant access only to the approved
+operator identity. Use a certificate chain trusted by both the public Metadata
+Storage API and the Secure Computation Control Plane. Mount only its public
+certificate on the public Metadata Storage server.
 
-Enable the publication RPCs by passing
-`--impression-scrub-publication-client-cert-file=FILE` on both Metadata Storage
-servers. On the public server, use the existing EDPA operator client certificate.
-On the internal server, use the public server's client certificate. Both servers
-keep their standard TLS trust roots. The worker uses the public API over a
-private network; the public server relays publication calls to the internal
-journal.
+The worker keeps the standard EDPA client certificate used by other TEE apps.
+It can track and advance an accepted deletion and publish its replacements. Its
+trusted configuration and Cloud Storage and KMS permissions govern which EDPs
+it can process. EDP client certificates and the shared worker certificate cannot
+create deletions.
+
+For coordinated deletion, set `_impressionDeletionSubmitterCertFile` in the
+Metadata Storage deployment overlay to the operator certificate filename in the
+configuration ConfigMap. With direct server flags, set
+`--enable-impression-deletion-api` on both servers and
+`--impression-deletion-submitter-cert-file=FILE` on the public server. Set
+`--impression-scrub-publication-client-cert-file=FILE` to the EDPA worker's
+public certificate on the public server, and to the public server's relay
+certificate on the internal server. The worker uses the public API over the
+private network. The public server relays to the internal journal, which verifies
+that publication is tied to the same EDP's active deletion.
 
 Publish and allowlist the attested `edp-aggregator/impression_scrub` image for the EDPs it will serve.
 Provision `impression-scrub-queue`, `impression-scrub-subscription`, and the dead-letter route as
@@ -2223,7 +2249,7 @@ and then resume submissions. A deletable column must feed `user_id` or
 `user_id_fingerprint` for the EDP. This includes email, phone, logged-in and
 logged-out IDs, and all ten proprietary ID spaces. If a column also feeds a
 nonidentity labeler field or an entity key, it is protected. Event IDs and event ID fingerprints are protected,
-including configured event ID columns used by older rank maps. For a Parquet
+including explicitly configured event ID columns. For a Parquet
 column annotated as an unsigned integer, use unsigned decimal values in the CSV.
 
 Use exclusive provider prefixes. Raw file names end in `.parquet`. Configure `rank-prefix`
@@ -2232,16 +2258,20 @@ prefix. If the provider registers bucket-relative rank map paths, configure the 
 prefix on the internal Metadata Storage server using
 `--impression-scrub-rank-storage-prefix=example-edp=gs://example-impressions/ranks`.
 This is a server setting; a request cannot choose the bucket for a relative registration.
-List raw event ID columns in `event-id-columns` to protect them from deletion. For rank map
-cleanup, the worker uses the scalar Parquet column mapped to `event_id.id` in each model line's
-VID labeling configuration. A rank map is checked only against IDs from that column.
+List raw event ID columns in `event-id-columns` to protect impression identity.
 
-Keep the `event_id.id` column fixed for each provider and model line while any of its current
-or archived rank maps are retained. Keep mappings for retired model lines in the worker's
-VID labeling configuration, and retain the original registrations for archive cleanup. If the
-worker can't determine the mapping for a map, it fails the request rather than using IDs from
-another column. With `--purge-rank-maps` enabled, the worker requires access to current and older
-copies of raw Parquet and registered rank maps.
+The production rank cleanup rollout depends on
+[account ID rank keys (#5089)](https://github.com/world-federation-of-advertisers/cross-media-measurement/issues/5089).
+Deploy the matching pool assignment, labeling, and deletion code before producing any retained
+rank maps. Production assumes that all current and archived maps were produced using the model
+line's configured `profile_info.<UserInfo>.user_id`. The event ID implementation is for
+pre-release fixtures only; production does not support mixing the two key schemes.
+
+Keep that account ID mapping fixed for each provider and model line for as long as any of its
+rank maps are retained. Keep mappings for retired model lines and retain their original
+registrations for archive cleanup. The worker fails if it cannot resolve a map's model line to
+its configured key. Rank cleanup requires access to both current and older copies of the raw
+Parquet and registered rank maps.
 
 When a registered rank map changes, the worker writes it at a new object name. Metadata Storage
 then switches the registration in one transaction and retains the snapshot's original computation
