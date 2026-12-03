@@ -8,8 +8,8 @@ package(default_visibility = [
 ])
 
 kt_jvm_library(
-    name = "event_id_digest_bytes",
-    srcs = ["EventIdDigestBytes.kt"],
+    name = "user_id_digest_bytes",
+    srcs = ["UserIdDigestBytes.kt"],
     deps = [
         "@wfa_common_jvm//imports/java/com/google/protobuf",
     ],
@@ -27,8 +27,8 @@ kt_jvm_library(
     name = "base_rank_allocator",
     srcs = ["BaseRankAllocator.kt"],
     deps = [
-        ":event_id_digest_bytes",
         ":last_seen_day_bytes",
+        ":user_id_digest_bytes",
         "//src/main/kotlin/org/wfanet/measurement/edpaggregator/vidlabeler/utils:bytes12_int_map",
         "//src/main/proto/wfa/measurement/edpaggregator/v1alpha:rank_index_map_kt_jvm_proto",
         "@wfa_common_jvm//imports/java/com/google/protobuf",
@@ -41,8 +41,8 @@ kt_jvm_library(
     srcs = ["RankAllocator.kt"],
     deps = [
         ":base_rank_allocator",
-        ":event_id_digest_bytes",
         ":last_seen_day_bytes",
+        ":user_id_digest_bytes",
         "//src/main/kotlin/org/wfanet/measurement/edpaggregator/vidlabeler/utils:bytes12_int_map",
         "//src/main/proto/wfa/measurement/edpaggregator/v1alpha:rank_index_map_kt_jvm_proto",
         "@wfa_common_jvm//imports/java/com/google/protobuf",
@@ -55,8 +55,8 @@ kt_jvm_library(
     srcs = ["ConcurrentRankAllocator.kt"],
     deps = [
         ":base_rank_allocator",
-        ":event_id_digest_bytes",
         ":last_seen_day_bytes",
+        ":user_id_digest_bytes",
         "//src/main/kotlin/org/wfanet/measurement/edpaggregator/vidlabeler/utils:bytes12_int_map",
         "//src/main/proto/wfa/measurement/edpaggregator/v1alpha:rank_index_map_kt_jvm_proto",
         "@wfa_common_jvm//imports/java/com/google/protobuf",
@@ -98,9 +98,9 @@ kt_jvm_library(
     ],
     deps = [
         ":concurrent_rank_allocator",
-        ":event_id_digest_bytes",
         ":rank_allocator",
         ":subpool_retention",
+        ":user_id_digest_bytes",
         ":vid_rank_builder_metrics",
         "//src/main/kotlin/org/wfanet/measurement/common/api:resource_key",
         "//src/main/kotlin/org/wfanet/measurement/common/api/grpc:list_resources",
