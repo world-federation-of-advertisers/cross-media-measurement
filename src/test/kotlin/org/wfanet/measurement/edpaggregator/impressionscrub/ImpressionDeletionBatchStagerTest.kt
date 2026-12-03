@@ -151,10 +151,9 @@ class ImpressionDeletionBatchStagerTest {
       whenever(storage.reader(id, Storage.BlobSourceOption.generationMatch())).thenReturn(channel)
 
       val response =
-        HttpResponseException(
-          HttpResponseException.Builder(code, status, HttpHeaders())
-            .setContent("""{"error":{"code":$code,"status":"$status"}}""")
-        )
+        HttpResponseException.Builder(code, status, HttpHeaders())
+          .setContent("""{"error":{"code":$code,"status":"$status"}}""")
+          .build()
       val failure = GeneralSecurityException("Tink decrypt failure", response)
       val kms: KmsClient = mock()
       val aead: Aead = mock()
