@@ -357,6 +357,7 @@ class ImpressionScrubPublicationJournalTest {
             "DeleteTime",
             "CreateTime",
             "SnapshotTime",
+            "SnapshotOrderKey",
             "PoolOffset",
           )
         val old = checkNotNull(txn.readRow("RankIndexBlob", Key.of(PROVIDER, 1L, 1L), cols))
@@ -373,6 +374,7 @@ class ImpressionScrubPublicationJournalTest {
         assertThat(cleaned.isNull("DeleteTime")).isTrue()
         assertThat(cleaned.getLong("PoolOffset")).isEqualTo(old.getLong("PoolOffset"))
         assertThat(cleaned.getTimestamp("SnapshotTime")).isEqualTo(old.getTimestamp("CreateTime"))
+        assertThat(cleaned.getString("SnapshotOrderKey")).isEqualTo("rank-1")
         val untouched = checkNotNull(txn.readRow("RankIndexBlob", Key.of(PROVIDER, 1L, 2L), cols))
         assertThat(untouched.getBytes("BlobChecksum").toByteArray())
           .isEqualTo(oldChecksum.toByteArray())

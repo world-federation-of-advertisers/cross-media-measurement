@@ -358,6 +358,10 @@ class ImpressionScrubPublicationJournal(
       snapshotTime =
         if (rank.blobType != BlobType.BLOB_TYPE_SNAPSHOT) null
         else if (rank.hasSnapshotTime()) rank.snapshotTime else rank.createTime,
+      snapshotOrderKey =
+        if (rank.blobType == BlobType.BLOB_TYPE_SNAPSHOT) {
+          rank.snapshotOrderKey.ifEmpty { rank.rankIndexBlobResourceId }
+        } else null,
     )
   }
 
