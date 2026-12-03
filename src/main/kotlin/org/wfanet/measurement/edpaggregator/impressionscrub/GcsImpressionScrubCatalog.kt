@@ -25,7 +25,11 @@ import kotlinx.coroutines.flow.Flow
  * generations returned by the session must be verified against the authorized scope.
  */
 interface ImpressionScrubPublicationStore {
-  suspend fun withFencedScope(request: ImpressionScrubRequest, block: suspend (Scope) -> Unit)
+  suspend fun withFencedScope(
+    request: ImpressionScrubRequest,
+    attempt: ImpressionScrubAttempt,
+    block: suspend (Scope) -> Unit,
+  )
 
   data class Publication(val original: ScrubObjectVersion, val staged: ScrubObjectVersion)
 
@@ -68,9 +72,10 @@ class GcsImpressionScrubCatalog(
 ) : ImpressionScrubCatalog {
   override suspend fun withScope(
     request: ImpressionScrubRequest,
+    attempt: ImpressionScrubAttempt,
     block: suspend (ImpressionScrubCatalog.Session) -> Unit,
   ) {
-    metadata.withFencedScope(request) { scope ->
+    metadata.withFencedScope(request, attempt) { scope ->
       do {
         var reconciled = false
         scope.pendingPublications().collect { publication ->
