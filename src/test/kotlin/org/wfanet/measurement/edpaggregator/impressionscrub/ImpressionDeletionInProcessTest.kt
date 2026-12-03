@@ -27,7 +27,7 @@ import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.runBlocking
 import org.junit.Test
 import org.wfanet.measurement.edpaggregator.impressionscrub.ImpressionScrubFileFamily.Generation
-import org.wfanet.measurement.edpaggregator.rawimpressions.EventIdDigest
+import org.wfanet.measurement.edpaggregator.rawimpressions.UserIdDigest
 import org.wfanet.measurement.edpaggregator.v1alpha.EncryptedDek
 import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionDeletion
 import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionDeletion.State
@@ -386,21 +386,21 @@ class ImpressionDeletionInProcessTest {
       scope: ImpressionScrubScope.ReferenceBuckets,
       buckets: Set<String>,
       eventIdColumns: Set<String>,
-      emit: (String, EventIdDigest) -> Unit,
+      emit: (String, UserIdDigest) -> Unit,
     ) {
       check(fenced)
       assertThat(buckets).containsExactly("example")
       assertThat(eventIdColumns).containsExactly("event_id")
       rankLookups += original
       if (original.version.generation < 100) {
-        emit("event_id", EventIdDigest(original.version.generation, 0))
+        emit("event_id", UserIdDigest(original.version.generation, 0))
       }
     }
 
     override suspend fun stageRankMap(
       original: ScrubRankMap,
       scope: ImpressionScrubScope.ReferenceBuckets,
-      fingerprints: Set<EventIdDigest>,
+      fingerprints: Set<UserIdDigest>,
       attempt: ImpressionScrubAttempt,
     ): StagedRankMap? {
       check(fenced)
