@@ -192,29 +192,39 @@ class ReportingApiServerFlags {
       [
         "Maximum number of Metrics per Reporting BatchCreateMetrics or BatchGetMetrics request (1-1000)."
       ],
-    defaultValue = "100",
+    defaultValue = "25",
   )
-  var reportingMetricBatchSize: Int = 100
+  var reportingMetricBatchSize: Int = 25
     private set(value) {
       require(value in 1..1000) { "--reporting-metric-batch-size must be between 1 and 1000" }
       field = value
     }
 
-  // Encrypted requisition specs can make even a few Measurements exceed the gRPC message limit.
-  // Single-item batches reduce size failures; concurrency independently controls parallel requests.
+  // Create requests carry encrypted requisitions. A single Measurement avoids batch size errors;
+  // larger operator-selected batches retain adaptive size reduction and transport recovery.
   @set:CommandLine.Option(
-    names = ["--kingdom-measurement-batch-size"],
+    names = ["--kingdom-measurement-create-batch-size"],
     description =
-      [
-        "Maximum number of Measurements per Kingdom BatchCreateMeasurements or " +
-          "BatchGetMeasurements request (1-50). Larger batches are reduced after message-size " +
-          "errors or recoverable transport failures."
-      ],
+      ["Maximum number of Measurements per Kingdom BatchCreateMeasurements request (1-50)."],
     defaultValue = "1",
   )
-  var kingdomMeasurementBatchSize: Int = 1
+  var kingdomMeasurementCreateBatchSize: Int = 1
     private set(value) {
-      require(value in 1..50) { "--kingdom-measurement-batch-size must be between 1 and 50" }
+      require(value in 1..50) { "--kingdom-measurement-create-batch-size must be between 1 and 50" }
+      field = value
+    }
+
+  // Get requests contain names only. Responses can still be large, so polling starts with a
+  // larger batch and adaptively halves it when the response exceeds the receiver's limit.
+  @set:CommandLine.Option(
+    names = ["--kingdom-measurement-get-batch-size"],
+    description =
+      ["Maximum number of Measurements per Kingdom BatchGetMeasurements request (1-50)."],
+    defaultValue = "50",
+  )
+  var kingdomMeasurementGetBatchSize: Int = 50
+    private set(value) {
+      require(value in 1..50) { "--kingdom-measurement-get-batch-size must be between 1 and 50" }
       field = value
     }
 

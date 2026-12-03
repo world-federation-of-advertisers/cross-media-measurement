@@ -150,7 +150,9 @@ private fun run(
         // heavy scheduled Report benefits from the same concurrency as the interactive path.
         kingdomMeasurementBatchConcurrency =
           reportingApiServerFlags.kingdomMeasurementBatchConcurrency,
-        kingdomMeasurementBatchSize = reportingApiServerFlags.kingdomMeasurementBatchSize,
+        kingdomMeasurementCreateBatchSize =
+          reportingApiServerFlags.kingdomMeasurementCreateBatchSize,
+        kingdomMeasurementGetBatchSize = reportingApiServerFlags.kingdomMeasurementGetBatchSize,
         logMeasurementValues = v2AlphaFlags.logMeasurementValues,
       )
       .withTrustedPrincipalAuthentication()

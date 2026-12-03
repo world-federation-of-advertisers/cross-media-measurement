@@ -274,7 +274,9 @@ private object V2AlphaPublicApiServer {
         populationDataProvider = reportingApiServerFlags.populationDataProvider,
         kingdomMeasurementBatchConcurrency =
           reportingApiServerFlags.kingdomMeasurementBatchConcurrency,
-        kingdomMeasurementBatchSize = reportingApiServerFlags.kingdomMeasurementBatchSize,
+        kingdomMeasurementCreateBatchSize =
+          reportingApiServerFlags.kingdomMeasurementCreateBatchSize,
+        kingdomMeasurementGetBatchSize = reportingApiServerFlags.kingdomMeasurementGetBatchSize,
         logMeasurementValues = v2AlphaFlags.logMeasurementValues,
       )
 
