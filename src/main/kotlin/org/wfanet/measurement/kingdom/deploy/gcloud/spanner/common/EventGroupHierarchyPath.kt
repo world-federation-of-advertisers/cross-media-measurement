@@ -18,6 +18,10 @@ import org.wfanet.measurement.internal.kingdom.EventGroup
 import org.wfanet.measurement.internal.kingdom.EventGroupKt.entityKey
 
 object EventGroupHierarchyPath {
+  private val URL_SAFE_ID = Regex("[A-Za-z0-9._~-]+")
+
+  fun isUrlSafeId(id: String): Boolean = URL_SAFE_ID.matches(id)
+
   fun encode(path: List<EventGroup.EntityKey>): String =
     path.joinToString(separator = "") { "${it.entityType}/${it.entityId}/" }
 

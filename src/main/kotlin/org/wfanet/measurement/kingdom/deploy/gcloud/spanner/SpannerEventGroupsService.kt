@@ -26,9 +26,12 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.mapNotNull
+import kotlinx.coroutines.flow.take
 import org.wfanet.measurement.common.grpc.grpcRequire
 import org.wfanet.measurement.common.identity.ExternalId
 import org.wfanet.measurement.common.identity.IdGenerator
+import org.wfanet.measurement.common.identity.InternalId
 import org.wfanet.measurement.gcloud.spanner.AsyncDatabaseClient
 import org.wfanet.measurement.internal.kingdom.BatchCreateEventGroupsRequest
 import org.wfanet.measurement.internal.kingdom.BatchCreateEventGroupsResponse
@@ -37,13 +40,16 @@ import org.wfanet.measurement.internal.kingdom.BatchUpdateEventGroupsResponse
 import org.wfanet.measurement.internal.kingdom.CreateEventGroupRequest
 import org.wfanet.measurement.internal.kingdom.DeleteEventGroupRequest
 import org.wfanet.measurement.internal.kingdom.EventGroup
+import org.wfanet.measurement.internal.kingdom.EventGroupHierarchyDetails.Level
 import org.wfanet.measurement.internal.kingdom.EventGroupsGrpcKt.EventGroupsCoroutineImplBase
 import org.wfanet.measurement.internal.kingdom.GetEventGroupRequest
 import org.wfanet.measurement.internal.kingdom.StreamEventGroupsRequest
 import org.wfanet.measurement.internal.kingdom.UpdateEventGroupRequest
+import org.wfanet.measurement.internal.kingdom.copy
 import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.common.CertificateIsInvalidException
 import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.common.DataProviderNotFoundException
 import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.common.EventGroupHierarchyConflictException
+import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.common.EventGroupHierarchyPath
 import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.common.EventGroupInvalidArgsException
 import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.common.EventGroupNotFoundByMeasurementConsumerException
 import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.common.EventGroupNotFoundException
@@ -53,6 +59,8 @@ import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.common.KingdomIntern
 import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.common.MeasurementConsumerCertificateNotFoundException
 import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.common.MeasurementConsumerNotFoundException
 import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.common.RequiredFieldNotSetException
+import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.common.effectiveEventGroupPath
+import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.common.readActiveHierarchyLevels
 import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.queries.StreamEventGroups
 import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.readers.DataProviderReader
 import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.readers.EventGroupReader
@@ -259,31 +267,35 @@ class SpannerEventGroupsService(
     val externalEventGroupId = ExternalId(request.externalEventGroupId)
     val reader = EventGroupReader(request.view)
 
-    @Suppress("WHEN_ENUM_CAN_BE_NULL_IN_JAVA") // Protobuf enum fields cannot be null.
-    return when (request.externalParentIdCase) {
-      GetEventGroupRequest.ExternalParentIdCase.EXTERNAL_DATA_PROVIDER_ID -> {
-        val externalDataProviderId = ExternalId(request.externalDataProviderId)
-        reader.readByDataProvider(client.singleUse(), externalDataProviderId, externalEventGroupId)
-          ?: throw EventGroupNotFoundException(externalDataProviderId, externalEventGroupId)
-            .asStatusRuntimeException(Status.Code.NOT_FOUND)
-      }
-      GetEventGroupRequest.ExternalParentIdCase.EXTERNAL_MEASUREMENT_CONSUMER_ID -> {
-        val externalMeasurementConsumerId = ExternalId(request.externalMeasurementConsumerId)
-        reader.readByMeasurementConsumer(
-          client.singleUse(),
-          externalMeasurementConsumerId,
-          externalEventGroupId,
-        )
-          ?: throw EventGroupNotFoundByMeasurementConsumerException(
+    client.readOnlyTransaction().use { transaction ->
+      @Suppress("WHEN_ENUM_CAN_BE_NULL_IN_JAVA") // Protobuf enum accessors cannot return null.
+      val result =
+        when (request.externalParentIdCase) {
+          GetEventGroupRequest.ExternalParentIdCase.EXTERNAL_DATA_PROVIDER_ID -> {
+            val externalDataProviderId = ExternalId(request.externalDataProviderId)
+            reader.readByDataProvider(transaction, externalDataProviderId, externalEventGroupId)
+              ?: throw EventGroupNotFoundException(externalDataProviderId, externalEventGroupId)
+                .asStatusRuntimeException(Status.Code.NOT_FOUND)
+          }
+          GetEventGroupRequest.ExternalParentIdCase.EXTERNAL_MEASUREMENT_CONSUMER_ID -> {
+            val externalMeasurementConsumerId = ExternalId(request.externalMeasurementConsumerId)
+            reader.readByMeasurementConsumer(
+              transaction,
               externalMeasurementConsumerId,
               externalEventGroupId,
             )
-            .asStatusRuntimeException(Status.Code.NOT_FOUND)
-      }
-      GetEventGroupRequest.ExternalParentIdCase.EXTERNALPARENTID_NOT_SET ->
-        throw Status.INVALID_ARGUMENT.withDescription("external_parent_id not specified")
-          .asRuntimeException()
-    }.eventGroup
+              ?: throw EventGroupNotFoundByMeasurementConsumerException(
+                  externalMeasurementConsumerId,
+                  externalEventGroupId,
+                )
+                .asStatusRuntimeException(Status.Code.NOT_FOUND)
+          }
+          GetEventGroupRequest.ExternalParentIdCase.EXTERNALPARENTID_NOT_SET ->
+            throw Status.INVALID_ARGUMENT.withDescription("external_parent_id not specified")
+              .asRuntimeException()
+        }
+      return EventGroupPaths { readActiveHierarchyLevels(transaction, it) }.withPath(result)
+    }
   }
 
   override suspend fun deleteEventGroup(request: DeleteEventGroupRequest): EventGroup {
@@ -364,6 +376,26 @@ class SpannerEventGroupsService(
       }
     }
 
+    val filter = request.filter
+    if (filter.parentEventGroupInCount > 0 || filter.entityPathStartsWithCount > 0) {
+      grpcRequire(
+        filter.entityPathStartsWithList.all {
+          EventGroupHierarchyPath.isUrlSafeId(it.entityType) &&
+            EventGroupHierarchyPath.isUrlSafeId(it.entityId)
+        }
+      ) {
+        "filter.entity_path_starts_with must contain URL-safe entity types and IDs"
+      }
+      grpcRequire(
+        filter.parentEventGroupInList.all {
+          it.externalDataProviderId != 0L && it.externalEventGroupId != 0L
+        }
+      ) {
+        "filter.parent_event_group_in must specify the DataProvider and EventGroup IDs"
+      }
+      return streamHierarchyEventGroups(request)
+    }
+
     // The internal ID is the leading key of EventGroupsByExternalId.
     val afterDataProviderId = getAfterDataProviderId(request)
     val useDataProviderIndex =
@@ -392,18 +424,148 @@ class SpannerEventGroupsService(
           null
         }
 
-      emitAll(
-        StreamEventGroups(
-            requestFilter = request.filter,
-            orderBy = request.orderBy,
-            limit = request.limit,
-            view = request.view,
-            internalDataProviderId = internalDataProviderId,
-            internalMeasurementConsumerId = internalMeasurementConsumerId,
+      client.singleUseReadOnlyTransaction(timestampBound).use { snapshot ->
+        val paths = EventGroupPaths { dataProviderId ->
+          // Resolve legacy paths against the same snapshot as this single-use List query.
+          client.singleUse(TimestampBound.ofReadTimestamp(snapshot.readTimestamp)).use { context ->
+            readActiveHierarchyLevels(context, dataProviderId)
+          }
+        }
+        emitAll(
+          StreamEventGroups(
+              requestFilter = request.filter,
+              orderBy = request.orderBy,
+              limit = request.limit,
+              view = request.view,
+              internalDataProviderId = internalDataProviderId,
+              internalMeasurementConsumerId = internalMeasurementConsumerId,
+            )
+            .execute(snapshot)
+            .map { paths.withPath(it) }
+        )
+      }
+    }
+  }
+
+  private fun streamHierarchyEventGroups(request: StreamEventGroupsRequest): Flow<EventGroup> =
+    flow {
+      // Parent resolution, hierarchy configuration and candidates use one snapshot. Hierarchy
+      // requests use a strong read because the max-staleness bound is for single-use reads.
+      client.readOnlyTransaction().use { transaction ->
+        val filter = request.filter
+        val dataProviderId =
+          if (filter.externalDataProviderId == 0L) null
+          else
+            DataProviderReader.readDataProviderId(
+              transaction,
+              ExternalId(filter.externalDataProviderId),
+            ) ?: return@use
+        val measurementConsumerId =
+          if (filter.externalMeasurementConsumerId == 0L) null
+          else
+            MeasurementConsumerReader.readMeasurementConsumerId(
+              transaction,
+              ExternalId(filter.externalMeasurementConsumerId),
+            ) ?: return@use
+        val paths = EventGroupPaths { readActiveHierarchyLevels(transaction, it) }
+        val parents = resolveHierarchyParents(transaction, filter, paths)
+        if (filter.parentEventGroupInCount > 0 && parents.isEmpty()) return@use
+
+        val hierarchyFilter =
+          StreamEventGroups.HierarchyFilter(filter.entityPathStartsWithList, parents)
+        val matches =
+          StreamEventGroups(
+              requestFilter = filter,
+              orderBy = request.orderBy,
+              view = request.view,
+              internalDataProviderId = dataProviderId,
+              internalMeasurementConsumerId = measurementConsumerId,
+              hierarchyFilter = hierarchyFilter,
+            )
+            .execute(transaction)
+            .mapNotNull { row ->
+              val eventGroup = paths.withPath(row)
+              eventGroup.takeIf { hierarchyFilter.matches(row, it.entityPathList) }
+            }
+
+        emitAll(if (request.limit > 0) matches.take(request.limit) else matches)
+      }
+    }
+
+  private suspend fun resolveHierarchyParents(
+    transaction: AsyncDatabaseClient.ReadContext,
+    filter: StreamEventGroupsRequest.Filter,
+    paths: EventGroupPaths,
+  ): List<StreamEventGroups.ParentPath> = buildList {
+    for ((providerId, keys) in
+      filter.parentEventGroupInList.groupBy { it.externalDataProviderId }) {
+      if (filter.externalDataProviderId != 0L && providerId != filter.externalDataProviderId) {
+        continue
+      }
+      if (
+        filter.externalDataProviderIdInCount > 0 &&
+          providerId !in filter.externalDataProviderIdInList
+      ) {
+        continue
+      }
+      val parents =
+        EventGroupReader()
+          .batchReadByExternalIds(
+            transaction,
+            ExternalId(providerId),
+            keys.map { ExternalId(it.externalEventGroupId) }.distinct(),
           )
-          .execute(client.singleUse(timestampBound))
-          .map { it.eventGroup }
-      )
+      for (row in parents.values) {
+        val parent = row.eventGroup
+        if (parent.state != EventGroup.State.ACTIVE) continue
+
+        val consumerId = parent.externalMeasurementConsumerId
+        if (
+          filter.externalMeasurementConsumerId != 0L &&
+            consumerId != filter.externalMeasurementConsumerId
+        ) {
+          continue
+        }
+        if (
+          filter.externalMeasurementConsumerIdInCount > 0 &&
+            consumerId !in filter.externalMeasurementConsumerIdInList
+        ) {
+          continue
+        }
+
+        val path = paths.withPath(row).entityPathList
+        if (path.isEmpty()) continue
+
+        val levels = paths.levels(row.internalDataProviderId)[parent.entityKey.entityType]
+        val childType = levels?.getOrNull(path.size)?.entityType ?: continue
+        add(
+          StreamEventGroups.ParentPath(
+            row.internalDataProviderId,
+            row.internalMeasurementConsumerId,
+            path,
+            childType,
+          )
+        )
+      }
+    }
+  }
+
+  private class EventGroupPaths(
+    private val loadLevels: suspend (InternalId) -> Map<String, List<Level>>
+  ) {
+    private val levelsByProvider = mutableMapOf<InternalId, Map<String, List<Level>>>()
+
+    suspend fun levels(dataProviderId: InternalId): Map<String, List<Level>> =
+      levelsByProvider.getOrPut(dataProviderId) { loadLevels(dataProviderId) }
+
+    suspend fun withPath(row: EventGroupReader.Result): EventGroup {
+      val eventGroup = row.eventGroup
+      if (eventGroup.entityPathCount != 0 || eventGroup.entityKey.entityId.isEmpty()) {
+        return eventGroup
+      }
+      val effectivePath =
+        effectiveEventGroupPath(eventGroup, levels(row.internalDataProviderId)) ?: return eventGroup
+      return eventGroup.copy { entityPath += effectivePath }
     }
   }
 

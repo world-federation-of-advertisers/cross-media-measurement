@@ -23,23 +23,19 @@ import com.google.type.interval
 import com.google.type.startTimeOrNull
 import org.wfanet.measurement.common.identity.InternalId
 import org.wfanet.measurement.gcloud.common.toGcloudTimestamp
-import org.wfanet.measurement.gcloud.spanner.bind
 import org.wfanet.measurement.gcloud.spanner.bufferUpdateMutation
 import org.wfanet.measurement.gcloud.spanner.set
-import org.wfanet.measurement.gcloud.spanner.statement
 import org.wfanet.measurement.gcloud.spanner.to
-import org.wfanet.measurement.gcloud.spanner.toInt64
 import org.wfanet.measurement.internal.kingdom.CreateEventGroupRequest
 import org.wfanet.measurement.internal.kingdom.EventGroup
-import org.wfanet.measurement.internal.kingdom.EventGroupHierarchyDetails
 import org.wfanet.measurement.internal.kingdom.EventGroupHierarchyDetails.Level
-import org.wfanet.measurement.internal.kingdom.EventGroupHierarchyState
-import org.wfanet.measurement.internal.kingdom.EventGroupKt.entityKey
 import org.wfanet.measurement.internal.kingdom.MediaType
 import org.wfanet.measurement.internal.kingdom.copy
 import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.common.EventGroupHierarchyConflictException
 import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.common.EventGroupHierarchyPath
 import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.common.InvalidFieldValueException
+import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.common.effectiveEventGroupPath
+import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.common.readActiveHierarchyLevels
 import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.readers.EventGroupReader
 import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.readers.EventGroupReader.HierarchyKey
 
@@ -77,7 +73,7 @@ internal class EventGroupHierarchyWriter(
   suspend fun create(creations: List<Creation>): List<EventGroup> {
     val activeHierarchies =
       if (creations.any { it.request.eventGroup.hasEntityKey() }) {
-        readActiveHierarchyLevelsByType()
+        readActiveHierarchyLevels(transaction.transactionContext, dataProviderId)
       } else {
         emptyMap()
       }
@@ -100,7 +96,7 @@ internal class EventGroupHierarchyWriter(
           val stored = storedMembers[ancestor.key] ?: return@mapNotNull null
           if (
             stored.eventGroup.state == EventGroup.State.ACTIVE &&
-              effectivePath(stored.eventGroup, activeHierarchies) == ancestor.path
+              effectiveEventGroupPath(stored.eventGroup, activeHierarchies) == ancestor.path
           ) {
             ancestor to stored
           } else {
@@ -203,7 +199,7 @@ internal class EventGroupHierarchyWriter(
             parents.map { EventGroupHierarchyPath.encode(it.path) },
           )
       for (candidate in candidates) {
-        val path = effectivePath(candidate.eventGroup, hierarchies) ?: continue
+        val path = effectiveEventGroupPath(candidate.eventGroup, hierarchies) ?: continue
         val child = Member(measurementConsumerId, path)
         val parent = child.parent ?: continue
         if (parent in members) {
@@ -212,40 +208,6 @@ internal class EventGroupHierarchyWriter(
       }
     }
     return children
-  }
-
-  private suspend fun readActiveHierarchyLevelsByType(): Map<String, List<Level>> {
-    val query =
-      statement(
-        """
-        SELECT EventGroupHierarchyDetails
-        FROM EventGroupHierarchies
-        WHERE DataProviderId = @dataProviderId AND State = @state
-        """
-          .trimIndent()
-      ) {
-        bind("dataProviderId" to dataProviderId)
-        bind("state").toInt64(EventGroupHierarchyState.ACTIVE)
-      }
-    return buildMap {
-      transaction.transactionContext.executeQuery(query).collect { row ->
-        val levels =
-          row
-            .getProtoMessage(
-              "EventGroupHierarchyDetails",
-              EventGroupHierarchyDetails.getDefaultInstance(),
-            )
-            .levelsList
-        for (level in levels) {
-          check(URL_SAFE_ID.matches(level.entityType)) {
-            "A hierarchy entity type must be URL-safe."
-          }
-          check(put(level.entityType, levels) == null) {
-            "An entity type occurs more than once in the active hierarchy configuration."
-          }
-        }
-      }
-    }
   }
 
   private fun validateCreatePath(
@@ -270,7 +232,7 @@ internal class EventGroupHierarchyWriter(
     if (
       suppliedPath.map { it.entityType } != expectedLevels.map { it.entityType } ||
         suppliedPath.lastOrNull() != eventGroup.entityKey ||
-        suppliedPath.any { !URL_SAFE_ID.matches(it.entityId) }
+        suppliedPath.any { !EventGroupHierarchyPath.isUrlSafeId(it.entityId) }
     ) {
       throw InvalidFieldValueException(pathField) {
         "$it must follow the hierarchy from the root, end at the entity key, and contain URL-safe IDs."
@@ -293,30 +255,6 @@ internal class EventGroupHierarchyWriter(
       }
     }
     return Member(creation.measurementConsumerId, suppliedPath)
-  }
-
-  private fun effectivePath(
-    eventGroup: EventGroup,
-    hierarchies: Map<String, List<Level>>,
-  ): List<EventGroup.EntityKey>? {
-    if (eventGroup.entityPathCount > 0) return eventGroup.entityPathList
-    val levels = hierarchies[eventGroup.entityKey.entityType] ?: return null
-    val metadata = eventGroup.entityMetadata.fieldsMap
-    val levelIndex = levels.indexOfFirst { it.entityType == eventGroup.entityKey.entityType }
-    val path =
-      levels.take(levelIndex + 1).map { level ->
-        val value = metadata[level.idEntityMetadataKey]
-        if (
-          value?.kindCase != Value.KindCase.STRING_VALUE || !URL_SAFE_ID.matches(value.stringValue)
-        ) {
-          return null
-        }
-        entityKey {
-          entityType = level.entityType
-          entityId = value.stringValue
-        }
-      }
-    return path.takeIf { it.lastOrNull() == eventGroup.entityKey }
   }
 
   private fun updateAncestorRollup(stored: EventGroupReader.Result, rollup: Rollup) {
@@ -354,9 +292,5 @@ internal class EventGroupHierarchyWriter(
         endTime = maxOf(this@span.endTime, other.endTime, Timestamps.comparator())
       }
     }
-  }
-
-  companion object {
-    private val URL_SAFE_ID = Regex("[A-Za-z0-9._~-]+")
   }
 }

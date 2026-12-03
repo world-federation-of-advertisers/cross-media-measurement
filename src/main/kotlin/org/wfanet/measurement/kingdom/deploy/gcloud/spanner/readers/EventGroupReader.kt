@@ -58,6 +58,7 @@ private constructor(private val view: EventGroup.View, private val index: Index)
     val eventGroup: EventGroup,
     val internalEventGroupId: InternalId,
     val internalDataProviderId: InternalId,
+    val internalMeasurementConsumerId: InternalId,
     val createRequestId: String?,
     val isLeaf: Boolean,
   )
@@ -285,6 +286,7 @@ private constructor(private val view: EventGroup.View, private val index: Index)
       buildEventGroup(struct),
       InternalId(struct.getLong("EventGroupId")),
       InternalId(struct.getLong("DataProviderId")),
+      InternalId(struct.getLong("MeasurementConsumerId")),
       if (struct.isNull("CreateRequestId")) null else struct.getString("CreateRequestId"),
       struct.getBoolean("IsLeaf"),
     )

@@ -3153,6 +3153,197 @@ abstract class EventGroupsServiceTest<T : EventGroupsCoroutineImplBase> {
         .containsExactlyEntriesIn(existingPaths)
     }
 
+  @Test
+  fun `streamEventGroups filters stored and legacy hierarchy paths before paging`() =
+    runBlocking<Unit> {
+      val request = newHierarchicalCreateRequest(hierarchyActive = false)
+      val parentRequests = request.hierarchyParents()
+      val root = createLegacyEventGroup(parentRequests.first())
+      val parent = createLegacyEventGroup(parentRequests.last())
+
+      createLegacyEventGroup(
+        request
+          .withCreativePath("X2", "L2", "other")
+          .withAvailabilityStartTime(Instant.ofEpochSecond(10))
+      )
+      val legacyRequest =
+        request
+          .withCreativePath("X", "L1", "legacy")
+          .withAvailabilityStartTime(Instant.ofEpochSecond(20))
+      val legacy = createLegacyEventGroup(legacyRequest)
+      activateHierarchy(root.externalDataProviderId)
+
+      val stored =
+        eventGroupsService.createEventGroup(
+          request.withAvailabilityStartTime(Instant.ofEpochSecond(30))
+        )
+      val parentKey = eventGroupKey {
+        externalDataProviderId = parent.externalDataProviderId
+        externalEventGroupId = parent.externalEventGroupId
+      }
+      val prefix = parentRequests.first().eventGroup.entityPathList
+      val pathFilters =
+        listOf(
+          filter { parentEventGroupIn += parentKey },
+          filter { entityPathStartsWith += prefix },
+        )
+
+      for (pathFilter in pathFilters) {
+        val firstPageRequest = streamEventGroupsRequest {
+          filter =
+            pathFilter.copy {
+              externalDataProviderId = root.externalDataProviderId
+              entityTypeIn += "creative"
+            }
+          orderBy = orderBy {
+            field = StreamEventGroupsRequest.OrderBy.Field.DATA_AVAILABILITY_START_TIME
+          }
+          limit = 1
+        }
+        val first = eventGroupsService.streamEventGroups(firstPageRequest).single()
+        assertThat(first.externalEventGroupId).isEqualTo(legacy.externalEventGroupId)
+        assertThat(first.entityPathList)
+          .containsExactlyElementsIn(legacyRequest.eventGroup.entityPathList)
+          .inOrder()
+        assertThat(first.entityPathList)
+          .containsExactlyElementsIn(fetchEventGroup(legacy).entityPathList)
+          .inOrder()
+
+        val secondPageRequest =
+          firstPageRequest.copy {
+            filter =
+              filter.copy {
+                after =
+                  StreamEventGroupsRequestKt.FilterKt.after {
+                    dataAvailabilityStartTime = first.dataAvailabilityInterval.startTime
+                    eventGroupKey = eventGroupKey {
+                      externalDataProviderId = first.externalDataProviderId
+                      externalEventGroupId = first.externalEventGroupId
+                    }
+                  }
+              }
+          }
+        val second = eventGroupsService.streamEventGroups(secondPageRequest).single()
+        assertThat(second.externalEventGroupId).isEqualTo(stored.externalEventGroupId)
+      }
+    }
+
+  @Test
+  fun `streamEventGroups restricts a hierarchy parent to direct children in its scope`() =
+    runBlocking<Unit> {
+      val request = newHierarchicalCreateRequest(hierarchyActive = false)
+      val parentRequests = request.hierarchyParents()
+      val root = createLegacyEventGroup(parentRequests.first())
+      val directChild = createLegacyEventGroup(parentRequests.last())
+      val grandchild = createLegacyEventGroup(request)
+      val otherDataProvider = population.createDataProvider(dataProvidersService)
+      val otherConsumer =
+        population.createMeasurementConsumer(measurementConsumersService, accountsService)
+
+      createLegacyEventGroup(
+        parentRequests.last().copy {
+          eventGroup =
+            eventGroup.copy { externalDataProviderId = otherDataProvider.externalDataProviderId }
+        }
+      )
+      createLegacyEventGroup(
+        parentRequests.last().copy {
+          eventGroup =
+            eventGroup.copy {
+              externalMeasurementConsumerId = otherConsumer.externalMeasurementConsumerId
+            }
+        }
+      )
+      activateHierarchy(root.externalDataProviderId)
+      activateHierarchy(otherDataProvider.externalDataProviderId)
+
+      val children =
+        eventGroupsService
+          .streamEventGroups(
+            streamEventGroupsRequest {
+              filter = filter {
+                parentEventGroupIn += eventGroupKey {
+                  externalDataProviderId = root.externalDataProviderId
+                  externalEventGroupId = root.externalEventGroupId
+                }
+              }
+            }
+          )
+          .toList()
+      assertThat(children.map { it.externalEventGroupId })
+        .containsExactly(directChild.externalEventGroupId)
+
+      val subtree =
+        eventGroupsService
+          .streamEventGroups(
+            streamEventGroupsRequest {
+              filter = filter {
+                externalDataProviderId = root.externalDataProviderId
+                externalMeasurementConsumerIdIn += root.externalMeasurementConsumerId
+                entityPathStartsWith += parentRequests.first().eventGroup.entityPathList
+              }
+            }
+          )
+          .toList()
+      assertThat(subtree.map { it.externalEventGroupId })
+        .containsExactly(
+          root.externalEventGroupId,
+          directChild.externalEventGroupId,
+          grandchild.externalEventGroupId,
+        )
+    }
+
+  @Test
+  fun `get and list derive only valid legacy paths in an active hierarchy`() =
+    runBlocking<Unit> {
+      val request = newHierarchicalCreateRequest(hierarchyActive = false)
+      val valid = createLegacyEventGroup(request)
+      val invalid =
+        createLegacyEventGroup(
+          request.withCreativePath("X", "L1", "invalid").copy {
+            eventGroup =
+              eventGroup.copy {
+                entityMetadata = entityMetadata.copy { fields.remove("line_item_id") }
+              }
+          }
+        )
+
+      assertThat(fetchEventGroup(valid).entityPathList).isEmpty()
+      activateHierarchy(valid.externalDataProviderId)
+
+      val loaded =
+        eventGroupsService
+          .streamEventGroups(
+            streamEventGroupsRequest {
+              allowStaleReads = true
+              filter = filter { externalDataProviderId = valid.externalDataProviderId }
+            }
+          )
+          .toList()
+          .associateBy { it.externalEventGroupId }
+      val expectedPath = request.eventGroup.entityPathList
+      assertThat(fetchEventGroup(valid).entityPathList)
+        .containsExactlyElementsIn(expectedPath)
+        .inOrder()
+      assertThat(loaded.getValue(valid.externalEventGroupId).entityPathList)
+        .containsExactlyElementsIn(expectedPath)
+        .inOrder()
+      assertThat(fetchEventGroup(invalid).entityPathList).isEmpty()
+      assertThat(loaded.getValue(invalid.externalEventGroupId).entityPathList).isEmpty()
+    }
+
+  private suspend fun createLegacyEventGroup(request: CreateEventGroupRequest): EventGroup =
+    eventGroupsService.createEventGroup(
+      request.copy { eventGroup = eventGroup.copy { entityPath.clear() } }
+    )
+
+  private fun CreateEventGroupRequest.withAvailabilityStartTime(
+    start: Instant
+  ): CreateEventGroupRequest = copy {
+    eventGroup =
+      eventGroup.copy { dataAvailabilityInterval = interval { startTime = start.toProtoTime() } }
+  }
+
   private suspend fun fetchEventGroup(group: EventGroup): EventGroup {
     return eventGroupsService.getEventGroup(
       getEventGroupRequest {
