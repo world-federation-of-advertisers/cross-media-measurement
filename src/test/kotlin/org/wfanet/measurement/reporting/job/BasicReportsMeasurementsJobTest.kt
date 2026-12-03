@@ -80,7 +80,6 @@ import org.wfanet.measurement.internal.reporting.v2.listBasicReportsResponse
 import org.wfanet.measurement.internal.reporting.v2.listReportComputationsResponse
 import org.wfanet.measurement.internal.reporting.v2.reportComputation
 import org.wfanet.measurement.internal.reporting.v2.resultGroupQueryMapping
-import org.wfanet.measurement.internal.reporting.v2.setMeasurementsCreatedRequest
 import org.wfanet.measurement.internal.reporting.v2.setReportComputationMeasurementIdRequest
 import org.wfanet.measurement.reporting.service.api.v2alpha.BasicReportKey
 import org.wfanet.measurement.reporting.service.api.v2alpha.ReportKey
@@ -109,8 +108,6 @@ class BasicReportsMeasurementsJobTest {
         val request: SetReportComputationMeasurementIdRequest = invocation.getArgument(0)
         reportComputation { cmmsMeasurementId = request.cmmsMeasurementId }
       }
-    onBlocking { setMeasurementsCreated(any()) }
-      .thenReturn(BASIC_REPORT.copy { state = BasicReport.State.MEASUREMENTS_CREATED })
     onBlocking { failBasicReport(any()) }
       .thenReturn(BASIC_REPORT.copy { state = BasicReport.State.FAILED })
   }
@@ -191,13 +188,6 @@ class BasicReportsMeasurementsJobTest {
         },
       )
       .inOrder()
-    verifyProtoArgument(basicReportsMock, BasicReportsCoroutineImplBase::setMeasurementsCreated)
-      .isEqualTo(
-        setMeasurementsCreatedRequest {
-          cmmsMeasurementConsumerId = MEASUREMENT_CONSUMER_ID
-          externalBasicReportId = BASIC_REPORT_ID
-        }
-      )
   }
 
   @Test
@@ -251,7 +241,6 @@ class BasicReportsMeasurementsJobTest {
       verify(measurementsMock).cancelMeasurement(captor.capture())
       assertThat(captor.firstValue.name)
         .isEqualTo(MeasurementKey(MEASUREMENT_CONSUMER_ID, "measurement-1").toName())
-      verify(basicReportsMock, never()).setMeasurementsCreated(any())
     }
 
   @Test
@@ -273,7 +262,6 @@ class BasicReportsMeasurementsJobTest {
         MeasurementKey(MEASUREMENT_CONSUMER_ID, "measurement-0").toName(),
         MeasurementKey(MEASUREMENT_CONSUMER_ID, "measurement-1").toName(),
       )
-    verify(basicReportsMock, never()).setMeasurementsCreated(any())
     verifyProtoArgument(basicReportsMock, BasicReportsCoroutineImplBase::failBasicReport)
       .isEqualTo(
         failBasicReportRequest {
@@ -298,7 +286,6 @@ class BasicReportsMeasurementsJobTest {
           }
         )
       verify(basicReportsMock).failBasicReport(any())
-      verify(basicReportsMock, never()).setMeasurementsCreated(any())
     }
 
   @Test
@@ -409,7 +396,6 @@ class BasicReportsMeasurementsJobTest {
       job.execute()
 
       verify(basicReportsMock, never()).failBasicReport(any())
-      verify(basicReportsMock, never()).setMeasurementsCreated(any())
     }
 
   @Test
