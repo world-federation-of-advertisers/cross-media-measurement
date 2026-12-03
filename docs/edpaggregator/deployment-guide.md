@@ -100,8 +100,9 @@ requests. Do not grant public access or configure upload notifications on this
 prefix. Grant operators `storage.objects.create` and `storage.objects.get` on the
 private request prefix so the CLI can verify retries against the staged generation.
 Use the worker's configured `input-prefix` as the CLI's `--staging-prefix`.
-Use a lifecycle policy to expire request files after the allowed retry
-window; a retry needs the original object generation. Configure bucket
+Keep the exact request file generation available while a deletion is active.
+A retry cannot use a reuploaded generation. Remove the input only after the
+deletion reaches a terminal state and its workers are done. Configure bucket
 retention and soft delete for the impression object prefixes according to the
 market's erasure obligations. A version held by these policies may remain
 recoverable even after Cloud Storage accepts a delete.
@@ -2199,8 +2200,9 @@ verifies the remaining staged generations before reporting success. When a retry
 fence, it can recover the same publication journal; the previous attempt can no longer change
 the journal or release the fence. Each attempt has a separate staging path, so delayed cleanup
 cannot delete files staged by a newer attempt. Do not use a lifecycle rule
-to delete these temporary replacements while they may be needed for recovery. The request CSV
-uses the separate input prefix and its own retry retention policy.
+to delete these temporary replacements while they may be needed for recovery. Keep the exact
+request CSV generation under the separate input prefix until the deletion is terminal and its
+workers have stopped.
 
 Run `ImpressionScrub` with the standard EDPA TEE flags, the scrub subscription, the private
 `--metadata-storage-public-api-target`, and `--scrub-storage-config=FILE`. The configuration is
@@ -2390,8 +2392,15 @@ records:
    uses soft delete, removed records remain recoverable until the bucket's
    retention period expires; do not report them as physically purged before then.
 
-This maintenance only removes private job records. The worker checks replacement
-and archive cleanup before marking the deletion successful.
+After the same terminal-state and writer checks, retire the exact CSV generation
+from the configured request input prefix according to the market's policy. Keep
+access restricted until any retained generation expires. Do not set a fixed
+age-based expiration on active input files: if the original generation is lost,
+resubmitting the same deletion with a new generation cannot recover it.
+
+This maintenance only removes private job records and the request input. The
+worker checks replacement and archive cleanup before marking the deletion
+successful.
 
 #### Sizing a deletion for a 48-hour target
 
