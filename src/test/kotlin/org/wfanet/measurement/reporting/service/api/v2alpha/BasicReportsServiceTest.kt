@@ -3671,8 +3671,7 @@ class BasicReportsServiceTest {
   fun `createBasicReport throws INVALID_ARGUMENT when multimeasurement cannot compute it`(): Unit =
     runBlocking {
       val service = buildMultimeasurementService(multimeasurementBasicReportsEnabled = true)
-      // Component unique reach has no multimeasurement form yet.
-      val request = createModelLineBasicReportRequest("")
+      val request = withComponentIntersection(createModelLineBasicReportRequest(""))
 
       val exception =
         assertFailsWith<StatusRuntimeException> {
@@ -3745,9 +3744,10 @@ class BasicReportsServiceTest {
           createPrimitiveReportingSet(measurementConsumerKey, "reportingset1", "dp1", "eg1"),
           createPrimitiveReportingSet(measurementConsumerKey, "reportingset2", "dp2", "eg2"),
         )
-      // Component unique reach has no multimeasurement form yet.
       val request =
-        reportingSetComponentBasicReportRequest(measurementConsumerKey, "a1234", componentNames)
+        withComponentIntersection(
+          reportingSetComponentBasicReportRequest(measurementConsumerKey, "a1234", componentNames)
+        )
       val service = buildMultimeasurementService(multimeasurementBasicReportsEnabled = true)
 
       val exception =
@@ -3768,6 +3768,30 @@ class BasicReportsServiceTest {
           )
           .toList()
       assertThat(reportingSets.none { it.hasComposite() }).isTrue()
+    }
+
+  /**
+   * Returns [request] with component intersection metrics on its first `ResultGroupSpec`, which
+   * have no multimeasurement form yet.
+   */
+  private fun withComponentIntersection(
+    request: CreateBasicReportRequest
+  ): CreateBasicReportRequest =
+    request.copy {
+      basicReport =
+        basicReport.copy {
+          resultGroupSpecs[0] =
+            resultGroupSpecs[0].copy {
+              resultGroupMetricSpec =
+                resultGroupMetricSpec.copy {
+                  componentIntersection =
+                    ResultGroupMetricSpecKt.componentIntersectionMetricSetSpec {
+                      contributorCount += 2
+                      cumulative = ResultGroupMetricSpecKt.basicMetricSetSpec { reach = true }
+                    }
+                }
+            }
+        }
     }
 
   /** Returns a [CreateBasicReportRequest] with only metrics that multimeasurements compute. */
