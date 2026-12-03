@@ -2793,7 +2793,8 @@ class MetricsServiceTest {
     signingPrivateKeyDir: File = SECRETS_DIR,
     logMeasurementValues: Boolean,
     kingdomMeasurementBatchConcurrency: Int = 8,
-    kingdomMeasurementBatchSize: Int = 50,
+    kingdomMeasurementCreateBatchSize: Int = 50,
+    kingdomMeasurementGetBatchSize: Int = 50,
     kingdomMeasurementsStub: MeasurementsCoroutineStub =
       MeasurementsCoroutineStub(grpcTestServerRule.channel),
   ): MetricsService {
@@ -2820,7 +2821,8 @@ class MetricsServiceTest {
       MEASUREMENT_CONSUMER_MODEL_LINES,
       POPULATION_DATA_PROVIDER_NAME,
       kingdomMeasurementBatchConcurrency = kingdomMeasurementBatchConcurrency,
-      kingdomMeasurementBatchSize = kingdomMeasurementBatchSize,
+      kingdomMeasurementCreateBatchSize = kingdomMeasurementCreateBatchSize,
+      kingdomMeasurementGetBatchSize = kingdomMeasurementGetBatchSize,
       logMeasurementValues = logMeasurementValues,
     )
   }
@@ -6147,6 +6149,12 @@ class MetricsServiceTest {
     assertCreateBatchDispatch(batchCreate = false, batchSize = 7)
   }
 
+  @Test
+  fun `batchCreateMetrics respects configured create batch size independently of get`(): Unit =
+    runBlocking {
+      assertCreateBatchDispatch(batchCreate = true, batchSize = 7)
+    }
+
   @OptIn(ExperimentalCoroutinesApi::class)
   private suspend fun assertCreateBatchDispatch(batchCreate: Boolean, batchSize: Int) {
     val count = batchSize * 3 + 1
@@ -6173,7 +6181,8 @@ class MetricsServiceTest {
         variancesMock,
         logMeasurementValues = false,
         kingdomMeasurementBatchConcurrency = 3,
-        kingdomMeasurementBatchSize = batchSize,
+        kingdomMeasurementCreateBatchSize = batchSize,
+        kingdomMeasurementGetBatchSize = 50,
         kingdomMeasurementsStub = client,
       )
     val scheduler = TestCoroutineScheduler()
@@ -6236,6 +6245,11 @@ class MetricsServiceTest {
     assertGetBatchDispatch(batchGet = false, batchSize = 7)
   }
 
+  @Test
+  fun `batchGetMetrics uses larger get batches independently of create`(): Unit = runBlocking {
+    assertGetBatchDispatch(batchGet = true, batchSize = 50)
+  }
+
   @OptIn(ExperimentalCoroutinesApi::class)
   private suspend fun assertGetBatchDispatch(batchGet: Boolean, batchSize: Int) {
     val count = batchSize * 3 + 1
@@ -6266,7 +6280,8 @@ class MetricsServiceTest {
         variancesMock,
         logMeasurementValues = false,
         kingdomMeasurementBatchConcurrency = 3,
-        kingdomMeasurementBatchSize = batchSize,
+        kingdomMeasurementCreateBatchSize = 1,
+        kingdomMeasurementGetBatchSize = batchSize,
         kingdomMeasurementsStub = client,
       )
     val scheduler = TestCoroutineScheduler()
@@ -7619,7 +7634,8 @@ class MetricsServiceTest {
         emptyMap(),
         POPULATION_DATA_PROVIDER_NAME,
         kingdomMeasurementBatchConcurrency = 8,
-        kingdomMeasurementBatchSize = 50,
+        kingdomMeasurementCreateBatchSize = 50,
+        kingdomMeasurementGetBatchSize = 50,
         logMeasurementValues = false,
       )
 

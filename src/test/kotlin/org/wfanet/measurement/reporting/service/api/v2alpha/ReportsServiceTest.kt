@@ -2383,7 +2383,7 @@ class ReportsServiceTest {
 
   @Test
   fun `createReport uses configured metric batch size and parallel requests`() =
-    assertCreateReportMetricBatching(100)
+    assertCreateReportMetricBatching(25)
 
   private fun assertCreateReportMetricBatching(batchSize: Int): Unit = runBlocking {
     service = newReportsService(batchSize)
@@ -3753,7 +3753,7 @@ class ReportsServiceTest {
 
   @Test
   fun `getReport uses configured metric batch size and parallel requests`() =
-    assertGetReportMetricBatching(100)
+    assertGetReportMetricBatching(25)
 
   private fun assertGetReportMetricBatching(batchSize: Int): Unit = runBlocking {
     service = newReportsService(batchSize)
