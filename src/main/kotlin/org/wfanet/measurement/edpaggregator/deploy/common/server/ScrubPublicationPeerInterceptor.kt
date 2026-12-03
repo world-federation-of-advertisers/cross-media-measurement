@@ -24,8 +24,15 @@ import java.security.cert.X509Certificate
 import javax.net.ssl.SSLPeerUnverifiedException
 
 /** Limits publication RPCs to the configured operator or API relay identity. */
-class ScrubPublicationPeerInterceptor(private val clientCertificate: X509Certificate) :
-  ServerInterceptor {
+class ScrubPublicationPeerInterceptor(
+  private val allowedCertificates: (String) -> Set<X509Certificate>,
+  private val denialDescription: String,
+) : ServerInterceptor {
+  constructor(clientCertificate: X509Certificate) : this(
+    { setOf(clientCertificate) },
+    "Unauthorized publication client",
+  )
+
   override fun <ReqT : Any, RespT : Any> interceptCall(
     call: ServerCall<ReqT, RespT>,
     headers: Metadata,
@@ -34,12 +41,13 @@ class ScrubPublicationPeerInterceptor(private val clientCertificate: X509Certifi
     val peerCertificate =
       try {
         call.attributes.get(Grpc.TRANSPORT_ATTR_SSL_SESSION)?.peerCertificates?.firstOrNull()
+          as? X509Certificate
       } catch (_: SSLPeerUnverifiedException) {
         null
       }
-    if (peerCertificate != clientCertificate) {
+    if (peerCertificate == null || peerCertificate !in allowedCertificates(call.methodDescriptor.fullMethodName)) {
       call.close(
-        Status.PERMISSION_DENIED.withDescription("Unauthorized publication client"),
+        Status.PERMISSION_DENIED.withDescription(denialDescription),
         Metadata(),
       )
       return object : ServerCall.Listener<ReqT>() {}
