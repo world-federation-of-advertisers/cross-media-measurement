@@ -14,10 +14,12 @@
 
 package org.wfanet.measurement.edpaggregator.impressionscrub
 
-import com.google.api.client.googleapis.json.GoogleJsonResponseException
+import com.google.api.client.http.HttpResponseException
 import com.google.cloud.storage.BlobId
 import com.google.cloud.storage.Storage
 import com.google.crypto.tink.KmsClient
+import com.google.gson.JsonParseException
+import com.google.gson.JsonParser
 import java.io.ByteArrayOutputStream
 import java.nio.ByteBuffer
 import java.security.GeneralSecurityException
@@ -69,12 +71,8 @@ class StagedImpressionScrubIdFile(
           } catch (e: GeneralSecurityException) {
             // Tink wraps Cloud KMS HTTP failures in GeneralSecurityException. Only bad input can
             // release the EDP's active request; outages, quotas and key configuration must retry.
-            val kmsError = e.cause as? GoogleJsonResponseException
-            if (
-              e is AEADBadTagException ||
-                (kmsError?.statusCode == 400 &&
-                  kmsError.details?.get("status") == "INVALID_ARGUMENT")
-            ) {
+            val kmsError = e.cause as? HttpResponseException
+            if (e is AEADBadTagException || kmsError?.hasInvalidArgumentStatus() == true) {
               throw IllegalArgumentException("Could not decrypt the ID file using the EDP key")
             }
             throw e
@@ -83,6 +81,23 @@ class StagedImpressionScrubIdFile(
         else -> throw IllegalArgumentException("Unsupported ID file format")
       }
     }
+
+  private fun HttpResponseException.hasInvalidArgumentStatus(): Boolean {
+    if (statusCode != 400) return false
+    val body = content ?: return false
+    val parsed =
+      try {
+        JsonParser.parseString(body)
+      } catch (_: JsonParseException) {
+        return false
+      }
+    if (!parsed.isJsonObject) return false
+    val root = parsed.asJsonObject
+    // The HTTP client may expose either the full body or the extracted error object.
+    val nested = root.get("error")
+    val status = (if (nested?.isJsonObject == true) nested.asJsonObject else root).get("status")
+    return status?.isJsonPrimitive == true && status.asString == "INVALID_ARGUMENT"
+  }
 
   companion object {
     /** Direct Cloud KMS encryption allows up to 64 KiB of plaintext plus ciphertext framing. */
