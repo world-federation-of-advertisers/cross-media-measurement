@@ -148,10 +148,13 @@ class VidLabelingDemoCorrectionIntegrationTest {
         )
 
       // Attributed to the assigned VID's subpopulation, on both attributes jointly.
-      assertThat(results.getValue(nameFor(FEMALE_35_TO_54_FILTER)).getByteArray().sum())
+      assertThat(
+          results.getValue(nameFor(FEMALE_35_TO_54_FILTER)).getOrThrow().getByteArray().sum()
+        )
         .isEqualTo(1)
       // Not to the declared demographics.
-      assertThat(results.getValue(nameFor(MALE_FILTER)).getByteArray().sum()).isEqualTo(0)
+      assertThat(results.getValue(nameFor(MALE_FILTER)).getOrThrow().getByteArray().sum())
+        .isEqualTo(0)
     }
 
   @Test
@@ -164,7 +167,8 @@ class VidLabelingDemoCorrectionIntegrationTest {
       val results =
         run(eventSourceFor(blobDetails), listOf(requisitionFilteredOn(MALE_18_TO_34_FILTER)))
 
-      assertThat(results.getValue(nameFor(MALE_18_TO_34_FILTER)).getByteArray().sum()).isEqualTo(1)
+      assertThat(results.getValue(nameFor(MALE_18_TO_34_FILTER)).getOrThrow().getByteArray().sum())
+        .isEqualTo(1)
     }
 
   /**
@@ -273,6 +277,7 @@ class VidLabelingDemoCorrectionIntegrationTest {
           readConcurrency = 2,
         ),
       eventDescriptor = TestEvent.getDescriptor(),
+      eventTemplateVersion = null,
     )
 
   private fun requisitionFilteredOn(filter: String): Requisition {

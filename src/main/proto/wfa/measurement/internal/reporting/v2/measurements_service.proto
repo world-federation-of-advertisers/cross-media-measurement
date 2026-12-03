@@ -24,6 +24,8 @@ option java_multiple_files = true;
 
 // Internal service for persistence of Measurement entities.
 service Measurements {
+  // Sets the CMMS Measurement IDs for previously created Measurements.
+  // Reapplying an already stored ID preserves the Measurement's current state.
   rpc BatchSetCmmsMeasurementIds(BatchSetCmmsMeasurementIdsRequest)
       returns (google.protobuf.Empty);
 
