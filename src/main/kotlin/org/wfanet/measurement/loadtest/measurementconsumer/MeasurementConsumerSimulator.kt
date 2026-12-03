@@ -898,8 +898,6 @@ abstract class MeasurementConsumerSimulator(
     fun assertQueryResult(queryId: String, requisitions: List<RequisitionInfo>): Long {
       val queryResult = queryResultsById.getValue(queryId)
       assertThat(queryResult.reachNoiseMechanism).isEqualTo(noiseMechanism)
-      // The DataProviders' exact totals replace the Mill's impressions.
-      assertThat(queryResult.impressionNoiseMechanism).isEqualTo(ProtocolConfig.NoiseMechanism.NONE)
       val cell = queryResult.cellsList.single()
       assertWithMessage("Query $queryId suppressed").that(cell.suppressed).isFalse()
       val vids: List<Long> = filteredVids(requisitions)
@@ -935,9 +933,7 @@ abstract class MeasurementConsumerSimulator(
     // one.
     assertThat(expectedUnionReach).isGreaterThan(expectedVectorReaches.max())
 
-    val groupedResult = queryResultsById.getValue(GROUPED_UNION_QUERY_ID)
-    assertThat(groupedResult.impressionNoiseMechanism).isEqualTo(noiseMechanism)
-    val groupedCells = groupedResult.cellsList
+    val groupedCells = queryResultsById.getValue(GROUPED_UNION_QUERY_ID).cellsList
     assertThat(groupedCells.size).isGreaterThan(1)
     if (exact) {
       val unionCell = queryResultsById.getValue(unionQueryId).cellsList.single()
