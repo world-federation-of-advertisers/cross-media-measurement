@@ -19,6 +19,7 @@ import com.google.api.client.http.HttpResponseException
 import com.google.cloud.ReadChannel
 import com.google.cloud.storage.BlobId
 import com.google.cloud.storage.Storage
+import com.google.cloud.storage.StorageException
 import com.google.common.truth.Truth.assertThat
 import com.google.crypto.tink.Aead
 import com.google.crypto.tink.KmsClient
@@ -62,6 +63,56 @@ class ImpressionDeletionBatchStagerTest {
       assertThat(fixture.stager.stage(fixture.deletion, plan, 0, 1)).isTrue()
 
       assertThat(fixture.checked).containsExactly(3L to false)
+    }
+
+  @Test
+  fun `a transient input read retries but a missing exact generation rejects before planning`() =
+    runBlocking<Unit> {
+      val fixture = Fixture(DELETE_ARCHIVED_FILES)
+      val storage: Storage = mock()
+      val id = BlobId.of("input", "requests/sample/ids.csv", 1L)
+      whenever(storage.reader(id, Storage.BlobSourceOption.generationMatch()))
+        .thenThrow(StorageException(503, "Temporary failure"))
+        .thenThrow(StorageException(404, "Missing generation"))
+      fixture.readOverride =
+        StagedImpressionScrubIdFile(storage, "input", "requests", mock(), "unused")::read
+      var recordedState = ImpressionDeletion.State.PREPARING
+      val requests =
+        object : ImpressionDeletionCoordinator.Requests {
+          override suspend fun get(name: String): ImpressionDeletion =
+            fixture.deletion.toBuilder().setState(recordedState).build()
+
+          override suspend fun advance(
+            current: ImpressionDeletion,
+            state: ImpressionDeletion.State,
+          ): ImpressionDeletion {
+            assertThat(current.state).isEqualTo(recordedState)
+            recordedState = state
+            return current.toBuilder().setState(state).build()
+          }
+        }
+      val coordinator =
+        ImpressionDeletionCoordinator(requests, { error("Unexpected dispatch") }, fixture.stager)
+      val task = ImpressionDeletionTasks.plan(fixture.deletion.name)
+      val transient = assertFailsWith<StorageException> { coordinator.run(task, 1) }
+      assertThat(transient.code).isEqualTo(503)
+      assertThat(recordedState).isEqualTo(ImpressionDeletion.State.PREPARING)
+      val missing = assertFailsWith<InvalidInput> { coordinator.run(task, 2) }
+      assertThat(missing).hasMessageThat().isEqualTo("The staged ID file generation was not found")
+      assertThat(recordedState).isEqualTo(ImpressionDeletion.State.REJECTED)
+      assertThat(fixture.manifests.getPlan()).isNull()
+      assertThat(fixture.checked).isEmpty()
+    }
+
+  @Test
+  fun `an archive-only deletion batch does not reread the ID list`() =
+    runBlocking<Unit> {
+      val fixture = Fixture(DELETE_ARCHIVED_FILES, hasLive = false)
+      val plan = fixture.stager.plan(fixture.deletion, 1)
+      fixture.readOverride = { error("There are no readable generations in this batch") }
+
+      assertThat(fixture.stager.stage(fixture.deletion, plan, 0, 1)).isTrue()
+      assertThat(fixture.checked).isEmpty()
     }
 
   @Test
@@ -117,14 +168,14 @@ class ImpressionDeletionBatchStagerTest {
       assertThat(fixture.checked).isEmpty()
     }
 
-  private class Fixture(action: ArchivedFilesAction) {
+  private class Fixture(action: ArchivedFilesAction, hasLive: Boolean = true) {
     val deletion =
       ImpressionDeletion.newBuilder()
         .setName("dataProviders/sample/impressionDeletions/sample")
         .setReferenceBucketColumn("bucket")
         .setInputFile(
           ImpressionDeletion.InputFile.newBuilder()
-            .setUri("gs://input/sample")
+            .setUri("gs://input/requests/sample/ids.csv")
             .setGeneration(1L)
             .setFormat(InputFormat.PLAINTEXT)
         )
@@ -132,6 +183,7 @@ class ImpressionDeletionBatchStagerTest {
         .build()
 
     var input = "reference_bucket\nvalue\n"
+    var readOverride: (suspend (ImpressionScrubRequest) -> ByteArray)? = null
     private var inputReader: suspend (ImpressionScrubRequest) -> ByteArray = {
       input.encodeToByteArray()
     }
@@ -183,7 +235,7 @@ class ImpressionDeletionBatchStagerTest {
         files =
           object : ImpressionScrubFiles {
             override suspend fun readIdFile(request: ImpressionScrubRequest): ByteArray =
-              inputReader(request)
+              readOverride?.invoke(request) ?: inputReader(request)
 
             override suspend fun stageParquet(
               original: ScrubObjectVersion,
@@ -217,7 +269,7 @@ class ImpressionDeletionBatchStagerTest {
                 ImpressionScrubFileFamily(
                   "gs://data/raw/d1.parquet",
                   LocalDate.of(2026, 12, 2),
-                  Generation(3, 10),
+                  if (hasLive) Generation(3, 10) else null,
                   listOf(Generation(2, 9), Generation(1, 8, isSoftDeleted = true)),
                 )
               ),
