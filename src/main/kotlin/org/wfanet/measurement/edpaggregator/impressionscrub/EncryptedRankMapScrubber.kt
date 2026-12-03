@@ -40,6 +40,7 @@ class EncryptedRankMapScrubber(private val kmsClient: KmsClient) {
     encryptedDek: EncryptedDek,
     fingerprints: Set<EventIdDigest>,
     outputKey: String = inputKey,
+    stagingUploads: ImpressionScrubAttempt.StagingUploads? = null,
   ): ByteString? {
     if (fingerprints.isEmpty()) return null
     val source = RankIndexStore(inputStorage, kmsClient)
@@ -50,7 +51,7 @@ class EncryptedRankMapScrubber(private val kmsClient: KmsClient) {
 
     val output =
       EncryptedStorage.buildEncryptedMesosStorageClient(
-        StagingWriter(stagingStorage, stagingKey, outputKey),
+        StagingWriter(stagingStorage, stagingKey, outputKey, stagingUploads),
         kmsClient,
         encryptedDek.kekUri,
         encryptedDek,
@@ -123,10 +124,14 @@ class EncryptedRankMapScrubber(private val kmsClient: KmsClient) {
     private val backing: ConditionalOperationStorageClient,
     private val stagingKey: String,
     private val finalKey: String,
+    private val stagingUploads: ImpressionScrubAttempt.StagingUploads?,
   ) : ConditionalOperationStorageClient {
     override suspend fun writeBlob(blobKey: String, content: Flow<ByteString>): StorageClient.Blob {
       check(blobKey == finalKey)
-      return backing.writeBlobIfNotFound(stagingKey, content)
+      val acknowledge = stagingUploads?.begin()
+      val blob = backing.writeBlobIfNotFound(stagingKey, content)
+      acknowledge?.invoke()
+      return blob
     }
 
     override suspend fun getBlob(blobKey: String) = unsupported()

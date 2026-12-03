@@ -20,6 +20,8 @@ import java.nio.ByteBuffer
 import java.security.MessageDigest
 import java.time.Instant
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 import org.wfanet.measurement.api.v2alpha.DataProviderKey
 import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionScrubParams
 import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionScrubRequestParams
@@ -146,8 +148,26 @@ class ImpressionScrubAttempt(
   request: ImpressionScrubRequest,
   val number: Int,
   val batch: Batch? = null,
+  val stagingUploads: StagingUploads? = null,
 ) {
   val operationId = request.operationId()
+
+  /** Tracks writes until storage acknowledges them, independently of coroutine cancellation. */
+  class StagingUploads {
+    private val pending = AtomicInteger()
+
+    val isSettled: Boolean
+      get() = pending.get() == 0
+
+    fun begin(): () -> Unit {
+      pending.incrementAndGet()
+      val acknowledged = AtomicBoolean()
+      return {
+        check(acknowledged.compareAndSet(false, true)) { "Staging upload already acknowledged" }
+        pending.decrementAndGet()
+      }
+    }
+  }
 
   data class Batch(val planId: String, val index: Int) {
     init {
@@ -167,7 +187,9 @@ class ImpressionScrubAttempt(
 
 /** Stable across all WorkItem attempts; also namespaces the temporary files. */
 fun ImpressionScrubRequest.operationId(): String {
-  publicationOperationId?.let { return it }
+  publicationOperationId?.let {
+    return it
+  }
   val material = listOf(scope, idFile, inputFormat).joinToString("\u0000").encodeToByteArray()
   val digest = MessageDigest.getInstance("SHA-256").digest(material)
   // Format the deterministic identifier as a UUID4 for the common fence API.
