@@ -14,11 +14,16 @@
 
 package org.wfanet.measurement.edpaggregator.service.v1alpha
 
+import com.google.rpc.errorInfo
 import io.grpc.Status
 import io.grpc.StatusException
 import kotlin.coroutines.CoroutineContext
 import kotlin.coroutines.EmptyCoroutineContext
 import org.wfanet.measurement.api.v2alpha.DataProviderKey
+import org.wfanet.measurement.common.grpc.asRuntimeException
+import org.wfanet.measurement.edpaggregator.service.Errors
+import org.wfanet.measurement.edpaggregator.service.InvalidFieldValueException
+import org.wfanet.measurement.edpaggregator.service.RequiredFieldNotSetException
 import org.wfanet.measurement.edpaggregator.v1alpha.AdvanceImpressionDeletionRequest
 import org.wfanet.measurement.edpaggregator.v1alpha.CreateImpressionDeletionRequest
 import org.wfanet.measurement.edpaggregator.v1alpha.GetImpressionDeletionRequest
@@ -42,17 +47,30 @@ class ImpressionDeletionService(
   override suspend fun createImpressionDeletion(
     request: CreateImpressionDeletionRequest
   ): ImpressionDeletion {
-    val provider = DataProviderKey.fromName(request.parent) ?: throw invalidName()
+    required(request.parent, "parent")
+    val provider = DataProviderKey.fromName(request.parent) ?: invalidField("parent")
     val id = request.impressionDeletionId
-    if (!DELETION_ID.matches(id) || !request.hasImpressionDeletion()) throw invalidName()
+    required(id, "impression_deletion_id")
+    if (!DELETION_ID.matches(id)) invalidField("impression_deletion_id")
+    if (!request.hasImpressionDeletion()) missingField("impression_deletion")
     val deletion = request.impressionDeletion
+    required(deletion.referenceBucketColumn, "impression_deletion.reference_bucket_column")
+    if (deletion.referenceBucketColumn.length > 1024) {
+      invalidField("impression_deletion.reference_bucket_column")
+    }
+    if (!deletion.hasInputFile()) missingField("impression_deletion.input_file")
     val file = deletion.inputFile
+    required(file.uri, "impression_deletion.input_file.uri")
+    if (file.uri.length > 2048 || !GCS_OBJECT.matches(file.uri)) {
+      invalidField("impression_deletion.input_file.uri")
+    }
+    if (file.generation <= 0) invalidField("impression_deletion.input_file.generation")
     val inputFormat =
       when (file.format) {
         ImpressionScrubParams.InputFormat.PLAINTEXT ->
           ImpressionDeletionDetails.InputFormat.PLAINTEXT
         ImpressionScrubParams.InputFormat.EDP_KMS -> ImpressionDeletionDetails.InputFormat.EDP_KMS
-        else -> throw invalidOptions()
+        else -> invalidField("impression_deletion.input_file.format")
       }
     val archiveAction =
       when (deletion.archivedFilesAction) {
@@ -60,7 +78,7 @@ class ImpressionDeletionService(
           ImpressionDeletionDetails.ArchivedFilesAction.PURGE_ARCHIVED_FILES
         ImpressionScrubRequestParams.ArchivedFilesAction.DELETE_ARCHIVED_FILES ->
           ImpressionDeletionDetails.ArchivedFilesAction.DELETE_ARCHIVED_FILES
-        else -> throw invalidOptions()
+        else -> invalidField("impression_deletion.archived_files_action")
       }
     val details =
       ImpressionDeletionDetails.newBuilder()
@@ -95,18 +113,20 @@ class ImpressionDeletionService(
   override suspend fun advanceImpressionDeletion(
     request: AdvanceImpressionDeletionRequest
   ): ImpressionDeletion {
+    val key = parseName(request.name)
+    required(request.etag, "etag")
     val state =
       when (request.targetState) {
         ImpressionDeletion.State.APPLYING -> InternalDeletion.State.APPLYING
         ImpressionDeletion.State.SUCCEEDED -> InternalDeletion.State.SUCCEEDED
         ImpressionDeletion.State.REJECTED -> InternalDeletion.State.REJECTED
-        else -> throw invalidOptions()
+        else -> invalidField("target_state")
       }
     return translate(Operation.ADVANCE) {
       internal
         .advanceImpressionDeletion(
           InternalAdvanceRequest.newBuilder()
-            .setKey(parseName(request.name))
+            .setKey(key)
             .setTargetState(state)
             .setEtag(request.etag)
             .build()
@@ -148,15 +168,32 @@ class ImpressionDeletionService(
           Status.Code.CANCELLED -> Status.CANCELLED
           else -> Status.INTERNAL.withDescription("Could not access the impression deletion")
         }
-      throw status.asRuntimeException()
+      val reason =
+        when (e.status.code) {
+          Status.Code.NOT_FOUND -> Errors.Reason.IMPRESSION_DELETION_NOT_FOUND
+          Status.Code.ALREADY_EXISTS -> Errors.Reason.IMPRESSION_DELETION_ALREADY_EXISTS
+          Status.Code.ABORTED -> Errors.Reason.ETAG_MISMATCH
+          Status.Code.FAILED_PRECONDITION ->
+            if (operation == Operation.CREATE) Errors.Reason.IMPRESSION_DELETION_IN_PROGRESS
+            else Errors.Reason.IMPRESSION_DELETION_STATE_INVALID
+          else -> null
+        }
+      if (reason == null) throw status.asRuntimeException()
+      throw status.asRuntimeException(
+        errorInfo {
+          domain = Errors.DOMAIN
+          this.reason = reason.name
+        }
+      )
     }
 
   private fun parseName(name: String): ImpressionDeletionKey {
+    required(name, "name")
     val parts = name.split('/')
     if (parts.size != 4 || parts[2] != "impressionDeletions" || !DELETION_ID.matches(parts[3])) {
-      throw invalidName()
+      invalidField("name")
     }
-    val provider = DataProviderKey.fromName(parts.take(2).joinToString("/")) ?: throw invalidName()
+    val provider = DataProviderKey.fromName(parts.take(2).joinToString("/")) ?: invalidField("name")
     return key(provider, parts[3])
   }
 
@@ -215,13 +252,17 @@ class ImpressionDeletionService(
 
   private companion object {
     val DELETION_ID = Regex("[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?")
+    val GCS_OBJECT = Regex("gs://[^/]+/.+")
 
-    fun invalidName() =
-      Status.INVALID_ARGUMENT.withDescription("Invalid impression deletion resource name")
-        .asRuntimeException()
+    fun required(value: String, field: String) {
+      if (value.isBlank()) missingField(field)
+    }
 
-    fun invalidOptions() =
-      Status.INVALID_ARGUMENT.withDescription("Invalid impression deletion options")
-        .asRuntimeException()
+    fun missingField(field: String): Nothing =
+      throw RequiredFieldNotSetException(field)
+        .asStatusRuntimeException(Status.Code.INVALID_ARGUMENT)
+
+    fun invalidField(field: String): Nothing =
+      throw InvalidFieldValueException(field).asStatusRuntimeException(Status.Code.INVALID_ARGUMENT)
   }
 }
