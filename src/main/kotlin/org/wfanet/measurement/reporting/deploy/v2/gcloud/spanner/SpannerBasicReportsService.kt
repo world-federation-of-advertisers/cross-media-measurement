@@ -361,6 +361,8 @@ class SpannerBasicReportsService(
             )
 
           if (existingBasicReportResult != null) {
+            // TODO(world-federation-of-advertisers/cross-media-measurement#5115): Also reject a
+            //  replay whose BasicReport differs, and return the original create response.
             // A replay must carry the ReportComputations the original request created.
             val storedComputations: List<ReportComputation> =
               txn.readReportComputations(existingBasicReportResult).toList().map {
