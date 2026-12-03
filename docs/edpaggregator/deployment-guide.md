@@ -100,13 +100,6 @@ requests. Do not grant public access or configure upload notifications on this
 prefix. Grant operators `storage.objects.create` and `storage.objects.get` on the
 private request prefix so the CLI can verify retries against the staged generation.
 Use the worker's configured `input-prefix` as the CLI's `--staging-prefix`.
-The CLI also reserves the request using a small control object in a sibling
-prefix and checks the previous request with the public `GetWorkItem` method.
-For input `gs://BUCKET/requests`, grant `storage.objects.create`,
-`storage.objects.get`, and `storage.objects.update` on
-`gs://BUCKET/requests-deletion-control/EDP_ID`. The worker needs read access
-there. Keep this prefix outside input lifecycle rules because its reservation
-must survive failed requests and lost submissions.
 Use a lifecycle policy to expire request files after the allowed retry
 window; a retry needs the original object generation. Configure bucket
 retention and soft delete for the impression object prefixes according to the
@@ -2205,15 +2198,14 @@ Set `max-files-in-parallel` to cap how many current raw Parquet files a worker
 can scan, rewrite, and verify at once. The default is 10. Use 1 to process
 files serially. The worker publishes one verified replacement at a time.
 
-For batched deletion, apply the Impression Deletion Metadata Storage migration
-and enable the service on both Metadata Storage servers. Provision
+Apply the Impression Deletion Metadata Storage migration and enable the service
+on both Metadata Storage servers. Provision
 `impression-deletion-queue` and its worker subscription. Drain the prior deletion
 queue and reconcile any outstanding publications before switching a provider to
 the new mode. Deploy the worker and use the same trusted storage config with
 these additional settings:
 
 ```properties
-batched-deletion-enabled=true
 max-files-per-batch=500
 max-bytes-per-batch=68719476736
 max-concurrent-batches=10
@@ -2230,7 +2222,7 @@ verified replacements, and verifies cleanup. Archive preservation and
 optional rank cleanup may add work during the fenced phase. Measure that
 phase on a representative synthetic archive before choosing production limits.
 
-In this mode the CLI also takes `--metadata-storage-public-api-target` and
+The CLI requires `--metadata-storage-public-api-target` and accepts
 optionally `--metadata-storage-public-api-cert-host`. It prints the overall
 deletion resource and state. Reuse the same `--request-id` and input file to
 retry a submission. Metadata Storage accepts the next deletion for the provider
