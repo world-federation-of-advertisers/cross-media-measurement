@@ -16,6 +16,7 @@ package org.wfanet.measurement.edpaggregator.impressionscrub
 
 import com.google.protobuf.Any
 import com.google.protobuf.ByteString
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.buffer
@@ -259,18 +260,40 @@ class ImpressionScrubApp(
   private suspend fun ImpressionScrubCatalog.Session.scrubFiles(
     stage: suspend (ScrubObjectVersion) -> ScrubObjectVersion?
   ) {
+    suspend fun prepare(original: ScrubObjectVersion): ScrubObjectVersion? {
+      val replacement = stage(original) ?: return null
+      check(original != replacement) { "A scrub replacement must be a new generation" }
+      return replacement
+    }
+
+    if (maxFilesInParallel == 1) {
+      activeFiles().collect { original ->
+        prepare(original)?.let { replacement -> publish(original, replacement) }
+      }
+      return
+    }
+
     activeFiles()
       .flatMapMerge(concurrency = maxFilesInParallel) { original ->
         flow {
-          val replacement = stage(original) ?: return@flow
-          check(original != replacement) { "A scrub replacement must be a new generation" }
-          emit(original to replacement)
+          val prepared = try {
+            Result.success(prepare(original))
+          } catch (e: CancellationException) {
+            throw e
+          } catch (e: Exception) {
+            // Report an ordinary stage failure to the journal writer without cancelling a
+            // publication already between prepare and commit.
+            Result.failure(e)
+          }
+          emit(original to prepared)
         }
       }
       // A worker can stage one replacement while the sole journal writer publishes another.
       // Backpressure keeps completed stages from accumulating when publication is slower.
       .buffer(0)
-      .collect { (original, replacement) -> publish(original, replacement) }
+      .collect { (original, prepared) ->
+        prepared.getOrThrow()?.let { replacement -> publish(original, replacement) }
+      }
   }
 }
 

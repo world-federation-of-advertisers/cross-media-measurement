@@ -20,6 +20,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flatMapMerge
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.toList
+import org.wfanet.measurement.edpaggregator.deletionPublicationOperationId
 import org.wfanet.measurement.edpaggregator.impressionscrub.ImpressionDeletionCoordinator.InvalidInput
 import org.wfanet.measurement.edpaggregator.impressionscrub.ImpressionDeletionCoordinator.Plan
 import org.wfanet.measurement.edpaggregator.impressionscrub.ImpressionDeletionManifests.SealedPlan
@@ -180,5 +181,10 @@ class ImpressionDeletionBatchStager(
         ),
       idFile = ScrubObjectVersion(inputFile.uri, inputFile.generation),
       inputFormat = inputFile.format,
+      publicationOperationId =
+        deletionPublicationOperationId(
+          name.substringBefore("/impressionDeletions/").substringAfterLast('/'),
+          name.substringAfterLast('/'),
+        ),
     )
 }
