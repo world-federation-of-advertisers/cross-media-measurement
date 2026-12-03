@@ -96,8 +96,8 @@ package k8s
 				"--dead-letter-subscription-id=data-availability-cleanup-queue-dlq-sub",
 				"--dead-letter-subscription-id=event-group-sync-queue-dlq-sub",
 				if _vidLabelingDispatchQueueEnabled {
-					"--dead-letter-subscription-id=vid-labeling-dispatch-queue-dlq-sub",
-				}
+					"--dead-letter-subscription-id=vid-labeling-dispatch-queue-dlq-sub"
+				},
 				"--dead-letter-subscription-id=results-fulfiller-queue-dlq-sub",
 			] + _spannerConfig.flags
 
