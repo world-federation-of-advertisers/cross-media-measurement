@@ -75,7 +75,7 @@ jobs:
       env:
         IMAGE_TAG: ${{ inputs.image-tag }}
         IMPRESSION_SCRUB_ENABLED: ${{ inputs.environment == 'dev' }}
-        IMPRESSION_DELETION_ENABLED: ${{ inputs.environment == 'dev' && vars.EDPA_DELETION_SUBMITTER_ENABLED == 'true' }}
+        IMPRESSION_DELETION_ENABLED: ${{ inputs.environment == 'dev' && fromJSON(steps.cmms-config.outputs.config).EDPA_DELETION_SUBMITTER_ENABLED == 'true' }}
       run: |
         cat << EOF > ~/.bazelrc
         common --config=ci
@@ -148,7 +148,7 @@ jobs:
         printf '    - edpa_tee_app_tls.pem\n' >> "$config/kustomization.yaml"
 
     - name: Configure the dedicated deletion submitter certificate
-      if: inputs.environment == 'dev' && vars.EDPA_DELETION_SUBMITTER_ENABLED == 'true'
+      if: inputs.environment == 'dev' && fromJSON(steps.cmms-config.outputs.config).EDPA_DELETION_SUBMITTER_ENABLED == 'true'
       run: |
         set -euo pipefail
         config="$KUSTOMIZATION_PATH/src/main/k8s/dev/edp_aggregator_config"
