@@ -91,7 +91,7 @@ class ImpressionDeletionInventoryTest {
             null,
             listOf(Generation(400, 100)),
             pinnedArchivedGenerations = setOf(400L),
-          ),
+          )
         )
       assertFailsWith<IllegalStateException> {
         inventory(
@@ -118,21 +118,49 @@ class ImpressionDeletionInventoryTest {
             registered =
               listOf(
                 Registration(A, 1, DAY, registeredAt = cutoff),
-                Registration(
-                  B,
-                  2,
-                  DAY,
-                  registeredAt = later,
-                  sourceCreatedAt = later,
-                ),
+                Registration(B, 2, DAY, registeredAt = later, sourceCreatedAt = later),
               ),
           )
           .list(cutoff)
           .toList()
       assertThat(result)
-        .containsExactly(
-          ImpressionScrubFileFamily(A, DAY, Generation(1, 100), emptyList()),
-        )
+        .containsExactly(ImpressionScrubFileFamily(A, DAY, Generation(1, 100), emptyList()))
+    }
+
+  @Test
+  fun `inventory discovers an unregistered archive that becomes soft deleted during listing`() =
+    runBlocking<Unit> {
+      for (visibleInVersioned in listOf(false, true)) {
+        var moved = false
+        val archive = ListedGeneration(B, 2, 200)
+        val source =
+          ImpressionDeletionInventory(
+            objects =
+              ImpressionDeletionInventory.Objects { view, _, _ ->
+                when (view) {
+                  View.LIVE -> emptyList<ListedGeneration>().iterator()
+                  View.VERSIONED ->
+                    sequence {
+                        yield(ListedGeneration(A, 1, 100))
+                        if (visibleInVersioned) yield(archive)
+                        moved = true
+                      }
+                      .iterator()
+                  View.SOFT_DELETED -> listOfNotNull(archive.takeIf { moved }).iterator()
+                }
+              },
+            registrations =
+              object : ImpressionDeletionInventory.Registrations {
+                override fun list(uris: List<String>): Flow<Registration> =
+                  emptyList<Registration>().asFlow()
+              },
+          )
+
+        val result = source.list().toList()
+
+        assertThat(result.single { it.uri == B }.archived)
+          .containsExactly(Generation(2, 200, isSoftDeleted = true))
+      }
     }
 
   @Test
@@ -233,12 +261,17 @@ class ImpressionDeletionInventoryTest {
   ) =
     ImpressionDeletionInventory(
       objects =
-        ImpressionDeletionInventory.Objects {
-          when (it) {
-            View.LIVE -> live
-            View.VERSIONED -> versioned
-            View.SOFT_DELETED -> softDeleted
-          }.iterator()
+        ImpressionDeletionInventory.Objects { view, startUri, endUri ->
+          when (view) {
+              View.LIVE -> live
+              View.VERSIONED -> versioned
+              View.SOFT_DELETED -> softDeleted
+            }
+            .asSequence()
+            .filter {
+              (startUri == null || it.uri >= startUri) && (endUri == null || it.uri < endUri)
+            }
+            .iterator()
         },
       registrations =
         object : ImpressionDeletionInventory.Registrations {
