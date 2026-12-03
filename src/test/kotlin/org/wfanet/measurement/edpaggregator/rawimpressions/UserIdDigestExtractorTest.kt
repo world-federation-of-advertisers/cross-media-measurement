@@ -24,8 +24,8 @@ import org.junit.runner.RunWith
 import org.junit.runners.JUnit4
 
 @RunWith(JUnit4::class)
-class EventIdDigestExtractorTest {
-  private val extractor = EventIdDigestExtractor()
+class UserIdDigestExtractorTest {
+  private val extractor = UserIdDigestExtractor()
 
   @Test
   fun `extract matches pinned SHA-256 golden vectors`() {
@@ -36,11 +36,11 @@ class EventIdDigestExtractorTest {
     // dispatches), and Phase 1 (writer) and Phase 2 (lookup) must agree on it.
     // It is independent of the C++ labeler's acting_fingerprint (FarmHash64).
     assertThat(extractor.extract(utf8("")))
-      .isEqualTo(EventIdDigest(high = -2039914840885289964L, low = -1694763832))
+      .isEqualTo(UserIdDigest(high = -2039914840885289964L, low = -1694763832))
     assertThat(extractor.extract(utf8("event-123")))
-      .isEqualTo(EventIdDigest(high = -5833074307448107152L, low = -190123180))
+      .isEqualTo(UserIdDigest(high = -5833074307448107152L, low = -190123180))
     assertThat(extractor.extract(utf8("abc")))
-      .isEqualTo(EventIdDigest(high = -5010229573455851542L, low = 1094795486))
+      .isEqualTo(UserIdDigest(high = -5010229573455851542L, low = 1094795486))
   }
 
   @Test
