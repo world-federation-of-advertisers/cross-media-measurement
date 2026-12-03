@@ -234,7 +234,7 @@ class GrpcImpressionDeletionRequests(private val client: ImpressionDeletionServi
         AdvanceImpressionDeletionRequest.newBuilder()
           .setName(current.name)
           .setEtag(current.etag)
-          .setState(state)
+          .setTargetState(state)
           .build()
       )
 }
