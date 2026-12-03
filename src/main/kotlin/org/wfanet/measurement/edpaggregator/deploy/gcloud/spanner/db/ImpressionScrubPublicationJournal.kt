@@ -30,11 +30,13 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.toList
 import org.wfanet.measurement.common.IdGenerator
 import org.wfanet.measurement.common.generateNewId
+import org.wfanet.measurement.edpaggregator.deletionPublicationOperationId
 import org.wfanet.measurement.gcloud.spanner.AsyncDatabaseClient
 import org.wfanet.measurement.gcloud.spanner.bufferInsertMutation
 import org.wfanet.measurement.gcloud.spanner.bufferUpdateMutation
 import org.wfanet.measurement.gcloud.spanner.statement
 import org.wfanet.measurement.internal.edpaggregator.BlobType
+import org.wfanet.measurement.internal.edpaggregator.ImpressionDeletion.State
 import org.wfanet.measurement.internal.edpaggregator.ImpressionScrubPublication
 import org.wfanet.measurement.internal.edpaggregator.VidLabelingEvictionFenceState
 import org.wfanet.measurement.internal.edpaggregator.copy
@@ -43,8 +45,10 @@ import org.wfanet.measurement.internal.edpaggregator.copy
 class ImpressionScrubPublicationJournal(
   private val database: AsyncDatabaseClient,
   private val rankStoragePrefixes: Map<String, String> = emptyMap(),
+  private val requireAcceptedDeletion: Boolean = false,
 ) {
   enum class Failure {
+    DELETION_NOT_ACTIVE,
     FENCE_NOT_READY,
     FENCE_ETAG_MISMATCH,
     HEALING_PINS_PRESENT,
@@ -114,6 +118,7 @@ class ImpressionScrubPublicationJournal(
   ): String =
     database.readWriteTransaction(Options.tag("action=prepareImpressionScrubPublication")).run { txn
       ->
+      txn.requireActiveDeletion(provider, operation, allowPreparing = false)
       txn.requireScrubFence(provider, operation, etag)
       val existing = txn.readRow(TABLE, Key.of(provider, operation, publication.token), COLUMNS)
       if (existing != null) {
@@ -150,6 +155,7 @@ class ImpressionScrubPublicationJournal(
   /** Loads any uncommitted publication so a resumed worker can reconcile the exact staged bytes. */
   suspend fun pending(provider: String, operation: String, etag: String): List<Publication> =
     database.readOnlyTransaction().use { txn ->
+      txn.requireActiveDeletion(provider, operation, allowPreparing = true)
       txn.requireScrubFence(provider, operation, etag)
       val pending =
         txn
@@ -186,6 +192,7 @@ class ImpressionScrubPublicationJournal(
     require(publishedGeneration > 0 && (publishedSize == null || publishedSize > 0))
     database.readWriteTransaction(Options.tag("action=commitImpressionScrubPublication")).run { txn
       ->
+      txn.requireActiveDeletion(provider, operation, allowPreparing = false)
       txn.requireScrubFence(provider, operation, etag)
       val row =
         txn.readRow(TABLE, Key.of(provider, operation, publicationToken), COLUMNS)
@@ -215,6 +222,9 @@ class ImpressionScrubPublicationJournal(
               set("DataProviderResourceId").to(provider)
               set("RawImpressionUploadId").to(reference.getLong("RawImpressionUploadId"))
               set("FileId").to(reference.getLong("FileId"))
+              // Preserve the part of the Create request that publication changes.
+              set("CreateBlobGeneration").to(reference.getLong("CreateBlobGeneration"))
+              set("CreateSizeBytes").to(reference.getLong("CreateSizeBytes"))
               set("BlobGeneration").to(publishedGeneration)
               set("SizeBytes").to(checkNotNull(publishedSize))
               set("UpdateTime").to(Value.COMMIT_TIMESTAMP)
@@ -235,6 +245,28 @@ class ImpressionScrubPublicationJournal(
         set("PublishedSizeBytes").to(publishedSize)
         set("CommitTime").to(Value.COMMIT_TIMESTAMP)
       }
+    }
+  }
+
+  private suspend fun AsyncDatabaseClient.ReadContext.requireActiveDeletion(
+    provider: String,
+    operation: String,
+    allowPreparing: Boolean,
+  ) {
+    if (!requireAcceptedDeletion) return
+    val id =
+      readRow("ActiveImpressionDeletions", Key.of(provider), listOf("ImpressionDeletionResourceId"))
+        ?.getString("ImpressionDeletionResourceId")
+    if (id == null || deletionPublicationOperationId(provider, id) != operation) {
+      throw PublicationFailure(Failure.DELETION_NOT_ACTIVE)
+    }
+    val state =
+      readRow("ImpressionDeletions", Key.of(provider, id), listOf("State"))?.getLong("State")
+    if (
+      state != State.APPLYING.number.toLong() &&
+        !(allowPreparing && state == State.PREPARING.number.toLong())
+    ) {
+      throw PublicationFailure(Failure.DELETION_NOT_ACTIVE)
     }
   }
 
@@ -266,7 +298,10 @@ class ImpressionScrubPublicationJournal(
     executeQuery(
         statement(
           """
-        SELECT RawImpressionUploadId, FileId FROM RawImpressionUploadFile
+        SELECT RawImpressionUploadId, FileId,
+               COALESCE(CreateBlobGeneration, BlobGeneration) AS CreateBlobGeneration,
+               COALESCE(CreateSizeBytes, SizeBytes) AS CreateSizeBytes
+        FROM RawImpressionUploadFile
         WHERE DataProviderResourceId = @provider AND BlobUri = @uri
           AND BlobGeneration = @generation AND DeleteTime IS NULL
         """
@@ -358,6 +393,10 @@ class ImpressionScrubPublicationJournal(
       snapshotTime =
         if (rank.blobType != BlobType.BLOB_TYPE_SNAPSHOT) null
         else if (rank.hasSnapshotTime()) rank.snapshotTime else rank.createTime,
+      snapshotOrderKey =
+        if (rank.blobType == BlobType.BLOB_TYPE_SNAPSHOT) {
+          rank.snapshotOrderKey.ifEmpty { rank.rankIndexBlobResourceId }
+        } else null,
     )
   }
 
