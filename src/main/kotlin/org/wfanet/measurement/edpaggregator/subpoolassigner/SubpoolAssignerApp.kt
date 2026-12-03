@@ -144,22 +144,21 @@ class SubpoolAssignerApp(
     val kmsClient =
       requireNotNull(kmsClients[dataProvider]) { "KMS client not found for $dataProvider" }
 
-    // The raw event-id column is the raw-impression field mapped to LabelerInput's `event_id.id`.
-    // The memoized digest path needs a single column to hash, so this entry must be a plain scalar
-    // column (not an enum/age/composite source).
-    // TODO(@Marco-Premier): confirm this is the canonical source for the digest column, vs. a
-    //   dedicated config knob.
-    val eventIdMapping =
-      requireNotNull(
-        params.labelerInputFieldMappingList.find { it.fieldPath == EVENT_ID_FIELD_PATH }
-      ) {
-        "labeler_input_field_mapping must map '$EVENT_ID_FIELD_PATH' to the raw event-id column"
-      }
-    require(eventIdMapping.sourceCase == LabelerInputFieldMapping.SourceCase.SCALAR) {
-      "labeler_input_field_mapping '$EVENT_ID_FIELD_PATH' must be a scalar column for the memoized " +
-        "digest, got ${eventIdMapping.sourceCase}"
+    // Memoized ranks are keyed by the model line's user ID: the raw column mapped to its single
+    // `profile_info.<id space>_user_info.user_id` field. The digest path needs a single column to
+    // hash, so this entry must be a plain scalar column (not an enum/age/composite source).
+    val userIdMappings =
+      params.labelerInputFieldMappingList.filter { USER_ID_FIELD_PATH.matches(it.fieldPath) }
+    require(userIdMappings.size == 1) {
+      "labeler_input_field_mapping must map exactly one profile_info user_id field for the " +
+        "memoized rank key, got ${userIdMappings.map { it.fieldPath }}"
     }
-    val eventIdColumn = eventIdMapping.scalar.column
+    val userIdMapping = userIdMappings.single()
+    require(userIdMapping.sourceCase == LabelerInputFieldMapping.SourceCase.SCALAR) {
+      "labeler_input_field_mapping '${userIdMapping.fieldPath}' must be a scalar column for the " +
+        "memoized rank key, got ${userIdMapping.sourceCase}"
+    }
+    val userIdColumn = userIdMapping.scalar.column
 
     loadPoolEmitLabeler(getModelStorageConfig(params.modelStorageParams), params.modelBlobPath)
       .use { labeler ->
@@ -173,11 +172,11 @@ class SubpoolAssignerApp(
             rawImpressionUploadFilesStub = rawImpressionUploadFilesStub,
             metadataReadThrottler = rpcThrottlers.metadataRead,
             rawImpressionUpload = params.rawImpressionUpload,
-            eventIdColumn = eventIdColumn,
+            keyColumn = userIdColumn,
             shardIndex = params.shardIndex,
             totalShards = params.totalShards,
             eventIdDigestExtractor = eventIdDigestExtractor,
-            toEvent = { row, digest -> DigestedEvent(row, checkNotNull(digest)) },
+            toEvent = { row, digest -> DigestedEvent(row, digest) },
           )
 
         val mapper = LabelerInputMapper(params.labelerInputFieldMappingList)
@@ -230,8 +229,8 @@ class SubpoolAssignerApp(
   }
 
   companion object {
-    /** LabelerInput field path whose mapped raw column carries the event id used for the digest. */
-    private const val EVENT_ID_FIELD_PATH = "event_id.id"
+    /** LabelerInput field paths whose mapped raw column carries the memoized rank key. */
+    private val USER_ID_FIELD_PATH = Regex("""profile_info\.\w+_user_info\.user_id""")
 
     /**
      * Maps the static [SubpoolAssignerParams] fields to a partial [VidRankBuilderParams] template.

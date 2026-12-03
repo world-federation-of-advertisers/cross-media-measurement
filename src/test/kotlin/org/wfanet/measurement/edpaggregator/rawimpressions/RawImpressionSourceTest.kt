@@ -139,7 +139,7 @@ class RawImpressionSourceTest {
       rawImpressionUploadFilesStub = filesStub,
       metadataReadThrottler = metadataReadThrottler,
       rawImpressionUpload = UPLOAD,
-      eventIdColumn = "event_id",
+      keyColumn = "event_id",
       shardIndex = shardIndex,
       totalShards = totalShards,
       eventIdDigestExtractor = extractor,
@@ -219,7 +219,7 @@ class RawImpressionSourceTest {
         rawImpressionUploadFilesStub = filesStub,
         metadataReadThrottler = metadataReadThrottler,
         rawImpressionUpload = UPLOAD,
-        eventIdColumn = "event_id",
+        keyColumn = "event_id",
         eventIdDigestExtractor = EventIdDigestExtractor(),
         metrics = testMetrics,
         inputFiles = listOf("$UPLOAD/files/x", "$UPLOAD/files/y"),
@@ -353,7 +353,7 @@ class RawImpressionSourceTest {
           rawImpressionUploadFilesStub = filesStub,
           metadataReadThrottler = metadataReadThrottler,
           rawImpressionUpload = UPLOAD,
-          eventIdColumn = "event_id",
+          keyColumn = "event_id",
           eventIdDigestExtractor = EventIdDigestExtractor(),
           metrics = testMetrics,
           needsDigest = false,
@@ -415,6 +415,33 @@ class RawImpressionSourceTest {
   }
 
   @Test
+  fun `streamBlobs delivers a row without a key only from shard 0 and without a digest`(): Unit =
+    runBlocking {
+      val client = newClient()
+      writeFile(client, "k/a.parquet", listOf(row("")))
+
+      val eventsByShard =
+        (0 until 4).map { shardIndex ->
+          val collected = ConcurrentLinkedQueue<ParquetRawEvent>()
+          newSource(client, shardIndex, totalShards = 4).streamBlobs { _, _ ->
+            object : RawImpressionSource.BlobSink<ParquetRawEvent> {
+              override suspend fun processBatch(events: List<ParquetRawEvent>) {
+                collected.addAll(events)
+              }
+
+              override suspend fun commit() {}
+
+              override suspend fun close() {}
+            }
+          }
+          collected.toList()
+        }
+
+      assertThat(eventsByShard[0].single()).isInstanceOf(UndigestedEvent::class.java)
+      assertThat(eventsByShard.drop(1).flatten()).isEmpty()
+    }
+
+  @Test
   fun `constructor rejects invalid arguments`() {
     // totalShards must be positive.
     assertFailsWith<IllegalArgumentException> {
@@ -473,7 +500,7 @@ class RawImpressionSourceTest {
         toEvent = { row, d -> if (d != null) DigestedEvent(row, d) else UndigestedEvent(row) },
       )
     }
-    // eventIdColumn must be non-blank.
+    // keyColumn must be non-blank.
     assertFailsWith<IllegalArgumentException> {
       RawImpressionSource(
         newClient(),

@@ -530,6 +530,32 @@ class VidLabelingSinkTest {
     }
 
   @Test
+  fun `memoized path skips the rank lookup for an impression without a user id`() =
+    runBlocking<Unit> {
+      tempFolder.root.resolve("labeled").mkdirs()
+      // A zero digest is ranked, so a lookup with a placeholder key would attach this rank.
+      val subpoolMap = Bytes12IntMap().apply { put(0L, 0, 7) }
+      val rankIndex = MemoizedRankIndex.fromMaps(mapOf(POOL_OFFSET to subpoolMap))
+      val assigner = CapturingVidAssigner { FixedVidAssigner(VID).assign(it) }
+      val sink =
+        sink(
+          listOf(
+            context(
+              ActiveWindow(startMicros = 0L, endMicros = 10_000L),
+              assigner = assigner,
+              rankIndex = rankIndex,
+            )
+          )
+        )
+
+      sink.processBatch(listOf(rawEvent(eventTimeMicros = 1_000L, idByte = 0).copy(digest = null)))
+      sink.commit()
+      sink.close()
+
+      assertThat(assigner.inputs.single().rankAssignmentsList).isEmpty()
+    }
+
+  @Test
   fun `missing and empty reference IDs are independently randomized and bypass existing ranks`() =
     runBlocking<Unit> {
       tempFolder.root.resolve("labeled").mkdirs()
