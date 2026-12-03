@@ -126,7 +126,7 @@ class QueryEvaluatorTest {
     val cell: QueryEvaluator.Cell =
       evaluateCells(VECTORS, testQuery(summands = listOf(0, 1, 2), maxFrequency = 2)).single()
 
-    assertThat(cell.histogram.size).isEqualTo(QueryEvaluator.MAX_HISTOGRAM_FREQUENCY)
+    assertThat(cell.histogram.size).isEqualTo(QueryEvaluator.MAX_VECTOR_COUNT)
     assertThat(cell.histogram.sum()).isEqualTo(cell.reach)
     assertThat(cell.frequencyHistogram.toList())
       .containsExactly(cell.histogram[0], cell.histogram.drop(1).sum())
@@ -415,6 +415,53 @@ class QueryEvaluatorTest {
     }
   }
 
+  @Test
+  fun `add accepts counts from 0 to 127`() {
+    val cell: QueryEvaluator.Cell =
+      evaluateCells(
+          listOf(intArrayOf(0, 127, 0, 0, 0, 0), IntArray(VECTOR_SIZE), IntArray(VECTOR_SIZE)),
+          testQuery(summands = listOf(0), maxFrequency = 127),
+        )
+        .single()
+
+    assertThat(cell.reach).isEqualTo(1L)
+    assertThat(cell.frequencyHistogram.last()).isEqualTo(1L)
+  }
+
+  @Test
+  fun `add throws for a negative count`() {
+    // A signed byte of -1 or -128 is not a count of 255 or 128.
+    for (negative in listOf(-1, -128)) {
+      assertFailsWith<IllegalArgumentException> {
+        evaluateCells(
+          listOf(intArrayOf(0, negative, 0, 0, 0, 0), IntArray(VECTOR_SIZE), IntArray(VECTOR_SIZE)),
+          testQuery(summands = listOf(0), maxFrequency = 1),
+        )
+      }
+    }
+  }
+
+  @Test
+  fun `cells keep summed frequencies above 127 when max_frequency is above 127`() {
+    // Position 1 sums 127 + 100 = 227, position 3 sums 127 + 127 + 127 = 381.
+    val cell: QueryEvaluator.Cell =
+      evaluateCells(
+          listOf(
+            intArrayOf(0, 127, 0, 127, 0, 0),
+            intArrayOf(0, 100, 0, 127, 0, 0),
+            intArrayOf(0, 0, 0, 127, 0, 0),
+          ),
+          testQuery(summands = listOf(0, 1, 2), maxFrequency = 300),
+        )
+        .single()
+
+    assertThat(cell.histogram.size).isEqualTo(300)
+    assertThat(cell.frequencyHistogram[226]).isEqualTo(1L)
+    assertThat(cell.frequencyHistogram[299]).isEqualTo(1L)
+    assertThat(cell.frequencyHistogram.sum()).isEqualTo(2L)
+    assertThat(cell.impressions).isEqualTo(227L + 381L)
+  }
+
   /** A [QueryEvaluator.Cell] with value equality. */
   private data class CellView(
     val queryId: String,
@@ -460,6 +507,7 @@ class QueryEvaluatorTest {
 
     /** Base vectors 0 and 1 come from [DATA_PROVIDER_A], vector 2 from [DATA_PROVIDER_B]. */
     private val DATA_PROVIDERS = listOf(DATA_PROVIDER_A, DATA_PROVIDER_A, DATA_PROVIDER_B)
+    private const val VECTOR_SIZE = 6
     private val VECTORS: List<IntArray> =
       listOf(
         intArrayOf(1, 0, 2, 0, 3, 0),
