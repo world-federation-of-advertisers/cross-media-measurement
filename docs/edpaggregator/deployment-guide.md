@@ -2316,6 +2316,8 @@ expects the dedicated operator credentials in Secret Manager as
 `edpa-deletion-submitter-tls-pem` and `edpa-deletion-submitter-tls-key`. Grant
 the test runner access only when it is approved to submit synthetic deletions.
 Grant the GKE configuration job access to the public certificate secret only,
-and set the dev workflow variable `EDPA_DELETION_SUBMITTER_ENABLED=true` to
-pin that certificate on the dev Metadata Storage API. The test still uses the
-shared EDPA identity for seeding and checking the fixture catalog.
+and set `EDPA_DELETION_SUBMITTER_ENABLED` to `"true"` in
+`.github/env-configs/dev/cmms.json` before deploying the approved synthetic test
+environment. This pins the certificate on the dev Metadata Storage API. The
+setting defaults to disabled. The test uses the shared EDPA identity for
+seeding and checking the fixture catalog.
