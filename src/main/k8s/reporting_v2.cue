@@ -37,9 +37,10 @@ package k8s
 	_dataProviderCacheExpirationDuration: string | *"60m"
 
 	_maxCreatedBasicReportAge:           string | *"1h"
-	_kingdomMeasurementBatchConcurrency: string | *"16"
+	_kingdomMeasurementBatchConcurrency: string | *"32"
 	_reportingMetricBatchSize:           string | *"8"
-	_kingdomMeasurementCreateBatchSize:  string | *"1"
+	_reportingMetricBatchConcurrency:    string | *"16"
+	_kingdomMeasurementCreateBatchSize:  string | *"2"
 	_kingdomMeasurementGetBatchSize:     string | *"50"
 
 	_postgresConfig:         #PostgresConfig
@@ -234,6 +235,7 @@ package k8s
 						"--enable-reporting-set-reporting-unit-components=\(_reportingSetReportingUnitComponentsEnabled)",
 						"--kingdom-measurement-batch-concurrency=\(Reporting._kingdomMeasurementBatchConcurrency)",
 						"--reporting-metric-batch-size=\(Reporting._reportingMetricBatchSize)",
+						"--reporting-metric-batch-concurrency=\(Reporting._reportingMetricBatchConcurrency)",
 						"--kingdom-measurement-create-batch-size=\(Reporting._kingdomMeasurementCreateBatchSize)",
 						"--kingdom-measurement-get-batch-size=\(Reporting._kingdomMeasurementGetBatchSize)",
 			] + _tlsArgs + _internalApiTarget.args + _kingdomApiTarget.args + _accessApiTarget.args + _eventDescriptorArgs
@@ -384,6 +386,7 @@ package k8s
 						"--pdp-name=\(_populationDataProviderName)",
 						"--kingdom-measurement-batch-concurrency=\(Reporting._kingdomMeasurementBatchConcurrency)",
 						"--reporting-metric-batch-size=\(Reporting._reportingMetricBatchSize)",
+						"--reporting-metric-batch-concurrency=\(Reporting._reportingMetricBatchConcurrency)",
 						"--kingdom-measurement-create-batch-size=\(Reporting._kingdomMeasurementCreateBatchSize)",
 						"--kingdom-measurement-get-batch-size=\(Reporting._kingdomMeasurementGetBatchSize)",
 			] + _tlsArgs + _internalApiTarget.args + _kingdomApiTarget.args + _accessApiTarget.args
@@ -439,6 +442,7 @@ package k8s
 							"--max-created-basic-report-age=\(Reporting._maxCreatedBasicReportAge)",
 							"--kingdom-measurement-batch-concurrency=\(Reporting._kingdomMeasurementBatchConcurrency)",
 							"--reporting-metric-batch-size=\(Reporting._reportingMetricBatchSize)",
+							"--reporting-metric-batch-concurrency=\(Reporting._reportingMetricBatchConcurrency)",
 							"--kingdom-measurement-create-batch-size=\(Reporting._kingdomMeasurementCreateBatchSize)",
 							"--kingdom-measurement-get-batch-size=\(Reporting._kingdomMeasurementGetBatchSize)",
 						] + _tlsArgs + _internalApiTarget.args + _kingdomApiTarget.args + _accessApiTarget.args + _eventDescriptorArgs
