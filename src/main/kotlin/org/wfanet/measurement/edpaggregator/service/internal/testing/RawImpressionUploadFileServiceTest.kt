@@ -900,7 +900,7 @@ abstract class RawImpressionUploadFileServiceTest {
           }
         )
       val cursorFile = first.rawImpressionUploadFilesList.single()
-      assertThat(first.nextPageToken.indexedOrder).isTrue()
+      assertThat(cursorFile).isEqualTo(files.minBy { it.fileResourceId })
       fileService.deleteRawImpressionUploadFile(
         deleteRawImpressionUploadFileRequest {
           dataProviderResourceId = DATA_PROVIDER_RESOURCE_ID
@@ -917,11 +917,9 @@ abstract class RawImpressionUploadFileServiceTest {
           }
         )
       assertThat(remaining.hasNextPageToken()).isFalse()
-      assertThat(remaining.rawImpressionUploadFilesList.map { it.fileResourceId })
-        .containsExactlyElementsIn(
-          (files + later).map { it.fileResourceId } - cursorFile.fileResourceId
-        )
-      assertThat(remaining.rawImpressionUploadFilesList.last()).isEqualTo(later)
+      assertThat(remaining.rawImpressionUploadFilesList)
+        .containsExactlyElementsIn(files.sortedBy { it.fileResourceId }.drop(1) + later)
+        .inOrder()
     }
 
   @Test
