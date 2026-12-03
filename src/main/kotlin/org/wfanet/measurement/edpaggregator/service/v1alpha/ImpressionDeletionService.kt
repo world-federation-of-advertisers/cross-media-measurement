@@ -115,6 +115,7 @@ class ImpressionDeletionService(
   ): ImpressionDeletion {
     val key = parseName(request.name)
     required(request.etag, "etag")
+    if (request.etag.length > MAX_ETAG_LENGTH) invalidField("etag")
     val state =
       when (request.targetState) {
         ImpressionDeletion.State.APPLYING -> InternalDeletion.State.APPLYING
@@ -251,6 +252,7 @@ class ImpressionDeletionService(
   }
 
   private companion object {
+    const val MAX_ETAG_LENGTH = 128
     val DELETION_ID = Regex("[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?")
     val GCS_OBJECT = Regex("gs://[^/]+/.+")
 

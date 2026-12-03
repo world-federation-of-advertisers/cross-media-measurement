@@ -85,7 +85,6 @@ class ImpressionDeletionManifestsTest {
       assertFailsWith<IllegalStateException> { manifests.recordReceipt(plan, tail, emptyList()) }
 
       manifests.recordReceipt(plan, first, emptyList())
-      manifests.recordReceipt(plan, second, emptyList())
       assertThat(manifests.allStaged(plan)).isFalse()
       assertThat(manifests.loadReceipt(plan, first)).isEmpty()
 
@@ -97,8 +96,13 @@ class ImpressionDeletionManifestsTest {
       assertFailsWith<IllegalStateException> {
         manifests.recordReceipt(plan, tail, listOf(replacement, replacement))
       }
+      storage.expectNoPayloadReads = true
       manifests.recordReceipt(plan, tail, listOf(replacement))
       assertThat(manifests.recordReceipt(plan, tail, emptyList())).containsExactly(replacement)
+      // The highest-index receipt is present, but the other lane is still unfinished.
+      assertThat(manifests.allStaged(plan)).isFalse()
+
+      manifests.recordReceipt(plan, second, emptyList())
       assertThat(manifests.allStaged(plan)).isTrue()
     }
 
@@ -121,7 +125,14 @@ class ImpressionDeletionManifestsTest {
   private class MemoryObjects : ImpressionDeletionManifests.Objects {
     private val objects = mutableMapOf<String, ByteArray>()
 
-    override suspend fun read(key: String): ByteArray? = objects[key]
+    var expectNoPayloadReads = false
+
+    override suspend fun read(key: String): ByteArray? {
+      check(!expectNoPayloadReads) { "Unexpected payload read for $key" }
+      return objects[key]
+    }
+
+    override suspend fun exists(key: String): Boolean = key in objects
 
     override suspend fun create(key: String, value: ByteArray): ByteArray =
       objects.getOrPut(key) { value }

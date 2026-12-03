@@ -60,6 +60,9 @@ class ImpressionDeletionManifests(private val storage: Objects) {
   interface Objects {
     suspend fun read(key: String): ByteArray?
 
+    /** Checks existence without downloading the object. */
+    suspend fun exists(key: String): Boolean
+
     /** Writes only if absent. If already present, returns the existing contents. */
     suspend fun create(key: String, value: ByteArray): ByteArray
   }
@@ -175,7 +178,7 @@ class ImpressionDeletionManifests(private val storage: Objects) {
   }
 
   private suspend fun hasReceipt(plan: SealedPlan, index: Int): Boolean =
-    storage.read(receiptKey(plan.attempt, index.toLong())) != null
+    storage.exists(receiptKey(plan.attempt, index.toLong()))
 
   private fun ByteArray.toReplacements(batch: ImpressionScrubBatch): List<StagedReplacement> {
     val receipt = ImpressionDeletionBatchReceipt.parseFrom(this)
@@ -252,6 +255,9 @@ class GcsImpressionDeletionManifestObjects(
 ) : ImpressionDeletionManifests.Objects {
   override suspend fun read(key: String): ByteArray? =
     withContext(Dispatchers.IO) { storage.get(id(key))?.let { storage.readAllBytes(it.blobId) } }
+
+  override suspend fun exists(key: String): Boolean =
+    withContext(Dispatchers.IO) { storage.get(id(key)) != null }
 
   override suspend fun create(key: String, value: ByteArray): ByteArray =
     withContext(Dispatchers.IO) {
