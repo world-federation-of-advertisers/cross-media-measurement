@@ -71,7 +71,8 @@ private constructor(
   /**
    * Adds the positions in [chunk] to every evaluated cell.
    *
-   * @throws IllegalArgumentException if [chunk] does not hold one aligned array per base vector
+   * @throws IllegalArgumentException if [chunk] does not hold one aligned array per base vector, or
+   *   holds a count outside `0..`[MAX_VECTOR_COUNT]
    */
   fun add(chunk: VectorChunk) {
     require(chunk.counts.size == vectorCount) {
@@ -79,6 +80,14 @@ private constructor(
     }
     val length = chunk.counts.firstOrNull()?.size ?: 0
     require(chunk.counts.all { it.size == length }) { "Chunk vectors must have the same length" }
+    for ((vector, counts) in chunk.counts.withIndex()) {
+      for (count in counts) {
+        // The count itself is data, so it is left out of the message.
+        require(count in 0..MAX_VECTOR_COUNT) {
+          "Base vector $vector has a count outside 0..$MAX_VECTOR_COUNT"
+        }
+      }
+    }
     for (offset in 0 until length) {
       val position = chunk.startPosition + offset
       val subpopulation = subpopulations.subpopulationOf(position)
@@ -177,7 +186,10 @@ private constructor(
             failedDataProviders?.get(CellKey(query.id, groups[group])) ?: emptySet()
           if (failed.isEmpty()) null else BooleanArray(vectorCount) { dataProviders[it] in failed }
         }
-      accumulators = Array(groups.size) { CellAccumulator(summandDataProviders.size) }
+      accumulators =
+        Array(groups.size) {
+          CellAccumulator(summandDataProviders.size, maxOf(MAX_VECTOR_COUNT, maxFrequency))
+        }
     }
 
     fun add(counts: List<IntArray>, offset: Int, position: Int, subpopulation: Int) {
@@ -282,9 +294,9 @@ private constructor(
   }
 
   /** Per-cell running totals. */
-  private class CellAccumulator(dataProviderCount: Int) {
+  private class CellAccumulator(dataProviderCount: Int, histogramSize: Int) {
     /** See [Cell.histogram]. */
-    val histogram = LongArray(MAX_HISTOGRAM_FREQUENCY)
+    val histogram = LongArray(histogramSize)
     var impressions = 0L
       private set
 
@@ -329,8 +341,9 @@ private constructor(
    * @property attributeValues the enum symbol of each of [groupingPaths] for this cell, or `null`
    *   where the subpopulation does not set it
    * @property histogram bin `k - 1` counts VIDs reached `k` times, the last bin folding in higher
-   *   frequencies; reach is its sum. The query's [frequencyHistogram] and the impression clip both
-   *   read it.
+   *   frequencies; reach is its sum. It has `max(`[MAX_VECTOR_COUNT]`, maxFrequency)` bins, so that
+   *   summed counts above [MAX_VECTOR_COUNT] keep their frequency. The query's [frequencyHistogram]
+   *   and the impression clip both read it.
    * @property maxFrequency the query's `max_frequency`, the number of bins of [frequencyHistogram]
    * @property impressions the sum of the summed counts over reached VIDs, uncapped
    * @property populationSize the number of VIDs in this cell's subpopulations that pass the query's
@@ -361,13 +374,15 @@ private constructor(
       get() = histogram.sum()
 
     /** [histogram] folded down to [maxFrequency] bins, the last folding in higher frequencies. */
-    val frequencyHistogram: LongArray by lazy {
-      LongArray(maxFrequency).also { folded ->
+    val frequencyHistogram: LongArray by lazy { foldedHistogram(maxFrequency) }
+
+    /** Returns [histogram] folded down to [bins] bins, the last folding in higher frequencies. */
+    fun foldedHistogram(bins: Int): LongArray =
+      LongArray(bins).also { folded ->
         for ((index, count) in histogram.withIndex()) {
-          folded[minOf(index, maxFrequency - 1)] += count
+          folded[minOf(index, bins - 1)] += count
         }
       }
-    }
 
     val key: CellKey
       get() = CellKey(queryId, attributeValues)
@@ -375,10 +390,10 @@ private constructor(
 
   companion object {
     /**
-     * The number of bins of [Cell.histogram]. A base vector saturates each VID's count at
-     * [Byte.MAX_VALUE], so a clip above it bounds nothing.
+     * The largest count a base vector holds at a position, as each saturates at [Byte.MAX_VALUE].
+     * It is also the largest per-VID impression clip, since a clip above it bounds nothing.
      */
-    const val MAX_HISTOGRAM_FREQUENCY: Int = Byte.MAX_VALUE.toInt()
+    const val MAX_VECTOR_COUNT: Int = Byte.MAX_VALUE.toInt()
 
     private const val FINGERPRINT_ALGORITHM = "SHA-256"
 

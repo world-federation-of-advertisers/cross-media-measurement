@@ -207,7 +207,7 @@ class MultimeasurementEvaluator(
       val length = minOf(CHUNK_SIZE, vectorSize - start)
       QueryEvaluator.VectorChunk(
         start,
-        vectors.map { vector -> IntArray(length) { vector[start + it].toInt() and 0xFF } },
+        vectors.map { vector -> IntArray(length) { vector[start + it].toInt() } },
       )
     }
 
