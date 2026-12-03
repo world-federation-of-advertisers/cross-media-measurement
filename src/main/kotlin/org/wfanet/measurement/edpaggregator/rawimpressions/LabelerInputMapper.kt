@@ -95,8 +95,7 @@ class LabelerInputMapper(mappings: List<LabelerInputFieldMapping>) {
   fun referencedColumnKinds(): Map<String, Set<KindCase>> = referencedColumnKinds
 
   companion object {
-    // Field paths a model line MUST map. event_id.id feeds EventIdDigestExtractor; without it the
-    // digest is over empty bytes and every row collides into one fingerprint.
+    // Field paths a model line must map to preserve impression identity.
     private val REQUIRED_FIELD_PATHS = listOf("event_id.id")
 
     private val ROOT: Descriptor = LabelerInput.getDescriptor()
