@@ -26,10 +26,10 @@ import io.grpc.MethodDescriptor
 import io.grpc.Status
 import io.grpc.StatusException
 import io.grpc.kotlin.AbstractCoroutineStub
+import kotlin.test.assertFailsWith
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.toList
-import kotlinx.coroutines.runBlocking
-import org.junit.Assert.assertThrows
+import kotlinx.coroutines.test.runTest
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.junit.runners.JUnit4
@@ -39,7 +39,7 @@ import org.wfanet.measurement.common.grpc.errorInfo
 @RunWith(JUnit4::class)
 class BatchResourcesTest {
   @Test
-  fun `batches return every resource in input order`() = runBlocking {
+  fun `batches return every resource in input order`() = runTest {
     val calls = mutableListOf<List<Int>>()
     val results =
       FakeStub()
@@ -55,7 +55,7 @@ class BatchResourcesTest {
   }
 
   @Test
-  fun `oversized batches halve and retain the successful size`() = runBlocking {
+  fun `oversized batches halve and retain the successful size`() = runTest {
     val items = (1..10).map { StringValue.of(it.toString()) }
     val sizes = mutableListOf<Int>()
     val reductions = mutableListOf<Pair<Int, Int>>()
@@ -78,7 +78,7 @@ class BatchResourcesTest {
   }
 
   @Test
-  fun `failure in a later batch does not replay successful items`() = runBlocking {
+  fun `failure in a later batch does not replay successful items`() = runTest {
     val calls = mutableListOf<List<Int>>()
     val results =
       FakeStub()
@@ -97,36 +97,35 @@ class BatchResourcesTest {
   }
 
   @Test
-  fun `a size retry retains the caller deadline and waits for connection readiness`() =
-    runBlocking {
-      val stub = FakeStub().withDeadlineAfter(5, java.util.concurrent.TimeUnit.SECONDS)
-      val deadlines = mutableListOf<io.grpc.Deadline?>()
-      val readiness = mutableListOf<Boolean>()
-      stub
-        .batchResourcesWithAdaptiveBatchSize(listOf(1, 2), startingBatchSize = 2) { items ->
-          deadlines += callOptions.deadline
-          readiness += callOptions.isWaitForReady
-          if (items.size > 1) throw oversized()
-          items.map { StringValue.of(it.toString()) }
-        }
-        .toList()
-      assertThat(deadlines)
-        .containsExactly(
-          stub.callOptions.deadline,
-          stub.callOptions.deadline,
-          stub.callOptions.deadline,
-        )
-        .inOrder()
-      assertThat(readiness).containsExactly(false, true, true).inOrder()
-    }
+  fun `a size retry retains the caller deadline and waits for connection readiness`() = runTest {
+    val stub = FakeStub().withDeadlineAfter(5, java.util.concurrent.TimeUnit.SECONDS)
+    val deadlines = mutableListOf<io.grpc.Deadline?>()
+    val readiness = mutableListOf<Boolean>()
+    stub
+      .batchResourcesWithAdaptiveBatchSize(listOf(1, 2), startingBatchSize = 2) { items ->
+        deadlines += callOptions.deadline
+        readiness += callOptions.isWaitForReady
+        if (items.size > 1) throw oversized()
+        items.map { StringValue.of(it.toString()) }
+      }
+      .toList()
+    assertThat(deadlines)
+      .containsExactly(
+        stub.callOptions.deadline,
+        stub.callOptions.deadline,
+        stub.callOptions.deadline,
+      )
+      .inOrder()
+    assertThat(readiness).containsExactly(false, true, true).inOrder()
+  }
 
   @Test
   fun `non-size failure after a reduction is propagated unchanged`() {
     val failure = Status.UNAVAILABLE.asException()
     val sizes = mutableListOf<Int>()
     val actual =
-      assertThrows(StatusException::class.java) {
-        runBlocking {
+      assertFailsWith<StatusException> {
+        runTest {
           FakeStub()
             .batchResourcesWithAdaptiveBatchSize<Int, StringValue, FakeStub>(
               listOf(1, 2),
@@ -144,7 +143,7 @@ class BatchResourcesTest {
   }
 
   @Test
-  fun `empty input makes no calls`() = runBlocking {
+  fun `empty input makes no calls`() = runTest {
     val result =
       FakeStub()
         .batchResourcesWithAdaptiveBatchSize<Int, StringValue, FakeStub>(
@@ -158,7 +157,7 @@ class BatchResourcesTest {
   }
 
   @Test
-  fun `public size errors halve batches without parsing the public description`() = runBlocking {
+  fun `public size errors halve batches without parsing the public description`() = runTest {
     val publicFailure = BatchSizeErrors.asPublicException(Status.RESOURCE_EXHAUSTED.asException())
     val sizes = mutableListOf<Int>()
     val results =
@@ -181,8 +180,8 @@ class BatchResourcesTest {
     val failure = StatusException(publicFailure.status, publicFailure.trailers)
     val sizes = mutableListOf<Int>()
     val actual =
-      assertThrows(StatusException::class.java) {
-        runBlocking {
+      assertFailsWith<StatusException> {
+        runTest {
           FakeStub()
             .batchResourcesWithAdaptiveBatchSize<Int, StringValue, FakeStub>(
               listOf(1, 2),
@@ -214,8 +213,8 @@ class BatchResourcesTest {
       val failure = StatusException(publicFailure.status, publicFailure.trailers)
       var calls = 0
       val actual =
-        assertThrows(StatusException::class.java) {
-          runBlocking {
+        assertFailsWith<StatusException> {
+          runTest {
             FakeStub()
               .batchResourcesWithAdaptiveBatchSize<Int, StringValue, FakeStub>(
                 listOf(1, 2),
@@ -258,8 +257,8 @@ class BatchResourcesTest {
     val failure = Status.RESOURCE_EXHAUSTED.withDescription("Rate limit exceeded").asException()
     var calls = 0
     val actual =
-      assertThrows(StatusException::class.java) {
-        runBlocking {
+      assertFailsWith<StatusException> {
+        runTest {
           FakeStub()
             .batchResourcesWithAdaptiveBatchSize<Int, StringValue, FakeStub>(
               listOf(1, 2),
@@ -278,8 +277,8 @@ class BatchResourcesTest {
   @Test
   fun `unclassified resource exhaustion is rethrown without retrying`() {
     var calls = 0
-    assertThrows(StatusException::class.java) {
-      runBlocking {
+    assertFailsWith<StatusException> {
+      runTest {
         FakeStub()
           .batchResourcesWithAdaptiveBatchSize<Int, StringValue, FakeStub>(
             listOf(1, 2),
@@ -299,8 +298,8 @@ class BatchResourcesTest {
     var calls = 0
     val failure = Status.UNAVAILABLE.asException()
     val actual =
-      assertThrows(StatusException::class.java) {
-        runBlocking {
+      assertFailsWith<StatusException> {
+        runTest {
           FakeStub()
             .batchResourcesWithAdaptiveBatchSize<Int, StringValue, FakeStub>(
               listOf(1, 2),
@@ -321,8 +320,8 @@ class BatchResourcesTest {
     val sizes = mutableListOf<Int>()
     val failure = oversized()
     val actual =
-      assertThrows(StatusException::class.java) {
-        runBlocking {
+      assertFailsWith<StatusException> {
+        runTest {
           FakeStub()
             .batchResourcesWithAdaptiveBatchSize<Int, StringValue, FakeStub>(
               listOf(1, 2),
@@ -339,7 +338,7 @@ class BatchResourcesTest {
   }
 
   @Test
-  fun `decompressed size failures also halve batches`() = runBlocking {
+  fun `decompressed size failures also halve batches`() = runTest {
     val sizes = mutableListOf<Int>()
     val results =
       FakeStub()
@@ -361,8 +360,8 @@ class BatchResourcesTest {
   @Test
   fun `minimum batch size bounds reductions`() {
     val sizes = mutableListOf<Int>()
-    assertThrows(StatusException::class.java) {
-      runBlocking {
+    assertFailsWith<StatusException> {
+      runTest {
         FakeStub()
           .batchResourcesWithAdaptiveBatchSize<Int, StringValue, FakeStub>(
             (1..8).toList(),
@@ -383,8 +382,8 @@ class BatchResourcesTest {
     var calls = 0
     val failure = CancellationException("Cancelled")
     val actual =
-      assertThrows(CancellationException::class.java) {
-        runBlocking {
+      assertFailsWith<CancellationException> {
+        runTest {
           FakeStub()
             .batchResourcesWithAdaptiveBatchSize<Int, StringValue, FakeStub>(
               listOf(1, 2),
@@ -403,7 +402,7 @@ class BatchResourcesTest {
   @Test
   fun `invalid batch sizes are rejected`() {
     for ((starting, minimum) in listOf(0 to 1, 4 to 0, 2 to 3)) {
-      assertThrows(IllegalArgumentException::class.java) {
+      assertFailsWith<IllegalArgumentException> {
         FakeStub().batchResourcesWithAdaptiveBatchSize<Int, StringValue, FakeStub>(
           listOf(1),
           startingBatchSize = starting,
