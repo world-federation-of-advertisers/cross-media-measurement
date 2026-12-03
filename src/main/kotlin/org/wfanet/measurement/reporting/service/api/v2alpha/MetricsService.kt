@@ -24,9 +24,11 @@ import com.google.protobuf.duration
 import com.google.protobuf.kotlin.unpack
 import com.google.protobuf.util.Durations
 import com.google.protobuf.util.Timestamps
+import io.grpc.Context
 import io.grpc.Status
 import io.grpc.StatusException
 import io.grpc.StatusRuntimeException
+import io.grpc.kotlin.GrpcContextElement
 import io.opentelemetry.api.common.Attributes
 import io.opentelemetry.api.trace.Span
 import java.io.File
@@ -52,10 +54,13 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.asExecutor
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.asFlow
 import kotlinx.coroutines.flow.catch
@@ -67,6 +72,7 @@ import kotlinx.coroutines.flow.transform
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import org.jetbrains.annotations.BlockingExecutor
 import org.jetbrains.annotations.NonBlockingExecutor
 import org.wfanet.measurement.access.client.v1alpha.Authorization
@@ -247,6 +253,7 @@ private const val NANOS_PER_SECOND = 1_000_000_000
 private const val BATCH_KINGDOM_MEASUREMENTS_LIMIT = 50
 private const val BATCH_GET_REPORTING_SETS_LIMIT = 1000
 private const val BATCH_SET_CMMS_MEASUREMENT_IDS_LIMIT = 1000
+private val ACKNOWLEDGED_MEASUREMENT_LINK_TIMEOUT = Duration.ofSeconds(30)
 private const val BATCH_SET_MEASUREMENT_RESULTS_LIMIT = 1000
 private const val BATCH_SET_MEASUREMENT_FAILURES_LIMIT = 1000
 private const val CMMS_ERROR_DOMAIN = "halo.wfanet.org"
@@ -521,10 +528,27 @@ class MetricsService(
                     cmmsMeasurementId = MeasurementKey.fromName(it.name)!!.measurementId
                   }
                 }
-              linkageSemaphore.withPermit {
-                for (batch in ids.chunked(BATCH_SET_CMMS_MEASUREMENT_IDS_LIMIT)) {
-                  callBatchSetCmmsMeasurementIdsRpc(batch)
+              // A sibling failure or caller cancellation must not interrupt saving acknowledged
+              // IDs.
+              // Fork the gRPC context as well as the Job; bound the save, including semaphore
+              // waits.
+              val linked =
+                withContext(NonCancellable + GrpcContextElement(Context.current().fork())) {
+                  withTimeoutOrNull(ACKNOWLEDGED_MEASUREMENT_LINK_TIMEOUT.toMillis()) {
+                    linkageSemaphore.withPermit {
+                      for (batch in ids.chunked(BATCH_SET_CMMS_MEASUREMENT_IDS_LIMIT)) {
+                        callBatchSetCmmsMeasurementIdsRpc(batch)
+                      }
+                    }
+                  }
                 }
+              // Restore caller/sibling cancellation before another create, retaining its failure.
+              currentCoroutineContext().ensureActive()
+              if (linked == null) {
+                throw Status.DEADLINE_EXCEEDED.withDescription(
+                    "Timed out linking created measurements."
+                  )
+                  .asRuntimeException()
               }
             }
         }
