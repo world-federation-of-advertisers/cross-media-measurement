@@ -58,6 +58,7 @@ import kotlin.test.assertFails
 import kotlin.test.assertFailsWith
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
@@ -5707,10 +5708,12 @@ class MetricsServiceTest {
       val scheduler = TestCoroutineScheduler()
       supervisorScope {
         val result =
-          async(StandardTestDispatcher(scheduler)) {
-            withPrincipalAndScopes(PRINCIPAL, SCOPES) { service.createMetric(request) }
+          async(
+            StandardTestDispatcher(scheduler) + GrpcContextElement(authenticatedGrpcContext())
+          ) {
+            service.createMetric(request)
           }
-        driveUntil(scheduler, createFailed)
+        driveUntil(scheduler, createFailed, result)
         assertThat(result.isCompleted).isFalse()
         assertThat(saved).isEmpty()
         releaseSave.complete(Unit)
@@ -5760,10 +5763,12 @@ class MetricsServiceTest {
       val scheduler = TestCoroutineScheduler()
       supervisorScope {
         val result =
-          async(StandardTestDispatcher(scheduler)) {
-            withPrincipalAndScopes(PRINCIPAL, SCOPES) { service.createMetric(request) }
+          async(
+            StandardTestDispatcher(scheduler) + GrpcContextElement(authenticatedGrpcContext())
+          ) {
+            service.createMetric(request)
           }
-        driveUntil(scheduler, saveStarted)
+        driveUntil(scheduler, saveStarted, result)
         result.cancel()
         scheduler.runCurrent()
         assertThat(result.isCompleted).isFalse()
@@ -5800,14 +5805,14 @@ class MetricsServiceTest {
           kingdomMeasurementsStub = client,
         )
       val scheduler = TestCoroutineScheduler()
-      val incoming = Context.current().withCancellation()
+      val incoming = authenticatedGrpcContext().withCancellation()
       try {
         supervisorScope {
           val result =
             async(StandardTestDispatcher(scheduler) + GrpcContextElement(incoming)) {
-              withPrincipalAndScopes(PRINCIPAL, SCOPES) { service.createMetric(request) }
+              service.createMetric(request)
             }
-          driveUntil(scheduler, saveStarted)
+          driveUntil(scheduler, saveStarted, result)
           incoming.cancel(null)
           result.cancel()
           scheduler.runCurrent()
@@ -5852,10 +5857,12 @@ class MetricsServiceTest {
       val scheduler = TestCoroutineScheduler()
       supervisorScope {
         val result =
-          async(StandardTestDispatcher(scheduler)) {
-            withPrincipalAndScopes(PRINCIPAL, SCOPES) { service.createMetric(request) }
+          async(
+            StandardTestDispatcher(scheduler) + GrpcContextElement(authenticatedGrpcContext())
+          ) {
+            service.createMetric(request)
           }
-        driveUntil(scheduler, saveStarted)
+        driveUntil(scheduler, saveStarted, result)
         scheduler.advanceTimeBy(29_999)
         scheduler.runCurrent()
         assertThat(result.isCompleted).isFalse()
@@ -5902,10 +5909,12 @@ class MetricsServiceTest {
       val scheduler = TestCoroutineScheduler()
       supervisorScope {
         val result =
-          async(StandardTestDispatcher(scheduler)) {
-            withPrincipalAndScopes(PRINCIPAL, SCOPES) { service.createMetric(request) }
+          async(
+            StandardTestDispatcher(scheduler) + GrpcContextElement(authenticatedGrpcContext())
+          ) {
+            service.createMetric(request)
           }
-        driveUntil(scheduler, createFailed)
+        driveUntil(scheduler, createFailed, result)
         assertThat(result.isCompleted).isFalse()
         scheduler.advanceTimeBy(30_000)
         scheduler.runCurrent()
@@ -5938,10 +5947,12 @@ class MetricsServiceTest {
       val scheduler = TestCoroutineScheduler()
       supervisorScope {
         val result =
-          async(StandardTestDispatcher(scheduler)) {
-            withPrincipalAndScopes(PRINCIPAL, SCOPES) { service.createMetric(request) }
+          async(
+            StandardTestDispatcher(scheduler) + GrpcContextElement(authenticatedGrpcContext())
+          ) {
+            service.createMetric(request)
           }
-        driveUntil(scheduler, createStarted)
+        driveUntil(scheduler, createStarted, result)
         result.cancel()
         driveUntil(scheduler, result)
         assertFailsWith<CancellationException> { result.await() }
@@ -6002,11 +6013,22 @@ class MetricsServiceTest {
       }
   }
 
+  private fun authenticatedGrpcContext(): Context =
+    withPrincipalAndScopes(PRINCIPAL, SCOPES) { Context.current() }
+
   @OptIn(ExperimentalCoroutinesApi::class)
-  private suspend fun driveUntil(scheduler: TestCoroutineScheduler, completion: Job) {
+  private suspend fun driveUntil(
+    scheduler: TestCoroutineScheduler,
+    completion: Job,
+    operation: Deferred<*>? = null,
+  ) {
     // In-process RPCs finish on another dispatcher. Drain callbacks without advancing the clock.
     while (!completion.isCompleted) {
       scheduler.runCurrent()
+      if (!completion.isCompleted && operation?.isCompleted == true) {
+        operation.await()
+        error("createMetric completed before the expected RPC was reached")
+      }
       yield()
     }
     scheduler.runCurrent()
