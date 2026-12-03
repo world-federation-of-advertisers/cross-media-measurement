@@ -18,8 +18,10 @@ import com.google.common.truth.Truth.assertThat
 import java.time.LocalDate
 import kotlin.test.assertFailsWith
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.asFlow
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.runBlocking
 import org.junit.Test
 import org.wfanet.measurement.edpaggregator.impressionscrub.ImpressionScrubFileFamily.Generation
@@ -63,6 +65,26 @@ class ImpressionDeletionInProcessTest {
       assertThat(fixture.readDuringCutover).containsExactly(B to 3L, A to 101L, B to 103L)
     }
 
+  @Test
+  fun `archive that becomes soft-deleted during listing prevents completion until gone`() =
+    runBlocking<Unit> {
+      val fixture = Fixture()
+      val apply = ImpressionDeletionTasks.apply(NAME)
+      fixture.coordinator.run(ImpressionDeletionTasks.plan(NAME), 1)
+      fixture.coordinator.run(ImpressionDeletionTasks.batch(NAME, 0), 1)
+      fixture.coordinator.run(ImpressionDeletionTasks.batch(NAME, 1), 1)
+
+      fixture.movingArchive = true
+      val error = assertFailsWith<IllegalStateException> { fixture.coordinator.run(apply, 1) }
+      assertThat(error).hasMessageThat().contains("affected raw archives remain recoverable")
+      assertThat(fixture.current.state).isEqualTo(State.APPLYING)
+
+      fixture.movingArchive = false
+      fixture.archivesRecoverable = false
+      fixture.coordinator.run(apply, 2)
+      assertThat(fixture.current.state).isEqualTo(State.SUCCEEDED)
+    }
+
   private class Fixture :
     ImpressionDeletionCoordinator.Requests,
     ImpressionDeletionCoordinator.Tasks,
@@ -93,16 +115,48 @@ class ImpressionDeletionInProcessTest {
     var archivesRecoverable = true
     private var fenced = false
 
+    var movingArchive = false
+
     private val inventory = flow {
-      for ((uri, generation) in live.toMap()) {
-        emit(
-          ImpressionScrubFileFamily(
-            uri,
-            if (uri == A) LocalDate.of(2026, 1, 1) else LocalDate.of(2026, 1, 2),
-            Generation(generation, 100),
-            emptyList(),
+      if (fenced && movingArchive) {
+        val entries =
+          live.map { (uri, generation) ->
+            ImpressionDeletionInventory.ListedGeneration(uri, generation, 100)
+          }
+        val archive = ImpressionDeletionInventory.ListedGeneration(ARCHIVE, 3, 100)
+        var archived = false
+        ImpressionDeletionInventory(
+            objects =
+              ImpressionDeletionInventory.Objects { view, _, _ ->
+                when (view) {
+                  ImpressionDeletionInventory.View.LIVE -> entries.iterator()
+                  ImpressionDeletionInventory.View.VERSIONED ->
+                    sequence {
+                        yieldAll(entries)
+                        archived = true
+                      }
+                      .iterator()
+                  ImpressionDeletionInventory.View.SOFT_DELETED ->
+                    listOfNotNull(archive.takeIf { archived }).iterator()
+                }
+              },
+            registrations =
+              object : ImpressionDeletionInventory.Registrations {
+                override fun list(uris: List<String>) =
+                  entries
+                    .filter { uris.isEmpty() || it.uri in uris }
+                    .map {
+                      ImpressionDeletionInventory.Registration(it.uri, it.generation, day(it.uri))
+                    }
+                    .asFlow()
+              },
           )
-        )
+          .list()
+          .collect { emit(it) }
+        return@flow
+      }
+      for ((uri, generation) in live.toMap()) {
+        emit(ImpressionScrubFileFamily(uri, day(uri), Generation(generation, 100), emptyList()))
       }
     }
     private val manifests =
@@ -189,6 +243,11 @@ class ImpressionDeletionInProcessTest {
       return true
     }
 
+    override suspend fun purgeRetiredVersionsFrom(families: Flow<RawScrubArchiveFamily>): Long {
+      if (!movingArchive) return purgeRetiredVersions()
+      return families.toList().count { it.uri == ARCHIVE }.toLong()
+    }
+
     override suspend fun purgeRetiredVersions(): Long {
       check(fenced)
       return if (archivesRecoverable) 1 else 0
@@ -218,5 +277,8 @@ class ImpressionDeletionInProcessTest {
     private const val NAME = "dataProviders/edp/impressionDeletions/deletion"
     private const val A = "gs://raw/impressions/a.parquet"
     private const val B = "gs://raw/impressions/b.parquet"
+    private const val ARCHIVE = "gs://raw/impressions/archive.parquet"
+
+    private fun day(uri: String) = LocalDate.of(2026, 1, if (uri == A) 1 else 2)
   }
 }
