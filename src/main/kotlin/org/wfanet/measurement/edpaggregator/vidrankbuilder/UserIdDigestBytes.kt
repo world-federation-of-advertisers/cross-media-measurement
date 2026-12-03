@@ -20,10 +20,10 @@ import com.google.protobuf.ByteString
 
 /**
  * Big-endian read/write helpers for the 12-byte packed fingerprint format shared across Phase-0 and
- * Phase-1 (`EventIdDigest` / `Bytes12IntMap` / `SubpoolFingerprints` / `RankIndexMap`): bytes 0..7
+ * Phase-1 (`UserIdDigest` / `Bytes12IntMap` / `SubpoolFingerprints` / `RankIndexMap`): bytes 0..7
  * are the high `Long`, bytes 8..11 the low `Int`. Packed back-to-back with no per-entry framing.
  */
-object EventIdDigestBytes {
+object UserIdDigestBytes {
   /** Width of one packed fingerprint, in bytes. */
   const val WIDTH = 12
 
