@@ -361,6 +361,20 @@ class SpannerBasicReportsService(
             )
 
           if (existingBasicReportResult != null) {
+            // A replay must carry the ReportComputations the original request created.
+            val storedComputations: List<ReportComputation> =
+              txn.readReportComputations(existingBasicReportResult).toList().map {
+                it.reportComputation.withoutStoredFields()
+              }
+            if (
+              storedComputations.groupingBy { it }.eachCount() !=
+                request.reportComputationsList.groupingBy { it.withoutStoredFields() }.eachCount()
+            ) {
+              throw BasicReportAlreadyExistsException(
+                request.basicReport.cmmsMeasurementConsumerId,
+                request.basicReport.externalBasicReportId,
+              )
+            }
             val reportingSetResults: List<ReportingSetResult> =
               txn.getReportingSetResults(existingBasicReportResult)
 
@@ -402,6 +416,8 @@ class SpannerBasicReportsService(
             null to emptyList()
           }
         }
+      } catch (e: BasicReportAlreadyExistsException) {
+        throw e.asStatusRuntimeException(Status.Code.ALREADY_EXISTS)
       } catch (e: SpannerException) {
         if (e.errorCode == ErrorCode.ALREADY_EXISTS) {
           throw BasicReportAlreadyExistsException(
@@ -766,6 +782,15 @@ class SpannerBasicReportsService(
     if (reportComputation.mappingsList.toSet().size != reportComputation.mappingsCount) {
       throw InvalidFieldValueException("$fieldPath.mappings") { "$it repeats a mapping" }
     }
+  }
+
+  /** Returns [this] without the fields storage sets, as a `CreateBasicReportRequest` carries it. */
+  private fun ReportComputation.withoutStoredFields(): ReportComputation = copy {
+    clearCmmsMeasurementConsumerId()
+    clearExternalBasicReportId()
+    clearExternalReportComputationId()
+    clearCmmsCreateMeasurementRequestId()
+    clearCmmsMeasurementId()
   }
 
   /** @throws BasicReportStateInvalidException if the BasicReport is not in [expectedState]. */
