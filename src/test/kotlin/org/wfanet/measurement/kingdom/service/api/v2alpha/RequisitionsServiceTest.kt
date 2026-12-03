@@ -719,7 +719,7 @@ class RequisitionsServiceTest {
   }
 
   @Test
-  fun `getRequisition returns a TrusTEE v2 Duchy entry for a TrusTEE v2 multimeasurement`() =
+  fun `getRequisition returns a TrusTEE v2 Duchy entry for a TrusTEE v2 multimeasurement`(): Unit =
     runBlocking {
       whenever(internalRequisitionMock.getRequisition(any()))
         .thenReturn(
