@@ -57,6 +57,23 @@ class ImpressionDeletionManifestsTest {
     }
 
   @Test
+  fun `a batch that fills first is still stored under its assigned index`() =
+    runBlocking<Unit> {
+      val manifests = ImpressionDeletionManifests(MemoryObjects())
+      val early = family(1)
+      val later = checkNotNull(early.eventDate).plusDays(1)
+      val b = family(2).copy(eventDate = later)
+      val c = family(3).copy(eventDate = later)
+      val config =
+        ImpressionDeletionBatchConfiguration(ImpressionScrubBatchLimits(maxFilesPerBatch = 2))
+
+      val plan = manifests.seal(1, config, flowOf(early, b, c))
+
+      assertThat(manifests.loadBatch(plan, 0).families).containsExactly(early)
+      assertThat(manifests.loadBatch(plan, 1).families).containsExactly(b, c).inOrder()
+    }
+
+  @Test
   fun `empty receipts are durable and the last receipt in each lane proves completion`() =
     runBlocking<Unit> {
       val storage = MemoryObjects()
