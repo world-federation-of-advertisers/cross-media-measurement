@@ -307,6 +307,7 @@ fun AsyncDatabaseClient.TransactionContext.insertRankIndexBlob(
   createRequestId: String,
   rankIndexBlob: RankIndexBlob,
   snapshotTime: com.google.protobuf.Timestamp? = null,
+  snapshotOrderKey: String? = null,
 ) {
   bufferInsertMutation("RankIndexBlob") {
     set("DataProviderResourceId").to(dataProviderResourceId)
@@ -329,6 +330,9 @@ fun AsyncDatabaseClient.TransactionContext.insertRankIndexBlob(
     }
     if (snapshotTime != null) {
       set("SnapshotTime").to(snapshotTime.toGcloudTimestamp())
+    }
+    if (snapshotOrderKey != null) {
+      set("SnapshotOrderKey").to(snapshotOrderKey)
     }
     set("CreateTime").to(Value.COMMIT_TIMESTAMP)
     set("UpdateTime").to(Value.COMMIT_TIMESTAMP)
@@ -372,6 +376,7 @@ private object RankIndexBlobEntity {
       RankIndexBlob.CreateTime,
       RankIndexBlob.DeleteTime,
       RankIndexBlob.SnapshotTime,
+      RankIndexBlob.SnapshotOrderKey,
     FROM
       RankIndexBlob
     JOIN RawImpressionUpload USING (DataProviderResourceId, RawImpressionUploadId)
@@ -398,6 +403,9 @@ private object RankIndexBlobEntity {
         createTime = struct.getTimestamp("CreateTime").toProto()
         if (!struct.isNull("SnapshotTime")) {
           snapshotTime = struct.getTimestamp("SnapshotTime").toProto()
+        }
+        if (!struct.isNull("SnapshotOrderKey")) {
+          snapshotOrderKey = struct.getString("SnapshotOrderKey")
         }
         if (!struct.isNull("DeleteTime")) {
           deleteTime = struct.getTimestamp("DeleteTime").toProto()
