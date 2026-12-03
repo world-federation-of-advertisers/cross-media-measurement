@@ -166,7 +166,7 @@ class ImpressionDeletionService(
       val superseded =
         e.status.code == Status.Code.ABORTED &&
           info?.domain == InternalErrors.DOMAIN &&
-          info.reason == InternalErrors.Reason.IMPRESSION_DELETION_ATTEMPT_SUPERSEDED.name
+          info.reason == InternalErrors.IMPRESSION_DELETION_ATTEMPT_SUPERSEDED
       val status =
         when (e.status.code) {
           Status.Code.INVALID_ARGUMENT ->
