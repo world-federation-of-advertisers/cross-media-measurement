@@ -240,16 +240,11 @@ class TrusTeeV2Mill(
   ): MultimeasurementEvaluator.ReportedImpressions =
     when (impression.noiseMechanism) {
       ProtocolConfig.NoiseMechanism.NONE ->
-        MultimeasurementEvaluator.ReportedImpressions(
-          impression.value,
-          variance = 0.0,
-          noised = false,
-        )
+        MultimeasurementEvaluator.ReportedImpressions(impression.value, variance = 0.0)
       ProtocolConfig.NoiseMechanism.DETERMINISTIC_TRUNCATED_LAPLACE ->
         MultimeasurementEvaluator.ReportedImpressions(
           impression.value,
           variance = truncatedLaplaceVariance(impression),
-          noised = true,
         )
       ProtocolConfig.NoiseMechanism.NOISE_MECHANISM_UNSPECIFIED,
       ProtocolConfig.NoiseMechanism.GEOMETRIC,

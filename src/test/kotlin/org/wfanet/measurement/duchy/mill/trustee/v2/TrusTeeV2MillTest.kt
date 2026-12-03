@@ -268,7 +268,6 @@ class TrusTeeV2MillTest {
     assertThat(cell.impressions).isEqualTo(8L)
     assertThat(cell.impressionVariance).isEqualTo(0.0)
     assertThat(cell.reach).isEqualTo(EXPECTED_REACH)
-    assertThat(queryResult.impressionNoiseMechanism).isEqualTo(ProtocolConfig.NoiseMechanism.NONE)
   }
 
   @Test
@@ -312,8 +311,6 @@ class TrusTeeV2MillTest {
       assertThat(cell.impressionVariance)
         .isWithin(1e-9)
         .of(DeterministicTruncatedLaplaceParams.variance(2.0) + 1.5)
-      assertThat(queryResult.impressionNoiseMechanism)
-        .isEqualTo(ProtocolConfig.NoiseMechanism.DETERMINISTIC_TRUNCATED_LAPLACE)
     }
 
   @Test

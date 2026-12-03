@@ -20,7 +20,6 @@ import org.wfanet.measurement.api.v2alpha.Measurement.Result.MultimeasurementRes
 import org.wfanet.measurement.api.v2alpha.Measurement.Result.MultimeasurementResult.QueryResult
 import org.wfanet.measurement.api.v2alpha.MeasurementKt.ResultKt.MultimeasurementResultKt
 import org.wfanet.measurement.api.v2alpha.MeasurementKt.ResultKt.multimeasurementResult
-import org.wfanet.measurement.api.v2alpha.ProtocolConfig
 import org.wfanet.measurement.api.v2alpha.TrusTeeV2Methodology
 import org.wfanet.measurement.api.v2alpha.copy
 import org.wfanet.measurement.internal.duchy.Query
@@ -157,7 +156,6 @@ class MultimeasurementEvaluator(
               }
             reachNoiseMechanism = noise.publicNoiseMechanism
             frequencyNoiseMechanism = noise.publicNoiseMechanism
-            impressionNoiseMechanism = reportedTotal?.noiseMechanism ?: noise.publicNoiseMechanism
             trusTeeV2 = TrusTeeV2Methodology.getDefaultInstance()
           }
       }
@@ -177,7 +175,6 @@ class MultimeasurementEvaluator(
     return ReportedImpressions(
       value = counts.sumOf { it.value },
       variance = counts.sumOf { it.variance },
-      noised = counts.any { it.noised },
     )
   }
 
@@ -219,22 +216,12 @@ class MultimeasurementEvaluator(
    *
    * @property value the count, at least zero
    * @property variance the variance of [value], zero for an exact count
-   * @property noised whether [value] was noised
    */
-  data class ReportedImpressions(val value: Long, val variance: Double, val noised: Boolean) {
+  data class ReportedImpressions(val value: Long, val variance: Double) {
     init {
       require(value >= 0L) { "Reported impressions must be non-negative, got $value" }
       require(variance >= 0.0) { "Reported impression variance must be non-negative" }
     }
-
-    /** The mechanism [value] was noised with, as the public API reports it. */
-    val noiseMechanism: ProtocolConfig.NoiseMechanism
-      get() =
-        if (noised) {
-          ProtocolConfig.NoiseMechanism.DETERMINISTIC_TRUNCATED_LAPLACE
-        } else {
-          ProtocolConfig.NoiseMechanism.NONE
-        }
   }
 
   companion object {

@@ -61,7 +61,6 @@ class MultimeasurementEvaluatorTest {
                 exactCell(OLD, OLD_POPULATION_SIZE, bins = listOf(1L, 1L, 0L), impressions = 3L)
               reachNoiseMechanism = ProtocolConfig.NoiseMechanism.NONE
               frequencyNoiseMechanism = ProtocolConfig.NoiseMechanism.NONE
-              impressionNoiseMechanism = ProtocolConfig.NoiseMechanism.NONE
               trusTeeV2 = TrusTeeV2Methodology.getDefaultInstance()
             }
         }
@@ -89,13 +88,14 @@ class MultimeasurementEvaluatorTest {
     assertThat(cell.impressions).isEqualTo(22L)
     assertThat(cell.impressionVariance).isEqualTo(5.0)
     assertThat(cell.reach).isEqualTo(5L)
-    assertThat(queryResult.impressionNoiseMechanism)
-      .isEqualTo(ProtocolConfig.NoiseMechanism.DETERMINISTIC_TRUNCATED_LAPLACE)
     assertThat(queryResult.reachNoiseMechanism).isEqualTo(ProtocolConfig.NoiseMechanism.NONE)
+    // A total may mix exact and noised counts, so no single mechanism describes its impressions.
+    assertThat(queryResult.impressionNoiseMechanism)
+      .isEqualTo(ProtocolConfig.NoiseMechanism.NOISE_MECHANISM_UNSPECIFIED)
   }
 
   @Test
-  fun `evaluate reports no impression noise for a total of exact counts`() {
+  fun `evaluate releases a total of exact counts with zero variance`() {
     val queryResult =
       evaluate(
           testQuery(groupingPaths = listOf()),
@@ -107,7 +107,6 @@ class MultimeasurementEvaluatorTest {
 
     assertThat(queryResult.cellsList.single().impressions).isEqualTo(22L)
     assertThat(queryResult.cellsList.single().impressionVariance).isEqualTo(0.0)
-    assertThat(queryResult.impressionNoiseMechanism).isEqualTo(ProtocolConfig.NoiseMechanism.NONE)
   }
 
   @Test
@@ -369,10 +368,10 @@ class MultimeasurementEvaluatorTest {
       listOf(null, null, null)
 
     private fun exactCount(value: Long) =
-      MultimeasurementEvaluator.ReportedImpressions(value, variance = 0.0, noised = false)
+      MultimeasurementEvaluator.ReportedImpressions(value, variance = 0.0)
 
     private fun noisedCount(value: Long, variance: Double) =
-      MultimeasurementEvaluator.ReportedImpressions(value, variance, noised = true)
+      MultimeasurementEvaluator.ReportedImpressions(value, variance)
 
     private val VECTORS: List<ByteArray> =
       listOf(
