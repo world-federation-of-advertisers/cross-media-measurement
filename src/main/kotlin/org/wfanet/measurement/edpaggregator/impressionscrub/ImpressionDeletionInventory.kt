@@ -38,9 +38,9 @@ class ImpressionDeletionInventory(
     SOFT_DELETED,
   }
 
-  /** Each view must be ordered by object URI in Cloud Storage name order. */
   fun interface Objects {
-    fun list(view: View): Iterator<ListedGeneration>
+    /** Lists generations in name order, from [startUri] inclusive to [endUri] exclusive. */
+    fun list(view: View, startUri: String?, endUri: String?): Iterator<ListedGeneration>
   }
 
   interface Registrations {
@@ -51,15 +51,19 @@ class ImpressionDeletionInventory(
 
   data class Registration(val uri: String, val generation: Long, val eventDate: LocalDate)
 
+  private data class ListedFamily(
+    val uri: String,
+    val live: List<ListedGeneration>,
+    val versioned: List<ListedGeneration>,
+    val softDeleted: List<ListedGeneration>,
+  )
+
   /**
    * Collect to completion before making the result visible to any workers. The final registration
    * scan catches dangling registrations, including URIs outside the configured storage namespace.
    * The caller must repeat the comparison under its publication fence before changing files.
    */
   fun list(): Flow<ImpressionScrubFileFamily> = flow {
-    val live = Cursor(objects.list(View.LIVE))
-    val versioned = Cursor(objects.list(View.VERSIONED))
-    val softDeleted = Cursor(objects.list(View.SOFT_DELETED))
     val pending = ArrayList<ImpressionScrubFileFamily>(LOOKUP_SIZE)
     var matched = 0L
 
@@ -98,18 +102,16 @@ class ImpressionDeletionInventory(
       pending.clear()
     }
 
-    while (true) {
-      currentCoroutineContext().ensureActive()
-      val uri =
-        listOfNotNull(live.uri, versioned.uri, softDeleted.uri).minWithOrNull(::compareUri) ?: break
-      val liveEntries = live.consume(uri)
+    listGenerationFamilies().collect { family ->
+      val uri = family.uri
+      val liveEntries = family.live
       check(liveEntries.size <= 1) { "Multiple live generations for one object" }
       val active = liveEntries.firstOrNull()?.toGeneration()
-      val regular = versioned.consume(uri).map { it.toGeneration() }
+      val regular = family.versioned.map { it.toGeneration() }
       check(active == null || active in regular) { "The live impression changed during listing" }
       val archived =
         regular.filter { it.number != active?.number } +
-          softDeleted.consume(uri).map { it.toGeneration(isSoftDeleted = true) }
+          family.softDeleted.map { it.toGeneration(isSoftDeleted = true) }
       pending += ImpressionScrubFileFamily(uri, null, active, archived.sortedBy { it.number })
       if (pending.size == LOOKUP_SIZE) flush()
     }
@@ -118,6 +120,48 @@ class ImpressionDeletionInventory(
     var total = 0L
     registrations.list().collect { total++ }
     check(matched == total) { "Some raw impression registrations have no matching storage object" }
+  }
+
+  private fun listGenerationFamilies(): Flow<ListedFamily> = flow {
+    val live = Cursor(objects.list(View.LIVE, null, null))
+    val versioned = Cursor(objects.list(View.VERSIONED, null, null))
+    var startUri: String? = null
+    do {
+      val versionedRange = ArrayDeque<List<ListedGeneration>>()
+      while (versionedRange.size < VERSIONED_RANGE_SIZE) {
+        currentCoroutineContext().ensureActive()
+        val uri = versioned.uri ?: break
+        versionedRange.addLast(versioned.consume(uri))
+      }
+      val endUri = versioned.uri
+      // Read the whole versioned range first. A generation removed by lifecycle management
+      // during this scan is either seen there or in the subsequent soft-deleted listing.
+      val softDeleted = Cursor(objects.list(View.SOFT_DELETED, startUri, endUri))
+      while (true) {
+        currentCoroutineContext().ensureActive()
+        val versionedUri = versionedRange.firstOrNull()?.first()?.uri
+        val liveUri = live.uri?.takeIf { endUri == null || compareUri(it, endUri) < 0 }
+        val uri =
+          listOfNotNull(liveUri, versionedUri, softDeleted.uri).minWithOrNull(::compareUri) ?: break
+        check(startUri == null || compareUri(uri, startUri) >= 0) { "Object preceding range" }
+        check(endUri == null || compareUri(uri, endUri) < 0) { "Object beyond range" }
+
+        val soft = softDeleted.consume(uri)
+        val regular = if (uri == versionedUri) versionedRange.removeFirst() else emptyList()
+        // Lifecycle can move a generation after the versioned listing saw it. Its newer storage
+        // state is the soft-deleted one.
+        val softGenerations = soft.mapTo(mutableSetOf()) { it.generation }
+        emit(
+          ListedFamily(
+            uri,
+            live.consume(uri),
+            regular.filterNot { it.generation in softGenerations },
+            soft,
+          )
+        )
+      }
+      startUri = endUri
+    } while (startUri != null)
   }
 
   private class Cursor(private val entries: Iterator<ListedGeneration>) {
@@ -144,6 +188,7 @@ class ImpressionDeletionInventory(
 
   companion object {
     private const val LOOKUP_SIZE = 500
+    private const val VERSIONED_RANGE_SIZE = 1_000
 
     private fun ListedGeneration.toGeneration(isSoftDeleted: Boolean = false) =
       Generation(generation, sizeBytes, isSoftDeleted)
