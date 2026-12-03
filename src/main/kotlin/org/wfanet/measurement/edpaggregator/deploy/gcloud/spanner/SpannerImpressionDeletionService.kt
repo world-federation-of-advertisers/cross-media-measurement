@@ -102,7 +102,9 @@ class SpannerImpressionDeletionService(
   ): ImpressionDeletion {
     val key = validatedKey(request.key)
     if (
-      request.state !in TRANSITION_TARGETS || request.etag.isBlank() || request.etag.length > 128
+      request.targetState !in TRANSITION_TARGETS ||
+        request.etag.isBlank() ||
+        request.etag.length > 128
     ) {
       throw Status.INVALID_ARGUMENT.withDescription("A valid deletion state and etag are required")
         .asRuntimeException()
@@ -114,7 +116,7 @@ class SpannerImpressionDeletionService(
         val row = txn.find(key) ?: throw notFound()
         val current = row.toDeletion(key)
         if (
-          current.state == request.state &&
+          current.state == request.targetState &&
             !row.isNull("PreviousEtag") &&
             row.getString("PreviousEtag") == request.etag
         ) {
@@ -126,8 +128,9 @@ class SpannerImpressionDeletionService(
         }
         val allowed =
           when (current.state) {
-            State.PREPARING -> request.state == State.APPLYING || request.state == State.REJECTED
-            State.APPLYING -> request.state == State.SUCCEEDED
+            State.PREPARING ->
+              request.targetState == State.APPLYING || request.targetState == State.REJECTED
+            State.APPLYING -> request.targetState == State.SUCCEEDED
             else -> false
           }
         if (
@@ -139,11 +142,11 @@ class SpannerImpressionDeletionService(
         txn.bufferUpdateMutation(DELETIONS_TABLE) {
           set("DataProviderResourceId").to(key.dataProviderResourceId)
           set("ImpressionDeletionResourceId").to(key.impressionDeletionResourceId)
-          set("State").to(request.state.number.toLong())
+          set("State").to(request.targetState.number.toLong())
           set("PreviousEtag").to(request.etag)
           set("UpdateTime").to(Value.COMMIT_TIMESTAMP)
         }
-        if (request.state == State.REJECTED || request.state == State.SUCCEEDED) {
+        if (request.targetState == State.REJECTED || request.targetState == State.SUCCEEDED) {
           txn.buffer(Mutation.delete(ACTIVE_TABLE, Key.of(key.dataProviderResourceId)))
         }
         AdvanceResult(current, true)
@@ -152,7 +155,7 @@ class SpannerImpressionDeletionService(
     val updateTime = runner.getCommitTimestamp().toProto().toInstant()
     return result.previous
       .toBuilder()
-      .setState(request.state)
+      .setState(request.targetState)
       .setUpdateTime(updateTime.toProtoTime())
       .setEtag(ETags.computeETag(updateTime))
       .build()
