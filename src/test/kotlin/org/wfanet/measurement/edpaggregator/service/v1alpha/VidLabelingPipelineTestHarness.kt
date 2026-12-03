@@ -146,12 +146,12 @@ import org.wfanet.measurement.edpaggregator.deploy.gcloud.dataavailability.valid
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.InternalApiServices as EdpaInternalApiServices
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.testing.Schemata as EdpaSchemata
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.vidlabeling.testing.VidLabelingDispatchWorkItemTestRunner
-import org.wfanet.measurement.edpaggregator.rawimpressions.EventIdDigest
-import org.wfanet.measurement.edpaggregator.rawimpressions.EventIdDigestExtractor
 import org.wfanet.measurement.edpaggregator.rawimpressions.GENERATION_PATH_PREFIX
 import org.wfanet.measurement.edpaggregator.rawimpressions.RankIndexStore
 import org.wfanet.measurement.edpaggregator.rawimpressions.RawImpressionFileMetadata
 import org.wfanet.measurement.edpaggregator.rawimpressions.SubpoolFingerprintsStore
+import org.wfanet.measurement.edpaggregator.rawimpressions.UserIdDigest
+import org.wfanet.measurement.edpaggregator.rawimpressions.UserIdDigestExtractor
 import org.wfanet.measurement.edpaggregator.rawimpressions.readEventDateFromFooter
 import org.wfanet.measurement.edpaggregator.resultsfulfiller.StorageEventReader
 import org.wfanet.measurement.edpaggregator.service.UploadHealingOperationKey
@@ -232,10 +232,10 @@ import org.wfanet.measurement.edpaggregator.vidlabeling.healing.GrpcHealingOpera
 import org.wfanet.measurement.edpaggregator.vidlabeling.healing.RawImpressionUploadCorrectionPlanner
 import org.wfanet.measurement.edpaggregator.vidlabeling.healing.RecoverUploader
 import org.wfanet.measurement.edpaggregator.vidlabeling.healing.VidLabelingHealingController
-import org.wfanet.measurement.edpaggregator.vidrankbuilder.EventIdDigestBytes
 import org.wfanet.measurement.edpaggregator.vidrankbuilder.LastSeenDayBytes
 import org.wfanet.measurement.edpaggregator.vidrankbuilder.SubpoolRanker
 import org.wfanet.measurement.edpaggregator.vidrankbuilder.SubpoolRetention
+import org.wfanet.measurement.edpaggregator.vidrankbuilder.UserIdDigestBytes
 import org.wfanet.measurement.edpaggregator.vidrankbuilder.VidRankBuilder
 import org.wfanet.measurement.edpaggregator.vidrankbuilder.VidRankBuilderApp
 import org.wfanet.measurement.gcloud.spanner.testing.SpannerEmulatorDatabaseRule
@@ -326,7 +326,7 @@ data class RawEventFixture(
 )
 
 data class RankEntryFixture(
-  val digest: EventIdDigest,
+  val digest: UserIdDigest,
   val poolOffset: Long,
   val rank: Int,
   val lastSeen: LocalDate,
@@ -1654,7 +1654,8 @@ abstract class VidLabelingPipelineTestHarness(
       folder,
       fileName,
       personIds.mapIndexed { index, personId ->
-        RawEventFixture("$personId-$index", personId, eventDate, gender, ageGroup)
+        // Event IDs are unique across files so a person's ranks cannot be reused by event ID.
+        RawEventFixture("$folder/$fileName/$personId-$index", personId, eventDate, gender, ageGroup)
       },
     )
 
@@ -1949,12 +1950,12 @@ abstract class VidLabelingPipelineTestHarness(
       for (blob in listRankIndexBlobs(upload.name).filter { it.blobType == blobType }) {
         store.readBlob(blob.blobUri, blob.encryptedDek, blob.blobChecksum).collect { record ->
           repeat(record.ranksCount) { index ->
-            val digestOffset = index * EventIdDigestBytes.WIDTH
+            val digestOffset = index * UserIdDigestBytes.WIDTH
             add(
               RankEntryFixture(
-                EventIdDigest(
-                  EventIdDigestBytes.readHi(record.fingerprints, digestOffset),
-                  EventIdDigestBytes.readLo(record.fingerprints, digestOffset + 8),
+                UserIdDigest(
+                  UserIdDigestBytes.readHi(record.fingerprints, digestOffset),
+                  UserIdDigestBytes.readLo(record.fingerprints, digestOffset + 8),
                 ),
                 record.poolOffset,
                 record.getRanks(index),
@@ -1970,8 +1971,9 @@ abstract class VidLabelingPipelineTestHarness(
     }
   }
 
-  protected fun digest(eventId: String): EventIdDigest =
-    EventIdDigestExtractor().extract(ByteString.copyFromUtf8(eventId))
+  /** The memoized rank key of [personId]: the digest of the mapped user ID. */
+  protected fun digest(personId: String): UserIdDigest =
+    UserIdDigestExtractor().extract(ByteString.copyFromUtf8(personId))
 
   protected suspend fun assertSnapshotsEvicted(upload: String, originals: List<RankIndexBlob>) {
     val afterEviction = listRankIndexBlobs(upload, showDeleted = true).associateBy { it.name }
