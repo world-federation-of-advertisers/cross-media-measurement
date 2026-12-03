@@ -212,8 +212,8 @@ The two watched-path types per EDP:
 1. **Event group detection** — an event-group blob creates an EventGroupSync WorkItem.
 2. **Impressions / data availability** — an external `done` marker creates a DataAvailabilitySync WorkItem.
 
-Requisition blobs are not watched in the recommended configuration. RequisitionFetcher creates
-their WorkItems directly after the blob and all associated metadata rows are durable.
+DataWatcher rejects ResultsFulfiller routes. RequisitionFetcher creates the WorkItems directly
+after the requisition blob and all associated metadata rows are durable.
 
 Config: [`DataWatcherConfig`](#datawatcher-config-datawatcherconfig).
 
@@ -1066,8 +1066,10 @@ current run; a later scheduled invocation retries the refusal.
 new grouped blob under its `storage_path_prefix` and dispatches it directly. Every direct prefix
 sharing a bucket must be disjoint globally: no prefix may equal, contain, or be contained by another
 at a path-segment boundary, even when the prefixes belong to different data providers. The fetcher
-validates all namespaces before processing any provider. The deprecated top-level
-`storage_path_prefix` must remain unset.
+validates all namespaces before processing any provider. Remove the old top-level
+`storage_path_prefix` from existing configs, including empty entries; it is no longer a
+recognized field. Keep the active `work_item_dispatch.storage_path_prefix` unchanged while
+recoverable groups use it.
 RequisitionFetcher also requires
 `SECURE_COMPUTATION_CONTROL_PLANE_TARGET` and, when needed,
 `SECURE_COMPUTATION_CONTROL_PLANE_CERT_HOST`. The repository's Terraform entry point injects the
@@ -1081,6 +1083,10 @@ environment before any worker is quiesced. The RequisitionFetcher validation req
 direct-dispatch block for every configured data provider, a control-plane target, queue, TLS paths,
 valid ResultsFulfiller parameters, and disjoint storage prefixes. Do not invoke the child deployment
 workflows independently.
+
+When upgrading from a release that used a ResultsFulfiller DataWatcher route, pause the fetcher
+and drain or repair legacy requisition groups before removing the route. The new fetcher cannot
+recover groups under the old watched prefix.
 
 A `FAILED` WorkItem is not retried by RequisitionFetcher. Remediate the underlying
 failure, then call `RetryWorkItem` explicitly. Upgraded workers renew attempt leases, and the Secure

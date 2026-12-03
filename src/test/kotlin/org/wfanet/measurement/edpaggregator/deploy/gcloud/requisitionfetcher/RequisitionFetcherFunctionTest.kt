@@ -498,21 +498,14 @@ class RequisitionFetcherFunctionTest {
   }
 
   @Test
-  fun `service rejects deprecated top-level storage path prefix`() {
+  fun `service rejects a config containing the removed storage path prefix`() {
     functionProcess.close()
     ensureWorkItemRequest = null
-    val mutableConfig = configFolder.root.toPath().resolve("requisition-fetcher-config.textproto")
-    mutableConfig
-      .toFile()
-      .writeText(
-        mutableConfig
-          .toFile()
-          .readText()
-          .replace(
-            "  cmms_connection {",
-            "  storage_path_prefix: \"$DEPRECATED_STORAGE_PATH_PREFIX\"\n  cmms_connection {",
-          )
-      )
+    val configFile =
+      configFolder.root.toPath().resolve("requisition-fetcher-config.textproto").toFile()
+    configFile.writeText(
+      configFile.readText().replaceFirst("configs {", "configs {\n  storage_path_prefix: \"\"")
+    )
     startFunction()
 
     val response = invokeFunction()
@@ -713,7 +706,6 @@ class RequisitionFetcherFunctionTest {
       groupId = createDeterministicId(REQUISITION)
     }
 
-    private val DEPRECATED_STORAGE_PATH_PREFIX = "edp7"
     private val DIRECT_STORAGE_PATH_PREFIX = "edp7-v2"
     private val SECRETS_DIR: Path =
       getRuntimePath(

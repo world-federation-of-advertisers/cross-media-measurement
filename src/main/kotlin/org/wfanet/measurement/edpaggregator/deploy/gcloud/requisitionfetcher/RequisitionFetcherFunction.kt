@@ -512,11 +512,6 @@ class RequisitionFetcherFunction : HttpFunction {
         "Invalid 'requisition_storage': must specify either GCS or FileSystem storage for data provider: ${dataProviderConfig.dataProvider}."
       }
 
-      require(deprecatedStoragePathPrefix(dataProviderConfig).isEmpty()) {
-        "Deprecated top-level 'storage_path_prefix' must not be set for data provider: " +
-          "${dataProviderConfig.dataProvider}."
-      }
-
       require(dataProviderConfig.edpPrivateKeyPath.isNotBlank()) {
         "Missing 'edp_private_key_path' for data provider: ${dataProviderConfig.dataProvider}."
       }
@@ -566,11 +561,5 @@ class RequisitionFetcherFunction : HttpFunction {
         "Missing 'cert_collection_file_path' in direct-dispatch control_plane_connection for data provider: ${dataProviderConfig.dataProvider}."
       }
     }
-
-    private fun deprecatedStoragePathPrefix(config: DataProviderRequisitionConfig): String =
-      config.getField(DEPRECATED_STORAGE_PATH_PREFIX_FIELD) as String
-
-    private val DEPRECATED_STORAGE_PATH_PREFIX_FIELD =
-      checkNotNull(DataProviderRequisitionConfig.getDescriptor().findFieldByNumber(3))
   }
 }
