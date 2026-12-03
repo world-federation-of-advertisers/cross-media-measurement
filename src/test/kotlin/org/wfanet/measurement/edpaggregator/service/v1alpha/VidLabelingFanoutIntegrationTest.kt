@@ -91,8 +91,8 @@ internal class VidLabelingFanoutIntegrationTest :
       "input.parquet",
       contexts.mapIndexed { index, (gender, ageGroup) ->
         RawEventFixture(
-          eventId = "shared-event",
-          personId = "shared-person-$index",
+          eventId = "shared-event-$index",
+          personId = "shared-person",
           eventDate = EVENT_DATE,
           gender = gender,
           ageGroup = ageGroup,
@@ -105,7 +105,7 @@ internal class VidLabelingFanoutIntegrationTest :
 
     val entries =
       rankEntries(upload, RankIndexBlob.BlobType.DAY_ONLY).filter {
-        it.digest == digest("shared-event")
+        it.digest == digest("shared-person")
       }
     assertThat(entries.map { it.poolOffset }.toSet().size).isAtLeast(2)
     assertThat(entries.groupBy { it.poolOffset }.values.all { it.size == 1 }).isTrue()
