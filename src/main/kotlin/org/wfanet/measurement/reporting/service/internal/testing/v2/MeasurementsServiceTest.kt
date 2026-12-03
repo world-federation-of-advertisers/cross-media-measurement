@@ -35,6 +35,7 @@ import org.junit.runners.JUnit4
 import org.wfanet.measurement.common.grpc.errorInfo
 import org.wfanet.measurement.common.identity.IdGenerator
 import org.wfanet.measurement.common.identity.RandomIdGenerator
+import org.wfanet.measurement.internal.reporting.v2.BatchSetCmmsMeasurementIdsRequest
 import org.wfanet.measurement.internal.reporting.v2.BatchSetCmmsMeasurementIdsRequestKt
 import org.wfanet.measurement.internal.reporting.v2.BatchSetMeasurementFailuresRequestKt
 import org.wfanet.measurement.internal.reporting.v2.BatchSetMeasurementResultsRequestKt
@@ -305,6 +306,153 @@ abstract class MeasurementsServiceTest<T : MeasurementsGrpcKt.MeasurementsCorout
           }
         )
     }
+
+  @Test
+  fun `batchSetCmmsMeasurementIds preserves successful measurement on replay`(): Unit =
+    runBlocking {
+      val metric =
+        createReachMetric(
+          CMMS_MEASUREMENT_CONSUMER_ID,
+          metricsService,
+          reportingSetsService,
+          measurementConsumersService,
+          1,
+        )
+      val ids = cmmsIdsForReplayTest(metric, mapOf(0 to "1234"))
+      service.batchSetCmmsMeasurementIds(ids)
+      service.batchSetMeasurementResults(
+        batchSetMeasurementResultsRequest {
+          cmmsMeasurementConsumerId = CMMS_MEASUREMENT_CONSUMER_ID
+          measurementResults +=
+            BatchSetMeasurementResultsRequestKt.measurementResult {
+              cmmsMeasurementId = "1234"
+              results +=
+                MeasurementKt.result {
+                  reach =
+                    MeasurementKt.ResultKt.reach {
+                      value = 1
+                      noiseMechanism = NoiseMechanism.GEOMETRIC
+                      deterministicCountDistinct = DeterministicCountDistinct.getDefaultInstance()
+                    }
+                }
+            }
+        }
+      )
+      val completed = readMetricForReplayTest(metric)
+      assertThat(completed.state).isEqualTo(Metric.State.SUCCEEDED)
+      assertThat(completed.weightedMeasurementsList.single().measurement.state)
+        .isEqualTo(Measurement.State.SUCCEEDED)
+      service.batchSetCmmsMeasurementIds(ids)
+      service.batchSetCmmsMeasurementIds(ids)
+      assertThat(readMetricForReplayTest(metric)).isEqualTo(completed)
+    }
+
+  @Test
+  fun `batchSetCmmsMeasurementIds preserves failed measurement on replay`(): Unit = runBlocking {
+    val metric =
+      createReachMetric(
+        CMMS_MEASUREMENT_CONSUMER_ID,
+        metricsService,
+        reportingSetsService,
+        measurementConsumersService,
+        1,
+      )
+    val ids = cmmsIdsForReplayTest(metric, mapOf(0 to "1234"))
+    service.batchSetCmmsMeasurementIds(ids)
+    service.batchSetMeasurementFailures(
+      batchSetMeasurementFailuresRequest {
+        cmmsMeasurementConsumerId = CMMS_MEASUREMENT_CONSUMER_ID
+        measurementFailures +=
+          BatchSetMeasurementFailuresRequestKt.measurementFailure {
+            cmmsMeasurementId = "1234"
+            failure = MeasurementKt.failure { message = "measurement failed" }
+          }
+      }
+    )
+    val completed = readMetricForReplayTest(metric)
+    assertThat(completed.state).isEqualTo(Metric.State.FAILED)
+    assertThat(completed.weightedMeasurementsList.single().measurement.state)
+      .isEqualTo(Measurement.State.FAILED)
+    service.batchSetCmmsMeasurementIds(ids)
+    service.batchSetCmmsMeasurementIds(ids)
+    assertThat(readMetricForReplayTest(metric)).isEqualTo(completed)
+  }
+
+  @Test
+  fun `batchSetCmmsMeasurementIds preserves finished measurement when linking a new sibling`():
+    Unit = runBlocking {
+    val metric =
+      createReachMetric(
+        CMMS_MEASUREMENT_CONSUMER_ID,
+        metricsService,
+        reportingSetsService,
+        measurementConsumersService,
+        2,
+      )
+    service.batchSetCmmsMeasurementIds(cmmsIdsForReplayTest(metric, mapOf(0 to "1234")))
+    service.batchSetMeasurementResults(
+      batchSetMeasurementResultsRequest {
+        cmmsMeasurementConsumerId = CMMS_MEASUREMENT_CONSUMER_ID
+        measurementResults +=
+          BatchSetMeasurementResultsRequestKt.measurementResult {
+            cmmsMeasurementId = "1234"
+            results +=
+              MeasurementKt.result {
+                reach =
+                  MeasurementKt.ResultKt.reach {
+                    value = 1
+                    noiseMechanism = NoiseMechanism.GEOMETRIC
+                    deterministicCountDistinct = DeterministicCountDistinct.getDefaultInstance()
+                  }
+              }
+          }
+      }
+    )
+    val before = readMetricForReplayTest(metric)
+    val completed = before.weightedMeasurementsList[0]
+    assertThat(completed.measurement.state).isEqualTo(Measurement.State.SUCCEEDED)
+    service.batchSetCmmsMeasurementIds(
+      cmmsIdsForReplayTest(metric, mapOf(0 to "1234", 1 to "1235"))
+    )
+    val after = readMetricForReplayTest(metric)
+    assertThat(after.weightedMeasurementsList[0]).isEqualTo(completed)
+    assertThat(after.weightedMeasurementsList[1])
+      .isEqualTo(
+        before.weightedMeasurementsList[1].copy {
+          measurement =
+            measurement.copy {
+              cmmsMeasurementId = "1235"
+              state = Measurement.State.PENDING
+            }
+        }
+      )
+  }
+
+  private fun cmmsIdsForReplayTest(
+    metric: Metric,
+    ids: Map<Int, String>,
+  ): BatchSetCmmsMeasurementIdsRequest = batchSetCmmsMeasurementIdsRequest {
+    cmmsMeasurementConsumerId = CMMS_MEASUREMENT_CONSUMER_ID
+    for ((index, id) in ids) {
+      measurementIds +=
+        BatchSetCmmsMeasurementIdsRequestKt.measurementIds {
+          cmmsCreateMeasurementRequestId =
+            metric.weightedMeasurementsList[index].measurement.cmmsCreateMeasurementRequestId
+          cmmsMeasurementId = id
+        }
+    }
+  }
+
+  private suspend fun readMetricForReplayTest(metric: Metric): Metric =
+    metricsService
+      .batchGetMetrics(
+        batchGetMetricsRequest {
+          cmmsMeasurementConsumerId = CMMS_MEASUREMENT_CONSUMER_ID
+          externalMetricIds += metric.externalMetricId
+        }
+      )
+      .metricsList
+      .single()
 
   @Test
   fun `batchSetCmmsMeasurementIds throws NOT_FOUND when not all measurements found`(): Unit =
