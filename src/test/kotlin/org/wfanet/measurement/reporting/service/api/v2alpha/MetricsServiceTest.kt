@@ -5687,7 +5687,7 @@ class MetricsServiceTest {
       }
       val client = kingdomMeasurementClientMock()
       val creates = mutableListOf<BatchCreateMeasurementsRequest>()
-      whenever(client.batchCreateMeasurements(any())).doSuspendableAnswer {
+      whenever(client.batchCreateMeasurements(any(), any())).doSuspendableAnswer {
         val batch = it.arguments[0] as BatchCreateMeasurementsRequest
         creates += batch
         if (batch.requestsList.first().requestId == "50") {
@@ -5747,7 +5747,7 @@ class MetricsServiceTest {
         Empty.getDefaultInstance()
       }
       val client = kingdomMeasurementClientMock()
-      whenever(client.batchCreateMeasurements(any())).thenAnswer {
+      whenever(client.batchCreateMeasurements(any(), any())).thenAnswer {
         acknowledgedMeasurements(it.arguments[0] as BatchCreateMeasurementsRequest)
       }
       service =
@@ -5772,7 +5772,7 @@ class MetricsServiceTest {
         assertFailsWith<CancellationException> { result.await() }
       }
       assertThat(saved.single().measurementIdsCount).isEqualTo(50)
-      verifyBlocking(client, times(1)) { batchCreateMeasurements(any()) }
+      verifyBlocking(client, times(1)) { batchCreateMeasurements(any(), any()) }
     }
 
   @Test
@@ -5789,7 +5789,7 @@ class MetricsServiceTest {
         Empty.getDefaultInstance()
       }
       val client = kingdomMeasurementClientMock()
-      whenever(client.batchCreateMeasurements(any())).thenAnswer {
+      whenever(client.batchCreateMeasurements(any(), any())).thenAnswer {
         acknowledgedMeasurements(it.arguments[0] as BatchCreateMeasurementsRequest)
       }
       service =
@@ -5820,7 +5820,7 @@ class MetricsServiceTest {
         incoming.close()
       }
       assertThat(saved.single().measurementIdsCount).isEqualTo(50)
-      verifyBlocking(client, times(1)) { batchCreateMeasurements(any()) }
+      verifyBlocking(client, times(1)) { batchCreateMeasurements(any(), any()) }
     }
 
   @OptIn(ExperimentalCoroutinesApi::class)
@@ -5839,7 +5839,7 @@ class MetricsServiceTest {
         }
       }
       val client = kingdomMeasurementClientMock()
-      whenever(client.batchCreateMeasurements(any())).thenAnswer {
+      whenever(client.batchCreateMeasurements(any(), any())).thenAnswer {
         acknowledgedMeasurements(it.arguments[0] as BatchCreateMeasurementsRequest)
       }
       service =
@@ -5866,7 +5866,7 @@ class MetricsServiceTest {
         assertThat(exception.status.code).isEqualTo(Status.Code.DEADLINE_EXCEEDED)
         driveUntil(scheduler, saveCancelled)
       }
-      verifyBlocking(client, times(1)) { batchCreateMeasurements(any()) }
+      verifyBlocking(client, times(1)) { batchCreateMeasurements(any(), any()) }
     }
 
   @OptIn(ExperimentalCoroutinesApi::class)
@@ -5882,7 +5882,7 @@ class MetricsServiceTest {
       }
       val client = kingdomMeasurementClientMock()
       val creates = mutableListOf<BatchCreateMeasurementsRequest>()
-      whenever(client.batchCreateMeasurements(any())).doSuspendableAnswer {
+      whenever(client.batchCreateMeasurements(any(), any())).doSuspendableAnswer {
         val batch = it.arguments[0] as BatchCreateMeasurementsRequest
         creates += batch
         if (batch.requestsList.first().requestId == "50") {
@@ -5924,7 +5924,7 @@ class MetricsServiceTest {
       val request = pendingMetricWithMeasurements(150)
       val createStarted = CompletableDeferred<Unit>()
       val client = kingdomMeasurementClientMock()
-      whenever(client.batchCreateMeasurements(any())).doSuspendableAnswer {
+      whenever(client.batchCreateMeasurements(any(), any())).doSuspendableAnswer {
         createStarted.complete(Unit)
         awaitCancellation()
       }
@@ -5946,7 +5946,7 @@ class MetricsServiceTest {
         driveUntil(scheduler, result)
         assertFailsWith<CancellationException> { result.await() }
       }
-      verifyBlocking(client, times(1)) { batchCreateMeasurements(any()) }
+      verifyBlocking(client, times(1)) { batchCreateMeasurements(any(), any()) }
       verifyBlocking(internalMeasurementsMock, never()) { batchSetCmmsMeasurementIds(any()) }
     }
 
