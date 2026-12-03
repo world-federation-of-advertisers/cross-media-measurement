@@ -73,5 +73,9 @@ message ResultGroupQueryMapping {
     ReportingSet reporting_unit = 6;
     // One component, under its primitive `ReportingSet`.
     ReportingSet component = 7;
+    // A union of some but not all of the components, under its composite
+    // `ReportingSet`, from which unique and stacked incremental reach are
+    // derived.
+    ReportingSet component_union = 9;
   }
 }
