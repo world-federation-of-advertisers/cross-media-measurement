@@ -119,9 +119,11 @@ class ReportsService(
   private val metricBatchSize: Int,
   private val allowSamplingIntervalWrapping: Boolean = false,
   coroutineContext: CoroutineContext = EmptyCoroutineContext,
+  private val metricBatchConcurrency: Int = 16,
 ) : ReportsCoroutineImplBase(coroutineContext) {
   init {
     require(metricBatchSize in 1..MAX_METRIC_BATCH_SIZE)
+    require(metricBatchConcurrency > 0)
   }
 
   private data class CreateReportInfo(
@@ -211,7 +213,12 @@ class ReportsService(
       batchGetMetrics(request.parent, items)
     }
     val externalIdToMetricMap: Map<String, Metric> = buildMap {
-      submitBatchRequests(metricNames, metricBatchSize, callRpc, concurrency = 3) { response ->
+      submitBatchRequests(
+          metricNames,
+          metricBatchSize,
+          callRpc,
+          concurrency = metricBatchConcurrency,
+        ) { response ->
           response.metricsList
         }
         .collect { metrics: List<Metric> ->
@@ -332,7 +339,12 @@ class ReportsService(
         ),
       )
     val externalIdToMetricMap: Map<String, Metric> = buildMap {
-      submitBatchRequests(metricNames, metricBatchSize, callRpc, concurrency = 3) { response ->
+      submitBatchRequests(
+          metricNames,
+          metricBatchSize,
+          callRpc,
+          concurrency = metricBatchConcurrency,
+        ) { response ->
           response.metricsList
         }
         .collect { metrics: List<Metric> ->
@@ -554,11 +566,13 @@ class ReportsService(
       batchCreateMetrics(request.parent, items)
     }
     val externalIdToMetricMap: Map<String, Metric> = buildMap {
-      // Each chunk already fans out to Kingdom with its own concurrency via
-      // kingdomMeasurementBatchConcurrency, so raising concurrency at this outer layer too
-      // would multiply Kingdom's effective concurrent load rather than add to it.
-      submitBatchRequests(createMetricRequests, metricBatchSize, callRpc, concurrency = 3) {
-          response ->
+      // Overlap independent metric batches; MetricsService bounds their combined Kingdom RPCs.
+      submitBatchRequests(
+          createMetricRequests,
+          metricBatchSize,
+          callRpc,
+          concurrency = metricBatchConcurrency,
+        ) { response ->
           response.metricsList
         }
         .collect { metrics: List<Metric> ->
