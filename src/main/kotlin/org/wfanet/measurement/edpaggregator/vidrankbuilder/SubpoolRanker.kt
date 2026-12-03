@@ -687,7 +687,7 @@ class SubpoolRanker(
             current == null ||
               blob.rankingTime() > current.rankingTime() ||
               (blob.rankingTime() == current.rankingTime() &&
-                blob.resourceId() < current.resourceId())
+                blob.orderKey() < current.orderKey())
           ) {
             latest = blob
           }
@@ -776,7 +776,7 @@ class SubpoolRanker(
               (blob.maxEventDate == current.maxEventDate &&
                 (blob.rankingTime() < current.rankingTime() ||
                   (blob.rankingTime() == current.rankingTime() &&
-                    blob.resourceId() < current.resourceId())))
+                    blob.orderKey() < current.orderKey())))
           ) {
             best = blob
           }
@@ -789,7 +789,8 @@ class SubpoolRanker(
     (if (hasSnapshotTime()) snapshotTime else createTime).toComparable()
 
   // Match the list order used to break ties before snapshots could be replaced.
-  private fun RankIndexBlob.resourceId() = name.substringAfterLast(RANK_INDEX_BLOB_COLLECTION)
+  private fun RankIndexBlob.orderKey() =
+    snapshotOrderKey.ifEmpty { name.substringAfterLast(RANK_INDEX_BLOB_COLLECTION) }
 
   private suspend fun isEligiblePriorSnapshot(blob: RankIndexBlob): Boolean {
     val uploadName =
