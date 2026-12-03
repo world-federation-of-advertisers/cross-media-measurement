@@ -2208,9 +2208,11 @@ serially. The worker publishes one verified replacement at a time.
 
 For batched deletion, apply the Impression Deletion Metadata Storage migration
 and start both Metadata Storage servers with `--enable-impression-deletion-api`
-and their existing deletion service credentials. Provision
-`impression-deletion-queue` and its worker subscription. Drain the prior deletion
-queue and reconcile any outstanding publications before switching a provider to
+and their existing deletion service credentials. Deploy the updated VID labeling
+dispatcher so registrations include the creation time of the exact Cloud Storage
+generation. Older registrations without that time are held during a deletion.
+Provision `impression-deletion-queue` and its worker subscription. Drain the prior
+deletion queue and reconcile any outstanding publications before switching a provider to
 the new mode. Deploy the worker and use the same trusted storage config with
 these additional settings:
 
@@ -2226,9 +2228,12 @@ files by impression date. The limits are 500 object families and 64 GiB per
 batch by default; a single larger family gets its own batch. The deployment
 can run up to ten batches of a deletion at once, each bounded by
 `max-files-in-parallel`. Existing plans retain the concurrency limit captured
-at admission. Active labeling can continue during staging. The cutover
-then holds the provider fence, checks for changed generations, publishes the
-verified replacements, and verifies cleanup. When preserving archives, the
+at admission. The request's admission time is the cutoff for raw versions.
+New labeling work is held if any input was uploaded at or before the cutoff
+or its upload time is unknown. Work already claimed can finish, and work using
+only newer, clean versions can start during staging. At cutover the provider
+fence drains active work, then the worker verifies and publishes replacements
+for in-scope versions and completes archive cleanup. When preserving archives, the
 worker reuses the batch results for unchanged raw generations. Optional
 rank cleanup also reuses the no-match results for versions already checked
 by the batches. The finalizer still checks matched files, previously retained
@@ -2301,10 +2306,15 @@ Only set
 verified that no older soft-deleted copies remain. Turning off the policy does not erase previously
 soft-deleted objects.
 
-Before a scrub, pause direct storage writers and replays for the scope and let outstanding reads
-finish. The Metadata Storage fence drains VID labeling and availability sync, but it cannot stop
-third-party GCS writers or a Results Fulfiller that has already loaded an older generation.
-Use an isolated, synthetic EDP for the first cloud test.
+While a batched deletion is active, the EDP can submit new uploads that already
+exclude the requested identifiers. If an upload reuses an in-scope object name,
+the deletion can wait for reconciliation because an older generation may still
+be registered for a held job.
+Pause replays and outstanding reads of in-scope versions outside the managed
+labeling pipeline. The Metadata Storage fence drains VID labeling and
+availability sync, but cannot stop third-party GCS writers or a Results Fulfiller
+that has already loaded an older generation. Use an isolated, synthetic EDP for
+the first cloud test.
 
 #### Sizing a deletion for a 48-hour target
 
@@ -2340,11 +2350,11 @@ about 50 hours. Count archived generations that will be read and include a
 realistic number of matching files that need rewriting. Watch VM memory,
 Cloud Storage and Cloud KMS throttling, and retries.
 
-Measure inventory, staging, and the final cutover separately. Labeling can
-continue during staging. The finalizer still reconciles new generations,
-publishes replacements, and verifies archive cleanup while the provider
-is fenced. Test the requested archive mode and include rank-map deletion
-if you use it. Each upload writes a day-only map and a cumulative snapshot
+Measure inventory, staging, and the final cutover separately. New, clean
+uploads can label during staging. The finalizer reconciles in-scope
+generations, publishes replacements, and verifies archive cleanup while
+the provider is fenced. Measure that pause separately. Test the requested
+archive mode and include rank-map deletion if you use it. Each upload writes a day-only map and a cumulative snapshot
 per model line and subpool. The day-only maps can age out; snapshots remain.
 Confirm the combined time fits within 48 hours before setting that
 expectation for production.

@@ -18,6 +18,7 @@ import com.google.protobuf.Any
 import com.google.protobuf.Timestamp
 import java.nio.ByteBuffer
 import java.security.MessageDigest
+import java.time.Instant
 import java.util.UUID
 import org.wfanet.measurement.api.v2alpha.DataProviderKey
 import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionScrubParams
@@ -58,6 +59,7 @@ data class ImpressionScrubRequest(
   val scope: ImpressionScrubScope.ReferenceBuckets,
   val idFile: ScrubObjectVersion,
   val inputFormat: ImpressionScrubParams.InputFormat,
+  val rawVersionCutoff: Instant? = null,
 )
 
 object ImpressionScrubWorkItems {

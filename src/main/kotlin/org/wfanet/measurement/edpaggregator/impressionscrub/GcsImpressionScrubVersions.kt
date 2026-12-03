@@ -23,6 +23,7 @@ import java.nio.ByteBuffer
 import java.security.MessageDigest
 import java.time.Clock
 import java.time.Duration
+import java.time.Instant
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
@@ -174,14 +175,20 @@ class GcsImpressionScrubVersions(
    * pinned, versions under a hold, and soft-deleted versions. Failures to determine object state
    * are surfaced to the caller so an incomplete purge cannot be declared complete.
    */
-  suspend fun purgeRetired(active: ScrubObjectVersion, pinnedGenerations: Set<Long>): Long =
-    purgeRetired(active.objectId, active.generation, pinnedGenerations)
+  suspend fun purgeRetired(
+    active: ScrubObjectVersion,
+    pinnedGenerations: Set<Long>,
+    cutoff: Instant? = null,
+  ): Long = purgeRetired(active.objectId, active.generation, pinnedGenerations, cutoff)
 
   /**
    * Deletes unpinned versions of an object family that the fenced catalog says has no live file.
    */
-  suspend fun purgeRetiredOnly(uri: String, pinnedGenerations: Set<Long>): Long =
-    purgeRetired(objectId(uri), null, pinnedGenerations)
+  suspend fun purgeRetiredOnly(
+    uri: String,
+    pinnedGenerations: Set<Long>,
+    cutoff: Instant? = null,
+  ): Long = purgeRetired(objectId(uri), null, pinnedGenerations, cutoff)
 
   /**
    * Removes exact versions under an exclusive replacement staging prefix. The caller must resolve
@@ -282,26 +289,33 @@ class GcsImpressionScrubVersions(
     active: Long?,
     pinned: Set<Long>,
     includeRetiredLive: Boolean = false,
+    cutoff: Instant? = null,
     transform: suspend (ScrubObjectVersion) -> Boolean,
   ): Long =
     withContext(Dispatchers.IO) {
       val id = objectId(uri)
+      val guard = active ?: newerLiveGeneration(id, cutoff)
       fun checkCurrent() {
-        if (active == null) {
+        if (guard == null) {
           if (!includeRetiredLive) check(storage.get(id) == null) { "Unexpected live impression" }
         } else {
-          checkLiveGeneration(ScrubObjectVersion(uri, active))
+          checkLiveGeneration(ScrubObjectVersion(uri, guard))
         }
       }
       checkCurrent()
       // GCS does not allow reading soft-deleted generations without restoring them.
-      val softBefore = readSoftDeletedGenerations(id)
+      val softBefore = readSoftDeletedGenerations(id, cutoff)
       if (softBefore.isNotEmpty()) return@withContext softBefore.size.toLong()
       val retained = mutableSetOf<Long>()
       for (candidate in listExact(id, Storage.BlobListOption.versions(true))) {
         ensureActive()
         val generation = requireNotNull(candidate.generation)
-        if (generation == active || !transform(ScrubObjectVersion(uri, generation))) continue
+        if (
+          generation == guard ||
+            (cutoff != null && candidate.isNewerThan(cutoff)) ||
+            !transform(ScrubObjectVersion(uri, generation))
+        )
+          continue
         if (generation in pinned || candidate.isHeld()) {
           retained.add(generation)
           continue
@@ -311,7 +325,7 @@ class GcsImpressionScrubVersions(
         if (storage.get(candidate.blobId) != null) retained.add(generation)
       }
       checkCurrent()
-      retained.addAll(readSoftDeletedGenerations(id))
+      retained.addAll(readSoftDeletedGenerations(id, cutoff))
       retained.size.toLong()
     }
 
@@ -385,16 +399,18 @@ class GcsImpressionScrubVersions(
     target: BlobId,
     activeGeneration: Long?,
     pinnedGenerations: Set<Long>,
+    cutoff: Instant? = null,
   ): Long =
     withContext(Dispatchers.IO) {
+      val guard = activeGeneration ?: newerLiveGeneration(target, cutoff)
       fun checkCurrent() {
-        if (activeGeneration == null) {
+        if (guard == null) {
           check(storage.get(target) == null) {
             "An impression expected to have no live generation is current"
           }
         } else {
-          val live = storage.get(target, Storage.BlobGetOption.generationMatch(activeGeneration))
-          check(live?.generation == activeGeneration) {
+          val live = storage.get(target, Storage.BlobGetOption.generationMatch(guard))
+          check(live?.generation == guard) {
             "The current impression generation changed during scrub"
           }
         }
@@ -404,7 +420,12 @@ class GcsImpressionScrubVersions(
       for (candidate in listExact(target, Storage.BlobListOption.versions(true))) {
         ensureActive()
         val generation = requireNotNull(candidate.generation)
-        if (generation == activeGeneration || generation in pinnedGenerations) continue
+        if (
+          generation == guard ||
+            generation in pinnedGenerations ||
+            (cutoff != null && candidate.isNewerThan(cutoff))
+        )
+          continue
         if (candidate.isHeld()) continue
         // Never send a name-only deletion or rely on the relative order of GCS generation
         // IDs.
@@ -416,9 +437,11 @@ class GcsImpressionScrubVersions(
       for (candidate in listExact(target, Storage.BlobListOption.versions(true))) {
         ensureActive()
         val generation = requireNotNull(candidate.generation)
-        if (generation != activeGeneration) recoverable.add(generation)
+        if (generation != guard && (cutoff == null || !candidate.isNewerThan(cutoff))) {
+          recoverable.add(generation)
+        }
       }
-      recoverable.addAll(readSoftDeletedGenerations(target))
+      recoverable.addAll(readSoftDeletedGenerations(target, cutoff))
       checkCurrent()
       recoverable.size.toLong()
     }
@@ -439,9 +462,10 @@ class GcsImpressionScrubVersions(
       digest.digest()
     }
 
-  private fun readSoftDeletedGenerations(id: BlobId): Set<Long> =
+  private fun readSoftDeletedGenerations(id: BlobId, cutoff: Instant? = null): Set<Long> =
     try {
       listExact(id, Storage.BlobListOption.softDeleted(true))
+        .filterNot { cutoff != null && it.isNewerThan(cutoff) }
         .map { requireNotNull(it.generation) }
         .toSet()
     } catch (e: StorageException) {
@@ -455,6 +479,12 @@ class GcsImpressionScrubVersions(
     e.code == 400 &&
       bucket in verifiedNoSoftDeletedCopies &&
       storage.get(bucket)?.softDeletePolicy?.retentionDuration == Duration.ZERO
+
+  private fun newerLiveGeneration(id: BlobId, cutoff: Instant?): Long? =
+    if (cutoff == null) null else storage.get(id)?.takeIf { it.isNewerThan(cutoff) }?.generation
+
+  private fun Blob.isNewerThan(cutoff: Instant): Boolean =
+    createTimeOffsetDateTime?.toInstant()?.isAfter(cutoff) == true
 
   private fun Blob.isHeld(): Boolean {
     val now = clock.instant()

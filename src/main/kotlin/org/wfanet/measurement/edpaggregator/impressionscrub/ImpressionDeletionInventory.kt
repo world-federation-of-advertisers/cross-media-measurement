@@ -14,6 +14,7 @@
 
 package org.wfanet.measurement.edpaggregator.impressionscrub
 
+import java.time.Instant
 import java.time.LocalDate
 import java.util.Arrays
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -47,20 +48,39 @@ class ImpressionDeletionInventory(
     fun list(uris: List<String> = emptyList()): Flow<Registration>
   }
 
-  data class ListedGeneration(val uri: String, val generation: Long, val sizeBytes: Long)
+  data class ListedGeneration(
+    val uri: String,
+    val generation: Long,
+    val sizeBytes: Long,
+    val createdAt: Instant? = null,
+  )
 
-  data class Registration(val uri: String, val generation: Long, val eventDate: LocalDate)
+  data class Registration(
+    val uri: String,
+    val generation: Long,
+    val eventDate: LocalDate,
+    val registeredAt: Instant? = null,
+    val sourceCreatedAt: Instant? = null,
+  )
+
+  private data class PendingFamily(
+    val uri: String,
+    val actualLive: ListedGeneration?,
+    val archivedInScope: List<Generation>,
+    val newerReadableArchives: Set<Long>,
+  )
 
   /**
    * Collect to completion before making the result visible to any workers. The final registration
    * scan catches dangling registrations, including URIs outside the configured storage namespace.
    * The caller must repeat the comparison under its publication fence before changing files.
    */
-  fun list(): Flow<ImpressionScrubFileFamily> = flow {
+  fun list(cutoff: Instant? = null): Flow<ImpressionScrubFileFamily> = flow {
+    fun newer(time: Instant?) = cutoff != null && time?.isAfter(cutoff) == true
     val live = Cursor(objects.list(View.LIVE))
     val versioned = Cursor(objects.list(View.VERSIONED))
     val softDeleted = Cursor(objects.list(View.SOFT_DELETED))
-    val pending = ArrayList<ImpressionScrubFileFamily>(LOOKUP_SIZE)
+    val pending = ArrayList<PendingFamily>(LOOKUP_SIZE)
     var matched = 0L
 
     suspend fun flush() {
@@ -69,30 +89,44 @@ class ImpressionDeletionInventory(
       val families = pending.associateBy { it.uri }
       registrations.list(families.keys.toList()).collect { entry ->
         val family = checkNotNull(families[entry.uri]) { "Unexpected impression registration" }
-        val live = checkNotNull(family.live) { "Registered impression has no live generation" }
-        check(
-          live.number == entry.generation ||
-            family.archived.any { it.number == entry.generation && !it.isSoftDeleted }
-        ) {
-          "A registered impression generation is missing"
-        }
-        if (live.number == entry.generation) {
+        val live = family.actualLive
+        if (live == null && newer(entry.sourceCreatedAt)) return@collect
+        checkNotNull(live) { "Registered impression has no live generation" }
+        if (live.generation == entry.generation) {
+          if (!newer(live.createdAt)) {
           val previous = dates.putIfAbsent(entry.uri, entry.eventDate)
           check(previous == null || previous == entry.eventDate) {
             "Registrations for the same generation disagree on the event date"
           }
-        } else {
+          }
+        } else if (
+          family.archivedInScope.any {
+            it.number == entry.generation && !it.isSoftDeleted
+          }
+        ) {
           pins.getOrPut(entry.uri) { mutableSetOf() }.add(entry.generation)
+        } else if (entry.generation !in family.newerReadableArchives) {
+          // A clean upload can register or change while the lists are being read.
+          if (newer(entry.sourceCreatedAt)) return@collect
+          error("A registered impression generation is missing")
         }
-        matched++
+        if (!newer(entry.registeredAt)) matched++
       }
       for (family in pending) {
+        val inScopeLive = family.actualLive?.takeUnless { newer(it.createdAt) }?.toGeneration()
+        if (inScopeLive == null && family.archivedInScope.isEmpty()) continue
         val eventDate = dates[family.uri]
-        check(family.live == null || eventDate != null) {
+        check(inScopeLive == null || eventDate != null) {
           "A live impression is not registered at its current generation"
         }
         emit(
-          family.copy(eventDate = eventDate, pinnedArchivedGenerations = pins[family.uri].orEmpty())
+          ImpressionScrubFileFamily(
+            family.uri,
+            eventDate,
+            inScopeLive,
+            family.archivedInScope,
+            pins[family.uri].orEmpty(),
+          ),
         )
       }
       pending.clear()
@@ -104,19 +138,36 @@ class ImpressionDeletionInventory(
         listOfNotNull(live.uri, versioned.uri, softDeleted.uri).minWithOrNull(::compareUri) ?: break
       val liveEntries = live.consume(uri)
       check(liveEntries.size <= 1) { "Multiple live generations for one object" }
-      val active = liveEntries.firstOrNull()?.toGeneration()
-      val regular = versioned.consume(uri).map { it.toGeneration() }
-      check(active == null || active in regular) { "The live impression changed during listing" }
+      val active = liveEntries.firstOrNull()
+      val regular = versioned.consume(uri)
+      check(
+        active == null ||
+          newer(active.createdAt) ||
+          regular.any { it.generation == active.generation },
+      ) {
+        "The live impression changed during listing"
+      }
+      val archives = regular.filter { it.generation != active?.generation }
+      val (newerArchives, inScopeArchives) = archives.partition { newer(it.createdAt) }
+      val softInScope = softDeleted.consume(uri).filterNot { newer(it.createdAt) }
       val archived =
-        regular.filter { it.number != active?.number } +
-          softDeleted.consume(uri).map { it.toGeneration(isSoftDeleted = true) }
-      pending += ImpressionScrubFileFamily(uri, null, active, archived.sortedBy { it.number })
+        inScopeArchives.map { it.toGeneration() } +
+          softInScope.map { it.toGeneration(isSoftDeleted = true) }
+      pending +=
+        PendingFamily(
+          uri,
+          active,
+          archived.sortedBy { it.number },
+          newerArchives.mapTo(mutableSetOf()) { it.generation },
+        )
       if (pending.size == LOOKUP_SIZE) flush()
     }
     if (pending.isNotEmpty()) flush()
 
     var total = 0L
-    registrations.list().collect { total++ }
+    // New, unrelated registrations can appear while the worker lists Cloud Storage.
+    // Reconcile only the stable registration population from admission time.
+    registrations.list().collect { if (!newer(it.registeredAt)) total++ }
     check(matched == total) { "Some raw impression registrations have no matching storage object" }
   }
 
