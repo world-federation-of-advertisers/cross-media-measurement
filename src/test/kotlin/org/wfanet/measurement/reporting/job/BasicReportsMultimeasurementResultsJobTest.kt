@@ -434,6 +434,58 @@ class BasicReportsMultimeasurementResultsJobTest {
   }
 
   @Test
+  fun `execute writes a component union cell under its composite ReportingSet`() = runBlocking {
+    stubReportComputations(
+      REPORT_COMPUTATION.copy {
+        mappings += resultGroupQueryMapping {
+          queryId = REPORTING_UNIT_QUERY_ID
+          resultGroupSpecIndex = 0
+          windowStart = REPORT_START_DATE
+          windowEnd = REPORT_END_DATE
+          cumulative = true
+          externalImpressionQualificationFilterId = EXTERNAL_IMPRESSION_QUALIFICATION_FILTER_ID
+          componentUnion =
+            ResultGroupQueryMappingKt.reportingSet { externalReportingSetId = COMPONENT_UNION_ID }
+        }
+      }
+    )
+    stubMeasurements(
+      succeededMeasurement(
+        queryResult {
+          queryId = REPORTING_UNIT_QUERY_ID
+          maxFrequency = 1
+          cells +=
+            QueryResultKt.cell {
+              reach = 80
+              impressions = 90
+              frequencyBins += 80L
+              populationSize = POPULATION_SIZE
+            }
+        }
+      )
+    )
+
+    job.execute()
+
+    val request: BatchCreateReportResultAssemblyRequest =
+      verifyAndCapture(
+        reportResultsMock,
+        ReportResultsCoroutineImplBase::batchCreateReportResultAssembly,
+      )
+    val reportingSetResult: ReportingSetResult = request.requestsList.single().reportingSetResult
+    assertThat(reportingSetResult.dimension.externalReportingSetId).isEqualTo(COMPONENT_UNION_ID)
+    assertThat(
+        reportingSetResult.reportingWindowResultsList
+          .single()
+          .value
+          .unprocessedReportResultValues
+          .cumulativeResults
+          .reach
+      )
+      .isEqualTo(NoisyMetricSetKt.reachResult { value = 80 })
+  }
+
+  @Test
   fun `execute writes no row for a suppressed cell`() = runBlocking {
     stubReportComputations(
       REPORT_COMPUTATION.copy {
@@ -611,6 +663,9 @@ class BasicReportsMultimeasurementResultsJobTest {
   }
 
   companion object {
+    /** A composite `ReportingSet` of some but not all of the reporting unit's components. */
+    private const val COMPONENT_UNION_ID = "union-0-1"
+
     private const val POPULATION_SIZE = 5000L
     private const val CMMS_MEASUREMENT_CONSUMER_ID = "mc"
     private const val MEASUREMENT_CONSUMER_NAME =

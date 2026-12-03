@@ -176,6 +176,8 @@ class BasicReportsMultimeasurementResultsJob(
             ResultGroupQueryMapping.SlotCase.REPORTING_UNIT ->
               mapping.reportingUnit.externalReportingSetId
             ResultGroupQueryMapping.SlotCase.COMPONENT -> mapping.component.externalReportingSetId
+            ResultGroupQueryMapping.SlotCase.COMPONENT_UNION ->
+              mapping.componentUnion.externalReportingSetId
             ResultGroupQueryMapping.SlotCase.SLOT_NOT_SET ->
               throw InvalidMultimeasurementResultException("Query ${mapping.queryId} has no slot")
           }
