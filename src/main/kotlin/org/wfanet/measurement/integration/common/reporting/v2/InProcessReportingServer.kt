@@ -297,7 +297,8 @@ class InProcessReportingServer(
                 cacheLoaderContext = Dispatchers.Default,
                 populationDataProvider = populationDataProviderName,
                 kingdomMeasurementBatchConcurrency = 3,
-                kingdomMeasurementBatchSize = 1,
+                kingdomMeasurementCreateBatchSize = 1,
+                kingdomMeasurementGetBatchSize = 50,
                 logMeasurementValues = true,
               )
               .withTrustedPrincipalAuthentication(),
@@ -310,7 +311,7 @@ class InProcessReportingServer(
                 metricSpecConfig,
                 authorization,
                 SecureRandom().asKotlinRandom(),
-                metricBatchSize = 100,
+                metricBatchSize = 25,
               )
               .withTrustedPrincipalAuthentication(),
             BasicReportsService(
