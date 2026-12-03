@@ -226,9 +226,9 @@ class ConcurrentRankAllocator(
       val hasLastSeen = lastSeenDays.size() == count * LastSeenDayBytes.WIDTH
       var off = 0
       for (i in 0 until count) {
-        val keyHi = EventIdDigestBytes.readHi(fps, off)
-        val keyLo = EventIdDigestBytes.readLo(fps, off + 8)
-        off += EventIdDigestBytes.WIDTH
+        val keyHi = UserIdDigestBytes.readHi(fps, off)
+        val keyLo = UserIdDigestBytes.readLo(fps, off + 8)
+        off += UserIdDigestBytes.WIDTH
         val rank = record.getRanks(i)
         // Ignore ranks outside [0, rankedSize) (e.g. a snapshot written when ranked_size was
         // larger); a dropped fingerprint is simply re-ranked into the valid range if seen again.
