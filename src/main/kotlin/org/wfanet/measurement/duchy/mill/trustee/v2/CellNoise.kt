@@ -91,9 +91,10 @@ class CellNoise(private val params: CellPrivacyParams, private val measurementNa
     }
     val clipped: DynamicallyClippedImpressions =
       ImpressionComputations.computeDynamicallyClippedImpressionCount(
-        frequencyHistogram = cell.histogram,
+        // No clip exceeds the largest count a base vector holds.
+        frequencyHistogram = cell.foldedHistogram(QueryEvaluator.MAX_VECTOR_COUNT),
         queryRho = IMPRESSION_QUERY_RHO,
-        maxFrequency = QueryEvaluator.MAX_HISTOGRAM_FREQUENCY,
+        maxFrequency = QueryEvaluator.MAX_VECTOR_COUNT,
         noiseSource =
           DeterministicDynamicClippingNoiseSource(
             seed(IMPRESSION_DOMAIN, cell, cell.fingerprint, dataProvider = null)

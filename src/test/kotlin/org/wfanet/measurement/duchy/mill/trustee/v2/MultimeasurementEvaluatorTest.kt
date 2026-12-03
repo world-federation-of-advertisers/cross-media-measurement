@@ -434,7 +434,7 @@ class MultimeasurementEvaluatorTest {
       listOf(
         QueryEvaluator.VectorChunk(
           0,
-          vectors.map { vector -> IntArray(vector.size) { vector[it].toInt() and 0xFF } },
+          vectors.map { vector -> IntArray(vector.size) { vector[it].toInt() } },
         )
       )
 

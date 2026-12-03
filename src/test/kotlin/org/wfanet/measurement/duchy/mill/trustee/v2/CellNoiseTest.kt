@@ -218,7 +218,7 @@ class CellNoiseTest {
 
     /** 1,000 VIDs at each frequency from 1 to 5. */
     private fun heavyHistogram(): LongArray =
-      LongArray(QueryEvaluator.MAX_HISTOGRAM_FREQUENCY) { if (it < 5) 1_000L else 0L }
+      LongArray(QueryEvaluator.MAX_VECTOR_COUNT) { if (it < 5) 1_000L else 0L }
 
     private const val HEAVY_IMPRESSIONS = 15_000L
 
