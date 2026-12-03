@@ -23,13 +23,17 @@ import com.google.crypto.tink.KeysetHandle
 import com.google.crypto.tink.KmsClient
 import com.google.crypto.tink.aead.AeadConfig
 import com.google.crypto.tink.streamingaead.StreamingAeadConfig
+import com.google.devtools.build.runfiles.Runfiles
 import com.google.protobuf.Any
+import com.google.protobuf.ByteString
 import com.google.protobuf.util.Timestamps
 import io.opentelemetry.api.common.Attributes
 import io.opentelemetry.sdk.metrics.SdkMeterProvider
 import io.opentelemetry.sdk.testing.exporter.InMemoryMetricReader
+import java.nio.file.Files
 import java.time.LocalDate
 import java.time.ZoneOffset
+import java.util.Base64
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.math.max
@@ -80,6 +84,8 @@ import org.wfanet.measurement.storage.ParquetValue
 import org.wfanet.measurement.storage.SelectedStorageClient
 import org.wfanet.virtualpeople.common.LabelerInput
 import org.wfanet.virtualpeople.common.LabelerOutput
+import org.wfanet.virtualpeople.common.ProfileInfo
+import org.wfanet.virtualpeople.common.UserInfo
 import org.wfanet.virtualpeople.common.VirtualPersonActivity
 
 @RunWith(JUnit4::class)
@@ -522,6 +528,370 @@ class VidLabelingSinkTest {
       // The miss leaves its LabelerInput untouched (no rank assignments attached).
       assertThat(assigner.inputs.count { it.rankAssignmentsList.isEmpty() }).isEqualTo(1)
     }
+
+  @Test
+  fun `memoized path skips the rank lookup for an impression without a user id`() =
+    runBlocking<Unit> {
+      tempFolder.root.resolve("labeled").mkdirs()
+      // A zero digest is ranked, so a lookup with a placeholder key would attach this rank.
+      val subpoolMap = Bytes12IntMap().apply { put(0L, 0, 7) }
+      val rankIndex = MemoizedRankIndex.fromMaps(mapOf(POOL_OFFSET to subpoolMap))
+      val assigner = CapturingVidAssigner { FixedVidAssigner(VID).assign(it) }
+      val sink =
+        sink(
+          listOf(
+            context(
+              ActiveWindow(startMicros = 0L, endMicros = 10_000L),
+              assigner = assigner,
+              rankIndex = rankIndex,
+            )
+          )
+        )
+
+      sink.processBatch(listOf(rawEvent(eventTimeMicros = 1_000L, idByte = 0).copy(digest = null)))
+      sink.commit()
+      sink.close()
+
+      assertThat(assigner.inputs.single().rankAssignmentsList).isEmpty()
+    }
+
+  @Test
+  fun `missing and empty reference IDs are independently randomized and bypass existing ranks`() =
+    runBlocking<Unit> {
+      tempFolder.root.resolve("labeled").mkdirs()
+      val ranks = Bytes12IntMap().apply { for (i in 1..4) put(i.toLong(), i, i + 10) }
+      val coViewing = MultiVidAssigner(VID, VID + 1)
+      val singleViewer = FixedVidAssigner(VID)
+      val assigner = CapturingVidAssigner { input ->
+        when (input.eventId.id) {
+          "event-1" -> coViewing.assign(input)
+          "event-4" -> LabelerOutput.getDefaultInstance()
+          else -> singleViewer.assign(input)
+        }
+      }
+      val userInfoFields =
+        listOf(
+          "email_user_info",
+          "phone_user_info",
+          "logged_in_id_user_info",
+          "logged_out_id_user_info",
+        ) + (1..10).map { "proprietary_id_space_${it}_user_info" }
+      fun userInfo(input: LabelerInput, field: String): UserInfo =
+        input.profileInfo.getField(ProfileInfo.getDescriptor().findFieldByName(field)) as UserInfo
+
+      val config =
+        VidLabelerParamsKt.modelLineConfig {
+          eventTemplateVersion = 1
+          requiredEntityKeyFieldMapping["campaign"] = "campaign"
+          optionalEntityKeyFieldMapping["person"] = "reference"
+          labelerInputFieldMapping += labelerInputFieldMapping {
+            fieldPath = "event_id.id"
+            scalar = scalarColumn { column = "event_id" }
+          }
+          labelerInputFieldMapping += labelerInputFieldMapping {
+            fieldPath = "timestamp_usec"
+            scalar = scalarColumn { column = EVENT_TIME_COLUMN }
+          }
+          for (field in userInfoFields) {
+            labelerInputFieldMapping += labelerInputFieldMapping {
+              fieldPath = "profile_info.$field.user_id"
+              scalar = scalarColumn { column = "reference" }
+            }
+          }
+        }
+      val sink =
+        sink(
+          listOf(
+            context(
+                ActiveWindow(startMicros = 0L, endMicros = 10_000L),
+                assigner = assigner,
+                rankIndex = MemoizedRankIndex.fromMaps(mapOf(POOL_OFFSET to ranks)),
+              )
+              .copy(config = config)
+          ),
+          converter =
+            ParquetImpressionConverter(TestEvent.getDescriptor(), POPULATION_ATTRIBUTE_WRITER),
+        )
+      val rows =
+        listOf(
+            ParquetValue.getDefaultInstance(),
+            stringValue(""),
+            stringValue("0"),
+            stringValue(""),
+          )
+          .mapIndexed { index, reference ->
+            val i = index + 1
+            DigestedEvent(
+              row =
+                mapOf(
+                  EVENT_TIME_COLUMN to ParquetValue.newBuilder().setInt64Value(1_000L * i).build(),
+                  "event_id" to stringValue("event-$i"),
+                  "campaign" to stringValue("campaign-1"),
+                  "reference" to reference,
+                ),
+              digest = EventIdDigest(high = i.toLong(), low = i),
+            )
+          }
+      try {
+        sink.processBatch(rows)
+        sink.commit()
+      } finally {
+        sink.close()
+      }
+
+      val inputs = assigner.inputs.associateBy { it.eventId.id }
+      assertThat(inputs.keys).containsExactly("event-1", "event-2", "event-3", "event-4")
+      val missing = listOf("event-1", "event-2", "event-4").map(inputs::getValue)
+      val randomIds = missing.flatMap { input -> userInfoFields.map { userInfo(input, it).userId } }
+      assertThat(randomIds.toSet()).hasSize(missing.size * userInfoFields.size)
+      for (id in randomIds) {
+        assertThat(Base64.getUrlDecoder().decode(id)).hasLength(16)
+      }
+      assertThat(missing.flatMap { it.rankAssignmentsList }).isEmpty()
+      val real = inputs.getValue("event-3")
+      assertThat(userInfoFields.map { userInfo(real, it).userId }.toSet()).containsExactly("0")
+      assertThat(real.rankAssignmentsList.map { it.localRank }).containsExactly(13L)
+
+      val impressions = readImpressions(readSoleBlobDetails()).sortedBy { it.eventTime.nanos }
+      assertThat(impressions).hasSize(4)
+      assertThat(
+          impressions.take(3).map { impression -> impression.entityKeysList.map { it.entityType } }
+        )
+        .containsExactly(listOf("campaign"), listOf("campaign"), listOf("campaign"))
+      assertThat(impressions.last().entityKeysList.map { it.entityType to it.entityId })
+        .containsExactly("campaign" to "campaign-1", "person" to "0")
+
+      assertThat(
+          counterValue(
+            "edpa.vid_labeler.impressions_labeled_with_random_reference_id",
+            labelAttrs(),
+          )
+        )
+        .isEqualTo(2)
+      assertThat(counterValue("edpa.vid_labeler.impressions_labeled", labelAttrs())).isEqualTo(4)
+      assertThat(
+          counterValue(
+            "edpa.vid_labeler.impressions_dropped",
+            dropAttrs(VidLabelerMetrics.DROP_REASON_NO_ASSIGNMENT),
+          )
+        )
+        .isEqualTo(1)
+    }
+
+  @Test
+  fun `missing and zero fingerprint mappings are replaced without changing a populated identity`() =
+    runBlocking<Unit> {
+      tempFolder.root.resolve("labeled").mkdirs()
+      val assigner = CapturingVidAssigner { FixedVidAssigner(VID).assign(it) }
+      val config =
+        VidLabelerParamsKt.modelLineConfig {
+          eventTemplateVersion = 1
+          requiredEntityKeyFieldMapping["campaign"] = "campaign"
+          val sources =
+            mapOf(
+              "event_id.id" to "event_id",
+              "timestamp_usec" to EVENT_TIME_COLUMN,
+              "profile_info.email_user_info.user_id" to "email",
+              "profile_info.phone_user_info.user_id_fingerprint" to "phone_fp",
+            )
+          for ((path, name) in sources) {
+            labelerInputFieldMapping += labelerInputFieldMapping {
+              fieldPath = path
+              scalar = scalarColumn { column = name }
+            }
+          }
+        }
+      val ranks = Bytes12IntMap().apply { for (i in 1..3) put(i.toLong(), i, i) }
+      val sink =
+        sink(
+          listOf(
+            context(
+                ActiveWindow(startMicros = 0L, endMicros = 10_000L),
+                assigner = assigner,
+                rankIndex = MemoizedRankIndex.fromMaps(mapOf(POOL_OFFSET to ranks)),
+              )
+              .copy(config = config)
+          ),
+          converter =
+            ParquetImpressionConverter(TestEvent.getDescriptor(), POPULATION_ATTRIBUTE_WRITER),
+        )
+
+      try {
+        val rows =
+          listOf(ParquetValue.getDefaultInstance(), uint64Value(0L), uint64Value(-1L)).mapIndexed {
+            index,
+            fingerprint ->
+            val i = index + 1
+            DigestedEvent(
+              row =
+                mapOf(
+                  "event_id" to stringValue("event-$i"),
+                  EVENT_TIME_COLUMN to ParquetValue.newBuilder().setInt64Value(1_000L * i).build(),
+                  "campaign" to stringValue("campaign-1"),
+                  "email" to stringValue("real-email"),
+                  "phone_fp" to fingerprint,
+                ),
+              digest = EventIdDigest(i.toLong(), i),
+            )
+          }
+        sink.processBatch(rows)
+        sink.commit()
+      } finally {
+        sink.close()
+      }
+
+      val inputs = assigner.inputs.associateBy { it.eventId.id }
+      for (id in listOf("event-1", "event-2")) {
+        val input = inputs.getValue(id)
+        assertThat(input.profileInfo.phoneUserInfo.userIdFingerprint).isNotEqualTo(0L)
+        assertThat(input.rankAssignmentsList).isEmpty()
+      }
+      val present = inputs.getValue("event-3")
+      assertThat(present.profileInfo.phoneUserInfo.userIdFingerprint).isEqualTo(-1L)
+      assertThat(present.rankAssignmentsList.map { it.localRank }).containsExactly(3L)
+      for (input in inputs.values) {
+        assertThat(input.profileInfo.emailUserInfo.userId).isEqualTo("real-email")
+        assertThat(input.profileInfo.hasLoggedInIdUserInfo()).isFalse()
+      }
+    }
+
+  @Test
+  fun `compiled memoized model labels and counts a Parquet row with a cleared reference bucket`() =
+    runBlocking<Unit> {
+      tempFolder.root.resolve("labeled").mkdirs()
+      val model =
+        java.nio.file.Path.of(
+          Runfiles.preload()
+            .unmapped()
+            .rlocation(
+              "_main/src/main/resources/testing/labeler/memoized_reference_test_model_riegeli_list"
+            )
+        )
+      val assigner =
+        VirtualPeopleVidAssigner.fromCompiledNodeBlob(
+          ByteString.copyFrom(Files.readAllBytes(model))
+        )
+      val config =
+        VidLabelerParamsKt.modelLineConfig {
+          eventTemplateVersion = 1
+          requiredEntityKeyFieldMapping["campaign"] = "campaign"
+          optionalEntityKeyFieldMapping["person"] = "reference"
+          val identityPath = "profile_info.proprietary_id_space_1_user_info"
+          val demoPath = "$identityPath.demo.demo_bucket"
+          val sources =
+            mapOf(
+              "event_id.id" to "event_id",
+              "timestamp_usec" to EVENT_TIME_COLUMN,
+              "$identityPath.user_id" to "reference",
+              "$demoPath.gender" to "gender",
+              "$demoPath.age.min_age" to "min_age",
+              "$demoPath.age.max_age" to "max_age",
+            )
+          for ((path, name) in sources) {
+            labelerInputFieldMapping += labelerInputFieldMapping {
+              fieldPath = path
+              scalar = scalarColumn { column = name }
+            }
+          }
+        }
+      val digest = EventIdDigest(10L, 10)
+      val rankIndex =
+        MemoizedRankIndex.fromMaps(
+          (10_000L until 10_600L step 100L).associateWith {
+            Bytes12IntMap().apply { put(digest.high, digest.low, 1) }
+          }
+        )
+      val population =
+        PopulationAttributeWriter(
+          TestEvent.getDescriptor(),
+          populationSpec {
+            val genders = listOf(Person.Gender.MALE, Person.Gender.FEMALE)
+            val ageGroups =
+              listOf(
+                Person.AgeGroup.YEARS_18_TO_34,
+                Person.AgeGroup.YEARS_35_TO_54,
+                Person.AgeGroup.YEARS_55_PLUS,
+              )
+            for ((genderIndex, gender) in genders.withIndex()) {
+              for ((ageIndex, ageGroup) in ageGroups.withIndex()) {
+                val poolStart = 10_000L + (3 * genderIndex + ageIndex) * 100L
+                subpopulations +=
+                  PopulationSpecKt.subPopulation {
+                    attributes +=
+                      Any.pack(
+                        person {
+                          this.gender = gender
+                          this.ageGroup = ageGroup
+                          socialGradeGroup = Person.SocialGradeGroup.C2_D_E
+                        }
+                      )
+                    vidRanges +=
+                      PopulationSpecKt.vidRange {
+                        startVid = poolStart
+                        endVidInclusive = poolStart + 99L
+                      }
+                  }
+              }
+            }
+          },
+        )
+      val sink =
+        sink(
+          listOf(
+            context(
+                ActiveWindow(startMicros = 0L, endMicros = 10_000L),
+                assigner = assigner,
+                rankIndex = rankIndex,
+              )
+              .copy(config = config)
+          ),
+          converter = ParquetImpressionConverter(TestEvent.getDescriptor(), population),
+        )
+
+      // A cleared Parquet field arrives as KIND_NOT_SET, with the event and population data
+      // intact.
+      val clearedRow =
+        DigestedEvent(
+          row =
+            mapOf(
+              "event_id" to stringValue("retained-event"),
+              EVENT_TIME_COLUMN to ParquetValue.newBuilder().setInt64Value(1_000L).build(),
+              "campaign" to stringValue("campaign-1"),
+              "reference" to ParquetValue.getDefaultInstance(),
+              "gender" to stringValue("GENDER_MALE"),
+              "min_age" to ParquetValue.newBuilder().setInt32Value(16).build(),
+              "max_age" to ParquetValue.newBuilder().setInt32Value(34).build(),
+            ),
+          digest = digest,
+        )
+      try {
+        sink.processBatch(listOf(clearedRow))
+        sink.commit()
+      } finally {
+        sink.close()
+      }
+
+      val impression = readImpressions(readSoleBlobDetails()).single()
+      assertThat(impression.vid).isIn(10_000L..10_599L)
+      // Each of the six demographic pools reserves its final ten VIDs for the unranked path.
+      assertThat(impression.vid % 100L).isAtLeast(90L)
+      assertThat(impression.entityKeysList.map { it.entityType to it.entityId })
+        .containsExactly("campaign" to "campaign-1")
+      assertThat(counterValue("edpa.vid_labeler.impressions_labeled", labelAttrs())).isEqualTo(1)
+      assertThat(
+          counterValue(
+            "edpa.vid_labeler.impressions_labeled_with_random_reference_id",
+            labelAttrs(),
+          )
+        )
+        .isEqualTo(1)
+    }
+
+  private fun uint64Value(value: Long): ParquetValue =
+    ParquetValue.newBuilder().setUint64Value(value).build()
+
+  private fun stringValue(value: String): ParquetValue =
+    ParquetValue.newBuilder().setStringValue(value).build()
 
   @Test
   fun `commit emits one labeled impression per assigned virtual person for co-viewing`() =
@@ -975,14 +1345,15 @@ class VidLabelingSinkTest {
   /**
    * Records every [LabelerInput] it receives (thread-safe: labeling runs on concurrent workers).
    */
-  private class CapturingVidAssigner(private val vid: Long) : VidAssigner {
+  private class CapturingVidAssigner(private val assigner: (LabelerInput) -> LabelerOutput) :
+    VidAssigner {
+    constructor(vid: Long) : this(FixedVidAssigner(vid)::assign)
+
     val inputs = CopyOnWriteArrayList<LabelerInput>()
 
     override fun assign(input: LabelerInput): LabelerOutput {
       inputs.add(input)
-      return LabelerOutput.newBuilder()
-        .addPeople(VirtualPersonActivity.newBuilder().setVirtualPersonId(vid).build())
-        .build()
+      return assigner(input)
     }
   }
 
