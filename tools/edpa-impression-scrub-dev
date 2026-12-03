@@ -18,11 +18,15 @@ case "${1:-}" in
   test)
     secret edpa-tee-app-tls-pem "$scratch/client.pem"
     secret edpa-tee-app-tls-key "$scratch/client.key"
+    secret edpa-deletion-submitter-tls-pem "$scratch/deletion-submitter.pem"
+    secret edpa-deletion-submitter-tls-key "$scratch/deletion-submitter.key"
     secret securecomputation-root-ca "$scratch/secure-computation.pem"
     secret edpaggregator-root-ca "$scratch/edpa.pem"
     cat > "$scratch/fixture.properties" <<EOF
 cert-file=$scratch/client.pem
 key-file=$scratch/client.key
+deletion-submitter-cert-file=$scratch/deletion-submitter.pem
+deletion-submitter-key-file=$scratch/deletion-submitter.key
 cert-collection-file=$scratch/secure-computation.pem
 metadata-cert-collection-file=$scratch/edpa.pem
 EOF
