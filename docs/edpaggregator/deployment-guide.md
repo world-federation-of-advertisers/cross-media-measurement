@@ -2373,6 +2373,36 @@ existing requests that used a worker without writer tracking. Upgrade the
 deletion worker pool together before submitting a request: older workers cannot
 read a batch that contains multiple impression dates.
 
+#### Retiring a deletion's planning records
+
+The worker keeps the sealed plan, inventory, batch manifests, receipts, and writer
+records in the EDP's private staging bucket. Retries use these objects to resume
+the request. There is no age-based cleanup rule for this prefix: a deletion may
+stay active and need those records for longer than a fixed retention window.
+
+Include these records in operator maintenance. Before removing a request's
+records:
+
+1. Check `GetImpressionDeletion` for the full resource name. Remove records only
+   after the request reports `SUCCEEDED` or `REJECTED`. A failed or expired WorkItem
+   does not make a request terminal.
+2. Confirm the planner, batch workers, and finalizer for the request have finished
+   or that their instances have stopped and Storage has confirmed any outstanding
+   writes finished or were canceled. Check earlier attempts as well as the latest
+   attempt, including interrupted planners. Keep all the records if any write is
+   unconfirmed. A quiet queue or an empty object listing is insufficient.
+3. Remove only
+   `<private-staging-prefix>/deletion-manifests/<plan-work-item-id>/`, including
+   records from abandoned planning attempts. The plan WorkItem ID is
+   `del-<hash>-plan`, where `<hash>` is the first 32 lowercase hexadecimal characters
+   of SHA-256 over the full deletion resource name, without a trailing newline.
+   Verify that the prefix has no live or noncurrent objects left. If this bucket
+   uses soft delete, removed records remain recoverable until the bucket's
+   retention period expires; do not report them as physically purged before then.
+
+This maintenance only removes private job records. The worker checks replacement
+and archive cleanup before marking the deletion successful.
+
 #### Sizing a deletion for a 48-hour target
 
 For approximately 4.5 million live Parquet files (15 months at 10,000 files
