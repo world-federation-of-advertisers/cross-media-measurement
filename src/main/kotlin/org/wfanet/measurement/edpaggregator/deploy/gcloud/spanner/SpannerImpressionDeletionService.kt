@@ -27,6 +27,13 @@ import kotlin.coroutines.EmptyCoroutineContext
 import org.wfanet.measurement.common.api.ETags
 import org.wfanet.measurement.common.toInstant
 import org.wfanet.measurement.common.toProtoTime
+import org.wfanet.measurement.edpaggregator.deletionPublicationOperationId
+import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.getActiveImpressionDeletionId
+import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.getImpressionScrubFenceAttempt
+import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.getVidLabelingEvictionFence
+import org.wfanet.measurement.edpaggregator.service.internal.ImpressionDeletionAttemptSupersededException
+import org.wfanet.measurement.edpaggregator.service.internal.InvalidFieldValueException
+import org.wfanet.measurement.edpaggregator.service.internal.RequiredFieldNotSetException
 import org.wfanet.measurement.gcloud.spanner.AsyncDatabaseClient
 import org.wfanet.measurement.gcloud.spanner.bufferInsertMutation
 import org.wfanet.measurement.gcloud.spanner.bufferUpdateMutation
@@ -63,7 +70,7 @@ class SpannerImpressionDeletionService(
           return@run CreateResult(existing)
         }
 
-        if (txn.findActive(key.dataProviderResourceId) != null) {
+        if (txn.getActiveImpressionDeletionId(key.dataProviderResourceId) != null) {
           throw Status.FAILED_PRECONDITION.withDescription(
               "The DataProvider has an unfinished deletion"
             )
@@ -83,7 +90,9 @@ class SpannerImpressionDeletionService(
         }
         CreateResult(replay = null)
       }
-    result.replay?.let { return it }
+    result.replay?.let {
+      return it
+    }
     val commitTime = runner.getCommitTimestamp()
     return deletion(key, request.details, State.PREPARING, commitTime, commitTime)
   }
@@ -109,12 +118,44 @@ class SpannerImpressionDeletionService(
       throw Status.INVALID_ARGUMENT.withDescription("A valid deletion state and etag are required")
         .asRuntimeException()
     }
+    val attemptField = "work_item_attempt_number"
+    val completionOperation =
+      if (request.targetState == State.SUCCEEDED) {
+        if (!request.hasWorkItemAttemptNumber()) {
+          throw RequiredFieldNotSetException(attemptField)
+            .asStatusRuntimeException(Status.Code.INVALID_ARGUMENT)
+        }
+        if (request.workItemAttemptNumber <= 0) {
+          throw InvalidFieldValueException(attemptField)
+            .asStatusRuntimeException(Status.Code.INVALID_ARGUMENT)
+        }
+        deletionPublicationOperationId(key.dataProviderResourceId, key.impressionDeletionResourceId)
+      } else {
+        if (request.hasWorkItemAttemptNumber()) {
+          throw InvalidFieldValueException(attemptField)
+            .asStatusRuntimeException(Status.Code.INVALID_ARGUMENT)
+        }
+        null
+      }
     val runner =
       databaseClient.readWriteTransaction(Options.tag("action=advanceImpressionDeletion"))
     val result =
       runner.run { txn ->
         val row = txn.find(key) ?: throw notFound()
         val current = row.toDeletion(key)
+        if (completionOperation != null) {
+          // Check before the replay path so only the winning attempt can replay its completion.
+          val latest =
+            txn.getImpressionScrubFenceAttempt(key.dataProviderResourceId, completionOperation)
+              ?: throw Status.FAILED_PRECONDITION.withDescription(
+                  "No finalizer acquired the deletion fence"
+                )
+                .asRuntimeException()
+          if (latest != request.workItemAttemptNumber.toLong()) {
+            throw ImpressionDeletionAttemptSupersededException()
+              .asStatusRuntimeException(Status.Code.ABORTED)
+          }
+        }
         if (
           current.state == request.targetState &&
             !row.isNull("PreviousEtag") &&
@@ -134,9 +175,21 @@ class SpannerImpressionDeletionService(
             else -> false
           }
         if (
-          !allowed || txn.findActive(key.dataProviderResourceId) != key.impressionDeletionResourceId
+          !allowed ||
+            txn.getActiveImpressionDeletionId(key.dataProviderResourceId) !=
+              key.impressionDeletionResourceId
         ) {
           throw Status.FAILED_PRECONDITION.withDescription("This deletion cannot enter that state")
+            .asRuntimeException()
+        }
+        if (
+          completionOperation != null &&
+            txn.getVidLabelingEvictionFence(key.dataProviderResourceId)?.evictionOperationId ==
+              completionOperation
+        ) {
+          throw Status.FAILED_PRECONDITION.withDescription(
+              "The finalizer has not released the deletion fence"
+            )
             .asRuntimeException()
         }
         txn.bufferUpdateMutation(DELETIONS_TABLE) {
@@ -167,10 +220,6 @@ class SpannerImpressionDeletionService(
       Key.of(key.dataProviderResourceId, key.impressionDeletionResourceId),
       COLUMNS,
     )
-
-  private suspend fun AsyncDatabaseClient.ReadContext.findActive(providerId: String): String? =
-    readRow(ACTIVE_TABLE, Key.of(providerId), listOf("ImpressionDeletionResourceId"))
-      ?.getString("ImpressionDeletionResourceId")
 
   private fun Struct.toDeletion(key: ImpressionDeletionKey): ImpressionDeletion =
     deletion(

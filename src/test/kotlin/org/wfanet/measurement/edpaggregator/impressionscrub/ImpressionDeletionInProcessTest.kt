@@ -303,7 +303,12 @@ class ImpressionDeletionInProcessTest {
       return current
     }
 
-    override suspend fun advance(current: ImpressionDeletion, state: State): ImpressionDeletion {
+    override suspend fun advance(
+      current: ImpressionDeletion,
+      state: State,
+      workItemAttemptNumber: Int?,
+    ): ImpressionDeletion {
+      check((workItemAttemptNumber != null) == (state == State.SUCCEEDED))
       check(current == this.current)
       check(state != State.APPLYING || fenced)
       check(state != State.SUCCEEDED || stagingCleaned)

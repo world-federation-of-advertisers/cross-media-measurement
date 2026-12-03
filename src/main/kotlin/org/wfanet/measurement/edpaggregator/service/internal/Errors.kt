@@ -38,6 +38,7 @@ object Errors {
     IMPRESSION_METADATA_NOT_FOUND,
     IMPRESSION_METADATA_ALREADY_EXISTS,
     IMPRESSION_METADATA_STATE_INVALID,
+    IMPRESSION_DELETION_ATTEMPT_SUPERSEDED,
     RAW_IMPRESSION_UPLOAD_NOT_FOUND,
     RAW_IMPRESSION_UPLOAD_STATE_INVALID,
     RAW_IMPRESSION_UPLOAD_MODEL_LINE_NOT_FOUND,
@@ -153,6 +154,14 @@ sealed class ServiceException(
     return CommonErrors.buildStatusRuntimeException(code, message, errorInfo, this)
   }
 }
+
+class ImpressionDeletionAttemptSupersededException :
+  ServiceException(
+    Errors.Reason.IMPRESSION_DELETION_ATTEMPT_SUPERSEDED,
+    "A different WorkItem attempt owns deletion completion",
+    emptyMap(),
+    null,
+  )
 
 class DataProviderMismatchException(
   expectedDataProviderResourceId: String,

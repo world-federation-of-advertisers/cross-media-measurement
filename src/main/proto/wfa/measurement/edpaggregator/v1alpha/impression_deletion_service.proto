@@ -189,4 +189,9 @@ message AdvanceImpressionDeletionRequest {
 
   // The current etag of the deletion.
   string etag = 3 [(google.api.field_behavior) = REQUIRED];
+
+  // The finalizer's WorkItem attempt number used to acquire the provider fence.
+  // Required for `SUCCEEDED`; omitted for other transitions.
+  optional int32 work_item_attempt_number = 4
+      [(google.api.field_behavior) = OPTIONAL];
 }
