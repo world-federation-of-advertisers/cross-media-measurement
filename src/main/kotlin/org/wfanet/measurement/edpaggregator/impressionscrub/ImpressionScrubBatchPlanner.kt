@@ -74,8 +74,16 @@ data class ImpressionScrubFileFamily(
     ScrubObjectVersion(uri, live?.number ?: archived.first().number)
   }
 
-  val sizeBytes: Long =
-    archived.fold(live?.sizeBytes ?: 0L) { size, version -> Math.addExact(size, version.sizeBytes) }
+  fun stagingBytes(keepArchives: Boolean): Long {
+    val liveBytes = live?.sizeBytes ?: 0L
+    return if (keepArchives) {
+      archived.fold(liveBytes) { size, version ->
+        if (version.isSoftDeleted) size else Math.addExact(size, version.sizeBytes)
+      }
+    } else {
+      liveBytes
+    }
+  }
 }
 
 data class ImpressionScrubBatch(
@@ -89,7 +97,10 @@ data class ImpressionScrubBatch(
  * their own batches. Object families are indivisible, so a family over the byte budget is emitted
  * as a single batch. Offsets are stable if the inventory and limits are unchanged.
  */
-class ImpressionScrubBatchPlanner(private val limits: ImpressionScrubBatchLimits) {
+class ImpressionScrubBatchPlanner(
+  private val limits: ImpressionScrubBatchLimits,
+  private val keepArchives: Boolean = true,
+) {
   fun plan(inventory: Flow<ImpressionScrubFileFamily>): Flow<ImpressionScrubBatch> = flow {
     var nextIndex = 0L
     // Inventory listing order need not be sorted by event day. Flush the eldest open batch if
@@ -103,8 +114,9 @@ class ImpressionScrubBatchPlanner(private val limits: ImpressionScrubBatchLimits
 
     inventory.collect { family ->
       val date = family.eventDate
+      val stagingBytes = family.stagingBytes(keepArchives)
       val existing = open[date]
-      if (existing != null && family.sizeBytes > limits.maxBytesPerBatch - existing.sizeBytes) {
+      if (existing != null && stagingBytes > limits.maxBytesPerBatch - existing.sizeBytes) {
         flush(date)
       }
       if (date !in open && open.size == MAX_OPEN_BATCHES) {
@@ -112,7 +124,7 @@ class ImpressionScrubBatchPlanner(private val limits: ImpressionScrubBatchLimits
       }
       val batch = open.getOrPut(date) { OpenBatch() }
       batch.families += family
-      batch.sizeBytes = Math.addExact(batch.sizeBytes, family.sizeBytes)
+      batch.sizeBytes = Math.addExact(batch.sizeBytes, stagingBytes)
       if (
         batch.families.size == limits.maxFilesPerBatch || batch.sizeBytes >= limits.maxBytesPerBatch
       ) {
