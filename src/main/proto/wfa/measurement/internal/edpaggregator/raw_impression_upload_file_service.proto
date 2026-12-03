@@ -146,9 +146,6 @@ message ListRawImpressionUploadFilesPageToken {
     string file_resource_id = 3;
   }
   After after = 1;
-
-  // True for provider-wide pages ordered by the creation-time index. Absent for older tokens.
-  bool indexed_order = 2;
 }
 
 // Request message for DeleteRawImpressionUploadFile.
