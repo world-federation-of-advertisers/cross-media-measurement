@@ -91,6 +91,9 @@ object RequisitionSpecs {
     require(requisition.hasRequisitionSpec() && !requisition.hasEncryptedRequisitionSpec()) {
       "$name is a multimeasurement but does not carry only a plaintext requisition_spec"
     }
+    require(requisition.requisitionSpec.nonce == 0L) {
+      "$name is a multimeasurement but its RequisitionSpec has a nonce"
+    }
     val protocols = requisition.protocolConfig.protocolsList
     require(protocols.isNotEmpty() && protocols.all { it.hasTrusTeeV2() }) {
       "$name is a multimeasurement but has a protocol other than TrusTEE v2"
