@@ -26,6 +26,7 @@ import java.nio.file.Path
 import java.nio.file.Paths
 import java.time.LocalDate
 import kotlin.random.Random
+import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertNotNull
 import org.junit.Rule
@@ -115,6 +116,22 @@ class RequisitionsValidatorTest {
       .isEqualTo(MULTI_MEASUREMENT_SPEC)
     assertThat(requisitionValidator.validateRequisitionSpec(requisition))
       .isEqualTo(MULTI_REQUISITION_SPEC)
+  }
+
+  @Test
+  fun `refuses multimeasurement Requisition with a nonzero nonce`() {
+    val requisitionSpec = MULTI_REQUISITION_SPEC.copy { nonce = 1L }
+    val requisition =
+      multimeasurementRequisition(MULTI_MEASUREMENT_SPEC).copy {
+        this.requisitionSpec = requisitionSpec
+      }
+
+    val exception =
+      assertFailsWith<InvalidRequisitionException> {
+        requisitionValidator.validateRequisitionSpec(requisition)
+      }
+
+    assertEquals(Requisition.Refusal.Justification.SPEC_INVALID, exception.refusal.justification)
   }
 
   @Test
