@@ -2347,6 +2347,22 @@ environment. This pins the certificate on the dev Metadata Storage API. The
 setting defaults to disabled. The test uses the shared EDPA identity for
 seeding and checking the fixture catalog.
 
+#### When temporary file cleanup is blocked
+
+The worker records a batch or finalizer attempt before it can upload temporary
+Parquet or rank-map replacements. Before deleting the temporary files, the
+finalizer closes batch staging to new writers and verifies that Storage has
+acknowledged the older uploads. An empty object listing alone does not prove
+that an in-progress upload will not appear later.
+
+If a worker exits before Storage confirms an upload, the request stays active
+and another deletion for the same EDP cannot start. The worker error identifies
+the unresolved attempt and its writer record under the request's private manifest
+prefix. Escalate an unresolved upload to the storage operator; do not delete
+the writer record or treat elapsed time as proof of cleanup. Keep writer records
+available for the whole request. Before rolling out this worker, finish any
+existing requests that used a worker without writer tracking.
+
 #### Sizing a deletion for a 48-hour target
 
 For approximately 4.5 million live Parquet files (15 months at 10,000 files

@@ -221,17 +221,7 @@ class ImpressionDeletionBatchStagerTest {
     }
 
     val checked = mutableListOf<Pair<Long, Boolean>>()
-    val manifests =
-      ImpressionDeletionManifests(
-        object : ImpressionDeletionManifests.Objects {
-          private val objects = mutableMapOf<String, ByteArray>()
-
-          override suspend fun read(key: String): ByteArray? = objects[key]
-
-          override suspend fun create(key: String, value: ByteArray): ByteArray =
-            objects.getOrPut(key) { value }
-        }
-      )
+    val manifests = ImpressionDeletionManifests(MemoryImpressionDeletionManifestObjects())
     val stager =
       ImpressionDeletionBatchStager(
         files =

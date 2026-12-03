@@ -145,7 +145,18 @@ class GcsImpressionScrubFiles(
       )
     val uri = uri(staged)
     val pinnedPath = Path(generationMatchedBlobUri(original.uri, original.generation))
-    if (!raw.scrubber.stage(pinnedPath, Path(uri), scope.column, buckets, archived)) return null
+    if (
+      !raw.scrubber.stage(
+        pinnedPath,
+        Path(uri),
+        scope.column,
+        buckets,
+        archived,
+        attempt.stagingUploads,
+      )
+    ) {
+      return null
+    }
     return stagedVersion(staged)
   }
 
@@ -285,6 +296,7 @@ class GcsImpressionScrubFiles(
         original.encryptedDek,
         fingerprints,
         outputKey = destination.name,
+        stagingUploads = attempt.stagingUploads,
       ) ?: return null
     return StagedRankMap(stagedVersion(staged), checksum, destinationUri)
   }

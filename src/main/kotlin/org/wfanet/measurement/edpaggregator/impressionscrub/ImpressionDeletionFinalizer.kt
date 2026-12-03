@@ -37,11 +37,10 @@ class ImpressionDeletionFinalizer(
     request: ImpressionScrubRequest,
     plan: SealedPlan,
     context: Context,
-    attemptNumber: Int,
+    attempt: ImpressionScrubAttempt,
     beginApplying: suspend () -> Unit,
   ) {
     val scope = request.scope
-    val attempt = ImpressionScrubAttempt(request, attemptNumber)
     catalog.withScope(request, attempt) { session ->
       require(
         scope.column in context.eligibleColumns &&
@@ -90,6 +89,9 @@ class ImpressionDeletionFinalizer(
           else -> error("Unexpected archived files action")
         }
       check(remaining == 0L) { "Deletion pending: affected raw archives remain recoverable" }
+      check(attempt.stagingUploads?.isSettled != false) {
+        "Deletion pending: finalizer staging writes are not settled"
+      }
     }
     context.cleanupStaging()
   }
