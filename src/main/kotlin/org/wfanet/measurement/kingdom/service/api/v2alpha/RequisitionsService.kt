@@ -493,7 +493,11 @@ private fun InternalRequisition.toRequisition(): Requisition {
       duchiesMap.entries
         .filter { it.value.availableForFulfillment() }
         .map {
-          it.toDuchyEntry(measurementApiVersion, this@toRequisition.externalFulfillingDuchyId)
+          it.toDuchyEntry(
+            measurementApiVersion,
+            this@toRequisition.externalFulfillingDuchyId,
+            trusTeeV2 = parentMeasurement.protocolConfig.hasTrusTeeV2(),
+          )
         }
 
     state = this@toRequisition.state.toRequisitionState()
@@ -568,11 +572,17 @@ private fun State.toInternal(): InternalState =
     State.UNRECOGNIZED -> InternalState.STATE_UNSPECIFIED
   }
 
-/** Converts an internal [DuchyValue] to a public [DuchyEntry.Value]. */
+/**
+ * Converts an internal [DuchyValue] to a public [DuchyEntry.Value].
+ *
+ * @param trusTeeV2 whether the parent `Measurement` uses TrusTEE v2, whose Duchy participant params
+ *   are the TrusTEE ones
+ */
 private fun DuchyValue.toDuchyEntryValue(
   externalDuchyId: String,
   externalFulfillingDuchyId: String,
   apiVersion: Version,
+  trusTeeV2: Boolean,
 ): DuchyEntry.Value {
   val duchyCertificateKey =
     DuchyCertificateKey(externalDuchyId, externalIdToApiId(externalDuchyCertificateId))
@@ -599,7 +609,11 @@ private fun DuchyValue.toDuchyEntryValue(
           }
       }
       DuchyValue.ProtocolCase.TRUS_TEE -> {
-        trusTee = DuchyEntry.TrusTee.getDefaultInstance()
+        if (trusTeeV2) {
+          this.trusTeeV2 = DuchyEntry.TrusTeeV2.getDefaultInstance()
+        } else {
+          trusTee = DuchyEntry.TrusTee.getDefaultInstance()
+        }
       }
       DuchyValue.ProtocolCase.PROTOCOL_NOT_SET -> error("protocol not set")
     }
@@ -652,11 +666,18 @@ private fun HonestMajorityShareShuffleParams.toHmssDuchyEntryWithPublicKey(
 private fun Map.Entry<String, DuchyValue>.toDuchyEntry(
   apiVersion: Version,
   externalFulfillingDuchyId: String,
+  trusTeeV2: Boolean,
 ): DuchyEntry {
   val mapEntry = this
   return duchyEntry {
     key = mapEntry.key
-    value = mapEntry.value.toDuchyEntryValue(mapEntry.key, externalFulfillingDuchyId, apiVersion)
+    value =
+      mapEntry.value.toDuchyEntryValue(
+        mapEntry.key,
+        externalFulfillingDuchyId,
+        apiVersion,
+        trusTeeV2,
+      )
   }
 }
 

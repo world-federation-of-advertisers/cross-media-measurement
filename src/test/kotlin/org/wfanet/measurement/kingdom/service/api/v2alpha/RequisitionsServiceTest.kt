@@ -125,6 +125,7 @@ import org.wfanet.measurement.internal.kingdom.RequisitionsGrpcKt.RequisitionsCo
 import org.wfanet.measurement.internal.kingdom.RequisitionsGrpcKt.RequisitionsCoroutineStub
 import org.wfanet.measurement.internal.kingdom.StreamRequisitionsRequest
 import org.wfanet.measurement.internal.kingdom.StreamRequisitionsRequestKt
+import org.wfanet.measurement.internal.kingdom.TrusTeeParams
 import org.wfanet.measurement.internal.kingdom.certificate as internalCertificate
 import org.wfanet.measurement.internal.kingdom.copy
 import org.wfanet.measurement.internal.kingdom.fulfillRequisitionRequest as internalFulfillRequisitionRequest
@@ -716,6 +717,37 @@ class RequisitionsServiceTest {
         }
       )
   }
+
+  @Test
+  fun `getRequisition returns a TrusTEE v2 Duchy entry for a TrusTEE v2 multimeasurement`() =
+    runBlocking {
+      whenever(internalRequisitionMock.getRequisition(any()))
+        .thenReturn(
+          INTERNAL_MULTIMEASUREMENT_REQUISITION.copy {
+            duchies[DUCHY_ID] =
+              InternalRequisitionKt.duchyValue {
+                externalDuchyCertificateId = 6L
+                trusTee = TrusTeeParams.getDefaultInstance()
+              }
+          }
+        )
+
+      val requisition =
+        withDataProviderPrincipal(DATA_PROVIDER_NAME) {
+          runBlocking { service.getRequisition(getRequisitionRequest { name = REQUISITION_NAME }) }
+        }
+
+      assertThat(requisition.duchiesList)
+        .containsExactly(
+          duchyEntry {
+            key = DUCHY_ID
+            value = value {
+              duchyCertificate = DUCHY_CERTIFICATE_NAME
+              trusTeeV2 = Requisition.DuchyEntry.TrusTeeV2.getDefaultInstance()
+            }
+          }
+        )
+    }
 
   @Test
   fun `getRequisition throws UNAUTHENTICATED when no principal is not found`() {
