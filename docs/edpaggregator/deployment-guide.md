@@ -2311,4 +2311,9 @@ soft-deleted objects.
 Before a scrub, pause direct storage writers and replays for the scope and let outstanding reads
 finish. The Metadata Storage fence drains VID labeling and availability sync, but it cannot stop
 third-party GCS writers or a Results Fulfiller that has already loaded an older generation.
-Use an isolated, synthetic EDP for the first cloud test.
+Use an isolated, synthetic EDP for the first cloud test. The dev fixture runner
+expects the dedicated operator credentials in Secret Manager as
+`edpa-deletion-submitter-tls-pem` and `edpa-deletion-submitter-tls-key`. Grant
+the test runner access only when it is approved to submit synthetic deletions,
+and pin that public certificate on the dev Metadata Storage API. The test still
+uses the shared EDPA identity for seeding and checking the fixture catalog.
