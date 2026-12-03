@@ -374,6 +374,79 @@ class ImpressionScrubAppTest {
   }
 
   @Test
+  fun `rank purge overlaps lookups and staging but serializes map publications`() = runBlocking {
+    val sources =
+      listOf(
+        RawFingerprintSource(source, false),
+        RawFingerprintSource(source.copy(generation = 8), true),
+      )
+    val ranks = listOf(rank, alternateRank)
+    val scanStarted = CoroutineChannel<RawFingerprintSource>(CoroutineChannel.UNLIMITED)
+    val stageStarted = CoroutineChannel<ScrubRankMap>(CoroutineChannel.UNLIMITED)
+    val publishStarted = CoroutineChannel<ScrubRankMap>(CoroutineChannel.UNLIMITED)
+    val releaseScan = CompletableDeferred<Unit>()
+    val releaseStage = CompletableDeferred<Unit>()
+    val releasePublication = CoroutineChannel<Unit>()
+    val fake =
+      object : FakeStorage(ranks) {
+        override suspend fun collectRankFingerprints(
+          original: RawFingerprintSource,
+          scope: ImpressionScrubScope.ReferenceBuckets,
+          buckets: Set<String>,
+          eventIdColumns: Set<String>,
+          emit: (String, EventIdDigest) -> Unit,
+        ) {
+          scanStarted.send(original)
+          releaseScan.await()
+          super.collectRankFingerprints(original, scope, buckets, eventIdColumns, emit)
+        }
+
+        override suspend fun stageRankMap(
+          original: ScrubRankMap,
+          scope: ImpressionScrubScope.ReferenceBuckets,
+          fingerprints: Set<EventIdDigest>,
+          attempt: ImpressionScrubAttempt,
+        ): StagedRankMap {
+          assertThat(fingerprints).containsExactly(EventIdDigest(8, 0), EventIdDigest(9, 0))
+          stageStarted.send(original)
+          releaseStage.await()
+          return super.stageRankMap(original, scope, fingerprints, attempt)
+        }
+
+        override suspend fun publishRankMap(original: ScrubRankMap, replacement: StagedRankMap) {
+          publishStarted.send(original)
+          releasePublication.receive()
+          super.publishRankMap(original, replacement)
+        }
+      }
+    fake.csv = "reference_bucket\n001\n"
+
+    withTimeout(10_000) {
+      val work = launch {
+        app(
+            fake,
+            rankEventIdColumns = ranks.associate { it.modelLine to "event_id" },
+            maxFilesInParallel = 2,
+          )
+          .execute(request("bucket", InputFormat.PLAINTEXT, purgeRanks = true))
+      }
+
+      assertThat(listOf(scanStarted.receive(), scanStarted.receive()))
+        .containsExactlyElementsIn(sources)
+      releaseScan.complete(Unit)
+      assertThat(listOf(stageStarted.receive(), stageStarted.receive()))
+        .containsExactlyElementsIn(ranks)
+      releaseStage.complete(Unit)
+      val first = publishStarted.receive()
+      assertThat(publishStarted.tryReceive().getOrNull()).isNull()
+      releasePublication.send(Unit)
+      assertThat(listOf(first, publishStarted.receive())).containsExactlyElementsIn(ranks)
+      releasePublication.send(Unit)
+      work.join()
+    }
+  }
+
+  @Test
   fun `archive purge clears identifiers from both retained data types without deleting whole archives`() =
     runBlocking {
       val fake = FakeStorage().apply { csv = "reference_bucket\n001\n" }
