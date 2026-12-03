@@ -76,12 +76,16 @@ class ImpressionDeletionBatchStager(
     // A permanent input error may release the reservation only before sealing the plan.
     try {
       readIds(request)
+    } catch (_: StagedImpressionScrubIdFile.MissingGeneration) {
+      throw InvalidInput("The staged ID file generation was not found")
     } catch (_: CharacterCodingException) {
       throw InvalidInput("The input file is not valid UTF-8")
     } catch (e: IllegalArgumentException) {
       throw InvalidInput(e.message ?: "The input file is invalid")
     }
-    return context.manifests.seal(attemptNumber, config, context.inventory).dispatch
+    return context.manifests
+      .seal(attemptNumber, config, context.inventory, scope.archiveAction == PURGE_ARCHIVED_FILES)
+      .dispatch
   }
 
   override suspend fun getPlan(deletion: ImpressionDeletion): Plan =
@@ -101,13 +105,14 @@ class ImpressionDeletionBatchStager(
     val batch = manifests.loadBatch(sealed, index)
     if (manifests.loadReceipt(sealed, batch) == null) {
       manifests.assertPredecessorStaged(sealed, index)
-      val buckets = readIds(request)
       val planId = ImpressionDeletionTasks.id(ImpressionDeletionTasks.plan(deletion.name))
       val attempt =
         ImpressionScrubAttempt(request, attemptNumber, ImpressionScrubAttempt.Batch(planId, index))
+      var inputIds: Set<String>? = null
       val replacements =
         sources(batch, keepArchives = request.scope.archiveAction == PURGE_ARCHIVED_FILES)
           .flatMapMerge(concurrency = maxFilesInParallel) { (original, archived) ->
+            val buckets = inputIds ?: readIds(request).also { inputIds = it }
             flow {
               val staged =
                 if (archived) files.stageArchivedParquet(original, request.scope, buckets, attempt)
