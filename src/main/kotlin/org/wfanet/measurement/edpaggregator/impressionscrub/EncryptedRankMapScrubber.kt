@@ -20,8 +20,8 @@ import java.security.MessageDigest
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 import org.wfanet.measurement.edpaggregator.EncryptedStorage
-import org.wfanet.measurement.edpaggregator.rawimpressions.EventIdDigest
 import org.wfanet.measurement.edpaggregator.rawimpressions.RankIndexStore
+import org.wfanet.measurement.edpaggregator.rawimpressions.UserIdDigest
 import org.wfanet.measurement.edpaggregator.v1alpha.EncryptedDek
 import org.wfanet.measurement.edpaggregator.v1alpha.RankIndexMap
 import org.wfanet.measurement.storage.ConditionalOperationStorageClient
@@ -38,7 +38,7 @@ class EncryptedRankMapScrubber(private val kmsClient: KmsClient) {
     stagingStorage: ConditionalOperationStorageClient,
     stagingKey: String,
     encryptedDek: EncryptedDek,
-    fingerprints: Set<EventIdDigest>,
+    fingerprints: Set<UserIdDigest>,
     outputKey: String = inputKey,
     stagingUploads: ImpressionScrubAttempt.StagingUploads? = null,
   ): ByteString? {
@@ -80,12 +80,12 @@ class EncryptedRankMapScrubber(private val kmsClient: KmsClient) {
     return ByteString.copyFrom(checksum)
   }
 
-  private fun RankIndexMap.contains(targets: Set<EventIdDigest>): Boolean {
+  private fun RankIndexMap.contains(targets: Set<UserIdDigest>): Boolean {
     val bytes = checkedFingerprints()
     return (0 until ranksCount).any { bytes.nextDigest() in targets }
   }
 
-  private fun RankIndexMap.without(targets: Set<EventIdDigest>): RankIndexMap {
+  private fun RankIndexMap.without(targets: Set<UserIdDigest>): RankIndexMap {
     val bytes = checkedFingerprints()
     val retained = toBuilder().clearFingerprints().clearRanks().clearLastSeenDays()
     val retainedFingerprints = ByteString.newOutput()
@@ -116,7 +116,7 @@ class EncryptedRankMapScrubber(private val kmsClient: KmsClient) {
     return fingerprints.asReadOnlyByteBuffer()
   }
 
-  private fun java.nio.ByteBuffer.nextDigest() = EventIdDigest(long, int)
+  private fun java.nio.ByteBuffer.nextDigest() = UserIdDigest(long, int)
 
   // RecordIO encryption binds the ciphertext to its blob key. Write under the final logical
   // key while the backing store sends those bytes only to the private staging object.
