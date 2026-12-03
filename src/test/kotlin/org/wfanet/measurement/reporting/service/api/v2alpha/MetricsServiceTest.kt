@@ -5738,6 +5738,98 @@ class MetricsServiceTest {
     }
 
   @Test
+  fun `createMetric links acknowledged IDs when caller cancels before response emission`() =
+    runBlocking {
+      val request = pendingMetricWithMeasurements(150)
+      val saved = CopyOnWriteArrayList<BatchSetCmmsMeasurementIdsRequest>()
+      whenever(internalMeasurementsMock.batchSetCmmsMeasurementIds(any())).thenAnswer {
+        saved += it.arguments[0] as BatchSetCmmsMeasurementIdsRequest
+        Empty.getDefaultInstance()
+      }
+      lateinit var operation: Job
+      val client = kingdomMeasurementClientMock()
+      whenever(client.batchCreateMeasurements(any(), any())).thenAnswer {
+        val response = acknowledgedMeasurements(it.arguments[0] as BatchCreateMeasurementsRequest)
+        // Deliver an acknowledgement with cancellation already pending at Flow's handoff.
+        operation.cancel()
+        response
+      }
+      service =
+        createService(
+          variancesMock,
+          logMeasurementValues = false,
+          kingdomMeasurementBatchConcurrency = 1,
+          kingdomMeasurementsStub = client,
+        )
+      val scheduler = TestCoroutineScheduler()
+      supervisorScope {
+        val result =
+          async(
+            StandardTestDispatcher(scheduler) + GrpcContextElement(authenticatedGrpcContext())
+          ) {
+            service.createMetric(request)
+          }
+        operation = result
+        driveUntil(scheduler, result, "createMetric completion")
+        assertFailsWith<CancellationException> { result.await() }
+      }
+      assertThat(saved.single().measurementIdsList)
+        .containsExactlyElementsIn(
+          (0 until 50).map { id ->
+            measurementIds {
+              cmmsCreateMeasurementRequestId = "$id"
+              cmmsMeasurementId = externalIdToApiId(100L + id)
+            }
+          }
+        )
+        .inOrder()
+      verifyBlocking(client, times(1)) { batchCreateMeasurements(any(), any()) }
+    }
+
+  @Test
+  fun `createMetric links acknowledged IDs when gRPC cancels before response emission`() =
+    runBlocking {
+      val request = pendingMetricWithMeasurements(150)
+      val saved = CopyOnWriteArrayList<BatchSetCmmsMeasurementIdsRequest>()
+      whenever(internalMeasurementsMock.batchSetCmmsMeasurementIds(any())).thenAnswer {
+        saved += it.arguments[0] as BatchSetCmmsMeasurementIdsRequest
+        Empty.getDefaultInstance()
+      }
+      val incoming = authenticatedGrpcContext().withCancellation()
+      lateinit var operation: Job
+      val client = kingdomMeasurementClientMock()
+      whenever(client.batchCreateMeasurements(any(), any())).thenAnswer {
+        val response = acknowledgedMeasurements(it.arguments[0] as BatchCreateMeasurementsRequest)
+        incoming.cancel(null)
+        operation.cancel()
+        response
+      }
+      service =
+        createService(
+          variancesMock,
+          logMeasurementValues = false,
+          kingdomMeasurementBatchConcurrency = 1,
+          kingdomMeasurementsStub = client,
+        )
+      val scheduler = TestCoroutineScheduler()
+      try {
+        supervisorScope {
+          val result =
+            async(StandardTestDispatcher(scheduler) + GrpcContextElement(incoming)) {
+              service.createMetric(request)
+            }
+          operation = result
+          driveUntil(scheduler, result, "createMetric completion")
+          assertFailsWith<CancellationException> { result.await() }
+        }
+      } finally {
+        incoming.close()
+      }
+      assertThat(saved.single().measurementIdsCount).isEqualTo(50)
+      verifyBlocking(client, times(1)) { batchCreateMeasurements(any(), any()) }
+    }
+
+  @Test
   fun `createMetric finishes acknowledged linkage after caller cancellation and stops creates`() =
     runBlocking {
       val request = pendingMetricWithMeasurements(150)

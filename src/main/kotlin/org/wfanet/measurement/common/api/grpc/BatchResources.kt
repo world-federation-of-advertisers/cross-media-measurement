@@ -50,12 +50,18 @@ import kotlinx.coroutines.flow.flow
  * that ambiguous status. Other errors and failures at [minBatchSize] are rethrown. Successful
  * batches are emitted once, and a minimum-size failure stops the operation without skipping an
  * item.
+ *
+ * [onBatchSucceeded] runs after an acknowledged RPC and before Flow checks cancellation at
+ * emission. A caller that must save acknowledged mutation results can protect that callback with
+ * its own bounded cancellation handling. The callback is outside RPC retry handling: its failure
+ * never replays a successful mutation.
  */
 fun <I, R : Message, S : AbstractCoroutineStub<S>> S.batchResourcesWithAdaptiveBatchSize(
   items: List<I>,
   startingBatchSize: Int,
   minBatchSize: Int = 1,
   onBatchSizeReduced: (oldSize: Int, newSize: Int) -> Unit = { _, _ -> },
+  onBatchSucceeded: suspend (resources: List<R>) -> Unit = {},
   batch: suspend S.(items: List<I>) -> List<R>,
 ): Flow<List<R>> {
   require(startingBatchSize >= minBatchSize) {
@@ -114,6 +120,7 @@ fun <I, R : Message, S : AbstractCoroutineStub<S>> S.batchResourcesWithAdaptiveB
           pauseBeforeRetry = true
           continue
         }
+      onBatchSucceeded(result.response)
       emit(result.response)
       offset += result.requestSize
       batchSize = result.requestSize
