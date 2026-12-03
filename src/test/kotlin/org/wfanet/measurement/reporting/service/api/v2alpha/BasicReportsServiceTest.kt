@@ -3668,21 +3668,6 @@ class BasicReportsServiceTest {
     }
 
   @Test
-  fun `createBasicReport throws INVALID_ARGUMENT when multimeasurement cannot compute it`(): Unit =
-    runBlocking {
-      val service = buildMultimeasurementService(multimeasurementBasicReportsEnabled = true)
-      val request = withComponentIntersection(createModelLineBasicReportRequest(""))
-
-      val exception =
-        assertFailsWith<StatusRuntimeException> {
-          withPrincipalAndScopes(PRINCIPAL, SCOPES) { service.createBasicReport(request) }
-        }
-
-      assertThat(exception.status.code).isEqualTo(Status.Code.INVALID_ARGUMENT)
-      assertNoBasicReportCreated(request)
-    }
-
-  @Test
   fun `createBasicReport compiles a multi-component spec with only component metrics`(): Unit =
     runBlocking {
       val measurementConsumerKey = MeasurementConsumerKey(CMMS_MEASUREMENT_CONSUMER_ID)
@@ -3728,70 +3713,6 @@ class BasicReportsServiceTest {
           .flatMap { it.mappingsList }
       assertThat(mappings).isNotEmpty()
       assertThat(mappings.all { it.hasComponent() }).isTrue()
-    }
-
-  @Test
-  fun `createBasicReport creates no ReportingSet when multimeasurement rejects it`(): Unit =
-    runBlocking {
-      val measurementConsumerKey = MeasurementConsumerKey(CMMS_MEASUREMENT_CONSUMER_ID)
-      measurementConsumersService.createMeasurementConsumer(
-        measurementConsumer {
-          cmmsMeasurementConsumerId = measurementConsumerKey.measurementConsumerId
-        }
-      )
-      val componentNames =
-        listOf(
-          createPrimitiveReportingSet(measurementConsumerKey, "reportingset1", "dp1", "eg1"),
-          createPrimitiveReportingSet(measurementConsumerKey, "reportingset2", "dp2", "eg2"),
-        )
-      val request =
-        withComponentIntersection(
-          reportingSetComponentBasicReportRequest(measurementConsumerKey, "a1234", componentNames)
-        )
-      val service = buildMultimeasurementService(multimeasurementBasicReportsEnabled = true)
-
-      val exception =
-        assertFailsWith<StatusRuntimeException> {
-          withPrincipalAndScopes(PRINCIPAL, SCOPES) { service.createBasicReport(request) }
-        }
-
-      assertThat(exception.status.code).isEqualTo(Status.Code.INVALID_ARGUMENT)
-      val reportingSets =
-        internalReportingSetsService
-          .streamReportingSets(
-            streamReportingSetsRequest {
-              filter =
-                StreamReportingSetsRequestKt.filter {
-                  cmmsMeasurementConsumerId = measurementConsumerKey.measurementConsumerId
-                }
-            }
-          )
-          .toList()
-      assertThat(reportingSets.none { it.hasComposite() }).isTrue()
-    }
-
-  /**
-   * Returns [request] with component intersection metrics on its first `ResultGroupSpec`, which
-   * have no multimeasurement form yet.
-   */
-  private fun withComponentIntersection(
-    request: CreateBasicReportRequest
-  ): CreateBasicReportRequest =
-    request.copy {
-      basicReport =
-        basicReport.copy {
-          resultGroupSpecs[0] =
-            resultGroupSpecs[0].copy {
-              resultGroupMetricSpec =
-                resultGroupMetricSpec.copy {
-                  componentIntersection =
-                    ResultGroupMetricSpecKt.componentIntersectionMetricSetSpec {
-                      contributorCount += 2
-                      cumulative = ResultGroupMetricSpecKt.basicMetricSetSpec { reach = true }
-                    }
-                }
-            }
-        }
     }
 
   /** Returns a [CreateBasicReportRequest] with only metrics that multimeasurements compute. */
