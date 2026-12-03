@@ -91,6 +91,10 @@ class ImpressionScrubAppRunner : BaseTeeAppRunner() {
         val columns = config.eventIdColumnsByProvider.getValue(name)
         val rankSource =
           properties.getProperty("$providerId.rank-prefix")?.let {
+            // This worker still reads event IDs. Only the isolated fixture uses that key.
+            require(syntheticKek != null) {
+              "Production rank deletion requires the account-key rollout (#5089)"
+            }
             properties.prefix("$providerId.rank-prefix").also { namespaces += it }
           }
         val archives =
