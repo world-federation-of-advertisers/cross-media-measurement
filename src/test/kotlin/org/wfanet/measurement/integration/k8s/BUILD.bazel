@@ -41,6 +41,7 @@ java_test(
         "//src/main/k8s/testing/secretfiles:data_availability_tls.pem",
         "//src/main/k8s/testing/secretfiles:edp_aggregator_root.pem",
     ],
+    env = {"EDPA_PUBLIC_API_TARGET": TEST_EDPA_SETTINGS.public_api_target},
     tags = [
         "exclusive",
         "external",
