@@ -100,7 +100,7 @@ class SystemApiServer : Runnable {
   @CommandLine.Option(
     names = ["--impression-scrub-publication-client-cert-file"],
     description =
-      ["PEM file with the existing EDPA operator certificate. Enables publication RPCs."],
+      ["PEM file with the EDPA worker certificate. Enables publication RPCs."],
   )
   private var impressionScrubPublicationClientCertFile: File? = null
 
@@ -109,6 +109,12 @@ class SystemApiServer : Runnable {
     description = ["Enables the API for coordinated impression deletions."],
   )
   private var enableImpressionDeletionApi: Boolean = false
+
+  @CommandLine.Option(
+    names = ["--impression-deletion-submitter-cert-file"],
+    description = ["PEM file with the dedicated operator certificate for creating deletions."],
+  )
+  private var impressionDeletionSubmitterCertFile: File? = null
 
   private val rateLimitConfig: RateLimitConfig by lazy {
     val configFile = rateLimitConfigFile
@@ -157,7 +163,14 @@ class SystemApiServer : Runnable {
       }
 
       if (enableImpressionDeletionApi) {
-        val certFile = requireNotNull(impressionScrubPublicationClientCertFile)
+        val workerCertFile =
+          requireNotNull(impressionScrubPublicationClientCertFile) {
+            "--enable-impression-deletion-api requires --impression-scrub-publication-client-cert-file"
+          }
+        val submitterCertFile =
+          requireNotNull(impressionDeletionSubmitterCertFile) {
+            "--enable-impression-deletion-api requires --impression-deletion-submitter-cert-file"
+          }
         val service =
           ImpressionDeletionService(
             ImpressionDeletionServiceCoroutineStub(internalApiChannel),
@@ -166,7 +179,10 @@ class SystemApiServer : Runnable {
         add(
           ServerInterceptors.intercept(
             service.withInterceptor(rateLimitingInterceptor),
-            ScrubPublicationPeerInterceptor(readCertificate(certFile)),
+            impressionDeletionPeerInterceptor(
+              submitter = readCertificate(submitterCertFile),
+              worker = readCertificate(workerCertFile),
+            ),
           )
         )
       }
