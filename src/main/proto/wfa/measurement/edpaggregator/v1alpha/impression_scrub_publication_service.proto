@@ -172,9 +172,6 @@ message FinalizeImpressionScrubPublicationRequest {
     (google.api.field_info).format = UUID4
   ];
 
-  reserved 3;
-  reserved "publication";
-
   // The token returned by Prepare or LookupPending for this operation.
   string publication_token = 6 [(google.api.field_behavior) = REQUIRED];
 

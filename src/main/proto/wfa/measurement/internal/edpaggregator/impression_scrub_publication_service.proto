@@ -78,9 +78,6 @@ message LookupPendingImpressionScrubPublicationResponse {
 }
 
 message CommitImpressionScrubPublicationRequest {
-  reserved 2;
-  reserved "publication";
-
   ImpressionScrubOperation operation = 1;
   string publication_token = 5;
   int64 published_generation = 3;
