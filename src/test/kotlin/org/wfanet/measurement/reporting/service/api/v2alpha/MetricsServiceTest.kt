@@ -5714,13 +5714,21 @@ class MetricsServiceTest {
           ) {
             service.createMetric(request)
           }
-        driveUntil(scheduler, createFailed, "sibling create failure", result)
-        assertThat(result.isCompleted).isFalse()
-        assertThat(saved).isEmpty()
-        releaseSave.complete(Unit)
-        driveUntil(scheduler, result, "createMetric completion")
-        val exception = assertFailsWith<StatusRuntimeException> { result.await() }
-        assertThat(exception.status.code).isEqualTo(Status.Code.FAILED_PRECONDITION)
+        try {
+          driveUntil(scheduler, createFailed, "sibling create failure", result)
+          assertThat(result.isCompleted).isFalse()
+          assertThat(saved).isEmpty()
+          releaseSave.complete(Unit)
+          driveUntil(scheduler, result, "createMetric completion")
+          val exception = assertFailsWith<StatusRuntimeException> { result.await() }
+          assertThat(exception.status.code).isEqualTo(Status.Code.FAILED_PRECONDITION)
+        } finally {
+          // Unblock protected mocks even when the callback watchdog fails.
+          result.cancel()
+          releaseSave.complete(Unit)
+          scheduler.advanceUntilIdle()
+          result.join()
+        }
       }
       assertThat(creates.map { it.requestsList.first().requestId })
         .containsExactly("0", "50")
@@ -5861,13 +5869,21 @@ class MetricsServiceTest {
           ) {
             service.createMetric(request)
           }
-        driveUntil(scheduler, saveStarted, "acknowledged linkage start", result)
-        result.cancel()
-        scheduler.runCurrent()
-        assertThat(result.isCompleted).isFalse()
-        releaseSave.complete(Unit)
-        driveUntil(scheduler, result, "createMetric completion")
-        assertFailsWith<CancellationException> { result.await() }
+        try {
+          driveUntil(scheduler, saveStarted, "acknowledged linkage start", result)
+          result.cancel()
+          scheduler.runCurrent()
+          assertThat(result.isCompleted).isFalse()
+          releaseSave.complete(Unit)
+          driveUntil(scheduler, result, "createMetric completion")
+          assertFailsWith<CancellationException> { result.await() }
+        } finally {
+          // Unblock protected mocks even when the callback watchdog fails.
+          result.cancel()
+          releaseSave.complete(Unit)
+          scheduler.advanceUntilIdle()
+          result.join()
+        }
       }
       assertThat(saved.single().measurementIdsCount).isEqualTo(50)
       verifyBlocking(client, times(1)) { batchCreateMeasurements(any(), any()) }
@@ -5905,14 +5921,22 @@ class MetricsServiceTest {
             async(StandardTestDispatcher(scheduler) + GrpcContextElement(incoming)) {
               service.createMetric(request)
             }
-          driveUntil(scheduler, saveStarted, "acknowledged linkage start", result)
-          incoming.cancel(null)
-          result.cancel()
-          scheduler.runCurrent()
-          assertThat(result.isCompleted).isFalse()
-          releaseSave.complete(Unit)
-          driveUntil(scheduler, result, "createMetric completion")
-          assertFailsWith<CancellationException> { result.await() }
+          try {
+            driveUntil(scheduler, saveStarted, "acknowledged linkage start", result)
+            incoming.cancel(null)
+            result.cancel()
+            scheduler.runCurrent()
+            assertThat(result.isCompleted).isFalse()
+            releaseSave.complete(Unit)
+            driveUntil(scheduler, result, "createMetric completion")
+            assertFailsWith<CancellationException> { result.await() }
+          } finally {
+            // Unblock protected mocks even when the callback watchdog fails.
+            result.cancel()
+            releaseSave.complete(Unit)
+            scheduler.advanceUntilIdle()
+            result.join()
+          }
         }
       } finally {
         incoming.close()
@@ -5955,16 +5979,23 @@ class MetricsServiceTest {
           ) {
             service.createMetric(request)
           }
-        driveUntil(scheduler, saveStarted, "acknowledged linkage start", result)
-        scheduler.advanceTimeBy(29_999)
-        scheduler.runCurrent()
-        assertThat(result.isCompleted).isFalse()
-        scheduler.advanceTimeBy(1)
-        scheduler.runCurrent()
-        driveUntil(scheduler, result, "createMetric completion")
-        val exception = assertFailsWith<StatusRuntimeException> { result.await() }
-        assertThat(exception.status.code).isEqualTo(Status.Code.DEADLINE_EXCEEDED)
-        driveUntil(scheduler, saveCancelled, "linkage RPC cancellation")
+        try {
+          driveUntil(scheduler, saveStarted, "acknowledged linkage start", result)
+          scheduler.advanceTimeBy(29_999)
+          scheduler.runCurrent()
+          assertThat(result.isCompleted).isFalse()
+          scheduler.advanceTimeBy(1)
+          scheduler.runCurrent()
+          driveUntil(scheduler, result, "createMetric completion")
+          val exception = assertFailsWith<StatusRuntimeException> { result.await() }
+          assertThat(exception.status.code).isEqualTo(Status.Code.DEADLINE_EXCEEDED)
+          driveUntil(scheduler, saveCancelled, "linkage RPC cancellation")
+        } finally {
+          // Unblock protected mocks even when the callback watchdog fails.
+          result.cancel()
+          scheduler.advanceUntilIdle()
+          result.join()
+        }
       }
       verifyBlocking(client, times(1)) { batchCreateMeasurements(any(), any()) }
     }
@@ -6007,13 +6038,20 @@ class MetricsServiceTest {
           ) {
             service.createMetric(request)
           }
-        driveUntil(scheduler, createFailed, "sibling create failure", result)
-        assertThat(result.isCompleted).isFalse()
-        scheduler.advanceTimeBy(30_000)
-        scheduler.runCurrent()
-        driveUntil(scheduler, result, "createMetric completion")
-        val exception = assertFailsWith<StatusRuntimeException> { result.await() }
-        assertThat(exception.status.code).isEqualTo(Status.Code.FAILED_PRECONDITION)
+        try {
+          driveUntil(scheduler, createFailed, "sibling create failure", result)
+          assertThat(result.isCompleted).isFalse()
+          scheduler.advanceTimeBy(30_000)
+          scheduler.runCurrent()
+          driveUntil(scheduler, result, "createMetric completion")
+          val exception = assertFailsWith<StatusRuntimeException> { result.await() }
+          assertThat(exception.status.code).isEqualTo(Status.Code.FAILED_PRECONDITION)
+        } finally {
+          // Unblock protected mocks even when the callback watchdog fails.
+          result.cancel()
+          scheduler.advanceUntilIdle()
+          result.join()
+        }
       }
       assertThat(creates.map { it.requestsList.first().requestId })
         .containsExactly("0", "50")
