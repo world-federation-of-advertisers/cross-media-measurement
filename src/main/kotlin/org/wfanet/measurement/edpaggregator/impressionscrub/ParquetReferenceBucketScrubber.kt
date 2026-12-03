@@ -42,8 +42,8 @@ import org.apache.parquet.schema.PrimitiveType
 import org.apache.parquet.schema.PrimitiveType.PrimitiveTypeName
 import org.apache.parquet.schema.Type
 import org.apache.parquet.schema.Types
-import org.wfanet.measurement.edpaggregator.rawimpressions.EventIdDigest
-import org.wfanet.measurement.edpaggregator.rawimpressions.EventIdDigestExtractor
+import org.wfanet.measurement.edpaggregator.rawimpressions.UserIdDigest
+import org.wfanet.measurement.edpaggregator.rawimpressions.UserIdDigestExtractor
 
 /** Streams an exact Parquet input into an unpublished replacement using the source schema. */
 class ParquetReferenceBucketScrubber(
@@ -140,7 +140,7 @@ class ParquetReferenceBucketScrubber(
     values: Set<String>,
     eventIdColumns: Set<String>,
     archived: Boolean = false,
-    emit: (column: String, digest: EventIdDigest) -> Unit,
+    emit: (column: String, digest: UserIdDigest) -> Unit,
   ) =
     withContext(Dispatchers.IO) {
       val input = HadoopInputFile.fromPath(source, readConfig)
@@ -168,7 +168,7 @@ class ParquetReferenceBucketScrubber(
           "Rank event ID columns must contain scalar bytes or text"
         }
       }
-      val digests = EventIdDigestExtractor()
+      val digests = UserIdDigestExtractor()
       read(input, readConfig).use { reader ->
         while (true) {
           ensureActive()
