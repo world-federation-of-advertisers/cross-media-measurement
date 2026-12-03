@@ -28,8 +28,12 @@ import io.grpc.StatusException
 import io.grpc.kotlin.AbstractCoroutineStub
 import kotlin.test.assertFailsWith
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.withContext
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.junit.runners.JUnit4
@@ -52,6 +56,54 @@ class BatchResourcesTest {
     assertThat(results.flatten().map { it.value })
       .containsExactlyElementsIn((1..7).map { it.toString() })
       .inOrder()
+  }
+
+  @Test
+  fun `successful callback runs before cancellation at response emission`() {
+    val responses = listOf(StringValue.of("1"), StringValue.of("2"))
+    val saved = mutableListOf<StringValue>()
+    val calls = mutableListOf<List<Int>>()
+    assertFailsWith<CancellationException> {
+      runTest {
+        FakeStub()
+          .batchResourcesWithAdaptiveBatchSize(
+            items = listOf(1, 2, 3),
+            startingBatchSize = 2,
+            onBatchSucceeded = { resources -> withContext(NonCancellable) { saved += resources } },
+          ) { items ->
+            calls += items.toList()
+            currentCoroutineContext().cancel()
+            responses
+          }
+          .toList()
+      }
+    }
+    assertThat(saved).containsExactlyElementsIn(responses).inOrder()
+    assertThat(calls).containsExactly(listOf(1, 2))
+  }
+
+  @Test
+  fun `successful callback failures never retry an acknowledged RPC`() {
+    for (failure in listOf(oversized(), Status.UNAVAILABLE.asException())) {
+      val calls = mutableListOf<List<Int>>()
+      val actual =
+        assertFailsWith<StatusException> {
+          runTest {
+            FakeStub()
+              .batchResourcesWithAdaptiveBatchSize(
+                items = listOf(1, 2, 3, 4),
+                startingBatchSize = 2,
+                onBatchSucceeded = { _: List<StringValue> -> throw failure },
+              ) { items ->
+                calls += items.toList()
+                items.map { StringValue.of(it.toString()) }
+              }
+              .toList()
+          }
+        }
+      assertThat(actual).isSameInstanceAs(failure)
+      assertThat(calls).containsExactly(listOf(1, 2))
+    }
   }
 
   @Test

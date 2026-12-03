@@ -29,12 +29,18 @@ import kotlinx.coroutines.flow.flow
  * retries pause briefly and wait for readiness under the existing RPC deadline. Other errors and
  * failures at [minBatchSize] are rethrown. Calls may have committed before their response was
  * rejected: [batch] must replay the original items and request IDs without generating new payloads.
+ *
+ * [onBatchSucceeded] runs after an acknowledged RPC and before Flow checks cancellation at
+ * emission. A caller that must save acknowledged mutation results can protect that callback with
+ * its own bounded cancellation handling. The callback is outside RPC retry handling: its failure
+ * never replays a successful mutation.
  */
 fun <I, R : Message, S : AbstractCoroutineStub<S>> S.batchResourcesWithAdaptiveBatchSize(
   items: List<I>,
   startingBatchSize: Int,
   minBatchSize: Int = 1,
   onBatchSizeReduced: (oldSize: Int, newSize: Int) -> Unit = { _, _ -> },
+  onBatchSucceeded: suspend (resources: List<R>) -> Unit = {},
   batch: suspend S.(items: List<I>) -> List<R>,
 ): Flow<List<R>> {
   require(startingBatchSize >= minBatchSize) {
@@ -69,6 +75,7 @@ fun <I, R : Message, S : AbstractCoroutineStub<S>> S.batchResourcesWithAdaptiveB
             items.subList(offset, offset + size),
           )
         }
+      onBatchSucceeded(result.response)
       emit(result.response)
       offset += result.requestSize
       batchSize = result.requestSize

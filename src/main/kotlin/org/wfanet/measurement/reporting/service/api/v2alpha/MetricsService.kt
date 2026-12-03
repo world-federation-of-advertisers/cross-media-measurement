@@ -503,11 +503,56 @@ class MetricsService(
       }
 
       val batchSize = AtomicInteger(BATCH_KINGDOM_MEASUREMENTS_LIMIT)
+      val linkAcknowledgedMeasurements: suspend (List<Measurement>) -> Unit = { measurements ->
+        // Save before Flow's emission cancellation check can discard an acknowledged response.
+        // Only this bounded linkage is protected; subsequent creates still stop on cancellation.
+        val ids =
+          measurements.map {
+            measurementIds {
+              cmmsCreateMeasurementRequestId = it.measurementReferenceId
+              cmmsMeasurementId = MeasurementKey.fromName(it.name)!!.measurementId
+            }
+          }
+        // A sibling failure or caller cancellation must not interrupt saving acknowledged
+        // IDs.
+        // Fork the gRPC context as well as the Job; bound the save, including semaphore
+        // waits.
+        val linked =
+          withContext(NonCancellable + GrpcContextElement(Context.current().fork())) {
+            withTimeoutOrNull(ACKNOWLEDGED_MEASUREMENT_LINK_TIMEOUT.toMillis()) {
+              linkageSemaphore.withPermit {
+                for (batch in ids.chunked(BATCH_SET_CMMS_MEASUREMENT_IDS_LIMIT)) {
+                  callBatchSetCmmsMeasurementIdsRpc(batch)
+                }
+              }
+            }
+          }
+        // Restore caller/sibling cancellation before another create, retaining its failure.
+        currentCoroutineContext().ensureActive()
+        if (linked == null) {
+          throw Status.DEADLINE_EXCEEDED.withDescription("Timed out linking created measurements.")
+            .asRuntimeException()
+        }
+      }
       val callBatchCreateMeasurementsRpc: suspend (List<PendingCmmsMeasurement>) -> Unit =
         { items ->
-          batchCreateCmmsMeasurements(measurementConsumerCreds, items, batchSize)
+          var linkageFailed = false
+          batchCreateCmmsMeasurements(
+              measurementConsumerCreds,
+              items,
+              batchSize,
+              onBatchSucceeded = { measurements ->
+                try {
+                  linkAcknowledgedMeasurements(measurements)
+                } catch (e: Exception) {
+                  linkageFailed = true
+                  throw e
+                }
+              },
+            )
             .catch { e ->
-              if (e is CancellationException) {
+              // Linkage reports its own failure; do not label it as a failed Kingdom create.
+              if (linkageFailed || e is CancellationException) {
                 throw e
               }
               for (item in items) {
@@ -519,38 +564,7 @@ class MetricsService(
               }
               throw e
             }
-            .collect { measurements ->
-              // Link each acknowledged batch before dispatching more creates that may fail.
-              val ids =
-                measurements.map {
-                  measurementIds {
-                    cmmsCreateMeasurementRequestId = it.measurementReferenceId
-                    cmmsMeasurementId = MeasurementKey.fromName(it.name)!!.measurementId
-                  }
-                }
-              // A sibling failure or caller cancellation must not interrupt saving acknowledged
-              // IDs.
-              // Fork the gRPC context as well as the Job; bound the save, including semaphore
-              // waits.
-              val linked =
-                withContext(NonCancellable + GrpcContextElement(Context.current().fork())) {
-                  withTimeoutOrNull(ACKNOWLEDGED_MEASUREMENT_LINK_TIMEOUT.toMillis()) {
-                    linkageSemaphore.withPermit {
-                      for (batch in ids.chunked(BATCH_SET_CMMS_MEASUREMENT_IDS_LIMIT)) {
-                        callBatchSetCmmsMeasurementIdsRpc(batch)
-                      }
-                    }
-                  }
-                }
-              // Restore caller/sibling cancellation before another create, retaining its failure.
-              currentCoroutineContext().ensureActive()
-              if (linked == null) {
-                throw Status.DEADLINE_EXCEEDED.withDescription(
-                    "Timed out linking created measurements."
-                  )
-                  .asRuntimeException()
-              }
-            }
+            .collect {}
         }
 
       submitBatchRequests(
@@ -644,12 +658,14 @@ class MetricsService(
       measurementConsumerCreds: MeasurementConsumerCredentials,
       pendingCmmsMeasurements: List<PendingCmmsMeasurement>,
       batchSize: AtomicInteger,
+      onBatchSucceeded: suspend (List<Measurement>) -> Unit,
     ): Flow<List<Measurement>> {
       return measurementsStub
         .withCallCredentials(measurementConsumerCreds.callCredentials)
         .batchResourcesWithAdaptiveBatchSize(
           items = pendingCmmsMeasurements,
           startingBatchSize = minOf(pendingCmmsMeasurements.size, batchSize.get()),
+          onBatchSucceeded = onBatchSucceeded,
           onBatchSizeReduced = { oldSize, newSize ->
             batchSize.updateAndGet { minOf(it, newSize) }
             logger.info(
