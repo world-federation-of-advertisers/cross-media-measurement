@@ -28,6 +28,13 @@ ALTER PROTO BUNDLE INSERT (
 );
 
 -- One multimeasurement a BasicReport is computed by.
+--
+-- CreateBasicReport writes the row with the compiled multimeasurement and a
+-- CreateMeasurement request ID; nothing is sent to the CMMS then. The
+-- BasicReports create job later sends that request and records the returned
+-- Measurement ID, which marks the computation as created. Recording the last
+-- one moves the BasicReport to MEASUREMENTS_CREATED. The results job then writes
+-- each Measurement's result to the slots in ResultGroupQueryMappings.
 CREATE TABLE ReportComputations (
   MeasurementConsumerId INT64 NOT NULL,
   BasicReportId INT64 NOT NULL,
@@ -41,13 +48,23 @@ CREATE TABLE ReportComputations (
   -- Serialized wfa.measurement.api.v2alpha.Measurement.Multimeasurement whose
   -- RequisitionSpecs have no measurement_public_key.
   Multimeasurement BYTES(MAX) NOT NULL,
-  -- One per Query of the multimeasurement.
-  ResultGroupQueryMappings
-    ARRAY<`wfa.measurement.internal.reporting.v2.ResultGroupQueryMapping`> NOT NULL,
   CreateTime TIMESTAMP NOT NULL OPTIONS (allow_commit_timestamp = true),
   UpdateTime TIMESTAMP NOT NULL OPTIONS (allow_commit_timestamp = true),
 ) PRIMARY KEY (MeasurementConsumerId, BasicReportId, ReportComputationId),
   INTERLEAVE IN PARENT BasicReports ON DELETE CASCADE;
+
+-- Where the cells of each Query of a ReportComputation's multimeasurement land,
+-- at least one per Query.
+CREATE TABLE ResultGroupQueryMappings (
+  MeasurementConsumerId INT64 NOT NULL,
+  BasicReportId INT64 NOT NULL,
+  ReportComputationId INT64 NOT NULL,
+  -- Position of the mapping in ReportComputation.mappings.
+  MappingIndex INT64 NOT NULL,
+  ResultGroupQueryMapping
+    `wfa.measurement.internal.reporting.v2.ResultGroupQueryMapping` NOT NULL,
+) PRIMARY KEY (MeasurementConsumerId, BasicReportId, ReportComputationId, MappingIndex),
+  INTERLEAVE IN PARENT ReportComputations ON DELETE CASCADE;
 
 CREATE UNIQUE INDEX ReportComputationsByExternalReportComputationId
   ON ReportComputations(MeasurementConsumerId, BasicReportId, ExternalReportComputationId),
