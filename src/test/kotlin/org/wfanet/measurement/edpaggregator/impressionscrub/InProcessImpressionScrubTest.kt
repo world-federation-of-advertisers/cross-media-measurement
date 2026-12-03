@@ -59,8 +59,8 @@ import org.wfanet.measurement.common.testing.chainRulesSequentially
 import org.wfanet.measurement.common.toProtoTime
 import org.wfanet.measurement.config.securecomputation.QueuesConfigKt.queueInfo
 import org.wfanet.measurement.config.securecomputation.queuesConfig
-import org.wfanet.measurement.edpaggregator.rawimpressions.EventIdDigest
 import org.wfanet.measurement.edpaggregator.rawimpressions.RankIndexStore
+import org.wfanet.measurement.edpaggregator.rawimpressions.UserIdDigest
 import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionScrubParams
 import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionScrubRequestParams.ArchivedFilesAction
 import org.wfanet.measurement.edpaggregator.v1alpha.impressionScrubParams
@@ -227,7 +227,7 @@ class InProcessImpressionScrubTest {
             scope: ImpressionScrubScope.ReferenceBuckets,
             buckets: Set<String>,
             eventIdColumns: Set<String>,
-            emit: (EventIdDigest) -> Unit,
+            emit: (UserIdDigest) -> Unit,
           ) {
             check(original.version == rawVersion)
             parquet.collectRankFingerprints(
@@ -243,7 +243,7 @@ class InProcessImpressionScrubTest {
           override suspend fun stageRankMap(
             original: ScrubRankMap,
             scope: ImpressionScrubScope.ReferenceBuckets,
-            fingerprints: Set<EventIdDigest>,
+            fingerprints: Set<UserIdDigest>,
             attempt: ImpressionScrubAttempt,
           ): StagedRankMap? {
             val next = ScrubObjectVersion(original.version.uri + "-cleaned", 17)
