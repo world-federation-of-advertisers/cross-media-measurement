@@ -103,7 +103,6 @@ class ModelLineInfoMapBuilder(
             source.eventTemplateTypeName,
           )
       }
-
     data class PopulationSpecResources(
       val populationSpec: PopulationSpec,
       val vidIndexMap: VidIndexMap,
