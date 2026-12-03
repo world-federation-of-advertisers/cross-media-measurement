@@ -44,12 +44,13 @@ import org.wfanet.measurement.common.toLocalDate
 import org.wfanet.measurement.edpaggregator.StorageConfig
 import org.wfanet.measurement.edpaggregator.VidLabelingRpcThrottlers
 import org.wfanet.measurement.edpaggregator.rawimpressions.DigestedEvent
-import org.wfanet.measurement.edpaggregator.rawimpressions.EventIdDigestExtractor
 import org.wfanet.measurement.edpaggregator.rawimpressions.LabelerInputMapper
 import org.wfanet.measurement.edpaggregator.rawimpressions.RankIndexStore
+import org.wfanet.measurement.edpaggregator.rawimpressions.RankUserIdColumn
 import org.wfanet.measurement.edpaggregator.rawimpressions.RawImpressionFileMetadata
 import org.wfanet.measurement.edpaggregator.rawimpressions.RawImpressionSource
 import org.wfanet.measurement.edpaggregator.rawimpressions.UndigestedEvent
+import org.wfanet.measurement.edpaggregator.rawimpressions.UserIdDigestExtractor
 import org.wfanet.measurement.edpaggregator.rawimpressions.generationMatchedBlobUri
 import org.wfanet.measurement.edpaggregator.service.RawImpressionUploadKey
 import org.wfanet.measurement.edpaggregator.service.UploadHealingOperationKey
@@ -57,7 +58,6 @@ import org.wfanet.measurement.edpaggregator.service.VidLabelingJobKey
 import org.wfanet.measurement.edpaggregator.telemetry.Tracing
 import org.wfanet.measurement.edpaggregator.telemetry.VidLabelingTraceAttributes
 import org.wfanet.measurement.edpaggregator.telemetry.VidLabelingTraceLogging
-import org.wfanet.measurement.edpaggregator.v1alpha.LabelerInputFieldMapping
 import org.wfanet.measurement.edpaggregator.v1alpha.RankIndexBlobServiceGrpcKt.RankIndexBlobServiceCoroutineStub
 import org.wfanet.measurement.edpaggregator.v1alpha.RawImpressionUploadFileServiceGrpcKt.RawImpressionUploadFileServiceCoroutineStub
 import org.wfanet.measurement.edpaggregator.v1alpha.RawImpressionUploadModelLine
@@ -145,7 +145,7 @@ import org.wfanet.measurement.storage.SelectedStorageClient
  *   the EventTemplate descriptor from the config blob. Entity keys are read per file from the
  *   Parquet footer at labeling time, not passed here.
  * @param rpcThrottlers process-scoped rate limiters shared by the TEE lifecycle and Phase-2 RPCs.
- * @param eventIdDigestExtractor computes the 12-byte `EventIdDigest` of an event id.
+ * @param userIdDigestExtractor computes the 12-byte `UserIdDigest` of a user ID.
  */
 class VidLabelerApp(
   subscriptionId: String,
@@ -202,7 +202,7 @@ class VidLabelerApp(
           ?.toInstant()
       }
     },
-  private val eventIdDigestExtractor: EventIdDigestExtractor = EventIdDigestExtractor(),
+  private val userIdDigestExtractor: UserIdDigestExtractor = UserIdDigestExtractor(),
   // Process-scoped cache of the built memoized rank index, shared across WorkItems so consecutive
   // WorkItems for the same (dataProvider, modelLine) with an unchanged snapshot set reuse the index
   // instead of rebuilding the (tens-of-GB) structure. Defaults to a FRESH instance per constructor
@@ -514,8 +514,8 @@ class VidLabelerApp(
         MemoizedRankIndex.buildFrom(rankIndexStore, dataProvider, modelLine, resolvedBlobs.blobs)
       }
 
-    // The raw event-id column is the raw-impression field mapped to LabelerInput's `event_id.id`.
-    val eventIdColumn = resolveEventIdColumn(config)
+    // Memoized ranks are keyed by the model line's user ID column (the same key Phase 0 hashed).
+    val userIdColumn = RankUserIdColumn.require(config.labelerInputFieldMappingList)
 
     // File-list mode: label exactly the RawImpressionUploadFiles carried on this WorkItem's
     // VidLabelingJob (the bin-packed batch), each read whole (no fingerprint-shard filter).
@@ -529,18 +529,13 @@ class VidLabelerApp(
         rawImpressionUploadFilesStub = rawImpressionUploadFilesStub,
         metadataReadThrottler = rpcThrottlers.metadataRead,
         rawImpressionUpload = parentUpload(params.vidLabelingJob),
-        eventIdColumn = eventIdColumn,
-        eventIdDigestExtractor = eventIdDigestExtractor,
+        userIdColumn = userIdColumn,
+        userIdDigestExtractor = userIdDigestExtractor,
         inputFiles = inputFiles,
-        // The memoized path probes the rank index per impression by its event-id digest, so the
-        // digest must be computed.
+        // The memoized path probes the rank index per impression by its user-ID digest, so the
+        // digest must be computed. It is null for an impression without a user ID.
         needsDigest = true,
-        toEvent = { row, digest ->
-          DigestedEvent(
-            row,
-            checkNotNull(digest) { "needsDigest=true must produce a digest for the memoized path" },
-          )
-        },
+        toEvent = { row, digest -> DigestedEvent(row, digest) },
       )
 
     // Schema-drift guard (#3993): fail fast if a mapped raw column is missing from the file schema
@@ -622,8 +617,8 @@ class VidLabelerApp(
   /**
    * Labels the bundled non-memoized model lines ([VidLabelerParams.model_lines]) against
    * [inputFiles] with the hash-only path (no rank index). One [VidLabeler] run covers every bundled
-   * line; the shared [impressionConverter] and raw event-id column are taken from the first line's
-   * config, since an EDP's model lines share its raw event schema and EventTemplate.
+   * line; the shared [impressionConverter] uses the first line's config because the model lines
+   * share the same EventTemplate.
    */
   private suspend fun labelNonMemoized(
     params: VidLabelerParams,
@@ -640,11 +635,8 @@ class VidLabelerApp(
         }
       }
 
-    // The raw event-id column is a property of the EDP's raw data, shared across its model lines;
-    // read it from the first bundled line's config.
     val firstModelLine = modelLines.first()
     val firstConfig = configsByModelLine.getValue(firstModelLine)
-    val eventIdColumn = resolveEventIdColumn(firstConfig)
 
     val rawImpressionSource =
       RawImpressionSource(
@@ -656,8 +648,7 @@ class VidLabelerApp(
         rawImpressionUploadFilesStub = rawImpressionUploadFilesStub,
         metadataReadThrottler = rpcThrottlers.metadataRead,
         rawImpressionUpload = parentUpload(params.vidLabelingJob),
-        eventIdColumn = eventIdColumn,
-        eventIdDigestExtractor = eventIdDigestExtractor,
+        userIdDigestExtractor = userIdDigestExtractor,
         inputFiles = inputFiles,
         // The non-memoized path has no rank index (rankIndex = null for every model line) and runs
         // single-shard (file-list mode), so no consumer reads the digest: skip the per-row SHA-256.
@@ -1769,27 +1760,6 @@ class VidLabelerApp(
 
   companion object {
     private val logger = Logger.getLogger(VidLabelerApp::class.java.name)
-
-    /** LabelerInput field path whose mapped raw column carries the event id used for the digest. */
-    private const val EVENT_ID_FIELD_PATH = "event_id.id"
-
-    /**
-     * The raw event-id column: the scalar column mapped to [EVENT_ID_FIELD_PATH]. The digest path
-     * needs a single column to hash, so this entry must be a plain scalar source.
-     */
-    private fun resolveEventIdColumn(config: VidLabelerParams.ModelLineConfig): String {
-      val mapping =
-        requireNotNull(
-          config.labelerInputFieldMappingList.find { it.fieldPath == EVENT_ID_FIELD_PATH }
-        ) {
-          "labeler_input_field_mapping must map '$EVENT_ID_FIELD_PATH' to the raw event-id column"
-        }
-      require(mapping.sourceCase == LabelerInputFieldMapping.SourceCase.SCALAR) {
-        "labeler_input_field_mapping '$EVENT_ID_FIELD_PATH' must be a scalar column for the digest, " +
-          "got ${mapping.sourceCase}"
-      }
-      return mapping.scalar.column
-    }
 
     /** Nanoseconds per second, for converting [System.nanoTime] deltas to seconds. */
     private const val NANOS_PER_SECOND = 1_000_000_000.0
