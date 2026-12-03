@@ -85,6 +85,32 @@ class GcsImpressionScrubInventory(
       .list()
       .flowOn(Dispatchers.IO)
 
+  /** Private archive copies fall outside the batch planner's raw-file namespace. */
+  fun streamSavedRawFingerprintSources(): Flow<RawFingerprintSource> =
+    flow {
+        val prefix = archives?.child("raw") ?: return@flow
+        check(softDeletedRawGenerations(prefix).none()) {
+          "Cannot identify rank entries while archived Parquet generations are soft-deleted"
+        }
+        val versions =
+          storage.list(
+            prefix.bucket,
+            Storage.BlobListOption.prefix(prefix.key + "/"),
+            Storage.BlobListOption.versions(true),
+          )
+        for (blob in versions.iterateAll()) {
+          if (isDataFile(blob.name)) {
+            emit(
+              RawFingerprintSource(
+                ScrubObjectVersion("gs://" + blob.bucket + "/" + blob.name, blob.generation),
+                archived = true,
+              )
+            )
+          }
+        }
+      }
+      .flowOn(Dispatchers.IO)
+
   private fun listRaw(view: View): Iterator<ListedGeneration> {
     val prefix = Storage.BlobListOption.prefix(source.key + "/")
     val page =

@@ -17,6 +17,7 @@ package org.wfanet.measurement.edpaggregator.impressionscrub
 import java.nio.charset.CharacterCodingException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.flatMapMerge
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.toList
@@ -43,6 +44,7 @@ class ImpressionDeletionBatchStager(
     val canPreserveArchives: Boolean,
     val canPurgeRankMaps: Boolean,
     val cleanupStaging: suspend () -> Unit,
+    val savedRawFingerprintSources: Flow<RawFingerprintSource> = emptyFlow(),
   )
 
   fun interface Publisher {

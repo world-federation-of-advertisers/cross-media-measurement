@@ -186,12 +186,13 @@ class ImpressionScrubAppRunner : BaseTeeAppRunner() {
               val staging = providerStorage.privateStagingPrefix
               val planId = ImpressionDeletionTasks.id(ImpressionDeletionTasks.plan(deletion.name))
               val manifestPrefix = staging.child("deletion-manifests").child(planId)
+              val inventory = inventoryFor.getValue(provider)(request.scope)
               ImpressionDeletionBatchStager.Context(
                 manifests =
                   ImpressionDeletionManifests(
                     GcsImpressionDeletionManifestObjects(storage, manifestPrefix)
                   ),
-                inventory = inventoryFor.getValue(provider)(request.scope).streamRawFileFamilies(),
+                inventory = inventory.streamRawFileFamilies(),
                 eligibleColumns = config.referenceBucketColumns.getValue(provider),
                 protectedEventIdColumns = config.eventIdColumnsByProvider.getValue(provider),
                 canPreserveArchives = providerStorage.archives != null,
@@ -199,6 +200,7 @@ class ImpressionScrubAppRunner : BaseTeeAppRunner() {
                 cleanupStaging = {
                   versions.purgeBatchedStaging(staging.child("batched").child(planId).toUri())
                 },
+                savedRawFingerprintSources = inventory.streamSavedRawFingerprintSources(),
               )
             },
             publisher = publisher,
