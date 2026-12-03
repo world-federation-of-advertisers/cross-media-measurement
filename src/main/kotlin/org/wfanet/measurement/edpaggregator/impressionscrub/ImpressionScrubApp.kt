@@ -24,7 +24,7 @@ import kotlinx.coroutines.flow.flatMapMerge
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.toList
-import org.wfanet.measurement.edpaggregator.rawimpressions.EventIdDigest
+import org.wfanet.measurement.edpaggregator.rawimpressions.UserIdDigest
 import org.wfanet.measurement.edpaggregator.v1alpha.EncryptedDek
 import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionScrubRequestParams.ArchivedFilesAction.DELETE_ARCHIVED_FILES
 import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionScrubRequestParams.ArchivedFilesAction.PURGE_ARCHIVED_FILES
@@ -149,7 +149,7 @@ interface ImpressionScrubFiles {
     scope: ImpressionScrubScope.ReferenceBuckets,
     buckets: Set<String>,
     eventIdColumns: Set<String>,
-    emit: (column: String, digest: EventIdDigest) -> Unit,
+    emit: (column: String, digest: UserIdDigest) -> Unit,
   ) {
     error("Rank-map purge is not configured")
   }
@@ -158,7 +158,7 @@ interface ImpressionScrubFiles {
   suspend fun stageRankMap(
     original: ScrubRankMap,
     scope: ImpressionScrubScope.ReferenceBuckets,
-    fingerprints: Set<EventIdDigest>,
+    fingerprints: Set<UserIdDigest>,
     attempt: ImpressionScrubAttempt,
   ): StagedRankMap? = error("Rank-map purge is not configured")
 
@@ -167,7 +167,7 @@ interface ImpressionScrubFiles {
     original: ScrubRankMap,
     destinationUri: String,
     scope: ImpressionScrubScope.ReferenceBuckets,
-    fingerprints: Set<EventIdDigest>,
+    fingerprints: Set<UserIdDigest>,
     attempt: ImpressionScrubAttempt,
   ): StagedRankMap? = error("Archive rewriting is not configured")
 }
@@ -307,7 +307,7 @@ suspend fun ImpressionScrubCatalog.Session.clearRankAssignments(
       liveModelLines
     }
   val columns = modelLines.mapTo(mutableSetOf(), ::columnFor)
-  val fingerprintsByColumn = columns.associateWith { mutableSetOf<EventIdDigest>() }
+  val fingerprintsByColumn = columns.associateWith { mutableSetOf<UserIdDigest>() }
   if (fingerprintsByColumn.isNotEmpty()) {
     var numFingerprints = 0
     fingerprintSources().collect { source ->
@@ -321,7 +321,7 @@ suspend fun ImpressionScrubCatalog.Session.clearRankAssignments(
       }
     }
   }
-  fun fingerprintsFor(map: ScrubRankMap): Set<EventIdDigest> =
+  fun fingerprintsFor(map: ScrubRankMap): Set<UserIdDigest> =
     fingerprintsByColumn.getValue(columnFor(map.modelLine))
 
   for (original in maps) {
