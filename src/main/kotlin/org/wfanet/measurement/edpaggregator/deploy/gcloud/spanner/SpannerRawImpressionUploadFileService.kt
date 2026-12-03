@@ -315,9 +315,7 @@ class SpannerRawImpressionUploadFileService(
               fileProto.eventDate,
               subRequest.requestId,
               fileProto.blobGeneration,
-              fileProto.sourceBlobCreateTime.takeIf {
-                fileProto.hasSourceBlobCreateTime()
-              },
+              fileProto.sourceBlobCreateTime.takeIf { fileProto.hasSourceBlobCreateTime() },
             )
             rawImpressionUploadFile {
               dataProviderResourceId = request.dataProviderResourceId
@@ -362,11 +360,12 @@ class SpannerRawImpressionUploadFileService(
     requested: RawImpressionUploadFile,
   ) {
     if (
-      existing.rawImpressionUploadFile.blobUri != requested.blobUri ||
+      existing.createBlobUri != requested.blobUri ||
         existing.createBlobGeneration != requested.blobGeneration ||
         (existing.rawImpressionUploadFile.hasSourceBlobCreateTime() &&
           requested.hasSourceBlobCreateTime() &&
-          existing.rawImpressionUploadFile.sourceBlobCreateTime != requested.sourceBlobCreateTime) ||
+          existing.rawImpressionUploadFile.sourceBlobCreateTime !=
+            requested.sourceBlobCreateTime) ||
         existing.createSizeBytes != requested.sizeBytes ||
         existing.rawImpressionUploadFile.eventDate != requested.eventDate
     ) {

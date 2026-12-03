@@ -78,6 +78,13 @@ class InternalApiServer : Runnable {
   )
   private var scrubRankStoragePrefixes: Map<String, String> = emptyMap()
 
+  @CommandLine.Option(
+    names = ["--impression-scrub-managed-raw-storage-prefix"],
+    paramLabel = "PROVIDER=gs://BUCKET/PREFIX",
+    description = ["Repeat for each DataProvider's protected managed raw replacement storage."],
+  )
+  private var managedRawStoragePrefixes: Map<String, String> = emptyMap()
+
   private val rateLimitConfig: RateLimitConfig by lazy {
     val configFile = rateLimitConfigFile
     if (configFile == null) {
@@ -94,6 +101,13 @@ class InternalApiServer : Runnable {
       }
     ) {
       "Invalid impression scrub rank storage prefix"
+    }
+    require(
+      managedRawStoragePrefixes.all { (provider, prefix) ->
+        provider.isNotBlank() && Regex("gs://[^/]+/[^/].*").matches(prefix)
+      }
+    ) {
+      "Invalid managed raw storage prefix"
     }
     runBlocking {
       spannerFlags.usingSpanner { spanner ->
@@ -121,6 +135,7 @@ class InternalApiServer : Runnable {
                   databaseClient,
                   scrubRankStoragePrefixes,
                   requireAcceptedDeletion = enableImpressionDeletionApi,
+                  managedRawStoragePrefixes = managedRawStoragePrefixes,
                 ),
                 serviceFlags.executor.asCoroutineDispatcher(),
               )
