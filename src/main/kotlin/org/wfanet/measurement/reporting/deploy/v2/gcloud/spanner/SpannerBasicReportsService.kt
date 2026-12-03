@@ -612,7 +612,7 @@ class SpannerBasicReportsService(
         if (reportComputation.cmmsMeasurementId == request.cmmsMeasurementId) {
           reportComputation
         } else {
-          checkBasicReportState(basicReportResult, BasicReport.State.CREATED_MULTIMEASUREMENT)
+          // Checked first, since setting the last ID also moves the BasicReport on.
           if (reportComputation.cmmsMeasurementId.isNotEmpty()) {
             throw ReportComputationStateInvalidException(
               request.cmmsMeasurementConsumerId,
@@ -621,6 +621,7 @@ class SpannerBasicReportsService(
               "cmms_measurement_id is already set to a different value",
             )
           }
+          checkBasicReportState(basicReportResult, BasicReport.State.CREATED_MULTIMEASUREMENT)
           txn.setReportComputationMeasurementId(
             basicReportResult.measurementConsumerId,
             basicReportResult.basicReportId,
