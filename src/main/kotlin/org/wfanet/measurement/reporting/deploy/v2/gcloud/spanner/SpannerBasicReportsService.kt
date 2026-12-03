@@ -56,7 +56,6 @@ import org.wfanet.measurement.internal.reporting.v2.ReportingSetResult
 import org.wfanet.measurement.internal.reporting.v2.ResultGroup
 import org.wfanet.measurement.internal.reporting.v2.ResultGroupQueryMapping
 import org.wfanet.measurement.internal.reporting.v2.SetExternalReportIdRequest
-import org.wfanet.measurement.internal.reporting.v2.SetMeasurementsCreatedRequest
 import org.wfanet.measurement.internal.reporting.v2.SetReportComputationMeasurementIdRequest
 import org.wfanet.measurement.internal.reporting.v2.StreamReportingSetsRequestKt
 import org.wfanet.measurement.internal.reporting.v2.basicReportResultDetails
@@ -318,7 +317,7 @@ class SpannerBasicReportsService(
 
   override suspend fun createBasicReport(request: CreateBasicReportRequest): BasicReport {
     try {
-      validateReportComputations(request.reportComputationsList)
+      validateReportComputations(request.basicReport, request.reportComputationsList)
     } catch (e: InvalidFieldValueException) {
       throw e.asStatusRuntimeException(Status.Code.INVALID_ARGUMENT)
     }
@@ -628,6 +627,19 @@ class SpannerBasicReportsService(
             reportComputationResult.reportComputationId,
             request.cmmsMeasurementId,
           )
+          // Setting the last missing ID moves the BasicReport on in the same transaction, so its
+          // state cannot lag its ReportComputations. The read does not see the buffered write.
+          val othersSet: Boolean =
+            txn.readReportComputations(basicReportResult).toList().all {
+              it.reportComputationId == reportComputationResult.reportComputationId ||
+                it.reportComputation.cmmsMeasurementId.isNotEmpty()
+            }
+          if (othersSet) {
+            txn.setBasicReportStateToMeasurementsCreated(
+              basicReportResult.measurementConsumerId,
+              basicReportResult.basicReportId,
+            )
+          }
           reportComputation.copy { cmmsMeasurementId = request.cmmsMeasurementId }
         }
       }
@@ -639,65 +651,6 @@ class SpannerBasicReportsService(
       throw e.asStatusRuntimeException(Status.Code.FAILED_PRECONDITION)
     } catch (e: ReportComputationStateInvalidException) {
       throw e.asStatusRuntimeException(Status.Code.FAILED_PRECONDITION)
-    }
-  }
-
-  override suspend fun setMeasurementsCreated(request: SetMeasurementsCreatedRequest): BasicReport {
-    try {
-      validateBasicReportKey(request.cmmsMeasurementConsumerId, request.externalBasicReportId)
-    } catch (e: RequiredFieldNotSetException) {
-      throw e.asStatusRuntimeException(Status.Code.INVALID_ARGUMENT)
-    }
-
-    val basicReportResult: BasicReportResult =
-      try {
-        spannerClient.readWriteTransaction().run { txn ->
-          txn
-            .getBasicReportByExternalId(
-              cmmsMeasurementConsumerId = request.cmmsMeasurementConsumerId,
-              externalBasicReportId = request.externalBasicReportId,
-            )
-            .also { result ->
-              // A retry whose earlier attempt committed finds the transition already made.
-              if (result.basicReport.state == BasicReport.State.MEASUREMENTS_CREATED) {
-                return@also
-              }
-              checkBasicReportState(result, BasicReport.State.CREATED_MULTIMEASUREMENT)
-              val reportComputations: List<ReportComputation> =
-                txn.readReportComputations(result).map { it.reportComputation }.toList()
-              for (reportComputation in reportComputations) {
-                if (reportComputation.cmmsMeasurementId.isEmpty()) {
-                  throw ReportComputationStateInvalidException(
-                    request.cmmsMeasurementConsumerId,
-                    request.externalBasicReportId,
-                    reportComputation.externalReportComputationId,
-                    "cmms_measurement_id is not set",
-                  )
-                }
-              }
-              txn.setBasicReportStateToMeasurementsCreated(
-                result.measurementConsumerId,
-                result.basicReportId,
-              )
-            }
-        }
-      } catch (e: BasicReportNotFoundException) {
-        throw e.asStatusRuntimeException(Status.Code.NOT_FOUND)
-      } catch (e: BasicReportStateInvalidException) {
-        throw e.asStatusRuntimeException(Status.Code.FAILED_PRECONDITION)
-      } catch (e: ReportComputationStateInvalidException) {
-        throw e.asStatusRuntimeException(Status.Code.FAILED_PRECONDITION)
-      }
-
-    val campaignGroup =
-      getCampaignGroup(
-        request.cmmsMeasurementConsumerId,
-        basicReportResult.basicReport.externalCampaignGroupId,
-      )
-
-    return basicReportResult.basicReport.copy {
-      campaignGroupDisplayName = campaignGroup.displayName
-      state = BasicReport.State.MEASUREMENTS_CREATED
     }
   }
 
@@ -715,11 +668,19 @@ class SpannerBasicReportsService(
   }
 
   /**
-   * Validates the [ReportComputation]s of a `CreateBasicReportRequest`.
+   * Validates the [ReportComputation]s of a `CreateBasicReportRequest` for [basicReport].
    *
    * @throws InvalidFieldValueException
    */
-  private fun validateReportComputations(reportComputations: List<ReportComputation>) {
+  private fun validateReportComputations(
+    basicReport: BasicReport,
+    reportComputations: List<ReportComputation>,
+  ) {
+    val resultGroupSpecCount: Int = basicReport.details.resultGroupSpecsCount
+    val impressionQualificationFilterIds: Set<String> =
+      basicReport.details.effectiveImpressionQualificationFiltersList
+        .map { it.externalImpressionQualificationFilterId }
+        .toSet()
     for ((index, reportComputation) in reportComputations.withIndex()) {
       val fieldPath = "report_computations[$index]"
       if (reportComputation.externalReportComputationId != 0L) {
@@ -756,6 +717,19 @@ class SpannerBasicReportsService(
         }
         if (mapping.slotCase == ResultGroupQueryMapping.SlotCase.SLOT_NOT_SET) {
           throw InvalidFieldValueException("$mappingPath.slot") { "$it is not set" }
+        }
+        // The mapping decides where results are written, so it must point into this BasicReport.
+        if (mapping.resultGroupSpecIndex !in 0 until resultGroupSpecCount) {
+          throw InvalidFieldValueException("$mappingPath.result_group_spec_index") {
+            "$it is not the index of a ResultGroupSpec of the BasicReport"
+          }
+        }
+        if (mapping.externalImpressionQualificationFilterId !in impressionQualificationFilterIds) {
+          throw InvalidFieldValueException(
+            "$mappingPath.external_impression_qualification_filter_id"
+          ) {
+            "$it is not an effective impression qualification filter of the BasicReport"
+          }
         }
       }
       validateMappedQueries(fieldPath, reportComputation, multimeasurement)

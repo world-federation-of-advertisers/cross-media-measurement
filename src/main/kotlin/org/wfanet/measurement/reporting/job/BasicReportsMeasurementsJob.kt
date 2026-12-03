@@ -47,7 +47,6 @@ import org.wfanet.measurement.internal.reporting.v2.BasicReportsGrpcKt.BasicRepo
 import org.wfanet.measurement.internal.reporting.v2.ReportComputation
 import org.wfanet.measurement.internal.reporting.v2.copy
 import org.wfanet.measurement.internal.reporting.v2.listReportComputationsRequest
-import org.wfanet.measurement.internal.reporting.v2.setMeasurementsCreatedRequest
 import org.wfanet.measurement.internal.reporting.v2.setReportComputationMeasurementIdRequest
 import org.wfanet.measurement.reporting.service.api.v2alpha.BasicReportKey
 import org.wfanet.measurement.reporting.service.api.v2alpha.ReportKey
@@ -56,11 +55,12 @@ import org.wfanet.measurement.reporting.service.api.v2alpha.ReportKey
  * Creates the CMMS Measurements of [BasicReport]s on the multimeasurement path.
  *
  * Each [BasicReport] in state `CREATED_MULTIMEASUREMENT` has one compiled multimeasurement per
- * impression qualification filter, each of which is created in the CMMS, after which the
- * [BasicReport] moves to state `MEASUREMENTS_CREATED`. A [BasicReport] whose Measurement the CMMS
- * rejects, or that is still in state `CREATED_MULTIMEASUREMENT` after [maxCreatedBasicReportAge],
- * is FAILED, and its Measurements already created are cancelled. Any other error leaves the
- * [BasicReport] for the next execution, which reuses the stored `CreateMeasurement` request IDs.
+ * impression qualification filter, each of which is created in the CMMS. Recording the last
+ * Measurement ID moves the [BasicReport] to state `MEASUREMENTS_CREATED`. A [BasicReport] whose
+ * Measurement the CMMS rejects, or that is still in state `CREATED_MULTIMEASUREMENT` after
+ * [maxCreatedBasicReportAge], is FAILED, and its Measurements already created are cancelled. Any
+ * other error leaves the [BasicReport] for the next execution, which reuses the stored
+ * `CreateMeasurement` request IDs.
  */
 class BasicReportsMeasurementsJob(
   private val measurementConsumerConfigs: MeasurementConsumerConfigs,
@@ -90,7 +90,7 @@ class BasicReportsMeasurementsJob(
 
   /**
    * Creates the CMMS Measurement of each of [basicReport]'s ReportComputations that has none
-   * recorded, then sets its Measurements created, or fails it if [timedOut].
+   * recorded, or fails [basicReport] if [timedOut].
    *
    * Creating a Measurement replays its stored request ID, so a Measurement that was created but
    * whose ID was not recorded is found rather than created again.
@@ -134,17 +134,6 @@ class BasicReportsMeasurementsJob(
           return
         }
       }
-    }
-
-    try {
-      internalBasicReportsStub.setMeasurementsCreated(
-        setMeasurementsCreatedRequest {
-          cmmsMeasurementConsumerId = basicReport.cmmsMeasurementConsumerId
-          externalBasicReportId = basicReport.externalBasicReportId
-        }
-      )
-    } catch (e: StatusException) {
-      throw Exception("Unable to set Measurements created for ${basicReport.name}", e)
     }
   }
 

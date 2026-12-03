@@ -108,12 +108,13 @@ import org.wfanet.measurement.internal.reporting.v2.measurementConsumer
 import org.wfanet.measurement.internal.reporting.v2.metricFrequencySpec
 import org.wfanet.measurement.internal.reporting.v2.reportComputation
 import org.wfanet.measurement.internal.reporting.v2.reportResult
+import org.wfanet.measurement.internal.reporting.v2.reportingImpressionQualificationFilter
 import org.wfanet.measurement.internal.reporting.v2.reportingInterval
 import org.wfanet.measurement.internal.reporting.v2.reportingSet
 import org.wfanet.measurement.internal.reporting.v2.reportingSetResult
 import org.wfanet.measurement.internal.reporting.v2.resultGroupQueryMapping
+import org.wfanet.measurement.internal.reporting.v2.resultGroupSpec
 import org.wfanet.measurement.internal.reporting.v2.setExternalReportIdRequest
-import org.wfanet.measurement.internal.reporting.v2.setMeasurementsCreatedRequest
 import org.wfanet.measurement.internal.reporting.v2.setReportComputationMeasurementIdRequest
 import org.wfanet.measurement.reporting.service.internal.Errors
 import org.wfanet.measurement.reporting.service.internal.ImpressionQualificationFilterMapping
@@ -1791,6 +1792,13 @@ abstract class ReportResultsServiceTest {
                 timeZone = timeZone { id = "America/Los_Angeles" }
               }
             }
+            if (multimeasurement) {
+              resultGroupSpecs += resultGroupSpec {}
+              effectiveImpressionQualificationFilters += reportingImpressionQualificationFilter {
+                externalImpressionQualificationFilterId =
+                  AMI_IQF.externalImpressionQualificationFilterId
+              }
+            }
           }
         }
         if (multimeasurement) {
@@ -1810,7 +1818,10 @@ abstract class ReportResultsServiceTest {
     )
   }
 
-  /** Moves a multimeasurement [basicReport] to [BasicReport.State.MEASUREMENTS_CREATED]. */
+  /**
+   * Moves a multimeasurement [basicReport] to [BasicReport.State.MEASUREMENTS_CREATED] by setting
+   * the `Measurement` ID of its only `ReportComputation`.
+   */
   private fun setMeasurementsCreated(basicReport: BasicReport) {
     basicReportsStub.setReportComputationMeasurementId(
       setReportComputationMeasurementIdRequest {
@@ -1828,12 +1839,6 @@ abstract class ReportResultsServiceTest {
             .single()
             .externalReportComputationId
         cmmsMeasurementId = "measurement-1"
-      }
-    )
-    basicReportsStub.setMeasurementsCreated(
-      setMeasurementsCreatedRequest {
-        cmmsMeasurementConsumerId = basicReport.cmmsMeasurementConsumerId
-        externalBasicReportId = basicReport.externalBasicReportId
       }
     )
   }
