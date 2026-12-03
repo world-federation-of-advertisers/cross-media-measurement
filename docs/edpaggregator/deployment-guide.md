@@ -2244,6 +2244,13 @@ rank cleanup also reuses the no-match results for versions already checked
 by the batches. The finalizer still checks matched files, previously retained
 private archives, and any versions that were not scanned by the batches.
 
+After verifying cleanup, the current finalizer reports success with the same
+WorkItem attempt number it used to take the provider fence. Metadata Storage
+checks that this attempt still owns completion before it releases the
+provider's deletion reservation. Deploy both updated Metadata Storage servers
+and the updated worker before enabling coordinated deletion. Finish any requests
+started with workers that do not send the attempt number before upgrading.
+
 The CLI requires `--metadata-storage-public-api-target` and accepts
 optionally `--metadata-storage-public-api-cert-host`. It prints the overall
 deletion resource and state. For a job that exhausts its attempts, use the existing

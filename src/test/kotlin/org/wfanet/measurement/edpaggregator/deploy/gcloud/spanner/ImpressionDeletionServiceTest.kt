@@ -30,6 +30,7 @@ import kotlinx.coroutines.runBlocking
 import org.junit.ClassRule
 import org.junit.Rule
 import org.junit.Test
+import org.wfanet.measurement.common.grpc.errorInfo
 import org.wfanet.measurement.edpaggregator.deletionPublicationOperationId
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.ImpressionScrubPublicationJournal
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.ImpressionScrubPublicationJournal.Failure
@@ -38,6 +39,7 @@ import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.ImpressionS
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.ImpressionScrubPublicationJournal.PublicationFailure
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.ImpressionScrubPublicationJournal.Raw
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.testing.Schemata
+import org.wfanet.measurement.edpaggregator.service.Errors
 import org.wfanet.measurement.edpaggregator.service.v1alpha.ImpressionDeletionService
 import org.wfanet.measurement.edpaggregator.v1alpha.AdvanceImpressionDeletionRequest
 import org.wfanet.measurement.edpaggregator.v1alpha.CreateImpressionDeletionRequest
@@ -55,6 +57,8 @@ import org.wfanet.measurement.internal.edpaggregator.RawImpressionUploadModelLin
 import org.wfanet.measurement.internal.edpaggregator.RawImpressionUploadModelLineServiceGrpcKt.RawImpressionUploadModelLineServiceCoroutineStub
 import org.wfanet.measurement.internal.edpaggregator.RawImpressionUploadModelLineState
 import org.wfanet.measurement.internal.edpaggregator.RawImpressionUploadServiceGrpcKt.RawImpressionUploadServiceCoroutineStub
+import org.wfanet.measurement.internal.edpaggregator.VidLabelingEvictionFenceState.VID_LABELING_EVICTION_FENCE_STATE_APPROVAL_PENDING
+import org.wfanet.measurement.internal.edpaggregator.acquireRawImpressionUploadEvictionFenceRequest
 import org.wfanet.measurement.internal.edpaggregator.createRawImpressionUploadFileRequest
 import org.wfanet.measurement.internal.edpaggregator.createRawImpressionUploadModelLineRequest
 import org.wfanet.measurement.internal.edpaggregator.createRawImpressionUploadRequest
@@ -66,6 +70,7 @@ import org.wfanet.measurement.internal.edpaggregator.markRawImpressionUploadRegi
 import org.wfanet.measurement.internal.edpaggregator.rawImpressionUpload
 import org.wfanet.measurement.internal.edpaggregator.rawImpressionUploadFile
 import org.wfanet.measurement.internal.edpaggregator.rawImpressionUploadModelLine
+import org.wfanet.measurement.internal.edpaggregator.releaseRawImpressionUploadEvictionFenceRequest
 
 class ImpressionDeletionServiceTest {
   @get:Rule
@@ -80,11 +85,14 @@ class ImpressionDeletionServiceTest {
       InProcessServerBuilder.forName(internalName)
         .directExecutor()
         .addService(SpannerImpressionDeletionService(spannerDatabase.databaseClient))
-        .addService(SpannerRawImpressionUploadService(spannerDatabase.databaseClient))
-        .addService(SpannerRawImpressionUploadFileService(spannerDatabase.databaseClient))
         .addService(
-          SpannerRawImpressionUploadModelLineService(spannerDatabase.databaseClient),
+          SpannerRawImpressionUploadService(
+            spannerDatabase.databaseClient,
+            requireActiveDeletionForWorkItemFence = true,
+          )
         )
+        .addService(SpannerRawImpressionUploadFileService(spannerDatabase.databaseClient))
+        .addService(SpannerRawImpressionUploadModelLineService(spannerDatabase.databaseClient))
         .build()
         .start()
     )
@@ -162,7 +170,7 @@ class ImpressionDeletionServiceTest {
   @Test
   fun `once applying the provider slot is released only by completion`() = runBlocking {
     val created = client.createImpressionDeletion(submit("first"))
-    val early = assertFailsWith<StatusException> { advance(created, State.SUCCEEDED) }
+    val early = assertFailsWith<StatusException> { advance(created, State.SUCCEEDED, 1) }
     assertThat(early.status.code).isEqualTo(Status.Code.FAILED_PRECONDITION)
 
     val applying = advance(created, State.APPLYING)
@@ -173,30 +181,90 @@ class ImpressionDeletionServiceTest {
       assertFailsWith<StatusException> { client.createImpressionDeletion(submit("next")) }
     assertThat(blocked.status.code).isEqualTo(Status.Code.FAILED_PRECONDITION)
 
-    val completed = advance(applying, State.SUCCEEDED)
+    val etag = acquire(applying, 1)
+    val stillFenced = assertFailsWith<StatusException> { advance(applying, State.SUCCEEDED, 1) }
+    assertThat(stillFenced.status.code).isEqualTo(Status.Code.FAILED_PRECONDITION)
+    release(applying, etag)
+
+    val completed = advance(applying, State.SUCCEEDED, 1)
+    val delayedRetry = assertFailsWith<StatusException> { acquire(applying, 2) }
+    assertThat(delayedRetry.status.code).isEqualTo(Status.Code.FAILED_PRECONDITION)
+    assertThat(advance(applying, State.SUCCEEDED, 1)).isEqualTo(completed)
     assertThat(get(completed).state).isEqualTo(State.SUCCEEDED)
     assertThat(client.createImpressionDeletion(submit("next")).state).isEqualTo(State.PREPARING)
   }
 
   @Test
+  fun `a newer fence owner invalidates an older completion even after releasing its fence`() =
+    runBlocking {
+      val created = client.createImpressionDeletion(submit("first"))
+      // Attempt 1 took the fence, entered APPLYING, and released it before reporting completion.
+      val firstFence = acquire(created, 1)
+      val applying = advance(created, State.APPLYING)
+      release(applying, firstFence)
+      val secondFence = acquire(applying, 2)
+
+      val outdated = assertFailsWith<StatusException> { advance(applying, State.SUCCEEDED, 1) }
+      assertThat(outdated.status.code).isEqualTo(Status.Code.ABORTED)
+      assertThat(outdated.errorInfo?.domain).isEqualTo(Errors.DOMAIN)
+      assertThat(outdated.errorInfo?.reason)
+        .isEqualTo(Errors.Reason.IMPRESSION_DELETION_ATTEMPT_SUPERSEDED.name)
+
+      release(applying, secondFence)
+      val delayed = assertFailsWith<StatusException> { advance(applying, State.SUCCEEDED, 1) }
+      assertThat(delayed.status.code).isEqualTo(Status.Code.ABORTED)
+      assertThat(get(applying)).isEqualTo(applying)
+      val blocked =
+        assertFailsWith<StatusException> { client.createImpressionDeletion(submit("next")) }
+      assertThat(blocked.status.code).isEqualTo(Status.Code.FAILED_PRECONDITION)
+
+      val completed = advance(applying, State.SUCCEEDED, 2)
+      assertThat(completed.state).isEqualTo(State.SUCCEEDED)
+      assertThat(advance(applying, State.SUCCEEDED, 2)).isEqualTo(completed)
+      val staleReplay = assertFailsWith<StatusException> { advance(applying, State.SUCCEEDED, 1) }
+      assertThat(staleReplay.status.code).isEqualTo(Status.Code.ABORTED)
+    }
+
+  @Test
+  fun `only successful completion accepts and requires a positive attempt number`() = runBlocking {
+    val created = client.createImpressionDeletion(submit("first"))
+    for ((state, attempt, reason) in
+      listOf(
+        Triple(State.SUCCEEDED, null, Errors.Reason.REQUIRED_FIELD_NOT_SET),
+        Triple(State.SUCCEEDED, 0, Errors.Reason.INVALID_FIELD_VALUE),
+        Triple(State.APPLYING, 1, Errors.Reason.INVALID_FIELD_VALUE),
+      )) {
+      val error = assertFailsWith<StatusException> { advance(created, state, attempt) }
+      assertThat(error.status.code).isEqualTo(Status.Code.INVALID_ARGUMENT)
+      assertThat(error.errorInfo?.reason).isEqualTo(reason.name)
+      assertThat(error.errorInfo?.metadataMap)
+        .containsEntry("fieldName", "work_item_attempt_number")
+    }
+  }
+
+  @Test
   fun `publication is scoped to the active deletion and only apply can write`() = runBlocking {
-    val journal = ImpressionScrubPublicationJournal(
-      spannerDatabase.databaseClient, requireAcceptedDeletion = true
-    )
+    val journal =
+      ImpressionScrubPublicationJournal(
+        spannerDatabase.databaseClient,
+        requireAcceptedDeletion = true,
+      )
     val provider = PROVIDER.substringAfter('/')
     val operation = deletionPublicationOperationId(provider, "first")
-    val publication = Publication(
-      ObjectVersion("gs://raw/file.parquet", 1L),
-      ObjectVersion("gs://stage/file.parquet", 2L),
-      Raw,
-    )
+    val publication =
+      Publication(
+        ObjectVersion("gs://raw/file.parquet", 1L),
+        ObjectVersion("gs://stage/file.parquet", 2L),
+        Raw,
+      )
 
     suspend fun pending(op: String = operation): Failure =
       assertFailsWith<PublicationFailure> { journal.pending(provider, op, "etag") }.reason
     suspend fun prepare(): Failure =
       assertFailsWith<PublicationFailure> {
-        journal.prepare(provider, operation, "etag", publication)
-      }.reason
+          journal.prepare(provider, operation, "etag", publication)
+        }
+        .reason
 
     assertThat(pending()).isEqualTo(Failure.DELETION_NOT_ACTIVE)
     val created = client.createImpressionDeletion(submit("first"))
@@ -207,7 +275,8 @@ class ImpressionDeletionServiceTest {
 
     val applying = advance(created, State.APPLYING)
     assertThat(prepare()).isEqualTo(Failure.FENCE_NOT_READY)
-    advance(applying, State.SUCCEEDED)
+    release(applying, acquire(applying, 1))
+    advance(applying, State.SUCCEEDED, 1)
     assertThat(pending()).isEqualTo(Failure.DELETION_NOT_ACTIVE)
     assertThat(prepare()).isEqualTo(Failure.DELETION_NOT_ACTIVE)
   }
@@ -224,9 +293,7 @@ class ImpressionDeletionServiceTest {
     val heldUploads =
       uploads
         .listRawImpressionUploads(
-          listRawImpressionUploadsRequest {
-            dataProviderResourceId = PROVIDER_ID
-          },
+          listRawImpressionUploadsRequest { dataProviderResourceId = PROVIDER_ID }
         )
         .rawImpressionUploadsList
         .filter { it.heldForImpressionDeletion }
@@ -242,16 +309,17 @@ class ImpressionDeletionServiceTest {
     }
     assertThat(start(clean).state)
       .isEqualTo(
-        RawImpressionUploadModelLineState.RAW_IMPRESSION_UPLOAD_MODEL_LINE_STATE_POOL_ASSIGNING,
+        RawImpressionUploadModelLineState.RAW_IMPRESSION_UPLOAD_MODEL_LINE_STATE_POOL_ASSIGNING
       )
 
     val applying = advance(deletion, State.APPLYING)
     assertThat(held(old)).isTrue()
-    advance(applying, State.SUCCEEDED)
+    release(applying, acquire(applying, 1))
+    advance(applying, State.SUCCEEDED, 1)
     assertThat(held(old)).isFalse()
     assertThat(start(old).state)
       .isEqualTo(
-        RawImpressionUploadModelLineState.RAW_IMPRESSION_UPLOAD_MODEL_LINE_STATE_POOL_ASSIGNING,
+        RawImpressionUploadModelLineState.RAW_IMPRESSION_UPLOAD_MODEL_LINE_STATE_POOL_ASSIGNING
       )
   }
 
@@ -275,19 +343,17 @@ class ImpressionDeletionServiceTest {
                   claimed.rawImpressionUploadModelLineResourceId
                 etag = claimed.etag
                 requestId = UUID.randomUUID().toString()
-              },
+              }
             )
-            .state,
+            .state
         )
-        .isEqualTo(
-          RawImpressionUploadModelLineState.RAW_IMPRESSION_UPLOAD_MODEL_LINE_STATE_RANKING,
-        )
+        .isEqualTo(RawImpressionUploadModelLineState.RAW_IMPRESSION_UPLOAD_MODEL_LINE_STATE_RANKING)
 
       advance(deletion, State.REJECTED)
       assertThat(held(pending)).isFalse()
       assertThat(start(pending).state)
         .isEqualTo(
-          RawImpressionUploadModelLineState.RAW_IMPRESSION_UPLOAD_MODEL_LINE_STATE_POOL_ASSIGNING,
+          RawImpressionUploadModelLineState.RAW_IMPRESSION_UPLOAD_MODEL_LINE_STATE_POOL_ASSIGNING
         )
     }
 
@@ -304,7 +370,7 @@ class ImpressionDeletionServiceTest {
             doneBlobUri = "gs://raw/$id/done"
             doneBlobGeneration = 123
           }
-        },
+        }
       )
     for ((index, time) in sourceTimes.withIndex()) {
       files.createRawImpressionUploadFile(
@@ -323,7 +389,7 @@ class ImpressionDeletionServiceTest {
             }
             if (time != null) sourceBlobCreateTime = time
           }
-        },
+        }
       )
     }
     val modelLine =
@@ -335,7 +401,7 @@ class ImpressionDeletionServiceTest {
           rawImpressionUploadModelLine = rawImpressionUploadModelLine {
             cmmsModelLine = "modelProviders/mp/modelSuites/ms/modelLines/$id"
           }
-        },
+        }
       )
     uploads.markRawImpressionUploadRegistrationComplete(
       markRawImpressionUploadRegistrationCompleteRequest {
@@ -343,7 +409,7 @@ class ImpressionDeletionServiceTest {
         rawImpressionUploadResourceId = upload.rawImpressionUploadResourceId
         etag = upload.etag
         requestId = UUID.randomUUID().toString()
-      },
+      }
     )
     return modelLine
   }
@@ -354,7 +420,7 @@ class ImpressionDeletionServiceTest {
         getRawImpressionUploadRequest {
           dataProviderResourceId = PROVIDER_ID
           rawImpressionUploadResourceId = line.rawImpressionUploadResourceId
-        },
+        }
       )
       .heldForImpressionDeletion
 
@@ -366,7 +432,7 @@ class ImpressionDeletionServiceTest {
         rawImpressionUploadModelLineResourceId = line.rawImpressionUploadModelLineResourceId
         etag = line.etag
         requestId = UUID.randomUUID().toString()
-      },
+      }
     )
 
   private suspend fun get(deletion: ImpressionDeletion): ImpressionDeletion =
@@ -374,14 +440,46 @@ class ImpressionDeletionServiceTest {
       GetImpressionDeletionRequest.newBuilder().setName(deletion.name).build()
     )
 
-  private suspend fun advance(deletion: ImpressionDeletion, state: State): ImpressionDeletion =
+  private suspend fun advance(
+    deletion: ImpressionDeletion,
+    state: State,
+    attempt: Int? = null,
+  ): ImpressionDeletion =
     client.advanceImpressionDeletion(
       AdvanceImpressionDeletionRequest.newBuilder()
         .setName(deletion.name)
         .setEtag(deletion.etag)
         .setTargetState(state)
+        .apply { attempt?.let { setWorkItemAttemptNumber(it) } }
         .build()
     )
+
+  private fun operationFor(deletion: ImpressionDeletion): String =
+    deletionPublicationOperationId(PROVIDER_ID, deletion.name.substringAfterLast('/'))
+
+  private suspend fun acquire(deletion: ImpressionDeletion, attempt: Int): String =
+    uploads
+      .acquireRawImpressionUploadEvictionFence(
+        acquireRawImpressionUploadEvictionFenceRequest {
+          dataProviderResourceId = PROVIDER_ID
+          evictionOperationId = operationFor(deletion)
+          requestId = UUID.randomUUID().toString()
+          state = VID_LABELING_EVICTION_FENCE_STATE_APPROVAL_PENDING
+          workItemAttemptNumber = attempt
+        }
+      )
+      .etag
+
+  private suspend fun release(deletion: ImpressionDeletion, fenceEtag: String) {
+    uploads.releaseRawImpressionUploadEvictionFence(
+      releaseRawImpressionUploadEvictionFenceRequest {
+        dataProviderResourceId = PROVIDER_ID
+        evictionOperationId = operationFor(deletion)
+        requestId = UUID.randomUUID().toString()
+        etag = fenceEtag
+      }
+    )
+  }
 
   companion object {
     @get:ClassRule @JvmStatic val emulator = SpannerEmulatorRule()

@@ -106,7 +106,11 @@ class InternalApiServer : Runnable {
           )
         val services: List<ServerServiceDefinition> = buildList {
           addAll(
-            InternalApiServices.build(databaseClient, serviceFlags.executor.asCoroutineDispatcher())
+            InternalApiServices.build(
+                databaseClient,
+                serviceFlags.executor.asCoroutineDispatcher(),
+                requireActiveDeletionForWorkItemFence = enableImpressionDeletionApi,
+              )
               .toList()
               .map { it.withInterceptor(rateLimitingInterceptor) }
           )
