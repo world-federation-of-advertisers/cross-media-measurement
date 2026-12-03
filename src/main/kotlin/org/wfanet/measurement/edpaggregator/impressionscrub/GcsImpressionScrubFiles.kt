@@ -28,7 +28,7 @@ import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.withContext
 import org.apache.hadoop.conf.Configuration
 import org.apache.hadoop.fs.Path
-import org.wfanet.measurement.edpaggregator.rawimpressions.EventIdDigest
+import org.wfanet.measurement.edpaggregator.rawimpressions.UserIdDigest
 import org.wfanet.measurement.edpaggregator.rawimpressions.gcsHadoopConfiguration
 import org.wfanet.measurement.edpaggregator.rawimpressions.generationMatchedBlobUri
 import org.wfanet.measurement.gcloud.gcs.GcsStorageClient
@@ -165,7 +165,7 @@ class GcsImpressionScrubFiles(
     scope: ImpressionScrubScope.ReferenceBuckets,
     buckets: Set<String>,
     eventIdColumns: Set<String>,
-    emit: (column: String, digest: EventIdDigest) -> Unit,
+    emit: (column: String, digest: UserIdDigest) -> Unit,
   ) {
     val provider = provider(scope)
     val raw = requireNotNull(provider.raw)
@@ -187,7 +187,7 @@ class GcsImpressionScrubFiles(
   override suspend fun stageRankMap(
     original: ScrubRankMap,
     scope: ImpressionScrubScope.ReferenceBuckets,
-    fingerprints: Set<EventIdDigest>,
+    fingerprints: Set<UserIdDigest>,
     attempt: ImpressionScrubAttempt,
   ): StagedRankMap? {
     requireNotNull(original.checksum)
@@ -207,7 +207,7 @@ class GcsImpressionScrubFiles(
     original: ScrubRankMap,
     destinationUri: String,
     scope: ImpressionScrubScope.ReferenceBuckets,
-    fingerprints: Set<EventIdDigest>,
+    fingerprints: Set<UserIdDigest>,
     attempt: ImpressionScrubAttempt,
   ): StagedRankMap? =
     stageRankMap(original, destinationUri, scope, fingerprints, archived = true, attempt = attempt)
@@ -216,7 +216,7 @@ class GcsImpressionScrubFiles(
     original: ScrubRankMap,
     destinationUri: String,
     scope: ImpressionScrubScope.ReferenceBuckets,
-    fingerprints: Set<EventIdDigest>,
+    fingerprints: Set<UserIdDigest>,
     archived: Boolean,
     attempt: ImpressionScrubAttempt,
   ): StagedRankMap? {
