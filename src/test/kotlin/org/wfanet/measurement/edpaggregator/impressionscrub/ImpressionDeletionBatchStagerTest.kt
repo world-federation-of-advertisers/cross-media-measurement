@@ -91,14 +91,17 @@ class ImpressionDeletionBatchStagerTest {
     runBlocking<Unit> {
       for ((code, status) in listOf(503 to "UNAVAILABLE", 400 to "FAILED_PRECONDITION")) {
         val fixture = Fixture(DELETE_ARCHIVED_FILES)
-        val failure = fixture.kmsFailure(code, status)
+        fixture.kmsFailure(code, status)
 
-        assertThat(
-            assertFailsWith<GeneralSecurityException> {
-              fixture.stager.plan(fixture.encryptedRequest, 1)
-            }
-          )
-          .isSameInstanceAs(failure)
+        val error =
+          assertFailsWith<GeneralSecurityException> {
+            fixture.stager.plan(fixture.encryptedRequest, 1)
+          }
+        val kmsError =
+          generateSequence<Throwable>(error) { it.cause }
+            .filterIsInstance<HttpResponseException>()
+            .single()
+        assertThat(kmsError.statusCode).isEqualTo(code)
         assertThat(fixture.manifests.getPlan()).isNull()
       }
     }
@@ -143,7 +146,7 @@ class ImpressionDeletionBatchStagerTest {
         )
         .build()
 
-    fun kmsFailure(code: Int, status: String): GeneralSecurityException {
+    fun kmsFailure(code: Int, status: String) {
       val storage: Storage = mock()
       val channel: ReadChannel = mock()
       whenever(channel.read(any<ByteBuffer>())).thenReturn(-1)
@@ -161,7 +164,6 @@ class ImpressionDeletionBatchStagerTest {
       whenever(kms.getAead(key)).thenReturn(aead)
       whenever(aead.decrypt(any(), any())).thenThrow(failure)
       inputReader = StagedImpressionScrubIdFile(storage, "input", "requests", kms, key)::read
-      return failure
     }
 
     val checked = mutableListOf<Pair<Long, Boolean>>()
