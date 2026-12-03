@@ -468,7 +468,9 @@ spanner_emulator_test(
     srcs = ["ImpressionDeletionServiceTest.kt"],
     test_class = "org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.ImpressionDeletionServiceTest",
     deps = [
+        "//src/main/kotlin/org/wfanet/measurement/edpaggregator:impression_deletion_identity",
         "//src/main/kotlin/org/wfanet/measurement/edpaggregator/deploy/gcloud/spanner:spanner_impression_deletion_service",
+        "//src/main/kotlin/org/wfanet/measurement/edpaggregator/deploy/gcloud/spanner/db",
         "//src/main/kotlin/org/wfanet/measurement/edpaggregator/deploy/gcloud/spanner/testing:schemata",
         "//src/main/kotlin/org/wfanet/measurement/edpaggregator/service/v1alpha:impression_deletion_service",
         "//src/main/proto/wfa/measurement/edpaggregator/v1alpha:impression_deletion_service_kt_jvm_grpc_proto",

@@ -2132,19 +2132,29 @@ publications with that worker before applying the Metadata Storage schema.
 The migration stops if a labeled-file publication is still pending.
 
 The deletion worker is opt-in. Deploy the Metadata Storage schema, internal
-server, and public API server before enabling it. Give the worker the standard
-EDPA operator client certificate and key used by the other EDPA workers for
-Secure Computation and Metadata Storage. One operator certificate works for all
-EDPs configured for the worker. Its trusted configuration and Cloud Storage and
-KMS permissions govern which providers' files it can change.
+server, and public API server before enabling it. The operator CLI uses a dedicated
+deletion submitter certificate. It can create and track a deletion for a configured
+EDP. Store its private key in Secret Manager and grant access only to the approved
+operator identity. Use a certificate chain trusted by both the public Metadata
+Storage API and the Secure Computation Control Plane. Mount only its public
+certificate on the public Metadata Storage server.
 
-Enable the publication RPCs by passing
-`--impression-scrub-publication-client-cert-file=FILE` on both Metadata Storage
-servers. On the public server, use the existing EDPA operator client certificate.
-On the internal server, use the public server's client certificate. Both servers
-keep their standard TLS trust roots. The worker uses the public API over a
-private network; the public server relays publication calls to the internal
-journal.
+The worker keeps the standard EDPA client certificate used by other TEE apps.
+It can track and advance an accepted deletion and publish its replacements. Its
+trusted configuration and Cloud Storage and KMS permissions govern which EDPs
+it can process. EDP client certificates and the shared worker certificate cannot
+create deletions.
+
+For coordinated deletion, set `_impressionDeletionSubmitterCertFile` in the
+Metadata Storage deployment overlay to the operator certificate filename in the
+configuration ConfigMap. With direct server flags, set
+`--enable-impression-deletion-api` on both servers and
+`--impression-deletion-submitter-cert-file=FILE` on the public server. Set
+`--impression-scrub-publication-client-cert-file=FILE` to the EDPA worker's
+public certificate on the public server, and to the public server's relay
+certificate on the internal server. The worker uses the public API over the
+private network. The public server relays to the internal journal, which verifies
+that publication is tied to the same EDP's active deletion.
 
 Publish and allowlist the attested `edp-aggregator/impression_scrub` image for the EDPs it will serve.
 Provision `impression-scrub-queue`, `impression-scrub-subscription`, and the dead-letter route as
