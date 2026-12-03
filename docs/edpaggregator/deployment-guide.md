@@ -2189,9 +2189,10 @@ example-edp.archive-prefix=gs://example-impressions/retained-archives
 verified-no-soft-delete-buckets=example-impressions
 ```
 
-Set `max-files-in-parallel` to cap how many current raw Parquet files a worker
-can scan, rewrite, and verify at once. The default is 10. Use 1 to process
-files serially. The worker publishes one verified replacement at a time.
+Set `max-files-in-parallel` to cap how many files a worker can scan, rewrite,
+or verify at once. The same limit applies to rank key lookups and staging of
+live rank-map replacements. The default is 10. Use 1 to process files
+serially. The worker publishes one verified replacement at a time.
 
 For batched deletion, apply the Impression Deletion Metadata Storage migration
 and start both Metadata Storage servers with `--enable-impression-deletion-api`
@@ -2216,10 +2217,10 @@ can run up to ten batches of a deletion at once, each bounded by
 at admission. Active labeling can continue during staging. The cutover
 then holds the provider fence, checks for changed generations, publishes the
 verified replacements, and verifies cleanup. When preserving archives, the
-worker reuses the batch results for unchanged raw generations. It still
-checks previously retained private archive copies, and optional rank cleanup
-adds work during the fenced phase. Measure that phase on a representative
-synthetic archive before choosing production limits.
+worker reuses the batch results for unchanged raw generations. Optional
+rank cleanup also reuses the no-match results for versions already checked
+by the batches. The finalizer still checks matched files, previously retained
+private archives, and any versions that were not scanned by the batches.
 
 In this mode the CLI also takes `--metadata-storage-public-api-target` and
 optionally `--metadata-storage-public-api-cert-host`. It prints the overall
@@ -2238,6 +2239,47 @@ as the parameter type, as for the single-worker deletion queue. Give the
 fixture worker the batched subscription and set `fixture-batched-deletion=true`
 in the cloud test's local fixture properties. The test does not provision
 or reconfigure a shared environment.
+
+#### Sizing a deletion for a 48-hour target
+
+For approximately 4.5 million live Parquet files (15 months at 10,000 files
+per day), start with capacity for **100 Confidential Space VMs**, each with
+**16 vCPUs and 64 GiB of memory** (for example, `n2d-standard-16`). Set a
+starting JVM heap limit of `-Xmx40G` in the worker's `java_tool_options` to
+leave room for native buffers, the workload container, and the operating
+system. This is a sizing recommendation; verify it with your file sizes
+and Parquet row groups.
+
+Set the worker managed instance group's `max_replicas` to at least 100.
+Check regional CPU and VM quota, and verify that the group can reach and
+sustain 100 active workers under load. Set these properties before
+submitting the request:
+
+```properties
+batched-deletion-enabled=true
+max-concurrent-batches=100
+max-files-in-parallel=20
+```
+
+This allows up to 2,000 files in flight across the worker pool. Start with
+20 per VM. Increase that limit only if a load test shows more throughput
+without memory pressure or increased retries. Keep the default batch size
+limits initially so the queue can spread work across the pool.
+
+Aim for **at least 50 file generations checked per second** in a representative
+synthetic run. At 30 seconds per generation on average and 75% worker
+utilization, 100 VMs can scan 4.5 million generations in about 25 hours. At
+one minute per generation and the same utilization, the scan alone takes
+about 50 hours. Count archived generations that will be read and include a
+realistic number of matching files that need rewriting. Watch VM memory,
+Cloud Storage and Cloud KMS throttling, and retries.
+
+Measure inventory, staging, and the final cutover separately. Labeling can
+continue during staging. The finalizer still reconciles new generations,
+publishes replacements, and verifies archive cleanup while the provider
+is fenced. If the run includes rank-map deletion, include it in the
+test. Confirm the combined time fits within 48 hours before setting that
+expectation for production.
 
 Set `vid-labeling-config` to the same trusted configuration used by the VID
 Labeling Dispatcher. The worker reads it at startup. If the mapping changes,
