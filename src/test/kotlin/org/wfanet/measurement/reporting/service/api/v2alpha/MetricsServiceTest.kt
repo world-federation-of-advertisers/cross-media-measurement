@@ -27,8 +27,10 @@ import com.google.protobuf.util.Durations
 import com.google.rpc.errorInfo
 import com.google.type.Interval
 import com.google.type.interval
+import io.grpc.Context
 import io.grpc.Status
 import io.grpc.StatusRuntimeException
+import io.grpc.kotlin.GrpcContextElement
 import io.opentelemetry.api.GlobalOpenTelemetry
 import io.opentelemetry.sdk.OpenTelemetrySdk
 import io.opentelemetry.sdk.common.CompletableResultCode
@@ -54,12 +56,20 @@ import kotlin.math.sqrt
 import kotlin.random.Random
 import kotlin.test.assertFails
 import kotlin.test.assertFailsWith
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.supervisorScope
+import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.TestCoroutineScheduler
+import kotlinx.coroutines.yield
 import org.junit.After
 import org.junit.Before
 import org.junit.Rule
@@ -89,6 +99,7 @@ import org.wfanet.measurement.access.v1alpha.checkPermissionsResponse
 import org.wfanet.measurement.access.v1alpha.copy
 import org.wfanet.measurement.access.v1alpha.principal
 import org.wfanet.measurement.api.v2alpha.BatchCreateMeasurementsRequest
+import org.wfanet.measurement.api.v2alpha.BatchCreateMeasurementsResponse
 import org.wfanet.measurement.api.v2alpha.BatchGetMeasurementsRequest
 import org.wfanet.measurement.api.v2alpha.Certificate
 import org.wfanet.measurement.api.v2alpha.CertificatesGrpcKt
@@ -117,8 +128,8 @@ import org.wfanet.measurement.api.v2alpha.MeasurementKt.resultOutput
 import org.wfanet.measurement.api.v2alpha.MeasurementSpec
 import org.wfanet.measurement.api.v2alpha.MeasurementSpecKt
 import org.wfanet.measurement.api.v2alpha.MeasurementSpecKt.reportingMetadata
-import org.wfanet.measurement.api.v2alpha.MeasurementsGrpcKt
 import org.wfanet.measurement.api.v2alpha.MeasurementsGrpcKt.MeasurementsCoroutineImplBase
+import org.wfanet.measurement.api.v2alpha.MeasurementsGrpcKt.MeasurementsCoroutineStub
 import org.wfanet.measurement.api.v2alpha.ModelLine
 import org.wfanet.measurement.api.v2alpha.ModelLineKey
 import org.wfanet.measurement.api.v2alpha.ModelLinesGrpcKt.ModelLinesCoroutineImplBase
@@ -259,6 +270,7 @@ import org.wfanet.measurement.reporting.service.api.Errors
 import org.wfanet.measurement.reporting.service.api.InMemoryEncryptionKeyPairStore
 import org.wfanet.measurement.reporting.service.internal.InvalidMetricStateTransitionException
 import org.wfanet.measurement.reporting.service.internal.MetricNotFoundException
+import org.wfanet.measurement.reporting.v2alpha.CreateMetricRequest
 import org.wfanet.measurement.reporting.v2alpha.ListMetricsPageTokenKt.previousPageEnd
 import org.wfanet.measurement.reporting.v2alpha.ListMetricsRequest
 import org.wfanet.measurement.reporting.v2alpha.Metric
@@ -2779,6 +2791,8 @@ class MetricsServiceTest {
     signingPrivateKeyDir: File = SECRETS_DIR,
     logMeasurementValues: Boolean,
     kingdomMeasurementBatchConcurrency: Int = 8,
+    kingdomMeasurementsStub: MeasurementsCoroutineStub =
+      MeasurementsCoroutineStub(grpcTestServerRule.channel),
   ): MetricsService {
     return MetricsService(
       METRIC_SPEC_CONFIG,
@@ -2788,7 +2802,7 @@ class MetricsServiceTest {
       variances,
       InternalMeasurementsGrpcKt.MeasurementsCoroutineStub(grpcTestServerRule.channel),
       DataProvidersGrpcKt.DataProvidersCoroutineStub(grpcTestServerRule.channel),
-      MeasurementsGrpcKt.MeasurementsCoroutineStub(grpcTestServerRule.channel),
+      kingdomMeasurementsStub,
       CertificatesGrpcKt.CertificatesCoroutineStub(grpcTestServerRule.channel),
       MeasurementConsumersGrpcKt.MeasurementConsumersCoroutineStub(grpcTestServerRule.channel),
       ModelLinesCoroutineStub(grpcTestServerRule.channel),
@@ -5658,6 +5672,347 @@ class MetricsServiceTest {
     }
 
   @Test
+  fun `createMetric finishes acknowledged linkage before returning a sibling create failure`() =
+    runBlocking {
+      val request = pendingMetricWithMeasurements(150)
+      val saveStarted = CompletableDeferred<Unit>()
+      val releaseSave = CompletableDeferred<Unit>()
+      val createFailed = CompletableDeferred<Unit>()
+      val saved = CopyOnWriteArrayList<BatchSetCmmsMeasurementIdsRequest>()
+      whenever(internalMeasurementsMock.batchSetCmmsMeasurementIds(any())).doSuspendableAnswer {
+        saveStarted.complete(Unit)
+        releaseSave.await()
+        saved += it.arguments[0] as BatchSetCmmsMeasurementIdsRequest
+        Empty.getDefaultInstance()
+      }
+      val client = kingdomMeasurementClientMock()
+      val creates = mutableListOf<BatchCreateMeasurementsRequest>()
+      whenever(client.batchCreateMeasurements(any())).doSuspendableAnswer {
+        val batch = it.arguments[0] as BatchCreateMeasurementsRequest
+        creates += batch
+        if (batch.requestsList.first().requestId == "50") {
+          saveStarted.await()
+          createFailed.complete(Unit)
+          throw Status.FAILED_PRECONDITION.asException()
+        }
+        acknowledgedMeasurements(batch)
+      }
+      service =
+        createService(
+          variancesMock,
+          logMeasurementValues = false,
+          kingdomMeasurementBatchConcurrency = 2,
+          kingdomMeasurementsStub = client,
+        )
+      val scheduler = TestCoroutineScheduler()
+      supervisorScope {
+        val result =
+          async(StandardTestDispatcher(scheduler)) {
+            withPrincipalAndScopes(PRINCIPAL, SCOPES) { service.createMetric(request) }
+          }
+        driveUntil(scheduler, createFailed)
+        assertThat(result.isCompleted).isFalse()
+        assertThat(saved).isEmpty()
+        releaseSave.complete(Unit)
+        driveUntil(scheduler, result)
+        val exception = assertFailsWith<StatusRuntimeException> { result.await() }
+        assertThat(exception.status.code).isEqualTo(Status.Code.FAILED_PRECONDITION)
+      }
+      assertThat(creates.map { it.requestsList.first().requestId })
+        .containsExactly("0", "50")
+        .inOrder()
+      assertThat(saved.single().measurementIdsList)
+        .containsExactlyElementsIn(
+          (0 until 50).map { id ->
+            measurementIds {
+              cmmsCreateMeasurementRequestId = "$id"
+              cmmsMeasurementId = externalIdToApiId(100L + id)
+            }
+          }
+        )
+        .inOrder()
+    }
+
+  @Test
+  fun `createMetric finishes acknowledged linkage after caller cancellation and stops creates`() =
+    runBlocking {
+      val request = pendingMetricWithMeasurements(150)
+      val saveStarted = CompletableDeferred<Unit>()
+      val releaseSave = CompletableDeferred<Unit>()
+      val saved = CopyOnWriteArrayList<BatchSetCmmsMeasurementIdsRequest>()
+      whenever(internalMeasurementsMock.batchSetCmmsMeasurementIds(any())).doSuspendableAnswer {
+        saveStarted.complete(Unit)
+        releaseSave.await()
+        saved += it.arguments[0] as BatchSetCmmsMeasurementIdsRequest
+        Empty.getDefaultInstance()
+      }
+      val client = kingdomMeasurementClientMock()
+      whenever(client.batchCreateMeasurements(any())).thenAnswer {
+        acknowledgedMeasurements(it.arguments[0] as BatchCreateMeasurementsRequest)
+      }
+      service =
+        createService(
+          variancesMock,
+          logMeasurementValues = false,
+          kingdomMeasurementBatchConcurrency = 1,
+          kingdomMeasurementsStub = client,
+        )
+      val scheduler = TestCoroutineScheduler()
+      supervisorScope {
+        val result =
+          async(StandardTestDispatcher(scheduler)) {
+            withPrincipalAndScopes(PRINCIPAL, SCOPES) { service.createMetric(request) }
+          }
+        driveUntil(scheduler, saveStarted)
+        result.cancel()
+        scheduler.runCurrent()
+        assertThat(result.isCompleted).isFalse()
+        releaseSave.complete(Unit)
+        driveUntil(scheduler, result)
+        assertFailsWith<CancellationException> { result.await() }
+      }
+      assertThat(saved.single().measurementIdsCount).isEqualTo(50)
+      verifyBlocking(client, times(1)) { batchCreateMeasurements(any()) }
+    }
+
+  @Test
+  fun `createMetric finishes acknowledged linkage after incoming gRPC context cancellation`() =
+    runBlocking {
+      val request = pendingMetricWithMeasurements(150)
+      val saveStarted = CompletableDeferred<Unit>()
+      val releaseSave = CompletableDeferred<Unit>()
+      val saved = CopyOnWriteArrayList<BatchSetCmmsMeasurementIdsRequest>()
+      whenever(internalMeasurementsMock.batchSetCmmsMeasurementIds(any())).doSuspendableAnswer {
+        saveStarted.complete(Unit)
+        releaseSave.await()
+        saved += it.arguments[0] as BatchSetCmmsMeasurementIdsRequest
+        Empty.getDefaultInstance()
+      }
+      val client = kingdomMeasurementClientMock()
+      whenever(client.batchCreateMeasurements(any())).thenAnswer {
+        acknowledgedMeasurements(it.arguments[0] as BatchCreateMeasurementsRequest)
+      }
+      service =
+        createService(
+          variancesMock,
+          logMeasurementValues = false,
+          kingdomMeasurementBatchConcurrency = 1,
+          kingdomMeasurementsStub = client,
+        )
+      val scheduler = TestCoroutineScheduler()
+      val incoming = Context.current().withCancellation()
+      try {
+        supervisorScope {
+          val result =
+            async(StandardTestDispatcher(scheduler) + GrpcContextElement(incoming)) {
+              withPrincipalAndScopes(PRINCIPAL, SCOPES) { service.createMetric(request) }
+            }
+          driveUntil(scheduler, saveStarted)
+          incoming.cancel(null)
+          result.cancel()
+          scheduler.runCurrent()
+          assertThat(result.isCompleted).isFalse()
+          releaseSave.complete(Unit)
+          driveUntil(scheduler, result)
+          assertFailsWith<CancellationException> { result.await() }
+        }
+      } finally {
+        incoming.close()
+      }
+      assertThat(saved.single().measurementIdsCount).isEqualTo(50)
+      verifyBlocking(client, times(1)) { batchCreateMeasurements(any()) }
+    }
+
+  @OptIn(ExperimentalCoroutinesApi::class)
+  @Test
+  fun `createMetric times out stalled acknowledged linkage and stops further creates`() =
+    runBlocking {
+      val request = pendingMetricWithMeasurements(150)
+      val saveStarted = CompletableDeferred<Unit>()
+      val saveCancelled = CompletableDeferred<Unit>()
+      whenever(internalMeasurementsMock.batchSetCmmsMeasurementIds(any())).doSuspendableAnswer {
+        saveStarted.complete(Unit)
+        try {
+          awaitCancellation()
+        } finally {
+          saveCancelled.complete(Unit)
+        }
+      }
+      val client = kingdomMeasurementClientMock()
+      whenever(client.batchCreateMeasurements(any())).thenAnswer {
+        acknowledgedMeasurements(it.arguments[0] as BatchCreateMeasurementsRequest)
+      }
+      service =
+        createService(
+          variancesMock,
+          logMeasurementValues = false,
+          kingdomMeasurementBatchConcurrency = 1,
+          kingdomMeasurementsStub = client,
+        )
+      val scheduler = TestCoroutineScheduler()
+      supervisorScope {
+        val result =
+          async(StandardTestDispatcher(scheduler)) {
+            withPrincipalAndScopes(PRINCIPAL, SCOPES) { service.createMetric(request) }
+          }
+        driveUntil(scheduler, saveStarted)
+        scheduler.advanceTimeBy(29_999)
+        scheduler.runCurrent()
+        assertThat(result.isCompleted).isFalse()
+        scheduler.advanceTimeBy(1)
+        scheduler.runCurrent()
+        driveUntil(scheduler, result)
+        val exception = assertFailsWith<StatusRuntimeException> { result.await() }
+        assertThat(exception.status.code).isEqualTo(Status.Code.DEADLINE_EXCEEDED)
+        driveUntil(scheduler, saveCancelled)
+      }
+      verifyBlocking(client, times(1)) { batchCreateMeasurements(any()) }
+    }
+
+  @OptIn(ExperimentalCoroutinesApi::class)
+  @Test
+  fun `createMetric preserves sibling create failure when acknowledged linkage times out`() =
+    runBlocking {
+      val request = pendingMetricWithMeasurements(150)
+      val saveStarted = CompletableDeferred<Unit>()
+      val createFailed = CompletableDeferred<Unit>()
+      whenever(internalMeasurementsMock.batchSetCmmsMeasurementIds(any())).doSuspendableAnswer {
+        saveStarted.complete(Unit)
+        awaitCancellation()
+      }
+      val client = kingdomMeasurementClientMock()
+      val creates = mutableListOf<BatchCreateMeasurementsRequest>()
+      whenever(client.batchCreateMeasurements(any())).doSuspendableAnswer {
+        val batch = it.arguments[0] as BatchCreateMeasurementsRequest
+        creates += batch
+        if (batch.requestsList.first().requestId == "50") {
+          saveStarted.await()
+          createFailed.complete(Unit)
+          throw Status.FAILED_PRECONDITION.asException()
+        }
+        acknowledgedMeasurements(batch)
+      }
+      service =
+        createService(
+          variancesMock,
+          logMeasurementValues = false,
+          kingdomMeasurementBatchConcurrency = 2,
+          kingdomMeasurementsStub = client,
+        )
+      val scheduler = TestCoroutineScheduler()
+      supervisorScope {
+        val result =
+          async(StandardTestDispatcher(scheduler)) {
+            withPrincipalAndScopes(PRINCIPAL, SCOPES) { service.createMetric(request) }
+          }
+        driveUntil(scheduler, createFailed)
+        assertThat(result.isCompleted).isFalse()
+        scheduler.advanceTimeBy(30_000)
+        scheduler.runCurrent()
+        driveUntil(scheduler, result)
+        val exception = assertFailsWith<StatusRuntimeException> { result.await() }
+        assertThat(exception.status.code).isEqualTo(Status.Code.FAILED_PRECONDITION)
+      }
+      assertThat(creates.map { it.requestsList.first().requestId })
+        .containsExactly("0", "50")
+        .inOrder()
+    }
+
+  @Test
+  fun `createMetric cancellation before acknowledgement stops creates without linking IDs`() =
+    runBlocking {
+      val request = pendingMetricWithMeasurements(150)
+      val createStarted = CompletableDeferred<Unit>()
+      val client = kingdomMeasurementClientMock()
+      whenever(client.batchCreateMeasurements(any())).doSuspendableAnswer {
+        createStarted.complete(Unit)
+        awaitCancellation()
+      }
+      service =
+        createService(
+          variancesMock,
+          logMeasurementValues = false,
+          kingdomMeasurementBatchConcurrency = 1,
+          kingdomMeasurementsStub = client,
+        )
+      val scheduler = TestCoroutineScheduler()
+      supervisorScope {
+        val result =
+          async(StandardTestDispatcher(scheduler)) {
+            withPrincipalAndScopes(PRINCIPAL, SCOPES) { service.createMetric(request) }
+          }
+        driveUntil(scheduler, createStarted)
+        result.cancel()
+        driveUntil(scheduler, result)
+        assertFailsWith<CancellationException> { result.await() }
+      }
+      verifyBlocking(client, times(1)) { batchCreateMeasurements(any()) }
+      verifyBlocking(internalMeasurementsMock, never()) { batchSetCmmsMeasurementIds(any()) }
+    }
+
+  private suspend fun pendingMetricWithMeasurements(count: Int): CreateMetricRequest {
+    wheneverBlocking {
+      permissionsServiceMock.checkPermissions(hasPrincipal(PRINCIPAL.name))
+    } doReturn checkPermissionsResponse { permissions += PermissionName.CREATE }
+    whenever(internalMetricsMock.createMetric(any()))
+      .thenReturn(
+        INTERNAL_PENDING_INITIAL_INCREMENTAL_REACH_METRIC.copy {
+          weightedMeasurements.clear()
+          weightedMeasurements +=
+            (0 until count).map { id ->
+              weightedMeasurement {
+                weight = 1
+                binaryRepresentation = 1
+                measurement =
+                  INTERNAL_PENDING_UNION_ALL_REACH_MEASUREMENT.copy {
+                    cmmsCreateMeasurementRequestId = "$id"
+                    clearCmmsMeasurementId()
+                  }
+              }
+            }
+        }
+      )
+    return createMetricRequest {
+      parent = MEASUREMENT_CONSUMERS.values.first().name
+      metric = REQUESTING_INCREMENTAL_REACH_METRIC
+      metricId = METRIC_ID
+    }
+  }
+
+  private fun kingdomMeasurementClientMock(): MeasurementsCoroutineStub {
+    val client = mock<MeasurementsCoroutineStub>()
+    whenever(client.withCallCredentials(any())).thenReturn(client)
+    return client
+  }
+
+  private fun acknowledgedMeasurements(
+    request: BatchCreateMeasurementsRequest
+  ): BatchCreateMeasurementsResponse = batchCreateMeasurementsResponse {
+    measurements +=
+      request.requestsList.map { row ->
+        PENDING_UNION_ALL_REACH_MEASUREMENT.copy {
+          measurementReferenceId = row.requestId
+          name =
+            MeasurementKey(
+                MEASUREMENT_CONSUMERS.keys.first().measurementConsumerId,
+                externalIdToApiId(100L + row.requestId.toLong()),
+              )
+              .toName()
+        }
+      }
+  }
+
+  @OptIn(ExperimentalCoroutinesApi::class)
+  private suspend fun driveUntil(scheduler: TestCoroutineScheduler, completion: Job) {
+    // In-process RPCs finish on another dispatcher. Drain callbacks without advancing the clock.
+    while (!completion.isCompleted) {
+      scheduler.runCurrent()
+      yield()
+    }
+    scheduler.runCurrent()
+  }
+
+  @Test
   fun `createMetric carries reduced batch size across outer chunks`(): Unit = runBlocking {
     service =
       createService(
@@ -6897,7 +7252,7 @@ class MetricsServiceTest {
         variancesMock,
         InternalMeasurementsGrpcKt.MeasurementsCoroutineStub(grpcTestServerRule.channel),
         DataProvidersGrpcKt.DataProvidersCoroutineStub(grpcTestServerRule.channel),
-        MeasurementsGrpcKt.MeasurementsCoroutineStub(grpcTestServerRule.channel),
+        kingdomMeasurementsStub,
         CertificatesGrpcKt.CertificatesCoroutineStub(grpcTestServerRule.channel),
         MeasurementConsumersGrpcKt.MeasurementConsumersCoroutineStub(grpcTestServerRule.channel),
         ModelLinesCoroutineStub(grpcTestServerRule.channel),
