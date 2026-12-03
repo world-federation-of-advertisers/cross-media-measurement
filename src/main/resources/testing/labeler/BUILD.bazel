@@ -36,5 +36,8 @@ filegroup(
     name = "memoized_reference_test_model_riegeli",
     testonly = True,
     srcs = ["memoized_reference_test_model_riegeli_list"],
-    visibility = ["//src/test/kotlin/org/wfanet/measurement/edpaggregator/service/v1alpha:__pkg__"],
+    visibility = [
+        "//src/test/kotlin/org/wfanet/measurement/edpaggregator/service/v1alpha:__pkg__",
+        "//src/test/kotlin/org/wfanet/measurement/edpaggregator/vidlabeler:__pkg__",
+    ],
 )

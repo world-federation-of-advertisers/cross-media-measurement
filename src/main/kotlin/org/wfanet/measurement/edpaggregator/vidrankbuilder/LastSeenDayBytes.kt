@@ -22,7 +22,7 @@ import com.google.protobuf.ByteString
  * Big-endian read/write helpers for the packed `uint16` epoch-day format of
  * `RankIndexMap.last_seen_days`: each entry is exactly [WIDTH] bytes, packed back-to-back with no
  * per-entry framing, positionally aligned with the 12-byte `fingerprints` and the `ranks` array
- * (the same `bytes`-with-fixed-stride trick [EventIdDigestBytes] uses for fingerprints).
+ * (the same `bytes`-with-fixed-stride trick [UserIdDigestBytes] uses for fingerprints).
  *
  * `uint16` covers epoch days `[0, MAX_DAY]` = dates `[1970-01-01, 2149-06-06]`. [read] returns the
  * unsigned value as an `Int`; [write] rejects out-of-range days so an overflow fails loudly instead
