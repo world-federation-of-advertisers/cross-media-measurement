@@ -63,10 +63,28 @@ resource "google_logging_metric" "dispatch" {
   }
 }
 
+# Logging can return success before the metric is visible to Cloud Monitoring.
+resource "terraform_data" "dispatch_metric_ready" {
+  for_each = google_logging_metric.dispatch
+
+  lifecycle {
+    replace_triggered_by = [google_logging_metric.dispatch[each.key]]
+  }
+
+  provisioner "local-exec" {
+    working_dir = path.module
+    command     = "bash wait-for-metric-descriptor.sh"
+    environment = {
+      METRIC_PROJECT = each.value.project
+      METRIC_TYPE    = "logging.googleapis.com/user/${each.value.name}"
+    }
+  }
+}
+
 resource "google_monitoring_alert_policy" "dispatch" {
   for_each              = local.signals
   project               = var.project_id
-  depends_on            = [google_logging_metric.dispatch]
+  depends_on            = [terraform_data.dispatch_metric_ready]
   display_name          = "EDPA VID dispatch ${replace(each.key, "_", " ")}"
   combiner              = "OR"
   notification_channels = var.notification_channels
