@@ -96,7 +96,7 @@ class ImpressionDeletionService(
     request: AdvanceImpressionDeletionRequest
   ): ImpressionDeletion {
     val state =
-      when (request.state) {
+      when (request.targetState) {
         ImpressionDeletion.State.APPLYING -> InternalDeletion.State.APPLYING
         ImpressionDeletion.State.SUCCEEDED -> InternalDeletion.State.SUCCEEDED
         ImpressionDeletion.State.REJECTED -> InternalDeletion.State.REJECTED
@@ -107,7 +107,7 @@ class ImpressionDeletionService(
         .advanceImpressionDeletion(
           InternalAdvanceRequest.newBuilder()
             .setKey(parseName(request.name))
-            .setState(state)
+            .setTargetState(state)
             .setEtag(request.etag)
             .build()
         )
