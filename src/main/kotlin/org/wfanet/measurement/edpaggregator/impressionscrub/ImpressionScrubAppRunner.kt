@@ -31,7 +31,6 @@ import org.wfanet.measurement.edpaggregator.v1alpha.RawImpressionUploadServiceGr
 import org.wfanet.measurement.gcloud.pubsub.DefaultGooglePubSubClient
 import org.wfanet.measurement.securecomputation.controlplane.v1alpha.WorkItemAttemptsGrpcKt.WorkItemAttemptsCoroutineStub
 import org.wfanet.measurement.securecomputation.controlplane.v1alpha.WorkItemsGrpcKt.WorkItemsCoroutineStub
-import org.wfanet.measurement.securecomputation.teesdk.BaseTeeApplication
 import org.wfanet.measurement.storage.SelectedStorageClient
 import picocli.CommandLine
 
@@ -53,7 +52,6 @@ class ImpressionScrubAppRunner : BaseTeeAppRunner() {
     val properties = config.properties
     val providers = config.eventIdColumnsByProvider.keys.map { it.substringAfterLast('/') }.toSet()
     val input = properties.prefix("input-prefix")
-    val submissionGate = GcsImpressionScrubSubmissionGate(storage, input.bucket, input.key)
     val verifiedBuckets = properties.tokens("verified-no-soft-delete-buckets")
     saveCommonEdpaCerts()
     val metadataApi = buildMetadataStoragePublicChannel()
@@ -63,7 +61,7 @@ class ImpressionScrubAppRunner : BaseTeeAppRunner() {
 
     val inventoryFor =
       mutableMapOf<String, (ImpressionScrubScope.ReferenceBuckets) -> GcsImpressionScrubInventory>()
-    val namespaces = mutableListOf(input, ObjectPrefix(input.bucket, submissionGate.controlPrefix))
+    val namespaces = mutableListOf(input)
     val syntheticKek = properties.getProperty("synthetic-fixture-kms-key")
     if (syntheticKek != null) {
       require(googleProjectId == "halo-cmm-dev" && providers == setOf("edpa-scrub-cloud-fixture"))
@@ -93,6 +91,10 @@ class ImpressionScrubAppRunner : BaseTeeAppRunner() {
         val columns = config.eventIdColumnsByProvider.getValue(name)
         val rankSource =
           properties.getProperty("$providerId.rank-prefix")?.let {
+            // This worker still reads event IDs. Only the isolated fixture uses that key.
+            require(syntheticKek != null) {
+              "Production rank deletion requires the account-key rollout (#5089)"
+            }
             properties.prefix("$providerId.rank-prefix").also { namespaces += it }
           }
         val archives =
@@ -164,71 +166,56 @@ class ImpressionScrubAppRunner : BaseTeeAppRunner() {
         archivePrefixFor = { name -> byProvider[name]?.archives?.toUri() },
       )
     val impressionFiles = GcsImpressionScrubFiles(storage, byProvider)
-    val app: BaseTeeApplication =
-      if (properties.getProperty("batched-deletion-enabled", "false").toBooleanStrict()) {
-        val batchConfig = ImpressionDeletionBatchConfiguration.fromProperties(properties)
-        val publisher =
-          ImpressionDeletionFinalizer(
-            catalog,
-            impressionFiles,
-            ImpressionDeletionLivePublisher(impressionFiles, config.maxFilesInParallel),
-            config.rankEventIdColumns,
-          )
-        val stager =
-          ImpressionDeletionBatchStager(
-            impressionFiles,
-            batchConfig,
-            config.maxFilesInParallel,
-            contextFor = { deletion, request ->
-              val provider = request.scope.dataProvider
-              val providerStorage = byProvider.getValue(provider)
-              val staging = providerStorage.privateStagingPrefix
-              val planId = ImpressionDeletionTasks.id(ImpressionDeletionTasks.plan(deletion.name))
-              val manifestPrefix = staging.child("deletion-manifests").child(planId)
-              ImpressionDeletionBatchStager.Context(
-                manifests =
-                  ImpressionDeletionManifests(
-                    GcsImpressionDeletionManifestObjects(storage, manifestPrefix)
-                  ),
-                inventory = inventoryFor.getValue(provider)(request.scope).streamRawFileFamilies(),
-                eligibleColumns = config.referenceBucketColumns.getValue(provider),
-                protectedEventIdColumns = config.eventIdColumnsByProvider.getValue(provider),
-                canPreserveArchives = providerStorage.archives != null,
-                canPurgeRankMaps = providerStorage.ranks != null,
-                cleanupStaging = {
-                  versions.purgeBatchedStaging(staging.child("batched").child(planId).toUri())
-                },
-              )
+    val batchConfig = ImpressionDeletionBatchConfiguration.fromProperties(properties)
+    val publisher =
+      ImpressionDeletionFinalizer(
+        catalog,
+        impressionFiles,
+        ImpressionDeletionLivePublisher(impressionFiles, config.maxFilesInParallel),
+        config.rankEventIdColumns,
+      )
+    val stager =
+      ImpressionDeletionBatchStager(
+        impressionFiles,
+        batchConfig,
+        config.maxFilesInParallel,
+        contextFor = { deletion, request ->
+          val provider = request.scope.dataProvider
+          val providerStorage = byProvider.getValue(provider)
+          val staging = providerStorage.privateStagingPrefix
+          val planId = ImpressionDeletionTasks.id(ImpressionDeletionTasks.plan(deletion.name))
+          val manifestPrefix = staging.child("deletion-manifests").child(planId)
+          ImpressionDeletionBatchStager.Context(
+            manifests =
+              ImpressionDeletionManifests(
+                GcsImpressionDeletionManifestObjects(storage, manifestPrefix)
+              ),
+            inventory = inventoryFor.getValue(provider)(request.scope).streamRawFileFamilies(),
+            eligibleColumns = config.referenceBucketColumns.getValue(provider),
+            protectedEventIdColumns = config.eventIdColumnsByProvider.getValue(provider),
+            canPreserveArchives = providerStorage.archives != null,
+            canPurgeRankMaps = providerStorage.ranks != null,
+            cleanupStaging = {
+              versions.purgeBatchedStaging(staging.child("batched").child(planId).toUri())
             },
-            publisher = publisher,
           )
-        val coordinator =
-          ImpressionDeletionCoordinator(
-            GrpcImpressionDeletionRequests(ImpressionDeletionServiceCoroutineStub(metadataApi)),
-            GrpcImpressionDeletionTaskQueue(workItems),
-            stager,
-          )
-        ImpressionDeletionBatchApp(
-          subscriptionId,
-          subscriber,
-          workItems,
-          workItemAttempts,
-          coordinator,
-        )
-      } else {
-        ImpressionScrubApp(
-          subscriptionId,
-          subscriber,
-          workItems,
-          workItemAttempts,
-          catalog,
-          impressionFiles,
-          referenceBucketColumnsByProvider = config.referenceBucketColumns,
-          rankEventIdColumnsByProvider = config.rankEventIdColumns,
-          checkSubmission = submissionGate::checkActive,
-          maxFilesInParallel = config.maxFilesInParallel,
-        )
-      }
+        },
+        publisher = publisher,
+      )
+    val coordinator =
+      ImpressionDeletionCoordinator(
+        GrpcImpressionDeletionRequests(ImpressionDeletionServiceCoroutineStub(metadataApi)),
+        GrpcImpressionDeletionTaskQueue(workItems),
+        stager,
+      )
+    val app =
+      ImpressionDeletionBatchApp(
+        subscriptionId,
+        subscriber,
+        workItems,
+        workItemAttempts,
+        coordinator,
+      )
     runBlockingWithTelemetry { app.run() }
   }
 
