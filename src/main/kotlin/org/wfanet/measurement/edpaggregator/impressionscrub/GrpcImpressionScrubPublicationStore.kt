@@ -16,8 +16,6 @@ package org.wfanet.measurement.edpaggregator.impressionscrub
 
 import io.grpc.Status
 import io.grpc.StatusException
-import java.nio.ByteBuffer
-import java.security.MessageDigest
 import java.util.UUID
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.NonCancellable
@@ -69,6 +67,7 @@ class GrpcImpressionScrubPublicationStore(
 
   override suspend fun withFencedScope(
     request: ImpressionScrubRequest,
+    attempt: ImpressionScrubAttempt,
     block: suspend (ImpressionScrubPublicationStore.Scope) -> Unit,
   ) {
     require(request.scope is ImpressionScrubScope.ReferenceBuckets) {
@@ -78,7 +77,8 @@ class GrpcImpressionScrubPublicationStore(
     val provider = request.scope.dataProvider
     // The immutable input generation is stable across WorkItem attempts. Include the fully
     // qualified scope so that a different scrub cannot resume someone else's preparations.
-    val operationId = request.operationId()
+    val operationId = attempt.operationId
+    require(operationId == request.operationId())
     val fence =
       uploads
         .withDeadlineAfter(RPC_TIMEOUT_SECONDS, TimeUnit.SECONDS)
@@ -88,6 +88,7 @@ class GrpcImpressionScrubPublicationStore(
             evictionOperationId = operationId
             requestId = UUID.randomUUID().toString()
             state = RESERVED
+            workItemAttemptNumber = attempt.number
           }
         )
     var etag = fence.etag
@@ -99,7 +100,7 @@ class GrpcImpressionScrubPublicationStore(
       if (fence.state != FENCED) {
         etag = awaitDrained(provider, operationId, etag)
       }
-      block(Session(provider, operationId, inventory))
+      block(Session(provider, operationId, etag, inventory))
     } catch (failure: Throwable) {
       earlierFailure = failure
       throw failure
@@ -168,6 +169,7 @@ class GrpcImpressionScrubPublicationStore(
   private inner class Session(
     val provider: String,
     val operationId: String,
+    val fenceEtag: String,
     val inventory: Inventory,
   ) : ImpressionScrubPublicationStore.Scope {
     override val eventIdColumns: Set<String> = inventory.eventIdColumns
@@ -189,6 +191,7 @@ class GrpcImpressionScrubPublicationStore(
             lookupPendingImpressionScrubPublicationRequest {
               parent = provider
               evictionOperationId = this@Session.operationId
+              etag = fenceEtag
             }
           )
       if (response.hasPublication()) {
@@ -224,6 +227,7 @@ class GrpcImpressionScrubPublicationStore(
             prepareImpressionScrubPublicationRequest {
               parent = provider
               evictionOperationId = this@Session.operationId
+              etag = fenceEtag
               this.publication = proto
             }
           )
@@ -247,6 +251,7 @@ class GrpcImpressionScrubPublicationStore(
           finalizeImpressionScrubPublicationRequest {
             parent = provider
             evictionOperationId = this@Session.operationId
+            etag = fenceEtag
             publicationToken = proto.token
             publishedGeneration = published.generation
             publishedSizeBytes = size
@@ -262,16 +267,6 @@ class GrpcImpressionScrubPublicationStore(
     }
 
     override fun retiredOnlyFiles() = flow { for (file in inventory.retiredOnlyFiles()) emit(file) }
-  }
-
-  private fun ImpressionScrubRequest.operationId(): String {
-    val material = listOf(scope, idFile, inputFormat).joinToString("\u0000").encodeToByteArray()
-    val digest = MessageDigest.getInstance("SHA-256").digest(material)
-    // Format the deterministic identifier as a UUID4 for the common fence API.
-    digest[6] = ((digest[6].toInt() and 0x0f) or 0x40).toByte()
-    digest[8] = ((digest[8].toInt() and 0x3f) or 0x80).toByte()
-    val uuid = ByteBuffer.wrap(digest)
-    return UUID(uuid.long, uuid.long).toString()
   }
 
   private fun PublicationProto.ObjectVersion.toVersion() = ScrubObjectVersion(uri, generation)

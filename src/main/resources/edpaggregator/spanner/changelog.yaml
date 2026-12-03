@@ -136,3 +136,9 @@ databaseChangeLog:
   - include:
       file: index-pending-impression-scrub-publications.sql
       relativeToChangeLogFile: true
+  - include:
+      file: add-raw-impression-file-create-identity.sql
+      relativeToChangeLogFile: true
+  - include:
+      file: create-impression-scrub-fence-attempt.sql
+      relativeToChangeLogFile: true
