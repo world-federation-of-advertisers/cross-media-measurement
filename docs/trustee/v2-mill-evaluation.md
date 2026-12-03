@@ -39,11 +39,8 @@ The Herald copies what the Mill needs from the system API `Computation` into
 *   `queries`: the `Query` messages to evaluate.
 *   `population_spec`: the `PopulationSpec` of the measurement's model line, as
     subpopulations of VID ranges, each with packed event template attributes.
-*   `event_descriptor`: the event message type those attributes are written
-    against, so that the Duchy needs no event template configuration of its
-    own.
-*   The VID sampling interval of the `MeasurementSpec`, which every base vector
-    shares. This field is not yet in `ComputationDetails`.
+*   `vid_sampling_interval`: the VID sampling interval of the `MeasurementSpec`,
+    which every base vector shares.
 
 Each fulfilled requisition carries a `vector_index`. Queries address base
 vectors by that index, and the indexes of a computation's requisitions cover
@@ -59,10 +56,19 @@ inconsistent:
 *   a vector was built against a different `PopulationSpec`. Each fulfillment
     carries the fingerprint of the `PopulationSpec` the `DataProvider` built its
     vector from, which the Mill compares with the fingerprint of the
-    `PopulationSpec` the Kingdom pinned for the measurement. Both are the same
-    hash over the serialized public `PopulationSpec`.
+    `PopulationSpec` the Kingdom pinned for the measurement. The fingerprint is
+    the one the public API defines for `population_spec_fingerprint`: the
+    FarmHash Fingerprint64 of the `PopulationSpec`'s VID ranges, sorted by
+    `start_vid`, each written as `start_vid` then `end_vid_inclusive` in eight
+    bytes big-endian. It depends only on the VID ranges, not on how the
+    `PopulationSpec` is serialized. Both sides compute it with one shared
+    function, covered by a golden test;
+*   a vector holds a negative byte. A count is a signed byte in `0..127`, and
+    a negative byte is not read as `128..255`.
 
-Every byte of a vector is a valid count, so its values need no further check.
+The Mill reads the event message type the subpopulation attributes are written
+against from its own configuration, as the EDP Aggregator does, so it is not an
+input of the computation.
 
 ## Frequency vector layout
 
@@ -92,9 +98,10 @@ The interval bounds are computed in single precision exactly as
 with the `DataProviders`' vectors.
 
 Separately, the Mill resolves each subpopulation's attributes. It parses each
-packed event template against `event_descriptor` and keeps the population
-fields that are enum-valued and set, keyed by `<template name>.<field name>`,
-for example `person.age_group` → `YEARS_18_TO_34`.
+packed event template against the configured event message type and keeps the
+population fields that are enum-valued and set, keyed by
+`<template name>.<field name>`, for example `person.age_group` →
+`YEARS_18_TO_34`.
 
 Building the table costs O(P log P) time. Peak memory is about 12 bytes per VID
 while sorting, and the table keeps 4 bytes per VID.
@@ -115,8 +122,8 @@ Before reading any vector data, the Mill compiles each query:
     combination of attribute values. A path that a subpopulation does not set
     groups as unset.
 *   Each group gets an accumulator with a frequency histogram of
-    `max_frequency` bins, an impression total, and a reach count per
-    `DataProvider`.
+    `H = max(127, max_frequency)` bins, an impression total, and a reach count
+    per `DataProvider`.
 
 Attribute filters and grouping therefore cost one table lookup per position,
 not per-VID attribute resolution.
@@ -149,7 +156,7 @@ for each position p, in order:
     f = sum of counts at p over q's summands
     skip if f == 0
     acc = q's accumulator for the group of s
-    acc.histogram[min(f, 127) - 1] += 1
+    acc.histogram[min(f, H) - 1] += 1
     acc.impressions += f
     acc.fingerprint = fold(acc.fingerprint, p, q's summand counts at p)
     for each DataProvider with a summand count > 0 at p:
@@ -164,9 +171,12 @@ Time is linear in the number of positions times the summands and clause sizes
 of all queries. Memory is the chunk of each vector in flight, the accumulators,
 and the subpopulation table, so the vectors never need to be held whole.
 
-Each cell's histogram has 127 bins, the most a base vector holds for one VID,
-and the query's `max_frequency` bins are folded from it, the last bin taking
-every higher frequency. The same histogram feeds the impression clip below.
+Each cell's histogram has `max(127, max_frequency)` bins: at least the 127 a
+single base vector holds for one VID, and more when the query asks for higher
+frequencies, since counts summed over several vectors can exceed 127. The
+query's `max_frequency` bins are folded from it, the last bin taking every
+higher frequency. The impression clip below reads it folded to 127 bins, as no
+clip above 127 bounds anything.
 
 The result of evaluation is one unnoised cell per query per group, with reach as
 the sum of the histogram. Every group the `PopulationSpec`'s subpopulations
@@ -239,7 +249,7 @@ the result changes.
 ### Cell impressions
 
 The clip search the EDP Aggregator uses for a `DataProvider`'s own impression
-count runs over the cell's 127-bin histogram. It charges the attested image's
+count runs over the cell's histogram folded to 127 bins. It charges the attested image's
 privacy parameters, draws Gaussian noise seeded like the cell's other noise in a
 separate domain, and returns the impressions counted at a per-VID clip `c` it
 chooses from the data, with their variance. The clip is chosen from noised
@@ -263,9 +273,11 @@ cell carries a count, the cell reports:
 *   impressions: the sum of the counts;
 *   `impression_variance`: the sum of their reported variances, zero for exact
     counts. Reporting uses this variance as given, as it does for a custom
-    direct methodology, whatever mix of exact and noised counts it covers;
-*   the query's `impression_noise_mechanism`: `DETERMINISTIC_TRUNCATED_LAPLACE`
-    if any count was noised, otherwise `NONE`.
+    direct methodology, whatever mix of exact and noised counts it covers.
+
+A total may mix exact and noised counts, so no single noise mechanism describes
+its impressions. The Mill leaves `impression_noise_mechanism` unset on every
+query, and `impression_variance` carries the uncertainty.
 
 When a summand carries no count, the cell keeps its own impressions from the
 vectors. Reach and the frequency histogram always come from the vectors.
@@ -276,14 +288,19 @@ may be exact, never decides whether the cell is shown.
 
 ### Totals in reports
 
-A BasicReport carries a total for every result group, window and reporting unit
-or component, even when its `ResultGroupSpec` groups or filters by demographics:
-the report compiler adds a total query, with the same summands and no grouping
-or demographic filter, wherever one does not already exist. Filters that are not
-demographic, such as the impression qualification filter, are applied by the
-`DataProvider` when it builds the vector, so a vector's count already reflects
-them. How the total appears in the BasicReport follows the Reporting result
-format.
+A BasicReport gets the total for a result group by also asking for a
+`ResultGroupSpec` with no grouping and no demographic filter. That spec compiles
+to a total query, so its impressions are the `DataProviders`' counts. Filters
+that are not demographic, such as the impression qualification filter, are
+applied by the `DataProvider` when it builds the vector, so a vector's count
+already reflects them. A grouped or demographically filtered spec carries no
+total of its own.
+
+### Unique reach
+
+The unique reach of a component is the reach of the union of all components
+minus the reach of the union of all but that one. The report compiler emits both
+queries, and the Mill evaluates them like any other.
 
 ## Result thresholding
 
