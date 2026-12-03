@@ -112,7 +112,6 @@ import org.wfanet.measurement.internal.reporting.v2.resultGroupMetricSpec
 import org.wfanet.measurement.internal.reporting.v2.resultGroupQueryMapping
 import org.wfanet.measurement.internal.reporting.v2.resultGroupSpec
 import org.wfanet.measurement.internal.reporting.v2.setExternalReportIdRequest
-import org.wfanet.measurement.internal.reporting.v2.setMeasurementsCreatedRequest
 import org.wfanet.measurement.internal.reporting.v2.setReportComputationMeasurementIdRequest
 import org.wfanet.measurement.reporting.service.internal.Errors
 import org.wfanet.measurement.reporting.service.internal.ImpressionQualificationFilterMapping
@@ -4526,72 +4525,56 @@ abstract class BasicReportsServiceTest<T : BasicReportsCoroutineImplBase> {
   }
 
   @Test
-  fun `setMeasurementsCreated transitions BasicReport to MEASUREMENTS_CREATED`(): Unit =
-    runBlocking {
-      val basicReport =
-        createMultimeasurementBasicReport(
-          AMI_IQF.externalImpressionQualificationFilterId,
-          MRC_IQF.externalImpressionQualificationFilterId,
-        )
-      for (reportComputation in listReportComputations(basicReport)) {
-        service.setReportComputationMeasurementId(
-          setReportComputationMeasurementIdRequest {
-            cmmsMeasurementConsumerId = basicReport.cmmsMeasurementConsumerId
-            externalBasicReportId = basicReport.externalBasicReportId
-            externalReportComputationId = reportComputation.externalReportComputationId
-            cmmsMeasurementId = "measurement-${reportComputation.externalReportComputationId}"
-          }
-        )
-      }
+  fun `setReportComputationMeasurementId moves BasicReport to MEASUREMENTS_CREATED with the last ID`():
+    Unit = runBlocking {
+    val basicReport =
+      createMultimeasurementBasicReport(
+        AMI_IQF.externalImpressionQualificationFilterId,
+        MRC_IQF.externalImpressionQualificationFilterId,
+      )
+    val getRequest = getBasicReportRequest {
+      cmmsMeasurementConsumerId = basicReport.cmmsMeasurementConsumerId
+      externalBasicReportId = basicReport.externalBasicReportId
+    }
+    val (first, last) = listReportComputations(basicReport)
 
-      val response =
-        service.setMeasurementsCreated(
-          setMeasurementsCreatedRequest {
-            cmmsMeasurementConsumerId = basicReport.cmmsMeasurementConsumerId
-            externalBasicReportId = basicReport.externalBasicReportId
-          }
-        )
+    setMeasurementId(basicReport, first, "measurement-1")
 
-      assertThat(response.state).isEqualTo(BasicReport.State.MEASUREMENTS_CREATED)
-      assertThat(
-          service.getBasicReport(
+    assertThat(service.getBasicReport(getRequest).state)
+      .isEqualTo(BasicReport.State.CREATED_MULTIMEASUREMENT)
+
+    setMeasurementId(basicReport, last, "measurement-2")
+
+    assertThat(service.getBasicReport(getRequest).state)
+      .isEqualTo(BasicReport.State.MEASUREMENTS_CREATED)
+  }
+
+  @Test
+  fun `setReportComputationMeasurementId retry returns the ReportComputation after the transition`():
+    Unit = runBlocking {
+    val basicReport =
+      createMultimeasurementBasicReport(AMI_IQF.externalImpressionQualificationFilterId)
+    val reportComputation: ReportComputation = listReportComputations(basicReport).single()
+    val first = setMeasurementId(basicReport, reportComputation, "measurement-1")
+
+    val retried = setMeasurementId(basicReport, reportComputation, "measurement-1")
+
+    assertThat(retried).isEqualTo(first)
+    assertThat(
+        service
+          .getBasicReport(
             getBasicReportRequest {
               cmmsMeasurementConsumerId = basicReport.cmmsMeasurementConsumerId
               externalBasicReportId = basicReport.externalBasicReportId
             }
           )
-        )
-        .isEqualTo(response)
-    }
-
-  @Test
-  fun `setMeasurementsCreated returns the BasicReport when it is already MEASUREMENTS_CREATED`():
-    Unit = runBlocking {
-    val basicReport =
-      createMultimeasurementBasicReport(AMI_IQF.externalImpressionQualificationFilterId)
-    val reportComputation: ReportComputation = listReportComputations(basicReport).single()
-    service.setReportComputationMeasurementId(
-      setReportComputationMeasurementIdRequest {
-        cmmsMeasurementConsumerId = basicReport.cmmsMeasurementConsumerId
-        externalBasicReportId = basicReport.externalBasicReportId
-        externalReportComputationId = reportComputation.externalReportComputationId
-        cmmsMeasurementId = "measurement-1"
-      }
-    )
-    val request = setMeasurementsCreatedRequest {
-      cmmsMeasurementConsumerId = basicReport.cmmsMeasurementConsumerId
-      externalBasicReportId = basicReport.externalBasicReportId
-    }
-    val first = service.setMeasurementsCreated(request)
-
-    val retried = service.setMeasurementsCreated(request)
-
-    assertThat(retried.state).isEqualTo(BasicReport.State.MEASUREMENTS_CREATED)
-    assertThat(retried).isEqualTo(first)
+          .state
+      )
+      .isEqualTo(BasicReport.State.MEASUREMENTS_CREATED)
   }
 
   @Test
-  fun `createBasicReport throws INVALID_ARGUMENT when mappings do not match the queries`(): Unit =
+  fun `createBasicReport throws INVALID_ARGUMENT when mappings do not match the report`(): Unit =
     runBlocking {
       val valid: ReportComputation =
         newReportComputation(AMI_IQF.externalImpressionQualificationFilterId)
@@ -4607,6 +4590,13 @@ abstract class BasicReportsServiceTest<T : BasicReportsCoroutineImplBase> {
           valid.copy { mappings[1] = mappings[1].copy { queryId = "unknown" } },
           // The same mapping twice.
           valid.copy { mappings += mappings[0] },
+          // A ResultGroupSpec the BasicReport does not have.
+          valid.copy { mappings[0] = mappings[0].copy { resultGroupSpecIndex = 99 } },
+          // An impression qualification filter the BasicReport does not have.
+          valid.copy {
+            mappings[0] =
+              mappings[0].copy { externalImpressionQualificationFilterId = "unknown-iqf" }
+          },
         )
 
       createCampaignGroup()
@@ -4620,64 +4610,41 @@ abstract class BasicReportsServiceTest<T : BasicReportsCoroutineImplBase> {
     }
 
   @Test
-  fun `setMeasurementsCreated throws FAILED_PRECONDITION when a measurement ID is not set`(): Unit =
-    runBlocking {
-      val basicReport =
-        createMultimeasurementBasicReport(AMI_IQF.externalImpressionQualificationFilterId)
-      val reportComputation: ReportComputation = listReportComputations(basicReport).single()
+  fun `setReportComputationMeasurementId throws FAILED_PRECONDITION when BasicReport is FAILED`():
+    Unit = runBlocking {
+    val basicReport =
+      createMultimeasurementBasicReport(AMI_IQF.externalImpressionQualificationFilterId)
+    val reportComputation: ReportComputation = listReportComputations(basicReport).single()
+    service.failBasicReport(
+      failBasicReportRequest {
+        cmmsMeasurementConsumerId = basicReport.cmmsMeasurementConsumerId
+        externalBasicReportId = basicReport.externalBasicReportId
+      }
+    )
 
-      val exception =
-        assertFailsWith<StatusRuntimeException> {
-          service.setMeasurementsCreated(
-            setMeasurementsCreatedRequest {
-              cmmsMeasurementConsumerId = basicReport.cmmsMeasurementConsumerId
-              externalBasicReportId = basicReport.externalBasicReportId
-            }
-          )
-        }
+    val exception =
+      assertFailsWith<StatusRuntimeException> {
+        setMeasurementId(basicReport, reportComputation, "measurement-1")
+      }
 
-      assertThat(exception.status.code).isEqualTo(Status.Code.FAILED_PRECONDITION)
-      assertThat(exception.errorInfo)
-        .isEqualTo(
-          errorInfo {
-            domain = Errors.DOMAIN
-            reason = Errors.Reason.REPORT_COMPUTATION_STATE_INVALID.name
-            metadata[Errors.Metadata.CMMS_MEASUREMENT_CONSUMER_ID.key] =
-              basicReport.cmmsMeasurementConsumerId
-            metadata[Errors.Metadata.EXTERNAL_BASIC_REPORT_ID.key] =
-              basicReport.externalBasicReportId
-            metadata[Errors.Metadata.EXTERNAL_REPORT_COMPUTATION_ID.key] =
-              reportComputation.externalReportComputationId.toString()
-          }
-        )
-    }
+    assertThat(exception.status.code).isEqualTo(Status.Code.FAILED_PRECONDITION)
+    assertThat(exception.errorInfo?.reason).isEqualTo(Errors.Reason.BASIC_REPORT_STATE_INVALID.name)
+  }
 
-  @Test
-  fun `setMeasurementsCreated throws FAILED_PRECONDITION when BasicReport is FAILED`(): Unit =
-    runBlocking {
-      val basicReport =
-        createMultimeasurementBasicReport(AMI_IQF.externalImpressionQualificationFilterId)
-      service.failBasicReport(
-        failBasicReportRequest {
-          cmmsMeasurementConsumerId = basicReport.cmmsMeasurementConsumerId
-          externalBasicReportId = basicReport.externalBasicReportId
-        }
-      )
-
-      val exception =
-        assertFailsWith<StatusRuntimeException> {
-          service.setMeasurementsCreated(
-            setMeasurementsCreatedRequest {
-              cmmsMeasurementConsumerId = basicReport.cmmsMeasurementConsumerId
-              externalBasicReportId = basicReport.externalBasicReportId
-            }
-          )
-        }
-
-      assertThat(exception.status.code).isEqualTo(Status.Code.FAILED_PRECONDITION)
-      assertThat(exception.errorInfo?.reason)
-        .isEqualTo(Errors.Reason.BASIC_REPORT_STATE_INVALID.name)
-    }
+  /** Sets the `cmms_measurement_id` of [reportComputation] to [cmmsMeasurementId]. */
+  private suspend fun setMeasurementId(
+    basicReport: BasicReport,
+    reportComputation: ReportComputation,
+    cmmsMeasurementId: String,
+  ): ReportComputation =
+    service.setReportComputationMeasurementId(
+      setReportComputationMeasurementIdRequest {
+        cmmsMeasurementConsumerId = basicReport.cmmsMeasurementConsumerId
+        externalBasicReportId = basicReport.externalBasicReportId
+        externalReportComputationId = reportComputation.externalReportComputationId
+        this.cmmsMeasurementId = cmmsMeasurementId
+      }
+    )
 
   @Test
   fun `failBasicReport updates state to FAILED when BasicReport in CREATED_MULTIMEASUREMENT`():
@@ -4745,6 +4712,9 @@ abstract class BasicReportsServiceTest<T : BasicReportsCoroutineImplBase> {
         clearResultDetails()
         details =
           details.copy {
+            // newReportComputation maps queries to ResultGroupSpecs 0 and 1.
+            resultGroupSpecs += resultGroupSpec {}
+            resultGroupSpecs += resultGroupSpec {}
             for (externalId in externalImpressionQualificationFilterIds.toSet()) {
               effectiveImpressionQualificationFilters += reportingImpressionQualificationFilter {
                 externalImpressionQualificationFilterId = externalId
