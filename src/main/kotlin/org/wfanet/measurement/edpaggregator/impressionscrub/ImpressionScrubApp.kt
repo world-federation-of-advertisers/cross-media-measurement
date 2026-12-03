@@ -18,7 +18,7 @@ import com.google.protobuf.Any
 import com.google.protobuf.ByteString
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
-import org.wfanet.measurement.edpaggregator.rawimpressions.EventIdDigest
+import org.wfanet.measurement.edpaggregator.rawimpressions.UserIdDigest
 import org.wfanet.measurement.edpaggregator.v1alpha.EncryptedDek
 import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionScrubRequestParams.ArchivedFilesAction.DELETE_ARCHIVED_FILES
 import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionScrubRequestParams.ArchivedFilesAction.PURGE_ARCHIVED_FILES
@@ -113,7 +113,7 @@ interface ImpressionScrubFiles {
     scope: ImpressionScrubScope.ReferenceBuckets,
     buckets: Set<String>,
     eventIdColumns: Set<String>,
-    emit: (EventIdDigest) -> Unit,
+    emit: (UserIdDigest) -> Unit,
   ) {
     error("Rank-map purge is not configured")
   }
@@ -122,7 +122,7 @@ interface ImpressionScrubFiles {
   suspend fun stageRankMap(
     original: ScrubRankMap,
     scope: ImpressionScrubScope.ReferenceBuckets,
-    fingerprints: Set<EventIdDigest>,
+    fingerprints: Set<UserIdDigest>,
     attempt: ImpressionScrubAttempt,
   ): StagedRankMap? = error("Rank-map purge is not configured")
 
@@ -131,7 +131,7 @@ interface ImpressionScrubFiles {
     original: ScrubRankMap,
     destinationUri: String,
     scope: ImpressionScrubScope.ReferenceBuckets,
-    fingerprints: Set<EventIdDigest>,
+    fingerprints: Set<UserIdDigest>,
     attempt: ImpressionScrubAttempt,
   ): StagedRankMap? = error("Archive rewriting is not configured")
 }
@@ -173,7 +173,7 @@ class ImpressionScrubApp(
         "Cannot scrub a column mapped to event_id.id"
       }
       if (scope.purgeRankMaps) {
-        val fingerprints = mutableSetOf<EventIdDigest>()
+        val fingerprints = mutableSetOf<UserIdDigest>()
         session.fingerprintSources().collect { original ->
           files.collectRankFingerprints(original, scope, buckets, session.eventIdColumns) {
             fingerprints.add(it)
