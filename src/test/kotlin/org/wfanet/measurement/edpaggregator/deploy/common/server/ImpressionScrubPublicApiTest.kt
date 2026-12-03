@@ -507,6 +507,22 @@ class ImpressionScrubPublicApiTest {
         assertThat(checkNotNull(invalid.errorInfo).metadataMap)
           .containsExactly("fieldName", "parent")
 
+        val overlongEtag =
+          assertFailsWith<StatusException> {
+            client.advanceImpressionDeletion(
+              AdvanceImpressionDeletionRequest.newBuilder()
+                .setName("dataProviders/edp/impressionDeletions/deletion")
+                .setEtag("x".repeat(129))
+                .setTargetState(ImpressionDeletion.State.APPLYING)
+                .build()
+            )
+          }
+        assertThat(overlongEtag.status.code).isEqualTo(Status.Code.INVALID_ARGUMENT)
+        val etagError = checkNotNull(overlongEtag.errorInfo)
+        assertThat(etagError.domain).isEqualTo("edpaggregator.halo-cmm.org")
+        assertThat(etagError.reason).isEqualTo("INVALID_FIELD_VALUE")
+        assertThat(etagError.metadataMap).containsExactly("fieldName", "etag")
+
         val create =
           CreateImpressionDeletionRequest.newBuilder()
             .setParent("dataProviders/edp")
