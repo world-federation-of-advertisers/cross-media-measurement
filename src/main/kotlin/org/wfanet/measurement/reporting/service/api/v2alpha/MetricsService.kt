@@ -653,7 +653,13 @@ class MetricsService(
       }
     }
 
-    /** Creates CMMS measurements, emitting each acknowledged batch before the next RPC. */
+    /**
+     * Creates CMMS measurements, saving each acknowledged batch before emission and the next RPC.
+     *
+     * The adaptive helper can retry an ambiguous transport cancellation before any size error is
+     * observed. Requests are prepared once; stable request IDs and identical payloads make replay
+     * safe even if Kingdom committed a create before its response was lost.
+     */
     private fun batchCreateCmmsMeasurements(
       measurementConsumerCreds: MeasurementConsumerCredentials,
       pendingCmmsMeasurements: List<PendingCmmsMeasurement>,
@@ -1475,7 +1481,13 @@ class MetricsService(
       }
     }
 
-    /** Batch get CMMS measurements. */
+    /**
+     * Reads CMMS measurements in adaptive public batches.
+     *
+     * Read-only requests are safe to replay after an ambiguous transport failure. Each successful
+     * public batch get retains its consistent read; separate public batches may reflect different
+     * moments, as with the existing outer batching.
+     */
     private suspend fun batchGetCmmsMeasurements(
       measurementConsumerCreds: MeasurementConsumerCredentials,
       measurementNames: List<String>,
