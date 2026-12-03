@@ -132,7 +132,6 @@ class ImpressionDeletionManifests(private val storage: Objects) {
         check(recorded.contentEquals(encoded)) {
           "Inventory changed during the same planning attempt"
         }
-        }
         batchCount = Math.incrementExact(batchCount)
       }
     if (chunk.isNotEmpty()) writeChunk()
