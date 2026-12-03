@@ -273,7 +273,7 @@ class ImpressionScrubAppTest {
       fake.csv = "reference_bucket\n001\n"
       val columns = mapOf(rank.modelLine to "event_id", alternateRank.modelLine to "event_id_alt")
 
-      app(fake, rankEventIdColumns = columns)
+      app(fake, rankUserIdColumns = columns)
         .execute(
           request(
             "bucket",
@@ -304,7 +304,7 @@ class ImpressionScrubAppTest {
           alternateRank.modelLine to "event_id_alt",
           "modelProviders/models/modelSuites/suite/modelLines/unused" to "not_in_raw_schema",
         )
-      app(fake, rankEventIdColumns = columns)
+      app(fake, rankUserIdColumns = columns)
         .execute(
           request(
             "bucket",
@@ -485,12 +485,12 @@ class ImpressionScrubAppTest {
           original: RawFingerprintSource,
           scope: ImpressionScrubScope.ReferenceBuckets,
           buckets: Set<String>,
-          eventIdColumns: Set<String>,
+          userIdColumns: Set<String>,
           emit: (String, UserIdDigest) -> Unit,
         ) {
           scanStarted.send(original)
           releaseScan.await()
-          super.collectRankFingerprints(original, scope, buckets, eventIdColumns, emit)
+          super.collectRankFingerprints(original, scope, buckets, userIdColumns, emit)
         }
 
         override suspend fun stageRankMap(
@@ -517,7 +517,7 @@ class ImpressionScrubAppTest {
       val work = launch {
         app(
             fake,
-            rankEventIdColumns = ranks.associate { it.modelLine to "event_id" },
+            rankUserIdColumns = ranks.associate { it.modelLine to "event_id" },
             maxFilesInParallel = 2,
           )
           .execute(request("bucket", InputFormat.PLAINTEXT, purgeRanks = true))
@@ -725,12 +725,12 @@ class ImpressionScrubAppTest {
       original: RawFingerprintSource,
       scope: ImpressionScrubScope.ReferenceBuckets,
       buckets: Set<String>,
-      eventIdColumns: Set<String>,
+      userIdColumns: Set<String>,
       emit: (String, UserIdDigest) -> Unit,
     ) {
       assertThat(buckets).containsExactly("001")
       fingerprintScans++
-      for (column in eventIdColumns) {
+      for (column in userIdColumns) {
         val offset =
           when (column) {
             "event_id" -> 0L
@@ -835,7 +835,7 @@ class ImpressionScrubAppTest {
     private fun app(
       storage: FakeStorage,
       referenceBucketColumns: Map<String, Set<String>> = mapOf(PROVIDER to setOf("bucket")),
-      rankEventIdColumns: Map<String, String> = mapOf(rank.modelLine to "event_id"),
+      rankUserIdColumns: Map<String, String> = mapOf(rank.modelLine to "event_id"),
       maxFilesInParallel: Int = 1,
       checkSubmission: suspend (String, ImpressionScrubRequest, Any) -> Unit = { _, _, _ -> },
     ) =
@@ -847,7 +847,7 @@ class ImpressionScrubAppTest {
         storage,
         storage,
         referenceBucketColumnsByProvider = referenceBucketColumns,
-        rankEventIdColumnsByProvider = mapOf(PROVIDER to rankEventIdColumns),
+        rankUserIdColumnsByProvider = mapOf(PROVIDER to rankUserIdColumns),
         checkSubmission = checkSubmission,
         maxFilesInParallel = maxFilesInParallel,
       )

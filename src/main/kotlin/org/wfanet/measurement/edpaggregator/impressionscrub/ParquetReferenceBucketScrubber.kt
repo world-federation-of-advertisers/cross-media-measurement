@@ -178,12 +178,12 @@ class ParquetReferenceBucketScrubber(
     }
   }
 
-  /** Reads the same event-ID bytes that the ranker hashes, before the buckets are cleared. */
+  /** Reads the same user ID bytes that the ranker hashes, before the buckets are cleared. */
   suspend fun collectRankFingerprints(
     source: Path,
     column: String,
     values: Set<String>,
-    eventIdColumns: Set<String>,
+    userIdColumns: Set<String>,
     archived: Boolean = false,
     emit: (column: String, digest: UserIdDigest) -> Unit,
   ) =
@@ -201,16 +201,16 @@ class ParquetReferenceBucketScrubber(
         "Reference bucket column must contain a single scalar"
       }
       val matches = matcher(field.asPrimitiveType(), index, values)
-      val eventFields =
-        eventIdColumns.filter(schema::containsField).associateWith(schema::getFieldIndex)
-      for (eventIndex in eventFields.values) {
-        val eventField = schema.getType(eventIndex)
+      val keyFields =
+        userIdColumns.filter(schema::containsField).associateWith(schema::getFieldIndex)
+      for (keyIndex in keyFields.values) {
+        val keyField = schema.getType(keyIndex)
         require(
-          eventField.isPrimitive &&
-            eventField.asPrimitiveType().primitiveTypeName == PrimitiveTypeName.BINARY &&
-            eventField.repetition != Type.Repetition.REPEATED
+          keyField.isPrimitive &&
+            keyField.asPrimitiveType().primitiveTypeName == PrimitiveTypeName.BINARY &&
+            keyField.repetition != Type.Repetition.REPEATED
         ) {
-          "Rank event ID columns must contain scalar bytes or text"
+          "Rank user ID columns must contain scalar bytes or text"
         }
       }
       val digests = UserIdDigestExtractor()
@@ -219,21 +219,20 @@ class ParquetReferenceBucketScrubber(
           ensureActive()
           val row = reader.read() ?: break
           if (!matches(row)) continue
-          var identified = false
-          for ((eventColumn, eventIndex) in eventFields) {
-            if (row.getFieldRepetitionCount(eventIndex) == 0) continue
-            val eventId = row.getBinary(eventIndex, 0)
-            val bytes =
-              if (schema.getType(eventIndex).logicalTypeAnnotation is StringLogicalTypeAnnotation) {
-                java.nio.ByteBuffer.wrap(eventId.toStringUsingUTF8().encodeToByteArray())
-              } else {
-                eventId.toByteBuffer()
-              }
-            emit(eventColumn, digests.extract(bytes))
-            identified = true
+          check(keyFields.isNotEmpty()) {
+            "A matching raw impression file has no configured user ID column for rank purge"
           }
-          check(identified) {
-            "A matching raw impression has no configured event ID for rank purge"
+          for ((keyColumn, keyIndex) in keyFields) {
+            if (row.getFieldRepetitionCount(keyIndex) == 0) continue
+            val userId = row.getBinary(keyIndex, 0)
+            val bytes =
+              if (schema.getType(keyIndex).logicalTypeAnnotation is StringLogicalTypeAnnotation) {
+                java.nio.ByteBuffer.wrap(userId.toStringUsingUTF8().encodeToByteArray())
+              } else {
+                userId.toByteBuffer()
+              }
+            // Pool assignment does not rank rows with a missing or empty key.
+            if (bytes.hasRemaining()) emit(keyColumn, digests.extract(bytes))
           }
         }
       }
