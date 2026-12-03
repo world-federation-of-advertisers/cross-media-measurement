@@ -117,9 +117,10 @@ Submit the **reference buckets** to delete from raw Parquet. The request applies
 specified top-level column and preserves impression rows, their event IDs, and labeled files.
 
 To also remove matching assignments from the DataProvider’s registered rank index maps across
-model lines and dates, add `--purge-rank-maps`. The worker finds the assignments using event IDs
-from matching rows in current and retained raw files. It completes rank cleanup before clearing
-the raw values, so include the flag on the first request. If older raw copies are soft-deleted,
+model lines and dates, add `--purge-rank-maps` after meeting the rank cleanup rollout
+prerequisite below. The worker uses each model line's configured account ID to find the
+assignments for matching rows in current and retained raw files. It completes rank cleanup before
+clearing the raw values, so include the flag on the first request. If older raw copies are soft-deleted,
 the worker cannot read them to find fingerprints and stops before changing any files.
 
 GCS Object Versioning can retain previous generations, including the files just replaced.
@@ -2201,7 +2202,7 @@ and then resume submissions. A deletable column must feed `user_id` or
 `user_id_fingerprint` for the EDP. This includes email, phone, logged-in and
 logged-out IDs, and all ten proprietary ID spaces. If a column also feeds a
 nonidentity labeler field or an entity key, it is protected. Event IDs and event ID fingerprints are protected,
-including configured event ID columns used by older rank maps. For a Parquet
+including explicitly configured event ID columns. For a Parquet
 column annotated as an unsigned integer, use unsigned decimal values in the CSV.
 
 Use exclusive provider prefixes. Raw file names end in `.parquet`. Configure `rank-prefix`
@@ -2210,16 +2211,20 @@ prefix. If the provider registers bucket-relative rank map paths, configure the 
 prefix on the internal Metadata Storage server using
 `--impression-scrub-rank-storage-prefix=example-edp=gs://example-impressions/ranks`.
 This is a server setting; a request cannot choose the bucket for a relative registration.
-List raw event ID columns in `event-id-columns` to protect them from deletion. For rank map
-cleanup, the worker uses the scalar Parquet column mapped to `event_id.id` in each model line's
-VID labeling configuration. A rank map is checked only against IDs from that column.
+List raw event ID columns in `event-id-columns` to protect impression identity.
 
-Keep the `event_id.id` column fixed for each provider and model line while any of its current
-or archived rank maps are retained. Keep mappings for retired model lines in the worker's
-VID labeling configuration, and retain the original registrations for archive cleanup. If the
-worker can't determine the mapping for a map, it fails the request rather than using IDs from
-another column. With `--purge-rank-maps` enabled, the worker requires access to current and older
-copies of raw Parquet and registered rank maps.
+The production rank cleanup rollout depends on
+[account ID rank keys (#5089)](https://github.com/world-federation-of-advertisers/cross-media-measurement/issues/5089).
+Deploy the matching pool assignment, labeling, and deletion code before producing any retained
+rank maps. Production assumes that all current and archived maps were produced using the model
+line's configured `profile_info.<UserInfo>.user_id`. The event ID implementation is for
+pre-release fixtures only; production does not support mixing the two key schemes.
+
+Keep that account ID mapping fixed for each provider and model line for as long as any of its
+rank maps are retained. Keep mappings for retired model lines and retain their original
+registrations for archive cleanup. The worker fails if it cannot resolve a map's model line to
+its configured key. Rank cleanup requires access to both current and older copies of the raw
+Parquet and registered rank maps.
 
 When a registered rank map changes, the worker writes it at a new object name. Metadata Storage
 then switches the registration in one transaction and retains the snapshot's original computation
