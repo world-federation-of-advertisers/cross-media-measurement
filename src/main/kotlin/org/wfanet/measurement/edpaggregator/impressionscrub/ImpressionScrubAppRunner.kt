@@ -172,7 +172,7 @@ class ImpressionScrubAppRunner : BaseTeeAppRunner() {
         catalog,
         impressionFiles,
         ImpressionDeletionLivePublisher(impressionFiles, config.maxFilesInParallel),
-        config.rankEventIdColumns,
+        config.rankUserIdColumns,
         config.maxFilesInParallel,
       )
     val stager =
