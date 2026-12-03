@@ -89,7 +89,6 @@ class ImpressionScrubCloudTest {
         checkNotNull(fixture.getProperty(key)) {
           "Missing impression scrub fixture setting: " + key
         }
-      val batched = setting("fixture-batched-deletion").toBooleanStrict()
       val stagingPrefix = setting("staging-prefix")
       val archivePrefix = blobId(setting("archive-prefix"))
       val privateStaging = blobId(setting("private-staging-prefix"))
@@ -120,7 +119,7 @@ class ImpressionScrubCloudTest {
         val prefix = Storage.BlobListOption.prefix(privateStaging.name.trimEnd('/') + "/")
         fun isReplacement(blob: Blob): Boolean {
           val path = blob.name.removePrefix(privateStaging.name.trimEnd('/') + "/")
-          return !batched || !path.startsWith("deletion-manifests/") || !path.endsWith(".pb")
+          return !path.startsWith("deletion-manifests/") || !path.endsWith(".pb")
         }
         assertThat(
             storage
@@ -203,8 +202,9 @@ class ImpressionScrubCloudTest {
       val roots = File(setting("cert-collection-file"))
       val metadataRoots = File(setting("metadata-cert-collection-file"))
       val cliRoots =
-        if (!batched) roots
-        else temp.newFile().apply { writeText(roots.readText() + "\n" + metadataRoots.readText()) }
+        temp.newFile().apply { writeText(roots.readText() + "\n" + metadataRoots.readText()) }
+      val submitterCert = File(setting("deletion-submitter-cert-file"))
+      val submitterKey = File(setting("deletion-submitter-key-file"))
       val channel = buildMutualTlsChannel(apiTarget, SigningCerts.fromPemFiles(cert, key, roots))
       val catalogChannel =
         buildMutualTlsChannel(
@@ -243,21 +243,16 @@ class ImpressionScrubCloudTest {
       val options =
         listOf(
           "--secure-computation-public-api-target=" + apiTarget,
-          "--tls-cert-file=" + cert,
-          "--tls-key-file=" + key,
+          "--tls-cert-file=" + submitterCert,
+          "--tls-key-file=" + submitterKey,
           "--cert-collection-file=" + cliRoots,
           "--data-provider=" + setting("data-provider"),
           "--staging-prefix=" + stagingPrefix,
           "--scrub-storage-config=" + setting("scrub-storage-config"),
-        ) +
-          if (batched) listOf("--metadata-storage-public-api-target=" + setting("metadata-target"))
-          else emptyList()
+          "--metadata-storage-public-api-target=" + setting("metadata-target"),
+        )
       suspend fun submitAndWait(flags: List<String>, file: File, target: String, encoding: String) {
         val id = submit(options + flags, file, target, encoding)
-        if (!batched) {
-          awaitSuccess(workItems, "workItems/$id")
-          return
-        }
         val name = "$dataProvider/impressionDeletions/$id"
         awaitDeletionSuccess(deletionApi, name)
         // The fixture contains two distinct event dates. Each is scheduled as its own WorkItem.
