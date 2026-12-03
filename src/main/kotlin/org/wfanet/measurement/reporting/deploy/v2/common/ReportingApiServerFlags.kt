@@ -183,6 +183,24 @@ class ReportingApiServerFlags {
   var systemMeasurementConsumerName: String? = null
     private set
 
+  // Encrypted requisition specs can make even a few Measurements exceed the gRPC message limit.
+  // Single-item batches reduce size failures; concurrency independently controls parallel requests.
+  @set:CommandLine.Option(
+    names = ["--kingdom-measurement-batch-size"],
+    description =
+      [
+        "Maximum number of Measurements per Kingdom BatchCreateMeasurements or " +
+          "BatchGetMeasurements request (1-50). Larger batches are reduced after message-size " +
+          "errors or recoverable transport failures."
+      ],
+    defaultValue = "1",
+  )
+  var kingdomMeasurementBatchSize: Int = 1
+    private set(value) {
+      require(value in 1..50) { "--kingdom-measurement-batch-size must be between 1 and 50" }
+      field = value
+    }
+
   @set:CommandLine.Option(
     names = ["--kingdom-measurement-batch-concurrency"],
     description =
