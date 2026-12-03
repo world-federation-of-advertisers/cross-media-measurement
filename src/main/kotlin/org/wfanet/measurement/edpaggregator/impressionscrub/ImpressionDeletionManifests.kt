@@ -91,6 +91,7 @@ class ImpressionDeletionManifests(private val storage: Objects) {
     attempt: Int,
     config: ImpressionDeletionBatchConfiguration,
     inventory: Flow<ImpressionScrubFileFamily>,
+    keepArchives: Boolean = true,
   ): SealedPlan {
     getPlan()?.let {
       return it
@@ -120,7 +121,7 @@ class ImpressionDeletionManifests(private val storage: Objects) {
       chunkCount = Math.incrementExact(chunkCount)
       chunk.clear()
     }
-    ImpressionScrubBatchPlanner(config.limits)
+    ImpressionScrubBatchPlanner(config.limits, keepArchives)
       .plan(inventory) { family, index ->
         chunk += IndexedFamily(family, Math.toIntExact(index))
         if (chunk.size == INVENTORY_CHUNK_SIZE) writeChunk()
