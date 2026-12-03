@@ -163,6 +163,9 @@ class GcsImpressionScrubVersionsTest {
       val old = blob(90L)
       val newer = blob(10L)
       val softDeletedNewer = blob(21L)
+      val beforeCleanup = page(current, old, newer)
+      val afterCleanup = page(current, newer)
+      val softDeleted = page(softDeletedNewer)
       for (blob in listOf(current, newer, softDeletedNewer)) {
         whenever(blob.createTimeOffsetDateTime)
           .thenReturn(cutoff.plusSeconds(1).atOffset(ZoneOffset.UTC))
@@ -174,11 +177,11 @@ class GcsImpressionScrubVersionsTest {
         )
         .thenReturn(current)
       whenever(storage.list(activeId.bucket, prefix, Storage.BlobListOption.versions(true)))
-        .thenReturn(page(current, old, newer), page(current, newer))
+        .thenReturn(beforeCleanup, afterCleanup)
       whenever(
           storage.list(activeId.bucket, prefix, Storage.BlobListOption.softDeleted(true)),
         )
-        .thenReturn(page(softDeletedNewer))
+        .thenReturn(softDeleted)
 
       assertThat(versions.purgeRetiredOnly(active.uri, emptySet(), cutoff)).isEqualTo(0L)
 
@@ -195,7 +198,10 @@ class GcsImpressionScrubVersionsTest {
       val current = blob(active.generation)
       val old = blob(90L)
       val newer = blob(10L)
-      for (blob in listOf(current, newer)) {
+      val softDeletedNewer = blob(21L)
+      val regular = page(current, old, newer)
+      val softDeleted = page(softDeletedNewer)
+      for (blob in listOf(current, newer, softDeletedNewer)) {
         whenever(blob.createTimeOffsetDateTime)
           .thenReturn(cutoff.plusSeconds(1).atOffset(ZoneOffset.UTC))
       }
@@ -206,11 +212,11 @@ class GcsImpressionScrubVersionsTest {
         )
         .thenReturn(current)
       whenever(storage.list(activeId.bucket, prefix, Storage.BlobListOption.versions(true)))
-        .thenReturn(page(current, old, newer))
+        .thenReturn(regular)
       whenever(
           storage.list(activeId.bucket, prefix, Storage.BlobListOption.softDeleted(true)),
         )
-        .thenReturn(page(newer))
+        .thenReturn(softDeleted)
 
       val staged = mutableListOf<Long>()
       assertThat(
