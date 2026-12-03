@@ -4275,6 +4275,24 @@ abstract class BasicReportsServiceTest<T : BasicReportsCoroutineImplBase> {
     }
 
   @Test
+  fun `createBasicReport throws ALREADY_EXISTS when replayed with other ReportComputations`():
+    Unit = runBlocking {
+    createMultimeasurementBasicReport(requestId = "replayed-request")
+    val request =
+      multimeasurementBasicReportRequest(AMI_IQF.externalImpressionQualificationFilterId).copy {
+        requestId = "replayed-request"
+        reportComputations[0] =
+          reportComputations[0].copy { mappings += mappings[0].copy { cumulative = false } }
+      }
+
+    val exception = assertFailsWith<StatusRuntimeException> { service.createBasicReport(request) }
+
+    assertThat(exception.status.code).isEqualTo(Status.Code.ALREADY_EXISTS)
+    assertThat(exception.errorInfo?.reason)
+      .isEqualTo(Errors.Reason.BASIC_REPORT_ALREADY_EXISTS.name)
+  }
+
+  @Test
   fun `createBasicReport stores ReportComputations that share an impression qualification filter`():
     Unit = runBlocking {
     val createdBasicReport =
