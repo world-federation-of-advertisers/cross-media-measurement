@@ -15,6 +15,9 @@
 package org.wfanet.measurement.edpaggregator.impressionscrub
 
 import com.google.common.truth.Truth.assertThat
+import io.grpc.Status
+import io.grpc.inprocess.InProcessChannelBuilder
+import io.grpc.inprocess.InProcessServerBuilder
 import kotlin.test.assertFailsWith
 import kotlinx.coroutines.runBlocking
 import org.junit.Test
@@ -22,6 +25,11 @@ import org.wfanet.measurement.edpaggregator.impressionscrub.ImpressionDeletionCo
 import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionDeletion
 import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionDeletion.State
 import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionDeletionTask
+import org.wfanet.measurement.securecomputation.controlplane.v1alpha.EnsureWorkItemRequest
+import org.wfanet.measurement.securecomputation.controlplane.v1alpha.GetWorkItemRequest
+import org.wfanet.measurement.securecomputation.controlplane.v1alpha.WorkItem
+import org.wfanet.measurement.securecomputation.controlplane.v1alpha.WorkItemsGrpcKt.WorkItemsCoroutineImplBase
+import org.wfanet.measurement.securecomputation.controlplane.v1alpha.WorkItemsGrpcKt.WorkItemsCoroutineStub
 
 class ImpressionDeletionCoordinatorTest {
   @Test
@@ -67,6 +75,53 @@ class ImpressionDeletionCoordinatorTest {
       assertThat(fixture.stageWrites).containsExactly(0)
       assertThat(fixture.tasks)
         .containsExactly(fixture.batchTask(0), fixture.batchTask(1), fixture.batchTask(2))
+    }
+
+  @Test
+  fun `a failed child on planner retry does not stop other lanes or bypass their receipts`() =
+    runBlocking<Unit> {
+      val fixture = Fixture()
+      val failedTask = fixture.batchTask(0)
+      val failedId = ImpressionDeletionTasks.id(failedTask)
+      val failedName = "workItems/$failedId"
+      val dispatched = mutableSetOf<String>()
+      val backend =
+        object : WorkItemsCoroutineImplBase() {
+          override suspend fun ensureWorkItem(request: EnsureWorkItemRequest): WorkItem {
+            if (request.workItemId == failedId) throw Status.FAILED_PRECONDITION.asException()
+            dispatched += request.workItemId
+            return request.workItem
+              .toBuilder()
+              .setName("workItems/${request.workItemId}")
+              .setState(WorkItem.State.QUEUED)
+              .build()
+          }
+
+          override suspend fun getWorkItem(request: GetWorkItemRequest): WorkItem {
+            assertThat(request.name).isEqualTo(failedName)
+            return ImpressionDeletionTasks.toWorkItem(failedTask)
+              .toBuilder()
+              .setName(failedName)
+              .setState(WorkItem.State.FAILED)
+              .build()
+          }
+        }
+      val name = InProcessServerBuilder.generateName()
+      val server = InProcessServerBuilder.forName(name).addService(backend).build().start()
+      val channel = InProcessChannelBuilder.forName(name).build()
+      try {
+        val queue = GrpcImpressionDeletionTaskQueue(WorkItemsCoroutineStub(channel))
+        val coordinator = ImpressionDeletionCoordinator(fixture, queue, fixture)
+        coordinator.run(fixture.planTask, attemptNumber = 2)
+        assertThat(dispatched).containsExactly(ImpressionDeletionTasks.id(fixture.batchTask(1)))
+        coordinator.run(fixture.batchTask(1), attemptNumber = 1)
+        coordinator.run(fixture.batchTask(3), attemptNumber = 1)
+        assertThat(dispatched).doesNotContain(ImpressionDeletionTasks.id(fixture.applyTask))
+        assertThat(fixture.deletion.state).isEqualTo(State.PREPARING)
+      } finally {
+        channel.shutdownNow()
+        server.shutdownNow()
+      }
     }
 
   @Test
