@@ -173,6 +173,20 @@ class SubpoolAssignmentSinkTest {
     }
 
   @Test
+  fun `counts an event without a user id as unrouted without labeling it`() =
+    runBlocking<Unit> {
+      val accumulator = SubpoolFingerprintsAccumulator()
+      val labeler = FakePoolEmitLabeler { error("An event without a user id must not be labeled") }
+      val sink = newSink(accumulator, labeler, ActiveWindow(0, Long.MAX_VALUE))
+
+      sink.processBatch(listOf(event("a", ts = 1L, hi = 1L, lo = 1).copy(digest = null)))
+
+      assertThat(sink.unrouted).isEqualTo(1L)
+      assertThat(sink.labeled).isEqualTo(0L)
+      assertThat(accumulator.subpoolIds()).isEmpty()
+    }
+
+  @Test
   fun `records a fanned-out fingerprint in every subpool it routes to`() =
     runBlocking<Unit> {
       val accumulator = SubpoolFingerprintsAccumulator()
