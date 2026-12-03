@@ -65,6 +65,7 @@ import org.wfanet.measurement.api.v2alpha.listMeasurementsPageToken
 import org.wfanet.measurement.api.v2alpha.listMeasurementsResponse
 import org.wfanet.measurement.api.v2alpha.principalFromCurrentContext
 import org.wfanet.measurement.api.v2alpha.unpack
+import org.wfanet.measurement.common.api.grpc.BatchSizeErrors
 import org.wfanet.measurement.common.base64UrlDecode
 import org.wfanet.measurement.common.base64UrlEncode
 import org.wfanet.measurement.common.grpc.asRuntimeException
@@ -481,6 +482,9 @@ class MeasurementsService(
           )
           .measurementsList
       } catch (ex: StatusException) {
+        if (BatchSizeErrors.isMessageSizeError(ex)) {
+          throw BatchSizeErrors.asPublicException(ex)
+        }
         when (ex.status.code) {
           Status.Code.INVALID_ARGUMENT ->
             throw Status.INVALID_ARGUMENT.toExternalStatusRuntimeException(ex)
@@ -551,6 +555,9 @@ class MeasurementsService(
           )
           .measurementsList
       } catch (ex: StatusException) {
+        if (BatchSizeErrors.isMessageSizeError(ex)) {
+          throw BatchSizeErrors.asPublicException(ex)
+        }
         when (ex.status.code) {
           Status.Code.NOT_FOUND -> throw Status.NOT_FOUND.toExternalStatusRuntimeException(ex)
           else -> throw Status.UNKNOWN.toExternalStatusRuntimeException(ex)
