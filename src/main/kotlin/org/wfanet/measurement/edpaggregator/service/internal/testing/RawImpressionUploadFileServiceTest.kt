@@ -867,6 +867,64 @@ abstract class RawImpressionUploadFileServiceTest {
   }
 
   @Test
+  fun `provider-wide cursor seeks through same-commit files and past deleted cursor`() =
+    runBlocking {
+      val uploadId = createUpload()
+      val files =
+        fileService
+          .batchCreateRawImpressionUploadFiles(
+            batchCreateRawImpressionUploadFilesRequest {
+              dataProviderResourceId = DATA_PROVIDER_RESOURCE_ID
+              rawImpressionUploadResourceId = uploadId
+              for (i in 1..3) {
+                requests += createRawImpressionUploadFileRequest {
+                  rawImpressionUploadFile = rawImpressionUploadFile {
+                    blobUri = "gs://bucket/same-commit-$i"
+                    blobGeneration = BLOB_GENERATION
+                    eventDate = EVENT_DATE
+                  }
+                  requestId = UUID.randomUUID().toString()
+                }
+              }
+            }
+          )
+          .rawImpressionUploadFilesList
+      assertThat(files.map { it.createTime }.toSet()).hasSize(1)
+      val later = createFile(createUpload(), blobUri = "gs://bucket/later")
+
+      val first =
+        fileService.listRawImpressionUploadFiles(
+          listRawImpressionUploadFilesRequest {
+            dataProviderResourceId = DATA_PROVIDER_RESOURCE_ID
+            pageSize = 1
+          }
+        )
+      val cursorFile = first.rawImpressionUploadFilesList.single()
+      assertThat(first.nextPageToken.indexedOrder).isTrue()
+      fileService.deleteRawImpressionUploadFile(
+        deleteRawImpressionUploadFileRequest {
+          dataProviderResourceId = DATA_PROVIDER_RESOURCE_ID
+          rawImpressionUploadResourceId = uploadId
+          fileResourceId = cursorFile.fileResourceId
+        }
+      )
+      val remaining =
+        fileService.listRawImpressionUploadFiles(
+          listRawImpressionUploadFilesRequest {
+            dataProviderResourceId = DATA_PROVIDER_RESOURCE_ID
+            pageSize = 3
+            pageToken = first.nextPageToken
+          }
+        )
+      assertThat(remaining.hasNextPageToken()).isFalse()
+      assertThat(remaining.rawImpressionUploadFilesList.map { it.fileResourceId })
+        .containsExactlyElementsIn(
+          (files + later).map { it.fileResourceId } - cursorFile.fileResourceId
+        )
+      assertThat(remaining.rawImpressionUploadFilesList.last()).isEqualTo(later)
+    }
+
+  @Test
   fun `listRawImpressionUploadFiles excludes deleted files by default`() = runBlocking {
     val uploadId: String = createUpload()
     val file1: RawImpressionUploadFile = createFile(uploadId, blobUri = "gs://bucket/file1")
