@@ -504,6 +504,7 @@ internal fun InternalRankIndexBlob.toPublic(): RankIndexBlob {
     }
     createTime = source.createTime
     if (source.hasSnapshotTime()) snapshotTime = source.snapshotTime
+    snapshotOrderKey = source.snapshotOrderKey
     if (source.hasDeleteTime()) {
       deleteTime = source.deleteTime
     }

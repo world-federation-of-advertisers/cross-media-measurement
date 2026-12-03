@@ -14,8 +14,8 @@
 -- See the License for the specific language governing permissions and
 -- limitations under the License.
 
--- changeset stevenwarejones:13 dbms:cloudspanner
+-- changeset stevenwarejones:14 dbms:cloudspanner
 ALTER TABLE RawImpressionUploadFile ADD COLUMN SourceBlobCreateTime TIMESTAMP;
 
--- changeset stevenwarejones:14 dbms:cloudspanner
+-- changeset stevenwarejones:15 dbms:cloudspanner
 ALTER TABLE RawImpressionUpload ADD COLUMN OldestSourceBlobCreateTime TIMESTAMP;
