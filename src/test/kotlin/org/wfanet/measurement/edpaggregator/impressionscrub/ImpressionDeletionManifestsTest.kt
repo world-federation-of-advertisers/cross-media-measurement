@@ -23,6 +23,8 @@ import com.google.common.truth.Truth.assertThat
 import java.time.LocalDate
 import java.util.Properties
 import kotlin.test.assertFailsWith
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
@@ -84,6 +86,66 @@ class ImpressionDeletionManifestsTest {
           Storage.BlobTargetOption.generationMatch(),
           Storage.BlobTargetOption.metagenerationMatch(),
         )
+    }
+
+  @Test
+  fun `new finalizer verifies a lost upload before it starts and fences enrollment by the old attempt`() =
+    runBlocking<Unit> {
+      val objects = MemoryImpressionDeletionManifestObjects()
+      val session = StagingUploadSession("gs://fixture/staging/first", "session-1")
+      val running = CompletableDeferred<Unit>()
+      val resumed = CompletableDeferred<Unit>()
+      val settled = mutableListOf<String>()
+      val manifests =
+        ImpressionDeletionManifests(objects) {
+          assertThat(it.destinationUri).isEqualTo(session.destinationUri)
+          settled += it.sessionUri
+        }
+      val plan = manifests.seal(1, configuration(lanes = 1), emptyFlow())
+      val first = async {
+        assertFailsWith<IllegalStateException> {
+          manifests.withStagingAttempt(plan, null, 1) { uploads ->
+            uploads.register(session)
+            running.complete(Unit)
+            resumed.await()
+            // This worker still has a lease locally, but its read of the writer gate is stale.
+            uploads.register(StagingUploadSession("gs://fixture/staging/late", "session-late"))
+          }
+        }
+      }
+      running.await()
+      manifests.withStagingAttempt(plan, null, 2) {
+        assertThat(settled).containsExactly(session.sessionUri)
+        resumed.complete(Unit)
+        first.await()
+      }
+      manifests.withStagingAttempt(plan, null, 3) {
+        assertThat(settled).containsExactly(session.sessionUri)
+      }
+    }
+
+  @Test
+  fun `batch cleanup remains blocked until storage confirms the interrupted upload ended`() =
+    runBlocking<Unit> {
+      val objects = MemoryImpressionDeletionManifestObjects()
+      val session = StagingUploadSession("gs://fixture/staging/batch", "session-2")
+      var confirmed = false
+      val manifests =
+        ImpressionDeletionManifests(objects) {
+          assertThat(it.sessionUri).isEqualTo(session.sessionUri)
+          check(confirmed) { "Storage could not verify the upload" }
+        }
+      val plan = manifests.seal(1, configuration(lanes = 1), flowOf(family(1)))
+      assertFailsWith<IllegalStateException> {
+        manifests.withStagingAttempt(plan, 0, 1) { uploads ->
+          uploads.register(session)
+          error("Attempt shut down")
+        }
+      }
+      assertFailsWith<IllegalStateException> { manifests.closeBatchStaging(plan, 0) }
+      assertFailsWith<IllegalStateException> { manifests.withStagingAttempt(plan, 0, 2) {} }
+      confirmed = true
+      manifests.closeBatchStaging(plan, 0)
     }
 
   @Test
