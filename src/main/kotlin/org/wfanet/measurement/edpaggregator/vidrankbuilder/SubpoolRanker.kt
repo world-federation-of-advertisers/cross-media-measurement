@@ -299,14 +299,14 @@ class SubpoolRanker(
     // Pre-size the striped maps so the parallel fill / warm load does not resize under each
     // stripe's monitor (a resize holds the monitor across an O(n) rehash, which serializes the
     // workers and transiently doubles the heap). Counts are estimated from blob byte sizes: each
-    // today fingerprint is [EventIdDigestBytes.WIDTH] bytes and shards partition the space
+    // today fingerprint is [UserIdDigestBytes.WIDTH] bytes and shards partition the space
     // (duplicate-free merged blob), and each prior-snapshot entry is
     // [RankIndexStore.ON_DISK_BYTES_PER_ENTRY] bytes. The cumulative map holds prior + today (a
     // safe over-estimate), fixing the warm-dispatch resize-during-load caveat
     // (world-federation-of-advertisers/cross-media-measurement#4015).
     val todayEntries =
       subpoolFingerprintsStore.blobSize(subpoolBlobUri, encryptedSubpoolMapsDek) /
-        EventIdDigestBytes.WIDTH
+        UserIdDigestBytes.WIDTH
     val priorEntries =
       if (priorSnapshot != null) {
         rankIndexStore.blobSize(priorSnapshot.blobUri, priorSnapshot.encryptedDek) /
@@ -343,7 +343,7 @@ class SubpoolRanker(
           launch(cpuDispatcher) {
             try {
               val fps = record.fingerprints
-              val count = fps.size() / EventIdDigestBytes.WIDTH
+              val count = fps.size() / UserIdDigestBytes.WIDTH
               // Two-pass fill is worth it at ~1M fps/record (DEFAULT_CHUNK_ENTRIES): exact-sized
               // primitive buffers beat an ArrayList grow. If the chunk size ever drops below ~1K
               // fps, revisit — a single-pass per-fingerprint addToday may become cheaper.
@@ -351,8 +351,8 @@ class SubpoolRanker(
               val counts = IntArray(stripes)
               var off = 0
               repeat(count) {
-                counts[allocator.stripeOf(EventIdDigestBytes.readHi(fps, off))]++
-                off += EventIdDigestBytes.WIDTH
+                counts[allocator.stripeOf(UserIdDigestBytes.readHi(fps, off))]++
+                off += UserIdDigestBytes.WIDTH
               }
               // Pass 2: fill exact-size per-stripe primitive buffers.
               val bufHi = Array(stripes) { LongArray(counts[it]) }
@@ -360,14 +360,14 @@ class SubpoolRanker(
               val filled = IntArray(stripes)
               off = 0
               repeat(count) {
-                val hi = EventIdDigestBytes.readHi(fps, off)
-                val lo = EventIdDigestBytes.readLo(fps, off + 8)
+                val hi = UserIdDigestBytes.readHi(fps, off)
+                val lo = UserIdDigestBytes.readLo(fps, off + 8)
                 val s = allocator.stripeOf(hi)
                 val j = filled[s]
                 bufHi[s][j] = hi
                 bufLo[s][j] = lo
                 filled[s] = j + 1
-                off += EventIdDigestBytes.WIDTH
+                off += UserIdDigestBytes.WIDTH
               }
               for (s in 0 until stripes) {
                 if (counts[s] > 0) allocator.addTodayBulk(s, bufHi[s], bufLo[s], counts[s])
@@ -457,15 +457,11 @@ class SubpoolRanker(
     val todayFps = Bytes12IntMap()
     subpoolFingerprintsStore.readBlob(subpoolBlobUri, encryptedSubpoolMapsDek).collect { record ->
       val fps = record.fingerprints
-      val count = fps.size() / EventIdDigestBytes.WIDTH
+      val count = fps.size() / UserIdDigestBytes.WIDTH
       var off = 0
       repeat(count) {
-        todayFps.put(
-          EventIdDigestBytes.readHi(fps, off),
-          EventIdDigestBytes.readLo(fps, off + 8),
-          1,
-        )
-        off += EventIdDigestBytes.WIDTH
+        todayFps.put(UserIdDigestBytes.readHi(fps, off), UserIdDigestBytes.readLo(fps, off + 8), 1)
+        off += UserIdDigestBytes.WIDTH
       }
     }
 
@@ -857,12 +853,12 @@ class SubpoolRanker(
         val count = record.ranksCount
         var off = 0
         for (i in 0 until count) {
-          val keyHi = EventIdDigestBytes.readHi(fps, off)
-          val keyLo = EventIdDigestBytes.readLo(fps, off + 8)
+          val keyHi = UserIdDigestBytes.readHi(fps, off)
+          val keyLo = UserIdDigestBytes.readLo(fps, off + 8)
           if (todayFps.containsKey(keyHi, keyLo)) {
             ranks.put(keyHi, keyLo, record.getRanks(i))
           }
-          off += EventIdDigestBytes.WIDTH
+          off += UserIdDigestBytes.WIDTH
         }
         totalEntries += count
       }
