@@ -44,6 +44,7 @@ import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.findUploadB
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.findUploadByMarkRegistrationCompleteRequestId
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.findUploadHealingOperation
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.findVidLabelingEvictionFenceMutation
+import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.getImpressionDeletionCutoff
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.getImpressionScrubFenceAttempt
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.getRawImpressionUploadByResourceId
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.getVidLabelingEvictionFence
@@ -244,8 +245,10 @@ class SpannerRawImpressionUploadService(
               RawImpressionUploadState.RAW_IMPRESSION_UPLOAD_STATE_CREATED &&
               !previous.rawImpressionUpload.registrationComplete
           ) {
-            // The previous dispatcher invocation did not finish registration. Supersede it in the
-            // same transaction that claims this newer generation. Any concurrent attempt to add
+            // The previous dispatcher invocation did not finish registration. Supersede
+            // it in the
+            // same transaction that claims this newer generation. Any concurrent
+            // attempt to add
             // model lines to the previous upload will conflict and then observe FAILED.
             txn.updateRawImpressionUploadState(
               request.dataProviderResourceId,
@@ -615,7 +618,8 @@ class SpannerRawImpressionUploadService(
                   request.evictionOperationId,
                 ) != null
               ) {
-                // A replay must never return the etag issued to a different WorkItem attempt.
+                // A replay must never return the etag issued to a different
+                // WorkItem attempt.
                 checkFenceEtag(replay.resultEtag, liveFence.etag)
               }
               return@run liveFence.etag
@@ -1107,13 +1111,14 @@ class SpannerRawImpressionUploadService(
     }
 
     return try {
-      databaseClient.singleUse().use { txn ->
+      databaseClient.readOnlyTransaction().use { txn ->
+        val cutoff = txn.getImpressionDeletionCutoff(request.dataProviderResourceId)
         txn
           .getRawImpressionUploadByResourceId(
             request.dataProviderResourceId,
             request.rawImpressionUploadResourceId,
           )
-          .rawImpressionUpload
+          .withImpressionDeletionHold(cutoff)
       }
     } catch (e: RawImpressionUploadNotFoundException) {
       throw e.asStatusRuntimeException(Status.Code.NOT_FOUND)
@@ -1145,7 +1150,8 @@ class SpannerRawImpressionUploadService(
     val after: ListRawImpressionUploadsPageToken.After? =
       if (request.hasPageToken()) request.pageToken.after else null
 
-    databaseClient.singleUse().use { txn ->
+    databaseClient.readOnlyTransaction().use { txn ->
+      val cutoff = txn.getImpressionDeletionCutoff(request.dataProviderResourceId)
       val uploadFlow: Flow<RawImpressionUpload> =
         txn
           .readRawImpressionUploads(
@@ -1154,7 +1160,7 @@ class SpannerRawImpressionUploadService(
             pageSize + 1,
             after,
           )
-          .map { it.rawImpressionUpload }
+          .map { it.withImpressionDeletionHold(cutoff) }
       return listRawImpressionUploadsResponse {
         uploadFlow.collectIndexed { index, upload ->
           if (index == pageSize) {

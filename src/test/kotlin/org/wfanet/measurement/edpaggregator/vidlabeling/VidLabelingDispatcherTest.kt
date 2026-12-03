@@ -471,7 +471,7 @@ class VidLabelingDispatcherTest {
       check(metadataReadThrottler == null || metadataReadThrottler.inOnReady)
       val request =
         invocation.getArgument<
-          org.wfanet.measurement.edpaggregator.v1alpha.GetRawImpressionUploadRequest
+          org.wfanet.measurement.edpaggregator.v1alpha.GetRawImpressionUploadRequest,
         >(
           0
         )
@@ -498,7 +498,7 @@ class VidLabelingDispatcherTest {
         check(metadataReadThrottler == null || metadataReadThrottler.inOnReady)
         val request =
           invocation.getArgument<
-            org.wfanet.measurement.edpaggregator.v1alpha.ListRawImpressionUploadModelLinesRequest
+            org.wfanet.measurement.edpaggregator.v1alpha.ListRawImpressionUploadModelLinesRequest,
           >(
             0
           )
@@ -532,7 +532,7 @@ class VidLabelingDispatcherTest {
       check(metadataReadThrottler == null || metadataReadThrottler.inOnReady)
       val request =
         invocation.getArgument<
-          org.wfanet.measurement.edpaggregator.v1alpha.ListRankIndexBlobsRequest
+          org.wfanet.measurement.edpaggregator.v1alpha.ListRankIndexBlobsRequest,
         >(
           0
         )
@@ -579,7 +579,8 @@ class VidLabelingDispatcherTest {
           .setEtag("completed-$UPLOAD_ETAG")
           .build()
       )
-    // The post-registration fast path lists uploads; default to none so dispatch is a no-op unless
+    // The post-registration fast path lists uploads; default to none so dispatch is a no-op
+    // unless
     // a test overrides this.
     whenever(rawImpressionUploadService.listRawImpressionUploads(any()))
       .thenReturn(listRawImpressionUploadsResponse {})
@@ -602,7 +603,11 @@ class VidLabelingDispatcherTest {
       )
       .thenAnswer { invocation ->
         val request =
-          invocation.getArgument<RegisterDetectedRawImpressionUploadCorrectionCandidateRequest>(0)
+          invocation.getArgument<
+            RegisterDetectedRawImpressionUploadCorrectionCandidateRequest,
+          >(
+            0,
+          )
         registerDetectedRawImpressionUploadCorrectionCandidateResponse {
           rawImpressionUploadCorrectionCandidate = internalCandidate {
             dataProviderResourceId = request.dataProviderResourceId
@@ -1322,10 +1327,16 @@ class VidLabelingDispatcherTest {
           "file:///$bucket/$FOLDER_PREFIX/file1.parquet",
           "file:///$bucket/$FOLDER_PREFIX/file2.parquet",
         )
-      // size_bytes is captured with the object's generation.
+      // The creation time and size describe the same Cloud Storage generation.
       assertThat(request.requestsList.map { it.rawImpressionUploadFile.sizeBytes })
         .containsExactly(111L, 222L)
-      // event_date is populated from each file's plaintext Parquet footer (readEventDate seam).
+      assertThat(request.requestsList.map { it.rawImpressionUploadFile.sourceBlobCreateTime })
+        .containsExactly(
+          RAW_BLOB_CREATE_TIME.toProtoTime(),
+          RAW_BLOB_CREATE_TIME.toProtoTime(),
+        )
+      // event_date is populated from each file's plaintext Parquet footer (readEventDate
+      // seam).
       assertThat(request.requestsList.map { it.rawImpressionUploadFile.eventDate })
         .containsExactly(EVENT_DATE_PROTO, EVENT_DATE_PROTO)
       val completionCaptor = argumentCaptor<MarkRawImpressionUploadRegistrationCompleteRequest>()
@@ -2299,7 +2310,7 @@ class VidLabelingDispatcherTest {
     whenever(rawImpressionUploadService.getRawImpressionUpload(any())).thenAnswer { invocation ->
       val request =
         invocation.getArgument<
-          org.wfanet.measurement.edpaggregator.v1alpha.GetRawImpressionUploadRequest
+          org.wfanet.measurement.edpaggregator.v1alpha.GetRawImpressionUploadRequest,
         >(
           0
         )
@@ -2316,7 +2327,7 @@ class VidLabelingDispatcherTest {
       .thenAnswer { invocation ->
         val request =
           invocation.getArgument<
-            org.wfanet.measurement.edpaggregator.v1alpha.ListRawImpressionUploadModelLinesRequest
+            org.wfanet.measurement.edpaggregator.v1alpha.ListRawImpressionUploadModelLinesRequest,
           >(
             0
           )
@@ -2343,7 +2354,7 @@ class VidLabelingDispatcherTest {
     whenever(rankIndexBlobService.listRankIndexBlobs(any())).thenAnswer { invocation ->
       val request =
         invocation.getArgument<
-          org.wfanet.measurement.edpaggregator.v1alpha.ListRankIndexBlobsRequest
+          org.wfanet.measurement.edpaggregator.v1alpha.ListRankIndexBlobsRequest,
         >(
           0
         )
@@ -2443,7 +2454,9 @@ class VidLabelingDispatcherTest {
       assertThat(request.firstValue.rawImpressionUpload.doneBlobGeneration)
         .isEqualTo(DONE_BLOB_GENERATION)
       val sourceReads =
-        argumentCaptor<org.wfanet.measurement.edpaggregator.v1alpha.GetRawImpressionUploadRequest>()
+        argumentCaptor<
+          org.wfanet.measurement.edpaggregator.v1alpha.GetRawImpressionUploadRequest,
+        >()
       verifyBlocking(rawImpressionUploadService, org.mockito.kotlin.atLeastOnce()) {
         getRawImpressionUpload(sourceReads.capture())
       }
@@ -2523,7 +2536,7 @@ class VidLabelingDispatcherTest {
       .thenAnswer { invocation ->
         val request =
           invocation.getArgument<
-            org.wfanet.measurement.edpaggregator.v1alpha.ListRawImpressionUploadModelLinesRequest
+            org.wfanet.measurement.edpaggregator.v1alpha.ListRawImpressionUploadModelLinesRequest,
           >(
             0
           )
@@ -2630,8 +2643,10 @@ class VidLabelingDispatcherTest {
           }
         }
       )
-    // No ListModelLines response is configured: the replacement must use the persisted evicted
-    // rows even though those model lines are no longer returned as active by the VID Repository.
+    // No ListModelLines response is configured: the replacement must use the persisted
+    // evicted
+    // rows even though those model lines are no longer returned as active by the VID
+    // Repository.
     stubOverrideResolutionChain()
 
     createDispatcher().upload(DONE_BLOB_PATH, DONE_BLOB_GENERATION)
@@ -3574,8 +3589,10 @@ class VidLabelingDispatcherTest {
     val dispatcher = createDispatcher()
     dispatcher.upload(DONE_BLOB_PATH, DONE_BLOB_GENERATION)
 
-    // The fast path delegates to the shared sequencer, which lists uploads for this DataProvider
-    // (ACTIVE then CREATED). Seeing those calls proves dispatch was triggered post-registration.
+    // The fast path delegates to the shared sequencer, which lists uploads for this
+    // DataProvider
+    // (ACTIVE then CREATED). Seeing those calls proves dispatch was triggered
+    // post-registration.
     verifyBlocking(rawImpressionUploadService, atLeastOnce()) { listRawImpressionUploads(any()) }
   }
 
@@ -3586,7 +3603,8 @@ class VidLabelingDispatcherTest {
       whenever(storageClient.listBlobs(any())).thenReturn(flowOf(blob))
       stubRawImpressionUploadCreation()
       stubFullResolutionChain(MODEL_LINE_1)
-      // Dispatch (best-effort) fails, but registration already succeeded, so upload() must not
+      // Dispatch (best-effort) fails, but registration already succeeded, so upload() must
+      // not
       // throw.
       whenever(rawImpressionUploadService.listRawImpressionUploads(any())).thenAnswer { invocation
         ->
@@ -3614,8 +3632,10 @@ class VidLabelingDispatcherTest {
       whenever(storageClient.listBlobs(any())).thenReturn(flowOf(blob))
       stubRawImpressionUploadCreation()
       stubFullResolutionChain(MODEL_LINE_1)
-      // Redelivery after the idempotency cache expired: create returns the literal error, and the
-      // existing upload (whose prior delivery may have died before files/model-lines) is found by
+      // Redelivery after the idempotency cache expired: create returns the literal error, and
+      // the
+      // existing upload (whose prior delivery may have died before files/model-lines) is
+      // found by
       // done_blob_uri so the idempotent downstream steps still run.
       whenever(rawImpressionUploadService.createRawImpressionUpload(any())).thenAnswer {
         throw StatusException(Status.ALREADY_EXISTS.withDescription("upload exists"))
@@ -3737,7 +3757,8 @@ class VidLabelingDispatcherTest {
         batchCreateRawImpressionUploadFiles(captor.capture())
       }
       val fileRequest = captor.firstValue.requestsList.single()
-      // Regression: the file request_id must fold in the parent upload, not just the blob URI.
+      // Regression: the file request_id must fold in the parent upload, not just the blob
+      // URI.
       assertThat(fileRequest.requestId)
         .isEqualTo(
           RequestIds.forRawImpressionUploadFile(
@@ -3793,7 +3814,11 @@ class VidLabelingDispatcherTest {
       )
       .thenAnswer { invocation ->
         val request =
-          invocation.getArgument<RegisterDetectedRawImpressionUploadCorrectionCandidateRequest>(0)
+          invocation.getArgument<
+            RegisterDetectedRawImpressionUploadCorrectionCandidateRequest,
+          >(
+            0,
+          )
         registerDetectedRawImpressionUploadCorrectionCandidateResponse {
           rawImpressionUploadCorrectionCandidate =
             request.rawImpressionUploadCorrectionCandidate.copy {

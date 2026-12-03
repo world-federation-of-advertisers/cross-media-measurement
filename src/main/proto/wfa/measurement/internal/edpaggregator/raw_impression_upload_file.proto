@@ -55,4 +55,7 @@ message RawImpressionUploadFile {
   // Cloud Storage generation of the raw impression object. Zero means unknown
   // for legacy files.
   int64 blob_generation = 10;
+
+  // Cloud Storage creation time of the originally registered generation.
+  google.protobuf.Timestamp source_blob_create_time = 11;
 }
