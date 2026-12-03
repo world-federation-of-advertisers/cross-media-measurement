@@ -107,6 +107,44 @@ suspend fun AsyncDatabaseClient.ReadContext.hasVidLabelingHealingDispatchGate(
     .firstOrNull() != null
 }
 
+/** Returns whether a healing plan has started, even if it has since released its fence. */
+suspend fun AsyncDatabaseClient.ReadContext.hasExecutingUploadHealingOperation(
+  provider: String
+): Boolean {
+  val states =
+    listOf(
+        UploadHealingOperation.State.UPLOAD_HEALING_OPERATION_STATE_APPROVED,
+        UploadHealingOperation.State.UPLOAD_HEALING_OPERATION_STATE_DRAINING,
+        UploadHealingOperation.State.UPLOAD_HEALING_OPERATION_STATE_EVICTING,
+        UploadHealingOperation.State.UPLOAD_HEALING_OPERATION_STATE_REPLAYING,
+        UploadHealingOperation.State.UPLOAD_HEALING_OPERATION_STATE_RECOVERING,
+        UploadHealingOperation.State.UPLOAD_HEALING_OPERATION_STATE_AVAILABILITY_HANDOFF_PENDING,
+      )
+      .map { it.number.toLong() }
+  return executeQuery(
+      statement(
+        """
+      SELECT UploadHealingOperationId
+      FROM UploadHealingOperation
+      WHERE DataProviderResourceId = @provider
+        AND (State IN UNNEST(@states) OR (State = @attention AND ResumeState IN UNNEST(@states)))
+      LIMIT 1
+      """
+          .trimIndent()
+      ) {
+        bind("provider").to(provider)
+        bind("states").toInt64Array(states)
+        bind("attention")
+          .to(
+            UploadHealingOperation.State.UPLOAD_HEALING_OPERATION_STATE_NEEDS_ATTENTION.number
+              .toLong()
+          )
+      },
+      Options.tag("action=hasExecutingUploadHealingOperation"),
+    )
+    .firstOrNull() != null
+}
+
 /** Returns whether an unplanned correction still gates ordinary input. */
 suspend fun AsyncDatabaseClient.ReadContext.hasPendingVidLabelingCorrection(
   dataProviderResourceId: String

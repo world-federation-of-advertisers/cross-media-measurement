@@ -201,7 +201,12 @@ class VidLabelingHealingController(
     var failed = 0
     for (config in dataProviderConfigs.values.sortedBy { it.name }) {
       try {
-        reconcileDraft(config)
+        try {
+          reconcileDraft(config)
+        } catch (e: Exception) {
+          // A concurrent plan update or an active deletion can defer reconciliation.
+          if (e.statusCode() != Status.Code.ABORTED) throw e
+        }
         advanceUntilBlocked(config)
         candidateCleaner.purge(config.name)
         processed++
