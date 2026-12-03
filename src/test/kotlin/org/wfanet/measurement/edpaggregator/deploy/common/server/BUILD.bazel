@@ -29,7 +29,7 @@ kt_jvm_test(
         "@wfa_common_jvm//imports/java/com/google/common/truth",
         "@wfa_common_jvm//imports/java/com/google/protobuf",
         "@wfa_common_jvm//imports/java/io/grpc:api",
-        "@wfa_common_jvm//imports/java/io/grpc:inprocess",
+        "@wfa_common_jvm//imports/java/io/grpc/inprocess",
         "@wfa_common_jvm//imports/java/io/grpc/netty",
         "@wfa_common_jvm//imports/java/io/netty/handler",
         "@wfa_common_jvm//imports/java/org/junit",
