@@ -149,7 +149,6 @@ class ImpressionDeletionManifestsTest {
       assertFailsWith<IllegalStateException> { manifests.recordReceipt(plan, tail, emptyList()) }
 
       manifests.recordReceipt(plan, first, emptyList())
-      manifests.recordReceipt(plan, second, emptyList())
       assertThat(manifests.allStaged(plan)).isFalse()
       assertThat(manifests.loadReceipt(plan, first)).isEmpty()
 
@@ -161,8 +160,13 @@ class ImpressionDeletionManifestsTest {
       assertFailsWith<IllegalStateException> {
         manifests.recordReceipt(plan, tail, listOf(replacement, replacement))
       }
+      storage.expectNoPayloadReads = true
       manifests.recordReceipt(plan, tail, listOf(replacement))
       assertThat(manifests.recordReceipt(plan, tail, emptyList())).containsExactly(replacement)
+      // The highest-index receipt is present, but the other lane is still unfinished.
+      assertThat(manifests.allStaged(plan)).isFalse()
+
+      manifests.recordReceipt(plan, second, emptyList())
       assertThat(manifests.allStaged(plan)).isTrue()
     }
 
