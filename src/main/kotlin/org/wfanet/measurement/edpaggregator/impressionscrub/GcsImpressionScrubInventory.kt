@@ -111,17 +111,20 @@ class GcsImpressionScrubInventory(
       }
       .flowOn(Dispatchers.IO)
 
-  private fun listRaw(view: View): Iterator<ListedGeneration> {
-    val prefix = Storage.BlobListOption.prefix(source.key + "/")
+  private fun listRaw(view: View, startUri: String?, endUri: String?): Iterator<ListedGeneration> {
+    val options = buildList {
+      add(Storage.BlobListOption.prefix(source.key + "/"))
+      startUri?.let { add(Storage.BlobListOption.startOffset(id(it).name)) }
+      endUri?.let { add(Storage.BlobListOption.endOffset(id(it).name)) }
+      when (view) {
+        View.LIVE -> Unit
+        View.VERSIONED -> add(Storage.BlobListOption.versions(true))
+        View.SOFT_DELETED -> add(Storage.BlobListOption.softDeleted(true))
+      }
+    }
     val page =
       try {
-        when (view) {
-          View.LIVE -> storage.list(source.bucket, prefix)
-          View.VERSIONED ->
-            storage.list(source.bucket, prefix, Storage.BlobListOption.versions(true))
-          View.SOFT_DELETED ->
-            storage.list(source.bucket, prefix, Storage.BlobListOption.softDeleted(true))
-        }
+        storage.list(source.bucket, *options.toTypedArray())
       } catch (e: StorageException) {
         if (
           view != View.SOFT_DELETED ||
