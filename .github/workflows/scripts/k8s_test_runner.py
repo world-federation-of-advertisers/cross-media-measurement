@@ -146,7 +146,7 @@ def main(argv):
                 if result.returncode:
                     raise RuntimeError(result.stderr.strip()[:2000])
                 response = json.loads(result.stdout) if result.stdout.strip() else {"kind": "List", "items": []}
-                pods = response.get("items", []) if response.get("kind") == "List" else [response]
+                pods = response["items"] if isinstance(response.get("items"), list) else [response]
                 current = {pod["metadata"]["name"]: pod for pod in pods}
                 for name in sorted(requested):
                     if name not in current:

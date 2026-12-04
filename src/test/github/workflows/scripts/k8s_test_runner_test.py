@@ -48,7 +48,10 @@ response = data["responses"][min(count, len(data["responses"]) - 1)]
 if response == "error":
     print("API unavailable", file=sys.stderr)
     sys.exit(4)
-print(json.dumps({"kind": "List", "items": response}))
+if data.get("response_kind") == "Pod":
+    print(json.dumps({"kind": "Pod", **response[0]}))
+else:
+    print(json.dumps({"kind": data.get("response_kind", "List"), "items": response}))
 """
 CHILD = r"""
 import os, signal
@@ -171,6 +174,16 @@ class KubernetesTestRunnerTest(unittest.TestCase):
         self.assertEqual(status["pods"][0]["status"]["containerStatuses"][0]["image"], "emulator:1.5.52")
         self.assertNotIn("SECRET_FROM_ENV", (output / "status.json").read_text())
         self.assertFalse(any("logs" in command for command in commands))
+
+    def test_stops_test_for_single_pod_and_list_response_shapes(self):
+        pod = self.pod("original", {"terminated": {"exitCode": 255, "reason": "Error"}}, 0)
+        for kind in ["Pod", "List", "PodList"]:
+            with self.subTest(kind=kind):
+                result, _, _ = self.invoke(
+                    {"responses": [[pod]], "response_kind": kind, "finish_after": 2}, CHILD
+                )
+                self.assertEqual(result.returncode, 1, result.stderr)
+                self.assertIn("exit=255", result.stderr)
 
     def test_clean_emulator_exit_is_still_data_loss(self):
         pod = self.pod("original", {"terminated": {"exitCode": 0, "reason": "Completed"}}, 0)
