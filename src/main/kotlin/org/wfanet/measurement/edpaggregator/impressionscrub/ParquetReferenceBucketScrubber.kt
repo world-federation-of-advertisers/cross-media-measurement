@@ -14,6 +14,7 @@
 
 package org.wfanet.measurement.edpaggregator.impressionscrub
 
+import java.security.MessageDigest
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
@@ -61,6 +62,7 @@ class ParquetReferenceBucketScrubber(
     archived: Boolean = false,
     stagingUploads: ImpressionScrubAttempt.StagingUploads? = null,
     recoverableOutput: OutputFile? = null,
+    identityColumns: Set<String> = setOf(column),
   ): Boolean =
     withContext(Dispatchers.IO) {
       require(source != destination) { "Scrub output must be staged separately" }
@@ -86,24 +88,36 @@ class ParquetReferenceBucketScrubber(
       val index = schema.getFieldIndex(column)
       val field = schema.getType(index)
       val matcher = matcher(field.asPrimitiveType(), index, values)
+      val omitted =
+        (identityColumns + column).filter(schema::containsField).map(schema::getFieldIndex).toSet()
+      require(
+        omitted.all {
+          schema.getType(it).isPrimitive &&
+            !schema.getType(it).isRepetition(Type.Repetition.REPEATED)
+        }
+      ) {
+        "Configured identity columns must contain single scalar values"
+      }
       val outputSchema =
-        if (field.isRepetition(Type.Repetition.REQUIRED)) {
-          val primitive = field.asPrimitiveType()
-          val outputField =
+        MessageType(
+          schema.name,
+          schema.fields.mapIndexed { i, type ->
+            if (i !in omitted || !type.isRepetition(Type.Repetition.REQUIRED))
+              return@mapIndexed type
+            val primitive = type.asPrimitiveType()
             Types.optional(primitive.primitiveTypeName)
               .columnOrder(primitive.columnOrder())
               .apply {
+                if (primitive.primitiveTypeName == PrimitiveTypeName.FIXED_LEN_BYTE_ARRAY) {
+                  length(primitive.typeLength)
+                }
                 primitive.logicalTypeAnnotation?.let { this.`as`(it) }
                 primitive.id?.let { id(it.intValue()) }
               }
               .named(primitive.name)
-          MessageType(
-            schema.name,
-            schema.fields.mapIndexed { i, type -> if (i == index) outputField else type },
-          )
-        } else {
-          schema
-        }
+          },
+        )
+      val expectedNulls = MessageDigest.getInstance("SHA-256")
       val groupFactory = SimpleGroupFactory(outputSchema)
       val output =
         recoverableOutput
@@ -122,22 +136,28 @@ class ParquetReferenceBucketScrubber(
               ensureActive()
               val row = reader.read() ?: break
               val replacement = groupFactory.newGroup()
-              copy(row, replacement, if (matcher(row)) index else -1)
+              copy(row, replacement, if (matcher(row)) omitted else emptySet())
+              expectedNulls.recordIdentityPresence(replacement, omitted)
               writer.write(replacement)
             }
           }
         }
 
       var verifiedCount = 0L
+      val actualNulls = MessageDigest.getInstance("SHA-256")
       read(HadoopInputFile.fromPath(destination, writeConfig), writeConfig).use { reader ->
         while (true) {
           ensureActive()
           val row = reader.read() ?: break
           check(!matcher(row)) { "A staged Parquet replacement still contains a matching value" }
+          actualNulls.recordIdentityPresence(row, omitted)
           verifiedCount++
         }
       }
       check(verifiedCount == rowCount) { "Staged Parquet row count differs from source" }
+      check(actualNulls.digest().contentEquals(expectedNulls.digest())) {
+        "A staged Parquet replacement has unexpected identity values"
+      }
       true
     }
 
@@ -320,12 +340,23 @@ class ParquetReferenceBucketScrubber(
     return { row -> row.getFieldRepetitionCount(index) != 0 && matchesValue(row) }
   }
 
-  private fun copy(source: Group, destination: Group, omit: Int) {
+  // Verify that the same identity fields are absent on the same rows without buffering rows.
+  private fun MessageDigest.recordIdentityPresence(row: Group, identityColumns: Set<Int>) {
+    for (index in identityColumns) {
+      update(if (row.getFieldRepetitionCount(index) == 0) 0.toByte() else 1.toByte())
+    }
+  }
+
+  private fun copy(source: Group, destination: Group, omit: Set<Int>) {
     for ((fieldIndex, field) in source.type.fields.withIndex()) {
-      if (fieldIndex == omit) continue
+      if (fieldIndex in omit) continue
       repeat(source.getFieldRepetitionCount(fieldIndex)) { valueIndex ->
         if (!field.isPrimitive) {
-          copy(source.getGroup(fieldIndex, valueIndex), destination.addGroup(fieldIndex), -1)
+          copy(
+            source.getGroup(fieldIndex, valueIndex),
+            destination.addGroup(fieldIndex),
+            emptySet(),
+          )
         } else {
           when (field.asPrimitiveType().primitiveTypeName) {
             PrimitiveTypeName.INT32 ->

@@ -51,6 +51,7 @@ class ImpressionDeletionBatchStager(
     val canPurgeRankMaps: Boolean,
     val cleanupStaging: suspend () -> Unit,
     val savedRawFingerprintSources: Flow<RawFingerprintSource> = emptyFlow(),
+    val protectedIdentityColumns: Set<String> = emptySet(),
   )
 
   fun interface Publisher {
@@ -79,6 +80,9 @@ class ImpressionDeletionBatchStager(
       scope.column !in context.eligibleColumns || scope.column in context.protectedEventIdColumns
     ) {
       throw InvalidInput("The selected Parquet column is not eligible for deletion")
+    }
+    if (context.protectedIdentityColumns.isNotEmpty()) {
+      throw InvalidInput("A labeler identity column is also used for protected impression data")
     }
     if (scope.archiveAction == PURGE_ARCHIVED_FILES && !context.canPreserveArchives) {
       throw InvalidInput("The DataProvider has no archive storage configured")
