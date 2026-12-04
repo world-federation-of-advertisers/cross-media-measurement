@@ -57,6 +57,25 @@ class ImpressionDeletionBatchStagerTest {
     }
 
   @Test
+  fun `an expired unpinned archive is durably recorded separately from a checked miss`() =
+    runBlocking<Unit> {
+      val fixture = Fixture(PURGE_ARCHIVED_FILES)
+      fixture.throwOnArchive = true
+      val plan = fixture.stager.plan(fixture.deletion, 1)
+      assertFailsWith<StorageException> { fixture.stager.stage(fixture.deletion, plan, 0, 1) }
+      val sealed = checkNotNull(fixture.manifests.getPlan())
+      val batch = fixture.manifests.loadBatch(sealed, 0)
+      assertThat(fixture.manifests.loadBatchResult(sealed, batch)).isNull()
+
+      fixture.archiveUnavailable = true
+      assertThat(fixture.stager.stage(fixture.deletion, plan, 0, 2)).isTrue()
+      val result = checkNotNull(fixture.manifests.loadBatchResult(sealed, batch))
+      assertThat(result.unavailableArchives)
+        .containsExactly(ScrubObjectVersion("gs://data/raw/d1.parquet", 2))
+      assertThat(result.replacements.map { it.original.generation }).containsExactly(3L)
+    }
+
+  @Test
   fun `delete archives mode does not read retired impression data`() =
     runBlocking<Unit> {
       val fixture = Fixture(DELETE_ARCHIVED_FILES)
@@ -228,6 +247,8 @@ class ImpressionDeletionBatchStagerTest {
       inputReader = StagedImpressionScrubIdFile(storage, "input", "requests", kms, key)::read
     }
 
+    var throwOnArchive = false
+    var archiveUnavailable = false
     val checked = mutableListOf<Pair<Long, Boolean>>()
     val manifests = ImpressionDeletionManifests(MemoryImpressionDeletionManifestObjects())
     val stager =
@@ -256,8 +277,14 @@ class ImpressionDeletionBatchStagerTest {
               attempt: ImpressionScrubAttempt,
             ): ScrubObjectVersion? {
               checked += original.generation to true
+              if (throwOnArchive) throw StorageException(404, "Archived generation is missing")
               return null
             }
+
+            override suspend fun isArchivedParquetUnavailable(
+              original: ScrubObjectVersion,
+              scope: ImpressionScrubScope.ReferenceBuckets,
+            ): Boolean = archiveUnavailable
           },
         config = ImpressionDeletionBatchConfiguration(),
         maxFilesInParallel = 2,
