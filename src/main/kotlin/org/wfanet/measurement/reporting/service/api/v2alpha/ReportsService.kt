@@ -105,8 +105,7 @@ private const val MIN_PAGE_SIZE = 1
 private const val DEFAULT_PAGE_SIZE = 50
 private const val MAX_PAGE_SIZE = 1000
 
-private const val BATCH_CREATE_METRICS_LIMIT = 1000
-private const val BATCH_GET_METRICS_LIMIT = 1000
+private const val MAX_METRIC_BATCH_SIZE = 1000
 
 private typealias InternalReportingMetricEntries =
   Map<String, InternalReport.ReportingMetricCalculationSpec>
@@ -118,9 +117,14 @@ class ReportsService(
   private val metricSpecConfig: MetricSpecConfig,
   private val authorization: Authorization,
   private val secureRandom: Random,
+  private val metricBatchSize: Int,
   private val allowSamplingIntervalWrapping: Boolean = false,
   coroutineContext: CoroutineContext = EmptyCoroutineContext,
 ) : ReportsCoroutineImplBase(coroutineContext) {
+  init {
+    require(metricBatchSize in 1..MAX_METRIC_BATCH_SIZE)
+  }
+
   private data class CreateReportInfo(
     val parent: String,
     val requestId: String,
@@ -208,8 +212,7 @@ class ReportsService(
       batchGetMetrics(request.parent, items)
     }
     val externalIdToMetricMap: Map<String, Metric> = buildMap {
-      submitBatchRequests(metricNames, BATCH_GET_METRICS_LIMIT, callRpc, concurrency = 3) { response
-          ->
+      submitBatchRequests(metricNames, metricBatchSize, callRpc, concurrency = 3) { response ->
           response.metricsList
         }
         .collect { metrics: List<Metric> ->
@@ -330,8 +333,7 @@ class ReportsService(
         ),
       )
     val externalIdToMetricMap: Map<String, Metric> = buildMap {
-      submitBatchRequests(metricNames, BATCH_GET_METRICS_LIMIT, callRpc, concurrency = 3) { response
-          ->
+      submitBatchRequests(metricNames, metricBatchSize, callRpc, concurrency = 3) { response ->
           response.metricsList
         }
         .collect { metrics: List<Metric> ->
@@ -583,12 +585,8 @@ class ReportsService(
       // Each chunk already fans out to Kingdom with its own concurrency via
       // kingdomMeasurementBatchConcurrency, so raising concurrency at this outer layer too
       // would multiply Kingdom's effective concurrent load rather than add to it.
-      submitBatchRequests(
-          createMetricRequests,
-          BATCH_CREATE_METRICS_LIMIT,
-          callRpc,
-          concurrency = 3,
-        ) { response ->
+      submitBatchRequests(createMetricRequests, metricBatchSize, callRpc, concurrency = 3) {
+          response ->
           response.metricsList
         }
         .collect { metrics: List<Metric> ->
