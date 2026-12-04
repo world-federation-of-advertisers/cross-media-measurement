@@ -184,17 +184,16 @@ class ReportingApiServerFlags {
     private set
 
   // A Metric can expand into several Measurements and filter rows. Smaller batches shorten
-  // database transactions and retries when concurrent report creation causes serialization
-  // conflicts.
+  // database transactions and the number of measurement-creation waves inside one public RPC.
   @set:CommandLine.Option(
     names = ["--reporting-metric-batch-size"],
     description =
       [
         "Maximum number of Metrics per Reporting BatchCreateMetrics or BatchGetMetrics request (1-1000)."
       ],
-    defaultValue = "25",
+    defaultValue = "8",
   )
-  var reportingMetricBatchSize: Int = 25
+  var reportingMetricBatchSize: Int = 8
     private set(value) {
       require(value in 1..1000) { "--reporting-metric-batch-size must be between 1 and 1000" }
       field = value
@@ -236,9 +235,9 @@ class ReportingApiServerFlags {
           "BatchGetMeasurements RPCs when dispatching or syncing Measurements for a Report or " +
           "Metric."
       ],
-    defaultValue = "8",
+    defaultValue = "16",
   )
-  var kingdomMeasurementBatchConcurrency: Int = 8
+  var kingdomMeasurementBatchConcurrency: Int = 16
     private set(value) {
       require(value > 0) { "--kingdom-measurement-batch-concurrency must be greater than 0" }
       field = value

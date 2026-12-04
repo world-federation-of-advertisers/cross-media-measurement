@@ -37,8 +37,8 @@ package k8s
 	_dataProviderCacheExpirationDuration: string | *"60m"
 
 	_maxCreatedBasicReportAge:           string | *"15m"
-	_kingdomMeasurementBatchConcurrency: string | *"8"
-	_reportingMetricBatchSize:           string | *"25"
+	_kingdomMeasurementBatchConcurrency: string | *"16"
+	_reportingMetricBatchSize:           string | *"8"
 	_kingdomMeasurementCreateBatchSize:  string | *"1"
 	_kingdomMeasurementGetBatchSize:     string | *"50"
 
