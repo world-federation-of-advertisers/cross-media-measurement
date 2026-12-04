@@ -593,13 +593,17 @@ java_test(
 kt_jvm_library(
     name = "multi_edp_entity_key_report_cloud_test",
     srcs = [
+        "AbstractMultiEdpFrequencyCloudTest.kt",
         "MultiEdpEntityKeyReportCloudTest.kt",
         "MultiEdpFrequencyCloudTest.kt",
+        "MultiEdpHmssFrequencyCloudTest.kt",
+        "SeedMultiEdpEntityKeyReportCloudTest.kt",
     ],
     data = ["//src/main/terraform/gcloud/cmms:entity_key_report_test_configs"],
     deps = [
         "//src/main/kotlin/org/wfanet/measurement/integration/testing:entity_key_report_test",
         "//src/main/kotlin/org/wfanet/measurement/integration/testing:entity_key_report_test_scenario",
+        "//src/main/proto/wfa/measurement/api/v2alpha:protocol_config_kt_jvm_proto",
         "//src/main/proto/wfa/measurement/config/edpaggregator:event_data_provider_configs_kt_jvm_proto",
         "@wfa_common_jvm//imports/java/com/google/devtools/build/runfiles",
         "@wfa_common_jvm//imports/java/org/junit",
@@ -631,5 +635,31 @@ java_test(
         "no-remote-exec",
     ],
     test_class = "org.wfanet.measurement.integration.k8s.MultiEdpFrequencyCloudTest",
+    runtime_deps = [":multi_edp_entity_key_report_cloud_test"],
+)
+
+java_test(
+    name = "MultiEdpHmssFrequencyCloudTest",
+    timeout = "eternal",
+    data = [":edpa_reporting_integration_test_config.textproto"],
+    tags = [
+        "external",
+        "manual",
+        "no-remote-exec",
+    ],
+    test_class = "org.wfanet.measurement.integration.k8s.MultiEdpHmssFrequencyCloudTest",
+    runtime_deps = [":multi_edp_entity_key_report_cloud_test"],
+)
+
+java_test(
+    name = "SeedMultiEdpEntityKeyReportCloudTest",
+    timeout = "eternal",
+    data = [":edpa_reporting_integration_test_config.textproto"],
+    tags = [
+        "external",
+        "manual",
+        "no-remote-exec",
+    ],
+    test_class = "org.wfanet.measurement.integration.k8s.SeedMultiEdpEntityKeyReportCloudTest",
     runtime_deps = [":multi_edp_entity_key_report_cloud_test"],
 )

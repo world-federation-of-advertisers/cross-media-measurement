@@ -1,0 +1,121 @@
+/*
+ * Copyright 2026 The Cross-Media Measurement Authors
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+package org.wfanet.measurement.integration.testing
+
+import kotlin.time.Duration.Companion.minutes
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
+import org.wfanet.measurement.api.v2alpha.DataProvidersGrpcKt.DataProvidersCoroutineStub
+import org.wfanet.measurement.api.v2alpha.ProtocolConfig.Protocol.ProtocolCase
+import org.wfanet.measurement.api.v2alpha.copy
+import org.wfanet.measurement.api.v2alpha.getDataProviderRequest
+import org.wfanet.measurement.api.v2alpha.replaceDataProviderCapabilitiesRequest
+
+/** Protocol setup for an isolated cloud-report run on synthetic DataProviders. */
+class ReportProtocolTestContext(private val clients: Map<String, DataProvidersCoroutineStub>) {
+  /**
+   * Runs [test] with the requested cross-publisher protocol capabilities.
+   *
+   * HMSS temporarily disables TrusTEE, which Kingdom otherwise prefers. Run it without concurrent
+   * report creation on these DataProviders. The reporting workflow holds an environment-wide lock;
+   * direct Bazel runs must also reserve the environment. Existing Measurements keep their protocol.
+   */
+  suspend fun <T> run(protocol: ProtocolCase, test: suspend () -> T): T {
+    require(
+      protocol == ProtocolCase.TRUS_TEE || protocol == ProtocolCase.HONEST_MAJORITY_SHARE_SHUFFLE
+    )
+    val originals =
+      clients.mapValues { (name, client) ->
+        client.getDataProvider(getDataProviderRequest { this.name = name }).capabilities
+      }
+    for ((name, capabilities) in originals) {
+      check(
+        if (protocol == ProtocolCase.TRUS_TEE) capabilities.trusTeeSupported
+        else capabilities.honestMajorityShareShuffleSupported
+      ) {
+        "$name does not support $protocol"
+      }
+    }
+    if (protocol == ProtocolCase.TRUS_TEE) return test()
+
+    val requested =
+      originals.mapValues { (_, capabilities) ->
+        capabilities.copy {
+          trusTeeSupported = false
+          trusTeeV2Supported = false
+        }
+      }
+    val attempted = mutableListOf<String>()
+    var failure: Throwable? = null
+    try {
+      for ((name, capabilities) in requested) {
+        if (capabilities == originals.getValue(name)) continue
+        // Record before the RPC: a lost acknowledgement can still leave a committed update.
+        attempted += name
+        clients
+          .getValue(name)
+          .replaceDataProviderCapabilities(
+            replaceDataProviderCapabilitiesRequest {
+              this.name = name
+              this.capabilities = capabilities
+            }
+          )
+      }
+      return test()
+    } catch (e: Throwable) {
+      failure = e
+      throw e
+    } finally {
+      val cleanupFailures = mutableListOf<Throwable>()
+      try {
+        withContext(NonCancellable) {
+          withTimeout(1.minutes) {
+            for (name in attempted.asReversed()) {
+              try {
+                val client = clients.getValue(name)
+                val current =
+                  client.getDataProvider(getDataProviderRequest { this.name = name }).capabilities
+                val original = originals.getValue(name)
+                if (current == original) continue
+                // This RPC has no etag. Refuse to overwrite an unexpected concurrent owner update.
+                check(current == requested.getValue(name)) {
+                  "$name capabilities changed concurrently; cannot restore the test snapshot"
+                }
+                client.replaceDataProviderCapabilities(
+                  replaceDataProviderCapabilitiesRequest {
+                    this.name = name
+                    capabilities = original
+                  }
+                )
+              } catch (e: Exception) {
+                cleanupFailures += e
+              }
+            }
+          }
+        }
+      } catch (e: Exception) {
+        cleanupFailures += e
+      }
+      if (cleanupFailures.isNotEmpty()) {
+        val cleanupFailure = IllegalStateException("Unable to restore cloud-test capabilities")
+        cleanupFailures.forEach(cleanupFailure::addSuppressed)
+        if (failure == null) throw cleanupFailure else failure.addSuppressed(cleanupFailure)
+      }
+    }
+  }
+}
