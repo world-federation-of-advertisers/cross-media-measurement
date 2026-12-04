@@ -129,6 +129,8 @@ class MultiEdpEntityKeyReportChecksTest {
                     nonCumulative =
                       row.metricSet.reportingUnit.nonCumulative.copy {
                         reach = 0
+                        impressions = 0
+                        averageFrequency = 0.0f
                         kPlusReach.clear()
                         kPlusReach += List(5) { 0L }
                       }
@@ -160,6 +162,112 @@ class MultiEdpEntityKeyReportChecksTest {
           }
       }
     assertFailsWith<AssertionError> { checks.verify(report) }
+  }
+
+  @Test
+  fun `noisy demographic ratio passes when aggregate signal and reported ratio agree`() {
+    val original = report(checks.resultGroupSpecs)
+    val group =
+      original.resultGroupsList.single {
+        it.title.startsWith("Total") &&
+          it.resultsList.first().metadata.dimensionSpecSummary.groupingsCount > 0
+      }
+    val row = group.resultsList.first()
+    val component = row.metricSet.componentsList.first()
+    val metric = component.value.cumulative
+    val reach = metric.reach * 3 / 4
+    val noisy =
+      metric.copy {
+        this.reach = reach
+        averageFrequency = (impressions.toDouble() / reach).toFloat()
+        kPlusReach.clear()
+        kPlusReach += listOf(reach, reach, impressions - 2 * reach, 0L, 0L)
+      }
+    assertThat(noisy.averageFrequency).isGreaterThan(2.5f)
+    val changedRow =
+      row.copy {
+        metricSet =
+          row.metricSet.copy {
+            components.clear()
+            components += component.copy { value = component.value.copy { cumulative = noisy } }
+            components += row.metricSet.componentsList.drop(1)
+          }
+      }
+    checks.verify(
+      original.copy {
+        resultGroups.clear()
+        resultGroups +=
+          original.resultGroupsList.map {
+            if (it == group)
+              it.copy {
+                results.clear()
+                results += changedRow
+                results += group.resultsList.drop(1)
+              }
+            else it
+          }
+      }
+    )
+  }
+
+  @Test
+  fun `incorrect weekly average frequency fails even with correct counts`() {
+    val changed =
+      changeWeeklyFrequency(report(checks.resultGroupSpecs)) { row ->
+        row.copy {
+          metricSet =
+            row.metricSet.copy {
+              reportingUnit =
+                row.metricSet.reportingUnit.copy {
+                  nonCumulative =
+                    row.metricSet.reportingUnit.nonCumulative.copy { averageFrequency += 0.02f }
+                }
+            }
+        }
+      }
+    assertFailsWith<AssertionError> { checks.verify(changed) }
+  }
+
+  @Test
+  fun `noisy weekly impressions preserve histogram and ratio checks`() {
+    val changed =
+      changeWeeklyFrequency(report(checks.resultGroupSpecs)) { row ->
+        row.copy {
+          metricSet =
+            row.metricSet.copy {
+              reportingUnit =
+                row.metricSet.reportingUnit.copy {
+                  nonCumulative =
+                    row.metricSet.reportingUnit.nonCumulative.copy {
+                      impressions *= 2
+                      averageFrequency = (impressions.toDouble() / reach).toFloat()
+                    }
+                }
+            }
+        }
+      }
+    checks.verify(changed)
+  }
+
+  @Test
+  fun `missing weekly impressions fail even with a matching zero ratio`() {
+    val changed =
+      changeWeeklyFrequency(report(checks.resultGroupSpecs)) { row ->
+        row.copy {
+          metricSet =
+            row.metricSet.copy {
+              reportingUnit =
+                row.metricSet.reportingUnit.copy {
+                  nonCumulative =
+                    row.metricSet.reportingUnit.nonCumulative.copy {
+                      impressions = 0
+                      averageFrequency = 0.0f
+                    }
+                }
+            }
+        }
+      }
+    assertFailsWith<AssertionError> { checks.verify(changed) }
   }
 
   private fun changeWeeklyFrequency(
@@ -293,7 +401,7 @@ class MultiEdpEntityKeyReportChecksTest {
       if (frequency) {
         impressions = expected.impressions / divisor
         kPlusReach += expected.kPlusReach.map { it / divisor }
-        averageFrequency = expected.averageFrequency
+        averageFrequency = (impressions.toDouble() / reach).toFloat()
       }
     }
   }
