@@ -167,6 +167,12 @@ interface ImpressionScrubFiles {
     attempt: ImpressionScrubAttempt,
   ): ScrubObjectVersion? = stageParquet(original, scope, buckets, attempt)
 
+  /** Whether the exact scoped archive is missing from the readable GCS inventory. */
+  suspend fun isArchivedParquetUnavailable(
+    original: ScrubObjectVersion,
+    scope: ImpressionScrubScope.ReferenceBuckets,
+  ): Boolean = false
+
   /** Stages an exact registered generation already scanned and found to contain no matches. */
   suspend fun stageUnchangedRaw(
     original: ScrubObjectVersion,
