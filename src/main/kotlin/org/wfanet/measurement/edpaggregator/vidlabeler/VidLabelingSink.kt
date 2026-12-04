@@ -716,20 +716,17 @@ private class ReferenceIdFallback(mappings: List<LabelerInputFieldMapping>) {
       if (mapsId || mapsFingerprint) Slot(field, mapsId, mapsFingerprint) else null
     }
 
-  /** Returns null when the input already has the mapped identities and can use saved ranks. */
+  /** Fills identity slots only when the impression has no usable mapped identity. */
   fun replaceMissingIds(input: LabelerInput): LabelerInput? {
+    if (slots.any { slot -> (input.profileInfo.getField(slot.field) as UserInfo).hasIdentity() }) {
+      return null
+    }
     var replacement: LabelerInput.Builder? = null
     for (slot in slots) {
       val userInfo = input.profileInfo.getField(slot.field) as UserInfo
-      // A present fingerprint is a real identity even if its numeric value is zero.
-      val hasIdentity = userInfo.userId.isNotEmpty() || userInfo.hasUserIdFingerprint()
-      val missingId = slot.mapsId && !hasIdentity
-      // Serving can derive a fingerprint from a supplied string ID.
-      val missingFingerprint = slot.mapsFingerprint && !hasIdentity
-      if (!missingId && !missingFingerprint) continue
-
       val userInfoBuilder = userInfo.toBuilder()
-      if (missingId) {
+      // Serving derives a fingerprint from the synthetic string when both fields are mapped.
+      if (slot.mapsId) {
         userInfoBuilder.userId = ENCODER.encodeToString(ByteArray(16).also(RANDOM::nextBytes))
         userInfoBuilder.clearUserIdFingerprint()
       } else {
@@ -741,6 +738,9 @@ private class ReferenceIdFallback(mappings: List<LabelerInputFieldMapping>) {
     }
     return replacement?.build()
   }
+
+  // A present fingerprint is a real identity even if its numeric value is zero.
+  private fun UserInfo.hasIdentity() = userId.isNotEmpty() || hasUserIdFingerprint()
 
   private companion object {
     val RANDOM = SecureRandom()
