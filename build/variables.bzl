@@ -191,6 +191,7 @@ PANEL_EXCHANGE_CLIENT_TEST_GOOGLE_CLOUD_SETTINGS = struct(
 )
 
 TEST_EDPA_SETTINGS = struct(
+    public_api_target = "$(edpa_public_api_target)",
     requisition_fetcher_endpoint = "$(requisition_fetcher_endpoint)",
     storage_bucket = "$(storage_bucket)",
     model_line = "$(model_line)",
