@@ -17,7 +17,14 @@
 package org.wfanet.measurement.integration.testing
 
 import com.google.protobuf.Any
+import com.google.protobuf.Timestamp
+import io.grpc.Status
+import io.grpc.StatusException
+import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.test.runTest
+import org.junit.Rule
 import org.junit.Test
 import org.wfanet.measurement.api.v2alpha.Measurement
 import org.wfanet.measurement.api.v2alpha.MeasurementKt
@@ -31,8 +38,153 @@ import org.wfanet.measurement.api.v2alpha.measurement
 import org.wfanet.measurement.api.v2alpha.measurementSpec
 import org.wfanet.measurement.api.v2alpha.protocolConfig
 import org.wfanet.measurement.api.v2alpha.signedMessage
+import org.wfanet.measurement.common.grpc.testing.GrpcTestServerRule
+import org.wfanet.measurement.reporting.v2alpha.BasicReport
+import org.wfanet.measurement.reporting.v2alpha.ListReportsRequest
+import org.wfanet.measurement.reporting.v2alpha.ListReportsResponse
+import org.wfanet.measurement.reporting.v2alpha.MetricResult
+import org.wfanet.measurement.reporting.v2alpha.Report
+import org.wfanet.measurement.reporting.v2alpha.ReportsGrpcKt.ReportsCoroutineImplBase
+import org.wfanet.measurement.reporting.v2alpha.ReportsGrpcKt.ReportsCoroutineStub
 
 class ReportProtocolChecksTest {
+  private val parent = "measurementConsumers/mc"
+  private val basicReport =
+    BasicReport.newBuilder()
+      .setName(parent + "/basicReports/test")
+      .setCreateTime(Timestamp.newBuilder().setSeconds(100))
+      .build()
+  private val pages = mutableMapOf<String, ListReportsResponse>()
+  private val listRequests = mutableListOf<ListReportsRequest>()
+  private var listFailure: Status? = null
+
+  @get:Rule
+  val reportServer = GrpcTestServerRule {
+    addService(
+      object : ReportsCoroutineImplBase(Dispatchers.Unconfined) {
+        override suspend fun listReports(request: ListReportsRequest): ListReportsResponse {
+          listRequests += request
+          listFailure?.let { throw it.asException() }
+          return pages.getValue(request.pageToken)
+        }
+      }
+    )
+  }
+
+  private fun linkedReport(
+    owner: String = basicReport.name,
+    seconds: Long = 200,
+    names: List<String> = listOf("A", "B", "A"),
+    state: Report.State = Report.State.SUCCEEDED,
+  ): Report =
+    Report.newBuilder()
+      .setName(parent + "/reports/report")
+      .setBasicReport(owner)
+      .setCreateTime(Timestamp.newBuilder().setSeconds(seconds))
+      .setState(state)
+      .addMetricCalculationResults(
+        Report.MetricCalculationResult.newBuilder()
+          .addResultAttributes(
+            Report.MetricCalculationResult.ResultAttribute.newBuilder()
+              .setMetricResult(MetricResult.newBuilder().addAllCmmsMeasurements(names))
+          )
+      )
+      .build()
+
+  private fun page(report: Report? = null, next: String = ""): ListReportsResponse =
+    ListReportsResponse.newBuilder()
+      .setNextPageToken(next)
+      .apply { if (report != null) addReports(report) }
+      .build()
+
+  @Test
+  fun lookupStopsAtOwnerAndDeduplicatesMeasurements() = runTest {
+    pages[""] = page(linkedReport(), next = "historical")
+    assertEquals(
+      listOf("A", "B"),
+      ReportProtocolChecks.measurementNames(basicReport, ReportsCoroutineStub(reportServer.channel)),
+    )
+    assertEquals(1, listRequests.size)
+    assertEquals(parent, listRequests.single().parent)
+  }
+
+  @Test
+  fun lookupSkipsNewerUnrelatedReports() = runTest {
+    pages[""] = page(linkedReport(owner = parent + "/basicReports/other"), next = "owner")
+    pages["owner"] = page(linkedReport())
+    assertEquals(
+      listOf("A", "B"),
+      ReportProtocolChecks.measurementNames(basicReport, ReportsCoroutineStub(reportServer.channel)),
+    )
+    assertEquals(listOf("", "owner"), listRequests.map { it.pageToken })
+  }
+
+  @Test
+  fun lookupStopsBeforeOlderHistory() = runTest {
+    pages[""] = page(linkedReport(seconds = 99), next = "older")
+    assertFailsWith<IllegalStateException> {
+      ReportProtocolChecks.measurementNames(basicReport, ReportsCoroutineStub(reportServer.channel))
+    }
+    assertEquals(1, listRequests.size)
+  }
+
+  @Test
+  fun lookupFollowsAnEmptyPageWithAToken() = runTest {
+    pages[""] = page(next = "owner")
+    pages["owner"] = page(linkedReport())
+    assertEquals(
+      listOf("A", "B"),
+      ReportProtocolChecks.measurementNames(basicReport, ReportsCoroutineStub(reportServer.channel)),
+    )
+  }
+
+  @Test
+  fun lookupRejectsRepeatedPageTokens() = runTest {
+    pages[""] = page(next = "loop")
+    pages["loop"] = page(next = "loop")
+    assertFailsWith<IllegalStateException> {
+      ReportProtocolChecks.measurementNames(basicReport, ReportsCoroutineStub(reportServer.channel))
+    }
+    assertEquals(2, listRequests.size)
+  }
+
+  @Test
+  fun lookupRejectsMissingOwner() = runTest {
+    pages[""] = page()
+    assertFailsWith<IllegalStateException> {
+      ReportProtocolChecks.measurementNames(basicReport, ReportsCoroutineStub(reportServer.channel))
+    }
+  }
+
+  @Test
+  fun lookupRejectsOwnerWithoutMeasurements() = runTest {
+    pages[""] = page(linkedReport(names = emptyList()))
+    assertFailsWith<IllegalStateException> {
+      ReportProtocolChecks.measurementNames(basicReport, ReportsCoroutineStub(reportServer.channel))
+    }
+  }
+
+  @Test
+  fun lookupRejectsUnfinishedOwner() = runTest {
+    pages[""] = page(linkedReport(state = Report.State.RUNNING))
+    assertFailsWith<IllegalStateException> {
+      ReportProtocolChecks.measurementNames(basicReport, ReportsCoroutineStub(reportServer.channel))
+    }
+  }
+
+  @Test
+  fun lookupPropagatesRpcFailure() = runTest {
+    listFailure = Status.UNAVAILABLE
+    val failure =
+      assertFailsWith<StatusException> {
+        ReportProtocolChecks.measurementNames(
+          basicReport,
+          ReportsCoroutineStub(reportServer.channel),
+        )
+      }
+    assertEquals(Status.Code.UNAVAILABLE, failure.status.code)
+  }
+
   @Test
   fun `HMSS and TrusTEE both cover cross-publisher reach and frequency plus DIRECT`() {
     for (protocol in listOf(ProtocolCase.TRUS_TEE, ProtocolCase.HONEST_MAJORITY_SHARE_SHUFFLE)) {

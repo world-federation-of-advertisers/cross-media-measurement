@@ -29,7 +29,6 @@ import com.google.crypto.tink.streamingaead.StreamingAeadConfig
 import com.google.devtools.build.runfiles.Runfiles
 import com.google.protobuf.TypeRegistry
 import com.google.protobuf.util.JsonFormat
-import com.google.protobuf.util.Timestamps
 import com.google.type.interval
 import io.grpc.ManagedChannel
 import io.grpc.Status
@@ -123,7 +122,6 @@ import org.wfanet.measurement.reporting.v2alpha.ResultGroup
 import org.wfanet.measurement.reporting.v2alpha.ResultGroupMetricSpecKt
 import org.wfanet.measurement.reporting.v2alpha.dimensionSpec
 import org.wfanet.measurement.reporting.v2alpha.getReportingSetRequest
-import org.wfanet.measurement.reporting.v2alpha.listReportsRequest
 import org.wfanet.measurement.reporting.v2alpha.metricFrequencySpec
 import org.wfanet.measurement.reporting.v2alpha.reportingImpressionQualificationFilter
 import org.wfanet.measurement.reporting.v2alpha.reportingUnit
@@ -406,42 +404,7 @@ class EntityKeyReportTest(
   private suspend fun verifyProtocols(report: BasicReport, protocol: ProtocolCase) {
     val reports =
       ReportsCoroutineStub(channel(CONFIG.reportingPublicApiTarget, "mc_tls", "reporting_root"))
-    val names = mutableSetOf<String>()
-    val reportNames = mutableSetOf<String>()
-    var pageToken = ""
-    val tokens = mutableSetOf<String>()
-    var olderReport = false
-    do {
-      // ListReports is newest-first. Read one Report at a time because a large result can be MBs.
-      val page =
-        reports
-          .withDeadlineAfter(30, TimeUnit.SECONDS)
-          .listReports(
-            listReportsRequest {
-              parent = CONFIG.measurementConsumer
-              pageSize = 1
-              this.pageToken = pageToken
-            }
-          )
-      for (underlying in page.reportsList) {
-        if (Timestamps.compare(underlying.createTime, report.createTime) < 0) {
-          olderReport = true
-          break
-        }
-        if (underlying.basicReport != report.name) continue
-        check(reportNames.add(underlying.name)) { "Repeated underlying Report" }
-        for (result in underlying.metricCalculationResultsList) {
-          for (attribute in result.resultAttributesList) {
-            names += attribute.metricResult.cmmsMeasurementsList
-          }
-        }
-      }
-      pageToken = page.nextPageToken
-      check(pageToken.isEmpty() || tokens.add(pageToken)) { "Repeated Reports page token" }
-    } while (pageToken.isNotEmpty() && !olderReport)
-    check(reportNames.isNotEmpty() && names.isNotEmpty()) {
-      "No Measurements linked to ${report.name}"
-    }
+    val names = ReportProtocolChecks.measurementNames(report, reports)
     val measurements =
       MeasurementsCoroutineStub(
           channel(CONFIG.kingdomPublicApiTarget, "mc_tls", "mc_trusted_certs")
