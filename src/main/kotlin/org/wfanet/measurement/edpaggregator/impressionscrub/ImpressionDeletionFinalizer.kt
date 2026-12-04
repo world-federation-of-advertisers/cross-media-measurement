@@ -78,11 +78,13 @@ class ImpressionDeletionFinalizer(
       live.publish(request, attempt, plan, context.manifests, context.inventory, session)
       val remaining =
         when (scope.archiveAction) {
-          PURGE_ARCHIVED_FILES ->
+          PURGE_ARCHIVED_FILES -> {
+            val archiveBuckets = buckets()
             session.clearArchivedRawFilesFrom(archivesWithReceipts(plan, context, receipts)) {
               version ->
-              files.stageArchivedParquet(version, scope, buckets(), attempt)
+              files.stageArchivedParquet(version, scope, archiveBuckets, attempt)
             }
+          }
           DELETE_ARCHIVED_FILES ->
             session.purgeRetiredVersionsFrom(
               context.inventory.filter { it.archived.isNotEmpty() }.map { it.toArchiveFamily() }
