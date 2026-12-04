@@ -39,6 +39,7 @@ import org.mockito.kotlin.verify
 import org.mockito.kotlin.whenever
 import org.wfanet.measurement.edpaggregator.impressionscrub.GcsImpressionScrubFiles.ObjectPrefix
 import org.wfanet.measurement.edpaggregator.impressionscrub.ImpressionDeletionManifests.StagedReplacement
+import org.wfanet.measurement.edpaggregator.impressionscrub.ImpressionDeletionManifests.StagingState
 import org.wfanet.measurement.edpaggregator.impressionscrub.ImpressionScrubFileFamily.Generation
 
 class ImpressionDeletionManifestsTest {
@@ -122,6 +123,44 @@ class ImpressionDeletionManifestsTest {
       manifests.withStagingAttempt(plan, null, 3) {
         assertThat(settled).containsExactly(session.sessionUri)
       }
+    }
+
+  @Test
+  fun `a lost enrollment response does not prevent the next finalizer from starting`() =
+    runBlocking<Unit> {
+      val backing = MemoryImpressionDeletionManifestObjects()
+      var lastState = StagingState()
+      var loseResponse = true
+      val objects =
+        object : ImpressionDeletionManifests.Objects by backing {
+          override suspend fun updateStagingState(
+            key: String,
+            update: (StagingState) -> StagingState,
+          ): StagingState {
+            val persisted = backing.updateStagingState(key, update)
+            lastState = persisted
+            if (loseResponse && persisted.outstandingAttempts == setOf(1)) {
+              loseResponse = false
+              error("Storage saved the enrollment but its response was lost")
+            }
+            return persisted
+          }
+        }
+      val manifests =
+        ImpressionDeletionManifests(objects) { error("The first attempt could not start a session") }
+      val plan = manifests.seal(1, configuration(lanes = 1), emptyFlow())
+      val failure =
+        assertFailsWith<IllegalStateException> {
+          manifests.withStagingAttempt(plan, null, 1) { error("The first attempt started writing") }
+        }
+      assertThat(failure).hasMessageThat().contains("response was lost")
+      assertThat(lastState.recoverableAttempts).containsExactly(1)
+      assertThat(lastState.sessions).isEmpty()
+
+      manifests.withStagingAttempt(plan, null, 2) {
+        assertThat(lastState.outstandingAttempts).containsExactly(2)
+      }
+      assertThat(lastState.outstandingAttempts).isEmpty()
     }
 
   @Test
