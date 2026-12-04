@@ -183,6 +183,7 @@ class ImpressionScrubCommandTest {
 
     var saved: CreateImpressionDeletionRequest? = null
     val plannerRequests = mutableListOf<WorkItem>()
+    var failedFirstEnqueue = false
     val deletionService =
       object : ImpressionDeletionServiceCoroutineImplBase() {
         override suspend fun createImpressionDeletion(
@@ -194,7 +195,7 @@ class ImpressionScrubCommandTest {
           }
           saved = request
           val state =
-            if (previous == null) ImpressionDeletion.State.PREPARING
+            if (plannerRequests.size < 2) ImpressionDeletion.State.PREPARING
             else ImpressionDeletion.State.SUCCEEDED
           return request.impressionDeletion.toBuilder().setName(name).setState(state).build()
         }
@@ -204,6 +205,10 @@ class ImpressionScrubCommandTest {
         override suspend fun ensureWorkItem(request: EnsureWorkItemRequest): WorkItem {
           assertThat(saved).isNotNull()
           plannerRequests += request.workItem
+          if (!failedFirstEnqueue) {
+            failedFirstEnqueue = true
+            throw Status.UNAVAILABLE.asException()
+          }
           return request.workItem
             .toBuilder()
             .setName("workItems/${request.workItemId}")
@@ -233,12 +238,20 @@ class ImpressionScrubCommandTest {
         "--request-id=" + requestId,
         "--delete-archived-files",
       )
-    fun submit(column: String): Triple<Int, String, String> {
+    fun submit(column: String, replacementPrefix: String? = null): Triple<Int, String, String> {
       val output = StringWriter()
       val errors = StringWriter()
       val exit =
         main(
-          options + ("--reference-bucket-column=" + column),
+          options
+            .map {
+              if (replacementPrefix != null && it.startsWith("--staging-prefix=")) {
+                "--staging-prefix=$replacementPrefix"
+              } else {
+                it
+              }
+            }
+            .toTypedArray() + ("--reference-bucket-column=" + column),
           ImpressionScrubCommand({ storage }) { _, _, _ ->
             InProcessChannelBuilder.forName(serverName).build()
           },
@@ -248,7 +261,19 @@ class ImpressionScrubCommandTest {
       return Triple(exit, output.toString().trim(), errors.toString().trim())
     }
     try {
-      val (firstExit, firstOutput, firstErrors) = submit("bucket")
+      for (bad in listOf("gs://other/test-prefix", "gs://test-staging/test-prefix-other")) {
+        val (exit, _, errors) = submit("bucket", bad)
+        assertThat(exit).isNotEqualTo(0)
+        assertThat(errors).contains("configured input-prefix")
+      }
+      verifyNoInteractions(storage)
+      assertThat(saved).isNull()
+      val (failedExit, _, failedErrors) = submit("bucket")
+      assertThat(failedExit).isNotEqualTo(0)
+      assertThat(failedErrors).contains(name)
+      assertThat(failedErrors).contains("same --request-id=$requestId")
+      assertThat(failedErrors).contains("UNAVAILABLE")
+      val (firstExit, firstOutput, firstErrors) = submit("bucket", "gs://test-staging/test-prefix/")
       assertWithMessage(firstErrors).that(firstExit).isEqualTo(0)
       assertThat(firstOutput).isEqualTo("$name PREPARING")
       val (retryExit, retryOutput, retryErrors) = submit("bucket")
@@ -259,8 +284,10 @@ class ImpressionScrubCommandTest {
       assertThat(output).isEmpty()
       assertThat(errors).contains("ALREADY_EXISTS")
       assertThat(plannerRequests)
-        .containsExactly(ImpressionDeletionTasks.toWorkItem(ImpressionDeletionTasks.plan(name)))
-      verify(storage, times(2)).readAllBytes(stagedId, Storage.BlobSourceOption.generationMatch())
+        .containsExactlyElementsIn(
+          List(2) { ImpressionDeletionTasks.toWorkItem(ImpressionDeletionTasks.plan(name)) }
+        )
+      verify(storage, times(3)).readAllBytes(stagedId, Storage.BlobSourceOption.generationMatch())
     } finally {
       server.shutdownNow()
     }
@@ -402,7 +429,7 @@ class ImpressionScrubCommandTest {
       .newFile()
       .apply {
         writeText(
-          "providers=edp\nedp.event-id-columns=event_id\nvid-labeling-config=${labeler.absolutePath}\n"
+          "providers=edp\ninput-prefix=gs://test-staging/test-prefix\nedp.event-id-columns=event_id\nvid-labeling-config=${labeler.absolutePath}\n"
         )
       }
       .absolutePath
