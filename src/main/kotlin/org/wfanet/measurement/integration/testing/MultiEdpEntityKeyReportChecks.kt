@@ -17,7 +17,6 @@
 package org.wfanet.measurement.integration.testing
 
 import com.google.common.truth.Truth.assertThat
-import com.google.protobuf.Timestamp
 import com.google.type.DayOfWeek
 import java.time.LocalDate
 import java.time.ZoneOffset
@@ -133,13 +132,13 @@ internal class MultiEdpEntityKeyReportChecks(
           results.filter { it.metadata.filter.impressionQualificationFilter == filter(mrc) }
         val ends =
           if (group.weekly) scenario.weeklyPeriods.map { it.second } else listOf(scenario.reportEnd)
-        assertThat(qualified.map { date(it.metadata.metricEndTime) }.toSet())
-          .containsExactlyElementsIn(ends)
+        assertThat(qualified.map { it.metadata.metricEndTime }.toSet())
+          .containsExactlyElementsIn(ends.map { timestamp(it) })
         for (end in ends) {
           val start =
             if (group.weekly) scenario.weeklyPeriods.single { it.second == end }.first
             else scenario.reportStart
-          val rows = qualified.filter { date(it.metadata.metricEndTime) == end }
+          val rows = qualified.filter { it.metadata.metricEndTime == timestamp(end) }
           assertThat(rows.map { cell(it) })
             .containsExactlyElementsIn(if (group.demographics) demographicCells else setOf(""))
           for (row in rows) {
@@ -178,6 +177,13 @@ internal class MultiEdpEntityKeyReportChecks(
                     .single { component -> component.key == provider.name }
                     .value
                 }
+              // A zero reach can be legitimate after privacy noise; an absent metric cannot.
+              for (component in components) {
+                assertThat(
+                    if (group.weekly) component.hasNonCumulative() else component.hasCumulative()
+                  )
+                  .isTrue()
+              }
               verifyBasic(
                 components.map { if (group.weekly) it.nonCumulative else it.cumulative },
                 scenario.expectedMetrics(days, mrc, providerCount = 1),
@@ -215,10 +221,36 @@ internal class MultiEdpEntityKeyReportChecks(
             )
           }
         } else if (group.weekly) {
+          // This fixture distributes the audience equally across the six demographic cells.
+          // The final cumulative window has enough AMI and MRC signal to check every label.
+          val fullPeriodRows =
+            qualified.filter { it.metadata.metricEndTime == timestamp(scenario.reportEnd) }
+          val expectedCellReach =
+            scenario.expectedMetrics(scenario.dates.size, mrc).reach / demographicCells.size
+          for (row in fullPeriodRows) close(
+            row.metricSet.reportingUnit.cumulative.reach,
+            expectedCellReach,
+            true,
+            true,
+          )
           // Every synthetic day uses new people, so summing weekly publisher uniques gives
           // its full-period unique reach. Retain the weekly noise floor for these
           // independent measurements; the total still rejects absent unique results.
           for (provider in scenario.dataProviders) {
+            // Per-week noise allowances exceed a small publisher's signal. The full-period
+            // sum detects missing ordinary reach without requiring every noisy cell to be positive.
+            close(
+              qualified.sumOf {
+                it.metricSet.componentsList
+                  .single { component -> component.key == provider.name }
+                  .value
+                  .nonCumulative
+                  .reach
+              },
+              scenario.expectedMetrics(scenario.dates.size, mrc, providerCount = 1).reach,
+              false,
+              true,
+            )
             close(
               qualified.sumOf {
                 it.metricSet.componentsList
@@ -327,11 +359,6 @@ internal class MultiEdpEntityKeyReportChecks(
   }
 
   private fun filter(mrc: Boolean) = "impressionQualificationFilters/" + if (mrc) "mrc" else "ami"
-
-  private fun date(value: Timestamp): LocalDate =
-    java.time.Instant.ofEpochSecond(value.seconds, value.nanos.toLong())
-      .atZone(ZoneOffset.UTC)
-      .toLocalDate()
 
   private fun timestamp(value: LocalDate) =
     value.atStartOfDay(ZoneOffset.UTC).toInstant().toProtoTime()
