@@ -34,6 +34,7 @@ import org.junit.Test
 import org.mockito.kotlin.any
 import org.mockito.kotlin.mock
 import org.mockito.kotlin.whenever
+import org.wfanet.measurement.edpaggregator.impressionscrub.GcsImpressionScrubFiles.ObjectPrefix
 import org.wfanet.measurement.edpaggregator.impressionscrub.ImpressionDeletionCoordinator.InvalidInput
 import org.wfanet.measurement.edpaggregator.impressionscrub.ImpressionScrubFileFamily.Generation
 import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionDeletion
@@ -131,7 +132,7 @@ class ImpressionDeletionBatchStagerTest {
   @Test
   fun `rank cleanup without provider rank storage is rejected before staging`() =
     runBlocking<Unit> {
-      val fixture = Fixture(DELETE_ARCHIVED_FILES)
+      val fixture = Fixture(DELETE_ARCHIVED_FILES, useInventoryWithoutRankStorage = true)
       val request = fixture.deletion.toBuilder().setPurgeRankMaps(true).build()
       val error = assertFailsWith<InvalidInput> { fixture.stager.plan(request, 1) }
 
@@ -177,7 +178,11 @@ class ImpressionDeletionBatchStagerTest {
       assertThat(fixture.checked).isEmpty()
     }
 
-  private class Fixture(action: ArchivedFilesAction, hasLive: Boolean = true) {
+  private class Fixture(
+    action: ArchivedFilesAction,
+    hasLive: Boolean = true,
+    useInventoryWithoutRankStorage: Boolean = false,
+  ) {
     val deletion =
       ImpressionDeletion.newBuilder()
         .setCreateTime(Timestamp.newBuilder().setSeconds(100).build())
@@ -261,10 +266,23 @@ class ImpressionDeletionBatchStagerTest {
           },
         config = ImpressionDeletionBatchConfiguration(),
         maxFilesInParallel = 2,
-        contextFor = { _, _ ->
-          ImpressionDeletionBatchStager.Context(
-            manifests = manifests,
-            inventory =
+        contextFor = { _, request ->
+          val inventory =
+            if (useInventoryWithoutRankStorage) {
+              GcsImpressionScrubInventory(
+                  request.scope,
+                  source = ObjectPrefix("raw", "impressions"),
+                  staging = ObjectPrefix("private", "staging"),
+                  storage = mock(),
+                  uploads = mock(),
+                  files = mock(),
+                  ranks = mock(),
+                  rankSource = null,
+                  eventIdColumns = setOf("event_id"),
+                  verifiedNoSoftDeletedCopies = emptySet(),
+                )
+                .streamRawFileFamilies()
+            } else {
               flowOf(
                 ImpressionScrubFileFamily(
                   "gs://data/raw/d1.parquet",
@@ -272,7 +290,11 @@ class ImpressionDeletionBatchStagerTest {
                   if (hasLive) Generation(3, 10) else null,
                   listOf(Generation(2, 9), Generation(1, 8, isSoftDeleted = true)),
                 )
-              ),
+              )
+            }
+          ImpressionDeletionBatchStager.Context(
+            manifests = manifests,
+            inventory = inventory,
             eligibleColumns = setOf("bucket"),
             protectedEventIdColumns = setOf("event_id"),
             canPreserveArchives = true,
