@@ -55,7 +55,11 @@ class ImpressionDeletionServiceTest {
 
   @get:Rule val grpcCleanup = GrpcCleanupRule()
 
-  private val client: ImpressionDeletionServiceCoroutineStub by lazy {
+  private val client: ImpressionDeletionServiceCoroutineStub by lazy { newClient() }
+
+  private fun newClient(
+    allowedDataProvider: String? = null
+  ): ImpressionDeletionServiceCoroutineStub {
     val internalName = InProcessServerBuilder.generateName()
     grpcCleanup.register(
       InProcessServerBuilder.forName(internalName)
@@ -71,11 +75,16 @@ class ImpressionDeletionServiceTest {
     grpcCleanup.register(
       InProcessServerBuilder.forName(publicName)
         .directExecutor()
-        .addService(ImpressionDeletionService(InternalDeletionStub(internalChannel)))
+        .addService(
+          ImpressionDeletionService(
+            InternalDeletionStub(internalChannel),
+            allowedDataProvider = allowedDataProvider,
+          )
+        )
         .build()
         .start()
     )
-    ImpressionDeletionServiceCoroutineStub(
+    return ImpressionDeletionServiceCoroutineStub(
       grpcCleanup.register(InProcessChannelBuilder.forName(publicName).directExecutor().build())
     )
   }
@@ -94,6 +103,28 @@ class ImpressionDeletionServiceTest {
       }
     assertThat(conflict.status.code).isEqualTo(Status.Code.ALREADY_EXISTS)
     assertThat(get(created)).isEqualTo(created)
+  }
+
+  @Test
+  fun `fixture deployment denies unrelated providers before reserving a deletion`() = runBlocking {
+    val fixture = newClient(allowedDataProvider = PROVIDER)
+    val other = "dataProviders/other"
+    val rejected =
+      assertFailsWith<StatusException> {
+        fixture.createImpressionDeletion(submit("denied", parent = other))
+      }
+    assertThat(rejected.status.code).isEqualTo(Status.Code.PERMISSION_DENIED)
+
+    // The denied call did not consume the provider's one active request slot.
+    val unrelated = client.createImpressionDeletion(submit("real", parent = other))
+    val deniedRead =
+      assertFailsWith<StatusException> {
+        fixture.getImpressionDeletion(
+          GetImpressionDeletionRequest.newBuilder().setName(unrelated.name).build()
+        )
+      }
+    assertThat(deniedRead.status.code).isEqualTo(Status.Code.PERMISSION_DENIED)
+    assertThat(fixture.createImpressionDeletion(submit("fixture")).state).isEqualTo(State.PREPARING)
   }
 
   @Test
@@ -149,23 +180,27 @@ class ImpressionDeletionServiceTest {
 
   @Test
   fun `publication is scoped to the active deletion and only apply can write`() = runBlocking {
-    val journal = ImpressionScrubPublicationJournal(
-      spannerDatabase.databaseClient, requireAcceptedDeletion = true
-    )
+    val journal =
+      ImpressionScrubPublicationJournal(
+        spannerDatabase.databaseClient,
+        requireAcceptedDeletion = true,
+      )
     val provider = PROVIDER.substringAfter('/')
     val operation = deletionPublicationOperationId(provider, "first")
-    val publication = Publication(
-      ObjectVersion("gs://raw/file.parquet", 1L),
-      ObjectVersion("gs://stage/file.parquet", 2L),
-      Raw,
-    )
+    val publication =
+      Publication(
+        ObjectVersion("gs://raw/file.parquet", 1L),
+        ObjectVersion("gs://stage/file.parquet", 2L),
+        Raw,
+      )
 
     suspend fun pending(op: String = operation): Failure =
       assertFailsWith<PublicationFailure> { journal.pending(provider, op, "etag") }.reason
     suspend fun prepare(): Failure =
       assertFailsWith<PublicationFailure> {
-        journal.prepare(provider, operation, "etag", publication)
-      }.reason
+          journal.prepare(provider, operation, "etag", publication)
+        }
+        .reason
 
     assertThat(pending()).isEqualTo(Failure.DELETION_NOT_ACTIVE)
     val created = client.createImpressionDeletion(submit("first"))
