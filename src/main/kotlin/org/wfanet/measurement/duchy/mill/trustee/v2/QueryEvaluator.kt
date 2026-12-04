@@ -27,8 +27,8 @@ import org.wfanet.measurement.internal.duchy.VidFilter
  *
  * Each [Query] reads as `SELECT reach, frequency, impressions FROM summands WHERE vid_filter GROUP
  * BY grouping_paths`. The vectors are walked in position order in aligned chunks passed to [add],
- * and [cells] returns one [Cell] per query per grouping combination that the subpopulations
- * produce, including combinations no VID reached.
+ * and [cells] then returns one [Cell] per query per grouping combination that the subpopulations
+ * produce, including combinations no VID reached. An evaluator returns its cells once.
  *
  * An evaluator built by [corrective] evaluates only the cells it is given, reading the vectors of
  * each cell's failed `DataProvider`s as zero.
@@ -56,6 +56,8 @@ private constructor(
 
   private val vectorCount: Int = dataProviders.size
   private val compiledQueries: List<CompiledQuery>
+  /** Whether [cells] has returned the cells, ending the evaluation. */
+  private var finished = false
 
   init {
     require(queries.map { it.id }.toSet().size == queries.size) { "Query ids must be distinct" }
@@ -73,8 +75,10 @@ private constructor(
    *
    * @throws IllegalArgumentException if [chunk] does not hold one aligned array per base vector, or
    *   holds a negative count
+   * @throws IllegalStateException if [cells] has already been called
    */
   fun add(chunk: VectorChunk) {
+    check(!finished) { "The cells have already been returned" }
     require(chunk.counts.size == vectorCount) {
       "Chunk has ${chunk.counts.size} vectors, expected $vectorCount"
     }
@@ -96,8 +100,17 @@ private constructor(
     }
   }
 
-  /** Returns the evaluated cells so far, in query order, then grouping-combination order. */
-  fun cells(): List<Cell> = compiledQueries.flatMap { it.cells() }
+  /**
+   * Returns the evaluated cells, in query order, then grouping-combination order, and ends the
+   * evaluation. Each cell takes over its running totals rather than copying them.
+   *
+   * @throws IllegalStateException if [cells] has already been called
+   */
+  fun cells(): List<Cell> {
+    check(!finished) { "The cells have already been returned" }
+    finished = true
+    return compiledQueries.flatMap { it.cells() }
+  }
 
   /** A [Query] with its per-subpopulation filter and grouping resolved. */
   private inner class CompiledQuery(
@@ -247,7 +260,7 @@ private constructor(
             queryId = query.id,
             groupingPaths = query.groupingPathsList,
             attributeValues = groups[group],
-            histogram = accumulator.histogram.copyOf(),
+            histogram = accumulator.histogram,
             maxFrequency = maxFrequency,
             impressions = accumulator.impressions,
             populationSize = populationSizes[group],
@@ -256,10 +269,10 @@ private constructor(
                 .filter { accumulator.sliceReach[it] > 0L }
                 .associate { summandDataProviders[it] to accumulator.sliceReach[it] },
             summandDataProviders = summandDataProviders.toSet(),
-            fingerprint = digestOf(accumulator.fingerprint),
+            fingerprint = accumulator.fingerprint.digest(),
             sliceFingerprints =
               summandDataProviders.indices.associate {
-                summandDataProviders[it] to digestOf(accumulator.sliceFingerprints[it])
+                summandDataProviders[it] to accumulator.sliceFingerprints[it].digest()
               },
           )
         }
@@ -396,10 +409,6 @@ private constructor(
     const val MAX_VECTOR_COUNT: Int = Byte.MAX_VALUE.toInt()
 
     private const val FINGERPRINT_ALGORITHM = "SHA-256"
-
-    /** Returns the digest of [running] so far, leaving it unchanged. */
-    private fun digestOf(running: MessageDigest): ByteArray =
-      (running.clone() as MessageDigest).digest()
 
     /**
      * Creates an evaluator for the corrective pass, which evaluates only the cells in

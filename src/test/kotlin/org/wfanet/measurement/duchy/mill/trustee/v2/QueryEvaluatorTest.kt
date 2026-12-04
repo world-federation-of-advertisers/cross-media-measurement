@@ -354,8 +354,9 @@ class QueryEvaluatorTest {
       )
     }
 
-    assertThat(evaluator.cells().map { CellView(it) }).isEqualTo(evaluate(query))
-    assertThat(evaluator.cells().single().fingerprint)
+    val cells: List<QueryEvaluator.Cell> = evaluator.cells()
+    assertThat(cells.map { CellView(it) }).isEqualTo(evaluate(query))
+    assertThat(cells.single().fingerprint)
       .isEqualTo(evaluateCells(VECTORS, query).single().fingerprint)
   }
 
@@ -413,6 +414,32 @@ class QueryEvaluatorTest {
     assertFailsWith<IllegalArgumentException> {
       evaluator.add(QueryEvaluator.VectorChunk(0, VECTORS.take(2)))
     }
+  }
+
+  @Test
+  fun `cells throws when the cells were already returned`() {
+    val evaluator =
+      QueryEvaluator(
+        listOf(testQuery(summands = listOf(0), maxFrequency = 1)),
+        DATA_PROVIDERS,
+        ParitySubpopulationIndex,
+      )
+    evaluator.cells()
+
+    assertFailsWith<IllegalStateException> { evaluator.cells() }
+  }
+
+  @Test
+  fun `add throws when the cells were already returned`() {
+    val evaluator =
+      QueryEvaluator(
+        listOf(testQuery(summands = listOf(0), maxFrequency = 1)),
+        DATA_PROVIDERS,
+        ParitySubpopulationIndex,
+      )
+    evaluator.cells()
+
+    assertFailsWith<IllegalStateException> { evaluator.add(QueryEvaluator.VectorChunk(0, VECTORS)) }
   }
 
   @Test
