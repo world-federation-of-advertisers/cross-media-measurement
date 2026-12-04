@@ -43,6 +43,13 @@ bazel_dep(
     repo_name = "wfa_common_jvm",
 )
 
+# Shared database cleanup must complete when a borrowing RPC is cancelled.
+single_version_override(
+    module_name = "common-jvm",
+    patch_strip = 1,
+    patches = ["//build/common-jvm/patches:cancellation_safe_cleanup.patch"],
+)
+
 bazel_dep(
     name = "common-cpp",
     version = "0.14.0",
