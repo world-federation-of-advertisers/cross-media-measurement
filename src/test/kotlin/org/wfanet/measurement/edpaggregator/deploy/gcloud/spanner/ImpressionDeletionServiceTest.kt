@@ -82,9 +82,7 @@ class ImpressionDeletionServiceTest {
         .addService(SpannerImpressionDeletionService(spannerDatabase.databaseClient))
         .addService(SpannerRawImpressionUploadService(spannerDatabase.databaseClient))
         .addService(SpannerRawImpressionUploadFileService(spannerDatabase.databaseClient))
-        .addService(
-          SpannerRawImpressionUploadModelLineService(spannerDatabase.databaseClient),
-        )
+        .addService(SpannerRawImpressionUploadModelLineService(spannerDatabase.databaseClient))
         .build()
         .start()
     )
@@ -97,16 +95,25 @@ class ImpressionDeletionServiceTest {
     RawImpressionUploadModelLineServiceCoroutineStub(internalChannel)
   }
 
-  private val client: ImpressionDeletionServiceCoroutineStub by lazy {
+  private val client: ImpressionDeletionServiceCoroutineStub by lazy { newClient() }
+
+  private fun newClient(
+    allowedDataProvider: String? = null
+  ): ImpressionDeletionServiceCoroutineStub {
     val publicName = InProcessServerBuilder.generateName()
     grpcCleanup.register(
       InProcessServerBuilder.forName(publicName)
         .directExecutor()
-        .addService(ImpressionDeletionService(InternalDeletionStub(internalChannel)))
+        .addService(
+          ImpressionDeletionService(
+            InternalDeletionStub(internalChannel),
+            allowedDataProvider = allowedDataProvider,
+          )
+        )
         .build()
         .start()
     )
-    ImpressionDeletionServiceCoroutineStub(
+    return ImpressionDeletionServiceCoroutineStub(
       grpcCleanup.register(InProcessChannelBuilder.forName(publicName).directExecutor().build())
     )
   }
@@ -125,6 +132,28 @@ class ImpressionDeletionServiceTest {
       }
     assertThat(conflict.status.code).isEqualTo(Status.Code.ALREADY_EXISTS)
     assertThat(get(created)).isEqualTo(created)
+  }
+
+  @Test
+  fun `fixture deployment denies unrelated providers before reserving a deletion`() = runBlocking {
+    val fixture = newClient(allowedDataProvider = PROVIDER)
+    val other = "dataProviders/other"
+    val rejected =
+      assertFailsWith<StatusException> {
+        fixture.createImpressionDeletion(submit("denied", parent = other))
+      }
+    assertThat(rejected.status.code).isEqualTo(Status.Code.PERMISSION_DENIED)
+
+    // The denied call did not consume the provider's one active request slot.
+    val unrelated = client.createImpressionDeletion(submit("real", parent = other))
+    val deniedRead =
+      assertFailsWith<StatusException> {
+        fixture.getImpressionDeletion(
+          GetImpressionDeletionRequest.newBuilder().setName(unrelated.name).build()
+        )
+      }
+    assertThat(deniedRead.status.code).isEqualTo(Status.Code.PERMISSION_DENIED)
+    assertThat(fixture.createImpressionDeletion(submit("fixture")).state).isEqualTo(State.PREPARING)
   }
 
   @Test
@@ -180,23 +209,27 @@ class ImpressionDeletionServiceTest {
 
   @Test
   fun `publication is scoped to the active deletion and only apply can write`() = runBlocking {
-    val journal = ImpressionScrubPublicationJournal(
-      spannerDatabase.databaseClient, requireAcceptedDeletion = true
-    )
+    val journal =
+      ImpressionScrubPublicationJournal(
+        spannerDatabase.databaseClient,
+        requireAcceptedDeletion = true,
+      )
     val provider = PROVIDER.substringAfter('/')
     val operation = deletionPublicationOperationId(provider, "first")
-    val publication = Publication(
-      ObjectVersion("gs://raw/file.parquet", 1L),
-      ObjectVersion("gs://stage/file.parquet", 2L),
-      Raw,
-    )
+    val publication =
+      Publication(
+        ObjectVersion("gs://raw/file.parquet", 1L),
+        ObjectVersion("gs://stage/file.parquet", 2L),
+        Raw,
+      )
 
     suspend fun pending(op: String = operation): Failure =
       assertFailsWith<PublicationFailure> { journal.pending(provider, op, "etag") }.reason
     suspend fun prepare(): Failure =
       assertFailsWith<PublicationFailure> {
-        journal.prepare(provider, operation, "etag", publication)
-      }.reason
+          journal.prepare(provider, operation, "etag", publication)
+        }
+        .reason
 
     assertThat(pending()).isEqualTo(Failure.DELETION_NOT_ACTIVE)
     val created = client.createImpressionDeletion(submit("first"))
@@ -224,9 +257,7 @@ class ImpressionDeletionServiceTest {
     val heldUploads =
       uploads
         .listRawImpressionUploads(
-          listRawImpressionUploadsRequest {
-            dataProviderResourceId = PROVIDER_ID
-          },
+          listRawImpressionUploadsRequest { dataProviderResourceId = PROVIDER_ID }
         )
         .rawImpressionUploadsList
         .filter { it.heldForImpressionDeletion }
@@ -242,7 +273,7 @@ class ImpressionDeletionServiceTest {
     }
     assertThat(start(clean).state)
       .isEqualTo(
-        RawImpressionUploadModelLineState.RAW_IMPRESSION_UPLOAD_MODEL_LINE_STATE_POOL_ASSIGNING,
+        RawImpressionUploadModelLineState.RAW_IMPRESSION_UPLOAD_MODEL_LINE_STATE_POOL_ASSIGNING
       )
 
     val applying = advance(deletion, State.APPLYING)
@@ -251,7 +282,7 @@ class ImpressionDeletionServiceTest {
     assertThat(held(old)).isFalse()
     assertThat(start(old).state)
       .isEqualTo(
-        RawImpressionUploadModelLineState.RAW_IMPRESSION_UPLOAD_MODEL_LINE_STATE_POOL_ASSIGNING,
+        RawImpressionUploadModelLineState.RAW_IMPRESSION_UPLOAD_MODEL_LINE_STATE_POOL_ASSIGNING
       )
   }
 
@@ -275,19 +306,17 @@ class ImpressionDeletionServiceTest {
                   claimed.rawImpressionUploadModelLineResourceId
                 etag = claimed.etag
                 requestId = UUID.randomUUID().toString()
-              },
+              }
             )
-            .state,
+            .state
         )
-        .isEqualTo(
-          RawImpressionUploadModelLineState.RAW_IMPRESSION_UPLOAD_MODEL_LINE_STATE_RANKING,
-        )
+        .isEqualTo(RawImpressionUploadModelLineState.RAW_IMPRESSION_UPLOAD_MODEL_LINE_STATE_RANKING)
 
       advance(deletion, State.REJECTED)
       assertThat(held(pending)).isFalse()
       assertThat(start(pending).state)
         .isEqualTo(
-          RawImpressionUploadModelLineState.RAW_IMPRESSION_UPLOAD_MODEL_LINE_STATE_POOL_ASSIGNING,
+          RawImpressionUploadModelLineState.RAW_IMPRESSION_UPLOAD_MODEL_LINE_STATE_POOL_ASSIGNING
         )
     }
 
@@ -304,7 +333,7 @@ class ImpressionDeletionServiceTest {
             doneBlobUri = "gs://raw/$id/done"
             doneBlobGeneration = 123
           }
-        },
+        }
       )
     for ((index, time) in sourceTimes.withIndex()) {
       files.createRawImpressionUploadFile(
@@ -323,7 +352,7 @@ class ImpressionDeletionServiceTest {
             }
             if (time != null) sourceBlobCreateTime = time
           }
-        },
+        }
       )
     }
     val modelLine =
@@ -335,7 +364,7 @@ class ImpressionDeletionServiceTest {
           rawImpressionUploadModelLine = rawImpressionUploadModelLine {
             cmmsModelLine = "modelProviders/mp/modelSuites/ms/modelLines/$id"
           }
-        },
+        }
       )
     uploads.markRawImpressionUploadRegistrationComplete(
       markRawImpressionUploadRegistrationCompleteRequest {
@@ -343,7 +372,7 @@ class ImpressionDeletionServiceTest {
         rawImpressionUploadResourceId = upload.rawImpressionUploadResourceId
         etag = upload.etag
         requestId = UUID.randomUUID().toString()
-      },
+      }
     )
     return modelLine
   }
@@ -354,7 +383,7 @@ class ImpressionDeletionServiceTest {
         getRawImpressionUploadRequest {
           dataProviderResourceId = PROVIDER_ID
           rawImpressionUploadResourceId = line.rawImpressionUploadResourceId
-        },
+        }
       )
       .heldForImpressionDeletion
 
@@ -366,7 +395,7 @@ class ImpressionDeletionServiceTest {
         rawImpressionUploadModelLineResourceId = line.rawImpressionUploadModelLineResourceId
         etag = line.etag
         requestId = UUID.randomUUID().toString()
-      },
+      }
     )
 
   private suspend fun get(deletion: ImpressionDeletion): ImpressionDeletion =
