@@ -229,3 +229,22 @@ java_test(
     test_class = "org.wfanet.measurement.duchy.mill.trustee.v2.HashRankOrderCacheTest",
     runtime_deps = [":hash_rank_order_cache_test"],
 )
+
+kt_jvm_library(
+    name = "byte_string_flow_input_stream_test",
+    srcs = ["ByteStringFlowInputStreamTest.kt"],
+    deps = [
+        "//src/main/kotlin/org/wfanet/measurement/duchy/mill/trustee/v2:byte_string_flow_input_stream",
+        "@wfa_common_jvm//imports/java/com/google/common/truth",
+        "@wfa_common_jvm//imports/java/com/google/protobuf",
+        "@wfa_common_jvm//imports/java/org/junit",
+        "@wfa_common_jvm//imports/kotlin/kotlin/test",
+        "@wfa_common_jvm//imports/kotlin/kotlinx/coroutines:core",
+    ],
+)
+
+java_test(
+    name = "ByteStringFlowInputStreamTest",
+    test_class = "org.wfanet.measurement.duchy.mill.trustee.v2.ByteStringFlowInputStreamTest",
+    runtime_deps = [":byte_string_flow_input_stream_test"],
+)
