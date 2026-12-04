@@ -14,13 +14,19 @@
 
 package org.wfanet.measurement.kingdom.deploy.gcloud.server
 
+import com.google.cloud.spanner.DatabaseId
 import java.time.Clock
 import java.time.Duration
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.logging.Logger
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.runBlocking
 import org.wfanet.measurement.common.commandLineMain
 import org.wfanet.measurement.common.identity.RandomIdGenerator
 import org.wfanet.measurement.gcloud.spanner.SpannerFlags
-import org.wfanet.measurement.gcloud.spanner.usingSpanner
+import org.wfanet.measurement.gcloud.spanner.buildSpanner
+import org.wfanet.measurement.gcloud.spanner.getAsyncDatabaseClient
 import org.wfanet.measurement.kingdom.deploy.common.server.KingdomDataServer
 import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.SpannerDataServices
 import picocli.CommandLine
@@ -44,22 +50,69 @@ class SpannerKingdomDataServer : KingdomDataServer() {
   protected lateinit var maxEventGroupReadStaleness: Duration
     private set
 
-  override fun run() = runBlocking {
-    spannerFlags.usingSpanner { spanner ->
-      val clock = Clock.systemUTC()
-      val idGenerator = RandomIdGenerator(clock)
-      val client = spanner.databaseClient
-
-      run(
-        SpannerDataServices(
-          clock,
-          idGenerator,
-          client,
-          knownEventGroupMetadataTypes,
-          maxEventGroupReadStaleness,
-        )
+  override fun run() {
+    val spannerClosed = CountDownLatch(1)
+    // CommonServer already has a JVM hook to drain gRPC. Keep the JVM alive so this thread
+    // can close Spanner after the server has stopped, without a separate hook closing it early.
+    val shutdownHook =
+      Thread(
+        {
+          spannerClosed.await(
+            shutdownGracePeriod.plus(SPANNER_CLOSE_GRACE_PERIOD).toMillis(),
+            TimeUnit.MILLISECONDS,
+          )
+        },
+        "wait-for-kingdom-spanner",
       )
+    val runtime = Runtime.getRuntime()
+    runtime.addShutdownHook(shutdownHook)
+    try {
+      runBlocking { runWithSpanner() }
+    } finally {
+      spannerClosed.countDown()
+      try {
+        runtime.removeShutdownHook(shutdownHook)
+      } catch (_: IllegalStateException) {
+        // JVM shutdown is already in progress.
+      }
     }
+  }
+
+  private suspend fun runWithSpanner() {
+    val databaseId =
+      DatabaseId.of(spannerFlags.projectName, spannerFlags.instanceName, spannerFlags.databaseName)
+    buildSpanner(
+        spannerFlags.projectName,
+        spannerFlags.emulatorHost,
+        spannerFlags.asyncThreadPoolSize,
+      )
+      .use { spanner ->
+        val client = spanner.getAsyncDatabaseClient(databaseId)
+        try {
+          logger.info { "Waiting for Spanner connection to $databaseId to be ready..." }
+          client.waitUntilReady(spannerFlags.readyTimeout)
+          logger.info { "Spanner connection to $databaseId ready" }
+        } catch (e: TimeoutCancellationException) {
+          logger.severe { "Timed out waiting for Spanner to be ready" }
+          throw e
+        }
+
+        val clock = Clock.systemUTC()
+        run(
+          SpannerDataServices(
+            clock,
+            RandomIdGenerator(clock),
+            client,
+            knownEventGroupMetadataTypes,
+            maxEventGroupReadStaleness,
+          )
+        )
+      }
+  }
+
+  companion object {
+    private val SPANNER_CLOSE_GRACE_PERIOD = Duration.ofSeconds(5)
+    private val logger = Logger.getLogger(SpannerKingdomDataServer::class.java.name)
   }
 }
 
