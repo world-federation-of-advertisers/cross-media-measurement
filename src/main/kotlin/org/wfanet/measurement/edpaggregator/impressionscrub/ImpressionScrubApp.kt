@@ -356,12 +356,21 @@ suspend fun ImpressionScrubCatalog.Session.clearRankAssignments(
     .asFlow()
     .flatMapMerge(concurrency = maxFilesInParallel) { original ->
       flow {
-        val replacement = files.stageRankMap(original, scope, fingerprintsFor(original), attempt)
-        if (replacement != null) emit(original to replacement)
+        val prepared = try {
+          Result.success(files.stageRankMap(original, scope, fingerprintsFor(original), attempt))
+        } catch (e: CancellationException) {
+          throw e
+        } catch (e: Exception) {
+          // Let the collector finish any publication already between prepare and commit.
+          Result.failure(e)
+        }
+        emit(original to prepared)
       }
     }
     .buffer(0)
-    .collect { (original, replacement) -> publishRankMap(original, replacement) }
+    .collect { (original, prepared) ->
+      prepared.getOrThrow()?.let { replacement -> publishRankMap(original, replacement) }
+    }
   // Complete rank cleanup before changing the raw sources used to recover fingerprints on retry.
   val remainingRankArchives =
     when (scope.archiveAction) {
