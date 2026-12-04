@@ -105,12 +105,16 @@ class ReportProtocolTestContext(private val clients: Map<String, DataProvidersCo
                 check(current == requested.getValue(name)) {
                   "$name capabilities changed concurrently; cannot restore the test snapshot"
                 }
-                client.replaceDataProviderCapabilities(
-                  replaceDataProviderCapabilitiesRequest {
-                    this.name = name
-                    capabilities = original
-                  }
-                )
+                val restored =
+                  client.replaceDataProviderCapabilities(
+                    replaceDataProviderCapabilitiesRequest {
+                      this.name = name
+                      capabilities = original
+                    }
+                  )
+                check(restored.capabilities == original) {
+                  "$name did not restore its original capabilities"
+                }
               } catch (e: Exception) {
                 cleanupFailures += e
               }

@@ -80,7 +80,7 @@ class ReportProtocolTestContextTest {
           afterWrite(request)
           return dataProvider {
             name = request.name
-            capabilities = request.capabilities
+            capabilities = values.getValue(request.name)
           }
         }
       }
@@ -195,6 +195,16 @@ class ReportProtocolTestContextTest {
     assertThat(actual).isSameInstanceAs(reportFailure)
     assertThat(actual.suppressedExceptions).hasSize(1)
     assertThat(writes).hasSize(6)
+  }
+
+  @Test
+  fun `ignored capability change prevents report creation`() = runTest {
+    afterWrite = { values[it.name] = original }
+    assertFailsWith<IllegalStateException> {
+      context().run(ProtocolCase.HONEST_MAJORITY_SHARE_SHUFFLE) { error("must not run") }
+    }
+    assertThat(writes).hasSize(1)
+    assertThat(values.values).containsExactly(original, original, original)
   }
 
   @Test

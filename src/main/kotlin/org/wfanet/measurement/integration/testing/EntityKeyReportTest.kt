@@ -206,7 +206,11 @@ class EntityKeyReportTest(
   suspend fun run() {
     try {
       withTimeout(150.minutes) {
-        prepareFixture(allowWrites = System.getenv("ENTITY_KEY_REPORT_FIXTURE_MODE") != "verify")
+        val fixtureMode = System.getenv("ENTITY_KEY_REPORT_FIXTURE_MODE") ?: "seed"
+        require(fixtureMode in setOf("seed", "verify")) {
+          "ENTITY_KEY_REPORT_FIXTURE_MODE must be seed or verify"
+        }
+        prepareFixture(allowWrites = fixtureMode == "seed")
         if (expectedProtocol == null) {
           runReport()
         } else {
