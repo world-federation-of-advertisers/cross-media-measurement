@@ -121,7 +121,10 @@ import org.wfanet.measurement.reporting.v2alpha.resultGroupMetricSpec
 import org.wfanet.measurement.reporting.v2alpha.resultGroupSpec
 
 /** Seeds encrypted campaign-day impressions and verifies a completed cloud BasicReport. */
-class EntityKeyReportTest(private val scenario: EntityKeyReportTestScenario) {
+class EntityKeyReportTest(
+  private val scenario: EntityKeyReportTestScenario,
+  private val includeFrequencyBreakdowns: Boolean = false,
+) {
   private val channels = mutableListOf<ManagedChannel>()
   private val metadataTarget = environment("EDPA_PUBLIC_API_TARGET")
   private val storage: Storage =
@@ -172,7 +175,10 @@ class EntityKeyReportTest(private val scenario: EntityKeyReportTestScenario) {
     if (scenario.dataProviders.size == 3) {
       MultiEdpEntityKeyReportChecks(
         scenario,
-        eventByVidRange.values.map { it.common.gender.name + "/" + it.common.ageGroup.name }.toSet(),
+        eventByVidRange.values
+          .map { it.common.gender.name + "/" + it.common.ageGroup.name }
+          .toSet(),
+        includeFrequencyBreakdowns,
       )
     } else null
   private val vidRanges = eventByVidRange.keys.toList()
@@ -768,9 +774,8 @@ class EntityKeyReportTest(private val scenario: EntityKeyReportTestScenario) {
           handshakeCertificates.trustManager,
         )
         .connectTimeout(Duration.ofMinutes(1))
-        // The cross-publisher report creates thousands of Metrics before returning. Its total
-        // creation time is distinct from the deadline on each individual metric RPC.
-        .readTimeout(Duration.ofMinutes(if (scenario.dataProviders.size > 1) 10 else 1))
+        // Polling uses a short read timeout; synchronous creation has a separate whole-call bound.
+        .readTimeout(Duration.ofMinutes(1))
         .writeTimeout(Duration.ofMinutes(1))
         .build()
     val providers =
@@ -805,6 +810,16 @@ class EntityKeyReportTest(private val scenario: EntityKeyReportTestScenario) {
       eventGroupsClient = ReportingEventGroupsCoroutineStub(reportingChannel),
       reportingSetsClient = ReportingSetsCoroutineStub(reportingChannel),
       okHttpReportingClient = client,
+      // Include request setup and the complete response body in the creation deadline.
+      // Keep per-Metric deadlines and the 150-minute overall test timeout unchanged.
+      basicReportCreateTimeout =
+        Duration.ofMinutes(
+          when {
+            includeFrequencyBreakdowns -> 30
+            scenario.dataProviders.size > 1 -> 10
+            else -> 1
+          }
+        ),
       reportingGatewayScheme = url.scheme,
       reportingGatewayHost = url.host,
       reportingGatewayPort = url.port,
