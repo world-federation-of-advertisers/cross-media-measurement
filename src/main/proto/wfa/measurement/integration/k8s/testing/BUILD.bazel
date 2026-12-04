@@ -47,7 +47,45 @@ proto_library(
 
 kt_jvm_proto_library(
     name = "edpa_reporting_integration_test_config_kt_jvm_proto",
+    visibility = [
+        "//src/main/kotlin/org/wfanet/measurement/integration/testing:__pkg__",
+        "//src/test/kotlin/org/wfanet/measurement/integration/k8s:__pkg__",
+    ],
     deps = [":edpa_reporting_integration_test_config_proto"],
+)
+
+proto_library(
+    name = "high_overlap_dataset_manifest_proto",
+    srcs = ["high_overlap_dataset_manifest.proto"],
+    strip_import_prefix = IMPORT_PREFIX,
+    deps = [
+        "@com_google_protobuf//:timestamp_proto",
+    ],
+)
+
+kt_jvm_proto_library(
+    name = "high_overlap_dataset_manifest_kt_jvm_proto",
+    visibility = [
+        "//src/main/kotlin/org/wfanet/measurement/loadtest/edpaggregator/tools:__pkg__",
+        "//src/test/kotlin/org/wfanet/measurement/integration/k8s:__pkg__",
+        "//src/test/kotlin/org/wfanet/measurement/loadtest/edpaggregator/tools:__pkg__",
+    ],
+    deps = [":high_overlap_dataset_manifest_proto"],
+)
+
+proto_library(
+    name = "high_overlap_impression_row_proto",
+    srcs = ["high_overlap_impression_row.proto"],
+    strip_import_prefix = IMPORT_PREFIX,
+)
+
+kt_jvm_proto_library(
+    name = "high_overlap_impression_row_kt_jvm_proto",
+    visibility = [
+        "//src/main/kotlin/org/wfanet/measurement/loadtest/edpaggregator/tools:__pkg__",
+        "//src/test/kotlin/org/wfanet/measurement/loadtest/edpaggregator/tools:__pkg__",
+    ],
+    deps = [":high_overlap_impression_row_proto"],
 )
 
 proto_library(
@@ -63,6 +101,7 @@ kt_jvm_proto_library(
     name = "impression_test_data_config_kt_jvm_proto",
     visibility = [
         "//src/main/kotlin/org/wfanet/measurement/integration/common:__pkg__",
+        "//src/main/kotlin/org/wfanet/measurement/integration/testing:__pkg__",
         "//src/main/kotlin/org/wfanet/measurement/loadtest/edpaggregator/tools:__pkg__",
         "//src/test/kotlin/org/wfanet/measurement/integration/common:__pkg__",
         "//src/test/kotlin/org/wfanet/measurement/integration/k8s:__pkg__",

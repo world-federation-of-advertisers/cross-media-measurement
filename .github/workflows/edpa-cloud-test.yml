@@ -22,6 +22,9 @@ on:
       environment:
         type: string
         required: true
+      impression-metadata-query-scale:
+        type: boolean
+        default: false
   workflow_dispatch:
     inputs:
       environment:
@@ -32,6 +35,10 @@ on:
           - dev
           - qa
           - head
+      impression-metadata-query-scale:
+        description: "Run the metadata query scale test with a reusable 411,720-file account/campaign/adset fixture"
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -61,8 +68,6 @@ jobs:
         with:
           workload_identity_provider: ${{ fromJSON(steps.cmms-config.outputs.config).WORKLOAD_IDENTITY_PROVIDER }}
           service_account: ${{ fromJSON(steps.cmms-config.outputs.config).TF_SERVICE_ACCOUNT }}
-          token_format: 'id_token'
-          id_token_audience: ${{ fromJSON(steps.cmms-config.outputs.config).REQUISITION_FETCHER_ENDPOINT }}
 
       - name: Write auth.bazelrc
         env:
@@ -75,7 +80,6 @@ jobs:
       - name: Write ~/.bazelrc
         env:
           MC_API_KEY: ${{ secrets.MC_API_KEY }}
-          AUTH_ID_TOKEN: ${{ steps.auth.outputs.id_token }}
           STORAGE_BUCKET: secure-computation-storage-${{ inputs.environment }}-bucket
           MODEL_LINE: ${{ fromJSON(steps.cmms-config.outputs.config).MODEL_LINE_NAME }}
 
@@ -85,7 +89,6 @@ jobs:
           build --define kingdom_public_api_target=$KINGDOM_PUBLIC_API_TARGET
           build --define mc_name=$MC_NAME
           build --define mc_api_key=$MC_API_KEY
-          build --define auth_id_token=$AUTH_ID_TOKEN
           build --define requisition_fetcher_endpoint=$REQUISITION_FETCHER_ENDPOINT
           build --define storage_bucket=$STORAGE_BUCKET
           build --define model_line=$MODEL_LINE
@@ -94,6 +97,7 @@ jobs:
           EOF
 
       - name: Wait for Kingdom public API
+        if: ${{ !inputs.impression-metadata-query-scale }}
         uses: ./.github/actions/wait-for-kingdom
         with:
           kingdom-public-api-target: ${{ fromJSON(steps.cmms-config.outputs.config).KINGDOM_PUBLIC_API_TARGET }}
@@ -111,6 +115,7 @@ jobs:
       # service account here (right before the test, for maximum validity headroom) and point
       # AWS_WEB_IDENTITY_TOKEN_FILE at it.
       - name: Mint Google web-identity token for AWS
+        if: ${{ !inputs.impression-metadata-query-scale }}
         id: aws_auth
         uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3.0.0
         with:
@@ -125,6 +130,7 @@ jobs:
           export_environment_variables: false
 
       - name: Write AWS web-identity token file
+        if: ${{ !inputs.impression-metadata-query-scale }}
         env:
           AWS_WEB_IDENTITY_ID_TOKEN: ${{ steps.aws_auth.outputs.id_token }}
         run: |
@@ -133,8 +139,19 @@ jobs:
           chmod 600 "$token_file"
           echo "AWS_WEB_IDENTITY_TOKEN_FILE=$token_file" >> "$GITHUB_ENV"
 
+      - name: Run impression metadata query scale test
+        id: query-scale
+        if: inputs.impression-metadata-query-scale
+        env:
+          EDPA_PUBLIC_API_TARGET: ${{ fromJSON(steps.cmms-config.outputs.config).METADATA_STORAGE_PUBLIC_API_TARGET }}
+        run: |
+          tools/bazel-with-results bazel test \
+            --define=edpa_public_api_target=$EDPA_PUBLIC_API_TARGET \
+            //src/test/kotlin/org/wfanet/measurement/integration/k8s:ImpressionMetadataQueryScaleTest
+
       - name: Run tests
         id: run-tests
+        if: ${{ !inputs.impression-metadata-query-scale }}
         env:
           DASHBOARD_CONFIG_FILE: src/main/terraform/gcloud/cmms/envs/${{ inputs.environment }}/dashboard-config.json
           EDPA_PUBLIC_API_TARGET: ${{ fromJSON(steps.cmms-config.outputs.config).METADATA_STORAGE_PUBLIC_API_TARGET }}
@@ -164,7 +181,7 @@ jobs:
           export VID_LABELER_POPULATION_SPEC_BLOB_URI="$(tfvar vid_labeler_population_spec_blob_uri)"
           # Derive the ModelSuite from the ModelLine resource name.
           export MODEL_SUITE="${MODEL_LINE_NAME%/modelLines/*}"
-          bazel test \
+          tools/bazel-with-results bazel test \
           --test_env=GOOGLE_APPLICATION_CREDENTIALS \
           --test_env=GOOGLE_CLOUD_PROJECT \
           --test_env=MODEL_SUITE \
@@ -188,4 +205,4 @@ jobs:
       - name: Upload Bazel testlogs
         continue-on-error: true
         uses: world-federation-of-advertisers/actions/bazel-upload-testlogs@390a9ea948eef416333f8c257ef6116552a42d23 # v2.6.0
-        if: failure() && steps.run-tests.outcome == 'failure'
+        if: ${{ !cancelled() && (steps.run-tests.outcome == 'success' || steps.run-tests.outcome == 'failure' || steps.query-scale.outcome == 'success' || steps.query-scale.outcome == 'failure') }}

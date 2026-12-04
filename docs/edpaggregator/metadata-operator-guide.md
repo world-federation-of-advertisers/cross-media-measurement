@@ -64,7 +64,6 @@ Each scheduled invocation:
    deterministic WorkItem name `workItems/results-fulfiller-<group-id>`, and only
    then ensures that WorkItem through the Secure Computation API. The WorkItem
    carries the persisted blob URI and the configured `ResultsFulfillerParams`.
-   Pre-cutover legacy groups remain `STORED` under the original DataWatcher namespace.
 
 This ordering makes every handoff recoverable. A crash before metadata registration
 can leave only an unreferenced direct-prefix blob. A crash after registration leaves
@@ -73,8 +72,8 @@ can leave only an unreferenced direct-prefix blob. A crash after registration le
 matching queued or running WorkItem without republishing it. A WorkItem created by
 `EnsureWorkItem` cannot run before all metadata rows for its blob are durable and
 queued, and its initial publication cannot be stranded between the WorkItem commit
-and outbox commit. Use `RetryWorkItem` for explicit repair of a legacy queued
-WorkItem that has no outbox record.
+and outbox commit. Use `RetryWorkItem` for explicit repair of a queued WorkItem
+that has no outbox record.
 
 If a worker completes while the fetcher reconciles an existing WorkItem, the
 fetcher accepts `SUCCEEDED` only after verifying the queue, application parameters,
@@ -95,11 +94,10 @@ Splits are counted in the `buffer_splits` metric.
 
 ## RequisitionFetcher: tuning knobs
 
-All are environment variables on the Cloud Function (set via the
-`requisition_fetcher_env_var` terraform variable), plus two deploy-level knobs on
-the function resource (`timeout_seconds`, `max_instances`). Function memory is a
-third deploy-level input but is **hardcoded** in the module, not a per-environment
-variable (see the memory row).
+Runtime knobs are environment variables on the Cloud Function, set through
+`requisition_fetcher_env_var`. Function memory, timeout, and instance limits are
+inputs to the HTTP Cloud Function module. The EDP Aggregator module sets fetcher
+memory to `4GiB`; the generic HTTP module defaults to `512MB`.
 
 | Knob | Where | Default | Effect |
 |------|-------|---------|--------|
@@ -116,7 +114,9 @@ variable (see the memory row).
 | `PAGE_SIZE` | env var | `50` | Starting page size for `listRequisitions`. Halved and retried only for identified oversized gRPC responses (surfaced by the `page_size_reductions` metric), down to a floor of 1. |
 | function timeout | terraform `timeout_seconds` | `600s` | How long a single invocation may run. **Must exceed `FLUSH_INTERVAL`** so at least one drain happens. Max for an HTTP-triggered gen2 function is **3600s (60m)**. |
 | max instances | terraform `max_instances` | `1` | Concurrency cap. `1` prevents overlapping invocations from processing the same `UNFULFILLED` requisitions. |
-| function memory | **hardcoded** `--memory=512MB` in `http-cloud-function/main.tf` | `512MB` | Heap ceiling. **Not a terraform variable** — sizing it per environment currently requires editing the module. Must be above the peak buffered working set (see scale section). |
+| function memory | terraform `memory` on the HTTP Cloud Function module | `4GiB` for the requisition-fetcher | Container allocation, shared by heap, direct buffers, thread stacks, and other JVM overhead. The generic module default remains `512MB`. |
+| JVM heap | `JAVA_TOOL_OPTIONS` in CMMS | `-Xmx2G` (2 GiB) | Heap ceiling. Tune `MAX_TOTAL_BUFFERED_BYTES` below the available heap after allowing for unpacked protobuf objects and other live data. |
+| JVM direct memory | `JAVA_TOOL_OPTIONS` in CMMS | `-XX:MaxDirectMemorySize=256M` (256 MiB) | Separate ceiling for direct buffers, including gRPC transport buffers. It consumes container memory outside the heap. |
 
 ### The timeout / drain / schedule relationship
 
@@ -136,20 +136,26 @@ These three values interact and must be set together:
 
 ### Production sizing
 
-The 512MB / 600s defaults suit test environments. A production data provider
-with a large `UNFULFILLED` backlog needs more:
+The requisition-fetcher uses a 4 GiB container with a 2 GiB heap and 256 MiB
+direct-memory ceiling. The remaining container memory accommodates thread stacks,
+metaspace, and other native allocations. The buffered-byte metric covers open
+buffers; queued work, the active group, and decrypted protobufs also use heap.
+A data provider with a large
+`UNFULFILLED` backlog may need further tuning:
 
 - **Timeout**: raise `timeout_seconds` toward **3600s** (the gen2 HTTP maximum)
   so a large backlog can drain in one run.
-- **Memory vs. buffer cap**: two dials bound peak heap. `MAX_TOTAL_BUFFERED_BYTES`
-  is an env var (lower it to drain sooner, less heap, more splits); function
-  `--memory` is currently **hardcoded to 512MB** in the module, so raising it
-  per environment requires a module edit (raising it lets buffers hold more with
-  fewer splits). Do **not** set `MAX_TOTAL_BUFFERED_BYTES` below a single
-  report's working set, or the backstop fires mid-report and refragments — the
-  exact failure this design removed. The safe band is: above the largest
-  expected single-report working set, below what the heap can hold given
-  unpacked-proto overhead.
+- **Memory vs. buffer cap**: `MAX_TOTAL_BUFFERED_BYTES` bounds serialized
+  buffered data; unpacked protobuf objects use additional heap. Increasing only
+  the container's `memory` allocation does not raise the heap or direct-memory
+  ceilings. To enlarge buffers, tune the heap ceiling, container allocation, and
+  buffer cap together, retaining space outside the heap for direct buffers and
+  JVM overhead. Do **not** set `MAX_TOTAL_BUFFERED_BYTES` below a single report's
+  working set, or the backstop fires mid-report and refragments. Keep it above
+  that working set and below what the heap can hold after unpacked-proto overhead.
+  CMMS preserves unrelated operator-supplied `JAVA_TOOL_OPTIONS` flags and appends
+  its heap and direct-memory ceilings; changing those ceilings requires changing
+  the CMMS configuration, rather than setting an earlier conflicting JVM flag.
 
 ## RequisitionFetcher: behavior at scale
 
@@ -174,7 +180,8 @@ throttled RPCs). The costs that actually scale with the 5,000 total are:
 2. **Blob and metadata-batch size.** A large report groups into a large blob
    (hundreds of unpacked `Requisition` protos held in memory) and one metadata
    `BatchCreate` of hundreds of rows. Memory is bounded by
-   `MAX_TOTAL_BUFFERED_BYTES` / `--memory`; the batch size is bounded by
+   `MAX_TOTAL_BUFFERED_BYTES`, the JVM heap ceiling, and the function allocation;
+   the batch size is bounded by
    `MAX_REQUISITIONS_PER_GROUP` (see mutation limits below).
 3. **Registration and WorkItem RPCs.** Direct dispatch adds one atomic metadata
    registration RPC and one Secure Computation `EnsureWorkItem` RPC per group.
@@ -185,7 +192,7 @@ throttled RPCs). The costs that actually scale with the 5,000 total are:
 
 | Failure | Trigger | Consequence | Recovery |
 |---------|---------|-------------|----------|
-| **OOM** | Peak buffered heap exceeds `--memory` (all 5k arrive within one drain window and unpacked size exceeds the serialized cap) | Instance killed mid-run | Requisitions stay `UNFULFILLED`; re-fetched next run. Fix by raising `--memory` or lowering `MAX_TOTAL_BUFFERED_BYTES`. |
+| **OOM** | Unpacked buffers exhaust the JVM heap, or process memory exceeds the container allocation | Invocation fails or instance is killed mid-run | Requisitions are retried next run. Lower `MAX_TOTAL_BUFFERED_BYTES` for heap pressure; a larger heap requires raising the CMMS `-Xmx` ceiling and function `memory` together. Check direct and native allocations for container OOM kills. |
 | **Timeout** | Run exceeds `timeout_seconds` (large backlog, serial decrypt) | Instance killed mid-drain | Completed groups are consistent; incomplete work re-fetched next run. Fix by raising `timeout_seconds` toward 3600s. |
 | **Oversized metadata batch** | A single group exceeds the Spanner mutation limit | `BatchCreate` fails every run → wedge | Prevented by `MAX_REQUISITIONS_PER_GROUP` chunking; do not raise it past the safe bound. |
 | **Queue RPC failure** | Metadata service is unavailable or a row update conflicts | No WorkItem is created for the partially queued group | The next invocation lists the group, queues the remaining `STORED` rows, and then dispatches it. |
@@ -263,6 +270,12 @@ the index efficiently.
 - **`ListImpressionMetadata` from the results-fulfiller** is the read hot path.
   It is paginated and index-backed; keep filters aligned to the index prefix
   (model line, then event group, then interval) so they stay range scans.
+  The fulfiller requests `IMPRESSION_METADATA_VIEW_BASIC` with 1,000 records per
+  page. This view omits `entity_keys` from the internal database projection while
+  preserving entity-key filtering and all other response fields. Other list
+  callers receive `IMPRESSION_METADATA_VIEW_FULL` unless they select a view.
+  For staged upgrades, deploy the internal metadata API and system API servers
+  before the results-fulfiller so both servers honor the compact view.
 - **`ComputeModelLineBounds`** aggregates over a model line's rows to find the
   covered interval. It scans more rows than a point lookup; call it deliberately
   (e.g. once per planning step), not in a tight loop, and expect its cost to grow
@@ -346,10 +359,13 @@ Check metrics and traces before grepping logs — see the
 
 ### Fetcher OOMs
 
-- Peak buffered heap exceeded `--memory`. Either raise `--memory` or lower
-  `MAX_TOTAL_BUFFERED_BYTES`. Check `buffered_bytes_high_water_mark` to size it.
-  Remember unpacked protos exceed their serialized size, so the heap needs margin
-  above the byte cap.
+- Distinguish a JVM heap allocation failure from a container OOM kill. Lower
+  `MAX_TOTAL_BUFFERED_BYTES` to reduce buffered heap; check
+  `buffered_bytes_high_water_mark` and leave room for unpacked protobuf objects.
+  A larger heap requires changing the CMMS `-Xmx` ceiling and function `memory`
+  together. Increasing the container allocation alone leaves the configured heap
+  ceiling unchanged.
+  For container OOM kills, also inspect direct buffers and other native memory.
 
 ### `BatchCreate` fails citing transaction/mutation size
 
@@ -381,9 +397,9 @@ Check metrics and traces before grepping logs — see the
 | Symptom | First knob to reach for |
 |---------|-------------------------|
 | Periodic drain never happens | Raise `timeout_seconds` above `FLUSH_INTERVAL` |
-| OOM | Lower `MAX_TOTAL_BUFFERED_BYTES` or raise `--memory` |
+| OOM | Lower `MAX_TOTAL_BUFFERED_BYTES`; a larger heap requires raising CMMS `-Xmx` and function `memory` together |
 | Timeout on large backlog | Raise `timeout_seconds` toward 3600s; widen scheduler interval |
-| Too many `buffer_splits` | Raise `MAX_TOTAL_BUFFERED_BYTES` / `--memory`, or lengthen `FLUSH_INTERVAL` |
+| Too many `buffer_splits` | Raise `MAX_TOTAL_BUFFERED_BYTES` within heap headroom, or lengthen `FLUSH_INTERVAL` |
 | Metadata RPCs too slow | Lower `METADATA_REQUEST_INTERVAL` (if the service can take the load) |
 | WorkItem API RPCs too slow | Lower `CONTROL_PLANE_REQUEST_INTERVAL` (if the Control Plane can take the load) |
 | Requisitions remain `STORED` / `QUEUED` | Check RequisitionFetcher queue/dispatch logs and the deterministic `WorkItem` value |
@@ -398,6 +414,16 @@ ListRequisitions call, including retries with smaller pages. Account for the
 number of instances and other callers when sizing it against a shared Kingdom
 quota. Transport retries follow the existing common-jvm gRPC channel policy and
 are not paced separately by this throttle.
+
+Kingdom's [RateLimitConfig](../../src/main/proto/wfa/measurement/config/rate_limit_config.proto)
+can exempt an authenticated client from `ListRequisitions` while retaining its
+other limits. Add a principal override containing only that method with
+`maximum_request_count: -1`, and omit `default_rate_limit`. Other methods use the
+regular shared buckets. The Kingdom public API identifies the client by its TLS
+certificate's authority key identifier. The checked-in cloud-test configuration
+applies this policy to EDPA clients; the fetcher's throttle still applies.
+Deploy the updated Kingdom server together with this configuration: older
+servers interpret the omitted default as a blocked limit for other methods.
 
 Page sizes are reduced only for `RESOURCE_EXHAUSTED` errors with gRPC's explicit
 inbound message-size diagnostics, including decompressed response limits. Quota,

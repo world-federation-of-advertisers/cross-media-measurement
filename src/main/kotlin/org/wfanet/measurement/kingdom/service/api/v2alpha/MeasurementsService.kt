@@ -19,6 +19,7 @@ package org.wfanet.measurement.kingdom.service.api.v2alpha
 import com.google.protobuf.Any as ProtoAny
 import com.google.protobuf.InvalidProtocolBufferException
 import com.google.protobuf.kotlin.unpack
+import com.google.protobuf.util.Timestamps
 import com.google.rpc.errorInfo
 import io.grpc.Status
 import io.grpc.StatusException
@@ -64,6 +65,7 @@ import org.wfanet.measurement.api.v2alpha.listMeasurementsPageToken
 import org.wfanet.measurement.api.v2alpha.listMeasurementsResponse
 import org.wfanet.measurement.api.v2alpha.principalFromCurrentContext
 import org.wfanet.measurement.api.v2alpha.unpack
+import org.wfanet.measurement.common.api.grpc.BatchSizeErrors
 import org.wfanet.measurement.common.base64UrlDecode
 import org.wfanet.measurement.common.base64UrlEncode
 import org.wfanet.measurement.common.grpc.asRuntimeException
@@ -277,10 +279,12 @@ class MeasurementsService(
           internalMeasurement.toMeasurement()
         }
       if (results.size > listMeasurementsPageToken.pageSize) {
+        val lastReturnedMeasurement = results[listMeasurementsPageToken.pageSize - 1]
         val pageToken =
           listMeasurementsPageToken.copy {
             lastMeasurement = previousPageEnd {
-              externalMeasurementId = results[results.lastIndex - 1].externalMeasurementId
+              updateTime = lastReturnedMeasurement.updateTime
+              externalMeasurementId = lastReturnedMeasurement.externalMeasurementId
             }
           }
         nextPageToken = pageToken.toByteArray().base64UrlEncode()
@@ -478,6 +482,9 @@ class MeasurementsService(
           )
           .measurementsList
       } catch (ex: StatusException) {
+        if (BatchSizeErrors.isMessageSizeError(ex)) {
+          throw BatchSizeErrors.asPublicException(ex)
+        }
         when (ex.status.code) {
           Status.Code.INVALID_ARGUMENT ->
             throw Status.INVALID_ARGUMENT.toExternalStatusRuntimeException(ex)
@@ -548,6 +555,9 @@ class MeasurementsService(
           )
           .measurementsList
       } catch (ex: StatusException) {
+        if (BatchSizeErrors.isMessageSizeError(ex)) {
+          throw BatchSizeErrors.asPublicException(ex)
+        }
         when (ex.status.code) {
           Status.Code.NOT_FOUND -> throw Status.NOT_FOUND.toExternalStatusRuntimeException(ex)
           else -> throw Status.UNKNOWN.toExternalStatusRuntimeException(ex)
@@ -872,6 +882,18 @@ private fun MeasurementSpec.validateReportingMetadata(parentKey: MeasurementCons
   }
   requireChildResource(metadata.report, "report") { ReportKey.fromName(it)?.parentKey }
   requireChildResource(metadata.metric, "metric") { MetricKey.fromName(it)?.parentKey }
+  if (metadata.hasReportInterval()) {
+    val reportInterval = metadata.reportInterval
+    grpcRequire(
+      reportInterval.hasStartTime() &&
+        reportInterval.hasEndTime() &&
+        Timestamps.isValid(reportInterval.startTime) &&
+        Timestamps.isValid(reportInterval.endTime) &&
+        Timestamps.compare(reportInterval.startTime, reportInterval.endTime) < 0
+    ) {
+      "measurement_spec.reporting_metadata.report_interval is invalid"
+    }
+  }
 }
 
 private fun DifferentialPrivacyParams.hasValidEpsilonAndDelta(): Boolean {

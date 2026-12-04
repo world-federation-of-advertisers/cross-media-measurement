@@ -62,6 +62,7 @@ import org.wfanet.measurement.common.grpc.grpcRequireNotNull
 import org.wfanet.measurement.common.telemetry.ReportTraceAttributes
 import org.wfanet.measurement.common.telemetry.ReportTracing
 import org.wfanet.measurement.common.toProtoTime
+import org.wfanet.measurement.common.toTimestamp
 import org.wfanet.measurement.config.reporting.MetricSpecConfig
 import org.wfanet.measurement.internal.reporting.v2.CreateReportRequest as InternalCreateReportRequest
 import org.wfanet.measurement.internal.reporting.v2.CreateReportRequestKt
@@ -103,8 +104,7 @@ private const val MIN_PAGE_SIZE = 1
 private const val DEFAULT_PAGE_SIZE = 50
 private const val MAX_PAGE_SIZE = 1000
 
-private const val BATCH_CREATE_METRICS_LIMIT = 1000
-private const val BATCH_GET_METRICS_LIMIT = 1000
+private const val MAX_METRIC_BATCH_SIZE = 1000
 
 private typealias InternalReportingMetricEntries =
   Map<String, InternalReport.ReportingMetricCalculationSpec>
@@ -116,9 +116,16 @@ class ReportsService(
   private val metricSpecConfig: MetricSpecConfig,
   private val authorization: Authorization,
   private val secureRandom: Random,
+  private val metricBatchSize: Int,
   private val allowSamplingIntervalWrapping: Boolean = false,
   coroutineContext: CoroutineContext = EmptyCoroutineContext,
+  private val metricBatchConcurrency: Int = 16,
 ) : ReportsCoroutineImplBase(coroutineContext) {
+  init {
+    require(metricBatchSize in 1..MAX_METRIC_BATCH_SIZE)
+    require(metricBatchConcurrency > 0)
+  }
+
   private data class CreateReportInfo(
     val parent: String,
     val requestId: String,
@@ -206,8 +213,12 @@ class ReportsService(
       batchGetMetrics(request.parent, items)
     }
     val externalIdToMetricMap: Map<String, Metric> = buildMap {
-      submitBatchRequests(metricNames, BATCH_GET_METRICS_LIMIT, callRpc, concurrency = 3) { response
-          ->
+      submitBatchRequests(
+          metricNames,
+          metricBatchSize,
+          callRpc,
+          concurrency = metricBatchConcurrency,
+        ) { response ->
           response.metricsList
         }
         .collect { metrics: List<Metric> ->
@@ -328,8 +339,12 @@ class ReportsService(
         ),
       )
     val externalIdToMetricMap: Map<String, Metric> = buildMap {
-      submitBatchRequests(metricNames, BATCH_GET_METRICS_LIMIT, callRpc, concurrency = 3) { response
-          ->
+      submitBatchRequests(
+          metricNames,
+          metricBatchSize,
+          callRpc,
+          concurrency = metricBatchConcurrency,
+        ) { response ->
           response.metricsList
         }
         .collect { metrics: List<Metric> ->
@@ -541,6 +556,7 @@ class ReportsService(
                 ReportKey(internalReport.cmmsMeasurementConsumerId, internalReport.externalReportId)
                   .toName(),
               basicReportResourceName = internalReport.details.basicReport,
+              reportInterval = internalReport.reportInterval(),
             )
           }
         }
@@ -550,14 +566,12 @@ class ReportsService(
       batchCreateMetrics(request.parent, items)
     }
     val externalIdToMetricMap: Map<String, Metric> = buildMap {
-      // Each chunk already fans out to Kingdom with its own concurrency via
-      // kingdomMeasurementBatchConcurrency, so raising concurrency at this outer layer too
-      // would multiply Kingdom's effective concurrent load rather than add to it.
+      // Overlap independent metric batches; MetricsService bounds their combined Kingdom RPCs.
       submitBatchRequests(
           createMetricRequests,
-          BATCH_CREATE_METRICS_LIMIT,
+          metricBatchSize,
           callRpc,
-          concurrency = 3,
+          concurrency = metricBatchConcurrency,
         ) { response ->
           response.metricsList
         }
@@ -1126,6 +1140,31 @@ private fun Date.isBefore(other: Date): Boolean {
   return LocalDate.of(this.year, this.month, this.day)
     .isBefore(LocalDate.of(other.year, other.month, other.day))
 }
+
+private fun InternalReport.reportInterval(): Interval? {
+  if (details.hasTimeIntervals()) {
+    val intervals = details.timeIntervals.timeIntervalsList
+    if (intervals.isEmpty()) return null
+    return interval {
+      startTime = intervals.minWith(TIMESTAMP_INTERVAL_START_COMPARATOR).startTime
+      endTime = intervals.maxWith(TIMESTAMP_INTERVAL_END_COMPARATOR).endTime
+    }
+  }
+  if (!details.hasReportingInterval()) return null
+  val reportingInterval = details.reportingInterval
+  if (
+    reportingInterval.reportStart.timeOffsetCase ==
+      com.google.type.DateTime.TimeOffsetCase.TIMEOFFSET_NOT_SET
+  ) {
+    return null
+  }
+  return generateTimeIntervals(reportingInterval.toReportingInterval(), null).single()
+}
+
+private val TIMESTAMP_INTERVAL_START_COMPARATOR =
+  compareBy<Interval>({ it.startTime.seconds }, { it.startTime.nanos })
+private val TIMESTAMP_INTERVAL_END_COMPARATOR =
+  compareBy<Interval>({ it.endTime.seconds }, { it.endTime.nanos })
 
 /**
  * Generate a list of time intervals using the [Report.ReportingInterval], the
