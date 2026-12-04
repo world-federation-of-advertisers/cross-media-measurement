@@ -179,8 +179,8 @@ class RequisitionFetcherMemoryTest(unittest.TestCase):
 run "actual_fetcher_memory_profile" {
   command = plan
   assert {
-    condition = terraform_data.deploy_http_cloud_function.triggers_replace[8] == "1GiB"
-    error_message = "The deployed fetcher must allocate a 1 GiB container."
+    condition = terraform_data.deploy_http_cloud_function.triggers_replace[8] == "4GiB"
+    error_message = "The deployed fetcher must allocate a 4 GiB container."
   }
   assert {
     condition = length([for entry in split(",", terraform_data.deploy_http_cloud_function.triggers_replace[2]) : entry if startswith(entry, "JAVA_TOOL_OPTIONS=")]) == 1
@@ -193,7 +193,7 @@ run "actual_fetcher_memory_profile" {
     error_message = "The deployment must retain operator flags and both JVM memory ceilings."
   }
   assert {
-    condition = alltrue([for entry in split(",", terraform_data.deploy_http_cloud_function.triggers_replace[2]) : endswith(entry, "-Xmx512M -XX:MaxDirectMemorySize=128M") if startswith(entry, "JAVA_TOOL_OPTIONS=")])
+    condition = alltrue([for entry in split(",", terraform_data.deploy_http_cloud_function.triggers_replace[2]) : endswith(entry, "-Xmx2G -XX:MaxDirectMemorySize=256M") if startswith(entry, "JAVA_TOOL_OPTIONS=")])
     error_message = "Append the fetcher ceilings after operator-supplied JVM flags."
   }
 }
@@ -216,7 +216,24 @@ run "actual_fetcher_memory_profile" {
             )
 
     def test_actual_fetcher_profile(self):
-        self.plan("", ["-Xmx512M", "-XX:MaxDirectMemorySize=128M"])
+        self.plan("", ["-Xmx2G", "-XX:MaxDirectMemorySize=256M"])
+
+    def test_shared_environment_profiles(self):
+        for environment_name in ("dev", "head", "qa"):
+            with self.subTest(environment=environment_name):
+                source = formatted_source(
+                    ROOT / f"src/main/terraform/gcloud/cmms/envs/{environment_name}.tfvars"
+                )
+                operator_environment = evaluate(
+                    "locals {\n"
+                    + attribute(source, "requisition_fetcher_env_var")
+                    + "\n}",
+                    "local.requisition_fetcher_env_var",
+                )
+                self.plan(
+                    operator_environment,
+                    ["-Xmx2G", "-XX:MaxDirectMemorySize=256M"],
+                )
 
     def test_preserves_operator_options(self):
         self.plan(
@@ -226,8 +243,8 @@ run "actual_fetcher_memory_profile" {
                 "-XX:+HeapDumpOnOutOfMemoryError",
                 "-Xmx256M",
                 "-XX:MaxDirectMemorySize=64M",
-                "-Xmx512M",
-                "-XX:MaxDirectMemorySize=128M",
+                "-Xmx2G",
+                "-XX:MaxDirectMemorySize=256M",
             ],
         )
 
