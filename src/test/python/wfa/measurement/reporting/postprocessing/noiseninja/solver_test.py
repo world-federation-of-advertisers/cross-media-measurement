@@ -12,6 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import time
 import unittest
 import numpy as np
 
@@ -89,7 +90,14 @@ class SolverTest(unittest.TestCase):
         spec = SetMeasurementsSpec()
         for i in range(count):
             spec.add_measurement(i, Measurement(i + 10, 2, f"measurement_{i}"))
+        # Time construction only, without solving the quadratic program. CPU time
+        # excludes unrelated load on shared test hosts. The sparse construction
+        # takes milliseconds; ten seconds leaves generous headroom while rejecting
+        # the old 512 * 512 * 512 dense objective updates.
+        start = time.process_time()
         solver = Solver(spec)
+        construction_cpu_seconds = time.process_time() - start
+        self.assertLess(construction_cpu_seconds, 10.0)
         np.testing.assert_array_equal(solver.P, np.eye(count) / 4)
         np.testing.assert_array_equal(
             solver.q, -(np.arange(count) + 10).reshape(1, count) / 4)
