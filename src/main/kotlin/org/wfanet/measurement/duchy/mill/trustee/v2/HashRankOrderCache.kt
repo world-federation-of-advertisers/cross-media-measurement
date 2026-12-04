@@ -21,40 +21,82 @@ import java.security.MessageDigest
 import org.wfanet.measurement.internal.duchy.PopulationSpec
 
 /**
- * A least-recently-used cache of the [HashRankOrder] of each [PopulationSpec].
+ * A least-recently-used cache of the [HashRankOrder] of each [PopulationSpec], bounded by the total
+ * number of VIDs of the cached orders.
  *
- * Each order holds an `Int` per VID of its [PopulationSpec], so [maxSize] bounds the memory it
- * keeps between computations. An order is built at most once while cached, outside the cache's
- * lock, so that a build does not block lookups of other orders.
+ * Each order holds an `Int` per VID of its [PopulationSpec], so [maxVidCount] bounds the memory the
+ * cache keeps between computations to about four bytes per VID. The least recently used orders are
+ * evicted to make room for a new one, and an order of more than [maxVidCount] VIDs is built without
+ * being cached. An order is built at most once while cached, outside the cache's lock, so that a
+ * build does not block lookups of other orders.
  *
- * @param maxSize the most orders kept
+ * @param maxVidCount the most VIDs, summed over the cached orders, that the cache keeps
  */
-class HashRankOrderCache(private val maxSize: Int) {
+class HashRankOrderCache(private val maxVidCount: Long) {
   init {
-    require(maxSize >= 1) { "maxSize must be at least 1, got $maxSize" }
+    require(maxVidCount >= 1L) { "maxVidCount must be at least 1, got $maxVidCount" }
   }
 
-  private val orders =
-    object : LinkedHashMap<ByteString, Lazy<HashRankOrder>>(maxSize + 1, 1f, true) {
-      override fun removeEldestEntry(
-        eldest: MutableMap.MutableEntry<ByteString, Lazy<HashRankOrder>>
-      ): Boolean = size > maxSize
-    }
+  /** A cached order and the number of VIDs it holds. */
+  private class Entry(val vidCount: Long, val order: Lazy<HashRankOrder>)
 
-  /** Returns the [HashRankOrder] of [populationSpec], building it if it is not cached. */
+  /** The cached orders by [PopulationSpec] fingerprint, least recently used first. */
+  private val entries = LinkedHashMap<ByteString, Entry>(INITIAL_CAPACITY, LOAD_FACTOR, true)
+
+  /** The sum of [Entry.vidCount] over [entries]. Guarded by [entries]. */
+  private var cachedVidCount = 0L
+
+  /**
+   * Returns the [HashRankOrder] of [populationSpec], building it if it is not cached.
+   *
+   * @throws IllegalArgumentException if [populationSpec] has overlapping, empty or out-of-range VID
+   *   ranges
+   */
   fun get(populationSpec: PopulationSpec): HashRankOrder {
+    val vidCount: Long = vidCountOf(populationSpec)
+    if (vidCount > maxVidCount) {
+      return HashRankOrder.build(populationSpec)
+    }
     val key: ByteString = fingerprint(populationSpec)
     val order: Lazy<HashRankOrder> =
-      synchronized(orders) { orders.getOrPut(key) { lazy { HashRankOrder.build(populationSpec) } } }
+      synchronized(entries) {
+        val cached: Entry? = entries[key]
+        if (cached != null) {
+          cached.order
+        } else {
+          val evictions = entries.values.iterator()
+          while (cachedVidCount + vidCount > maxVidCount && evictions.hasNext()) {
+            cachedVidCount -= evictions.next().vidCount
+            evictions.remove()
+          }
+          val entry = Entry(vidCount, lazy { HashRankOrder.build(populationSpec) })
+          entries[key] = entry
+          cachedVidCount += vidCount
+          entry.order
+        }
+      }
     return order.value
   }
 
   companion object {
     private const val FINGERPRINT_ALGORITHM = "SHA-256"
+    private const val INITIAL_CAPACITY = 16
+    private const val LOAD_FACTOR = 0.75f
 
     private fun fingerprint(populationSpec: PopulationSpec): ByteString =
       ByteString.copyFrom(
         MessageDigest.getInstance(FINGERPRINT_ALGORITHM).digest(populationSpec.toByteArray())
       )
+
+    /**
+     * Returns the number of VIDs in the ranges of [populationSpec], which [HashRankOrder.build]
+     * validates.
+     */
+    private fun vidCountOf(populationSpec: PopulationSpec): Long =
+      populationSpec.subpopulationsList.sumOf { subpopulation ->
+        subpopulation.vidRangesList.sumOf { range ->
+          (range.endVidInclusive - range.startVid + 1L).coerceAtLeast(0L)
+        }
+      }
   }
 }

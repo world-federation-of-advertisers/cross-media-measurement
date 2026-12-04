@@ -31,7 +31,7 @@ import org.wfanet.measurement.internal.duchy.populationSpec
 class HashRankOrderCacheTest {
   @Test
   fun `get returns the cached order of an equal PopulationSpec`() {
-    val cache = HashRankOrderCache(maxSize = 1)
+    val cache = HashRankOrderCache(maxVidCount = 100L)
 
     val first: HashRankOrder = cache.get(testPopulationSpec(lastVid = 99L))
     val second: HashRankOrder = cache.get(testPopulationSpec(lastVid = 99L))
@@ -40,8 +40,9 @@ class HashRankOrderCacheTest {
   }
 
   @Test
-  fun `get rebuilds an order evicted by a more recently used PopulationSpec`() {
-    val cache = HashRankOrderCache(maxSize = 1)
+  fun `get rebuilds an order evicted to make room for another`() {
+    // 100 and 200 VIDs do not fit together in 250.
+    val cache = HashRankOrderCache(maxVidCount = 250L)
     val first: HashRankOrder = cache.get(testPopulationSpec(lastVid = 99L))
 
     cache.get(testPopulationSpec(lastVid = 199L))
@@ -51,8 +52,8 @@ class HashRankOrderCacheTest {
   }
 
   @Test
-  fun `get keeps maxSize orders`() {
-    val cache = HashRankOrderCache(maxSize = 2)
+  fun `get keeps orders whose VIDs fit within maxVidCount`() {
+    val cache = HashRankOrderCache(maxVidCount = 300L)
     val first: HashRankOrder = cache.get(testPopulationSpec(lastVid = 99L))
 
     cache.get(testPopulationSpec(lastVid = 199L))
@@ -61,8 +62,32 @@ class HashRankOrderCacheTest {
   }
 
   @Test
+  fun `get evicts the least recently used order first`() {
+    // 100, 200 and 50 VIDs fit in 340 only without the 200.
+    val cache = HashRankOrderCache(maxVidCount = 340L)
+    val first: HashRankOrder = cache.get(testPopulationSpec(lastVid = 99L))
+    val second: HashRankOrder = cache.get(testPopulationSpec(lastVid = 199L))
+    cache.get(testPopulationSpec(lastVid = 99L))
+
+    cache.get(testPopulationSpec(lastVid = 49L))
+
+    assertThat(cache.get(testPopulationSpec(lastVid = 99L))).isSameInstanceAs(first)
+    assertThat(cache.get(testPopulationSpec(lastVid = 199L))).isNotSameInstanceAs(second)
+  }
+
+  @Test
+  fun `get does not cache an order of more than maxVidCount VIDs`() {
+    val cache = HashRankOrderCache(maxVidCount = 99L)
+
+    val first: HashRankOrder = cache.get(testPopulationSpec(lastVid = 99L))
+    val second: HashRankOrder = cache.get(testPopulationSpec(lastVid = 99L))
+
+    assertThat(second).isNotSameInstanceAs(first)
+  }
+
+  @Test
   fun `get builds an order once for concurrent lookups`() {
-    val cache = HashRankOrderCache(maxSize = 1)
+    val cache = HashRankOrderCache(maxVidCount = 100_000L)
     val executor = Executors.newFixedThreadPool(THREAD_COUNT)
     try {
       val orders: List<HashRankOrder> =
@@ -77,8 +102,8 @@ class HashRankOrderCacheTest {
   }
 
   @Test
-  fun `constructor throws for a non-positive maxSize`() {
-    assertFailsWith<IllegalArgumentException> { HashRankOrderCache(maxSize = 0) }
+  fun `constructor throws for a non-positive maxVidCount`() {
+    assertFailsWith<IllegalArgumentException> { HashRankOrderCache(maxVidCount = 0L) }
   }
 
   companion object {
