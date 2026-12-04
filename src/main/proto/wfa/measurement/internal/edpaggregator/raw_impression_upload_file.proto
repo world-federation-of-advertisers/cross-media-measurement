@@ -57,5 +57,6 @@ message RawImpressionUploadFile {
   int64 blob_generation = 10;
 
   // Cloud Storage creation time of the originally registered generation.
+  // The server persists this only after it verifies the supplied time.
   google.protobuf.Timestamp source_blob_create_time = 11;
 }
