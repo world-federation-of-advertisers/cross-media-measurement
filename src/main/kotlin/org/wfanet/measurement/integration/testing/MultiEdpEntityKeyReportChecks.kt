@@ -78,6 +78,8 @@ internal class MultiEdpEntityKeyReportChecks(
             // publisher-specific weekly unique reach alongside cumulative union reach.
             component =
               ResultGroupMetricSpecKt.componentMetricSetSpec {
+                // The current renderer needs component reach to emit component unique reach.
+                nonCumulative = reachSpec()
                 nonCumulativeUnique = ResultGroupMetricSpecKt.uniqueMetricSetSpec { reach = true }
               }
           }
@@ -129,14 +131,20 @@ internal class MultiEdpEntityKeyReportChecks(
           if (group.weekly) {
             val days = ChronoUnit.DAYS.between(start, end).toInt()
             for (provider in scenario.dataProviders) {
-              val values =
+              val components =
                 rows.map {
                   it.metricSet.componentsList
                     .single { component -> component.key == provider.name }
                     .value
-                    .nonCumulativeUnique
-                    .reach
                 }
+              verifyBasic(
+                components.map { it.nonCumulative },
+                scenario.expectedMetrics(days, mrc, providerCount = 1),
+                false,
+                true,
+                true,
+              )
+              val values = components.map { it.nonCumulativeUnique.reach }
               for (value in values) assertThat(value).isAtLeast(0L)
               close(values.sum(), scenario.expectedUniqueReach(days, mrc), true, true)
             }
