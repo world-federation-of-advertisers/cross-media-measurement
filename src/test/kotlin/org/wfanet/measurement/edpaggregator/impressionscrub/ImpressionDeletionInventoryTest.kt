@@ -106,6 +106,27 @@ class ImpressionDeletionInventoryTest {
     }
 
   @Test
+  fun `an exact archived generation stays pinned despite a newer registration timestamp`() =
+    runBlocking<Unit> {
+      val cutoff = Instant.parse("2026-12-03T17:00:00Z")
+      val later = cutoff.plusSeconds(1)
+      val archived = ListedGeneration(A, 3, 300, cutoff.minusSeconds(1))
+      val result =
+        inventory(
+            live = emptyList(),
+            versioned = listOf(archived),
+            registered = listOf(Registration(A, 3, DAY, later, later)),
+          )
+          .list(cutoff)
+          .toList()
+
+      val family = result.single()
+      assertThat(family.live).isNull()
+      assertThat(family.archived).containsExactly(Generation(3, 300))
+      assertThat(family.pinnedArchivedGenerations).containsExactly(3L)
+    }
+
+  @Test
   fun `a later registration outside the storage listing does not invalidate the old snapshot`() =
     runBlocking<Unit> {
       val cutoff = Instant.parse("2026-12-03T17:00:00Z")
