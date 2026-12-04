@@ -4783,19 +4783,21 @@ class ResultsFulfillerTest {
     }
   }
 
+  // VIDs 2 and 3 contribute 73 and 1 clipped impressions respectively.
+  private val twoClippedVidCounts = skewedVidCounts + (3L to 128)
+
   @Test
   fun `runWork records clipping at both EDP minimum thresholds for TrusTeeV2`() = runBlocking {
     val fulfillment =
       fulfillTrusTeeV2Requisition(
         TRUSTEE_V2_REQUISITION,
         resultMinimumThresholds = ResultMinimumThresholds(minUsers = 2, minImpressions = 74),
-        vidCounts = skewedVidCounts,
+        vidCounts = twoClippedVidCounts,
         trusTeeV2ImpressionCountMode = ImpressionCountMode.UNNOISED,
       )
 
     val details = decryptFulfillmentDetails(fulfillment)
-    // 5 + 200 + 128, counted before a cell saturates at 127.
-    assertThat(details.impression.value).isEqualTo(333L)
+    assertThat(details.impression.value).isEqualTo(460L)
     assertThat(details.impression.noiseMechanism).isEqualTo(ProtocolConfig.NoiseMechanism.NONE)
     assertThat(details.impression.deterministicCount.customMaximumFrequencyPerUser).isEqualTo(0)
     val clippedImpressions =
@@ -4815,12 +4817,12 @@ class ResultsFulfillerTest {
         fulfillTrusTeeV2Requisition(
           TRUSTEE_V2_REQUISITION,
           resultMinimumThresholds = ResultMinimumThresholds(minUsers = 2, minImpressions = 74),
-          vidCounts = skewedVidCounts,
+          vidCounts = twoClippedVidCounts,
           trusTeeV2ImpressionCountMode = ImpressionCountMode.UNNOISED,
           omitTrusTeeV2ClippingMetric = true,
         )
 
-      assertThat(decryptFulfillmentDetails(fulfillment).impression.value).isEqualTo(333L)
+      assertThat(decryptFulfillmentDetails(fulfillment).impression.value).isEqualTo(460L)
       assertThat(collectMetrics().map { it.name })
         .doesNotContain("edpa.results_fulfiller.frequency_vector_impressions_clipped")
     }
@@ -4830,7 +4832,7 @@ class ResultsFulfillerTest {
     fulfillTrusTeeV2Requisition(
       TRUSTEE_V2_REQUISITION,
       resultMinimumThresholds = ResultMinimumThresholds(minUsers = 3, minImpressions = 74),
-      vidCounts = skewedVidCounts,
+      vidCounts = twoClippedVidCounts,
       trusTeeV2ImpressionCountMode = ImpressionCountMode.UNNOISED,
     )
 
@@ -4844,7 +4846,7 @@ class ResultsFulfillerTest {
     fulfillTrusTeeV2Requisition(
       TRUSTEE_V2_REQUISITION,
       resultMinimumThresholds = ResultMinimumThresholds(minUsers = 2, minImpressions = 75),
-      vidCounts = skewedVidCounts,
+      vidCounts = twoClippedVidCounts,
       trusTeeV2ImpressionCountMode = ImpressionCountMode.UNNOISED,
     )
 

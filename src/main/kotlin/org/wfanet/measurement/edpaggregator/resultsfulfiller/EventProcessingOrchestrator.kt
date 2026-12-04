@@ -31,10 +31,9 @@ import org.wfanet.measurement.api.v2alpha.Requisition
 import org.wfanet.measurement.api.v2alpha.RequisitionSpec
 import org.wfanet.measurement.common.ExceptionDiagnostics
 import org.wfanet.measurement.common.crypto.PrivateKeyHandle
+import org.wfanet.measurement.computation.SampledIndexRanges
 import org.wfanet.measurement.edpaggregator.RequisitionSpecs
 import org.wfanet.measurement.eventdataprovider.eventfiltration.validation.EventFilterValidationException
-import org.wfanet.measurement.eventdataprovider.requisition.v2alpha.common.FrequencyVectorSampling
-import org.wfanet.measurement.eventdataprovider.requisition.v2alpha.common.FrequencyVectorSampling.IndexRanges
 import org.wfanet.measurement.eventdataprovider.requisition.v2alpha.common.VidIndexMap
 import org.wfanet.measurement.eventdataprovider.requisition.v2alpha.common.size
 
@@ -233,7 +232,8 @@ class EventProcessingOrchestrator<T : Message>(
       val clippingSamplesByFilter =
         if (trackTrusTeeV2Clipping) {
           val populationSize = populationSpec.size
-          buildMap<FilterSpec, MutableSet<IndexRanges>> {
+          buildMap<FilterSpec, MutableSet<SampledIndexRanges>> {
+            if (populationSize <= 0 || populationSize >= Int.MAX_VALUE) return@buildMap
             for (requisition in requisitions) {
               // The requisition specs were validated above. Only TrusTEE v2 fulfills
               // multimeasurements.
@@ -241,7 +241,7 @@ class EventProcessingOrchestrator<T : Message>(
               val interval = requisition.unsignedMeasurementSpec.vidSamplingInterval
               val sample =
                 try {
-                  FrequencyVectorSampling.indexRanges(populationSize, interval)
+                  SampledIndexRanges.of(populationSize.toInt(), interval.start, interval.width)
                 } catch (_: IllegalArgumentException) {
                   // Let normal per-requisition fulfillment reject an invalid sampling interval.
                   continue
@@ -388,7 +388,7 @@ class EventProcessingOrchestrator<T : Message>(
     populationSpec: PopulationSpec,
     eventDescriptor: Descriptors.Descriptor,
     eventTemplateVersion: Int?,
-    clippingSamplesByFilter: Map<FilterSpec, Set<IndexRanges>>,
+    clippingSamplesByFilter: Map<FilterSpec, Set<SampledIndexRanges>>,
   ): Map<FilterSpec, Result<FrequencyVectorSink<T>>> {
     return filterSpecs.associateWith { spec ->
       val filterProcessor =

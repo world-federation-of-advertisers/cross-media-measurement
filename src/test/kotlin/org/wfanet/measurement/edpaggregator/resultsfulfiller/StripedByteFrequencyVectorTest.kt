@@ -25,7 +25,7 @@ import kotlinx.coroutines.runBlocking
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.junit.runners.JUnit4
-import org.wfanet.measurement.eventdataprovider.requisition.v2alpha.common.FrequencyVectorSampling.IndexRanges
+import org.wfanet.measurement.computation.SampledIndexRanges
 
 @RunWith(JUnit4::class)
 class StripedByteFrequencyVectorTest {
@@ -75,8 +75,8 @@ class StripedByteFrequencyVectorTest {
 
   @Test
   fun `clippingStats keeps separate impression and VID counts for overlapping samples`() {
-    val wrapped = IndexRanges(8..9, 0..2)
-    val middle = IndexRanges(1..5, IntRange.EMPTY)
+    val wrapped = SampledIndexRanges(8..9, 0..2)
+    val middle = SampledIndexRanges(1..5, IntRange.EMPTY)
     val vector = StripedByteFrequencyVector.trackingClippedImpressions(10, listOf(wrapped, middle))
     repeat(127) { vector.increment(8) }
     repeat(130) { vector.increment(9) }
@@ -92,7 +92,12 @@ class StripedByteFrequencyVectorTest {
 
   @Test
   fun `merge retains clipped impressions and deduplicates their VIDs`() {
-    val samples = listOf(IndexRanges(1..2, IntRange.EMPTY), IndexRanges(6..6, IntRange.EMPTY))
+    val samples =
+      listOf(
+        SampledIndexRanges(1..2, IntRange.EMPTY),
+        SampledIndexRanges(2..2, IntRange.EMPTY),
+        SampledIndexRanges(6..6, IntRange.EMPTY),
+      )
     val first = StripedByteFrequencyVector.trackingClippedImpressions(10, samples)
     val second = StripedByteFrequencyVector.trackingClippedImpressions(10, samples)
     repeat(128) { first.increment(2) }
@@ -103,6 +108,9 @@ class StripedByteFrequencyVectorTest {
 
     first.merge(second)
 
+    assertThat(first.clippingStats(2..2, IntRange.EMPTY))
+      .isEqualTo(StripedByteFrequencyVector.ClippingStats(impressions = 130L, vids = 1))
+    // VID 1 adds one more clipped impression: its two input counts of 64 sum to 128.
     assertThat(first.clippingStats(1..2, IntRange.EMPTY))
       .isEqualTo(StripedByteFrequencyVector.ClippingStats(impressions = 131L, vids = 2))
     assertThat(first.clippingStats(6..6, IntRange.EMPTY))

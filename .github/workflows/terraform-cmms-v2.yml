@@ -292,6 +292,7 @@ jobs:
     - name: terraform plan
       env:
         TERRAFORM_SERVICE_ACCOUNT: ${{ fromJSON(steps.cmms-config.outputs.config).TF_SERVICE_ACCOUNT }}
+        KINGDOM_SCHEMA_READER_SERVICE_ACCOUNT: ${{ fromJSON(steps.cmms-config.outputs.config).GKE_CONFIG_SERVICE_ACCOUNT }}
         POSTGRES_PASSWORD: ${{ secrets.POSTGRES_PASSWORD }}
         RESULTS_FULFILLER_TRUSTED_CA_FILE: ${{ runner.temp }}/results-fulfiller-trusted-root-ca.pem
         IMAGE_TAG: ${{ inputs.image-tag }}
@@ -307,6 +308,7 @@ jobs:
         -var="spanner_instance_name=$SPANNER_INSTANCE"
         -var="storage_bucket_name=$STORAGE_BUCKET"
         -var="terraform_service_account=$TERRAFORM_SERVICE_ACCOUNT"
+        -var="kingdom_schema_reader_service_account=$KINGDOM_SCHEMA_READER_SERVICE_ACCOUNT"
         -var="postgres_instance_name=$POSTGRES_INSTANCE"
         -var="postgres_password=$POSTGRES_PASSWORD"
         -var="kingdom_public_api_target=$KINGDOM_PUBLIC_API_TARGET"

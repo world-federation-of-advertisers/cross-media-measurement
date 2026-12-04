@@ -278,8 +278,8 @@ kt_jvm_test(
     srcs = ["StripedByteFrequencyVectorTest.kt"],
     test_class = "org.wfanet.measurement.edpaggregator.resultsfulfiller.StripedByteFrequencyVectorTest",
     deps = [
+        "//src/main/kotlin/org/wfanet/measurement/computation:sampled_index_ranges",
         "//src/main/kotlin/org/wfanet/measurement/edpaggregator/resultsfulfiller:frequency_vector",
-        "//src/main/kotlin/org/wfanet/measurement/eventdataprovider/requisition/v2alpha/common",
         "@wfa_common_jvm//imports/java/com/google/common/truth",
         "@wfa_common_jvm//imports/java/org/junit",
         "@wfa_common_jvm//imports/kotlin/kotlin/test",

@@ -16,12 +16,29 @@ kt_jvm_library(
 )
 
 kt_jvm_library(
-    name = "list_resources",
-    srcs = ["ListResources.kt"],
+    name = "resources",
+    srcs = [
+        "AdaptiveRequestSize.kt",
+        "BatchResources.kt",
+        "BatchSizeErrors.kt",
+        "ListResources.kt",
+    ],
     deps = [
+        "//src/main/kotlin/org/wfanet/measurement/common/grpc:error_info",
+        "//src/main/proto/google/rpc:error_details_kt_jvm_proto",
         "@wfa_common_jvm//imports/java/com/google/protobuf",
         "@wfa_common_jvm//imports/java/io/grpc:api",
         "@wfa_common_jvm//imports/kotlin/kotlinx/coroutines:core",
         "@wfa_rules_kotlin_jvm//imports/io/gprc/kotlin:stub",
     ],
+)
+
+alias(
+    name = "list_resources",
+    actual = ":resources",
+)
+
+alias(
+    name = "batch_resources",
+    actual = ":resources",
 )

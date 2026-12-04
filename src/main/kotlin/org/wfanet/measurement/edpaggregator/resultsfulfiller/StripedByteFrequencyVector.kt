@@ -18,7 +18,7 @@ package org.wfanet.measurement.edpaggregator.resultsfulfiller
 
 import java.util.BitSet
 import java.util.concurrent.atomic.AtomicLong
-import org.wfanet.measurement.eventdataprovider.requisition.v2alpha.common.FrequencyVectorSampling.IndexRanges
+import org.wfanet.measurement.computation.SampledIndexRanges
 
 /**
  * Thread-safe, memory-efficient frequency vector using striped byte arrays.
@@ -36,7 +36,7 @@ class StripedByteFrequencyVector
 private constructor(
   val size: Int,
   val stripeCount: Int,
-  private val clippedBySample: Map<IndexRanges, AtomicLong>,
+  private val clippedBySample: Map<SampledIndexRanges, AtomicLong>,
 ) {
   constructor(
     size: Int,
@@ -50,7 +50,7 @@ private constructor(
     /** Creates a vector with one byte-overflow counter per distinct sample. */
     fun trackingClippedImpressions(
       size: Int,
-      samples: Collection<IndexRanges>,
+      samples: Collection<SampledIndexRanges>,
     ): StripedByteFrequencyVector =
       StripedByteFrequencyVector(size, DEFAULT_STRIPE_COUNT, samples.associateWith { AtomicLong() })
   }
@@ -107,7 +107,8 @@ private constructor(
 
   /** Returns the clipping totals for a tracked sample after event processing has completed. */
   fun clippingStats(primaryRange: IntRange, wrappedRange: IntRange): ClippingStats? {
-    val impressions = clippedBySample[IndexRanges(primaryRange, wrappedRange)]?.get() ?: return null
+    val impressions =
+      clippedBySample[SampledIndexRanges(primaryRange, wrappedRange)]?.get() ?: return null
     if (impressions == 0L) return ClippingStats(0, 0)
     val overlap =
       maxOf(primaryRange.first, wrappedRange.first)..minOf(primaryRange.last, wrappedRange.last)
