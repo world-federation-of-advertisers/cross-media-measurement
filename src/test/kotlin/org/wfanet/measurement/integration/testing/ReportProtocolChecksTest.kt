@@ -18,6 +18,13 @@ package org.wfanet.measurement.integration.testing
 
 import com.google.protobuf.Any
 import com.google.protobuf.Timestamp
+import io.grpc.CallOptions
+import io.grpc.Channel
+import io.grpc.ClientCall
+import io.grpc.ClientInterceptor
+import io.grpc.ClientInterceptors
+import io.grpc.Deadline
+import io.grpc.MethodDescriptor
 import io.grpc.Status
 import io.grpc.StatusException
 import kotlin.test.assertEquals
@@ -117,6 +124,33 @@ class ReportProtocolChecksTest {
       ReportProtocolChecks.measurementNames(basicReport, ReportsCoroutineStub(reportServer.channel)),
     )
     assertEquals(listOf("", "owner"), listRequests.map { it.pageToken })
+  }
+
+  @Test
+  fun lookupUsesOneDeadlineAcrossPages() = runTest {
+    pages[""] = page(linkedReport(owner = parent + "/basicReports/other"), next = "owner")
+    pages["owner"] = page(linkedReport())
+    val deadlines = mutableListOf<Deadline>()
+    val channel =
+      ClientInterceptors.intercept(
+        reportServer.channel,
+        object : ClientInterceptor {
+          override fun <ReqT : Any?, RespT : Any?> interceptCall(
+            method: MethodDescriptor<ReqT, RespT>,
+            callOptions: CallOptions,
+            next: Channel,
+          ): ClientCall<ReqT, RespT> {
+            deadlines += checkNotNull(callOptions.deadline)
+            return next.newCall(method, callOptions)
+          }
+        },
+      )
+    assertEquals(
+      listOf("A", "B"),
+      ReportProtocolChecks.measurementNames(basicReport, ReportsCoroutineStub(channel)),
+    )
+    assertEquals(2, deadlines.size)
+    assertEquals(0, deadlines[0].compareTo(deadlines[1]))
   }
 
   @Test

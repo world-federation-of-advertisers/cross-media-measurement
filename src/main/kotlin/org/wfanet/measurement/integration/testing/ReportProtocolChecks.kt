@@ -35,23 +35,23 @@ object ReportProtocolChecks {
    * Finds the Measurements of the one Report created by BasicReports.CreateBasicReport.
    *
    * ListReports assembles every metric result even for a one-resource page. The 2,123-metric
-   * fixture took 31 seconds in dev, so give this verification read 90 seconds. Stop as soon as the
-   * owning Report is found; reading the next historical Report repeats that expensive work.
+   * fixture took 31 seconds in dev, so bound the entire paginated lookup to 90 seconds. Stop as
+   * soon as the owning Report is found; reading the next historical Report repeats that expensive
+   * work.
    */
   suspend fun measurementNames(report: BasicReport, reports: ReportsCoroutineStub): List<String> {
+    val lookup = reports.withDeadlineAfter(90, TimeUnit.SECONDS)
     var pageToken = ""
     val tokens = mutableSetOf<String>()
     do {
       val page =
-        reports
-          .withDeadlineAfter(90, TimeUnit.SECONDS)
-          .listReports(
-            listReportsRequest {
-              parent = report.name.substringBeforeLast("/basicReports/")
-              pageSize = 1
-              this.pageToken = pageToken
-            }
-          )
+        lookup.listReports(
+          listReportsRequest {
+            parent = report.name.substringBeforeLast("/basicReports/")
+            pageSize = 1
+            this.pageToken = pageToken
+          }
+        )
       for (underlying in page.reportsList) {
         // ListReports is newest-first; Reports predating the BasicReport cannot belong to it.
         check(Timestamps.compare(underlying.createTime, report.createTime) >= 0) {

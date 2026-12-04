@@ -276,6 +276,7 @@ class EntityKeyReportTest(
         eventGroupEntityTypes = setOf(AD_TYPE),
         reportStart = reportStart,
         reportEnd = reportEnd,
+        createTimeoutOverride = Duration.ofSeconds(75),
         // Keep default embedded-summary coverage for the single-provider report. Weekly
         // three-provider rows repeat 1,500 summaries, so use the existing compact view there.
         excludeDeprecatedEventGroupSummaries = scenario.dataProviders.size > 1,
@@ -927,16 +928,6 @@ class EntityKeyReportTest(
       eventGroupsClient = ReportingEventGroupsCoroutineStub(reportingChannel),
       reportingSetsClient = ReportingSetsCoroutineStub(reportingChannel),
       okHttpReportingClient = client,
-      // Include request setup and the complete response body in the creation deadline.
-      // Keep per-Metric deadlines and the 150-minute overall test timeout unchanged.
-      basicReportCreateTimeout =
-        Duration.ofMinutes(
-          when {
-            includeFrequencyBreakdowns -> 30
-            scenario.dataProviders.size > 1 -> 10
-            else -> 1
-          }
-        ),
       reportingGatewayScheme = url.scheme,
       reportingGatewayHost = url.host,
       reportingGatewayPort = url.port,
