@@ -32,14 +32,21 @@ internal object ImpressionScrubCloudFixtureBinding {
   const val CONFIG_URI = "gs://$CONFIG_BUCKET/$CONFIG_OBJECT"
 
   private val credentials =
-    setOf("cert-file", "key-file", "cert-collection-file", "metadata-cert-collection-file")
+    setOf(
+      "cert-file",
+      "key-file",
+      "cert-collection-file",
+      "metadata-cert-collection-file",
+      "deletion-submitter-cert-file",
+      "deletion-submitter-key-file",
+    )
 
   fun seedSettings(input: Properties): Properties {
     require(input.stringPropertyNames() == credentials) {
       "Cloud acceptance accepts only TLS credential file paths for the provisioned dev fixture"
     }
     require(credentials.all { !input.getProperty(it).isNullOrBlank() }) {
-      "Cloud acceptance requires all four TLS credential file paths"
+      "Cloud acceptance requires all six TLS credential file paths"
     }
     return Properties().apply {
       for (name in credentials) setProperty(name, input.getProperty(name))
