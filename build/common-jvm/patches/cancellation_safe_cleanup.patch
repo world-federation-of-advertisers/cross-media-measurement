@@ -69,10 +69,10 @@ index ddea348..1b46947 100644
 +)
 diff --git a/src/test/kotlin/org/wfanet/measurement/common/db/r2dbc/postgres/PostgresDatabaseClientCancellationTest.kt b/src/test/kotlin/org/wfanet/measurement/common/db/r2dbc/postgres/PostgresDatabaseClientCancellationTest.kt
 new file mode 100644
-index 0000000..e3d8df3
+index 0000000..7189433
 --- /dev/null
 +++ b/src/test/kotlin/org/wfanet/measurement/common/db/r2dbc/postgres/PostgresDatabaseClientCancellationTest.kt
-@@ -0,0 +1,92 @@
+@@ -0,0 +1,95 @@
 +/*
 + * Copyright 2026 The Cross-Media Measurement Authors
 + *
@@ -153,7 +153,10 @@ index 0000000..e3d8df3
 +    val closing = CompletableDeferred<MonoSink<Void>>()
 +    var closed = false
 +    whenever(connection.close())
-+      .thenReturn(Mono.create<Void> { closing.complete(it) }.doOnSuccess { closed = true })
++      .thenReturn(
++        Mono.create<Void> { closing.complete(it) }.doOnSuccess { closed = true },
++        Mono.empty<Void>(),
++      )
 +    val client = PostgresDatabaseClient { connection }
 +    val request = launch { client.singleUse().executeQuery(boundStatement("SELECT 1")) }
 +    withTimeout(5_000) { beginning.await() }
