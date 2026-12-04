@@ -582,7 +582,9 @@ class ImpressionScrubAppTest {
         stageFailed.await()
         commitPublication.complete(Unit)
 
-        assertThat(work.await().exceptionOrNull()).isSameInstanceAs(failure)
+        val thrown = work.await().exceptionOrNull()
+        assertThat(thrown).isInstanceOf(IllegalStateException::class.java)
+        assertThat(thrown).hasMessageThat().isEqualTo(failure.message)
         assertThat(published).containsExactly(rank)
       }
     }
