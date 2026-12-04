@@ -236,6 +236,11 @@ class PooledSpannerBasicReportsServiceTest : BasicReportsServiceTest<SpannerBasi
             }
           }
         )
+      val request = getBasicReportRequest {
+        cmmsMeasurementConsumerId = report.cmmsMeasurementConsumerId
+        externalBasicReportId = report.externalBasicReportId
+      }
+      val expected = services.basicReportsService.getBasicReport(request)
       val closing = CompletableDeferred<MonoSink<Void>>()
       closingConnection = closing
       val lookup = launch {
@@ -262,7 +267,7 @@ class PooledSpannerBasicReportsServiceTest : BasicReportsServiceTest<SpannerBasi
             }
           )
         )
-        .isEqualTo(report)
+        .isEqualTo(expected)
     }
 
   @After
