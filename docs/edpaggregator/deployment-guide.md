@@ -2271,9 +2271,8 @@ For an isolated synthetic cloud run, register the queue and its dead-letter
 queue in the existing Secure Computation queue configuration. Use
 `type.googleapis.com/wfa.measurement.securecomputation.controlplane.v1alpha.WorkItem.WorkItemParams`
 as the parameter type, as for the single-worker deletion queue. Give the
-fixture worker the batched subscription and set `fixture-batched-deletion=true`
-in the cloud test's local fixture properties. The test does not provision
-or reconfigure a shared environment.
+fixture worker the batched subscription. The test does not provision or
+reconfigure a shared environment.
 
 Set `vid-labeling-config` to the same trusted configuration used by the VID
 Labeling Dispatcher. The worker reads it at startup. If the mapping changes,
