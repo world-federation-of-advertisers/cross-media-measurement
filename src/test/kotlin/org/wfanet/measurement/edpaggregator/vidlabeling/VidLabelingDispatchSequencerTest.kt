@@ -3149,8 +3149,9 @@ class VidLabelingDispatchSequencerTest {
     createSequencer().dispatchNext()
   }
 
-  private suspend fun assertDispatchAcrossBackfill(memoized: Boolean) {
-    for ((repositoryVersion, localVersion) in listOf(null to 3, 3 to 3, 3 to null)) {
+  private suspend fun assertDispatchPinsKingdomVersion(memoized: Boolean) {
+    // The version already pinned in old job params is not input to a new dispatch.
+    for ((repositoryVersion, localVersion) in listOf(null to null, null to 3, 3 to 1, 3 to null)) {
       dispatchWithVersions(memoized, repositoryVersion, localVersion, null)
       val captor = argumentCaptor<CreateWorkItemRequest>()
       verifyBlocking(workItemsService, times(NUMBER_OF_SHARDS)) { createWorkItem(captor.capture()) }
@@ -3164,7 +3165,7 @@ class VidLabelingDispatchSequencerTest {
               .modelLineConfigsMap
               .getValue(MODEL_LINE)
               .eventTemplateVersion
-        assertThat(pinnedVersion).isEqualTo(3)
+        assertThat(pinnedVersion).isEqualTo(repositoryVersion ?: 1)
       }
       if (memoized) {
         verifyBlocking(rawImpressionUploadModelLineService) {
@@ -3179,16 +3180,14 @@ class VidLabelingDispatchSequencerTest {
   }
 
   @Test
-  fun `memoized dispatch preserves pinned version across backfill and config removal`() =
-    runBlocking {
-      assertDispatchAcrossBackfill(true)
-    }
+  fun `memoized dispatch pins the Kingdom version or v1 when unset`() = runBlocking {
+    assertDispatchPinsKingdomVersion(true)
+  }
 
   @Test
-  fun `non-memoized dispatch preserves pinned version across backfill and config removal`() =
-    runBlocking {
-      assertDispatchAcrossBackfill(false)
-    }
+  fun `non-memoized dispatch pins the Kingdom version or v1 when unset`() = runBlocking {
+    assertDispatchPinsKingdomVersion(false)
+  }
 
   private suspend fun assertInvalidVersionsLeaveWorkUnclaimed(
     memoized: Boolean,
@@ -3217,35 +3216,14 @@ class VidLabelingDispatchSequencerTest {
   }
 
   @Test
-  fun `memoized dispatch rejects conflicting versions before claiming work`() = runBlocking {
-    assertInvalidVersionsLeaveWorkUnclaimed(true, 3, 1, "does not match")
-  }
-
-  @Test
-  fun `non-memoized dispatch rejects conflicting versions before claiming work`() = runBlocking {
-    assertInvalidVersionsLeaveWorkUnclaimed(false, 3, 1, "does not match")
-  }
-
-  @Test
-  fun `memoized dispatch rejects missing versions before claiming work`() = runBlocking {
-    assertInvalidVersionsLeaveWorkUnclaimed(true, null, null, "missing")
-  }
-
-  @Test
-  fun `non-memoized dispatch rejects missing versions before claiming work`() = runBlocking {
-    assertInvalidVersionsLeaveWorkUnclaimed(false, null, null, "missing")
-  }
-
-  @Test
-  fun `memoized dispatch rejects present invalid repository versions despite local fallback`() =
-    runBlocking {
-      for (version in listOf(0, -1)) {
-        assertInvalidVersionsLeaveWorkUnclaimed(true, version, 1, "positive")
-      }
+  fun `memoized dispatch does not default to v1 for an invalid Kingdom version`() = runBlocking {
+    for (version in listOf(0, -1)) {
+      assertInvalidVersionsLeaveWorkUnclaimed(true, version, 1, "positive")
     }
+  }
 
   @Test
-  fun `non-memoized dispatch rejects present invalid repository versions despite local fallback`() =
+  fun `non-memoized dispatch does not default to v1 for an invalid Kingdom version`() =
     runBlocking {
       for (version in listOf(0, -1)) {
         assertInvalidVersionsLeaveWorkUnclaimed(false, version, 1, "positive")
@@ -3253,40 +3231,15 @@ class VidLabelingDispatchSequencerTest {
     }
 
   @Test
-  fun `memoized dispatch rejects invalid local configuration before claiming work`() = runBlocking {
-    assertInvalidVersionsLeaveWorkUnclaimed(true, null, -1, "positive")
-  }
-
-  @Test
-  fun `non-memoized dispatch rejects invalid local configuration before claiming work`() =
-    runBlocking {
-      assertInvalidVersionsLeaveWorkUnclaimed(false, null, -1, "positive")
-    }
-
-  @Test
   fun `memoized dispatch rejects unsupported descriptor versions before claiming work`() =
     runBlocking {
-      for ((repositoryVersion, localVersion) in listOf(4 to null, null to 4, 4 to 4)) {
-        assertInvalidVersionsLeaveWorkUnclaimed(
-          true,
-          repositoryVersion,
-          localVersion,
-          "exceeds current version",
-        )
-      }
+      assertInvalidVersionsLeaveWorkUnclaimed(true, 4, null, "exceeds current version")
     }
 
   @Test
   fun `non-memoized dispatch rejects unsupported descriptor versions before claiming work`() =
     runBlocking {
-      for ((repositoryVersion, localVersion) in listOf(4 to null, null to 4, 4 to 4)) {
-        assertInvalidVersionsLeaveWorkUnclaimed(
-          false,
-          repositoryVersion,
-          localVersion,
-          "exceeds current version",
-        )
-      }
+      assertInvalidVersionsLeaveWorkUnclaimed(false, 4, null, "exceeds current version")
     }
 
   @Test
@@ -3310,15 +3263,14 @@ class VidLabelingDispatchSequencerTest {
   }
 
   @Test
-  fun `memoized dispatch does not use local fallback on repository read failure`() = runBlocking {
+  fun `memoized dispatch does not default to v1 on a Kingdom read failure`() = runBlocking {
     assertRepositoryFailureLeavesWorkUnclaimed(true)
   }
 
   @Test
-  fun `non-memoized dispatch does not use local fallback on repository read failure`() =
-    runBlocking {
-      assertRepositoryFailureLeavesWorkUnclaimed(false)
-    }
+  fun `non-memoized dispatch does not default to v1 on a Kingdom read failure`() = runBlocking {
+    assertRepositoryFailureLeavesWorkUnclaimed(false)
+  }
 
   companion object {
     private const val DATA_PROVIDER = "dataProviders/edp123"

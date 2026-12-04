@@ -102,7 +102,6 @@ class InProcessPopulationRequisitionFulfiller(
             modelLinesStub =
               ModelLinesGrpcKt.ModelLinesCoroutineStub(kingdomPublicApiChannel)
                 .withPrincipalName(resourceName),
-            modelLineEventTemplateVersions = emptyMap(),
             // Kingdom RPCs here go to an in-process test server, not a real rate-limited
             // Kingdom, so there's no need to pace or serialize them the way the workflow-loop
             // cadence throttler above does.
