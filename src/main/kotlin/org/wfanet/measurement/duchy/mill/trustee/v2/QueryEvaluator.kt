@@ -140,11 +140,10 @@ private constructor(
     private val groups: List<List<String?>>
     /** The number of VIDs in each group that pass [VidFilter.getAttributesMap]. */
     private val populationSizes: LongArray
-    /** Whether each group is evaluated in this pass. */
-    private val evaluated: BooleanArray
     /** For each group, the vectors read as zero in it, or `null` if none are. */
     private val zeroedVectors: Array<BooleanArray?>
-    private val accumulators: Array<CellAccumulator>
+    /** For each group, its running totals, or `null` if it is not evaluated in this pass. */
+    private val accumulators: Array<CellAccumulator?>
     /** Scratch buffer for folding a position and its summand counts into a fingerprint. */
     private val fingerprintBuffer: ByteBuffer =
       ByteBuffer.allocate(Int.SIZE_BYTES * (1 + summands.size))
@@ -188,10 +187,6 @@ private constructor(
             subpopulations.populationSize(subpopulation)
         }
       }
-      evaluated =
-        BooleanArray(groups.size) { group ->
-          failedDataProviders == null || CellKey(query.id, groups[group]) in failedDataProviders
-        }
       zeroedVectors =
         Array(groups.size) { group ->
           val failed: Set<String> =
@@ -199,15 +194,21 @@ private constructor(
           if (failed.isEmpty()) null else BooleanArray(vectorCount) { dataProviders[it] in failed }
         }
       accumulators =
-        Array(groups.size) {
-          CellAccumulator(summandDataProviders.size, maxOf(MAX_VECTOR_COUNT, maxFrequency))
+        Array(groups.size) { group ->
+          if (
+            failedDataProviders == null || CellKey(query.id, groups[group]) in failedDataProviders
+          ) {
+            CellAccumulator(summandDataProviders.size, maxOf(MAX_VECTOR_COUNT, maxFrequency))
+          } else {
+            null
+          }
         }
     }
 
     fun add(counts: List<ByteArray>, offset: Int, position: Int, subpopulation: Int) {
       if (!passesAttributes[subpopulation]) return
       val group = groupOfSubpopulation[subpopulation]
-      if (!evaluated[group]) return
+      val accumulator: CellAccumulator = accumulators[group] ?: return
       val zeroed: BooleanArray? = zeroedVectors[group]
       if (reachClauses.isNotEmpty() && reachClauses.none { it.holds(counts, offset, zeroed) }) {
         return
@@ -219,7 +220,6 @@ private constructor(
         frequency += count
       }
       if (frequency == 0L) return
-      val accumulator = accumulators[group]
       accumulator.addFrequency(frequency)
 
       fingerprintBuffer.clear()
@@ -252,30 +252,28 @@ private constructor(
     }
 
     fun cells(): List<Cell> =
-      groups.indices
-        .filter { evaluated[it] }
-        .map { group ->
-          val accumulator = accumulators[group]
-          Cell(
-            queryId = query.id,
-            groupingPaths = query.groupingPathsList,
-            attributeValues = groups[group],
-            histogram = accumulator.histogram,
-            maxFrequency = maxFrequency,
-            impressions = accumulator.impressions,
-            populationSize = populationSizes[group],
-            sliceReach =
-              summandDataProviders.indices
-                .filter { accumulator.sliceReach[it] > 0L }
-                .associate { summandDataProviders[it] to accumulator.sliceReach[it] },
-            summandDataProviders = summandDataProviders.toSet(),
-            fingerprint = accumulator.fingerprint.digest(),
-            sliceFingerprints =
-              summandDataProviders.indices.associate {
-                summandDataProviders[it] to accumulator.sliceFingerprints[it].digest()
-              },
-          )
-        }
+      groups.indices.mapNotNull { group ->
+        val accumulator: CellAccumulator = accumulators[group] ?: return@mapNotNull null
+        Cell(
+          queryId = query.id,
+          groupingPaths = query.groupingPathsList,
+          attributeValues = groups[group],
+          histogram = accumulator.histogram,
+          maxFrequency = maxFrequency,
+          impressions = accumulator.impressions,
+          populationSize = populationSizes[group],
+          sliceReach =
+            summandDataProviders.indices
+              .filter { accumulator.sliceReach[it] > 0L }
+              .associate { summandDataProviders[it] to accumulator.sliceReach[it] },
+          summandDataProviders = summandDataProviders.toSet(),
+          fingerprint = accumulator.fingerprint.digest(),
+          sliceFingerprints =
+            summandDataProviders.indices.associate {
+              summandDataProviders[it] to accumulator.sliceFingerprints[it].digest()
+            },
+        )
+      }
   }
 
   /** A [VidFilter.ReachClause] over vector indexes. */
