@@ -86,6 +86,7 @@ import org.wfanet.measurement.internal.duchy.claimWorkRequest
 import org.wfanet.measurement.internal.duchy.enqueueComputationRequest
 import org.wfanet.measurement.internal.duchy.finishComputationRequest
 import org.wfanet.measurement.internal.duchy.getComputationTokenRequest
+import org.wfanet.measurement.storage.Store.Blob
 import org.wfanet.measurement.system.v1alpha.AdvanceComputationRequest
 import org.wfanet.measurement.system.v1alpha.ComputationControlGrpcKt.ComputationControlCoroutineStub
 import org.wfanet.measurement.system.v1alpha.ComputationKey
@@ -592,6 +593,17 @@ abstract class MillBase(
       },
     )
   }
+
+  /**
+   * Returns the blob [requisition] was fulfilled with, to read without holding it whole.
+   *
+   * @throws ComputationDataClients.PermanentErrorException if no data is stored for it
+   */
+  protected suspend fun getRequisitionBlob(requisition: RequisitionMetadata): Blob =
+    dataClients.getRequisitionBlob(requisition)
+      ?: throw ComputationDataClients.PermanentErrorException(
+        "Requisition data not found for ${requisition.externalKey}"
+      )
 
   /**
    * Returns the data [requisition] was fulfilled with.
