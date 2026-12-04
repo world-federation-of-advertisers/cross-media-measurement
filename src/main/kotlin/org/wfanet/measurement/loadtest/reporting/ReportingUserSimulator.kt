@@ -94,8 +94,14 @@ class ReportingUserSimulator(
   private val modelLineName: String,
   private val initialResultPollingDelay: Duration = Duration.ofSeconds(1),
   private val maximumResultPollingDelay: Duration = Duration.ofMinutes(1),
+  // Optional whole-call deadline for synchronous creation; polling keeps the original client.
+  private val basicReportCreateTimeout: Duration? = null,
 ) {
   private val dataProviderByName: MutableMap<String, DataProvider> = mutableMapOf()
+  private val basicReportCreateHttpClient =
+    basicReportCreateTimeout?.let { timeout ->
+      okHttpReportingClient.newBuilder().callTimeout(timeout).readTimeout(timeout).build()
+    } ?: okHttpReportingClient
   private val basicReportHttpClient =
     BasicReportHttpClient(
       httpClient = okHttpReportingClient,
@@ -290,16 +296,17 @@ class ReportingUserSimulator(
         .header("Authorization", "Bearer ${getReportingAccessToken()}")
         .build()
 
-    val response = okHttpReportingClient.newCall(request).execute()
-    val responseBody = response.body!!.string()
-    if (!response.isSuccessful) {
-      throw Exception(
-        "Error creating Basic Report: ${response.code} ${response.message} $responseBody"
-      )
+    return basicReportCreateHttpClient.newCall(request).execute().use { response ->
+      val responseBody = response.body!!.string()
+      if (!response.isSuccessful) {
+        throw Exception(
+          "Error creating Basic Report: ${response.code} ${response.message} $responseBody"
+        )
+      }
+      BasicReport.newBuilder()
+        .also { JsonFormat.parser().ignoringUnknownFields().merge(responseBody, it) }
+        .build()
     }
-    return BasicReport.newBuilder()
-      .also { JsonFormat.parser().ignoringUnknownFields().merge(responseBody, it) }
-      .build()
   }
 
   /** Builds a request reading the [BasicReport] named by [basicReportKey]. */

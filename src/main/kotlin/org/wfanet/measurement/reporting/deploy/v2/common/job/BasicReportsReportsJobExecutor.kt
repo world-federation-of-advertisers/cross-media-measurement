@@ -68,7 +68,9 @@ import picocli.CommandLine
 class BasicReportsReportsJobFlags {
   @CommandLine.Option(
     names = ["--max-created-basic-report-age"],
-    defaultValue = "15m",
+    // Large weekly demographic reports can spend tens of minutes in synchronous creation.
+    // Cleanup must leave enough time for that work to commit its Report linkage.
+    defaultValue = "1h",
     description =
       [
         "How long a BasicReport may remain in state CREATED before it is marked FAILED.",
