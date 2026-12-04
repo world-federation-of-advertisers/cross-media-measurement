@@ -38,6 +38,62 @@ TOLERANCE = 1e-1
 
 class SolverTest(unittest.TestCase):
 
+    def test_sparse_loss_terms_match_dense_quadratic(self):
+        solver = Solver.__new__(Solver)
+        solver._init_qp(7)
+        terms = [
+            (np.array([0, 2, -0.5, 0, 0, 3, 0]), -4),
+            (np.array([0, 0, 0, 0, 1.5, 0, -2]), 0.75),
+            (np.array([0, 0, 1e-50, 0, 0, 0, 0]), 1e-50),
+            (np.zeros(7), 10),
+        ]
+        expected_p = np.zeros((7, 7))
+        expected_q = np.zeros((1, 7))
+        for coefficients, constant in terms:
+            expected_p += np.outer(coefficients, coefficients)
+            expected_q[0] += coefficients * constant
+            solver._add_loss_term(coefficients, constant)
+        np.testing.assert_array_equal(solver.P, expected_p)
+        np.testing.assert_array_equal(solver.q, expected_q)
+
+    def test_loss_terms_preserve_nonfinite_input_behavior(self):
+        for coefficients, constant in [
+            (np.array([0, 1, 0]), np.inf),
+            (np.array([0, np.inf, 1]), 2),
+            (np.array([0, np.nan, 2]), -1),
+        ]:
+            with self.subTest(coefficients=coefficients, constant=constant):
+                solver = Solver.__new__(Solver)
+                solver._init_qp(3)
+                with np.errstate(invalid="ignore"):
+                    expected_p = np.outer(coefficients, coefficients)
+                    expected_q = (coefficients * constant).reshape(1, 3)
+                    solver._add_loss_term(coefficients, constant)
+                np.testing.assert_array_equal(solver.P, expected_p)
+                np.testing.assert_array_equal(solver.q, expected_q)
+
+    def test_targets_preserve_weighted_losses_and_exact_measurements(self):
+        spec = SetMeasurementsSpec()
+        spec.add_measurement(1, Measurement(50, 2, "first"))
+        spec.add_measurement(1, Measurement(100, 4, "repeated"))
+        spec.add_measurement(2, Measurement(20, 0, "exact"))
+        spec.add_measurement(3, Measurement(10, 1, "third"))
+        solver = Solver(spec)
+        np.testing.assert_array_equal(solver.P, np.diag([5 / 16, 0, 1]))
+        np.testing.assert_array_equal(solver.q, [[-18.75, 0, -10]])
+        np.testing.assert_array_equal(solver.A, [[0, 1, 0]])
+        np.testing.assert_array_equal(solver.b, [20])
+
+    def test_many_independent_targets_build_the_expected_objective(self):
+        count = 512
+        spec = SetMeasurementsSpec()
+        for i in range(count):
+            spec.add_measurement(i, Measurement(i + 10, 2, f"measurement_{i}"))
+        solver = Solver(spec)
+        np.testing.assert_array_equal(solver.P, np.eye(count) / 4)
+        np.testing.assert_array_equal(
+            solver.q, -(np.arange(count) + 10).reshape(1, count) / 4)
+
     @patch("noiseninja.solver.logging.debug")
     def test_base_vector_values_are_logged_only_when_enabled(self, mock_debug):
         spec = SetMeasurementsSpec()
