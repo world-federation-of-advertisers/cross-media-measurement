@@ -23,6 +23,7 @@ import io.grpc.inprocess.InProcessChannelBuilder
 import io.grpc.inprocess.InProcessServerBuilder
 import io.grpc.testing.GrpcCleanupRule
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 import kotlin.test.assertFailsWith
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -58,6 +59,7 @@ import org.wfanet.measurement.internal.edpaggregator.RawImpressionUploadModelLin
 import org.wfanet.measurement.internal.edpaggregator.RawImpressionUploadServiceGrpcKt.RawImpressionUploadServiceCoroutineStub
 import org.wfanet.measurement.internal.edpaggregator.VidLabelingEvictionFenceState.VID_LABELING_EVICTION_FENCE_STATE_APPROVAL_PENDING
 import org.wfanet.measurement.internal.edpaggregator.acquireRawImpressionUploadEvictionFenceRequest
+import org.wfanet.measurement.internal.edpaggregator.batchCreateRawImpressionUploadFilesRequest
 import org.wfanet.measurement.internal.edpaggregator.createRawImpressionUploadFileRequest
 import org.wfanet.measurement.internal.edpaggregator.createRawImpressionUploadModelLineRequest
 import org.wfanet.measurement.internal.edpaggregator.createRawImpressionUploadRequest
@@ -78,6 +80,8 @@ class ImpressionDeletionServiceTest {
 
   @get:Rule val grpcCleanup = GrpcCleanupRule()
 
+  private val storageCreateTimes = ConcurrentHashMap<Pair<String, Long>, Timestamp>()
+
   private val internalChannel by lazy {
     val internalName = InProcessServerBuilder.generateName()
     grpcCleanup.register(
@@ -90,7 +94,14 @@ class ImpressionDeletionServiceTest {
             requireActiveDeletionForWorkItemFence = true,
           )
         )
-        .addService(SpannerRawImpressionUploadFileService(spannerDatabase.databaseClient))
+        .addService(
+          SpannerRawImpressionUploadFileService(
+            spannerDatabase.databaseClient,
+            sourceBlobCreateTimeLookup = { uri, generation ->
+              storageCreateTimes[uri to generation]
+            },
+          )
+        )
         .addService(SpannerRawImpressionUploadModelLineService(spannerDatabase.databaseClient))
         .build()
         .start()
@@ -404,9 +415,9 @@ class ImpressionDeletionServiceTest {
     val deletion = client.createImpressionDeletion(submit("first"))
     val later = Timestamp.newBuilder().setSeconds(deletion.createTime.seconds + 60).build()
     val old = register("old", listOf(deletion.createTime))
-    val mixed = register("mixed", listOf(later, deletion.createTime))
+    val mixed = register("mixed", listOf(later, deletion.createTime), batch = true)
     val unknown = register("unknown", listOf(later, null))
-    val clean = register("clean", listOf(later, later))
+    val clean = register("clean", listOf(later, later), batch = true)
 
     val heldUploads =
       uploads
@@ -439,6 +450,23 @@ class ImpressionDeletionServiceTest {
       .isEqualTo(
         RawImpressionUploadModelLineState.RAW_IMPRESSION_UPLOAD_MODEL_LINE_STATE_POOL_ASSIGNING
       )
+  }
+
+  @Test
+  fun `a newer reported time cannot qualify an older generation for labeling`() = runBlocking {
+    val deletion = client.createImpressionDeletion(submit("first"))
+    val later = Timestamp.newBuilder().setSeconds(deletion.createTime.seconds + 60).build()
+    for (batch in listOf(false, true)) {
+      val id = "misreported-$batch"
+      // A newer generation at the same URI must not verify the older registration.
+      storageCreateTimes["gs://raw/$id/file-0.parquet" to 38L] = later
+      val line = register(id, listOf(deletion.createTime), listOf(later), batch = batch)
+      val denied = assertFailsWith<StatusException> { start(line) }
+      assertThat(denied.status.code).isEqualTo(Status.Code.FAILED_PRECONDITION)
+      assertThat(held(line)).isTrue()
+    }
+    val unavailable = register("unavailable", listOf(null), listOf(later))
+    assertThat(held(unavailable)).isTrue()
   }
 
   @Test
@@ -478,6 +506,8 @@ class ImpressionDeletionServiceTest {
   private suspend fun register(
     id: String,
     sourceTimes: List<Timestamp?>,
+    reportedTimes: List<Timestamp?> = sourceTimes,
+    batch: Boolean = false,
   ): RawImpressionUploadModelLine {
     val upload =
       uploads.createRawImpressionUpload(
@@ -490,14 +520,16 @@ class ImpressionDeletionServiceTest {
           }
         }
       )
-    for ((index, time) in sourceTimes.withIndex()) {
-      files.createRawImpressionUploadFile(
+    val registrations =
+      sourceTimes.mapIndexed { index, time ->
+        val uri = "gs://raw/$id/file-$index.parquet"
+        if (time != null) storageCreateTimes[uri to 37L] = time
         createRawImpressionUploadFileRequest {
           requestId = UUID.randomUUID().toString()
           rawImpressionUploadFile = rawImpressionUploadFile {
             dataProviderResourceId = PROVIDER_ID
             rawImpressionUploadResourceId = upload.rawImpressionUploadResourceId
-            blobUri = "gs://raw/$id/file-$index.parquet"
+            blobUri = uri
             blobGeneration = 37
             sizeBytes = 100
             eventDate = date {
@@ -505,10 +537,20 @@ class ImpressionDeletionServiceTest {
               month = 1
               day = 1
             }
-            if (time != null) sourceBlobCreateTime = time
+            reportedTimes[index]?.let { sourceBlobCreateTime = it }
           }
         }
+      }
+    if (batch) {
+      files.batchCreateRawImpressionUploadFiles(
+        batchCreateRawImpressionUploadFilesRequest {
+          dataProviderResourceId = PROVIDER_ID
+          rawImpressionUploadResourceId = upload.rawImpressionUploadResourceId
+          requests += registrations
+        }
       )
+    } else {
+      for (registration in registrations) files.createRawImpressionUploadFile(registration)
     }
     val modelLine =
       modelLines.createRawImpressionUploadModelLine(
