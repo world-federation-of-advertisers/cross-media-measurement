@@ -141,7 +141,7 @@ class GcsImpressionScrubFiles(
       require(provider.admitsRaw(id) || provider.archives?.child("raw")?.contains(id) == true) {
         "Raw impressions are outside the provider scope"
       }
-      storage.get(id, Storage.BlobGetOption.generationMatch()) == null
+      storage.get(id) == null
     }
 
   private suspend fun stageParquet(
