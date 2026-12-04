@@ -376,7 +376,7 @@ locals {
       for entry in split(",", var.requisition_fetcher_env_var) : trimprefix(trimspace(entry), "JAVA_TOOL_OPTIONS=")
       if startswith(trimspace(entry), "JAVA_TOOL_OPTIONS=")
     ],
-    ["-Xmx512M", "-XX:MaxDirectMemorySize=128M"],
+    ["-Xmx2G", "-XX:MaxDirectMemorySize=256M"],
   )))
 
   cloud_function_configs = {

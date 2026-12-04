@@ -97,7 +97,7 @@ Splits are counted in the `buffer_splits` metric.
 Runtime knobs are environment variables on the Cloud Function, set through
 `requisition_fetcher_env_var`. Function memory, timeout, and instance limits are
 inputs to the HTTP Cloud Function module. The EDP Aggregator module sets fetcher
-memory to `1GiB`; the generic HTTP module defaults to `512MB`.
+memory to `4GiB`; the generic HTTP module defaults to `512MB`.
 
 | Knob | Where | Default | Effect |
 |------|-------|---------|--------|
@@ -114,9 +114,9 @@ memory to `1GiB`; the generic HTTP module defaults to `512MB`.
 | `PAGE_SIZE` | env var | `50` | Starting page size for `listRequisitions`. Halved and retried only for identified oversized gRPC responses (surfaced by the `page_size_reductions` metric), down to a floor of 1. |
 | function timeout | terraform `timeout_seconds` | `600s` | How long a single invocation may run. **Must exceed `FLUSH_INTERVAL`** so at least one drain happens. Max for an HTTP-triggered gen2 function is **3600s (60m)**. |
 | max instances | terraform `max_instances` | `1` | Concurrency cap. `1` prevents overlapping invocations from processing the same `UNFULFILLED` requisitions. |
-| function memory | terraform `memory` on the HTTP Cloud Function module | `1GiB` for the requisition-fetcher | Container allocation, shared by heap, direct buffers, thread stacks, and other JVM overhead. The generic module default remains `512MB`. |
-| JVM heap | `JAVA_TOOL_OPTIONS` in CMMS | `-Xmx512M` (512 MiB) | Heap ceiling. Tune `MAX_TOTAL_BUFFERED_BYTES` below the available heap after allowing for unpacked protobuf objects and other live data. |
-| JVM direct memory | `JAVA_TOOL_OPTIONS` in CMMS | `-XX:MaxDirectMemorySize=128M` (128 MiB) | Separate ceiling for direct buffers, including gRPC transport buffers. It consumes container memory outside the heap. |
+| function memory | terraform `memory` on the HTTP Cloud Function module | `4GiB` for the requisition-fetcher | Container allocation, shared by heap, direct buffers, thread stacks, and other JVM overhead. The generic module default remains `512MB`. |
+| JVM heap | `JAVA_TOOL_OPTIONS` in CMMS | `-Xmx2G` (2 GiB) | Heap ceiling. Tune `MAX_TOTAL_BUFFERED_BYTES` below the available heap after allowing for unpacked protobuf objects and other live data. |
+| JVM direct memory | `JAVA_TOOL_OPTIONS` in CMMS | `-XX:MaxDirectMemorySize=256M` (256 MiB) | Separate ceiling for direct buffers, including gRPC transport buffers. It consumes container memory outside the heap. |
 
 ### The timeout / drain / schedule relationship
 
@@ -136,9 +136,11 @@ These three values interact and must be set together:
 
 ### Production sizing
 
-The requisition-fetcher uses a 1 GiB container with a 512 MiB heap and 128 MiB
+The requisition-fetcher uses a 4 GiB container with a 2 GiB heap and 256 MiB
 direct-memory ceiling. The remaining container memory accommodates thread stacks,
-metaspace, and other native allocations. A data provider with a large
+metaspace, and other native allocations. The buffered-byte metric covers open
+buffers; queued work, the active group, and decrypted protobufs also use heap.
+A data provider with a large
 `UNFULFILLED` backlog may need further tuning:
 
 - **Timeout**: raise `timeout_seconds` toward **3600s** (the gen2 HTTP maximum)
@@ -361,7 +363,8 @@ Check metrics and traces before grepping logs — see the
   `MAX_TOTAL_BUFFERED_BYTES` to reduce buffered heap; check
   `buffered_bytes_high_water_mark` and leave room for unpacked protobuf objects.
   A larger heap requires changing the CMMS `-Xmx` ceiling and function `memory`
-  together. Increasing the container allocation alone leaves `-Xmx512M` unchanged.
+  together. Increasing the container allocation alone leaves the configured heap
+  ceiling unchanged.
   For container OOM kills, also inspect direct buffers and other native memory.
 
 ### `BatchCreate` fails citing transaction/mutation size
