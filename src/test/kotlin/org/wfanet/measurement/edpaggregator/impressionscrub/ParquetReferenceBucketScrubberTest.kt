@@ -218,15 +218,24 @@ class ParquetReferenceBucketScrubberTest {
       it.write(rows.newGroup().append("other", "anonymous"))
       it.write(rows.newGroup().append("other", "matched").append("bucket", 22L))
     }
-    // A full read needs the payload key. The lookup should only need the bucket key.
-    assertThrows(Exception::class.java) { read(input, scanConf) }
     val output = path("output.pq")
-    assertThat(
-        ParquetReferenceBucketScrubber(scanConf, writeConf)
-          .stage(input, output, "bucket", setOf("11"))
-      )
-      .isFalse()
+    val restrictedScrubber = ParquetReferenceBucketScrubber(scanConf, writeConf)
+    assertThat(restrictedScrubber.stage(input, output, "bucket", setOf("11"))).isFalse()
     assertThat(Files.exists(temp.root.toPath().resolve("output.pq"))).isFalse()
+
+    // A match must fail the rewrite, not be reported as a verified miss.
+    val failure =
+      assertThrows(Exception::class.java) {
+        runBlocking {
+          restrictedScrubber.stage(input, path("missing-payload-key.pq"), "bucket", setOf("22"))
+        }
+      }
+    assertThat(
+        generateSequence<Throwable>(failure) { it.cause }.any {
+          it.message.orEmpty().contains("No KMS URI for key 'payload'")
+        }
+      )
+      .isTrue()
 
     assertThat(
         ParquetReferenceBucketScrubber(writeConf, writeConf)
