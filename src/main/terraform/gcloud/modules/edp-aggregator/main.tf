@@ -363,6 +363,7 @@ module "data_watcher_delete_cloud_function" {
 
 module "requisition_fetcher_cloud_function" {
   source = "../http-cloud-function"
+  memory = "4GiB"
 
   depends_on = [
     module.secrets,
