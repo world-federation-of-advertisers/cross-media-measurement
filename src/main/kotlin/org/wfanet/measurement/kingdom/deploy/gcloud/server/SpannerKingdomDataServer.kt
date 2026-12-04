@@ -51,42 +51,19 @@ class SpannerKingdomDataServer : KingdomDataServer() {
     private set
 
   override fun run() {
-    val spannerClosed = CountDownLatch(1)
-    // CommonServer already has a JVM hook to drain gRPC. Keep the JVM alive so this thread
-    // can close Spanner after the server has stopped, without a separate hook closing it early.
-    val shutdownHook =
-      Thread(
-        {
-          spannerClosed.await(
-            shutdownGracePeriod.plus(SPANNER_CLOSE_GRACE_PERIOD).toMillis(),
-            TimeUnit.MILLISECONDS,
-          )
-        },
-        "wait-for-kingdom-spanner",
-      )
-    val runtime = Runtime.getRuntime()
-    runtime.addShutdownHook(shutdownHook)
-    try {
-      runBlocking { runWithSpanner() }
-    } finally {
-      spannerClosed.countDown()
-      try {
-        runtime.removeShutdownHook(shutdownHook)
-      } catch (_: IllegalStateException) {
-        // JVM shutdown is already in progress.
-      }
-    }
-  }
-
-  private suspend fun runWithSpanner() {
     val databaseId =
       DatabaseId.of(spannerFlags.projectName, spannerFlags.instanceName, spannerFlags.databaseName)
-    buildSpanner(
-        spannerFlags.projectName,
-        spannerFlags.emulatorHost,
-        spannerFlags.asyncThreadPoolSize,
-      )
-      .use { spanner ->
+    serveWithSpanner(
+      shutdownGracePeriod = shutdownGracePeriod,
+      openSpanner = {
+        buildSpanner(
+          spannerFlags.projectName,
+          spannerFlags.emulatorHost,
+          spannerFlags.asyncThreadPoolSize,
+        )
+      },
+    ) { spanner ->
+      runBlocking {
         val client = spanner.getAsyncDatabaseClient(databaseId)
         try {
           logger.info { "Waiting for Spanner connection to $databaseId to be ready..." }
@@ -108,12 +85,48 @@ class SpannerKingdomDataServer : KingdomDataServer() {
           )
         )
       }
+    }
   }
 
   companion object {
-    private val SPANNER_CLOSE_GRACE_PERIOD = Duration.ofSeconds(5)
     private val logger = Logger.getLogger(SpannerKingdomDataServer::class.java.name)
   }
 }
 
 fun main(args: Array<String>) = commandLineMain(SpannerKingdomDataServer(), args)
+
+private val SPANNER_CLOSE_GRACE_PERIOD = Duration.ofSeconds(5)
+
+/** Keeps Spanner available until [serve] returns and the gRPC server has stopped. */
+internal fun <T : AutoCloseable> serveWithSpanner(
+  shutdownGracePeriod: Duration,
+  openSpanner: () -> T,
+  addShutdownHook: (Thread) -> Unit = Runtime.getRuntime()::addShutdownHook,
+  removeShutdownHook: (Thread) -> Boolean = Runtime.getRuntime()::removeShutdownHook,
+  serve: (T) -> Unit,
+) {
+  val spannerClosed = CountDownLatch(1)
+  // CommonServer drains gRPC in its own JVM hook. Keep the JVM alive while the serving
+  // thread waits for the server to stop and closes Spanner.
+  val shutdownHook =
+    Thread(
+      {
+        spannerClosed.await(
+          shutdownGracePeriod.plus(SPANNER_CLOSE_GRACE_PERIOD).toMillis(),
+          TimeUnit.MILLISECONDS,
+        )
+      },
+      "wait-for-kingdom-spanner",
+    )
+  addShutdownHook(shutdownHook)
+  try {
+    openSpanner().use(serve)
+  } finally {
+    spannerClosed.countDown()
+    try {
+      removeShutdownHook(shutdownHook)
+    } catch (_: IllegalStateException) {
+      // JVM shutdown is already in progress.
+    }
+  }
+}
