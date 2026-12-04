@@ -28,6 +28,7 @@ import io.opentelemetry.api.common.Attributes
 import java.security.SecureRandom
 import java.util.Base64
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicLong
 import java.util.logging.Logger
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -209,10 +210,7 @@ abstract class BaseVidLabelingSink<E : ParquetRawEvent>(
           // Memoized vs. hash-only labeling differ ONLY here (see the subclasses'
           // resolveLabelerInput). Everything else — convert, window filter, assign, stream-write —
           // is identical and lives in this base, so neither subclass duplicates it.
-          // TODO(world-federation-of-advertisers/cross-media-measurement#5089): Key the
-          // rank lookup by the configured account identity. A surviving event ID can
-          // otherwise
-          // retrieve an old rank, so a replacement ID must use the model's unranked path.
+          // A replacement ID has no saved rank and must use the model's unranked path.
           val randomizedInput = referenceIdFallback.replaceMissingIds(converted.labelerInput)
           val labelerInput = randomizedInput ?: resolveLabelerInput(rawEvent, converted, context)
 
@@ -254,7 +252,7 @@ abstract class BaseVidLabelingSink<E : ParquetRawEvent>(
           metrics.impressionsLabeledCounter.add(output.peopleList.size.toLong(), labelAttrs)
           if (randomizedInput != null) {
             // Count the source impression once, even if several identities or viewers are present.
-            metrics.randomReferenceIdImpressionsCounter.add(1, labelAttrs)
+            groupWriter.recordRandomReferenceIdImpression()
           }
         } catch (e: CancellationException) {
           // Cooperative cancellation is not a labeling error; rethrow without inflating the metric.
@@ -314,6 +312,7 @@ abstract class BaseVidLabelingSink<E : ParquetRawEvent>(
    */
   private inner class GroupWriter(private val key: OutputGroupKey) {
     private val channel = Channel<LabeledImpression>(WRITER_CHANNEL_CAPACITY)
+    private val randomReferenceIdImpressions = AtomicLong()
 
     private var earliest: Timestamp? = null
     private var latest: Timestamp? = null
@@ -332,6 +331,10 @@ abstract class BaseVidLabelingSink<E : ParquetRawEvent>(
     val deferred: Deferred<Unit> = writerScope.async { runWriter() }
 
     suspend fun send(impression: LabeledImpression) = channel.send(impression)
+
+    fun recordRandomReferenceIdImpression() {
+      randomReferenceIdImpressions.incrementAndGet()
+    }
 
     /** Signals end-of-input so the draining coroutine can finalize the blob. */
     fun finish() {
@@ -476,6 +479,13 @@ abstract class BaseVidLabelingSink<E : ParquetRawEvent>(
           )
         )
         throw e
+      }
+      val randomReferenceIdCount = randomReferenceIdImpressions.get()
+      if (randomReferenceIdCount != 0L) {
+        metrics.randomReferenceIdImpressionsCounter.add(
+          randomReferenceIdCount,
+          labelAttributes(key.modelLine),
+        )
       }
       publicationObserver(
         LabeledOutputPublication(
@@ -711,12 +721,11 @@ private class ReferenceIdFallback(mappings: List<LabelerInputFieldMapping>) {
     var replacement: LabelerInput.Builder? = null
     for (slot in slots) {
       val userInfo = input.profileInfo.getField(slot.field) as UserInfo
-      val missingId = slot.mapsId && userInfo.userId.isEmpty()
-      // Serving derives a fingerprint from any supplied user ID. Only supply a synthetic
-      // numeric
-      // fingerprint if the model maps that field and there is no string ID to derive it from.
-      val missingFingerprint =
-        slot.mapsFingerprint && userInfo.userId.isEmpty() && userInfo.userIdFingerprint == 0L
+      // A present fingerprint is a real identity even if its numeric value is zero.
+      val hasIdentity = userInfo.userId.isNotEmpty() || userInfo.hasUserIdFingerprint()
+      val missingId = slot.mapsId && !hasIdentity
+      // Serving can derive a fingerprint from a supplied string ID.
+      val missingFingerprint = slot.mapsFingerprint && !hasIdentity
       if (!missingId && !missingFingerprint) continue
 
       val userInfoBuilder = userInfo.toBuilder()
