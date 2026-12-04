@@ -295,6 +295,16 @@ fun AsyncDatabaseClient.TransactionContext.insertImpressionMetadata(
     if (impressionMetadata.outputDoneBlobGeneration != 0L) {
       set("OutputDoneBlobGeneration").to(impressionMetadata.outputDoneBlobGeneration)
     }
+    set("MetadataBlobGeneration")
+      .to(
+        if (impressionMetadata.metadataBlobGeneration == 0L) Value.int64(null)
+        else Value.int64(impressionMetadata.metadataBlobGeneration)
+      )
+    set("ImpressionsBlobGeneration")
+      .to(
+        if (impressionMetadata.impressionsBlobGeneration == 0L) Value.int64(null)
+        else Value.int64(impressionMetadata.impressionsBlobGeneration)
+      )
     set("IntervalStartTime").to(impressionMetadata.interval.startTime.toGcloudTimestamp())
     set("IntervalEndTime").to(impressionMetadata.interval.endTime.toGcloudTimestamp())
     set("State").to(impressionMetadata.state)
@@ -419,9 +429,11 @@ fun AsyncDatabaseClient.ReadContext.readImpressionMetadata(
   dataProviderResourceId: String,
   filter: ListImpressionMetadataRequest.Filter,
   limit: Int,
+  includeEntityKeys: Boolean,
   after: ListImpressionMetadataPageToken.After? = null,
 ): Flow<ImpressionMetadataResult> {
-  val entityKeyFilter: List<EntityKey> = filter.entityKeysList
+  val entityKeyFilter: List<EntityKey> =
+    filter.entityKeysList.distinctBy { it.entityType to it.entityId }
   val paginateByBlobUri =
     filter.blobUriPrefix.isNotEmpty() && (after == null || after.blobUri.isNotEmpty())
 
@@ -437,9 +449,14 @@ fun AsyncDatabaseClient.ReadContext.readImpressionMetadata(
         "@{FORCE_INDEX=${ImpressionMetadataEntity.LIST_FILTER_INDEX}}"
       else -> ""
     }
+  // Preserve selective metadata lookups for upload, prefix, reference IDs, and exact blob URIs.
+  val filterFromEntityKeys =
+    entityKeyFilter.isNotEmpty() && tableIndexDirective.isEmpty() && filter.blobUrisList.isEmpty()
 
   val sql = buildString {
-    appendLine(ImpressionMetadataEntity.baseSql(tableIndexDirective))
+    appendLine(
+      ImpressionMetadataEntity.baseSql(tableIndexDirective, includeEntityKeys, filterFromEntityKeys)
+    )
 
     val conjuncts =
       mutableListOf("ImpressionMetadata.DataProviderResourceId = @dataProviderResourceId")
@@ -476,7 +493,7 @@ fun AsyncDatabaseClient.ReadContext.readImpressionMetadata(
       )
     }
 
-    if (entityKeyFilter.isNotEmpty()) {
+    if (entityKeyFilter.isNotEmpty() && !filterFromEntityKeys) {
       conjuncts.add(
         """
         EXISTS (
@@ -657,6 +674,16 @@ private fun AsyncDatabaseClient.TransactionContext.updateImpressionMetadataField
           Value.int64(impressionMetadata.outputDoneBlobGeneration)
         }
       )
+    set("MetadataBlobGeneration")
+      .to(
+        if (impressionMetadata.metadataBlobGeneration == 0L) Value.int64(null)
+        else Value.int64(impressionMetadata.metadataBlobGeneration)
+      )
+    set("ImpressionsBlobGeneration")
+      .to(
+        if (impressionMetadata.impressionsBlobGeneration == 0L) Value.int64(null)
+        else Value.int64(impressionMetadata.impressionsBlobGeneration)
+      )
     set("IntervalStartTime").to(impressionMetadata.interval.startTime.toGcloudTimestamp())
     set("IntervalEndTime").to(impressionMetadata.interval.endTime.toGcloudTimestamp())
     if (updateRequestId.isNotEmpty()) {
@@ -760,8 +787,50 @@ private object ImpressionMetadataEntity {
    *   other read shapes (by resource id, by blob URI, by create request id) rely on that to keep
    *   using their own indexes.
    */
-  fun baseSql(tableIndexDirective: String = ""): String =
-    """
+  fun baseSql(
+    tableIndexDirective: String,
+    includeEntityKeys: Boolean,
+    filterFromEntityKeys: Boolean = false,
+  ): String {
+    val entityKeysSql =
+      if (includeEntityKeys) {
+        """
+        ARRAY(
+          SELECT AS STRUCT
+            ImpressionMetadataEntityKeys.EntityType,
+            ImpressionMetadataEntityKeys.EntityId
+          FROM ImpressionMetadataEntityKeys
+          WHERE ImpressionMetadataEntityKeys.DataProviderResourceId = ImpressionMetadata.DataProviderResourceId
+            AND ImpressionMetadataEntityKeys.ImpressionMetadataId = ImpressionMetadata.ImpressionMetadataId
+          ORDER BY ImpressionMetadataEntityKeys.EntityType, ImpressionMetadataEntityKeys.EntityId
+        )
+        """
+          .trimIndent()
+      } else {
+        "ARRAY<STRUCT<EntityType STRING, EntityId STRING>>[]"
+      }
+    val fromSql =
+      if (filterFromEntityKeys) {
+        // Seek each requested key, deduplicate blobs, then read parents by primary key.
+        """
+        (
+          SELECT DISTINCT EntityKeys.DataProviderResourceId, EntityKeys.ImpressionMetadataId
+          FROM UNNEST(@entityKeyFilter) AS RequestedKey
+          JOIN @{JOIN_METHOD=APPLY_JOIN, FORCE_JOIN_ORDER=TRUE}
+            ImpressionMetadataEntityKeys@{FORCE_INDEX=ImpressionMetadataEntityKeysByTypeAndId} AS EntityKeys
+          ON EntityKeys.DataProviderResourceId = @dataProviderResourceId
+            AND EntityKeys.EntityType = RequestedKey.EntityType
+            AND EntityKeys.EntityId = RequestedKey.EntityId
+        ) AS MatchingMetadata
+        JOIN @{JOIN_METHOD=APPLY_JOIN, FORCE_JOIN_ORDER=TRUE} ImpressionMetadata
+        ON ImpressionMetadata.DataProviderResourceId = MatchingMetadata.DataProviderResourceId
+          AND ImpressionMetadata.ImpressionMetadataId = MatchingMetadata.ImpressionMetadataId
+        """
+          .trimIndent()
+      } else {
+        "ImpressionMetadata$tableIndexDirective"
+      }
+    return """
     SELECT
       ImpressionMetadata.DataProviderResourceId,
       ImpressionMetadata.ImpressionMetadataId,
@@ -774,27 +843,22 @@ private object ImpressionMetadataEntity {
       ImpressionMetadata.CmmsModelLine,
       ImpressionMetadata.RawImpressionUploadResourceId,
       ImpressionMetadata.OutputDoneBlobGeneration,
+      ImpressionMetadata.MetadataBlobGeneration,
+      ImpressionMetadata.ImpressionsBlobGeneration,
       ImpressionMetadata.IntervalStartTime,
       ImpressionMetadata.IntervalEndTime,
       ImpressionMetadata.State,
       ImpressionMetadata.CreateTime,
       ImpressionMetadata.UpdateTime,
-      ARRAY(
-        SELECT AS STRUCT
-          ImpressionMetadataEntityKeys.EntityType,
-          ImpressionMetadataEntityKeys.EntityId
-        FROM ImpressionMetadataEntityKeys
-        WHERE ImpressionMetadataEntityKeys.DataProviderResourceId = ImpressionMetadata.DataProviderResourceId
-          AND ImpressionMetadataEntityKeys.ImpressionMetadataId = ImpressionMetadata.ImpressionMetadataId
-        ORDER BY ImpressionMetadataEntityKeys.EntityType, ImpressionMetadataEntityKeys.EntityId
-      ) AS EntityKeys,
+      $entityKeysSql AS EntityKeys,
     FROM
-      ImpressionMetadata$tableIndexDirective
+      $fromSql
     """
       .trimIndent()
+  }
 
   /** Base SELECT with no index directive; the optimizer chooses the index. */
-  val BASE_SQL = baseSql()
+  val BASE_SQL = baseSql(tableIndexDirective = "", includeEntityKeys = true)
 
   fun buildImpressionMetadataResult(struct: Struct): ImpressionMetadataResult {
     return ImpressionMetadataResult(
@@ -810,6 +874,12 @@ private object ImpressionMetadataEntity {
         }
         if (!struct.isNull("OutputDoneBlobGeneration")) {
           outputDoneBlobGeneration = struct.getLong("OutputDoneBlobGeneration")
+        }
+        if (!struct.isNull("MetadataBlobGeneration")) {
+          metadataBlobGeneration = struct.getLong("MetadataBlobGeneration")
+        }
+        if (!struct.isNull("ImpressionsBlobGeneration")) {
+          impressionsBlobGeneration = struct.getLong("ImpressionsBlobGeneration")
         }
         interval =
           Interval.newBuilder()

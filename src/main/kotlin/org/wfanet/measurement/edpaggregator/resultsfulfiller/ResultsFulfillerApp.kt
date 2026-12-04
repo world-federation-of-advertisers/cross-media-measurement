@@ -23,6 +23,7 @@ import com.google.protobuf.Parser
 import java.nio.file.Paths
 import java.security.cert.X509Certificate
 import org.wfanet.measurement.api.v2alpha.DataProviderCertificateKey
+import org.wfanet.measurement.api.v2alpha.ModelLinesGrpcKt.ModelLinesCoroutineStub
 import org.wfanet.measurement.api.v2alpha.ProtocolConfig
 import org.wfanet.measurement.common.crypto.SigningKeyHandle
 import org.wfanet.measurement.common.crypto.readCertificate
@@ -32,6 +33,7 @@ import org.wfanet.measurement.common.flatten
 import org.wfanet.measurement.common.getRuntimePath
 import org.wfanet.measurement.common.readByteString
 import org.wfanet.measurement.common.throttler.Throttler
+import org.wfanet.measurement.common.toLocalDate
 import org.wfanet.measurement.computation.ResultMinimumThresholds
 import org.wfanet.measurement.edpaggregator.EventGroupReferenceIdEntityKeyMapping
 import org.wfanet.measurement.edpaggregator.StorageConfig
@@ -101,6 +103,7 @@ class ResultsFulfillerApp(
   private val requisitionsThrottler: Throttler,
   private val kingdomThrottler: Throttler,
   private val metrics: ResultsFulfillerMetrics,
+  private val logMeasurementValues: Boolean,
 ) :
   BaseTeeApplication(
     subscriptionId = subscriptionId,
@@ -126,6 +129,9 @@ class ResultsFulfillerApp(
     val groupedRequisitions =
       loadGroupedRequisitions(requisitionsBlobUri, requisitionsStorageConfig)
     val requisitionsStub = requisitionStubFactory.buildRequisitionsStub(fulfillerParams)
+    // Shares the Requisitions stub's Kingdom channel and caller credentials.
+    val modelLinesStub =
+      ModelLinesCoroutineStub(requisitionsStub.channel, requisitionsStub.callOptions)
 
     val requisitionFulfillmentStubsMap =
       requisitionStubFactory.buildRequisitionFulfillmentStubs(fulfillerParams)
@@ -163,6 +169,15 @@ class ResultsFulfillerApp(
         impressionMetadataStub = impressionMetadataStub,
         dataProvider = fulfillerParams.dataProvider,
         impressionsMetadataStorageConfig = impressionsMetadataStorageConfig,
+        modelLineDataSources =
+          fulfillerParams.modelLineDataSourcesMap.mapValues { (_, source) ->
+            ModelLineDataSource(
+              blobUriPrefix = source.blobUriPrefix,
+              validStartDate =
+                source.validStartDate.takeIf { source.hasValidStartDate() }?.toLocalDate(),
+              validEndDate = source.validEndDate.takeIf { source.hasValidEndDate() }?.toLocalDate(),
+            )
+          },
       )
     val noiseSelector =
       when (fulfillerParams.noiseParams.noiseType) {
@@ -227,6 +242,7 @@ class ResultsFulfillerApp(
         kekUriToKeyNameMap = fulfillerParams.trusteeParams.kekUriToKeyNameMap,
         trusTeeV2ImpressionCountMode = fulfillerParams.trusTeeV2Config.impressionCountMode,
         trusTeeV2MaxFrequencyPerUser = fulfillerParams.trusTeeV2Config.maxFrequencyPerUserOrNull,
+        logMeasurementValues = logMeasurementValues,
       )
     val modelLineInfoMapWithAliases =
       if (fulfillerParams.modelLineMapMap.isEmpty()) {
@@ -260,6 +276,7 @@ class ResultsFulfillerApp(
         requisitionsStub = requisitionsStub,
         requisitionsThrottler = requisitionsThrottler,
         kingdomThrottler = kingdomThrottler,
+        modelLinesStub = modelLinesStub,
         privateEncryptionKey = loadPrivateKey(encryptionPrivateKeyFile),
         groupedRequisitions = groupedRequisitions,
         modelLineInfoMap = modelLineInfoMapWithAliases,

@@ -57,6 +57,10 @@ See [Machine Setup](machine-setup.md).
 This can be done using Terraform. See [the guide](terraform.md) to use the
 example configuration for Reporting.
 
+Include system workloads and rolling-update surge pods when sizing the node pool.
+A replacement pod must fit while its predecessor remains available. The
+Halo-managed Reporting pool permits an additional autoscaled node for rollouts.
+
 Applying the Terraform configuration will create a new cluster. You can use the
 `gcloud` CLI to obtain credentials so that you can access the cluster via
 `kubectl`. For example:
@@ -131,6 +135,29 @@ remain `false` until the feature is fully released.
 
 Extract the generated archive to some directory.
 
+### Configure report validation and correction
+
+The `report-result-post-processor` supports `--enable-validation` and
+`--enable-correction`, both defaulting to `true`. In the Reporting CUE
+configuration, set `_reportResultValidationEnabled` and
+`_reportResultCorrectionEnabled` respectively before generating the Kustomization.
+
+Validation runs report quality checks and, when correction is enabled,
+large-correction checks. Disabling validation skips these checks; correction
+still enforces the solver's mathematical constraints and requires a solution.
+With validation enabled and correction disabled, the original results are
+checked. Quality issues are logged without changing measurements or failing
+the BasicReport.
+
+Report assembly and processed-result writeback run in every mode. Disabling
+correction skips the solver and consistency adjustments, preserving the original
+reach, impression, and frequency values while calculating derived metrics.
+Set both options to `false` for assembly only. The job still requires valid
+input structure and a positive population.
+
+Per-report lifecycle logs include `xmm.noise_correction.validation_enabled` and
+`xmm.noise_correction.correction_enabled` to identify the selected flags.
+
 ### Configure noise-correction diagnostic logging
 
 The reusable Reporting configuration defaults
@@ -176,6 +203,41 @@ limit. The same load testing found the smaller defaults for this container
 (a 64M heap, 320Mi memory, and a 25m CPU request) left a multi-second
 CPU-and-GC-bound stall in report-creation requests that raising these
 values measurably shrank.
+
+### Tune large-report creation and polling
+
+The Reporting public API, ReportScheduling, and BasicReportsReports accept
+the following flags. Their defaults are also wired through the shared
+[Reporting configuration](../../src/main/k8s/reporting_v2.cue).
+
+| Flag | Default | Purpose |
+| --- | --- | --- |
+| `--reporting-metric-batch-size` | `8` | Maximum Metrics in a Reporting create/get batch, from 1 to 1,000. |
+| `--kingdom-measurement-create-batch-size` | `1` | Maximum Measurements in a Kingdom create batch, from 1 to 50. |
+| `--kingdom-measurement-get-batch-size` | `50` | Maximum Measurements in a Kingdom get batch, from 1 to 50. |
+| `--kingdom-measurement-batch-concurrency` | `16` | Maximum concurrent Kingdom batch calls within a create/sync operation. |
+
+Report creation remains synchronous. Smaller metric batches bound the work
+inside each RPC; concurrent Kingdom calls reduce the number of sequential
+creation rounds. Increasing concurrency also increases server load and the
+memory held by decoded get responses. Simultaneous report requests can multiply
+this concurrency, so size and tune both clients and servers for the workload.
+
+Create batches default to one because encrypted requisitions can be large.
+Get requests contain names only, but their responses can still exceed a gRPC
+receiver's limit. Adaptive retries shrink oversized batches while preserving
+the requested resources; they cannot split an individual resource.
+
+BasicReportsReports also accepts `--max-created-basic-report-age` (default
+`1h`). It marks a BasicReport left in CREATED as failed after this age. Set
+the threshold above the longest expected synchronous CreateBasicReport call;
+this flag does not extend the caller's request deadline.
+
+The shared CMMS Terraform configuration defaults `postgres_instance_tier`
+to `db-g1-small`. Existing explicit overrides remain effective. Large reports
+need enough database cache capacity to avoid read-I/O stalls during creation.
+Apply the Terraform configuration to change the tier, allowing for the database
+restart. Operators should choose capacity for their own workload.
 
 ## Customize the K8s secrets
 
@@ -316,6 +378,10 @@ Within the Kustomization directory, run
 kubectl apply -k src/main/k8s/dev/reporting_v2
 ```
 
+The example Access internal API configuration uses two replicas and a
+`PodDisruptionBudget`. It requires two eligible nodes; ensure both replicas are
+ready before proceeding.
+
 Now all components should be successfully deployed to your GKE cluster. You can
 verify by running
 
@@ -356,6 +422,12 @@ NAME                                  SCHEDULE     SUSPEND   ACTIVE   LAST SCHED
 report-scheduling-cronjob             30 6 * * *   False     0        <none>          10m
 report-result-post-processor-cronjob  30 7 * * *   False     0        <none>          10m
 ```
+
+The Halo-managed `Configure Reporting V2` workflow waits up to ten minutes per
+deployment, including node provisioning and initialization. If applying the
+configuration or waiting for readiness fails, inspect the
+`reporting-rollout-diagnostics-<attempt>` artifact for pod states and scheduling
+events.
 
 ## Appendix
 

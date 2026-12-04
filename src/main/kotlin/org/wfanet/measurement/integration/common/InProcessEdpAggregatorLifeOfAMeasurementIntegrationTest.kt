@@ -36,6 +36,7 @@ import org.wfanet.measurement.api.v2alpha.EventGroupsGrpcKt.EventGroupsCoroutine
 import org.wfanet.measurement.api.v2alpha.MeasurementConsumerKey
 import org.wfanet.measurement.api.v2alpha.MeasurementConsumersGrpcKt.MeasurementConsumersCoroutineStub
 import org.wfanet.measurement.api.v2alpha.MeasurementsGrpcKt.MeasurementsCoroutineStub
+import org.wfanet.measurement.api.v2alpha.ModelLinesGrpcKt.ModelLinesCoroutineStub
 import org.wfanet.measurement.api.v2alpha.PopulationSpec
 import org.wfanet.measurement.api.v2alpha.ProtocolConfig.NoiseMechanism
 import org.wfanet.measurement.api.v2alpha.differentialPrivacyParams
@@ -203,6 +204,8 @@ abstract class InProcessEdpAggregatorLifeOfAMeasurementIntegrationTest(
       }
       .toMap()
 
+  private val modelLineInfoMap = mutableMapOf<String, ModelLineInfo>()
+
   @get:Rule
   val inProcessEdpAggregatorComponents: InProcessEdpAggregatorComponents =
     InProcessEdpAggregatorComponents(
@@ -213,7 +216,7 @@ abstract class InProcessEdpAggregatorLifeOfAMeasurementIntegrationTest(
       populationSpec = populationSpec,
       modelLineInfoMap = modelLineInfoMap,
       externalKmsClient = sharedKmsClient,
-      eventGroupReferenceIdEntityKeyMapping = null,
+      eventGroupReferenceIdEntityKeyMappingsByEdp = emptyMap(),
       wholeBlobEntityTypes = emptySet(),
     )
 
@@ -224,6 +227,7 @@ abstract class InProcessEdpAggregatorLifeOfAMeasurementIntegrationTest(
       pubSubClient.createSubscription(PROJECT_ID, SUBSCRIPTION_ID, FULFILLER_TOPIC_ID)
     }
     inProcessCmmsComponents.startDaemons()
+    modelLineInfoMap[inProcessCmmsComponents.modelLineResourceName] = MODEL_LINE_INFO
     val measurementConsumerData = inProcessCmmsComponents.getMeasurementConsumerData()
     val edpDisplayNameToResourceMap = inProcessCmmsComponents.edpDisplayNameToResourceMap
     val kingdomChannel = inProcessCmmsComponents.kingdom.publicApiChannel
@@ -310,6 +314,7 @@ abstract class InProcessEdpAggregatorLifeOfAMeasurementIntegrationTest(
         publicMeasurementsClient,
         publicMeasurementConsumersClient,
         publicCertificatesClient,
+        ModelLinesCoroutineStub(inProcessCmmsComponents.kingdom.publicApiChannel),
         InProcessCmmsComponents.TRUSTED_CERTIFICATES,
         TestEvent.getDefaultInstance(),
         NoiseMechanism.CONTINUOUS_GAUSSIAN,
@@ -320,7 +325,7 @@ abstract class InProcessEdpAggregatorLifeOfAMeasurementIntegrationTest(
             "some-report-id",
           )
           .toName(),
-        modelLineName = modelLineName,
+        modelLineName = inProcessCmmsComponents.modelLineResourceName,
         listEventGroupsEntityTypes = listOf("campaign", "ad_group", "creative-id"),
         kingdomApiThrottler = FakeThrottler(),
       )
@@ -378,8 +383,6 @@ abstract class InProcessEdpAggregatorLifeOfAMeasurementIntegrationTest(
     internal val TRUSTEE_NO_NOISE_EVENT_GROUP_REF_IDS =
       setOf(TRUSTEE_NO_NOISE_EDP_EVENT_GROUP_REF_ID, MULTIPARTY_NO_NOISE_EDP_EVENT_GROUP_REF_ID)
 
-    private val modelLineName =
-      "modelProviders/AAAAAAAAAHs/modelSuites/AAAAAAAAAHs/modelLines/AAAAAAAAAHs"
     // Epsilon can vary from 0.0001 to 1.0, delta = 1e-15 is a realistic value.
     // Set epsilon higher without exceeding privacy budget so the noise is smaller in the
     // integration test. Check sample values in CompositionTest.kt.
@@ -436,15 +439,12 @@ abstract class InProcessEdpAggregatorLifeOfAMeasurementIntegrationTest(
         TEST_DATA_RUNTIME_PATH.resolve("small_data_spec_2.textproto").toFile(),
         SyntheticEventGroupSpec.getDefaultInstance(),
       )
-    val modelLineInfoMap =
-      mapOf(
-        modelLineName to
-          ModelLineInfo(
-            populationSpec = populationSpec,
-            vidIndexMap = InMemoryVidIndexMap.build(populationSpec),
-            eventDescriptor = TestEvent.getDescriptor(),
-            localAlias = null,
-          )
+    private val MODEL_LINE_INFO =
+      ModelLineInfo(
+        populationSpec = populationSpec,
+        vidIndexMap = InMemoryVidIndexMap.build(populationSpec),
+        eventDescriptor = TestEvent.getDescriptor(),
+        localAlias = null,
       )
 
     @BeforeClass

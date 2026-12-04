@@ -73,6 +73,7 @@ import org.wfanet.measurement.api.v2alpha.Measurement
 import org.wfanet.measurement.api.v2alpha.MeasurementSpecKt
 import org.wfanet.measurement.api.v2alpha.MeasurementSpecKt.reachAndFrequency
 import org.wfanet.measurement.api.v2alpha.MeasurementSpecKt.vidSamplingInterval
+import org.wfanet.measurement.api.v2alpha.ModelLinesGrpcKt.ModelLinesCoroutineImplBase
 import org.wfanet.measurement.api.v2alpha.PopulationSpecKt
 import org.wfanet.measurement.api.v2alpha.ProtocolConfig
 import org.wfanet.measurement.api.v2alpha.ProtocolConfigKt
@@ -95,7 +96,9 @@ import org.wfanet.measurement.api.v2alpha.event_templates.testing.TestEvent
 import org.wfanet.measurement.api.v2alpha.event_templates.testing.person
 import org.wfanet.measurement.api.v2alpha.event_templates.testing.testEvent
 import org.wfanet.measurement.api.v2alpha.fulfillDirectRequisitionResponse
+import org.wfanet.measurement.api.v2alpha.getModelLineRequest
 import org.wfanet.measurement.api.v2alpha.measurementSpec
+import org.wfanet.measurement.api.v2alpha.modelLine
 import org.wfanet.measurement.api.v2alpha.populationSpec
 import org.wfanet.measurement.api.v2alpha.protocolConfig
 import org.wfanet.measurement.api.v2alpha.requisition
@@ -211,6 +214,9 @@ class ResultsFulfillerAppTest {
   }
 
   private val requisitionFulfillmentMock = FakeRequisitionFulfillmentService()
+  private val modelLinesServiceMock: ModelLinesCoroutineImplBase = mockService {
+    onBlocking { getModelLine(any()) }.thenReturn(modelLine { name = "some-model-line" })
+  }
 
   @get:Rule
   val grpcTestServerRule = GrpcTestServerRule {
@@ -221,6 +227,7 @@ class ResultsFulfillerAppTest {
     addService(requisitionMetadataServiceMock)
     addService(impressionMetadataServiceMock)
     addService(requisitionFulfillmentMock)
+    addService(modelLinesServiceMock)
   }
 
   private val requisitionsStub: RequisitionsCoroutineStub by lazy {
@@ -313,7 +320,10 @@ class ResultsFulfillerAppTest {
     val requisitionsStorageClient = SelectedStorageClient(REQUISITIONS_FILE_URI, tmpPath)
 
     val requisitionValidator =
-      RequisitionsValidator(TestRequisitionData.EDP_DATA.privateEncryptionKey)
+      RequisitionsValidator(
+        privateEncryptionKey = TestRequisitionData.EDP_DATA.privateEncryptionKey,
+        allowMixedEventGroupSelectors = false,
+      )
     val groupedRequisitions =
       SingleRequisitionGrouper(
           requisitionsClient = requisitionsStub,
@@ -398,6 +408,7 @@ class ResultsFulfillerAppTest {
         metrics = ResultsFulfillerMetrics.create(),
         requisitionsThrottler = FakeThrottler(),
         kingdomThrottler = FakeThrottler(),
+        logMeasurementValues = false,
       )
     app.runWork(Any.pack(workItemParams))
 
@@ -418,6 +429,9 @@ class ResultsFulfillerAppTest {
 
     assertThat(result.frequency.relativeFrequencyDistribution)
       .isEqualTo(mapOf(1L to 0.75, 2L to 0.25))
+    verifyBlocking(modelLinesServiceMock) {
+      getModelLine(getModelLineRequest { name = "some-model-line" })
+    }
   }
 
   @Test
@@ -460,7 +474,10 @@ class ResultsFulfillerAppTest {
       val requisitionsStorageClient = SelectedStorageClient(REQUISITIONS_FILE_URI, tmpPath)
 
       val requisitionValidator =
-        RequisitionsValidator(TestRequisitionData.EDP_DATA.privateEncryptionKey)
+        RequisitionsValidator(
+          privateEncryptionKey = TestRequisitionData.EDP_DATA.privateEncryptionKey,
+          allowMixedEventGroupSelectors = false,
+        )
       val groupedRequisitions =
         SingleRequisitionGrouper(
             requisitionsClient = requisitionsStub,
@@ -530,6 +547,7 @@ class ResultsFulfillerAppTest {
           metrics = ResultsFulfillerMetrics.create(),
           requisitionsThrottler = FakeThrottler(),
           kingdomThrottler = FakeThrottler(),
+          logMeasurementValues = false,
         )
       // Empty metadata is treated as transient (the fetcher writes metadata just after the blob,
       // and DataWatcher dispatches on the blob), so runWork throws to nack the work item for retry
@@ -593,7 +611,10 @@ class ResultsFulfillerAppTest {
     val requisitionsStorageClient = SelectedStorageClient(REQUISITIONS_FILE_URI, tmpPath)
 
     val requisitionValidator =
-      RequisitionsValidator(TestRequisitionData.EDP_DATA.privateEncryptionKey)
+      RequisitionsValidator(
+        privateEncryptionKey = TestRequisitionData.EDP_DATA.privateEncryptionKey,
+        allowMixedEventGroupSelectors = false,
+      )
     val requisition2 =
       REQUISITION.copy {
         protocolConfig = protocolConfig {
@@ -671,6 +692,7 @@ class ResultsFulfillerAppTest {
         metrics = ResultsFulfillerMetrics.create(),
         requisitionsThrottler = FakeThrottler(),
         kingdomThrottler = FakeThrottler(),
+        logMeasurementValues = false,
       )
     app.runWork(Any.pack(workItemParams))
 
@@ -725,7 +747,10 @@ class ResultsFulfillerAppTest {
     val requisitionsStorageClient = SelectedStorageClient(REQUISITIONS_FILE_URI, tmpPath)
 
     val requisitionValidator =
-      RequisitionsValidator(TestRequisitionData.EDP_DATA.privateEncryptionKey)
+      RequisitionsValidator(
+        privateEncryptionKey = TestRequisitionData.EDP_DATA.privateEncryptionKey,
+        allowMixedEventGroupSelectors = false,
+      )
     val requisition2 =
       REQUISITION.copy {
         protocolConfig = protocolConfig {
@@ -811,6 +836,7 @@ class ResultsFulfillerAppTest {
         metrics = ResultsFulfillerMetrics.create(),
         requisitionsThrottler = FakeThrottler(),
         kingdomThrottler = FakeThrottler(),
+        logMeasurementValues = false,
       )
     assertFails { app.runWork(Any.pack(workItemParams)) }
 
@@ -876,7 +902,10 @@ class ResultsFulfillerAppTest {
     val requisitionsStorageClient = SelectedStorageClient(REQUISITIONS_FILE_URI, tmpPath)
 
     val requisitionValidator =
-      RequisitionsValidator(TestRequisitionData.EDP_DATA.privateEncryptionKey)
+      RequisitionsValidator(
+        privateEncryptionKey = TestRequisitionData.EDP_DATA.privateEncryptionKey,
+        allowMixedEventGroupSelectors = false,
+      )
     val groupedRequisitions =
       SingleRequisitionGrouper(
           requisitionsClient = requisitionsStub,
@@ -938,6 +967,7 @@ class ResultsFulfillerAppTest {
         metrics = ResultsFulfillerMetrics.create(),
         requisitionsThrottler = FakeThrottler(),
         kingdomThrottler = FakeThrottler(),
+        logMeasurementValues = false,
       )
     app.runWork(Any.pack(workItemParams))
 
@@ -1012,7 +1042,10 @@ class ResultsFulfillerAppTest {
     val requisitionsStorageClient = SelectedStorageClient(REQUISITIONS_FILE_URI, tmpPath)
 
     val requisitionValidator =
-      RequisitionsValidator(TestRequisitionData.EDP_DATA.privateEncryptionKey)
+      RequisitionsValidator(
+        privateEncryptionKey = TestRequisitionData.EDP_DATA.privateEncryptionKey,
+        allowMixedEventGroupSelectors = false,
+      )
     val groupedRequisitions =
       SingleRequisitionGrouper(
           requisitionsClient = requisitionsStub,
@@ -1097,6 +1130,7 @@ class ResultsFulfillerAppTest {
         metrics = ResultsFulfillerMetrics.create(),
         requisitionsThrottler = FakeThrottler(),
         kingdomThrottler = FakeThrottler(),
+        logMeasurementValues = false,
       )
     app.runWork(Any.pack(workItemParams))
 
@@ -1159,7 +1193,10 @@ class ResultsFulfillerAppTest {
     val requisitionsStorageClient = SelectedStorageClient(REQUISITIONS_FILE_URI, tmpPath)
 
     val requisitionValidator =
-      RequisitionsValidator(TestRequisitionData.EDP_DATA.privateEncryptionKey)
+      RequisitionsValidator(
+        privateEncryptionKey = TestRequisitionData.EDP_DATA.privateEncryptionKey,
+        allowMixedEventGroupSelectors = false,
+      )
     val groupedRequisitions =
       SingleRequisitionGrouper(
           requisitionsClient = requisitionsStub,
@@ -1253,6 +1290,7 @@ class ResultsFulfillerAppTest {
         metrics = ResultsFulfillerMetrics.create(),
         requisitionsThrottler = FakeThrottler(),
         kingdomThrottler = FakeThrottler(),
+        logMeasurementValues = false,
       )
 
     assertFails { app.runWork(Any.pack(workItemParams)) }
@@ -1319,7 +1357,10 @@ class ResultsFulfillerAppTest {
     val requisitionsStorageClient = SelectedStorageClient(REQUISITIONS_FILE_URI, tmpPath)
 
     val requisitionValidator =
-      RequisitionsValidator(TestRequisitionData.EDP_DATA.privateEncryptionKey)
+      RequisitionsValidator(
+        privateEncryptionKey = TestRequisitionData.EDP_DATA.privateEncryptionKey,
+        allowMixedEventGroupSelectors = false,
+      )
     val groupedRequisitions =
       SingleRequisitionGrouper(
           requisitionsClient = requisitionsStub,
@@ -1415,6 +1456,7 @@ class ResultsFulfillerAppTest {
         metrics = ResultsFulfillerMetrics.create(),
         requisitionsThrottler = FakeThrottler(),
         kingdomThrottler = FakeThrottler(),
+        logMeasurementValues = false,
       )
     app.runWork(Any.pack(workItemParams))
 
@@ -1485,7 +1527,10 @@ class ResultsFulfillerAppTest {
     val requisitionsStorageClient = SelectedStorageClient(REQUISITIONS_FILE_URI, tmpPath)
 
     val requisitionValidator =
-      RequisitionsValidator(TestRequisitionData.EDP_DATA.privateEncryptionKey)
+      RequisitionsValidator(
+        privateEncryptionKey = TestRequisitionData.EDP_DATA.privateEncryptionKey,
+        allowMixedEventGroupSelectors = false,
+      )
     val groupedRequisitions =
       SingleRequisitionGrouper(
           requisitionsClient = requisitionsStub,
@@ -1573,6 +1618,7 @@ class ResultsFulfillerAppTest {
         metrics = ResultsFulfillerMetrics.create(),
         requisitionsThrottler = FakeThrottler(),
         kingdomThrottler = FakeThrottler(),
+        logMeasurementValues = false,
       )
 
     // Should fail because TrusTeeConfig is missing but kekUri is present (impressions exist)

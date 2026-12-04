@@ -274,6 +274,10 @@ private object V2AlphaPublicApiServer {
         populationDataProvider = reportingApiServerFlags.populationDataProvider,
         kingdomMeasurementBatchConcurrency =
           reportingApiServerFlags.kingdomMeasurementBatchConcurrency,
+        kingdomMeasurementCreateBatchSize =
+          reportingApiServerFlags.kingdomMeasurementCreateBatchSize,
+        kingdomMeasurementGetBatchSize = reportingApiServerFlags.kingdomMeasurementGetBatchSize,
+        logMeasurementValues = v2AlphaFlags.logMeasurementValues,
       )
 
     startInProcessServerWithService(
@@ -296,8 +300,10 @@ private object V2AlphaPublicApiServer {
         metricSpecConfig,
         authorization,
         SecureRandom().asKotlinRandom(),
-        reportingApiServerFlags.allowSamplingIntervalWrapping,
-        serviceDispatcher,
+        metricBatchSize = reportingApiServerFlags.reportingMetricBatchSize,
+        metricBatchConcurrency = reportingApiServerFlags.reportingMetricBatchConcurrency,
+        allowSamplingIntervalWrapping = reportingApiServerFlags.allowSamplingIntervalWrapping,
+        coroutineContext = serviceDispatcher,
       )
 
     startInProcessServerWithService(

@@ -17,6 +17,9 @@
 package org.wfanet.measurement.edpaggregator.resultsfulfiller
 
 import com.google.crypto.tink.KmsClient
+import com.google.protobuf.DescriptorProtos.FileDescriptorProto
+import com.google.protobuf.DescriptorProtos.FileOptions
+import com.google.protobuf.Descriptors
 import com.google.protobuf.Message
 import io.grpc.Status
 import io.grpc.StatusException
@@ -41,13 +44,18 @@ import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.withContext
 import org.wfanet.measurement.api.v2alpha.MeasurementSpec
+import org.wfanet.measurement.api.v2alpha.ModelLine
+import org.wfanet.measurement.api.v2alpha.ModelLineEventTemplateVersions
+import org.wfanet.measurement.api.v2alpha.ModelLinesGrpcKt.ModelLinesCoroutineStub
 import org.wfanet.measurement.api.v2alpha.PopulationSpec
 import org.wfanet.measurement.api.v2alpha.Requisition
 import org.wfanet.measurement.api.v2alpha.RequisitionKt
 import org.wfanet.measurement.api.v2alpha.RequisitionSpec
 import org.wfanet.measurement.api.v2alpha.RequisitionsGrpcKt.RequisitionsCoroutineStub
+import org.wfanet.measurement.api.v2alpha.getModelLineRequest
 import org.wfanet.measurement.api.v2alpha.getRequisitionRequest
 import org.wfanet.measurement.api.v2alpha.refuseRequisitionRequest
+import org.wfanet.measurement.common.ExceptionDiagnostics
 import org.wfanet.measurement.common.ExponentialBackoff
 import org.wfanet.measurement.common.api.grpc.ResourceList
 import org.wfanet.measurement.common.api.grpc.flattenConcat
@@ -57,6 +65,7 @@ import org.wfanet.measurement.common.telemetry.ReportTraceAttributes
 import org.wfanet.measurement.common.telemetry.ReportTraceLogging
 import org.wfanet.measurement.common.throttler.Throttler
 import org.wfanet.measurement.common.toInstant
+import org.wfanet.measurement.dataprovider.InvalidRequisitionException
 import org.wfanet.measurement.dataprovider.RequisitionRefusalException
 import org.wfanet.measurement.edpaggregator.EventGroupReferenceIdEntityKeyMapping
 import org.wfanet.measurement.edpaggregator.RequisitionSpecs
@@ -89,9 +98,10 @@ import org.wfanet.measurement.edpaggregator.v1alpha.startProcessingRequisitionMe
  * @param requisitionsThrottler paces outbound `GetRequisition` calls to Kingdom. Shared with the
  *   fulfillers this class dispatches to via [fulfillerSelector], so the throttle budget covers all
  *   `GetRequisition` traffic this process makes, not just [shouldBeProcessed]'s.
- * @param kingdomThrottler paces outbound `RefuseRequisition` calls to Kingdom, which share
- *   Kingdom's default per-principal rate-limit bucket with other Kingdom RPC methods without a
- *   dedicated per-method limit (`GetRequisition` and `ListRequisitions` each have their own).
+ * @param kingdomThrottler paces outbound `RefuseRequisition` and `GetModelLine` calls to Kingdom,
+ *   which share Kingdom's default per-principal rate-limit bucket with other Kingdom RPC methods
+ *   without a dedicated per-method limit (`GetRequisition` and `ListRequisitions` each have their
+ *   own).
  * @param privateEncryptionKey Private key used to decrypt `RequisitionSpec`s.
  * @param groupedRequisitions The grouped requisitions to fulfill.
  * @param modelLineInfoMap Map of model line to [ModelLineInfo] providing descriptors and indexes.
@@ -101,6 +111,8 @@ import org.wfanet.measurement.edpaggregator.v1alpha.startProcessingRequisitionMe
  * @param impressionsStorageConfig Storage configuration for impression/event ingestion.
  * @param fulfillerSelector Selector for choosing the appropriate fulfiller based on protocol.
  * @param wholeBlobEntityTypes entity types whose blob metadata IDs are exhaustive at that level.
+ * @param modelLinesStub Kingdom client for the model line whose events are read. By default it uses
+ *   the requisition client's channel and credentials.
  * @param responsePageSize
  * @param listMaxAttempts maximum total attempts for each `ListRequisitionMetadata` page before
  *   giving up. Transient gRPC failures (`UNAVAILABLE` / `DEADLINE_EXCEEDED`, e.g. a server-side
@@ -123,12 +135,70 @@ class ResultsFulfiller(
   private val impressionsStorageConfig: StorageConfig,
   private val fulfillerSelector: FulfillerSelector,
   private val wholeBlobEntityTypes: Set<String>,
+  private val modelLinesStub: ModelLinesCoroutineStub =
+    ModelLinesCoroutineStub(requisitionsStub.channel, requisitionsStub.callOptions),
   private val eventGroupReferenceIdEntityKeyMapping: EventGroupReferenceIdEntityKeyMapping? = null,
   private val responsePageSize: Int? = null,
   private val listMaxAttempts: Int = DEFAULT_LIST_MAX_ATTEMPTS,
   private val listRetryBackoff: ExponentialBackoff = ExponentialBackoff(),
   private val metrics: ResultsFulfillerMetrics,
 ) {
+
+  private val selectedModelLine =
+    groupedRequisitions.selectedModelLine.takeIf(String::isNotEmpty)?.takeUnless { selected ->
+      // Legacy routing can persist the configured storage alias in selected_model_line.
+      // Only a recognized storage alias for a non-cutover group uses the visible Kingdom line.
+      !groupedRequisitions.requireModelLineFinalization &&
+        modelLineInfoMap[groupedRequisitions.modelLine]?.localAlias == selected
+    }
+
+  init {
+    require(selectedModelLine == null || selectedModelLine in modelLineInfoMap) {
+      "Selected model line $selectedModelLine has no fulfillment configuration"
+    }
+    if (groupedRequisitions.requireModelLineFinalization) {
+      checkNotNull(selectedModelLine) { "Missing selected model line for cutover fulfillment" }
+      val visibleModelInfo = modelLineInfoMap.getValue(groupedRequisitions.modelLine)
+      val selectedModelInfo = modelLineInfoMap.getValue(selectedModelLine)
+      require(selectedModelInfo.populationSpec == visibleModelInfo.populationSpec) {
+        "Selected model line $selectedModelLine has an incompatible PopulationSpec"
+      }
+      require(
+        selectedModelInfo.eventDescriptor.fullName == visibleModelInfo.eventDescriptor.fullName &&
+          eventSchema(selectedModelInfo.eventDescriptor) ==
+            eventSchema(visibleModelInfo.eventDescriptor)
+      ) {
+        "Selected model line $selectedModelLine has an incompatible EventTemplate descriptor"
+      }
+    }
+  }
+
+  private fun eventSchema(descriptor: Descriptors.Descriptor): Map<String, Message> = buildMap {
+    fun addFileContext(typeName: String, file: Descriptors.FileDescriptor) {
+      val proto = file.toProto()
+      put(
+        "$typeName#file-context",
+        FileDescriptorProto.newBuilder()
+          .setSyntax(proto.syntax.ifEmpty { "proto2" })
+          .setEdition(proto.edition)
+          .setOptions(FileOptions.newBuilder().setFeatures(proto.options.features))
+          .build(),
+      )
+    }
+    fun addMessage(message: Descriptors.Descriptor) {
+      if (put(message.fullName, message.toProto()) != null) return
+      addFileContext(message.fullName, message.file)
+      for (field in message.fields + message.extensions) {
+        if (field.javaType == Descriptors.FieldDescriptor.JavaType.MESSAGE) {
+          addMessage(field.messageType)
+        } else if (field.javaType == Descriptors.FieldDescriptor.JavaType.ENUM) {
+          put(field.enumType.fullName, field.enumType.toProto())
+          addFileContext(field.enumType.fullName, field.enumType.file)
+        }
+      }
+    }
+    addMessage(descriptor)
+  }
 
   private val orchestrator: EventProcessingOrchestrator<Message> by lazy {
     EventProcessingOrchestrator<Message>(privateEncryptionKey = privateEncryptionKey)
@@ -195,7 +265,7 @@ class ResultsFulfiller(
     ReportTraceLogging.log(
       logger,
       Level.SEVERE,
-      error,
+      ExceptionDiagnostics.forLogging(error),
       "edp_aggregator.results_fulfiller.group_failed",
       ReportTraceAttributes.BASIC_REPORT_NAME_STRING to groupedRequisitions.basicReport,
       ReportTraceAttributes.REPORT_NAME_STRING to groupedRequisitions.report,
@@ -242,21 +312,10 @@ class ResultsFulfiller(
     // fulfilled or refused already
     val requisitionsMetadata: List<RequisitionMetadata> = listRequisitionMetadata()
 
-    // Empty metadata is almost always transient, not a permanent orphan. The direct Requisition
-    // Fetcher dispatch path creates and queues metadata before creating the WorkItem, preventing
-    // this race. The legacy DataWatcher path dispatches on the blob write, however, and can still
-    // land moments later. Throwing fails the attempt so the control plane durably schedules another
-    // execution once the metadata exists — do NOT skip the work, which would abandon requisitions
-    // that are about to become fulfillable and leave the report permanently unfulfilled.
-    //
-    // The genuinely-orphaned case (fetcher crashed between blob and metadata, so metadata never
-    // arrives) is indistinguishable from the race at read time; it retries up to the queue's
-    // max_delivery_attempts and then dead-letters. Migrating the watched path to direct dispatch
-    // makes empty metadata a true orphan; until all deployments migrate, this stays a
-    // throw-and-retry. See #4119 (blocked by #4213).
-    //
-    // emptyMetadataRetries is the observability hook: a low steady rate is the normal race, a
-    // sustained climb on the same groupId is a stuck orphan worth investigating.
+    // RequisitionFetcher queues metadata before creating the WorkItem, so empty metadata indicates
+    // orphaned work. Throwing retries the attempt up to the queue's max delivery count and then
+    // dead-letters it instead of silently abandoning the requisitions. emptyMetadataRetries is the
+    // observability hook for finding these orphans.
     if (requisitionsMetadata.isEmpty()) {
       metrics.emptyMetadataRetries.add(
         1,
@@ -312,8 +371,18 @@ class ResultsFulfiller(
       }
     val modelLineKey = groupedRequisitions.modelLine
     val modelInfo = modelLineInfoMap.getValue(modelLineKey)
-    val modelLine = modelInfo.localAlias ?: modelLineKey
+    val modelLine = selectedModelLine ?: modelInfo.localAlias ?: modelLineKey
     val eventDescriptor = modelInfo.eventDescriptor
+    // A selected model line controls both impression lookup and version resolution.
+    val versionModelLine = selectedModelLine ?: modelLineKey
+    val eventTemplateVersion = resolveEventTemplateVersion(versionModelLine)
+    if (groupedRequisitions.requireModelLineFinalization && versionModelLine != modelLineKey) {
+      val visibleVersion = resolveEventTemplateVersion(modelLineKey)
+      require(eventTemplateVersion == visibleVersion) {
+        "Selected model line $versionModelLine resolves to event template version " +
+          "$eventTemplateVersion, but $modelLineKey resolves to version $visibleVersion"
+      }
+    }
 
     val populationSpec = modelInfo.populationSpec
     val vidIndexMap = modelInfo.vidIndexMap
@@ -327,6 +396,9 @@ class ResultsFulfiller(
         impressionsStorageConfig = impressionsStorageConfig,
         descriptor = eventDescriptor,
         batchSize = pipelineConfiguration.batchSize,
+        reportInterval =
+          groupedRequisitions.reportInterval.takeIf { groupedRequisitions.hasReportInterval() },
+        requireModelLineFinalization = groupedRequisitions.requireModelLineFinalization,
         readConcurrency = pipelineConfiguration.readConcurrency,
       )
 
@@ -348,7 +420,7 @@ class ResultsFulfiller(
           .build(),
     ) {
       val span = Span.current()
-      val frequencyVectorMap =
+      val frequencyVectorResults =
         metrics.frequencyVectorDuration.measureSuspending {
           orchestrator.run(
             eventSource = eventSource,
@@ -358,6 +430,7 @@ class ResultsFulfiller(
             resolvedEventGroups = resolvedEventGroups,
             config = pipelineConfiguration,
             eventDescriptor = eventDescriptor,
+            eventTemplateVersion = eventTemplateVersion,
           )
         }
       span.addEvent(
@@ -398,7 +471,7 @@ class ResultsFulfiller(
                     val outcome =
                       fulfillSingleRequisition(
                         requisition = req,
-                        frequencyVector = frequencyVectorMap.getValue(req.name),
+                        frequencyVectorResult = frequencyVectorResults.getValue(req.name),
                         populationSpec = populationSpec,
                         requisitionsMetadata = requisitionMetadataByName,
                         kekUri = kekUri,
@@ -448,6 +521,14 @@ class ResultsFulfiller(
           .setAttribute(ReportTraceAttributes.OUTCOME, "refused")
       }
     }
+  }
+
+  private suspend fun resolveEventTemplateVersion(modelLine: String): Int {
+    val kingdomModelLine: ModelLine =
+      kingdomThrottler.onReady {
+        modelLinesStub.getModelLine(getModelLineRequest { name = modelLine })
+      }
+    return ModelLineEventTemplateVersions.resolve(kingdomModelLine)
   }
 
   private suspend fun Requisition.shouldBeProcessed(
@@ -508,13 +589,14 @@ class ResultsFulfiller(
    * Decrypts inputs, selects a protocol implementation, and fulfills a single requisition.
    *
    * @param requisition The `Requisition` to fulfill.
-   * @param frequencyVector Pre-computed per-VID frequency vector for this requisition.
+   * @param frequencyVectorResult Pre-computed per-VID frequency vector or filter validation
+   *   failure.
    * @param populationSpec Population specification associated with the model line.
    * @throws Exception If the requisition spec cannot be decrypted or fulfillment fails.
    */
   private suspend fun fulfillSingleRequisition(
     requisition: Requisition,
-    frequencyVector: StripedByteFrequencyVector,
+    frequencyVectorResult: Result<StripedByteFrequencyVector>,
     populationSpec: PopulationSpec,
     requisitionsMetadata: Map<String, RequisitionMetadata>,
     kekUri: String?,
@@ -562,6 +644,10 @@ class ResultsFulfiller(
       val span = Span.current()
       var processingMetadata: RequisitionMetadata? = null
       try {
+        val frequencyVector =
+          frequencyVectorResult.getOrElse {
+            throw InvalidRequisitionException("Invalid event filter", it)
+          }
         processingMetadata =
           metrics.networkTasksDuration.measureSuspending {
             signalRequisitionStartProcessing(requisitionMetadata)
@@ -624,6 +710,11 @@ class ResultsFulfiller(
         )
         true
       } catch (e: RequisitionRefusalException) {
+        val filterRefusal = frequencyVectorResult.isFailure
+        if (filterRefusal) {
+          // A retry can reconcile metadata if Kingdom has already refused this requisition.
+          refuseRequisitionInCmms(requisition, e, propagateFailure = true)
+        }
         recordRequisitionFailure(
           span = span,
           throwable = e,
@@ -631,13 +722,15 @@ class ResultsFulfiller(
           requisitionName = requisition.name,
           outcome = "refused",
         )
-        logger.log(Level.WARNING, e) {
+        logger.log(Level.WARNING, ExceptionDiagnostics.forLogging(e)) {
           "Refused requisition ${requisition.name} for report=$reportId " +
-            "groupId=${groupedRequisitions.groupId}"
+            "groupId=${groupedRequisitions.groupId}; ${publicRefusalDescription(e)}"
         }
         val metadataForRefusal = processingMetadata ?: requisitionMetadata
-        signalRequisitionRefused(metadataForRefusal, e.message ?: "Requisition refused")
-        refuseRequisitionInCmms(requisition, e)
+        signalRequisitionRefused(metadataForRefusal, publicRefusalDescription(e))
+        if (!filterRefusal) {
+          refuseRequisitionInCmms(requisition, e)
+        }
         false
       } catch (e: CancellationException) {
         throw e
@@ -753,6 +846,7 @@ class ResultsFulfiller(
   private suspend fun refuseRequisitionInCmms(
     requisition: Requisition,
     e: RequisitionRefusalException,
+    propagateFailure: Boolean = false,
   ) {
     Tracing.traceSuspending(
       spanName = "edp_aggregator.results_fulfiller.refuse_requisition",
@@ -785,7 +879,7 @@ class ResultsFulfiller(
               refusal =
                 RequisitionKt.refusal {
                   justification = e.justification
-                  message = e.message ?: "Requisition refused"
+                  message = publicRefusalDescription(e)
                 }
             }
           )
@@ -795,16 +889,13 @@ class ResultsFulfiller(
         throw cancellation
       } catch (refusalError: Exception) {
         span
-          .setStatus(
-            io.opentelemetry.api.trace.StatusCode.ERROR,
-            refusalError.message ?: refusalError::class.java.name,
-          )
+          .setStatus(io.opentelemetry.api.trace.StatusCode.ERROR, "Refusal reporting failed")
           .setAttribute(ReportTraceAttributes.OUTCOME, "failed")
           .setAttribute(
             ReportTraceAttributes.ERROR_TYPE,
             ReportTraceAttributes.errorType(refusalError),
           )
-          .recordException(refusalError)
+          .recordException(ExceptionDiagnostics.forLogging(refusalError))
         val errorCode = ReportTraceAttributes.errorCode(refusalError)
         if (errorCode != null) {
           span.setAttribute(ReportTraceAttributes.ERROR_CODE, errorCode)
@@ -812,8 +903,11 @@ class ResultsFulfiller(
         logger.log(
           Level.SEVERE,
           "Failed to refuse requisition ${requisition.name} in CMMS",
-          refusalError,
+          ExceptionDiagnostics.forLogging(refusalError),
         )
+        if (propagateFailure) {
+          throw refusalError
+        }
       }
     }
   }
@@ -912,6 +1006,13 @@ class ResultsFulfiller(
             ReportTraceAttributes.REFUSAL_ORIGIN,
             ReportTraceAttributes.RESULTS_FULFILLER_REFUSAL_ORIGIN,
           )
+          if (throwable is RequisitionRefusalException) {
+            it
+              .setAttribute(ATTR_REFUSAL_JUSTIFICATION_KEY, throwable.justification.name)
+              .setAttribute(ATTR_REFUSAL_CATEGORY_KEY, REFUSAL_CATEGORY)
+              .setAttribute(ATTR_REFUSAL_CODE_KEY, refusalCode(throwable.justification))
+              .recordException(ExceptionDiagnostics.forLogging(throwable))
+          }
         }
       }
     val errorCode = ReportTraceAttributes.errorCode(throwable)
@@ -943,11 +1044,30 @@ class ResultsFulfiller(
     metrics.requisitionsProcessed.add(1, ResultsFulfillerMetrics.statusFailure)
   }
 
+  private fun publicRefusalDescription(error: RequisitionRefusalException): String =
+    "Requisition refused; justification=${error.justification.name}; " +
+      "category=$REFUSAL_CATEGORY; code=${refusalCode(error.justification)}"
+
+  private fun refusalCode(justification: Requisition.Refusal.Justification): String =
+    when (justification) {
+      Requisition.Refusal.Justification.CONSENT_SIGNAL_INVALID -> "INVALID_CONSENT_SIGNAL"
+      Requisition.Refusal.Justification.SPEC_INVALID -> "INVALID_REQUISITION_SPECIFICATION"
+      Requisition.Refusal.Justification.INSUFFICIENT_PRIVACY_BUDGET -> "PRIVACY_BUDGET_EXHAUSTED"
+      Requisition.Refusal.Justification.UNFULFILLABLE -> "FULFILLMENT_FAILED"
+      Requisition.Refusal.Justification.DECLINED -> "POLICY_DECLINED"
+      Requisition.Refusal.Justification.JUSTIFICATION_UNSPECIFIED,
+      Requisition.Refusal.Justification.UNRECOGNIZED -> "UNKNOWN_REFUSAL"
+    }
+
   private class RequisitionProcessingException(val failure: Exception) :
-    Exception(failure.message, failure)
+    Exception("Requisition processing failed", failure)
 
   companion object {
     private val logger: Logger = Logger.getLogger(this::class.java.name)
+    private const val REFUSAL_CATEGORY = "REQUISITION_REFUSAL"
+    private val ATTR_REFUSAL_JUSTIFICATION_KEY = AttributeKey.stringKey("xmm.refusal.justification")
+    private val ATTR_REFUSAL_CATEGORY_KEY = AttributeKey.stringKey("xmm.refusal.category")
+    private val ATTR_REFUSAL_CODE_KEY = AttributeKey.stringKey("xmm.refusal.code")
     private const val SPAN_REQUISITION_PROCESSING = "requisition_processing"
 
     /**
@@ -955,10 +1075,7 @@ class ResultsFulfiller(
      */
     private const val DEFAULT_LIST_MAX_ATTEMPTS = 4
 
-    // Memory-based parallelism limit to prevent OOM with large frequency vectors
-    // With 360M sized frequency vector sampled at 10%, we get 36M x 16 bytes for
-    // the intermediate integer list in FrequencyVectorBuilder, ~0.5GB per requisition.
-    // For 15 parallel fulfillments we end up at ~8GB in total.
+    // Bound concurrent payloads and encryption buffers.
     private const val MAX_FULFILLMENT_PARALLELISM: Int = 15
 
     /** Utilize all cpu cores but keep one free for GC and system work, capped by memory limit. */

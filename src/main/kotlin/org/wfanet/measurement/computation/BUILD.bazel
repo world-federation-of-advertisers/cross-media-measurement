@@ -11,6 +11,7 @@ _DEFAULT_VISIBILITY = [
     "//src/test/kotlin/org/wfanet/measurement/duchy/mill/trustee:__subpackages__",
     "//src/test/kotlin/org/wfanet/measurement/edpaggregator/resultsfulfiller:__subpackages__",
     "//src/test/kotlin/org/wfanet/measurement/eventdataprovider/differentialprivacy:__pkg__",
+    "//src/test/kotlin/org/wfanet/measurement/eventdataprovider/requisition/v2alpha/common:__pkg__",
 ]
 
 package(default_visibility = _DEFAULT_VISIBILITY)
@@ -124,5 +125,21 @@ kt_jvm_library(
         ":reach_and_frequency",
         ":result_minimum_thresholds",
         ":result_noiser",
+    ],
+)
+
+kt_jvm_library(
+    name = "sampled_index_ranges",
+    srcs = ["SampledIndexRanges.kt"],
+)
+
+kt_jvm_library(
+    name = "vid_hashing",
+    srcs = ["VidHashing.kt"],
+    deps = [
+        "//imports/it/unimi/dsi/fastutil",
+        "@wfa_common_jvm//imports/java/com/google/common:guava",
+        "@wfa_common_jvm//imports/java/com/google/protobuf",
+        "@wfa_common_jvm//src/main/kotlin/org/wfanet/measurement/common",
     ],
 )
