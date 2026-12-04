@@ -35,6 +35,12 @@ class ReportProtocolTestContext(private val clients: Map<String, DataProvidersCo
    * HMSS temporarily disables TrusTEE, which Kingdom otherwise prefers. Run it without concurrent
    * report creation on these DataProviders. The reporting workflow holds an environment-wide lock;
    * direct Bazel runs must also reserve the environment. Existing Measurements keep their protocol.
+   * Operators must not update these synthetic participants' capabilities during the reserved run:
+   * the capabilities RPC has no conditional-write field, so its read/restore pair is not atomic.
+   *
+   * A forcibly terminated JVM cannot run cleanup. Before running the default suites after such a
+   * termination, manually restore each participant using the original capabilities in the test log.
+   * A later HMSS run does not recover an abandoned override or establish the original settings.
    */
   suspend fun <T> run(protocol: ProtocolCase, test: suspend () -> T): T {
     require(

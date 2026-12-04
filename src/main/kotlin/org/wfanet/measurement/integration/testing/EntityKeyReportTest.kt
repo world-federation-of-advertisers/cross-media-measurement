@@ -788,6 +788,13 @@ class EntityKeyReportTest(
       check(storedBlobNames.containsAll(expectedImpressionKeys)) {
         "Shared fixture impression objects are missing; repair the fixture before running reports"
       }
+      val referencedMetadataKeys =
+        expected.map { row ->
+          existing.getValue(row.blobUri).blobUri.removePrefix("gs://${CONFIG.storageBucket}/")
+        }
+      check(storedBlobNames.containsAll(referencedMetadataKeys)) {
+        "Shared fixture metadata objects are missing; repair the fixture before running reports"
+      }
       for (row in expected) {
         val actual = existing.getValue(row.blobUri)
         assertThat(actual.state).isEqualTo(ImpressionMetadata.State.ACTIVE)
