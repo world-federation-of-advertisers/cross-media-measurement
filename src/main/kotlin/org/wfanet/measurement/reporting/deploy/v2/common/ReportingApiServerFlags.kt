@@ -199,6 +199,20 @@ class ReportingApiServerFlags {
       field = value
     }
 
+  @set:CommandLine.Option(
+    names = ["--reporting-metric-batch-concurrency"],
+    description =
+      [
+        "Maximum concurrent Reporting BatchCreateMetrics or BatchGetMetrics requests per Reports RPC."
+      ],
+    defaultValue = "16",
+  )
+  var reportingMetricBatchConcurrency: Int = 16
+    private set(value) {
+      require(value > 0) { "--reporting-metric-batch-concurrency must be greater than 0" }
+      field = value
+    }
+
   // Create requests carry encrypted requisitions. A single Measurement avoids batch size errors;
   // larger operator-selected batches retain adaptive size reduction and transport recovery.
   @set:CommandLine.Option(
@@ -231,13 +245,12 @@ class ReportingApiServerFlags {
     names = ["--kingdom-measurement-batch-concurrency"],
     description =
       [
-        "Number of concurrent batch requests to the Kingdom's BatchCreateMeasurements and " +
-          "BatchGetMeasurements RPCs when dispatching or syncing Measurements for a Report or " +
-          "Metric."
+        "Maximum combined concurrent Kingdom BatchCreateMeasurements and BatchGetMeasurements " +
+          "requests across all Reports and Metrics handled by this process."
       ],
-    defaultValue = "16",
+    defaultValue = "32",
   )
-  var kingdomMeasurementBatchConcurrency: Int = 16
+  var kingdomMeasurementBatchConcurrency: Int = 32
     private set(value) {
       require(value > 0) { "--kingdom-measurement-batch-concurrency must be greater than 0" }
       field = value
