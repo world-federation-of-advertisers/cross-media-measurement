@@ -93,7 +93,9 @@ class ReportProtocolTestContext(private val clients: Map<String, DataProvidersCo
       val cleanupFailures = mutableListOf<Throwable>()
       try {
         withContext(NonCancellable) {
-          withTimeout(1.minutes) {
+          // Each of three participants needs a read and replace with 20-second RPC deadlines.
+          // Leave room for all six calls so a slow first participant cannot strand the others.
+          withTimeout(3.minutes) {
             for (name in attempted.asReversed()) {
               try {
                 val client = clients.getValue(name)

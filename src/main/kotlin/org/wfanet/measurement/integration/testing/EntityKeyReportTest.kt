@@ -663,7 +663,15 @@ class EntityKeyReportTest(
         pageToken = page.nextPageToken
         check(existing.size <= filesPerProvider) { "Unexpected metadata in the fixture prefix" }
       } while (pageToken.isNotEmpty())
-      check(allowWrites || existing.size == filesPerProvider) {
+      val expectedBlobUris =
+        (0 until campaignsPerProvider)
+          .flatMap { campaign ->
+            reportDates.map { date ->
+              "gs://${CONFIG.storageBucket}/${metadataBlobKey(campaign, date)}"
+            }
+          }
+          .toSet()
+      check(allowWrites || existing.keys == expectedBlobUris) {
         "Shared fixture metadata is incomplete; run fixture preparation"
       }
       AeadConfig.register()
@@ -797,6 +805,25 @@ class EntityKeyReportTest(
           existing.putAll(response.impressionMetadataList.associateBy { it.blobUri })
         }
       }
+      // Metadata can outlive its impression object. A prefix listing checks every expected
+      // campaign-day object without issuing thousands of individual GCS lookups.
+      val storedBlobNames =
+        storage
+          .list(
+            CONFIG.storageBucket,
+            Storage.BlobListOption.prefix("$prefix/"),
+            Storage.BlobListOption.fields(Storage.BlobField.NAME),
+          )
+          .iterateAll()
+          .map { it.name }
+          .toSet()
+      val expectedImpressionKeys =
+        (0 until campaignsPerProvider).flatMap { campaign ->
+          reportDates.map { date -> "$prefix/$date/impressions-${campaignSuffix(campaign)}" }
+        }
+      check(storedBlobNames.containsAll(expectedImpressionKeys)) {
+        "Shared fixture impression objects are missing; repair the fixture before running reports"
+      }
       for (row in expected) {
         val actual = existing.getValue(row.blobUri)
         assertThat(actual.state).isEqualTo(ImpressionMetadata.State.ACTIVE)
@@ -805,7 +832,7 @@ class EntityKeyReportTest(
         assertThat(actual.entityKeysList).containsExactlyElementsIn(row.entityKeysList)
       }
       logger.info(
-        "Seeded ${scenario.filesPerProvider} campaign-day files and ${scenario.adsPerProvider} ads for $dataProvider"
+        "Verified ${scenario.filesPerProvider} campaign-day files and ${scenario.adsPerProvider} ads for $dataProvider"
       )
     }
 

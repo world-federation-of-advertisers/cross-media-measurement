@@ -21,14 +21,19 @@ import com.google.protobuf.UnknownFieldSet
 import io.grpc.Status
 import io.grpc.StatusException
 import kotlin.test.assertFailsWith
+import kotlin.time.Duration.Companion.seconds
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runTest
 import org.junit.Rule
 import org.junit.Test
+import org.mockito.kotlin.any
+import org.mockito.kotlin.doSuspendableAnswer
+import org.mockito.kotlin.mock
 import org.wfanet.measurement.api.v2alpha.DataProvider
 import org.wfanet.measurement.api.v2alpha.DataProviderKt
 import org.wfanet.measurement.api.v2alpha.DataProvidersGrpcKt.DataProvidersCoroutineImplBase
@@ -110,6 +115,39 @@ class ReportProtocolTestContextTest {
     assertThat(result).isEqualTo(42)
     assertThat(values.values).containsExactly(original, original, original)
     assertThat(writes).hasSize(6)
+  }
+
+  @Test
+  fun `slow restoration still restores every participant`() = runTest {
+    var restoring = false
+    val clients =
+      values.keys.associateWith { name ->
+        mock<DataProvidersCoroutineStub> {
+          onBlocking { getDataProvider(any()) } doSuspendableAnswer
+            {
+              if (restoring) delay(19.seconds)
+              dataProvider {
+                this.name = name
+                capabilities = values.getValue(name)
+              }
+            }
+          onBlocking { replaceDataProviderCapabilities(any()) } doSuspendableAnswer
+            { invocation ->
+              if (restoring) delay(19.seconds)
+              val request = invocation.getArgument<ReplaceDataProviderCapabilitiesRequest>(0)
+              values[name] = request.capabilities
+              dataProvider {
+                this.name = name
+                capabilities = values.getValue(name)
+              }
+            }
+        }
+      }
+    ReportProtocolTestContext(clients).run(ProtocolCase.HONEST_MAJORITY_SHARE_SHUFFLE) {
+      restoring = true
+    }
+    assertThat(testScheduler.currentTime).isEqualTo(114_000L)
+    assertThat(values.values).containsExactly(original, original, original)
   }
 
   @Test
