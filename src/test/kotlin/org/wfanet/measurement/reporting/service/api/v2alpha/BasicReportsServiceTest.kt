@@ -58,6 +58,7 @@ import org.mockito.kotlin.any
 import org.mockito.kotlin.argumentCaptor
 import org.mockito.kotlin.doAnswer
 import org.mockito.kotlin.never
+import org.mockito.kotlin.spy
 import org.mockito.kotlin.times
 import org.mockito.kotlin.verify
 import org.mockito.kotlin.whenever
@@ -115,6 +116,7 @@ import org.wfanet.measurement.internal.reporting.v2.EventTemplateFieldKt as Inte
 import org.wfanet.measurement.internal.reporting.v2.ImpressionQualificationFilterSpec as InternalImpressionQualificationFilterSpec
 import org.wfanet.measurement.internal.reporting.v2.ImpressionQualificationFiltersGrpcKt.ImpressionQualificationFiltersCoroutineStub as InternalImpressionQualificationFiltersCoroutineStub
 import org.wfanet.measurement.internal.reporting.v2.ListBasicReportsPageTokenKt
+import org.wfanet.measurement.internal.reporting.v2.ListBasicReportsRequestKt as InternalListBasicReportsRequestKt
 import org.wfanet.measurement.internal.reporting.v2.ListMetricCalculationSpecsRequestKt
 import org.wfanet.measurement.internal.reporting.v2.MeasurementConsumersGrpcKt.MeasurementConsumersCoroutineStub
 import org.wfanet.measurement.internal.reporting.v2.MetricCalculationSpec
@@ -160,6 +162,7 @@ import org.wfanet.measurement.internal.reporting.v2.impressionQualificationFilte
 import org.wfanet.measurement.internal.reporting.v2.impressionQualificationFilterSpec as internalImpressionQualificationFilterSpec
 import org.wfanet.measurement.internal.reporting.v2.insertBasicReportRequest
 import org.wfanet.measurement.internal.reporting.v2.listBasicReportsPageToken
+import org.wfanet.measurement.internal.reporting.v2.listBasicReportsRequest as internalListBasicReportsRequest
 import org.wfanet.measurement.internal.reporting.v2.listMetricCalculationSpecsRequest
 import org.wfanet.measurement.internal.reporting.v2.measurementConsumer
 import org.wfanet.measurement.internal.reporting.v2.metricCalculationSpec as internalMetricCalculationSpec
@@ -251,20 +254,24 @@ class BasicReportsServiceTest {
 
   private val postgresDatabaseClient by lazy { postgresDatabaseProvider.createDatabase() }
 
+  private lateinit var internalBasicReportsServiceImpl: SpannerBasicReportsService
+
   val grpcTestServerRule = GrpcTestServerRule {
     val spannerDatabaseClient = spannerDatabase.databaseClient
     val idGenerator = RandomIdGenerator(Clock.systemUTC(), Random(1))
 
     addService(permissionsServiceMock)
     addService(reportsServiceMock)
-    addService(
-      SpannerBasicReportsService(
-        spannerDatabaseClient,
-        postgresDatabaseClient,
-        IMPRESSION_QUALIFICATION_FILTER_MAPPING,
-        validateInsertBasicReport = true,
+    internalBasicReportsServiceImpl =
+      spy(
+        SpannerBasicReportsService(
+          spannerDatabaseClient,
+          postgresDatabaseClient,
+          IMPRESSION_QUALIFICATION_FILTER_MAPPING,
+          validateInsertBasicReport = true,
+        )
       )
-    )
+    addService(internalBasicReportsServiceImpl)
     addService(
       SpannerReportResultsService(
         spannerDatabaseClient,
@@ -10314,7 +10321,7 @@ class BasicReportsServiceTest {
     }
 
   @Test
-  fun `getBasicReport returns basic report when found`() = runBlocking {
+  fun `getBasicReport returns basic report when found`(): Unit = runBlocking {
     val cmmsMeasurementConsumerId = "1234"
     val cmmsDataProviderId = "1235"
     val reportingSetId = "4322"
@@ -11636,6 +11643,37 @@ class BasicReportsServiceTest {
         .first()
     assertThat(excludedComponentSummary.eventGroupSummariesList).isEmpty()
     assertThat(excludedComponentSummary.reportingSet).isNotEmpty()
+    verify(internalBasicReportsServiceImpl)
+      .getBasicReport(
+        internalGetBasicReportRequest {
+          this.cmmsMeasurementConsumerId = cmmsMeasurementConsumerId
+          externalBasicReportId = basicReportId
+          excludeDeprecatedEventGroupSummaries = true
+        }
+      )
+
+    val excludedList =
+      withPrincipalAndScopes(PRINCIPAL, SCOPES) {
+        service.listBasicReports(
+          listBasicReportsRequest {
+            parent = MeasurementConsumerKey(cmmsMeasurementConsumerId).toName()
+            pageSize = 1
+            excludeDeprecatedEventGroupSummaries = true
+          }
+        )
+      }
+    assertThat(excludedList.basicReportsList).containsExactly(excludedResponse)
+    verify(internalBasicReportsServiceImpl)
+      .listBasicReports(
+        internalListBasicReportsRequest {
+          filter =
+            InternalListBasicReportsRequestKt.filter {
+              this.cmmsMeasurementConsumerId = cmmsMeasurementConsumerId
+            }
+          pageSize = 1
+          excludeDeprecatedEventGroupSummaries = true
+        }
+      )
   }
 
   @Test
