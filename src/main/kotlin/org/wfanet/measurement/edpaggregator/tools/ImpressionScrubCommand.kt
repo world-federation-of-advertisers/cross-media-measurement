@@ -27,6 +27,7 @@ import java.nio.file.Path
 import java.util.UUID
 import java.util.concurrent.TimeUnit
 import kotlin.system.exitProcess
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
@@ -184,6 +185,20 @@ internal constructor(
     require(config.referenceBucketColumns[edp.toName()]?.contains(parquetColumn) == true) {
       "The requested column is not configured as a VID labeler identity column for the DataProvider"
     }
+    val configuredPrefix =
+      SelectedStorageClient.parseBlobUri(
+        requireNotNull(config.properties.getProperty("input-prefix")) {
+            "Required scrub storage setting is missing: input-prefix"
+          }
+          .trim()
+      )
+    require(
+      configuredPrefix.scheme == "gs" &&
+        configuredPrefix.bucket == prefix.bucket &&
+        configuredPrefix.key.trim('/') == prefix.key.trim('/')
+    ) {
+      "The staging prefix must match the deletion worker's configured input-prefix"
+    }
     val channel = channelFactory(apiTarget, tls, certHost)
     var metadataChannel: ManagedChannel? = null
     try {
@@ -191,7 +206,7 @@ internal constructor(
       metadataChannel = publicMetadata
       runBlocking {
         val name = "impression-scrub-" + requestId
-        val key = prefix.key.trimEnd('/') + "/" + edp.dataProviderId + "/" + name
+        val key = prefix.key.trim('/') + "/" + edp.dataProviderId + "/" + name
         val id = BlobId.of(prefix.bucket, key)
         val staged =
           withContext(Dispatchers.IO) {
@@ -207,6 +222,15 @@ internal constructor(
             params,
             version,
             archiveAction,
+            onEnqueueFailure = { accepted ->
+              commandSpec
+                .commandLine()
+                .err
+                .println(
+                  "Deletion ${accepted.name} was accepted, but planning could not be queued. " +
+                    "Retry with the same --request-id=$requestId and the same input file."
+                )
+            },
           )
         commandSpec.commandLine().out.println(result.name + " " + result.state.name)
       }
@@ -240,6 +264,7 @@ internal suspend fun submitBatchedDeletion(
   params: ImpressionScrubParams,
   staged: ScrubObjectVersion,
   archiveAction: ArchivedFilesAction,
+  onEnqueueFailure: (ImpressionDeletion) -> Unit = {},
 ): ImpressionDeletion {
   val names = params.dataProvider + "/impressionDeletions/" + requestId
   val deletion =
@@ -265,7 +290,14 @@ internal suspend fun submitBatchedDeletion(
       )
   check(deletion.name == names) { "The Metadata Storage API returned a different deletion" }
   if (deletion.state == ImpressionDeletion.State.PREPARING) {
-    tasks.ensure(ImpressionDeletionTasks.plan(deletion.name))
+    try {
+      tasks.ensure(ImpressionDeletionTasks.plan(deletion.name))
+    } catch (e: CancellationException) {
+      throw e
+    } catch (e: Exception) {
+      onEnqueueFailure(deletion)
+      throw e
+    }
   }
   return deletion
 }

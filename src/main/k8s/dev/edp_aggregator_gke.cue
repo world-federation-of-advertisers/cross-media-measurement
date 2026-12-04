@@ -75,6 +75,7 @@ edpAggregator: #EdpAggregator & {
 
 	if #ImpressionDeletionEnabled == "true" {
 		_impressionDeletionSubmitterCertFile: "edpa_deletion_submitter_tls.pem"
+		_impressionDeletionDataProvider: "dataProviders/edpa-scrub-cloud-fixture"
 	}
 
 	_spannerConfig: database: "edp-aggregator"
