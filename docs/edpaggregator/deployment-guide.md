@@ -2253,6 +2253,10 @@ checks previously retained private archive copies, and optional rank cleanup
 adds work during the fenced phase. Measure that phase on a representative
 synthetic archive before choosing production limits.
 
+Before upgrading to a worker that reuses archive receipts, pause new submissions
+and let active coordinated deletions finish on the old version. The worker uses
+a new private manifest format and cannot resume plans written in the old format.
+
 The CLI requires `--metadata-storage-public-api-target` and accepts
 optionally `--metadata-storage-public-api-cert-host`. It prints the overall
 deletion resource and state. Reuse the same `--request-id` and input file to
