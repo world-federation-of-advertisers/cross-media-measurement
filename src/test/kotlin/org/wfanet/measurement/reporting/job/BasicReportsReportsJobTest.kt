@@ -3471,19 +3471,20 @@ class BasicReportsReportsJobTest {
   }
 
   @Test
-  fun `execute does not fail basic report in CREATED younger than stuck age`(): Unit = runBlocking {
-    val recentBasicReport =
-      INTERNAL_BASIC_REPORT.copy {
-        state = BasicReport.State.CREATED
-        clearExternalReportId()
-        createTime = RECENT_CREATE_TIME
-      }
-    stubListCreatedBasicReports(listOf(recentBasicReport))
+  fun `execute does not fail a 30 minute basic report within its creation window`(): Unit =
+    runBlocking {
+      val recentBasicReport =
+        INTERNAL_BASIC_REPORT.copy {
+          state = BasicReport.State.CREATED
+          clearExternalReportId()
+          createTime = RECENT_CREATE_TIME
+        }
+      stubListCreatedBasicReports(listOf(recentBasicReport))
 
-    job.execute()
+      job.execute()
 
-    verify(basicReportsMock, times(0)).failBasicReport(any())
-  }
+      verify(basicReportsMock, times(0)).failBasicReport(any())
+    }
 
   @Test
   fun `execute continues when failing a stuck basic report throws`(): Unit = runBlocking {
@@ -3532,8 +3533,10 @@ class BasicReportsReportsJobTest {
       seconds = NOW.minus(MAX_CREATED_BASIC_REPORT_AGE).minusSeconds(1).epochSecond
     }
 
-    /** `create_time` of a BasicReport too recent to be considered stuck. */
-    private val RECENT_CREATE_TIME = timestamp { seconds = NOW.minusSeconds(1).epochSecond }
+    /** Creation can exceed the former 15-minute default and still be within the one-hour window. */
+    private val RECENT_CREATE_TIME = timestamp {
+      seconds = NOW.minus(Duration.ofMinutes(30)).epochSecond
+    }
 
     /**
      * Returns an [Answer] for `listBasicReports` that yields [response] for the REPORT_CREATED
