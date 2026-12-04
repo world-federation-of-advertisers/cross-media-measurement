@@ -26,9 +26,9 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.junit.runners.JUnit4
 import org.wfanet.measurement.edpaggregator.rawimpressions.DigestedEvent
-import org.wfanet.measurement.edpaggregator.rawimpressions.EventIdDigest
 import org.wfanet.measurement.edpaggregator.rawimpressions.LabelerInputMapper
 import org.wfanet.measurement.edpaggregator.rawimpressions.ParquetDigestedEvent
+import org.wfanet.measurement.edpaggregator.rawimpressions.UserIdDigest
 import org.wfanet.measurement.edpaggregator.v1alpha.LabelerInputFieldMapping
 import org.wfanet.measurement.edpaggregator.v1alpha.ScalarColumn
 import org.wfanet.measurement.edpaggregator.vidlabeler.utils.ActiveWindow
@@ -76,7 +76,7 @@ class SubpoolAssignmentSinkTest {
           "eid" to parquetValue { stringValue = eid },
           "ts" to parquetValue { int64Value = ts },
         ),
-      digest = EventIdDigest(hi, lo),
+      digest = UserIdDigest(hi, lo),
     )
 
   /** Cumulative value of the long-sum counter named [name], or 0 if not recorded. */

@@ -54,10 +54,10 @@ import org.wfanet.measurement.common.crypto.tink.testing.FakeKmsClient
 import org.wfanet.measurement.common.crypto.tink.withEnvelopeEncryption
 import org.wfanet.measurement.edpaggregator.StorageConfig
 import org.wfanet.measurement.edpaggregator.rawimpressions.DigestedEvent
-import org.wfanet.measurement.edpaggregator.rawimpressions.EventIdDigest
 import org.wfanet.measurement.edpaggregator.rawimpressions.ParquetDigestedEvent
 import org.wfanet.measurement.edpaggregator.rawimpressions.ParquetRawEvent
 import org.wfanet.measurement.edpaggregator.rawimpressions.RawImpressionFileMetadata
+import org.wfanet.measurement.edpaggregator.rawimpressions.UserIdDigest
 import org.wfanet.measurement.edpaggregator.v1alpha.BlobDetails
 import org.wfanet.measurement.edpaggregator.v1alpha.LabeledImpression
 import org.wfanet.measurement.edpaggregator.v1alpha.LabeledImpressionKt
@@ -919,7 +919,7 @@ class VidLabelingSinkTest {
     try {
       sink.processBatch(
         rows.mapIndexed { index, row ->
-          DigestedEvent(row, EventIdDigest(high = index.toLong(), low = index))
+          DigestedEvent(row, UserIdDigest(high = index.toLong(), low = index))
         }
       )
       sink.commit()
@@ -1019,7 +1019,7 @@ class VidLabelingSinkTest {
           EVENT_TIME_COLUMN to ParquetValue.newBuilder().setInt64Value(eventTimeMicros).build(),
           HOUSEHOLD_ID_COLUMN to ParquetValue.newBuilder().setInt64Value(idByte.toLong()).build(),
         ),
-      digest = EventIdDigest(high = idByte.toLong(), low = idByte),
+      digest = UserIdDigest(high = idByte.toLong(), low = idByte),
     )
 
   companion object {
