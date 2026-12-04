@@ -45,6 +45,7 @@ import io.opentelemetry.sdk.trace.SdkTracerProvider
 import io.opentelemetry.sdk.trace.data.SpanData
 import io.opentelemetry.sdk.trace.export.SimpleSpanProcessor
 import java.io.File
+import java.io.IOException
 import java.nio.file.Files
 import java.nio.file.Path
 import java.nio.file.Paths
@@ -73,7 +74,11 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.junit.runners.JUnit4
 import org.mockito.kotlin.any
+import org.mockito.kotlin.anyOrNull
 import org.mockito.kotlin.argumentCaptor
+import org.mockito.kotlin.mock
+import org.mockito.kotlin.never
+import org.mockito.kotlin.spy
 import org.mockito.kotlin.times
 import org.mockito.kotlin.verifyBlocking
 import org.mockito.kotlin.whenever
@@ -88,15 +93,20 @@ import org.wfanet.measurement.api.v2alpha.FulfillRequisitionRequest
 import org.wfanet.measurement.api.v2alpha.FulfillRequisitionRequestKt
 import org.wfanet.measurement.api.v2alpha.FulfillRequisitionResponse
 import org.wfanet.measurement.api.v2alpha.GetEventGroupRequest
+import org.wfanet.measurement.api.v2alpha.GetModelLineRequest
 import org.wfanet.measurement.api.v2alpha.Measurement
 import org.wfanet.measurement.api.v2alpha.MeasurementSpec
 import org.wfanet.measurement.api.v2alpha.MeasurementSpecKt
 import org.wfanet.measurement.api.v2alpha.MeasurementSpecKt.impression
 import org.wfanet.measurement.api.v2alpha.MeasurementSpecKt.reachAndFrequency
 import org.wfanet.measurement.api.v2alpha.MeasurementSpecKt.vidSamplingInterval
+import org.wfanet.measurement.api.v2alpha.ModelLine
+import org.wfanet.measurement.api.v2alpha.ModelLinesGrpcKt.ModelLinesCoroutineImplBase
+import org.wfanet.measurement.api.v2alpha.ModelLinesGrpcKt.ModelLinesCoroutineStub
 import org.wfanet.measurement.api.v2alpha.PopulationSpecKt
 import org.wfanet.measurement.api.v2alpha.ProtocolConfig
 import org.wfanet.measurement.api.v2alpha.ProtocolConfigKt
+import org.wfanet.measurement.api.v2alpha.RefuseRequisitionRequest
 import org.wfanet.measurement.api.v2alpha.Requisition
 import org.wfanet.measurement.api.v2alpha.Requisition.DuchyEntry
 import org.wfanet.measurement.api.v2alpha.RequisitionFulfillmentGrpcKt.RequisitionFulfillmentCoroutineImplBase
@@ -117,11 +127,17 @@ import org.wfanet.measurement.api.v2alpha.differentialPrivacyParams
 import org.wfanet.measurement.api.v2alpha.eventGroup
 import org.wfanet.measurement.api.v2alpha.event_templates.testing.Person
 import org.wfanet.measurement.api.v2alpha.event_templates.testing.TestEvent
+import org.wfanet.measurement.api.v2alpha.event_templates.testing.VersionedCommon
+import org.wfanet.measurement.api.v2alpha.event_templates.testing.VersionedEvent
 import org.wfanet.measurement.api.v2alpha.event_templates.testing.person
 import org.wfanet.measurement.api.v2alpha.event_templates.testing.testEvent
+import org.wfanet.measurement.api.v2alpha.event_templates.testing.versionedCommon
+import org.wfanet.measurement.api.v2alpha.event_templates.testing.versionedEvent
 import org.wfanet.measurement.api.v2alpha.fulfillDirectRequisitionResponse
 import org.wfanet.measurement.api.v2alpha.fulfillRequisitionRequest
+import org.wfanet.measurement.api.v2alpha.getModelLineRequest
 import org.wfanet.measurement.api.v2alpha.measurementSpec
+import org.wfanet.measurement.api.v2alpha.modelLine
 import org.wfanet.measurement.api.v2alpha.populationSpec
 import org.wfanet.measurement.api.v2alpha.protocolConfig
 import org.wfanet.measurement.api.v2alpha.requisition
@@ -171,6 +187,7 @@ import org.wfanet.measurement.edpaggregator.resultsfulfiller.testing.NoOpFulfill
 import org.wfanet.measurement.edpaggregator.v1alpha.BlobDetails
 import org.wfanet.measurement.edpaggregator.v1alpha.EncryptedDek
 import org.wfanet.measurement.edpaggregator.v1alpha.EntityKeyGroup
+import org.wfanet.measurement.edpaggregator.v1alpha.FulfillRequisitionMetadataRequest
 import org.wfanet.measurement.edpaggregator.v1alpha.GroupedRequisitions
 import org.wfanet.measurement.edpaggregator.v1alpha.GroupedRequisitionsKt
 import org.wfanet.measurement.edpaggregator.v1alpha.GroupedRequisitionsKt.eventGroupDetails
@@ -182,11 +199,13 @@ import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionMetadataServiceGrp
 import org.wfanet.measurement.edpaggregator.v1alpha.LabeledImpression
 import org.wfanet.measurement.edpaggregator.v1alpha.LabeledImpressionKt
 import org.wfanet.measurement.edpaggregator.v1alpha.ListImpressionMetadataRequest
+import org.wfanet.measurement.edpaggregator.v1alpha.RefuseRequisitionMetadataRequest
 import org.wfanet.measurement.edpaggregator.v1alpha.RequisitionMetadata
 import org.wfanet.measurement.edpaggregator.v1alpha.RequisitionMetadataServiceGrpcKt.RequisitionMetadataServiceCoroutineImplBase
 import org.wfanet.measurement.edpaggregator.v1alpha.RequisitionMetadataServiceGrpcKt.RequisitionMetadataServiceCoroutineStub
 import org.wfanet.measurement.edpaggregator.v1alpha.ResultsFulfillerParams.ImpressionCapMode
 import org.wfanet.measurement.edpaggregator.v1alpha.ResultsFulfillerParams.TrusTeeV2Config.ImpressionCountMode
+import org.wfanet.measurement.edpaggregator.v1alpha.StartProcessingRequisitionMetadataRequest
 import org.wfanet.measurement.edpaggregator.v1alpha.copy
 import org.wfanet.measurement.edpaggregator.v1alpha.encryptedDek
 import org.wfanet.measurement.edpaggregator.v1alpha.entityKeyGroup
@@ -314,8 +333,16 @@ class ResultsFulfillerTest {
   private val impressionMetadataServiceMock =
     mockService<ImpressionMetadataServiceGrpcKt.ImpressionMetadataServiceCoroutineImplBase>()
 
+  private val modelLinesServiceMock: ModelLinesCoroutineImplBase = mockService {
+    onBlocking { getModelLine(any()) }
+      .thenAnswer { invocation ->
+        modelLine { name = invocation.getArgument<GetModelLineRequest>(0).name }
+      }
+  }
+
   @get:Rule
   val grpcTestServerRule = GrpcTestServerRule {
+    addService(modelLinesServiceMock)
     addService(requisitionsServiceMock)
     addService(eventGroupsServiceMock)
     addService(requisitionFulfillmentMock)
@@ -324,6 +351,9 @@ class ResultsFulfillerTest {
   }
   private val requisitionsStub: RequisitionsCoroutineStub by lazy {
     RequisitionsCoroutineStub(grpcTestServerRule.channel)
+  }
+  private val modelLinesStub: ModelLinesCoroutineStub by lazy {
+    ModelLinesCoroutineStub(grpcTestServerRule.channel)
   }
   private val eventGroupsStub: EventGroupsCoroutineStub by lazy {
     EventGroupsCoroutineStub(grpcTestServerRule.channel)
@@ -461,7 +491,7 @@ class ResultsFulfillerTest {
       whenever(requisitionsServiceMock.getRequisition(any())).thenAnswer {
         val request = it.arguments[0] as org.wfanet.measurement.api.v2alpha.GetRequisitionRequest
         if (request.name == DIRECT_RNF_REQUISITION.name) {
-          throw Status.UNAVAILABLE.asRuntimeException()
+          throw Status.UNAVAILABLE.withDescription("SYNTHETIC_PRIVATE_VALUE").asRuntimeException()
         }
         requisition { state = Requisition.State.UNFULFILLED }
       }
@@ -522,6 +552,8 @@ class ResultsFulfillerTest {
         }
       assertThat(failureLog.level).isEqualTo(Level.SEVERE)
       assertThat(failureLog.thrown).isNotNull()
+      assertThat(java.util.logging.SimpleFormatter().format(failureLog))
+        .doesNotContain("SYNTHETIC_PRIVATE_VALUE")
       assertThat(failureLog.message).contains("xmm.report.name=report-name")
       assertThat(failureLog.message).contains("xmm.edpa.group_id=preflight-group")
       assertThat(failureLog.message).contains("xmm.lifecycle.stage=results_fulfillment")
@@ -692,6 +724,27 @@ class ResultsFulfillerTest {
       listMaxAttempts = listMaxAttempts,
       listRetryBackoff = listRetryBackoff,
     )
+  }
+
+  @Test
+  fun `selected model line without configuration is rejected without finalization`() {
+    val exception =
+      assertFailsWith<IllegalArgumentException> {
+        createRetryTestFulfiller(
+          groupedRequisitions =
+            groupedRequisitions {
+              groupId = "missing-selected-config"
+              modelLine = "visible"
+              selectedModelLine = "selected"
+              requireModelLineFinalization = false
+            },
+          modelLineInfoMap = mapOf("visible" to MODEL_LINE_INFO),
+        )
+      }
+
+    assertThat(exception)
+      .hasMessageThat()
+      .contains("Selected model line selected has no fulfillment configuration")
   }
 
   @Test
@@ -1122,17 +1175,408 @@ class ResultsFulfillerTest {
   }
 
   @Test
-  fun `runWork uses mapped model line when provided`() = runBlocking {
-    assertMappedModelLineFulfillment(embeddedAlias = false)
+  fun `runWork refuses a requisition using a retired population field`() = runBlocking {
+    val failure =
+      fulfillVersionedFilter(
+        kingdomModelLine =
+          modelLine {
+            name = "some-model-line"
+            eventTemplateVersion = 3
+          },
+        includeImpressionBlob = false,
+      )
+
+    assertThat(failure).isNull()
+    verifyFilterRefusals(REQUISITION_NAME)
+    verifyBlocking(modelLinesServiceMock) {
+      getModelLine(getModelLineRequest { name = "some-model-line" })
+    }
+    verifyBlocking(requisitionMetadataServiceMock, never()) { fulfillRequisitionMetadata(any()) }
   }
 
   @Test
-  fun `runWork fulfills a persisted legacy alias with visible model info only`() = runBlocking {
-    assertMappedModelLineFulfillment(embeddedAlias = true)
+  fun `runWork refuses a v2 field when Kingdom returns an unset event template version`() =
+    runBlocking {
+      val failure =
+        fulfillVersionedFilter(
+          kingdomModelLine = modelLine { name = "some-model-line" },
+          filterExpression = "versioned_common.later == 2",
+        )
+
+      assertThat(failure).isNull()
+      verifyFilterRefusals(REQUISITION_NAME)
+      verifyBlocking(requisitionMetadataServiceMock, never()) { fulfillRequisitionMetadata(any()) }
+    }
+
+  @Test
+  fun `runWork fulfills a valid sibling and refuses both requisitions sharing an invalid filter`() =
+    runBlocking {
+      val otherInvalid = "$DATA_PROVIDER_NAME/requisitions/other-invalid"
+      val valid = "$DATA_PROVIDER_NAME/requisitions/valid"
+      val selector = spy(NoOpFulfillerSelector())
+      val failure =
+        fulfillVersionedFilter(
+          kingdomModelLine =
+            modelLine {
+              name = "some-model-line"
+              eventTemplateVersion = 3
+            },
+          additionalFilters =
+            mapOf(
+              otherInvalid to "versioned_common.retired == 2",
+              valid to "versioned_common.later == 2",
+            ),
+          fulfillerSelector = selector,
+        )
+
+      assertThat(failure).isNull()
+      verifyFilterRefusals(REQUISITION_NAME, otherInvalid)
+      val requisition = argumentCaptor<Requisition>()
+      val frequencyVector = argumentCaptor<StripedByteFrequencyVector>()
+      verifyBlocking(selector) {
+        selectFulfiller(
+          requisition.capture(),
+          any(),
+          any(),
+          frequencyVector.capture(),
+          any(),
+          anyOrNull(),
+        )
+      }
+      assertThat(requisition.firstValue.name).isEqualTo(valid)
+      assertThat(frequencyVector.firstValue.getTotalUncappedImpressions()).isEqualTo(1L)
+
+      val fulfillment = argumentCaptor<FulfillRequisitionMetadataRequest>()
+      verifyBlocking(requisitionMetadataServiceMock) {
+        fulfillRequisitionMetadata(fulfillment.capture())
+      }
+      assertThat(fulfillment.firstValue.name).isEqualTo(filterTestMetadataName(valid))
+    }
+
+  @Test
+  fun `runWork retries a filter refusal when Kingdom is unavailable`() = runBlocking {
+    val failure =
+      fulfillVersionedFilter(
+        kingdomModelLine =
+          modelLine {
+            name = "some-model-line"
+            eventTemplateVersion = 3
+          },
+        kingdomRefusalError = Status.UNAVAILABLE,
+      )
+
+    assertThat(failure).isInstanceOf(StatusException::class.java)
+    assertThat((failure as StatusException).status.code).isEqualTo(Status.Code.UNAVAILABLE)
+    val refusal = argumentCaptor<RefuseRequisitionRequest>()
+    verifyBlocking(requisitionsServiceMock) { refuseRequisition(refusal.capture()) }
+    assertThat(refusal.firstValue.name).isEqualTo(REQUISITION_NAME)
+    assertThat(refusal.firstValue.refusal.justification)
+      .isEqualTo(Requisition.Refusal.Justification.SPEC_INVALID)
+    verifyBlocking(requisitionMetadataServiceMock, never()) { refuseRequisitionMetadata(any()) }
+    verifyBlocking(requisitionMetadataServiceMock, never()) { fulfillRequisitionMetadata(any()) }
   }
 
-  private suspend fun assertMappedModelLineFulfillment(embeddedAlias: Boolean) {
+  @Test
+  fun `runWork fails the group when the descriptor cannot support its model line version`() =
+    runBlocking {
+      val failure =
+        fulfillVersionedFilter(
+          kingdomModelLine =
+            modelLine {
+              name = "some-model-line"
+              eventTemplateVersion = 4
+            },
+          filterExpression = "",
+          additionalFilters =
+            mapOf("$DATA_PROVIDER_NAME/requisitions/filtered" to "versioned_common.later == 2"),
+        )
+
+      assertThat(failure).isInstanceOf(IllegalArgumentException::class.java)
+      assertThat(failure).hasMessageThat().contains("exceeds current version")
+      verifyBlocking(requisitionMetadataServiceMock, never()) { refuseRequisitionMetadata(any()) }
+      verifyBlocking(requisitionsServiceMock, never()) { refuseRequisition(any()) }
+      verifyBlocking(requisitionMetadataServiceMock, never()) { fulfillRequisitionMetadata(any()) }
+    }
+
+  @Test
+  fun `runWork accepts a v2 population field with the stored Kingdom version`() = runBlocking {
+    val failure =
+      fulfillVersionedFilter(
+        kingdomModelLine =
+          modelLine {
+            name = "some-model-line"
+            eventTemplateVersion = 2
+          },
+        filterExpression = "versioned_common.later == 2",
+      )
+
+    assertThat(failure).isNull()
+  }
+
+  @Test
+  fun `runWork fails when Kingdom does not have the ModelLine`() = runBlocking {
+    val failure = fulfillVersionedFilter(kingdomModelLine = null)
+    val status =
+      generateSequence(failure) { it.cause }.filterIsInstance<StatusException>().firstOrNull()
+    assertThat(status?.status?.code).isEqualTo(Status.Code.NOT_FOUND)
+    verifyBlocking(requisitionMetadataServiceMock, never()) { fulfillRequisitionMetadata(any()) }
+  }
+
+  @Test
+  fun `runWork checks filters against the selected model line version`() = runBlocking {
+    val failure =
+      fulfillVersionedFilter(
+        kingdomModelLine =
+          modelLine {
+            name = "selected-model-line"
+            eventTemplateVersion = 3
+          },
+        selectedModelLine = "selected-model-line",
+      )
+
+    assertThat(failure).isNull()
+    verifyFilterRefusals(REQUISITION_NAME)
+    verifyBlocking(modelLinesServiceMock) {
+      getModelLine(getModelLineRequest { name = "selected-model-line" })
+    }
+  }
+
+  @Test
+  fun `runWork fails when GetModelLine fails`() = runBlocking {
+    val failure = fulfillVersionedFilter(kingdomModelLine = null, kingdomError = Status.UNAVAILABLE)
+    val status =
+      generateSequence(failure) { it.cause }.filterIsInstance<StatusException>().firstOrNull()
+    assertThat(status?.status?.code).isEqualTo(Status.Code.UNAVAILABLE)
+    verifyBlocking(requisitionMetadataServiceMock, never()) { fulfillRequisitionMetadata(any()) }
+  }
+
+  @Test
+  fun `runWork rejects a persisted cutover with a different version and identical artifacts`() =
+    runBlocking {
+      val failure =
+        fulfillVersionedFilter(
+          kingdomModelLine =
+            modelLine {
+              name = "selected-model-line"
+              eventTemplateVersion = 2
+            },
+          selectedModelLine = "selected-model-line",
+          visibleVersion = 1,
+        )
+
+      assertThat(failure).isInstanceOf(IllegalArgumentException::class.java)
+      assertThat(failure)
+        .hasMessageThat()
+        .contains("Selected model line selected-model-line resolves to event template version 2")
+      verifyBlocking(impressionMetadataServiceMock, never()) { listImpressionMetadata(any()) }
+      verifyBlocking(requisitionMetadataServiceMock, never()) { fulfillRequisitionMetadata(any()) }
+    }
+
+  private fun verifyFilterRefusals(vararg requisitionNames: String) {
+    val metadataRefusals = argumentCaptor<RefuseRequisitionMetadataRequest>()
+    verifyBlocking(requisitionMetadataServiceMock, times(requisitionNames.size)) {
+      refuseRequisitionMetadata(metadataRefusals.capture())
+    }
+    assertThat(metadataRefusals.allValues.map { it.name })
+      .containsExactlyElementsIn(requisitionNames.map(::filterTestMetadataName))
+
+    val kingdomRefusals = argumentCaptor<RefuseRequisitionRequest>()
+    verifyBlocking(requisitionsServiceMock, times(requisitionNames.size)) {
+      refuseRequisition(kingdomRefusals.capture())
+    }
+    assertThat(kingdomRefusals.allValues.map { it.name })
+      .containsExactlyElementsIn(requisitionNames)
+    kingdomRefusals.allValues.forEach {
+      assertThat(it.refusal.justification).isEqualTo(Requisition.Refusal.Justification.SPEC_INVALID)
+    }
+  }
+
+  private fun filterTestMetadataName(requisitionName: String): String =
+    "$EDP_NAME/requisitionMetadata/${requisitionName.substringAfterLast('/')}"
+
+  /**
+   * Runs a direct requisition against the descriptor from [VersionedEvent]. A null
+   * [kingdomModelLine] represents NOT_FOUND unless [kingdomError] is supplied.
+   */
+  private suspend fun fulfillVersionedFilter(
+    kingdomModelLine: ModelLine?,
+    selectedModelLine: String? = null,
+    kingdomError: Status? = null,
+    filterExpression: String = "versioned_common.retired == 2",
+    visibleVersion: Int? = null,
+    additionalFilters: Map<String, String> = emptyMap(),
+    kingdomRefusalError: Status? = null,
+    includeImpressionBlob: Boolean = true,
+    fulfillerSelector: FulfillerSelector = NoOpFulfillerSelector(),
+  ): Throwable? {
+    whenever(modelLinesServiceMock.getModelLine(any())).thenAnswer { invocation ->
+      val request = invocation.getArgument<GetModelLineRequest>(0)
+      when {
+        kingdomError != null -> throw StatusException(kingdomError)
+        kingdomModelLine == null -> throw StatusException(Status.NOT_FOUND)
+        request.name == kingdomModelLine.name -> kingdomModelLine
+        else ->
+          modelLine {
+            name = request.name
+            visibleVersion?.let { eventTemplateVersion = it }
+          }
+      }
+    }
+    val impressionsTmpPath = Files.createTempDirectory(null).toFile()
+    val metadataTmpPath = Files.createTempDirectory(null).toFile()
+    val requisitionsTmpPath = Files.createTempDirectory(null).toFile()
+    val dates = FIRST_EVENT_DATE.datesUntil(LAST_EVENT_DATE.plusDays(1)).toList()
+    whenever(impressionMetadataServiceMock.listImpressionMetadata(any()))
+      .thenReturn(
+        listImpressionMetadataResponse {
+          impressionMetadata += createImpressionMetadataList(dates, EVENT_GROUP_NAME)
+        }
+      )
+    val filtersByRequisitionName = mapOf(REQUISITION_NAME to filterExpression) + additionalFilters
+    val metadataByName =
+      filtersByRequisitionName.keys.associate { requisitionName ->
+        val metadata = requisitionMetadata {
+          name = filterTestMetadataName(requisitionName)
+          state = RequisitionMetadata.State.STORED
+          cmmsCreateTime = timestamp { seconds = 12345 }
+          cmmsRequisition = requisitionName
+          blobUri = "some-prefix"
+          blobTypeUrl = "some-blob-type-url"
+          groupId = "an-existing-group-id"
+          report = "report-name"
+        }
+        metadata.name to metadata
+      }
+    whenever(requisitionMetadataServiceMock.listRequisitionMetadata(any()))
+      .thenReturn(listRequisitionMetadataResponse { requisitionMetadata += metadataByName.values })
+    whenever(requisitionMetadataServiceMock.startProcessingRequisitionMetadata(any())).thenAnswer {
+      val request = it.getArgument<StartProcessingRequisitionMetadataRequest>(0)
+      metadataByName.getValue(request.name)
+    }
+    whenever(requisitionMetadataServiceMock.refuseRequisitionMetadata(any()))
+      .thenReturn(requisitionMetadata { state = RequisitionMetadata.State.REFUSED })
+    whenever(requisitionsServiceMock.refuseRequisition(any())).thenAnswer {
+      if (kingdomRefusalError != null) {
+        throw StatusException(kingdomRefusalError)
+      }
+      requisition { state = Requisition.State.REFUSED }
+    }
+    whenever(requisitionsServiceMock.getRequisition(any()))
+      .thenReturn(requisition { state = Requisition.State.UNFULFILLED })
+    val kmsClient = FakeKmsClient()
+    val kekUri = FakeKmsClient.KEY_URI_PREFIX + "kek"
+    val kmsKeyHandle = KeysetHandle.generateNew(KeyTemplates.get("AES128_GCM"))
+    kmsClient.setAead(kekUri, kmsKeyHandle.getPrimitive(Aead::class.java))
+    val fixtureRequisitions =
+      filtersByRequisitionName.map { (requisitionName, expression) ->
+        val requisitionSpec =
+          REQUISITION_SPEC.toBuilder()
+            .apply {
+              eventsBuilder.getEventGroupsBuilder(0).valueBuilder.filterBuilder.expression =
+                expression
+            }
+            .build()
+        DIRECT_RNF_REQUISITION.copy {
+          name = requisitionName
+          encryptedRequisitionSpec =
+            encryptRequisitionSpec(
+              signRequisitionSpec(requisitionSpec, MC_SIGNING_KEY),
+              DATA_PROVIDER_PUBLIC_KEY,
+            )
+        }
+      }
+    createData(
+      kmsClient,
+      kekUri,
+      impressionsTmpPath,
+      metadataTmpPath,
+      requisitionsTmpPath,
+      if (includeImpressionBlob) {
+        listOf(
+          LABELED_IMPRESSION.copy {
+            eventTime = TIME_RANGE.start.toProtoTime()
+            event =
+              versionedEvent {
+                  versionedCommon = versionedCommon { later = VersionedCommon.Segment.SEGMENT_B }
+                }
+                .pack()
+          }
+        )
+      } else {
+        emptyList()
+      },
+      listOf(fixtureRequisitions.first()),
+    )
+    val resultsFulfiller =
+      ResultsFulfiller(
+        dataProvider = EDP_NAME,
+        privateEncryptionKey = PRIVATE_ENCRYPTION_KEY,
+        requisitionMetadataStub = requisitionMetadataStub,
+        requisitionsStub = requisitionsStub,
+        requisitionsThrottler = FakeThrottler(),
+        kingdomThrottler = FakeThrottler(),
+        groupedRequisitions =
+          loadGroupedRequisitions(requisitionsTmpPath).copy {
+            requisitions +=
+              fixtureRequisitions.drop(1).map { extra ->
+                GroupedRequisitionsKt.requisitionEntry { requisition = Any.pack(extra) }
+              }
+            if (selectedModelLine != null) {
+              this.selectedModelLine = selectedModelLine
+            }
+            requireModelLineFinalization = visibleVersion != null
+          },
+        modelLineInfoMap =
+          listOfNotNull("some-model-line", selectedModelLine).associateWith {
+            MODEL_LINE_INFO.copy(eventDescriptor = VersionedEvent.getDescriptor())
+          },
+        pipelineConfiguration = DEFAULT_PIPELINE_CONFIGURATION,
+        impressionDataSourceProvider =
+          ImpressionDataSourceProvider(
+            impressionMetadataStub = impressionMetadataStub,
+            dataProvider = "dataProviders/123",
+            impressionsMetadataStorageConfig = StorageConfig(rootDirectory = metadataTmpPath),
+          ),
+        impressionsStorageConfig = StorageConfig(rootDirectory = impressionsTmpPath),
+        kmsClient = kmsClient,
+        fulfillerSelector = fulfillerSelector,
+        wholeBlobEntityTypes = emptySet(),
+        modelLinesStub = modelLinesStub,
+        metrics = metrics,
+      )
+
+    return runCatching { resultsFulfiller.fulfillRequisitions() }.exceptionOrNull()
+  }
+
+  @Test
+  fun `runWork uses a storage alias when no model line was selected`() = runBlocking {
+    assertStorageAliasFulfillment(embeddedAlias = false)
+  }
+
+  @Test
+  fun `runWork resolves a persisted configured storage alias through the visible Kingdom line`() =
+    runBlocking {
+      assertStorageAliasFulfillment(embeddedAlias = true)
+    }
+
+  @Test
+  fun `runWork still uses the visible Kingdom line when the storage alias is separately configured`() =
+    runBlocking {
+      assertStorageAliasFulfillment(embeddedAlias = true, aliasConfigured = true)
+    }
+
+  private suspend fun assertStorageAliasFulfillment(
+    embeddedAlias: Boolean,
+    aliasConfigured: Boolean = false,
+  ) {
     val mappedModelLine = "mapped-model-line"
+    whenever(modelLinesServiceMock.getModelLine(any())).thenAnswer { invocation ->
+      val requestedLine = invocation.getArgument<GetModelLineRequest>(0).name
+      modelLine {
+        name = requestedLine
+        eventTemplateVersion = if (requestedLine == mappedModelLine) 2 else 1
+      }
+    }
     val impressionsTmpPath = Files.createTempDirectory(null).toFile()
     val metadataTmpPath = Files.createTempDirectory(null).toFile()
     val requisitionsTmpPath = Files.createTempDirectory(null).toFile()
@@ -1212,7 +1656,9 @@ class ResultsFulfillerTest {
     // Load grouped requisitions from storage
     val groupedRequisitions =
       loadGroupedRequisitions(requisitionsTmpPath).copy {
-        if (embeddedAlias) selectedModelLine = mappedModelLine
+        if (embeddedAlias) {
+          selectedModelLine = mappedModelLine
+        }
       }
 
     val resultsFulfiller =
@@ -1221,11 +1667,17 @@ class ResultsFulfillerTest {
         privateEncryptionKey = PRIVATE_ENCRYPTION_KEY,
         requisitionMetadataStub = requisitionMetadataStub,
         requisitionsStub = requisitionsStub,
+        modelLinesStub = modelLinesStub,
         requisitionsThrottler = FakeThrottler(),
         kingdomThrottler = FakeThrottler(),
         groupedRequisitions = groupedRequisitions,
         modelLineInfoMap =
-          mapOf("some-model-line" to MODEL_LINE_INFO.copy(localAlias = mappedModelLine)),
+          buildMap {
+            put("some-model-line", MODEL_LINE_INFO.copy(localAlias = mappedModelLine))
+            if (aliasConfigured) {
+              put(mappedModelLine, MODEL_LINE_INFO)
+            }
+          },
         pipelineConfiguration = DEFAULT_PIPELINE_CONFIGURATION,
         impressionDataSourceProvider = impressionsMetadataService,
         impressionsStorageConfig = StorageConfig(rootDirectory = impressionsTmpPath),
@@ -1236,6 +1688,12 @@ class ResultsFulfillerTest {
       )
 
     resultsFulfiller.fulfillRequisitions()
+    verifyBlocking(modelLinesServiceMock) {
+      getModelLine(getModelLineRequest { name = "some-model-line" })
+    }
+    verifyBlocking(modelLinesServiceMock, never()) {
+      getModelLine(getModelLineRequest { name = mappedModelLine })
+    }
 
     val request: ListImpressionMetadataRequest =
       verifyAndCapture(
@@ -2737,7 +3195,7 @@ class ResultsFulfillerTest {
     whenever(requisitionsServiceMock.getRequisition(any()))
       .thenReturn(requisition { state = Requisition.State.UNFULFILLED })
     whenever(requisitionsServiceMock.refuseRequisition(any()))
-      .thenThrow(Status.UNAVAILABLE.asRuntimeException())
+      .thenThrow(Status.UNAVAILABLE.withDescription("SYNTHETIC_PRIVATE_VALUE").asRuntimeException())
     whenever(requisitionMetadataServiceMock.refuseRequisitionMetadata(any()))
       .thenReturn(requisitionMetadata {})
 
@@ -2830,6 +3288,289 @@ class ResultsFulfillerTest {
       .isEqualTo("StatusException")
     assertThat(refusalSpan.attributes.get(ReportTraceAttributes.ERROR_CODE))
       .isEqualTo("grpc.UNAVAILABLE")
+    assertThat(refusalSpan.toString()).doesNotContain("SYNTHETIC_PRIVATE_VALUE")
+  }
+
+  @Test
+  fun `refusal boundaries stay safe with measurement value logging disabled`() = runBlocking {
+    assertSafeRefusal(logMeasurementValues = false)
+  }
+
+  @Test
+  fun `refusal boundaries stay safe with measurement value logging enabled`() = runBlocking {
+    assertSafeRefusal(logMeasurementValues = true)
+  }
+
+  private suspend fun assertSafeRefusal(logMeasurementValues: Boolean) {
+    val metadataName =
+      REQUISITION_NAME.substringBefore("/requisitions/") + "/requisitionMetadata/refusal-test"
+    val impressionsTmpPath = Files.createTempDirectory(null).toFile()
+    val metadataTmpPath = Files.createTempDirectory(null).toFile()
+    val requisitionsTmpPath = Files.createTempDirectory(null).toFile()
+    val impressions =
+      List(130) {
+        LABELED_IMPRESSION.copy {
+          vid = it.toLong() + 1
+          eventTime = TIME_RANGE.start.toProtoTime()
+        }
+      }
+
+    val dates = FIRST_EVENT_DATE.datesUntil(LAST_EVENT_DATE.plusDays(1)).toList()
+
+    val impressionMetadataList = createImpressionMetadataList(dates, EVENT_GROUP_NAME)
+
+    whenever(impressionMetadataServiceMock.listImpressionMetadata(any()))
+      .thenReturn(listImpressionMetadataResponse { impressionMetadata += impressionMetadataList })
+
+    whenever(requisitionMetadataServiceMock.listRequisitionMetadata(any()))
+      .thenReturn(
+        listRequisitionMetadataResponse {
+          requisitionMetadata += requisitionMetadata {
+            name = metadataName
+            state = RequisitionMetadata.State.STORED
+            cmmsCreateTime = timestamp { seconds = 12345 }
+            cmmsRequisition = REQUISITION_NAME
+            blobUri = "some-prefix"
+            blobTypeUrl = "some-blob-type-url"
+            groupId = "an-existing-group-id"
+            report = "report-name"
+          }
+        }
+      )
+    whenever(requisitionsServiceMock.getRequisition(any()))
+      .thenReturn(requisition { state = Requisition.State.UNFULFILLED })
+    whenever(requisitionsServiceMock.refuseRequisition(any())).thenReturn(requisition {})
+    whenever(requisitionMetadataServiceMock.refuseRequisitionMetadata(any()))
+      .thenReturn(requisitionMetadata {})
+    whenever(requisitionMetadataServiceMock.startProcessingRequisitionMetadata(any()))
+      .thenReturn(
+        requisitionMetadata {
+          name = metadataName
+          state = RequisitionMetadata.State.PROCESSING
+          cmmsRequisition = REQUISITION_NAME
+          cmmsCreateTime = timestamp { seconds = 12345 }
+          groupId = "an-existing-group-id"
+          report = "report-name"
+          etag = "processing"
+        }
+      )
+
+    val kmsClient = FakeKmsClient()
+    val kekUri = FakeKmsClient.KEY_URI_PREFIX + "kek"
+    val kmsKeyHandle = KeysetHandle.generateNew(KeyTemplates.get("AES128_GCM"))
+    kmsClient.setAead(kekUri, kmsKeyHandle.getPrimitive(Aead::class.java))
+    createData(
+      kmsClient,
+      kekUri,
+      impressionsTmpPath,
+      metadataTmpPath,
+      requisitionsTmpPath,
+      impressions,
+      listOf(DIRECT_RNF_REQUISITION),
+    )
+    val impressionsMetadataService =
+      ImpressionDataSourceProvider(
+        impressionMetadataStub = impressionMetadataStub,
+        dataProvider = "dataProviders/123",
+        impressionsMetadataStorageConfig = StorageConfig(rootDirectory = metadataTmpPath),
+      )
+
+    val cause =
+      IOException("SYNTHETIC_PRIVATE_CAUSE").apply {
+        stackTrace =
+          arrayOf(StackTraceElement("org.wfanet.fixture.Cause", "read", "CauseFixture.kt", 41))
+      }
+    val failure =
+      RequisitionRefusalException.Default(
+          Requisition.Refusal.Justification.UNFULFILLABLE,
+          "SYNTHETIC_PRIVATE_VALUE",
+          cause,
+        )
+        .apply {
+          stackTrace =
+            arrayOf(
+              StackTraceElement("org.wfanet.fixture.Refusal", "refuse", "RefusalFixture.kt", 27)
+            )
+          addSuppressed(
+            IllegalArgumentException("SYNTHETIC_PRIVATE_SUPPRESSED").apply {
+              stackTrace =
+                arrayOf(
+                  StackTraceElement(
+                    "org.wfanet.fixture.Suppressed",
+                    "close",
+                    "SuppressedFixture.kt",
+                    63,
+                  )
+                )
+            }
+          )
+        }
+    val fulfillmentClient = mock<RequisitionsCoroutineStub>()
+    whenever(fulfillmentClient.getRequisition(any(), any<io.grpc.Metadata>()))
+      .thenReturn(requisition { state = Requisition.State.UNFULFILLED })
+    whenever(fulfillmentClient.fulfillDirectRequisition(any(), any<io.grpc.Metadata>()))
+      .thenAnswer { throw failure }
+    val fulfillerSelector =
+      DefaultFulfillerSelector(
+        requisitionsStub = fulfillmentClient,
+        requisitionsThrottler = FakeThrottler(),
+        kingdomThrottler = FakeThrottler(),
+        requisitionFulfillmentStubMap = emptyMap<String, RequisitionFulfillmentCoroutineStub>(),
+        dataProviderCertificateKey = DATA_PROVIDER_CERTIFICATE_KEY,
+        dataProviderSigningKeyHandle = EDP_RESULT_SIGNING_KEY,
+        noiserSelector = ContinuousGaussianNoiseSelector(),
+        resultMinimumThresholds = null,
+        disableMultiPartyFrequencyVectorSuppression = false,
+        overrideImpressionMaxFrequencyPerUser = null,
+        supportedMultiPartyNoiseMechanisms = emptySet(),
+        trusTeeConfig = null,
+        kekUriToKeyNameMap = emptyMap(),
+        trusTeeV2ImpressionCountMode = ImpressionCountMode.UNSPECIFIED,
+        trusTeeV2MaxFrequencyPerUser = null,
+        logMeasurementValues = logMeasurementValues,
+      )
+
+    val groupedRequisitions = loadGroupedRequisitions(requisitionsTmpPath)
+
+    val resultsFulfiller =
+      ResultsFulfiller(
+        dataProvider = EDP_NAME,
+        privateEncryptionKey = PRIVATE_ENCRYPTION_KEY,
+        requisitionMetadataStub = requisitionMetadataStub,
+        requisitionsStub = requisitionsStub,
+        requisitionsThrottler = FakeThrottler(),
+        kingdomThrottler = FakeThrottler(),
+        groupedRequisitions = groupedRequisitions,
+        modelLineInfoMap = mapOf("some-model-line" to MODEL_LINE_INFO),
+        pipelineConfiguration = DEFAULT_PIPELINE_CONFIGURATION,
+        impressionDataSourceProvider = impressionsMetadataService,
+        impressionsStorageConfig = StorageConfig(rootDirectory = impressionsTmpPath),
+        kmsClient = kmsClient,
+        fulfillerSelector = fulfillerSelector,
+        wholeBlobEntityTypes = emptySet(),
+        metrics = metrics,
+      )
+
+    val output = java.util.concurrent.CopyOnWriteArrayList<String>()
+    val handler =
+      object : Handler() {
+        override fun publish(record: LogRecord) {
+          output += java.util.logging.SimpleFormatter().format(record)
+        }
+
+        override fun flush() {}
+
+        override fun close() {}
+      }
+    val logger = Logger.getLogger("")
+    logger.addHandler(handler)
+    try {
+      resultsFulfiller.fulfillRequisitions()
+    } finally {
+      logger.removeHandler(handler)
+    }
+    val metadataRequest =
+      argumentCaptor<
+        org.wfanet.measurement.edpaggregator.v1alpha.RefuseRequisitionMetadataRequest
+      >()
+    verifyBlocking(requisitionMetadataServiceMock) {
+      refuseRequisitionMetadata(metadataRequest.capture())
+    }
+    assertThat(metadataRequest.firstValue.name).isEqualTo(metadataName)
+    val kingdomRequest =
+      argumentCaptor<org.wfanet.measurement.api.v2alpha.RefuseRequisitionRequest>()
+    verifyBlocking(requisitionsServiceMock) { refuseRequisition(kingdomRequest.capture()) }
+    for (description in
+      listOf(
+        metadataRequest.firstValue.refusalMessage,
+        kingdomRequest.firstValue.refusal.message,
+      )) {
+      assertThat(description).contains("justification=UNFULFILLABLE")
+      assertThat(description).contains("category=REQUISITION_REFUSAL")
+      assertThat(description).contains("code=FULFILLMENT_FAILED")
+      for (privateText in
+        listOf(
+          "SYNTHETIC_PRIVATE_VALUE",
+          "SYNTHETIC_PRIVATE_CAUSE",
+          "SYNTHETIC_PRIVATE_SUPPRESSED",
+          "RequisitionRefusalException",
+          "IOException",
+          "IllegalArgumentException",
+          "RefusalFixture.kt",
+          "CauseFixture.kt",
+          "SuppressedFixture.kt",
+          "; at ",
+          "org.wfanet",
+        )) assertThat(description).doesNotContain(privateText)
+    }
+    assertThat(metadataRequest.firstValue.refusalMessage)
+      .isEqualTo(kingdomRequest.firstValue.refusal.message)
+    assertThat(kingdomRequest.firstValue.refusal.justification).isEqualTo(failure.justification)
+    val formattedLogs = output.joinToString("\n")
+    assertThat(formattedLogs).contains(failure.javaClass.name)
+    assertThat(formattedLogs).contains("java.io.IOException")
+    assertThat(formattedLogs).contains("java.lang.IllegalArgumentException")
+    assertThat(formattedLogs).contains("RefusalFixture.kt:27")
+    assertThat(formattedLogs).contains("CauseFixture.kt:41")
+    assertThat(formattedLogs).contains("SuppressedFixture.kt:63")
+    assertThat(formattedLogs).contains(REQUISITION_NAME)
+    assertThat(formattedLogs).contains("justification=UNFULFILLABLE")
+    assertThat(formattedLogs).contains("category=REQUISITION_REFUSAL")
+    assertThat(formattedLogs).contains("code=FULFILLMENT_FAILED")
+    // The real direct fulfiller proves logMeasurementValues is wired, independent of refusal
+    // sanitization.
+    assertThat(formattedLogs.contains("Direct MeasurementResult:")).isEqualTo(logMeasurementValues)
+    val spans = collectSpans()
+    val refusalSpan = spans.single { it.name == "requisition_fulfillment" }
+    assertThat(refusalSpan.attributes.get(ReportTraceAttributes.REQUISITION_NAME))
+      .isEqualTo(REQUISITION_NAME)
+    assertThat(
+        refusalSpan.attributes.get(
+          io.opentelemetry.api.common.AttributeKey.stringKey("xmm.refusal.justification")
+        )
+      )
+      .isEqualTo("UNFULFILLABLE")
+    assertThat(
+        refusalSpan.attributes.get(
+          io.opentelemetry.api.common.AttributeKey.stringKey("xmm.refusal.category")
+        )
+      )
+      .isEqualTo("REQUISITION_REFUSAL")
+    assertThat(
+        refusalSpan.attributes.get(
+          io.opentelemetry.api.common.AttributeKey.stringKey("xmm.refusal.code")
+        )
+      )
+      .isEqualTo("FULFILLMENT_FAILED")
+    val exceptionEvent = refusalSpan.events.single { it.name == "exception" }
+    val exceptionEvidence = exceptionEvent.attributes.asMap().toString()
+    assertThat(exceptionEvidence).contains(failure.javaClass.name)
+    assertThat(exceptionEvidence).contains("IOException")
+    assertThat(exceptionEvidence).contains("CauseFixture.kt:41")
+    assertThat(exceptionEvidence).contains("RefusalFixture.kt:27")
+    assertThat(exceptionEvidence).contains("java.lang.IllegalArgumentException")
+    assertThat(exceptionEvidence).contains("SuppressedFixture.kt:63")
+    val internalSpans =
+      spans.joinToString { span ->
+        span.toString() + span.events.joinToString { it.attributes.asMap().toString() }
+      }
+    assertThat(internalSpans).contains("IOException")
+    assertThat(internalSpans).contains("CauseFixture.kt")
+    assertThat(internalSpans).contains(REQUISITION_NAME)
+    assertThat(internalSpans).contains("FULFILLMENT_FAILED")
+    for (privateText in
+      listOf(
+        "SYNTHETIC_PRIVATE_VALUE",
+        "SYNTHETIC_PRIVATE_CAUSE",
+        "SYNTHETIC_PRIVATE_SUPPRESSED",
+      )) {
+      assertThat(formattedLogs).doesNotContain(privateText)
+      assertThat(internalSpans).doesNotContain(privateText)
+    }
+    verifyBlocking(fulfillmentClient) { fulfillDirectRequisition(any(), any<io.grpc.Metadata>()) }
+    verifyBlocking(requisitionMetadataServiceMock) { startProcessingRequisitionMetadata(any()) }
+    verifyBlocking(requisitionMetadataServiceMock, times(0)) { fulfillRequisitionMetadata(any()) }
+    assertThat(failure.message).isEqualTo("SYNTHETIC_PRIVATE_VALUE")
   }
 
   @Test

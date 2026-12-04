@@ -116,7 +116,8 @@ kingdom: #Kingdom & {
 	configMaps: "java": #JavaConfigMap
 
 	deploymentPodDisruptionBudgets: {
-		"gcp-kingdom-data-server": spec: minAvailable: 1
+		"gcp-kingdom-data-server": spec: minAvailable:   1
+		"v2alpha-public-api-server": spec: minAvailable: 1
 	}
 
 	deployments: {
@@ -148,7 +149,27 @@ kingdom: #Kingdom & {
 			}
 		}
 		"v2alpha-public-api-server": {
+			_container: {
+				_javaOptions: {
+					maxHeapSize:         "384M"
+					maxDirectMemorySize: "192M"
+				}
+				resources: {
+					requests: memory: "768Mi"
+					limits: memory:   "768Mi"
+				}
+			}
 			_rateLimitConfigPath: "/etc/\(#AppName)/config-files/rate_limit_config.textproto"
+			spec: {
+				replicas: 2
+				// Prefer separate nodes without blocking scheduling at limited capacity.
+				template: spec: topologySpreadConstraints: [{
+					maxSkew:           1
+					topologyKey:       "kubernetes.io/hostname"
+					whenUnsatisfiable: "ScheduleAnyway"
+					labelSelector:     kingdom.deployments["v2alpha-public-api-server"].spec.selector
+				}]
+			}
 		}
 	}
 

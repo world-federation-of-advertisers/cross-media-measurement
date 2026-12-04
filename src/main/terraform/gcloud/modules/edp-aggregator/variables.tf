@@ -305,7 +305,13 @@ variable "data_watcher_delete_trigger_service_account_name" {
 }
 
 variable "terraform_service_account" {
-  description = "Service account used by terraform that needs to attach the MIG service account to the VM."
+  description = "Email of the Terraform deployment service account."
+  type        = string
+  nullable    = false
+}
+
+variable "terraform_logging_notification_rules_role" {
+  description = "Project custom role ID granting the Terraform deployment identity logging.notificationRules create, delete, get, list, and update permissions."
   type        = string
   nullable    = false
 }
@@ -727,4 +733,17 @@ variable "data_availability_publication_status_storage_roots" {
     ])
     error_message = "Each bucket needs at least one bucket-relative prefix; use an empty prefix for the bucket root."
   }
+}
+
+variable "vid_labeling_dispatch_work_item_queue" {
+  description = "Optional Pub/Sub queue for durable VID dispatch. The DataWatcher configuration upload waits for it."
+  type = object({
+    topic_name            = string
+    subscription_name     = string
+    ack_deadline_seconds  = number
+    max_delivery_attempts = number
+    minimum_backoff       = string
+    maximum_backoff       = string
+  })
+  default = null
 }
