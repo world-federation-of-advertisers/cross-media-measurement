@@ -221,9 +221,9 @@ class EntityKeyReportTest(private val scenario: EntityKeyReportTestScenario) {
             eventGroupEntityTypes = setOf(AD_TYPE),
             reportStart = reportStart,
             reportEnd = reportEnd,
-            // Weekly rows would repeat 1,500 deprecated EventGroup summaries per result.
-            // Read the existing compact response and verify membership via ReportingSets.Get.
-            excludeDeprecatedEventGroupSummaries = true,
+            // Keep default embedded-summary coverage for the single-provider report. Weekly
+            // three-provider rows repeat 1,500 summaries, so use the existing compact view there.
+            excludeDeprecatedEventGroupSummaries = scenario.dataProviders.size > 1,
             qualificationFilters =
               multiEdpChecks?.qualificationFilters
                 ?: listOf(
@@ -287,6 +287,10 @@ class EntityKeyReportTest(private val scenario: EntityKeyReportTestScenario) {
           val components = result.metadata.reportingUnitSummary.reportingUnitComponentSummaryList
           assertThat(components.map { it.component }).containsExactlyElementsIn(dataProviders)
           for (component in components) {
+            if (scenario.dataProviders.size == 1) {
+              assertThat(component.eventGroupSummariesList.map { it.eventGroup }.toSet())
+                .containsExactlyElementsIn(selectedEventGroups.getValue(component.component))
+            }
             assertThat(component.reportingSet).isNotEmpty()
             val membership =
               membershipByReportingSet[component.reportingSet]
