@@ -297,6 +297,24 @@ filegroup(
     srcs = SECRET_FILES,
 )
 
+filegroup(
+    name = "entity_key_report_test_credentials",
+    testonly = True,
+    srcs = [
+        "edp7_tls.key",
+        "edp7_tls.pem",
+        "edpa_retail_pub_tls.key",
+        "edpa_retail_pub_tls.pem",
+        "edpa_video_pub_tls.key",
+        "edpa_video_pub_tls.pem",
+        "kingdom_root.pem",
+    ],
+    visibility = [
+        "//src/main/kotlin/org/wfanet/measurement/integration/testing:__pkg__",
+        "//src/test/kotlin/org/wfanet/measurement/integration/testing:__pkg__",
+    ],
+)
+
 DATA_WATCHER_SECRET_FILES = [
     "data_watcher_tls.key",
     "data_watcher_tls.pem",

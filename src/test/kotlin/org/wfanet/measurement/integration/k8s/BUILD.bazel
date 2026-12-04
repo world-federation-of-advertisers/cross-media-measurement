@@ -565,3 +565,55 @@ java_test(
     test_class = "org.wfanet.measurement.integration.k8s.DashboardIsolationTest",
     runtime_deps = [":dashboard_isolation_test_lib"],
 )
+
+kt_jvm_library(
+    name = "entity_key_report_cloud_test",
+    srcs = ["EntityKeyReportCloudTest.kt"],
+    deps = [
+        "//src/main/kotlin/org/wfanet/measurement/integration/testing:entity_key_report_test",
+        "//src/main/kotlin/org/wfanet/measurement/integration/testing:entity_key_report_test_scenario",
+        "@wfa_common_jvm//imports/java/org/junit",
+        "@wfa_common_jvm//imports/kotlin/kotlinx/coroutines:core",
+    ],
+)
+
+java_test(
+    name = "EntityKeyReportCloudTest",
+    timeout = "eternal",
+    data = [":edpa_reporting_integration_test_config.textproto"],
+    tags = [
+        "external",
+        "manual",
+        "no-remote-exec",
+    ],
+    test_class = "org.wfanet.measurement.integration.k8s.EntityKeyReportCloudTest",
+    runtime_deps = [":entity_key_report_cloud_test"],
+)
+
+kt_jvm_library(
+    name = "multi_edp_entity_key_report_cloud_test",
+    srcs = ["MultiEdpEntityKeyReportCloudTest.kt"],
+    data = ["//src/main/terraform/gcloud/cmms:entity_key_report_test_configs"],
+    deps = [
+        "//src/main/kotlin/org/wfanet/measurement/integration/testing:entity_key_report_test",
+        "//src/main/kotlin/org/wfanet/measurement/integration/testing:entity_key_report_test_scenario",
+        "//src/main/proto/wfa/measurement/config/edpaggregator:event_data_provider_configs_kt_jvm_proto",
+        "@wfa_common_jvm//imports/java/com/google/devtools/build/runfiles",
+        "@wfa_common_jvm//imports/java/org/junit",
+        "@wfa_common_jvm//imports/kotlin/kotlinx/coroutines:core",
+        "@wfa_common_jvm//src/main/kotlin/org/wfanet/measurement/common",
+    ],
+)
+
+java_test(
+    name = "MultiEdpEntityKeyReportCloudTest",
+    timeout = "eternal",
+    data = [":edpa_reporting_integration_test_config.textproto"],
+    tags = [
+        "external",
+        "manual",
+        "no-remote-exec",
+    ],
+    test_class = "org.wfanet.measurement.integration.k8s.MultiEdpEntityKeyReportCloudTest",
+    runtime_deps = [":multi_edp_entity_key_report_cloud_test"],
+)
