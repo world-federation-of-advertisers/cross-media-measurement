@@ -172,7 +172,10 @@ jobs:
       - name: Run correctness test
         id: run-correctness-test
         run: >
-          tools/bazel-with-results bazel test
+          python3 .github/workflows/scripts/k8s_test_runner.py
+          --pod=spanner-emulator --pod=postgres
+          --output-dir="${{ env.CLUSTER_LOGS_PATH }}/correctness-emulators"
+          -- tools/bazel-with-results bazel test
           //src/test/kotlin/org/wfanet/measurement/integration/k8s:EmptyClusterCorrectnessTest
           --cache_test_results="$CACHE_TEST_RESULTS"
           --test_output=streamed
@@ -186,7 +189,10 @@ jobs:
       - name: Run panelmatch correctness test
         id: run-panelmatch-correctness-test
         run: >
-          tools/bazel-with-results bazel test
+          python3 .github/workflows/scripts/k8s_test_runner.py
+          --pod=spanner-emulator --pod=postgres
+          --output-dir="${{ env.CLUSTER_LOGS_PATH }}/panelmatch-emulators"
+          -- tools/bazel-with-results bazel test
           //src/test/kotlin/org/wfanet/panelmatch/integration/k8s:EmptyClusterPanelMatchCorrectnessTest
           --cache_test_results="$CACHE_TEST_RESULTS"
           --test_output=streamed
@@ -198,6 +204,7 @@ jobs:
         run: >
           python3 .github/workflows/scripts/k8s_rollout_diagnostics.py
           --selector=app
+          --pod=spanner-emulator --pod=postgres
           --output-dir="${{ env.CLUSTER_LOGS_PATH }}/rollout"
 
       - name: Export cluster logs
