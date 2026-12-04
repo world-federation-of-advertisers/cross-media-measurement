@@ -125,7 +125,7 @@ class ImpressionDeletionInProcessTest {
     }
 
   @Test
-  fun rankCleanupChecksArchivedGenerationsThatTheDeleteModeDidNotScan() =
+  fun rankCleanupChecksUnscannedArchivesAndNewLiveGenerationsInDeleteMode() =
     runBlocking<Unit> {
       val fixture = Fixture(purgeRanks = true)
       fixture.archivesRecoverable = false
@@ -135,13 +135,20 @@ class ImpressionDeletionInProcessTest {
       fixture.coordinator.run(ImpressionDeletionTasks.plan(NAME), 1)
       fixture.coordinator.run(ImpressionDeletionTasks.batch(NAME, 0), 1)
       fixture.coordinator.run(ImpressionDeletionTasks.batch(NAME, 1), 1)
+      // The live object now has a matching generation at the same URI as the staged miss.
+      fixture.live[B] = 3L
+      fixture.archived[B] = mutableSetOf(102L)
 
       fixture.coordinator.run(ImpressionDeletionTasks.apply(NAME), 1)
 
       assertThat(fixture.readDuringStaging).containsExactly(A to 101L, B to 102L)
       assertThat(fixture.rankLookups)
-        .containsExactly(RawFingerprintSource(ScrubObjectVersion(A, 10), true), SAVED_ARCHIVE)
-      assertThat(fixture.rankRemovals).containsExactly(4L, 10L)
+        .containsExactly(
+          RawFingerprintSource(ScrubObjectVersion(A, 10), archived = true),
+          RawFingerprintSource(ScrubObjectVersion(B, 3), archived = false),
+          SAVED_ARCHIVE,
+        )
+      assertThat(fixture.rankRemovals).containsExactly(3L, 4L, 10L)
       assertThat(fixture.current.state).isEqualTo(State.SUCCEEDED)
     }
 
