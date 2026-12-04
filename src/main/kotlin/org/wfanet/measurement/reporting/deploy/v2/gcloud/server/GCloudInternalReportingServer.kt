@@ -61,15 +61,16 @@ class GCloudInternalReportingServer : AbstractInternalReportingServer() {
 
   @CommandLine.Option(
     names = ["--postgres-connection-pool-max-acquire-time"],
-    description = ["Maximum wait for a pooled connection (ISO-8601 duration)."],
-    defaultValue = "PT30S",
+    description = ["Maximum wait for a pooled connection (for example, 30s or 5m)."],
+    defaultValue = "30s",
   )
   private lateinit var postgresPoolMaxAcquireTime: Duration
 
   @CommandLine.Option(
     names = ["--postgres-connection-pool-max-idle-time"],
-    description = ["Maximum idle time before a pooled connection is evicted (ISO-8601 duration)."],
-    defaultValue = "PT5M",
+    description =
+      ["Maximum idle time before a pooled connection is evicted (for example, 30s or 5m)."],
+    defaultValue = "5m",
   )
   private lateinit var postgresPoolMaxIdleTime: Duration
 
