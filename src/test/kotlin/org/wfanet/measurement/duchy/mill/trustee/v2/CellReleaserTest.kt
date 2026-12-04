@@ -18,6 +18,7 @@ package org.wfanet.measurement.duchy.mill.trustee.v2
 
 import com.google.common.truth.Truth.assertThat
 import com.google.common.truth.extensions.proto.ProtoTruth.assertThat
+import com.google.protobuf.ByteString
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.junit.runners.JUnit4
@@ -258,12 +259,12 @@ class CellReleaserTest {
         ResultMinimumThresholds(minUsers = 1, minImpressions = 1),
       )
 
-    private fun noise(params: CellPrivacyParams) =
-      CellNoise(params, "measurementConsumers/mc/measurements/m")
+    private fun noise(params: CellPrivacyParams) = CellNoise(params)
 
     private fun testCell(histogram: LongArray, impressions: Long) =
       QueryEvaluator.Cell(
         queryId = "query",
+        canonicalQuery = ByteString.copyFromUtf8("query"),
         groupingPaths = listOf("person.age_group", "person.gender"),
         attributeValues = listOf(YOUNG, null),
         histogram = histogram,

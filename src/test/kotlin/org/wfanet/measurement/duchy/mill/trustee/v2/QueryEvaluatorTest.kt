@@ -254,6 +254,20 @@ class QueryEvaluatorTest {
   }
 
   @Test
+  fun `cells carry a canonical query that ignores the query id`() {
+    val query = testQuery(summands = listOf(0), maxFrequency = 1)
+
+    val cell: QueryEvaluator.Cell = evaluateCells(VECTORS, query).single()
+    val renamed: QueryEvaluator.Cell =
+      evaluateCells(VECTORS, query.copy { id = "renamed" }).single()
+    val changed: QueryEvaluator.Cell =
+      evaluateCells(VECTORS, query.copy { maxFrequency = 2 }).single()
+
+    assertThat(renamed.canonicalQuery).isEqualTo(cell.canonicalQuery)
+    assertThat(changed.canonicalQuery).isNotEqualTo(cell.canonicalQuery)
+  }
+
+  @Test
   fun `fingerprint changes when a summand count changes`() {
     val query = testQuery(summands = listOf(0, 1, 2), maxFrequency = 3)
     val changed = VECTORS.map { it.copyOf() }

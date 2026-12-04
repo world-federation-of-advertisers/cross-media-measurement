@@ -16,11 +16,14 @@
 
 package org.wfanet.measurement.duchy.mill.trustee.v2
 
+import com.google.protobuf.ByteString
+import com.google.protobuf.CodedOutputStream
 import java.nio.ByteBuffer
 import java.security.MessageDigest
 import org.wfanet.measurement.internal.duchy.Query
 import org.wfanet.measurement.internal.duchy.VectorSet
 import org.wfanet.measurement.internal.duchy.VidFilter
+import org.wfanet.measurement.internal.duchy.copy
 
 /**
  * Evaluates TrusTEE v2 [Query]s over base frequency vectors, without noise or suppression.
@@ -148,6 +151,7 @@ private constructor(
         vectorsOfDataProvider[dataProvider].filter { it in unreachedVectors }.toIntArray()
       }
     private val maxFrequency: Int = query.maxFrequency
+    private val canonicalQuery: ByteString = canonicalQueryOf(query)
     val queryId: String = query.id
 
     /** Whether each subpopulation passes [VidFilter.getAttributesMap]. */
@@ -285,6 +289,7 @@ private constructor(
           queryDataProviders.indices.filter { queryDataProviders[it] !in failed }
         Cell(
           queryId = query.id,
+          canonicalQuery = canonicalQuery,
           groupingPaths = query.groupingPathsList,
           attributeValues = groups[group],
           histogram = accumulator.histogram,
@@ -378,6 +383,8 @@ private constructor(
   /**
    * The unnoised figures for one query and grouping combination.
    *
+   * @property canonicalQuery the query without its id, serialized deterministically, which names
+   *   the same query alike across runs
    * @property attributeValues the enum symbol of each of [groupingPaths] for this cell, or `null`
    *   where the subpopulation does not set it
    * @property histogram bin `k - 1` counts VIDs reached `k` times, the last bin folding in higher
@@ -402,6 +409,7 @@ private constructor(
    */
   class Cell(
     val queryId: String,
+    val canonicalQuery: ByteString,
     val groupingPaths: List<String>,
     val attributeValues: List<String?>,
     val histogram: LongArray,
@@ -439,6 +447,17 @@ private constructor(
     const val MAX_VECTOR_COUNT: Int = Byte.MAX_VALUE.toInt()
 
     private const val FINGERPRINT_ALGORITHM = "SHA-256"
+
+    /** Returns [query] without its id, serialized deterministically. */
+    private fun canonicalQueryOf(query: Query): ByteString {
+      val output: ByteString.Output = ByteString.newOutput()
+      val coded: CodedOutputStream = CodedOutputStream.newInstance(output)
+      // The VID filter's attributes are a map, whose default serialization order is unspecified.
+      coded.useDeterministicSerialization()
+      query.copy { clearId() }.writeTo(coded)
+      coded.flush()
+      return output.toByteString()
+    }
 
     /**
      * Creates an evaluator for a corrective pass, which evaluates only the cells in

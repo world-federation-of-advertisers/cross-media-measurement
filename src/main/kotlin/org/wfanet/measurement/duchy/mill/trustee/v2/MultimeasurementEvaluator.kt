@@ -48,7 +48,6 @@ import org.wfanet.measurement.internal.duchy.VidFilter
  * @param subpopulations the subpopulation of each vector position and its attribute values
  * @param vidSamplingIntervalWidth the width of the VID sampling interval the vectors cover
  * @param privacyParams the noise mechanism and thresholds of the Mill
- * @param measurementName resource name of the `Measurement`, which seeds the noise
  */
 class MultimeasurementEvaluator(
   private val queries: List<Query>,
@@ -57,7 +56,6 @@ class MultimeasurementEvaluator(
   private val subpopulations: SubpopulationIndex,
   vidSamplingIntervalWidth: Double,
   private val privacyParams: CellPrivacyParams,
-  measurementName: String,
 ) {
   init {
     require(reportedImpressions.size == dataProviders.size) {
@@ -65,7 +63,7 @@ class MultimeasurementEvaluator(
     }
   }
 
-  private val noise = CellNoise(privacyParams, measurementName)
+  private val noise = CellNoise(privacyParams)
   private val sliceSuppression =
     SliceSuppression(privacyParams.resultMinimumThresholds, noise, vidSamplingIntervalWidth)
   private val releaser =

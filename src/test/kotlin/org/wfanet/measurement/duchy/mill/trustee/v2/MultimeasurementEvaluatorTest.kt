@@ -28,6 +28,7 @@ import org.wfanet.measurement.api.v2alpha.MeasurementKt.ResultKt.Multimeasuremen
 import org.wfanet.measurement.api.v2alpha.MeasurementKt.ResultKt.multimeasurementResult
 import org.wfanet.measurement.api.v2alpha.ProtocolConfig
 import org.wfanet.measurement.api.v2alpha.TrusTeeV2Methodology
+import org.wfanet.measurement.api.v2alpha.copy
 import org.wfanet.measurement.api.v2alpha.populationAttributeValue
 import org.wfanet.measurement.computation.ResultMinimumThresholds
 import org.wfanet.measurement.internal.duchy.NoiseMechanism
@@ -319,7 +320,6 @@ class MultimeasurementEvaluatorTest {
           SingleSubpopulationIndex,
           FULL_SAMPLING_WIDTH,
           params,
-          MEASUREMENT,
         )
         .evaluate(
           listOf(
@@ -368,6 +368,21 @@ class MultimeasurementEvaluatorTest {
   }
 
   @Test
+  fun `evaluate noises identical queries with different ids alike`() {
+    val params =
+      CellPrivacyParams(
+        NoiseMechanism.DETERMINISTIC_TRUNCATED_LAPLACE,
+        ResultMinimumThresholds(minUsers = 1, minImpressions = 1),
+      )
+    val query = testQuery(groupingPaths = listOf(AGE_GROUP_PATH))
+
+    val result = evaluate(query, params).queryResultsList.single()
+    val renamedResult = evaluate(query.copy { id = "renamed" }, params).queryResultsList.single()
+
+    assertThat(renamedResult).isEqualTo(result.copy { queryId = "renamed" })
+  }
+
+  @Test
   fun `evaluate throws when a vector is missing`() {
     val evaluator =
       MultimeasurementEvaluator(
@@ -377,7 +392,6 @@ class MultimeasurementEvaluatorTest {
         ParitySubpopulationIndex,
         FULL_SAMPLING_WIDTH,
         NO_NOISE,
-        MEASUREMENT,
       )
 
     assertFailsWith<IllegalArgumentException> { evaluator.evaluate(VECTORS.take(2)) }
@@ -433,7 +447,7 @@ class MultimeasurementEvaluatorTest {
     val releaser =
       CellReleaser(
         thresholds,
-        CellNoise(CellPrivacyParams(NoiseMechanism.NONE, thresholds), MEASUREMENT),
+        CellNoise(CellPrivacyParams(NoiseMechanism.NONE, thresholds)),
         FULL_SAMPLING_WIDTH,
       )
 
@@ -473,7 +487,6 @@ class MultimeasurementEvaluatorTest {
   }
 
   companion object {
-    private const val MEASUREMENT = "measurementConsumers/mc/measurements/m"
     private const val QUERY_ID = "query"
     private const val FULL_SAMPLING_WIDTH = 1.0
     private const val AGE_GROUP_PATH = "person.age_group"
@@ -524,7 +537,6 @@ class MultimeasurementEvaluatorTest {
           ParitySubpopulationIndex,
           FULL_SAMPLING_WIDTH,
           params,
-          MEASUREMENT,
         )
         .evaluate(VECTORS)
 
@@ -549,7 +561,6 @@ class MultimeasurementEvaluatorTest {
           SingleSubpopulationIndex,
           FULL_SAMPLING_WIDTH,
           params,
-          MEASUREMENT,
         )
         .evaluate(listOf(vectorA, vectorB))
 
