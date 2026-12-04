@@ -149,7 +149,8 @@ class ImpressionDeletionInProcessTest {
 
       // A new upload replaces a staged source before the publisher acquires its fence.
       fixture.live[B] = 3
-      assertFailsWith<IllegalStateException> { fixture.coordinator.run(apply, 1) }
+      val error = assertFailsWith<IllegalStateException> { fixture.coordinator.run(apply, 1) }
+      assertThat(error).hasMessageThat().contains("affected raw archives remain recoverable")
 
       assertThat(fixture.current.state).isEqualTo(State.APPLYING)
       assertThat(fixture.publications).containsExactly(A to 1L, B to 3L)
@@ -180,7 +181,13 @@ class ImpressionDeletionInProcessTest {
       assertThat(fixture.current.state).isEqualTo(State.SUCCEEDED)
       assertThat(fixture.readDuringStaging).containsExactly(A to 1L, A to 10L, A to 110L, B to 2L)
       assertThat(fixture.readDuringCutover).containsExactly(A to 20L)
-      assertThat(fixture.preservedArchives).containsExactly(A to 1L, A to 10L, A to 20L, B to 2L)
+      assertThat(fixture.preservedArchives)
+        .containsExactly(
+          ScrubObjectVersion(A, 1) to ScrubObjectVersion("gs://private/staging/1", 101),
+          ScrubObjectVersion(A, 10) to ScrubObjectVersion("gs://private/staging/10", 110),
+          ScrubObjectVersion(A, 20) to ScrubObjectVersion("gs://private/staging/20", 120),
+          ScrubObjectVersion(B, 2) to ScrubObjectVersion("gs://private/staging/2", 102),
+        )
     }
 
   @Test
@@ -332,7 +339,7 @@ class ImpressionDeletionInProcessTest {
     val postCutoff = mutableSetOf<String>()
     val managedPublications = mutableListOf<ScrubObjectVersion>()
     val copiedUnchanged = mutableListOf<ScrubObjectVersion>()
-    val preservedArchives = mutableListOf<Pair<String, Long>>()
+    val preservedArchives = mutableListOf<Pair<ScrubObjectVersion, ScrubObjectVersion>>()
     val readDuringStaging = mutableListOf<Pair<String, Long>>()
     val readDuringCutover = mutableListOf<Pair<String, Long>>()
     val publications = mutableListOf<Pair<String, Long>>()
@@ -525,8 +532,9 @@ class ImpressionDeletionInProcessTest {
           if (version in managedPublications) {
             check(generation !in family.pinnedGenerations)
             if (!archivesRecoverable) generations.remove(generation)
-          } else if (family.replacementFor(version, stage) != null) {
-            preservedArchives += family.uri to generation
+          } else {
+            val replacement = family.replacementFor(version, stage)
+            if (replacement != null) preservedArchives += version to replacement
           }
         }
       }
@@ -542,13 +550,11 @@ class ImpressionDeletionInProcessTest {
           archived[family.uri]?.retainAll(family.pinnedGenerations)
         }
       }
-      return if (movingArchive) movedArchives else purgeRetiredVersions()
+      return if (movingArchive) movedArchives else if (archivesRecoverable) 1 else 0
     }
 
-    override suspend fun purgeRetiredVersions(): Long {
-      check(fenced)
-      return if (archivesRecoverable) 1 else 0
-    }
+    override suspend fun purgeRetiredVersions(): Long =
+      error("Batched archive deletion must use the streamed inventory")
 
     override fun fingerprintSources(): Flow<RawFingerprintSource> =
       error("Batch mode must use the sealed inventory to locate candidate files")

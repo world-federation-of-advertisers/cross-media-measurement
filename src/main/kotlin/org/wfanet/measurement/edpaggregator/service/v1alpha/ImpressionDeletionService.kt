@@ -45,12 +45,19 @@ import org.wfanet.measurement.internal.edpaggregator.ImpressionDeletionServiceGr
 class ImpressionDeletionService(
   private val internal: ImpressionDeletionServiceCoroutineStub,
   coroutineContext: CoroutineContext = EmptyCoroutineContext,
+  allowedDataProvider: String? = null,
 ) : ImpressionDeletionServiceCoroutineImplBase(coroutineContext) {
+  private val allowedProvider =
+    allowedDataProvider?.let {
+      requireNotNull(DataProviderKey.fromName(it)) { "Invalid configured deletion DataProvider" }
+    }
+
   override suspend fun createImpressionDeletion(
     request: CreateImpressionDeletionRequest
   ): ImpressionDeletion {
     required(request.parent, "parent")
     val provider = DataProviderKey.fromName(request.parent) ?: invalidField("parent")
+    checkProvider(provider)
     val id = request.impressionDeletionId
     required(id, "impression_deletion_id")
     if (!DELETION_ID.matches(id)) invalidField("impression_deletion_id")
@@ -229,7 +236,17 @@ class ImpressionDeletionService(
       invalidField("name")
     }
     val provider = DataProviderKey.fromName(parts.take(2).joinToString("/")) ?: invalidField("name")
+    checkProvider(provider)
     return key(provider, parts[3])
+  }
+
+  private fun checkProvider(provider: DataProviderKey) {
+    if (allowedProvider != null && allowedProvider != provider) {
+      throw Status.PERMISSION_DENIED.withDescription(
+          "Impression deletions are not enabled for this DataProvider"
+        )
+        .asRuntimeException()
+    }
   }
 
   private fun key(provider: DataProviderKey, id: String): ImpressionDeletionKey =

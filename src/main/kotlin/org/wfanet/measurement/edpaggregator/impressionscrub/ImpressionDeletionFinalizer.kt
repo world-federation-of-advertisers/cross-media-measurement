@@ -85,10 +85,12 @@ class ImpressionDeletionFinalizer(
         )
       val remaining =
         when (scope.archiveAction) {
-          PURGE_ARCHIVED_FILES ->
+          PURGE_ARCHIVED_FILES -> {
+            val archiveBuckets = buckets()
             session.clearArchivedRawFilesFrom(archives) {
-              files.stageArchivedParquet(it, scope, buckets(), attempt)
+              files.stageArchivedParquet(it, scope, archiveBuckets, attempt)
             }
+          }
           DELETE_ARCHIVED_FILES -> session.purgeRetiredVersionsFrom(archives)
           else -> error("Unexpected archived files action")
         }

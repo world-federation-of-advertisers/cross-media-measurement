@@ -73,9 +73,7 @@ class GcsImpressionScrubInventory(
       isRaw(id(original.uri)) && destination == rawRelocationUri(it.toUri(), original)
     } == true
 
-  private val rankPrefix =
-    if (scope.purgeRankMaps) requireNotNull(rankSource) { "Rank-map storage is not configured" }
-    else null
+  private val rankPrefix = if (scope.purgeRankMaps) rankSource else null
 
   override fun admitsPublication(
     original: ScrubObjectVersion,
