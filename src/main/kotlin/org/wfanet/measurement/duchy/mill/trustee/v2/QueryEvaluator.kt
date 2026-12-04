@@ -72,7 +72,7 @@ private constructor(
    * Adds the positions in [chunk] to every evaluated cell.
    *
    * @throws IllegalArgumentException if [chunk] does not hold one aligned array per base vector, or
-   *   holds a count outside `0..`[MAX_VECTOR_COUNT]
+   *   holds a negative count
    */
   fun add(chunk: VectorChunk) {
     require(chunk.counts.size == vectorCount) {
@@ -82,10 +82,9 @@ private constructor(
     require(chunk.counts.all { it.size == length }) { "Chunk vectors must have the same length" }
     for ((vector, counts) in chunk.counts.withIndex()) {
       for (count in counts) {
-        // The count itself is data, so it is left out of the message.
-        require(count in 0..MAX_VECTOR_COUNT) {
-          "Base vector $vector has a count outside 0..$MAX_VECTOR_COUNT"
-        }
+        // A negative byte is not a count, since counts saturate at MAX_VECTOR_COUNT. The count
+        // itself is data, so it is left out of the message.
+        require(count >= 0) { "Base vector $vector has a count outside 0..$MAX_VECTOR_COUNT" }
       }
     }
     for (offset in 0 until length) {
@@ -192,7 +191,7 @@ private constructor(
         }
     }
 
-    fun add(counts: List<IntArray>, offset: Int, position: Int, subpopulation: Int) {
+    fun add(counts: List<ByteArray>, offset: Int, position: Int, subpopulation: Int) {
       if (!passesAttributes[subpopulation]) return
       val group = groupOfSubpopulation[subpopulation]
       if (!evaluated[group]) return
@@ -271,18 +270,18 @@ private constructor(
     private val reachedSets: List<IntArray> = clause.reachedSetsList.map { it.toIndexes() }
     private val unreachedSet: IntArray = clause.unreachedSet.toIndexes()
 
-    fun holds(counts: List<IntArray>, offset: Int, zeroed: BooleanArray?): Boolean =
+    fun holds(counts: List<ByteArray>, offset: Int, zeroed: BooleanArray?): Boolean =
       reachedSets.all { set -> set.any { countAt(counts, it, offset, zeroed) > 0 } } &&
         unreachedSet.none { countAt(counts, it, offset, zeroed) > 0 }
   }
 
   /** Returns the count of [vector] at [offset], or zero if [zeroed] marks the vector. */
   private fun countAt(
-    counts: List<IntArray>,
+    counts: List<ByteArray>,
     vector: Int,
     offset: Int,
     zeroed: BooleanArray?,
-  ): Int = if (zeroed != null && zeroed[vector]) 0 else counts[vector][offset]
+  ): Int = if (zeroed != null && zeroed[vector]) 0 else counts[vector][offset].toInt()
 
   private fun VectorSet.toIndexes(): IntArray {
     val indexes = baseVectorsList.toIntArray()
@@ -324,9 +323,10 @@ private constructor(
    * One aligned chunk of every base vector.
    *
    * @property startPosition the frequency vector position of element 0 of each array
-   * @property counts the counts, one array per base vector, indexed by vector index
+   * @property counts the counts, one array per base vector, indexed by vector index, each count in
+   *   `0..`[MAX_VECTOR_COUNT]
    */
-  class VectorChunk(val startPosition: Int, val counts: List<IntArray>)
+  class VectorChunk(val startPosition: Int, val counts: List<ByteArray>)
 
   /**
    * Identifies a cell: a query and one of its grouping combinations.

@@ -297,7 +297,7 @@ class QueryEvaluatorTest {
   @Test
   fun `corrective fingerprint matches a first pass over the zeroed vectors`() {
     val query = testQuery(summands = listOf(0, 1, 2), maxFrequency = 3)
-    val zeroed = listOf(VECTORS[0], VECTORS[1], IntArray(VECTORS[2].size))
+    val zeroed = listOf(VECTORS[0], VECTORS[1], ByteArray(VECTORS[2].size))
     val evaluator =
       QueryEvaluator.corrective(
         listOf(query),
@@ -419,7 +419,7 @@ class QueryEvaluatorTest {
   fun `add accepts counts from 0 to 127`() {
     val cell: QueryEvaluator.Cell =
       evaluateCells(
-          listOf(intArrayOf(0, 127, 0, 0, 0, 0), IntArray(VECTOR_SIZE), IntArray(VECTOR_SIZE)),
+          listOf(byteArrayOf(0, 127, 0, 0, 0, 0), ByteArray(VECTOR_SIZE), ByteArray(VECTOR_SIZE)),
           testQuery(summands = listOf(0), maxFrequency = 127),
         )
         .single()
@@ -431,10 +431,14 @@ class QueryEvaluatorTest {
   @Test
   fun `add throws for a negative count`() {
     // A signed byte of -1 or -128 is not a count of 255 or 128.
-    for (negative in listOf(-1, -128)) {
+    for (negative in listOf<Byte>(-1, -128)) {
       assertFailsWith<IllegalArgumentException> {
         evaluateCells(
-          listOf(intArrayOf(0, negative, 0, 0, 0, 0), IntArray(VECTOR_SIZE), IntArray(VECTOR_SIZE)),
+          listOf(
+            byteArrayOf(0, negative, 0, 0, 0, 0),
+            ByteArray(VECTOR_SIZE),
+            ByteArray(VECTOR_SIZE),
+          ),
           testQuery(summands = listOf(0), maxFrequency = 1),
         )
       }
@@ -447,9 +451,9 @@ class QueryEvaluatorTest {
     val cell: QueryEvaluator.Cell =
       evaluateCells(
           listOf(
-            intArrayOf(0, 127, 0, 127, 0, 0),
-            intArrayOf(0, 100, 0, 127, 0, 0),
-            intArrayOf(0, 0, 0, 127, 0, 0),
+            byteArrayOf(0, 127, 0, 127, 0, 0),
+            byteArrayOf(0, 100, 0, 127, 0, 0),
+            byteArrayOf(0, 0, 0, 127, 0, 0),
           ),
           testQuery(summands = listOf(0, 1, 2), maxFrequency = 300),
         )
@@ -508,11 +512,11 @@ class QueryEvaluatorTest {
     /** Base vectors 0 and 1 come from [DATA_PROVIDER_A], vector 2 from [DATA_PROVIDER_B]. */
     private val DATA_PROVIDERS = listOf(DATA_PROVIDER_A, DATA_PROVIDER_A, DATA_PROVIDER_B)
     private const val VECTOR_SIZE = 6
-    private val VECTORS: List<IntArray> =
+    private val VECTORS: List<ByteArray> =
       listOf(
-        intArrayOf(1, 0, 2, 0, 3, 0),
-        intArrayOf(0, 1, 1, 0, 0, 0),
-        intArrayOf(0, 0, 1, 2, 0, 0),
+        byteArrayOf(1, 0, 2, 0, 3, 0),
+        byteArrayOf(0, 1, 1, 0, 0, 0),
+        byteArrayOf(0, 0, 1, 2, 0, 0),
       )
 
     private fun testQuery(
@@ -535,7 +539,7 @@ class QueryEvaluatorTest {
       evaluateCells(VECTORS, *queries).map { CellView(it) }
 
     private fun evaluateCells(
-      vectors: List<IntArray>,
+      vectors: List<ByteArray>,
       vararg queries: Query,
     ): List<QueryEvaluator.Cell> {
       val evaluator = QueryEvaluator(queries.toList(), DATA_PROVIDERS, ParitySubpopulationIndex)

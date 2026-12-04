@@ -431,12 +431,7 @@ class MultimeasurementEvaluatorTest {
 
     /** Returns [vectors] as a single chunk starting at position 0. */
     private fun chunksOf(vectors: List<ByteArray>): List<QueryEvaluator.VectorChunk> =
-      listOf(
-        QueryEvaluator.VectorChunk(
-          0,
-          vectors.map { vector -> IntArray(vector.size) { vector[it].toInt() } },
-        )
-      )
+      listOf(QueryEvaluator.VectorChunk(0, vectors))
 
     private fun evaluateSingleCell(
       params: CellPrivacyParams
