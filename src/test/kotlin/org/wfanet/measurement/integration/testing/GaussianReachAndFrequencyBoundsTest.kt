@@ -18,6 +18,7 @@ import com.google.common.truth.Truth.assertThat
 import com.google.common.truth.Truth.assertWithMessage
 import com.google.privacy.differentialprivacy.GaussianNoise
 import java.util.SplittableRandom
+import java.util.logging.Logger
 import kotlin.math.roundToLong
 import org.junit.Test
 
@@ -46,7 +47,7 @@ class GaussianReachAndFrequencyBoundsTest {
     val healthyRejections = replayRejections(CLEAN_COUNTS)
     val duplicateDayRejections = replayRejections(DUPLICATE_DAY_COUNTS)
     val missingPublisherRejections = replayRejections(MISSING_PUBLISHER_COUNTS)
-    println(
+    logger.info(
       "Rejected out of $REPLAY_DRAWS per scenario: healthy=$healthyRejections, " +
         "duplicate day=$duplicateDayRejections, missing publisher=$missingPublisherRejections"
     )
@@ -87,6 +88,8 @@ class GaussianReachAndFrequencyBoundsTest {
   }
 
   companion object {
+    private val logger = Logger.getLogger(GaussianReachAndFrequencyBoundsTest::class.java.name)
+
     private const val EPSILON = 0.1
     private const val DELTA = 1e-6
     private const val REPLAY_DRAWS = 1_000_000

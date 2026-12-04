@@ -133,16 +133,23 @@ abstract class AbstractEdpAggregatorCorrectnessTest(
       assertThat(protocol.trusTee.hasResultMinimumThresholds()).isFalse()
 
       val spec = result.measurementInfo.measurementSpec.reachAndFrequency
+      // Fixed counts for the two publishers of the clean synthetic fixture.
+      val fixtureCounts = longArrayOf(0, 944, 0, 883, 0, 40, 0, 21, 0, 1)
+      assertThat(spec.maximumFrequency).isEqualTo(fixtureCounts.size)
       val expectedReach = result.expectedResult.reach.value
+      assertWithMessage("Clean fixture reach").that(expectedReach).isEqualTo(fixtureCounts.sum())
       val expectedFrequencies = result.expectedResult.frequency.relativeFrequencyDistributionMap
       val expectedCounts =
         LongArray(spec.maximumFrequency) { index ->
           (expectedFrequencies.getOrDefault(index + 1L, 0.0) * expectedReach).roundToLong()
         }
-      check(expectedCounts.sum() == expectedReach) { "Expected histogram does not sum to reach" }
+      assertWithMessage("Clean fixture frequency counts")
+        .that(expectedCounts.asList())
+        .containsExactlyElementsIn(fixtureCounts.asList())
+        .inOrder()
       val bounds =
         GaussianReachAndFrequencyBounds.fromExpectedCounts(
-          expectedCounts,
+          fixtureCounts,
           spec.reachPrivacyParams.epsilon,
           spec.reachPrivacyParams.delta,
           spec.frequencyPrivacyParams.epsilon,
