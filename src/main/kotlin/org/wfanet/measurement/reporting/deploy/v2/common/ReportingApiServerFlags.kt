@@ -213,15 +213,15 @@ class ReportingApiServerFlags {
       field = value
     }
 
-  // Create requests carry encrypted requisitions. A single Measurement avoids batch size errors;
-  // larger operator-selected batches retain adaptive size reduction and transport recovery.
+  // Create requests carry encrypted requisitions. Small batches leave headroom for large
+  // EventGroup selections; adaptive size reduction also covers larger configured batches.
   @set:CommandLine.Option(
     names = ["--kingdom-measurement-create-batch-size"],
     description =
       ["Maximum number of Measurements per Kingdom BatchCreateMeasurements request (1-50)."],
-    defaultValue = "1",
+    defaultValue = "2",
   )
-  var kingdomMeasurementCreateBatchSize: Int = 1
+  var kingdomMeasurementCreateBatchSize: Int = 2
     private set(value) {
       require(value in 1..50) { "--kingdom-measurement-create-batch-size must be between 1 and 50" }
       field = value

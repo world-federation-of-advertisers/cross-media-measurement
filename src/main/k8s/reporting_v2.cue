@@ -40,7 +40,7 @@ package k8s
 	_kingdomMeasurementBatchConcurrency: string | *"32"
 	_reportingMetricBatchSize:           string | *"8"
 	_reportingMetricBatchConcurrency:    string | *"16"
-	_kingdomMeasurementCreateBatchSize:  string | *"1"
+	_kingdomMeasurementCreateBatchSize:  string | *"2"
 	_kingdomMeasurementGetBatchSize:     string | *"50"
 
 	_postgresConfig:         #PostgresConfig
