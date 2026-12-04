@@ -217,6 +217,7 @@ class EntityKeyReportTest(
         val dataProviders = scenario.dataProviders.map { it.name }
 
         var selectedEventGroups: Map<String, Set<String>> = emptyMap()
+        var selectedReportingEventGroups: Map<String, Set<String>> = emptyMap()
         val report =
           reportingHarness().createBasicReportOverEventGroups(
             runId = UUID.randomUUID().toString(),
@@ -247,6 +248,10 @@ class EntityKeyReportTest(
               groups
                 .groupBy { it.cmmsDataProvider }
                 .mapValues { (_, values) -> values.map { it.cmmsEventGroup }.toSet() }
+            selectedReportingEventGroups =
+              groups
+                .groupBy { it.cmmsDataProvider }
+                .mapValues { (_, values) -> values.map { it.name }.toSet() }
             for (fixture in fixtures) {
               val selected = groups.filter { it.cmmsDataProvider == fixture.provider.name }
               assertThat(selected.map { it.eventGroupReferenceId }.toSet())
@@ -295,7 +300,9 @@ class EntityKeyReportTest(
           for (component in components) {
             if (scenario.dataProviders.size == 1) {
               assertThat(component.eventGroupSummariesList.map { it.eventGroup }.toSet())
-                .containsExactlyElementsIn(selectedEventGroups.getValue(component.component))
+                .containsExactlyElementsIn(
+                  selectedReportingEventGroups.getValue(component.component)
+                )
             }
             assertThat(component.reportingSet).isNotEmpty()
             val membership =
