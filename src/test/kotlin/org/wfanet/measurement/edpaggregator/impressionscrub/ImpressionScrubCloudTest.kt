@@ -257,6 +257,14 @@ class ImpressionScrubCloudTest {
         val id = submit(options + flags, file, target, encoding)
         val name = "$dataProvider/impressionDeletions/$id"
         awaitDeletionSuccess(deletionApi, name)
+        val input =
+          deletionApi
+            .getImpressionDeletion(GetImpressionDeletionRequest.newBuilder().setName(name).build())
+            .inputFile
+        val location = blobId(input.uri)
+        val exact = BlobId.of(location.bucket, location.name, input.generation)
+        assertThat(storage.readAllBytes(exact, Storage.BlobSourceOption.generationMatch()))
+          .isEqualTo(file.readBytes())
         // In the synthetic worker config, max-files-per-batch=1 forces two WorkItems.
         for (index in 0..1) {
           val batchId = ImpressionDeletionTasks.id(ImpressionDeletionTasks.batch(name, index))

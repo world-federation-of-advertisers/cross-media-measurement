@@ -82,7 +82,7 @@ class StagedImpressionScrubIdFile(
             // Tink wraps Cloud KMS HTTP failures in GeneralSecurityException. Only bad input can
             // release the EDP's active request; outages, quotas and key configuration must retry.
             val kmsError = e.cause as? HttpResponseException
-            if (e is AEADBadTagException || kmsError?.hasInvalidArgumentStatus() == true) {
+            if (e is AEADBadTagException || kmsError?.isInvalidCiphertext() == true) {
               throw IllegalArgumentException("Could not decrypt the ID file using the EDP key")
             }
             throw e
@@ -92,7 +92,7 @@ class StagedImpressionScrubIdFile(
       }
     }
 
-  private fun HttpResponseException.hasInvalidArgumentStatus(): Boolean {
+  private fun HttpResponseException.isInvalidCiphertext(): Boolean {
     if (statusCode != 400) return false
     val body = content ?: return false
     val parsed =
@@ -105,8 +105,17 @@ class StagedImpressionScrubIdFile(
     val root = parsed.asJsonObject
     // The HTTP client may expose either the full body or the extracted error object.
     val nested = root.get("error")
-    val status = (if (nested?.isJsonObject == true) nested.asJsonObject else root).get("status")
-    return status?.isJsonPrimitive == true && status.asString == "INVALID_ARGUMENT"
+    val error = if (nested?.isJsonObject == true) nested.asJsonObject else root
+    val status = error.get("status")
+    if (status?.isJsonPrimitive != true || status.asString != "INVALID_ARGUMENT") return false
+    // Cloud KMS also uses INVALID_ARGUMENT for transport integrity (CRC32C) errors.
+    // Only classify an explicit ciphertext failure as permanent.
+    val message = error.get("message")
+    return message?.isJsonPrimitive == true &&
+      message.asString
+        .trim()
+        .trimEnd('.')
+        .equals("Decryption failed: the ciphertext is invalid", ignoreCase = true)
   }
 
   companion object {
