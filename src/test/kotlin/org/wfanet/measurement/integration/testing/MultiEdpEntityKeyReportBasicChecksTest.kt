@@ -167,6 +167,51 @@ class MultiEdpEntityKeyReportBasicChecksTest {
     checks.verify(modified)
   }
 
+  @Test
+  fun `unequal demographic audiences pass with their original labels`() {
+    checks.verifyDemographicReach(unequalDemographicRows(), UNEQUAL_REACH_BY_CELL)
+  }
+
+  @Test
+  fun `swapping unequal demographic labels fails with unchanged reaches`() {
+    val original = unequalDemographicRows()
+    val swapped =
+      original.indices.map { index ->
+        original[index].copy { metadata = original[1 - index].metadata }
+      }
+    assertFailsWith<AssertionError> {
+      checks.verifyDemographicReach(swapped, UNEQUAL_REACH_BY_CELL)
+    }
+  }
+
+  private fun unequalDemographicRows(): List<ResultGroup.Result> =
+    UNEQUAL_REACH_BY_CELL.map { (cell, expectedReach) ->
+      ResultGroupKt.result {
+        metadata =
+          ResultGroupKt.metricMetadata {
+            dimensionSpecSummary =
+              ResultGroupKt.MetricMetadataKt.dimensionSpecSummary {
+                val (gender, age) = cell.split("/")
+                groupings += eventTemplateField {
+                  path = "common.gender"
+                  value = EventTemplateFieldKt.fieldValue { enumValue = gender }
+                }
+                groupings += eventTemplateField {
+                  path = "common.age_group"
+                  value = EventTemplateFieldKt.fieldValue { enumValue = age }
+                }
+              }
+          }
+        metricSet =
+          ResultGroupKt.metricSet {
+            reportingUnit =
+              ResultGroupKt.MetricSetKt.reportingUnitMetricSet {
+                cumulative = ResultGroupKt.MetricSetKt.basicMetricSet { reach = expectedReach }
+              }
+          }
+      }
+    }
+
   private fun changePublisherReach(clearMetric: Boolean): BasicReport =
     changeRows(report(checks.resultGroupSpecs), "Weekly publisher unique") { row ->
       row.copy {
@@ -327,4 +372,9 @@ class MultiEdpEntityKeyReportBasicChecksTest {
   }
 
   private fun time(date: LocalDate) = date.atStartOfDay(ZoneOffset.UTC).toInstant().toProtoTime()
+
+  companion object {
+    private val UNEQUAL_REACH_BY_CELL =
+      linkedMapOf("MALE/YEARS_18_TO_34" to 1_000_000L, "FEMALE/YEARS_55_PLUS" to 3_000_000L)
+  }
 }
