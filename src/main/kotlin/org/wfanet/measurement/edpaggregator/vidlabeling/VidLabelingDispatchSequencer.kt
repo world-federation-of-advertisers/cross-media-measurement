@@ -43,6 +43,7 @@ import org.wfanet.measurement.common.pack
 import org.wfanet.measurement.common.telemetry.W3CTraceContext
 import org.wfanet.measurement.common.telemetry.XmmTraceAttributes
 import org.wfanet.measurement.edpaggregator.VidLabelingRpcThrottlers
+import org.wfanet.measurement.edpaggregator.rawimpressions.LabelerInputMapper
 import org.wfanet.measurement.edpaggregator.rawimpressions.RankUserIdColumn
 import org.wfanet.measurement.edpaggregator.rawimpressions.RawImpressionFileBinPacker
 import org.wfanet.measurement.edpaggregator.telemetry.Tracing
@@ -1036,7 +1037,17 @@ class VidLabelingDispatchSequencer(
       )
     validateEventTemplateVersion(modelLineConfig, version)
 
-    RankUserIdColumn.require(modelLineConfig.labelerInputFieldMappingList)
+    val mappings = modelLineConfig.labelerInputFieldMappingList
+    try {
+      val rankUserIdColumn = RankUserIdColumn.require(mappings)
+      val mapper = LabelerInputMapper(mappings)
+      require(mapper.referencedColumnKinds().getValue(rankUserIdColumn).isNotEmpty()) {
+        "The memoized rank key column has incompatible types in labeler_input_field_mapping."
+      }
+    } catch (e: IllegalArgumentException) {
+      logger.warning("Skipping memoized dispatch for ${modelLine.name}: ${e.message}")
+      return false
+    }
 
     if (!alreadyClaimed && !markPoolAssigning(modelLine.name, modelLine.etag)) return false
 

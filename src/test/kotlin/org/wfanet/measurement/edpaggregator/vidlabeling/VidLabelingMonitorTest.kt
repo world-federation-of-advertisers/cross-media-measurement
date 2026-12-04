@@ -3935,18 +3935,23 @@ class VidLabelingMonitorTest {
             eventTemplateVersion = 1
             labelerInputFieldMapping +=
               LabelerInputFieldMapping.newBuilder()
+                .setFieldPath("event_id.id")
+                .setScalar(ScalarColumn.newBuilder().setColumn("event_id"))
+                .build()
+            labelerInputFieldMapping +=
+              LabelerInputFieldMapping.newBuilder()
                 .setFieldPath("profile_info.phone_user_info.user_id")
                 .setScalar(ScalarColumn.newBuilder().setColumn("phone_id"))
                 .build()
             labelerInputFieldMapping +=
               LabelerInputFieldMapping.newBuilder()
-                .setFieldPath("age")
-                .setScalar(ScalarColumn.newBuilder().setColumn("user_age"))
+                .setFieldPath("timestamp_usec")
+                .setScalar(ScalarColumn.newBuilder().setColumn("event_timestamp"))
                 .build()
             labelerInputFieldMapping +=
               LabelerInputFieldMapping.newBuilder()
-                .setFieldPath("gender")
-                .setScalar(ScalarColumn.newBuilder().setColumn("user_gender"))
+                .setFieldPath("device_type")
+                .setScalar(ScalarColumn.newBuilder().setColumn("device_type"))
                 .build()
           }
       )
