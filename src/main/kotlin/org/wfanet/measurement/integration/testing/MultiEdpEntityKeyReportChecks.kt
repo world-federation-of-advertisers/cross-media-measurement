@@ -220,6 +220,33 @@ internal class MultiEdpEntityKeyReportChecks(
               demographics = true,
             )
           }
+          // A missing one of six cohorts can fit the aggregate tolerance. Check each
+          // label over all disjoint weeks, retaining the privacy-noise floor.
+          for (demographicCell in demographicCells) {
+            val cohortRows = qualified.filter { cell(it) == demographicCell }
+            fun perCell(expected: EntityKeyReportTestScenario.ExpectedMetrics) =
+              expected.copy(
+                reach = expected.reach / demographicCells.size,
+                impressions = expected.impressions / demographicCells.size,
+                kPlusReach = expected.kPlusReach.map { it / demographicCells.size },
+              )
+            verifyTotals(
+              cohortRows.map { it.metricSet.reportingUnit.nonCumulative },
+              perCell(scenario.expectedMetrics(scenario.dates.size, mrc)),
+              frequency = true,
+              weekly = true,
+              demographics = true,
+            )
+            for (provider in scenario.dataProviders) verifyTotals(
+              cohortRows.map {
+                it.metricSet.componentsList.single { it.key == provider.name }.value.nonCumulative
+              },
+              perCell(scenario.expectedMetrics(scenario.dates.size, mrc, providerCount = 1)),
+              frequency = true,
+              weekly = true,
+              demographics = true,
+            )
+          }
         } else if (group.weekly) {
           // This fixture distributes the audience equally across the six demographic cells.
           // The final cumulative window has enough AMI and MRC signal to check every label.

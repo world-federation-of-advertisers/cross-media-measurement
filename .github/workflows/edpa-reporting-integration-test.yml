@@ -60,7 +60,8 @@ jobs:
     concurrency:
       # Both three-EDP suites reuse one fixture; serialize them to avoid concurrent seeding.
       group: edpa-reporting-${{ startsWith(matrix.suite, 'multi-edp-') && 'multi-edp-entity-keys' || matrix.suite }}-${{ inputs.environment }}
-      cancel-in-progress: false
+      # Retain both pending suites when another shared-fixture run is active.
+      queue: max
     runs-on: ubuntu-24.04
     permissions:
       contents: read

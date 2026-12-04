@@ -143,6 +143,43 @@ class MultiEdpEntityKeyReportChecksTest {
   }
 
   @Test
+  fun `missing one MRC weekly frequency cohort fails despite valid aggregate`() {
+    val original = report(checks.resultGroupSpecs)
+    val missingLabel =
+      original.resultGroupsList
+        .single { it.title.startsWith("Weekly reach, frequency") }
+        .resultsList
+        .first()
+        .metadata
+        .dimensionSpecSummary
+    val changed =
+      changeWeeklyFrequency(original) { row ->
+        if (
+          row.metadata.filter.impressionQualificationFilter.endsWith("/mrc") &&
+            row.metadata.dimensionSpecSummary == missingLabel
+        ) {
+          row.copy {
+            metricSet =
+              row.metricSet.copy {
+                reportingUnit =
+                  row.metricSet.reportingUnit.copy {
+                    nonCumulative =
+                      row.metricSet.reportingUnit.nonCumulative.copy {
+                        reach = 0
+                        impressions = 0
+                        averageFrequency = 0.0f
+                        kPlusReach.clear()
+                        kPlusReach += List(5) { 0L }
+                      }
+                  }
+              }
+          }
+        } else row
+      }
+    assertFailsWith<AssertionError> { checks.verify(changed) }
+  }
+
+  @Test
   fun `missing partial week fails`() {
     val original = report(checks.resultGroupSpecs)
     val report =

@@ -767,18 +767,8 @@ class EntityKeyReportTest(
           handshakeCertificates.trustManager,
         )
         .connectTimeout(Duration.ofMinutes(1))
-        // Creation is synchronous: weekly frequency adds many more Metrics than the baseline
-        // cross-publisher report. Bound the full HTTP call separately from the unchanged
-        // per-Metric RPC deadlines and the 150-minute overall test timeout.
-        .readTimeout(
-          Duration.ofMinutes(
-            when {
-              includeFrequencyBreakdowns -> 30
-              scenario.dataProviders.size > 1 -> 10
-              else -> 1
-            }
-          )
-        )
+        // Polling uses a short read timeout; synchronous creation has a separate whole-call bound.
+        .readTimeout(Duration.ofMinutes(1))
         .writeTimeout(Duration.ofMinutes(1))
         .build()
     val providers =
@@ -813,6 +803,16 @@ class EntityKeyReportTest(
       eventGroupsClient = ReportingEventGroupsCoroutineStub(reportingChannel),
       reportingSetsClient = ReportingSetsCoroutineStub(reportingChannel),
       okHttpReportingClient = client,
+      // Include request setup and the complete response body in the creation deadline.
+      // Keep per-Metric deadlines and the 150-minute overall test timeout unchanged.
+      basicReportCreateTimeout =
+        Duration.ofMinutes(
+          when {
+            includeFrequencyBreakdowns -> 30
+            scenario.dataProviders.size > 1 -> 10
+            else -> 1
+          }
+        ),
       reportingGatewayScheme = url.scheme,
       reportingGatewayHost = url.host,
       reportingGatewayPort = url.port,

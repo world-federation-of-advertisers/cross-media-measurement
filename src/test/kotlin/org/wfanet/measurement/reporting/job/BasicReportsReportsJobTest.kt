@@ -18,8 +18,11 @@ package org.wfanet.measurement.reporting.job
 
 import com.google.common.truth.Truth.assertThat
 import com.google.common.truth.extensions.proto.ProtoTruth.assertThat
+import com.google.devtools.build.runfiles.Runfiles
 import com.google.protobuf.Empty
+import com.google.protobuf.Struct
 import com.google.protobuf.timestamp
+import com.google.protobuf.util.JsonFormat
 import com.google.type.DayOfWeek
 import com.google.type.date
 import com.google.type.dateTime
@@ -31,6 +34,7 @@ import io.opentelemetry.sdk.OpenTelemetrySdk
 import io.opentelemetry.sdk.testing.exporter.InMemorySpanExporter
 import io.opentelemetry.sdk.trace.SdkTracerProvider
 import io.opentelemetry.sdk.trace.export.SimpleSpanProcessor
+import java.nio.file.Paths
 import java.time.Clock
 import java.time.Duration
 import java.time.Instant
@@ -39,6 +43,7 @@ import java.util.concurrent.CopyOnWriteArrayList
 import java.util.logging.Handler
 import java.util.logging.LogRecord
 import java.util.logging.Logger
+import kotlin.io.path.readText
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Before
@@ -60,11 +65,13 @@ import org.mockito.stubbing.Answer
 import org.wfanet.measurement.api.v2alpha.EventMessageDescriptor
 import org.wfanet.measurement.api.v2alpha.event_templates.testing.TestEvent
 import org.wfanet.measurement.common.Instrumentation
+import org.wfanet.measurement.common.getRuntimePath
 import org.wfanet.measurement.common.grpc.testing.GrpcTestServerRule
 import org.wfanet.measurement.common.grpc.testing.mockService
 import org.wfanet.measurement.common.telemetry.ReportTraceAttributes
 import org.wfanet.measurement.common.testing.verifyAndCapture
 import org.wfanet.measurement.common.testing.verifyProtoArgument
+import org.wfanet.measurement.common.toDuration
 import org.wfanet.measurement.config.reporting.measurementConsumerConfig
 import org.wfanet.measurement.config.reporting.measurementConsumerConfigs
 import org.wfanet.measurement.internal.reporting.v2.BasicReport
@@ -120,6 +127,7 @@ import org.wfanet.measurement.internal.reporting.v2.reportingInterval
 import org.wfanet.measurement.internal.reporting.v2.reportingSet
 import org.wfanet.measurement.internal.reporting.v2.reportingSetResult
 import org.wfanet.measurement.internal.reporting.v2.resultGroupSpec
+import org.wfanet.measurement.reporting.deploy.v2.common.job.BasicReportsReportsJobFlags
 import org.wfanet.measurement.reporting.service.api.v2alpha.BasicReportKey
 import org.wfanet.measurement.reporting.service.api.v2alpha.MetricCalculationSpecKey
 import org.wfanet.measurement.reporting.service.api.v2alpha.ReportKey
@@ -136,6 +144,7 @@ import org.wfanet.measurement.reporting.v2alpha.metricResult
 import org.wfanet.measurement.reporting.v2alpha.metricSpec
 import org.wfanet.measurement.reporting.v2alpha.report
 import org.wfanet.measurement.reporting.v2alpha.univariateStatistics
+import picocli.CommandLine
 
 @RunWith(JUnit4::class)
 class BasicReportsReportsJobTest {
@@ -221,18 +230,20 @@ class BasicReportsReportsJobTest {
             .build()
         )
         .buildAndRegisterGlobal()
-    job =
-      BasicReportsReportsJob(
-        MEASUREMENT_CONSUMER_CONFIGS,
-        BasicReportsCoroutineStub(grpcTestServerRule.channel),
-        ReportsCoroutineStub(grpcTestServerRule.channel),
-        MetricCalculationSpecsCoroutineStub(grpcTestServerRule.channel),
-        ReportResultsCoroutineStub(grpcTestServerRule.channel),
-        TEST_EVENT_DESCRIPTOR,
-        Clock.fixed(NOW, ZoneOffset.UTC),
-        MAX_CREATED_BASIC_REPORT_AGE,
-      )
+    job = newJob(MAX_CREATED_BASIC_REPORT_AGE)
   }
+
+  private fun newJob(maxCreatedBasicReportAge: Duration) =
+    BasicReportsReportsJob(
+      MEASUREMENT_CONSUMER_CONFIGS,
+      BasicReportsCoroutineStub(grpcTestServerRule.channel),
+      ReportsCoroutineStub(grpcTestServerRule.channel),
+      MetricCalculationSpecsCoroutineStub(grpcTestServerRule.channel),
+      ReportResultsCoroutineStub(grpcTestServerRule.channel),
+      TEST_EVENT_DESCRIPTOR,
+      Clock.fixed(NOW, ZoneOffset.UTC),
+      maxCreatedBasicReportAge,
+    )
 
   @After
   fun cleanupTelemetry() {
@@ -3473,6 +3484,50 @@ class BasicReportsReportsJobTest {
   @Test
   fun `execute does not fail a 30 minute basic report within its creation window`(): Unit =
     runBlocking {
+      val flags = BasicReportsReportsJobFlags()
+      CommandLine(flags).registerConverter(Duration::class.java) { it.toDuration() }.parseArgs()
+      assertThat(flags.maxCreatedBasicReportAge).isEqualTo(Duration.ofHours(1))
+      val manifestPath =
+        checkNotNull(
+          Runfiles.preload()
+            .withSourceRepository("")
+            .getRuntimePath(
+              Paths.get("wfa_measurement_system/src/main/k8s/dev/reporting_v2_defaults_test.json")
+            )
+        )
+      val manifest =
+        Struct.newBuilder().also { JsonFormat.parser().merge(manifestPath.readText(), it) }.build()
+      val cronJob =
+        manifest.fieldsMap
+          .getValue("items")
+          .listValue
+          .valuesList
+          .map { it.structValue }
+          .single {
+            it.fieldsMap.getValue("kind").stringValue == "CronJob" &&
+              it.fieldsMap
+                .getValue("metadata")
+                .structValue
+                .fieldsMap
+                .getValue("name")
+                .stringValue == "report-result-post-processor-cronjob"
+          }
+      fun child(value: Struct, field: String) = value.fieldsMap.getValue(field).structValue
+      val pod = child(child(child(child(cronJob, "spec"), "jobTemplate"), "spec"), "template")
+      val containers = child(pod, "spec").fieldsMap.getValue("initContainers").listValue.valuesList
+      val jobContainer =
+        containers
+          .map { it.structValue }
+          .single { it.fieldsMap.getValue("name").stringValue == "basic-reports-reports" }
+      val ageArg =
+        jobContainer.fieldsMap
+          .getValue("args")
+          .listValue
+          .valuesList
+          .map { it.stringValue }
+          .single { it.startsWith("--max-created-basic-report-age=") }
+      assertThat(ageArg.substringAfter("=").toDuration()).isEqualTo(flags.maxCreatedBasicReportAge)
+      job = newJob(flags.maxCreatedBasicReportAge)
       val recentBasicReport =
         INTERNAL_BASIC_REPORT.copy {
           state = BasicReport.State.CREATED
