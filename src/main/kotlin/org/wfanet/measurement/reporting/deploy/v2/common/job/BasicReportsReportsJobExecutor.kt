@@ -166,6 +166,9 @@ private fun run(
         // which is gated by this same concurrency value.
         kingdomMeasurementBatchConcurrency =
           reportingApiServerFlags.kingdomMeasurementBatchConcurrency,
+        kingdomMeasurementCreateBatchSize =
+          reportingApiServerFlags.kingdomMeasurementCreateBatchSize,
+        kingdomMeasurementGetBatchSize = reportingApiServerFlags.kingdomMeasurementGetBatchSize,
         logMeasurementValues = v2AlphaFlags.logMeasurementValues,
       )
       .withTrustedPrincipalAuthentication()
@@ -187,6 +190,7 @@ private fun run(
         metricSpecConfig,
         authorization,
         SecureRandom().asKotlinRandom(),
+        metricBatchSize = reportingApiServerFlags.reportingMetricBatchSize,
       )
       .withTrustedPrincipalAuthentication()
 
