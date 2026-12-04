@@ -36,10 +36,13 @@ import io.opentelemetry.sdk.trace.export.SimpleSpanProcessor
 import java.nio.file.Paths
 import java.time.Duration
 import java.time.Instant
+import java.util.concurrent.atomic.AtomicInteger
 import kotlin.random.Random
 import kotlin.test.assertFailsWith
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.junit.After
 import org.junit.Before
 import org.junit.Rule
@@ -52,6 +55,7 @@ import org.mockito.kotlin.any
 import org.mockito.kotlin.argumentCaptor
 import org.mockito.kotlin.doAnswer
 import org.mockito.kotlin.doReturn
+import org.mockito.kotlin.doSuspendableAnswer
 import org.mockito.kotlin.eq
 import org.mockito.kotlin.mock
 import org.mockito.kotlin.reset
@@ -286,16 +290,19 @@ class ReportsServiceTest {
       on { nextLong() } doReturn RANDOM_OUTPUT_LONG
     }
 
-    service =
-      ReportsService(
-        InternalReportsCoroutineStub(grpcTestServerRule.channel),
-        InternalMetricCalculationSpecsCoroutineStub(grpcTestServerRule.channel),
-        MetricsCoroutineStub(grpcTestServerRule.channel),
-        METRIC_SPEC_CONFIG,
-        Authorization(PermissionsGrpcKt.PermissionsCoroutineStub(grpcTestServerRule.channel)),
-        randomMock,
-      )
+    service = newReportsService()
   }
+
+  private fun newReportsService(metricBatchSize: Int = 1000): ReportsService =
+    ReportsService(
+      InternalReportsCoroutineStub(grpcTestServerRule.channel),
+      InternalMetricCalculationSpecsCoroutineStub(grpcTestServerRule.channel),
+      MetricsCoroutineStub(grpcTestServerRule.channel),
+      METRIC_SPEC_CONFIG,
+      Authorization(PermissionsGrpcKt.PermissionsCoroutineStub(grpcTestServerRule.channel)),
+      randomMock,
+      metricBatchSize = metricBatchSize,
+    )
 
   @After
   fun cleanupTelemetry() {
@@ -2372,174 +2379,62 @@ class ReportsServiceTest {
 
   @Test
   fun `createReport returns report with MAX_BATCH_SIZE_FOR_BATCH_CREATE_METRICS plus 1 metrics`() =
-    runBlocking {
-      val internalMetricCalculationSpec = internalMetricCalculationSpec {
-        cmmsMeasurementConsumerId = MEASUREMENT_CONSUMER_KEYS.first().measurementConsumerId
-        externalMetricCalculationSpecId = "1234"
-        details =
-          InternalMetricCalculationSpecKt.details {
-            displayName = DISPLAY_NAME
-            metricSpecs += INTERNAL_REACH_METRIC_SPEC
-            metricFrequencySpec =
-              InternalMetricCalculationSpecKt.metricFrequencySpec {
-                daily = MetricCalculationSpec.MetricFrequencySpec.Daily.getDefaultInstance()
-              }
-          }
-      }
-      whenever(internalMetricCalculationSpecsMock.batchGetMetricCalculationSpecs(any()))
-        .thenReturn(
-          batchGetMetricCalculationSpecsResponse {
-            metricCalculationSpecs += internalMetricCalculationSpec
-          }
-        )
+    assertCreateReportMetricBatching(1000)
 
-      val startSec = 1704096000L
-      val incrementSec = 60 * 60 * 24
-      val intervalCount = BATCH_CREATE_METRICS_LIMIT + 1
+  @Test
+  fun `createReport uses configured metric batch size and parallel requests`() =
+    assertCreateReportMetricBatching(25)
 
-      var endSec = startSec
-      val intervals: List<Interval> = buildList {
-        for (i in 1..intervalCount) {
-          endSec += incrementSec
-          add(
-            interval {
-              startTime = timestamp { seconds = startSec }
-              endTime = timestamp { seconds = endSec }
+  private fun assertCreateReportMetricBatching(batchSize: Int): Unit = runBlocking {
+    service = newReportsService(batchSize)
+    val internalMetricCalculationSpec = internalMetricCalculationSpec {
+      cmmsMeasurementConsumerId = MEASUREMENT_CONSUMER_KEYS.first().measurementConsumerId
+      externalMetricCalculationSpecId = "1234"
+      details =
+        InternalMetricCalculationSpecKt.details {
+          displayName = DISPLAY_NAME
+          metricSpecs += INTERNAL_REACH_METRIC_SPEC
+          metricFrequencySpec =
+            InternalMetricCalculationSpecKt.metricFrequencySpec {
+              daily = MetricCalculationSpec.MetricFrequencySpec.Daily.getDefaultInstance()
             }
-          )
         }
-      }
-
-      val reportingMetrics =
-        intervals.map { timeInterval ->
-          buildInitialReportingMetric(timeInterval, INTERNAL_REACH_METRIC_SPEC, listOf())
+    }
+    whenever(internalMetricCalculationSpecsMock.batchGetMetricCalculationSpecs(any()))
+      .thenReturn(
+        batchGetMetricCalculationSpecsResponse {
+          metricCalculationSpecs += internalMetricCalculationSpec
         }
+      )
 
-      val internalRequestingReport = internalReport {
-        details =
-          InternalReportKt.details {
-            tags.putAll(REPORT_TAGS)
-            reportingInterval =
-              InternalReportKt.DetailsKt.reportingInterval {
-                reportStart = dateTime {
-                  year = 2024
-                  month = 1
-                  day = 1
-                  utcOffset = duration { seconds = 60 * 60 * -8 }
-                }
-                reportEnd = date {
-                  year = 2026
-                  month = 9
-                  day = 28
-                }
-              }
+    val startSec = 1704096000L
+    val incrementSec = 60 * 60 * 24
+    val intervalCount = BATCH_CREATE_METRICS_LIMIT + 1
+
+    var endSec = startSec
+    val intervals: List<Interval> = buildList {
+      for (i in 1..intervalCount) {
+        endSec += incrementSec
+        add(
+          interval {
+            startTime = timestamp { seconds = startSec }
+            endTime = timestamp { seconds = endSec }
           }
-        cmmsMeasurementConsumerId = MEASUREMENT_CONSUMER_KEYS.first().measurementConsumerId
-        reportingMetricEntries.putAll(
-          buildInternalReportingMetricEntryWithOneMetricCalculationSpec(
-            reportingSetId = PRIMITIVE_REPORTING_SETS.first().resourceId,
-            reportingMetrics = reportingMetrics,
-            metricCalculationSpecId = internalMetricCalculationSpec.externalMetricCalculationSpecId,
-          )
         )
       }
+    }
 
-      val internalInitialReport =
-        internalRequestingReport.copy {
-          externalReportId = "report-id"
-          createTime = Instant.now().toProtoTime()
+    val reportingMetrics =
+      intervals.map { timeInterval ->
+        buildInitialReportingMetric(timeInterval, INTERNAL_REACH_METRIC_SPEC, listOf())
+      }
 
-          val updatedReportingMetrics =
-            reportingMetrics.mapIndexed { requestId, request ->
-              request.copy { this.createMetricRequestId = requestId.toString() }
-            }
-
-          reportingMetricEntries.putAll(
-            buildInternalReportingMetricEntryWithOneMetricCalculationSpec(
-              reportingSetId = PRIMITIVE_REPORTING_SETS.first().resourceId,
-              reportingMetrics = updatedReportingMetrics,
-              metricCalculationSpecId =
-                internalMetricCalculationSpec.externalMetricCalculationSpecId,
-            )
-          )
-        }
-
-      val internalPendingReport =
-        internalInitialReport.copy {
-          val updatedReportingMetrics =
-            reportingMetrics.mapIndexed { requestId, request ->
-              request.copy {
-                this.createMetricRequestId = requestId.toString()
-                externalMetricId = ExternalId(REACH_METRIC_ID_BASE_LONG + requestId).apiId.value
-              }
-            }
-
-          reportingMetricEntries.putAll(
-            buildInternalReportingMetricEntryWithOneMetricCalculationSpec(
-              reportingSetId = PRIMITIVE_REPORTING_SETS.first().resourceId,
-              reportingMetrics = updatedReportingMetrics,
-              metricCalculationSpecId =
-                internalMetricCalculationSpec.externalMetricCalculationSpecId,
-            )
-          )
-        }
-
-      whenever(internalReportsMock.createReport(any())).thenReturn(internalInitialReport)
-
-      whenever(
-          internalReportsMock.getReport(
-            eq(
-              internalGetReportRequest {
-                cmmsMeasurementConsumerId = internalInitialReport.cmmsMeasurementConsumerId
-                externalReportId = internalInitialReport.externalReportId
-              }
-            )
-          )
-        )
-        .thenReturn(internalPendingReport)
-
-      whenever(metricsMock.batchCreateMetrics(any()))
-        .thenReturn(
-          batchCreateMetricsResponse {
-            metrics +=
-              intervals.mapIndexed { index, interval ->
-                metric {
-                  name =
-                    MetricKey(
-                        MEASUREMENT_CONSUMER_KEYS.first().measurementConsumerId,
-                        ExternalId(REACH_METRIC_ID_BASE_LONG + index).apiId.value,
-                      )
-                      .toName()
-                  reportingSet = PRIMITIVE_REPORTING_SETS.first().name
-                  timeInterval = interval
-                  metricSpec = REACH_METRIC_SPEC
-                  state = Metric.State.RUNNING
-                  createTime = Instant.now().toProtoTime()
-                }
-              }
-          }
-        )
-
-      val request = createReportRequest {
-        parent = MEASUREMENT_CONSUMER_KEYS.first().toName()
-        reportId = "report-id"
-        report = report {
+    val internalRequestingReport = internalReport {
+      details =
+        InternalReportKt.details {
           tags.putAll(REPORT_TAGS)
-          reportingMetricEntries +=
-            ReportKt.reportingMetricEntry {
-              key = PRIMITIVE_REPORTING_SETS.first().name
-              value =
-                ReportKt.reportingMetricCalculationSpec {
-                  metricCalculationSpecs +=
-                    MetricCalculationSpecKey(
-                        MEASUREMENT_CONSUMER_KEYS.first().measurementConsumerId,
-                        internalMetricCalculationSpec.externalMetricCalculationSpecId,
-                      )
-                      .toName()
-                }
-            }
           reportingInterval =
-            ReportKt.reportingInterval {
+            InternalReportKt.DetailsKt.reportingInterval {
               reportStart = dateTime {
                 year = 2024
                 month = 1
@@ -2553,23 +2448,164 @@ class ReportsServiceTest {
               }
             }
         }
+      cmmsMeasurementConsumerId = MEASUREMENT_CONSUMER_KEYS.first().measurementConsumerId
+      reportingMetricEntries.putAll(
+        buildInternalReportingMetricEntryWithOneMetricCalculationSpec(
+          reportingSetId = PRIMITIVE_REPORTING_SETS.first().resourceId,
+          reportingMetrics = reportingMetrics,
+          metricCalculationSpecId = internalMetricCalculationSpec.externalMetricCalculationSpecId,
+        )
+      )
+    }
+
+    val internalInitialReport =
+      internalRequestingReport.copy {
+        externalReportId = "report-id"
+        createTime = Instant.now().toProtoTime()
+
+        val updatedReportingMetrics =
+          reportingMetrics.mapIndexed { requestId, request ->
+            request.copy { this.createMetricRequestId = requestId.toString() }
+          }
+
+        reportingMetricEntries.putAll(
+          buildInternalReportingMetricEntryWithOneMetricCalculationSpec(
+            reportingSetId = PRIMITIVE_REPORTING_SETS.first().resourceId,
+            reportingMetrics = updatedReportingMetrics,
+            metricCalculationSpecId = internalMetricCalculationSpec.externalMetricCalculationSpecId,
+          )
+        )
       }
 
-      withPrincipalAndScopes(PRINCIPAL, SCOPES) { runBlocking { service.createReport(request) } }
-
-      verifyProtoArgument(internalReportsMock, ReportsCoroutineImplBase::createReport)
-        .isEqualTo(
-          internalCreateReportRequest {
-            report = internalRequestingReport
-            externalReportId = internalInitialReport.externalReportId
+    val internalPendingReport =
+      internalInitialReport.copy {
+        val updatedReportingMetrics =
+          reportingMetrics.mapIndexed { requestId, request ->
+            request.copy {
+              this.createMetricRequestId = requestId.toString()
+              externalMetricId = ExternalId(REACH_METRIC_ID_BASE_LONG + requestId).apiId.value
+            }
           }
-        )
 
-      val batchCreateMetricsCaptor: KArgumentCaptor<BatchCreateMetricsRequest> = argumentCaptor()
-      verifyBlocking(metricsMock, times(2)) {
-        batchCreateMetrics(batchCreateMetricsCaptor.capture())
+        reportingMetricEntries.putAll(
+          buildInternalReportingMetricEntryWithOneMetricCalculationSpec(
+            reportingSetId = PRIMITIVE_REPORTING_SETS.first().resourceId,
+            reportingMetrics = updatedReportingMetrics,
+            metricCalculationSpecId = internalMetricCalculationSpec.externalMetricCalculationSpecId,
+          )
+        )
+      }
+
+    whenever(internalReportsMock.createReport(any())).thenReturn(internalInitialReport)
+
+    whenever(
+        internalReportsMock.getReport(
+          eq(
+            internalGetReportRequest {
+              cmmsMeasurementConsumerId = internalInitialReport.cmmsMeasurementConsumerId
+              externalReportId = internalInitialReport.externalReportId
+            }
+          )
+        )
+      )
+      .thenReturn(internalPendingReport)
+
+    val availableMetrics =
+      batchCreateMetricsResponse {
+          metrics +=
+            intervals.mapIndexed { index, interval ->
+              metric {
+                name =
+                  MetricKey(
+                      MEASUREMENT_CONSUMER_KEYS.first().measurementConsumerId,
+                      ExternalId(REACH_METRIC_ID_BASE_LONG + index).apiId.value,
+                    )
+                    .toName()
+                reportingSet = PRIMITIVE_REPORTING_SETS.first().name
+                timeInterval = interval
+                metricSpec = REACH_METRIC_SPEC
+                state = Metric.State.RUNNING
+                createTime = Instant.now().toProtoTime()
+              }
+            }
+        }
+        .metricsList
+    val arrivals = AtomicInteger()
+    val firstThree = CompletableDeferred<Unit>()
+    metricsMock.stub {
+      onBlocking { batchCreateMetrics(any()) } doSuspendableAnswer
+        { invocation ->
+          val batch = invocation.getArgument<BatchCreateMetricsRequest>(0)
+          if (batchSize == 100 && arrivals.incrementAndGet() <= 3) {
+            if (arrivals.get() == 3) firstThree.complete(Unit)
+            withTimeout(10_000) { firstThree.await() }
+          }
+          batchCreateMetricsResponse {
+            metrics +=
+              availableMetrics.filter { metric ->
+                batch.requestsList.any { it.metric.timeInterval == metric.timeInterval }
+              }
+          }
+        }
+    }
+
+    val request = createReportRequest {
+      parent = MEASUREMENT_CONSUMER_KEYS.first().toName()
+      reportId = "report-id"
+      report = report {
+        tags.putAll(REPORT_TAGS)
+        reportingMetricEntries +=
+          ReportKt.reportingMetricEntry {
+            key = PRIMITIVE_REPORTING_SETS.first().name
+            value =
+              ReportKt.reportingMetricCalculationSpec {
+                metricCalculationSpecs +=
+                  MetricCalculationSpecKey(
+                      MEASUREMENT_CONSUMER_KEYS.first().measurementConsumerId,
+                      internalMetricCalculationSpec.externalMetricCalculationSpecId,
+                    )
+                    .toName()
+              }
+          }
+        reportingInterval =
+          ReportKt.reportingInterval {
+            reportStart = dateTime {
+              year = 2024
+              month = 1
+              day = 1
+              utcOffset = duration { seconds = 60 * 60 * -8 }
+            }
+            reportEnd = date {
+              year = 2026
+              month = 9
+              day = 28
+            }
+          }
       }
     }
+
+    withPrincipalAndScopes(PRINCIPAL, SCOPES) { runBlocking { service.createReport(request) } }
+
+    verifyProtoArgument(internalReportsMock, ReportsCoroutineImplBase::createReport)
+      .isEqualTo(
+        internalCreateReportRequest {
+          report = internalRequestingReport
+          externalReportId = internalInitialReport.externalReportId
+        }
+      )
+
+    val batchCreateMetricsCaptor: KArgumentCaptor<BatchCreateMetricsRequest> = argumentCaptor()
+    verifyBlocking(metricsMock, times((intervalCount + batchSize - 1) / batchSize)) {
+      batchCreateMetrics(batchCreateMetricsCaptor.capture())
+    }
+    val batches = batchCreateMetricsCaptor.allValues
+    assertThat(batches.map { it.requestsCount })
+      .containsExactlyElementsIn(
+        List(intervalCount / batchSize) { batchSize } + listOf(intervalCount % batchSize)
+      )
+    assertThat(batches.flatMap { it.requestsList }.map { it.requestId })
+      .containsExactlyElementsIn(reportingMetrics.indices.map { it.toString() })
+  }
 
   @Test
   fun `createReport throws UNAUTHENTICATED when no principal is found`() {
@@ -3712,8 +3748,15 @@ class ReportsServiceTest {
   }
 
   @Test
-  fun `getReport returns the report with RUNNING when there are more than max batch size metrics`():
-    Unit = runBlocking {
+  fun `getReport returns the report with RUNNING when there are more than max batch size metrics`() =
+    assertGetReportMetricBatching(1000)
+
+  @Test
+  fun `getReport uses configured metric batch size and parallel requests`() =
+    assertGetReportMetricBatching(25)
+
+  private fun assertGetReportMetricBatching(batchSize: Int): Unit = runBlocking {
+    service = newReportsService(batchSize)
     val startSec = 1704096000L
     val incrementSec = 60 * 60 * 24
     val intervalCount = BATCH_GET_METRICS_LIMIT + 1
@@ -3804,9 +3847,8 @@ class ReportsServiceTest {
       )
       .thenReturn(internalPendingReport)
 
-    whenever(metricsMock.batchGetMetrics(any()))
-      .thenReturn(
-        batchGetMetricsResponse {
+    val availableMetrics =
+      batchGetMetricsResponse {
           metrics +=
             intervals.mapIndexed { index, interval ->
               metric {
@@ -3824,14 +3866,38 @@ class ReportsServiceTest {
               }
             }
         }
-      )
+        .metricsList
+    val arrivals = AtomicInteger()
+    val firstThree = CompletableDeferred<Unit>()
+    metricsMock.stub {
+      onBlocking { batchGetMetrics(any()) } doSuspendableAnswer
+        { invocation ->
+          val batch = invocation.getArgument<BatchGetMetricsRequest>(0)
+          if (batchSize == 100 && arrivals.incrementAndGet() <= 3) {
+            if (arrivals.get() == 3) firstThree.complete(Unit)
+            withTimeout(10_000) { firstThree.await() }
+          }
+          batchGetMetricsResponse {
+            metrics += availableMetrics.filter { it.name in batch.namesList }
+          }
+        }
+    }
 
     val request = getReportRequest { name = internalPendingReport.resourceName }
 
     withPrincipalAndScopes(PRINCIPAL, SCOPES) { runBlocking { service.getReport(request) } }
 
     val batchGetMetricsCaptor: KArgumentCaptor<BatchGetMetricsRequest> = argumentCaptor()
-    verifyBlocking(metricsMock, times(2)) { batchGetMetrics(batchGetMetricsCaptor.capture()) }
+    verifyBlocking(metricsMock, times((intervalCount + batchSize - 1) / batchSize)) {
+      batchGetMetrics(batchGetMetricsCaptor.capture())
+    }
+    val batches = batchGetMetricsCaptor.allValues
+    assertThat(batches.map { it.namesCount })
+      .containsExactlyElementsIn(
+        List(intervalCount / batchSize) { batchSize } + listOf(intervalCount % batchSize)
+      )
+    assertThat(batches.flatMap { it.namesList })
+      .containsExactlyElementsIn(availableMetrics.map { it.name })
   }
 
   @Test

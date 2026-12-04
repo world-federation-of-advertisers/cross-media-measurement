@@ -135,6 +135,11 @@ message GetBasicReportRequest {
   // `MeasurementConsumer` ID is "abc" and the `BasicReport` ID is "abcd".
   string cmms_measurement_consumer_id = 1;
   string external_basic_report_id = 2;
+
+  // Omission of the deprecated EventGroup summaries in result metadata.
+  // The component ReportingSet references and all metric values are retained.
+  // If false or unspecified, the summaries are included.
+  optional bool exclude_deprecated_event_group_summaries = 3;
 }
 
 // Page token for ListBasicReports method.
@@ -169,6 +174,11 @@ message ListBasicReportsRequest {
   // The maximum value is 25; values above 25 will be coerced to 25.
   int32 page_size = 2;
   ListBasicReportsPageToken page_token = 3;
+
+  // Omission of the deprecated EventGroup summaries in result metadata.
+  // The component ReportingSet references and all metric values are retained.
+  // If false or unspecified, the summaries are included.
+  optional bool exclude_deprecated_event_group_summaries = 4;
 }
 
 message ListBasicReportsResponse {

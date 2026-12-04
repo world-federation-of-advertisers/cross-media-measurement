@@ -209,6 +209,8 @@ class ReportingUserSimulator(
    *
    * @param eventGroupReferenceIds EventGroups to report on
    * @param qualificationFilters the filters results are broken down by
+   * @param excludeDeprecatedEventGroupSummaries omit repeated legacy membership summaries when
+   *   polling; callers can retrieve component membership using ReportingSets.Get
    * @param buildResultGroupSpecs builds the result group specs from the resolved EventGroups, each
    *   of which carries the DataProvider it belongs to
    */
@@ -221,6 +223,7 @@ class ReportingUserSimulator(
     reportStart: LocalDate,
     reportEnd: LocalDate,
     qualificationFilters: Iterable<ReportingImpressionQualificationFilter>,
+    excludeDeprecatedEventGroupSummaries: Boolean = false,
     buildResultGroupSpecs: (eventGroups: List<EventGroup>) -> List<ResultGroupSpec>,
   ): BasicReport {
     val measurementConsumerKey =
@@ -261,7 +264,9 @@ class ReportingUserSimulator(
     createBasicReport(basicReportKey, basicReport)
     logger.info { "Created BasicReport ${basicReportKey.toName()}. Polling for completion." }
 
-    return pollForCompletedBasicReport(buildGetBasicReportRequest(basicReportKey))
+    return pollForCompletedBasicReport(
+      buildGetBasicReportRequest(basicReportKey, excludeDeprecatedEventGroupSummaries)
+    )
   }
 
   /** Creates a [BasicReport] resource via the HTTP gateway. */
@@ -298,7 +303,10 @@ class ReportingUserSimulator(
   }
 
   /** Builds a request reading the [BasicReport] named by [basicReportKey]. */
-  private fun buildGetBasicReportRequest(basicReportKey: BasicReportKey): Request =
+  private fun buildGetBasicReportRequest(
+    basicReportKey: BasicReportKey,
+    excludeDeprecatedEventGroupSummaries: Boolean = false,
+  ): Request =
     Request.Builder()
       .url(
         HttpUrl.Builder()
@@ -306,6 +314,11 @@ class ReportingUserSimulator(
           .host(reportingGatewayHost)
           .port(reportingGatewayPort)
           .addPathSegments("v2alpha/${basicReportKey.toName()}")
+          .apply {
+            if (excludeDeprecatedEventGroupSummaries) {
+              addQueryParameter("exclude_deprecated_event_group_summaries", "true")
+            }
+          }
           .build()
       )
       .get()
