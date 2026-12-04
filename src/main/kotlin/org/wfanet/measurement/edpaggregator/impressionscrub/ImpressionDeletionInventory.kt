@@ -94,22 +94,25 @@ class ImpressionDeletionInventory(
       registrations.list(families.keys.toList()).collect { entry ->
         val family = checkNotNull(families[entry.uri]) { "Unexpected impression registration" }
         val live = family.actualLive
-        if (live == null && newer(entry.sourceCreatedAt)) return@collect
-        if (live != null && live.generation == entry.generation) {
-          if (!newer(live.createdAt)) {
-            val previous = dates.putIfAbsent(entry.uri, entry.eventDate)
-            check(previous == null || previous == entry.eventDate) {
-              "Registrations for the same generation disagree on the event date"
+        val archived = family.archivedInScope.firstOrNull { it.number == entry.generation }
+        when {
+          live != null && live.generation == entry.generation -> {
+            if (!newer(live.createdAt)) {
+              val previous = dates.putIfAbsent(entry.uri, entry.eventDate)
+              check(previous == null || previous == entry.eventDate) {
+                "Registrations for the same generation disagree on the event date"
+              }
             }
           }
-        } else if (
-          family.archivedInScope.any { it.number == entry.generation && !it.isSoftDeleted }
-        ) {
-          pins.getOrPut(entry.uri) { mutableSetOf() }.add(entry.generation)
-        } else if (entry.generation !in family.newerReadableArchives) {
+          archived != null -> {
+            check(!archived.isSoftDeleted) { "A registered impression generation is soft-deleted" }
+            pins.getOrPut(entry.uri) { mutableSetOf() }.add(entry.generation)
+          }
+          entry.generation in family.newerReadableArchives -> Unit
           // A clean upload can register or change while the lists are being read.
-          if (newer(entry.sourceCreatedAt)) return@collect
-          error("A registered impression generation is missing")
+          // Only use its registration timestamp when GCS did not list the exact generation.
+          newer(entry.sourceCreatedAt) -> return@collect
+          else -> error("A registered impression generation is missing")
         }
         if (!newer(entry.registeredAt)) matched++
       }
