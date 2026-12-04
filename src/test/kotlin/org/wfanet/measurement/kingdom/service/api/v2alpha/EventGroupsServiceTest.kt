@@ -558,6 +558,28 @@ class EventGroupsServiceTest {
   }
 
   @Test
+  fun `createEventGroup preserves backend UNAVAILABLE`() {
+    runBlocking {
+      whenever(internalEventGroupsMock.createEventGroup(any()))
+        .thenThrow(Status.UNAVAILABLE.asRuntimeException())
+    }
+    val request = createEventGroupRequest {
+      parent = DATA_PROVIDER_NAME
+      eventGroup = EVENT_GROUP
+      requestId = "foo"
+    }
+
+    val exception =
+      assertFailsWith<StatusRuntimeException> {
+        withDataProviderPrincipal(DATA_PROVIDER_NAME) {
+          runBlocking { service.createEventGroup(request) }
+        }
+      }
+
+    assertThat(exception.status.code).isEqualTo(Status.Code.UNAVAILABLE)
+  }
+
+  @Test
   fun `createEventGroup with legacy message returns created event group`() {
     val request = createEventGroupRequest {
       parent = DATA_PROVIDER_NAME
@@ -871,6 +893,30 @@ class EventGroupsServiceTest {
             }
         }
       )
+  }
+
+  @Test
+  fun `batchCreateEventGroups preserves backend UNAVAILABLE`() {
+    runBlocking {
+      whenever(internalEventGroupsMock.batchCreateEventGroups(any()))
+        .thenThrow(Status.UNAVAILABLE.asRuntimeException())
+    }
+    val request = batchCreateEventGroupsRequest {
+      parent = DATA_PROVIDER_NAME
+      requests += createEventGroupRequest {
+        eventGroup = EVENT_GROUP
+        requestId = "foo"
+      }
+    }
+
+    val exception =
+      assertFailsWith<StatusRuntimeException> {
+        withDataProviderPrincipal(DATA_PROVIDER_NAME) {
+          runBlocking { service.batchCreateEventGroups(request) }
+        }
+      }
+
+    assertThat(exception.status.code).isEqualTo(Status.Code.UNAVAILABLE)
   }
 
   @Test

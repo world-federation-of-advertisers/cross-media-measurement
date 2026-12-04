@@ -223,6 +223,7 @@ class EventGroupsService(
     } catch (e: StatusException) {
       throw when (e.status.code) {
         Status.Code.DEADLINE_EXCEEDED -> Status.DEADLINE_EXCEEDED
+        Status.Code.UNAVAILABLE -> Status.UNAVAILABLE
         Status.Code.FAILED_PRECONDITION -> Status.FAILED_PRECONDITION
         Status.Code.NOT_FOUND -> Status.NOT_FOUND
         else -> Status.UNKNOWN
@@ -290,6 +291,7 @@ class EventGroupsService(
     } catch (e: StatusException) {
       throw when (e.status.code) {
         Status.Code.DEADLINE_EXCEEDED -> Status.DEADLINE_EXCEEDED
+        Status.Code.UNAVAILABLE -> Status.UNAVAILABLE
         Status.Code.FAILED_PRECONDITION -> Status.FAILED_PRECONDITION
         Status.Code.NOT_FOUND -> Status.NOT_FOUND
         else -> Status.UNKNOWN
