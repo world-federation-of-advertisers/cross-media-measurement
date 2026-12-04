@@ -128,7 +128,7 @@ reporting: #Reporting & {
 	// Only the GCloud server accepts this flag. Local Reporting keeps its existing arguments.
 	_postgresConnectionPoolSize: int & >=0 | *32
 	_postgresPoolMaxAcquireTime: string | *"30s"
-	_postgresPoolMaxIdleTime: string | *"5m"
+	_postgresPoolMaxIdleTime:    string | *"5m"
 	_internalServerExtraArgs: [
 		"--postgres-connection-pool-size=\(_postgresConnectionPoolSize)",
 		"--postgres-connection-pool-max-acquire-time=\(_postgresPoolMaxAcquireTime)",
