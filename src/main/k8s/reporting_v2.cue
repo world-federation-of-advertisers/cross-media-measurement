@@ -38,6 +38,9 @@ package k8s
 
 	_maxCreatedBasicReportAge:           string | *"15m"
 	_kingdomMeasurementBatchConcurrency: string | *"8"
+	_reportingMetricBatchSize:           string | *"25"
+	_kingdomMeasurementCreateBatchSize:  string | *"1"
+	_kingdomMeasurementGetBatchSize:     string | *"50"
 
 	_postgresConfig:         #PostgresConfig
 	_reportingSpannerConfig: #SpannerConfig & {
@@ -230,6 +233,9 @@ package k8s
 						"--default-report-start-hour=6",
 						"--enable-reporting-set-reporting-unit-components=\(_reportingSetReportingUnitComponentsEnabled)",
 						"--kingdom-measurement-batch-concurrency=\(Reporting._kingdomMeasurementBatchConcurrency)",
+						"--reporting-metric-batch-size=\(Reporting._reportingMetricBatchSize)",
+						"--kingdom-measurement-create-batch-size=\(Reporting._kingdomMeasurementCreateBatchSize)",
+						"--kingdom-measurement-get-batch-size=\(Reporting._kingdomMeasurementGetBatchSize)",
 			] + _tlsArgs + _internalApiTarget.args + _kingdomApiTarget.args + _accessApiTarget.args + _eventDescriptorArgs
 
 			spec: template: spec: {
@@ -377,6 +383,9 @@ package k8s
 						"--health-port=8080",
 						"--pdp-name=\(_populationDataProviderName)",
 						"--kingdom-measurement-batch-concurrency=\(Reporting._kingdomMeasurementBatchConcurrency)",
+						"--reporting-metric-batch-size=\(Reporting._reportingMetricBatchSize)",
+						"--kingdom-measurement-create-batch-size=\(Reporting._kingdomMeasurementCreateBatchSize)",
+						"--kingdom-measurement-get-batch-size=\(Reporting._kingdomMeasurementGetBatchSize)",
 			] + _tlsArgs + _internalApiTarget.args + _kingdomApiTarget.args + _accessApiTarget.args
 			spec: {
 				jobTemplate: spec: template: spec: _mounts: {
@@ -429,6 +438,9 @@ package k8s
 							"--pdp-name=\(_populationDataProviderName)",
 							"--max-created-basic-report-age=\(Reporting._maxCreatedBasicReportAge)",
 							"--kingdom-measurement-batch-concurrency=\(Reporting._kingdomMeasurementBatchConcurrency)",
+							"--reporting-metric-batch-size=\(Reporting._reportingMetricBatchSize)",
+							"--kingdom-measurement-create-batch-size=\(Reporting._kingdomMeasurementCreateBatchSize)",
+							"--kingdom-measurement-get-batch-size=\(Reporting._kingdomMeasurementGetBatchSize)",
 						] + _tlsArgs + _internalApiTarget.args + _kingdomApiTarget.args + _accessApiTarget.args + _eventDescriptorArgs
 					}
 				}

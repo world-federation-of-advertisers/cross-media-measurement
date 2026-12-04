@@ -291,8 +291,19 @@ class MetricsService(
   cacheLoaderContext: @NonBlockingExecutor CoroutineContext = Dispatchers.Default,
   coroutineContext: CoroutineContext = EmptyCoroutineContext,
   kingdomMeasurementBatchConcurrency: Int,
+  kingdomMeasurementCreateBatchSize: Int,
+  kingdomMeasurementGetBatchSize: Int,
   private val logMeasurementValues: Boolean,
 ) : MetricsCoroutineImplBase(coroutineContext) {
+  init {
+    require(kingdomMeasurementCreateBatchSize in 1..BATCH_KINGDOM_MEASUREMENTS_LIMIT) {
+      "kingdomMeasurementCreateBatchSize must be between 1 and $BATCH_KINGDOM_MEASUREMENTS_LIMIT"
+    }
+    require(kingdomMeasurementGetBatchSize in 1..BATCH_KINGDOM_MEASUREMENTS_LIMIT) {
+      "kingdomMeasurementGetBatchSize must be between 1 and $BATCH_KINGDOM_MEASUREMENTS_LIMIT"
+    }
+  }
+
   private data class DataProviderInfo(
     val dataProviderName: String,
     val publicKey: SignedMessage,
@@ -316,6 +327,8 @@ class MetricsService(
       cacheLoaderContext,
       populationDataProvider,
       kingdomMeasurementBatchConcurrency,
+      kingdomMeasurementCreateBatchSize,
+      kingdomMeasurementGetBatchSize,
     )
 
   private class MeasurementSupplier(
@@ -334,6 +347,8 @@ class MetricsService(
     cacheLoaderContext: @NonBlockingExecutor CoroutineContext = Dispatchers.Default,
     private val populationDataProvider: String,
     private val kingdomMeasurementBatchConcurrency: Int,
+    private val kingdomMeasurementCreateBatchSize: Int,
+    private val kingdomMeasurementGetBatchSize: Int,
   ) {
     data class RunningMetric(
       val internalMetric: InternalMetric,
@@ -502,7 +517,7 @@ class MetricsService(
         }
       }
 
-      val batchSize = AtomicInteger(BATCH_KINGDOM_MEASUREMENTS_LIMIT)
+      val batchSize = AtomicInteger(kingdomMeasurementCreateBatchSize)
       val linkAcknowledgedMeasurements: suspend (List<Measurement>) -> Unit = { measurements ->
         // Save before Flow's emission cancellation check can discard an acknowledged response.
         // Only this bounded linkage is protected; subsequent creates still stop on cancellation.
@@ -569,7 +584,7 @@ class MetricsService(
 
       submitBatchRequests(
           pendingCmmsMeasurements,
-          BATCH_KINGDOM_MEASUREMENTS_LIMIT,
+          kingdomMeasurementCreateBatchSize,
           callBatchCreateMeasurementsRpc,
           concurrency = kingdomMeasurementBatchConcurrency,
         ) { _: Unit ->
@@ -1415,7 +1430,7 @@ class MetricsService(
         }
       }
 
-      val batchSize = AtomicInteger(BATCH_KINGDOM_MEASUREMENTS_LIMIT)
+      val batchSize = AtomicInteger(kingdomMeasurementGetBatchSize)
       val callBatchGetMeasurementsRpc: suspend (List<String>) -> BatchGetMeasurementsResponse =
         { items ->
           traceMeasurementSyncBatch(items, internalMeasurementsByName) {
@@ -1423,13 +1438,10 @@ class MetricsService(
           }
         }
 
-      // This reads from the same Kingdom endpoint, at the same BATCH_KINGDOM_MEASUREMENTS_LIMIT
-      // chunk size, as the Measurement-creation dispatch in createCmmsMeasurements, so it can
-      // need just as many concurrent batches for a large report's Measurements and there is no
-      // reason Kingdom's tolerance would differ between a create and a get.
+      // Keep reads parallel as well as creates: smaller batches must not serialize report polling.
       return submitBatchRequests(
         measurementNames,
-        BATCH_KINGDOM_MEASUREMENTS_LIMIT,
+        kingdomMeasurementGetBatchSize,
         callBatchGetMeasurementsRpc,
         concurrency = kingdomMeasurementBatchConcurrency,
       ) { response: BatchGetMeasurementsResponse ->
