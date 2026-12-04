@@ -73,7 +73,7 @@ class ReportingUserSimulatorTest {
     test: suspend (ReportingUserSimulator) -> Unit,
   ) {
     val eventGroupsClient = mock<EventGroupsGrpcKt.EventGroupsCoroutineStub>()
-    whenever(eventGroupsClient.listEventGroups(any()))
+    whenever(eventGroupsClient.listEventGroups(any(), any()))
       .thenReturn(
         listEventGroupsResponse {
           eventGroups += eventGroup {
@@ -84,7 +84,7 @@ class ReportingUserSimulatorTest {
         }
       )
     val reportingSetsClient = mock<ReportingSetsGrpcKt.ReportingSetsCoroutineStub>()
-    whenever(reportingSetsClient.createReportingSet(any()))
+    whenever(reportingSetsClient.createReportingSet(any(), any()))
       .thenReturn(reportingSet { name = "measurementConsumers/mc/reportingSets/campaign" })
     val executor = Executors.newCachedThreadPool()
     val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
@@ -93,9 +93,9 @@ class ReportingUserSimulatorTest {
       try {
         exchange.requestBody.use { it.readBytes() }
         val create = exchange.requestMethod == "POST"
-        val body = if (create) "{\"title\":\"${"x".repeat(200)}\"}" else "{\"state\":\"SUCCEEDED\"}"
+        val body = if (create) "{\"title\":\"${"x".repeat(600)}\"}" else "{\"state\":\"SUCCEEDED\"}"
         val bytes = body.toByteArray()
-        if (!create && slowPoll) Thread.sleep(600)
+        if (!create && slowPoll) Thread.sleep(1500)
         exchange.responseHeaders.set("Content-Type", "application/json")
         exchange.sendResponseHeaders(200, bytes.size.toLong())
         exchange.responseBody.use { response ->
@@ -132,7 +132,7 @@ class ReportingUserSimulatorTest {
           modelLineName = "modelProviders/mp/modelSuites/ms/modelLines/ml",
           initialResultPollingDelay = Duration.ofMillis(1),
           maximumResultPollingDelay = Duration.ofMillis(1),
-          basicReportCreateTimeout = Duration.ofMillis(300),
+          basicReportCreateTimeout = Duration.ofSeconds(1),
         )
       test(simulator)
     } finally {
