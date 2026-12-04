@@ -257,8 +257,11 @@ internal class MultiEdpEntityKeyReportChecks(
       }
     }
     verifyTotals(metrics, expected, frequency, weekly, demographics)
-    if (frequency && !weekly && !demographics)
-      assertThat(metrics.single().averageFrequency).isWithin(0.5f).of(expected.averageFrequency)
+    if (frequency && !weekly) {
+      for (metric in metrics) assertThat(metric.averageFrequency)
+        .isWithin(0.5f)
+        .of(expected.averageFrequency)
+    }
   }
 
   private fun verifyTotals(
