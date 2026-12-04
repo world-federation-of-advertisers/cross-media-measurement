@@ -164,6 +164,7 @@ class ImpressionScrubAppRunner : BaseTeeAppRunner() {
         versions,
         stagingPrefixFor = { name -> byProvider.getValue(name).privateStagingPrefix.toUri() },
         archivePrefixFor = { name -> byProvider[name]?.archives?.toUri() },
+        maxFilesInParallel = config.maxFilesInParallel,
       )
     val impressionFiles = GcsImpressionScrubFiles(storage, byProvider)
     val batchConfig = ImpressionDeletionBatchConfiguration.fromProperties(properties)
