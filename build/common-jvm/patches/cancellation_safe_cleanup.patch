@@ -1,5 +1,5 @@
 diff --git a/src/main/kotlin/org/wfanet/measurement/common/db/r2dbc/ReadContext.kt b/src/main/kotlin/org/wfanet/measurement/common/db/r2dbc/ReadContext.kt
-index 1c275b2..2493c17 100644
+index 0d0fae2..4692c20 100644
 --- a/src/main/kotlin/org/wfanet/measurement/common/db/r2dbc/ReadContext.kt
 +++ b/src/main/kotlin/org/wfanet/measurement/common/db/r2dbc/ReadContext.kt
 @@ -20,8 +20,10 @@ import io.r2dbc.spi.Connection
@@ -11,9 +11,9 @@ index 1c275b2..2493c17 100644
  import kotlinx.coroutines.reactive.awaitSingle
 +import kotlinx.coroutines.withContext
  
- /** A transaction context for reading. */
- interface ReadContext {
-@@ -33,7 +35,7 @@ interface ReadContext {
+ /**
+  * A transaction context for reading.
+@@ -37,7 +39,7 @@ interface ReadContext {
     */
    suspend fun executeQuery(query: BoundStatement): QueryResult
  
@@ -22,7 +22,7 @@ index 1c275b2..2493c17 100644
    suspend fun close()
  
    /**
-@@ -53,7 +55,9 @@ internal open class ReadContextImpl protected constructor(protected val connecti
+@@ -62,7 +64,9 @@ protected constructor(
    }
  
    override suspend fun close() {
@@ -33,7 +33,7 @@ index 1c275b2..2493c17 100644
    }
  
    override suspend fun rollback() {
-@@ -73,7 +77,8 @@ internal open class ReadContextImpl protected constructor(protected val connecti
+@@ -89,7 +93,8 @@ protected constructor(
        try {
          connection.beginTransaction(definition).awaitFirstOrNull()
        } catch (e: Exception) {
@@ -44,11 +44,11 @@ index 1c275b2..2493c17 100644
        }
      }
 diff --git a/src/test/kotlin/org/wfanet/measurement/common/db/r2dbc/postgres/BUILD.bazel b/src/test/kotlin/org/wfanet/measurement/common/db/r2dbc/postgres/BUILD.bazel
-index e4a81f4..ae94e41 100644
+index ddea348..1b46947 100644
 --- a/src/test/kotlin/org/wfanet/measurement/common/db/r2dbc/postgres/BUILD.bazel
 +++ b/src/test/kotlin/org/wfanet/measurement/common/db/r2dbc/postgres/BUILD.bazel
-@@ -20,3 +20,19 @@ kt_jvm_test(
-         "//src/main/kotlin/org/wfanet/measurement/common/db/r2dbc/postgres/testing:database_provider",
+@@ -44,3 +44,19 @@ kt_jvm_test(
+         "//src/main/kotlin/org/wfanet/measurement/common/identity",
      ],
  )
 +
