@@ -53,6 +53,7 @@ import org.wfanet.measurement.internal.reporting.v2.ListReportComputationsRespon
 import org.wfanet.measurement.internal.reporting.v2.ReportComputation
 import org.wfanet.measurement.internal.reporting.v2.ReportingSet
 import org.wfanet.measurement.internal.reporting.v2.ReportingSetResult
+import org.wfanet.measurement.internal.reporting.v2.ReportingUnit
 import org.wfanet.measurement.internal.reporting.v2.ResultGroup
 import org.wfanet.measurement.internal.reporting.v2.ResultGroupQueryMapping
 import org.wfanet.measurement.internal.reporting.v2.SetExternalReportIdRequest
@@ -318,8 +319,15 @@ class SpannerBasicReportsService(
   override suspend fun createBasicReport(request: CreateBasicReportRequest): BasicReport {
     try {
       validateReportComputations(request.basicReport, request.reportComputationsList)
+      if (request.reportComputationsList.isNotEmpty()) {
+        validateMappedReportingSets(request.basicReport, request.reportComputationsList)
+      }
     } catch (e: InvalidFieldValueException) {
       throw e.asStatusRuntimeException(Status.Code.INVALID_ARGUMENT)
+    } catch (e: ReportingSetNotFoundException) {
+      throw e.asStatusRuntimeException(Status.Code.FAILED_PRECONDITION)
+    } catch (e: MeasurementConsumerNotFoundException) {
+      throw e.asStatusRuntimeException(Status.Code.FAILED_PRECONDITION)
     }
     val transactionRunner = spannerClient.readWriteTransaction()
 
@@ -786,6 +794,184 @@ class SpannerBasicReportsService(
     }
   }
 
+  /**
+   * Validates that the `ReportingSet` each mapping of [reportComputations] writes under belongs to
+   * the mapping's `ResultGroupSpec` of [basicReport]: for a component, the primitive `ReportingSet`
+   * of one of its `ReportingUnit` components; for the reporting unit, the union of all of them; for
+   * a component union, the union of some but not all of them. These are the `ReportingSet`s that
+   * `GetBasicReport` reads the `ResultGroupSpec`'s results from.
+   *
+   * Assumes [validateReportComputations] has passed.
+   *
+   * @throws InvalidFieldValueException
+   * @throws ReportingSetNotFoundException
+   */
+  private suspend fun validateMappedReportingSets(
+    basicReport: BasicReport,
+    reportComputations: List<ReportComputation>,
+  ) {
+    val campaignGroup: ReportingSet =
+      getCampaignGroup(basicReport.cmmsMeasurementConsumerId, basicReport.externalCampaignGroupId)
+    val primitiveInfoByDataProviderId:
+      Map<String, BasicReportProcessedResultsTransformation.PrimitiveInfo> =
+      primitiveInfoByDataProviderId(
+        campaignGroup,
+        reportingSetIdByKey(
+          listReportingSetsByCampaignGroup(
+            basicReport.cmmsMeasurementConsumerId,
+            basicReport.externalCampaignGroupId,
+          )
+        ),
+      )
+    // The primitive ReportingSet of each ReportingUnit component, by ResultGroupSpec index.
+    val componentReportingSetIds: List<Set<String>> =
+      basicReport.details.resultGroupSpecsList.map { resultGroupSpec ->
+        val reportingUnit = resultGroupSpec.reportingUnit
+        when (reportingUnit.componentsCase) {
+          ReportingUnit.ComponentsCase.DATA_PROVIDER_KEYS ->
+            reportingUnit.dataProviderKeys.dataProviderKeysList
+              .mapNotNull { primitiveInfoByDataProviderId[it.cmmsDataProviderId] }
+              .map { it.externalReportingSetId }
+              .toSet()
+          ReportingUnit.ComponentsCase.REPORTING_SET_KEYS ->
+            reportingUnit.reportingSetKeys.reportingSetKeysList
+              .map { it.externalReportingSetId }
+              .toSet()
+          ReportingUnit.ComponentsCase.COMPONENTS_NOT_SET,
+          null -> emptySet()
+        }
+      }
+
+    val reportingSetById: Map<String, ReportingSet> =
+      getReportingSets(
+          basicReport.cmmsMeasurementConsumerId,
+          reportComputations
+            .flatMap { it.mappingsList }
+            .map { it.slotReportingSet.externalReportingSetId }
+            .distinct(),
+        )
+        .associate { it.reportingSet.externalReportingSetId to it.reportingSet }
+
+    for ((index, reportComputation) in reportComputations.withIndex()) {
+      for ((mappingIndex, mapping) in reportComputation.mappingsList.withIndex()) {
+        val externalReportingSetId: String = mapping.slotReportingSet.externalReportingSetId
+        val components: Set<String> = componentReportingSetIds[mapping.resultGroupSpecIndex]
+        val unionOperandIds: Set<String>? =
+          reportingSetById.getValue(externalReportingSetId).unionOperandIds()
+        val belongs: Boolean =
+          when (mapping.slotCase) {
+            ResultGroupQueryMapping.SlotCase.COMPONENT -> externalReportingSetId in components
+            ResultGroupQueryMapping.SlotCase.REPORTING_UNIT ->
+              components.isNotEmpty() && unionOperandIds == components
+            ResultGroupQueryMapping.SlotCase.COMPONENT_UNION ->
+              unionOperandIds != null &&
+                unionOperandIds.size in 2 until components.size &&
+                components.containsAll(unionOperandIds)
+            ResultGroupQueryMapping.SlotCase.SLOT_NOT_SET,
+            null -> error("Slot is not set")
+          }
+        if (!belongs) {
+          val slotField: String =
+            when (mapping.slotCase) {
+              ResultGroupQueryMapping.SlotCase.COMPONENT -> "component"
+              ResultGroupQueryMapping.SlotCase.REPORTING_UNIT -> "reporting_unit"
+              else -> "component_union"
+            }
+          throw InvalidFieldValueException(
+            "report_computations[$index].mappings[$mappingIndex].$slotField"
+          ) {
+            "$it is not a ReportingSet of ResultGroupSpec ${mapping.resultGroupSpecIndex}"
+          }
+        }
+      }
+    }
+  }
+
+  /** The `ReportingSet` of the slot of [this]. */
+  private val ResultGroupQueryMapping.slotReportingSet: ResultGroupQueryMapping.ReportingSet
+    get() =
+      when (slotCase) {
+        ResultGroupQueryMapping.SlotCase.REPORTING_UNIT -> reportingUnit
+        ResultGroupQueryMapping.SlotCase.COMPONENT -> component
+        ResultGroupQueryMapping.SlotCase.COMPONENT_UNION -> componentUnion
+        ResultGroupQueryMapping.SlotCase.SLOT_NOT_SET,
+        null -> error("Slot is not set")
+      }
+
+  /**
+   * Returns the IDs of the `ReportingSet`s [this] is a union of: itself if it is primitive, or the
+   * operands of its composite if that uses only [ReportingSet.SetExpression.Operation.UNION].
+   * Returns `null` for any other composite.
+   */
+  private fun ReportingSet.unionOperandIds(): Set<String>? {
+    if (!hasComposite()) {
+      return setOf(externalReportingSetId)
+    }
+    val operandIds = mutableSetOf<String>()
+    fun addOperands(expression: ReportingSet.SetExpression): Boolean {
+      if (expression.operation != ReportingSet.SetExpression.Operation.UNION) {
+        return false
+      }
+      for (operand in listOf(expression.lhs, expression.rhs)) {
+        when (operand.operandCase) {
+          ReportingSet.SetExpression.Operand.OperandCase.EXTERNAL_REPORTING_SET_ID ->
+            operandIds += operand.externalReportingSetId
+          ReportingSet.SetExpression.Operand.OperandCase.EXPRESSION ->
+            if (!addOperands(operand.expression)) {
+              return false
+            }
+          ReportingSet.SetExpression.Operand.OperandCase.OPERAND_NOT_SET,
+          null -> {}
+        }
+      }
+      return true
+    }
+    return if (addOperands(composite)) operandIds else null
+  }
+
+  /** Returns the external ID of each of [reportingSets] by its [ReportingSetKey]. */
+  private fun reportingSetIdByKey(reportingSets: List<ReportingSet>): Map<ReportingSetKey, String> =
+    reportingSets.associate {
+      if (it.hasComposite()) {
+        ReportingSetKey.Composite(setExpression = it.composite) to it.externalReportingSetId
+      } else {
+        ReportingSetKey.Primitive(eventGroupKeys = it.primitive.eventGroupKeysList.toSet()) to
+          it.externalReportingSetId
+      }
+    }
+
+  /**
+   * Returns the primitive `ReportingSet` of each `DataProvider` of [campaignGroup]: the one, among
+   * those in [campaignGroupReportingSetIdByReportingSetKey], whose `EventGroup`s are exactly that
+   * `DataProvider`'s `EventGroup`s in [campaignGroup].
+   */
+  private fun primitiveInfoByDataProviderId(
+    campaignGroup: ReportingSet,
+    campaignGroupReportingSetIdByReportingSetKey: Map<ReportingSetKey, String>,
+  ): Map<String, BasicReportProcessedResultsTransformation.PrimitiveInfo> {
+    val eventGroupKeysByDataProviderId: Map<String, List<ReportingSet.Primitive.EventGroupKey>> =
+      campaignGroup.primitive.eventGroupKeysList.groupBy { it.cmmsDataProviderId }
+
+    return buildMap {
+      for (dataProviderId in eventGroupKeysByDataProviderId.keys) {
+        val primitiveEventGroupKeys =
+          eventGroupKeysByDataProviderId.getValue(dataProviderId).toSet()
+        val reportingSetKey = ReportingSetKey.Primitive(eventGroupKeys = primitiveEventGroupKeys)
+
+        if (campaignGroupReportingSetIdByReportingSetKey.containsKey(reportingSetKey)) {
+          put(
+            dataProviderId,
+            BasicReportProcessedResultsTransformation.PrimitiveInfo(
+              eventGroupKeys = primitiveEventGroupKeys,
+              externalReportingSetId =
+                campaignGroupReportingSetIdByReportingSetKey.getValue(reportingSetKey),
+            ),
+          )
+        }
+      }
+    }
+  }
+
   /** Returns [this] without the fields storage sets, as a `CreateBasicReportRequest` carries it. */
   private fun ReportComputation.withoutStoredFields(): ReportComputation = copy {
     clearCmmsMeasurementConsumerId()
@@ -1112,38 +1298,11 @@ class SpannerBasicReportsService(
     campaignGroupReportingSets: List<ReportingSet>,
   ): List<ResultGroup> {
     val campaignGroupReportingSetIdByReportingSetKey: Map<ReportingSetKey, String> =
-      campaignGroupReportingSets.associate {
-        if (it.hasComposite()) {
-          ReportingSetKey.Composite(setExpression = it.composite) to it.externalReportingSetId
-        } else {
-          ReportingSetKey.Primitive(eventGroupKeys = it.primitive.eventGroupKeysList.toSet()) to
-            it.externalReportingSetId
-        }
-      }
-
-    val eventGroupKeysByDataProviderId: Map<String, List<ReportingSet.Primitive.EventGroupKey>> =
-      campaignGroup.primitive.eventGroupKeysList.groupBy { it.cmmsDataProviderId }
+      reportingSetIdByKey(campaignGroupReportingSets)
 
     val primitiveInfoByDataProviderId:
       Map<String, BasicReportProcessedResultsTransformation.PrimitiveInfo> =
-      buildMap {
-        for (dataProviderId in eventGroupKeysByDataProviderId.keys) {
-          val primitiveEventGroupKeys =
-            eventGroupKeysByDataProviderId.getValue(dataProviderId).toSet()
-          val reportingSetKey = ReportingSetKey.Primitive(eventGroupKeys = primitiveEventGroupKeys)
-
-          if (campaignGroupReportingSetIdByReportingSetKey.containsKey(reportingSetKey)) {
-            put(
-              dataProviderId,
-              BasicReportProcessedResultsTransformation.PrimitiveInfo(
-                eventGroupKeys = primitiveEventGroupKeys,
-                externalReportingSetId =
-                  campaignGroupReportingSetIdByReportingSetKey.getValue(reportingSetKey),
-              ),
-            )
-          }
-        }
-      }
+      primitiveInfoByDataProviderId(campaignGroup, campaignGroupReportingSetIdByReportingSetKey)
 
     val compositeReportingSetIdBySetExpression: Map<ReportingSet.SetExpression, String> = buildMap {
       campaignGroupReportingSetIdByReportingSetKey

@@ -4628,6 +4628,95 @@ abstract class BasicReportsServiceTest<T : BasicReportsCoroutineImplBase> {
     }
 
   @Test
+  fun `createBasicReport throws INVALID_ARGUMENT when a mapping uses another ReportingSet`(): Unit =
+    runBlocking {
+      createCampaignGroup()
+      val otherComponent: ReportingSet =
+        reportingSetsService.createReportingSet(
+          createReportingSetRequest {
+            externalReportingSetId = "other-component"
+            reportingSet = reportingSet {
+              cmmsMeasurementConsumerId = CMMS_MEASUREMENT_CONSUMER_ID
+              primitive =
+                ReportingSetKt.primitive {
+                  eventGroupKeys +=
+                    REPORTING_SET.primitive.eventGroupKeysList.single().copy {
+                      cmmsEventGroupId = "other-event-group"
+                    }
+                }
+            }
+          }
+        )
+      val request: CreateBasicReportRequest =
+        multimeasurementBasicReportRequest(AMI_IQF.externalImpressionQualificationFilterId).copy {
+          // ResultGroupSpec 1 reports on otherComponent instead.
+          basicReport =
+            basicReport.copy {
+              details =
+                details.copy {
+                  resultGroupSpecs[1] =
+                    resultGroupSpecs[1].copy {
+                      reportingUnit = reportingUnit {
+                        reportingSetKeys =
+                          ReportingUnitKt.reportingSetKeys {
+                            reportingSetKeys += reportingSetKey {
+                              cmmsMeasurementConsumerId = CMMS_MEASUREMENT_CONSUMER_ID
+                              externalReportingSetId = otherComponent.externalReportingSetId
+                            }
+                          }
+                      }
+                    }
+                }
+            }
+          reportComputations[0] =
+            reportComputations[0].copy {
+              mappings[1] =
+                mappings[1].copy {
+                  component =
+                    ResultGroupQueryMappingKt.reportingSet {
+                      externalReportingSetId = otherComponent.externalReportingSetId
+                    }
+                }
+            }
+        }
+      // Valid: each mapping uses a ReportingSet of its own ResultGroupSpec.
+      service.createBasicReport(
+        request.copy { basicReport = basicReport.copy { externalBasicReportId = "valid" } }
+      )
+
+      // ResultGroupSpec 0 written under ResultGroupSpec 1's ReportingSet.
+      assertCreateInvalid(
+        request.copy {
+          reportComputations[0] =
+            reportComputations[0].copy {
+              mappings[0] =
+                mappings[0].copy {
+                  reportingUnit =
+                    ResultGroupQueryMappingKt.reportingSet {
+                      externalReportingSetId = otherComponent.externalReportingSetId
+                    }
+                }
+            }
+        }
+      )
+      // A component that is not a component of its ResultGroupSpec.
+      assertCreateInvalid(
+        request.copy {
+          reportComputations[0] =
+            reportComputations[0].copy {
+              mappings[1] =
+                mappings[1].copy {
+                  component =
+                    ResultGroupQueryMappingKt.reportingSet {
+                      externalReportingSetId = REPORTING_SET.externalReportingSetId
+                    }
+                }
+            }
+        }
+      )
+    }
+
+  @Test
   fun `setReportComputationMeasurementId throws FAILED_PRECONDITION when BasicReport is FAILED`():
     Unit = runBlocking {
     val basicReport =
@@ -4730,9 +4819,31 @@ abstract class BasicReportsServiceTest<T : BasicReportsCoroutineImplBase> {
         clearResultDetails()
         details =
           details.copy {
-            // newReportComputation maps queries to ResultGroupSpecs 0 and 1.
-            resultGroupSpecs += resultGroupSpec {}
-            resultGroupSpecs += resultGroupSpec {}
+            // newReportComputation maps queries to ResultGroupSpecs 0 and 1, whose only
+            // component is the campaign group's primitive ReportingSet: by DataProvider in
+            // ResultGroupSpec 0 and by ReportingSet in ResultGroupSpec 1.
+            resultGroupSpecs += resultGroupSpec {
+              reportingUnit = reportingUnit {
+                dataProviderKeys =
+                  ReportingUnitKt.dataProviderKeys {
+                    dataProviderKeys += dataProviderKey {
+                      cmmsDataProviderId =
+                        REPORTING_SET.primitive.eventGroupKeysList.single().cmmsDataProviderId
+                    }
+                  }
+              }
+            }
+            resultGroupSpecs += resultGroupSpec {
+              reportingUnit = reportingUnit {
+                reportingSetKeys =
+                  ReportingUnitKt.reportingSetKeys {
+                    reportingSetKeys += reportingSetKey {
+                      cmmsMeasurementConsumerId = CMMS_MEASUREMENT_CONSUMER_ID
+                      externalReportingSetId = REPORTING_SET.externalReportingSetId
+                    }
+                  }
+              }
+            }
             for (externalId in externalImpressionQualificationFilterIds.toSet()) {
               effectiveImpressionQualificationFilters += reportingImpressionQualificationFilter {
                 externalImpressionQualificationFilterId = externalId
@@ -4899,7 +5010,10 @@ abstract class BasicReportsServiceTest<T : BasicReportsCoroutineImplBase> {
         }
         cumulative = true
         this.externalImpressionQualificationFilterId = externalImpressionQualificationFilterId
-        reportingUnit = ResultGroupQueryMappingKt.reportingSet { externalReportingSetId = "union" }
+        reportingUnit =
+          ResultGroupQueryMappingKt.reportingSet {
+            externalReportingSetId = REPORTING_SET.externalReportingSetId
+          }
       }
       mappings += resultGroupQueryMapping {
         queryId = "component"
@@ -4916,7 +5030,9 @@ abstract class BasicReportsServiceTest<T : BasicReportsCoroutineImplBase> {
         }
         this.externalImpressionQualificationFilterId = externalImpressionQualificationFilterId
         component =
-          ResultGroupQueryMappingKt.reportingSet { externalReportingSetId = "component-1" }
+          ResultGroupQueryMappingKt.reportingSet {
+            externalReportingSetId = REPORTING_SET.externalReportingSetId
+          }
       }
     }
 

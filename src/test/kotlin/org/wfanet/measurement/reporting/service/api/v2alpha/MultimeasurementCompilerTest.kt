@@ -607,6 +607,68 @@ class MultimeasurementCompilerTest {
   }
 
   @Test
+  fun `plan throws when a multimeasurement has too many queries`() {
+    // Weekly cumulative and non-cumulative reach over two weeks is three queries.
+    val spec =
+      buildSpec(
+        listOf(DATA_PROVIDER_ID_1),
+        resultGroupMetricSpec {
+          reportingUnit =
+            ResultGroupMetricSpecKt.reportingUnitMetricSetSpec {
+              nonCumulative = REACH
+              cumulative = REACH
+            }
+        },
+        metricFrequency = metricFrequencySpec { weekly = DayOfWeek.MONDAY },
+      )
+    val basicReport = buildBasicReport(listOf(AMI_IQF), listOf(spec))
+    val limitedCompiler =
+      MultimeasurementCompiler(
+        eventTemplateFieldsByPath = TEST_EVENT_DESCRIPTOR.eventTemplateFieldsByPath,
+        emitCelNullGuardsForNestedMembers = false,
+        maxQueries = 2,
+      )
+
+    val exception =
+      assertFailsWith<IllegalArgumentException> { limitedCompiler.plan(basicReport, COMPONENTS) }
+
+    assertThat(exception).hasMessageThat().contains("3 queries")
+  }
+
+  @Test
+  fun `plan throws when a multimeasurement result may be too large`() {
+    // Grouping by gender and age group is at most 2 * 3 = 6 cells, each of at most
+    // 60 + 18 * 1 bin + 36 * 2 grouping paths = 150 bytes, so 900 bytes.
+    val spec =
+      buildSpec(
+        BOTH_COMPONENTS,
+        cumulativeReportingUnit(),
+        dimensionSpec {
+          grouping =
+            DimensionSpecKt.grouping {
+              eventTemplateFields += "person.gender"
+              eventTemplateFields += "person.age_group"
+            }
+        },
+      )
+    val basicReport = buildBasicReport(listOf(AMI_IQF), listOf(spec))
+    fun compilerWithLimit(maxResultBytes: Long) =
+      MultimeasurementCompiler(
+        eventTemplateFieldsByPath = TEST_EVENT_DESCRIPTOR.eventTemplateFieldsByPath,
+        emitCelNullGuardsForNestedMembers = false,
+        maxResultBytes = maxResultBytes,
+      )
+
+    compilerWithLimit(900).plan(basicReport, COMPONENTS)
+    val exception =
+      assertFailsWith<IllegalArgumentException> {
+        compilerWithLimit(899).plan(basicReport, COMPONENTS)
+      }
+
+    assertThat(exception).hasMessageThat().contains("up to 900 bytes")
+  }
+
+  @Test
   fun `compile throws for an unresolved component`() {
     assertFailsWith<IllegalArgumentException> {
       compileSingle(buildSpec(listOf("unknown"), cumulativeReportingUnit()))

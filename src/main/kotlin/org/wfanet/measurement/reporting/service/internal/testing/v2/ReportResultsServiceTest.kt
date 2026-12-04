@@ -81,6 +81,7 @@ import org.wfanet.measurement.internal.reporting.v2.ReportingSetResultKt.reporti
 import org.wfanet.measurement.internal.reporting.v2.ReportingSetResultKt.reportingWindowResult
 import org.wfanet.measurement.internal.reporting.v2.ReportingSetResultView
 import org.wfanet.measurement.internal.reporting.v2.ReportingSetsGrpc
+import org.wfanet.measurement.internal.reporting.v2.ReportingUnitKt
 import org.wfanet.measurement.internal.reporting.v2.ResultGroupKt.MetricSetKt.basicMetricSet
 import org.wfanet.measurement.internal.reporting.v2.ResultGroupQueryMappingKt
 import org.wfanet.measurement.internal.reporting.v2.addProcessedResultValuesRequest
@@ -96,6 +97,7 @@ import org.wfanet.measurement.internal.reporting.v2.createBasicReportRequest
 import org.wfanet.measurement.internal.reporting.v2.createReportResultRequest
 import org.wfanet.measurement.internal.reporting.v2.createReportingSetRequest
 import org.wfanet.measurement.internal.reporting.v2.createReportingSetResultRequest
+import org.wfanet.measurement.internal.reporting.v2.dataProviderKey
 import org.wfanet.measurement.internal.reporting.v2.discardReportResultRequest
 import org.wfanet.measurement.internal.reporting.v2.eventFilter
 import org.wfanet.measurement.internal.reporting.v2.eventTemplateField
@@ -112,6 +114,7 @@ import org.wfanet.measurement.internal.reporting.v2.reportingImpressionQualifica
 import org.wfanet.measurement.internal.reporting.v2.reportingInterval
 import org.wfanet.measurement.internal.reporting.v2.reportingSet
 import org.wfanet.measurement.internal.reporting.v2.reportingSetResult
+import org.wfanet.measurement.internal.reporting.v2.reportingUnit
 import org.wfanet.measurement.internal.reporting.v2.resultGroupQueryMapping
 import org.wfanet.measurement.internal.reporting.v2.resultGroupSpec
 import org.wfanet.measurement.internal.reporting.v2.setExternalReportIdRequest
@@ -1793,7 +1796,16 @@ abstract class ReportResultsServiceTest {
               }
             }
             if (multimeasurement) {
-              resultGroupSpecs += resultGroupSpec {}
+              resultGroupSpecs += resultGroupSpec {
+                reportingUnit = reportingUnit {
+                  dataProviderKeys =
+                    ReportingUnitKt.dataProviderKeys {
+                      dataProviderKeys += dataProviderKey {
+                        this.cmmsDataProviderId = cmmsDataProviderId
+                      }
+                    }
+                }
+              }
               effectiveImpressionQualificationFilters += reportingImpressionQualificationFilter {
                 externalImpressionQualificationFilterId =
                   AMI_IQF.externalImpressionQualificationFilterId
@@ -1810,7 +1822,9 @@ abstract class ReportResultsServiceTest {
               externalImpressionQualificationFilterId =
                 AMI_IQF.externalImpressionQualificationFilterId
               reportingUnit =
-                ResultGroupQueryMappingKt.reportingSet { externalReportingSetId = "union" }
+                ResultGroupQueryMappingKt.reportingSet {
+                  externalReportingSetId = campaignGroup.externalReportingSetId
+                }
             }
           }
         }
