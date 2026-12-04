@@ -117,7 +117,7 @@ class MultiEdpEntityKeyReportChecksTest {
 
   @Test
   fun `missing MRC frequency results fail full-period checks`() {
-    // Each MRC week fits the noise floor, so only the full-period sum detects this omission.
+    // Each MRC week’s reach fits the noise floor; the full-period sum detects the omission.
     val report =
       changeWeeklyFrequency(report(checks.resultGroupSpecs)) { row ->
         if (row.metadata.filter.impressionQualificationFilter.endsWith("/mrc")) {
@@ -129,10 +129,8 @@ class MultiEdpEntityKeyReportChecksTest {
                     nonCumulative =
                       row.metricSet.reportingUnit.nonCumulative.copy {
                         reach = 0
-                        impressions = 0
                         kPlusReach.clear()
                         kPlusReach += List(5) { 0L }
-                        averageFrequency = 0.0f
                       }
                   }
               }
