@@ -99,8 +99,7 @@ class SystemApiServer : Runnable {
 
   @CommandLine.Option(
     names = ["--impression-scrub-publication-client-cert-file"],
-    description =
-      ["PEM file with the EDPA worker certificate. Enables publication RPCs."],
+    description = ["PEM file with the EDPA worker certificate. Enables publication RPCs."],
   )
   private var impressionScrubPublicationClientCertFile: File? = null
 
@@ -115,6 +114,12 @@ class SystemApiServer : Runnable {
     description = ["PEM file with the dedicated operator certificate for creating deletions."],
   )
   private var impressionDeletionSubmitterCertFile: File? = null
+
+  @CommandLine.Option(
+    names = ["--impression-deletion-data-provider"],
+    description = ["Restricts this deletion API deployment to one DataProvider resource name."],
+  )
+  private var impressionDeletionDataProvider: String? = null
 
   private val rateLimitConfig: RateLimitConfig by lazy {
     val configFile = rateLimitConfigFile
@@ -175,6 +180,7 @@ class SystemApiServer : Runnable {
           ImpressionDeletionService(
             ImpressionDeletionServiceCoroutineStub(internalApiChannel),
             serviceDispatcher,
+            allowedDataProvider = impressionDeletionDataProvider,
           )
         add(
           ServerInterceptors.intercept(
