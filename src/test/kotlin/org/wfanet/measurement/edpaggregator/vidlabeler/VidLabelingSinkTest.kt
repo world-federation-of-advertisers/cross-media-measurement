@@ -634,6 +634,13 @@ class VidLabelingSinkTest {
           }
       try {
         sink.processBatch(rows)
+        assertThat(
+            counterValue(
+              "edpa.vid_labeler.impressions_labeled_with_random_reference_id",
+              labelAttrs(),
+            )
+          )
+          .isEqualTo(0)
         sink.commit()
       } finally {
         sink.close()
@@ -679,7 +686,7 @@ class VidLabelingSinkTest {
     }
 
   @Test
-  fun `missing and zero fingerprint mappings are replaced without changing a populated identity`() =
+  fun `absent fingerprints are replaced but present zero and high-bit fingerprints are preserved`() =
     runBlocking<Unit> {
       tempFolder.root.resolve("labeled").mkdirs()
       val assigner = CapturingVidAssigner { FixedVidAssigner(VID).assign(it) }
@@ -741,11 +748,13 @@ class VidLabelingSinkTest {
       }
 
       val inputs = assigner.inputs.associateBy { it.eventId.id }
-      for (id in listOf("event-1", "event-2")) {
-        val input = inputs.getValue(id)
-        assertThat(input.profileInfo.phoneUserInfo.userIdFingerprint).isNotEqualTo(0L)
-        assertThat(input.rankAssignmentsList).isEmpty()
-      }
+      val absent = inputs.getValue("event-1")
+      assertThat(absent.profileInfo.phoneUserInfo.userIdFingerprint).isNotEqualTo(0L)
+      assertThat(absent.rankAssignmentsList).isEmpty()
+      val zero = inputs.getValue("event-2")
+      assertThat(zero.profileInfo.phoneUserInfo.hasUserIdFingerprint()).isTrue()
+      assertThat(zero.profileInfo.phoneUserInfo.userIdFingerprint).isEqualTo(0L)
+      assertThat(zero.rankAssignmentsList.map { it.localRank }).containsExactly(2L)
       val present = inputs.getValue("event-3")
       assertThat(present.profileInfo.phoneUserInfo.userIdFingerprint).isEqualTo(-1L)
       assertThat(present.rankAssignmentsList.map { it.localRank }).containsExactly(3L)
