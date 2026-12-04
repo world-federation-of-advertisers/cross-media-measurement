@@ -181,11 +181,6 @@ private val ENTITY_METADATA_STRUCT = struct {
   fields["objective"] = value { stringValue = "awareness" }
 }
 
-private val EFFECTIVE_ENTITY_METADATA_STRUCT = struct {
-  fields["brand"] = value { stringValue = "Inherited brand" }
-  fields["objective"] = value { stringValue = "awareness" }
-}
-
 private val EVENT_GROUP: EventGroup = eventGroup {
   name = EVENT_GROUP_NAME
   measurementConsumer = MEASUREMENT_CONSUMER_NAME
@@ -1047,39 +1042,15 @@ class EventGroupsServiceTest {
   }
 
   @Test
-  fun `updateEventGroup ignores client-supplied effective metadata`() {
-    internalEventGroupsMock.stub {
-      onBlocking { updateEventGroup(any()) }
-        .thenReturn(
-          INTERNAL_EVENT_GROUP.copy {
-            details = details.copy { clearMetadata() }
-            effectiveEntityMetadata = EFFECTIVE_ENTITY_METADATA_STRUCT
-          }
-        )
-    }
-    val request = updateEventGroupRequest {
-      eventGroup =
-        EVENT_GROUP.copy {
-          eventGroupMetadata =
-            eventGroupMetadata.copy {
-              clearAdMetadata()
-              effectiveEntityMetadata = struct {
-                fields["brand"] = value { stringValue = "Client override" }
-              }
-            }
-        }
-    }
+  fun `updateEventGroup returns event group`() {
+    val request = updateEventGroupRequest { this.eventGroup = EVENT_GROUP }
 
     val result =
       withDataProviderPrincipal(DATA_PROVIDER_NAME) {
         runBlocking { service.updateEventGroup(request) }
       }
 
-    val expected =
-      request.eventGroup.copy {
-        eventGroupMetadata =
-          eventGroupMetadata.copy { effectiveEntityMetadata = EFFECTIVE_ENTITY_METADATA_STRUCT }
-      }
+    val expected = EVENT_GROUP
 
     verifyProtoArgument(internalEventGroupsMock, EventGroupsCoroutineImplBase::updateEventGroup)
       .isEqualTo(
@@ -1088,7 +1059,6 @@ class EventGroupsServiceTest {
             INTERNAL_EVENT_GROUP.copy {
               clearCreateTime()
               clearState()
-              details = details.copy { clearMetadata() }
             }
         }
       )
@@ -1405,33 +1375,6 @@ class EventGroupsServiceTest {
           allowStaleReads = true
         }
       )
-  }
-
-  @Test
-  fun `listEventGroups returns effective metadata when client metadata is absent`() {
-    internalEventGroupsMock.stub {
-      onBlocking { streamEventGroups(any()) }
-        .thenReturn(
-          flowOf(
-            INTERNAL_EVENT_GROUP.copy {
-              details = details.copy { clearMetadata() }
-              clearEntityMetadata()
-              effectiveEntityMetadata = EFFECTIVE_ENTITY_METADATA_STRUCT
-            }
-          )
-        )
-    }
-
-    val response =
-      withDataProviderPrincipal(DATA_PROVIDER_NAME) {
-        runBlocking {
-          service.listEventGroups(listEventGroupsRequest { parent = DATA_PROVIDER_NAME })
-        }
-      }
-
-    val metadata = response.eventGroupsList.single().eventGroupMetadata
-    assertThat(metadata.hasEntityMetadata()).isFalse()
-    assertThat(metadata.effectiveEntityMetadata).isEqualTo(EFFECTIVE_ENTITY_METADATA_STRUCT)
   }
 
   @Test
@@ -2588,12 +2531,12 @@ class EventGroupsServiceTest {
   }
 
   @Test
-  fun `getEventGroup returns raw and effective metadata when details metadata is unset`() {
+  fun `getEventGroup returns entity_metadata when details metadata is unset`() {
+    // Internal EG with entity_metadata set but no details.metadata oneof — exercises the
+    // loosened conversion gate that builds public eventGroupMetadata whenever the internal
+    // record carries any of its sub-fields.
     val internalEventGroup =
-      INTERNAL_EVENT_GROUP.copy {
-        details = details.copy { clearMetadata() }
-        effectiveEntityMetadata = EFFECTIVE_ENTITY_METADATA_STRUCT
-      }
+      INTERNAL_EVENT_GROUP.copy { details = details.copy { clearMetadata() } }
     internalEventGroupsMock.stub {
       onBlocking { getEventGroup(any()) }.thenReturn(internalEventGroup)
     }
@@ -2605,8 +2548,6 @@ class EventGroupsServiceTest {
 
     assertThat(response.hasEventGroupMetadata()).isTrue()
     assertThat(response.eventGroupMetadata.entityMetadata).isEqualTo(ENTITY_METADATA_STRUCT)
-    assertThat(response.eventGroupMetadata.effectiveEntityMetadata)
-      .isEqualTo(EFFECTIVE_ENTITY_METADATA_STRUCT)
     assertThat(response.eventGroupMetadata.selectorCase)
       .isEqualTo(EventGroupMetadata.SelectorCase.SELECTOR_NOT_SET)
   }
