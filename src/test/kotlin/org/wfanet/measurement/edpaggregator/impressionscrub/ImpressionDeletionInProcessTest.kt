@@ -50,7 +50,8 @@ class ImpressionDeletionInProcessTest {
 
       // A new upload replaces a staged source before the publisher acquires its fence.
       fixture.live[B] = 3
-      assertFailsWith<IllegalStateException> { fixture.coordinator.run(apply, 1) }
+      val error = assertFailsWith<IllegalStateException> { fixture.coordinator.run(apply, 1) }
+      assertThat(error).hasMessageThat().contains("affected raw archives remain recoverable")
 
       assertThat(fixture.current.state).isEqualTo(State.APPLYING)
       assertThat(fixture.publications).containsExactly(A to 1L, B to 3L)
@@ -244,14 +245,14 @@ class ImpressionDeletionInProcessTest {
     }
 
     override suspend fun purgeRetiredVersionsFrom(families: Flow<RawScrubArchiveFamily>): Long {
-      if (!movingArchive) return purgeRetiredVersions()
-      return families.toList().count { it.uri == ARCHIVE }.toLong()
+      check(fenced)
+      val listed = families.toList()
+      return if (movingArchive) listed.count { it.uri == ARCHIVE }.toLong()
+      else if (archivesRecoverable) 1 else 0
     }
 
-    override suspend fun purgeRetiredVersions(): Long {
-      check(fenced)
-      return if (archivesRecoverable) 1 else 0
-    }
+    override suspend fun purgeRetiredVersions(): Long =
+      error("Batched archive deletion must use the streamed inventory")
 
     override suspend fun readIdFile(request: ImpressionScrubRequest): ByteArray =
       "reference_bucket\nexample\n".encodeToByteArray()
