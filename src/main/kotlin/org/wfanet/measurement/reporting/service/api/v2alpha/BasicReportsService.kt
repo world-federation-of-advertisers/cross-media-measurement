@@ -810,6 +810,7 @@ class BasicReportsService(
           internalGetBasicReportRequest {
             cmmsMeasurementConsumerId = measurementConsumerKey.measurementConsumerId
             externalBasicReportId = basicReportId
+            excludeDeprecatedEventGroupSummaries = request.excludeDeprecatedEventGroupSummaries
           }
         )
       } catch (e: StatusException) {
@@ -1003,6 +1004,7 @@ class BasicReportsService(
           }
         }
       this.pageSize = pageSize
+      excludeDeprecatedEventGroupSummaries = source.excludeDeprecatedEventGroupSummaries
       if (decodedPageToken != null) {
         pageToken = decodedPageToken
       }
