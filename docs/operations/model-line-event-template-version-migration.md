@@ -11,28 +11,19 @@ set for each model line.
 
 ## Version resolution
 
-| Repository field | Local config | Result |
-| --- | --- | --- |
-| Present | Omitted or equal | Use repository version |
-| Absent | Positive value | Use local version |
-| Absent | Omitted | Fail with a missing-version error |
-| Present | Different value | Fail with a configuration mismatch |
+| Kingdom ModelLine lookup | Result |
+| --- | --- |
+| A positive version is set | Use the stored version |
+| The model line exists and its version is unset | Use v1 |
+| An invalid version is set | Reject the version |
+| The lookup fails, including `NOT_FOUND` | Preserve the lookup failure |
 
-A repository read failure does not select the local config. The PDP uses
-`PopulationRequisitionFulfillerConfig.model_line_event_template_versions`; the
-EDPA dispatcher and monitor use `VidLabelingConfig.model_line_configs[*].event_template_version`.
-EDPA pins the resolved version into each WorkItem and carries it through the
-memoized labeling phases. The dispatcher and monitor validate descriptor support
-before claiming work and must have read access to each configured event-template
-descriptor blob.
-
-### EDPA Results Fulfiller
-
-The Results Fulfiller reads the Kingdom ModelLine before filtering requisitions.
-It uses the stored `event_template_version` or v1 when Kingdom returns a
-ModelLine with the field unset. A failed lookup, including `NOT_FOUND`, fails
-the group. The Results Fulfiller rejects population fields absent from the
-resolved version and rejects versions unsupported by the configured descriptor.
+Reporting, the PDP, EDPA VID labeling, and the EDPA results fulfiller use this
+rule. The EDPA dispatcher and monitor validate descriptor support before
+claiming work and must have read access to each configured descriptor blob.
+The resolved version is pinned in new VID-labeling WorkItems and carried
+through the memoized labeling phases. Already queued work keeps its pinned
+version.
 
 ## Deployment order
 
@@ -55,12 +46,17 @@ resolved version and rejects versions unsupported by the configured descriptor.
 
    Repeating the same version is idempotent. Changing an initialized value fails
    with `FAILED_PRECONDITION`. Existing v1 lines can leave the field unset.
-4. Deploy consumers that implement the shared resolution rule. Once the PDP and
-   EDPA VID labeling use it, retire their local version overrides. Keep the
-   resolved version in queued VID-labeling WorkItems. Every selected Kingdom
-   model line must have fulfillment configuration. A legacy storage alias
-   already configured for a non-cutover group can locate impressions while the
-   visible Kingdom model line supplies the version.
+4. Deploy the PDP and EDPA VID-labeling dispatcher and monitor that use the
+   shared resolution rule. Keep the EDPA's shared configuration objects intact
+   while older dispatcher or monitor revisions may still read them.
+5. Once all affected revisions use the shared rule, remove
+   `event_template_version` from the dispatcher and monitor configs and remove
+   the old PDP flag and mounted file from any external manifests. Restore these
+   settings before rolling back to a revision that uses local versions.
+
+Every selected Kingdom model line must have fulfillment configuration. A
+legacy storage alias already configured for a non-cutover group can locate
+impressions while the visible Kingdom model line supplies the version.
 
 Population validation requires every population attribute active in the selected
 version. Population filters referencing population attributes outside that

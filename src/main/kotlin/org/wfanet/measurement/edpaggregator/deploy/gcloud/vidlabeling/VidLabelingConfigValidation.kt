@@ -63,9 +63,6 @@ fun requireValidModelLineConfigs(config: VidLabelingConfig) {
     require(modelLineConfig.populationSpecBlobUri.isNotEmpty()) {
       "population_spec_blob_uri missing for model line $modelLine on ${config.dataProvider}"
     }
-    require(modelLineConfig.eventTemplateVersion >= 0) {
-      "event_template_version must be positive when configured for model line $modelLine"
-    }
     require(
       modelLineConfig.requiredEntityKeyFieldMappingMap.isNotEmpty() ||
         modelLineConfig.optionalEntityKeyFieldMappingMap.isNotEmpty()
