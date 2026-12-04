@@ -15,14 +15,11 @@
 package org.wfanet.measurement.kingdom.deploy.gcloud.spanner.writers
 
 import com.google.cloud.spanner.Key
-import com.google.cloud.spanner.KeySet
 import com.google.cloud.spanner.Mutation
 import com.google.cloud.spanner.Value
 import com.google.protobuf.Struct
 import com.google.type.endTimeOrNull
 import com.google.type.startTimeOrNull
-import kotlinx.coroutines.flow.map
-import kotlinx.coroutines.flow.toSet
 import org.wfanet.measurement.common.identity.ExternalId
 import org.wfanet.measurement.common.identity.InternalId
 import org.wfanet.measurement.gcloud.common.toGcloudTimestamp
@@ -140,24 +137,17 @@ internal suspend fun SpannerWriter.TransactionScope.updateEventGroup(
   transactionContext.syncMediaTypes(
     result.internalDataProviderId,
     result.internalEventGroupId,
+    result.eventGroup.mediaTypesList.toSet(),
     request.mediaTypesList.toSet(),
   )
 }
 
-private suspend fun AsyncDatabaseClient.TransactionContext.syncMediaTypes(
+internal fun AsyncDatabaseClient.TransactionContext.syncMediaTypes(
   dataProviderId: InternalId,
   eventGroupId: InternalId,
+  existingMediaTypes: Set<MediaType>,
   replacementMediaTypes: Set<MediaType>,
 ) {
-  val existingMediaTypes: Set<MediaType> =
-    read(
-        Table.EVENT_GROUP_MEDIA_TYPES,
-        KeySet.prefixRange(Key.of(dataProviderId.value, eventGroupId.value)),
-        listOf("MediaType"),
-      )
-      .map { row -> row.getProtoEnum<MediaType>("MediaType", MediaType::forNumber) }
-      .toSet()
-
   if (replacementMediaTypes == existingMediaTypes) {
     return // Optimization.
   }

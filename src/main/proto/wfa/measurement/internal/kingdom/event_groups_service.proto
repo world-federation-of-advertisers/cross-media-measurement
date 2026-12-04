@@ -133,6 +133,13 @@ message StreamEventGroupsRequest {
     // Set of entity types which [EventGroup.EntityKey.entity_type][] of
     // [EventGroup.entity_key][] must be in.
     repeated string entity_type_in = 17;
+
+    // Direct children of any of these EventGroups. Each parent is identified
+    // by its external DataProvider ID and EventGroup ID.
+    repeated EventGroupKey parent_event_group_in = 18;
+
+    // Matches the EventGroup at this path and its descendants.
+    repeated EventGroup.EntityKey entity_path_starts_with = 19;
   }
   Filter filter = 1;
 
