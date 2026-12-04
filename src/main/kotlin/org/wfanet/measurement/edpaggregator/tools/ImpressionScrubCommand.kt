@@ -199,6 +199,9 @@ internal constructor(
     ) {
       "The staging prefix must match the deletion worker's configured input-prefix"
     }
+    require(config.protectedIdentityColumns.getValue(edp.toName()).isEmpty()) {
+      "A labeler identity column is also used for protected impression data"
+    }
     val channel = channelFactory(apiTarget, tls, certHost)
     var metadataChannel: ManagedChannel? = null
     try {
