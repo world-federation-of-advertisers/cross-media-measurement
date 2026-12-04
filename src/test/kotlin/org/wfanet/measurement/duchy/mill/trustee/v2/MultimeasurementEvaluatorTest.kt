@@ -164,16 +164,16 @@ class MultimeasurementEvaluatorTest {
   }
 
   @Test
-  fun `evaluate suppresses a total query on its own figures despite the reported impressions`() {
-    // The vectors reach 5 VIDs with 11 impressions, below min_impressions; the reported counts
-    // would clear it.
+  fun `evaluate thresholds a total query on its reported impressions`() {
+    // The vectors reach 5 VIDs with 11 impressions, below min_impressions; the reported 22 clear
+    // it.
     val params =
       CellPrivacyParams(
         NoiseMechanism.NONE,
         ResultMinimumThresholds(minUsers = 1, minImpressions = 20),
       )
 
-    val queryResult =
+    val cell =
       evaluate(
           testQuery(groupingPaths = listOf()),
           params,
@@ -181,9 +181,60 @@ class MultimeasurementEvaluatorTest {
         )
         .queryResultsList
         .single()
+        .cellsList
+        .single()
 
-    assertThat(queryResult.cellsList.single().suppressed).isTrue()
-    assertThat(queryResult.cellsList.single().impressions).isEqualTo(0L)
+    assertThat(cell.suppressed).isFalse()
+    assertThat(cell.impressions).isEqualTo(22L)
+  }
+
+  @Test
+  fun `evaluate suppresses a total query whose reported impressions are below min_impressions`() {
+    // The vectors hold 11 impressions, which clear min_impressions; the reported 3 do not.
+    val params =
+      CellPrivacyParams(
+        NoiseMechanism.NONE,
+        ResultMinimumThresholds(minUsers = 1, minImpressions = 10),
+      )
+
+    val cell =
+      evaluate(
+          testQuery(groupingPaths = listOf()),
+          params,
+          reportedImpressions = listOf(exactCount(1L), exactCount(1L), exactCount(1L)),
+        )
+        .queryResultsList
+        .single()
+        .cellsList
+        .single()
+
+    assertThat(cell.suppressed).isTrue()
+    assertThat(cell.impressions).isEqualTo(0L)
+  }
+
+  @Test
+  fun `evaluate keeps the reported impressions of a total query rebuilt without a DataProvider`() {
+    // DATA_PROVIDER_A reaches 4 VIDs and DATA_PROVIDER_B 2, so only B's slice fails.
+    val params =
+      CellPrivacyParams(
+        NoiseMechanism.NONE,
+        ResultMinimumThresholds(minUsers = 3, minImpressions = 1),
+      )
+
+    val cell =
+      evaluate(
+          testQuery(groupingPaths = listOf()),
+          params,
+          reportedImpressions = listOf(exactCount(10L), exactCount(4L), exactCount(8L)),
+        )
+        .queryResultsList
+        .single()
+        .cellsList
+        .single()
+
+    assertThat(cell.suppressed).isFalse()
+    assertThat(cell.reach).isEqualTo(4L)
+    assertThat(cell.impressions).isEqualTo(22L)
   }
 
   @Test
@@ -387,7 +438,7 @@ class MultimeasurementEvaluatorTest {
       )
 
     assertThat(cell.reach).isEqualTo(0L)
-    assertThat(releaser.release(cell).suppressed).isTrue()
+    assertThat(releaser.release(cell, reportedImpressions = null).suppressed).isTrue()
   }
 
   @Test

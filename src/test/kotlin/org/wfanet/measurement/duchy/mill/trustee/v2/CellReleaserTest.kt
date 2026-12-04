@@ -38,7 +38,11 @@ class CellReleaserTest {
         vidSamplingIntervalWidth = FULL_SAMPLING_WIDTH,
       )
 
-    val released = releaser.release(testCell(longArrayOf(3L, 1L, 2L), impressions = 13L))
+    val released =
+      releaser.release(
+        testCell(longArrayOf(3L, 1L, 2L), impressions = 13L),
+        reportedImpressions = null,
+      )
 
     assertThat(released)
       .isEqualTo(
@@ -65,7 +69,11 @@ class CellReleaserTest {
         FULL_SAMPLING_WIDTH,
       )
 
-    val released = releaser.release(testCell(longArrayOf(3L, 1L, 2L), impressions = 13L))
+    val released =
+      releaser.release(
+        testCell(longArrayOf(3L, 1L, 2L), impressions = 13L),
+        reportedImpressions = null,
+      )
 
     assertThat(released).isEqualTo(suppressedCell(binCount = 3))
   }
@@ -79,7 +87,11 @@ class CellReleaserTest {
         vidSamplingIntervalWidth = 0.5,
       )
 
-    val released = releaser.release(testCell(longArrayOf(3L, 1L, 2L), impressions = 13L))
+    val released =
+      releaser.release(
+        testCell(longArrayOf(3L, 1L, 2L), impressions = 13L),
+        reportedImpressions = null,
+      )
 
     assertThat(released.suppressed).isFalse()
     assertThat(released.reach).isEqualTo(6L)
@@ -94,7 +106,52 @@ class CellReleaserTest {
         FULL_SAMPLING_WIDTH,
       )
 
-    val released = releaser.release(testCell(longArrayOf(3L, 1L, 2L), impressions = 13L))
+    val released =
+      releaser.release(
+        testCell(longArrayOf(3L, 1L, 2L), impressions = 13L),
+        reportedImpressions = null,
+      )
+
+    assertThat(released).isEqualTo(suppressedCell(binCount = 3))
+  }
+
+  @Test
+  fun `release thresholds the reported impressions instead of the counted ones`() {
+    val releaser =
+      CellReleaser(
+        ResultMinimumThresholds(minUsers = 1, minImpressions = 14),
+        noise(NO_NOISE),
+        FULL_SAMPLING_WIDTH,
+      )
+
+    // The cell counts 13 impressions, below min_impressions; the reported 20 clear it.
+    val released =
+      releaser.release(
+        testCell(longArrayOf(3L, 1L, 2L), impressions = 13L),
+        MultimeasurementEvaluator.ReportedImpressions(value = 20L, variance = 4.0),
+      )
+
+    assertThat(released.suppressed).isFalse()
+    assertThat(released.impressions).isEqualTo(20L)
+    assertThat(released.impressionVariance).isEqualTo(4.0)
+    assertThat(released.reach).isEqualTo(6L)
+  }
+
+  @Test
+  fun `release suppresses a cell whose reported impressions are below min_impressions`() {
+    val releaser =
+      CellReleaser(
+        ResultMinimumThresholds(minUsers = 1, minImpressions = 10),
+        noise(NO_NOISE),
+        FULL_SAMPLING_WIDTH,
+      )
+
+    // The cell counts 13 impressions, which clear min_impressions; the reported 5 do not.
+    val released =
+      releaser.release(
+        testCell(longArrayOf(3L, 1L, 2L), impressions = 13L),
+        MultimeasurementEvaluator.ReportedImpressions(value = 5L, variance = 0.0),
+      )
 
     assertThat(released).isEqualTo(suppressedCell(binCount = 3))
   }
@@ -108,7 +165,11 @@ class CellReleaserTest {
         FULL_SAMPLING_WIDTH,
       )
 
-    val released = releaser.release(testCell(longArrayOf(5L, 1L, 1L), impressions = 10L))
+    val released =
+      releaser.release(
+        testCell(longArrayOf(5L, 1L, 1L), impressions = 10L),
+        reportedImpressions = null,
+      )
 
     // Bin 3 fails and folds into bin 2, which then holds 2 and passes.
     assertThat(released.frequencyBinsList).containsExactly(5L, 2L, 0L).inOrder()
@@ -125,7 +186,11 @@ class CellReleaserTest {
         FULL_SAMPLING_WIDTH,
       )
 
-    val released = releaser.release(testCell(longArrayOf(9L, 3L, 2L), impressions = 21L))
+    val released =
+      releaser.release(
+        testCell(longArrayOf(9L, 3L, 2L), impressions = 21L),
+        reportedImpressions = null,
+      )
 
     // Bin 3 holds 3 * 2 = 6 impressions and folds into bin 2, which then holds 2 * 5 = 10.
     assertThat(released.frequencyBinsList).containsExactly(9L, 5L, 0L).inOrder()
@@ -143,7 +208,7 @@ class CellReleaserTest {
 
     // The top bin stays below 50 and the others above it whatever the bounded draws are.
     val cell = testCell(longArrayOf(1_000L, 1_000L, 1L), impressions = 3_003L)
-    val released = releaser.release(cell)
+    val released = releaser.release(cell, reportedImpressions = null)
 
     assertThat(released.frequencyBinsList.last()).isEqualTo(0L)
     assertThat(released.frequencyBinVarianceList)
@@ -157,8 +222,12 @@ class CellReleaserTest {
   fun `release is deterministic under truncated Laplace noise`() {
     val cell = testCell(longArrayOf(100L, 50L, 25L), impressions = 275L)
 
-    val first = CellReleaser(null, noise(TRUNCATED_LAPLACE), FULL_SAMPLING_WIDTH).release(cell)
-    val second = CellReleaser(null, noise(TRUNCATED_LAPLACE), FULL_SAMPLING_WIDTH).release(cell)
+    val first =
+      CellReleaser(null, noise(TRUNCATED_LAPLACE), FULL_SAMPLING_WIDTH)
+        .release(cell, reportedImpressions = null)
+    val second =
+      CellReleaser(null, noise(TRUNCATED_LAPLACE), FULL_SAMPLING_WIDTH)
+        .release(cell, reportedImpressions = null)
 
     assertThat(first).isEqualTo(second)
   }
