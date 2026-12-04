@@ -1,5 +1,5 @@
 /*
- * Copyright 2023 The Cross-Media Measurement Authors
+ * Copyright 2026 The Cross-Media Measurement Authors
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -23,12 +23,15 @@ import io.r2dbc.spi.ConnectionFactories
 import io.r2dbc.spi.ConnectionFactoryOptions
 import java.time.Duration
 import java.util.UUID
-import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.seconds
-import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.single
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.reactive.awaitFirstOrNull
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import org.junit.After
 import org.junit.AfterClass
@@ -121,17 +124,15 @@ class PooledPostgresDatabaseClientTest {
   fun `cancelling a waiting borrower does not leak the next available connection`(): Unit =
     runBlocking {
       val held = client.readTransaction()
-      var timedOut = false
+      // UNDISTPATCHED starts the borrower until it suspends waiting for the held connection.
+      val borrower = launch(start = CoroutineStart.UNDISPATCHED) { client.singleUse() }
       try {
-        try {
-          withTimeout(100.milliseconds) { client.singleUse() }
-        } catch (_: TimeoutCancellationException) {
-          timedOut = true
-        }
+        assertThat(pool.metrics.orElseThrow().pendingAcquireSize()).isEqualTo(1)
+        borrower.cancelAndJoin()
       } finally {
-        held.close()
+        withContext(NonCancellable) { held.close() }
       }
-      assertThat(timedOut).isTrue()
+      assertThat(borrower.isCancelled).isTrue()
       withTimeout(5.seconds) { write("INSERT INTO $table VALUES (1)") }
       assertThat(readInt("SELECT COUNT(*)::INTEGER AS value FROM $table")).isEqualTo(1)
     }

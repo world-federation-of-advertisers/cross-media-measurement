@@ -125,6 +125,9 @@ objectSets: [
 ]
 
 reporting: #Reporting & {
+	// Only the GCloud server accepts this flag. Local Reporting keeps its existing arguments.
+	_postgresConnectionPoolSize: int & >=0 | *32
+	_internalServerExtraArgs: ["--postgres-connection-pool-size=\(_postgresConnectionPoolSize)"]
 	_populationDataProviderName:                 _pdpName
 	_basicReportsEnabled:                        _reportingBasicReportsEnabled
 	_reportingSetReportingUnitComponentsEnabled: _reportingReportingSetReportingUnitComponentsEnabled

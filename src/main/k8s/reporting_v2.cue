@@ -43,7 +43,7 @@ package k8s
 	_kingdomMeasurementCreateBatchSize:  string | *"2"
 	_kingdomMeasurementGetBatchSize:     string | *"50"
 
-	_postgresConnectionPoolSize: int & >=0 | *32
+	_internalServerExtraArgs: [...string] | *[]
 
 	_postgresConfig:         #PostgresConfig
 	_reportingSpannerConfig: #SpannerConfig & {
@@ -185,9 +185,8 @@ package k8s
 						"--health-port=8080",
 						"--basic-reports-enabled=" + Reporting._basicReportsEnabled,
 						"--disable-metrics-reuse=false",
-						"--postgres-connection-pool-size=\(_postgresConnectionPoolSize)",
 						_impressionQualificationFilterConfigFileFlag,
-			] + _postgresConfig.flags + _reportingSpannerConfig.flags + _tlsArgs + _eventDescriptorArgs
+			] + _internalServerExtraArgs + _postgresConfig.flags + _reportingSpannerConfig.flags + _tlsArgs + _eventDescriptorArgs
 
 			_updatePostgresSchemaContainer: Container=#Container & {
 				image:            _images[Container.name]

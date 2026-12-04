@@ -26,8 +26,10 @@ import java.util.logging.Logger
 import kotlin.coroutines.CoroutineContext
 import kotlin.coroutines.EmptyCoroutineContext
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.toList
+import kotlinx.coroutines.withContext
 import org.wfanet.measurement.common.IdGenerator
 import org.wfanet.measurement.common.Instrumentation
 import org.wfanet.measurement.common.db.r2dbc.DatabaseClient
@@ -758,7 +760,8 @@ class SpannerBasicReportsService(
         .withSerializableErrorRetries()
         .toList()
     } finally {
-      postgresReadContext?.close()
+      // Returning the borrowed connection must finish even when the lookup was cancelled.
+      withContext(NonCancellable) { postgresReadContext?.close() }
     }
   }
 
@@ -785,7 +788,8 @@ class SpannerBasicReportsService(
         .map { it.reportingSet }
         .toList()
     } finally {
-      postgresReadContext?.close()
+      // Returning the borrowed connection must finish even when the lookup was cancelled.
+      withContext(NonCancellable) { postgresReadContext?.close() }
     }
   }
 
