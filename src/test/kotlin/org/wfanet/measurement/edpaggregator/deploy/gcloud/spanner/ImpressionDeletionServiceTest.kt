@@ -104,16 +104,25 @@ class ImpressionDeletionServiceTest {
     RawImpressionUploadModelLineServiceCoroutineStub(internalChannel)
   }
 
-  private val client: ImpressionDeletionServiceCoroutineStub by lazy {
+  private val client: ImpressionDeletionServiceCoroutineStub by lazy { newClient() }
+
+  private fun newClient(
+    allowedDataProvider: String? = null
+  ): ImpressionDeletionServiceCoroutineStub {
     val publicName = InProcessServerBuilder.generateName()
     grpcCleanup.register(
       InProcessServerBuilder.forName(publicName)
         .directExecutor()
-        .addService(ImpressionDeletionService(InternalDeletionStub(internalChannel)))
+        .addService(
+          ImpressionDeletionService(
+            InternalDeletionStub(internalChannel),
+            allowedDataProvider = allowedDataProvider,
+          )
+        )
         .build()
         .start()
     )
-    ImpressionDeletionServiceCoroutineStub(
+    return ImpressionDeletionServiceCoroutineStub(
       grpcCleanup.register(InProcessChannelBuilder.forName(publicName).directExecutor().build())
     )
   }
@@ -132,6 +141,28 @@ class ImpressionDeletionServiceTest {
       }
     assertThat(conflict.status.code).isEqualTo(Status.Code.ALREADY_EXISTS)
     assertThat(get(created)).isEqualTo(created)
+  }
+
+  @Test
+  fun `fixture deployment denies unrelated providers before reserving a deletion`() = runBlocking {
+    val fixture = newClient(allowedDataProvider = PROVIDER)
+    val other = "dataProviders/other"
+    val rejected =
+      assertFailsWith<StatusException> {
+        fixture.createImpressionDeletion(submit("denied", parent = other))
+      }
+    assertThat(rejected.status.code).isEqualTo(Status.Code.PERMISSION_DENIED)
+
+    // The denied call did not consume the provider's one active request slot.
+    val unrelated = client.createImpressionDeletion(submit("real", parent = other))
+    val deniedRead =
+      assertFailsWith<StatusException> {
+        fixture.getImpressionDeletion(
+          GetImpressionDeletionRequest.newBuilder().setName(unrelated.name).build()
+        )
+      }
+    assertThat(deniedRead.status.code).isEqualTo(Status.Code.PERMISSION_DENIED)
+    assertThat(fixture.createImpressionDeletion(submit("fixture")).state).isEqualTo(State.PREPARING)
   }
 
   @Test

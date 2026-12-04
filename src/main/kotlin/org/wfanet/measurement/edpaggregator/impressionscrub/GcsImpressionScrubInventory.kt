@@ -62,9 +62,7 @@ class GcsImpressionScrubInventory(
   private val archives: ObjectPrefix? = null,
 ) : GrpcImpressionScrubPublicationStore.Inventory {
   private val provider = scope.dataProvider
-  private val rankPrefix =
-    if (scope.purgeRankMaps) requireNotNull(rankSource) { "Rank-map storage is not configured" }
-    else null
+  private val rankPrefix = if (scope.purgeRankMaps) rankSource else null
 
   override fun admitsPublication(
     original: ScrubObjectVersion,
