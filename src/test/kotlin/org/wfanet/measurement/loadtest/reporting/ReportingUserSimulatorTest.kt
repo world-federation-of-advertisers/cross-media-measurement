@@ -19,7 +19,7 @@ package org.wfanet.measurement.loadtest.reporting
 import com.google.common.truth.Truth.assertThat
 import java.time.Duration
 import java.time.LocalDate
-import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.test.runTest
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Protocol
@@ -45,7 +45,7 @@ class ReportingUserSimulatorTest {
   )
 
   @Test
-  fun `create configures a deadline for the entire HTTP call`(): Unit = runBlocking {
+  fun `create configures a deadline for the entire HTTP call`(): Unit = runTest {
     withSimulator { simulator, calls ->
       assertThat(createReport(simulator).state).isEqualTo(BasicReport.State.SUCCEEDED)
       val create = calls.single { it.method == "POST" }
@@ -55,7 +55,7 @@ class ReportingUserSimulatorTest {
   }
 
   @Test
-  fun `create timeout does not shorten result polling`(): Unit = runBlocking {
+  fun `create timeout does not shorten result polling`(): Unit = runTest {
     withSimulator { simulator, calls ->
       assertThat(createReport(simulator).state).isEqualTo(BasicReport.State.SUCCEEDED)
       val poll = calls.single { it.method == "GET" }
@@ -134,8 +134,8 @@ class ReportingUserSimulatorTest {
         reportingGatewayPort = 80,
         getReportingAccessToken = { "test-token" },
         modelLineName = "modelProviders/mp/modelSuites/ms/modelLines/ml",
-        initialResultPollingDelay = Duration.ZERO,
-        maximumResultPollingDelay = Duration.ZERO,
+        initialResultPollingDelay = Duration.ofMillis(1),
+        maximumResultPollingDelay = Duration.ofMillis(1),
         basicReportCreateTimeout = Duration.ofSeconds(1),
       )
     test(simulator, calls)
