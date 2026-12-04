@@ -2247,10 +2247,11 @@ max-concurrent-batches=10
 
 The planner keeps all GCS generations of one object together and groups live
 files by impression date. The limits are 500 object families and 64 GiB per
-batch by default; a single larger family gets its own batch. The deployment
-can run up to ten batches of a deletion at once, each bounded by
-`max-files-in-parallel`. Existing plans retain the concurrency limit captured
-at admission. The request's admission time is the cutoff for raw versions.
+batch by default; a single larger family gets its own batch. By default, a
+deletion can run up to ten batches at once, each bounded by
+`max-files-in-parallel`. Set `max-concurrent-batches` to change the batch limit.
+The planner records the configured limit when it seals the plan; sealed plans
+keep that value. The request's admission time is the cutoff for raw versions.
 New labeling work is held if any input was uploaded at or before the cutoff
 or its upload time is unknown. Work already claimed can finish, and work using
 only newer, clean versions can start during staging. At cutover the provider
@@ -2370,20 +2371,31 @@ finalizer closes batch staging to new writers and verifies that Storage has
 acknowledged the older uploads. An empty object listing alone does not prove
 that an in-progress upload will not appear later.
 
+If the worker uses a custom Cloud Storage role, grant it
+`storage.objects.update` on writer records under the EDP's private
+deletion-manifests prefix. The worker updates these records when uploads
+settle and when it closes batch staging before cleanup.
+
 If a worker exits before Storage confirms an upload, the request stays active
 and another deletion for the same EDP cannot start. The worker error identifies
 the unresolved attempt and its writer record under the request's private manifest
 prefix. Escalate an unresolved upload to the storage operator; do not delete
 the writer record or treat elapsed time as proof of cleanup. Keep writer records
-available for the whole request. Before rolling out this worker, finish any
-existing requests that used a worker without writer tracking.
+available for the whole request. The first production rollout of writer tracking
+must include resumable upload recovery ([#5132](https://github.com/world-federation-of-advertisers/cross-media-measurement/pull/5132)).
+An older writer record can be left behind if Storage saves it but the worker does
+not receive the response. The recovery worker cannot verify records written by
+that older protocol. Finish active requests and stop workers that use an earlier
+protocol before enabling the new worker.
 
 #### Retiring a deletion's planning records
 
-The worker keeps the sealed plan, inventory, batch manifests, receipts, and writer
-records in the EDP's private staging bucket. Retries use these objects to resume
-the request. There is no age-based cleanup rule for this prefix: a deletion may
-stay active and need those records for longer than a fixed retention window.
+The worker keeps the sealed plan, inventory, batch manifests, and receipts in
+the EDP's private staging bucket. Worker versions with staging upload tracking
+also keep records for batch and finalizer uploads. Those records do not cover
+planner writes. Retries use these objects to resume the request. There is no
+age-based cleanup rule for this prefix: a deletion may stay active and need
+these records for longer than a fixed retention window.
 
 Include these records in operator maintenance. Before removing a request's
 records:
@@ -2394,8 +2406,10 @@ records:
 2. Confirm the planner, batch workers, and finalizer for the request have finished
    or that their instances have stopped and Storage has confirmed any outstanding
    writes finished or were canceled. Check earlier attempts as well as the latest
-   attempt, including interrupted planners. Keep all the records if any write is
-   unconfirmed. A quiet queue or an empty object listing is insufficient.
+   attempt, including interrupted planners. If a planner was interrupted and
+   its writes cannot be confirmed, retain the entire prefix and request CSV and
+   escalate to the storage operator. Keep the records for any other unconfirmed
+   write as well. A quiet queue or an empty object listing is insufficient.
 3. Remove only
    `<private-staging-prefix>/deletion-manifests/<plan-work-item-id>/`, including
    records from abandoned planning attempts. The plan WorkItem ID is
@@ -2448,11 +2462,16 @@ about 50 hours. Count archived generations that will be read and include a
 realistic number of matching files that need rewriting. Watch VM memory,
 Cloud Storage and Cloud KMS throttling, and retries.
 
-Measure inventory, staging, and the final cutover separately. New, clean
-uploads can label during staging. The finalizer reconciles in-scope
-generations, publishes replacements, and verifies archive cleanup while
-the provider is fenced. Measure that pause separately. Test the requested
-archive mode and include rank-map deletion if you use it. Each upload writes a day-only map and a cumulative snapshot
-per model line and subpool. The day-only maps can age out; snapshots remain.
-Confirm the combined time fits within 48 hours before setting that
-expectation for production.
+The throughput target applies to batch staging. One worker runs the final
+cutover, so adding staging workers does not directly speed up that phase.
+At 50 generations per second, staging 4.5 million generations leaves about
+23 hours for inventory, queue waits, retries, and cutover. New, clean uploads
+can label during staging. The finalizer reconciles in-scope generations,
+publishes replacements, and verifies archive cleanup under the provider fence.
+
+Measure elapsed time from request acceptance to `SUCCEEDED` and report
+the time under the provider fence separately. Use the intended archive
+mode, match rate, and rank-map inventory in the load test. Each upload
+writes a day-only map and a cumulative snapshot per model line and subpool.
+The day-only maps can age out; snapshots remain. Confirm the combined time
+fits within 48 hours before setting that expectation for production.
