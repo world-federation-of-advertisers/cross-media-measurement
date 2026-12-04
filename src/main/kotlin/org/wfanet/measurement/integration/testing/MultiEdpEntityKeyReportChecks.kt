@@ -230,21 +230,15 @@ internal class MultiEdpEntityKeyReportChecks(
                 impressions = expected.impressions / demographicCells.size,
                 kPlusReach = expected.kPlusReach.map { it / demographicCells.size },
               )
-            verifyTotals(
+            verifyWeeklyCohortTotals(
               cohortRows.map { it.metricSet.reportingUnit.nonCumulative },
               perCell(scenario.expectedMetrics(scenario.dates.size, mrc)),
-              frequency = true,
-              weekly = true,
-              demographics = true,
             )
-            for (provider in scenario.dataProviders) verifyTotals(
+            for (provider in scenario.dataProviders) verifyWeeklyCohortTotals(
               cohortRows.map {
                 it.metricSet.componentsList.single { it.key == provider.name }.value.nonCumulative
               },
               perCell(scenario.expectedMetrics(scenario.dates.size, mrc, providerCount = 1)),
-              frequency = true,
-              weekly = true,
-              demographics = true,
             )
           }
         } else if (group.weekly) {
@@ -349,6 +343,21 @@ internal class MultiEdpEntityKeyReportChecks(
       }
     }
     verifyTotals(metrics, expected, frequency, weekly, demographics)
+  }
+
+  private fun verifyWeeklyCohortTotals(
+    metrics: List<ResultGroup.MetricSet.BasicMetricSet>,
+    expected: EntityKeyReportTestScenario.ExpectedMetrics,
+  ) {
+    verifyTotals(metrics, expected, frequency = true, weekly = true, demographics = true)
+    // Individual noisy weeks can be zero; this populated 90-day cohort must not disappear.
+    // Keep the magnitude bounds, but reject all-zero totals even below the noise floor.
+    if (expected.reach > 0L) assertThat(metrics.sumOf { it.reach }).isGreaterThan(0L)
+    for (index in expected.kPlusReach.indices) {
+      if (expected.kPlusReach[index] > 0L) {
+        assertThat(metrics.sumOf { it.kPlusReachList[index] }).isGreaterThan(0L)
+      }
+    }
   }
 
   private fun verifyTotals(

@@ -180,6 +180,61 @@ class MultiEdpEntityKeyReportChecksTest {
   }
 
   @Test
+  fun `missing one publisher MRC weekly cohort fails despite the noise floor`() {
+    assertFailsWith<AssertionError> { checks.verify(zeroPublisherMrcCohort(allWeeks = true)) }
+  }
+
+  @Test
+  fun `one noisy zero publisher MRC week is allowed`() {
+    checks.verify(zeroPublisherMrcCohort(allWeeks = false))
+  }
+
+  private fun zeroPublisherMrcCohort(allWeeks: Boolean): BasicReport {
+    val original = report(checks.resultGroupSpecs)
+    val missingLabel =
+      original.resultGroupsList
+        .single { it.title.startsWith("Weekly reach, frequency") }
+        .resultsList
+        .first()
+        .metadata
+        .dimensionSpecSummary
+    var changed = false
+    return changeWeeklyFrequency(original) { row ->
+      if (
+        row.metadata.filter.impressionQualificationFilter.endsWith("/mrc") &&
+          row.metadata.dimensionSpecSummary == missingLabel &&
+          (allWeeks || !changed)
+      ) {
+        changed = true
+        row.copy {
+          metricSet =
+            row.metricSet.copy {
+              components.clear()
+              components +=
+                row.metricSet.componentsList.map { component ->
+                  if (component.key != scenario.dataProviders.first().name) component
+                  else
+                    component.copy {
+                      value =
+                        component.value.copy {
+                          nonCumulative =
+                            component.value.nonCumulative.copy {
+                              reach = 0
+                              impressions = 0
+                              averageFrequency = 0.0f
+                              kPlusReach.clear()
+                              kPlusReach += List(5) { 0L }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+      } else row
+    }
+  }
+
+  @Test
   fun `missing partial week fails`() {
     val original = report(checks.resultGroupSpecs)
     val report =
