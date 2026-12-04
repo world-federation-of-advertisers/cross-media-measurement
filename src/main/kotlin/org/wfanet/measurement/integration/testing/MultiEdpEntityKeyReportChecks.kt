@@ -254,11 +254,9 @@ internal class MultiEdpEntityKeyReportChecks(
             qualified.filter { it.metadata.metricEndTime == timestamp(scenario.reportEnd) }
           val expectedCellReach =
             scenario.expectedMetrics(scenario.dates.size, mrc).reach / demographicCells.size
-          for (row in fullPeriodRows) close(
-            row.metricSet.reportingUnit.cumulative.reach,
-            expectedCellReach,
-            true,
-            true,
+          verifyDemographicReach(
+            fullPeriodRows,
+            demographicCells.associateWith { expectedCellReach },
           )
           // Every synthetic day uses new people, so summing weekly publisher uniques gives
           // its full-period unique reach. Retain the weekly noise floor for these
@@ -293,6 +291,22 @@ internal class MultiEdpEntityKeyReportChecks(
           }
         }
       }
+    }
+  }
+
+  /** Checks labels against known audiences; the local unequal fixture also detects label swaps. */
+  fun verifyDemographicReach(
+    rows: List<ResultGroup.Result>,
+    expectedReachByCell: Map<String, Long>,
+  ) {
+    assertThat(rows.map { cell(it) }).containsExactlyElementsIn(expectedReachByCell.keys)
+    for (row in rows) {
+      close(
+        row.metricSet.reportingUnit.cumulative.reach,
+        expectedReachByCell.getValue(cell(row)),
+        weekly = true,
+        demographics = true,
+      )
     }
   }
 
