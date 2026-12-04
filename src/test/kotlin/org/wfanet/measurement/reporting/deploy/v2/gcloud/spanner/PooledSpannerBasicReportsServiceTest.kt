@@ -49,6 +49,7 @@ import org.wfanet.measurement.gcloud.spanner.testing.SpannerEmulatorRule
 import org.wfanet.measurement.internal.reporting.v2.ReportingSetKt
 import org.wfanet.measurement.internal.reporting.v2.basicReport
 import org.wfanet.measurement.internal.reporting.v2.basicReportDetails
+import org.wfanet.measurement.internal.reporting.v2.batchGetReportingSetsRequest
 import org.wfanet.measurement.internal.reporting.v2.createBasicReportRequest
 import org.wfanet.measurement.internal.reporting.v2.createReportingSetRequest
 import org.wfanet.measurement.internal.reporting.v2.getBasicReportRequest
@@ -269,6 +270,77 @@ class PooledSpannerBasicReportsServiceTest : BasicReportsServiceTest<SpannerBasi
         )
         .isEqualTo(expected)
     }
+
+  @Test
+  fun `cancelling a ReportingSets lookup during cleanup returns its acquired connection`(): Unit =
+    runBlocking {
+      val services = newServices(idGenerator, false, false)
+      services.measurementConsumersService.createMeasurementConsumer(
+        measurementConsumer { cmmsMeasurementConsumerId = "pool-mc" }
+      )
+      services.reportingSetsService.createReportingSet(campaignRequest())
+      val request = batchGetReportingSetsRequest {
+        cmmsMeasurementConsumerId = "pool-mc"
+        externalReportingSetIds += "pool-campaign"
+      }
+      val expected = services.reportingSetsService.batchGetReportingSets(request)
+      val closing = CompletableDeferred<MonoSink<Void>>()
+      closingConnection = closing
+      val lookup = launch { services.reportingSetsService.batchGetReportingSets(request) }
+      val close = closing.await()
+      assertThat(pools.single().metrics.orElseThrow().acquiredSize()).isEqualTo(1)
+      lookup.cancel()
+      close.success()
+      lookup.cancelAndJoin()
+      assertThat(lookup.isCancelled).isTrue()
+      assertThat(pools.single().metrics.orElseThrow().acquiredSize()).isEqualTo(0)
+      assertThat(services.reportingSetsService.batchGetReportingSets(request)).isEqualTo(expected)
+    }
+
+  @Test
+  fun `cancelling a ReportingSet writer during cleanup returns its acquired connection`(): Unit =
+    runBlocking {
+      val services = newServices(idGenerator, false, false)
+      services.measurementConsumersService.createMeasurementConsumer(
+        measurementConsumer { cmmsMeasurementConsumerId = "pool-mc" }
+      )
+      val closing = CompletableDeferred<MonoSink<Void>>()
+      closingConnection = closing
+      val creation = launch { services.reportingSetsService.createReportingSet(campaignRequest()) }
+      val close = closing.await()
+      // The shared writer has committed; cancellation must still return its connection.
+      assertThat(pools.single().metrics.orElseThrow().acquiredSize()).isEqualTo(1)
+      creation.cancel()
+      close.success()
+      creation.cancelAndJoin()
+      assertThat(creation.isCancelled).isTrue()
+      assertThat(pools.single().metrics.orElseThrow().acquiredSize()).isEqualTo(0)
+      val response =
+        services.reportingSetsService.batchGetReportingSets(
+          batchGetReportingSetsRequest {
+            cmmsMeasurementConsumerId = "pool-mc"
+            externalReportingSetIds += "pool-campaign"
+          }
+        )
+      assertThat(response.reportingSetsList).hasSize(1)
+      assertThat(response.reportingSetsList.single().externalReportingSetId)
+        .isEqualTo("pool-campaign")
+    }
+
+  private fun campaignRequest() = createReportingSetRequest {
+    externalReportingSetId = "pool-campaign"
+    reportingSet = reportingSet {
+      cmmsMeasurementConsumerId = "pool-mc"
+      primitive =
+        ReportingSetKt.primitive {
+          eventGroupKeys +=
+            ReportingSetKt.PrimitiveKt.eventGroupKey {
+              cmmsDataProviderId = "pool-edp"
+              cmmsEventGroupId = "pool-event-group"
+            }
+        }
+    }
+  }
 
   @After
   fun disposePools(): Unit = runBlocking {
