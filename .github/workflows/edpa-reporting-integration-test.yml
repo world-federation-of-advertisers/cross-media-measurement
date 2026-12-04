@@ -122,7 +122,7 @@ jobs:
       - name: Set TCP keepalive
         run: sudo sysctl -w net.ipv4.tcp_keepalive_time=60
 
-      - name: Run tests
+      - name: Prepare shared fixture
         id: run-tests
         env:
           MULTI_EDP_ENTITY_KEY_REPORT_ENVIRONMENT: ${{ inputs.environment }}
