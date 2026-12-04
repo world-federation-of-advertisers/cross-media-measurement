@@ -71,7 +71,8 @@ message RawImpressionUploadFile {
   ];
 
   // Cloud Storage creation time of the original generation registered for this
-  // upload. Omitted for legacy registrations that did not record it.
+  // upload. The server records a supplied time only if it matches Cloud Storage
+  // metadata for the exact URI and generation. Absent if omitted or unverified.
   google.protobuf.Timestamp source_blob_create_time = 9 [
     (google.api.field_behavior) = OPTIONAL,
     (google.api.field_behavior) = IMMUTABLE
