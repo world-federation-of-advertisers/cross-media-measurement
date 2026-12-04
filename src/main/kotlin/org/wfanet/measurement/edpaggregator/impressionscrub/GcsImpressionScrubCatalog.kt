@@ -17,9 +17,12 @@ package org.wfanet.measurement.edpaggregator.impressionscrub
 import com.google.protobuf.ByteString
 import java.security.MessageDigest
 import java.util.Base64
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.firstOrNull
+import kotlinx.coroutines.flow.flatMapMerge
 import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.fold
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.toList
 import org.wfanet.measurement.edpaggregator.v1alpha.EncryptedDek
@@ -106,7 +109,17 @@ class GcsImpressionScrubCatalog(
   private val versions: GcsImpressionScrubVersions,
   private val stagingPrefixFor: (String) -> String,
   private val archivePrefixFor: (String) -> String? = { null },
+  private val maxFilesInParallel: Int = 1,
 ) : ImpressionScrubCatalog {
+  init {
+    require(maxFilesInParallel > 0)
+  }
+
+  @OptIn(ExperimentalCoroutinesApi::class)
+  private suspend fun <T> Flow<T>.countRecoverable(process: suspend (T) -> Long): Long =
+    flatMapMerge(concurrency = maxFilesInParallel) { item -> flow { emit(process(item)) } }
+      .fold(0L, Math::addExact)
+
   override suspend fun withScope(
     request: ImpressionScrubRequest,
     attempt: ImpressionScrubAttempt,
@@ -256,12 +269,12 @@ class GcsImpressionScrubCatalog(
               "Deletion pending: a staged publication needs reconciliation"
             }
             val prefix = "${checkNotNull(archivePrefix)}/raw"
-            var recoverable =
+            val recoverable =
               clearSavedArchives(prefix) { archive ->
                 stage(archive.version)?.let { Replacement(it) }
               }
-            families.collect { family ->
-              recoverable +=
+            return recoverable +
+              families.countRecoverable { family ->
                 versions.transformRetired(
                   family.uri,
                   family.live?.generation,
@@ -271,8 +284,7 @@ class GcsImpressionScrubCatalog(
                     family.replacementFor(original, stage)?.let { Replacement(it) }
                   }
                 }
-            }
-            return recoverable
+              }
           }
 
           override suspend fun publish(
@@ -336,14 +348,13 @@ class GcsImpressionScrubCatalog(
             check(scope.pendingPublications().firstOrNull() == null) {
               "Deletion pending: a staged publication needs reconciliation"
             }
-            var recoverable = deleteSavedArchives(archivePrefix?.let { "$it/raw" })
-            families.collect { family ->
-              val active = family.live
-              recoverable +=
+            val recoverable = deleteSavedArchives(archivePrefix?.let { "$it/raw" })
+            return recoverable +
+              families.countRecoverable { family ->
+                val active = family.live
                 if (active == null) versions.purgeRetiredOnly(family.uri, family.pinnedGenerations)
                 else versions.purgeRetired(active, family.pinnedGenerations)
-            }
-            return recoverable
+              }
           }
         }
       )
