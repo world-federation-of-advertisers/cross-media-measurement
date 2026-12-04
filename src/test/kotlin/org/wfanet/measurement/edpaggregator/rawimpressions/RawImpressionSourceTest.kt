@@ -139,7 +139,7 @@ class RawImpressionSourceTest {
       rawImpressionUploadFilesStub = filesStub,
       metadataReadThrottler = metadataReadThrottler,
       rawImpressionUpload = UPLOAD,
-      keyColumn = "event_id",
+      userIdColumn = "event_id",
       shardIndex = shardIndex,
       totalShards = totalShards,
       eventIdDigestExtractor = extractor,
@@ -219,7 +219,7 @@ class RawImpressionSourceTest {
         rawImpressionUploadFilesStub = filesStub,
         metadataReadThrottler = metadataReadThrottler,
         rawImpressionUpload = UPLOAD,
-        keyColumn = "event_id",
+        userIdColumn = "event_id",
         eventIdDigestExtractor = EventIdDigestExtractor(),
         metrics = testMetrics,
         inputFiles = listOf("$UPLOAD/files/x", "$UPLOAD/files/y"),
@@ -353,7 +353,6 @@ class RawImpressionSourceTest {
           rawImpressionUploadFilesStub = filesStub,
           metadataReadThrottler = metadataReadThrottler,
           rawImpressionUpload = UPLOAD,
-          keyColumn = "event_id",
           eventIdDigestExtractor = EventIdDigestExtractor(),
           metrics = testMetrics,
           needsDigest = false,
@@ -500,7 +499,7 @@ class RawImpressionSourceTest {
         toEvent = { row, d -> if (d != null) DigestedEvent(row, d) else UndigestedEvent(row) },
       )
     }
-    // keyColumn must be non-blank.
+    // userIdColumn must be non-blank.
     assertFailsWith<IllegalArgumentException> {
       RawImpressionSource(
         newClient(),
@@ -512,6 +511,19 @@ class RawImpressionSourceTest {
         1,
         EventIdDigestExtractor(),
         toEvent = { row, d -> if (d != null) DigestedEvent(row, d) else UndigestedEvent(row) },
+      )
+    }
+    // Sharding needs the column even when downstream does not use the digest.
+    assertFailsWith<IllegalArgumentException> {
+      RawImpressionSource(
+        newClient(),
+        filesStub,
+        metadataReadThrottler,
+        UPLOAD,
+        totalShards = 2,
+        eventIdDigestExtractor = EventIdDigestExtractor(),
+        needsDigest = false,
+        toEvent = { row, _ -> UndigestedEvent(row) },
       )
     }
   }
