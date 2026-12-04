@@ -17,15 +17,14 @@
 package org.wfanet.measurement.loadtest.reporting
 
 import com.google.common.truth.Truth.assertThat
-import com.sun.net.httpserver.HttpServer
-import java.io.IOException
-import java.net.InetSocketAddress
 import java.time.Duration
 import java.time.LocalDate
-import java.util.concurrent.Executors
-import kotlin.test.assertFailsWith
 import kotlinx.coroutines.runBlocking
+import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
+import okhttp3.Protocol
+import okhttp3.Response
+import okhttp3.ResponseBody.Companion.toResponseBody
 import org.junit.Test
 import org.mockito.kotlin.any
 import org.mockito.kotlin.mock
@@ -39,18 +38,29 @@ import org.wfanet.measurement.reporting.v2alpha.listEventGroupsResponse
 import org.wfanet.measurement.reporting.v2alpha.reportingSet
 
 class ReportingUserSimulatorTest {
+  private data class ObservedCall(
+    val method: String,
+    val timeoutNanos: Long,
+    val readTimeoutMillis: Int,
+  )
+
   @Test
-  fun `create timeout covers a response body that keeps arriving`(): Unit = runBlocking {
-    withServer(slowCreateBody = true, slowPoll = false) { simulator ->
-      // Every chunk arrives sooner than the read timeout; only the whole-call deadline fails.
-      assertFailsWith<IOException> { createReport(simulator) }
+  fun `create configures a deadline for the entire HTTP call`(): Unit = runBlocking {
+    withSimulator { simulator, calls ->
+      assertThat(createReport(simulator).state).isEqualTo(BasicReport.State.SUCCEEDED)
+      val create = calls.single { it.method == "POST" }
+      assertThat(create.timeoutNanos).isEqualTo(Duration.ofSeconds(1).toNanos())
+      assertThat(create.readTimeoutMillis).isEqualTo(1000)
     }
   }
 
   @Test
   fun `create timeout does not shorten result polling`(): Unit = runBlocking {
-    withServer(slowCreateBody = false, slowPoll = true) { simulator ->
+    withSimulator { simulator, calls ->
       assertThat(createReport(simulator).state).isEqualTo(BasicReport.State.SUCCEEDED)
+      val poll = calls.single { it.method == "GET" }
+      assertThat(poll.timeoutNanos).isEqualTo(Duration.ofSeconds(20).toNanos())
+      assertThat(poll.readTimeoutMillis).isEqualTo(10_000)
     }
   }
 
@@ -67,10 +77,8 @@ class ReportingUserSimulatorTest {
       buildResultGroupSpecs = { emptyList() },
     )
 
-  private suspend fun withServer(
-    slowCreateBody: Boolean,
-    slowPoll: Boolean,
-    test: suspend (ReportingUserSimulator) -> Unit,
+  private suspend fun withSimulator(
+    test: suspend (ReportingUserSimulator, List<ObservedCall>) -> Unit
   ) {
     val eventGroupsClient = mock<EventGroupsGrpcKt.EventGroupsCoroutineStub>()
     whenever(eventGroupsClient.listEventGroups(any(), any()))
@@ -86,58 +94,50 @@ class ReportingUserSimulatorTest {
     val reportingSetsClient = mock<ReportingSetsGrpcKt.ReportingSetsCoroutineStub>()
     whenever(reportingSetsClient.createReportingSet(any(), any()))
       .thenReturn(reportingSet { name = "measurementConsumers/mc/reportingSets/campaign" })
-    val executor = Executors.newCachedThreadPool()
-    val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
-    server.executor = executor
-    server.createContext("/") { exchange ->
-      try {
-        exchange.requestBody.use { it.readBytes() }
-        val create = exchange.requestMethod == "POST"
-        val body = if (create) "{\"title\":\"${"x".repeat(600)}\"}" else "{\"state\":\"SUCCEEDED\"}"
-        val bytes = body.toByteArray()
-        if (!create && slowPoll) Thread.sleep(1500)
-        exchange.responseHeaders.set("Content-Type", "application/json")
-        exchange.sendResponseHeaders(200, bytes.size.toLong())
-        exchange.responseBody.use { response ->
-          if (create && slowCreateBody) {
-            for (chunk in bytes.toList().chunked(20)) {
-              response.write(chunk.toByteArray())
-              response.flush()
-              Thread.sleep(100)
-            }
-          } else response.write(bytes)
+    val calls = mutableListOf<ObservedCall>()
+    val client =
+      OkHttpClient.Builder()
+        .readTimeout(Duration.ofSeconds(10))
+        .callTimeout(Duration.ofSeconds(20))
+        .addInterceptor { chain ->
+          // Observe the actual boundary policy selected by the simulator, without clock races.
+          val request = chain.request()
+          calls +=
+            ObservedCall(
+              request.method,
+              chain.call().timeout().timeoutNanos(),
+              chain.readTimeoutMillis(),
+            )
+          Response.Builder()
+            .request(request)
+            .protocol(Protocol.HTTP_1_1)
+            .code(200)
+            .message("OK")
+            .body(
+              (if (request.method == "POST")
+                  """{"name":"measurementConsumers/mc/basicReports/test"}"""
+                else """{"state":"SUCCEEDED"}""")
+                .toResponseBody("application/json".toMediaType())
+            )
+            .build()
         }
-      } catch (_: IOException) {
-        // The timed-out client closes its connection while the server is still streaming.
-      } catch (_: InterruptedException) {
-        Thread.currentThread().interrupt()
-      } finally {
-        exchange.close()
-      }
-    }
-    server.start()
-    try {
-      val simulator =
-        ReportingUserSimulator(
-          measurementConsumerName = "measurementConsumers/mc",
-          dataProvidersClient = mock<DataProvidersGrpcKt.DataProvidersCoroutineStub>(),
-          eventGroupsClient = eventGroupsClient,
-          reportingSetsClient = reportingSetsClient,
-          okHttpReportingClient =
-            OkHttpClient.Builder().readTimeout(Duration.ofSeconds(10)).build(),
-          reportingGatewayScheme = "http",
-          reportingGatewayHost = "127.0.0.1",
-          reportingGatewayPort = server.address.port,
-          getReportingAccessToken = { "test-token" },
-          modelLineName = "modelProviders/mp/modelSuites/ms/modelLines/ml",
-          initialResultPollingDelay = Duration.ofMillis(1),
-          maximumResultPollingDelay = Duration.ofMillis(1),
-          basicReportCreateTimeout = Duration.ofSeconds(1),
-        )
-      test(simulator)
-    } finally {
-      server.stop(0)
-      executor.shutdownNow()
-    }
+        .build()
+    val simulator =
+      ReportingUserSimulator(
+        measurementConsumerName = "measurementConsumers/mc",
+        dataProvidersClient = mock<DataProvidersGrpcKt.DataProvidersCoroutineStub>(),
+        eventGroupsClient = eventGroupsClient,
+        reportingSetsClient = reportingSetsClient,
+        okHttpReportingClient = client,
+        reportingGatewayScheme = "http",
+        reportingGatewayHost = "test.invalid",
+        reportingGatewayPort = 80,
+        getReportingAccessToken = { "test-token" },
+        modelLineName = "modelProviders/mp/modelSuites/ms/modelLines/ml",
+        initialResultPollingDelay = Duration.ZERO,
+        maximumResultPollingDelay = Duration.ZERO,
+        basicReportCreateTimeout = Duration.ofSeconds(1),
+      )
+    test(simulator, calls)
   }
 }

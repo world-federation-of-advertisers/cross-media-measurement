@@ -34,6 +34,8 @@ import io.opentelemetry.sdk.OpenTelemetrySdk
 import io.opentelemetry.sdk.testing.exporter.InMemorySpanExporter
 import io.opentelemetry.sdk.trace.SdkTracerProvider
 import io.opentelemetry.sdk.trace.export.SimpleSpanProcessor
+import java.io.ByteArrayOutputStream
+import java.io.PrintStream
 import java.nio.file.Paths
 import java.time.Clock
 import java.time.Duration
@@ -127,7 +129,7 @@ import org.wfanet.measurement.internal.reporting.v2.reportingInterval
 import org.wfanet.measurement.internal.reporting.v2.reportingSet
 import org.wfanet.measurement.internal.reporting.v2.reportingSetResult
 import org.wfanet.measurement.internal.reporting.v2.resultGroupSpec
-import org.wfanet.measurement.reporting.deploy.v2.common.job.BasicReportsReportsJobFlags
+import org.wfanet.measurement.reporting.deploy.v2.common.job.main as basicReportsReportsJobMain
 import org.wfanet.measurement.reporting.service.api.v2alpha.BasicReportKey
 import org.wfanet.measurement.reporting.service.api.v2alpha.MetricCalculationSpecKey
 import org.wfanet.measurement.reporting.service.api.v2alpha.ReportKey
@@ -144,7 +146,6 @@ import org.wfanet.measurement.reporting.v2alpha.metricResult
 import org.wfanet.measurement.reporting.v2alpha.metricSpec
 import org.wfanet.measurement.reporting.v2alpha.report
 import org.wfanet.measurement.reporting.v2alpha.univariateStatistics
-import picocli.CommandLine
 
 @RunWith(JUnit4::class)
 class BasicReportsReportsJobTest {
@@ -3484,9 +3485,31 @@ class BasicReportsReportsJobTest {
   @Test
   fun `execute does not fail a 30 minute basic report within its creation window`(): Unit =
     runBlocking {
-      val flags = BasicReportsReportsJobFlags()
-      CommandLine(flags).registerConverter(Duration::class.java) { it.toDuration() }.parseArgs()
-      assertThat(flags.maxCreatedBasicReportAge).isEqualTo(Duration.ofHours(1))
+      val stdout = ByteArrayOutputStream()
+      val originalOut = System.out
+      try {
+        PrintStream(stdout, true, Charsets.UTF_8).use { output ->
+          System.setOut(output)
+          basicReportsReportsJobMain(arrayOf("--help"))
+        }
+      } finally {
+        System.setOut(originalOut)
+      }
+      val ageHelp =
+        stdout
+          .toString(Charsets.UTF_8)
+          .lineSequence()
+          .dropWhile { !it.trimStart().startsWith("--max-created-basic-report-age=") }
+          .drop(1)
+          .takeWhile { !it.trimStart().startsWith("--") }
+          .toList()
+      val cliDefault =
+        ageHelp
+          .single { it.trimStart().startsWith("Default:") }
+          .substringAfter("Default:")
+          .trim()
+          .toDuration()
+      assertThat(cliDefault).isEqualTo(Duration.ofHours(1))
       val manifestPath =
         checkNotNull(
           Runfiles.preload()
@@ -3526,8 +3549,8 @@ class BasicReportsReportsJobTest {
           .valuesList
           .map { it.stringValue }
           .single { it.startsWith("--max-created-basic-report-age=") }
-      assertThat(ageArg.substringAfter("=").toDuration()).isEqualTo(flags.maxCreatedBasicReportAge)
-      job = newJob(flags.maxCreatedBasicReportAge)
+      assertThat(ageArg.substringAfter("=").toDuration()).isEqualTo(cliDefault)
+      job = newJob(cliDefault)
       val recentBasicReport =
         INTERNAL_BASIC_REPORT.copy {
           state = BasicReport.State.CREATED
