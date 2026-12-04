@@ -135,7 +135,7 @@ class ReportProtocolChecksTest {
       ClientInterceptors.intercept(
         reportServer.channel,
         object : ClientInterceptor {
-          override fun <ReqT : Any?, RespT : Any?> interceptCall(
+          override fun <ReqT, RespT> interceptCall(
             method: MethodDescriptor<ReqT, RespT>,
             callOptions: CallOptions,
             next: Channel,
