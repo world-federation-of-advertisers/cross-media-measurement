@@ -56,6 +56,7 @@ let MountRoot = "/etc/\(#AppName)/edp-aggregator"
 	_scrubManagedRawStoragePrefixes: *[] | [...string]
 	_scrubOperatorCertFile?:   string
 	_impressionDeletionSubmitterCertFile?: string
+	_impressionDeletionDataProvider?: string
 
 	// Enabling coordinated deletion also requires the existing EDPA worker identity and relay.
 	if _impressionDeletionSubmitterCertFile != _|_ {
@@ -160,6 +161,7 @@ let MountRoot = "/etc/\(#AppName)/edp-aggregator"
 						if _scrubOperatorCertFile != _|_ {"--impression-scrub-publication-client-cert-file=\(MountRoot)/config/\(_scrubOperatorCertFile)"},
 						if _impressionDeletionSubmitterCertFile != _|_ {"--enable-impression-deletion-api"},
 						if _impressionDeletionSubmitterCertFile != _|_ {"--impression-deletion-submitter-cert-file=\(MountRoot)/config/\(_impressionDeletionSubmitterCertFile)"},
+						if _impressionDeletionDataProvider != _|_ {"--impression-deletion-data-provider=\(_impressionDeletionDataProvider)"},
 			] + _edpAggregatorInternalApiTarget.args
 			spec: template: spec: {
 				_dependencies: ["edp-aggregator-internal-api-server"]
