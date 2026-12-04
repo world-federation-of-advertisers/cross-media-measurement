@@ -183,6 +183,50 @@ class ReportingApiServerFlags {
   var systemMeasurementConsumerName: String? = null
     private set
 
+  // A Metric can expand into several Measurements and filter rows. Smaller batches shorten
+  // database transactions and the number of measurement-creation waves inside one public RPC.
+  @set:CommandLine.Option(
+    names = ["--reporting-metric-batch-size"],
+    description =
+      [
+        "Maximum number of Metrics per Reporting BatchCreateMetrics or BatchGetMetrics request (1-1000)."
+      ],
+    defaultValue = "8",
+  )
+  var reportingMetricBatchSize: Int = 8
+    private set(value) {
+      require(value in 1..1000) { "--reporting-metric-batch-size must be between 1 and 1000" }
+      field = value
+    }
+
+  // Create requests carry encrypted requisitions. A single Measurement avoids batch size errors;
+  // larger operator-selected batches retain adaptive size reduction and transport recovery.
+  @set:CommandLine.Option(
+    names = ["--kingdom-measurement-create-batch-size"],
+    description =
+      ["Maximum number of Measurements per Kingdom BatchCreateMeasurements request (1-50)."],
+    defaultValue = "1",
+  )
+  var kingdomMeasurementCreateBatchSize: Int = 1
+    private set(value) {
+      require(value in 1..50) { "--kingdom-measurement-create-batch-size must be between 1 and 50" }
+      field = value
+    }
+
+  // Get requests contain names only. Responses can still be large, so polling starts with a
+  // larger batch and adaptively halves it when the response exceeds the receiver's limit.
+  @set:CommandLine.Option(
+    names = ["--kingdom-measurement-get-batch-size"],
+    description =
+      ["Maximum number of Measurements per Kingdom BatchGetMeasurements request (1-50)."],
+    defaultValue = "50",
+  )
+  var kingdomMeasurementGetBatchSize: Int = 50
+    private set(value) {
+      require(value in 1..50) { "--kingdom-measurement-get-batch-size must be between 1 and 50" }
+      field = value
+    }
+
   @set:CommandLine.Option(
     names = ["--kingdom-measurement-batch-concurrency"],
     description =
@@ -191,9 +235,9 @@ class ReportingApiServerFlags {
           "BatchGetMeasurements RPCs when dispatching or syncing Measurements for a Report or " +
           "Metric."
       ],
-    defaultValue = "8",
+    defaultValue = "16",
   )
-  var kingdomMeasurementBatchConcurrency: Int = 8
+  var kingdomMeasurementBatchConcurrency: Int = 16
     private set(value) {
       require(value > 0) { "--kingdom-measurement-batch-concurrency must be greater than 0" }
       field = value
