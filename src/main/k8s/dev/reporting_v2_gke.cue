@@ -67,6 +67,16 @@ _accessPublicApiAddressName:                          "access-public"
 	}
 }
 
+// Measurement synchronization can hold several decoded gRPC responses at once. The generic
+// cron-job heap is too small for large requisition specs, even when each response fits 4 MiB.
+#BasicReportsReportsResourceRequirements: ResourceRequirements=#ResourceRequirements & {
+	requests: {
+		cpu:    "10m"
+		memory: "1Gi"
+	}
+	limits: memory: ResourceRequirements.requests.memory
+}
+
 // External exposure for the MCP server (Option B): a GKE Ingress terminates
 // HTTPS with a Google-managed certificate and forwards HTTP to the in-cluster
 // plain-HTTP MCP service, so the server itself stays unchanged.
@@ -134,7 +144,18 @@ reporting: #Reporting & {
 	}
 
 	_verboseGrpcServerLogging: true
-	_logNoiseCorrectionValues: true
+	if _measurementValueLoggingEnabled {
+		_logMeasurementValues: true
+	}
+	if !_measurementValueLoggingEnabled {
+		_logMeasurementValues: false
+	}
+	if _noiseCorrectionValueLoggingEnabled {
+		_logNoiseCorrectionValues: true
+	}
+	if !_noiseCorrectionValueLoggingEnabled {
+		_logNoiseCorrectionValues: false
+	}
 
 	serviceAccounts: {
 		"\(#InternalServerServiceAccount)": #WorkloadIdentityServiceAccount & {
@@ -231,7 +252,12 @@ reporting: #Reporting & {
 				resources: #CronJobResourceRequirements
 			}
 			spec: jobTemplate: spec: template: spec: _initContainers: "basic-reports-reports": {
-				resources: #CronJobResourceRequirements
+				_javaOptions: {
+					maxHeapSize: "512M"
+					// Leave space for Netty's buffers and JVM overhead within the 1Gi container.
+					maxDirectMemorySize: "256M"
+				}
+				resources: #BasicReportsReportsResourceRequirements
 			}
 		}
 	}

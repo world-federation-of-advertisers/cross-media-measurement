@@ -150,6 +150,10 @@ private fun run(
         // heavy scheduled Report benefits from the same concurrency as the interactive path.
         kingdomMeasurementBatchConcurrency =
           reportingApiServerFlags.kingdomMeasurementBatchConcurrency,
+        kingdomMeasurementCreateBatchSize =
+          reportingApiServerFlags.kingdomMeasurementCreateBatchSize,
+        kingdomMeasurementGetBatchSize = reportingApiServerFlags.kingdomMeasurementGetBatchSize,
+        logMeasurementValues = v2AlphaFlags.logMeasurementValues,
       )
       .withTrustedPrincipalAuthentication()
 
@@ -170,6 +174,7 @@ private fun run(
         metricSpecConfig,
         authorization,
         SecureRandom().asKotlinRandom(),
+        metricBatchSize = reportingApiServerFlags.reportingMetricBatchSize,
       )
       .withTrustedPrincipalAuthentication()
       .withReportScheduleInfoInterceptor()

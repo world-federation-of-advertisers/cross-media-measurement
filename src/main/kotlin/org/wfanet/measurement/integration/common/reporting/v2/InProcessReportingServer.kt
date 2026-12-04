@@ -297,6 +297,11 @@ class InProcessReportingServer(
                 cacheLoaderContext = Dispatchers.Default,
                 populationDataProvider = populationDataProviderName,
                 kingdomMeasurementBatchConcurrency = 3,
+                // Retain larger fixture batches: emulator database-wide write locks can livelock
+                // with concurrent single-Measurement writes. Service/cloud tests cover defaults.
+                kingdomMeasurementCreateBatchSize = 50,
+                kingdomMeasurementGetBatchSize = 50,
+                logMeasurementValues = true,
               )
               .withTrustedPrincipalAuthentication(),
             ReportingSetsService(internalReportingSetsClient, authorization)
@@ -308,6 +313,7 @@ class InProcessReportingServer(
                 metricSpecConfig,
                 authorization,
                 SecureRandom().asKotlinRandom(),
+                metricBatchSize = 1000,
               )
               .withTrustedPrincipalAuthentication(),
             BasicReportsService(
