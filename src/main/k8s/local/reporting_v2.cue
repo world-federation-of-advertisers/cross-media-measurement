@@ -24,6 +24,11 @@ _reportingMcConfigSecretName:                         string @tag("mc_config_sec
 objectSets: [ for objectSet in reporting {objectSet}]
 
 reporting: #Reporting & {
+	// The Spanner emulator contends on concurrent single-measurement writes. Keep the
+	// original fixture batches; cloud suites exercise the production batching defaults.
+	_kingdomMeasurementBatchConcurrency:         "8"
+	_kingdomMeasurementCreateBatchSize:          "50"
+	_reportingMetricBatchSize:                   "1000"
 	_logMeasurementValues:                       true
 	_logNoiseCorrectionValues:                   true
 	_populationDataProviderName:                 _pdpName

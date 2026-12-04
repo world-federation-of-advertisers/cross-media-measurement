@@ -2793,6 +2793,8 @@ class MetricsServiceTest {
     signingPrivateKeyDir: File = SECRETS_DIR,
     logMeasurementValues: Boolean,
     kingdomMeasurementBatchConcurrency: Int = 8,
+    kingdomMeasurementCreateBatchSize: Int = 50,
+    kingdomMeasurementGetBatchSize: Int = 50,
     kingdomMeasurementsStub: MeasurementsCoroutineStub =
       MeasurementsCoroutineStub(grpcTestServerRule.channel),
   ): MetricsService {
@@ -2819,6 +2821,8 @@ class MetricsServiceTest {
       MEASUREMENT_CONSUMER_MODEL_LINES,
       POPULATION_DATA_PROVIDER_NAME,
       kingdomMeasurementBatchConcurrency = kingdomMeasurementBatchConcurrency,
+      kingdomMeasurementCreateBatchSize = kingdomMeasurementCreateBatchSize,
+      kingdomMeasurementGetBatchSize = kingdomMeasurementGetBatchSize,
       logMeasurementValues = logMeasurementValues,
     )
   }
@@ -6097,28 +6101,233 @@ class MetricsServiceTest {
       permissionsServiceMock.checkPermissions(hasPrincipal(PRINCIPAL.name))
     } doReturn checkPermissionsResponse { permissions += PermissionName.CREATE }
     whenever(internalMetricsMock.createMetric(any()))
-      .thenReturn(
-        INTERNAL_PENDING_INITIAL_INCREMENTAL_REACH_METRIC.copy {
-          weightedMeasurements.clear()
-          weightedMeasurements +=
-            (0 until count).map { id ->
-              weightedMeasurement {
-                weight = 1
-                binaryRepresentation = 1
-                measurement =
-                  INTERNAL_PENDING_UNION_ALL_REACH_MEASUREMENT.copy {
-                    cmmsCreateMeasurementRequestId = "$id"
-                    clearCmmsMeasurementId()
-                  }
-              }
-            }
-        }
-      )
+      .thenReturn(pendingInternalMetricWithMeasurements(count, linked = false))
     return createMetricRequest {
       parent = MEASUREMENT_CONSUMERS.values.first().name
       metric = REQUESTING_INCREMENTAL_REACH_METRIC
       metricId = METRIC_ID
     }
+  }
+
+  private fun pendingInternalMetricWithMeasurements(count: Int, linked: Boolean): InternalMetric {
+    val template =
+      if (linked) INTERNAL_PENDING_INCREMENTAL_REACH_METRIC
+      else INTERNAL_PENDING_INITIAL_INCREMENTAL_REACH_METRIC
+    return template.copy {
+      weightedMeasurements.clear()
+      weightedMeasurements +=
+        (0 until count).map { id ->
+          weightedMeasurement {
+            weight = 1
+            binaryRepresentation = 1
+            measurement =
+              INTERNAL_PENDING_UNION_ALL_REACH_MEASUREMENT.copy {
+                cmmsCreateMeasurementRequestId = "$id"
+                if (linked) {
+                  cmmsMeasurementId = externalIdToApiId(100L + id)
+                } else {
+                  clearCmmsMeasurementId()
+                }
+              }
+          }
+        }
+    }
+  }
+
+  @Test
+  fun `createMetric dispatches single-measurement batches concurrently`() = runBlocking {
+    assertCreateBatchDispatch(batchCreate = false, batchSize = 1)
+  }
+
+  @Test
+  fun `batchCreateMetrics dispatches single-measurement batches concurrently`() = runBlocking {
+    assertCreateBatchDispatch(batchCreate = true, batchSize = 1)
+  }
+
+  @Test
+  fun `createMetric respects configured measurement batch size`() = runBlocking {
+    assertCreateBatchDispatch(batchCreate = false, batchSize = 7)
+  }
+
+  @Test
+  fun `batchCreateMetrics respects configured create batch size independently of get`(): Unit =
+    runBlocking {
+      assertCreateBatchDispatch(batchCreate = true, batchSize = 7)
+    }
+
+  @OptIn(ExperimentalCoroutinesApi::class)
+  private suspend fun assertCreateBatchDispatch(batchCreate: Boolean, batchSize: Int) {
+    val count = batchSize * 3 + 1
+    val request = pendingMetricWithMeasurements(count)
+    whenever(internalMetricsMock.batchCreateMetrics(any()))
+      .thenReturn(
+        internalBatchCreateMetricsResponse {
+          metrics += pendingInternalMetricWithMeasurements(count, linked = false)
+        }
+      )
+    val firstWaveStarted = CompletableDeferred<Unit>()
+    val releaseResponses = CompletableDeferred<Unit>()
+    val batches = CopyOnWriteArrayList<BatchCreateMeasurementsRequest>()
+    val client = kingdomMeasurementClientMock()
+    whenever(client.batchCreateMeasurements(any(), any())).doSuspendableAnswer {
+      val batch = it.arguments[0] as BatchCreateMeasurementsRequest
+      batches += batch
+      if (batches.size == 3) firstWaveStarted.complete(Unit)
+      releaseResponses.await()
+      acknowledgedMeasurements(batch)
+    }
+    service =
+      createService(
+        variancesMock,
+        logMeasurementValues = false,
+        kingdomMeasurementBatchConcurrency = 3,
+        kingdomMeasurementCreateBatchSize = batchSize,
+        kingdomMeasurementGetBatchSize = 50,
+        kingdomMeasurementsStub = client,
+      )
+    val scheduler = TestCoroutineScheduler()
+    supervisorScope {
+      val result =
+        async(StandardTestDispatcher(scheduler) + GrpcContextElement(authenticatedGrpcContext())) {
+          if (batchCreate) {
+            service.batchCreateMetrics(
+              batchCreateMetricsRequest {
+                parent = request.parent
+                requests += request
+              }
+            )
+          } else {
+            service.createMetric(request)
+          }
+        }
+      try {
+        driveUntil(scheduler, firstWaveStarted, "parallel measurement creates", result)
+        // Responses are held open: all three calls must overlap, and a fourth must wait.
+        assertThat(batches).hasSize(3)
+        assertThat(batches.map { it.requestsCount })
+          .containsExactly(batchSize, batchSize, batchSize)
+        assertThat(result.isCompleted).isFalse()
+        releaseResponses.complete(Unit)
+        driveUntil(scheduler, result, "measurement create completion")
+        result.await()
+      } finally {
+        result.cancel()
+        releaseResponses.complete(Unit)
+        scheduler.advanceUntilIdle()
+        result.join()
+      }
+    }
+    assertThat(batches.map { it.requestsCount }).containsExactly(batchSize, batchSize, batchSize, 1)
+    assertThat(batches.flatMap { it.requestsList }.map { it.requestId })
+      .containsExactlyElementsIn((0 until count).map { "$it" })
+    val links = argumentCaptor<BatchSetCmmsMeasurementIdsRequest>()
+    verifyBlocking(internalMeasurementsMock, times(4)) {
+      batchSetCmmsMeasurementIds(links.capture())
+    }
+    assertThat(
+        links.allValues.flatMap { it.measurementIdsList }.map { it.cmmsCreateMeasurementRequestId }
+      )
+      .containsExactlyElementsIn((0 until count).map { "$it" })
+  }
+
+  @Test
+  fun `getMetric dispatches single-measurement batches concurrently`() = runBlocking {
+    assertGetBatchDispatch(batchGet = false, batchSize = 1)
+  }
+
+  @Test
+  fun `batchGetMetrics dispatches single-measurement batches concurrently`() = runBlocking {
+    assertGetBatchDispatch(batchGet = true, batchSize = 1)
+  }
+
+  @Test
+  fun `getMetric respects configured measurement batch size`() = runBlocking {
+    assertGetBatchDispatch(batchGet = false, batchSize = 7)
+  }
+
+  @Test
+  fun `batchGetMetrics uses larger get batches independently of create`(): Unit = runBlocking {
+    assertGetBatchDispatch(batchGet = true, batchSize = 50)
+  }
+
+  @OptIn(ExperimentalCoroutinesApi::class)
+  private suspend fun assertGetBatchDispatch(batchGet: Boolean, batchSize: Int) {
+    val count = batchSize * 3 + 1
+    wheneverBlocking {
+      permissionsServiceMock.checkPermissions(hasPrincipal(PRINCIPAL.name))
+    } doReturn checkPermissionsResponse { permissions += PermissionName.GET }
+    val metric = pendingInternalMetricWithMeasurements(count, linked = true)
+    whenever(internalMetricsMock.batchGetMetrics(any()))
+      .thenReturn(internalBatchGetMetricsResponse { metrics += metric })
+    val firstWaveStarted = CompletableDeferred<Unit>()
+    val releaseResponses = CompletableDeferred<Unit>()
+    val batches = CopyOnWriteArrayList<BatchGetMeasurementsRequest>()
+    val client = kingdomMeasurementClientMock()
+    whenever(client.batchGetMeasurements(any(), any())).doSuspendableAnswer {
+      val batch = it.arguments[0] as BatchGetMeasurementsRequest
+      batches += batch
+      if (batches.size == 3) firstWaveStarted.complete(Unit)
+      releaseResponses.await()
+      batchGetMeasurementsResponse {
+        measurements +=
+          batch.namesList.map { requested ->
+            PENDING_UNION_ALL_REACH_MEASUREMENT.copy { name = requested }
+          }
+      }
+    }
+    service =
+      createService(
+        variancesMock,
+        logMeasurementValues = false,
+        kingdomMeasurementBatchConcurrency = 3,
+        kingdomMeasurementCreateBatchSize = 1,
+        kingdomMeasurementGetBatchSize = batchSize,
+        kingdomMeasurementsStub = client,
+      )
+    val scheduler = TestCoroutineScheduler()
+    supervisorScope {
+      val result =
+        async(StandardTestDispatcher(scheduler) + GrpcContextElement(authenticatedGrpcContext())) {
+          if (batchGet) {
+            service
+              .batchGetMetrics(
+                batchGetMetricsRequest {
+                  parent = MEASUREMENT_CONSUMERS.values.first().name
+                  names += PENDING_INCREMENTAL_REACH_METRIC.name
+                }
+              )
+              .metricsList
+              .single()
+          } else {
+            service.getMetric(getMetricRequest { name = PENDING_INCREMENTAL_REACH_METRIC.name })
+          }
+        }
+      try {
+        driveUntil(scheduler, firstWaveStarted, "parallel measurement gets", result)
+        assertThat(batches).hasSize(3)
+        assertThat(batches.map { it.namesCount }).containsExactly(batchSize, batchSize, batchSize)
+        assertThat(result.isCompleted).isFalse()
+        releaseResponses.complete(Unit)
+        driveUntil(scheduler, result, "measurement get completion")
+        assertThat(result.await().state).isEqualTo(Metric.State.RUNNING)
+      } finally {
+        result.cancel()
+        releaseResponses.complete(Unit)
+        scheduler.advanceUntilIdle()
+        result.join()
+      }
+    }
+    assertThat(batches.map { it.namesCount }).containsExactly(batchSize, batchSize, batchSize, 1)
+    assertThat(batches.flatMap { it.namesList })
+      .containsExactlyElementsIn(
+        metric.weightedMeasurementsList.map {
+          MeasurementKey(
+              MEASUREMENT_CONSUMERS.keys.first().measurementConsumerId,
+              it.measurement.cmmsMeasurementId,
+            )
+            .toName()
+        }
+      )
   }
 
   private fun kingdomMeasurementClientMock(): MeasurementsCoroutineStub {
@@ -7425,6 +7634,8 @@ class MetricsServiceTest {
         emptyMap(),
         POPULATION_DATA_PROVIDER_NAME,
         kingdomMeasurementBatchConcurrency = 8,
+        kingdomMeasurementCreateBatchSize = 50,
+        kingdomMeasurementGetBatchSize = 50,
         logMeasurementValues = false,
       )
 

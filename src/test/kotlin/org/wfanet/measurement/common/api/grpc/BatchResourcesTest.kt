@@ -578,6 +578,42 @@ class BatchResourcesTest {
     assertThat(calls).isEqualTo(1)
   }
 
+  @Test
+  fun `INTERNAL failures are not retried`() {
+    for (status in
+      listOf(
+        Status.INTERNAL,
+        Status.INTERNAL.withDescription("Connection closed after GOAWAYish"),
+        goaway(),
+      )) {
+      val failure = status.asException()
+      val sizes = mutableListOf<Int>()
+      val actual =
+        assertFailsWith<StatusException> {
+          runTest {
+            FakeStub()
+              .batchResourcesWithAdaptiveBatchSize<Int, StringValue, FakeStub>(
+                listOf(1, 2, 3, 4),
+                startingBatchSize = 4,
+              ) { items ->
+                sizes += items.size
+                if (items.size == 4) throw oversized()
+                throw failure
+              }
+              .toList()
+          }
+        }
+      assertThat(actual).isSameInstanceAs(failure)
+      assertThat(sizes).containsExactly(4, 2).inOrder()
+    }
+  }
+
+  private fun goaway(): Status =
+    Status.INTERNAL.withDescription(
+      "Connection closed after GOAWAY. HTTP/2 error code: INTERNAL_ERROR, " +
+        "debug data: Stream 51 in unexpected state HALF_CLOSED_LOCAL"
+    )
+
   private fun oversized(): StatusException =
     Status.RESOURCE_EXHAUSTED.withDescription("gRPC message exceeds maximum size 4194304: 11825848")
       .asException()
