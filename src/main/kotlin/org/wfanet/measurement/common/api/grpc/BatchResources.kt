@@ -35,12 +35,12 @@ import kotlinx.coroutines.flow.flow
  * extends that deadline or increases the message limit.
  *
  * An oversized request can reset its stream before gRPC delivers RESOURCE_EXHAUSTED. Even the first
- * failure can therefore be CANCELLED, UNAVAILABLE, or INTERNAL with Netty's GOAWAY transport
- * description. Requiring an earlier size error could leave the same oversized batch failing on
- * every retry. These ambiguous transport failures instead fall back to [minBatchSize] for the
- * remaining items, without claiming that the failure was caused by size. This deliberately also
- * retries unrelated RPC cancellations or outages and can make extra calls. [onBatchSizeReduced]
- * reports identified size errors only, not this ambiguous transport fallback.
+ * failure can therefore be CANCELLED or UNAVAILABLE. Requiring an earlier size error could leave
+ * the same oversized batch failing on every retry. These ambiguous transport failures instead fall
+ * back to [minBatchSize] for the remaining items, without claiming that the failure was caused by
+ * size. This deliberately also retries unrelated RPC cancellations or outages and can make extra
+ * calls. [onBatchSizeReduced] reports identified size errors only, not this ambiguous transport
+ * fallback.
  *
  * Use this helper only for reads or mutations that are safe to replay. A create may have committed
  * before its response was lost, so [batch] must reuse the original payloads and idempotency request
@@ -103,13 +103,8 @@ fun <I, R : Message, S : AbstractCoroutineStub<S>> S.batchResourcesWithAdaptiveB
         } catch (e: StatusException) {
           // Do not mistake caller cancellation for a recoverable stream reset.
           coroutineContext.ensureActive()
-          // Netty can lose the size status while closing the connection. Only its transport
-          // prefix makes INTERNAL eligible for fallback; application INTERNAL errors still fail.
           val transportFailure =
-            e.status.code == Status.Code.CANCELLED ||
-              e.status.code == Status.Code.UNAVAILABLE ||
-              (e.status.code == Status.Code.INTERNAL &&
-                e.status.description?.startsWith("Connection closed after GOAWAY.") == true)
+            e.status.code == Status.Code.CANCELLED || e.status.code == Status.Code.UNAVAILABLE
           if (!transportFailure || requestSize <= minBatchSize) {
             throw e
           }
