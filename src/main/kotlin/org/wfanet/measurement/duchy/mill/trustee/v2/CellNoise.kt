@@ -31,17 +31,16 @@ import org.wfanet.measurement.eventdataprovider.privacybudgetmanagement.AcdpPara
 import org.wfanet.measurement.internal.duchy.NoiseMechanism
 
 /**
- * The deterministic noise of the cells of one multimeasurement.
+ * The deterministic noise of the cells of a multimeasurement.
  *
- * Each draw is seeded from [measurementName], the cell's query id and grouping values, and a
- * fingerprint of the data it noises, so that rerunning a computation returns the same figures and
- * two measurements whose cells hold the same data do not share noise. A cell's released figures are
- * seeded by the cell's fingerprint, and each `DataProvider` slice test by that slice's fingerprint
- * alone, so that no `DataProvider`'s vectors change the noise on another's slice test.
- *
- * @param measurementName resource name of the `Measurement` the computation belongs to
+ * Each draw is seeded from the cell's [QueryEvaluator.Cell.canonicalQuery], its grouping values and
+ * a fingerprint of the private data it noises, and from nothing that identifies the run. Running
+ * the same query over the same data again, under any query id or `Measurement`, therefore returns
+ * the same figures rather than fresh noise that could be averaged away. A cell's released figures
+ * are seeded by the cell's fingerprint, and each `DataProvider` slice test by that slice's
+ * fingerprint alone, so that no `DataProvider`'s vectors change the noise on another's slice test.
  */
-class CellNoise(private val params: CellPrivacyParams, private val measurementName: String) {
+class CellNoise(private val params: CellPrivacyParams) {
   /**
    * Whether cells are noised, with deterministic truncated-Laplace noise. [CellPrivacyParams]
    * allows no other mechanism than `NONE`.
@@ -132,8 +131,8 @@ class CellNoise(private val params: CellPrivacyParams, private val measurementNa
     if (noised) DeterministicTruncatedLaplaceParams.variance(sensitivity) else 0.0
 
   /**
-   * Returns SHA-256 over the length-prefixed seed inputs of [cell]: [domain], [measurementName],
-   * the query id, each grouping value, [fingerprint] and, for a slice, [dataProvider].
+   * Returns SHA-256 over the length-prefixed seed inputs of [cell]: [domain], the canonical query,
+   * each grouping value, [fingerprint] and, for a slice, [dataProvider].
    */
   private fun seed(
     domain: String,
@@ -143,8 +142,8 @@ class CellNoise(private val params: CellPrivacyParams, private val measurementNa
   ): ByteArray {
     val digest = MessageDigest.getInstance(SEED_ALGORITHM)
     digest.updatePart(domain.toByteArray(Charsets.UTF_8))
-    digest.updatePart(measurementName.toByteArray(Charsets.UTF_8))
-    digest.updatePart(cell.queryId.toByteArray(Charsets.UTF_8))
+    digest.updateLength(cell.canonicalQuery.size())
+    digest.update(cell.canonicalQuery.asReadOnlyByteBuffer())
     digest.updateLength(cell.attributeValues.size)
     for (value in cell.attributeValues) {
       // An unset value has its own length, so it is not confused with an empty symbol.

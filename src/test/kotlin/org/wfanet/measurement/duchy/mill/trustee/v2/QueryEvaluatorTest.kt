@@ -215,8 +215,56 @@ class QueryEvaluatorTest {
         ParitySubpopulationIndex,
       )
 
-    assertThat(evaluator.cells().single().summandDataProviders)
+    assertThat(evaluator.cells().single().dataProviders)
       .containsExactly(DATA_PROVIDER_A, DATA_PROVIDER_B)
+  }
+
+  @Test
+  fun `cells counts the cell's VIDs toward the slice of a reached-set DataProvider`() {
+    // DATA_PROVIDER_B only filters: the cell holds the VIDs of vector 0 that vector 2 reached.
+    val filter = vidFilter {
+      reachClauses += VidFilterKt.reachClause { reachedSets += vectorSet { baseVectors += 2 } }
+    }
+
+    val cell: QueryEvaluator.Cell =
+      evaluateCells(VECTORS, testQuery(summands = listOf(0), maxFrequency = 3, filter = filter))
+        .single()
+
+    // Position 2 only.
+    assertThat(cell.reach).isEqualTo(1L)
+    assertThat(cell.dataProviders).containsExactly(DATA_PROVIDER_A, DATA_PROVIDER_B)
+    assertThat(cell.sliceReach).containsExactly(DATA_PROVIDER_A, 1L, DATA_PROVIDER_B, 1L)
+  }
+
+  @Test
+  fun `cells counts the VIDs an unreached-set DataProvider leaves out toward its slice`() {
+    // DATA_PROVIDER_B only filters: it removes position 2 from the VIDs of vector 0.
+    val filter = vidFilter {
+      reachClauses += VidFilterKt.reachClause { unreachedSet = vectorSet { baseVectors += 2 } }
+    }
+
+    val cell: QueryEvaluator.Cell =
+      evaluateCells(VECTORS, testQuery(summands = listOf(0), maxFrequency = 3, filter = filter))
+        .single()
+
+    // Positions 0 and 4 are in the cell; position 2 is left out by vector 2.
+    assertThat(cell.reach).isEqualTo(2L)
+    assertThat(cell.dataProviders).containsExactly(DATA_PROVIDER_A, DATA_PROVIDER_B)
+    assertThat(cell.sliceReach).containsExactly(DATA_PROVIDER_A, 2L, DATA_PROVIDER_B, 1L)
+  }
+
+  @Test
+  fun `cells carry a canonical query that ignores the query id`() {
+    val query = testQuery(summands = listOf(0), maxFrequency = 1)
+
+    val cell: QueryEvaluator.Cell = evaluateCells(VECTORS, query).single()
+    val renamed: QueryEvaluator.Cell =
+      evaluateCells(VECTORS, query.copy { id = "renamed" }).single()
+    val changed: QueryEvaluator.Cell =
+      evaluateCells(VECTORS, query.copy { maxFrequency = 2 }).single()
+
+    assertThat(renamed.canonicalQuery).isEqualTo(cell.canonicalQuery)
+    assertThat(changed.canonicalQuery).isNotEqualTo(cell.canonicalQuery)
   }
 
   @Test
@@ -297,7 +345,7 @@ class QueryEvaluatorTest {
   @Test
   fun `corrective fingerprint matches a first pass over the zeroed vectors`() {
     val query = testQuery(summands = listOf(0, 1, 2), maxFrequency = 3)
-    val zeroed = listOf(VECTORS[0], VECTORS[1], IntArray(VECTORS[2].size))
+    val zeroed = listOf(VECTORS[0], VECTORS[1], ByteArray(VECTORS[2].size))
     val evaluator =
       QueryEvaluator.corrective(
         listOf(query),
@@ -309,6 +357,23 @@ class QueryEvaluatorTest {
 
     assertThat(evaluator.cells().single().fingerprint)
       .isEqualTo(evaluateCells(zeroed, query).single().fingerprint)
+  }
+
+  @Test
+  fun `corrective pass leaves failed DataProviders out of the cell's DataProviders`() {
+    val evaluator =
+      QueryEvaluator.corrective(
+        listOf(testQuery(summands = listOf(0, 1, 2), maxFrequency = 3)),
+        DATA_PROVIDERS,
+        ParitySubpopulationIndex,
+        mapOf(cellKey() to setOf(DATA_PROVIDER_B)),
+      )
+    evaluator.add(QueryEvaluator.VectorChunk(0, VECTORS))
+
+    val cell: QueryEvaluator.Cell = evaluator.cells().single()
+
+    assertThat(cell.dataProviders).containsExactly(DATA_PROVIDER_A)
+    assertThat(cell.sliceFingerprints.keys).containsExactly(DATA_PROVIDER_A)
   }
 
   @Test
@@ -354,8 +419,9 @@ class QueryEvaluatorTest {
       )
     }
 
-    assertThat(evaluator.cells().map { CellView(it) }).isEqualTo(evaluate(query))
-    assertThat(evaluator.cells().single().fingerprint)
+    val cells: List<QueryEvaluator.Cell> = evaluator.cells()
+    assertThat(cells.map { CellView(it) }).isEqualTo(evaluate(query))
+    assertThat(cells.single().fingerprint)
       .isEqualTo(evaluateCells(VECTORS, query).single().fingerprint)
   }
 
@@ -416,10 +482,36 @@ class QueryEvaluatorTest {
   }
 
   @Test
+  fun `cells throws when the cells were already returned`() {
+    val evaluator =
+      QueryEvaluator(
+        listOf(testQuery(summands = listOf(0), maxFrequency = 1)),
+        DATA_PROVIDERS,
+        ParitySubpopulationIndex,
+      )
+    evaluator.cells()
+
+    assertFailsWith<IllegalStateException> { evaluator.cells() }
+  }
+
+  @Test
+  fun `add throws when the cells were already returned`() {
+    val evaluator =
+      QueryEvaluator(
+        listOf(testQuery(summands = listOf(0), maxFrequency = 1)),
+        DATA_PROVIDERS,
+        ParitySubpopulationIndex,
+      )
+    evaluator.cells()
+
+    assertFailsWith<IllegalStateException> { evaluator.add(QueryEvaluator.VectorChunk(0, VECTORS)) }
+  }
+
+  @Test
   fun `add accepts counts from 0 to 127`() {
     val cell: QueryEvaluator.Cell =
       evaluateCells(
-          listOf(intArrayOf(0, 127, 0, 0, 0, 0), IntArray(VECTOR_SIZE), IntArray(VECTOR_SIZE)),
+          listOf(byteArrayOf(0, 127, 0, 0, 0, 0), ByteArray(VECTOR_SIZE), ByteArray(VECTOR_SIZE)),
           testQuery(summands = listOf(0), maxFrequency = 127),
         )
         .single()
@@ -431,10 +523,14 @@ class QueryEvaluatorTest {
   @Test
   fun `add throws for a negative count`() {
     // A signed byte of -1 or -128 is not a count of 255 or 128.
-    for (negative in listOf(-1, -128)) {
+    for (negative in listOf<Byte>(-1, -128)) {
       assertFailsWith<IllegalArgumentException> {
         evaluateCells(
-          listOf(intArrayOf(0, negative, 0, 0, 0, 0), IntArray(VECTOR_SIZE), IntArray(VECTOR_SIZE)),
+          listOf(
+            byteArrayOf(0, negative, 0, 0, 0, 0),
+            ByteArray(VECTOR_SIZE),
+            ByteArray(VECTOR_SIZE),
+          ),
           testQuery(summands = listOf(0), maxFrequency = 1),
         )
       }
@@ -447,9 +543,9 @@ class QueryEvaluatorTest {
     val cell: QueryEvaluator.Cell =
       evaluateCells(
           listOf(
-            intArrayOf(0, 127, 0, 127, 0, 0),
-            intArrayOf(0, 100, 0, 127, 0, 0),
-            intArrayOf(0, 0, 0, 127, 0, 0),
+            byteArrayOf(0, 127, 0, 127, 0, 0),
+            byteArrayOf(0, 100, 0, 127, 0, 0),
+            byteArrayOf(0, 0, 0, 127, 0, 0),
           ),
           testQuery(summands = listOf(0, 1, 2), maxFrequency = 300),
         )
@@ -508,11 +604,11 @@ class QueryEvaluatorTest {
     /** Base vectors 0 and 1 come from [DATA_PROVIDER_A], vector 2 from [DATA_PROVIDER_B]. */
     private val DATA_PROVIDERS = listOf(DATA_PROVIDER_A, DATA_PROVIDER_A, DATA_PROVIDER_B)
     private const val VECTOR_SIZE = 6
-    private val VECTORS: List<IntArray> =
+    private val VECTORS: List<ByteArray> =
       listOf(
-        intArrayOf(1, 0, 2, 0, 3, 0),
-        intArrayOf(0, 1, 1, 0, 0, 0),
-        intArrayOf(0, 0, 1, 2, 0, 0),
+        byteArrayOf(1, 0, 2, 0, 3, 0),
+        byteArrayOf(0, 1, 1, 0, 0, 0),
+        byteArrayOf(0, 0, 1, 2, 0, 0),
       )
 
     private fun testQuery(
@@ -535,7 +631,7 @@ class QueryEvaluatorTest {
       evaluateCells(VECTORS, *queries).map { CellView(it) }
 
     private fun evaluateCells(
-      vectors: List<IntArray>,
+      vectors: List<ByteArray>,
       vararg queries: Query,
     ): List<QueryEvaluator.Cell> {
       val evaluator = QueryEvaluator(queries.toList(), DATA_PROVIDERS, ParitySubpopulationIndex)

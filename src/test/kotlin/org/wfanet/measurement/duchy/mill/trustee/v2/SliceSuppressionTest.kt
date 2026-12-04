@@ -17,6 +17,7 @@
 package org.wfanet.measurement.duchy.mill.trustee.v2
 
 import com.google.common.truth.Truth.assertThat
+import com.google.protobuf.ByteString
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.junit.runners.JUnit4
@@ -91,10 +92,7 @@ class SliceSuppressionTest {
     private const val DATA_PROVIDER_A = "dataProviders/a"
     private const val DATA_PROVIDER_B = "dataProviders/b"
     private val NO_NOISE =
-      CellNoise(
-        CellPrivacyParams(NoiseMechanism.NONE, resultMinimumThresholds = null),
-        "measurementConsumers/mc/measurements/m",
-      )
+      CellNoise(CellPrivacyParams(NoiseMechanism.NONE, resultMinimumThresholds = null))
     private val SUPPRESSION =
       SliceSuppression(
         ResultMinimumThresholds(minUsers = MIN_USERS.toInt(), minImpressions = 1),
@@ -105,6 +103,7 @@ class SliceSuppressionTest {
     private fun testCell(sliceReach: Map<String, Long>) =
       QueryEvaluator.Cell(
         queryId = "query",
+        canonicalQuery = ByteString.copyFromUtf8("query"),
         groupingPaths = listOf(),
         attributeValues = listOf(),
         histogram = longArrayOf(sliceReach.values.sum()),
@@ -112,7 +111,7 @@ class SliceSuppressionTest {
         impressions = sliceReach.values.sum(),
         populationSize = 1L,
         sliceReach = sliceReach,
-        summandDataProviders = setOf(DATA_PROVIDER_A, DATA_PROVIDER_B),
+        dataProviders = setOf(DATA_PROVIDER_A, DATA_PROVIDER_B),
         fingerprint = byteArrayOf(0),
         sliceFingerprints =
           mapOf(DATA_PROVIDER_A to byteArrayOf(0), DATA_PROVIDER_B to byteArrayOf(0)),

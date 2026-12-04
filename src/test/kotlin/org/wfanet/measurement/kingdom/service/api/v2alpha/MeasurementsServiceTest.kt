@@ -114,6 +114,7 @@ import org.wfanet.measurement.api.v2alpha.withMeasurementConsumerPrincipal
 import org.wfanet.measurement.common.HexString
 import org.wfanet.measurement.common.Instrumentation
 import org.wfanet.measurement.common.ProtoReflection
+import org.wfanet.measurement.common.api.grpc.BatchSizeErrors
 import org.wfanet.measurement.common.base64UrlDecode
 import org.wfanet.measurement.common.base64UrlEncode
 import org.wfanet.measurement.common.grpc.errorInfo
@@ -3293,6 +3294,137 @@ class MeasurementsServiceTest {
       )
 
     assertThat(result).ignoringRepeatedFieldOrder().isEqualTo(expected)
+  }
+
+  @Test
+  fun `batchGetMeasurements translates size failure without splitting its internal read`() {
+    val internalDescription = "gRPC message exceeds maximum size 4194304: 6000000"
+    internalMeasurementsMock.stub {
+      onBlocking { batchGetMeasurements(any()) }
+        .thenThrow(
+          Status.RESOURCE_EXHAUSTED.withDescription(internalDescription).asRuntimeException()
+        )
+    }
+    val exception =
+      assertFailsWith<StatusRuntimeException> {
+        withMeasurementConsumerPrincipal(MEASUREMENT_CONSUMER_NAME) {
+          runBlocking {
+            service.batchGetMeasurements(
+              batchGetMeasurementsRequest {
+                parent = MEASUREMENT_CONSUMER_NAME
+                names += listOf(MEASUREMENT_NAME, MEASUREMENT_NAME_2, MEASUREMENT_NAME)
+              }
+            )
+          }
+        }
+      }
+    assertThat(exception.status.code).isEqualTo(Status.Code.RESOURCE_EXHAUSTED)
+    assertThat(exception.status.description.orEmpty()).doesNotContain(internalDescription)
+    assertThat(exception.errorInfo?.domain).isEqualTo(BatchSizeErrors.DOMAIN)
+    assertThat(exception.errorInfo?.reason).isEqualTo(BatchSizeErrors.REASON)
+    assertThat(exception.errorInfo?.metadataMap).isEmpty()
+    runBlocking {
+      verify(internalMeasurementsMock, times(1))
+        .batchGetMeasurements(
+          internalBatchGetMeasurementsRequest {
+            externalMeasurementConsumerId = EXTERNAL_MEASUREMENT_CONSUMER_ID
+            externalMeasurementIds +=
+              listOf(EXTERNAL_MEASUREMENT_ID, EXTERNAL_MEASUREMENT_ID_2, EXTERNAL_MEASUREMENT_ID)
+          }
+        )
+    }
+  }
+
+  @Test
+  fun `batchGetMeasurements does not retry or expose internal quota errors`() {
+    val internalDescription = "Internal quota exceeded for backend"
+    internalMeasurementsMock.stub {
+      onBlocking { batchGetMeasurements(any()) }
+        .thenThrow(
+          Status.RESOURCE_EXHAUSTED.withDescription(internalDescription).asRuntimeException()
+        )
+    }
+    val exception =
+      assertFailsWith<StatusRuntimeException> {
+        withMeasurementConsumerPrincipal(MEASUREMENT_CONSUMER_NAME) {
+          runBlocking {
+            service.batchGetMeasurements(
+              batchGetMeasurementsRequest {
+                parent = MEASUREMENT_CONSUMER_NAME
+                names += listOf(MEASUREMENT_NAME, MEASUREMENT_NAME_2)
+              }
+            )
+          }
+        }
+      }
+    assertThat(exception.status.code).isEqualTo(Status.Code.UNKNOWN)
+    assertThat(exception.status.description.orEmpty()).doesNotContain(internalDescription)
+    assertThat(exception.errorInfo?.reason).isNotEqualTo(BatchSizeErrors.REASON)
+    runBlocking { verify(internalMeasurementsMock, times(1)).batchGetMeasurements(any()) }
+  }
+
+  @Test
+  fun `batchCreateMeasurements translates internal size failure into public batch size error`() {
+    val internalDescription = "Decompressed gRPC message exceeds maximum size 4194304: 6000000"
+    internalMeasurementsMock.stub {
+      onBlocking { batchCreateMeasurements(any()) }
+        .thenThrow(
+          Status.RESOURCE_EXHAUSTED.withDescription(internalDescription).asRuntimeException()
+        )
+    }
+    val exception =
+      assertFailsWith<StatusRuntimeException> {
+        withMeasurementConsumerPrincipal(MEASUREMENT_CONSUMER_NAME) {
+          runBlocking {
+            service.batchCreateMeasurements(
+              batchCreateMeasurementsRequest {
+                parent = MEASUREMENT_CONSUMER_NAME
+                requests += createMeasurementRequest {
+                  parent = MEASUREMENT_CONSUMER_NAME
+                  requestId = "00000000-0000-4000-8000-000000000001"
+                  measurement = MEASUREMENT
+                }
+              }
+            )
+          }
+        }
+      }
+    assertThat(exception.status.code).isEqualTo(Status.Code.RESOURCE_EXHAUSTED)
+    assertThat(exception.status.description.orEmpty()).doesNotContain(internalDescription)
+    assertThat(exception.errorInfo?.domain).isEqualTo(BatchSizeErrors.DOMAIN)
+    assertThat(exception.errorInfo?.reason).isEqualTo(BatchSizeErrors.REASON)
+    assertThat(exception.errorInfo?.metadataMap).isEmpty()
+    runBlocking { verify(internalMeasurementsMock, times(1)).batchCreateMeasurements(any()) }
+  }
+
+  @Test
+  fun `batchCreateMeasurements does not expose internal quota error as batch size failure`() {
+    internalMeasurementsMock.stub {
+      onBlocking { batchCreateMeasurements(any()) }
+        .thenThrow(
+          Status.RESOURCE_EXHAUSTED.withDescription("Internal quota exceeded").asRuntimeException()
+        )
+    }
+    val exception =
+      assertFailsWith<StatusRuntimeException> {
+        withMeasurementConsumerPrincipal(MEASUREMENT_CONSUMER_NAME) {
+          runBlocking {
+            service.batchCreateMeasurements(
+              batchCreateMeasurementsRequest {
+                parent = MEASUREMENT_CONSUMER_NAME
+                requests += createMeasurementRequest {
+                  parent = MEASUREMENT_CONSUMER_NAME
+                  measurement = MEASUREMENT
+                }
+              }
+            )
+          }
+        }
+      }
+    assertThat(exception.status.code).isEqualTo(Status.Code.UNKNOWN)
+    assertThat(exception.status.description.orEmpty()).doesNotContain("Internal quota exceeded")
+    assertThat(exception.errorInfo?.reason).isNotEqualTo(BatchSizeErrors.REASON)
+    runBlocking { verify(internalMeasurementsMock, times(1)).batchCreateMeasurements(any()) }
   }
 
   @Test

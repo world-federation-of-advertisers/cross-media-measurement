@@ -59,8 +59,8 @@ import org.wfanet.measurement.system.v1alpha.ComputationsGrpcKt
  * @param privacyParams the noise mechanism and thresholds fixed in the attested image
  * @param eventMessageDescriptor the event message type that population attributes are written
  *   against
- * @param hashRankOrderCacheSize how many PopulationSpecs' VID hash rank orders are kept between
- *   computations, each of which holds an `Int` per VID
+ * @param hashRankOrderCacheMaxVids the most VIDs, summed over PopulationSpecs, whose hash rank
+ *   orders are kept between computations, each holding an `Int` per VID
  */
 class TrusTeeV2Mill(
   millId: String,
@@ -76,7 +76,7 @@ class TrusTeeV2Mill(
   private val requisitionDecryptor: TrusTeeRequisitionDecryptor,
   private val privacyParams: CellPrivacyParams,
   private val eventMessageDescriptor: Descriptors.Descriptor,
-  hashRankOrderCacheSize: Int = 1,
+  hashRankOrderCacheMaxVids: Long = DEFAULT_HASH_RANK_ORDER_CACHE_MAX_VIDS,
   requestChunkSizeBytes: Int = 1024 * 32,
   maximumAttempts: Int = 10,
   clock: Clock = Clock.systemUTC(),
@@ -99,7 +99,7 @@ class TrusTeeV2Mill(
   ) {
   override val endingStage = Stage.COMPLETE.toProtocolStage()
 
-  private val hashRankOrders = HashRankOrderCache(hashRankOrderCacheSize)
+  private val hashRankOrders = HashRankOrderCache(hashRankOrderCacheMaxVids)
 
   @Suppress("WHEN_ENUM_CAN_BE_NULL_IN_JAVA") // Proto enum fields are never null.
   override suspend fun processComputationImpl(token: ComputationToken) {
@@ -160,7 +160,6 @@ class TrusTeeV2Mill(
           subpopulations = subpopulations,
           vidSamplingIntervalWidth = details.vidSamplingInterval.width.toDouble(),
           privacyParams = privacyParams,
-          measurementName = token.computationDetails.kingdomComputation.measurement,
         )
         .evaluate(
           StreamingVectorSource(vectorsByIndex.map { it.source }, subpopulations.vectorSize)
@@ -309,15 +308,15 @@ class TrusTeeV2Mill(
     override fun chunks(): Sequence<QueryEvaluator.VectorChunk> = sequence {
       val streams: List<InputStream> = sources.map { it.open() }
       try {
-        val buffer = ByteArray(CHUNK_SIZE)
         var start = 0
         while (start < vectorSize) {
           val length: Int = minOf(CHUNK_SIZE, vectorSize - start)
-          val counts: List<IntArray> =
+          val counts: List<ByteArray> =
             streams.mapIndexed { vector, stream ->
-              val read: Int = stream.readNBytes(buffer, 0, length)
+              val chunk = ByteArray(length)
+              val read: Int = stream.readNBytes(chunk, 0, length)
               require(read == length) { wrongSizeMessage(vector) }
-              IntArray(length) { buffer[it].toInt() }
+              chunk
             }
           yield(QueryEvaluator.VectorChunk(start, counts))
           start += length
@@ -344,5 +343,8 @@ class TrusTeeV2Mill(
 
   companion object {
     private val logger: Logger = Logger.getLogger(this::class.java.name)
+
+    /** Default VID budget of the hash rank order cache: one US-scale population, about 1.6 GB. */
+    const val DEFAULT_HASH_RANK_ORDER_CACHE_MAX_VIDS = 400_000_000L
   }
 }

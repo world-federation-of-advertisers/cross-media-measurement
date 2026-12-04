@@ -336,7 +336,7 @@ abstract class InProcessEdpAggregatorLifeOfAMeasurementIntegrationTest(
             "some-report-id",
           )
           .toName(),
-        modelLineName = modelLineName,
+        modelLineName = inProcessCmmsComponents.modelLineResourceName,
         listEventGroupsEntityTypes = listOf("campaign", "ad_group", "creative-id"),
         kingdomApiThrottler = FakeThrottler(),
       )
