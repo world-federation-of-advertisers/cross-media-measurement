@@ -1,5 +1,5 @@
 /*
- * Copyright 2025 The Cross-Media Measurement Authors
+ * Copyright 2026 The Cross-Media Measurement Authors
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -16,13 +16,20 @@
 
 package org.wfanet.measurement.reporting.deploy.v2.gcloud.spanner
 
+import com.google.common.truth.Truth.assertThat
 import io.r2dbc.pool.ConnectionPool
 import io.r2dbc.pool.ConnectionPoolConfiguration
+import io.r2dbc.spi.Connection
 import io.r2dbc.spi.ConnectionFactories
+import io.r2dbc.spi.ConnectionFactory
+import io.r2dbc.spi.ConnectionFactoryMetadata
 import io.r2dbc.spi.ConnectionFactoryOptions
 import java.time.Clock
 import java.time.Duration
 import java.util.UUID
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.reactive.awaitFirstOrNull
 import kotlinx.coroutines.runBlocking
 import org.junit.After
@@ -30,6 +37,8 @@ import org.junit.AfterClass
 import org.junit.BeforeClass
 import org.junit.ClassRule
 import org.junit.Rule
+import org.junit.Test
+import org.reactivestreams.Publisher
 import org.testcontainers.postgresql.PostgreSQLContainer
 import org.wfanet.measurement.common.db.liquibase.Liquibase
 import org.wfanet.measurement.common.db.r2dbc.boundStatement
@@ -37,11 +46,21 @@ import org.wfanet.measurement.common.db.r2dbc.postgres.PostgresDatabaseClient
 import org.wfanet.measurement.common.identity.IdGenerator
 import org.wfanet.measurement.gcloud.spanner.testing.SpannerEmulatorDatabaseRule
 import org.wfanet.measurement.gcloud.spanner.testing.SpannerEmulatorRule
+import org.wfanet.measurement.internal.reporting.v2.ReportingSetKt
+import org.wfanet.measurement.internal.reporting.v2.basicReport
+import org.wfanet.measurement.internal.reporting.v2.basicReportDetails
+import org.wfanet.measurement.internal.reporting.v2.createBasicReportRequest
+import org.wfanet.measurement.internal.reporting.v2.createReportingSetRequest
+import org.wfanet.measurement.internal.reporting.v2.getBasicReportRequest
+import org.wfanet.measurement.internal.reporting.v2.measurementConsumer
+import org.wfanet.measurement.internal.reporting.v2.reportingSet
 import org.wfanet.measurement.reporting.deploy.v2.gcloud.spanner.testing.Schemata
 import org.wfanet.measurement.reporting.deploy.v2.postgres.PostgresMeasurementConsumersService
 import org.wfanet.measurement.reporting.deploy.v2.postgres.PostgresReportingSetsService
 import org.wfanet.measurement.reporting.deploy.v2.postgres.testing.Schemata as PostgresSchemata
 import org.wfanet.measurement.reporting.service.internal.testing.v2.BasicReportsServiceTest
+import reactor.core.publisher.Mono
+import reactor.core.publisher.MonoSink
 
 class PooledSpannerBasicReportsServiceTest : BasicReportsServiceTest<SpannerBasicReportsService>() {
   @get:Rule
@@ -49,6 +68,7 @@ class PooledSpannerBasicReportsServiceTest : BasicReportsServiceTest<SpannerBasi
     SpannerEmulatorDatabaseRule(spannerEmulator, Schemata.REPORTING_CHANGELOG_PATH)
 
   private val pools = mutableListOf<ConnectionPool>()
+  private var closingConnection: CompletableDeferred<MonoSink<Void>>? = null
   private val postgresDatabaseClient by lazy { createPostgresClient() }
 
   private fun createPostgresClient(): PostgresDatabaseClient {
@@ -79,7 +99,24 @@ class PooledSpannerBasicReportsServiceTest : BasicReportsServiceTest<SpannerBasi
           .build()
       )
     pools.add(pool)
-    val postgresClient = PostgresDatabaseClient.fromConnectionFactory(pool)
+    // Gate the return of a borrowed connection for the cancellation regression below.
+    val connectionFactory =
+      object : ConnectionFactory {
+        override fun getMetadata(): ConnectionFactoryMetadata = pool.metadata
+
+        override fun create(): Publisher<out Connection> =
+          Mono.from(pool.create()).map { connection ->
+            object : Connection by connection {
+              override fun close(): Publisher<Void> {
+                val closing = closingConnection ?: return connection.close()
+                closingConnection = null
+                return Mono.create<Void> { closing.complete(it) }
+                  .then(Mono.from(connection.close()))
+              }
+            }
+          }
+      }
+    val postgresClient = PostgresDatabaseClient.fromConnectionFactory(connectionFactory)
     return postgresClient
   }
 
@@ -163,6 +200,70 @@ class PooledSpannerBasicReportsServiceTest : BasicReportsServiceTest<SpannerBasi
       transaction.close()
     }
   }
+
+  @Test
+  fun `cancelling a BasicReport lookup during cleanup returns its acquired connection`(): Unit =
+    runBlocking {
+      val services = newServices(idGenerator, false, false)
+      services.measurementConsumersService.createMeasurementConsumer(
+        measurementConsumer { cmmsMeasurementConsumerId = "pool-mc" }
+      )
+      services.reportingSetsService.createReportingSet(
+        createReportingSetRequest {
+          externalReportingSetId = "pool-campaign"
+          reportingSet = reportingSet {
+            cmmsMeasurementConsumerId = "pool-mc"
+            primitive =
+              ReportingSetKt.primitive {
+                eventGroupKeys +=
+                  ReportingSetKt.PrimitiveKt.eventGroupKey {
+                    cmmsDataProviderId = "pool-edp"
+                    cmmsEventGroupId = "pool-event-group"
+                  }
+              }
+          }
+        }
+      )
+      val report =
+        services.basicReportsService.createBasicReport(
+          createBasicReportRequest {
+            requestId = UUID.randomUUID().toString()
+            basicReport = basicReport {
+              cmmsMeasurementConsumerId = "pool-mc"
+              externalBasicReportId = "pool-report"
+              externalCampaignGroupId = "pool-campaign"
+              details = basicReportDetails { title = "Pool cancellation test" }
+            }
+          }
+        )
+      val closing = CompletableDeferred<MonoSink<Void>>()
+      closingConnection = closing
+      val lookup = launch {
+        services.basicReportsService.getBasicReport(
+          getBasicReportRequest {
+            cmmsMeasurementConsumerId = report.cmmsMeasurementConsumerId
+            externalBasicReportId = report.externalBasicReportId
+          }
+        )
+      }
+      // The real reporting-set query has acquired a connection and reached its suspending close.
+      val close = closing.await()
+      assertThat(pools.single().metrics.orElseThrow().acquiredSize()).isEqualTo(1)
+      lookup.cancel()
+      close.success()
+      lookup.cancelAndJoin()
+      assertThat(lookup.isCancelled).isTrue()
+      assertThat(pools.single().metrics.orElseThrow().acquiredSize()).isEqualTo(0)
+      assertThat(
+          services.basicReportsService.getBasicReport(
+            getBasicReportRequest {
+              cmmsMeasurementConsumerId = report.cmmsMeasurementConsumerId
+              externalBasicReportId = report.externalBasicReportId
+            }
+          )
+        )
+        .isEqualTo(report)
+    }
 
   @After
   fun disposePools(): Unit = runBlocking {

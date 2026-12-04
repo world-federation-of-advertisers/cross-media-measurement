@@ -19,6 +19,7 @@ package org.wfanet.measurement.reporting.deploy.v2.gcloud.server
 import io.r2dbc.pool.ConnectionPool
 import io.r2dbc.pool.ConnectionPoolConfiguration
 import java.time.Duration
+import kotlin.properties.Delegates
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.asCoroutineDispatcher
@@ -56,11 +57,31 @@ class GCloudInternalReportingServer : AbstractInternalReportingServer() {
     description = ["Maximum pooled PostgreSQL connections; zero disables pooling."],
     defaultValue = "0",
   )
-  private var postgresConnectionPoolSize: Int = 0
+  private var postgresConnectionPoolSize: Int by Delegates.notNull()
+
+  @CommandLine.Option(
+    names = ["--postgres-connection-pool-max-acquire-time"],
+    description = ["Maximum wait for a pooled connection (ISO-8601 duration)."],
+    defaultValue = "PT30S",
+  )
+  private lateinit var postgresPoolMaxAcquireTime: Duration
+
+  @CommandLine.Option(
+    names = ["--postgres-connection-pool-max-idle-time"],
+    description = ["Maximum idle time before a pooled connection is evicted (ISO-8601 duration)."],
+    defaultValue = "PT5M",
+  )
+  private lateinit var postgresPoolMaxIdleTime: Duration
 
   override fun run() = runBlocking {
     validateCommandLine()
     require(postgresConnectionPoolSize >= 0) { "PostgreSQL pool size must be nonnegative" }
+    require(!postgresPoolMaxAcquireTime.isNegative && !postgresPoolMaxAcquireTime.isZero) {
+      "PostgreSQL pool acquisition timeout must be positive"
+    }
+    require(!postgresPoolMaxIdleTime.isNegative && !postgresPoolMaxIdleTime.isZero) {
+      "PostgreSQL pool idle timeout must be positive"
+    }
     val idGenerator = RandomIdGenerator()
     val serviceDispatcher: CoroutineDispatcher = serviceFlags.executor.asCoroutineDispatcher()
 
@@ -71,8 +92,10 @@ class GCloudInternalReportingServer : AbstractInternalReportingServer() {
           ConnectionPoolConfiguration.builder(factory)
             .initialSize(0)
             .maxSize(postgresConnectionPoolSize)
-            .maxIdleTime(Duration.ofMinutes(5))
-            .maxAcquireTime(Duration.ofSeconds(30))
+            .maxIdleTime(postgresPoolMaxIdleTime)
+            // Each retry gets a fresh acquisition timeout. Keep queueing bounded by one attempt.
+            .acquireRetry(0)
+            .maxAcquireTime(postgresPoolMaxAcquireTime)
             .build()
         )
       } else {
