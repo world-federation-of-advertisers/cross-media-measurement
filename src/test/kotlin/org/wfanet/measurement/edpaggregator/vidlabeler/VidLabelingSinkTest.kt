@@ -634,6 +634,13 @@ class VidLabelingSinkTest {
           }
       try {
         sink.processBatch(rows)
+        assertThat(
+            counterValue(
+              "edpa.vid_labeler.impressions_labeled_with_random_reference_id",
+              labelAttrs(),
+            )
+          )
+          .isEqualTo(0)
         sink.commit()
       } finally {
         sink.close()
@@ -679,7 +686,7 @@ class VidLabelingSinkTest {
     }
 
   @Test
-  fun `missing and zero fingerprint mappings are replaced without changing a populated identity`() =
+  fun `fallback fills all mapped identity slots only when no usable identity remains`() =
     runBlocking<Unit> {
       tempFolder.root.resolve("labeled").mkdirs()
       val assigner = CapturingVidAssigner { FixedVidAssigner(VID).assign(it) }
@@ -701,7 +708,7 @@ class VidLabelingSinkTest {
             }
           }
         }
-      val ranks = Bytes12IntMap().apply { for (i in 1..3) put(i.toLong(), i, i) }
+      val ranks = Bytes12IntMap().apply { for (i in 1..4) put(i.toLong(), i, i) }
       val sink =
         sink(
           listOf(
@@ -718,22 +725,28 @@ class VidLabelingSinkTest {
 
       try {
         val rows =
-          listOf(ParquetValue.getDefaultInstance(), uint64Value(0L), uint64Value(-1L)).mapIndexed {
-            index,
-            fingerprint ->
-            val i = index + 1
-            DigestedEvent(
-              row =
-                mapOf(
-                  "event_id" to stringValue("event-$i"),
-                  EVENT_TIME_COLUMN to ParquetValue.newBuilder().setInt64Value(1_000L * i).build(),
-                  "campaign" to stringValue("campaign-1"),
-                  "email" to stringValue("real-email"),
-                  "phone_fp" to fingerprint,
-                ),
-              digest = UserIdDigest(i.toLong(), i),
+          listOf(
+              ParquetValue.getDefaultInstance(),
+              uint64Value(0L),
+              uint64Value(-1L),
+              ParquetValue.getDefaultInstance(),
             )
-          }
+            .mapIndexed { index, fingerprint ->
+              val i = index + 1
+              DigestedEvent(
+                row =
+                  mapOf(
+                    "event_id" to stringValue("event-$i"),
+                    EVENT_TIME_COLUMN to
+                      ParquetValue.newBuilder().setInt64Value(1_000L * i).build(),
+                    "campaign" to stringValue("campaign-1"),
+                    "email" to
+                      if (i == 1) stringValue("real-email") else ParquetValue.getDefaultInstance(),
+                    "phone_fp" to fingerprint,
+                  ),
+                digest = UserIdDigest(i.toLong(), i),
+              )
+            }
         sink.processBatch(rows)
         sink.commit()
       } finally {
@@ -741,18 +754,25 @@ class VidLabelingSinkTest {
       }
 
       val inputs = assigner.inputs.associateBy { it.eventId.id }
-      for (id in listOf("event-1", "event-2")) {
-        val input = inputs.getValue(id)
-        assertThat(input.profileInfo.phoneUserInfo.userIdFingerprint).isNotEqualTo(0L)
-        assertThat(input.rankAssignmentsList).isEmpty()
-      }
+      val email = inputs.getValue("event-1")
+      assertThat(email.profileInfo.emailUserInfo.userId).isEqualTo("real-email")
+      assertThat(email.profileInfo.phoneUserInfo.hasUserIdFingerprint()).isFalse()
+      assertThat(email.rankAssignmentsList.map { it.localRank }).containsExactly(1L)
+      val zero = inputs.getValue("event-2")
+      assertThat(zero.profileInfo.phoneUserInfo.hasUserIdFingerprint()).isTrue()
+      assertThat(zero.profileInfo.phoneUserInfo.userIdFingerprint).isEqualTo(0L)
+      assertThat(zero.rankAssignmentsList.map { it.localRank }).containsExactly(2L)
       val present = inputs.getValue("event-3")
       assertThat(present.profileInfo.phoneUserInfo.userIdFingerprint).isEqualTo(-1L)
       assertThat(present.rankAssignmentsList.map { it.localRank }).containsExactly(3L)
-      for (input in inputs.values) {
-        assertThat(input.profileInfo.emailUserInfo.userId).isEqualTo("real-email")
-        assertThat(input.profileInfo.hasLoggedInIdUserInfo()).isFalse()
-      }
+      assertThat(zero.profileInfo.emailUserInfo.userId).isEmpty()
+      assertThat(present.profileInfo.emailUserInfo.userId).isEmpty()
+      val missing = inputs.getValue("event-4")
+      assertThat(Base64.getUrlDecoder().decode(missing.profileInfo.emailUserInfo.userId))
+        .hasLength(16)
+      assertThat(missing.profileInfo.phoneUserInfo.hasUserIdFingerprint()).isTrue()
+      assertThat(missing.rankAssignmentsList).isEmpty()
+      assertThat(inputs.values.any { it.profileInfo.hasLoggedInIdUserInfo() }).isFalse()
     }
 
   @Test
