@@ -73,6 +73,7 @@ class ImpressionDeletionFinalizer(
             receipts,
             checkedArchived = scope.archiveAction == PURGE_ARCHIVED_FILES,
           ),
+          onUnreadableRankArchive = { context.manifests.recordUnreadableRankSource() },
         )
         // A retry can finish raw and archive cleanup without rescanning deleted sources.
         context.manifests.recordRankCleanupComplete()

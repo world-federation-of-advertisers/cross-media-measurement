@@ -137,7 +137,10 @@ class GcsImpressionScrubFiles(
   ): Boolean =
     withContext(Dispatchers.IO) {
       val id = objectId(original)
-      require(provider(scope).admitsRaw(id)) { "Raw impressions are outside the provider scope" }
+      val provider = provider(scope)
+      require(provider.admitsRaw(id) || provider.archives?.child("raw")?.contains(id) == true) {
+        "Raw impressions are outside the provider scope"
+      }
       storage.get(id, Storage.BlobGetOption.generationMatch()) == null
     }
 
