@@ -2245,10 +2245,11 @@ max-concurrent-batches=10
 
 The planner keeps all GCS generations of one object together and groups live
 files by impression date. The limits are 500 object families and 64 GiB per
-batch by default; a single larger family gets its own batch. The deployment
-can run up to ten batches of a deletion at once, each bounded by
-`max-files-in-parallel`. Existing plans retain the concurrency limit captured
-at admission. Active labeling can continue during staging. The cutover
+batch by default; a single larger family gets its own batch. By default, a
+deletion can run up to ten batches at once, each bounded by
+`max-files-in-parallel`. Set `max-concurrent-batches` to change the batch limit.
+The planner records the configured limit when it seals the plan; sealed plans
+keep that value. Active labeling can continue during staging. The cutover
 then holds the provider fence, checks for changed generations, publishes the
 verified replacements, and verifies cleanup. When preserving archives, the
 worker reuses the batch results for unchanged raw generations. Optional
@@ -2346,10 +2347,12 @@ seeding and checking the fixture catalog.
 
 #### Retiring a deletion's planning records
 
-The worker keeps the sealed plan, inventory, batch manifests, receipts, and writer
-records in the EDP's private staging bucket. Retries use these objects to resume
-the request. There is no age-based cleanup rule for this prefix: a deletion may
-stay active and need those records for longer than a fixed retention window.
+The worker keeps the sealed plan, inventory, batch manifests, and receipts in
+the EDP's private staging bucket. Worker versions with staging upload tracking
+also keep records for batch and finalizer uploads. Those records do not cover
+planner writes. Retries use these objects to resume the request. There is no
+age-based cleanup rule for this prefix: a deletion may stay active and need
+these records for longer than a fixed retention window.
 
 Include these records in operator maintenance. Before removing a request's
 records:
@@ -2360,8 +2363,10 @@ records:
 2. Confirm the planner, batch workers, and finalizer for the request have finished
    or that their instances have stopped and Storage has confirmed any outstanding
    writes finished or were canceled. Check earlier attempts as well as the latest
-   attempt, including interrupted planners. Keep all the records if any write is
-   unconfirmed. A quiet queue or an empty object listing is insufficient.
+   attempt, including interrupted planners. If a planner was interrupted and
+   its writes cannot be confirmed, retain the entire prefix and request CSV and
+   escalate to the storage operator. Keep the records for any other unconfirmed
+   write as well. A quiet queue or an empty object listing is insufficient.
 3. Remove only
    `<private-staging-prefix>/deletion-manifests/<plan-work-item-id>/`, including
    records from abandoned planning attempts. The plan WorkItem ID is
@@ -2414,11 +2419,16 @@ about 50 hours. Count archived generations that will be read and include a
 realistic number of matching files that need rewriting. Watch VM memory,
 Cloud Storage and Cloud KMS throttling, and retries.
 
-Measure inventory, staging, and the final cutover separately. Labeling can
-continue during staging. The finalizer still reconciles new generations,
-publishes replacements, and verifies archive cleanup while the provider
-is fenced. Test the requested archive mode and include rank-map deletion
-if you use it. Each upload writes a day-only map and a cumulative snapshot
-per model line and subpool. The day-only maps can age out; snapshots remain.
-Confirm the combined time fits within 48 hours before setting that
-expectation for production.
+The throughput target applies to batch staging. One worker runs the final
+cutover, so adding staging workers does not directly speed up that phase.
+At 50 generations per second, staging 4.5 million generations leaves about
+23 hours for inventory, queue waits, retries, and cutover. The finalizer
+reconciles new generations, publishes replacements, and verifies archive
+cleanup under the provider fence.
+
+Measure elapsed time from request acceptance to `SUCCEEDED` and report
+the time under the provider fence separately. Use the intended archive
+mode, match rate, and rank-map inventory in the load test. Each upload
+writes a day-only map and a cumulative snapshot per model line and subpool.
+The day-only maps can age out; snapshots remain. Confirm the combined time
+fits within 48 hours before setting that expectation for production.
