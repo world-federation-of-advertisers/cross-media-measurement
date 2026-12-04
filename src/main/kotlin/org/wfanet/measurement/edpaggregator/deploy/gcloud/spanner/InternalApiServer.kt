@@ -16,11 +16,19 @@
 
 package org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner
 
+import com.google.cloud.storage.BlobId
+import com.google.cloud.storage.Storage
+import com.google.cloud.storage.StorageException
+import com.google.cloud.storage.StorageOptions
 import io.grpc.ServerInterceptors
 import io.grpc.ServerServiceDefinition
 import java.io.File
+import java.net.URI
+import java.util.logging.Logger
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
 import org.wfanet.measurement.common.commandLineMain
 import org.wfanet.measurement.common.crypto.readCertificate
 import org.wfanet.measurement.common.grpc.CommonServer
@@ -29,10 +37,12 @@ import org.wfanet.measurement.common.grpc.RateLimitingServerInterceptor
 import org.wfanet.measurement.common.grpc.ServiceFlags
 import org.wfanet.measurement.common.grpc.withInterceptor
 import org.wfanet.measurement.common.parseTextProto
+import org.wfanet.measurement.common.toProtoTime
 import org.wfanet.measurement.config.RateLimitConfig
 import org.wfanet.measurement.config.RateLimitConfigKt
 import org.wfanet.measurement.config.rateLimitConfig
 import org.wfanet.measurement.edpaggregator.deploy.common.server.ScrubPublicationPeerInterceptor
+import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.SpannerRawImpressionUploadFileService.SourceBlobCreateTimeLookup
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.ImpressionScrubPublicationJournal
 import org.wfanet.measurement.gcloud.spanner.AsyncDatabaseClient
 import org.wfanet.measurement.gcloud.spanner.SpannerFlags
@@ -124,6 +134,7 @@ class InternalApiServer : Runnable {
                 databaseClient,
                 serviceFlags.executor.asCoroutineDispatcher(),
                 requireActiveDeletionForWorkItemFence = enableImpressionDeletionApi,
+                sourceBlobCreateTimeLookup = sourceBlobCreateTimeLookup(),
               )
               .toList()
               .map { it.withInterceptor(rateLimitingInterceptor) }
@@ -167,7 +178,45 @@ class InternalApiServer : Runnable {
     }
   }
 
+  private fun sourceBlobCreateTimeLookup(): SourceBlobCreateTimeLookup {
+    val storage by lazy { StorageOptions.getDefaultInstance().service }
+    val dispatcher = Dispatchers.IO.limitedParallelism(16)
+    return SourceBlobCreateTimeLookup { uri, generation ->
+      val parsed =
+        try {
+          URI.create(uri)
+        } catch (_: IllegalArgumentException) {
+          return@SourceBlobCreateTimeLookup null
+        }
+      if (parsed.scheme != "gs") return@SourceBlobCreateTimeLookup null
+      val bucket = parsed.host ?: return@SourceBlobCreateTimeLookup null
+      val key =
+        parsed.path?.removePrefix("/")?.takeIf { it.isNotEmpty() }
+          ?: return@SourceBlobCreateTimeLookup null
+      withContext(dispatcher) {
+        try {
+          storage
+            .get(
+              BlobId.of(bucket, key, generation),
+              Storage.BlobGetOption.fields(
+                Storage.BlobField.GENERATION,
+                Storage.BlobField.TIME_CREATED,
+              ),
+            )
+            ?.takeIf { it.generation == generation }
+            ?.createTimeOffsetDateTime
+            ?.toInstant()
+            ?.toProtoTime()
+        } catch (e: StorageException) {
+          logger.fine { "Raw object creation time unavailable (GCS status ${e.code})" }
+          null
+        }
+      }
+    }
+  }
+
   companion object {
+    private val logger = Logger.getLogger(InternalApiServer::class.java.name)
     private const val LIST_IMPRESSION_METADATA_METHOD =
       "wfa.measurement.internal.edpaggregator.ImpressionMetadataService/ListImpressionMetadata"
     private const val LIST_REQUISITION_METADATA_METHOD =
