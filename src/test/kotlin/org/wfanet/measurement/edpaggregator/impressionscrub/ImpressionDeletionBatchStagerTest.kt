@@ -143,9 +143,15 @@ class ImpressionDeletionBatchStagerTest {
   @Test
   fun `temporary KMS errors leave an encrypted deletion retryable`() =
     runBlocking<Unit> {
-      for ((code, status) in listOf(503 to "UNAVAILABLE", 400 to "FAILED_PRECONDITION")) {
+      val failures =
+        listOf(
+          Triple(503, "UNAVAILABLE", "KMS unavailable"),
+          Triple(400, "FAILED_PRECONDITION", "The key is disabled"),
+          Triple(400, "INVALID_ARGUMENT", "The ciphertext failed the CRC32C checksum"),
+        )
+      for ((code, status, message) in failures) {
         val fixture = Fixture(DELETE_ARCHIVED_FILES)
-        fixture.kmsFailure(code, status)
+        fixture.kmsFailure(code, status, message)
 
         val error =
           assertFailsWith<GeneralSecurityException> {
@@ -164,7 +170,7 @@ class ImpressionDeletionBatchStagerTest {
   fun `invalid KMS ciphertext rejects the request before any files are staged`() =
     runBlocking<Unit> {
       val fixture = Fixture(DELETE_ARCHIVED_FILES)
-      fixture.kmsFailure(400, "INVALID_ARGUMENT")
+      fixture.kmsFailure(400, "INVALID_ARGUMENT", "Decryption failed: the ciphertext is invalid.")
 
       assertFailsWith<InvalidInput> { fixture.stager.plan(fixture.encryptedRequest, 1) }
       assertThat(fixture.manifests.getPlan()).isNull()
@@ -202,7 +208,7 @@ class ImpressionDeletionBatchStagerTest {
         )
         .build()
 
-    fun kmsFailure(code: Int, status: String) {
+    fun kmsFailure(code: Int, status: String, message: String) {
       val storage: Storage = mock()
       val channel: ReadChannel = mock()
       whenever(channel.read(any<ByteBuffer>())).thenReturn(-1)
@@ -211,7 +217,7 @@ class ImpressionDeletionBatchStagerTest {
 
       val response =
         HttpResponseException.Builder(code, status, HttpHeaders())
-          .setContent("""{"error":{"code":$code,"status":"$status"}}""")
+          .setContent("""{"error":{"code":$code,"status":"$status","message":"$message"}}""")
           .build()
       val failure = GeneralSecurityException("Tink decrypt failure", response)
       val kms: KmsClient = mock()
