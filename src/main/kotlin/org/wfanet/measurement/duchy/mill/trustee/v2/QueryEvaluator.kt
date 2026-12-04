@@ -31,7 +31,8 @@ import org.wfanet.measurement.internal.duchy.VidFilter
  * produce, including combinations no VID reached. An evaluator returns its cells once.
  *
  * An evaluator built by [corrective] evaluates only the cells it is given, reading the vectors of
- * each cell's failed `DataProvider`s as zero.
+ * each cell's failed `DataProvider`s as zero and leaving those `DataProvider`s out of the cell's
+ * slices.
  *
  * @param queries the queries to evaluate
  * @param dataProviders the resource name of the `DataProvider` that fulfilled each base vector,
@@ -115,7 +116,7 @@ private constructor(
   /** A [Query] with its per-subpopulation filter and grouping resolved. */
   private inner class CompiledQuery(
     private val query: Query,
-    failedDataProviders: Map<CellKey, Set<String>>?,
+    private val failedDataProviders: Map<CellKey, Set<String>>?,
   ) {
     private val summands: IntArray = query.summands.toIndexes()
     private val reachClauses: List<CompiledReachClause> =
@@ -278,6 +279,10 @@ private constructor(
     fun cells(): List<Cell> =
       groups.indices.mapNotNull { group ->
         val accumulator: CellAccumulator = accumulators[group] ?: return@mapNotNull null
+        val failed: Set<String> =
+          failedDataProviders?.get(CellKey(query.id, groups[group])) ?: emptySet()
+        val sliced: List<Int> =
+          queryDataProviders.indices.filter { queryDataProviders[it] !in failed }
         Cell(
           queryId = query.id,
           groupingPaths = query.groupingPathsList,
@@ -287,13 +292,13 @@ private constructor(
           impressions = accumulator.impressions,
           populationSize = populationSizes[group],
           sliceReach =
-            queryDataProviders.indices
+            sliced
               .filter { accumulator.sliceReach[it] > 0L }
               .associate { queryDataProviders[it] to accumulator.sliceReach[it] },
-          dataProviders = queryDataProviders.toSet(),
+          dataProviders = sliced.map { queryDataProviders[it] }.toSet(),
           fingerprint = accumulator.fingerprint.digest(),
           sliceFingerprints =
-            queryDataProviders.indices.associate {
+            sliced.associate {
               queryDataProviders[it] to accumulator.sliceFingerprints[it].digest()
             },
         )
@@ -388,7 +393,7 @@ private constructor(
    *   among those the summands reached
    * @property dataProviders the `DataProvider`s with a vector among the query's summands or VID
    *   filter, any of which can add VIDs to this cell or remove them from it, whose slices the
-   *   suppression test covers
+   *   suppression test covers. A corrective pass leaves out the `DataProvider`s it reads as zero.
    * @property fingerprint SHA-256 over each reached VID's position and summand counts, in position
    *   order, which seeds the cell's noise
    * @property sliceFingerprints for each of [dataProviders], SHA-256 over the position and that
@@ -436,9 +441,10 @@ private constructor(
     private const val FINGERPRINT_ALGORITHM = "SHA-256"
 
     /**
-     * Creates an evaluator for the corrective pass, which evaluates only the cells in
+     * Creates an evaluator for a corrective pass, which evaluates only the cells in
      * [failedDataProviders] and reads the vectors of each cell's failed `DataProvider`s as zero, in
-     * its summands and reach clauses alike.
+     * its summands and reach clauses alike. The cells leave the failed `DataProvider`s out of
+     * [Cell.dataProviders], so that a slice test of them covers only the remaining ones.
      *
      * @throws IllegalArgumentException if a key of [failedDataProviders] is not a cell of [queries]
      */

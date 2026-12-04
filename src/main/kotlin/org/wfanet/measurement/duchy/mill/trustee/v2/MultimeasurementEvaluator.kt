@@ -30,8 +30,11 @@ import org.wfanet.measurement.internal.duchy.VidFilter
  * released [MultimeasurementResult].
  *
  * The first pass evaluates every cell. Each cell's `DataProvider` slices then take the slice test
- * of [SliceSuppression]; the cells that lost some slices are rebuilt in a corrective pass. Every
- * cell that is not suppressed is noised and thresholded by [CellReleaser].
+ * of [SliceSuppression]; the cells that lost some slices are rebuilt in a corrective pass without
+ * the failed `DataProvider`s. Removing a `DataProvider` can shrink the slices of the others, so
+ * each rebuilt cell takes the slice test again, and corrective passes repeat until no cell loses
+ * another `DataProvider`. Every cell that is not suppressed is noised and thresholded by
+ * [CellReleaser].
  *
  * A total query, one with no grouping and no VID filter, whose summands all carry a reported
  * impression count releases the sum of those counts as its impressions, with the sum of their
@@ -110,36 +113,25 @@ class MultimeasurementEvaluator(
     val firstPass = QueryEvaluator(queries, dataProviders, subpopulations)
     addAll(firstPass, vectors)
     val firstPassCells: List<QueryEvaluator.Cell> = firstPass.cells()
+    val cellKeys: List<QueryEvaluator.CellKey> = firstPassCells.map { it.key }
 
-    val verdicts: Map<QueryEvaluator.CellKey, SliceSuppression.Verdict> =
-      firstPassCells.associate { it.key to sliceSuppression.verdict(it) }
-    val corrections: Map<QueryEvaluator.CellKey, Set<String>> = buildMap {
-      for ((key, verdict) in verdicts) {
-        if (verdict is SliceSuppression.Verdict.Correct) put(key, verdict.failedDataProviders)
-      }
+    val releasedCells = mutableMapOf<QueryEvaluator.CellKey, QueryResult.Cell>()
+    var corrections: Map<QueryEvaluator.CellKey, Set<String>> =
+      judge(firstPassCells, emptyMap(), releasedCells)
+    // Each corrective pass removes at least one more DataProvider from every cell it rebuilds, so
+    // there are at most as many passes as DataProviders.
+    while (corrections.isNotEmpty()) {
+      val correctivePass =
+        QueryEvaluator.corrective(queries, dataProviders, subpopulations, corrections)
+      addAll(correctivePass, vectors)
+      corrections = judge(correctivePass.cells(), corrections, releasedCells)
     }
-    val correctedCells: Map<QueryEvaluator.CellKey, QueryEvaluator.Cell> =
-      if (corrections.isEmpty()) {
-        emptyMap()
-      } else {
-        val correctivePass =
-          QueryEvaluator.corrective(queries, dataProviders, subpopulations, corrections)
-        addAll(correctivePass, vectors)
-        correctivePass.cells().associateBy { it.key }
-      }
 
-    val cellsByQuery: Map<String, List<QueryEvaluator.Cell>> = firstPassCells.groupBy { it.queryId }
+    val cellKeysByQuery: Map<String, List<QueryEvaluator.CellKey>> = cellKeys.groupBy { it.queryId }
     return multimeasurementResult {
       for (query in queries) {
         val released: List<QueryResult.Cell> =
-          cellsByQuery[query.id].orEmpty().map { cell ->
-            when (verdicts.getValue(cell.key)) {
-              SliceSuppression.Verdict.Release -> releaser.release(cell)
-              SliceSuppression.Verdict.Suppress -> releaser.suppressed(cell)
-              is SliceSuppression.Verdict.Correct ->
-                releaser.release(correctedCells.getValue(cell.key))
-            }
-          }
+          cellKeysByQuery[query.id].orEmpty().map { releasedCells.getValue(it) }
         // Only a released cell takes the reported impressions.
         val reportedTotal: ReportedImpressions? =
           reportedTotal(query)?.takeIf { released.any { !it.suppressed } }
@@ -158,6 +150,28 @@ class MultimeasurementEvaluator(
             frequencyNoiseMechanism = noise.publicNoiseMechanism
             trusTeeV2 = TrusTeeV2Methodology.getDefaultInstance()
           }
+      }
+    }
+  }
+
+  /**
+   * Releases or suppresses into [released] each of [cells] whose slices all pass or all fail, and
+   * returns the others to rebuild, each with every `DataProvider` that has failed its slice test.
+   *
+   * @param failed for each of [cells] rebuilt by a corrective pass, the `DataProvider`s it was
+   *   rebuilt without
+   */
+  private fun judge(
+    cells: List<QueryEvaluator.Cell>,
+    failed: Map<QueryEvaluator.CellKey, Set<String>>,
+    released: MutableMap<QueryEvaluator.CellKey, QueryResult.Cell>,
+  ): Map<QueryEvaluator.CellKey, Set<String>> = buildMap {
+    for (cell in cells) {
+      when (val verdict: SliceSuppression.Verdict = sliceSuppression.verdict(cell)) {
+        SliceSuppression.Verdict.Release -> released[cell.key] = releaser.release(cell)
+        SliceSuppression.Verdict.Suppress -> released[cell.key] = releaser.suppressed(cell)
+        is SliceSuppression.Verdict.Correct ->
+          put(cell.key, failed[cell.key].orEmpty() + verdict.failedDataProviders)
       }
     }
   }

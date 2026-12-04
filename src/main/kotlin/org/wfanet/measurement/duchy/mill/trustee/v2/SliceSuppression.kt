@@ -20,12 +20,12 @@ import org.wfanet.measurement.computation.ResultMinimumThresholds
 
 /**
  * The first level of small-cell suppression: the noised minimum-reach test of each `DataProvider`
- * slice of a first-pass cell.
+ * slice of a cell.
  *
  * A cell's slice for a `DataProvider` is the VIDs whose membership in the cell the `DataProvider`'s
  * vectors decide, as [QueryEvaluator.Cell.sliceReach] counts them, for every `DataProvider` with a
- * vector among the query's summands or VID filter. The verdicts are taken once, on the first pass,
- * and are final.
+ * vector among the query's summands or VID filter. Removing a `DataProvider` can shrink the slices
+ * of the others, so a rebuilt cell takes the test again on its remaining `DataProvider`s.
  *
  * @param resultMinimumThresholds the thresholds whose `min_users` each slice is tested against, or
  *   `null` to release every cell from the first pass
@@ -37,7 +37,10 @@ class SliceSuppression(
   private val noise: CellNoise,
   private val vidSamplingIntervalWidth: Double,
 ) {
-  /** Returns the verdict on [cell], a first-pass cell. */
+  /**
+   * Returns the verdict on [cell], testing the slice of each of
+   * [QueryEvaluator.Cell.dataProviders].
+   */
   fun verdict(cell: QueryEvaluator.Cell): Verdict {
     val thresholds: ResultMinimumThresholds = resultMinimumThresholds ?: return Verdict.Release
     val failed: Set<String> =
@@ -58,7 +61,7 @@ class SliceSuppression(
 
   /** The outcome of the slice test of one cell. */
   sealed interface Verdict {
-    /** Every slice passed: the cell is released from the first pass. */
+    /** Every slice passed: the cell is released as evaluated. */
     data object Release : Verdict
 
     /** No slice passed: the cell is suppressed. */
@@ -66,7 +69,8 @@ class SliceSuppression(
 
     /**
      * Some slices failed: the cell is rebuilt in a corrective pass that reads the vectors of
-     * [failedDataProviders] as zero, and released as rebuilt.
+     * [failedDataProviders] as zero, along with those of any `DataProvider` that failed before, and
+     * the rebuilt cell is tested again.
      */
     data class Correct(val failedDataProviders: Set<String>) : Verdict
   }

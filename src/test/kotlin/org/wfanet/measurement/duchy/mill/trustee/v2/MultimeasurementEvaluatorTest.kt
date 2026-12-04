@@ -242,6 +242,53 @@ class MultimeasurementEvaluatorTest {
   }
 
   @Test
+  fun `evaluate removes a DataProvider whose slice fails only after another is removed`() {
+    // Summands A and C; the cell keeps the VIDs that B or C reached. A's slice is positions 0, 1
+    // and 2, B's 0 and 1, C's 2 to 5. Without B, A's slice shrinks to position 2.
+    val query = query {
+      id = QUERY_ID
+      summands = vectorSet { baseVectors += listOf(0, 2) }
+      vidFilter = vidFilter {
+        reachClauses += VidFilterKt.reachClause { reachedSets += vectorSet { baseVectors += 1 } }
+        reachClauses += VidFilterKt.reachClause { reachedSets += vectorSet { baseVectors += 2 } }
+      }
+      maxFrequency = 3
+    }
+    val params =
+      CellPrivacyParams(
+        NoiseMechanism.NONE,
+        ResultMinimumThresholds(minUsers = 3, minImpressions = 1),
+      )
+
+    val cell =
+      MultimeasurementEvaluator(
+          listOf(query),
+          listOf(DATA_PROVIDER_A, DATA_PROVIDER_B, DATA_PROVIDER_C),
+          listOf(null, null, null),
+          SingleSubpopulationIndex,
+          FULL_SAMPLING_WIDTH,
+          params,
+          MEASUREMENT,
+        )
+        .evaluate(
+          listOf(
+            byteArrayOf(1, 1, 1, 0, 0, 0),
+            byteArrayOf(1, 1, 0, 0, 0, 0),
+            byteArrayOf(0, 0, 1, 1, 1, 1),
+          )
+        )
+        .queryResultsList
+        .single()
+        .cellsList
+        .single()
+
+    // Only C's counts remain: 1 at each of positions 2 to 5.
+    assertThat(cell.suppressed).isFalse()
+    assertThat(cell.reach).isEqualTo(4L)
+    assertThat(cell.impressions).isEqualTo(4L)
+  }
+
+  @Test
   fun `evaluate suppresses a cell whose slices all fail`() {
     val params =
       CellPrivacyParams(
@@ -385,6 +432,7 @@ class MultimeasurementEvaluatorTest {
     private const val OLD_POPULATION_SIZE = 200L
     private const val DATA_PROVIDER_A = "dataProviders/a"
     private const val DATA_PROVIDER_B = "dataProviders/b"
+    private const val DATA_PROVIDER_C = "dataProviders/c"
     private val NO_NOISE = CellPrivacyParams(NoiseMechanism.NONE, resultMinimumThresholds = null)
 
     /** Base vectors 0 and 1 come from [DATA_PROVIDER_A], vector 2 from [DATA_PROVIDER_B]. */

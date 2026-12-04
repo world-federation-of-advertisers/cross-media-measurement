@@ -346,6 +346,23 @@ class QueryEvaluatorTest {
   }
 
   @Test
+  fun `corrective pass leaves failed DataProviders out of the cell's DataProviders`() {
+    val evaluator =
+      QueryEvaluator.corrective(
+        listOf(testQuery(summands = listOf(0, 1, 2), maxFrequency = 3)),
+        DATA_PROVIDERS,
+        ParitySubpopulationIndex,
+        mapOf(cellKey() to setOf(DATA_PROVIDER_B)),
+      )
+    evaluator.add(QueryEvaluator.VectorChunk(0, VECTORS))
+
+    val cell: QueryEvaluator.Cell = evaluator.cells().single()
+
+    assertThat(cell.dataProviders).containsExactly(DATA_PROVIDER_A)
+    assertThat(cell.sliceFingerprints.keys).containsExactly(DATA_PROVIDER_A)
+  }
+
+  @Test
   fun `corrective throws for a cell that is not a cell of any query`() {
     assertFailsWith<IllegalArgumentException> {
       QueryEvaluator.corrective(
