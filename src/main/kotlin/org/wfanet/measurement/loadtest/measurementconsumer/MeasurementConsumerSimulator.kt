@@ -1054,7 +1054,7 @@ abstract class MeasurementConsumerSimulator(
     )
   }
 
-  /** Computes the margin of error, i.e. half width, of a 99.9% confidence interval. */
+  /** Returns the test tolerance in units of the estimated standard deviation. */
   private fun computeErrorMargin(variance: Double): Double {
     return CONFIDENCE_INTERVAL_MULTIPLIER * sqrt(variance)
   }
@@ -1726,7 +1726,7 @@ abstract class MeasurementConsumerSimulator(
   }
 
   companion object {
-    // For a 99.9999% Confidence Interval.
+    // Five standard deviations give about 0.57 misses per million for a single Gaussian value.
     private const val CONFIDENCE_INTERVAL_MULTIPLIER = 5.0
     private val FINAL_RESULT_READ_TIMEOUT = Duration.ofSeconds(10)
     private const val DEFAULT_MULTIMEASUREMENT_MAX_FREQUENCY = 10

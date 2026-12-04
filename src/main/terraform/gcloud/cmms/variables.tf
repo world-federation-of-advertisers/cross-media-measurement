@@ -50,6 +50,12 @@ variable "spanner_instance_name" {
   nullable    = false
 }
 
+variable "kingdom_schema_reader_service_account" {
+  description = "Service account email used to verify Kingdom schema readiness during deployment."
+  type        = string
+  default     = null
+}
+
 variable "spanner_instance_config" {
   description = "Google Cloud Spanner instance configuration name."
   type        = string
@@ -86,8 +92,9 @@ variable "postgres_instance_name" {
 variable "postgres_instance_tier" {
   description = "Tier (machine type) of the PostgreSQL Cloud SQL instance."
   type        = string
-  default     = "db-f1-micro"
-  nullable    = false
+  # Large report batches cause read-I/O stalls with the smallest tier's cache capacity.
+  default  = "db-g1-small"
+  nullable = false
 }
 
 variable "postgres_password" {
