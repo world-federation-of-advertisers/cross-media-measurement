@@ -903,8 +903,8 @@ class SubpoolRankerTest {
     private fun pack(fps: List<Pair<Long, Int>>): ByteString {
       val bytes = ByteArray(fps.size * 12)
       fps.forEachIndexed { i, (hi, lo) ->
-        EventIdDigestBytes.writeHi(bytes, i * 12, hi)
-        EventIdDigestBytes.writeLo(bytes, i * 12 + 8, lo)
+        UserIdDigestBytes.writeHi(bytes, i * 12, hi)
+        UserIdDigestBytes.writeLo(bytes, i * 12 + 8, lo)
       }
       return ByteString.copyFrom(bytes)
     }
@@ -914,8 +914,8 @@ class SubpoolRankerTest {
       for (record in records) {
         val fps = record.fingerprints
         for (i in 0 until record.ranksCount) {
-          val hi = EventIdDigestBytes.readHi(fps, i * 12)
-          val lo = EventIdDigestBytes.readLo(fps, i * 12 + 8)
+          val hi = UserIdDigestBytes.readHi(fps, i * 12)
+          val lo = UserIdDigestBytes.readLo(fps, i * 12 + 8)
           out[hi to lo] =
             record.getRanks(i) to
               LastSeenDayBytes.read(record.lastSeenDays, i * LastSeenDayBytes.WIDTH)
