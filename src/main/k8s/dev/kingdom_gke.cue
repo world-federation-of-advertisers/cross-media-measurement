@@ -150,13 +150,14 @@ kingdom: #Kingdom & {
 		}
 		"v2alpha-public-api-server": {
 			_container: {
+				// Large requisitions need headroom for protobuf and Netty buffers.
 				_javaOptions: {
-					maxHeapSize:         "384M"
-					maxDirectMemorySize: "192M"
+					maxHeapSize:         "1024M"
+					maxDirectMemorySize: "512M"
 				}
 				resources: {
-					requests: memory: "768Mi"
-					limits: memory:   "768Mi"
+					requests: memory: "2Gi"
+					limits: memory:   "2Gi"
 				}
 			}
 			_rateLimitConfigPath: "/etc/\(#AppName)/config-files/rate_limit_config.textproto"
