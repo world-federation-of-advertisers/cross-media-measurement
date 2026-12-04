@@ -33,23 +33,23 @@ class TrusTeeV2MillFlagsTest {
   @get:Rule val tempDirectory = TemporaryFolder()
 
   @Test
-  fun `parse defaults the cache size to one without an event descriptor`() {
+  fun `parse defaults the cache VID budget without an event descriptor`() {
     val flags: TrusTeeV2MillFlags = parse()
 
-    assertThat(flags.hashRankOrderCacheSize).isEqualTo(1)
+    assertThat(flags.hashRankOrderCacheMaxVids).isEqualTo(400_000_000L)
     assertThat(flags.eventDescriptor).isNull()
   }
 
   @Test
-  fun `parse reads the cache size and event descriptor`() {
+  fun `parse reads the cache VID budget and event descriptor`() {
     val flags: TrusTeeV2MillFlags =
       parse(
-        "--trus-tee-v2-hash-rank-order-cache-size=3",
+        "--trus-tee-v2-hash-rank-order-cache-max-vids=3000",
         "--trus-tee-v2-event-descriptor-set=/descriptors.pb",
         "--trus-tee-v2-event-message-type=wfa.Event",
       )
 
-    assertThat(flags.hashRankOrderCacheSize).isEqualTo(3)
+    assertThat(flags.hashRankOrderCacheMaxVids).isEqualTo(3000L)
     val descriptor = checkNotNull(flags.eventDescriptor)
     assertThat(descriptor.descriptorSetFile.path).isEqualTo("/descriptors.pb")
     assertThat(descriptor.eventMessageType).isEqualTo("wfa.Event")

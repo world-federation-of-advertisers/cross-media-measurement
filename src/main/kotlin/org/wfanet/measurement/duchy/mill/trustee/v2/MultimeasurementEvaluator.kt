@@ -21,7 +21,6 @@ import org.wfanet.measurement.api.v2alpha.Measurement.Result.MultimeasurementRes
 import org.wfanet.measurement.api.v2alpha.MeasurementKt.ResultKt.MultimeasurementResultKt
 import org.wfanet.measurement.api.v2alpha.MeasurementKt.ResultKt.multimeasurementResult
 import org.wfanet.measurement.api.v2alpha.TrusTeeV2Methodology
-import org.wfanet.measurement.api.v2alpha.copy
 import org.wfanet.measurement.internal.duchy.Query
 import org.wfanet.measurement.internal.duchy.VidFilter
 
@@ -30,13 +29,16 @@ import org.wfanet.measurement.internal.duchy.VidFilter
  * released [MultimeasurementResult].
  *
  * The first pass evaluates every cell. Each cell's `DataProvider` slices then take the slice test
- * of [SliceSuppression]; the cells that lost some slices are rebuilt in a corrective pass. Every
- * cell that is not suppressed is noised and thresholded by [CellReleaser].
+ * of [SliceSuppression]; the cells that lost some slices are rebuilt in a corrective pass without
+ * the failed `DataProvider`s. Removing a `DataProvider` can shrink the slices of the others, so
+ * each rebuilt cell takes the slice test again, and corrective passes repeat until no cell loses
+ * another `DataProvider`. Every cell that is not suppressed is noised and thresholded by
+ * [CellReleaser].
  *
  * A total query, one with no grouping and no VID filter, whose summands all carry a reported
- * impression count releases the sum of those counts as its impressions, with the sum of their
- * variances. The cell is released or suppressed on its own noised figures first, so a reported
- * count never decides whether the cell is shown. Every other cell's impressions come from the
+ * impression count takes the sum of those counts as its impressions, with the sum of their
+ * variances. Its cell is thresholded against that sum, which it keeps even when the slice test
+ * removes a `DataProvider`'s vectors from the cell. Every other cell's impressions come from the
  * vectors.
  *
  * @param queries the queries of the multimeasurement
@@ -46,7 +48,6 @@ import org.wfanet.measurement.internal.duchy.VidFilter
  * @param subpopulations the subpopulation of each vector position and its attribute values
  * @param vidSamplingIntervalWidth the width of the VID sampling interval the vectors cover
  * @param privacyParams the noise mechanism and thresholds of the Mill
- * @param measurementName resource name of the `Measurement`, which seeds the noise
  */
 class MultimeasurementEvaluator(
   private val queries: List<Query>,
@@ -55,7 +56,6 @@ class MultimeasurementEvaluator(
   private val subpopulations: SubpopulationIndex,
   vidSamplingIntervalWidth: Double,
   private val privacyParams: CellPrivacyParams,
-  measurementName: String,
 ) {
   init {
     require(reportedImpressions.size == dataProviders.size) {
@@ -63,7 +63,7 @@ class MultimeasurementEvaluator(
     }
   }
 
-  private val noise = CellNoise(privacyParams, measurementName)
+  private val noise = CellNoise(privacyParams)
   private val sliceSuppression =
     SliceSuppression(privacyParams.resultMinimumThresholds, noise, vidSamplingIntervalWidth)
   private val releaser =
@@ -110,54 +110,66 @@ class MultimeasurementEvaluator(
     val firstPass = QueryEvaluator(queries, dataProviders, subpopulations)
     addAll(firstPass, vectors)
     val firstPassCells: List<QueryEvaluator.Cell> = firstPass.cells()
-
-    val verdicts: Map<QueryEvaluator.CellKey, SliceSuppression.Verdict> =
-      firstPassCells.associate { it.key to sliceSuppression.verdict(it) }
-    val corrections: Map<QueryEvaluator.CellKey, Set<String>> = buildMap {
-      for ((key, verdict) in verdicts) {
-        if (verdict is SliceSuppression.Verdict.Correct) put(key, verdict.failedDataProviders)
+    val cellKeys: List<QueryEvaluator.CellKey> = firstPassCells.map { it.key }
+    val reportedTotals: Map<String, ReportedImpressions> = buildMap {
+      for (query in queries) {
+        val total: ReportedImpressions? = reportedTotal(query)
+        if (total != null) put(query.id, total)
       }
     }
-    val correctedCells: Map<QueryEvaluator.CellKey, QueryEvaluator.Cell> =
-      if (corrections.isEmpty()) {
-        emptyMap()
-      } else {
-        val correctivePass =
-          QueryEvaluator.corrective(queries, dataProviders, subpopulations, corrections)
-        addAll(correctivePass, vectors)
-        correctivePass.cells().associateBy { it.key }
-      }
 
-    val cellsByQuery: Map<String, List<QueryEvaluator.Cell>> = firstPassCells.groupBy { it.queryId }
+    val releasedCells = mutableMapOf<QueryEvaluator.CellKey, QueryResult.Cell>()
+    var corrections: Map<QueryEvaluator.CellKey, Set<String>> =
+      judge(firstPassCells, emptyMap(), reportedTotals, releasedCells)
+    // Each corrective pass removes at least one more DataProvider from every cell it rebuilds, so
+    // there are at most as many passes as DataProviders.
+    while (corrections.isNotEmpty()) {
+      val correctivePass =
+        QueryEvaluator.corrective(queries, dataProviders, subpopulations, corrections)
+      addAll(correctivePass, vectors)
+      corrections = judge(correctivePass.cells(), corrections, reportedTotals, releasedCells)
+    }
+
+    val cellKeysByQuery: Map<String, List<QueryEvaluator.CellKey>> = cellKeys.groupBy { it.queryId }
     return multimeasurementResult {
       for (query in queries) {
         val released: List<QueryResult.Cell> =
-          cellsByQuery[query.id].orEmpty().map { cell ->
-            when (verdicts.getValue(cell.key)) {
-              SliceSuppression.Verdict.Release -> releaser.release(cell)
-              SliceSuppression.Verdict.Suppress -> releaser.suppressed(cell)
-              is SliceSuppression.Verdict.Correct ->
-                releaser.release(correctedCells.getValue(cell.key))
-            }
-          }
-        // Only a released cell takes the reported impressions.
-        val reportedTotal: ReportedImpressions? =
-          reportedTotal(query)?.takeIf { released.any { !it.suppressed } }
+          cellKeysByQuery[query.id].orEmpty().map { releasedCells.getValue(it) }
         queryResults +=
           MultimeasurementResultKt.queryResult {
             queryId = query.id
             groupingPaths += query.groupingPathsList
             maxFrequency = query.maxFrequency
-            cells +=
-              if (reportedTotal == null) {
-                released
-              } else {
-                released.map { cell -> withImpressions(cell, reportedTotal) }
-              }
+            cells += released
             reachNoiseMechanism = noise.publicNoiseMechanism
             frequencyNoiseMechanism = noise.publicNoiseMechanism
             trusTeeV2 = TrusTeeV2Methodology.getDefaultInstance()
           }
+      }
+    }
+  }
+
+  /**
+   * Releases or suppresses into [released] each of [cells] whose slices all pass or all fail, and
+   * returns the others to rebuild, each with every `DataProvider` that has failed its slice test.
+   *
+   * @param failed for each of [cells] rebuilt by a corrective pass, the `DataProvider`s it was
+   *   rebuilt without
+   * @param reportedTotals the reported impressions of each total query that has them, by query id
+   */
+  private fun judge(
+    cells: List<QueryEvaluator.Cell>,
+    failed: Map<QueryEvaluator.CellKey, Set<String>>,
+    reportedTotals: Map<String, ReportedImpressions>,
+    released: MutableMap<QueryEvaluator.CellKey, QueryResult.Cell>,
+  ): Map<QueryEvaluator.CellKey, Set<String>> = buildMap {
+    for (cell in cells) {
+      when (val verdict: SliceSuppression.Verdict = sliceSuppression.verdict(cell)) {
+        SliceSuppression.Verdict.Release ->
+          released[cell.key] = releaser.release(cell, reportedTotals[cell.queryId])
+        SliceSuppression.Verdict.Suppress -> released[cell.key] = releaser.suppressed(cell)
+        is SliceSuppression.Verdict.Correct ->
+          put(cell.key, failed[cell.key].orEmpty() + verdict.failedDataProviders)
       }
     }
   }
@@ -178,20 +190,6 @@ class MultimeasurementEvaluator(
     )
   }
 
-  /** Returns [cell] with [reported] as its impressions, unless [cell] is suppressed. */
-  private fun withImpressions(
-    cell: QueryResult.Cell,
-    reported: ReportedImpressions,
-  ): QueryResult.Cell =
-    if (cell.suppressed) {
-      cell
-    } else {
-      cell.copy {
-        impressions = reported.value
-        impressionVariance = reported.variance
-      }
-    }
-
   private fun addAll(evaluator: QueryEvaluator, vectors: VectorSource) {
     for (chunk in vectors.chunks()) {
       evaluator.add(chunk)
@@ -207,7 +205,7 @@ class MultimeasurementEvaluator(
       val length = minOf(CHUNK_SIZE, vectorSize - start)
       QueryEvaluator.VectorChunk(
         start,
-        vectors.map { vector -> IntArray(length) { vector[start + it].toInt() } },
+        vectors.map { vector -> vector.copyOfRange(start, start + length) },
       )
     }
 
@@ -225,7 +223,7 @@ class MultimeasurementEvaluator(
   }
 
   companion object {
-    /** Number of positions converted and evaluated at a time. */
+    /** Number of positions evaluated at a time. */
     private const val CHUNK_SIZE = 64 * 1024
   }
 }

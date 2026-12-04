@@ -17,6 +17,7 @@
 package org.wfanet.measurement.duchy.mill.trustee.v2
 
 import com.google.common.truth.Truth.assertThat
+import com.google.protobuf.ByteString
 import kotlin.test.assertFailsWith
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -30,7 +31,7 @@ import org.wfanet.measurement.internal.duchy.NoiseMechanism
 class CellNoiseTest {
   @Test
   fun `cellNoiser releases exact figures under no noise`() {
-    val noiser = CellNoise(NO_NOISE, MEASUREMENT).cellNoiser(testCell())
+    val noiser = CellNoise(NO_NOISE).cellNoiser(testCell())
 
     assertThat(noiser.noiseReach(5L)).isEqualTo(5L)
     assertThat(noiser.noiseFrequencyBucket(0, 3L)).isEqualTo(3L)
@@ -38,7 +39,7 @@ class CellNoiseTest {
 
   @Test
   fun `impressions are exact and uncapped with zero variance under no noise`() {
-    val noise = CellNoise(NO_NOISE, MEASUREMENT)
+    val noise = CellNoise(NO_NOISE)
 
     assertThat(noise.unitVariance).isEqualTo(0.0)
     assertThat(noise.impressions(testCell(histogram = longArrayOf(0L, 0L, 1L), impressions = 200L)))
@@ -47,15 +48,15 @@ class CellNoiseTest {
 
   @Test
   fun `publicNoiseMechanism reports the configured mechanism`() {
-    assertThat(CellNoise(NO_NOISE, MEASUREMENT).publicNoiseMechanism)
+    assertThat(CellNoise(NO_NOISE).publicNoiseMechanism)
       .isEqualTo(ProtocolConfig.NoiseMechanism.NONE)
-    assertThat(CellNoise(TRUNCATED_LAPLACE, MEASUREMENT).publicNoiseMechanism)
+    assertThat(CellNoise(TRUNCATED_LAPLACE).publicNoiseMechanism)
       .isEqualTo(ProtocolConfig.NoiseMechanism.DETERMINISTIC_TRUNCATED_LAPLACE)
   }
 
   @Test
   fun `truncated Laplace variances are positive and below the untruncated variance`() {
-    val noise = CellNoise(TRUNCATED_LAPLACE, MEASUREMENT)
+    val noise = CellNoise(TRUNCATED_LAPLACE)
 
     // The untruncated variance of a unit-sensitivity draw at epsilon 1 is 2.
     assertThat(noise.unitVariance).isGreaterThan(0.0)
@@ -65,8 +66,8 @@ class CellNoiseTest {
   @Test
   fun `impressions under noise are deterministic with a positive variance`() {
     val cell = testCell(histogram = heavyHistogram(), impressions = HEAVY_IMPRESSIONS)
-    val first = CellNoise(TRUNCATED_LAPLACE, MEASUREMENT).impressions(cell)
-    val second = CellNoise(TRUNCATED_LAPLACE, MEASUREMENT).impressions(cell)
+    val first = CellNoise(TRUNCATED_LAPLACE).impressions(cell)
+    val second = CellNoise(TRUNCATED_LAPLACE).impressions(cell)
 
     assertThat(first).isEqualTo(second)
     assertThat(first.variance).isGreaterThan(0.0)
@@ -74,40 +75,46 @@ class CellNoiseTest {
   }
 
   @Test
-  fun `impressions under noise depend on the measurement name`() {
+  fun `impressions under noise depend on the canonical query`() {
+    val noise = CellNoise(TRUNCATED_LAPLACE)
     val cell = testCell(histogram = heavyHistogram(), impressions = HEAVY_IMPRESSIONS)
+    val otherQueryCell =
+      testCell(
+        canonicalQuery = OTHER_CANONICAL_QUERY,
+        histogram = heavyHistogram(),
+        impressions = HEAVY_IMPRESSIONS,
+      )
 
-    assertThat(CellNoise(TRUNCATED_LAPLACE, MEASUREMENT).impressions(cell))
-      .isNotEqualTo(CellNoise(TRUNCATED_LAPLACE, "$MEASUREMENT-other").impressions(cell))
+    assertThat(noise.impressions(cell)).isNotEqualTo(noise.impressions(otherQueryCell))
   }
 
   @Test
   fun `cellNoiser draws are deterministic`() {
-    val first = CellNoise(TRUNCATED_LAPLACE, MEASUREMENT).cellNoiser(testCell())
-    val second = CellNoise(TRUNCATED_LAPLACE, MEASUREMENT).cellNoiser(testCell())
+    val first = CellNoise(TRUNCATED_LAPLACE).cellNoiser(testCell())
+    val second = CellNoise(TRUNCATED_LAPLACE).cellNoiser(testCell())
 
     assertThat(draws(first)).isEqualTo(draws(second))
   }
 
   @Test
-  fun `cellNoiser draws depend on the measurement name`() {
-    val noiser = CellNoise(TRUNCATED_LAPLACE, MEASUREMENT).cellNoiser(testCell())
-    val other = CellNoise(TRUNCATED_LAPLACE, "$MEASUREMENT-other").cellNoiser(testCell())
+  fun `cellNoiser draws do not depend on the query id`() {
+    val noise = CellNoise(TRUNCATED_LAPLACE)
 
-    assertThat(draws(noiser)).isNotEqualTo(draws(other))
+    assertThat(draws(noise.cellNoiser(testCell(queryId = "other"))))
+      .isEqualTo(draws(noise.cellNoiser(testCell())))
   }
 
   @Test
-  fun `cellNoiser draws depend on the query id`() {
-    val noise = CellNoise(TRUNCATED_LAPLACE, MEASUREMENT)
+  fun `cellNoiser draws depend on the canonical query`() {
+    val noise = CellNoise(TRUNCATED_LAPLACE)
 
     assertThat(draws(noise.cellNoiser(testCell())))
-      .isNotEqualTo(draws(noise.cellNoiser(testCell(queryId = "other"))))
+      .isNotEqualTo(draws(noise.cellNoiser(testCell(canonicalQuery = OTHER_CANONICAL_QUERY))))
   }
 
   @Test
   fun `cellNoiser draws depend on the grouping values`() {
-    val noise = CellNoise(TRUNCATED_LAPLACE, MEASUREMENT)
+    val noise = CellNoise(TRUNCATED_LAPLACE)
 
     assertThat(draws(noise.cellNoiser(testCell(attributeValues = listOf("A")))))
       .isNotEqualTo(draws(noise.cellNoiser(testCell(attributeValues = listOf("B")))))
@@ -115,7 +122,7 @@ class CellNoiseTest {
 
   @Test
   fun `cellNoiser tells an unset grouping value from an empty one`() {
-    val noise = CellNoise(TRUNCATED_LAPLACE, MEASUREMENT)
+    val noise = CellNoise(TRUNCATED_LAPLACE)
 
     assertThat(draws(noise.cellNoiser(testCell(attributeValues = listOf(null)))))
       .isNotEqualTo(draws(noise.cellNoiser(testCell(attributeValues = listOf("")))))
@@ -123,7 +130,7 @@ class CellNoiseTest {
 
   @Test
   fun `cellNoiser draws depend on the fingerprint`() {
-    val noise = CellNoise(TRUNCATED_LAPLACE, MEASUREMENT)
+    val noise = CellNoise(TRUNCATED_LAPLACE)
 
     assertThat(draws(noise.cellNoiser(testCell(fingerprint = byteArrayOf(1)))))
       .isNotEqualTo(draws(noise.cellNoiser(testCell(fingerprint = byteArrayOf(2)))))
@@ -131,7 +138,7 @@ class CellNoiseTest {
 
   @Test
   fun `sliceNoiser draws differ by DataProvider and from the cell draws`() {
-    val noise = CellNoise(TRUNCATED_LAPLACE, MEASUREMENT)
+    val noise = CellNoise(TRUNCATED_LAPLACE)
     val cell = testCell()
 
     assertThat(draws(noise.sliceNoiser(cell, DATA_PROVIDER_A)))
@@ -142,7 +149,7 @@ class CellNoiseTest {
 
   @Test
   fun `sliceNoiser draws depend on the slice fingerprint and not the cell fingerprint`() {
-    val noise = CellNoise(TRUNCATED_LAPLACE, MEASUREMENT)
+    val noise = CellNoise(TRUNCATED_LAPLACE)
 
     assertThat(draws(noise.sliceNoiser(testCell(fingerprint = byteArrayOf(1)), DATA_PROVIDER_A)))
       .isEqualTo(draws(noise.sliceNoiser(testCell(fingerprint = byteArrayOf(2)), DATA_PROVIDER_A)))
@@ -195,7 +202,7 @@ class CellNoiseTest {
 
   @Test
   fun `compiled-in TrusTEE v2 params noise every cell with truncated Laplace`() {
-    val noise = CellNoise(TrusTeeV2PrivacyParams.CELL_PRIVACY_PARAMS, MEASUREMENT)
+    val noise = CellNoise(TrusTeeV2PrivacyParams.CELL_PRIVACY_PARAMS)
 
     assertThat(noise.publicNoiseMechanism)
       .isEqualTo(ProtocolConfig.NoiseMechanism.DETERMINISTIC_TRUNCATED_LAPLACE)
@@ -209,7 +216,8 @@ class CellNoiseTest {
   }
 
   companion object {
-    private const val MEASUREMENT = "measurementConsumers/mc/measurements/m"
+    private val CANONICAL_QUERY: ByteString = ByteString.copyFromUtf8("query")
+    private val OTHER_CANONICAL_QUERY: ByteString = ByteString.copyFromUtf8("other query")
     private const val DATA_PROVIDER_A = "a"
     private const val DATA_PROVIDER_B = "b"
     private val NO_NOISE = CellPrivacyParams(NoiseMechanism.NONE, resultMinimumThresholds = null)
@@ -236,6 +244,7 @@ class CellNoiseTest {
 
     private fun testCell(
       queryId: String = "query",
+      canonicalQuery: ByteString = CANONICAL_QUERY,
       attributeValues: List<String?> = listOf("A"),
       fingerprint: ByteArray = byteArrayOf(0),
       sliceFingerprintA: ByteArray = byteArrayOf(0),
@@ -244,6 +253,7 @@ class CellNoiseTest {
     ) =
       QueryEvaluator.Cell(
         queryId = queryId,
+        canonicalQuery = canonicalQuery,
         groupingPaths = listOf("person.age_group"),
         attributeValues = attributeValues,
         histogram = histogram,
@@ -251,7 +261,7 @@ class CellNoiseTest {
         impressions = impressions,
         populationSize = 1L,
         sliceReach = mapOf(),
-        summandDataProviders = setOf(DATA_PROVIDER_A, DATA_PROVIDER_B),
+        dataProviders = setOf(DATA_PROVIDER_A, DATA_PROVIDER_B),
         fingerprint = fingerprint,
         sliceFingerprints =
           mapOf(DATA_PROVIDER_A to sliceFingerprintA, DATA_PROVIDER_B to byteArrayOf(0)),

@@ -78,11 +78,15 @@ class TrusTeeV2MillFlags {
     private set
 
   @set:CommandLine.Option(
-    names = ["--trus-tee-v2-hash-rank-order-cache-size"],
-    description = ["How many PopulationSpecs' VID hash rank orders are kept between computations."],
-    defaultValue = "1",
+    names = ["--trus-tee-v2-hash-rank-order-cache-max-vids"],
+    description =
+      [
+        "Most VIDs, summed over PopulationSpecs, whose hash rank orders are kept between " +
+          "computations. Each VID takes 4 bytes."
+      ],
+    defaultValue = "400000000",
   )
-  var hashRankOrderCacheSize: Int by Delegates.notNull()
+  var hashRankOrderCacheMaxVids: Long by Delegates.notNull()
     private set
 
   class EventDescriptorFlags {
