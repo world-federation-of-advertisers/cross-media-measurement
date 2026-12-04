@@ -16,7 +16,6 @@
 
 package org.wfanet.measurement.duchy.mill.trustee.v2
 
-import com.google.protobuf.ByteString
 import com.google.protobuf.Descriptors
 import java.io.InputStream
 import java.time.Clock
@@ -44,6 +43,7 @@ import org.wfanet.measurement.internal.duchy.RequisitionDetails
 import org.wfanet.measurement.internal.duchy.RequisitionMetadata
 import org.wfanet.measurement.internal.duchy.protocol.TrusTeeV2
 import org.wfanet.measurement.internal.duchy.protocol.TrusTeeV2.Stage
+import org.wfanet.measurement.storage.Store.Blob
 import org.wfanet.measurement.system.v1alpha.ComputationLogEntriesGrpcKt
 import org.wfanet.measurement.system.v1alpha.ComputationParticipantsGrpcKt.ComputationParticipantsCoroutineStub
 import org.wfanet.measurement.system.v1alpha.ComputationsGrpcKt
@@ -186,11 +186,15 @@ class TrusTeeV2Mill(
     require(protocol.dataProviderResourceId.isNotEmpty()) {
       "Requisition $requisitionId has no DataProvider"
     }
-    val data: ByteString = readRequisitionData(requisition)
+    val blob: Blob = getRequisitionBlob(requisition)
     return BaseVector(
       index = details.vectorIndex,
       dataProvider = protocol.dataProviderResourceId,
-      source = requisitionDecryptor.openFrequencyVector(protocol.trusTee) { data.newInput() },
+      // Each pass reads the blob from storage again rather than holding it.
+      source =
+        requisitionDecryptor.openFrequencyVector(protocol.trusTee) {
+          ByteStringFlowInputStream(blob.read())
+        },
       reportedImpressions = readReportedImpressions(protocol),
     )
   }

@@ -79,6 +79,15 @@ kt_jvm_library(
 )
 
 kt_jvm_library(
+    name = "byte_string_flow_input_stream",
+    srcs = ["ByteStringFlowInputStream.kt"],
+    deps = [
+        "@wfa_common_jvm//imports/java/com/google/protobuf",
+        "@wfa_common_jvm//imports/kotlin/kotlinx/coroutines:core",
+    ],
+)
+
+kt_jvm_library(
     name = "trus_tee_v2_mill",
     srcs = ["TrusTeeV2Mill.kt"],
     visibility = [
@@ -87,6 +96,7 @@ kt_jvm_library(
     ],
     runtime_deps = ["@wfa_common_jvm//imports/java/io/grpc/netty"],
     deps = [
+        ":byte_string_flow_input_stream",
         ":hash_rank_subpopulation_index",
         ":multimeasurement_evaluator",
         ":query_evaluator",
@@ -113,5 +123,6 @@ kt_jvm_library(
         "//src/main/proto/wfa/measurement/system/v1alpha:computations_service_kt_jvm_grpc_proto",
         "@wfa_common_jvm//imports/java/com/google/protobuf",
         "@wfa_common_jvm//src/main/kotlin/org/wfanet/measurement/common/crypto:signing_key_storage",
+        "@wfa_common_jvm//src/main/kotlin/org/wfanet/measurement/storage:store",
     ],
 )
