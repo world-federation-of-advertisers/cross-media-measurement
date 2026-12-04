@@ -118,18 +118,34 @@ private constructor(
     failedDataProviders: Map<CellKey, Set<String>>?,
   ) {
     private val summands: IntArray = query.summands.toIndexes()
-    /** The `DataProvider`s with a vector among [summands], in order of first appearance. */
-    private val summandDataProviders: List<String> = summands.map { dataProviders[it] }.distinct()
-    /** For each summand, the index of its `DataProvider` in [summandDataProviders]. */
-    private val summandDataProviderIndexes: IntArray =
-      IntArray(summands.size) { summandDataProviders.indexOf(dataProviders[summands[it]]) }
-    /** For each of [summandDataProviders], the indexes into [summands] of its vectors. */
-    private val summandsOfDataProvider: Array<IntArray> =
-      Array(summandDataProviders.size) { dataProvider ->
-        summands.indices.filter { summandDataProviderIndexes[it] == dataProvider }.toIntArray()
-      }
     private val reachClauses: List<CompiledReachClause> =
       query.vidFilter.reachClausesList.map { CompiledReachClause(it) }
+    /** Every vector the query reads: its summands, then its reach clause vectors. */
+    private val queryVectors: List<Int> =
+      (summands.toList() +
+          query.vidFilter.reachClausesList.flatMap { clause ->
+            clause.reachedSetsList.flatMap { it.baseVectorsList } +
+              clause.unreachedSet.baseVectorsList
+          })
+        .distinct()
+    /** The vectors of the reach clauses' unreached sets. */
+    private val unreachedVectors: Set<Int> =
+      query.vidFilter.reachClausesList.flatMap { it.unreachedSet.baseVectorsList }.toSet()
+    /**
+     * The `DataProvider`s with a vector among [queryVectors], in order of first appearance, each of
+     * which can add VIDs to a cell or remove them from it.
+     */
+    private val queryDataProviders: List<String> = queryVectors.map { dataProviders[it] }.distinct()
+    /** For each of [queryDataProviders], its vectors among [queryVectors], in that order. */
+    private val vectorsOfDataProvider: Array<IntArray> =
+      Array(queryDataProviders.size) { dataProvider ->
+        queryVectors.filter { dataProviders[it] == queryDataProviders[dataProvider] }.toIntArray()
+      }
+    /** For each of [queryDataProviders], its vectors among [unreachedVectors]. */
+    private val unreachedVectorsOfDataProvider: Array<IntArray> =
+      Array(queryDataProviders.size) { dataProvider ->
+        vectorsOfDataProvider[dataProvider].filter { it in unreachedVectors }.toIntArray()
+      }
     private val maxFrequency: Int = query.maxFrequency
     val queryId: String = query.id
 
@@ -144,13 +160,14 @@ private constructor(
     private val zeroedVectors: Array<BooleanArray?>
     /** For each group, its running totals, or `null` if it is not evaluated in this pass. */
     private val accumulators: Array<CellAccumulator?>
-    /** Scratch buffer for folding a position and its summand counts into a fingerprint. */
+    /** Scratch buffer for folding a position and its vector counts into a fingerprint. */
     private val fingerprintBuffer: ByteBuffer =
-      ByteBuffer.allocate(Int.SIZE_BYTES * (1 + summands.size))
+      ByteBuffer.allocate(
+        Int.SIZE_BYTES *
+          (1 + maxOf(summands.size, vectorsOfDataProvider.maxOfOrNull { it.size } ?: 0))
+      )
     /** The count of each summand at the position being added, read once per position. */
     private val summandCounts = IntArray(summands.size)
-    /** The position at which each summand `DataProvider` was last counted toward its slice. */
-    private val slicePositions = IntArray(summandDataProviders.size) { -1 }
 
     val cellKeys: List<CellKey>
       get() = groups.map { CellKey(query.id, it) }
@@ -198,7 +215,7 @@ private constructor(
           if (
             failedDataProviders == null || CellKey(query.id, groups[group]) in failedDataProviders
           ) {
-            CellAccumulator(summandDataProviders.size, maxOf(MAX_VECTOR_COUNT, maxFrequency))
+            CellAccumulator(queryDataProviders.size, maxOf(MAX_VECTOR_COUNT, maxFrequency))
           } else {
             null
           }
@@ -210,38 +227,45 @@ private constructor(
       val group = groupOfSubpopulation[subpopulation]
       val accumulator: CellAccumulator = accumulators[group] ?: return
       val zeroed: BooleanArray? = zeroedVectors[group]
-      if (reachClauses.isNotEmpty() && reachClauses.none { it.holds(counts, offset, zeroed) }) {
-        return
-      }
       var frequency = 0L
       for (index in summands.indices) {
         val count: Int = countAt(counts, summands[index], offset, zeroed)
         summandCounts[index] = count
         frequency += count
       }
+      // A VID no summand reached is in no cell, whatever the VID filter says.
       if (frequency == 0L) return
-      accumulator.addFrequency(frequency)
+      val inCell: Boolean =
+        reachClauses.isEmpty() || reachClauses.any { it.holds(counts, offset, zeroed) }
 
-      fingerprintBuffer.clear()
-      fingerprintBuffer.putInt(position)
-      for (count in summandCounts) {
-        fingerprintBuffer.putInt(count)
+      if (inCell) {
+        accumulator.addFrequency(frequency)
+        fingerprintBuffer.clear()
+        fingerprintBuffer.putInt(position)
+        for (count in summandCounts) {
+          fingerprintBuffer.putInt(count)
+        }
+        accumulator.fingerprint.update(fingerprintBuffer.array(), 0, fingerprintBuffer.position())
       }
-      accumulator.fingerprint.update(fingerprintBuffer.array(), 0, fingerprintBuffer.position())
 
-      // A VID counts once toward each DataProvider's slice, however many of that DataProvider's
-      // vectors reached it. The slice's own fingerprint covers only that DataProvider's counts, so
-      // that one DataProvider's vectors do not change another's slice test.
-      for (index in summands.indices) {
-        if (summandCounts[index] == 0) continue
-        val dataProvider: Int = summandDataProviderIndexes[index]
-        if (slicePositions[dataProvider] == position) continue
-        slicePositions[dataProvider] = position
+      // A DataProvider's slice holds the VIDs in the cell that any of its vectors reached, and the
+      // VIDs the cell left out that its unreached-set vectors reached. A VID counts once toward a
+      // slice, however many of the DataProvider's vectors reached it. The slice's own fingerprint
+      // covers only that DataProvider's counts, so that one DataProvider's vectors do not change
+      // another's slice test.
+      for (dataProvider in queryDataProviders.indices) {
+        val sliceVectors: IntArray =
+          if (inCell) {
+            vectorsOfDataProvider[dataProvider]
+          } else {
+            unreachedVectorsOfDataProvider[dataProvider]
+          }
+        if (sliceVectors.none { countAt(counts, it, offset, zeroed) > 0 }) continue
         accumulator.sliceReach[dataProvider]++
         fingerprintBuffer.clear()
         fingerprintBuffer.putInt(position)
-        for (summandIndex in summandsOfDataProvider[dataProvider]) {
-          fingerprintBuffer.putInt(summandCounts[summandIndex])
+        for (vector in vectorsOfDataProvider[dataProvider]) {
+          fingerprintBuffer.putInt(countAt(counts, vector, offset, zeroed))
         }
         accumulator.sliceFingerprints[dataProvider].update(
           fingerprintBuffer.array(),
@@ -263,14 +287,14 @@ private constructor(
           impressions = accumulator.impressions,
           populationSize = populationSizes[group],
           sliceReach =
-            summandDataProviders.indices
+            queryDataProviders.indices
               .filter { accumulator.sliceReach[it] > 0L }
-              .associate { summandDataProviders[it] to accumulator.sliceReach[it] },
-          summandDataProviders = summandDataProviders.toSet(),
+              .associate { queryDataProviders[it] to accumulator.sliceReach[it] },
+          dataProviders = queryDataProviders.toSet(),
           fingerprint = accumulator.fingerprint.digest(),
           sliceFingerprints =
-            summandDataProviders.indices.associate {
-              summandDataProviders[it] to accumulator.sliceFingerprints[it].digest()
+            queryDataProviders.indices.associate {
+              queryDataProviders[it] to accumulator.sliceFingerprints[it].digest()
             },
         )
       }
@@ -359,14 +383,17 @@ private constructor(
    * @property impressions the sum of the summed counts over reached VIDs, uncapped
    * @property populationSize the number of VIDs in this cell's subpopulations that pass the query's
    *   attribute filter, across the whole population
-   * @property sliceReach the VIDs in this cell reached by each `DataProvider`'s summand vectors
-   * @property summandDataProviders the `DataProvider`s with a vector among the query's summands,
-   *   whose slices the suppression test covers
+   * @property sliceReach the size of each `DataProvider`'s slice: the VIDs in this cell that its
+   *   vectors reached, together with the VIDs that its unreached-set vectors left out of this cell
+   *   among those the summands reached
+   * @property dataProviders the `DataProvider`s with a vector among the query's summands or VID
+   *   filter, any of which can add VIDs to this cell or remove them from it, whose slices the
+   *   suppression test covers
    * @property fingerprint SHA-256 over each reached VID's position and summand counts, in position
    *   order, which seeds the cell's noise
-   * @property sliceFingerprints for each of [summandDataProviders], SHA-256 over the position and
-   *   that `DataProvider`'s summand counts of each VID in its slice, in position order, which seeds
-   *   the noise of its slice test
+   * @property sliceFingerprints for each of [dataProviders], SHA-256 over the position and that
+   *   `DataProvider`'s counts in the query's vectors of each VID in its slice, in position order,
+   *   which seeds the noise of its slice test
    */
   class Cell(
     val queryId: String,
@@ -377,7 +404,7 @@ private constructor(
     val impressions: Long,
     val populationSize: Long,
     val sliceReach: Map<String, Long>,
-    val summandDataProviders: Set<String>,
+    val dataProviders: Set<String>,
     val fingerprint: ByteArray,
     val sliceFingerprints: Map<String, ByteArray>,
   ) {

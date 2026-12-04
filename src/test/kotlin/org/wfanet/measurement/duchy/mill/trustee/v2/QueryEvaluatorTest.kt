@@ -215,8 +215,42 @@ class QueryEvaluatorTest {
         ParitySubpopulationIndex,
       )
 
-    assertThat(evaluator.cells().single().summandDataProviders)
+    assertThat(evaluator.cells().single().dataProviders)
       .containsExactly(DATA_PROVIDER_A, DATA_PROVIDER_B)
+  }
+
+  @Test
+  fun `cells counts the cell's VIDs toward the slice of a reached-set DataProvider`() {
+    // DATA_PROVIDER_B only filters: the cell holds the VIDs of vector 0 that vector 2 reached.
+    val filter = vidFilter {
+      reachClauses += VidFilterKt.reachClause { reachedSets += vectorSet { baseVectors += 2 } }
+    }
+
+    val cell: QueryEvaluator.Cell =
+      evaluateCells(VECTORS, testQuery(summands = listOf(0), maxFrequency = 3, filter = filter))
+        .single()
+
+    // Position 2 only.
+    assertThat(cell.reach).isEqualTo(1L)
+    assertThat(cell.dataProviders).containsExactly(DATA_PROVIDER_A, DATA_PROVIDER_B)
+    assertThat(cell.sliceReach).containsExactly(DATA_PROVIDER_A, 1L, DATA_PROVIDER_B, 1L)
+  }
+
+  @Test
+  fun `cells counts the VIDs an unreached-set DataProvider leaves out toward its slice`() {
+    // DATA_PROVIDER_B only filters: it removes position 2 from the VIDs of vector 0.
+    val filter = vidFilter {
+      reachClauses += VidFilterKt.reachClause { unreachedSet = vectorSet { baseVectors += 2 } }
+    }
+
+    val cell: QueryEvaluator.Cell =
+      evaluateCells(VECTORS, testQuery(summands = listOf(0), maxFrequency = 3, filter = filter))
+        .single()
+
+    // Positions 0 and 4 are in the cell; position 2 is left out by vector 2.
+    assertThat(cell.reach).isEqualTo(2L)
+    assertThat(cell.dataProviders).containsExactly(DATA_PROVIDER_A, DATA_PROVIDER_B)
+    assertThat(cell.sliceReach).containsExactly(DATA_PROVIDER_A, 2L, DATA_PROVIDER_B, 1L)
   }
 
   @Test

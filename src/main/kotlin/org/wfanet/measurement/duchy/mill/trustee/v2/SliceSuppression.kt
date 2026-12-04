@@ -22,8 +22,10 @@ import org.wfanet.measurement.computation.ResultMinimumThresholds
  * The first level of small-cell suppression: the noised minimum-reach test of each `DataProvider`
  * slice of a first-pass cell.
  *
- * A cell's slice for a `DataProvider` is the VIDs in the cell that the `DataProvider`'s summand
- * vectors reached. The verdicts are taken once, on the first pass, and are final.
+ * A cell's slice for a `DataProvider` is the VIDs whose membership in the cell the `DataProvider`'s
+ * vectors decide, as [QueryEvaluator.Cell.sliceReach] counts them, for every `DataProvider` with a
+ * vector among the query's summands or VID filter. The verdicts are taken once, on the first pass,
+ * and are final.
  *
  * @param resultMinimumThresholds the thresholds whose `min_users` each slice is tested against, or
  *   `null` to release every cell from the first pass
@@ -39,7 +41,7 @@ class SliceSuppression(
   fun verdict(cell: QueryEvaluator.Cell): Verdict {
     val thresholds: ResultMinimumThresholds = resultMinimumThresholds ?: return Verdict.Release
     val failed: Set<String> =
-      cell.summandDataProviders
+      cell.dataProviders
         .filter { dataProvider ->
           val sliceReach: Long = cell.sliceReach[dataProvider] ?: 0L
           !thresholds.meetsMinUsers(
@@ -49,7 +51,7 @@ class SliceSuppression(
         .toSet()
     return when {
       failed.isEmpty() -> Verdict.Release
-      failed == cell.summandDataProviders -> Verdict.Suppress
+      failed == cell.dataProviders -> Verdict.Suppress
       else -> Verdict.Correct(failed)
     }
   }

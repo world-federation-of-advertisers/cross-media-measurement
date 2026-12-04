@@ -112,7 +112,7 @@ class SliceSuppressionTest {
         impressions = sliceReach.values.sum(),
         populationSize = 1L,
         sliceReach = sliceReach,
-        summandDataProviders = setOf(DATA_PROVIDER_A, DATA_PROVIDER_B),
+        dataProviders = setOf(DATA_PROVIDER_A, DATA_PROVIDER_B),
         fingerprint = byteArrayOf(0),
         sliceFingerprints =
           mapOf(DATA_PROVIDER_A to byteArrayOf(0), DATA_PROVIDER_B to byteArrayOf(0)),

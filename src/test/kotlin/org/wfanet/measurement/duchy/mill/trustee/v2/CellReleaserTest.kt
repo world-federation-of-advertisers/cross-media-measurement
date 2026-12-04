@@ -202,7 +202,7 @@ class CellReleaserTest {
         impressions = impressions,
         populationSize = POPULATION_SIZE,
         sliceReach = mapOf(),
-        summandDataProviders = setOf(),
+        dataProviders = setOf(),
         fingerprint = byteArrayOf(0),
         sliceFingerprints = mapOf(),
       )

@@ -217,6 +217,31 @@ class MultimeasurementEvaluatorTest {
   }
 
   @Test
+  fun `evaluate rebuilds a cell without an unreached-set DataProvider whose slice failed`() {
+    // DATA_PROVIDER_B only filters, leaving position 2 out of DATA_PROVIDER_A's positions 0, 1, 2
+    // and 4. Its slice of 1 VID fails while DATA_PROVIDER_A's of 3 passes.
+    val query =
+      testQuery(groupingPaths = listOf()).copy {
+        summands = vectorSet { baseVectors += listOf(0, 1) }
+        vidFilter = vidFilter {
+          reachClauses += VidFilterKt.reachClause { unreachedSet = vectorSet { baseVectors += 2 } }
+        }
+      }
+    val params =
+      CellPrivacyParams(
+        NoiseMechanism.NONE,
+        ResultMinimumThresholds(minUsers = 2, minImpressions = 1),
+      )
+
+    val cell = evaluate(query, params).queryResultsList.single().cellsList.single()
+
+    // Without vector 2 no VID is left out: counts 1, 1, 3 and 3.
+    assertThat(cell.suppressed).isFalse()
+    assertThat(cell.reach).isEqualTo(4L)
+    assertThat(cell.impressions).isEqualTo(8L)
+  }
+
+  @Test
   fun `evaluate suppresses a cell whose slices all fail`() {
     val params =
       CellPrivacyParams(
