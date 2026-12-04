@@ -52,7 +52,7 @@ class GCloudInternalReportingServer : AbstractInternalReportingServer() {
   @CommandLine.Mixin private lateinit var serviceFlags: ServiceFlags
   @CommandLine.Mixin private lateinit var gCloudPostgresFlags: GCloudPostgresFlags
 
-  @CommandLine.Option(
+  @set:CommandLine.Option(
     names = ["--postgres-connection-pool-size"],
     description = ["Maximum pooled PostgreSQL connections; zero disables pooling."],
     defaultValue = "0",
