@@ -539,6 +539,55 @@ class ImpressionScrubAppTest {
   }
 
   @Test
+  fun `a rank staging failure lets another map finish publishing before failing the work`() =
+    runBlocking<Unit> {
+      val second = alternateRank.copy(modelLine = rank.modelLine)
+      val publicationPrepared = CompletableDeferred<Unit>()
+      val stageFailed = CompletableDeferred<Unit>()
+      val commitPublication = CompletableDeferred<Unit>()
+      val failure = IllegalStateException("second rank map could not be staged")
+      val published = mutableListOf<ScrubRankMap>()
+      val fake =
+        object : FakeStorage(listOf(rank, second)) {
+          override suspend fun stageRankMap(
+            original: ScrubRankMap,
+            scope: ImpressionScrubScope.ReferenceBuckets,
+            fingerprints: Set<UserIdDigest>,
+            attempt: ImpressionScrubAttempt,
+          ): StagedRankMap {
+            if (original == second) {
+              publicationPrepared.await()
+              stageFailed.complete(Unit)
+              throw failure
+            }
+            return super.stageRankMap(original, scope, fingerprints, attempt)
+          }
+
+          override suspend fun publishRankMap(original: ScrubRankMap, replacement: StagedRankMap) {
+            publicationPrepared.complete(Unit)
+            commitPublication.await()
+            super.publishRankMap(original, replacement)
+            published += original
+          }
+        }
+      fake.csv = "reference_bucket\n001\n"
+
+      withTimeout(10_000) {
+        val work = async {
+          runCatching {
+            app(fake, maxFilesInParallel = 2)
+              .execute(request("bucket", InputFormat.PLAINTEXT, purgeRanks = true))
+          }
+        }
+        stageFailed.await()
+        commitPublication.complete(Unit)
+
+        assertThat(work.await().exceptionOrNull()).isSameInstanceAs(failure)
+        assertThat(published).containsExactly(rank)
+      }
+    }
+
+  @Test
   fun `archive purge clears identifiers from both retained data types without deleting whole archives`() =
     runBlocking {
       val fake = FakeStorage().apply { csv = "reference_bucket\n001\n" }
