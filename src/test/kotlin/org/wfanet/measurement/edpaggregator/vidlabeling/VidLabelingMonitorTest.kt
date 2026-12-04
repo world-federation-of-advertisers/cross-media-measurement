@@ -3935,6 +3935,11 @@ class VidLabelingMonitorTest {
             eventTemplateVersion = 1
             labelerInputFieldMapping +=
               LabelerInputFieldMapping.newBuilder()
+                .setFieldPath("profile_info.phone_user_info.user_id")
+                .setScalar(ScalarColumn.newBuilder().setColumn("phone_id"))
+                .build()
+            labelerInputFieldMapping +=
+              LabelerInputFieldMapping.newBuilder()
                 .setFieldPath("age")
                 .setScalar(ScalarColumn.newBuilder().setColumn("user_age"))
                 .build()

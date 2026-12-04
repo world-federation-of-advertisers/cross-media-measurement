@@ -3918,6 +3918,11 @@ class VidLabelingDispatcherTest {
           VidLabelerParamsKt.modelLineConfig {
             labelerInputFieldMapping +=
               LabelerInputFieldMapping.newBuilder()
+                .setFieldPath("profile_info.phone_user_info.user_id")
+                .setScalar(ScalarColumn.newBuilder().setColumn("phone_id"))
+                .build()
+            labelerInputFieldMapping +=
+              LabelerInputFieldMapping.newBuilder()
                 .setFieldPath("age")
                 .setScalar(ScalarColumn.newBuilder().setColumn("user_age"))
                 .build()
@@ -3929,6 +3934,11 @@ class VidLabelingDispatcherTest {
           },
         MODEL_LINE_2 to
           VidLabelerParamsKt.modelLineConfig {
+            labelerInputFieldMapping +=
+              LabelerInputFieldMapping.newBuilder()
+                .setFieldPath("profile_info.phone_user_info.user_id")
+                .setScalar(ScalarColumn.newBuilder().setColumn("phone_id"))
+                .build()
             labelerInputFieldMapping +=
               LabelerInputFieldMapping.newBuilder()
                 .setFieldPath("age")

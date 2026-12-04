@@ -24,12 +24,12 @@ import org.jetbrains.annotations.VisibleForTesting
 import org.wfanet.measurement.edpaggregator.StorageConfig
 import org.wfanet.measurement.edpaggregator.VidLabelingRpcThrottlers
 import org.wfanet.measurement.edpaggregator.rawimpressions.DigestedEvent
-import org.wfanet.measurement.edpaggregator.rawimpressions.EventIdDigestExtractor
 import org.wfanet.measurement.edpaggregator.rawimpressions.LabelerInputMapper
 import org.wfanet.measurement.edpaggregator.rawimpressions.ParquetDigestedEvent
+import org.wfanet.measurement.edpaggregator.rawimpressions.RankUserIdColumn
 import org.wfanet.measurement.edpaggregator.rawimpressions.RawImpressionSource
 import org.wfanet.measurement.edpaggregator.rawimpressions.SubpoolFingerprintsStore
-import org.wfanet.measurement.edpaggregator.v1alpha.LabelerInputFieldMapping
+import org.wfanet.measurement.edpaggregator.rawimpressions.UserIdDigestExtractor
 import org.wfanet.measurement.edpaggregator.v1alpha.PoolAssignmentJobServiceGrpcKt.PoolAssignmentJobServiceCoroutineStub
 import org.wfanet.measurement.edpaggregator.v1alpha.RankerJobServiceGrpcKt.RankerJobServiceCoroutineStub
 import org.wfanet.measurement.edpaggregator.v1alpha.RawImpressionUploadFileServiceGrpcKt.RawImpressionUploadFileServiceCoroutineStub
@@ -55,7 +55,7 @@ import org.wfanet.measurement.storage.ParquetStorageClient
  *
  * Following the ResultsFulfiller layering, this class is the thin [BaseTeeApplication] adapter: per
  * WorkItem it unpacks the [SubpoolAssignerParams] payload, resolves the WorkItem-scoped
- * dependencies (storage clients, KMS client, KEK URI, event-id column, active window, the pool-emit
+ * dependencies (storage clients, KMS client, KEK URI, user ID column, active window, the pool-emit
  * labeler, and the [RawImpressionSource]), then constructs a [SubpoolAssigner] and delegates the
  * actual work to it. The process-wide bootstrap (gRPC channels/stubs, KMS map, Pub/Sub) lives in
  * `SubpoolAssignerAppRunner`; the per-WorkItem logic and metadata-storage bookkeeping live in
@@ -95,7 +95,7 @@ import org.wfanet.measurement.storage.ParquetStorageClient
  *   `model_blob_path`.
  * @param getSubpoolMapKekUri Resolves the key-encryption-key URI used to wrap the subpool-map DEK.
  * @param rpcThrottlers process-scoped rate limiters shared by the TEE lifecycle and Phase-0 RPCs.
- * @param eventIdDigestExtractor Computes the 12-byte `EventIdDigest` of an event id.
+ * @param userIdDigestExtractor Computes the 12-byte `UserIdDigest` of a user ID.
  */
 class SubpoolAssignerApp(
   subscriptionId: String,
@@ -119,7 +119,7 @@ class SubpoolAssignerApp(
     suspend (modelStorageConfig: StorageConfig, modelBlobPath: String) -> PoolEmitLabeler,
   private val getSubpoolMapKekUri: (dataProvider: String) -> String,
   private val rpcThrottlers: VidLabelingRpcThrottlers,
-  private val eventIdDigestExtractor: EventIdDigestExtractor = EventIdDigestExtractor(),
+  private val userIdDigestExtractor: UserIdDigestExtractor = UserIdDigestExtractor(),
 ) :
   BaseTeeApplication(
     subscriptionId = subscriptionId,
@@ -144,21 +144,7 @@ class SubpoolAssignerApp(
     val kmsClient =
       requireNotNull(kmsClients[dataProvider]) { "KMS client not found for $dataProvider" }
 
-    // Memoized ranks are keyed by the model line's user ID: the raw column mapped to its single
-    // `profile_info.<id space>_user_info.user_id` field. The digest path needs a single column to
-    // hash, so this entry must be a plain scalar column (not an enum/age/composite source).
-    val userIdMappings =
-      params.labelerInputFieldMappingList.filter { USER_ID_FIELD_PATH.matches(it.fieldPath) }
-    require(userIdMappings.size == 1) {
-      "labeler_input_field_mapping must map exactly one profile_info user_id field for the " +
-        "memoized rank key, got ${userIdMappings.map { it.fieldPath }}"
-    }
-    val userIdMapping = userIdMappings.single()
-    require(userIdMapping.sourceCase == LabelerInputFieldMapping.SourceCase.SCALAR) {
-      "labeler_input_field_mapping '${userIdMapping.fieldPath}' must be a scalar column for the " +
-        "memoized rank key, got ${userIdMapping.sourceCase}"
-    }
-    val userIdColumn = userIdMapping.scalar.column
+    val userIdColumn = RankUserIdColumn.require(params.labelerInputFieldMappingList)
 
     loadPoolEmitLabeler(getModelStorageConfig(params.modelStorageParams), params.modelBlobPath)
       .use { labeler ->
@@ -172,10 +158,10 @@ class SubpoolAssignerApp(
             rawImpressionUploadFilesStub = rawImpressionUploadFilesStub,
             metadataReadThrottler = rpcThrottlers.metadataRead,
             rawImpressionUpload = params.rawImpressionUpload,
-            keyColumn = userIdColumn,
+            userIdColumn = userIdColumn,
             shardIndex = params.shardIndex,
             totalShards = params.totalShards,
-            eventIdDigestExtractor = eventIdDigestExtractor,
+            userIdDigestExtractor = userIdDigestExtractor,
             toEvent = { row, digest -> DigestedEvent(row, digest) },
           )
 
@@ -229,9 +215,6 @@ class SubpoolAssignerApp(
   }
 
   companion object {
-    /** LabelerInput field paths whose mapped raw column carries the memoized rank key. */
-    private val USER_ID_FIELD_PATH = Regex("""profile_info\.\w+_user_info\.user_id""")
-
     /**
      * Maps the static [SubpoolAssignerParams] fields to a partial [VidRankBuilderParams] template.
      * The last-shard-out fan-out fills in the per-`RankerJob` fields (encrypted_subpool_maps_dek,

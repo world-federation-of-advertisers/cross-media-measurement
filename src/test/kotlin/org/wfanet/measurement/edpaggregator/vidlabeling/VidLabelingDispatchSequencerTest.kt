@@ -2606,6 +2606,36 @@ class VidLabelingDispatchSequencerTest {
     }
 
   @Test
+  fun `dispatchNext rejects an event ID as the memoized rank key before claiming work`() =
+    runBlocking<Unit> {
+      stubUploads(
+        created = listOf(upload("upload-1", RawImpressionUpload.State.CREATED, FIXED_NOW))
+      )
+      stubModelLines(createdModelLine())
+      stubMemoizedDispatch()
+      configuredModelLineConfigs =
+        MODEL_LINE_CONFIGS.mapValues { (_, config) ->
+          config.copy {
+            labelerInputFieldMapping.clear()
+            labelerInputFieldMapping +=
+              LabelerInputFieldMapping.newBuilder()
+                .setFieldPath("event_id.id")
+                .setScalar(ScalarColumn.newBuilder().setColumn("event_id"))
+                .build()
+          }
+        }
+
+      val exception = assertFailsWith<IllegalArgumentException> { createSequencer().dispatchNext() }
+
+      assertThat(exception).hasMessageThat().contains("exactly one profile_info user_id field")
+      verifyBlocking(workItemsService, never()) { createWorkItem(any()) }
+      verifyBlocking(poolAssignmentJobService, never()) { batchCreatePoolAssignmentJobs(any()) }
+      verifyBlocking(rawImpressionUploadModelLineService, never()) {
+        markRawImpressionUploadModelLinePoolAssigning(any())
+      }
+    }
+
+  @Test
   fun `dispatchNext fails fast when a memoized model line lacks vid_rank_map_storage_params`() =
     runBlocking<Unit> {
       stubUploads(
@@ -3399,6 +3429,11 @@ class VidLabelingDispatchSequencerTest {
           VidLabelerParamsKt.modelLineConfig {
             labelerInputFieldMapping +=
               LabelerInputFieldMapping.newBuilder()
+                .setFieldPath("profile_info.phone_user_info.user_id")
+                .setScalar(ScalarColumn.newBuilder().setColumn("phone_id"))
+                .build()
+            labelerInputFieldMapping +=
+              LabelerInputFieldMapping.newBuilder()
                 .setFieldPath("age")
                 .setScalar(ScalarColumn.newBuilder().setColumn("user_age"))
                 .build()
@@ -3417,6 +3452,11 @@ class VidLabelingDispatchSequencerTest {
         MODEL_LINE_2 to
           VidLabelerParamsKt.modelLineConfig {
             eventTemplateVersion = EVENT_TEMPLATE_VERSION
+            labelerInputFieldMapping +=
+              LabelerInputFieldMapping.newBuilder()
+                .setFieldPath("profile_info.phone_user_info.user_id")
+                .setScalar(ScalarColumn.newBuilder().setColumn("phone_id"))
+                .build()
             labelerInputFieldMapping +=
               LabelerInputFieldMapping.newBuilder()
                 .setFieldPath("age")

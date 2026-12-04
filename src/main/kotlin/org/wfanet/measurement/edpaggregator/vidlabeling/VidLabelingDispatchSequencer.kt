@@ -43,6 +43,7 @@ import org.wfanet.measurement.common.pack
 import org.wfanet.measurement.common.telemetry.W3CTraceContext
 import org.wfanet.measurement.common.telemetry.XmmTraceAttributes
 import org.wfanet.measurement.edpaggregator.VidLabelingRpcThrottlers
+import org.wfanet.measurement.edpaggregator.rawimpressions.RankUserIdColumn
 import org.wfanet.measurement.edpaggregator.rawimpressions.RawImpressionFileBinPacker
 import org.wfanet.measurement.edpaggregator.telemetry.Tracing
 import org.wfanet.measurement.edpaggregator.telemetry.VidLabelingTraceAttributes
@@ -1034,6 +1035,8 @@ class VidLabelingDispatchSequencer(
         modelLineConfig.eventTemplateVersion.takeUnless { it == 0 },
       )
     validateEventTemplateVersion(modelLineConfig, version)
+
+    RankUserIdColumn.require(modelLineConfig.labelerInputFieldMappingList)
 
     if (!alreadyClaimed && !markPoolAssigning(modelLine.name, modelLine.etag)) return false
 
