@@ -171,7 +171,7 @@ abstract class TrusTeeMillDaemon : Runnable {
                   "--trus-tee-v2-event-message-type"
               }
               .loadEventMessageDescriptor(),
-          hashRankOrderCacheSize = trusTeeV2Flags.hashRankOrderCacheSize,
+          hashRankOrderCacheMaxVids = trusTeeV2Flags.hashRankOrderCacheMaxVids,
         )
       }
 
