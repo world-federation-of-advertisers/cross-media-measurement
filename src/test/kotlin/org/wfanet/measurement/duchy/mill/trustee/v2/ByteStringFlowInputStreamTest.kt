@@ -20,6 +20,7 @@ import com.google.common.truth.Truth.assertThat
 import com.google.protobuf.ByteString
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 import kotlin.test.assertFailsWith
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.asFlow
@@ -79,6 +80,26 @@ class ByteStringFlowInputStreamTest {
       assertThat(stream.readNBytes(2)).isEqualTo(byteArrayOf(0, 1))
       val exception = assertFailsWith<IllegalStateException> { stream.read() }
       assertThat(exception).hasMessageThat().isEqualTo("storage failure")
+    }
+  }
+
+  @Test
+  fun `stream collects at most bufferedChunks ahead of the reader`() {
+    val emitted = AtomicInteger()
+    val content: Flow<ByteString> = flow {
+      repeat(1000) {
+        emit(chunkOf(0, 1))
+        emitted.incrementAndGet()
+      }
+    }
+
+    ByteStringFlowInputStream(content, bufferedChunks = 2).use { stream ->
+      assertThat(stream.read()).isEqualTo(0)
+      // Give the collector time to run ahead if it could.
+      Thread.sleep(500)
+
+      // One chunk read, two buffered and at most one more waiting to be buffered.
+      assertThat(emitted.get()).isAtMost(4)
     }
   }
 
