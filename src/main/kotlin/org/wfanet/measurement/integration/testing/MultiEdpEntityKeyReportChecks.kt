@@ -216,7 +216,8 @@ internal class MultiEdpEntityKeyReportChecks(
           }
         } else if (group.weekly) {
           // Every synthetic day uses new people, so summing weekly publisher uniques gives
-          // its full-period unique reach. This tighter total also checks low-signal weeks.
+          // its full-period unique reach. Retain the weekly noise floor for these
+          // independent measurements; the total still rejects absent unique results.
           for (provider in scenario.dataProviders) {
             close(
               qualified.sumOf {
@@ -227,7 +228,7 @@ internal class MultiEdpEntityKeyReportChecks(
                   .reach
               },
               scenario.expectedUniqueReach(scenario.dates.size, mrc),
-              false,
+              true,
               true,
             )
           }

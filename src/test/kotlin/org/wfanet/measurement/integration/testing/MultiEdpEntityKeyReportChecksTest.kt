@@ -270,15 +270,55 @@ class MultiEdpEntityKeyReportChecksTest {
     assertFailsWith<AssertionError> { checks.verify(changed) }
   }
 
+  @Test
+  fun `noisy weekly unique totals retain the weekly noise allowance`() {
+    checks.verify(scaledWeeklyUniques(7))
+  }
+
+  @Test
+  fun `missing weekly unique totals fail even with complete reach results`() {
+    assertFailsWith<AssertionError> { checks.verify(scaledWeeklyUniques(0)) }
+  }
+
+  private fun scaledWeeklyUniques(numerator: Int): BasicReport =
+    changeRows(report(checks.resultGroupSpecs), "Weekly publisher unique") { row ->
+      if (row.metadata.filter.impressionQualificationFilter.endsWith("/mrc")) {
+        row.copy {
+          metricSet =
+            row.metricSet.copy {
+              components.clear()
+              components +=
+                row.metricSet.componentsList.map { component ->
+                  component.copy {
+                    value =
+                      component.value.copy {
+                        nonCumulativeUnique =
+                          component.value.nonCumulativeUnique.copy {
+                            reach = reach * numerator / 10
+                          }
+                      }
+                  }
+                }
+            }
+        }
+      } else row
+    }
+
   private fun changeWeeklyFrequency(
     original: BasicReport,
+    transform: (ResultGroup.Result) -> ResultGroup.Result,
+  ): BasicReport = changeRows(original, "Weekly reach, frequency", transform)
+
+  private fun changeRows(
+    original: BasicReport,
+    titlePrefix: String,
     transform: (ResultGroup.Result) -> ResultGroup.Result,
   ): BasicReport =
     original.copy {
       resultGroups.clear()
       resultGroups +=
         original.resultGroupsList.map { group ->
-          if (group.title.startsWith("Weekly reach, frequency")) {
+          if (group.title.startsWith(titlePrefix)) {
             group.copy {
               results.clear()
               results += group.resultsList.map(transform)
