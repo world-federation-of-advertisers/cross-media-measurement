@@ -28,6 +28,7 @@ import org.wfanet.measurement.api.v2alpha.MeasurementKt.ResultKt.Multimeasuremen
 import org.wfanet.measurement.api.v2alpha.MeasurementKt.ResultKt.multimeasurementResult
 import org.wfanet.measurement.api.v2alpha.ProtocolConfig
 import org.wfanet.measurement.api.v2alpha.TrusTeeV2Methodology
+import org.wfanet.measurement.api.v2alpha.copy
 import org.wfanet.measurement.api.v2alpha.populationAttributeValue
 import org.wfanet.measurement.computation.ResultMinimumThresholds
 import org.wfanet.measurement.internal.duchy.NoiseMechanism
@@ -164,16 +165,16 @@ class MultimeasurementEvaluatorTest {
   }
 
   @Test
-  fun `evaluate suppresses a total query on its own figures despite the reported impressions`() {
-    // The vectors reach 5 VIDs with 11 impressions, below min_impressions; the reported counts
-    // would clear it.
+  fun `evaluate thresholds a total query on its reported impressions`() {
+    // The vectors reach 5 VIDs with 11 impressions, below min_impressions; the reported 22 clear
+    // it.
     val params =
       CellPrivacyParams(
         NoiseMechanism.NONE,
         ResultMinimumThresholds(minUsers = 1, minImpressions = 20),
       )
 
-    val queryResult =
+    val cell =
       evaluate(
           testQuery(groupingPaths = listOf()),
           params,
@@ -181,9 +182,60 @@ class MultimeasurementEvaluatorTest {
         )
         .queryResultsList
         .single()
+        .cellsList
+        .single()
 
-    assertThat(queryResult.cellsList.single().suppressed).isTrue()
-    assertThat(queryResult.cellsList.single().impressions).isEqualTo(0L)
+    assertThat(cell.suppressed).isFalse()
+    assertThat(cell.impressions).isEqualTo(22L)
+  }
+
+  @Test
+  fun `evaluate suppresses a total query whose reported impressions are below min_impressions`() {
+    // The vectors hold 11 impressions, which clear min_impressions; the reported 3 do not.
+    val params =
+      CellPrivacyParams(
+        NoiseMechanism.NONE,
+        ResultMinimumThresholds(minUsers = 1, minImpressions = 10),
+      )
+
+    val cell =
+      evaluate(
+          testQuery(groupingPaths = listOf()),
+          params,
+          reportedImpressions = listOf(exactCount(1L), exactCount(1L), exactCount(1L)),
+        )
+        .queryResultsList
+        .single()
+        .cellsList
+        .single()
+
+    assertThat(cell.suppressed).isTrue()
+    assertThat(cell.impressions).isEqualTo(0L)
+  }
+
+  @Test
+  fun `evaluate keeps the reported impressions of a total query rebuilt without a DataProvider`() {
+    // DATA_PROVIDER_A reaches 4 VIDs and DATA_PROVIDER_B 2, so only B's slice fails.
+    val params =
+      CellPrivacyParams(
+        NoiseMechanism.NONE,
+        ResultMinimumThresholds(minUsers = 3, minImpressions = 1),
+      )
+
+    val cell =
+      evaluate(
+          testQuery(groupingPaths = listOf()),
+          params,
+          reportedImpressions = listOf(exactCount(10L), exactCount(4L), exactCount(8L)),
+        )
+        .queryResultsList
+        .single()
+        .cellsList
+        .single()
+
+    assertThat(cell.suppressed).isFalse()
+    assertThat(cell.reach).isEqualTo(4L)
+    assertThat(cell.impressions).isEqualTo(22L)
   }
 
   @Test
@@ -217,6 +269,77 @@ class MultimeasurementEvaluatorTest {
   }
 
   @Test
+  fun `evaluate rebuilds a cell without an unreached-set DataProvider whose slice failed`() {
+    // DATA_PROVIDER_B only filters, leaving position 2 out of DATA_PROVIDER_A's positions 0, 1, 2
+    // and 4. Its slice of 1 VID fails while DATA_PROVIDER_A's of 3 passes.
+    val query =
+      testQuery(groupingPaths = listOf()).copy {
+        summands = vectorSet { baseVectors += listOf(0, 1) }
+        vidFilter = vidFilter {
+          reachClauses += VidFilterKt.reachClause { unreachedSet = vectorSet { baseVectors += 2 } }
+        }
+      }
+    val params =
+      CellPrivacyParams(
+        NoiseMechanism.NONE,
+        ResultMinimumThresholds(minUsers = 2, minImpressions = 1),
+      )
+
+    val cell = evaluate(query, params).queryResultsList.single().cellsList.single()
+
+    // Without vector 2 no VID is left out: counts 1, 1, 3 and 3.
+    assertThat(cell.suppressed).isFalse()
+    assertThat(cell.reach).isEqualTo(4L)
+    assertThat(cell.impressions).isEqualTo(8L)
+  }
+
+  @Test
+  fun `evaluate removes a DataProvider whose slice fails only after another is removed`() {
+    // Summands A and C; the cell keeps the VIDs that B or C reached. A's slice is positions 0, 1
+    // and 2, B's 0 and 1, C's 2 to 5. Without B, A's slice shrinks to position 2.
+    val query = query {
+      id = QUERY_ID
+      summands = vectorSet { baseVectors += listOf(0, 2) }
+      vidFilter = vidFilter {
+        reachClauses += VidFilterKt.reachClause { reachedSets += vectorSet { baseVectors += 1 } }
+        reachClauses += VidFilterKt.reachClause { reachedSets += vectorSet { baseVectors += 2 } }
+      }
+      maxFrequency = 3
+    }
+    val params =
+      CellPrivacyParams(
+        NoiseMechanism.NONE,
+        ResultMinimumThresholds(minUsers = 3, minImpressions = 1),
+      )
+
+    val cell =
+      MultimeasurementEvaluator(
+          listOf(query),
+          listOf(DATA_PROVIDER_A, DATA_PROVIDER_B, DATA_PROVIDER_C),
+          listOf(null, null, null),
+          SingleSubpopulationIndex,
+          FULL_SAMPLING_WIDTH,
+          params,
+        )
+        .evaluate(
+          listOf(
+            byteArrayOf(1, 1, 1, 0, 0, 0),
+            byteArrayOf(1, 1, 0, 0, 0, 0),
+            byteArrayOf(0, 0, 1, 1, 1, 1),
+          )
+        )
+        .queryResultsList
+        .single()
+        .cellsList
+        .single()
+
+    // Only C's counts remain: 1 at each of positions 2 to 5.
+    assertThat(cell.suppressed).isFalse()
+    assertThat(cell.reach).isEqualTo(4L)
+    assertThat(cell.impressions).isEqualTo(4L)
+  }
+
+  @Test
   fun `evaluate suppresses a cell whose slices all fail`() {
     val params =
       CellPrivacyParams(
@@ -245,6 +368,21 @@ class MultimeasurementEvaluatorTest {
   }
 
   @Test
+  fun `evaluate noises identical queries with different ids alike`() {
+    val params =
+      CellPrivacyParams(
+        NoiseMechanism.DETERMINISTIC_TRUNCATED_LAPLACE,
+        ResultMinimumThresholds(minUsers = 1, minImpressions = 1),
+      )
+    val query = testQuery(groupingPaths = listOf(AGE_GROUP_PATH))
+
+    val result = evaluate(query, params).queryResultsList.single()
+    val renamedResult = evaluate(query.copy { id = "renamed" }, params).queryResultsList.single()
+
+    assertThat(renamedResult).isEqualTo(result.copy { queryId = "renamed" })
+  }
+
+  @Test
   fun `evaluate throws when a vector is missing`() {
     val evaluator =
       MultimeasurementEvaluator(
@@ -254,7 +392,6 @@ class MultimeasurementEvaluatorTest {
         ParitySubpopulationIndex,
         FULL_SAMPLING_WIDTH,
         NO_NOISE,
-        MEASUREMENT,
       )
 
     assertFailsWith<IllegalArgumentException> { evaluator.evaluate(VECTORS.take(2)) }
@@ -310,12 +447,12 @@ class MultimeasurementEvaluatorTest {
     val releaser =
       CellReleaser(
         thresholds,
-        CellNoise(CellPrivacyParams(NoiseMechanism.NONE, thresholds), MEASUREMENT),
+        CellNoise(CellPrivacyParams(NoiseMechanism.NONE, thresholds)),
         FULL_SAMPLING_WIDTH,
       )
 
     assertThat(cell.reach).isEqualTo(0L)
-    assertThat(releaser.release(cell).suppressed).isTrue()
+    assertThat(releaser.release(cell, reportedImpressions = null).suppressed).isTrue()
   }
 
   @Test
@@ -350,7 +487,6 @@ class MultimeasurementEvaluatorTest {
   }
 
   companion object {
-    private const val MEASUREMENT = "measurementConsumers/mc/measurements/m"
     private const val QUERY_ID = "query"
     private const val FULL_SAMPLING_WIDTH = 1.0
     private const val AGE_GROUP_PATH = "person.age_group"
@@ -360,6 +496,7 @@ class MultimeasurementEvaluatorTest {
     private const val OLD_POPULATION_SIZE = 200L
     private const val DATA_PROVIDER_A = "dataProviders/a"
     private const val DATA_PROVIDER_B = "dataProviders/b"
+    private const val DATA_PROVIDER_C = "dataProviders/c"
     private val NO_NOISE = CellPrivacyParams(NoiseMechanism.NONE, resultMinimumThresholds = null)
 
     /** Base vectors 0 and 1 come from [DATA_PROVIDER_A], vector 2 from [DATA_PROVIDER_B]. */
@@ -400,7 +537,6 @@ class MultimeasurementEvaluatorTest {
           ParitySubpopulationIndex,
           FULL_SAMPLING_WIDTH,
           params,
-          MEASUREMENT,
         )
         .evaluate(VECTORS)
 
@@ -425,18 +561,12 @@ class MultimeasurementEvaluatorTest {
           SingleSubpopulationIndex,
           FULL_SAMPLING_WIDTH,
           params,
-          MEASUREMENT,
         )
         .evaluate(listOf(vectorA, vectorB))
 
     /** Returns [vectors] as a single chunk starting at position 0. */
     private fun chunksOf(vectors: List<ByteArray>): List<QueryEvaluator.VectorChunk> =
-      listOf(
-        QueryEvaluator.VectorChunk(
-          0,
-          vectors.map { vector -> IntArray(vector.size) { vector[it].toInt() } },
-        )
-      )
+      listOf(QueryEvaluator.VectorChunk(0, vectors))
 
     private fun evaluateSingleCell(
       params: CellPrivacyParams
