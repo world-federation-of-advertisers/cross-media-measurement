@@ -38,9 +38,9 @@ package k8s
 
 	_maxCreatedBasicReportAge:           string | *"15m"
 	_kingdomMeasurementBatchConcurrency: string | *"8"
-	_reportingMetricBatchSize:          string | *"25"
-	_kingdomMeasurementCreateBatchSize: string | *"1"
-	_kingdomMeasurementGetBatchSize:    string | *"50"
+	_reportingMetricBatchSize:           string | *"25"
+	_kingdomMeasurementCreateBatchSize:  string | *"1"
+	_kingdomMeasurementGetBatchSize:     string | *"50"
 
 	_postgresConfig:         #PostgresConfig
 	_reportingSpannerConfig: #SpannerConfig & {
