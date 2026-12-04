@@ -306,7 +306,11 @@ class ImpressionDeletionServiceTest {
     assertThat(delayedRetry.status.code).isEqualTo(Status.Code.FAILED_PRECONDITION)
     assertThat(advance(applying, State.SUCCEEDED, 1)).isEqualTo(completed)
     assertThat(get(completed).state).isEqualTo(State.SUCCEEDED)
-    assertThat(client.createImpressionDeletion(submit("next")).state).isEqualTo(State.PREPARING)
+    val next = client.createImpressionDeletion(submit("next"))
+    assertThat(next.state).isEqualTo(State.PREPARING)
+    val staleAfterNextAdmission = assertFailsWith<StatusException> { acquire(applying, 2) }
+    assertThat(staleAfterNextAdmission.status.code).isEqualTo(Status.Code.FAILED_PRECONDITION)
+    release(next, acquire(next, 1))
   }
 
   @Test
