@@ -123,7 +123,7 @@ import org.wfanet.measurement.reporting.v2alpha.resultGroupSpec
 /** Seeds encrypted campaign-day impressions and verifies a completed cloud BasicReport. */
 class EntityKeyReportTest(
   private val scenario: EntityKeyReportTestScenario,
-  includeFrequencyBreakdowns: Boolean = false,
+  private val includeFrequencyBreakdowns: Boolean = false,
 ) {
   private val channels = mutableListOf<ManagedChannel>()
   private val metadataTarget = environment("EDPA_PUBLIC_API_TARGET")
@@ -763,9 +763,18 @@ class EntityKeyReportTest(
           handshakeCertificates.trustManager,
         )
         .connectTimeout(Duration.ofMinutes(1))
-        // The cross-publisher report creates thousands of Metrics before returning. Its total
-        // creation time is distinct from the deadline on each individual metric RPC.
-        .readTimeout(Duration.ofMinutes(if (scenario.dataProviders.size > 1) 10 else 1))
+        // Creation is synchronous: weekly frequency adds many more Metrics than the baseline
+        // cross-publisher report. Bound the full HTTP call separately from the unchanged
+        // per-Metric RPC deadlines and the 150-minute overall test timeout.
+        .readTimeout(
+          Duration.ofMinutes(
+            when {
+              includeFrequencyBreakdowns -> 30
+              scenario.dataProviders.size > 1 -> 10
+              else -> 1
+            }
+          )
+        )
         .writeTimeout(Duration.ofMinutes(1))
         .build()
     val providers =
