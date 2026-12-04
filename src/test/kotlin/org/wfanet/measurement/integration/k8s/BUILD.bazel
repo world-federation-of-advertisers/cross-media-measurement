@@ -592,7 +592,10 @@ java_test(
 
 kt_jvm_library(
     name = "multi_edp_entity_key_report_cloud_test",
-    srcs = ["MultiEdpEntityKeyReportCloudTest.kt"],
+    srcs = [
+        "MultiEdpEntityKeyReportCloudTest.kt",
+        "MultiEdpFrequencyCloudTest.kt",
+    ],
     data = ["//src/main/terraform/gcloud/cmms:entity_key_report_test_configs"],
     deps = [
         "//src/main/kotlin/org/wfanet/measurement/integration/testing:entity_key_report_test",
@@ -615,5 +618,18 @@ java_test(
         "no-remote-exec",
     ],
     test_class = "org.wfanet.measurement.integration.k8s.MultiEdpEntityKeyReportCloudTest",
+    runtime_deps = [":multi_edp_entity_key_report_cloud_test"],
+)
+
+java_test(
+    name = "MultiEdpFrequencyCloudTest",
+    timeout = "eternal",
+    data = [":edpa_reporting_integration_test_config.textproto"],
+    tags = [
+        "external",
+        "manual",
+        "no-remote-exec",
+    ],
+    test_class = "org.wfanet.measurement.integration.k8s.MultiEdpFrequencyCloudTest",
     runtime_deps = [":multi_edp_entity_key_report_cloud_test"],
 )

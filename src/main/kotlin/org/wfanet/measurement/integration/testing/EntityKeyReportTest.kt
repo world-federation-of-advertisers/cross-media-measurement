@@ -121,7 +121,10 @@ import org.wfanet.measurement.reporting.v2alpha.resultGroupMetricSpec
 import org.wfanet.measurement.reporting.v2alpha.resultGroupSpec
 
 /** Seeds encrypted campaign-day impressions and verifies a completed cloud BasicReport. */
-class EntityKeyReportTest(private val scenario: EntityKeyReportTestScenario) {
+class EntityKeyReportTest(
+  private val scenario: EntityKeyReportTestScenario,
+  includeFrequencyBreakdowns: Boolean = false,
+) {
   private val channels = mutableListOf<ManagedChannel>()
   private val metadataTarget = environment("EDPA_PUBLIC_API_TARGET")
   private val storage: Storage =
@@ -172,7 +175,10 @@ class EntityKeyReportTest(private val scenario: EntityKeyReportTestScenario) {
     if (scenario.dataProviders.size == 3) {
       MultiEdpEntityKeyReportChecks(
         scenario,
-        eventByVidRange.values.map { it.common.gender.name + "/" + it.common.ageGroup.name }.toSet(),
+        eventByVidRange.values
+          .map { it.common.gender.name + "/" + it.common.ageGroup.name }
+          .toSet(),
+        includeFrequencyBreakdowns,
       )
     } else null
   private val vidRanges = eventByVidRange.keys.toList()

@@ -38,8 +38,15 @@ import org.wfanet.measurement.reporting.v2alpha.resultGroupSpec
 internal class MultiEdpEntityKeyReportChecks(
   private val scenario: EntityKeyReportTestScenario,
   private val demographicCells: Set<String>,
+  includeFrequencyBreakdowns: Boolean = false,
 ) {
-  private data class Group(val title: String, val weekly: Boolean, val demographics: Boolean)
+  private data class Group(
+    val title: String,
+    val weekly: Boolean,
+    val demographics: Boolean,
+    val frequency: Boolean = !weekly,
+    val components: Boolean = weekly,
+  )
 
   private val groups =
     listOf(
@@ -49,7 +56,23 @@ internal class MultiEdpEntityKeyReportChecks(
         true,
         true,
       ),
-    )
+    ) +
+      if (includeFrequencyBreakdowns) {
+        listOf(
+          Group(
+            "Total reach, frequency and impressions by age and gender",
+            weekly = false,
+            demographics = true,
+            components = true,
+          ),
+          Group(
+            "Weekly reach, frequency and impressions by age and gender",
+            weekly = true,
+            demographics = true,
+            frequency = true,
+          ),
+        )
+      } else emptyList()
   val qualificationFilters =
     listOf("ami", "mrc").map {
       reportingImpressionQualificationFilter {
@@ -71,16 +94,26 @@ internal class MultiEdpEntityKeyReportChecks(
         resultGroupMetricSpec = resultGroupMetricSpec {
           reportingUnit =
             ResultGroupMetricSpecKt.reportingUnitMetricSetSpec {
-              cumulative = if (group.weekly) reachSpec() else frequencySpec()
+              if (group.weekly && group.frequency) {
+                // Frequency is supported per week, without cumulative weekly frequency.
+                nonCumulative = frequencySpec()
+              } else {
+                cumulative = if (group.frequency) frequencySpec() else reachSpec()
+              }
             }
-          if (group.weekly) {
-            // Weekly stacked incremental reach is unsupported. The existing API returns
-            // publisher-specific weekly unique reach alongside cumulative union reach.
+          if (group.components) {
             component =
               ResultGroupMetricSpecKt.componentMetricSetSpec {
-                // The current renderer needs component reach to emit component unique reach.
-                nonCumulative = reachSpec()
-                nonCumulativeUnique = ResultGroupMetricSpecKt.uniqueMetricSetSpec { reach = true }
+                if (group.weekly) {
+                  nonCumulative = if (group.frequency) frequencySpec() else reachSpec()
+                  if (!group.frequency) {
+                    // Component reach is required by the current unique-reach renderer.
+                    nonCumulativeUnique =
+                      ResultGroupMetricSpecKt.uniqueMetricSetSpec { reach = true }
+                  }
+                } else {
+                  cumulative = frequencySpec()
+                }
               }
           }
         }
@@ -111,25 +144,33 @@ internal class MultiEdpEntityKeyReportChecks(
             .containsExactlyElementsIn(if (group.demographics) demographicCells else setOf(""))
           for (row in rows) {
             val metadata = row.metadata
-            assertThat(metadata.cumulativeMetricStartTime)
-              .isEqualTo(timestamp(scenario.reportStart))
+            if (!group.weekly || !group.frequency)
+              assertThat(metadata.cumulativeMetricStartTime)
+                .isEqualTo(timestamp(scenario.reportStart))
             if (group.weekly) {
               assertThat(metadata.metricFrequency.weekly).isEqualTo(DayOfWeek.MONDAY)
               assertThat(metadata.nonCumulativeMetricStartTime).isEqualTo(timestamp(start))
+            } else assertThat(metadata.metricFrequency.total).isTrue()
+            if (group.components)
               assertThat(row.metricSet.componentsList.map { it.key })
                 .containsExactlyElementsIn(scenario.dataProviders.map { it.name })
-            } else assertThat(metadata.metricFrequency.total).isTrue()
           }
           val cumulativeDays = ChronoUnit.DAYS.between(scenario.reportStart, end).toInt()
+          val days = ChronoUnit.DAYS.between(start, end).toInt()
           verifyBasic(
-            rows.map { it.metricSet.reportingUnit.cumulative },
-            scenario.expectedMetrics(cumulativeDays, mrc),
-            !group.weekly,
+            rows.map {
+              val unit = it.metricSet.reportingUnit
+              if (group.weekly && group.frequency) unit.nonCumulative else unit.cumulative
+            },
+            scenario.expectedMetrics(
+              if (group.weekly && group.frequency) days else cumulativeDays,
+              mrc,
+            ),
+            group.frequency,
             group.weekly,
             group.demographics,
           )
-          if (group.weekly) {
-            val days = ChronoUnit.DAYS.between(start, end).toInt()
+          if (group.components) {
             for (provider in scenario.dataProviders) {
               val components =
                 rows.map {
@@ -138,19 +179,42 @@ internal class MultiEdpEntityKeyReportChecks(
                     .value
                 }
               verifyBasic(
-                components.map { it.nonCumulative },
+                components.map { if (group.weekly) it.nonCumulative else it.cumulative },
                 scenario.expectedMetrics(days, mrc, providerCount = 1),
-                false,
-                true,
-                true,
+                group.frequency,
+                group.weekly,
+                group.demographics,
               )
-              val values = components.map { it.nonCumulativeUnique.reach }
-              for (value in values) assertThat(value).isAtLeast(0L)
-              close(values.sum(), scenario.expectedUniqueReach(days, mrc), true, true)
+              if (group.weekly && !group.frequency) {
+                val values = components.map { it.nonCumulativeUnique.reach }
+                for (value in values) assertThat(value).isAtLeast(0L)
+                close(values.sum(), scenario.expectedUniqueReach(days, mrc), true, true)
+              }
             }
           }
         }
-        if (group.weekly) {
+        if (group.weekly && group.frequency) {
+          // Days have disjoint audiences. Full-period sums detect missing weeks or
+          // cohorts that a generous small-cell noise tolerance could otherwise hide.
+          verifyTotals(
+            qualified.map { it.metricSet.reportingUnit.nonCumulative },
+            scenario.expectedMetrics(scenario.dates.size, mrc),
+            frequency = true,
+            weekly = false,
+            demographics = true,
+          )
+          for (provider in scenario.dataProviders) {
+            verifyTotals(
+              qualified.map {
+                it.metricSet.componentsList.single { it.key == provider.name }.value.nonCumulative
+              },
+              scenario.expectedMetrics(scenario.dates.size, mrc, providerCount = 1),
+              frequency = true,
+              weekly = false,
+              demographics = true,
+            )
+          }
+        } else if (group.weekly) {
           // Every synthetic day uses new people, so summing weekly publisher uniques gives
           // its full-period unique reach. This tighter total also checks low-signal weeks.
           for (provider in scenario.dataProviders) {
@@ -179,7 +243,6 @@ internal class MultiEdpEntityKeyReportChecks(
     weekly: Boolean,
     demographics: Boolean,
   ) {
-    close(metrics.sumOf { it.reach }, expected.reach, weekly, demographics)
     for (metric in metrics) {
       assertThat(metric.reach).isAtLeast(0L)
       // Small weekly demographic cells may legitimately be clamped to zero by DP noise.
@@ -193,13 +256,27 @@ internal class MultiEdpEntityKeyReportChecks(
         for (value in metric.kPlusReachList) assertThat(value).isAtLeast(0L)
       }
     }
+    verifyTotals(metrics, expected, frequency, weekly, demographics)
+    if (frequency && !weekly && !demographics)
+      assertThat(metrics.single().averageFrequency).isWithin(0.5f).of(expected.averageFrequency)
+  }
+
+  private fun verifyTotals(
+    metrics: List<ResultGroup.MetricSet.BasicMetricSet>,
+    expected: EntityKeyReportTestScenario.ExpectedMetrics,
+    frequency: Boolean,
+    weekly: Boolean,
+    demographics: Boolean,
+  ) {
+    close(metrics.sumOf { it.reach }, expected.reach, weekly, demographics)
     if (frequency) {
       close(metrics.sumOf { it.impressions }, expected.impressions, weekly, demographics)
-      for (i in expected.kPlusReach.indices) {
-        close(metrics.sumOf { it.kPlusReachList[i] }, expected.kPlusReach[i], weekly, demographics)
-      }
-      if (!weekly && !demographics)
-        assertThat(metrics.single().averageFrequency).isWithin(0.5f).of(expected.averageFrequency)
+      for (i in expected.kPlusReach.indices) close(
+        metrics.sumOf { it.kPlusReachList[i] },
+        expected.kPlusReach[i],
+        weekly,
+        demographics,
+      )
     }
   }
 

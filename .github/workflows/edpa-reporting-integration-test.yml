@@ -23,7 +23,7 @@ on:
         type: string
         required: true
       test-suite:
-        description: "Cloud report suite to run; all runs all three suites in parallel"
+        description: "Cloud report suite to run; all runs all four suites; shared-fixture suites run in one lane"
         type: string
         default: all
   workflow_dispatch:
@@ -45,6 +45,7 @@ on:
           - high-overlap
           - entity-keys
           - multi-edp-entity-keys
+          - multi-edp-frequency
 
 permissions:
   contents: read
@@ -55,9 +56,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        suite: ${{ inputs.test-suite == 'all' && fromJSON('["high-overlap", "entity-keys", "multi-edp-entity-keys"]') || fromJSON(format('["{0}"]', inputs.test-suite)) }}
+        suite: ${{ inputs.test-suite == 'all' && fromJSON('["high-overlap", "entity-keys", "multi-edp-entity-keys", "multi-edp-frequency"]') || fromJSON(format('["{0}"]', inputs.test-suite)) }}
     concurrency:
-      group: edpa-reporting-${{ matrix.suite }}-${{ inputs.environment }}
+      # Both three-EDP suites reuse one fixture; serialize them to avoid concurrent seeding.
+      group: edpa-reporting-${{ startsWith(matrix.suite, 'multi-edp-') && 'multi-edp-entity-keys' || matrix.suite }}-${{ inputs.environment }}
       cancel-in-progress: false
     runs-on: ubuntu-24.04
     permissions:
@@ -142,6 +144,10 @@ jobs:
               ;;
             multi-edp-entity-keys)
               target=//src/test/kotlin/org/wfanet/measurement/integration/k8s:MultiEdpEntityKeyReportCloudTest
+              test_args=(--test_timeout=10800)
+              ;;
+            multi-edp-frequency)
+              target=//src/test/kotlin/org/wfanet/measurement/integration/k8s:MultiEdpFrequencyCloudTest
               test_args=(--test_timeout=10800)
               ;;
             *) exit 2 ;;
