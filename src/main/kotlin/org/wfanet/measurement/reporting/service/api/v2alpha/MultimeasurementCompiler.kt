@@ -67,10 +67,14 @@ import org.wfanet.measurement.reporting.v2alpha.ResultGroupSpec
  * @param eventTemplateFieldsByPath map of event template field path to its info
  * @param emitCelNullGuardsForNestedMembers whether generated CEL guards nested oneof members
  *   against null
+ * @param maxQueries maximum number of queries in one multimeasurement
+ * @param maxResultBytes maximum worst-case encoded size of one multimeasurement's result
  */
 class MultimeasurementCompiler(
   private val eventTemplateFieldsByPath: Map<String, EventMessageDescriptor.EventTemplateFieldInfo>,
   private val emitCelNullGuardsForNestedMembers: Boolean,
+  private val maxQueries: Int = MAX_QUERIES,
+  private val maxResultBytes: Long = MAX_RESULT_BYTES,
 ) {
   /**
    * A `ReportingUnit` component resolved against the CMMS.
@@ -130,7 +134,8 @@ class MultimeasurementCompiler(
    * @param components map of `ReportingUnit` component resource name, as in the public
    *   `ReportingUnit.components`, to the resolved component
    * @throws IllegalArgumentException if [basicReport] uses a feature with no multimeasurement form,
-   *   or references a component missing from [components]
+   *   references a component missing from [components], or compiles into a multimeasurement over
+   *   `maxQueries` queries or `maxResultBytes` of worst-case result
    */
   fun plan(basicReport: BasicReport, components: Map<String, ReportingUnitComponent>): Plan {
     val details = basicReport.details
@@ -153,7 +158,29 @@ class MultimeasurementCompiler(
     val boundaries: List<LocalDate> =
       (specPlans.flatMap { it.windowEnds } + clock.reportStart).toSortedSet().toList()
     val periods: List<Period> = boundaries.zipWithNext { start, end -> Period(start, end) }
-    return Plan(basicReport, clock, specPlans, periods)
+    return Plan(basicReport, clock, specPlans, periods).also { it.checkSize() }
+  }
+
+  /**
+   * Returns an upper bound on the encoded size of the result of [query], in bytes.
+   *
+   * A grouped query has at most one cell per combination of its grouping paths' enum values, and
+   * each cell holds its fixed fields, a count and variance per frequency bin, and its grouping
+   * values.
+   */
+  private fun worstCaseResultBytes(query: Query): Long {
+    var cells = 1L
+    for (path in query.groupingPathsList) {
+      val enumType = checkNotNull(eventTemplateFieldsByPath.getValue(path).enumType)
+      // Value 0 is the unspecified value, which a population attribute never takes.
+      val valueCount = enumType.values.count { it.number != 0 }.coerceAtLeast(1)
+      cells = Math.multiplyExact(cells, valueCount.toLong())
+    }
+    val cellBytes: Long =
+      CELL_BYTES +
+        FREQUENCY_BIN_BYTES * query.maxFrequency.toLong() +
+        GROUPING_PATH_BYTES * query.groupingPathsCount.toLong()
+    return Math.multiplyExact(cells, cellBytes)
   }
 
   /** The multimeasurements of a [BasicReport], planned but not yet compiled. */
@@ -164,6 +191,33 @@ class MultimeasurementCompiler(
     private val specPlans: List<SpecPlan>,
     private val periods: List<Period>,
   ) {
+    /**
+     * Checks that each planned multimeasurement has at most `maxQueries` queries and a worst-case
+     * result of at most `maxResultBytes`, so that the Kingdom can store and return it.
+     *
+     * @throws IllegalArgumentException if a multimeasurement is over either limit
+     */
+    internal fun checkSize() {
+      // The queries do not depend on the ReportingSets their cells are written under.
+      val reportComputations: List<ReportComputation> =
+        compile(reportingUnitSpecIndexes.associateWith { "" }, componentUnions.associateWith { "" })
+      for (reportComputation in reportComputations) {
+        val queries: List<Query> =
+          Measurement.Multimeasurement.parseFrom(reportComputation.multimeasurement).queriesList
+        require(queries.size <= maxQueries) {
+          "BasicReport compiles into a multimeasurement of ${queries.size} queries, over the " +
+            "limit of $maxQueries. Use fewer windows, groupings or ResultGroupSpecs."
+        }
+        val resultBytes: Long =
+          queries.fold(0L) { total, query -> Math.addExact(total, worstCaseResultBytes(query)) }
+        require(resultBytes <= maxResultBytes) {
+          "BasicReport compiles into a multimeasurement whose result may be up to $resultBytes " +
+            "bytes, over the limit of $maxResultBytes. Use fewer windows, groupings or " +
+            "ResultGroupSpecs."
+        }
+      }
+    }
+
     /** Indexes of the `ResultGroupSpec`s that write their reporting unit as a whole. */
     val reportingUnitSpecIndexes: Set<Int> =
       specPlans.indices.filterTo(mutableSetOf()) { specPlans[it].writesReportingUnit }
@@ -694,6 +748,24 @@ class MultimeasurementCompiler(
   }
 
   companion object {
+    /** Maximum number of queries in one multimeasurement. */
+    const val MAX_QUERIES = 10_000
+
+    /**
+     * Maximum worst-case encoded size of one multimeasurement's result, under the 4 MiB gRPC
+     * message limit and the 10 MiB Spanner cell limit.
+     */
+    const val MAX_RESULT_BYTES: Long = 3L * 1024 * 1024
+
+    /** Upper bound on a result cell's fixed fields: reach, impressions, variances, flags. */
+    private const val CELL_BYTES = 60L
+
+    /** Upper bound on a result cell's count and variance for one frequency bin. */
+    private const val FREQUENCY_BIN_BYTES = 18L
+
+    /** Upper bound on a result cell's value for one grouping path. */
+    private const val GROUPING_PATH_BYTES = 36L
+
     /**
      * Returns the window ends of [metricFrequency] over [reportStart, reportEnd), following
      * `ReportsService` time interval generation: weekly windows end on the given day of the week,
