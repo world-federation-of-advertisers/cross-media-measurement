@@ -84,7 +84,13 @@ class ImpressionDeletionInProcessTest {
       assertThat(fixture.current.state).isEqualTo(State.SUCCEEDED)
       assertThat(fixture.readDuringStaging).containsExactly(A to 1L, A to 10L, A to 110L, B to 2L)
       assertThat(fixture.readDuringCutover).containsExactly(A to 20L)
-      assertThat(fixture.preservedArchives).containsExactly(A to 1L, A to 10L, A to 20L, B to 2L)
+      assertThat(fixture.preservedArchives)
+        .containsExactly(
+          ScrubObjectVersion(A, 1) to ScrubObjectVersion("gs://private/staging/1", 101),
+          ScrubObjectVersion(A, 10) to ScrubObjectVersion("gs://private/staging/10", 110),
+          ScrubObjectVersion(A, 20) to ScrubObjectVersion("gs://private/staging/20", 120),
+          ScrubObjectVersion(B, 2) to ScrubObjectVersion("gs://private/staging/2", 102),
+        )
     }
 
   @Test
@@ -131,7 +137,7 @@ class ImpressionDeletionInProcessTest {
     val tasks = linkedSetOf<ImpressionDeletionTask>()
     val live = sortedMapOf(A to 1L, B to 2L)
     val archived = mutableMapOf<String, MutableSet<Long>>()
-    val preservedArchives = mutableListOf<Pair<String, Long>>()
+    val preservedArchives = mutableListOf<Pair<ScrubObjectVersion, ScrubObjectVersion>>()
     val readDuringStaging = mutableListOf<Pair<String, Long>>()
     val readDuringCutover = mutableListOf<Pair<String, Long>>()
     val publications = mutableListOf<Pair<String, Long>>()
@@ -285,9 +291,8 @@ class ImpressionDeletionInProcessTest {
       families.collect { family ->
         for (generation in archived[family.uri].orEmpty()) {
           val version = ScrubObjectVersion(family.uri, generation)
-          if (family.replacementFor(version, stage) != null) {
-            preservedArchives += family.uri to generation
-          }
+          val replacement = family.replacementFor(version, stage)
+          if (replacement != null) preservedArchives += version to replacement
         }
       }
       return if (archivesRecoverable) 1 else 0
