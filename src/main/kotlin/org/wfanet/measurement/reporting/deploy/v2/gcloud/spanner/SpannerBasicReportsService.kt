@@ -148,17 +148,23 @@ class SpannerBasicReportsService(
     val campaignGroup =
       getCampaignGroup(request.cmmsMeasurementConsumerId, basicReport.externalCampaignGroupId)
 
-    return if (basicReport.state != BasicReport.State.SUCCEEDED) {
-      basicReport.copy { campaignGroupDisplayName = campaignGroup.displayName }
-    } else {
-      val campaignGroupReportingSets =
-        listReportingSetsByCampaignGroup(
-            basicReport.cmmsMeasurementConsumerId,
-            basicReport.externalCampaignGroupId,
-          )
-          .filter { it.filter.isEmpty() }
+    val response =
+      if (basicReport.state != BasicReport.State.SUCCEEDED) {
+        basicReport.copy { campaignGroupDisplayName = campaignGroup.displayName }
+      } else {
+        val campaignGroupReportingSets =
+          listReportingSetsByCampaignGroup(
+              basicReport.cmmsMeasurementConsumerId,
+              basicReport.externalCampaignGroupId,
+            )
+            .filter { it.filter.isEmpty() }
 
-      basicReport.withResults(campaignGroup, campaignGroupReportingSets, reportingSetResults)
+        basicReport.withResults(campaignGroup, campaignGroupReportingSets, reportingSetResults)
+      }
+    return if (request.excludeDeprecatedEventGroupSummaries) {
+      response.withoutDeprecatedEventGroupSummaries()
+    } else {
+      response
     }
   }
 
@@ -194,7 +200,7 @@ class SpannerBasicReportsService(
         null
       }
 
-    return listBasicReportsResponse {
+    val response = listBasicReportsResponse {
       spannerClient.readOnlyTransaction().use { txn ->
         val basicReportResults: List<BasicReportResult> =
           txn
@@ -295,6 +301,15 @@ class SpannerBasicReportsService(
           }
         }
       }
+    }
+    // Apply the public caller's projection before the internal response is serialized.
+    return if (request.excludeDeprecatedEventGroupSummaries) {
+      response.copy {
+        basicReports.clear()
+        basicReports += response.basicReportsList.map { it.withoutDeprecatedEventGroupSummaries() }
+      }
+    } else {
+      response
     }
   }
 
@@ -792,6 +807,44 @@ class SpannerBasicReportsService(
         .toList()
     } else {
       emptyList()
+    }
+  }
+
+  /** Omits legacy membership copies while preserving the canonical ReportingSet references. */
+  @Suppress("DEPRECATION") // The projection removes the deprecated compatibility field.
+  private fun BasicReport.withoutDeprecatedEventGroupSummaries(): BasicReport {
+    if (!hasResultDetails()) return this
+    val source = this
+    return copy {
+      resultDetails =
+        source.resultDetails.copy {
+          resultGroups.clear()
+          resultGroups +=
+            source.resultDetails.resultGroupsList.map { group ->
+              group.copy {
+                results.clear()
+                results +=
+                  group.resultsList.map { result ->
+                    if (!result.hasMetadata() || !result.metadata.hasReportingUnitSummary()) {
+                      result
+                    } else
+                      result.copy {
+                        metadata =
+                          result.metadata.copy {
+                            reportingUnitSummary =
+                              result.metadata.reportingUnitSummary.copy {
+                                reportingUnitComponentSummary.clear()
+                                reportingUnitComponentSummary +=
+                                  result.metadata.reportingUnitSummary
+                                    .reportingUnitComponentSummaryList
+                                    .map { it.copy { eventGroupSummaries.clear() } }
+                              }
+                          }
+                      }
+                  }
+              }
+            }
+        }
     }
   }
 

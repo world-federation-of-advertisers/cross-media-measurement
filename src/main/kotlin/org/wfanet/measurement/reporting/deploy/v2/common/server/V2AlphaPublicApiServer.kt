@@ -274,6 +274,9 @@ private object V2AlphaPublicApiServer {
         populationDataProvider = reportingApiServerFlags.populationDataProvider,
         kingdomMeasurementBatchConcurrency =
           reportingApiServerFlags.kingdomMeasurementBatchConcurrency,
+        kingdomMeasurementCreateBatchSize =
+          reportingApiServerFlags.kingdomMeasurementCreateBatchSize,
+        kingdomMeasurementGetBatchSize = reportingApiServerFlags.kingdomMeasurementGetBatchSize,
         logMeasurementValues = v2AlphaFlags.logMeasurementValues,
       )
 
@@ -297,6 +300,7 @@ private object V2AlphaPublicApiServer {
         metricSpecConfig,
         authorization,
         SecureRandom().asKotlinRandom(),
+        metricBatchSize = reportingApiServerFlags.reportingMetricBatchSize,
         reportingApiServerFlags.allowSamplingIntervalWrapping,
         serviceDispatcher,
       )
