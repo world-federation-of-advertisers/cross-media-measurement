@@ -80,15 +80,20 @@ abstract class SpannerWriter<T, R> {
    * This can only be called once per instance. This will bubble up anything that
    * [handleSpannerException] throws.
    *
-   * @return the output of [buildResult]
+   * @param transformResult optional read-side enrichment of [buildResult] at the commit timestamp
+   * @return the transformed output of [buildResult]
    */
-  suspend fun execute(databaseClient: AsyncDatabaseClient, idGenerator: IdGenerator): R {
+  suspend fun execute(
+    databaseClient: AsyncDatabaseClient,
+    idGenerator: IdGenerator,
+    transformResult: suspend (R, Timestamp) -> R = { result, _ -> result },
+  ): R {
     logger.fine("Running $writerName transaction")
     check(executed.compareAndSet(false, true)) { "Cannot execute SpannerWriter multiple times" }
     val runner = databaseClient.readWriteTransaction(Options.tag("writer=$writerName"))
     val transactionResult: T? = runTransaction(runner, idGenerator)
     val resultScope = ResultScope(transactionResult, runner.getCommitTimestamp())
-    return resultScope.buildResult()
+    return transformResult(resultScope.buildResult(), resultScope.commitTimestamp)
   }
 
   /** Override this to handle Spanner exception thrown from [execute]. */

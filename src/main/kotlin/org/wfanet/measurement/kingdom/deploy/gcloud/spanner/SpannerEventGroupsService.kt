@@ -22,16 +22,17 @@ import java.time.LocalDate
 import java.util.concurrent.TimeUnit
 import kotlin.coroutines.CoroutineContext
 import kotlin.coroutines.EmptyCoroutineContext
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.chunked
 import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.flow
-import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.mapNotNull
 import kotlinx.coroutines.flow.take
+import kotlinx.coroutines.flow.transform
 import org.wfanet.measurement.common.grpc.grpcRequire
 import org.wfanet.measurement.common.identity.ExternalId
 import org.wfanet.measurement.common.identity.IdGenerator
-import org.wfanet.measurement.common.identity.InternalId
 import org.wfanet.measurement.gcloud.spanner.AsyncDatabaseClient
 import org.wfanet.measurement.internal.kingdom.BatchCreateEventGroupsRequest
 import org.wfanet.measurement.internal.kingdom.BatchCreateEventGroupsResponse
@@ -40,7 +41,6 @@ import org.wfanet.measurement.internal.kingdom.BatchUpdateEventGroupsResponse
 import org.wfanet.measurement.internal.kingdom.CreateEventGroupRequest
 import org.wfanet.measurement.internal.kingdom.DeleteEventGroupRequest
 import org.wfanet.measurement.internal.kingdom.EventGroup
-import org.wfanet.measurement.internal.kingdom.EventGroupHierarchyDetails.Level
 import org.wfanet.measurement.internal.kingdom.EventGroupsGrpcKt.EventGroupsCoroutineImplBase
 import org.wfanet.measurement.internal.kingdom.GetEventGroupRequest
 import org.wfanet.measurement.internal.kingdom.StreamEventGroupsRequest
@@ -59,10 +59,10 @@ import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.common.KingdomIntern
 import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.common.MeasurementConsumerCertificateNotFoundException
 import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.common.MeasurementConsumerNotFoundException
 import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.common.RequiredFieldNotSetException
-import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.common.effectiveEventGroupPath
 import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.common.readActiveHierarchyLevels
 import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.queries.StreamEventGroups
 import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.readers.DataProviderReader
+import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.readers.EventGroupHierarchyReader
 import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.readers.EventGroupReader
 import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.readers.MeasurementConsumerReader
 import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.writers.BatchCreateEventGroups
@@ -82,7 +82,10 @@ class SpannerEventGroupsService(
 
   override suspend fun createEventGroup(request: CreateEventGroupRequest): EventGroup {
     try {
-      return CreateEventGroup(request).execute(client, idGenerator)
+      return CreateEventGroup(request).execute(client, idGenerator) { eventGroup, commitTime ->
+        withCommittedMetadata(listOf(eventGroup), TimestampBound.ofReadTimestamp(commitTime))
+          .single()
+      }
     } catch (e: InvalidFieldValueException) {
       throw e.asStatusRuntimeException(Status.Code.INVALID_ARGUMENT)
     } catch (e: EventGroupHierarchyConflictException) {
@@ -148,7 +151,17 @@ class SpannerEventGroupsService(
     }
 
     try {
-      return BatchCreateEventGroups(request).execute(client, idGenerator)
+      return BatchCreateEventGroups(request).execute(client, idGenerator) { response, commitTime ->
+        val eventGroupsWithMetadata =
+          withCommittedMetadata(
+            response.eventGroupsList,
+            TimestampBound.ofReadTimestamp(commitTime),
+          )
+        response.copy {
+          eventGroups.clear()
+          eventGroups += eventGroupsWithMetadata
+        }
+      }
     } catch (e: InvalidFieldValueException) {
       throw e.asStatusRuntimeException(Status.Code.INVALID_ARGUMENT)
     } catch (e: EventGroupHierarchyConflictException) {
@@ -172,7 +185,12 @@ class SpannerEventGroupsService(
     }
     grpcRequire(request.eventGroup.externalEventGroupId > 0L) { "ExternalEventGroupId unspecified" }
     try {
-      return UpdateEventGroup(request.eventGroup).execute(client, idGenerator)
+      return UpdateEventGroup(request.eventGroup).execute(client, idGenerator) {
+        eventGroup,
+        commitTime ->
+        withCommittedMetadata(listOf(eventGroup), TimestampBound.ofReadTimestamp(commitTime))
+          .single()
+      }
     } catch (e: EventGroupInvalidArgsException) {
       throw e.asStatusRuntimeException(
         Status.Code.INVALID_ARGUMENT,
@@ -237,7 +255,17 @@ class SpannerEventGroupsService(
     }
 
     try {
-      return BatchUpdateEventGroups(request).execute(client, idGenerator)
+      return BatchUpdateEventGroups(request).execute(client, idGenerator) { response, commitTime ->
+        val eventGroupsWithMetadata =
+          withCommittedMetadata(
+            response.eventGroupsList,
+            TimestampBound.ofReadTimestamp(commitTime),
+          )
+        response.copy {
+          eventGroups.clear()
+          eventGroups += eventGroupsWithMetadata
+        }
+      }
     } catch (e: EventGroupInvalidArgsException) {
       throw e.asStatusRuntimeException(Status.Code.INVALID_ARGUMENT)
     } catch (e: CertificateIsInvalidException) {
@@ -259,6 +287,45 @@ class SpannerEventGroupsService(
       }
     } catch (e: KingdomInternalException) {
       throw e.asStatusRuntimeException(Status.Code.INTERNAL, "Unexpected internal error.")
+    }
+  }
+
+  private suspend fun withCommittedMetadata(
+    eventGroups: List<EventGroup>,
+    commitTimestampBound: TimestampBound,
+  ): List<EventGroup> {
+    val candidates = eventGroups.filter { it.entityKey.entityId.isNotEmpty() }
+    val groupsByProvider =
+      if (candidates.isEmpty()) {
+        emptyMap()
+      } else {
+        client.readOnlyTransaction(commitTimestampBound).use { snapshot ->
+          val hierarchy = EventGroupHierarchyReader(snapshot)
+          candidates
+            .groupBy { it.externalDataProviderId }
+            .mapValues { (providerId, groups) ->
+              val rows =
+                EventGroupReader()
+                  .batchReadByExternalIds(
+                    snapshot,
+                    ExternalId(providerId),
+                    groups.map { ExternalId(it.externalEventGroupId) },
+                  )
+              hierarchy.withEffectiveMetadata(rows.values.toList()).associateBy {
+                it.externalEventGroupId
+              }
+            }
+        }
+      }
+    return eventGroups.map { eventGroup ->
+      val committed =
+        groupsByProvider[eventGroup.externalDataProviderId]?.get(eventGroup.externalEventGroupId)
+      eventGroup.copy {
+        clearEffectiveEntityMetadata()
+        if (committed?.hasEffectiveEntityMetadata() == true) {
+          effectiveEntityMetadata = committed.effectiveEntityMetadata
+        }
+      }
     }
   }
 
@@ -294,7 +361,7 @@ class SpannerEventGroupsService(
             throw Status.INVALID_ARGUMENT.withDescription("external_parent_id not specified")
               .asRuntimeException()
         }
-      return EventGroupPaths { readActiveHierarchyLevels(transaction, it) }.withPath(result)
+      return EventGroupHierarchyReader(transaction).withEffectiveMetadata(listOf(result)).single()
     }
   }
 
@@ -425,12 +492,19 @@ class SpannerEventGroupsService(
         }
 
       client.singleUseReadOnlyTransaction(timestampBound).use { snapshot ->
-        val paths = EventGroupPaths { dataProviderId ->
-          // Resolve legacy paths against the same snapshot as this single-use List query.
-          client.singleUse(TimestampBound.ofReadTimestamp(snapshot.readTimestamp)).use { context ->
-            readActiveHierarchyLevels(context, dataProviderId)
-          }
-        }
+        val hierarchy =
+          EventGroupHierarchyReader(
+            loadLevels = { dataProviderId ->
+              client.singleUse(TimestampBound.ofReadTimestamp(snapshot.readTimestamp)).use {
+                readActiveHierarchyLevels(it, dataProviderId)
+              }
+            },
+            readMembers = { dataProviderId, keys ->
+              client
+                .readOnlyTransaction(TimestampBound.ofReadTimestamp(snapshot.readTimestamp))
+                .use { EventGroupReader().readHierarchyMembers(it, dataProviderId, keys) }
+            },
+          )
         emitAll(
           StreamEventGroups(
               requestFilter = request.filter,
@@ -441,7 +515,7 @@ class SpannerEventGroupsService(
               internalMeasurementConsumerId = internalMeasurementConsumerId,
             )
             .execute(snapshot)
-            .map { paths.withPath(it) }
+            .withEffectiveMetadata(hierarchy)
         )
       }
     }
@@ -467,8 +541,8 @@ class SpannerEventGroupsService(
               transaction,
               ExternalId(filter.externalMeasurementConsumerId),
             ) ?: return@use
-        val paths = EventGroupPaths { readActiveHierarchyLevels(transaction, it) }
-        val parents = resolveHierarchyParents(transaction, filter, paths)
+        val hierarchy = EventGroupHierarchyReader(transaction)
+        val parents = resolveHierarchyParents(transaction, filter, hierarchy)
         if (filter.parentEventGroupInCount > 0 && parents.isEmpty()) return@use
 
         val hierarchyFilter =
@@ -484,18 +558,21 @@ class SpannerEventGroupsService(
             )
             .execute(transaction)
             .mapNotNull { row ->
-              val eventGroup = paths.withPath(row)
-              eventGroup.takeIf { hierarchyFilter.matches(row, it.entityPathList) }
+              val eventGroup = hierarchy.withPath(row)
+              row.copy(eventGroup = eventGroup).takeIf {
+                hierarchyFilter.matches(row, eventGroup.entityPathList)
+              }
             }
 
-        emitAll(if (request.limit > 0) matches.take(request.limit) else matches)
+        val page = if (request.limit > 0) matches.take(request.limit) else matches
+        emitAll(page.withEffectiveMetadata(hierarchy))
       }
     }
 
   private suspend fun resolveHierarchyParents(
     transaction: AsyncDatabaseClient.ReadContext,
     filter: StreamEventGroupsRequest.Filter,
-    paths: EventGroupPaths,
+    hierarchy: EventGroupHierarchyReader,
   ): List<StreamEventGroups.ParentPath> = buildList {
     for ((providerId, keys) in
       filter.parentEventGroupInList.groupBy { it.externalDataProviderId }) {
@@ -533,10 +610,10 @@ class SpannerEventGroupsService(
           continue
         }
 
-        val path = paths.withPath(row).entityPathList
+        val path = hierarchy.withPath(row).entityPathList
         if (path.isEmpty()) continue
 
-        val levels = paths.levels(row.internalDataProviderId)[parent.entityKey.entityType]
+        val levels = hierarchy.levels(row.internalDataProviderId)[parent.entityKey.entityType]
         val childType = levels?.getOrNull(path.size)?.entityType ?: continue
         add(
           StreamEventGroups.ParentPath(
@@ -550,23 +627,18 @@ class SpannerEventGroupsService(
     }
   }
 
-  private class EventGroupPaths(
-    private val loadLevels: suspend (InternalId) -> Map<String, List<Level>>
-  ) {
-    private val levelsByProvider = mutableMapOf<InternalId, Map<String, List<Level>>>()
-
-    suspend fun levels(dataProviderId: InternalId): Map<String, List<Level>> =
-      levelsByProvider.getOrPut(dataProviderId) { loadLevels(dataProviderId) }
-
-    suspend fun withPath(row: EventGroupReader.Result): EventGroup {
-      val eventGroup = row.eventGroup
-      if (eventGroup.entityPathCount != 0 || eventGroup.entityKey.entityId.isEmpty()) {
-        return eventGroup
+  @OptIn(ExperimentalCoroutinesApi::class) // Flow.chunked bounds each batch of owner lookups.
+  private fun Flow<EventGroupReader.Result>.withEffectiveMetadata(
+    hierarchy: EventGroupHierarchyReader
+  ): Flow<EventGroup> =
+    chunked(HIERARCHY_METADATA_BATCH_SIZE).transform { rows ->
+      for (eventGroup in hierarchy.withEffectiveMetadata(rows)) {
+        emit(eventGroup)
       }
-      val effectivePath =
-        effectiveEventGroupPath(eventGroup, levels(row.internalDataProviderId)) ?: return eventGroup
-      return eventGroup.copy { entityPath += effectivePath }
     }
+
+  private companion object {
+    const val HIERARCHY_METADATA_BATCH_SIZE = 100
   }
 
   @Suppress("DEPRECATION") // The deprecated pagination field is still part of the internal API.

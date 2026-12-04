@@ -3054,6 +3054,112 @@ abstract class EventGroupsServiceTest<T : EventGroupsCoroutineImplBase> {
     }
 
   @Test
+  fun `get and list return an ancestor rename only in effective entity metadata`() =
+    runBlocking<Unit> {
+      val request = newHierarchicalCreateRequest()
+      val root = createHierarchyParents(request).first()
+      val childRequest =
+        request.withCreativePath("X", "L1", "C1", campaignName = "Local campaign fallback")
+      val rawMetadata = childRequest.eventGroup.entityMetadata
+
+      val child = eventGroupsService.createEventGroup(childRequest)
+
+      assertThat(child.entityMetadata).isEqualTo(rawMetadata)
+      assertThat(child.effectiveEntityMetadata)
+        .isEqualTo(
+          rawMetadata.copy {
+            fields["campaign_name"] = root.entityMetadata.getFieldsOrThrow("campaign_name")
+          }
+        )
+
+      val renamed = value { stringValue = "Renamed campaign" }
+      eventGroupsService.updateEventGroup(
+        updateEventGroupRequest {
+          eventGroup =
+            root.copy { entityMetadata = entityMetadata.copy { fields["campaign_name"] = renamed } }
+        }
+      )
+
+      val expectedEffectiveMetadata = rawMetadata.copy { fields["campaign_name"] = renamed }
+      val fetched = fetchEventGroup(child)
+      assertThat(fetched.entityMetadata).isEqualTo(rawMetadata)
+      assertThat(fetched.effectiveEntityMetadata).isEqualTo(expectedEffectiveMetadata)
+
+      val listed =
+        eventGroupsService
+          .streamEventGroups(
+            streamEventGroupsRequest {
+              filter = filter {
+                externalDataProviderId = child.externalDataProviderId
+                entityTypeIn += "creative"
+              }
+            }
+          )
+          .single()
+      assertThat(listed.entityMetadata).isEqualTo(rawMetadata)
+      assertThat(listed.effectiveEntityMetadata).isEqualTo(expectedEffectiveMetadata)
+    }
+
+  @Test
+  fun `getEventGroup preserves absence of metadata on a live owner`() =
+    runBlocking<Unit> {
+      val request = newHierarchicalCreateRequest()
+      val (root, parent) = request.hierarchyParents()
+      eventGroupsService.createEventGroup(
+        root.copy {
+          eventGroup =
+            eventGroup.copy {
+              entityMetadata = entityMetadata.copy { fields.remove("campaign_name") }
+            }
+        }
+      )
+      eventGroupsService.createEventGroup(parent)
+      val child = eventGroupsService.createEventGroup(request)
+
+      val fetched = fetchEventGroup(child)
+
+      assertThat(fetched.entityMetadata).isEqualTo(request.eventGroup.entityMetadata)
+      assertThat(fetched.effectiveEntityMetadata)
+        .isEqualTo(fetched.entityMetadata.copy { fields.remove("campaign_name") })
+    }
+
+  @Test
+  fun `batchUpdateEventGroup resolves effective metadata from the updated owner`() =
+    runBlocking<Unit> {
+      val request = newHierarchicalCreateRequest()
+      val root = createHierarchyParents(request).first()
+      val child = eventGroupsService.createEventGroup(request)
+      val currentRoot = fetchEventGroup(root)
+      val childMetadata =
+        child.entityMetadata.copy {
+          fields["campaign_name"] = value { stringValue = "Batch child fallback" }
+        }
+      val ownerName = value { stringValue = "Batch campaign rename" }
+
+      val response =
+        eventGroupsService.batchUpdateEventGroup(
+          batchUpdateEventGroupsRequest {
+            externalDataProviderId = root.externalDataProviderId
+            requests += updateEventGroupRequest {
+              eventGroup = child.copy { entityMetadata = childMetadata }
+            }
+            requests += updateEventGroupRequest {
+              eventGroup =
+                currentRoot.copy {
+                  entityMetadata = entityMetadata.copy { fields["campaign_name"] = ownerName }
+                }
+            }
+          }
+        )
+
+      val updatedChild = response.eventGroupsList.first()
+      assertThat(updatedChild.externalEventGroupId).isEqualTo(child.externalEventGroupId)
+      assertThat(updatedChild.entityMetadata).isEqualTo(childMetadata)
+      assertThat(updatedChild.effectiveEntityMetadata)
+        .isEqualTo(childMetadata.copy { fields["campaign_name"] = ownerName })
+    }
+
+  @Test
   fun `batchCreateEventGroups stores supplied paths in request order and permits local fallbacks`() =
     runBlocking {
       val first = newHierarchicalCreateRequest().copy { requestId = "first-creative" }
@@ -3168,7 +3274,7 @@ abstract class EventGroupsServiceTest<T : EventGroupsCoroutineImplBase> {
       )
       val legacyRequest =
         request
-          .withCreativePath("X", "L1", "legacy")
+          .withCreativePath("X", "L1", "legacy", campaignName = "Legacy campaign fallback")
           .withAvailabilityStartTime(Instant.ofEpochSecond(20))
       val legacy = createLegacyEventGroup(legacyRequest)
       activateHierarchy(root.externalDataProviderId)
@@ -3182,6 +3288,10 @@ abstract class EventGroupsServiceTest<T : EventGroupsCoroutineImplBase> {
         externalEventGroupId = parent.externalEventGroupId
       }
       val prefix = parentRequests.first().eventGroup.entityPathList
+      val effectiveLegacyMetadata =
+        legacy.entityMetadata.copy {
+          fields["campaign_name"] = root.entityMetadata.getFieldsOrThrow("campaign_name")
+        }
       val pathFilters =
         listOf(
           filter { parentEventGroupIn += parentKey },
@@ -3202,6 +3312,8 @@ abstract class EventGroupsServiceTest<T : EventGroupsCoroutineImplBase> {
         }
         val first = eventGroupsService.streamEventGroups(firstPageRequest).single()
         assertThat(first.externalEventGroupId).isEqualTo(legacy.externalEventGroupId)
+        assertThat(first.entityMetadata).isEqualTo(legacy.entityMetadata)
+        assertThat(first.effectiveEntityMetadata).isEqualTo(effectiveLegacyMetadata)
         assertThat(first.entityPathList)
           .containsExactlyElementsIn(legacyRequest.eventGroup.entityPathList)
           .inOrder()
@@ -3308,7 +3420,9 @@ abstract class EventGroupsServiceTest<T : EventGroupsCoroutineImplBase> {
           }
         )
 
-      assertThat(fetchEventGroup(valid).entityPathList).isEmpty()
+      val beforeActivation = fetchEventGroup(valid)
+      assertThat(beforeActivation.entityPathList).isEmpty()
+      assertThat(beforeActivation.hasEffectiveEntityMetadata()).isFalse()
       activateHierarchy(valid.externalDataProviderId)
 
       val loaded =
@@ -3322,14 +3436,16 @@ abstract class EventGroupsServiceTest<T : EventGroupsCoroutineImplBase> {
           .toList()
           .associateBy { it.externalEventGroupId }
       val expectedPath = request.eventGroup.entityPathList
-      assertThat(fetchEventGroup(valid).entityPathList)
-        .containsExactlyElementsIn(expectedPath)
-        .inOrder()
-      assertThat(loaded.getValue(valid.externalEventGroupId).entityPathList)
-        .containsExactlyElementsIn(expectedPath)
-        .inOrder()
-      assertThat(fetchEventGroup(invalid).entityPathList).isEmpty()
-      assertThat(loaded.getValue(invalid.externalEventGroupId).entityPathList).isEmpty()
+      for (result in listOf(fetchEventGroup(valid), loaded.getValue(valid.externalEventGroupId))) {
+        assertThat(result.entityPathList).containsExactlyElementsIn(expectedPath).inOrder()
+        assertThat(result.entityMetadata).isEqualTo(valid.entityMetadata)
+        assertThat(result.effectiveEntityMetadata).isEqualTo(valid.entityMetadata)
+      }
+      for (result in
+        listOf(fetchEventGroup(invalid), loaded.getValue(invalid.externalEventGroupId))) {
+        assertThat(result.entityPathList).isEmpty()
+        assertThat(result.hasEffectiveEntityMetadata()).isFalse()
+      }
     }
 
   private suspend fun createLegacyEventGroup(request: CreateEventGroupRequest): EventGroup =
