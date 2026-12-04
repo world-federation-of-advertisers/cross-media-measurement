@@ -147,6 +147,7 @@ and invoke its launcher:
 
 ```shell
 ImpressionScrub \
+  --metadata-storage-public-api-target=METADATA_STORAGE_API_TARGET \
   --secure-computation-public-api-target=SECURE_COMPUTATION_API_TARGET \
   --secure-computation-public-api-cert-host=SECURE_COMPUTATION_CERT_HOST \
   --tls-cert-file=CLIENT_CERT_PEM \
@@ -168,7 +169,9 @@ user ID or user ID fingerprint for the selected EDP. Make sure the submitting
 account can read the storage configuration and the VID labeling configuration
 it references.
 
-The command prints the submitted WorkItem name and state. Submission does not
+The command prints the deletion resource name and state. If the API accepts the
+request but the planner cannot be queued, the command prints the accepted
+resource name and exits with an error. Retry with the same request ID and file. Submission does not
 mean the scrub or purge is complete. Track the WorkItem until it succeeds.
 Only one deletion request for an EDP can be active. Submit the next request
 after the previous WorkItem reaches `SUCCEEDED`. Retrying an interrupted submission
@@ -2268,6 +2271,10 @@ rank cleanup also reuses the no-match results for versions already checked
 by the batches. The finalizer still checks matched files, previously retained
 private archives, and any versions that were not scanned by the batches.
 
+Before upgrading to a worker that reuses archive receipts, pause new submissions
+and let active coordinated deletions finish on the old version. The worker uses
+a new private manifest format and cannot resume plans written in the old format.
+
 After verifying cleanup, the current finalizer reports success with the same
 WorkItem attempt number it used to take the provider fence. Metadata Storage
 checks that this attempt still owns completion before it releases the
@@ -2297,9 +2304,8 @@ For an isolated synthetic cloud run, register the queue and its dead-letter
 queue in the existing Secure Computation queue configuration. Use
 `type.googleapis.com/wfa.measurement.securecomputation.controlplane.v1alpha.WorkItem.WorkItemParams`
 as the parameter type, as for the single-worker deletion queue. Give the
-fixture worker the batched subscription and set `fixture-batched-deletion=true`
-in the cloud test's local fixture properties. The test does not provision
-or reconfigure a shared environment.
+fixture worker the batched subscription. The test does not provision or
+reconfigure a shared environment.
 
 Set `vid-labeling-config` to the same trusted configuration used by the VID
 Labeling Dispatcher. The worker reads it at startup. If the mapping changes,

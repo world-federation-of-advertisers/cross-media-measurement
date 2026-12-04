@@ -91,9 +91,8 @@ class ImpressionScrubAppRunner : BaseTeeAppRunner() {
         val columns = config.eventIdColumnsByProvider.getValue(name)
         val rankSource =
           properties.getProperty("$providerId.rank-prefix")?.let {
-            // This worker still reads event IDs. Only the isolated fixture uses that key.
-            require(syntheticKek != null) {
-              "Production rank deletion requires the account-key rollout (#5089)"
+            require(!config.rankUserIdColumns[name].isNullOrEmpty()) {
+              "Rank-map storage requires a configured memoized VID labeler user ID"
             }
             properties.prefix("$providerId.rank-prefix").also { namespaces += it }
           }
@@ -164,6 +163,7 @@ class ImpressionScrubAppRunner : BaseTeeAppRunner() {
         versions,
         stagingPrefixFor = { name -> byProvider.getValue(name).privateStagingPrefix.toUri() },
         archivePrefixFor = { name -> byProvider[name]?.archives?.toUri() },
+        maxFilesInParallel = config.maxFilesInParallel,
       )
     val stagingUploads = GcsStagingUploads(storage)
     val impressionFiles = GcsImpressionScrubFiles(storage, byProvider, stagingUploads)
