@@ -24,6 +24,7 @@ import kotlin.test.assertFailsWith
 import kotlin.time.Duration.Companion.seconds
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
@@ -117,13 +118,14 @@ class ReportProtocolTestContextTest {
     assertThat(writes).hasSize(6)
   }
 
+  @OptIn(ExperimentalCoroutinesApi::class)
   @Test
   fun `slow restoration still restores every participant`() = runTest {
     var restoring = false
     val clients =
       values.keys.associateWith { name ->
         mock<DataProvidersCoroutineStub> {
-          onBlocking { getDataProvider(any()) } doSuspendableAnswer
+          onBlocking { getDataProvider(any(), any()) } doSuspendableAnswer
             {
               if (restoring) delay(19.seconds)
               dataProvider {
@@ -131,7 +133,7 @@ class ReportProtocolTestContextTest {
                 capabilities = values.getValue(name)
               }
             }
-          onBlocking { replaceDataProviderCapabilities(any()) } doSuspendableAnswer
+          onBlocking { replaceDataProviderCapabilities(any(), any()) } doSuspendableAnswer
             { invocation ->
               if (restoring) delay(19.seconds)
               val request = invocation.getArgument<ReplaceDataProviderCapabilitiesRequest>(0)
