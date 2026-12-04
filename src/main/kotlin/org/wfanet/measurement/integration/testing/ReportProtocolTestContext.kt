@@ -16,6 +16,7 @@
 
 package org.wfanet.measurement.integration.testing
 
+import java.util.logging.Logger
 import kotlin.time.Duration.Companion.minutes
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.withContext
@@ -60,6 +61,10 @@ class ReportProtocolTestContext(private val clients: Map<String, DataProvidersCo
           trusTeeV2Supported = false
         }
       }
+    // Keep a recovery snapshot in the uploaded test log even if the process is forcibly stopped.
+    for ((name, capabilities) in originals) logger.info(
+      "Original capabilities for $name: $capabilities"
+    )
     val attempted = mutableListOf<String>()
     var failure: Throwable? = null
     try {
@@ -67,14 +72,18 @@ class ReportProtocolTestContext(private val clients: Map<String, DataProvidersCo
         if (capabilities == originals.getValue(name)) continue
         // Record before the RPC: a lost acknowledgement can still leave a committed update.
         attempted += name
-        clients
-          .getValue(name)
-          .replaceDataProviderCapabilities(
-            replaceDataProviderCapabilitiesRequest {
-              this.name = name
-              this.capabilities = capabilities
-            }
-          )
+        val updated =
+          clients
+            .getValue(name)
+            .replaceDataProviderCapabilities(
+              replaceDataProviderCapabilitiesRequest {
+                this.name = name
+                this.capabilities = capabilities
+              }
+            )
+        check(updated.capabilities == capabilities) {
+          "$name did not accept the requested capabilities"
+        }
       }
       return test()
     } catch (e: Throwable) {
@@ -117,5 +126,9 @@ class ReportProtocolTestContext(private val clients: Map<String, DataProvidersCo
         if (failure == null) throw cleanupFailure else failure.addSuppressed(cleanupFailure)
       }
     }
+  }
+
+  companion object {
+    private val logger = Logger.getLogger(ReportProtocolTestContext::class.java.simpleName)
   }
 }
