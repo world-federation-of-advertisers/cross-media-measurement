@@ -1678,7 +1678,10 @@ exclusion and required control-plane settings. An environment-scoped concurrency
 two runs from interleaving the worker-quiescence and API-rollout phases. The workflow
 performs the required order:
 
-1. Pause the RequisitionFetcher scheduler after image publication and configuration validation.
+1. After image publication and configuration validation, prepare the Kingdom Measurement index
+   if it is missing on an existing deployment. Pause the RequisitionFetcher scheduler only after
+   Spanner makes the index available. For a first deployment, the Kingdom init container applies
+   the schema before the data server starts.
    Record the confirmed pause time; control-plane and Terraform preparation count toward the
    existing ten-minute drain window.
 2. Roll `secure-computation-internal-api-server` and

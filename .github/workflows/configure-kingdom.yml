@@ -17,7 +17,7 @@ name: "Configure Kingdom"
 run-name: >-
   Configure Kingdom [${{ inputs.environment }}] |
   apply=${{ inputs.apply }},
-  image-tag=${{ inputs.existing-image-tag }}
+  image-tag=${{ inputs.image-tag }}
 
 on:
   workflow_call:
@@ -60,7 +60,19 @@ env:
   KUBECTL_APPLYSET: true  
 
 jobs:
+  prepare-kingdom-schema:
+    if: ${{ inputs.apply }}
+    uses: ./.github/workflows/prepare-kingdom-schema.yml
+    permissions:
+      contents: read
+      id-token: write
+    with:
+      environment: ${{ inputs.environment }}
+      image-tag: ${{ inputs.image-tag }}
+
   update-kingdom:
+    if: ${{ !cancelled() && (!inputs.apply || needs.prepare-kingdom-schema.result == 'success') }}
+    needs: [prepare-kingdom-schema]
     runs-on: ubuntu-24.04
     permissions:
       contents: read
@@ -82,10 +94,6 @@ jobs:
         with:
           workload_identity_provider: ${{ fromJSON(steps.cmms-config.outputs.config).WORKLOAD_IDENTITY_PROVIDER }}
           service_account: ${{ fromJSON(steps.cmms-config.outputs.config).GKE_CONFIG_SERVICE_ACCOUNT }}
-
-      - name: Check Kingdom Measurement index readiness
-        if: ${{ inputs.apply }}
-        run: bash .github/workflows/scripts/check-kingdom-measurement-index.sh
 
       - name: Write auth.bazelrc
         env:
