@@ -48,6 +48,7 @@ import org.wfanet.measurement.common.getRuntimePath
 import org.wfanet.measurement.common.parseTextProto
 import org.wfanet.measurement.common.testing.ProviderRule
 import org.wfanet.measurement.common.throttler.testing.FakeThrottler
+import org.wfanet.measurement.duchy.mill.trustee.v2.CellPrivacyParams
 import org.wfanet.measurement.edpaggregator.resultsfulfiller.ModelLineInfo
 import org.wfanet.measurement.edpaggregator.v1alpha.ResultsFulfillerParams
 import org.wfanet.measurement.edpaggregator.v1alpha.ResultsFulfillerParamsKt
@@ -76,6 +77,7 @@ abstract class InProcessEdpAggregatorLifeOfAMeasurementIntegrationTest(
   hmssEnabled: Boolean,
   trusTeeEnabled: Boolean,
   private val resultMinimumThresholdsByEdp: Map<String, ResultsFulfillerParams.KAnonymityParams>,
+  trusTeeV2PrivacyParams: CellPrivacyParams = InProcessDuchy.EXACT_TRUS_TEE_V2_PRIVACY_PARAMS,
 ) {
 
   private val pubSubClient: GooglePubSubEmulatorClient by lazy {
@@ -102,6 +104,9 @@ abstract class InProcessEdpAggregatorLifeOfAMeasurementIntegrationTest(
       trusTeeKmsClient = sharedKmsClient,
       hmssEnabled = hmssEnabled,
       trusTeeEnabled = trusTeeEnabled,
+      // The EDP Aggregator writes impressions against this PopulationSpec.
+      modelLinePopulationSpec = populationSpec,
+      trusTeeV2PrivacyParams = trusTeeV2PrivacyParams,
     )
 
   @JvmField
@@ -204,7 +209,11 @@ abstract class InProcessEdpAggregatorLifeOfAMeasurementIntegrationTest(
       }
       .toMap()
 
-  private val modelLineInfoMap = mutableMapOf<String, ModelLineInfo>()
+  // Filled in once the Kingdom has created the model line, which has a random ID.
+  private val modelLineInfoMap: MutableMap<String, ModelLineInfo> = mutableMapOf()
+
+  internal val modelLineName: String
+    get() = inProcessCmmsComponents.modelLineResourceName
 
   @get:Rule
   val inProcessEdpAggregatorComponents: InProcessEdpAggregatorComponents =
@@ -227,7 +236,7 @@ abstract class InProcessEdpAggregatorLifeOfAMeasurementIntegrationTest(
       pubSubClient.createSubscription(PROJECT_ID, SUBSCRIPTION_ID, FULFILLER_TOPIC_ID)
     }
     inProcessCmmsComponents.startDaemons()
-    modelLineInfoMap[inProcessCmmsComponents.modelLineResourceName] = MODEL_LINE_INFO
+    modelLineInfoMap[modelLineName] = MODEL_LINE_INFO
     val measurementConsumerData = inProcessCmmsComponents.getMeasurementConsumerData()
     val edpDisplayNameToResourceMap = inProcessCmmsComponents.edpDisplayNameToResourceMap
     val kingdomChannel = inProcessCmmsComponents.kingdom.publicApiChannel
@@ -247,11 +256,13 @@ abstract class InProcessEdpAggregatorLifeOfAMeasurementIntegrationTest(
           DataProviderKt.capabilities {
             honestMajorityShareShuffleSupported = true
             trusTeeSupported = true
+            trusTeeV2Supported = true
           },
         "edp3" to
           DataProviderKt.capabilities {
             honestMajorityShareShuffleSupported = false
             trusTeeSupported = true
+            trusTeeV2Supported = true
           },
         "edp4" to
           DataProviderKt.capabilities {
@@ -372,6 +383,10 @@ abstract class InProcessEdpAggregatorLifeOfAMeasurementIntegrationTest(
     private const val MULTI_CREATIVE_A_ID = "creative-a"
     private const val MULTI_CREATIVE_B_ID = "creative-b"
     private const val CREATIVE_ID_ENTITY_TYPE = "creative-id"
+
+    /** EventGroup of edp2, a TrusTEE v2 DataProvider, generated from `syntheticEventGroupSpec2`. */
+    internal const val TRUSTEE_V2_SPEC_2_EVENT_GROUP_REF_ID =
+      "$CREATIVE_ID_ENTITY_TYPE/$MULTI_CREATIVE_B_ID"
 
     /** EventGroups whose EDPs cannot satisfy a single-party HMSS measurement's noise contract. */
     internal val HMSS_NO_NOISE_EVENT_GROUP_REF_IDS =

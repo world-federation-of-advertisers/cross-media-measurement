@@ -15,6 +15,7 @@
 package org.wfanet.measurement.loadtest.measurementconsumer
 
 import com.google.common.truth.Truth.assertThat
+import com.google.common.truth.Truth.assertWithMessage
 import com.google.protobuf.Any as ProtoAny
 import com.google.protobuf.ByteString
 import com.google.protobuf.Descriptors
@@ -27,6 +28,7 @@ import java.security.cert.X509Certificate
 import java.time.Duration
 import java.util.concurrent.TimeoutException
 import java.util.logging.Logger
+import kotlin.math.abs
 import kotlin.math.log2
 import kotlin.math.max
 import kotlin.math.sqrt
@@ -91,9 +93,11 @@ import org.wfanet.measurement.api.v2alpha.getModelLineRequest
 import org.wfanet.measurement.api.v2alpha.listEventGroupsRequest
 import org.wfanet.measurement.api.v2alpha.measurement
 import org.wfanet.measurement.api.v2alpha.measurementSpec
+import org.wfanet.measurement.api.v2alpha.query
 import org.wfanet.measurement.api.v2alpha.requisitionSpec
 import org.wfanet.measurement.api.v2alpha.testing.MeasurementResultSubject.Companion.assertThat
 import org.wfanet.measurement.api.v2alpha.unpack
+import org.wfanet.measurement.api.v2alpha.vectorSet
 import org.wfanet.measurement.api.withAuthenticationKey
 import org.wfanet.measurement.common.ExponentialBackoff
 import org.wfanet.measurement.common.api.grpc.ResourceList
@@ -757,6 +761,210 @@ abstract class MeasurementConsumerSimulator(
 
     logger.info("Population result is equal to the expected result")
   }
+
+  /**
+   * Creates a TrusTEE v2 multimeasurement with one base vector per [EventGroup] that matches
+   * [eventGroupFilter], one query per vector, one over all of them, and one over all of them
+   * grouped by [groupingPaths], and checks the results against the figures computed from the
+   * events.
+   *
+   * Each ungrouped query is a total query, so its impressions must be the DataProviders' exact
+   * totals with no variance. Its reach is checked against the exact reach, and without noise its
+   * frequency bins too. Without noise, the grouped query's cells must partition the union's figures
+   * and include an unreached group. Under noise, some grouped cell must be suppressed with zero
+   * figures, and some must not, each released one with noised impressions.
+   *
+   * The DataProviders of the vectors must fulfill without noise and report exact impression totals.
+   *
+   * @param groupingPaths population attribute paths to group the union by, which must produce at
+   *   least one group that no vector reaches
+   * @param noiseMechanism the mechanism every query's figures must report
+   * @param reachTolerance the most a reach may differ from the exact reach
+   */
+  suspend fun testMultimeasurement(
+    runId: String,
+    eventGroupFilter: (EventGroup) -> Boolean,
+    groupingPaths: List<String>,
+    maxFrequency: Int = DEFAULT_MULTIMEASUREMENT_MAX_FREQUENCY,
+    noiseMechanism: ProtocolConfig.NoiseMechanism = ProtocolConfig.NoiseMechanism.NONE,
+    reachTolerance: Long = 0L,
+  ) {
+    val measurementConsumer: MeasurementConsumer =
+      getMeasurementConsumer(measurementConsumerData.name)
+    val eventGroups: List<EventGroup> =
+      listEventGroups(measurementConsumer.name)
+        .filterEventGroups()
+        .toList()
+        .filter(eventGroupFilter)
+    check(eventGroups.size >= 2) { "A multimeasurement union needs at least two EventGroups" }
+    val vectorRequisitions: List<RequisitionInfo> =
+      eventGroups.map { eventGroup ->
+        val requisitionInfo: RequisitionInfo =
+          buildRequisitionInfo(
+            getDataProvider(extractDataProviderKey(eventGroup.name).toName()),
+            listOf(eventGroup),
+            measurementConsumer,
+            Random.nextLong(),
+          )
+        // A multimeasurement vector carries a plaintext RequisitionSpec, without a nonce.
+        requisitionInfo.copy(
+          requisitionSpec = requisitionInfo.requisitionSpec.copy { clearNonce() }
+        )
+      }
+    val measurementSpec = measurementSpec {
+      measurementPublicKey = measurementConsumer.publicKey.message
+      multi = MeasurementSpecKt.multiMeasurementSpec {}
+      vidSamplingInterval = vidSamplingInterval {
+        start = 0.0f
+        width = 1.0f
+      }
+      reportingMetadata = reportingMetadata { report = reportName }
+      modelLine = modelLineName
+    }
+    val unionQueryId = "union"
+    val request = createMeasurementRequest {
+      parent = measurementConsumer.name
+      measurement = measurement {
+        measurementConsumerCertificate = measurementConsumer.certificate
+        unsignedMeasurementSpec = measurementSpec
+        multimeasurement =
+          MeasurementKt.multimeasurement {
+            val indexedVectorsByDataProvider: Map<String, List<IndexedValue<RequisitionInfo>>> =
+              vectorRequisitions.withIndex().groupBy { it.value.dataProviderEntry.key }
+            for ((dataProviderName, indexedVectors) in indexedVectorsByDataProvider) {
+              dataProviderVectors +=
+                MeasurementKt.MultimeasurementKt.dataProviderVectors {
+                  dataProvider = dataProviderName
+                  for ((index, requisitionInfo) in indexedVectors) {
+                    vectors +=
+                      MeasurementKt.MultimeasurementKt.vector {
+                        this.index = index
+                        requisitionSpec = requisitionInfo.requisitionSpec
+                      }
+                  }
+                }
+            }
+            for (index in vectorRequisitions.indices) {
+              queries += query {
+                id = vectorQueryId(index)
+                summands = vectorSet { baseVectors += index }
+                this.maxFrequency = maxFrequency
+              }
+            }
+            queries += query {
+              id = GROUPED_UNION_QUERY_ID
+              summands = vectorSet { baseVectors += vectorRequisitions.indices }
+              this.groupingPaths += groupingPaths
+              this.maxFrequency = maxFrequency
+            }
+            queries += query {
+              id = unionQueryId
+              summands = vectorSet { baseVectors += vectorRequisitions.indices }
+              this.maxFrequency = maxFrequency
+            }
+          }
+        measurementReferenceId = runId
+      }
+    }
+    val created: Measurement =
+      try {
+        kingdomApiThrottler.onReady {
+          measurementsClient
+            .withAuthenticationKey(measurementConsumerData.apiAuthenticationKey)
+            .createMeasurement(request)
+        }
+      } catch (e: StatusException) {
+        throw Exception("Error creating multimeasurement", e)
+      }
+    logger.info("Created multimeasurement ${created.name}.")
+    onMeasurementsCreated?.invoke()
+
+    val succeeded: Measurement =
+      pollForResult({ checkNotFailed(getMeasurement(created.name)) }) {
+        it.state == Measurement.State.SUCCEEDED
+      }
+    assertThat(succeeded.protocolConfig.protocolsList.map { it.protocolCase })
+      .containsExactly(ProtocolConfig.Protocol.ProtocolCase.TRUS_TEE_V2)
+    val queryResultsById: Map<String, Measurement.Result.MultimeasurementResult.QueryResult> =
+      succeeded.resultsList.single().result.multimeasurementResult.queryResultsList.associateBy {
+        it.queryId
+      }
+
+    fun filteredVids(requisitions: List<RequisitionInfo>): List<Long> =
+      getFilteredVids(MeasurementInfo(succeeded, measurementSpec, requisitions)).toList()
+
+    val exact: Boolean = noiseMechanism == ProtocolConfig.NoiseMechanism.NONE
+
+    fun assertQueryResult(queryId: String, requisitions: List<RequisitionInfo>): Long {
+      val queryResult = queryResultsById.getValue(queryId)
+      assertThat(queryResult.reachNoiseMechanism).isEqualTo(noiseMechanism)
+      val cell = queryResult.cellsList.single()
+      assertWithMessage("Query $queryId suppressed").that(cell.suppressed).isFalse()
+      val vids: List<Long> = filteredVids(requisitions)
+      val expectedReach: Long = MeasurementResults.computeReach(vids).toLong()
+      assertWithMessage("Reach of query $queryId, expected $expectedReach")
+        .that(abs(cell.reach - expectedReach))
+        .isAtMost(reachTolerance)
+      // The DataProviders' exact totals are uncapped.
+      val expectedImpressions: Long = MeasurementResults.computeImpression(vids, Int.MAX_VALUE)
+      assertWithMessage("Impressions of query $queryId")
+        .that(cell.impressions)
+        .isEqualTo(expectedImpressions)
+      assertThat(cell.impressionVariance).isEqualTo(0.0)
+      if (exact) {
+        val expectedBins = LongArray(maxFrequency)
+        for (frequency in vids.groupingBy { it }.eachCount().values) {
+          expectedBins[minOf(frequency, maxFrequency) - 1]++
+        }
+        assertWithMessage("Frequency bins of query $queryId")
+          .that(cell.frequencyBinsList)
+          .containsExactlyElementsIn(expectedBins.toList())
+          .inOrder()
+      }
+      return expectedReach
+    }
+
+    val expectedVectorReaches: List<Long> =
+      vectorRequisitions.mapIndexed { index, requisitionInfo ->
+        assertQueryResult(vectorQueryId(index), listOf(requisitionInfo))
+      }
+    val expectedUnionReach: Long = assertQueryResult(unionQueryId, vectorRequisitions)
+    // A union greater than every vector shows the Mill combined the vectors rather than reading
+    // one.
+    assertThat(expectedUnionReach).isGreaterThan(expectedVectorReaches.max())
+
+    val groupedCells = queryResultsById.getValue(GROUPED_UNION_QUERY_ID).cellsList
+    assertThat(groupedCells.size).isGreaterThan(1)
+    if (exact) {
+      val unionCell = queryResultsById.getValue(unionQueryId).cellsList.single()
+      assertWithMessage("Grouped reach")
+        .that(groupedCells.sumOf { it.reach })
+        .isEqualTo(unionCell.reach)
+      assertWithMessage("Grouped impressions")
+        .that(groupedCells.sumOf { it.impressions })
+        .isEqualTo(unionCell.impressions)
+      assertWithMessage("Grouped frequency bins")
+        .that(groupedCells.map { it.frequencyBinsList }.reduce { a, b -> a.zip(b, Long::plus) })
+        .containsExactlyElementsIn(unionCell.frequencyBinsList)
+        .inOrder()
+      assertWithMessage("An unreached group").that(groupedCells.any { it.reach == 0L }).isTrue()
+    } else {
+      val (suppressed, released) = groupedCells.partition { it.suppressed }
+      assertWithMessage("Suppressed groups").that(suppressed).isNotEmpty()
+      assertWithMessage("Released groups").that(released).isNotEmpty()
+      for (cell in suppressed) {
+        assertThat(cell.reach).isEqualTo(0L)
+        assertThat(cell.impressions).isEqualTo(0L)
+        assertThat(cell.frequencyBinsList.all { it == 0L }).isTrue()
+      }
+      for (cell in released) {
+        assertThat(cell.impressionVariance).isGreaterThan(0.0)
+      }
+    }
+    logger.info("Multimeasurement results match the expected figures. Correctness Test passes.")
+  }
+
+  private fun vectorQueryId(index: Int): String = "vector-$index"
 
   /** Computes the tolerance values of an impression [Result] for testing. */
   private fun computeImpressionVariance(
@@ -1521,6 +1729,8 @@ abstract class MeasurementConsumerSimulator(
     // Five standard deviations give about 0.57 misses per million for a single Gaussian value.
     private const val CONFIDENCE_INTERVAL_MULTIPLIER = 5.0
     private val FINAL_RESULT_READ_TIMEOUT = Duration.ofSeconds(10)
+    private const val DEFAULT_MULTIMEASUREMENT_MAX_FREQUENCY = 10
+    private const val GROUPED_UNION_QUERY_ID = "union-grouped"
     private val DEFAULT_VID_SAMPLING_INTERVAL = vidSamplingInterval {
       start = 0.2f
       width = 0.5f
