@@ -15,10 +15,12 @@
 package org.wfanet.measurement.edpaggregator.impressionscrub
 
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
 import org.wfanet.measurement.edpaggregator.impressionscrub.ImpressionDeletionBatchStager.Context
+import org.wfanet.measurement.edpaggregator.impressionscrub.ImpressionDeletionManifests.IndexedFamily
 import org.wfanet.measurement.edpaggregator.impressionscrub.ImpressionDeletionManifests.SealedPlan
 import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionScrubRequestParams.ArchivedFilesAction.DELETE_ARCHIVED_FILES
 import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionScrubRequestParams.ArchivedFilesAction.PURGE_ARCHIVED_FILES
@@ -55,6 +57,7 @@ class ImpressionDeletionFinalizer(
             cachedBuckets = it
           }
 
+      val receipts = BatchReceipts(plan, context.manifests)
       beginApplying()
       if (scope.purgeRankMaps) {
         session.clearRankAssignments(
@@ -64,6 +67,12 @@ class ImpressionDeletionFinalizer(
           files,
           rankEventIdColumnsByProvider[scope.dataProvider].orEmpty(),
           maxFilesInParallel,
+          rankFingerprintSources(
+            plan,
+            context,
+            receipts,
+            checkedArchived = scope.archiveAction == PURGE_ARCHIVED_FILES,
+          ),
         )
       }
       live.publish(request, attempt, plan, context.manifests, context.inventory, session)
@@ -71,7 +80,8 @@ class ImpressionDeletionFinalizer(
         when (scope.archiveAction) {
           PURGE_ARCHIVED_FILES -> {
             val archiveBuckets = buckets()
-            session.clearArchivedRawFilesFrom(archivesWithReceipts(plan, context)) { version ->
+            session.clearArchivedRawFilesFrom(archivesWithReceipts(plan, context, receipts)) {
+              version ->
               files.stageArchivedParquet(version, scope, archiveBuckets, attempt)
             }
           }
@@ -87,60 +97,116 @@ class ImpressionDeletionFinalizer(
   }
 
   /**
-   * A complete batch receipt also proves which exact versions had no matches. Reusing that result
-   * keeps Parquet reads under the fence limited to versions added since planning. The current
-   * inventory still supplies live and pinned generations for the guarded archive mutation.
+   * A receipt proves that an exact generation without a replacement did not match. Keep looking at
+   * unchecked generations, including private archives and versions that arrived during staging.
    */
+  private fun rankFingerprintSources(
+    plan: SealedPlan,
+    context: Context,
+    receipts: BatchReceipts,
+    checkedArchived: Boolean,
+  ): Flow<RawFingerprintSource> = flow {
+    joinDeletionInventory(context.manifests.indexedBaseline(plan), context.inventory) {
+        it.family.uri
+      }
+      .collect { (baseline, family) ->
+        check(family.archived.none { it.isSoftDeleted }) {
+          "Cannot identify rank entries while raw Parquet generations are soft-deleted"
+        }
+        val checked =
+          baseline
+            ?.family
+            ?.let {
+              buildSet {
+                it.live?.let { live -> add(live.number) }
+                if (checkedArchived) {
+                  it.archived
+                    .filterNot { version -> version.isSoftDeleted }
+                    .mapTo(this) { version -> version.number }
+                }
+              }
+            }
+            .orEmpty()
+        val replacements =
+          if (baseline != null && checked.isNotEmpty()) receipts.forFamily(baseline) else emptyMap()
+
+        suspend fun emitCandidate(generation: Long, archived: Boolean) {
+          val version = ScrubObjectVersion(family.uri, generation)
+          // A historical file may have lacked the column. Revalidate it if it becomes live.
+          val previouslyChecked =
+            if (archived) generation in checked else generation == baseline?.family?.live?.number
+          if (!previouslyChecked || version in replacements) {
+            emit(RawFingerprintSource(version, archived))
+          }
+        }
+        family.live?.let { emitCandidate(it.number, archived = false) }
+        for (version in family.archived) {
+          emitCandidate(version.number, archived = true)
+        }
+      }
+    emitAll(context.savedRawFingerprintSources)
+  }
+
+  /** Archived generations already checked by a batch can reuse its exact result. */
   private fun archivesWithReceipts(
     plan: SealedPlan,
     context: Context,
-  ): Flow<RawScrubArchiveFamily> {
-    val manifests = context.manifests
-    // GCS name order can interleave dates and their batches. Keep a bounded cache per
-    // collection.
-    return flow {
-      val recent = LinkedHashMap<Int, ArchiveReceipt>(16, 0.75f, true)
-      joinDeletionInventory(manifests.indexedBaseline(plan), context.inventory) { it.family.uri }
-        .collect { (baseline, family) ->
-          if (family.archived.isEmpty()) return@collect
-          val checked = mutableMapOf<Long, ScrubObjectVersion?>()
-          if (baseline != null) {
-            val prior = baseline.family
-            val originalReadable =
-              prior.archived.filterNot { it.isSoftDeleted }.map { it.number }.toMutableSet()
-            prior.live?.let { originalReadable += it.number }
-            val reusable =
-              family.archived.filter { !it.isSoftDeleted && it.number in originalReadable }
-            if (reusable.isNotEmpty()) {
-              val archiveReceipt =
-                recent[baseline.batchIndex]
-                  ?: run {
-                    val batch = manifests.loadBatch(plan, baseline.batchIndex)
-                    val receipt =
-                      checkNotNull(manifests.loadReceipt(plan, batch)) {
-                        "A required archive batch receipt is missing"
-                      }
-                    ArchiveReceipt(
-                        batch.families.associateBy { it.uri },
-                        receipt.associate { it.original to it.staged },
-                      )
-                      .also {
-                        recent[baseline.batchIndex] = it
-                        if (recent.size > ARCHIVE_RECEIPT_CACHE_SIZE)
-                          recent.remove(recent.keys.first())
-                      }
-                  }
-              check(archiveReceipt.families[family.uri] == prior) {
-                "The archive inventory does not match its batch"
-              }
-              for (generation in reusable) {
-                checked[generation.number] =
-                  archiveReceipt.replacements[ScrubObjectVersion(family.uri, generation.number)]
-              }
+    receipts: BatchReceipts,
+  ): Flow<RawScrubArchiveFamily> = flow {
+    joinDeletionInventory(context.manifests.indexedBaseline(plan), context.inventory) {
+        it.family.uri
+      }
+      .collect { (baseline, family) ->
+        if (family.archived.isEmpty()) return@collect
+        val checked = mutableMapOf<Long, ScrubObjectVersion?>()
+        if (baseline != null) {
+          val prior = baseline.family
+          val originalReadable =
+            prior.archived.filterNot { it.isSoftDeleted }.map { it.number }.toMutableSet()
+          prior.live?.let { originalReadable += it.number }
+          val reusable =
+            family.archived.filter { !it.isSoftDeleted && it.number in originalReadable }
+          if (reusable.isNotEmpty()) {
+            val replacements = receipts.forFamily(baseline)
+            for (generation in reusable) {
+              checked[generation.number] =
+                replacements[ScrubObjectVersion(family.uri, generation.number)]
             }
           }
-          emit(family.toArchiveFamily(checked))
         }
+        emit(family.toArchiveFamily(checked))
+      }
+  }
+
+  private class BatchReceipts(
+    private val plan: SealedPlan,
+    private val manifests: ImpressionDeletionManifests,
+  ) {
+    // GCS name order can interleave days and their corresponding batches.
+    private val recent = LinkedHashMap<Int, BatchReceipt>(16, 0.75f, true)
+
+    suspend fun forFamily(baseline: IndexedFamily): Map<ScrubObjectVersion, ScrubObjectVersion> {
+      val receipt =
+        recent[baseline.batchIndex]
+          ?: run {
+            val batch = manifests.loadBatch(plan, baseline.batchIndex)
+            val staged =
+              checkNotNull(manifests.loadReceipt(plan, batch)) {
+                "A required batch receipt is missing"
+              }
+            BatchReceipt(
+                batch.families.associateBy { it.uri },
+                staged.associate { it.original to it.staged },
+              )
+              .also {
+                recent[baseline.batchIndex] = it
+                if (recent.size > BATCH_RECEIPT_CACHE_SIZE) recent.remove(recent.keys.first())
+              }
+          }
+      check(receipt.families[baseline.family.uri] == baseline.family) {
+        "The inventory does not match its batch"
+      }
+      return receipt.replacements
     }
   }
 
@@ -154,12 +220,12 @@ class ImpressionDeletionFinalizer(
       staged,
     )
 
-  private data class ArchiveReceipt(
+  private data class BatchReceipt(
     val families: Map<String, ImpressionScrubFileFamily>,
     val replacements: Map<ScrubObjectVersion, ScrubObjectVersion>,
   )
 
   private companion object {
-    private const val ARCHIVE_RECEIPT_CACHE_SIZE = 32
+    private const val BATCH_RECEIPT_CACHE_SIZE = 32
   }
 }
