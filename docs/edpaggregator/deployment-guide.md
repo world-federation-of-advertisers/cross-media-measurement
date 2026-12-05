@@ -93,13 +93,13 @@ retention and soft delete for the impression object prefixes according to the
 market's erasure obligations. A version held by these policies may remain
 recoverable even after Cloud Storage accepts a delete.
 
-Submit the **reference buckets** to delete from raw Parquet. The request applies
-to the specified top-level column and preserves impression rows and their event IDs.
-Coordinate replays, corrections, and backfills with the operator responsible
-for the upstream data; scrub requests do not filter future uploads.
+Submit reference buckets to remove identifiers from the selected top-level
+column in raw Parquet. The worker leaves labeled records and rank files
+unchanged. Coordinate replays, corrections, and backfills with the upstream
+data owner so they do not restore deleted reference buckets.
 
-Create a one-column UTF-8 CSV file with a header of `reference_bucket` and one bucket per row.
-Use `--input-format plaintext` for an unencrypted file; the CLI
+Create a one-column UTF-8 CSV file with the header `reference_bucket` and one
+identifier per row. Use `--input-format plaintext` for an unencrypted file; the CLI
 uploads it unchanged. Use `--input-format edp-kms` for a file encrypted
 directly with the DataProvider's Cloud KMS key and no additional authenticated
 data. The CLI uploads that ciphertext unchanged; only the worker decrypts it.
@@ -2098,3 +2098,55 @@ If a previous recovery already exists, it must be older than the configured
 `staleness_threshold` before another is created. A missing/future creation time or
 failed lookup defers recovery. This prevents repeated health requests or a lost
 HTTP response from consuming all three attempts while recovery is still in progress.
+
+### Deploying the impression scrub worker
+
+If a pre-release worker supported labeled-file deletion, finish any pending
+publications with that worker before applying the Metadata Storage schema.
+The migration stops if a labeled-file publication is still pending.
+
+Scrub is opt-in. Deploy the Metadata Storage schema, internal server, and public
+API server before enabling the worker. Give the worker a dedicated mTLS certificate.
+Set `--impression-scrub-worker-allowlist=FILE` on the public API server. Each line
+contains the lowercase SHA-256 fingerprint of the worker's leaf certificate and
+the resource ID (without `dataProviders/`) of one EDP it may serve. The public API
+server's own leaf certificate and the same EDP IDs go in the internal server's
+allowlist. The worker connects to the public Metadata Storage API over a private
+network. Only the API server connects to the internal publication service.
+
+Publish and allowlist the attested `edp-aggregator/impression_scrub` image for the EDPs it will serve.
+Provision `impression-scrub-queue`, `impression-scrub-subscription`, and the dead-letter route as
+for other EDPA WorkItems. Add this queue to the Control Plane config only when its Pub/Sub route
+and worker are ready. The queue accepts
+`type.googleapis.com/wfa.measurement.securecomputation.controlplane.v1alpha.WorkItem.WorkItemParams`.
+Enable Object Versioning on the raw destination bucket before processing requests. Give the
+worker storage.buckets.get there so it can verify that the registered generation will remain
+available until publication finalizes.
+Give the worker permission to use each configured EDP's Cloud KMS key and only the required
+impression and staging storage. Set a short lifecycle on staging files, but give the worker enough
+time to finish a request and reconcile any interrupted publication.
+
+Run `ImpressionScrub` with the standard EDPA TEE flags, the scrub subscription, the private
+`--metadata-storage-public-api-target`, and `--scrub-storage-config=FILE`. The configuration is
+a Java properties file supplied by the deployment. For a Confidential Space deployment, point this
+flag at a `gs://` object in the trusted configuration bucket, for example:
+
+```properties
+providers=example-edp
+input-prefix=gs://example-scrub-input/requests
+example-edp.private-stage=gs://example-scrub-output/encrypted-staging
+example-edp.raw-prefix=gs://example-impressions/raw
+example-edp.event-id-columns=event_id
+verified-no-soft-delete-buckets=example-impressions
+```
+
+Use exclusive provider prefixes. Raw file names end in `.parquet`. List every
+protected raw event-ID source column in the configuration. Only set
+`verified-no-soft-delete-buckets` when the bucket's policy is disabled and you have independently
+verified that no older soft-deleted copies remain. Turning off the policy does not erase previously
+soft-deleted objects.
+
+Before a scrub, pause direct storage writers and replays for the scope and let outstanding reads
+finish. The Metadata Storage fence drains VID labeling and availability sync, but it cannot stop
+third-party GCS writers or a Results Fulfiller that has already loaded an older generation.
+Use an isolated, synthetic EDP for the first cloud test.
