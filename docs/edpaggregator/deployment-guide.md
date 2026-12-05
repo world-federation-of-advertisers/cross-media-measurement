@@ -2294,6 +2294,14 @@ longest batch or the final cutover. Reuse the same `--request-id` and input file
 retry a submission. Metadata Storage accepts the next deletion for the provider
 only when the current one is complete or it was rejected during preflight.
 
+If the provider has an eviction reservation or an executing healing operation,
+deletion submission returns `UPLOAD_HEALING_IN_PROGRESS`. Finish that operation
+and retry submission. Once deletion is admitted, the healing controller defers
+planning and the operator cannot approve or start healing for that provider
+until deletion releases its reservation. Corrections can still be recorded.
+They wait for healing while unrelated uploads with only post-cutoff inputs
+can continue labeling, except during final publication.
+
 For an isolated synthetic cloud run, register the queue and its dead-letter
 queue in the existing Secure Computation queue configuration. Use
 `type.googleapis.com/wfa.measurement.securecomputation.controlplane.v1alpha.WorkItem.WorkItemParams`

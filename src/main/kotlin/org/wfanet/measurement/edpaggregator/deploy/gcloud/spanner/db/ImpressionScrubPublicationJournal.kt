@@ -274,7 +274,15 @@ class ImpressionScrubPublicationJournal(
   }
 
   private suspend fun AsyncDatabaseClient.ReadContext.requireNoHealingPins(provider: String) {
-    if (hasPendingVidLabelingCorrection(provider) || hasVidLabelingHealingDispatchGate(provider)) {
+    val healingPinsPresent =
+      if (requireAcceptedDeletion) {
+        // The accepted deletion prevents new healing from starting. Pending corrections cannot
+        // prevent cleanup; otherwise neither the correction nor the deletion could finish.
+        hasExecutingUploadHealingOperation(provider)
+      } else {
+        hasPendingVidLabelingCorrection(provider) || hasVidLabelingHealingDispatchGate(provider)
+      }
+    if (healingPinsPresent) {
       throw PublicationFailure(Failure.HEALING_PINS_PRESENT)
     }
   }

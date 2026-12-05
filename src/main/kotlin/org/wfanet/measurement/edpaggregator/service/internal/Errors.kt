@@ -45,6 +45,19 @@ object Errors {
         }
       )
 
+  const val UPLOAD_HEALING_IN_PROGRESS = "UPLOAD_HEALING_IN_PROGRESS"
+
+  fun uploadHealingInProgress(): StatusRuntimeException =
+    Status.FAILED_PRECONDITION.withDescription(
+        "Wait for the DataProvider's upload healing to finish"
+      )
+      .asRuntimeException(
+        errorInfo {
+          domain = DOMAIN
+          reason = UPLOAD_HEALING_IN_PROGRESS
+        }
+      )
+
   enum class Reason {
     DATA_PROVIDER_MISMATCH,
     IMPRESSION_METADATA_NOT_FOUND,

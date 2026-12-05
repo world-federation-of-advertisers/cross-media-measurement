@@ -31,6 +31,7 @@ import org.wfanet.measurement.edpaggregator.deletionPublicationOperationId
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.getActiveImpressionDeletionId
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.getImpressionScrubFenceAttempt
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.getVidLabelingEvictionFence
+import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.hasExecutingUploadHealingOperation
 import org.wfanet.measurement.edpaggregator.service.internal.Errors
 import org.wfanet.measurement.edpaggregator.service.internal.InvalidFieldValueException
 import org.wfanet.measurement.edpaggregator.service.internal.RequiredFieldNotSetException
@@ -75,6 +76,12 @@ class SpannerImpressionDeletionService(
               "The DataProvider has an unfinished deletion"
             )
             .asRuntimeException()
+        }
+        if (
+          txn.getVidLabelingEvictionFence(key.dataProviderResourceId) != null ||
+            txn.hasExecutingUploadHealingOperation(key.dataProviderResourceId)
+        ) {
+          throw Errors.uploadHealingInProgress()
         }
         txn.bufferInsertMutation(DELETIONS_TABLE) {
           set("DataProviderResourceId").to(key.dataProviderResourceId)

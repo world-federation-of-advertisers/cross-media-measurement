@@ -44,6 +44,7 @@ import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.findUploadB
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.findUploadByMarkRegistrationCompleteRequestId
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.findUploadHealingOperation
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.findVidLabelingEvictionFenceMutation
+import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.getActiveImpressionDeletionId
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.getImpressionDeletionCutoff
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.getImpressionScrubFenceAttempt
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.getRawImpressionUploadByResourceId
@@ -260,12 +261,15 @@ class SpannerRawImpressionUploadService(
           }
           val replacesResourceId = previous?.rawImpressionUpload?.rawImpressionUploadResourceId
           val activeEvictionFence = txn.getVidLabelingEvictionFence(request.dataProviderResourceId)
+          val deletionActive =
+            txn.getActiveImpressionDeletionId(request.dataProviderResourceId) != null
           val availabilityHandoffGateActive =
-            activeEvictionFence == null &&
+            !deletionActive &&
+              activeEvictionFence == null &&
               txn.hasAvailabilityHandoffOrCandidateGate(request.dataProviderResourceId)
           val processingDeferred =
             if (request.correctionCandidateId.isNotEmpty()) {
-              if (activeEvictionFence == null) {
+              if (!deletionActive && activeEvictionFence == null) {
                 txn
                   .readDispatchableRawImpressionUploadIds(request.dataProviderResourceId)
                   .collect { rawImpressionUploadId ->
@@ -482,6 +486,12 @@ class SpannerRawImpressionUploadService(
           ) {
             throw Status.FAILED_PRECONDITION.withDescription(
                 "Impression deletion is no longer active"
+              )
+              .asRuntimeException()
+          }
+          if (attempt == null && txn.getActiveImpressionDeletionId(provider) != null) {
+            throw Status.FAILED_PRECONDITION.withDescription(
+                "Wait for impression deletion to finish before starting eviction"
               )
               .asRuntimeException()
           }
