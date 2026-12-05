@@ -25,6 +25,7 @@ message ImpressionDeletionPlanManifest {
   int32 planner_attempt = 1;
   int32 batch_count = 2;
   int32 max_concurrent_batches = 3;
+  int32 inventory_chunk_count = 4;
 }
 
 // Private immutable inventory for one batch, containing no impression values.
@@ -39,11 +40,19 @@ message ImpressionDeletionBatchManifest {
     string uri = 1;
     Generation live = 2;
     repeated Generation archived = 3;
+    optional int64 event_epoch_day = 4;
+    repeated int64 pinned_archived_generations = 5;
   }
 
   int32 index = 1;
   optional int64 event_epoch_day = 2;
   repeated FileFamily families = 3;
+}
+
+// A contiguous piece of the raw inventory in GCS name order.
+message ImpressionDeletionInventoryChunk {
+  int32 index = 1;
+  repeated ImpressionDeletionBatchManifest.FileFamily families = 2;
 }
 
 // Private receipt written after every generation in a batch has been checked.

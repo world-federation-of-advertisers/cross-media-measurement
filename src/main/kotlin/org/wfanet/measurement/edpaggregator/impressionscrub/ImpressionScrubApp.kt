@@ -50,6 +50,13 @@ data class StagedRankMap(
   val destinationUri: String,
 )
 
+/** One raw object family whose archived versions may still be recoverable. */
+data class RawScrubArchiveFamily(
+  val uri: String,
+  val live: ScrubObjectVersion?,
+  val pinnedGenerations: Set<Long>,
+)
+
 /** The authoritative catalog and fencing boundary for a scrub scope. */
 interface ImpressionScrubCatalog {
   /** Holds the scope fence until [block] returns or throws. */
@@ -80,6 +87,12 @@ interface ImpressionScrubCatalog {
     /** Compare-and-set the original generation to a verified replacement. */
     suspend fun publish(original: ScrubObjectVersion, replacement: ScrubObjectVersion)
 
+    /** Applies a batch receipt only if its exact source is still the live generation. */
+    suspend fun publishIfCurrent(
+      original: ScrubObjectVersion,
+      replacement: ScrubObjectVersion,
+    ): Boolean = error("Batched publication is not configured")
+
     suspend fun purgeRetiredRankMaps(): Long = error("Rank-map purge is not configured")
 
     /** Additional model lines with recoverable rank archives, excluding [liveModelLines]. */
@@ -96,6 +109,14 @@ interface ImpressionScrubCatalog {
 
     /** Purge retired versions in this scope; return how many are still recoverable. */
     suspend fun purgeRetiredVersions(): Long
+
+    suspend fun purgeRetiredVersionsFrom(families: Flow<RawScrubArchiveFamily>): Long =
+      purgeRetiredVersions()
+
+    suspend fun clearArchivedRawFilesFrom(
+      families: Flow<RawScrubArchiveFamily>,
+      stage: suspend (ScrubObjectVersion) -> ScrubObjectVersion?,
+    ): Long = clearArchivedRawFiles(stage)
   }
 }
 
@@ -193,7 +214,15 @@ class ImpressionScrubApp(
       require(scope.column !in session.eventIdColumns) {
         "Cannot scrub a column mapped to event_id.id"
       }
-      if (scope.purgeRankMaps) session.clearRankAssignments(scope, buckets, deletionAttempt)
+      if (scope.purgeRankMaps) {
+        session.clearRankAssignments(
+          scope,
+          buckets,
+          deletionAttempt,
+          files,
+          rankEventIdColumnsByProvider[scope.dataProvider].orEmpty(),
+        )
+      }
       val stageRaw: suspend (ScrubObjectVersion) -> ScrubObjectVersion? = {
         files.stageParquet(it, scope, buckets, deletionAttempt)
       }
@@ -210,69 +239,6 @@ class ImpressionScrubApp(
       check(remainingRawArchives == 0L) {
         "Deletion pending: affected raw archives remain recoverable"
       }
-    }
-  }
-
-  private suspend fun ImpressionScrubCatalog.Session.clearRankAssignments(
-    scope: ImpressionScrubScope.ReferenceBuckets,
-    buckets: Set<String>,
-    attempt: ImpressionScrubAttempt,
-  ) {
-    val columnsByModelLine = rankEventIdColumnsByProvider[scope.dataProvider].orEmpty()
-    fun columnFor(modelLine: String): String =
-      checkNotNull(columnsByModelLine[modelLine]) {
-        "No scalar event_id.id column configured for rank map model line " + modelLine
-      }
-
-    val maps = rankMaps().toList()
-    val liveModelLines = maps.mapTo(mutableSetOf()) { it.modelLine }
-    // Validate every model line needed for live or archived maps before publishing a replacement.
-    val modelLines =
-      if (scope.archiveAction == PURGE_ARCHIVED_FILES) {
-        liveModelLines + archivedRankModelLines(liveModelLines)
-      } else {
-        liveModelLines
-      }
-    val columns = modelLines.mapTo(mutableSetOf(), ::columnFor)
-    val fingerprintsByColumn = columns.associateWith { mutableSetOf<UserIdDigest>() }
-    if (fingerprintsByColumn.isNotEmpty()) {
-      var numFingerprints = 0
-      fingerprintSources().collect { source ->
-        files.collectRankFingerprints(source, scope, buckets, columns) { column, digest ->
-          if (fingerprintsByColumn.getValue(column).add(digest)) {
-            numFingerprints++
-            check(numFingerprints <= MAX_RANK_FINGERPRINTS) {
-              "Too many event IDs in one rank-map purge request; submit a smaller list"
-            }
-          }
-        }
-      }
-    }
-    fun fingerprintsFor(map: ScrubRankMap): Set<UserIdDigest> =
-      fingerprintsByColumn.getValue(columnFor(map.modelLine))
-
-    for (original in maps) {
-      val replacement = files.stageRankMap(original, scope, fingerprintsFor(original), attempt)
-      if (replacement != null) publishRankMap(original, replacement)
-    }
-    // Complete rank cleanup before changing the raw sources used to recover fingerprints on retry.
-    val remainingRankArchives =
-      when (scope.archiveAction) {
-        PURGE_ARCHIVED_FILES ->
-          clearArchivedRankMaps { original, destination ->
-            files.stageArchivedRankMap(
-              original,
-              destination,
-              scope,
-              fingerprintsFor(original),
-              attempt,
-            )
-          }
-        DELETE_ARCHIVED_FILES -> purgeRetiredRankMaps()
-        else -> error("Unexpected archived files action")
-      }
-    check(remainingRankArchives == 0L) {
-      "Deletion pending: affected rank-map archives remain recoverable"
     }
   }
 
@@ -315,8 +281,70 @@ class ImpressionScrubApp(
         prepared.getOrThrow()?.let { replacement -> publish(original, replacement) }
       }
   }
+}
 
-  companion object {
-    private const val MAX_RANK_FINGERPRINTS = 10_000_000
+private const val MAX_RANK_FINGERPRINTS = 10_000_000
+
+suspend fun ImpressionScrubCatalog.Session.clearRankAssignments(
+  scope: ImpressionScrubScope.ReferenceBuckets,
+  buckets: Set<String>,
+  attempt: ImpressionScrubAttempt,
+  files: ImpressionScrubFiles,
+  columnsByModelLine: Map<String, String>,
+) {
+  fun columnFor(modelLine: String): String =
+    checkNotNull(columnsByModelLine[modelLine]) {
+      "No scalar event_id.id column configured for rank map model line " + modelLine
+    }
+
+  val maps = rankMaps().toList()
+  val liveModelLines = maps.mapTo(mutableSetOf()) { it.modelLine }
+  // Validate every model line needed for live or archived maps before publishing a replacement.
+  val modelLines =
+    if (scope.archiveAction == PURGE_ARCHIVED_FILES) {
+      liveModelLines + archivedRankModelLines(liveModelLines)
+    } else {
+      liveModelLines
+    }
+  val columns = modelLines.mapTo(mutableSetOf(), ::columnFor)
+  val fingerprintsByColumn = columns.associateWith { mutableSetOf<UserIdDigest>() }
+  if (fingerprintsByColumn.isNotEmpty()) {
+    var numFingerprints = 0
+    fingerprintSources().collect { source ->
+      files.collectRankFingerprints(source, scope, buckets, columns) { column, digest ->
+        if (fingerprintsByColumn.getValue(column).add(digest)) {
+          numFingerprints++
+          check(numFingerprints <= MAX_RANK_FINGERPRINTS) {
+            "Too many event IDs in one rank-map purge request; submit a smaller list"
+          }
+        }
+      }
+    }
+  }
+  fun fingerprintsFor(map: ScrubRankMap): Set<UserIdDigest> =
+    fingerprintsByColumn.getValue(columnFor(map.modelLine))
+
+  for (original in maps) {
+    val replacement = files.stageRankMap(original, scope, fingerprintsFor(original), attempt)
+    if (replacement != null) publishRankMap(original, replacement)
+  }
+  // Complete rank cleanup before changing the raw sources used to recover fingerprints on retry.
+  val remainingRankArchives =
+    when (scope.archiveAction) {
+      PURGE_ARCHIVED_FILES ->
+        clearArchivedRankMaps { original, destination ->
+          files.stageArchivedRankMap(
+            original,
+            destination,
+            scope,
+            fingerprintsFor(original),
+            attempt,
+          )
+        }
+      DELETE_ARCHIVED_FILES -> purgeRetiredRankMaps()
+      else -> error("Unexpected archived files action")
+    }
+  check(remainingRankArchives == 0L) {
+    "Deletion pending: affected rank-map archives remain recoverable"
   }
 }

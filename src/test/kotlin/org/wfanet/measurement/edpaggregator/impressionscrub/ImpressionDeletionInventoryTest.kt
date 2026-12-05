@@ -19,6 +19,7 @@ import java.time.LocalDate
 import kotlin.test.assertFailsWith
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.asFlow
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.runBlocking
 import org.junit.Test
@@ -53,6 +54,7 @@ class ImpressionDeletionInventoryTest {
             DAY,
             Generation(4, 400),
             listOf(Generation(1, 100, true), Generation(3, 300)),
+            pinnedArchivedGenerations = setOf(3L),
           ),
           ImpressionScrubFileFamily(B, null, null, listOf(Generation(2, 200))),
           ImpressionScrubFileFamily(C, null, null, listOf(Generation(5, 90, true))),
@@ -150,6 +152,39 @@ class ImpressionDeletionInventoryTest {
 
       assertThat(result.map { it.uri }).containsExactlyElementsIn(entries.map { it.uri }).inOrder()
       assertThat(lookups.map { it.size }).containsExactly(500, 500, 207, 0).inOrder()
+    }
+
+  @Test
+  fun `reports new or promoted generations for restaging at cutover`() =
+    runBlocking<Unit> {
+      val previouslyLive = Generation(4, 400)
+      val previouslyArchived = Generation(3, 300)
+      val softDeleted = Generation(6, 600, isSoftDeleted = true)
+      val unchanged = ImpressionScrubFileFamily(C, DAY, Generation(2, 200), emptyList())
+      val baseline =
+        flowOf(
+          ImpressionScrubFileFamily(A, DAY, previouslyLive, listOf(previouslyArchived)),
+          unchanged,
+        )
+      val latest =
+        flowOf(
+          ImpressionScrubFileFamily(
+            A,
+            DAY,
+            previouslyArchived,
+            listOf(previouslyLive, softDeleted),
+          ),
+          ImpressionScrubFileFamily(B, DAY, Generation(7, 700), emptyList()),
+          unchanged,
+        )
+
+      assertThat(unstagedImpressionGenerations(baseline, latest).toList())
+        .containsExactly(
+          UnstagedImpressionGeneration(ScrubObjectVersion(A, 3), false, false),
+          UnstagedImpressionGeneration(ScrubObjectVersion(A, 6), true, true),
+          UnstagedImpressionGeneration(ScrubObjectVersion(B, 7), false, false),
+        )
+        .inOrder()
     }
 
   private fun inventory(
