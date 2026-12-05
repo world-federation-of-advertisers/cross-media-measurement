@@ -34,6 +34,5 @@ module "kingdom_default_node_pool" {
 module "kingdom" {
   source = "../modules/kingdom"
 
-  spanner_instance              = google_spanner_instance.spanner_instance
-  schema_reader_service_account = var.kingdom_schema_reader_service_account
+  spanner_instance = google_spanner_instance.spanner_instance
 }

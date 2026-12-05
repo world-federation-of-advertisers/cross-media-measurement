@@ -16,9 +16,25 @@
 set -euo pipefail
 
 # GetDatabaseDdl omits pending schema updates, including index backfills.
-ddl="$(gcloud spanner databases ddl describe kingdom \
-  --project="$GCLOUD_PROJECT" --instance="$SPANNER_INSTANCE" --format=json)"
-if ! jq -e 'any(.[]; test("^CREATE INDEX MeasurementsByShardStateUpdateTime[[:space:]]+ON[[:space:]]+Measurements\\b"; "i"))' <<< "$ddl" >/dev/null; then
-  echo "::error::Apply the Kingdom Spanner schema migration and wait for the MeasurementsByShardStateUpdateTime index to finish before deploying."
+error_file=$(mktemp)
+trap 'rm -f "$error_file"' EXIT
+if ! ddl="$(gcloud spanner databases ddl describe kingdom \
+  --project="$GCLOUD_PROJECT" --instance="$SPANNER_INSTANCE" --format=json 2>"$error_file")"; then
+  if [[ "${1:-}" == "--probe" ]] && grep -q 'NOT_FOUND:' "$error_file"; then
+    echo "ready=false" >> "$GITHUB_OUTPUT"
+    exit 0
+  fi
+  cat "$error_file" >&2
+  exit 1
+fi
+ready=$(jq -er '
+  if type == "array" and all(.[]; type == "string")
+    then any(.[]; test("^CREATE INDEX MeasurementsByShardStateUpdateTime[[:space:]]+ON[[:space:]]+Measurements\\b"; "i")) | tostring
+    else error("Unexpected Kingdom DDL format")
+  end' <<< "$ddl")
+if [[ "${1:-}" == "--probe" ]]; then
+  echo "ready=$ready" >> "$GITHUB_OUTPUT"
+elif [[ "$ready" != "true" ]]; then
+  echo "::error::Kingdom schema is missing the usable MeasurementsByShardStateUpdateTime index."
   exit 1
 fi
