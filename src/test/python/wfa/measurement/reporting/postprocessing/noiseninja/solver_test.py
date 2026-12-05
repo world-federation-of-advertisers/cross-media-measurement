@@ -16,10 +16,12 @@ import time
 import unittest
 import numpy as np
 
+from threading import Semaphore
 from unittest.mock import MagicMock
 from unittest.mock import patch
 
 from qpsolvers import Solution
+from qpsolvers import solve_problem
 
 from noiseninja import noise_correction_value_logging
 from noiseninja.noised_measurements import Measurement
@@ -177,6 +179,93 @@ class SolverTest(unittest.TestCase):
                                solution[4],
                                places=2,
                                msg=solution)
+
+    def test_solve_uses_accurate_fallback_after_highs_exhausts_budget(self):
+        spec = SetMeasurementsSpec()
+        spec.add_equal_relation(1, [2, 3])
+        spec.add_measurement(1, Measurement(1000000, 1, "total"))
+        spec.add_measurement(2, Measurement(800000, 1, "first"))
+        spec.add_measurement(3, Measurement(300000, 1, "second"))
+        solver = Solver(spec)
+        now = [0.0]
+        attempts = []
+
+        def bounded_backend(problem, solver, **options):
+            attempts.append(solver)
+            if solver == HIGHS_SOLVER:
+                now[0] += options["time_limit"]
+                return Solution(problem=problem, found=False)
+            return solve_problem(problem, solver=solver, **options)
+
+        with patch("noiseninja.solver.monotonic", side_effect=lambda: now[0]), (
+            patch("noiseninja.solver.solve_problem", side_effect=bounded_backend)
+        ):
+            values, status = solver.solve_and_translate()
+
+        self.assertEqual(attempts, ["highs", "osqp"])
+        self.assertEqual(status.status_code, StatusCode.SOLUTION_FOUND_WITH_OSQP)
+        self.assertLess(status.primal_equality_residual, TOLERANCE)
+        self.assertLess(status.primal_inequality_residual, TOLERANCE)
+        self.assertAlmostEqual(values[1], values[2] + values[3], places=2)
+        self.assertTrue(all(value >= -TOLERANCE for value in values.values()))
+
+    def test_solve_returns_no_solution_when_both_backends_exhaust_budget(self):
+        spec = SetMeasurementsSpec()
+        spec.add_measurement(1, Measurement(10, 1, "measurement"))
+        now = [0.0]
+        attempts = []
+
+        def bounded_backend(problem, solver, **options):
+            attempts.append(solver)
+            now[0] += options["time_limit"]
+            return Solution(problem=problem, found=False)
+
+        with patch("noiseninja.solver.monotonic", side_effect=lambda: now[0]), (
+            patch("noiseninja.solver.solve_problem", side_effect=bounded_backend)
+        ):
+            values, status = Solver(spec).solve_and_translate()
+
+        self.assertEqual(attempts, ["highs", "osqp"])
+        self.assertEqual(values, {})
+        self.assertEqual(status.status_code, StatusCode.SOLUTION_NOT_FOUND)
+
+    def test_solve_shares_backend_budget_across_attempts(self):
+        spec = SetMeasurementsSpec()
+        spec.add_measurement(1, Measurement(10, 1, "measurement"))
+        now = [0.0]
+        budgets = []
+
+        def bounded_backend(problem, solver, **options):
+            if solver != HIGHS_SOLVER:
+                return solve_problem(problem, solver=solver, **options)
+            budgets.append(options["time_limit"])
+            now[0] += min(10.0, options["time_limit"])
+            return Solution(problem=problem, found=False)
+
+        with patch("noiseninja.solver.monotonic", side_effect=lambda: now[0]), (
+            patch("noiseninja.solver.solve_problem", side_effect=bounded_backend)
+        ):
+            values, status = Solver(spec).solve_and_translate()
+
+        self.assertEqual(budgets, [30.0, 20.0, 10.0])
+        self.assertEqual(status.status_code, StatusCode.SOLUTION_FOUND_WITH_OSQP)
+        self.assertAlmostEqual(values[1], 10.0, places=2)
+
+    def test_solve_releases_backend_access_after_exception(self):
+        spec = SetMeasurementsSpec()
+        spec.add_measurement(1, Measurement(10, 1, "measurement"))
+        semaphore = Semaphore()
+        with patch("noiseninja.solver.SEMAPHORE", semaphore):
+            with patch("noiseninja.solver.solve_problem", side_effect=ValueError):
+                with self.assertRaises(ValueError):
+                    Solver(spec).solve()
+            # Check without waiting so a leaked slot fails immediately.
+            self.assertTrue(semaphore.acquire(blocking=False))
+            semaphore.release()
+            values, status = Solver(spec).solve_and_translate()
+
+        self.assertEqual(status.status_code, StatusCode.SOLUTION_FOUND_WITH_HIGHS)
+        self.assertAlmostEqual(values[1], 10.0, places=2)
 
     def test_solve_same_sigma_one_constraint(self):
         spec = SetMeasurementsSpec()
