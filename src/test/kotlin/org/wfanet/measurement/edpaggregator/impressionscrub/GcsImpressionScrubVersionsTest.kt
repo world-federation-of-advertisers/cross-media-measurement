@@ -81,6 +81,48 @@ class GcsImpressionScrubVersionsTest {
   }
 
   @Test
+  fun `moves only a pre-cutoff registered version to the managed path`() =
+    runBlocking<Unit> {
+      val cutoff = Instant.parse("2026-12-03T17:00:00Z")
+      val staged = ScrubObjectVersion("gs://bucket/private-stage/verified", 81L)
+      val stage = blob(81L, name = "private-stage/verified")
+      val current = blob(501L)
+      val original = blob(active.generation)
+      val managed = "gs://bucket/managed/raw"
+      val managedId = BlobId.of("bucket", "managed/raw")
+      val saved = blob(91L, name = "managed/raw")
+      val copy: CopyWriter = mock()
+      whenever(current.createTimeOffsetDateTime)
+        .thenReturn(cutoff.plusSeconds(1).atOffset(ZoneOffset.UTC))
+      whenever(original.createTimeOffsetDateTime).thenReturn(cutoff.atOffset(ZoneOffset.UTC))
+      whenever(storage.get(activeId)).thenReturn(current)
+      whenever(storage.get(original.blobId)).thenReturn(original)
+      whenever(storage.get(stage.blobId)).thenReturn(stage)
+      whenever(stage.size).thenReturn(100L)
+      whenever(stage.crc32c).thenReturn("aaaaaa==")
+      whenever(saved.size).thenReturn(100L)
+      whenever(saved.crc32c).thenReturn("aaaaaa==")
+      whenever(storage.get(managedId, Storage.BlobGetOption.generationMatch(91L))).thenReturn(saved)
+      whenever(copy.result).thenReturn(saved)
+      whenever(storage.copy(any<Storage.CopyRequest>())).thenReturn(copy)
+
+      assertThat(versions.isDisplacedRaw(active.copy(generation = current.generation), cutoff))
+        .isFalse()
+      assertThat(versions.relocateRaw(active, staged, managed, cutoff))
+        .isEqualTo(ScrubObjectVersion(managed, 91L))
+
+      val requests = argumentCaptor<Storage.CopyRequest>()
+      verify(storage).copy(requests.capture())
+      assertThat(requests.firstValue.source).isEqualTo(stage.blobId)
+      assertThat(requests.firstValue.sourceOptions)
+        .contains(Storage.BlobSourceOption.generationMatch(staged.generation))
+      assertThat(requests.firstValue.target.blobId).isEqualTo(managedId)
+      assertThat(requests.firstValue.targetOptions)
+        .contains(Storage.BlobTargetOption.generationMatch(0L))
+      verify(storage, never()).delete(any<BlobId>(), any<Storage.BlobSourceOption>())
+    }
+
+  @Test
   fun `preserved archive compares ciphertext checksums before approving the copy`() = runBlocking {
     val staged = ScrubObjectVersion("gs://bucket/private-stage/scrubbed", 81L)
     val stage = blob(81L, name = "private-stage/scrubbed")
@@ -172,15 +214,11 @@ class GcsImpressionScrubVersionsTest {
       }
       whenever(old.createTimeOffsetDateTime).thenReturn(cutoff.atOffset(ZoneOffset.UTC))
       whenever(storage.get(activeId)).thenReturn(current)
-      whenever(
-          storage.get(activeId, Storage.BlobGetOption.generationMatch(active.generation)),
-        )
+      whenever(storage.get(activeId, Storage.BlobGetOption.generationMatch(active.generation)))
         .thenReturn(current)
       whenever(storage.list(activeId.bucket, prefix, Storage.BlobListOption.versions(true)))
         .thenReturn(beforeCleanup, afterCleanup)
-      whenever(
-          storage.list(activeId.bucket, prefix, Storage.BlobListOption.softDeleted(true)),
-        )
+      whenever(storage.list(activeId.bucket, prefix, Storage.BlobListOption.softDeleted(true)))
         .thenReturn(softDeleted)
 
       assertThat(versions.purgeRetiredOnly(active.uri, emptySet(), cutoff)).isEqualTo(0L)
@@ -207,15 +245,11 @@ class GcsImpressionScrubVersionsTest {
       }
       whenever(old.createTimeOffsetDateTime).thenReturn(cutoff.atOffset(ZoneOffset.UTC))
       whenever(storage.get(activeId)).thenReturn(current)
-      whenever(
-          storage.get(activeId, Storage.BlobGetOption.generationMatch(active.generation)),
-        )
+      whenever(storage.get(activeId, Storage.BlobGetOption.generationMatch(active.generation)))
         .thenReturn(current)
       whenever(storage.list(activeId.bucket, prefix, Storage.BlobListOption.versions(true)))
         .thenReturn(regular)
-      whenever(
-          storage.list(activeId.bucket, prefix, Storage.BlobListOption.softDeleted(true)),
-        )
+      whenever(storage.list(activeId.bucket, prefix, Storage.BlobListOption.softDeleted(true)))
         .thenReturn(softDeleted)
 
       val staged = mutableListOf<Long>()
@@ -223,7 +257,7 @@ class GcsImpressionScrubVersionsTest {
           versions.transformRetired(active.uri, null, emptySet(), cutoff = cutoff) {
             staged += it.generation
             true
-          },
+          }
         )
         .isEqualTo(0L)
 

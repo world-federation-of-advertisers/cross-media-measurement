@@ -387,7 +387,7 @@ class SpannerRawImpressionUploadFileService(
     requested: RawImpressionUploadFile,
   ) {
     if (
-      existing.rawImpressionUploadFile.blobUri != requested.blobUri ||
+      existing.createBlobUri != requested.blobUri ||
         existing.createBlobGeneration != requested.blobGeneration ||
         (existing.rawImpressionUploadFile.hasSourceBlobCreateTime() &&
           requested.hasSourceBlobCreateTime() &&

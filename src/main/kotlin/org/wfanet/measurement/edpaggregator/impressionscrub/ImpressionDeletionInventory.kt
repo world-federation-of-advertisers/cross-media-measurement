@@ -94,9 +94,6 @@ class ImpressionDeletionInventory(
       registrations.list(families.keys.toList()).collect { entry ->
         val family = checkNotNull(families[entry.uri]) { "Unexpected impression registration" }
         val live = family.actualLive
-        if (cutoff == null) {
-          checkNotNull(live) { "Registered impression has no live generation" }
-        }
         val archived = family.archivedInScope.firstOrNull { it.number == entry.generation }
         when {
           live != null && live.generation == entry.generation -> {
