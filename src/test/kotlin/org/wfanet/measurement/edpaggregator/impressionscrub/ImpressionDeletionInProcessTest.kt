@@ -19,13 +19,19 @@ import com.google.protobuf.ByteString
 import com.google.protobuf.Timestamp
 import java.time.LocalDate
 import kotlin.test.assertFailsWith
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.asFlow
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.toList
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
 import org.junit.Test
 import org.wfanet.measurement.edpaggregator.impressionscrub.ImpressionScrubFileFamily.Generation
 import org.wfanet.measurement.edpaggregator.rawimpressions.UserIdDigest
@@ -39,6 +45,74 @@ import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionScrubRequestParams
 import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionScrubRequestParams.ArchivedFilesAction.PURGE_ARCHIVED_FILES
 
 class ImpressionDeletionInProcessTest {
+  @Test
+  fun waitsForEarlierUploadThenVerifiesCleanupBeforeSuccess() =
+    runBlocking<Unit> {
+      val fixture = Fixture()
+      fixture.archivesRecoverable = false
+      val uploading = CompletableDeferred<Unit>()
+      val storageFinished = CompletableDeferred<Unit>()
+      val batch = ImpressionDeletionTasks.batch(NAME, 0)
+      val apply = ImpressionDeletionTasks.apply(NAME)
+      fixture.beforeParquetUpload = { attempt ->
+        if (attempt.batch?.index == 0 && attempt.number == 1) {
+          val acknowledge = checkNotNull(attempt.stagingUploads).begin()
+          uploading.complete(Unit)
+          withContext(NonCancellable) {
+            storageFinished.await()
+            fixture.pendingStagingObjects += "replacement-from-older-attempt"
+            acknowledge()
+          }
+          currentCoroutineContext().ensureActive()
+        }
+      }
+      fixture.coordinator.run(ImpressionDeletionTasks.plan(NAME), 1)
+      val old = launch { fixture.coordinator.run(batch, 1) }
+      try {
+        uploading.await()
+        old.cancel()
+        fixture.coordinator.run(batch, 2)
+        fixture.coordinator.run(ImpressionDeletionTasks.batch(NAME, 1), 1)
+        assertThat(fixture.tasks).contains(apply)
+        // Listing the staging prefix would be empty, but storage can still create the object.
+        assertThat(fixture.pendingStagingObjects).isEmpty()
+        val blocked = assertFailsWith<IllegalStateException> { fixture.coordinator.run(apply, 1) }
+        assertThat(blocked).hasMessageThat().contains("staging writes")
+        assertThat(fixture.current.state).isEqualTo(State.PREPARING)
+        assertThat(fixture.stagingCleaned).isFalse()
+      } finally {
+        storageFinished.complete(Unit)
+        old.join()
+      }
+
+      assertThat(fixture.pendingStagingObjects).containsExactly("replacement-from-older-attempt")
+      fixture.coordinator.run(apply, 2)
+      assertThat(fixture.current.state).isEqualTo(State.SUCCEEDED)
+      assertThat(fixture.pendingStagingObjects).isEmpty()
+    }
+
+  @Test
+  fun finalizerRetryDoesNotProceedAfterUnconfirmedWrite() =
+    runBlocking<Unit> {
+      val fixture = Fixture()
+      fixture.archivesRecoverable = false
+      val apply = ImpressionDeletionTasks.apply(NAME)
+      fixture.coordinator.run(ImpressionDeletionTasks.plan(NAME), 1)
+      fixture.coordinator.run(ImpressionDeletionTasks.batch(NAME, 0), 1)
+      fixture.coordinator.run(ImpressionDeletionTasks.batch(NAME, 1), 1)
+      fixture.live[B] = 3
+      fixture.beforeParquetUpload = { attempt ->
+        check(attempt.batch == null)
+        checkNotNull(attempt.stagingUploads).begin()
+        error("Storage did not confirm whether the upload finished")
+      }
+      assertFailsWith<IllegalStateException> { fixture.coordinator.run(apply, 1) }
+      val blocked = assertFailsWith<IllegalStateException> { fixture.coordinator.run(apply, 2) }
+      assertThat(blocked).hasMessageThat().contains("finalizer writes")
+      assertThat(fixture.current.state).isEqualTo(State.APPLYING)
+      assertThat(fixture.stagingCleaned).isFalse()
+    }
+
   @Test
   fun keepsDeletionActiveThroughFailedCleanupAndResumesExactCutover() =
     runBlocking<Unit> {
@@ -208,6 +282,8 @@ class ImpressionDeletionInProcessTest {
     val publications = mutableListOf<Pair<String, Long>>()
     val rankLookups = mutableListOf<RawFingerprintSource>()
     val rankRemovals = mutableSetOf<Long>()
+    var beforeParquetUpload: suspend (ImpressionScrubAttempt) -> Unit = {}
+    val pendingStagingObjects = mutableSetOf<String>()
     var stagingCleaned = false
     var archivesRecoverable = true
     private var fenced = false
@@ -263,17 +339,7 @@ class ImpressionDeletionInProcessTest {
         )
       }
     }
-    private val manifests =
-      ImpressionDeletionManifests(
-        object : ImpressionDeletionManifests.Objects {
-          private val contents = mutableMapOf<String, ByteArray>()
-
-          override suspend fun read(key: String): ByteArray? = contents[key]
-
-          override suspend fun create(key: String, value: ByteArray): ByteArray =
-            contents.getOrPut(key) { value }
-        }
-      )
+    private val manifests = ImpressionDeletionManifests(MemoryImpressionDeletionManifestObjects())
     private val finalizer =
       ImpressionDeletionFinalizer(
         this,
@@ -297,6 +363,7 @@ class ImpressionDeletionInProcessTest {
             canPurgeRankMaps = purgeRanks,
             cleanupStaging = {
               check(!archivesRecoverable)
+              pendingStagingObjects.clear()
               stagingCleaned = true
             },
             savedRawFingerprintSources = flowOf(SAVED_ARCHIVE),
@@ -445,6 +512,7 @@ class ImpressionDeletionInProcessTest {
       if (fenced) readDuringCutover += original.uri to original.generation
       else readDuringStaging += original.uri to original.generation
       if (original.generation >= 100) return null
+      beforeParquetUpload(attempt)
       return ScrubObjectVersion(
         "gs://private/staging/" + original.generation,
         100 + original.generation,

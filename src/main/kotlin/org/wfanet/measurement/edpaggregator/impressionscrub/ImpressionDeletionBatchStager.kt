@@ -17,6 +17,9 @@ package org.wfanet.measurement.edpaggregator.impressionscrub
 import java.nio.charset.CharacterCodingException
 import java.time.Instant
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.flatMapMerge
@@ -55,7 +58,7 @@ class ImpressionDeletionBatchStager(
       request: ImpressionScrubRequest,
       plan: SealedPlan,
       context: Context,
-      attemptNumber: Int,
+      attempt: ImpressionScrubAttempt,
       beginApplying: suspend () -> Unit,
     )
   }
@@ -115,21 +118,29 @@ class ImpressionDeletionBatchStager(
     if (manifests.loadReceipt(sealed, batch) == null) {
       manifests.assertPredecessorStaged(sealed, index)
       val planId = ImpressionDeletionTasks.id(ImpressionDeletionTasks.plan(deletion.name))
-      val attempt =
-        ImpressionScrubAttempt(request, attemptNumber, ImpressionScrubAttempt.Batch(planId, index))
-      var inputIds: Set<String>? = null
       val replacements =
-        sources(batch, keepArchives = request.scope.archiveAction == PURGE_ARCHIVED_FILES)
-          .flatMapMerge(concurrency = maxFilesInParallel) { (original, archived) ->
-            val buckets = inputIds ?: readIds(request).also { inputIds = it }
-            flow {
-              val staged =
-                if (archived) files.stageArchivedParquet(original, request.scope, buckets, attempt)
-                else files.stageParquet(original, request.scope, buckets, attempt)
-              if (staged != null) emit(StagedReplacement(original, staged))
+        manifests.withStagingAttempt(sealed, index, attemptNumber) { uploads ->
+          val attempt =
+            ImpressionScrubAttempt(
+              request,
+              attemptNumber,
+              ImpressionScrubAttempt.Batch(planId, index),
+              uploads,
+            )
+          var inputIds: Set<String>? = null
+          sources(batch, keepArchives = request.scope.archiveAction == PURGE_ARCHIVED_FILES)
+            .flatMapMerge(concurrency = maxFilesInParallel) { (original, archived) ->
+              val buckets = inputIds ?: readIds(request).also { inputIds = it }
+              flow {
+                val staged =
+                  if (archived)
+                    files.stageArchivedParquet(original, request.scope, buckets, attempt)
+                  else files.stageParquet(original, request.scope, buckets, attempt)
+                if (staged != null) emit(StagedReplacement(original, staged))
+              }
             }
-          }
-          .toList()
+            .toList()
+        }
       manifests.recordReceipt(sealed, batch, replacements)
     }
     return index.toLong() + plan.maxConcurrentBatches >= plan.batchCount &&
@@ -148,13 +159,24 @@ class ImpressionDeletionBatchStager(
     beginApplying: suspend () -> Unit,
   ) {
     val context = contextFor(deletion, deletion.toRequest())
-    publisher.apply(
-      deletion.toRequest(),
-      context.requirePlan(plan),
-      context,
-      attemptNumber,
-      beginApplying,
-    )
+    val sealed = context.requirePlan(plan)
+    // Check and close the batch gates before taking the provider's publication fence.
+    // Keep the number of simultaneous Storage operations bounded.
+    for (indices in (0 until plan.batchCount).asSequence().chunked(maxFilesInParallel)) {
+      coroutineScope {
+        indices.map { async { context.manifests.closeBatchStaging(sealed, it) } }.awaitAll()
+      }
+    }
+    context.manifests.withStagingAttempt(sealed, null, attemptNumber) { uploads ->
+      val request = deletion.toRequest()
+      publisher.apply(
+        request,
+        sealed,
+        context,
+        ImpressionScrubAttempt(request, attemptNumber, stagingUploads = uploads),
+        beginApplying,
+      )
+    }
   }
 
   private fun sources(batch: ImpressionScrubBatch, keepArchives: Boolean) = flow {

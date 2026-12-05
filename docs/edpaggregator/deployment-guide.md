@@ -2366,6 +2366,31 @@ environment. This pins the certificate on the dev Metadata Storage API. The
 setting defaults to disabled. The test uses the shared EDPA identity for
 seeding and checking the fixture catalog.
 
+#### When temporary file cleanup is blocked
+
+The worker records a batch or finalizer attempt before it can upload temporary
+Parquet or rank-map replacements. Before deleting the temporary files, the
+finalizer closes batch staging to new writers and verifies that Storage has
+acknowledged the older uploads. An empty object listing alone does not prove
+that an in-progress upload will not appear later.
+
+If the worker uses a custom Cloud Storage role, grant it
+`storage.objects.update` on writer records under the EDP's private
+deletion-manifests prefix. The worker updates these records when uploads
+settle and when it closes batch staging before cleanup.
+
+If a worker exits before Storage confirms an upload, the request stays active
+and another deletion for the same EDP cannot start. The worker error identifies
+the unresolved attempt and its writer record under the request's private manifest
+prefix. Escalate an unresolved upload to the storage operator; do not delete
+the writer record or treat elapsed time as proof of cleanup. Keep writer records
+available for the whole request. The first production rollout of writer tracking
+must include resumable upload recovery ([#5132](https://github.com/world-federation-of-advertisers/cross-media-measurement/pull/5132)).
+An older writer record can be left behind if Storage saves it but the worker does
+not receive the response. The recovery worker cannot verify records written by
+that older protocol. Finish active requests and stop workers that use an earlier
+protocol before enabling the new worker.
+
 #### Retiring a deletion's planning records
 
 The worker keeps the sealed plan, inventory, batch manifests, and receipts in
