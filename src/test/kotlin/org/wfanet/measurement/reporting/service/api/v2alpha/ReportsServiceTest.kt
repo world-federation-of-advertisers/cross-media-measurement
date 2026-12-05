@@ -58,6 +58,7 @@ import org.mockito.kotlin.doReturn
 import org.mockito.kotlin.doSuspendableAnswer
 import org.mockito.kotlin.eq
 import org.mockito.kotlin.mock
+import org.mockito.kotlin.never
 import org.mockito.kotlin.reset
 import org.mockito.kotlin.stub
 import org.mockito.kotlin.times
@@ -116,6 +117,7 @@ import org.wfanet.measurement.internal.reporting.v2.timeIntervals as internalTim
 import org.wfanet.measurement.reporting.service.api.v2alpha.ReportScheduleInfoServerInterceptor.Companion.withReportScheduleInfo
 import org.wfanet.measurement.reporting.v2alpha.BatchCreateMetricsRequest
 import org.wfanet.measurement.reporting.v2alpha.BatchGetMetricsRequest
+import org.wfanet.measurement.reporting.v2alpha.CreateReportRequest
 import org.wfanet.measurement.reporting.v2alpha.ListReportsPageTokenKt
 import org.wfanet.measurement.reporting.v2alpha.ListReportsRequest
 import org.wfanet.measurement.reporting.v2alpha.Metric
@@ -452,6 +454,103 @@ class ReportsServiceTest {
       )
 
     assertThat(result).isEqualTo(PENDING_REACH_REPORT)
+  }
+
+  @Test
+  fun `createReport uses the saved specs when resuming a BasicReport on the same ModelLine`() =
+    runBlocking {
+      val request = stubSavedBasicReportForRetry(RETRY_MODEL_LINE_NAME)
+
+      val result = withPrincipalAndScopes(PRINCIPAL, SCOPES) { service.createReport(request) }
+
+      assertThat(result)
+        .isEqualTo(PENDING_REACH_REPORT.copy { basicReport = request.report.basicReport })
+      verifyProtoArgument(metricsMock, MetricsCoroutineImplBase::batchCreateMetrics)
+        .isEqualTo(
+          batchCreateMetricsRequest {
+            parent = request.parent
+            requests += createMetricRequest {
+              parent = request.parent
+              metric =
+                REQUESTING_REACH_METRIC.copy {
+                  modelLine = RETRY_MODEL_LINE_NAME
+                  containingReport = PENDING_REACH_REPORT.name
+                  basicReport = request.report.basicReport
+                }
+              requestId = ExternalId(REACH_METRIC_ID_BASE_LONG).apiId.value
+              metricId = "$METRIC_ID_PREFIX$requestId"
+            }
+          }
+        )
+    }
+
+  @Test
+  fun `createReport refuses to resume a BasicReport on a different saved ModelLine`() =
+    runBlocking {
+      val request = stubSavedBasicReportForRetry(ModelLineKey("123", "124", "126").toName())
+
+      val exception =
+        assertFailsWith<StatusRuntimeException> {
+          withPrincipalAndScopes(PRINCIPAL, SCOPES) { service.createReport(request) }
+        }
+
+      assertThat(exception.status.code).isEqualTo(Status.Code.FAILED_PRECONDITION)
+      assertThat(exception).hasMessageThat().contains("saved Report uses a different ModelLine")
+      verifyBlocking(metricsMock, never()) { batchCreateMetrics(any()) }
+    }
+
+  private suspend fun stubSavedBasicReportForRetry(savedModelLine: String): CreateReportRequest {
+    val parentKey = MEASUREMENT_CONSUMER_KEYS.first()
+    val basicReportName = BasicReportKey(parentKey.measurementConsumerId, "basic-report").toName()
+    val savedSpec = INTERNAL_REACH_METRIC_CALCULATION_SPEC.copy { cmmsModelLine = savedModelLine }
+    val retrySpec =
+      savedSpec.copy {
+        externalMetricCalculationSpecId = "retry-spec"
+        cmmsModelLine = RETRY_MODEL_LINE_NAME
+      }
+    whenever(internalMetricCalculationSpecsMock.batchGetMetricCalculationSpecs(any())).thenAnswer {
+      val request = it.arguments[0] as BatchGetMetricCalculationSpecsRequest
+      val specs = listOf(savedSpec, retrySpec).associateBy { it.externalMetricCalculationSpecId }
+      batchGetMetricCalculationSpecsResponse {
+        metricCalculationSpecs += request.externalMetricCalculationSpecIdsList.map(specs::getValue)
+      }
+    }
+    whenever(internalReportsMock.createReport(any()))
+      .thenReturn(
+        INTERNAL_REACH_REPORTS.initialReport.copy {
+          details = details.copy { basicReport = basicReportName }
+        }
+      )
+    whenever(internalReportsMock.getReport(any()))
+      .thenReturn(
+        INTERNAL_REACH_REPORTS.pendingReport.copy {
+          details = details.copy { basicReport = basicReportName }
+        }
+      )
+    return createReportRequest {
+      parent = parentKey.toName()
+      requestId = "f57a2ec5-7dbe-46e7-ae08-49423141d2a1"
+      reportId = "new-report-id"
+      report =
+        PENDING_REACH_REPORT.copy {
+          clearName()
+          clearCreateTime()
+          clearState()
+          basicReport = basicReportName
+          val savedEntry = reportingMetricEntries.single()
+          reportingMetricEntries.clear()
+          reportingMetricEntries +=
+            ReportKt.reportingMetricEntry {
+              key = savedEntry.key
+              value =
+                ReportKt.reportingMetricCalculationSpec {
+                  metricCalculationSpecs +=
+                    MetricCalculationSpecKey(parentKey, retrySpec.externalMetricCalculationSpecId)
+                      .toName()
+                }
+            }
+        }
+    }
   }
 
   @Test
@@ -4708,6 +4807,7 @@ class ReportsServiceTest {
   }
 
   companion object {
+    private val RETRY_MODEL_LINE_NAME = ModelLineKey("123", "124", "125").toName()
     private val PRINCIPAL = principal { name = "principals/mc-user" }
     private val ALL_PERMISSIONS =
       setOf(
