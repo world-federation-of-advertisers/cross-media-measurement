@@ -16,7 +16,6 @@ package org.wfanet.measurement.edpaggregator.impressionscrub
 
 import java.time.LocalDate
 import java.util.Arrays
-import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.channels.ReceiveChannel
 import kotlinx.coroutines.coroutineScope
@@ -215,28 +214,19 @@ data class UnstagedImpressionGeneration(
  * Parquet schema. A previously live generation that later became noncurrent can use the same
  * sanitized replacement.
  */
-@OptIn(ExperimentalCoroutinesApi::class)
 fun unstagedImpressionGenerations(
   baseline: Flow<ImpressionScrubFileFamily>,
   current: Flow<ImpressionScrubFileFamily>,
 ): Flow<UnstagedImpressionGeneration> = flow {
-  coroutineScope {
-    val prior = baseline.cursor(this)
-    val fresh = current.cursor(this)
-    var before = prior.next()
-    var now = fresh.next()
-    while (now != null) {
-      while (before != null && ImpressionDeletionInventory.compareUri(before.uri, now.uri) < 0) {
-        before = prior.next()
-      }
-      val matched = if (before?.uri == now.uri) before else null
+  joinDeletionInventory(baseline, current) { it.uri }
+    .collect { (before, now) ->
       val live = now.live
-      if (live != null && live != matched?.live) {
+      if (live != null && live != before?.live) {
         emit(UnstagedImpressionGeneration(ScrubObjectVersion(now.uri, live.number), false, false))
       }
-      val stagedArchives = matched?.archived?.toHashSet().orEmpty()
+      val stagedArchives = before?.archived?.toHashSet().orEmpty()
       for (archived in now.archived) {
-        if (archived != matched?.live && archived !in stagedArchives) {
+        if (archived != before?.live && archived !in stagedArchives) {
           emit(
             UnstagedImpressionGeneration(
               ScrubObjectVersion(now.uri, archived.number),
@@ -246,6 +236,27 @@ fun unstagedImpressionGenerations(
           )
         }
       }
+    }
+}
+
+/** Joins a previously recorded value, if any, to each current family in object name order. */
+@OptIn(ExperimentalCoroutinesApi::class)
+fun <T : Any> joinDeletionInventory(
+  baseline: Flow<T>,
+  current: Flow<ImpressionScrubFileFamily>,
+  uri: (T) -> String,
+): Flow<Pair<T?, ImpressionScrubFileFamily>> = flow {
+  coroutineScope {
+    val prior = FileFamilyCursor(baseline.buffer(0).produceIn(this), uri)
+    val fresh = FileFamilyCursor(current.buffer(0).produceIn(this)) { it.uri }
+    var before = prior.next()
+    var now = fresh.next()
+    while (now != null) {
+      while (before != null && ImpressionDeletionInventory.compareUri(uri(before), now.uri) < 0) {
+        before = prior.next()
+      }
+      val matched = if (before != null && uri(before) == now.uri) before else null
+      emit(matched to now)
       now = fresh.next()
     }
     // Read both to completion, including validation at the end of either stream.
@@ -253,22 +264,22 @@ fun unstagedImpressionGenerations(
   }
 }
 
-@OptIn(ExperimentalCoroutinesApi::class)
-private fun Flow<ImpressionScrubFileFamily>.cursor(scope: CoroutineScope): FileFamilyCursor =
-  FileFamilyCursor(buffer(0).produceIn(scope))
-
-private class FileFamilyCursor(private val channel: ReceiveChannel<ImpressionScrubFileFamily>) {
+private class FileFamilyCursor<T : Any>(
+  private val channel: ReceiveChannel<T>,
+  private val uri: (T) -> String,
+) {
   private var last: String? = null
 
-  suspend fun next(): ImpressionScrubFileFamily? {
+  suspend fun next(): T? {
     val received = channel.receiveCatching()
     received.exceptionOrNull()?.let { throw it }
     val entry = received.getOrNull() ?: return null
     val previous = last
-    check(previous == null || ImpressionDeletionInventory.compareUri(previous, entry.uri) < 0) {
+    val name = uri(entry)
+    check(previous == null || ImpressionDeletionInventory.compareUri(previous, name) < 0) {
       "The deletion inventory must be strictly ordered by object name"
     }
-    last = entry.uri
+    last = name
     return entry
   }
 }

@@ -220,7 +220,8 @@ class GcsImpressionScrubCatalog(
               "Deletion pending: a staged publication needs reconciliation"
             }
             val prefix = "${checkNotNull(archivePrefix)}/ranks"
-            // Read registrations after the active swaps, so each retired original is included.
+            // Read registrations after the active swaps, so each retired original is
+            // included.
             val families = scope.archivedRankMaps().toList().associateBy { it.uri }
             var recoverable =
               clearSavedArchives(prefix) { archive ->
@@ -272,15 +273,17 @@ class GcsImpressionScrubCatalog(
               clearSavedArchives(prefix) { archive ->
                 stage(archive.version)?.let { Replacement(it) }
               }
-            suspend fun clearFamily(uri: String, current: Long?, pinned: Set<Long>): Long =
-              versions.transformRetired(uri, current, pinned) { original ->
-                saveArchive(prefix, "parquet", original) {
-                  stage(original)?.let { Replacement(it) }
-                }
-              }
             return recoverable +
               families.countRecoverable { family ->
-                clearFamily(family.uri, family.live?.generation, family.pinnedGenerations)
+                versions.transformRetired(
+                  family.uri,
+                  family.live?.generation,
+                  family.pinnedGenerations,
+                ) { original ->
+                  saveArchive(prefix, "parquet", original) {
+                    family.replacementFor(original, stage)?.let { Replacement(it) }
+                  }
+                }
               }
           }
 

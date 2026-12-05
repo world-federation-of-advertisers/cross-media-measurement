@@ -2247,9 +2247,15 @@ can run up to ten batches of a deletion at once, each bounded by
 `max-files-in-parallel`. Existing plans retain the concurrency limit captured
 at admission. Active labeling can continue during staging. The cutover
 then holds the provider fence, checks for changed generations, publishes the
-verified replacements, and verifies cleanup. Archive preservation and
-optional rank cleanup may add work during the fenced phase. Measure that
-phase on a representative synthetic archive before choosing production limits.
+verified replacements, and verifies cleanup. When preserving archives, the
+worker reuses the batch results for unchanged raw generations. It still
+checks previously retained private archive copies, and optional rank cleanup
+adds work during the fenced phase. Measure that phase on a representative
+synthetic archive before choosing production limits.
+
+Before upgrading to a worker that reuses archive receipts, pause new submissions
+and let active coordinated deletions finish on the old version. The worker uses
+a new private manifest format and cannot resume plans written in the old format.
 
 The CLI requires `--metadata-storage-public-api-target` and accepts
 optionally `--metadata-storage-public-api-cert-host`. It prints the overall
