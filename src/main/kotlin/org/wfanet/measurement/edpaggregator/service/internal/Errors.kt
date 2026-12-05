@@ -21,6 +21,7 @@ import io.grpc.Status
 import io.grpc.StatusException
 import io.grpc.StatusRuntimeException
 import org.wfanet.measurement.common.grpc.Errors as CommonErrors
+import org.wfanet.measurement.common.grpc.asRuntimeException
 import org.wfanet.measurement.common.grpc.errorInfo
 import org.wfanet.measurement.internal.edpaggregator.ImpressionMetadataState
 import org.wfanet.measurement.internal.edpaggregator.PoolAssignmentState
@@ -32,6 +33,17 @@ import org.wfanet.measurement.internal.edpaggregator.VidLabelingState
 
 object Errors {
   const val DOMAIN = "internal.edpaggregator.halo-cmm.org"
+
+  const val IMPRESSION_DELETION_ATTEMPT_SUPERSEDED = "IMPRESSION_DELETION_ATTEMPT_SUPERSEDED"
+
+  fun impressionDeletionAttemptSuperseded(): StatusRuntimeException =
+    Status.ABORTED.withDescription("A different WorkItem attempt owns deletion completion")
+      .asRuntimeException(
+        errorInfo {
+          domain = DOMAIN
+          reason = IMPRESSION_DELETION_ATTEMPT_SUPERSEDED
+        }
+      )
 
   enum class Reason {
     DATA_PROVIDER_MISMATCH,

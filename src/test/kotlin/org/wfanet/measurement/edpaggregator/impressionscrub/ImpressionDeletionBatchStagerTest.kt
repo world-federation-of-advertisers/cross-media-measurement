@@ -87,8 +87,10 @@ class ImpressionDeletionBatchStagerTest {
           override suspend fun advance(
             current: ImpressionDeletion,
             state: ImpressionDeletion.State,
+            workItemAttemptNumber: Int?,
           ): ImpressionDeletion {
             assertThat(current.state).isEqualTo(recordedState)
+            assertThat(workItemAttemptNumber).isNull()
             recordedState = state
             return current.toBuilder().setState(state).build()
           }

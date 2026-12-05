@@ -47,7 +47,11 @@ class ImpressionDeletionCoordinator(
   interface Requests {
     suspend fun get(name: String): ImpressionDeletion
 
-    suspend fun advance(current: ImpressionDeletion, state: State): ImpressionDeletion
+    suspend fun advance(
+      current: ImpressionDeletion,
+      state: State,
+      workItemAttemptNumber: Int? = null,
+    ): ImpressionDeletion
   }
 
   fun interface Tasks {
@@ -163,7 +167,7 @@ class ImpressionDeletionCoordinator(
     check(confirmedUnderFence && current.state == State.APPLYING) {
       "Deletion did not enter the applying phase under the fence"
     }
-    requests.advance(current, State.SUCCEEDED)
+    requests.advance(current, State.SUCCEEDED, attemptNumber)
   }
 }
 
@@ -228,7 +232,11 @@ class GrpcImpressionDeletionRequests(private val client: ImpressionDeletionServi
       .withDeadlineAfter(30, TimeUnit.SECONDS)
       .getImpressionDeletion(GetImpressionDeletionRequest.newBuilder().setName(name).build())
 
-  override suspend fun advance(current: ImpressionDeletion, state: State): ImpressionDeletion =
+  override suspend fun advance(
+    current: ImpressionDeletion,
+    state: State,
+    workItemAttemptNumber: Int?,
+  ): ImpressionDeletion =
     client
       .withDeadlineAfter(30, TimeUnit.SECONDS)
       .advanceImpressionDeletion(
@@ -236,6 +244,7 @@ class GrpcImpressionDeletionRequests(private val client: ImpressionDeletionServi
           .setName(current.name)
           .setEtag(current.etag)
           .setTargetState(state)
+          .apply { workItemAttemptNumber?.let { setWorkItemAttemptNumber(it) } }
           .build()
       )
 }

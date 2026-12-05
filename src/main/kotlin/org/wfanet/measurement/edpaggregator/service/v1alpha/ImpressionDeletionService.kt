@@ -21,9 +21,11 @@ import kotlin.coroutines.CoroutineContext
 import kotlin.coroutines.EmptyCoroutineContext
 import org.wfanet.measurement.api.v2alpha.DataProviderKey
 import org.wfanet.measurement.common.grpc.asRuntimeException
+import org.wfanet.measurement.common.grpc.errorInfo
 import org.wfanet.measurement.edpaggregator.service.Errors
 import org.wfanet.measurement.edpaggregator.service.InvalidFieldValueException
 import org.wfanet.measurement.edpaggregator.service.RequiredFieldNotSetException
+import org.wfanet.measurement.edpaggregator.service.internal.Errors as InternalErrors
 import org.wfanet.measurement.edpaggregator.v1alpha.AdvanceImpressionDeletionRequest
 import org.wfanet.measurement.edpaggregator.v1alpha.CreateImpressionDeletionRequest
 import org.wfanet.measurement.edpaggregator.v1alpha.GetImpressionDeletionRequest
@@ -130,6 +132,13 @@ class ImpressionDeletionService(
         ImpressionDeletion.State.REJECTED -> InternalDeletion.State.REJECTED
         else -> invalidField("target_state")
       }
+    val attemptField = "work_item_attempt_number"
+    if (state == InternalDeletion.State.SUCCEEDED) {
+      if (!request.hasWorkItemAttemptNumber()) missingField(attemptField)
+      if (request.workItemAttemptNumber <= 0) invalidField(attemptField)
+    } else if (request.hasWorkItemAttemptNumber()) {
+      invalidField(attemptField)
+    }
     return translate(Operation.ADVANCE) {
       internal
         .advanceImpressionDeletion(
@@ -137,6 +146,11 @@ class ImpressionDeletionService(
             .setKey(key)
             .setTargetState(state)
             .setEtag(request.etag)
+            .apply {
+              if (request.hasWorkItemAttemptNumber()) {
+                setWorkItemAttemptNumber(request.workItemAttemptNumber)
+              }
+            }
             .build()
         )
         .toPublic()
@@ -156,6 +170,11 @@ class ImpressionDeletionService(
     try {
       block()
     } catch (e: StatusException) {
+      val info = e.errorInfo
+      val superseded =
+        e.status.code == Status.Code.ABORTED &&
+          info?.domain == InternalErrors.DOMAIN &&
+          info.reason == InternalErrors.IMPRESSION_DELETION_ATTEMPT_SUPERSEDED
       val status =
         when (e.status.code) {
           Status.Code.INVALID_ARGUMENT ->
@@ -165,7 +184,10 @@ class ImpressionDeletionService(
           Status.Code.ALREADY_EXISTS ->
             Status.ALREADY_EXISTS.withDescription("Deletion ID is already in use")
           Status.Code.ABORTED ->
-            Status.ABORTED.withDescription("Impression deletion changed; reread and retry")
+            Status.ABORTED.withDescription(
+              if (superseded) "A different WorkItem attempt owns deletion completion"
+              else "Impression deletion changed; reread and retry"
+            )
           Status.Code.FAILED_PRECONDITION ->
             Status.FAILED_PRECONDITION.withDescription(
               if (operation == Operation.CREATE) "The DataProvider has an unfinished deletion"
@@ -180,7 +202,9 @@ class ImpressionDeletionService(
         when (e.status.code) {
           Status.Code.NOT_FOUND -> Errors.Reason.IMPRESSION_DELETION_NOT_FOUND
           Status.Code.ALREADY_EXISTS -> Errors.Reason.IMPRESSION_DELETION_ALREADY_EXISTS
-          Status.Code.ABORTED -> Errors.Reason.ETAG_MISMATCH
+          Status.Code.ABORTED ->
+            if (superseded) Errors.Reason.IMPRESSION_DELETION_ATTEMPT_SUPERSEDED
+            else Errors.Reason.ETAG_MISMATCH
           Status.Code.FAILED_PRECONDITION ->
             if (operation == Operation.CREATE) Errors.Reason.IMPRESSION_DELETION_IN_PROGRESS
             else Errors.Reason.IMPRESSION_DELETION_STATE_INVALID

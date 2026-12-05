@@ -49,6 +49,7 @@ import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.getImpressi
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.getRawImpressionUploadByResourceId
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.getVidLabelingEvictionFence
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.hasActiveDataAvailabilitySyncLease
+import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.hasActiveImpressionDeletion
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.hasActiveRawImpressionUploadModelLine
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.hasIncompleteRawImpressionUploadRegistration
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.hasPendingImpressionScrubPublication
@@ -109,6 +110,7 @@ class SpannerRawImpressionUploadService(
   coroutineContext: CoroutineContext = EmptyCoroutineContext,
   private val idGenerator: IdGenerator = IdGenerator.Default,
   private val clock: Clock = Clock.systemUTC(),
+  private val requireActiveDeletionForWorkItemFence: Boolean = false,
 ) : RawImpressionUploadServiceCoroutineImplBase(coroutineContext) {
 
   override suspend fun createRawImpressionUpload(
@@ -471,6 +473,18 @@ class SpannerRawImpressionUploadService(
         .run { txn ->
           val provider = request.dataProviderResourceId
           val operation = request.evictionOperationId
+          // Read the reservation in the same transaction that records the attempt. If
+          // completion commits first, a finalizer that read the old state cannot reacquire.
+          if (
+            requireActiveDeletionForWorkItemFence &&
+              attempt != null &&
+              !txn.hasActiveImpressionDeletion(provider, operation, allowPreparing = true)
+          ) {
+            throw Status.FAILED_PRECONDITION.withDescription(
+                "Impression deletion is no longer active"
+              )
+              .asRuntimeException()
+          }
           val currentFence = txn.getVidLabelingEvictionFence(provider)
           val highest = txn.getImpressionScrubFenceAttempt(provider, operation)
           if (

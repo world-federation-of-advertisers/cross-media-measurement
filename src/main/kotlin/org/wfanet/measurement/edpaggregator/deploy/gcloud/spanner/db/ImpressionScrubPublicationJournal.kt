@@ -30,13 +30,11 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.toList
 import org.wfanet.measurement.common.IdGenerator
 import org.wfanet.measurement.common.generateNewId
-import org.wfanet.measurement.edpaggregator.deletionPublicationOperationId
 import org.wfanet.measurement.gcloud.spanner.AsyncDatabaseClient
 import org.wfanet.measurement.gcloud.spanner.bufferInsertMutation
 import org.wfanet.measurement.gcloud.spanner.bufferUpdateMutation
 import org.wfanet.measurement.gcloud.spanner.statement
 import org.wfanet.measurement.internal.edpaggregator.BlobType
-import org.wfanet.measurement.internal.edpaggregator.ImpressionDeletion.State
 import org.wfanet.measurement.internal.edpaggregator.ImpressionScrubPublication
 import org.wfanet.measurement.internal.edpaggregator.VidLabelingEvictionFenceState
 import org.wfanet.measurement.internal.edpaggregator.copy
@@ -253,18 +251,8 @@ class ImpressionScrubPublicationJournal(
     operation: String,
     allowPreparing: Boolean,
   ) {
-    if (!requireAcceptedDeletion) return
-    val id =
-      readRow("ActiveImpressionDeletions", Key.of(provider), listOf("ImpressionDeletionResourceId"))
-        ?.getString("ImpressionDeletionResourceId")
-    if (id == null || deletionPublicationOperationId(provider, id) != operation) {
-      throw PublicationFailure(Failure.DELETION_NOT_ACTIVE)
-    }
-    val state =
-      readRow("ImpressionDeletions", Key.of(provider, id), listOf("State"))?.getLong("State")
     if (
-      state != State.APPLYING.number.toLong() &&
-        !(allowPreparing && state == State.PREPARING.number.toLong())
+      requireAcceptedDeletion && !hasActiveImpressionDeletion(provider, operation, allowPreparing)
     ) {
       throw PublicationFailure(Failure.DELETION_NOT_ACTIVE)
     }

@@ -58,6 +58,7 @@ class ImpressionDeletionCoordinatorTest {
       fixture.failCleanup = false
       fixture.run(fixture.applyTask, attempt = 2)
       assertThat(fixture.deletion.state).isEqualTo(State.SUCCEEDED)
+      assertThat(fixture.completedBy).isEqualTo(2)
       assertThat(fixture.finished).containsExactly(0, 1, 2, 3, 4)
     }
 
@@ -151,6 +152,9 @@ class ImpressionDeletionCoordinatorTest {
     val tasks = mutableSetOf<ImpressionDeletionTask>()
     val finished = mutableSetOf<Int>()
     val stageWrites = mutableListOf<Int>()
+    var completedBy: Int? = null
+      private set
+
     var loseAckFor: ImpressionDeletionTask? = null
     var failCleanup = false
     var invalidInput = false
@@ -164,8 +168,14 @@ class ImpressionDeletionCoordinatorTest {
       return deletion
     }
 
-    override suspend fun advance(current: ImpressionDeletion, state: State): ImpressionDeletion {
+    override suspend fun advance(
+      current: ImpressionDeletion,
+      state: State,
+      workItemAttemptNumber: Int?,
+    ): ImpressionDeletion {
+      check((workItemAttemptNumber != null) == (state == State.SUCCEEDED))
       check(current.etag == deletion.etag)
+      if (state == State.SUCCEEDED) completedBy = workItemAttemptNumber
       deletion =
         deletion.toBuilder().setState(state).setEtag((deletion.etag.toInt() + 1).toString()).build()
       return deletion
