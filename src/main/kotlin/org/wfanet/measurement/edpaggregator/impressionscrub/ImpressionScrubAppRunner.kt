@@ -169,6 +169,7 @@ class ImpressionScrubAppRunner : BaseTeeAppRunner() {
         referenceBucketColumnsByProvider = config.referenceBucketColumns,
         rankEventIdColumnsByProvider = config.rankEventIdColumns,
         checkSubmission = submissionGate::checkActive,
+        maxFilesInParallel = config.maxFilesInParallel,
       )
     runBlockingWithTelemetry { app.run() }
   }
