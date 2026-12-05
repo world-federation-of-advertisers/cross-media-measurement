@@ -27,17 +27,14 @@ import com.google.auth.oauth2.GoogleCredentials
 import com.google.auth.oauth2.IdToken
 import com.google.auth.oauth2.IdTokenProvider
 import com.google.common.truth.Truth.assertThat
-import java.io.IOException
+import java.net.SocketTimeoutException
 import java.net.URI
 import java.util.Base64
 import kotlin.test.assertFailsWith
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.TimeoutCancellationException
-import kotlinx.coroutines.cancelAndJoin
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.TestScope
-import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import org.junit.Test
 
@@ -128,13 +125,16 @@ class RequisitionFetcherClientTest {
   fun `trigger does not send an expired token when renewal fails`() = runTest {
     val credentials =
       TokenCredentials(
-        listOf(Result.success(token(1)), Result.failure(IOException("renewal failed")))
+        listOf(
+          Result.success(token(1)),
+          Result.failure(SocketTimeoutException("token renewal timed out")),
+        )
       )
     val transport = RecordingTransport(200)
     val client = client(credentials, transport)
     client.trigger()
 
-    assertFailsWith<IOException> { client.trigger() }
+    assertFailsWith<SocketTimeoutException> { client.trigger() }
 
     assertThat(transport.requests).hasSize(1)
   }
@@ -152,7 +152,6 @@ class RequisitionFetcherClientTest {
     credentials: GoogleCredentials,
     transport: RecordingTransport,
   ): RequisitionFetcherClient {
-    transport.nowMillis = { testScheduler.currentTime }
     return RequisitionFetcherClient(
       ENDPOINT,
       credentials,
@@ -163,38 +162,30 @@ class RequisitionFetcherClientTest {
   }
 
   @Test
-  fun `trigger retries transient statuses with bounded jittered backoff`() = runTest {
-    for (status in listOf(429, 500, 502, 503, 504)) {
-      val transport = RecordingTransport(status, status, status, 200)
-      client(TokenCredentials(listOf(Result.success(token(4102444800)))), transport).trigger()
-      val times = transport.requests.map { it.timeMillis }
-      assertThat(times).hasSize(4)
-      for ((index, range) in listOf(4000L..6000L, 8000L..12000L, 16000L..24000L).withIndex()) {
-        assertThat(times[index + 1] - times[index]).isAtLeast(range.first)
-        assertThat(times[index + 1] - times[index]).isAtMost(range.last)
-      }
-      assertThat(transport.disconnectedFunctionResponses).isEqualTo(4)
-      assertThat(transport.requests.first().readTimeout).isEqualTo(120_000)
-      assertThat(transport.requests.all { it.connectTimeout + it.readTimeout <= 180_000 }).isTrue()
-    }
+  fun `trigger continues after a busy response without retrying`() = runTest {
+    val transport = RecordingTransport(429, 200)
+    val credentials = TokenCredentials(listOf(Result.success(token(4102444800))))
+
+    client(credentials, transport).trigger()
+
+    assertThat(transport.requests).hasSize(1)
+    assertThat(transport.disconnectedFunctionResponses).isEqualTo(1)
   }
 
   @Test
-  fun `trigger preserves the final HTTP failure after three retries`() = runTest {
-    val transport = RecordingTransport(500)
-    val failure =
-      assertFailsWith<HttpResponseException> {
-        client(TokenCredentials(listOf(Result.success(token(4102444800)))), transport).trigger()
-      }
-    assertThat(failure.statusCode).isEqualTo(500)
-    assertThat(failure.content).isEqualTo("{}")
-    assertThat(transport.requests).hasSize(4)
-    assertThat(transport.disconnectedFunctionResponses).isEqualTo(4)
+  fun `trigger continues after a function request times out without retrying`() = runTest {
+    val transport = RecordingTransport(200)
+    transport.onFunctionRequest = { throw SocketTimeoutException("Read timed out") }
+    val credentials = TokenCredentials(listOf(Result.success(token(4102444800))))
+
+    client(credentials, transport).trigger()
+
+    assertThat(transport.requests).hasSize(1)
   }
 
   @Test
-  fun `trigger rejects permanent failures without retries`() = runTest {
-    for (status in listOf(400, 401, 403, 404, 409)) {
+  fun `trigger throws on other HTTP errors without retrying`() = runTest {
+    for (status in listOf(400, 401, 403, 404, 409, 500, 502, 503, 504)) {
       val transport = RecordingTransport(status)
       val failure =
         assertFailsWith<HttpResponseException> {
@@ -207,17 +198,6 @@ class RequisitionFetcherClientTest {
   }
 
   @Test
-  fun `trigger stops when the remaining budget cannot cover another retry`() = runTest {
-    val transport = RecordingTransport(500)
-    transport.onFunctionRequest = { testScheduler.advanceTimeBy(179_000L) }
-    assertFailsWith<HttpResponseException> {
-      client(TokenCredentials(listOf(Result.success(token(4102444800)))), transport).trigger()
-    }
-    assertThat(transport.requests).hasSize(1)
-    assertThat(testScheduler.currentTime).isEqualTo(179_000L)
-  }
-
-  @Test
   fun `trigger cancels at the three minute overall deadline`() = runTest {
     val transport = RecordingTransport(200)
     transport.onFunctionRequest = { testScheduler.advanceTimeBy(181_000L) }
@@ -226,16 +206,6 @@ class RequisitionFetcherClientTest {
     }
     assertThat(transport.requests).hasSize(1)
     assertThat(transport.disconnectedFunctionResponses).isEqualTo(1)
-  }
-
-  @Test
-  fun `cancelling a retry wait prevents further requests`() = runTest {
-    val transport = RecordingTransport(500)
-    val client = client(TokenCredentials(listOf(Result.success(token(4102444800)))), transport)
-    val task = launch { client.trigger() }
-    runCurrent()
-    task.cancelAndJoin()
-    assertThat(transport.requests).hasSize(1)
   }
 
   private fun identityPoolCredentials(transport: HttpTransport): GoogleCredentials =
@@ -277,38 +247,18 @@ class RequisitionFetcherClientTest {
     val url: String,
     val authorization: String?,
     val content: String,
-    val connectTimeout: Int,
-    val readTimeout: Int,
-    val timeMillis: Long,
   )
 
   private class RecordingTransport(private vararg val functionStatuses: Int) : HttpTransport() {
     val requests = mutableListOf<RecordedRequest>()
-    var nowMillis: () -> Long = { 0L }
     var onFunctionRequest: () -> Unit = {}
     var disconnectedFunctionResponses = 0
     private var functionRequests = 0
 
     override fun buildRequest(method: String, url: String): LowLevelHttpRequest =
       object : MockLowLevelHttpRequest(url) {
-        private var connectTimeout = 0
-        private var readTimeout = 0
-
-        override fun setTimeout(connectTimeout: Int, readTimeout: Int) {
-          this.connectTimeout = connectTimeout
-          this.readTimeout = readTimeout
-        }
-
         override fun execute(): LowLevelHttpResponse {
-          requests +=
-            RecordedRequest(
-              url,
-              getFirstHeaderValue("Authorization"),
-              contentAsString,
-              connectTimeout,
-              readTimeout,
-              nowMillis(),
-            )
+          requests += RecordedRequest(url, getFirstHeaderValue("Authorization"), contentAsString)
           if (url == ENDPOINT.toString()) onFunctionRequest()
           val content =
             when {
