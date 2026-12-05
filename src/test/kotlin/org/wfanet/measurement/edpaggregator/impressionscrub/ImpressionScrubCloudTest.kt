@@ -47,6 +47,9 @@ import org.wfanet.measurement.common.grpc.buildMutualTlsChannel
 import org.wfanet.measurement.edpaggregator.rawimpressions.RankIndexStore
 import org.wfanet.measurement.edpaggregator.tools.ImpressionScrubCommand
 import org.wfanet.measurement.edpaggregator.v1alpha.EncryptedDek
+import org.wfanet.measurement.edpaggregator.v1alpha.GetImpressionDeletionRequest
+import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionDeletion
+import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionDeletionServiceGrpcKt.ImpressionDeletionServiceCoroutineStub
 import org.wfanet.measurement.edpaggregator.v1alpha.RankIndexBlob
 import org.wfanet.measurement.edpaggregator.v1alpha.RankIndexBlobServiceGrpcKt.RankIndexBlobServiceCoroutineStub
 import org.wfanet.measurement.edpaggregator.v1alpha.RawImpressionUploadFileServiceGrpcKt.RawImpressionUploadFileServiceCoroutineStub
@@ -114,16 +117,21 @@ class ImpressionScrubCloudTest {
       }
       fun checkPrivateStagingCleared() {
         val prefix = Storage.BlobListOption.prefix(privateStaging.name.trimEnd('/') + "/")
+        fun isReplacement(blob: Blob): Boolean {
+          val path = blob.name.removePrefix(privateStaging.name.trimEnd('/') + "/")
+          return !path.startsWith("deletion-manifests/") || !path.endsWith(".pb")
+        }
         assertThat(
             storage
               .list(privateStaging.bucket, prefix, Storage.BlobListOption.versions(true))
               .iterateAll()
+              .filter(::isReplacement)
           )
           .isEmpty()
         try {
           val recoverable =
             storage.list(privateStaging.bucket, prefix, Storage.BlobListOption.softDeleted(true))
-          assertThat(recoverable.iterateAll()).isEmpty()
+          assertThat(recoverable.iterateAll().filter(::isReplacement)).isEmpty()
         } catch (e: StorageException) {
           if (e.code != 400 || privateStaging.bucket != provisionedBucket) throw e
           checkNoSoftDeletePolicy(storage, privateStaging.bucket)
@@ -192,13 +200,19 @@ class ImpressionScrubCloudTest {
       val cert = File(setting("cert-file"))
       val key = File(setting("key-file"))
       val roots = File(setting("cert-collection-file"))
+      val metadataRoots = File(setting("metadata-cert-collection-file"))
+      val cliRoots =
+        temp.newFile().apply { writeText(roots.readText() + "\n" + metadataRoots.readText()) }
+      val submitterCert = File(setting("deletion-submitter-cert-file"))
+      val submitterKey = File(setting("deletion-submitter-key-file"))
       val channel = buildMutualTlsChannel(apiTarget, SigningCerts.fromPemFiles(cert, key, roots))
       val catalogChannel =
         buildMutualTlsChannel(
           setting("metadata-target"),
-          SigningCerts.fromPemFiles(cert, key, File(setting("metadata-cert-collection-file"))),
+          SigningCerts.fromPemFiles(cert, key, metadataRoots),
         )
       val workItems = WorkItemsCoroutineStub(channel)
+      val deletionApi = ImpressionDeletionServiceCoroutineStub(catalogChannel)
       val rawCatalog = RawImpressionUploadFileServiceCoroutineStub(catalogChannel)
       val rankCatalog = RankIndexBlobServiceCoroutineStub(catalogChannel)
       suspend fun readRank(index: Int) =
@@ -229,13 +243,32 @@ class ImpressionScrubCloudTest {
       val options =
         listOf(
           "--secure-computation-public-api-target=" + apiTarget,
-          "--tls-cert-file=" + cert,
-          "--tls-key-file=" + key,
-          "--cert-collection-file=" + roots,
+          "--tls-cert-file=" + submitterCert,
+          "--tls-key-file=" + submitterKey,
+          "--cert-collection-file=" + cliRoots,
           "--data-provider=" + setting("data-provider"),
           "--staging-prefix=" + stagingPrefix,
           "--scrub-storage-config=" + setting("scrub-storage-config"),
+          "--metadata-storage-public-api-target=" + setting("metadata-target"),
         )
+      suspend fun submitAndWait(flags: List<String>, file: File, target: String, encoding: String) {
+        val id = submit(options + flags, file, target, encoding)
+        val name = "$dataProvider/impressionDeletions/$id"
+        awaitDeletionSuccess(deletionApi, name)
+        val input =
+          deletionApi
+            .getImpressionDeletion(GetImpressionDeletionRequest.newBuilder().setName(name).build())
+            .inputFile
+        val location = blobId(input.uri)
+        val exact = BlobId.of(location.bucket, location.name, input.generation)
+        assertThat(storage.readAllBytes(exact, Storage.BlobSourceOption.generationMatch()))
+          .isEqualTo(file.readBytes())
+        // The fixture contains two distinct event dates. Each is scheduled as its own WorkItem.
+        for (index in 0..1) {
+          val batchId = ImpressionDeletionTasks.id(ImpressionDeletionTasks.batch(name, index))
+          awaitSuccess(workItems, "workItems/$batchId")
+        }
+      }
       try {
         // Validate the synthetic fixture's own registrations before dispatching destructive
         // work.
@@ -248,8 +281,7 @@ class ImpressionScrubCloudTest {
           }
         val rawCsv = temp.newFile().apply { writeText(csv(rawOnlyBucket)) }
         val target = "--reference-bucket-column=" + column
-        val rawWork = submit(options + "--purge-archived-files", rawCsv, target, "plaintext")
-        awaitSuccess(workItems, rawWork)
+        submitAndWait(listOf("--purge-archived-files"), rawCsv, target, "plaintext")
         checkPrivateStagingCleared()
         checkRawCatalog()
         for (id in rawObjects) {
@@ -281,14 +313,12 @@ class ImpressionScrubCloudTest {
             )
           }
         val rawGenerations = rawObjects.associateWith { live(storage, it).generation }
-        val rankWork =
-          submit(
-            options + listOf("--purge-rank-maps", "--purge-archived-files"),
-            rankCsv,
-            target,
-            "edp-kms",
-          )
-        awaitSuccess(workItems, rankWork)
+        submitAndWait(
+          listOf("--purge-rank-maps", "--purge-archived-files"),
+          rankCsv,
+          target,
+          "edp-kms",
+        )
         checkPrivateStagingCleared()
         checkRawCatalog()
         val expectedRawArchives = mutableMapOf<String, List<Pair<String, String?>>>()
@@ -392,15 +422,13 @@ class ImpressionScrubCloudTest {
         val current =
           (rawObjects + cleanedRankObjects).associateWith { live(storage, it).generation }
         val unmatchedCsv = temp.newFile().apply { writeText(csv("unmatched-" + UUID.randomUUID())) }
-        awaitSuccess(
-          workItems,
-          submit(
-            options + listOf("--purge-rank-maps", "--delete-archived-files"),
-            unmatchedCsv,
-            target,
-            "plaintext",
-          ),
+        submitAndWait(
+          listOf("--purge-rank-maps", "--delete-archived-files"),
+          unmatchedCsv,
+          target,
+          "plaintext",
         )
+        checkPrivateStagingCleared()
         assertThat(archiveVersions("raw")).isEmpty()
         assertThat(archiveVersions("ranks")).isEmpty()
         for ((id, generation) in current) {
@@ -427,7 +455,29 @@ class ImpressionScrubCloudTest {
       options +
         listOf("--request-id=" + id, "--input-file=" + file, "--input-format=" + encoding, target)
     assertThat(CommandLine(ImpressionScrubCommand()).execute(*args.toTypedArray())).isEqualTo(0)
-    return "workItems/impression-scrub-" + id
+    return "impression-scrub-" + id
+  }
+
+  private suspend fun awaitDeletionSuccess(
+    deletions: ImpressionDeletionServiceCoroutineStub,
+    name: String,
+  ) {
+    withTimeout(720_000L) {
+      while (true) {
+        val state =
+          deletions
+            .getImpressionDeletion(GetImpressionDeletionRequest.newBuilder().setName(name).build())
+            .state
+        when (state) {
+          ImpressionDeletion.State.SUCCEEDED -> return@withTimeout
+          ImpressionDeletion.State.REJECTED ->
+            error("Synthetic impression deletion rejected: " + name)
+          ImpressionDeletion.State.PREPARING,
+          ImpressionDeletion.State.APPLYING -> delay(1_000)
+          else -> error("Unexpected deletion state: " + state)
+        }
+      }
+    }
   }
 
   private suspend fun awaitSuccess(workItems: WorkItemsCoroutineStub, name: String) {
