@@ -379,6 +379,7 @@ module "requisition_fetcher_cloud_function" {
   uber_jar_path                            = var.cloud_function_configs.requisition_fetcher.uber_jar_path
   secrets_to_access                        = [for key in local.requisition_fetcher_secrets_access : local.all_secrets[key].secret_id]
   config_path                              = var.requisition_fetcher_config.local_path
+  config_bucket                            = { name = module.config_files_bucket.storage_bucket.name }
 
   # Keep FLUSH_INTERVAL < timeout_seconds < the scheduler interval. Below FLUSH_INTERVAL the
   # function dies before the drain ticker fires and a long run dispatches nothing; above the
@@ -576,10 +577,9 @@ resource "google_storage_bucket_iam_binding" "aggregator_storage_admin" {
   ]
 }
 
-resource "google_storage_bucket_iam_member" "requisition_fetcher_config_storage_viewer" {
-  bucket = module.config_files_bucket.storage_bucket.name
-  role   = "roles/storage.objectViewer"
-  member = "serviceAccount:${module.requisition_fetcher_cloud_function.cloud_function_service_account.email}"
+moved {
+  from = google_storage_bucket_iam_member.requisition_fetcher_config_storage_viewer
+  to   = module.requisition_fetcher_cloud_function.google_storage_bucket_iam_member.config_storage_viewer[0]
 }
 
 resource "google_storage_bucket_iam_member" "data_watcher_config_storage_viewer" {

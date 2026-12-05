@@ -1290,6 +1290,7 @@ class RequisitionFetcherTest {
       )
     val invalidRows =
       listOf(
+        RequisitionMetadata.State.STORED to "",
         RequisitionMetadata.State.QUEUED to "",
         RequisitionMetadata.State.PROCESSING to "workItems/data-watcher-random-id",
       )
@@ -1322,12 +1323,12 @@ class RequisitionFetcherTest {
       createFetcher(workItemDispatcher = dispatcher).fetchAndStoreRequisitions()
     }
 
-    assertThat(dispatchedGroupIds).hasSize(2)
+    assertThat(dispatchedGroupIds).hasSize(invalidRows.size)
     assertThat(dispatchedGroupIds).doesNotContain(groupId)
     assertThat(queueRequisitionMetadataRequests).isEmpty()
-    assertThat(registerQueuedRequisitionMetadataRequests).hasSize(2)
+    assertThat(registerQueuedRequisitionMetadataRequests).hasSize(invalidRows.size)
     assertThat(createRequisitionMetadataRequests.map { it.requisitionMetadata.cmmsRequisition })
-      .containsExactly(newRequisition.name, newRequisition.name)
+      .containsExactlyElementsIn(List(invalidRows.size) { newRequisition.name })
     assertThat(counterValue("edpa.requisition_fetcher.report_failures")).isEqualTo(0)
   }
 

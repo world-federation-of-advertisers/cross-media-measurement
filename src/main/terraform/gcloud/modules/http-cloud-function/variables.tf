@@ -79,6 +79,12 @@ variable "config_path" {
   default     = null
 }
 
+variable "config_bucket" {
+  description = "Bucket the function must be able to read before deployment."
+  type        = object({ name = string })
+  default     = null
+}
+
 variable "timeout_seconds" {
   description = "Function request timeout in seconds. A single invocation is force-terminated after this. Null uses the gcloud default (60s for gen2)."
   type        = number
