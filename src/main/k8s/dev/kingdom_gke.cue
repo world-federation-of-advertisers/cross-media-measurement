@@ -37,7 +37,7 @@ _systemApiAddressName: string @tag("system_api_address_name")
 
 #InternalServerResourceRequirements: ResourceRequirements=#ResourceRequirements & {
 	requests: {
-		cpu:    "500m"
+		cpu:    "2000m"
 		memory: "2Gi"
 	}
 	limits: {
@@ -84,7 +84,8 @@ kingdom: #Kingdom & {
 	_kingdom_secret_name: _secret_name
 	_spannerConfig: database: "kingdom"
 
-	_verboseGrpcServerLogging: true
+	// Keep full RPC payload formatting off the request path; OpenTelemetry tracing stays enabled.
+	_verboseGrpcServerLogging: false
 	_trusTeeEnabled:           true
 
 	_imageSuffixes: [string]: string
