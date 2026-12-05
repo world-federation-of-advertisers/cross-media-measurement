@@ -31,6 +31,7 @@ import org.wfanet.measurement.api.v2alpha.Requisition
 import org.wfanet.measurement.api.v2alpha.RequisitionSpec
 import org.wfanet.measurement.common.ExceptionDiagnostics
 import org.wfanet.measurement.common.crypto.PrivateKeyHandle
+import org.wfanet.measurement.computation.SampledIndexRanges
 import org.wfanet.measurement.edpaggregator.RequisitionSpecs
 import org.wfanet.measurement.eventdataprovider.eventfiltration.validation.EventFilterValidationException
 import org.wfanet.measurement.eventdataprovider.requisition.v2alpha.common.VidIndexMap
@@ -162,8 +163,12 @@ data class FilterSpecIndex(
  *   multiple requisitions specify identical filters.
  *
  * @param privateEncryptionKey Private key used to decrypt requisition specs.
+ * @param trackTrusTeeV2Clipping Whether uncapped TrusTEE v2 fulfillments track byte saturation.
  */
-class EventProcessingOrchestrator<T : Message>(private val privateEncryptionKey: PrivateKeyHandle) {
+class EventProcessingOrchestrator<T : Message>(
+  private val privateEncryptionKey: PrivateKeyHandle,
+  private val trackTrusTeeV2Clipping: Boolean,
+) {
 
   /**
    * Runs the event processing pipeline for a list of requisitions.
@@ -224,6 +229,31 @@ class EventProcessingOrchestrator<T : Message>(private val privateEncryptionKey:
         FilterSpecIndex.fromRequisitions(requisitions, resolvedEventGroups, privateEncryptionKey)
       logger.info("Found ${filterSpecIndex.filterSpecToRequisitionNames.size} unique filter specs")
 
+      val clippingSamplesByFilter =
+        if (trackTrusTeeV2Clipping) {
+          val populationSize = populationSpec.size
+          buildMap<FilterSpec, MutableSet<SampledIndexRanges>> {
+            if (populationSize <= 0 || populationSize >= Int.MAX_VALUE) return@buildMap
+            for (requisition in requisitions) {
+              // The requisition specs were validated above. Only TrusTEE v2 fulfills
+              // multimeasurements.
+              if (!RequisitionSpecs.isMultimeasurement(requisition)) continue
+              val interval = requisition.unsignedMeasurementSpec.vidSamplingInterval
+              val sample =
+                try {
+                  SampledIndexRanges.of(populationSize.toInt(), interval.start, interval.width)
+                } catch (_: IllegalArgumentException) {
+                  // Let normal per-requisition fulfillment reject an invalid sampling interval.
+                  continue
+                }
+              val filter = filterSpecIndex.requisitionNameToFilterSpec.getValue(requisition.name)
+              getOrPut(filter) { mutableSetOf() }.add(sample)
+            }
+          }
+        } else {
+          emptyMap()
+        }
+
       // Create one sink per unique FilterSpec
       val sinkByFilterSpec =
         createSinksFromFilterSpecs(
@@ -232,6 +262,7 @@ class EventProcessingOrchestrator<T : Message>(private val privateEncryptionKey:
           populationSpec = populationSpec,
           eventDescriptor = eventDescriptor,
           eventTemplateVersion = eventTemplateVersion,
+          clippingSamplesByFilter = clippingSamplesByFilter,
         )
 
       val sinks = sinkByFilterSpec.values.mapNotNull { it.getOrNull() }
@@ -348,14 +379,16 @@ class EventProcessingOrchestrator<T : Message>(private val privateEncryptionKey:
    * @param populationSpec Population describing the vector size.
    * @param eventDescriptor Descriptor of the packed event messages.
    * @param eventTemplateVersion Event template version of the model line, or `null` if unknown.
+   * @param clippingSamplesByFilter TrusTEE v2 samples whose excess to count for each filter.
    * @return Map from [FilterSpec] to a configured sink or its filter validation failure.
    */
-  fun createSinksFromFilterSpecs(
+  private fun createSinksFromFilterSpecs(
     filterSpecs: Collection<FilterSpec>,
     vidIndexMap: VidIndexMap,
     populationSpec: PopulationSpec,
     eventDescriptor: Descriptors.Descriptor,
     eventTemplateVersion: Int?,
+    clippingSamplesByFilter: Map<FilterSpec, Set<SampledIndexRanges>>,
   ): Map<FilterSpec, Result<FrequencyVectorSink<T>>> {
     return filterSpecs.associateWith { spec ->
       val filterProcessor =
@@ -364,10 +397,18 @@ class EventProcessingOrchestrator<T : Message>(private val privateEncryptionKey:
         } catch (e: EventFilterValidationException) {
           return@associateWith Result.failure(e)
         }
+      val populationSize = populationSpec.size.toInt()
+      val samples = clippingSamplesByFilter[spec]
+      val frequencyVector =
+        if (samples != null) {
+          StripedByteFrequencyVector.trackingClippedImpressions(populationSize, samples)
+        } else {
+          StripedByteFrequencyVector(populationSize)
+        }
       Result.success(
         FrequencyVectorSink<T>(
           filterProcessor = filterProcessor,
-          frequencyVector = StripedByteFrequencyVector(populationSpec.size.toInt()),
+          frequencyVector = frequencyVector,
           vidIndexMap = vidIndexMap,
         )
       )
