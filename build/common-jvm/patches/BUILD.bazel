@@ -1,1 +1,0 @@
-exports_files(["cancellation_safe_cleanup.patch"])

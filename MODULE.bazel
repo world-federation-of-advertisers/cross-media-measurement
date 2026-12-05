@@ -44,10 +44,10 @@ bazel_dep(
 )
 
 # Shared database cleanup must complete when a borrowing RPC is cancelled.
-single_version_override(
+git_override(
     module_name = "common-jvm",
-    patch_strip = 1,
-    patches = ["//build/common-jvm/patches:cancellation_safe_cleanup.patch"],
+    commit = "fb34b2344ca5339e1032b2144aa5fe764479b152",
+    remote = "https://github.com/world-federation-of-advertisers/common-jvm.git",
 )
 
 bazel_dep(
