@@ -261,3 +261,15 @@ kt_jvm_test(
         "@wfa_common_jvm//src/main/kotlin/org/wfanet/measurement/storage:selected_storage_client",
     ],
 )
+
+kt_jvm_test(
+    name = "ImpressionScrubBatchPlannerTest",
+    srcs = ["ImpressionScrubBatchPlannerTest.kt"],
+    test_class = "org.wfanet.measurement.edpaggregator.impressionscrub.ImpressionScrubBatchPlannerTest",
+    deps = [
+        "//src/main/kotlin/org/wfanet/measurement/edpaggregator/impressionscrub:impression_scrub_batch_planner",
+        "@wfa_common_jvm//imports/java/com/google/common/truth",
+        "@wfa_common_jvm//imports/java/org/junit",
+        "@wfa_common_jvm//imports/kotlin/kotlinx/coroutines:core",
+    ],
+)
