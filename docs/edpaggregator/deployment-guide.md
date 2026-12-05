@@ -2322,13 +2322,14 @@ reconfigure a shared environment.
 Set `vid-labeling-config` to the same trusted configuration used by the VID
 Labeling Dispatcher. The worker reads it at startup. If the mapping changes,
 finish any active deletion requests, restart the worker with the updated mapping,
-and then resume submissions. A deletable column must feed `user_id` or
-`user_id_fingerprint` for the EDP. This includes email, phone, logged-in and
-logged-out IDs, and all ten proprietary ID spaces. If a column also feeds a
-nonidentity labeler field, an event template, or an entity key, it is protected.
-Event IDs and event ID fingerprints are protected, including explicitly configured
-event ID columns. For a Parquet
-column annotated as an unsigned integer, use unsigned decimal values in the CSV.
+and then resume submissions. The matching column must feed `user_id` or
+`user_id_fingerprint` for the EDP. On each matching row, deletion clears all
+columns mapped to these fields across the provider's model lines. This includes
+email, phone, logged-in and logged-out IDs, and configured proprietary ID spaces.
+If any of these columns also feeds a nonidentity labeler field, an event
+template, an entity key, an event ID, or an event ID fingerprint, the request
+is rejected. For a matching column annotated as an unsigned integer, use
+unsigned decimal values in the CSV.
 
 Use exclusive provider prefixes. Raw file names end in `.parquet`. Configure a
 separate `managed-raw-prefix` for the provider and set the same location in

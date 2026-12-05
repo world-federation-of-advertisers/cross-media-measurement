@@ -130,6 +130,7 @@ class ImpressionScrubAppRunner : BaseTeeAppRunner() {
             rankStorage,
             archives,
             managedRaw,
+            config.referenceBucketColumns.getValue(name),
           )
       }
     for ((index, first) in namespaces.withIndex()) {
@@ -204,6 +205,7 @@ class ImpressionScrubAppRunner : BaseTeeAppRunner() {
               },
             inventory = inventory.streamRawFileFamilies(request.rawVersionCutoff),
             eligibleColumns = config.referenceBucketColumns.getValue(provider),
+            protectedIdentityColumns = config.protectedIdentityColumns.getValue(provider),
             protectedEventIdColumns = config.eventIdColumnsByProvider.getValue(provider),
             canPreserveArchives = providerStorage.archives != null,
             canPurgeRankMaps = providerStorage.ranks != null,

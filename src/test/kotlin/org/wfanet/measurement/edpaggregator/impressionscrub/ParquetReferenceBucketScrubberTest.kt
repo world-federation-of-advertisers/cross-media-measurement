@@ -78,6 +78,50 @@ class ParquetReferenceBucketScrubberTest {
     }
 
   @Test
+  fun `clears every configured identity on matching rows and leaves unrelated data intact`() =
+    runBlocking {
+      val multiIdSchema =
+        MessageTypeParser.parseMessageType(
+          "message input { required binary email (STRING); optional int64 phone (UINT_64); " +
+            "required binary event (STRING); }"
+        )
+      val groups = SimpleGroupFactory(multiIdSchema)
+      val input = path("multi-id.pq")
+      val output = path("output.pq")
+      ExampleParquetWriter.builder(input).withConf(conf).withType(multiIdSchema).build().use {
+        it.write(
+          groups.newGroup().append("email", "match").append("phone", 0L).append("event", "a")
+        )
+        it.write(groups.newGroup().append("email", "keep").append("phone", 9L).append("event", "b"))
+        it.write(groups.newGroup().append("email", "match").append("event", "c"))
+      }
+
+      assertThat(
+          scrubber.stage(
+            input,
+            output,
+            "email",
+            setOf("match"),
+            identityColumns = setOf("email", "phone", "historical_phone"),
+          )
+        )
+        .isTrue()
+
+      val rewritten = read(output, conf)
+      assertThat(rewritten.map { it.getFieldRepetitionCount("email") })
+        .containsExactly(0, 1, 0)
+        .inOrder()
+      assertThat(rewritten.map { it.getFieldRepetitionCount("phone") })
+        .containsExactly(0, 1, 0)
+        .inOrder()
+      assertThat(rewritten[1].getString("email", 0)).isEqualTo("keep")
+      assertThat(rewritten[1].getLong("phone", 0)).isEqualTo(9)
+      assertThat(rewritten.map { it.getString("event", 0) })
+        .containsExactly("a", "b", "c")
+        .inOrder()
+    }
+
+  @Test
   fun `clears an unsigned fingerprint above the signed 64-bit range`() = runBlocking {
     val fingerprintSchema =
       MessageTypeParser.parseMessageType(

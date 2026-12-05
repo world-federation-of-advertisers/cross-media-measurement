@@ -66,6 +66,7 @@ class GcsImpressionScrubFiles(
     val ranks: RankStorage?,
     val archives: ObjectPrefix? = null,
     val managedRaw: ObjectPrefix? = null,
+    val identityColumns: Set<String>,
   ) {
     fun admitsRaw(id: BlobId): Boolean =
       raw?.source?.contains(id) == true || managedRaw?.contains(id) == true
@@ -175,6 +176,7 @@ class GcsImpressionScrubFiles(
         attempt.stagingUploads
           ?.takeIf { it.usesRecoverableSessions }
           ?.let { checkNotNull(staging).parquet(staged, it) },
+        identityColumns = provider.identityColumns,
       )
     ) {
       return null
