@@ -2320,18 +2320,17 @@ prefix on the internal Metadata Storage server using
 This is a server setting; a request cannot choose the bucket for a relative registration.
 List raw event ID columns in `event-id-columns` to protect impression identity.
 
-The production rank cleanup rollout depends on
-[account ID rank keys (#5089)](https://github.com/world-federation-of-advertisers/cross-media-measurement/issues/5089).
-Deploy the matching pool assignment, labeling, and deletion code before producing any retained
-rank maps. Production assumes that all current and archived maps were produced using the model
-line's configured `profile_info.<UserInfo>.user_id`. The event ID implementation is for
-pre-release fixtures only; production does not support mixing the two key schemes.
+Deploy pool assignment, VID labeling, and deletion with the shared user ID mapping before
+building retained rank maps. All three use the single scalar Parquet column mapped to the model
+line's configured `profile_info.<UserInfo>.user_id`. This rank key can be different from the
+reference bucket column selected for deletion. Existing rank maps keyed by event ID are not
+compatible with this rollout.
 
-Keep that account ID mapping fixed for each provider and model line for as long as any of its
-rank maps are retained. Keep mappings for retired model lines and retain their original
-registrations for archive cleanup. The worker fails if it cannot resolve a map's model line to
-its configured key. Rank cleanup requires access to both current and older copies of the raw
-Parquet and registered rank maps.
+Keep the user ID mapping fixed for each provider and model line as long as any of its rank maps
+are retained. Keep mappings for retired model lines and retain their original registrations for
+archive cleanup. The worker fails if it cannot resolve the model line of a registered rank map.
+Rank cleanup requires access to both current and older copies of the raw Parquet and registered
+rank maps.
 
 When a registered rank map changes, the worker writes it at a new object name. Metadata Storage
 then switches the registration in one transaction and retains the snapshot's original computation

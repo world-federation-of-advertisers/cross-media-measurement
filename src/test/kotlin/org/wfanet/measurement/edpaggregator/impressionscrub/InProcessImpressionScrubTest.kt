@@ -157,7 +157,7 @@ class InProcessImpressionScrubTest {
       val schema =
         MessageTypeParser.parseMessageType(
           "message rows { required int64 bucket; required binary event_id (STRING); " +
-            "required binary event_id_alt (STRING); }"
+            "required binary rank_user_id (STRING); required binary rank_user_id_alt (STRING); }"
         )
       val groupFactory = SimpleGroupFactory(schema)
       ExampleParquetWriter.builder(raw).withConf(conf).withType(schema).build().use {
@@ -165,15 +165,17 @@ class InProcessImpressionScrubTest {
           groupFactory
             .newGroup()
             .append("bucket", 42L)
-            .append("event_id", "a")
-            .append("event_id_alt", "b")
+            .append("event_id", "event-1")
+            .append("rank_user_id", "a")
+            .append("rank_user_id_alt", "b")
         )
         it.write(
           groupFactory
             .newGroup()
             .append("bucket", 19L)
-            .append("event_id", "b")
-            .append("event_id_alt", "a")
+            .append("event_id", "event-2")
+            .append("rank_user_id", "b")
+            .append("rank_user_id_alt", "a")
         )
       }
       val storage = InMemoryStorageClient()
@@ -181,9 +183,9 @@ class InProcessImpressionScrubTest {
       val dek = rankStore.generateDek(KEY)
       fun ScrubObjectVersion.localRecordKey() = uri.substringAfterLast('/')
       fun ScrubObjectVersion.stagedRecordKey() = "staged/" + localRecordKey() + "-" + generation
-      fun fingerprint(eventId: String) =
+      fun fingerprint(userId: String) =
         ByteString.copyFrom(
-          MessageDigest.getInstance("SHA-256").digest(eventId.encodeToByteArray()),
+          MessageDigest.getInstance("SHA-256").digest(userId.encodeToByteArray()),
           0,
           12,
         )
@@ -194,13 +196,13 @@ class InProcessImpressionScrubTest {
         ranks += listOf(3, 9)
         lastSeenDays = ByteString.copyFrom(byteArrayOf(0, 10, 0, 20))
       }
-      val eventIdColumns =
+      val rankUserIdColumns =
         mapOf(
-          "modelProviders/models/modelSuites/suite/modelLines/first" to "event_id",
-          "modelProviders/models/modelSuites/suite/modelLines/second" to "event_id_alt",
+          "modelProviders/models/modelSuites/suite/modelLines/first" to "rank_user_id",
+          "modelProviders/models/modelSuites/suite/modelLines/second" to "rank_user_id_alt",
         )
       val seededRanks =
-        eventIdColumns.flatMap { (modelLine, column) ->
+        rankUserIdColumns.flatMap { (modelLine, column) ->
           listOf("day-only", "snapshot").map { type ->
             val key = "$column-$type"
             ScrubRankMap(
@@ -248,7 +250,7 @@ class InProcessImpressionScrubTest {
             original: RawFingerprintSource,
             scope: ImpressionScrubScope.ReferenceBuckets,
             buckets: Set<String>,
-            eventIdColumns: Set<String>,
+            userIdColumns: Set<String>,
             emit: (String, UserIdDigest) -> Unit,
           ) {
             check(original.version == rawVersion)
@@ -256,7 +258,7 @@ class InProcessImpressionScrubTest {
               raw,
               scope.column,
               buckets,
-              eventIdColumns,
+              userIdColumns,
               original.archived,
               emit,
             )
@@ -293,7 +295,7 @@ class InProcessImpressionScrubTest {
           catalog,
           files,
           referenceBucketColumnsByProvider = mapOf(PROVIDER to setOf(rawScope.column)),
-          rankEventIdColumnsByProvider = mapOf(PROVIDER to eventIdColumns),
+          rankUserIdColumnsByProvider = mapOf(PROVIDER to rankUserIdColumns),
           checkSubmission = { name, request, _ ->
             assertThat(name).isEqualTo("workItems/" + request.idFile.uri.substringAfterLast('/'))
           },
@@ -336,7 +338,8 @@ class InProcessImpressionScrubTest {
         ParquetReader.builder(GroupReadSupport(), replacement).withConf(conf).build().use {
           val first = it.read()
           assertThat(first.getFieldRepetitionCount("bucket")).isEqualTo(0)
-          assertThat(first.getString("event_id", 0)).isEqualTo("a")
+          assertThat(first.getString("event_id", 0)).isEqualTo("event-1")
+          assertThat(first.getString("rank_user_id", 0)).isEqualTo("a")
           assertThat(it.read().getLong("bucket", 0)).isEqualTo(19L)
           assertThat(it.read()).isNull()
         }
@@ -344,9 +347,9 @@ class InProcessImpressionScrubTest {
         assertThat(catalog.ranks.keys)
           .containsExactlyElementsIn(seededRanks.map { it.version.uri + "-cleaned" })
         for (rank in catalog.ranks.values) {
-          // The matched row has event_id=a and event_id_alt=b. Each other fingerprint is
+          // The matched row has rank_user_id=a and rank_user_id_alt=b. Each other fingerprint is
           // an unrelated impression in that map and must survive.
-          val usesPrimaryColumn = eventIdColumns.getValue(rank.modelLine) == "event_id"
+          val usesPrimaryColumn = rankUserIdColumns.getValue(rank.modelLine) == "rank_user_id"
           val expected =
             originalMap
               .toBuilder()
@@ -445,7 +448,7 @@ class InProcessImpressionScrubTest {
       check(attempt.number == 1)
       block(
         object : ImpressionScrubCatalog.Session {
-          override val eventIdColumns = setOf("event_id", "event_id_alt")
+          override val eventIdColumns = setOf("event_id")
 
           override fun activeFiles() = listOf(active).asFlow()
 

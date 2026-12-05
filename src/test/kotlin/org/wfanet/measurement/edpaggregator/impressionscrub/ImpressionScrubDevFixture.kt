@@ -118,12 +118,13 @@ internal object ImpressionScrubDevFixture {
       RawImpressionUploadModelLineServiceCoroutineStub(channel)
         .withDeadlineAfter(30, TimeUnit.SECONDS)
     val runId = id()
-    val selectedBucket = "test-" + runId
+    val selectedBucket = 42L
+    val otherBucket = 19L
     fixture.setProperty("data-provider", PROVIDER)
     fixture.setProperty("reference-bucket-column", "reference_bucket")
     fixture.setProperty("event-id-column", "event_id")
-    fixture.setProperty("reference-bucket", selectedBucket)
-    fixture.setProperty("raw-only-bucket", "different-bucket")
+    fixture.setProperty("reference-bucket", selectedBucket.toString())
+    fixture.setProperty("raw-only-bucket", otherBucket.toString())
     fixture.setProperty("input-kms-key", KEK)
     fixture.setProperty("staging-prefix", uri("requests"))
     fixture.setProperty("archive-prefix", uri("archive"))
@@ -141,7 +142,8 @@ internal object ImpressionScrubDevFixture {
     ParquetKmsClient.register(config, ParquetEncryptionConfig(kmsProvider = { kms }))
     val schema =
       MessageTypeParser.parseMessageType(
-        "message impressions { required binary event_id (STRING); optional binary reference_bucket (STRING); }"
+        "message impressions { required binary event_id (STRING); required binary rank_user_id (STRING); " +
+          "optional int64 reference_bucket (UINT_64); }"
       )
     val groups = SimpleGroupFactory(schema)
     val parquet = File(directory, "synthetic.parquet")
@@ -153,14 +155,16 @@ internal object ImpressionScrubDevFixture {
         it.write(
           groups
             .newGroup()
-            .append("event_id", "erase-me")
+            .append("event_id", "event-to-erase")
+            .append("rank_user_id", "erase-me")
             .append("reference_bucket", selectedBucket)
         )
         it.write(
           groups
             .newGroup()
-            .append("event_id", "keep-me")
-            .append("reference_bucket", "different-bucket")
+            .append("event_id", "event-to-keep")
+            .append("rank_user_id", "keep-me")
+            .append("reference_bucket", otherBucket)
         )
       }
     val parquetBytes = parquet.readBytes()

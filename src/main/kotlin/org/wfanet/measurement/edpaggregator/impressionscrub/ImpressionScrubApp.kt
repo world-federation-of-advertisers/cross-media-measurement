@@ -164,7 +164,7 @@ interface ImpressionScrubFiles {
     original: RawFingerprintSource,
     scope: ImpressionScrubScope.ReferenceBuckets,
     buckets: Set<String>,
-    eventIdColumns: Set<String>,
+    userIdColumns: Set<String>,
     emit: (column: String, digest: UserIdDigest) -> Unit,
   ) {
     error("Rank-map purge is not configured")
@@ -197,7 +197,7 @@ class ImpressionScrubApp(
   private val catalog: ImpressionScrubCatalog,
   private val files: ImpressionScrubFiles,
   private val referenceBucketColumnsByProvider: Map<String, Set<String>>,
-  private val rankEventIdColumnsByProvider: Map<String, Map<String, String>>,
+  private val rankUserIdColumnsByProvider: Map<String, Map<String, String>>,
   private val checkSubmission: suspend (String, ImpressionScrubRequest, Any) -> Unit,
   private val maxFilesInParallel: Int = 1,
 ) :
@@ -236,7 +236,7 @@ class ImpressionScrubApp(
           buckets,
           deletionAttempt,
           files,
-          rankEventIdColumnsByProvider[scope.dataProvider].orEmpty(),
+          rankUserIdColumnsByProvider[scope.dataProvider].orEmpty(),
           maxFilesInParallel,
         )
       }
@@ -279,15 +279,16 @@ class ImpressionScrubApp(
     activeFiles()
       .flatMapMerge(concurrency = maxFilesInParallel) { original ->
         flow {
-          val prepared = try {
-            Result.success(prepare(original))
-          } catch (e: CancellationException) {
-            throw e
-          } catch (e: Exception) {
-            // Report an ordinary stage failure to the journal writer without cancelling a
-            // publication already between prepare and commit.
-            Result.failure(e)
-          }
+          val prepared =
+            try {
+              Result.success(prepare(original))
+            } catch (e: CancellationException) {
+              throw e
+            } catch (e: Exception) {
+              // Report an ordinary stage failure to the journal writer without cancelling a
+              // publication already between prepare and commit.
+              Result.failure(e)
+            }
           emit(original to prepared)
         }
       }
@@ -314,7 +315,7 @@ suspend fun ImpressionScrubCatalog.Session.clearRankAssignments(
 ) {
   fun columnFor(modelLine: String): String =
     checkNotNull(columnsByModelLine[modelLine]) {
-      "No scalar event_id.id column configured for rank map model line " + modelLine
+      "No scalar rank user ID column configured for model line " + modelLine
     }
 
   val maps = rankMaps().toList()
@@ -339,7 +340,7 @@ suspend fun ImpressionScrubCatalog.Session.clearRankAssignments(
               if (fingerprintsByColumn.getValue(column).add(digest)) {
                 numFingerprints++
                 check(numFingerprints <= MAX_RANK_FINGERPRINTS) {
-                  "Too many event IDs in one rank-map purge request; submit a smaller list"
+                  "Too many user IDs in one rank-map purge request; submit a smaller list"
                 }
               }
             }
