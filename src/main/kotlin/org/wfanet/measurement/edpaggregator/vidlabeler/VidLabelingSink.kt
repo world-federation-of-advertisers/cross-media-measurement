@@ -19,12 +19,16 @@ package org.wfanet.measurement.edpaggregator.vidlabeler
 import com.google.crypto.tink.KmsClient
 import com.google.crypto.tink.aead.AeadConfig
 import com.google.crypto.tink.streamingaead.StreamingAeadConfig
+import com.google.protobuf.Descriptors.FieldDescriptor
 import com.google.protobuf.Timestamp
 import com.google.protobuf.util.Durations
 import com.google.protobuf.util.Timestamps
 import com.google.type.interval
 import io.opentelemetry.api.common.Attributes
+import java.security.SecureRandom
+import java.util.Base64
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicLong
 import java.util.logging.Logger
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -50,6 +54,7 @@ import org.wfanet.measurement.edpaggregator.rawimpressions.RawImpressionFileMeta
 import org.wfanet.measurement.edpaggregator.rawimpressions.RawImpressionSource
 import org.wfanet.measurement.edpaggregator.v1alpha.EncryptedDek
 import org.wfanet.measurement.edpaggregator.v1alpha.LabeledImpression
+import org.wfanet.measurement.edpaggregator.v1alpha.LabelerInputFieldMapping
 import org.wfanet.measurement.edpaggregator.v1alpha.VidLabelerParams
 import org.wfanet.measurement.edpaggregator.v1alpha.blobDetails
 import org.wfanet.measurement.edpaggregator.v1alpha.encryptedDek
@@ -59,6 +64,8 @@ import org.wfanet.measurement.edpaggregator.vidlabeler.utils.ActiveWindow
 import org.wfanet.measurement.storage.MesosRecordIoStorageClient
 import org.wfanet.measurement.storage.SelectedStorageClient
 import org.wfanet.virtualpeople.common.LabelerInput
+import org.wfanet.virtualpeople.common.ProfileInfo
+import org.wfanet.virtualpeople.common.UserInfo
 
 /** One durable labeled-output or metadata-sidecar publication attempt. */
 data class LabeledOutputPublication(
@@ -159,6 +166,11 @@ abstract class BaseVidLabelingSink<E : ParquetRawEvent>(
   /** One streaming writer per model-line output group, created on the group's first record. */
   private val writers = ConcurrentHashMap<OutputGroupKey, GroupWriter>()
 
+  private val referenceIdFallbacks =
+    modelLineContexts.associate { context ->
+      context.modelLine to ReferenceIdFallback(context.config.labelerInputFieldMappingList)
+    }
+
   override suspend fun processBatch(events: List<E>) {
     // Label (CPU work; the canonical Labeler is stateless) and stream each produced record straight
     // into its group's writer. processBatch is invoked concurrently for this blob. Iterating model
@@ -171,6 +183,7 @@ abstract class BaseVidLabelingSink<E : ParquetRawEvent>(
     // ordered by event; there is NO cross-writer ordering guarantee (before or after this change),
     // so nothing may rely on how the writers' outputs interleave.
     for (context in modelLineContexts) {
+      val referenceIdFallback = referenceIdFallbacks.getValue(context.modelLine)
       // Attributes depend only on (modelLine, reason), fixed for this context: build them once.
       val labelAttrs = labelAttributes(context.modelLine)
       val converterSkipAttrs =
@@ -197,7 +210,9 @@ abstract class BaseVidLabelingSink<E : ParquetRawEvent>(
           // Memoized vs. hash-only labeling differ ONLY here (see the subclasses'
           // resolveLabelerInput). Everything else — convert, window filter, assign, stream-write —
           // is identical and lives in this base, so neither subclass duplicates it.
-          val labelerInput = resolveLabelerInput(rawEvent, converted, context)
+          // A replacement ID has no saved rank and must use the model's unranked path.
+          val randomizedInput = referenceIdFallback.replaceMissingIds(converted.labelerInput)
+          val labelerInput = randomizedInput ?: resolveLabelerInput(rawEvent, converted, context)
 
           val output = context.assigner.assign(labelerInput)
           if (output.peopleCount == 0) {
@@ -235,6 +250,10 @@ abstract class BaseVidLabelingSink<E : ParquetRawEvent>(
             )
           }
           metrics.impressionsLabeledCounter.add(output.peopleList.size.toLong(), labelAttrs)
+          if (randomizedInput != null) {
+            // Count the source impression once, even if several identities or viewers are present.
+            groupWriter.recordRandomReferenceIdImpression()
+          }
         } catch (e: CancellationException) {
           // Cooperative cancellation is not a labeling error; rethrow without inflating the metric.
           throw e
@@ -293,6 +312,7 @@ abstract class BaseVidLabelingSink<E : ParquetRawEvent>(
    */
   private inner class GroupWriter(private val key: OutputGroupKey) {
     private val channel = Channel<LabeledImpression>(WRITER_CHANNEL_CAPACITY)
+    private val randomReferenceIdImpressions = AtomicLong()
 
     private var earliest: Timestamp? = null
     private var latest: Timestamp? = null
@@ -311,6 +331,10 @@ abstract class BaseVidLabelingSink<E : ParquetRawEvent>(
     val deferred: Deferred<Unit> = writerScope.async { runWriter() }
 
     suspend fun send(impression: LabeledImpression) = channel.send(impression)
+
+    fun recordRandomReferenceIdImpression() {
+      randomReferenceIdImpressions.incrementAndGet()
+    }
 
     /** Signals end-of-input so the draining coroutine can finalize the blob. */
     fun finish() {
@@ -455,6 +479,13 @@ abstract class BaseVidLabelingSink<E : ParquetRawEvent>(
           )
         )
         throw e
+      }
+      val randomReferenceIdCount = randomReferenceIdImpressions.get()
+      if (randomReferenceIdCount != 0L) {
+        metrics.randomReferenceIdImpressionsCounter.add(
+          randomReferenceIdCount,
+          labelAttributes(key.modelLine),
+        )
       }
       publicationObserver(
         LabeledOutputPublication(
@@ -657,3 +688,62 @@ data class ModelLineContext(
  * by model line and carry the per-blob entity-key union on `BlobDetails.entity_keys`.
  */
 private data class OutputGroupKey(val modelLine: String)
+
+/**
+ * Restores only missing identities defined by this model line's mapping, on the transient model
+ * input. Population attributes, event identity, and the entity keys projected from Parquet are
+ * independent of the replacement.
+ */
+private class ReferenceIdFallback(mappings: List<LabelerInputFieldMapping>) {
+  private data class Slot(
+    val field: FieldDescriptor,
+    val mapsId: Boolean,
+    val mapsFingerprint: Boolean,
+  )
+
+  private val slots: List<Slot> =
+    ProfileInfo.getDescriptor().fields.mapNotNull { field ->
+      if (
+        field.type != FieldDescriptor.Type.MESSAGE ||
+          field.isRepeated ||
+          field.messageType != UserInfo.getDescriptor()
+      ) {
+        return@mapNotNull null
+      }
+      val prefix = "profile_info.${field.name}."
+      val mapsId = mappings.any { it.fieldPath == prefix + "user_id" }
+      val mapsFingerprint = mappings.any { it.fieldPath == prefix + "user_id_fingerprint" }
+      if (mapsId || mapsFingerprint) Slot(field, mapsId, mapsFingerprint) else null
+    }
+
+  /** Fills identity slots only when the impression has no usable mapped identity. */
+  fun replaceMissingIds(input: LabelerInput): LabelerInput? {
+    if (slots.any { slot -> (input.profileInfo.getField(slot.field) as UserInfo).hasIdentity() }) {
+      return null
+    }
+    var replacement: LabelerInput.Builder? = null
+    for (slot in slots) {
+      val userInfo = input.profileInfo.getField(slot.field) as UserInfo
+      val userInfoBuilder = userInfo.toBuilder()
+      // Serving derives a fingerprint from the synthetic string when both fields are mapped.
+      if (slot.mapsId) {
+        userInfoBuilder.userId = ENCODER.encodeToString(ByteArray(16).also(RANDOM::nextBytes))
+        userInfoBuilder.clearUserIdFingerprint()
+      } else {
+        userInfoBuilder.userIdFingerprint = generateSequence(RANDOM::nextLong).first { it != 0L }
+      }
+      val builder =
+        replacement ?: input.toBuilder().clearRankAssignments().also { replacement = it }
+      builder.profileInfoBuilder.setField(slot.field, userInfoBuilder.build())
+    }
+    return replacement?.build()
+  }
+
+  // A present fingerprint is a real identity even if its numeric value is zero.
+  private fun UserInfo.hasIdentity() = userId.isNotEmpty() || hasUserIdFingerprint()
+
+  private companion object {
+    val RANDOM = SecureRandom()
+    val ENCODER = Base64.getUrlEncoder().withoutPadding()
+  }
+}
