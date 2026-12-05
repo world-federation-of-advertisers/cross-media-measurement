@@ -14,6 +14,7 @@
 
 package org.wfanet.measurement.edpaggregator.impressionscrub
 
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
@@ -22,6 +23,7 @@ import org.apache.hadoop.fs.Path
 import org.apache.parquet.HadoopReadOptions
 import org.apache.parquet.example.data.Group
 import org.apache.parquet.example.data.simple.SimpleGroupFactory
+import org.apache.parquet.example.data.simple.convert.GroupRecordConverter
 import org.apache.parquet.hadoop.ParquetFileReader
 import org.apache.parquet.hadoop.ParquetReader
 import org.apache.parquet.hadoop.api.ReadSupport
@@ -30,6 +32,7 @@ import org.apache.parquet.hadoop.example.GroupReadSupport
 import org.apache.parquet.hadoop.metadata.CompressionCodecName
 import org.apache.parquet.hadoop.util.HadoopInputFile
 import org.apache.parquet.hadoop.util.HadoopOutputFile
+import org.apache.parquet.io.ColumnIOFactory
 import org.apache.parquet.io.InputFile
 import org.apache.parquet.io.api.Binary
 import org.apache.parquet.schema.LogicalTypeAnnotation.IntLogicalTypeAnnotation
@@ -58,31 +61,27 @@ class ParquetReferenceBucketScrubber(
     withContext(Dispatchers.IO) {
       require(source != destination) { "Scrub output must be staged separately" }
       val input = HadoopInputFile.fromPath(source, readConfig)
-      val metadata =
+      val (metadata, rowCount) =
         ParquetFileReader.open(input, HadoopReadOptions.builder(readConfig, source).build()).use {
-          it.footer.fileMetaData
+          file ->
+          val metadata = file.footer.fileMetaData
+          val schema = metadata.schema
+          if (archived && !schema.containsField(column)) return@withContext false
+          require(schema.containsField(column)) { "Reference bucket column is absent" }
+          val field = schema.getType(column)
+          require(field.isPrimitive && field.repetition != Type.Repetition.REPEATED) {
+            "Reference bucket column must contain a single scalar"
+          }
+          if (!hasMatchingBucket(file, schema, field.asPrimitiveType(), values)) {
+            return@withContext false
+          }
+          metadata to file.recordCount
         }
+
       val schema = metadata.schema
-      if (archived && !schema.containsField(column)) return@withContext false
-      require(schema.containsField(column)) { "Reference bucket column is absent" }
       val index = schema.getFieldIndex(column)
       val field = schema.getType(index)
-      require(field.isPrimitive && field.repetition != Type.Repetition.REPEATED) {
-        "Reference bucket column must contain a single scalar"
-      }
       val matcher = matcher(field.asPrimitiveType(), index, values)
-      var found = false
-      var rowCount = 0L
-      read(input, readConfig).use { reader ->
-        while (true) {
-          ensureActive()
-          val row = reader.read() ?: break
-          rowCount++
-          if (matcher(row)) found = true
-        }
-      }
-      if (!found) return@withContext false
-
       val outputSchema =
         if (field.isRepetition(Type.Repetition.REQUIRED)) {
           val primitive = field.asPrimitiveType()
@@ -194,6 +193,30 @@ class ParquetReferenceBucketScrubber(
         }
       }
     }
+
+  private fun CoroutineScope.hasMatchingBucket(
+    file: ParquetFileReader,
+    schema: MessageType,
+    field: PrimitiveType,
+    values: Set<String>,
+  ): Boolean {
+    // The same field is at index zero in the projection, regardless of its position in the file.
+    val matches = matcher(field, 0, values)
+    val projection = MessageType(schema.name, field)
+    file.setRequestedSchema(projection)
+    val columnIO = ColumnIOFactory().getColumnIO(projection, schema)
+    while (true) {
+      ensureActive()
+      val pages = file.readNextRowGroup() ?: return false
+      pages.use {
+        val reader = columnIO.getRecordReader(pages, GroupRecordConverter(projection))
+        for (i in 0L until pages.rowCount) {
+          ensureActive()
+          if (matches(reader.read())) return true
+        }
+      }
+    }
+  }
 
   private fun read(input: InputFile, conf: Configuration): ParquetReader<Group> =
     GroupReaderBuilder(input).withConf(conf).build()
