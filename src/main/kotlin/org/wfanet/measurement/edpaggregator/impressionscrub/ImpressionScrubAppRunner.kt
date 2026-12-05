@@ -18,11 +18,8 @@ import com.google.cloud.storage.StorageOptions
 import com.google.crypto.tink.aead.AeadConfig
 import com.google.crypto.tink.integration.gcpkms.GcpKmsClient
 import com.google.crypto.tink.streamingaead.StreamingAeadConfig
-import java.io.File
 import java.util.Properties
 import org.wfanet.measurement.common.commandLineMain
-import org.wfanet.measurement.common.crypto.SigningCerts
-import org.wfanet.measurement.common.grpc.buildMutualTlsChannel
 import org.wfanet.measurement.edpaggregator.BaseTeeAppRunner
 import org.wfanet.measurement.edpaggregator.impressionscrub.GcsImpressionScrubFiles.ObjectPrefix
 import org.wfanet.measurement.edpaggregator.runBlockingWithTelemetry
@@ -46,18 +43,6 @@ class ImpressionScrubAppRunner : BaseTeeAppRunner() {
   )
   private lateinit var configuration: String
 
-  @CommandLine.Option(
-    names = ["--scrub-metadata-client-cert-secret-id"],
-    description = ["Separate TLS certificate for the scrub metadata connection."],
-  )
-  private var metadataClientCertSecretId: String? = null
-
-  @CommandLine.Option(
-    names = ["--scrub-metadata-client-key-secret-id"],
-    description = ["Private key corresponding to the scrub metadata client certificate."],
-  )
-  private var metadataClientKeySecretId: String? = null
-
   override fun run() {
     AeadConfig.register()
     StreamingAeadConfig.register()
@@ -69,27 +54,7 @@ class ImpressionScrubAppRunner : BaseTeeAppRunner() {
     val submissionGate = GcsImpressionScrubSubmissionGate(storage, input.bucket, input.key)
     val verifiedBuckets = properties.tokens("verified-no-soft-delete-buckets")
     saveCommonEdpaCerts()
-    val metadataCertId = metadataClientCertSecretId
-    val metadataKeyId = metadataClientKeySecretId
-    require((metadataCertId == null) == (metadataKeyId == null)) {
-      "Specify both scrub metadata TLS secrets together"
-    }
-    val metadataClientCert = File(edpaCertFilePath + ".scrub")
-    val metadataClientKey = File(edpaPrivateKeyFilePath + ".scrub")
-    if (metadataCertId != null && metadataKeyId != null) {
-      saveSecretToFile(metadataCertId, metadataClientCert.path)
-      saveSecretToFile(metadataKeyId, metadataClientKey.path)
-    }
-    val metadataApi =
-      buildMutualTlsChannel(
-        metadataStoragePublicApiTarget,
-        SigningCerts.fromPemFiles(
-          if (metadataCertId == null) File(edpaCertFilePath) else metadataClientCert,
-          if (metadataKeyId == null) File(edpaPrivateKeyFilePath) else metadataClientKey,
-          File(metadataStorageCertCollectionFilePath),
-        ),
-        metadataStoragePublicApiCertHost,
-      )
+    val metadataApi = buildMetadataStoragePublicChannel()
     val uploads = RawImpressionUploadServiceCoroutineStub(metadataApi)
     val files = RawImpressionUploadFileServiceCoroutineStub(metadataApi)
     val ranks = RankIndexBlobServiceCoroutineStub(metadataApi)
@@ -205,11 +170,7 @@ class ImpressionScrubAppRunner : BaseTeeAppRunner() {
         rankEventIdColumnsByProvider = config.rankEventIdColumns,
         checkSubmission = submissionGate::checkActive,
       )
-    try {
-      runBlockingWithTelemetry { app.run() }
-    } finally {
-      metadataApi.shutdownNow()
-    }
+    runBlockingWithTelemetry { app.run() }
   }
 
   private fun Properties.tokens(key: String): Set<String> =

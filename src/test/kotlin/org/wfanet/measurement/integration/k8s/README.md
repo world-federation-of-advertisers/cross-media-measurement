@@ -48,19 +48,14 @@ must remain unchanged.
 ### Running the synthetic dev lane
 
 The dev stack provisions a Pub/Sub queue, a Confidential Space worker that scales
-to zero, and a dedicated versioned bucket and Cloud KMS key. Its only provider is
-`dataProviders/edpa-scrub-cloud-fixture`. The worker connects to the public Metadata Storage
-API over mutual TLS. The API limits the worker's certificate to the synthetic
-provider and its allowed methods. Only the public server calls the internal
-publication journal. The worker identity has no access to the shared impression
-or rank buckets. The fixture key uses the worker's Google Cloud service account;
-ordinary providers keep their existing EDP key authentication.
-
-Once per dev installation, an authorized dev operator runs
-`tools/edpa-impression-scrub-dev bootstrap-tls`. The public certificate is mounted
-by the deployment job. The private key is stored in Secret Manager and is
-available to the scrub TEE. Check the expiry before rolling out. If the key is
-rotated, deploy the matching public certificate and restart the worker together.
+to zero, and a dedicated versioned bucket and Cloud KMS key. The worker is
+configured only for `dataProviders/edpa-scrub-cloud-fixture`. It uses the
+standard EDPA operator certificate for Secure Computation and for the public
+Metadata Storage API. Publication RPCs on that API require the operator
+certificate, and only the public API server calls the internal publication
+journal. The worker's Google Cloud service account can use the fixture key
+and bucket and has no access to the shared impression or rank buckets.
+Ordinary providers keep their existing EDP key authentication.
 
 With dev free, deploy the branch through **Update CMMS** for **dev** with **Apply**
 enabled and select **Run the synthetic EDPA scrub acceptance test in dev**.

@@ -35,7 +35,7 @@ class ImpressionScrubPublicationServiceTest {
   fun `public validation returns the invalid field in ErrorInfo`() {
     val name = InProcessServerBuilder.generateName()
     val channel = InProcessChannelBuilder.forName(name).build()
-    val service = ImpressionScrubPublicationService(InternalStub(channel), authorizeProvider = {})
+    val service = ImpressionScrubPublicationService(InternalStub(channel))
     val server = InProcessServerBuilder.forName(name).addService(service).build().start()
     val client = ImpressionScrubPublicationServiceCoroutineStub(channel)
     try {
