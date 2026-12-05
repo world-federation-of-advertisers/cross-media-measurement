@@ -27,7 +27,8 @@ module "kingdom_default_node_pool" {
   name            = "default"
   cluster         = module.kingdom_cluster.cluster
   service_account = module.common.cluster_service_account
-  machine_type    = "e2-custom-2-6144"
+  # Large requisition batches need CPU headroom on each internal API replica.
+  machine_type = "e2-custom-4-6144"
   # Reserve room for both public API replicas and a rolling-update surge replica.
   max_node_count = 7
 }

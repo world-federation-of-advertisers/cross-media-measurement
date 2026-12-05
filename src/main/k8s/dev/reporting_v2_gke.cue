@@ -126,6 +126,14 @@ objectSets: [
 ]
 
 reporting: #Reporting & {
+	// Create fresh Metrics instead of searching older reports for reusable results.
+	_disableMetricsReuse:             "true"
+	_reportingMetricBatchSize:        "16"
+	_reportingMetricBatchConcurrency: "8"
+	// Bound polling independently while large reports are creating Measurements.
+	_postProcessorKingdomBatchConcurrency: "8"
+	_postProcessorKingdomGetBatchSize:     "4"
+	_postProcessorMetricBatchSize:         "8"
 	// Only the GCloud server accepts this flag. Local Reporting keeps its existing arguments.
 	_postgresConnectionPoolSize: int & >=0 | *32
 	_postgresPoolMaxAcquireTime: string | *"30s"
@@ -153,7 +161,8 @@ reporting: #Reporting & {
 		statementTimeout: "60s"
 	}
 
-	_verboseGrpcServerLogging: true
+	// Keep full RPC payload formatting off the request path; OpenTelemetry tracing stays enabled.
+	_verboseGrpcServerLogging: false
 	if _measurementValueLoggingEnabled {
 		_logMeasurementValues: true
 	}
