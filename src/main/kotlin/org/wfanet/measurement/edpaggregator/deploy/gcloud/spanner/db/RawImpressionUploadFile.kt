@@ -44,6 +44,8 @@ data class RawImpressionUploadFileResult(
   val rawImpressionUploadFile: RawImpressionUploadFile,
   val rawImpressionUploadId: Long,
   val fileId: Long,
+  val createBlobGeneration: Long,
+  val createSizeBytes: Long,
 )
 
 private const val BASE_SQL =
@@ -57,6 +59,10 @@ private const val BASE_SQL =
     RawImpressionUploadFile.BlobUri,
     RawImpressionUploadFile.BlobGeneration,
     RawImpressionUploadFile.SizeBytes,
+    COALESCE(RawImpressionUploadFile.CreateBlobGeneration, RawImpressionUploadFile.BlobGeneration)
+      AS CreateBlobGeneration,
+    COALESCE(RawImpressionUploadFile.CreateSizeBytes, RawImpressionUploadFile.SizeBytes)
+      AS CreateSizeBytes,
     RawImpressionUploadFile.EventDate,
     RawImpressionUploadFile.CreateTime,
     RawImpressionUploadFile.UpdateTime,
@@ -378,5 +384,7 @@ private fun buildRawImpressionUploadFileResult(struct: Struct): RawImpressionUpl
     },
     struct.getLong("RawImpressionUploadId"),
     struct.getLong("FileId"),
+    if (struct.isNull("CreateBlobGeneration")) 0L else struct.getLong("CreateBlobGeneration"),
+    struct.getLong("CreateSizeBytes"),
   )
 }

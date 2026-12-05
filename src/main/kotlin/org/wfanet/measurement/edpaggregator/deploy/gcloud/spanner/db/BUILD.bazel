@@ -12,6 +12,7 @@ kt_jvm_library(
     srcs = [
         "DataAvailabilitySyncLease.kt",
         "ImpressionMetadata.kt",
+        "ImpressionScrubPublicationJournal.kt",
         "PoolAssignmentJob.kt",
         "RankIndexBlob.kt",
         "RankerJob.kt",
