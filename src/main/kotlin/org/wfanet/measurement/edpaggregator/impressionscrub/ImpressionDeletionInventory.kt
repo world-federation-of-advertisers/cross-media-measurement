@@ -1,0 +1,190 @@
+// Copyright 2026 The Cross-Media Measurement Authors
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     https://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+package org.wfanet.measurement.edpaggregator.impressionscrub
+
+import java.time.LocalDate
+import java.util.Arrays
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flow
+import org.wfanet.measurement.edpaggregator.impressionscrub.ImpressionScrubFileFamily.Generation
+
+/** Joins paged object listings with raw impression registrations using bounded memory. */
+class ImpressionDeletionInventory(
+  private val objects: Objects,
+  private val registrations: Registrations,
+) {
+  enum class View {
+    LIVE,
+    VERSIONED,
+    SOFT_DELETED,
+  }
+
+  fun interface Objects {
+    /** Lists generations in name order, from [startUri] inclusive to [endUri] exclusive. */
+    fun list(view: View, startUri: String?, endUri: String?): Iterator<ListedGeneration>
+  }
+
+  interface Registrations {
+    fun list(uris: List<String> = emptyList()): Flow<Registration>
+  }
+
+  data class ListedGeneration(val uri: String, val generation: Long, val sizeBytes: Long)
+
+  data class Registration(val uri: String, val generation: Long, val eventDate: LocalDate)
+
+  private data class ListedFamily(
+    val uri: String,
+    val live: List<ListedGeneration>,
+    val versioned: List<ListedGeneration>,
+    val softDeleted: List<ListedGeneration>,
+  )
+
+  /**
+   * Collect to completion before making the result visible to any workers. The final registration
+   * scan catches dangling registrations, including URIs outside the configured storage namespace.
+   * The caller must repeat the comparison under its publication fence before changing files.
+   */
+  fun list(): Flow<ImpressionScrubFileFamily> = flow {
+    val pending = ArrayList<ImpressionScrubFileFamily>(LOOKUP_SIZE)
+    var matched = 0L
+
+    suspend fun flush() {
+      val dates = mutableMapOf<String, LocalDate>()
+      val families = pending.associateBy { it.uri }
+      registrations.list(families.keys.toList()).collect { entry ->
+        val family = checkNotNull(families[entry.uri]) { "Unexpected impression registration" }
+        val live = checkNotNull(family.live) { "Registered impression has no live generation" }
+        check(
+          live.number == entry.generation ||
+            family.archived.any { it.number == entry.generation && !it.isSoftDeleted }
+        ) {
+          "A registered impression generation is missing"
+        }
+        if (live.number == entry.generation) {
+          val previous = dates.putIfAbsent(entry.uri, entry.eventDate)
+          check(previous == null || previous == entry.eventDate) {
+            "Registrations for the same generation disagree on the event date"
+          }
+        }
+        matched++
+      }
+      for (family in pending) {
+        val eventDate = dates[family.uri]
+        check(family.live == null || eventDate != null) {
+          "A live impression is not registered at its current generation"
+        }
+        emit(family.copy(eventDate = eventDate))
+      }
+      pending.clear()
+    }
+
+    listGenerationFamilies().collect { family ->
+      val uri = family.uri
+      val liveEntries = family.live
+      check(liveEntries.size <= 1) { "Multiple live generations for one object" }
+      val active = liveEntries.firstOrNull()?.toGeneration()
+      val regular = family.versioned.map { it.toGeneration() }
+      check(active == null || active in regular) { "The live impression changed during listing" }
+      val archived =
+        regular.filter { it.number != active?.number } +
+          family.softDeleted.map { it.toGeneration(isSoftDeleted = true) }
+      pending += ImpressionScrubFileFamily(uri, null, active, archived.sortedBy { it.number })
+      if (pending.size == LOOKUP_SIZE) flush()
+    }
+    if (pending.isNotEmpty()) flush()
+
+    var total = 0L
+    registrations.list().collect { total++ }
+    check(matched == total) { "Some raw impression registrations have no matching storage object" }
+  }
+
+  private fun listGenerationFamilies(): Flow<ListedFamily> = flow {
+    val live = Cursor(objects.list(View.LIVE, null, null))
+    val versioned = Cursor(objects.list(View.VERSIONED, null, null))
+    var startUri: String? = null
+    do {
+      val versionedRange = ArrayDeque<List<ListedGeneration>>()
+      while (versionedRange.size < VERSIONED_RANGE_SIZE) {
+        currentCoroutineContext().ensureActive()
+        val uri = versioned.uri ?: break
+        versionedRange.addLast(versioned.consume(uri))
+      }
+      val endUri = versioned.uri
+      // Read the whole versioned range first. A generation removed by lifecycle management
+      // during this scan is either seen there or in the subsequent soft-deleted listing.
+      val softDeleted = Cursor(objects.list(View.SOFT_DELETED, startUri, endUri))
+      while (true) {
+        currentCoroutineContext().ensureActive()
+        val versionedUri = versionedRange.firstOrNull()?.first()?.uri
+        val liveUri = live.uri?.takeIf { endUri == null || compareUri(it, endUri) < 0 }
+        val uri =
+          listOfNotNull(liveUri, versionedUri, softDeleted.uri).minWithOrNull(::compareUri) ?: break
+        check(startUri == null || compareUri(uri, startUri) >= 0) { "Object preceding range" }
+        check(endUri == null || compareUri(uri, endUri) < 0) { "Object beyond range" }
+
+        val soft = softDeleted.consume(uri)
+        val regular = if (uri == versionedUri) versionedRange.removeFirst() else emptyList()
+        // Lifecycle can move a generation after the versioned listing saw it. Its newer storage
+        // state is the soft-deleted one.
+        val softGenerations = soft.mapTo(mutableSetOf()) { it.generation }
+        emit(
+          ListedFamily(
+            uri,
+            live.consume(uri),
+            regular.filterNot { it.generation in softGenerations },
+            soft,
+          )
+        )
+      }
+      startUri = endUri
+    } while (startUri != null)
+  }
+
+  private class Cursor(private val entries: Iterator<ListedGeneration>) {
+    private var entry: ListedGeneration? = advance(null)
+    val uri: String?
+      get() = entry?.uri
+
+    fun consume(uri: String): List<ListedGeneration> = buildList {
+      while (entry?.uri == uri) {
+        add(checkNotNull(entry))
+        entry = advance(uri)
+      }
+    }
+
+    private fun advance(previous: String?): ListedGeneration? {
+      if (!entries.hasNext()) return null
+      val next = entries.next()
+      check(previous == null || compareUri(previous, next.uri) <= 0) {
+        "Raw object listing is out of name order"
+      }
+      return next
+    }
+  }
+
+  companion object {
+    private const val LOOKUP_SIZE = 500
+    private const val VERSIONED_RANGE_SIZE = 1_000
+
+    private fun ListedGeneration.toGeneration(isSoftDeleted: Boolean = false) =
+      Generation(generation, sizeBytes, isSoftDeleted)
+
+    private fun compareUri(left: String, right: String): Int =
+      if (left === right) 0
+      else Arrays.compareUnsigned(left.encodeToByteArray(), right.encodeToByteArray())
+  }
+}
