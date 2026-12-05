@@ -466,6 +466,130 @@ class ImpressionScrubAppTest {
   }
 
   @Test
+  fun `rank purge overlaps lookups and staging but serializes map publications`() = runBlocking {
+    val sources =
+      listOf(
+        RawFingerprintSource(source, false),
+        RawFingerprintSource(source.copy(generation = 8), true),
+      )
+    val ranks = listOf(rank, alternateRank)
+    val scanStarted = CoroutineChannel<RawFingerprintSource>(CoroutineChannel.UNLIMITED)
+    val stageStarted = CoroutineChannel<ScrubRankMap>(CoroutineChannel.UNLIMITED)
+    val publishStarted = CoroutineChannel<ScrubRankMap>(CoroutineChannel.UNLIMITED)
+    val releaseScan = CompletableDeferred<Unit>()
+    val releaseStage = CompletableDeferred<Unit>()
+    val releasePublication = CoroutineChannel<Unit>()
+    val fake =
+      object : FakeStorage(ranks) {
+        override suspend fun collectRankFingerprints(
+          original: RawFingerprintSource,
+          scope: ImpressionScrubScope.ReferenceBuckets,
+          buckets: Set<String>,
+          eventIdColumns: Set<String>,
+          emit: (String, UserIdDigest) -> Unit,
+        ) {
+          scanStarted.send(original)
+          releaseScan.await()
+          super.collectRankFingerprints(original, scope, buckets, eventIdColumns, emit)
+        }
+
+        override suspend fun stageRankMap(
+          original: ScrubRankMap,
+          scope: ImpressionScrubScope.ReferenceBuckets,
+          fingerprints: Set<UserIdDigest>,
+          attempt: ImpressionScrubAttempt,
+        ): StagedRankMap {
+          assertThat(fingerprints).containsExactly(UserIdDigest(8, 0), UserIdDigest(9, 0))
+          stageStarted.send(original)
+          releaseStage.await()
+          return super.stageRankMap(original, scope, fingerprints, attempt)
+        }
+
+        override suspend fun publishRankMap(original: ScrubRankMap, replacement: StagedRankMap) {
+          publishStarted.send(original)
+          releasePublication.receive()
+          super.publishRankMap(original, replacement)
+        }
+      }
+    fake.csv = "reference_bucket\n001\n"
+
+    withTimeout(10_000) {
+      val work = launch {
+        app(
+            fake,
+            rankEventIdColumns = ranks.associate { it.modelLine to "event_id" },
+            maxFilesInParallel = 2,
+          )
+          .execute(request("bucket", InputFormat.PLAINTEXT, purgeRanks = true))
+      }
+
+      assertThat(listOf(scanStarted.receive(), scanStarted.receive()))
+        .containsExactlyElementsIn(sources)
+      releaseScan.complete(Unit)
+      assertThat(listOf(stageStarted.receive(), stageStarted.receive()))
+        .containsExactlyElementsIn(ranks)
+      releaseStage.complete(Unit)
+      val first = publishStarted.receive()
+      assertThat(publishStarted.tryReceive().getOrNull()).isNull()
+      releasePublication.send(Unit)
+      assertThat(listOf(first, publishStarted.receive())).containsExactlyElementsIn(ranks)
+      releasePublication.send(Unit)
+      work.join()
+    }
+  }
+
+  @Test
+  fun `a rank staging failure lets another map finish publishing before failing the work`() =
+    runBlocking<Unit> {
+      val second = alternateRank.copy(modelLine = rank.modelLine)
+      val publicationPrepared = CompletableDeferred<Unit>()
+      val stageFailed = CompletableDeferred<Unit>()
+      val commitPublication = CompletableDeferred<Unit>()
+      val failure = IllegalStateException("second rank map could not be staged")
+      val published = mutableListOf<ScrubRankMap>()
+      val fake =
+        object : FakeStorage(listOf(rank, second)) {
+          override suspend fun stageRankMap(
+            original: ScrubRankMap,
+            scope: ImpressionScrubScope.ReferenceBuckets,
+            fingerprints: Set<UserIdDigest>,
+            attempt: ImpressionScrubAttempt,
+          ): StagedRankMap {
+            if (original == second) {
+              publicationPrepared.await()
+              stageFailed.complete(Unit)
+              throw failure
+            }
+            return super.stageRankMap(original, scope, fingerprints, attempt)
+          }
+
+          override suspend fun publishRankMap(original: ScrubRankMap, replacement: StagedRankMap) {
+            publicationPrepared.complete(Unit)
+            commitPublication.await()
+            super.publishRankMap(original, replacement)
+            published += original
+          }
+        }
+      fake.csv = "reference_bucket\n001\n"
+
+      withTimeout(10_000) {
+        val work = async {
+          runCatching {
+            app(fake, maxFilesInParallel = 2)
+              .execute(request("bucket", InputFormat.PLAINTEXT, purgeRanks = true))
+          }
+        }
+        stageFailed.await()
+        commitPublication.complete(Unit)
+
+        val thrown = work.await().exceptionOrNull()
+        assertThat(thrown).isInstanceOf(IllegalStateException::class.java)
+        assertThat(thrown).hasMessageThat().isEqualTo(failure.message)
+        assertThat(published).containsExactly(rank)
+      }
+    }
+
+  @Test
   fun `archive purge clears identifiers from both retained data types without deleting whole archives`() =
     runBlocking {
       val fake = FakeStorage().apply { csv = "reference_bucket\n001\n" }
