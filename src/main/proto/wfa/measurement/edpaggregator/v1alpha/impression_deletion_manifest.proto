@@ -45,7 +45,6 @@ message ImpressionDeletionBatchManifest {
   }
 
   int32 index = 1;
-  optional int64 event_epoch_day = 2;
   repeated FileFamily families = 3;
 }
 

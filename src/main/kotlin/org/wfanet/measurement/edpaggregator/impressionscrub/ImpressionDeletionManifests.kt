@@ -237,13 +237,9 @@ class ImpressionDeletionManifests(private val storage: Objects) {
         checkNotNull(storage.read(batchKey(plan.attempt, index))) { "A batch manifest is missing" }
       )
     check(manifest.index == index)
-    val date =
-      if (manifest.hasEventEpochDay()) LocalDate.ofEpochDay(manifest.eventEpochDay) else null
     val families = manifest.familiesList.map { it.toFileFamily() }
-    check(families.isNotEmpty() && families.all { it.eventDate == date }) {
-      "A batch manifest must contain files from one day"
-    }
-    return ImpressionScrubBatch(index.toLong(), date, families)
+    check(families.isNotEmpty()) { "A batch manifest must contain at least one object family" }
+    return ImpressionScrubBatch(index.toLong(), families)
   }
 
   /** Replays the original inventory without building a provider-wide in-memory map. */
@@ -352,11 +348,11 @@ class ImpressionDeletionManifests(private val storage: Objects) {
     )
   }
 
-  private fun ImpressionScrubBatch.toManifest(): ImpressionDeletionBatchManifest {
-    val manifest = ImpressionDeletionBatchManifest.newBuilder().setIndex(Math.toIntExact(index))
-    eventDate?.let { manifest.eventEpochDay = it.toEpochDay() }
-    return manifest.addAllFamilies(families.map { it.toManifest() }).build()
-  }
+  private fun ImpressionScrubBatch.toManifest(): ImpressionDeletionBatchManifest =
+    ImpressionDeletionBatchManifest.newBuilder()
+      .setIndex(Math.toIntExact(index))
+      .addAllFamilies(families.map { it.toManifest() })
+      .build()
 
   private fun ImpressionScrubFileFamily.toManifest(): FileFamily {
     val file = FileFamily.newBuilder().setUri(uri)

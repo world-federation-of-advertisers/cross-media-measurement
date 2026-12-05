@@ -2255,13 +2255,14 @@ max-bytes-per-batch=68719476736
 max-concurrent-batches=10
 ```
 
-The planner keeps all GCS generations of one object together and groups live
-files by impression date. The limits are 500 object families and 64 GiB per
-batch by default; a single larger family gets its own batch. By default, a
-deletion can run up to ten batches at once, each bounded by
-`max-files-in-parallel`. Set `max-concurrent-batches` to change the batch limit.
-The planner records the configured limit when it seals the plan; sealed plans
-keep that value. The request's admission time is the cutoff for raw versions.
+The planner reads files in GCS object name order and keeps all generations of
+one object together. Batches can include files from different impression dates.
+The limits are 500 object families and 64 GiB per batch by default; a single
+larger family gets its own batch. By default, a deletion can run up to ten
+batches at once, each bounded by `max-files-in-parallel`. Set
+`max-concurrent-batches` to change the batch limit. The planner records it when
+it seals the plan; sealed plans keep that value. The request's admission time
+is the cutoff for raw versions.
 New labeling work is held if any input was uploaded at or before the cutoff
 or its upload time is unknown. Work already claimed can finish, and work using
 only newer, clean versions can start during staging. At cutover the provider
@@ -2397,6 +2398,11 @@ An older writer record can be left behind if Storage saves it but the worker doe
 not receive the response. The recovery worker cannot verify records written by
 that older protocol. Finish active requests and stop workers that use an earlier
 protocol before enabling the new worker.
+
+Pause new submissions and upgrade the entire deletion worker pool before
+resuming. Older workers cannot read a new-format batch with dated files,
+even if it contains only one file or one date. Before rolling back, let
+deletions whose plans were sealed by the new workers reach a terminal state.
 
 #### Retiring a deletion's planning records
 
