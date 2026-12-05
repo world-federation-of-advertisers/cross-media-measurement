@@ -16,6 +16,7 @@ package org.wfanet.measurement.edpaggregator.impressionscrub
 
 import com.google.common.truth.Truth.assertThat
 import com.google.protobuf.ByteString
+import com.google.protobuf.Timestamp
 import java.time.LocalDate
 import kotlin.test.assertFailsWith
 import kotlinx.coroutines.flow.Flow
@@ -183,6 +184,7 @@ class ImpressionDeletionInProcessTest {
     ImpressionScrubFiles {
     var current: ImpressionDeletion =
       ImpressionDeletion.newBuilder()
+        .setCreateTime(Timestamp.newBuilder().setSeconds(100).build())
         .setName(NAME)
         .setState(State.PREPARING)
         .setReferenceBucketColumn("bucket")

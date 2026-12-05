@@ -23,6 +23,7 @@ import com.google.cloud.storage.StorageException
 import com.google.common.truth.Truth.assertThat
 import com.google.crypto.tink.Aead
 import com.google.crypto.tink.KmsClient
+import com.google.protobuf.Timestamp
 import java.nio.ByteBuffer
 import java.security.GeneralSecurityException
 import java.time.LocalDate
@@ -182,6 +183,7 @@ class ImpressionDeletionBatchStagerTest {
   ) {
     val deletion =
       ImpressionDeletion.newBuilder()
+        .setCreateTime(Timestamp.newBuilder().setSeconds(100).build())
         .setName("dataProviders/sample/impressionDeletions/sample")
         .setReferenceBucketColumn("bucket")
         .setInputFile(

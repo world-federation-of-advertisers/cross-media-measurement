@@ -26,6 +26,8 @@ import com.google.cloud.storage.StorageException
 import com.google.common.truth.Truth.assertThat
 import java.nio.ByteBuffer
 import java.time.Duration
+import java.time.Instant
+import java.time.ZoneOffset
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertThrows
 import org.junit.Test
@@ -151,6 +153,83 @@ class GcsImpressionScrubVersionsTest {
         verify(storage, never())
           .delete(version.blobId, Storage.BlobSourceOption.generationMatch(version.generation))
       }
+    }
+
+  @Test
+  fun `raw cutoff keeps newer archives when deleting old archives under a new live object`() =
+    runBlocking<Unit> {
+      val cutoff = Instant.parse("2026-12-03T17:00:00Z")
+      val current = blob(active.generation)
+      val old = blob(90L)
+      val newer = blob(10L)
+      val softDeletedNewer = blob(21L)
+      val beforeCleanup = page(current, old, newer)
+      val afterCleanup = page(current, newer)
+      val softDeleted = page(softDeletedNewer)
+      for (blob in listOf(current, newer, softDeletedNewer)) {
+        whenever(blob.createTimeOffsetDateTime)
+          .thenReturn(cutoff.plusSeconds(1).atOffset(ZoneOffset.UTC))
+      }
+      whenever(old.createTimeOffsetDateTime).thenReturn(cutoff.atOffset(ZoneOffset.UTC))
+      whenever(storage.get(activeId)).thenReturn(current)
+      whenever(
+          storage.get(activeId, Storage.BlobGetOption.generationMatch(active.generation)),
+        )
+        .thenReturn(current)
+      whenever(storage.list(activeId.bucket, prefix, Storage.BlobListOption.versions(true)))
+        .thenReturn(beforeCleanup, afterCleanup)
+      whenever(
+          storage.list(activeId.bucket, prefix, Storage.BlobListOption.softDeleted(true)),
+        )
+        .thenReturn(softDeleted)
+
+      assertThat(versions.purgeRetiredOnly(active.uri, emptySet(), cutoff)).isEqualTo(0L)
+
+      verify(storage).delete(old.blobId, Storage.BlobSourceOption.generationMatch(90L))
+      verify(storage, never()).delete(newer.blobId, Storage.BlobSourceOption.generationMatch(10L))
+      verify(storage, never())
+        .delete(current.blobId, Storage.BlobSourceOption.generationMatch(active.generation))
+    }
+
+  @Test
+  fun `raw cutoff stages only the old archives and does not wait for newer soft deletes`() =
+    runBlocking<Unit> {
+      val cutoff = Instant.parse("2026-12-03T17:00:00Z")
+      val current = blob(active.generation)
+      val old = blob(90L)
+      val newer = blob(10L)
+      val softDeletedNewer = blob(21L)
+      val regular = page(current, old, newer)
+      val softDeleted = page(softDeletedNewer)
+      for (blob in listOf(current, newer, softDeletedNewer)) {
+        whenever(blob.createTimeOffsetDateTime)
+          .thenReturn(cutoff.plusSeconds(1).atOffset(ZoneOffset.UTC))
+      }
+      whenever(old.createTimeOffsetDateTime).thenReturn(cutoff.atOffset(ZoneOffset.UTC))
+      whenever(storage.get(activeId)).thenReturn(current)
+      whenever(
+          storage.get(activeId, Storage.BlobGetOption.generationMatch(active.generation)),
+        )
+        .thenReturn(current)
+      whenever(storage.list(activeId.bucket, prefix, Storage.BlobListOption.versions(true)))
+        .thenReturn(regular)
+      whenever(
+          storage.list(activeId.bucket, prefix, Storage.BlobListOption.softDeleted(true)),
+        )
+        .thenReturn(softDeleted)
+
+      val staged = mutableListOf<Long>()
+      assertThat(
+          versions.transformRetired(active.uri, null, emptySet(), cutoff = cutoff) {
+            staged += it.generation
+            true
+          },
+        )
+        .isEqualTo(0L)
+
+      assertThat(staged).containsExactly(old.generation)
+      verify(storage).delete(old.blobId, Storage.BlobSourceOption.generationMatch(90L))
+      verify(storage, never()).delete(newer.blobId, Storage.BlobSourceOption.generationMatch(10L))
     }
 
   @Test

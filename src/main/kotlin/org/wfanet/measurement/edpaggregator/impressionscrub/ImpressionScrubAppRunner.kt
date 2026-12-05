@@ -193,7 +193,7 @@ class ImpressionScrubAppRunner : BaseTeeAppRunner() {
               ImpressionDeletionManifests(
                 GcsImpressionDeletionManifestObjects(storage, manifestPrefix)
               ),
-            inventory = inventory.streamRawFileFamilies(),
+            inventory = inventory.streamRawFileFamilies(request.rawVersionCutoff),
             eligibleColumns = config.referenceBucketColumns.getValue(provider),
             protectedEventIdColumns = config.eventIdColumnsByProvider.getValue(provider),
             canPreserveArchives = providerStorage.archives != null,

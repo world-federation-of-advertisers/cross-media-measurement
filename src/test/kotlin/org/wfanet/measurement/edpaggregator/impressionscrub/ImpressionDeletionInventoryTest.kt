@@ -15,6 +15,7 @@
 package org.wfanet.measurement.edpaggregator.impressionscrub
 
 import com.google.common.truth.Truth.assertThat
+import java.time.Instant
 import java.time.LocalDate
 import kotlin.test.assertFailsWith
 import kotlinx.coroutines.flow.Flow
@@ -60,6 +61,91 @@ class ImpressionDeletionInventoryTest {
           ImpressionScrubFileFamily(C, null, null, listOf(Generation(5, 90, true))),
         )
         .inOrder()
+    }
+
+  @Test
+  fun `cutoff includes old versions even under a new live object but skips new uploads and archives`() =
+    runBlocking<Unit> {
+      val cutoff = Instant.parse("2026-12-03T17:00:00Z")
+      val after = cutoff.plusSeconds(1)
+      val before = cutoff.minusSeconds(1)
+      val newLiveAtOldPath = ListedGeneration(A, 1, 400, after)
+      val old = ListedGeneration(A, 400, 100, cutoff)
+      val newArchive = ListedGeneration(A, 2, 200, after)
+      val unregisteredNewLive = ListedGeneration(B, 5, 100, after)
+      val unregisteredOldLive = ListedGeneration(C, 10, 100, before)
+      val result =
+        inventory(
+            live = listOf(newLiveAtOldPath, unregisteredNewLive),
+            versioned = listOf(newLiveAtOldPath, old, newArchive, unregisteredNewLive),
+            softDeleted = listOf(ListedGeneration(A, 3, 300, after)),
+            registered = listOf(Registration(A, 400, DAY, registeredAt = before)),
+          )
+          .list(cutoff)
+          .toList()
+      assertThat(result)
+        .containsExactly(
+          ImpressionScrubFileFamily(
+            A,
+            null,
+            null,
+            listOf(Generation(400, 100)),
+            pinnedArchivedGenerations = setOf(400L),
+          )
+        )
+      assertFailsWith<IllegalStateException> {
+        inventory(
+            live = listOf(unregisteredOldLive),
+            versioned = listOf(unregisteredOldLive),
+            registered = emptyList(),
+          )
+          .list(cutoff)
+          .collect {}
+      }
+      Unit
+    }
+
+  @Test
+  fun `an exact archived generation stays pinned despite a newer registration timestamp`() =
+    runBlocking<Unit> {
+      val cutoff = Instant.parse("2026-12-03T17:00:00Z")
+      val later = cutoff.plusSeconds(1)
+      val archived = ListedGeneration(A, 3, 300, cutoff.minusSeconds(1))
+      val result =
+        inventory(
+            live = emptyList(),
+            versioned = listOf(archived),
+            registered = listOf(Registration(A, 3, DAY, later, later)),
+          )
+          .list(cutoff)
+          .toList()
+
+      val family = result.single()
+      assertThat(family.live).isNull()
+      assertThat(family.archived).containsExactly(Generation(3, 300))
+      assertThat(family.pinnedArchivedGenerations).containsExactly(3L)
+    }
+
+  @Test
+  fun `a later registration outside the storage listing does not invalidate the old snapshot`() =
+    runBlocking<Unit> {
+      val cutoff = Instant.parse("2026-12-03T17:00:00Z")
+      val old = ListedGeneration(A, 1, 100, cutoff.minusSeconds(1))
+      val later = cutoff.plusSeconds(1)
+      val result =
+        inventory(
+            live = listOf(old),
+            versioned = listOf(old),
+            registered =
+              listOf(
+                Registration(A, 1, DAY, registeredAt = cutoff),
+                Registration(B, 2, DAY, registeredAt = later, sourceCreatedAt = later),
+              ),
+          )
+          .list(cutoff)
+          .toList()
+      assertThat(result)
+        .containsExactly(ImpressionScrubFileFamily(A, DAY, Generation(1, 100), emptyList()))
     }
 
   @Test

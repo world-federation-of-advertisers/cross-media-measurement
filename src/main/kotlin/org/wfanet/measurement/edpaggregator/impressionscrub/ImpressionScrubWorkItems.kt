@@ -18,6 +18,7 @@ import com.google.protobuf.Any
 import com.google.protobuf.Timestamp
 import java.nio.ByteBuffer
 import java.security.MessageDigest
+import java.time.Instant
 import java.util.UUID
 import org.wfanet.measurement.api.v2alpha.DataProviderKey
 import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionScrubParams
@@ -60,6 +61,7 @@ data class ImpressionScrubRequest(
   val inputFormat: ImpressionScrubParams.InputFormat,
   // Set only from a deletion resource loaded from public Metadata Storage.
   val publicationOperationId: String? = null,
+  val rawVersionCutoff: Instant? = null,
 )
 
 object ImpressionScrubWorkItems {
