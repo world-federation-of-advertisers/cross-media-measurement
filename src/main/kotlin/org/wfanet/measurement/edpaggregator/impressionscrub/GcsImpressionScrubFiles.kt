@@ -23,6 +23,7 @@ import java.util.UUID
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.withContext
@@ -42,6 +43,7 @@ import org.wfanet.measurement.storage.StorageClient
 class GcsImpressionScrubFiles(
   private val storage: Storage,
   private val providers: Map<String, ProviderStorage>,
+  private val staging: GcsStagingUploads? = null,
 ) : ImpressionScrubFiles {
   data class ObjectPrefix(val bucket: String, val key: String) {
     init {
@@ -153,6 +155,9 @@ class GcsImpressionScrubFiles(
         buckets,
         archived,
         attempt.stagingUploads,
+        attempt.stagingUploads
+          ?.takeIf { it.usesRecoverableSessions }
+          ?.let { checkNotNull(staging).parquet(staged, it) },
       )
     ) {
       return null
@@ -286,17 +291,34 @@ class GcsImpressionScrubFiles(
           }
         }
       }
+    val storageClient = GcsStorageClient(storage, staged.bucket)
+    val uploads = attempt.stagingUploads
+    val stagingClient =
+      if (uploads?.usesRecoverableSessions != true) storageClient
+      else
+        object : ConditionalOperationStorageClient by storageClient {
+          override suspend fun writeBlobIfNotFound(
+            blobKey: String,
+            content: Flow<ByteString>,
+          ): StorageClient.Blob {
+            check(blobKey == staged.name)
+            checkNotNull(staging).write(staged, uploads, content)
+            return checkNotNull(storageClient.getBlob(blobKey)) {
+              "A completed rank replacement is missing"
+            }
+          }
+        }
     val checksum =
       rank.scrubber.stage(
         input,
         id.name,
         original.checksum,
-        GcsStorageClient(storage, staged.bucket),
+        stagingClient,
         staged.name,
         original.encryptedDek,
         fingerprints,
         outputKey = destination.name,
-        stagingUploads = attempt.stagingUploads,
+        stagingUploads = uploads?.takeUnless { it.usesRecoverableSessions },
       ) ?: return null
     return StagedRankMap(stagedVersion(staged), checksum, destinationUri)
   }

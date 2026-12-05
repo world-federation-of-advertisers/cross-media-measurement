@@ -60,6 +60,7 @@ class ParquetReferenceBucketScrubber(
     values: Set<String>,
     archived: Boolean = false,
     stagingUploads: ImpressionScrubAttempt.StagingUploads? = null,
+    recoverableOutput: OutputFile? = null,
   ): Boolean =
     withContext(Dispatchers.IO) {
       require(source != destination) { "Scrub output must be staged separately" }
@@ -105,9 +106,10 @@ class ParquetReferenceBucketScrubber(
         }
       val groupFactory = SimpleGroupFactory(outputSchema)
       val output =
-        HadoopOutputFile.fromPath(destination, writeConfig).let {
-          if (stagingUploads == null) it else TrackedOutput(it, stagingUploads)
-        }
+        recoverableOutput
+          ?: HadoopOutputFile.fromPath(destination, writeConfig).let {
+            if (stagingUploads == null) it else TrackedOutput(it, stagingUploads)
+          }
       ExampleParquetWriter.builder(output)
         .withConf(writeConfig)
         .withType(outputSchema)

@@ -2217,6 +2217,15 @@ to delete these temporary replacements while they may be needed for recovery. Ke
 request CSV generation under the separate input prefix until the deletion is terminal and its
 workers have stopped.
 
+Before updating to the worker that records resumable uploads, finish active
+deletions and stop the earlier workers. Do not mix workers that use the two
+staging protocols on the same queue. The updated worker records each staging
+upload session in the EDP's private manifest prefix before sending any bytes.
+A retry checks whether the upload completed or cancels it in Cloud Storage
+before clearing temporary objects. If the outcome is unknown, the request
+stays active. Treat these records as private credentials until each session
+has ended; do not share session URLs or expose the manifest prefix to uploaders.
+
 Run `ImpressionScrub` with the standard EDPA TEE flags, the scrub subscription, the private
 `--metadata-storage-public-api-target`, and `--scrub-storage-config=FILE`. The configuration is
 a Java properties file supplied by the deployment. For a Confidential Space deployment, point this
