@@ -185,6 +185,9 @@ class ImpressionDataSourceProvider(
       metadata.distinctBy {
         Triple(it.blobUri, it.metadataBlobGeneration, it.impressionsBlobGeneration)
       }
+    logger.info(
+      "Reading ${uniqueMetadata.size} impression metadata objects with concurrency $metadataReadConcurrency"
+    )
     // A campaign-day inventory can contain thousands of small metadata objects. Share the
     // bucket clients for this lookup, but read each object's contents and generation afresh.
     val storageClients =
@@ -200,7 +203,8 @@ class ImpressionDataSourceProvider(
           // permits bound actual reads, including concurrent lookups on this provider.
           metadataReadPermits.withPermit {
             val uri = SelectedStorageClient.parseBlobUri(metadata.blobUri)
-            logger.info("Processing impression metadata: $metadata")
+            // Per-object details can overwhelm the container log stream on large inventories.
+            logger.fine("Processing impression metadata: $metadata")
             val blobDetails =
               readBlobDetails(
                 metadata.blobUri,
@@ -217,6 +221,7 @@ class ImpressionDataSourceProvider(
         }
         .toList()
     }
+    logger.info("Read ${dataSources.size} impression metadata objects")
     return dataSources
       .groupBy { it.blobDetails.blobUri }
       .values
@@ -335,7 +340,7 @@ class ImpressionDataSourceProvider(
     storageClient: ConditionalOperationStorageClient,
   ): BlobDetails {
     val storageClientUri = SelectedStorageClient.parseBlobUri(metadataPath)
-    logger.info("Reading impression metadata from $metadataPath")
+    logger.fine("Reading impression metadata from $metadataPath")
     val blob =
       GenerationMatchedStorageClient(storageClient, generation).getBlob(storageClientUri.key)
         ?: throw ImpressionReadException(
