@@ -167,6 +167,12 @@ interface ImpressionScrubFiles {
     attempt: ImpressionScrubAttempt,
   ): ScrubObjectVersion? = stageParquet(original, scope, buckets, attempt)
 
+  /** Whether the exact scoped archive is missing from the readable GCS inventory. */
+  suspend fun isArchivedParquetUnavailable(
+    original: ScrubObjectVersion,
+    scope: ImpressionScrubScope.ReferenceBuckets,
+  ): Boolean = false
+
   /** Stages an exact registered generation already scanned and found to contain no matches. */
   suspend fun stageUnchangedRaw(
     original: ScrubObjectVersion,
@@ -327,6 +333,7 @@ suspend fun ImpressionScrubCatalog.Session.clearRankAssignments(
   columnsByModelLine: Map<String, String>,
   maxFilesInParallel: Int,
   rankFingerprintSources: Flow<RawFingerprintSource>? = null,
+  onUnreadableRankArchive: suspend () -> Unit = {},
 ) {
   fun columnFor(modelLine: String): String =
     checkNotNull(columnsByModelLine[modelLine]) {
@@ -349,16 +356,25 @@ suspend fun ImpressionScrubCatalog.Session.clearRankAssignments(
     (rankFingerprintSources ?: fingerprintSources())
       .flatMapMerge(concurrency = maxFilesInParallel) { source ->
         flow<Unit> {
-          files.collectRankFingerprints(source, scope, buckets, columns) { column, digest ->
-            // Readers emit from their IO contexts. Keep one limit across all columns and files.
-            synchronized(fingerprintsByColumn) {
-              if (fingerprintsByColumn.getValue(column).add(digest)) {
-                numFingerprints++
-                check(numFingerprints <= MAX_RANK_FINGERPRINTS) {
-                  "Too many user IDs in one rank-map purge request; submit a smaller list"
+          try {
+            files.collectRankFingerprints(source, scope, buckets, columns) { column, digest ->
+              // Readers emit from their IO contexts. Keep one limit across all columns and files.
+              synchronized(fingerprintsByColumn) {
+                if (fingerprintsByColumn.getValue(column).add(digest)) {
+                  numFingerprints++
+                  check(numFingerprints <= MAX_RANK_FINGERPRINTS) {
+                    "Too many user IDs in one rank-map purge request; submit a smaller list"
+                  }
                 }
               }
             }
+          } catch (e: CancellationException) {
+            throw e
+          } catch (e: Exception) {
+            if (source.archived && files.isArchivedParquetUnavailable(source.version, scope)) {
+              onUnreadableRankArchive()
+            }
+            throw e
           }
         }
       }

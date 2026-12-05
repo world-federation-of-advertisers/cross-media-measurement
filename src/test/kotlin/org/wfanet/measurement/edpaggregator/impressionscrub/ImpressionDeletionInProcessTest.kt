@@ -246,6 +246,51 @@ class ImpressionDeletionInProcessTest {
     }
 
   @Test
+  fun `rank cleanup cannot succeed after an unreadable archive ages out`() =
+    runBlocking<Unit> {
+      val fixture = Fixture(purgeRanks = true)
+      val apply = ImpressionDeletionTasks.apply(NAME)
+      fixture.coordinator.run(ImpressionDeletionTasks.plan(NAME), 1)
+      fixture.coordinator.run(ImpressionDeletionTasks.batch(NAME, 0), 1)
+      fixture.coordinator.run(ImpressionDeletionTasks.batch(NAME, 1), 1)
+
+      fixture.movingArchive = true
+      val first = assertFailsWith<IllegalStateException> { fixture.coordinator.run(apply, 1) }
+      assertThat(first).hasMessageThat().contains("required raw Parquet generation is unreadable")
+      assertThat(fixture.publications).isEmpty()
+      assertThat(fixture.rankRemovals).isEmpty()
+
+      fixture.movingArchive = false
+      fixture.archivesRecoverable = false
+      val retry = assertFailsWith<IllegalStateException> { fixture.coordinator.run(apply, 2) }
+      assertThat(retry).hasMessageThat().contains("required raw source was unreadable")
+      assertThat(fixture.current.state).isEqualTo(State.APPLYING)
+      assertThat(fixture.publications).isEmpty()
+    }
+
+  @Test
+  fun `verified rank cleanup is not repeated when raw archive cleanup retries`() =
+    runBlocking<Unit> {
+      val fixture = Fixture(purgeRanks = true)
+      val apply = ImpressionDeletionTasks.apply(NAME)
+      fixture.archived[A] = mutableSetOf(10L)
+      fixture.coordinator.run(ImpressionDeletionTasks.plan(NAME), 1)
+      fixture.coordinator.run(ImpressionDeletionTasks.batch(NAME, 0), 1)
+      fixture.coordinator.run(ImpressionDeletionTasks.batch(NAME, 1), 1)
+
+      val failure = assertFailsWith<IllegalStateException> { fixture.coordinator.run(apply, 1) }
+      assertThat(failure).hasMessageThat().contains("affected raw archives remain recoverable")
+      val lookups = fixture.rankLookups.toList()
+      assertThat(lookups).contains(RawFingerprintSource(ScrubObjectVersion(A, 10), archived = true))
+
+      fixture.archived.clear()
+      fixture.archivesRecoverable = false
+      fixture.coordinator.run(apply, 2)
+      assertThat(fixture.rankLookups).containsExactlyElementsIn(lookups).inOrder()
+      assertThat(fixture.current.state).isEqualTo(State.SUCCEEDED)
+    }
+
+  @Test
   fun `archive that becomes soft-deleted during listing prevents completion until gone`() =
     runBlocking<Unit> {
       val fixture = Fixture()

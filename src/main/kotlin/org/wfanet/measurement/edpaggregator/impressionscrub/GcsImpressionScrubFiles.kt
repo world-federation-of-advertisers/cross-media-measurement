@@ -131,6 +131,19 @@ class GcsImpressionScrubFiles(
   ): ScrubObjectVersion? =
     stageParquet(original, scope, buckets, archived = true, attempt = attempt)
 
+  override suspend fun isArchivedParquetUnavailable(
+    original: ScrubObjectVersion,
+    scope: ImpressionScrubScope.ReferenceBuckets,
+  ): Boolean =
+    withContext(Dispatchers.IO) {
+      val id = objectId(original)
+      val provider = provider(scope)
+      require(provider.admitsRaw(id) || provider.archives?.child("raw")?.contains(id) == true) {
+        "Raw impressions are outside the provider scope"
+      }
+      storage.get(id) == null
+    }
+
   private suspend fun stageParquet(
     original: ScrubObjectVersion,
     scope: ImpressionScrubScope.ReferenceBuckets,

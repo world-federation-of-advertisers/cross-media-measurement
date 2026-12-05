@@ -295,6 +295,7 @@ fun unstagedImpressionGenerations(
 fun <T : Any> joinDeletionInventory(
   baseline: Flow<T>,
   current: Flow<ImpressionScrubFileFamily>,
+  onMissing: suspend (T) -> Unit = {},
   uri: (T) -> String,
 ): Flow<Pair<T?, ImpressionScrubFileFamily>> = flow {
   coroutineScope {
@@ -304,14 +305,19 @@ fun <T : Any> joinDeletionInventory(
     var now = fresh.next()
     while (now != null) {
       while (before != null && ImpressionDeletionInventory.compareUri(uri(before), now.uri) < 0) {
+        onMissing(before)
         before = prior.next()
       }
       val matched = if (before != null && uri(before) == now.uri) before else null
       emit(matched to now)
+      if (matched != null) before = prior.next()
       now = fresh.next()
     }
     // Read both to completion, including validation at the end of either stream.
-    while (before != null) before = prior.next()
+    while (before != null) {
+      onMissing(before)
+      before = prior.next()
+    }
   }
 }
 
