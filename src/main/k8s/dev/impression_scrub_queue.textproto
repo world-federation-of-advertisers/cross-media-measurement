@@ -1,0 +1,7 @@
+
+queueInfos {
+  queue_resource_id: "impression-scrub-queue"
+  app_params_type_url: "type.googleapis.com/wfa.measurement.securecomputation.controlplane.v1alpha.WorkItem.WorkItemParams"
+  max_work_item_attempts: 5
+  dead_letter_queue_resource_id: "impression-scrub-queue-dlq"
+}

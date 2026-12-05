@@ -719,6 +719,12 @@ module "edp_aggregator" {
 
   depends_on = [google_project_iam_member.terraform_metric_writer]
 
+  impression_scrub_image_tag = var.image_tag
+  impression_scrub_dev_fixture = var.impression_scrub_dev_fixture_enabled ? {
+    metadata_target           = var.metadata_storage_public_api_target
+    secure_computation_target = var.secure_computation_public_api_target
+  } : null
+
   tee_consumers_enabled                                 = var.tee_consumers_enabled
   requisition_fulfiller_config                          = local.requisition_fulfiller_config
   pubsub_iam_service_account_member                     = module.secure_computation.secure_computation_internal_iam_service_account_member

@@ -34,42 +34,50 @@ setup and retain the last RPC failure and pipeline state. Each RPC has a
 The worker needs the private Metadata Storage publication API and the scrub queue from the
 [EDPA deployment guide](../../../../../../../../docs/edpaggregator/deployment-guide.md).
 
-The acceptance test is limited to the provisioned synthetic dev deployment.
-Wait for the dev worker, queue, and fixture bucket to be deployed before running
-the test. The test may delete all archives under the fixture's EDP.
-Use the provisioned test launcher once it is available.
+The acceptance test seeds its own data in the provisioned synthetic dev
+deployment. It can delete every archive under the fixture's EDP. The test
+pins the EDP, API addresses, bucket, and KMS key, and checks the deployed
+worker's storage configuration before seeding. The launcher supplies only
+TLS credential file paths.
 
-Seed and register two encrypted raw Parquet files for different dates, each
-with separate matching reference buckets for the plaintext and encrypted requests
-and at least one unrelated row. Give each raw file an archived generation.
-Seed a separate object outside the raw prefix to verify its versions are preserved.
-The fixture DataProvider must only contain synthetic impressions.
-
-Set `IMPRESSION_SCRUB_CLOUD_FIXTURE` to an absolute path to a Java properties
-file, and give the test process Application Default Credentials for the
-isolated fixture's buckets and synthetic KMS key:
-
-```properties
-data-provider=dataProviders/edpa-scrub-cloud-fixture
-staging-prefix=gs://halo-cmm-dev-edpa-scrub-fixture/requests
-raw-impressions-first=gs://halo-cmm-dev-edpa-scrub-fixture/raw/2026-01-01/file.parquet
-raw-impressions-second=gs://halo-cmm-dev-edpa-scrub-fixture/raw/2026-01-02/file.parquet
-raw-registration-first=dataProviders/edpa-scrub-cloud-fixture/rawImpressionUploads/UPLOAD_ONE/files/FILE_ONE
-raw-registration-second=dataProviders/edpa-scrub-cloud-fixture/rawImpressionUploads/UPLOAD_TWO/files/FILE_TWO
-unrelated-object=gs://halo-cmm-dev-edpa-scrub-fixture/controls/control
-reference-bucket-column=reference_bucket
-reference-bucket=42
-encrypted-reference-bucket=43
-event-id-column=event_id
-input-kms-key=gcp-kms://projects/halo-cmm-dev/locations/global/keyRings/edpa-scrub-fixture/cryptoKeys/impressions
-secure-computation-target=v1alpha.secure-computation.dev.halo-cmm.org:8443
-metadata-target=system.edp-aggregator.dev.halo-cmm.org:8443
-cert-file=/path/to/client.pem
-key-file=/path/to/client.key
-cert-collection-file=/path/to/roots.pem
-```
-
-Pass the environment variable through Bazel's `--test_env` and run the
-`//src/test/kotlin/org/wfanet/measurement/edpaggregator/impressionscrub:ImpressionScrubCloudTest` target explicitly.
 The test submits through the CLI, waits for each WorkItem, checks both rewrite
 results, the EDPA catalog references, and archived generations. It also checks that an unrelated object keeps its original generations.
+
+### Running the synthetic dev lane
+
+The dev stack provisions a Pub/Sub queue, a Confidential Space worker that scales
+to zero, and a dedicated versioned bucket and Cloud KMS key. Its only provider is
+`dataProviders/edpa-scrub-cloud-fixture`. The worker connects to the existing system
+API over mutual TLS. That server checks the worker's exact certificate and provider
+on every scrub call, then forwards nine scrub methods over its private connection
+to the internal catalog. The worker identity has no access to the shared impression
+or rank buckets. The fixture key uses the worker's Google Cloud service account;
+ordinary providers keep their existing EDP key authentication.
+
+Once per dev installation, an authorized dev operator runs
+`tools/edpa-impression-scrub-dev bootstrap-tls`. The public certificate is mounted
+by the deployment job. The private key is stored in Secret Manager and is
+available to the scrub TEE. Check the expiry before rolling out. If the key is
+rotated, deploy the matching public certificate and restart the worker together.
+
+With dev free, deploy the branch through **Update CMMS** for **dev** with **Apply**
+enabled and select **Run the synthetic EDPA scrub acceptance test in dev**.
+The workflow publishes and signs the worker image, sets up the queue and
+metadata services, and holds the dev deployment slot through the acceptance
+test. To rerun the test on an idle, already deployed dev environment, use
+`tools/edpa-impression-scrub-dev test` from the dev box with Google Cloud
+Application Default Credentials that can access the fixture bucket and test key,
+and a gcloud identity that can fetch the existing dev operator TLS secrets.
+
+Run only one acceptance job at a time; the dev workflow holds the deployment
+slot throughout the test. A new run recovers a prior interrupted raw seed
+before starting. It checks actual catalog registrations and finishes only a
+verified incomplete fixture upload. It keeps registered objects and removes
+only exact unregistered generations that carry the matching seed record.
+It stops if it finds a raw file or incomplete upload it cannot attribute.
+
+The test generates fresh synthetic identifiers, writes two days of encrypted
+impression files and their archived generations, and registers them through
+EDPA. It submits plaintext and EDP KMS encrypted reference-bucket CSV files,
+then verifies the raw data and catalog registrations. It also checks that the unrelated object is unchanged. The test retains
+its synthetic objects for debugging; it never uses an existing EDP.

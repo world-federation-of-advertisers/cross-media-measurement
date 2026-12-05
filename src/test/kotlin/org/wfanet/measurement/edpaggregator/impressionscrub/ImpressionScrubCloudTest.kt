@@ -17,6 +17,7 @@ package org.wfanet.measurement.edpaggregator.impressionscrub
 import com.google.cloud.storage.Blob
 import com.google.cloud.storage.BlobId
 import com.google.cloud.storage.Storage
+import com.google.cloud.storage.StorageException
 import com.google.cloud.storage.StorageOptions
 import com.google.common.truth.Truth.assertThat
 import com.google.crypto.tink.aead.AeadConfig
@@ -53,7 +54,7 @@ import org.wfanet.measurement.storage.SelectedStorageClient
 import picocli.CommandLine
 
 /**
- * Tests the deployed scrub worker against a dedicated, preseeded synthetic DataProvider.
+ * Tests the deployed scrub worker against the provisioned synthetic dev DataProvider.
  *
  * The fixture has raw data from two dates, archived versions, and an unrelated object. It must have
  * no retention or soft-delete holds.
@@ -68,38 +69,19 @@ class ImpressionScrubCloudTest {
         checkNotNull(System.getenv("IMPRESSION_SCRUB_CLOUD_FIXTURE")) {
           "Set IMPRESSION_SCRUB_CLOUD_FIXTURE to a dedicated synthetic fixture properties file"
         }
-      val fixture = Properties().apply { File(fixtureFile).inputStream().use { load(it) } }
+      val settings = Properties().apply { File(fixtureFile).inputStream().use { load(it) } }
+      val fixture = ImpressionScrubCloudFixtureBinding.seedSettings(settings)
+      val storage = StorageOptions.getDefaultInstance().service
+      val provisionedBucket = ImpressionScrubDevFixture.seed(storage, fixture, temp.newFolder())
       fun setting(key: String): String =
         checkNotNull(fixture.getProperty(key)) {
           "Missing impression scrub fixture setting: " + key
         }
-      // Only the dev deployment provisioned by the next PR is disposable.
-      val fixtureBucket = "halo-cmm-dev-edpa-scrub-fixture"
-      val target =
-        mapOf(
-          "data-provider" to "dataProviders/edpa-scrub-cloud-fixture",
-          "secure-computation-target" to "v1alpha.secure-computation.dev.halo-cmm.org:8443",
-          "metadata-target" to "system.edp-aggregator.dev.halo-cmm.org:8443",
-          "staging-prefix" to "gs://$fixtureBucket/requests",
-          "input-kms-key" to
-            "gcp-kms://projects/halo-cmm-dev/locations/global/keyRings/edpa-scrub-fixture/cryptoKeys/impressions",
-        )
-      for ((property, expected) in target) {
-        require(setting(property) == expected) { "Cloud test fixture has an unexpected $property" }
-      }
-      require(!fixture.containsKey("cert-host") && !fixture.containsKey("metadata-cert-host")) {
-        "Cloud test fixture cannot override server names"
-      }
-      val storage = StorageOptions.getDefaultInstance().service
       val stagingPrefix = setting("staging-prefix")
       val rawObjects =
         listOf("raw-impressions-first", "raw-impressions-second").map { blobId(setting(it)) }
-      require(rawObjects.all { it.bucket == fixtureBucket && it.name.startsWith("raw/") }) {
-        "Synthetic raw files must be under the dedicated dev raw prefix"
-      }
       val untouchedObject = blobId(setting("unrelated-object"))
       fun requireFixtureBucket(bucket: String) {
-        check(bucket == fixtureBucket) { "Cloud test is limited to the dedicated dev bucket" }
         check(storage.get(bucket)?.labels?.get("edpa-scrub-fixture") == "true") {
           "Cloud scrub test may only run against buckets labeled edpa-scrub-fixture=true"
         }
@@ -152,14 +134,11 @@ class ImpressionScrubCloudTest {
       val cert = File(setting("cert-file"))
       val key = File(setting("key-file"))
       val roots = File(setting("cert-collection-file"))
-      val host = fixture.getProperty("cert-host")
-      val channel =
-        buildMutualTlsChannel(apiTarget, SigningCerts.fromPemFiles(cert, key, roots), host)
+      val channel = buildMutualTlsChannel(apiTarget, SigningCerts.fromPemFiles(cert, key, roots))
       val catalogChannel =
         buildMutualTlsChannel(
           setting("metadata-target"),
-          SigningCerts.fromPemFiles(cert, key, roots),
-          fixture.getProperty("metadata-cert-host"),
+          SigningCerts.fromPemFiles(cert, key, File(setting("metadata-cert-collection-file"))),
         )
       val workItems = WorkItemsCoroutineStub(channel)
       val rawCatalog = RawImpressionUploadFileServiceCoroutineStub(catalogChannel)
@@ -185,7 +164,7 @@ class ImpressionScrubCloudTest {
           "--cert-collection-file=" + roots,
           "--data-provider=" + setting("data-provider"),
           "--staging-prefix=" + stagingPrefix,
-        ) + listOfNotNull(host?.let { "--secure-computation-public-api-cert-host=" + it })
+        )
       try {
         // Validate the synthetic fixture's own registrations before dispatching destructive work.
         checkRawCatalog()
@@ -204,7 +183,7 @@ class ImpressionScrubCloudTest {
               eventId to bucket.takeUnless { it == selectedBucket }
             }
           assertThat(rawRows(storage, id, rawConfig, column, eventIdColumn)).isEqualTo(expected)
-          assertOnlyLive(storage, id, generations.getValue(id))
+          assertOnlyLive(storage, id, generations.getValue(id), provisionedBucket)
           assertParquetRequiresKeys(storage, live(storage, id))
         }
         assertThat(live(storage, untouchedObject).generation)
@@ -227,7 +206,7 @@ class ImpressionScrubCloudTest {
               eventId to bucket.takeUnless { it == selectedBucket || it == encryptedBucket }
             }
           assertThat(rawRows(storage, id, rawConfig, column, eventIdColumn)).isEqualTo(expected)
-          assertOnlyLive(storage, id, rawGenerations.getValue(id))
+          assertOnlyLive(storage, id, rawGenerations.getValue(id), provisionedBucket)
           assertParquetRequiresKeys(storage, live(storage, id))
         }
         assertThat(live(storage, untouchedObject).generation)
@@ -251,10 +230,14 @@ class ImpressionScrubCloudTest {
   }
 
   private suspend fun awaitSuccess(workItems: WorkItemsCoroutineStub, name: String) {
-    withTimeout(300_000L) {
+    // A worker scaled to zero waits for the Pub/Sub backlog metric before booting.
+    withTimeout(720_000L) {
       while (true) {
         when (val state = workItems.getWorkItem(getWorkItemRequest { this.name = name }).state) {
-          WorkItem.State.SUCCEEDED -> return@withTimeout
+          WorkItem.State.SUCCEEDED -> {
+            println("$name SUCCEEDED")
+            return@withTimeout
+          }
           WorkItem.State.FAILED -> error("Synthetic scrub WorkItem failed: " + name)
           WorkItem.State.QUEUED,
           WorkItem.State.RUNNING -> delay(1_000)
@@ -264,12 +247,23 @@ class ImpressionScrubCloudTest {
     }
   }
 
-  private fun assertOnlyLive(storage: Storage, id: BlobId, oldGeneration: Long) {
+  private fun assertOnlyLive(
+    storage: Storage,
+    id: BlobId,
+    oldGeneration: Long,
+    provisionedBucket: String?,
+  ) {
     val current = live(storage, id).generation
     assertThat(current).isNotEqualTo(oldGeneration)
     assertThat(versions(storage, id, Storage.BlobListOption.versions(true)))
       .containsExactly(current)
-    assertThat(versions(storage, id, Storage.BlobListOption.softDeleted(true))).isEmpty()
+    try {
+      assertThat(versions(storage, id, Storage.BlobListOption.softDeleted(true))).isEmpty()
+    } catch (e: StorageException) {
+      // A current zero-retention setting does not show the history of a preseeded bucket.
+      if (e.code != 400 || id.bucket != provisionedBucket) throw e
+      checkNoSoftDeletePolicy(storage, id.bucket)
+    }
   }
 
   private fun checkNoSoftDeletePolicy(storage: Storage, bucket: String) {

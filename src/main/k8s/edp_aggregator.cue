@@ -50,7 +50,10 @@ let MountRoot = "/etc/\(#AppName)/edp-aggregator"
 		}
 	}
 
-	_edpAggregatorSecretName: string
+	_edpAggregatorSecretName:         string
+	_scrubRelayAllowlistFile?:        string
+	_scrubWorkerAllowlistFile?:       string
+	_systemTrustedCertCollectionFile: string | *"trusted_certs.pem"
 
 	_debugVerboseGrpcClientLoggingFlag: "--debug-verbose-grpc-client-logging=\(_verboseGrpcClientLogging)"
 	_debugVerboseGrpcServerLoggingFlag: "--debug-verbose-grpc-server-logging=\(_verboseGrpcServerLogging)"
@@ -112,6 +115,7 @@ let MountRoot = "/etc/\(#AppName)/edp-aggregator"
 						"--cert-collection-file=\(MountRoot)/config/trusted_certs.pem",
 						"--tls-cert-file=\(MountRoot)/tls/tls.crt",
 						"--tls-key-file=\(MountRoot)/tls/tls.key",
+						if _scrubRelayAllowlistFile != _|_ {"--impression-scrub-worker-allowlist=\(MountRoot)/config/\(_scrubRelayAllowlistFile)"},
 			] + _spannerConfig.flags
 
 			_updateSchemaContainer: Container=#Container & {
@@ -139,9 +143,10 @@ let MountRoot = "/etc/\(#AppName)/edp-aggregator"
 			_container: args: [
 						_debugVerboseGrpcClientLoggingFlag,
 						_debugVerboseGrpcServerLoggingFlag,
-						"--cert-collection-file=\(MountRoot)/config/trusted_certs.pem",
+						"--cert-collection-file=\(MountRoot)/config/\(_systemTrustedCertCollectionFile)",
 						"--tls-cert-file=\(MountRoot)/tls/tls.crt",
 						"--tls-key-file=\(MountRoot)/tls/tls.key",
+						if _scrubWorkerAllowlistFile != _|_ {"--impression-scrub-worker-allowlist=\(MountRoot)/config/\(_scrubWorkerAllowlistFile)"},
 			] + _edpAggregatorInternalApiTarget.args
 			spec: template: spec: {
 				_dependencies: ["edp-aggregator-internal-api-server"]

@@ -74,6 +74,7 @@ jobs:
     - name: Write ~/.bazelrc
       env:
         IMAGE_TAG: ${{ inputs.image-tag }}
+        IMPRESSION_SCRUB_ENABLED: ${{ inputs.environment == 'dev' }}
       run: |
         cat << EOF > ~/.bazelrc
         common --config=ci
@@ -83,6 +84,7 @@ jobs:
         build --define "google_cloud_project=$GCLOUD_PROJECT"
         build --define "spanner_instance=$SPANNER_INSTANCE"
         build --define "kingdom_public_api_target=$KINGDOM_PUBLIC_API_TARGET"
+        build --define "impression_scrub_enabled=$IMPRESSION_SCRUB_ENABLED"
         EOF
 
     - name: Set up Bazel
@@ -133,6 +135,25 @@ jobs:
       run: >
         cp "$BAZEL_BIN/src/main/k8s/testing/secretfiles/edp_aggregator_trusted_certs.pem"
         "$KUSTOMIZATION_PATH/src/main/k8s/dev/edp_aggregator_config/trusted_certs.pem"
+
+    - name: Allow the synthetic scrub worker to reach the private catalog
+      if: inputs.environment == 'dev'
+      run: |
+        set -euo pipefail
+        assets="$KUSTOMIZATION_PATH/src/main/k8s/dev"
+        config="$assets/edp_aggregator_config"
+        worker_cert="$RUNNER_TEMP/edpa-scrub-metadata.pem"
+        gcloud secrets versions access latest --secret=edpa-scrub-metadata-tls-pem \
+          --project="$GCLOUD_PROJECT" --out-file="$worker_cert"
+        # Keep PEM blocks adjacent for Conscrypt's certificate collection parser.
+        awk 'NF' "$config/trusted_certs.pem" "$worker_cert" > "$config/scrub-system-trusted-certs.pem"
+        provider=edpa-scrub-cloud-fixture
+        fingerprint() {
+          openssl x509 -in "$1" -outform DER | sha256sum | cut -d ' ' -f 1
+        }
+        printf '%s %s\n' "$(fingerprint "$worker_cert")" "$provider" > "$config/scrub-worker-allowlist"
+        printf '%s %s\n' "$(fingerprint "$assets/edp_aggregator_tls/tls.crt")" "$provider" > "$config/scrub-relay-allowlist"
+        printf '    - scrub-worker-allowlist\n    - scrub-relay-allowlist\n    - scrub-system-trusted-certs.pem\n' >> "$config/kustomization.yaml"
 
     - name: Copy kingdom root cert
       run: >
