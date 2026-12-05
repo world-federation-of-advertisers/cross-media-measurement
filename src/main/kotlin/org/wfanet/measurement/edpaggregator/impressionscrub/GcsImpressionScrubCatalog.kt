@@ -20,6 +20,7 @@ import java.util.Base64
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.toList
 import org.wfanet.measurement.edpaggregator.v1alpha.EncryptedDek
 import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionScrubRequestParams.ArchivedFilesAction.PURGE_ARCHIVED_FILES
 
@@ -52,7 +53,12 @@ interface ImpressionScrubPublicationStore {
 
   data class RetiredOnlyFile(val uri: String, val separatelyPinnedGenerations: Set<Long>)
 
-  data class RankArchiveFamily(val uri: String, val active: Long?, val encryptedDek: EncryptedDek)
+  data class RankArchiveFamily(
+    val uri: String,
+    val active: Long?,
+    val encryptedDek: EncryptedDek,
+    val modelLine: String,
+  )
 
   interface Scope {
     val eventIdColumns: Set<String>
@@ -169,6 +175,27 @@ class GcsImpressionScrubCatalog(
             return recoverable
           }
 
+          override suspend fun archivedRankModelLines(liveModelLines: Set<String>): Set<String> {
+            val prefix = "${checkNotNull(archivePrefix)}/ranks"
+            val families = scope.archivedRankMaps().toList().associateBy { it.uri }
+            val modelLines = liveModelLines.toMutableSet()
+            versions.archiveUris(prefix).collect { uri ->
+              val archive = versions.currentArchive(uri)
+              if (archive != null) {
+                modelLines += rankArchiveFamily(families, archive).modelLine
+              }
+            }
+            for (family in families.values) {
+              if (
+                family.modelLine !in modelLines &&
+                  versions.hasRetiredRankVersions(family.uri, family.active)
+              ) {
+                modelLines += family.modelLine
+              }
+            }
+            return modelLines - liveModelLines
+          }
+
           override suspend fun clearArchivedRankMaps(
             stage: suspend (ScrubRankMap, String) -> StagedRankMap?
           ): Long {
@@ -176,20 +203,24 @@ class GcsImpressionScrubCatalog(
               "Deletion pending: a staged publication needs reconciliation"
             }
             val prefix = "${checkNotNull(archivePrefix)}/ranks"
+            // Read registrations after the active swaps, so each retired original is included.
+            val families = scope.archivedRankMaps().toList().associateBy { it.uri }
             var recoverable =
               clearSavedArchives(prefix) { archive ->
+                val family = rankArchiveFamily(families, archive)
                 val dek = EncryptedDek.parseFrom(decode(archive, ARCHIVE_RANK_DEK))
                 val original =
                   ScrubRankMap(
                     archive.version,
                     ByteString.copyFrom(decode(archive, ARCHIVE_RANK_CHECKSUM)),
                     dek,
+                    family.modelLine,
                   )
                 stage(original, archive.version.uri)?.let {
                   Replacement(it.version, rankMetadata(dek, it.checksum))
                 }
               }
-            scope.archivedRankMaps().collect { family ->
+            for (family in families.values) {
               recoverable +=
                 versions.transformRetired(
                   family.uri,
@@ -198,7 +229,8 @@ class GcsImpressionScrubCatalog(
                   includeRetiredLive = family.active == null,
                 ) { original ->
                   saveArchive(prefix, "rank", original) { destination ->
-                    stage(ScrubRankMap(original, null, family.encryptedDek), destination)?.let {
+                    val map = ScrubRankMap(original, null, family.encryptedDek, family.modelLine)
+                    stage(map, destination)?.let {
                       Replacement(it.version, rankMetadata(family.encryptedDek, it.checksum))
                     }
                   }
@@ -355,6 +387,22 @@ class GcsImpressionScrubCatalog(
       check(existing.metadata[ARCHIVE_ORIGIN] == origin) { "Archive provenance does not match" }
     }
     return true
+  }
+
+  private fun rankArchiveFamily(
+    families: Map<String, ImpressionScrubPublicationStore.RankArchiveFamily>,
+    archive: GcsImpressionScrubVersions.Archive,
+  ) =
+    checkNotNull(families[rankArchiveOriginUri(archive)]) {
+      "Cannot find the original registration for a retained rank archive"
+    }
+
+  private fun rankArchiveOriginUri(archive: GcsImpressionScrubVersions.Archive): String {
+    val origin = checkNotNull(archive.metadata[ARCHIVE_ORIGIN]) { "Missing archive provenance" }
+    check((origin.substringAfterLast('#', "").toLongOrNull() ?: 0L) > 0L) {
+      "Missing original generation for a retained rank archive"
+    }
+    return origin.substringBeforeLast('#')
   }
 
   private fun rankMetadata(dek: EncryptedDek, checksum: ByteString): Map<String, String> =

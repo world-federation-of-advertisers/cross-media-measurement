@@ -137,6 +137,32 @@ class ImpressionScrubColumnPolicyTest {
   }
 
   @Test
+  fun `rank event ID columns come from each provider and model line's scalar event ID mapping`() {
+    val config =
+      config(
+        provider(
+          "first",
+          modelConfig("ml1", mapping("event_id.id", "event_a")),
+          modelConfig("ml2", mapping("event_id.id", "event_b")),
+          modelConfig("no_event_id", mapping("event_id.id_fingerprint", "not_the_event_id")),
+          modelConfig(
+            "ambiguous",
+            mapping("event_id.id", "event_a"),
+            mapping("event_id.id", "event_b"),
+          ),
+        ),
+        provider("second", modelConfig("ml1", mapping("event_id.id", "other_provider_event"))),
+      )
+
+    val columns = rankEventIdColumnsByProvider(config)
+
+    assertThat(columns.getValue("dataProviders/first"))
+      .containsExactly("ml1", "event_a", "ml2", "event_b")
+    assertThat(columns.getValue("dataProviders/second"))
+      .containsExactly("ml1", "other_provider_event")
+  }
+
+  @Test
   fun `does not trust a made up user ID field path`() {
     val config =
       config(provider("first", model("ml", mapping("profile_info.not_a_field.user_id", "bogus"))))
@@ -166,11 +192,13 @@ class ImpressionScrubColumnPolicyTest {
     "configs { data_provider: \"dataProviders/$id\" ${models.joinToString("\n")} }"
 
   private fun model(key: String, vararg mappings: String): String =
+    modelConfig(key, mapping("event_id.id", "event_id"), *mappings)
+
+  private fun modelConfig(key: String, vararg mappings: String): String =
     """
     model_line_configs {
       key: "$key"
       value {
-        ${mapping("event_id.id", "event_id")}
         ${mappings.joinToString("\n")}
       }
     }
