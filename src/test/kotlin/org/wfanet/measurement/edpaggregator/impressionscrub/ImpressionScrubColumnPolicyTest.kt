@@ -99,7 +99,7 @@ class ImpressionScrubColumnPolicyTest {
   }
 
   @Test
-  fun `protects event IDs entity keys and columns with a nonidentity use in another model`() {
+  fun `protects event IDs entity keys and event template fields in another model`() {
     val config =
       config(
         provider(
@@ -115,6 +115,7 @@ class ImpressionScrubColumnPolicyTest {
                 columns: "legacy_event_id"
                 columns: "campaign"
                 columns: "timestamp"
+                columns: "ad_format"
               }
             }
             """,
@@ -123,6 +124,7 @@ class ImpressionScrubColumnPolicyTest {
             "ml2",
             mapping("timestamp_usec", "timestamp"),
             """required_entity_key_field_mapping { key: "campaign" value: "campaign" }""",
+            """event_template_field_mapping { key: "ad_format" value: "ad_format" }""",
           ),
         )
       )
