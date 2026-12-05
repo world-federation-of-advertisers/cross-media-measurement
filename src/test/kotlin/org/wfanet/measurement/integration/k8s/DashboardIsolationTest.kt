@@ -204,6 +204,115 @@ class DashboardIsolationTest {
     assertThat(edpCounts).containsExactly(MC_ALPHA, 2L, MC_BETA, 1L)
   }
 
+  private data class RequisitionReportMetadata(
+    val measurementConsumer: String,
+    val report: String,
+    val requisitionState: String,
+    val reportState: String,
+    val title: String?,
+    val startDate: String?,
+    val endDate: String?,
+    val impressionQualificationFilters: String?,
+    val resultGroupTitles: String?,
+    val resultGroupMetricFrequencies: String?,
+  )
+
+  @Test
+  fun requisitionOverviewScopesReportMetadataByMeasurementConsumer() {
+    val rows =
+      requisitionOverviewRows().filter {
+        it.measurementConsumer != RequisitionOverviewFixtureQuery.MC_UNMATCHED &&
+          it.report.endsWith("/reports/${RequisitionOverviewFixtureQuery.REPORT_SHARED}")
+      }
+
+    assertThat(rows)
+      .containsExactly(
+        RequisitionReportMetadata(
+          measurementConsumer = MC_ALPHA,
+          report = "measurementConsumers/$MC_ALPHA/reports/$REPORT_SHARED",
+          requisitionState = "FULFILLED",
+          reportState = "SUCCEEDED",
+          title = "Alpha Title",
+          startDate = "2026-01-01",
+          endDate = "2026-01-31",
+          impressionQualificationFilters = """[{"id":"alpha"}]""",
+          resultGroupTitles = "Alpha Group",
+          resultGroupMetricFrequencies = "WEEKLY",
+        ),
+        RequisitionReportMetadata(
+          measurementConsumer = MC_BETA,
+          report = "measurementConsumers/$MC_BETA/reports/$REPORT_SHARED",
+          requisitionState = "FULFILLED",
+          reportState = "FAILED",
+          title = "Beta Title",
+          startDate = "2026-02-01",
+          endDate = "2026-02-28",
+          impressionQualificationFilters = """[{"id":"beta"}]""",
+          resultGroupTitles = "Beta Group",
+          resultGroupMetricFrequencies = "TOTAL",
+        ),
+      )
+  }
+
+  @Test
+  fun requisitionOverviewPreservesRequisitionsWithoutMatchingBasicReport() {
+    val unmatchedConsumer = RequisitionOverviewFixtureQuery.MC_UNMATCHED
+    val missingReport = RequisitionOverviewFixtureQuery.REPORT_MISSING
+    val rows =
+      requisitionOverviewRows().filter {
+        it.measurementConsumer == unmatchedConsumer || it.report.endsWith("/reports/$missingReport")
+      }
+
+    assertThat(rows)
+      .containsExactly(
+        RequisitionReportMetadata(
+          measurementConsumer = unmatchedConsumer,
+          report = "measurementConsumers/$unmatchedConsumer/reports/$REPORT_SHARED",
+          requisitionState = "FULFILLED",
+          reportState = "UNSPECIFIED",
+          title = null,
+          startDate = null,
+          endDate = null,
+          impressionQualificationFilters = null,
+          resultGroupTitles = null,
+          resultGroupMetricFrequencies = null,
+        ),
+        RequisitionReportMetadata(
+          measurementConsumer = MC_ALPHA,
+          report = "measurementConsumers/$MC_ALPHA/reports/$missingReport",
+          requisitionState = "FULFILLED",
+          reportState = "UNSPECIFIED",
+          title = null,
+          startDate = null,
+          endDate = null,
+          impressionQualificationFilters = null,
+          resultGroupTitles = null,
+          resultGroupMetricFrequencies = null,
+        ),
+      )
+  }
+
+  private fun requisitionOverviewRows(): List<RequisitionReportMetadata> =
+    runFixtureQuery(RequisitionOverviewFixtureQuery().sourceQuery()).map {
+      RequisitionReportMetadata(
+        measurementConsumer = it["CmmsMeasurementConsumer"].stringValue,
+        report = it["Report"].stringValue,
+        requisitionState = it["RequisitionState"].stringValue,
+        reportState = it["ReportState"].stringValue,
+        title = it.nullableString("ReportTitle"),
+        startDate = it.nullableString("ReportStartDate"),
+        endDate = it.nullableString("ReportEndDate"),
+        impressionQualificationFilters = it.nullableString("ImpressionQualificationFilters"),
+        resultGroupTitles = it.nullableString("ResultGroupTitles"),
+        resultGroupMetricFrequencies = it.nullableString("ResultGroupMetricFrequencies"),
+      )
+    }
+
+  private fun FieldValueList.nullableString(field: String): String? {
+    val value = get(field)
+    return if (value.isNull) null else value.stringValue
+  }
+
   /** Rows of [edpView] visible to [dataProvider], filtered as its row access policy does. */
   private fun edpRowsFor(edpView: String, dataProvider: String): List<EdpRow> =
     runFixtureQuery("SELECT * FROM ($edpView) WHERE CmmsDataProvider = '$dataProvider'").map {
