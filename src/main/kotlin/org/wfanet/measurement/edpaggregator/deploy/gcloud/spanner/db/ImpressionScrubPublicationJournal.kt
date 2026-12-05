@@ -16,6 +16,7 @@
 
 package org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db
 
+import com.google.cloud.ByteArray as GcloudByteArray
 import com.google.cloud.spanner.Key
 import com.google.cloud.spanner.Options
 import com.google.cloud.spanner.Struct
@@ -30,10 +31,14 @@ import org.wfanet.measurement.gcloud.spanner.AsyncDatabaseClient
 import org.wfanet.measurement.gcloud.spanner.bufferInsertMutation
 import org.wfanet.measurement.gcloud.spanner.bufferUpdateMutation
 import org.wfanet.measurement.gcloud.spanner.statement
+import org.wfanet.measurement.internal.edpaggregator.ImpressionScrubPublication
 import org.wfanet.measurement.internal.edpaggregator.VidLabelingEvictionFenceState
 
 /** A journal owned by EDPA metadata storage. Only call it from the trusted scrub service. */
-class ImpressionScrubPublicationJournal(private val database: AsyncDatabaseClient) {
+class ImpressionScrubPublicationJournal(
+  private val database: AsyncDatabaseClient,
+  private val rankStoragePrefixes: Map<String, String> = emptyMap(),
+) {
   enum class Failure {
     FENCE_NOT_READY,
     FENCE_ETAG_MISMATCH,
@@ -56,6 +61,15 @@ class ImpressionScrubPublicationJournal(private val database: AsyncDatabaseClien
   sealed interface Target
 
   data object Raw : Target
+
+  data class Rank(val details: ImpressionScrubPublication.Rank) : Target {
+    init {
+      require(details.rawImpressionUploadResourceId.isNotBlank())
+      require(details.rankIndexBlobResourceId.isNotBlank())
+      require(details.oldChecksum.isEmpty || details.oldChecksum.size() == 32)
+      require(details.newChecksum.size() == 32 && details.oldChecksum != details.newChecksum)
+    }
+  }
 
   data class Publication(
     val original: ObjectVersion,
@@ -105,6 +119,8 @@ class ImpressionScrubPublicationJournal(private val database: AsyncDatabaseClien
         set("OriginalGeneration").to(publication.original.generation)
         set("StagedUri").to(publication.staged.uri)
         set("StagedGeneration").to(publication.staged.generation)
+        val rank = publication.target as? Rank
+        rank?.let { set("RankPublication").to(GcloudByteArray.copyFrom(it.details.toByteArray())) }
       }
       publication.token
     }
@@ -154,7 +170,7 @@ class ImpressionScrubPublicationJournal(private val database: AsyncDatabaseClien
           ?: throw PublicationFailure(Failure.PUBLICATION_NOT_PREPARED)
       val publication = row.asPublication()
       require(publishedGeneration != publication.original.generation)
-      val sizeRequired = true
+      val sizeRequired = publication.target is Raw
       require((publishedSize != null) == sizeRequired)
       if (!row.isNull("PublishedGeneration")) {
         if (row.getLong("PublishedGeneration") != publishedGeneration) {
@@ -172,7 +188,7 @@ class ImpressionScrubPublicationJournal(private val database: AsyncDatabaseClien
       }
       val references = txn.checkReferences(provider, publication)
       for (reference in references) {
-        when (publication.target) {
+        when (val target = publication.target) {
           Raw ->
             txn.bufferUpdateMutation("RawImpressionUploadFile") {
               set("DataProviderResourceId").to(provider)
@@ -183,6 +199,15 @@ class ImpressionScrubPublicationJournal(private val database: AsyncDatabaseClien
               set("CreateSizeBytes").to(reference.getLong("CreateSizeBytes"))
               set("BlobGeneration").to(publishedGeneration)
               set("SizeBytes").to(checkNotNull(publishedSize))
+              set("UpdateTime").to(Value.COMMIT_TIMESTAMP)
+            }
+          is Rank ->
+            txn.bufferUpdateMutation("RankIndexBlob") {
+              set("DataProviderResourceId").to(provider)
+              set("RawImpressionUploadId").to(reference.getLong("RawImpressionUploadId"))
+              set("RankIndexBlobId").to(reference.getLong("RankIndexBlobId"))
+              set("BlobChecksum")
+                .to(GcloudByteArray.copyFrom(target.details.newChecksum.toByteArray()))
               set("UpdateTime").to(Value.COMMIT_TIMESTAMP)
             }
         }
@@ -224,7 +249,7 @@ class ImpressionScrubPublicationJournal(private val database: AsyncDatabaseClien
     publication: Publication,
   ): List<Struct> {
     val original = publication.original
-    return when (publication.target) {
+    return when (val target = publication.target) {
       Raw -> {
         val sql =
           """
@@ -246,14 +271,65 @@ class ImpressionScrubPublicationJournal(private val database: AsyncDatabaseClien
           .toList()
           .also { if (it.isEmpty()) throw PublicationFailure(Failure.REGISTRATION_CHANGED) }
       }
+      is Rank -> {
+        val details = target.details
+        val sql =
+          """
+          SELECT R.RawImpressionUploadId, R.RankIndexBlobId, R.BlobUri, R.BlobChecksum
+          FROM RankIndexBlob AS R JOIN RawImpressionUpload AS U
+            ON U.DataProviderResourceId = R.DataProviderResourceId
+              AND U.RawImpressionUploadId = R.RawImpressionUploadId
+          WHERE R.DataProviderResourceId = @provider
+            AND U.RawImpressionUploadResourceId = @upload
+            AND R.RankIndexBlobResourceId = @rank AND R.DeleteTime IS NULL
+          """
+            .trimIndent()
+        val rows =
+          executeQuery(
+              statement(sql) {
+                bind("provider").to(provider)
+                bind("upload").to(details.rawImpressionUploadResourceId)
+                bind("rank").to(details.rankIndexBlobResourceId)
+              }
+            )
+            .toList()
+        val row = rows.singleOrNull()
+        val matches =
+          row != null &&
+            resolveRankUri(provider, row.getString("BlobUri")) == original.uri &&
+            (if (row.isNull("BlobChecksum")) details.oldChecksum.isEmpty
+            else
+              row
+                .getBytes("BlobChecksum")
+                .toByteArray()
+                .contentEquals(details.oldChecksum.toByteArray()))
+        if (!matches) throw PublicationFailure(Failure.REGISTRATION_CHANGED)
+        rows
+      }
     }
   }
 
+  private fun resolveRankUri(provider: String, registeredUri: String): String? {
+    if (registeredUri.startsWith("gs://")) return registeredUri
+    val prefix = rankStoragePrefixes[provider]?.trimEnd('/') ?: return null
+    val bucket = prefix.removePrefix("gs://").substringBefore('/')
+    return "gs://$bucket/$registeredUri".takeIf { it.startsWith("$prefix/") }
+  }
+
   private fun Struct.asPublication(): Publication {
+    val target =
+      if (isNull("RankPublication")) Raw
+      else
+        Rank(
+          ImpressionScrubPublication.Rank.parseFrom(getBytes("RankPublication").toByteArray())
+            .toBuilder()
+            .setUnknownFields(com.google.protobuf.UnknownFieldSet.getDefaultInstance())
+            .build()
+        )
     return Publication(
       ObjectVersion(getString("OriginalUri"), getLong("OriginalGeneration")),
       ObjectVersion(getString("StagedUri"), getLong("StagedGeneration")),
-      Raw,
+      target,
     )
   }
 
@@ -265,6 +341,7 @@ class ImpressionScrubPublicationJournal(private val database: AsyncDatabaseClien
         "OriginalGeneration",
         "StagedUri",
         "StagedGeneration",
+        "RankPublication",
         "PublishedGeneration",
         "PublishedSizeBytes",
       )

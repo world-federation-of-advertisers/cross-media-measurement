@@ -21,12 +21,14 @@ import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertThrows
 import org.junit.Test
 import org.mockito.kotlin.mock
+import org.mockito.kotlin.never
 import org.mockito.kotlin.verifyBlocking
 import org.mockito.kotlin.whenever
 import org.wfanet.measurement.edpaggregator.impressionscrub.ImpressionScrubPublicationStore.Publication
 import org.wfanet.measurement.edpaggregator.impressionscrub.ImpressionScrubPublicationStore.RetainedFile
 import org.wfanet.measurement.edpaggregator.impressionscrub.ImpressionScrubPublicationStore.RetiredOnlyFile
 import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionScrubParams.InputFormat
+import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionScrubRequestParams.ArchivedFilesAction
 
 class GcsImpressionScrubCatalogTest {
   @Test
@@ -39,7 +41,12 @@ class GcsImpressionScrubCatalogTest {
       val retiredOnly = "gs://test/raw/retired-only"
       val request =
         ImpressionScrubRequest(
-          ImpressionScrubScope.ReferenceBuckets("dataProviders/edp", "bucket"),
+          ImpressionScrubScope.ReferenceBuckets(
+            "dataProviders/edp",
+            "bucket",
+            false,
+            ArchivedFilesAction.DELETE_ARCHIVED_FILES,
+          ),
           ScrubObjectVersion("gs://staging/edp/input", 24L),
           InputFormat.PLAINTEXT,
         )
@@ -52,29 +59,35 @@ class GcsImpressionScrubCatalogTest {
       whenever(versions.purgeRetiredOnly(retiredOnly, emptySet())).thenReturn(2L)
 
       val store = Store(old, unchanged, retiredOnly)
-      val catalog = GcsImpressionScrubCatalog(store, versions)
+      val prefix = "gs://staging/private-stage"
+      val attempt = ImpressionScrubAttempt(request, 1)
+      val catalog = GcsImpressionScrubCatalog(store, versions, stagingPrefixFor = { prefix })
       assertThrows(IllegalStateException::class.java) {
-        runBlocking { catalog.withScope(request, ImpressionScrubAttempt(request, 1)) { it.publish(old, staged) } }
+        runBlocking { catalog.withScope(request, attempt) { it.publish(old, staged) } }
       }
       assertThat(store.active).isEqualTo(old)
       assertThat(store.prepared).isEqualTo(Publication(old, staged))
+      verifyBlocking(versions, never()) {
+        purgeStagedReplacements(prefix + "/" + attempt.operationId, 1)
+      }
 
       store.gateBlocked = true
       val pinned =
         assertThrows(IllegalStateException::class.java) {
           runBlocking {
-            catalog.withScope(request, ImpressionScrubAttempt(request, 1)) { error("Must recheck before processing files") }
+            catalog.withScope(request, attempt) { error("Must recheck before processing files") }
           }
         }
       assertThat(pinned).hasMessageThat().isEqualTo("Still pinned")
       assertThat(store.prepared).isNull()
       store.gateBlocked = false
-      catalog.withScope(request, ImpressionScrubAttempt(request, 1)) {
+      catalog.withScope(request, attempt) {
         assertThat(it.activeFiles().single()).isEqualTo(installed)
         assertThat(store.prepared).isNull()
         assertThat(it.purgeRetiredVersions()).isEqualTo(3L)
       }
 
+      verifyBlocking(versions) { purgeStagedReplacements(prefix + "/" + attempt.operationId, 1) }
       verifyBlocking(versions) { publish(old, staged) }
       verifyBlocking(versions) { reconcile(old, staged) }
       verifyBlocking(versions) { purgeRetired(installed, emptySet()) }
@@ -102,9 +115,7 @@ class GcsImpressionScrubCatalogTest {
 
     override fun pendingPublications() =
       listOfNotNull(prepared)
-        .also {
-          check(it.isNotEmpty() || !gateBlocked) { "Still pinned" }
-        }
+        .also { check(it.isNotEmpty() || !gateBlocked) { "Still pinned" } }
         .asFlow()
 
     override suspend fun prepare(publication: Publication) {

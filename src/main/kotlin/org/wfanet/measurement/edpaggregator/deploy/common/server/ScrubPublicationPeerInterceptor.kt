@@ -32,8 +32,10 @@ import org.wfanet.measurement.api.v2alpha.DataProviderKey
 import org.wfanet.measurement.edpaggregator.service.RawImpressionUploadKey
 import org.wfanet.measurement.edpaggregator.v1alpha.AcquireRawImpressionUploadEvictionFenceRequest
 import org.wfanet.measurement.edpaggregator.v1alpha.AdvanceRawImpressionUploadEvictionFenceRequest
+import org.wfanet.measurement.edpaggregator.v1alpha.ListRankIndexBlobsRequest
 import org.wfanet.measurement.edpaggregator.v1alpha.ListRawImpressionUploadFilesRequest
 import org.wfanet.measurement.edpaggregator.v1alpha.ListRawImpressionUploadsRequest
+import org.wfanet.measurement.edpaggregator.v1alpha.RankIndexBlobServiceGrpc
 import org.wfanet.measurement.edpaggregator.v1alpha.RawImpressionUploadFileServiceGrpc
 import org.wfanet.measurement.edpaggregator.v1alpha.RawImpressionUploadServiceGrpc
 import org.wfanet.measurement.edpaggregator.v1alpha.ReleaseRawImpressionUploadEvictionFenceRequest
@@ -116,6 +118,8 @@ class ScrubPublicationPeerInterceptor(private val providersByLeafDigest: Map<Str
       is ListRawImpressionUploadsRequest -> DataProviderKey.fromName(request.parent)?.dataProviderId
       is ListRawImpressionUploadFilesRequest ->
         RawImpressionUploadKey.fromName(request.parent)?.dataProviderId
+      is ListRankIndexBlobsRequest ->
+        RawImpressionUploadKey.fromName(request.parent)?.dataProviderId
       is AcquireRawImpressionUploadEvictionFenceRequest ->
         DataProviderKey.fromName(request.parent)?.dataProviderId
       is AdvanceRawImpressionUploadEvictionFenceRequest ->
@@ -166,6 +170,7 @@ class ScrubPublicationPeerInterceptor(private val providersByLeafDigest: Map<Str
 
     private val WORKER_METHODS =
       setOf(
+          RankIndexBlobServiceGrpc.getListRankIndexBlobsMethod(),
           RawImpressionUploadServiceGrpc.getListRawImpressionUploadsMethod(),
           RawImpressionUploadFileServiceGrpc.getListRawImpressionUploadFilesMethod(),
           RawImpressionUploadServiceGrpc.getAcquireRawImpressionUploadEvictionFenceMethod(),

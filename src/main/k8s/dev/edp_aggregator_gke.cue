@@ -69,6 +69,7 @@ edpAggregator: #EdpAggregator & {
 	if #ImpressionScrubEnabled == "true" {
 		_systemTrustedCertCollectionFile: "scrub-system-trusted-certs.pem"
 		_scrubRelayAllowlistFile:         "scrub-relay-allowlist"
+		_scrubRankStoragePrefixes:       ["edpa-scrub-cloud-fixture=gs://halo-cmm-dev-edpa-scrub-fixture/ranks"]
 		_scrubWorkerAllowlistFile:        "scrub-worker-allowlist"
 	}
 

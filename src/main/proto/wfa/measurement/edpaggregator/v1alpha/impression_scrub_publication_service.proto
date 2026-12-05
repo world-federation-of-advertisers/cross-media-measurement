@@ -76,6 +76,23 @@ message ImpressionScrubPublication {
   // Selects the raw impression registrations for the original object.
   message Raw {}
 
+  // Selects the registered rank index map for the original object.
+  message Rank {
+    // The rank index blob under the same data provider as the request.
+    string rank_index_blob = 1 [
+      (google.api.field_behavior) = REQUIRED,
+      (google.api.resource_reference).type =
+          "edpaggregator.halo-cmm.org/RankIndexBlob"
+    ];
+
+
+    // The previously registered SHA-256 checksum. May be unset on older maps.
+    bytes old_checksum = 3 [(google.api.field_behavior) = OPTIONAL];
+
+    // The replacement's SHA-256 checksum, which must differ from the old one.
+    bytes new_checksum = 4 [(google.api.field_behavior) = REQUIRED];
+  }
+
   // The generation currently registered in Metadata Storage.
   ObjectVersion original = 1 [(google.api.field_behavior) = REQUIRED];
 
@@ -86,6 +103,9 @@ message ImpressionScrubPublication {
   oneof target {
     // A raw impression file.
     Raw raw = 3;
+
+    // A registered rank index map.
+    Rank rank = 4;
   }
 }
 
@@ -150,6 +170,9 @@ message PreparedImpressionScrubPublication {
 
     // A raw impression file.
     RAW_IMPRESSION_FILE = 1;
+
+    // A registered rank index map.
+    RANK_INDEX_MAP = 2;
   }
 
   // Opaque token returned by the original preparation.
@@ -179,6 +202,7 @@ message FinalizeImpressionScrubPublicationRequest {
     (google.api.field_info).format = UUID4
   ];
 
+
   // The token returned by Prepare or LookupPending for this operation.
   string publication_token = 6 [(google.api.field_behavior) = REQUIRED];
 
@@ -186,7 +210,9 @@ message FinalizeImpressionScrubPublicationRequest {
   int64 published_generation = 4 [(google.api.field_behavior) = REQUIRED];
 
   // The positive byte size of the published replacement.
-  int64 published_size_bytes = 5 [(google.api.field_behavior) = REQUIRED];
+  // Required for raw impression files; omit for rank index maps.
+  optional int64 published_size_bytes = 5
+      [(google.api.field_behavior) = OPTIONAL];
 
   // The current etag of the data provider's deletion fence.
   string etag = 7 [(google.api.field_behavior) = REQUIRED];

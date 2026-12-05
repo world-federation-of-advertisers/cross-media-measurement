@@ -52,6 +52,7 @@ let MountRoot = "/etc/\(#AppName)/edp-aggregator"
 
 	_edpAggregatorSecretName:         string
 	_scrubRelayAllowlistFile?:        string
+	_scrubRankStoragePrefixes:        *[] | [...string]
 	_scrubWorkerAllowlistFile?:       string
 	_systemTrustedCertCollectionFile: string | *"trusted_certs.pem"
 
@@ -116,6 +117,7 @@ let MountRoot = "/etc/\(#AppName)/edp-aggregator"
 						"--tls-cert-file=\(MountRoot)/tls/tls.crt",
 						"--tls-key-file=\(MountRoot)/tls/tls.key",
 						if _scrubRelayAllowlistFile != _|_ {"--impression-scrub-worker-allowlist=\(MountRoot)/config/\(_scrubRelayAllowlistFile)"},
+						for prefix in _scrubRankStoragePrefixes {"--impression-scrub-rank-storage-prefix=\(prefix)"},
 			] + _spannerConfig.flags
 
 			_updateSchemaContainer: Container=#Container & {

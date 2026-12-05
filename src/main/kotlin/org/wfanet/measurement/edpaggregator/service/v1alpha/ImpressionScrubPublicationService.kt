@@ -24,6 +24,7 @@ import org.wfanet.measurement.api.v2alpha.DataProviderKey
 import org.wfanet.measurement.common.grpc.asRuntimeException
 import org.wfanet.measurement.common.grpc.errorInfo
 import org.wfanet.measurement.edpaggregator.service.InvalidFieldValueException
+import org.wfanet.measurement.edpaggregator.service.RankIndexBlobKey
 import org.wfanet.measurement.edpaggregator.v1alpha.FinalizeImpressionScrubPublicationRequest
 import org.wfanet.measurement.edpaggregator.v1alpha.FinalizeImpressionScrubPublicationResponse
 import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionScrubPublication
@@ -51,7 +52,7 @@ class ImpressionScrubPublicationService(
     request: PrepareImpressionScrubPublicationRequest
   ): PrepareImpressionScrubPublicationResponse {
     val operation = authorizeOperation(request.parent, request.evictionOperationId, request.etag)
-    val publication = request.publication.toInternal()
+    val publication = request.publication.toInternal(operation.dataProviderResourceId)
     val response = backend {
       internalStub.prepareImpressionScrubPublication(
         internalPrepareRequest {
@@ -75,8 +76,9 @@ class ImpressionScrubPublicationService(
       )
     }
     val result = LookupPendingImpressionScrubPublicationResponse.newBuilder()
-    if (response.hasPublication())
+    if (response.hasPublication()) {
       result.setPublication(response.publication.toPrepared(response.publicationToken))
+    }
     return result.build()
   }
 
@@ -86,14 +88,16 @@ class ImpressionScrubPublicationService(
     val operation = authorizeOperation(request.parent, request.evictionOperationId, request.etag)
     if (!PUBLICATION_TOKEN.matches(request.publicationToken)) invalidField("publication_token")
     if (request.publishedGeneration <= 0) invalidField("published_generation")
-    if (request.publishedSizeBytes <= 0) invalidField("published_size_bytes")
+    if (request.hasPublishedSizeBytes() && request.publishedSizeBytes <= 0) {
+      invalidField("published_size_bytes")
+    }
     backend {
       internalStub.commitImpressionScrubPublication(
         internalCommitRequest {
           this.operation = operation
           publicationToken = request.publicationToken
           publishedGeneration = request.publishedGeneration
-          publishedSizeBytes = request.publishedSizeBytes
+          if (request.hasPublishedSizeBytes()) publishedSizeBytes = request.publishedSizeBytes
         }
       )
     }
@@ -124,7 +128,7 @@ class ImpressionScrubPublicationService(
       .build()
   }
 
-  private fun ImpressionScrubPublication.toInternal(): InternalPublication {
+  private fun ImpressionScrubPublication.toInternal(providerId: String): InternalPublication {
     if (!hasOriginal()) invalidField("publication.original")
     if (!hasStaged() || original.uri == staged.uri) invalidField("publication.staged")
     val builder =
@@ -134,6 +138,25 @@ class ImpressionScrubPublicationService(
     when (targetCase) {
       ImpressionScrubPublication.TargetCase.RAW ->
         builder.setRaw(InternalPublication.Raw.getDefaultInstance())
+      ImpressionScrubPublication.TargetCase.RANK -> {
+        val key = RankIndexBlobKey.fromName(rank.rankIndexBlob)
+        if (key == null || key.dataProviderId != providerId) {
+          invalidField("publication.rank.rank_index_blob")
+        }
+        if (!rank.oldChecksum.isEmpty && rank.oldChecksum.size() != SHA256_BYTES) {
+          invalidField("publication.rank.old_checksum")
+        }
+        if (rank.newChecksum.size() != SHA256_BYTES || rank.oldChecksum == rank.newChecksum) {
+          invalidField("publication.rank.new_checksum")
+        }
+        builder.setRank(
+          InternalPublication.Rank.newBuilder()
+            .setRawImpressionUploadResourceId(key.rawImpressionUploadId)
+            .setRankIndexBlobResourceId(key.rankIndexBlobId)
+            .setOldChecksum(rank.oldChecksum)
+            .setNewChecksum(rank.newChecksum)
+        )
+      }
       else -> invalidField("publication.target")
     }
     return builder.build()
@@ -159,6 +182,7 @@ class ImpressionScrubPublicationService(
     val target =
       when (targetCase) {
         InternalPublication.TargetCase.RAW -> Target.RAW_IMPRESSION_FILE
+        InternalPublication.TargetCase.RANK -> Target.RANK_INDEX_MAP
         else ->
           throw Status.INTERNAL.withDescription("Invalid stored publication").asRuntimeException()
       }
@@ -235,5 +259,6 @@ class ImpressionScrubPublicationService(
           (Status.FAILED_PRECONDITION to "The stored publication cannot verify the replay"),
       )
     private const val MAX_URI_BYTES = 2_048
+    private const val SHA256_BYTES = 32
   }
 }

@@ -37,10 +37,13 @@ import org.wfanet.measurement.common.crypto.SigningCerts
 import org.wfanet.measurement.common.grpc.TlsFlags
 import org.wfanet.measurement.common.grpc.buildMutualTlsChannel
 import org.wfanet.measurement.common.toProtoTime
+import org.wfanet.measurement.edpaggregator.impressionscrub.GcsImpressionScrubSubmissionGate
+import org.wfanet.measurement.edpaggregator.impressionscrub.ImpressionScrubConfiguration
 import org.wfanet.measurement.edpaggregator.impressionscrub.ImpressionScrubWorkItems
 import org.wfanet.measurement.edpaggregator.impressionscrub.ScrubObjectVersion
 import org.wfanet.measurement.edpaggregator.impressionscrub.StagedImpressionScrubIdFile
 import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionScrubParams.InputFormat
+import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionScrubRequestParams.ArchivedFilesAction
 import org.wfanet.measurement.edpaggregator.v1alpha.impressionScrubParams
 import org.wfanet.measurement.securecomputation.controlplane.v1alpha.CreateWorkItemRequest
 import org.wfanet.measurement.securecomputation.controlplane.v1alpha.WorkItem
@@ -49,6 +52,7 @@ import org.wfanet.measurement.securecomputation.controlplane.v1alpha.ensureWorkI
 import org.wfanet.measurement.securecomputation.controlplane.v1alpha.getWorkItemRequest
 import org.wfanet.measurement.storage.SelectedStorageClient
 import picocli.CommandLine
+import picocli.CommandLine.ArgGroup
 import picocli.CommandLine.Command
 import picocli.CommandLine.ITypeConverter
 import picocli.CommandLine.Mixin
@@ -105,7 +109,38 @@ internal constructor(
   private lateinit var requestId: UUID
 
   @Option(names = ["--reference-bucket-column"], required = true)
-  private lateinit var referenceBucketColumn: String
+  private lateinit var parquetColumn: String
+
+  @Option(
+    names = ["--scrub-storage-config"],
+    description = ["The deployment's scrub storage configuration, as a local path or gs:// URI."],
+    required = true,
+  )
+  private lateinit var configuration: String
+
+  @Option(
+    names = ["--purge-rank-maps"],
+    description =
+      ["Also remove the matching event fingerprints from all of the provider's rank maps."],
+  )
+  private var purgeRanks = false
+
+  @ArgGroup(exclusive = true, multiplicity = "1") private lateinit var archives: ArchiveOptions
+
+  class ArchiveOptions {
+    @Option(
+      names = ["--purge-archived-files"],
+      description = ["Clear matching identifiers in archived files and keep their other data."],
+    )
+    var purge = false
+
+    @Option(
+      names = ["--delete-archived-files"],
+      description =
+        ["Delete entire archived files in the selected scope, even if they do not match."],
+    )
+    var delete = false
+  }
 
   class InputFormatConverter : ITypeConverter<InputFormat> {
     override fun convert(value: String): InputFormat =
@@ -117,6 +152,10 @@ internal constructor(
   }
 
   override fun run() {
+    check(archives.purge != archives.delete) { "Choose exactly one archive option" }
+    val archiveAction =
+      if (archives.purge) ArchivedFilesAction.PURGE_ARCHIVED_FILES
+      else ArchivedFilesAction.DELETE_ARCHIVED_FILES
     val edp = requireNotNull(DataProviderKey.fromName(dataProvider)) { "Invalid DataProvider" }
     val prefix = SelectedStorageClient.parseBlobUri(stagingPrefix)
     require(prefix.scheme == "gs" && prefix.key.isNotBlank()) {
@@ -125,19 +164,22 @@ internal constructor(
     val params = impressionScrubParams {
       dataProvider = edp.toName()
       inputFormat = this@ImpressionScrubCommand.inputFormat
-      require(this@ImpressionScrubCommand.referenceBucketColumn.isNotBlank()) {
-        "A Parquet column is required"
-      }
-      referenceBucketColumn = this@ImpressionScrubCommand.referenceBucketColumn
+      require(parquetColumn.isNotBlank()) { "A Parquet column is required" }
+      referenceBucketColumn = parquetColumn
+      purgeRankMaps = purgeRanks
     }
     require(Files.isRegularFile(inputFile)) { "The input must be a local file" }
 
+    val storage = storageProvider()
+    val config = ImpressionScrubConfiguration.load(storage, configuration)
+    require(config.referenceBucketColumns[edp.toName()]?.contains(parquetColumn) == true) {
+      "The requested column is not configured as a VID labeler identity column for the DataProvider"
+    }
     val channel = channelFactory(apiTarget, tls, certHost)
     try {
       runBlocking {
         val name = "impression-scrub-" + requestId
         val key = prefix.key.trimEnd('/') + "/" + edp.dataProviderId + "/" + name
-        val storage = storageProvider()
         val id = BlobId.of(prefix.bucket, key)
         val staged =
           withContext(Dispatchers.IO) {
@@ -149,8 +191,15 @@ internal constructor(
             params,
             ScrubObjectVersion("gs://" + staged.bucket + "/" + staged.name, staged.generation),
             checkNotNull(staged.createTimeOffsetDateTime).toInstant().toProtoTime(),
+            archiveAction,
           )
-        val result = ensureImpressionScrubWorkItem(WorkItemsCoroutineStub(channel), request)
+        val workItems = WorkItemsCoroutineStub(channel)
+        val result =
+          submitImpressionScrubWorkItem(
+            workItems,
+            GcsImpressionScrubSubmissionGate(storage, prefix.bucket, prefix.key),
+            request,
+          )
         commandSpec.commandLine().out.println(result.name + " " + result.state.name)
       }
     } finally {
@@ -174,6 +223,39 @@ private fun buildSubmissionChannel(
   return buildMutualTlsChannel(apiTarget, signingCerts, certHost)
 }
 
+internal suspend fun submitImpressionScrubWorkItem(
+  workItems: WorkItemsCoroutineStub,
+  gate: GcsImpressionScrubSubmissionGate,
+  request: CreateWorkItemRequest,
+): WorkItem {
+  val existing = getImpressionScrubWorkItem(workItems, "workItems/" + request.workItemId)
+  if (existing != null) {
+    require(existing.matches(request)) {
+      "This request ID is already associated with different options or input"
+    }
+    // A retry of an already completed request must work even if another request now owns the gate.
+    if (existing.state in setOf(WorkItem.State.SUCCEEDED, WorkItem.State.FAILED)) return existing
+  }
+  gate.reserve(request) { getImpressionScrubWorkItem(workItems, it) }
+  return ensureImpressionScrubWorkItem(workItems, request)
+}
+
+private suspend fun getImpressionScrubWorkItem(
+  workItems: WorkItemsCoroutineStub,
+  name: String,
+): WorkItem? =
+  try {
+    workItems.getWorkItem(getWorkItemRequest { this.name = name })
+  } catch (e: StatusException) {
+    if (e.status.code != Status.Code.NOT_FOUND) throw e
+    null
+  }
+
+private fun WorkItem.matches(request: CreateWorkItemRequest): Boolean =
+  queue == request.workItem.queue &&
+    workItemParams == request.workItem.workItemParams &&
+    serializationKey == request.workItem.serializationKey
+
 internal suspend fun ensureImpressionScrubWorkItem(
   workItems: WorkItemsCoroutineStub,
   submission: CreateWorkItemRequest,
@@ -187,7 +269,8 @@ internal suspend fun ensureImpressionScrubWorkItem(
     )
   } catch (e: StatusException) {
     if (e.status.code != Status.Code.FAILED_PRECONDITION) throw e
-    // Ensure rejects terminal WorkItems, including a successful submission whose response was lost.
+    // Ensure rejects terminal WorkItems, including a successful submission whose response was
+    // lost.
     val existing =
       try {
         workItems.getWorkItem(getWorkItemRequest { name = "workItems/" + submission.workItemId })
@@ -196,9 +279,7 @@ internal suspend fun ensureImpressionScrubWorkItem(
       }
     if (
       existing.state !in setOf(WorkItem.State.SUCCEEDED, WorkItem.State.FAILED) ||
-        existing.queue != submission.workItem.queue ||
-        existing.workItemParams != submission.workItem.workItemParams ||
-        existing.serializationKey != submission.workItem.serializationKey
+        !existing.matches(submission)
     ) {
       throw e
     }

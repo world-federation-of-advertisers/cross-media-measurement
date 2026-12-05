@@ -78,6 +78,30 @@ class ParquetReferenceBucketScrubberTest {
     }
 
   @Test
+  fun `clears an unsigned fingerprint above the signed 64-bit range`() = runBlocking {
+    val fingerprintSchema =
+      MessageTypeParser.parseMessageType(
+        "message input { optional int64 user_id_fingerprint (UINT_64); }"
+      )
+    val rows = SimpleGroupFactory(fingerprintSchema)
+    val source = path("fingerprints.pq")
+    ExampleParquetWriter.builder(source).withConf(conf).withType(fingerprintSchema).build().use {
+      it.write(rows.newGroup().append("user_id_fingerprint", ULong.MAX_VALUE.toLong()))
+      it.write(rows.newGroup().append("user_id_fingerprint", 7L))
+    }
+
+    val output = path("output.pq")
+    assertThat(
+        scrubber.stage(source, output, "user_id_fingerprint", setOf(ULong.MAX_VALUE.toString()))
+      )
+      .isTrue()
+
+    val rewritten = read(output, conf)
+    assertThat(rewritten[0].getFieldRepetitionCount("user_id_fingerprint")).isEqualTo(0)
+    assertThat(rewritten[1].getLong("user_id_fingerprint", 0)).isEqualTo(7L)
+  }
+
+  @Test
   fun `makes no replacement for an unmatched Parquet file`() = runBlocking {
     val source = source(conf)
     val output = path("output.pq")
@@ -126,6 +150,36 @@ class ParquetReferenceBucketScrubberTest {
     assertThrows(Exception::class.java) { read(output, conf) }
     Unit
   }
+
+  @Test
+  fun `historical files without the column remain unchanged and do not contribute fingerprints`() =
+    runBlocking {
+      val parquet = ParquetReferenceBucketScrubber(conf, conf)
+      val source = source(conf)
+      val destination = path("historical-output.pq")
+
+      assertThat(parquet.stage(source, destination, "added_later", setOf("22"), archived = true))
+        .isFalse()
+      assertThat(java.io.File(destination.toUri()).exists()).isFalse()
+      var fingerprints = 0
+      parquet.collectRankFingerprints(
+        source,
+        "added_later",
+        setOf("22"),
+        emptySet(),
+        archived = true,
+      ) {
+        fingerprints++
+      }
+      assertThat(fingerprints).isEqualTo(0)
+
+      try {
+        parquet.stage(source, destination, "added_later", setOf("22"))
+        throw AssertionError("An active raw file without the requested column must fail")
+      } catch (e: IllegalArgumentException) {
+        assertThat(e).hasMessageThat().contains("column is absent")
+      }
+    }
 
   private fun source(configuration: Configuration): Path {
     val source = path("source.pq")

@@ -68,6 +68,13 @@ class InternalApiServer : Runnable {
   )
   private var impressionScrubWorkerAllowlist: File? = null
 
+  @CommandLine.Option(
+    names = ["--impression-scrub-rank-storage-prefix"],
+    paramLabel = "PROVIDER=gs://BUCKET/PREFIX",
+    description = ["Repeat for each DataProvider with bucket-relative rank map registrations."],
+  )
+  private var scrubRankStoragePrefixes: Map<String, String> = emptyMap()
+
   private val rateLimitConfig: RateLimitConfig by lazy {
     val configFile = rateLimitConfigFile
     if (configFile == null) {
@@ -78,6 +85,13 @@ class InternalApiServer : Runnable {
   }
 
   override fun run() {
+    require(
+      scrubRankStoragePrefixes.all { (provider, prefix) ->
+        provider.isNotBlank() && Regex("gs://[^/]+/[^/].*").matches(prefix)
+      }
+    ) {
+      "Invalid impression scrub rank storage prefix"
+    }
     runBlocking {
       spannerFlags.usingSpanner { spanner ->
         val databaseClient: AsyncDatabaseClient = spanner.databaseClient
@@ -96,7 +110,7 @@ class InternalApiServer : Runnable {
           impressionScrubWorkerAllowlist?.let { allowlist ->
             val service =
               SpannerImpressionScrubPublicationService(
-                ImpressionScrubPublicationJournal(databaseClient),
+                ImpressionScrubPublicationJournal(databaseClient, scrubRankStoragePrefixes),
                 serviceFlags.executor.asCoroutineDispatcher(),
               )
             add(

@@ -41,7 +41,7 @@ import org.wfanet.measurement.edpaggregator.v1alpha.releaseRawImpressionUploadEv
 class GrpcImpressionScrubPublicationStore(
   private val publications: ImpressionScrubPublicationServiceCoroutineStub,
   private val uploads: RawImpressionUploadServiceCoroutineStub,
-  private val inventoryFor: (ImpressionScrubScope) -> Inventory,
+  private val inventoryFor: (ImpressionScrubScope.ReferenceBuckets) -> Inventory,
 ) : ImpressionScrubPublicationStore {
   interface Inventory {
     val eventIdColumns: Set<String>
@@ -49,6 +49,16 @@ class GrpcImpressionScrubPublicationStore(
     fun admitsPublication(original: ScrubObjectVersion, staged: ScrubObjectVersion): Boolean
 
     suspend fun plannedFiles(): List<PlannedFile>
+
+    suspend fun fingerprintSources(): List<ScrubObjectVersion> =
+      error("Rank-map purge is not configured")
+
+    suspend fun rankMaps(): List<PlannedFile> = error("Rank-map purge is not configured")
+
+    suspend fun retiredRankMaps(): List<String> = error("Rank-map purge is not configured")
+
+    suspend fun archivedRankMaps(): List<ImpressionScrubPublicationStore.RankArchiveFamily> =
+      error("Rank-map archive rewriting is not configured")
 
     suspend fun retiredOnlyFiles(): List<ImpressionScrubPublicationStore.RetiredOnlyFile>
 
@@ -63,6 +73,8 @@ class GrpcImpressionScrubPublicationStore(
 
   sealed interface Target {
     data object Raw : Target
+
+    data class Rank(val name: String, val map: ScrubRankMap) : Target
   }
 
   override suspend fun withFencedScope(
@@ -70,9 +82,6 @@ class GrpcImpressionScrubPublicationStore(
     attempt: ImpressionScrubAttempt,
     block: suspend (ImpressionScrubPublicationStore.Scope) -> Unit,
   ) {
-    require(request.scope is ImpressionScrubScope.ReferenceBuckets) {
-      "Only reference bucket deletion is supported by the deployed worker"
-    }
     val inventory = inventoryFor(request.scope)
     val provider = request.scope.dataProvider
     // The immutable input generation is stable across WorkItem attempts. Include the fully
@@ -100,7 +109,7 @@ class GrpcImpressionScrubPublicationStore(
       if (fence.state != FENCED) {
         etag = awaitDrained(provider, operationId, etag)
       }
-      block(Session(provider, operationId, etag, inventory))
+      block(Session(provider, operationId, etag, request.scope, inventory))
     } catch (failure: Throwable) {
       earlierFailure = failure
       throw failure
@@ -119,7 +128,8 @@ class GrpcImpressionScrubPublicationStore(
               }
             )
         } catch (failure: Exception) {
-          // The metadata API refuses release while a prepared publication needs reconciliation.
+          // The metadata API refuses release while a prepared publication needs
+          // reconciliation.
           val earlier = earlierFailure
           if (earlier == null) throw failure
           earlier.addSuppressed(failure)
@@ -170,6 +180,7 @@ class GrpcImpressionScrubPublicationStore(
     val provider: String,
     val operationId: String,
     val fenceEtag: String,
+    val scope: ImpressionScrubScope.ReferenceBuckets,
     val inventory: Inventory,
   ) : ImpressionScrubPublicationStore.Scope {
     override val eventIdColumns: Set<String> = inventory.eventIdColumns
@@ -181,6 +192,29 @@ class GrpcImpressionScrubPublicationStore(
       planned = files.associateBy { it.live }
       require(planned.size == files.size) { "Duplicate impression registration in scrub scope" }
       for (file in files) emit(file.live)
+    }
+
+    override fun fingerprintSources() = flow {
+      // Check the live raw namespace against the catalog before reading historical
+      // generations.
+      val active = inventory.plannedFiles().mapTo(hashSetOf()) { it.live }
+      for (version in inventory.fingerprintSources()) {
+        emit(RawFingerprintSource(version, archived = version !in active))
+      }
+    }
+
+    override fun rankMaps() = flow {
+      val files = inventory.rankMaps()
+      planned = files.associateBy { it.live }
+      for (file in files) emit((file.publicationTarget as Target.Rank).map)
+    }
+
+    override fun retainedRankMaps() = flow { for (file in inventory.rankMaps()) emit(file.live) }
+
+    override fun retiredRankMaps() = flow { for (uri in inventory.retiredRankMaps()) emit(uri) }
+
+    override fun archivedRankMaps() = flow {
+      for (family in inventory.archivedRankMaps()) emit(family)
     }
 
     override fun pendingPublications() = flow {
@@ -203,7 +237,7 @@ class GrpcImpressionScrubPublicationStore(
           )
         check(inventory.admitsPublication(publication.original, publication.staged))
         val raw = proto.target == PreparedTarget.RAW_IMPRESSION_FILE
-        check(raw)
+        check(raw || (scope.purgeRankMaps && proto.target == PreparedTarget.RANK_INDEX_MAP))
         pending = Pending(proto.publicationToken, publication.original, publication.staged, raw)
         emit(publication)
       }
@@ -213,13 +247,22 @@ class GrpcImpressionScrubPublicationStore(
       check(
         pending == null && inventory.admitsPublication(publication.original, publication.staged)
       )
-      check(planned[publication.original]?.publicationTarget == Target.Raw)
-      val proto =
+      val target = checkNotNull(planned[publication.original]?.publicationTarget)
+      val builder =
         PublicationProto.newBuilder()
           .setOriginal(publication.original.toProto())
           .setStaged(publication.staged.toProto())
-          .setRaw(PublicationProto.Raw.getDefaultInstance())
-          .build()
+      when (target) {
+        Target.Raw -> builder.setRaw(PublicationProto.Raw.getDefaultInstance())
+        is Target.Rank ->
+          builder.setRank(
+            PublicationProto.Rank.newBuilder()
+              .setRankIndexBlob(target.name)
+              .setOldChecksum(checkNotNull(target.map.checksum))
+              .setNewChecksum(checkNotNull(publication.rankChecksum))
+          )
+      }
+      val proto = builder.build()
       val response =
         publications
           .withDeadlineAfter(RPC_TIMEOUT_SECONDS, TimeUnit.SECONDS)
@@ -231,7 +274,13 @@ class GrpcImpressionScrubPublicationStore(
               this.publication = proto
             }
           )
-      pending = Pending(response.publicationToken, publication.original, publication.staged, true)
+      pending =
+        Pending(
+          response.publicationToken,
+          publication.original,
+          publication.staged,
+          target == Target.Raw,
+        )
     }
 
     override suspend fun commit(
@@ -244,7 +293,7 @@ class GrpcImpressionScrubPublicationStore(
           proto.staged == publication.staged &&
           published.uri == publication.original.uri
       )
-      val size = inventory.exactSizeBytes(published)
+      val size = if (proto.raw) inventory.exactSizeBytes(published) else null
       publications
         .withDeadlineAfter(RPC_TIMEOUT_SECONDS, TimeUnit.SECONDS)
         .finalizeImpressionScrubPublication(
@@ -254,7 +303,7 @@ class GrpcImpressionScrubPublicationStore(
             etag = fenceEtag
             publicationToken = proto.token
             publishedGeneration = published.generation
-            publishedSizeBytes = size
+            if (size != null) publishedSizeBytes = size
           }
         )
       pending = null

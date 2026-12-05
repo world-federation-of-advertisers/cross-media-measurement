@@ -603,27 +603,26 @@ abstract class BaseTeeApplication(
   private suspend fun runWorkWithLeaseRenewal(
     workItemAttempt: WorkItemAttempt,
     workItem: WorkItem,
-  ) =
-    coroutineScope {
-      if (!workItemAttempt.hasLeaseExpirationTime()) {
-        runWorkItem(workItem, workItemAttempt)
-        return@coroutineScope
-      }
-      // Renew on a separate context so a runWork that blocks or busy-waits its thread cannot delay
-      // renewal past lease expiry.
-      val renewalJob =
-        launch(attemptLeaseRenewalContext) {
-          while (isActive) {
-            delay(attemptLeaseRenewalInterval.toMillis())
-            renewWorkItemAttempt(workItemAttempt)
-          }
-        }
-      try {
-        runWorkItem(workItem, workItemAttempt)
-      } finally {
-        renewalJob.cancelAndJoin()
-      }
+  ) = coroutineScope {
+    if (!workItemAttempt.hasLeaseExpirationTime()) {
+      runWorkItem(workItem, workItemAttempt)
+      return@coroutineScope
     }
+    // Renew on a separate context so a runWork that blocks or busy-waits its thread cannot delay
+    // renewal past lease expiry.
+    val renewalJob =
+      launch(attemptLeaseRenewalContext) {
+        while (isActive) {
+          delay(attemptLeaseRenewalInterval.toMillis())
+          renewWorkItemAttempt(workItemAttempt)
+        }
+      }
+    try {
+      runWorkItem(workItem, workItemAttempt)
+    } finally {
+      renewalJob.cancelAndJoin()
+    }
+  }
 
   private suspend fun renewWorkItemAttempt(workItemAttempt: WorkItemAttempt) {
     try {

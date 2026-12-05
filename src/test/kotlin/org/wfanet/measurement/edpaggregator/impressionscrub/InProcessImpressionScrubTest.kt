@@ -24,15 +24,18 @@ import com.google.crypto.tink.KeysetHandle
 import com.google.crypto.tink.RegistryConfiguration
 import com.google.crypto.tink.aead.AeadConfig
 import com.google.protobuf.Any
+import com.google.protobuf.ByteString
 import com.google.protobuf.Message
 import com.google.protobuf.Parser
 import java.nio.ByteBuffer
+import java.security.MessageDigest
 import java.time.Instant
 import kotlin.coroutines.EmptyCoroutineContext
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.channels.ReceiveChannel
 import kotlinx.coroutines.flow.asFlow
+import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
@@ -56,8 +59,12 @@ import org.wfanet.measurement.common.testing.chainRulesSequentially
 import org.wfanet.measurement.common.toProtoTime
 import org.wfanet.measurement.config.securecomputation.QueuesConfigKt.queueInfo
 import org.wfanet.measurement.config.securecomputation.queuesConfig
+import org.wfanet.measurement.edpaggregator.rawimpressions.RankIndexStore
+import org.wfanet.measurement.edpaggregator.rawimpressions.UserIdDigest
 import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionScrubParams
+import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionScrubRequestParams.ArchivedFilesAction
 import org.wfanet.measurement.edpaggregator.v1alpha.impressionScrubParams
+import org.wfanet.measurement.edpaggregator.v1alpha.rankIndexMap
 import org.wfanet.measurement.gcloud.spanner.testing.SpannerEmulatorDatabaseRule
 import org.wfanet.measurement.gcloud.spanner.testing.SpannerEmulatorRule
 import org.wfanet.measurement.queue.MessageConsumer
@@ -76,6 +83,7 @@ import org.wfanet.measurement.securecomputation.service.internal.QueueMapping
 import org.wfanet.measurement.securecomputation.service.internal.WorkItemPublisher
 import org.wfanet.measurement.storage.ParquetEncryptionConfig
 import org.wfanet.measurement.storage.ParquetKmsClient
+import org.wfanet.measurement.storage.testing.InMemoryStorageClient
 
 class InProcessImpressionScrubTest {
   private val queue = LocalTransport()
@@ -108,26 +116,32 @@ class InProcessImpressionScrubTest {
   @get:Rule val rules = chainRulesSequentially(temp, database, internalApi, api)
 
   @Test
-  fun `plaintext reference bucket submission rewrites the matching impressions`() =
-    exerciseScrub(remainingVersions = 0L, format = ImpressionScrubParams.InputFormat.PLAINTEXT)
-
-  @Test
-  fun `KMS encrypted reference bucket submission rewrites the matching impressions`() =
-    exerciseScrub(remainingVersions = 0L, format = ImpressionScrubParams.InputFormat.EDP_KMS)
+  fun `only encrypted opt-in request removes matching ranks across maps`() =
+    exerciseScrub(remainingVersions = 0L)
 
   @Test
   fun `recoverable old generation fails the leased attempt and nacks the delivery`() =
     exerciseScrub(remainingVersions = 1L)
 
-  private fun exerciseScrub(
-    remainingVersions: Long,
-    format: ImpressionScrubParams.InputFormat = ImpressionScrubParams.InputFormat.PLAINTEXT,
-  ) =
+  private fun exerciseScrub(remainingVersions: Long) =
     runBlocking<Unit> {
       val rawVersion = ScrubObjectVersion("gs://fixtures/raw/part.parquet", 5)
       val raw = Path(temp.root.toPath().resolve("raw.parquet").toUri())
       val replacement = Path(temp.root.toPath().resolve("scrubbed.parquet").toUri())
-      val rawScope = ImpressionScrubScope.ReferenceBuckets(PROVIDER, "bucket")
+      val rawScope =
+        ImpressionScrubScope.ReferenceBuckets(
+          PROVIDER,
+          "bucket",
+          false,
+          ArchivedFilesAction.PURGE_ARCHIVED_FILES,
+        )
+      val rankScope =
+        ImpressionScrubScope.ReferenceBuckets(
+          PROVIDER,
+          "bucket",
+          true,
+          ArchivedFilesAction.DELETE_ARCHIVED_FILES,
+        )
       val kms = FakeKmsClient()
       AeadConfig.register()
       val aead =
@@ -149,15 +163,48 @@ class InProcessImpressionScrubTest {
         it.write(groupFactory.newGroup().append("bucket", 42L).append("event_id", "a"))
         it.write(groupFactory.newGroup().append("bucket", 19L).append("event_id", "b"))
       }
-      val catalog = LocalCatalog(mapOf(rawScope to rawVersion), remainingVersions)
+      val storage = InMemoryStorageClient()
+      val rankStore = RankIndexStore(storage, kms)
+      val dek = rankStore.generateDek(KEY)
+      fun ScrubObjectVersion.localRecordKey() = uri.substringAfterLast('/')
+      fun ScrubObjectVersion.stagedRecordKey() = "staged/" + localRecordKey() + "-" + generation
+      fun fingerprint(eventId: String) =
+        ByteString.copyFrom(
+          MessageDigest.getInstance("SHA-256").digest(eventId.encodeToByteArray()),
+          0,
+          12,
+        )
+      val originalMap = rankIndexMap {
+        poolOffset = 100L
+        rankedSize = 10
+        fingerprints = fingerprint("a").concat(fingerprint("b"))
+        ranks += listOf(3, 9)
+        lastSeenDays = ByteString.copyFrom(byteArrayOf(0, 10, 0, 20))
+      }
+      val seededRanks =
+        listOf("day-only", "snapshot").map { key ->
+          ScrubRankMap(
+            ScrubObjectVersion("gs://fixtures/ranks/$key", 9),
+            rankStore.writeBlob(key, dek, listOf(originalMap).asFlow()),
+            dek,
+          )
+        }
+      val catalog =
+        LocalCatalog(rawVersion, seededRanks, remainingVersions) { original, staged ->
+          val ciphertext = checkNotNull(storage.getBlob(staged.version.stagedRecordKey()))
+          storage.writeBlob(original.version.localRecordKey(), ciphertext.read())
+        }
       val inputStorage: Storage = mock()
-      val csv = "reference_bucket\n42\n".encodeToByteArray()
-      val content =
-        if (format == ImpressionScrubParams.InputFormat.EDP_KMS) aead.encrypt(csv, byteArrayOf())
-        else csv
-      stageInput(inputStorage, "raw-input", 1L, content)
+      stageInput(inputStorage, "raw-input", 1L, "reference_bucket\n999\n".encodeToByteArray())
+      stageInput(
+        inputStorage,
+        "rank-input",
+        2L,
+        aead.encrypt("reference_bucket\n42\n".encodeToByteArray(), byteArrayOf()),
+      )
       val inputs = StagedImpressionScrubIdFile(inputStorage, "fixtures", "submissions", kms, KEY)
       val parquet = ParquetReferenceBucketScrubber(conf, conf)
+      val rankScrubber = EncryptedRankMapScrubber(kms)
       val files =
         object : ImpressionScrubFiles {
           override suspend fun readIdFile(request: ImpressionScrubRequest): ByteArray =
@@ -167,11 +214,50 @@ class InProcessImpressionScrubTest {
             original: ScrubObjectVersion,
             scope: ImpressionScrubScope.ReferenceBuckets,
             buckets: Set<String>,
+            attempt: ImpressionScrubAttempt,
           ): ScrubObjectVersion? {
             check(original == rawVersion)
             return if (parquet.stage(raw, replacement, scope.column, buckets))
               rawVersion.copy(generation = 15)
             else null
+          }
+
+          override suspend fun collectRankFingerprints(
+            original: RawFingerprintSource,
+            scope: ImpressionScrubScope.ReferenceBuckets,
+            buckets: Set<String>,
+            eventIdColumns: Set<String>,
+            emit: (UserIdDigest) -> Unit,
+          ) {
+            check(original.version == rawVersion)
+            parquet.collectRankFingerprints(
+              raw,
+              scope.column,
+              buckets,
+              eventIdColumns,
+              original.archived,
+              emit,
+            )
+          }
+
+          override suspend fun stageRankMap(
+            original: ScrubRankMap,
+            scope: ImpressionScrubScope.ReferenceBuckets,
+            fingerprints: Set<UserIdDigest>,
+            attempt: ImpressionScrubAttempt,
+          ): StagedRankMap? {
+            val next = original.version.copy(generation = 17)
+            val checksum =
+              rankScrubber.stage(
+                storage,
+                original.version.localRecordKey(),
+                original.checksum,
+                storage,
+                next.stagedRecordKey(),
+                original.encryptedDek,
+                fingerprints,
+              ) ?: return null
+            return StagedRankMap(next, checksum)
           }
         }
       val workItems = WorkItemsCoroutineStub(api.channel)
@@ -183,6 +269,10 @@ class InProcessImpressionScrubTest {
           WorkItemAttemptsCoroutineStub(api.channel),
           catalog,
           files,
+          referenceBucketColumnsByProvider = mapOf(PROVIDER to setOf(rawScope.column)),
+          checkSubmission = { name, request, _ ->
+            assertThat(name).isEqualTo("workItems/" + request.idFile.uri.substringAfterLast('/'))
+          },
         )
       val publisher = launch { services.workItemPublicationRunner.run() }
       val worker = launch { app.run() }
@@ -193,12 +283,32 @@ class InProcessImpressionScrubTest {
           1L,
           impressionScrubParams {
             dataProvider = PROVIDER
-            inputFormat = format
+            inputFormat = ImpressionScrubParams.InputFormat.PLAINTEXT
             referenceBucketColumn = rawScope.column
           },
+          ArchivedFilesAction.PURGE_ARCHIVED_FILES,
+        )
+        assertThat(catalog.active).isEqualTo(rawVersion)
+        assertThat(catalog.ranks.values).containsExactlyElementsIn(seededRanks)
+        for (rank in seededRanks) {
+          assertThat(rankStore.readBlob(rank.version.localRecordKey(), dek, rank.checksum).toList())
+            .containsExactly(originalMap)
+        }
+
+        submit(
+          workItems,
+          "rank-input",
+          2L,
+          impressionScrubParams {
+            dataProvider = PROVIDER
+            inputFormat = ImpressionScrubParams.InputFormat.EDP_KMS
+            referenceBucketColumn = rankScope.column
+            purgeRankMaps = true
+          },
+          ArchivedFilesAction.DELETE_ARCHIVED_FILES,
           expectSuccess = remainingVersions == 0L,
         )
-        assertThat(catalog.active[rawScope]).isEqualTo(rawVersion.copy(generation = 15))
+        assertThat(catalog.active).isEqualTo(rawVersion.copy(generation = 15))
         ParquetReader.builder(GroupReadSupport(), replacement).withConf(conf).build().use {
           val first = it.read()
           assertThat(first.getFieldRepetitionCount("bucket")).isEqualTo(0)
@@ -206,7 +316,22 @@ class InProcessImpressionScrubTest {
           assertThat(it.read().getLong("bucket", 0)).isEqualTo(19L)
           assertThat(it.read()).isNull()
         }
-        assertThat(catalog.purgedScopes).containsExactly(rawScope)
+        if (remainingVersions != 0L) return@runBlocking
+        val expected =
+          originalMap
+            .toBuilder()
+            .setFingerprints(fingerprint("b"))
+            .clearRanks()
+            .addRanks(9)
+            .setLastSeenDays(ByteString.copyFrom(byteArrayOf(0, 20)))
+            .build()
+        for (rank in catalog.ranks.values) {
+          assertThat(rank.version.generation).isEqualTo(17)
+          assertThat(rankStore.readBlob(rank.version.localRecordKey(), dek, rank.checksum).toList())
+            .containsExactly(expected)
+        }
+        assertThat(catalog.rewrittenArchiveScopes).containsExactly(rawScope)
+        assertThat(catalog.deletedArchiveScopes).containsExactly(rankScope)
       } finally {
         worker.cancelAndJoin()
         publisher.cancelAndJoin()
@@ -234,6 +359,7 @@ class InProcessImpressionScrubTest {
     key: String,
     generation: Long,
     params: ImpressionScrubParams,
+    archiveAction: ArchivedFilesAction,
     expectSuccess: Boolean = true,
   ) {
     val request =
@@ -242,6 +368,7 @@ class InProcessImpressionScrubTest {
         params,
         ScrubObjectVersion("gs://fixtures/submissions/edp/" + key, generation),
         Instant.now().toProtoTime(),
+        archiveAction,
       )
     val submitted =
       workItems.ensureWorkItem(
@@ -269,33 +396,55 @@ class InProcessImpressionScrubTest {
   }
 
   private class LocalCatalog(
-    initial: Map<ImpressionScrubScope, ScrubObjectVersion>,
+    initial: ScrubObjectVersion,
+    initialRanks: List<ScrubRankMap>,
     private val remainingVersions: Long,
+    private val onRankPublication: suspend (ScrubRankMap, StagedRankMap) -> Unit,
   ) : ImpressionScrubCatalog {
-    val active = initial.toMutableMap()
-    val purgedScopes = mutableListOf<ImpressionScrubScope>()
+    var active = initial
+    val ranks = initialRanks.associateBy { it.version.uri }.toMutableMap()
+    val rewrittenArchiveScopes = mutableListOf<ImpressionScrubScope>()
+    val deletedArchiveScopes = mutableListOf<ImpressionScrubScope>()
 
     override suspend fun withScope(
       request: ImpressionScrubRequest,
       attempt: ImpressionScrubAttempt,
       block: suspend (ImpressionScrubCatalog.Session) -> Unit,
     ) {
+      check(attempt.number == 1)
       block(
         object : ImpressionScrubCatalog.Session {
           override val eventIdColumns = setOf("event_id")
 
-          override fun activeFiles() = listOf(active.getValue(request.scope)).asFlow()
+          override fun activeFiles() = listOf(active).asFlow()
+
+          override fun rankMaps() = ranks.values.toList().asFlow()
+
+          override suspend fun publishRankMap(original: ScrubRankMap, replacement: StagedRankMap) {
+            onRankPublication(original, replacement)
+            ranks[original.version.uri] =
+              original.copy(version = replacement.version, checksum = replacement.checksum)
+          }
+
+          override suspend fun purgeRetiredRankMaps() = 0L
 
           override suspend fun publish(
             original: ScrubObjectVersion,
             replacement: ScrubObjectVersion,
           ) {
-            check(active.getValue(request.scope) == original)
-            active[request.scope] = replacement
+            check(active == original)
+            active = replacement
+          }
+
+          override suspend fun clearArchivedRawFiles(
+            stage: suspend (ScrubObjectVersion) -> ScrubObjectVersion?
+          ): Long {
+            rewrittenArchiveScopes += request.scope
+            return 0L
           }
 
           override suspend fun purgeRetiredVersions(): Long {
-            purgedScopes += request.scope
+            deletedArchiveScopes += request.scope
             return remainingVersions
           }
         }

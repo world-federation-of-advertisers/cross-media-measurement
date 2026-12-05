@@ -31,11 +31,13 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import org.mockito.kotlin.any
+import org.mockito.kotlin.argThat
 import org.mockito.kotlin.argumentCaptor
 import org.mockito.kotlin.eq
 import org.mockito.kotlin.mock
 import org.mockito.kotlin.times
 import org.mockito.kotlin.verify
+import org.mockito.kotlin.verifyNoInteractions
 import org.mockito.kotlin.whenever
 import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionScrubParams.InputFormat
 import org.wfanet.measurement.securecomputation.controlplane.v1alpha.EnsureWorkItemRequest
@@ -54,7 +56,7 @@ class ImpressionScrubCommandTest {
   fun `stages plaintext and ciphertext byte for byte`() {
     whenever(storage.create(any<BlobInfo>(), any<ByteArray>(), any<Storage.BlobTargetOption>()))
       .thenReturn(current)
-    val plaintext = "reference_bucket\n12345\n".encodeToByteArray()
+    val plaintext = "vid\n12345\n".encodeToByteArray()
     val ciphertext = byteArrayOf(0, -1, 24, 32, 0, 4)
 
     assertThat(stageImpressionScrubFile(storage, id, input(plaintext), InputFormat.PLAINTEXT))
@@ -72,7 +74,7 @@ class ImpressionScrubCommandTest {
   @Test
   fun `only identical staged bytes may reuse a request ID`() {
     val existingId = BlobId.of(id.bucket, id.name, 17L)
-    val plaintext = "reference_bucket\n12345\n".encodeToByteArray()
+    val plaintext = "vid\n12345\n".encodeToByteArray()
     whenever(storage.create(any<BlobInfo>(), any<ByteArray>(), any<Storage.BlobTargetOption>()))
       .thenThrow(StorageException(412, "Object exists"))
     whenever(storage.get(id)).thenReturn(current)
@@ -87,14 +89,14 @@ class ImpressionScrubCommandTest {
       stageImpressionScrubFile(
         storage,
         id,
-        input("reference_bucket\n98765\n".encodeToByteArray()),
+        input("vid\n98765\n".encodeToByteArray()),
         InputFormat.PLAINTEXT,
       )
     }
   }
 
   @Test
-  fun `requires the reference bucket column`() {
+  fun `requires exactly one scrub target`() {
     val options =
       arrayOf(
         "--tls-cert-file=cert.pem",
@@ -103,19 +105,33 @@ class ImpressionScrubCommandTest {
         "--secure-computation-public-api-target=localhost:8443",
         "--data-provider=dataProviders/edp1",
         "--input-file=ids.csv",
+        "--scrub-storage-config=deployment.properties",
         "--input-format=plaintext",
         "--staging-prefix=gs://sample/staging",
         "--request-id=2dad4cd7-007b-4e64-a59b-e3b2ecad109e",
       )
     val column = "--reference-bucket-column=reference_bucket"
-    val model = "--model-line=modelProviders/mp/modelSuites/ms/modelLines/ml"
+    val removedModelFlag = "--model-line=modelProviders/mp/modelSuites/ms/modelLines/ml"
 
-    CommandLine(ImpressionScrubCommand()).parseArgs(*options, column)
-    assertThrows(CommandLine.ParameterException::class.java) {
-      CommandLine(ImpressionScrubCommand()).parseArgs(*options, column, model)
+    val purgeArchives = "--purge-archived-files"
+    val deleteArchives = "--delete-archived-files"
+    assertThrows(CommandLine.MissingParameterException::class.java) {
+      CommandLine(ImpressionScrubCommand()).parseArgs(*options, column)
+    }
+    CommandLine(ImpressionScrubCommand())
+      .parseArgs(*options, column, "--purge-rank-maps", purgeArchives)
+    CommandLine(ImpressionScrubCommand()).parseArgs(*options, column, purgeArchives)
+    CommandLine(ImpressionScrubCommand()).parseArgs(*options, column, deleteArchives)
+    assertThrows(CommandLine.MutuallyExclusiveArgsException::class.java) {
+      CommandLine(ImpressionScrubCommand())
+        .parseArgs(*options, column, purgeArchives, deleteArchives)
     }
     assertThrows(CommandLine.ParameterException::class.java) {
-      CommandLine(ImpressionScrubCommand()).parseArgs(*options)
+      CommandLine(ImpressionScrubCommand())
+        .parseArgs(*options, column, purgeArchives, removedModelFlag)
+    }
+    assertThrows(CommandLine.ParameterException::class.java) {
+      CommandLine(ImpressionScrubCommand()).parseArgs(*options, deleteArchives)
     }
   }
 
@@ -125,9 +141,23 @@ class ImpressionScrubCommandTest {
     val name = "workItems/impression-scrub-" + requestId
     val input = input("reference_bucket\n42\n".encodeToByteArray()).toFile()
     val stagedId = BlobId.of("test-staging", "test-prefix/edp/impression-scrub-" + requestId, 17L)
-    whenever(storage.create(any<BlobInfo>(), any<ByteArray>(), any<Storage.BlobTargetOption>()))
+    whenever(
+        storage.create(
+          argThat<BlobInfo> { this.name == stagedId.name },
+          any<ByteArray>(),
+          any<Storage.BlobTargetOption>(),
+        )
+      )
       .thenReturn(current)
       .thenThrow(StorageException(412, "Object exists"))
+    whenever(
+        storage.create(
+          argThat<BlobInfo> { this.name == "test-prefix-deletion-control/edp" },
+          any<ByteArray>(),
+          any<Storage.BlobTargetOption>(),
+        )
+      )
+      .thenReturn(current)
     whenever(storage.get(BlobId.of(stagedId.bucket, stagedId.name))).thenReturn(current)
     whenever(current.bucket).thenReturn(stagedId.bucket)
     whenever(current.name).thenReturn(stagedId.name)
@@ -152,7 +182,7 @@ class ImpressionScrubCommandTest {
 
         override suspend fun getWorkItem(request: GetWorkItemRequest): WorkItem {
           assertThat(request.name).isEqualTo(name)
-          return checkNotNull(saved)
+          return saved ?: throw Status.NOT_FOUND.asException()
         }
       }
     val serverName = InProcessServerBuilder.generateName()
@@ -165,9 +195,11 @@ class ImpressionScrubCommandTest {
         "--secure-computation-public-api-target=localhost",
         "--data-provider=dataProviders/edp",
         "--input-file=" + input.absolutePath,
+        "--scrub-storage-config=" + deploymentConfig(),
         "--input-format=plaintext",
         "--staging-prefix=gs://test-staging/test-prefix",
         "--request-id=" + requestId,
+        "--delete-archived-files",
       )
     fun submit(column: String): Pair<Int, String> {
       val output = StringWriter()
@@ -192,6 +224,71 @@ class ImpressionScrubCommandTest {
     } finally {
       server.shutdownNow()
     }
+  }
+
+  @Test
+  fun `rejects an unrelated column without staging or calling the API`() {
+    val file = input("reference_bucket\n42\n".encodeToByteArray())
+    val errors = StringWriter()
+    val cli =
+      CommandLine(ImpressionScrubCommand({ storage }) { _, _, _ -> error("Unexpected RPC") })
+    cli.err = PrintWriter(errors)
+
+    val exit =
+      cli.execute(
+        "--tls-cert-file=cert.pem",
+        "--tls-key-file=key.pem",
+        "--cert-collection-file=roots.pem",
+        "--secure-computation-public-api-target=localhost",
+        "--data-provider=dataProviders/edp",
+        "--input-file=$file",
+        "--scrub-storage-config=${deploymentConfig()}",
+        "--input-format=plaintext",
+        "--staging-prefix=gs://test-staging/test-prefix",
+        "--request-id=2dad4cd7-007b-4e64-a59b-e3b2ecad109e",
+        "--delete-archived-files",
+        "--reference-bucket-column=campaign",
+      )
+
+    assertThat(exit).isNotEqualTo(0)
+    assertThat(errors.toString()).contains("VID labeler identity column")
+    verifyNoInteractions(storage)
+  }
+
+  private fun deploymentConfig(): String {
+    val labeler =
+      temporaryFolder.newFile().apply {
+        writeText(
+          """
+          configs {
+            data_provider: "dataProviders/edp"
+            model_line_configs {
+              key: "ml"
+              value {
+                labeler_input_field_mapping {
+                  field_path: "event_id.id"
+                  scalar { column: "event_id" }
+                }
+                labeler_input_field_mapping {
+                  field_path: "profile_info.proprietary_id_space_1_user_info.user_id"
+                  composite_identity { columns: "bucket" columns: "different_bucket" }
+                }
+                required_entity_key_field_mapping { key: "campaign" value: "campaign" }
+              }
+            }
+          }
+          """
+            .trimIndent()
+        )
+      }
+    return temporaryFolder
+      .newFile()
+      .apply {
+        writeText(
+          "providers=edp\nedp.event-id-columns=event_id\nvid-labeling-config=${labeler.absolutePath}\n"
+        )
+      }
+      .absolutePath
   }
 
   private fun input(contents: ByteArray) =
