@@ -17,7 +17,6 @@
 package org.wfanet.measurement.integration.testing
 
 import com.google.api.client.http.GenericUrl
-import com.google.api.client.http.HttpExecuteInterceptor
 import com.google.api.client.http.HttpResponseException
 import com.google.api.client.http.HttpTransport
 import com.google.auth.http.HttpCredentialsAdapter
@@ -27,15 +26,15 @@ import com.google.auth.oauth2.IdTokenCredentials
 import com.google.auth.oauth2.IdTokenProvider
 import com.google.auth.oauth2.IdentityPoolCredentials
 import com.google.auth.oauth2.ImpersonatedCredentials
+import java.net.SocketTimeoutException
 import java.net.URI
+import java.util.logging.Logger
 import kotlin.coroutines.CoroutineContext
-import kotlin.random.Random
 import kotlin.time.Duration.Companion.minutes
 import kotlin.time.Duration.Companion.seconds
 import kotlin.time.TimeSource
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.withTimeout
@@ -58,53 +57,49 @@ class RequisitionFetcherClient(
   private val requestFactory =
     transport.createRequestFactory(HttpCredentialsAdapter(idTokenCredentials))
 
+  /** Attempts one scan. A busy fetcher or a request timeout leaves fulfillment to the scheduler. */
   suspend fun trigger() {
-    withTimeout(RETRY_BUDGET) {
+    withTimeout(TRIGGER_BUDGET) {
       val started = timeSource.markNow()
-      repeat(MAX_RETRIES + 1) { attempt ->
-        val coroutineContext = currentCoroutineContext()
-        try {
-          runInterruptible(blockingContext) {
-            val request = requestFactory.buildGetRequest(GenericUrl(endpoint))
-            val authentication = request.interceptor
-            request.interceptor = HttpExecuteInterceptor { authenticatedRequest ->
-              authentication?.intercept(authenticatedRequest)
-              coroutineContext.ensureActive()
-              val remainingMillis = (RETRY_BUDGET - started.elapsedNow()).inWholeMilliseconds
-              check(remainingMillis > 1) { "RequisitionFetcher retry budget exhausted" }
-              // Connect and read can each consume their timeout, so share the remaining budget.
-              val connectMillis = minOf(REQUEST_TIMEOUT.inWholeMilliseconds, remainingMillis / 3)
-              authenticatedRequest.connectTimeout = connectMillis.coerceAtLeast(1).toInt()
-              authenticatedRequest.readTimeout =
-                minOf(REQUEST_TIMEOUT.inWholeMilliseconds, remainingMillis - connectMillis).toInt()
-            }
-            request.numberOfRetries = 0
-            request.unsuccessfulResponseHandler = null
-            request.throwExceptionOnExecuteError = false
-            val response = request.execute()
-            try {
-              if (response.statusCode != 200) throw HttpResponseException(response)
-            } finally {
-              response.disconnect()
-            }
+      val coroutineContext = currentCoroutineContext()
+      runInterruptible(blockingContext) {
+        // The request factory obtains credentials before executing the function request.
+        val request = requestFactory.buildGetRequest(GenericUrl(endpoint))
+        coroutineContext.ensureActive()
+        val remainingMillis = (TRIGGER_BUDGET - started.elapsedNow()).inWholeMilliseconds
+        check(remainingMillis > 1) { "RequisitionFetcher trigger budget exhausted" }
+        // Connect and read can each consume their timeout, so share the remaining budget.
+        val connectMillis = minOf(REQUEST_TIMEOUT.inWholeMilliseconds, remainingMillis / 3)
+        request.connectTimeout = connectMillis.coerceAtLeast(1).toInt()
+        request.readTimeout =
+          minOf(REQUEST_TIMEOUT.inWholeMilliseconds, remainingMillis - connectMillis).toInt()
+        request.numberOfRetries = 0
+        request.unsuccessfulResponseHandler = null
+        request.throwExceptionOnExecuteError = false
+        val response =
+          try {
+            request.execute()
+          } catch (_: SocketTimeoutException) {
+            logger.info("RequisitionFetcher request timed out; waiting for measurement results")
+            return@runInterruptible
           }
-          return@withTimeout
-        } catch (e: HttpResponseException) {
-          if (e.statusCode !in RETRYABLE_STATUS_CODES || attempt == MAX_RETRIES) throw e
-          val pause = RETRY_DELAYS[attempt] * Random.nextDouble(0.8, 1.2)
-          if (pause >= RETRY_BUDGET - started.elapsedNow()) throw e
-          delay(pause)
+        try {
+          when (response.statusCode) {
+            200 -> Unit
+            429 -> logger.info("RequisitionFetcher is busy; waiting for measurement results")
+            else -> throw HttpResponseException(response)
+          }
+        } finally {
+          response.disconnect()
         }
       }
     }
   }
 
   companion object {
+    private val logger = Logger.getLogger(RequisitionFetcherClient::class.java.name)
     private val REQUEST_TIMEOUT = 120.seconds
-    private val RETRY_BUDGET = 3.minutes
-    private const val MAX_RETRIES = 3
-    private val RETRY_DELAYS = listOf(5.seconds, 10.seconds, 20.seconds)
-    private val RETRYABLE_STATUS_CODES = setOf(429, 500, 502, 503, 504)
+    private val TRIGGER_BUDGET = 3.minutes
     private val SCOPES = listOf("https://www.googleapis.com/auth/cloud-platform")
 
     private fun idTokenProvider(
