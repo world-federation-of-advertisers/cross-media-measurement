@@ -21,10 +21,13 @@ import com.google.rpc.ErrorInfo
 import io.grpc.ServerInterceptors
 import io.grpc.Status
 import io.grpc.StatusException
+import io.grpc.inprocess.InProcessChannelBuilder
+import io.grpc.inprocess.InProcessServerBuilder
 import io.grpc.netty.NettyServerBuilder
 import io.netty.handler.ssl.ClientAuth
 import java.io.File
 import java.math.BigInteger
+import java.security.KeyPair
 import java.security.KeyPairGenerator
 import java.time.Instant
 import java.time.temporal.ChronoUnit
@@ -53,10 +56,19 @@ import org.wfanet.measurement.common.grpc.asRuntimeException
 import org.wfanet.measurement.common.grpc.buildMutualTlsChannel
 import org.wfanet.measurement.common.grpc.errorInfo
 import org.wfanet.measurement.common.grpc.toServerTlsContext
+import org.wfanet.measurement.edpaggregator.service.v1alpha.ImpressionDeletionService
 import org.wfanet.measurement.edpaggregator.service.v1alpha.ImpressionScrubPublicationService
 import org.wfanet.measurement.edpaggregator.service.v1alpha.Services
+import org.wfanet.measurement.edpaggregator.v1alpha.AdvanceImpressionDeletionRequest
+import org.wfanet.measurement.edpaggregator.v1alpha.CreateImpressionDeletionRequest
+import org.wfanet.measurement.edpaggregator.v1alpha.GetImpressionDeletionRequest
+import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionDeletion
+import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionDeletionServiceGrpcKt.ImpressionDeletionServiceCoroutineImplBase
+import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionDeletionServiceGrpcKt.ImpressionDeletionServiceCoroutineStub
+import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionScrubParams.InputFormat
 import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionScrubPublication
 import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionScrubPublicationServiceGrpcKt.ImpressionScrubPublicationServiceCoroutineStub
+import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionScrubRequestParams.ArchivedFilesAction
 import org.wfanet.measurement.edpaggregator.v1alpha.PreparedImpressionScrubPublication.Target
 import org.wfanet.measurement.edpaggregator.v1alpha.RankIndexBlobServiceGrpcKt.RankIndexBlobServiceCoroutineStub
 import org.wfanet.measurement.edpaggregator.v1alpha.RawImpressionUploadServiceGrpcKt.RawImpressionUploadServiceCoroutineStub
@@ -66,6 +78,9 @@ import org.wfanet.measurement.edpaggregator.v1alpha.listRawImpressionUploadsRequ
 import org.wfanet.measurement.edpaggregator.v1alpha.lookupPendingImpressionScrubPublicationRequest
 import org.wfanet.measurement.edpaggregator.v1alpha.prepareImpressionScrubPublicationRequest
 import org.wfanet.measurement.internal.edpaggregator.CommitImpressionScrubPublicationRequest as InternalCommitRequest
+import org.wfanet.measurement.internal.edpaggregator.CreateImpressionDeletionRequest as InternalCreateDeletionRequest
+import org.wfanet.measurement.internal.edpaggregator.ImpressionDeletionServiceGrpcKt.ImpressionDeletionServiceCoroutineImplBase as InternalDeletionService
+import org.wfanet.measurement.internal.edpaggregator.ImpressionDeletionServiceGrpcKt.ImpressionDeletionServiceCoroutineStub as InternalDeletionStub
 import org.wfanet.measurement.internal.edpaggregator.ImpressionScrubPublicationServiceGrpcKt.ImpressionScrubPublicationServiceCoroutineImplBase as InternalPublicationService
 import org.wfanet.measurement.internal.edpaggregator.ImpressionScrubPublicationServiceGrpcKt.ImpressionScrubPublicationServiceCoroutineStub as InternalPublicationStub
 import org.wfanet.measurement.internal.edpaggregator.ListRankIndexBlobsRequest as InternalListRanksRequest
@@ -329,7 +344,8 @@ class ImpressionScrubPublicApiTest {
           }
         assertThat(missingDestination.status.code).isEqualTo(Status.Code.INVALID_ARGUMENT)
         worker.prepareImpressionScrubPublication(prepareRank)
-        assertThat(prepared.get()!!.publication.rank.rawImpressionUploadResourceId).isEqualTo("upload")
+        assertThat(prepared.get()!!.publication.rank.rawImpressionUploadResourceId)
+          .isEqualTo("upload")
         assertThat(prepared.get()!!.publication.rank.rankIndexBlobResourceId).isEqualTo("map")
         assertThat(prepared.get()!!.publication.rank.replacementBlobUri)
           .isEqualTo(rank.replacementBlobUri)
@@ -395,14 +411,169 @@ class ImpressionScrubPublicApiTest {
       }
     }
 
+  @Test
+  fun `deletion submission and execution use different client certificates`() =
+    runBlocking<Unit> {
+      val operator = clientCertificate("deletion-operator", 3)
+      val worker = clientCertificate("edpa-worker", 4)
+      val other = clientCertificate("unrelated-edp", 5)
+      val root = readCertificate(certificateFile("edp_aggregator_root.pem"))
+      val serverKey =
+        SigningCerts.fromPemFiles(
+            certificateFile("edp_aggregator_tls.pem"),
+            certificateFile("edp_aggregator_tls.key"),
+          )
+          .privateKeyHandle
+      val serverCerts =
+        SigningCerts(serverKey, listOf(operator.certificate, worker.certificate, other.certificate))
+      val expected = ImpressionDeletion.newBuilder().setName("fixture-deletion").build()
+      val service =
+        object : ImpressionDeletionServiceCoroutineImplBase() {
+          override suspend fun createImpressionDeletion(request: CreateImpressionDeletionRequest) =
+            expected
+
+          override suspend fun getImpressionDeletion(request: GetImpressionDeletionRequest) =
+            expected
+
+          override suspend fun advanceImpressionDeletion(
+            request: AdvanceImpressionDeletionRequest
+          ) = expected
+        }
+      val server =
+        NettyServerBuilder.forPort(0)
+          .sslContext(serverCerts.toServerTlsContext(ClientAuth.REQUIRE))
+          .addService(
+            ServerInterceptors.intercept(
+              service,
+              impressionDeletionPeerInterceptor(operator.certificate, worker.certificate),
+            )
+          )
+          .build()
+          .start()
+      val channels =
+        listOf(operator, worker, other).map {
+          buildMutualTlsChannel("localhost:" + server.port, SigningCerts(it, listOf(root)))
+        }
+      try {
+        val (submitter, coordinator, unrelated) =
+          channels.map {
+            ImpressionDeletionServiceCoroutineStub(it).withDeadlineAfter(10, TimeUnit.SECONDS)
+          }
+        val create = CreateImpressionDeletionRequest.getDefaultInstance()
+        val get = GetImpressionDeletionRequest.getDefaultInstance()
+        val advance = AdvanceImpressionDeletionRequest.getDefaultInstance()
+        assertThat(submitter.createImpressionDeletion(create)).isEqualTo(expected)
+        assertThat(submitter.getImpressionDeletion(get)).isEqualTo(expected)
+        assertDenied { submitter.advanceImpressionDeletion(advance) }
+        assertDenied { coordinator.createImpressionDeletion(create) }
+        assertThat(coordinator.getImpressionDeletion(get)).isEqualTo(expected)
+        assertThat(coordinator.advanceImpressionDeletion(advance)).isEqualTo(expected)
+        assertDenied { unrelated.createImpressionDeletion(create) }
+        assertDenied { unrelated.getImpressionDeletion(get) }
+        assertDenied { unrelated.advanceImpressionDeletion(advance) }
+      } finally {
+        channels.forEach { it.shutdownNow() }
+        server.shutdownNow()
+      }
+    }
+
+  @Test
+  fun `public deletion rejects invalid fields and translates an occupied provider slot`() =
+    runBlocking<Unit> {
+      val name = InProcessServerBuilder.generateName()
+      val channel = InProcessChannelBuilder.forName(name).build()
+      val backend =
+        object : InternalDeletionService() {
+          override suspend fun createImpressionDeletion(
+            request: InternalCreateDeletionRequest
+          ): Nothing =
+            throw Status.FAILED_PRECONDITION.withDescription("backend detail").asException()
+        }
+      val server =
+        InProcessServerBuilder.forName(name)
+          .addService(backend)
+          .addService(ImpressionDeletionService(InternalDeletionStub(channel)))
+          .build()
+          .start()
+      try {
+        val client = ImpressionDeletionServiceCoroutineStub(channel)
+        val invalid =
+          assertFailsWith<StatusException> {
+            client.createImpressionDeletion(CreateImpressionDeletionRequest.getDefaultInstance())
+          }
+        assertThat(invalid.status.code).isEqualTo(Status.Code.INVALID_ARGUMENT)
+        assertThat(checkNotNull(invalid.errorInfo).domain).isEqualTo("edpaggregator.halo-cmm.org")
+        assertThat(checkNotNull(invalid.errorInfo).reason).isEqualTo("REQUIRED_FIELD_NOT_SET")
+        assertThat(checkNotNull(invalid.errorInfo).metadataMap)
+          .containsExactly("fieldName", "parent")
+
+        val overlongEtag =
+          assertFailsWith<StatusException> {
+            client.advanceImpressionDeletion(
+              AdvanceImpressionDeletionRequest.newBuilder()
+                .setName("dataProviders/edp/impressionDeletions/deletion")
+                .setEtag("x".repeat(129))
+                .setTargetState(ImpressionDeletion.State.APPLYING)
+                .build()
+            )
+          }
+        assertThat(overlongEtag.status.code).isEqualTo(Status.Code.INVALID_ARGUMENT)
+        val etagError = checkNotNull(overlongEtag.errorInfo)
+        assertThat(etagError.domain).isEqualTo("edpaggregator.halo-cmm.org")
+        assertThat(etagError.reason).isEqualTo("INVALID_FIELD_VALUE")
+        assertThat(etagError.metadataMap).containsExactly("fieldName", "etag")
+
+        val create =
+          CreateImpressionDeletionRequest.newBuilder()
+            .setParent("dataProviders/edp")
+            .setImpressionDeletionId("deletion")
+            .setImpressionDeletion(
+              ImpressionDeletion.newBuilder()
+                .setReferenceBucketColumn("bucket")
+                .setArchivedFilesAction(ArchivedFilesAction.DELETE_ARCHIVED_FILES)
+                .setInputFile(
+                  ImpressionDeletion.InputFile.newBuilder()
+                    .setUri("gs://staging/input.csv")
+                    .setGeneration(17)
+                    .setFormat(InputFormat.PLAINTEXT)
+                )
+            )
+            .build()
+        val active = assertFailsWith<StatusException> { client.createImpressionDeletion(create) }
+        assertThat(active.status.code).isEqualTo(Status.Code.FAILED_PRECONDITION)
+        assertThat(active.status.description).doesNotContain("backend detail")
+        assertThat(checkNotNull(active.errorInfo).domain).isEqualTo("edpaggregator.halo-cmm.org")
+        assertThat(checkNotNull(active.errorInfo).reason)
+          .isEqualTo("IMPRESSION_DELETION_IN_PROGRESS")
+        assertThat(checkNotNull(active.errorInfo).metadataMap).isEmpty()
+      } finally {
+        channel.shutdownNow()
+        server.shutdownNow()
+      }
+    }
+
+  @Test
+  fun `deletion cannot use the same key for both roles`() {
+    val keys = KeyPairGenerator.getInstance("RSA").apply { initialize(2048) }.generateKeyPair()
+    val submitter = clientCertificate("deletion-operator", 6, keys)
+    val worker = clientCertificate("edpa-worker", 7, keys)
+    assertFailsWith<IllegalArgumentException> {
+      impressionDeletionPeerInterceptor(submitter.certificate, worker.certificate)
+    }
+  }
+
   private suspend fun assertDenied(call: suspend () -> Unit) {
     assertThat(assertFailsWith<StatusException> { call() }.status.code)
       .isEqualTo(Status.Code.PERMISSION_DENIED)
   }
 
-  private fun clientCertificate(name: String, serial: Long): SigningKeyHandle {
+  private fun clientCertificate(
+    name: String,
+    serial: Long,
+    keyPair: KeyPair =
+      KeyPairGenerator.getInstance("RSA").apply { initialize(2048) }.generateKeyPair(),
+  ): SigningKeyHandle {
     val subject = X500Name("CN=$name")
-    val keyPair = KeyPairGenerator.getInstance("RSA").apply { initialize(2048) }.generateKeyPair()
     val now = Instant.now()
     val cert =
       JcaX509v3CertificateBuilder(

@@ -580,3 +580,15 @@ kt_jvm_grpc_proto_library(
     name = "impression_scrub_publication_service_kt_jvm_grpc_proto",
     deps = [":impression_scrub_publication_service_proto"],
 )
+
+proto_library(
+    name = "impression_deletion_service_proto",
+    srcs = ["impression_deletion_service.proto"],
+    strip_import_prefix = IMPORT_PREFIX,
+    deps = ["@com_google_protobuf//:timestamp_proto"],
+)
+
+kt_jvm_grpc_proto_library(
+    name = "impression_deletion_service_kt_jvm_grpc_proto",
+    deps = [":impression_deletion_service_proto"],
+)
