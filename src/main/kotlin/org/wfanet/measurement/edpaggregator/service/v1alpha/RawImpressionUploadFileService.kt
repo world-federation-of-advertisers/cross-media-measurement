@@ -127,6 +127,9 @@ class RawImpressionUploadFileService(
               rawImpressionUploadResourceId = uploadKey.rawImpressionUploadId
               blobUri = request.rawImpressionUploadFile.blobUri
               blobGeneration = request.rawImpressionUploadFile.blobGeneration
+              if (request.rawImpressionUploadFile.hasSourceBlobCreateTime()) {
+                sourceBlobCreateTime = request.rawImpressionUploadFile.sourceBlobCreateTime
+              }
               sizeBytes = request.rawImpressionUploadFile.sizeBytes
               eventDate = request.rawImpressionUploadFile.eventDate
             }
@@ -272,6 +275,9 @@ class RawImpressionUploadFileService(
             rawImpressionUploadResourceId = uploadKey.rawImpressionUploadId
             this.blobUri = blobUri
             blobGeneration = childRequest.rawImpressionUploadFile.blobGeneration
+            if (childRequest.rawImpressionUploadFile.hasSourceBlobCreateTime()) {
+              sourceBlobCreateTime = childRequest.rawImpressionUploadFile.sourceBlobCreateTime
+            }
             this.sizeBytes = sizeBytes
             this.eventDate = eventDate
           }
@@ -732,6 +738,7 @@ fun InternalRawImpressionUploadFile.toPublic(): RawImpressionUploadFile {
         .toName()
     blobUri = source.blobUri
     blobGeneration = source.blobGeneration
+    if (source.hasSourceBlobCreateTime()) sourceBlobCreateTime = source.sourceBlobCreateTime
     sizeBytes = source.sizeBytes
     eventDate = source.eventDate
     createTime = source.createTime

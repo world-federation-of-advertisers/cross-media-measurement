@@ -104,6 +104,10 @@ message RawImpressionUpload {
   // completes.
   bool processing_deferred = 11 [(google.api.field_behavior) = OUTPUT_ONLY];
 
+  // On Get and List, whether an active impression deletion holds new
+  // processing for this upload. Work already claimed can finish.
+  bool held_for_impression_deletion = 13 [(google.api.field_behavior) = OUTPUT_ONLY];
+
   // Healing operation authorizing this replacement upload, if applicable.
   string upload_healing_operation = 12 [
     (google.api.field_behavior) = IMMUTABLE,

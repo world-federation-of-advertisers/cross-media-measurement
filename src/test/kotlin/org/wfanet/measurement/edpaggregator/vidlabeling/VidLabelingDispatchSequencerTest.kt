@@ -654,7 +654,7 @@ class VidLabelingDispatchSequencerTest {
       invocation ->
       val request =
         invocation.getArgument<
-          org.wfanet.measurement.edpaggregator.v1alpha.ListUploadHealingOperationsRequest
+          org.wfanet.measurement.edpaggregator.v1alpha.ListUploadHealingOperationsRequest,
         >(
           0
         )
@@ -816,7 +816,7 @@ class VidLabelingDispatchSequencerTest {
       }
       val modelReads =
         argumentCaptor<
-          org.wfanet.measurement.edpaggregator.v1alpha.ListRawImpressionUploadModelLinesRequest
+          org.wfanet.measurement.edpaggregator.v1alpha.ListRawImpressionUploadModelLinesRequest,
         >()
       verifyBlocking(rawImpressionUploadModelLineService, org.mockito.kotlin.atLeastOnce()) {
         listRawImpressionUploadModelLines(modelReads.capture())
@@ -997,6 +997,25 @@ class VidLabelingDispatchSequencerTest {
   }
 
   @Test
+  fun `dispatchNext bypasses the oldest upload when held for impression deletion`() = runBlocking {
+    val held =
+      upload("old", RawImpressionUpload.State.CREATED, FIXED_NOW).copy {
+        heldForImpressionDeletion = true
+      }
+    val clean = upload("clean", RawImpressionUpload.State.CREATED, FIXED_NOW.plusSeconds(1))
+    stubUploads(created = listOf(held, clean))
+    stubModelLines(createdModelLine())
+    stubShardResolution(memoized = false)
+    stubModelLine()
+    stubNonMemoizedFilesAndJobs()
+    whenever(workItemsService.createWorkItem(any())).thenReturn(workItem {})
+    stubMarkTransitions()
+
+    assertThat(createSequencer().dispatchNext().dispatchedUpload).isEqualTo(clean.name)
+    verifyBlocking(workItemsService, times(NUMBER_OF_SHARDS)) { createWorkItem(any()) }
+  }
+
+  @Test
   fun `dispatchNext skips upload while registration is incomplete`() = runBlocking {
     stubUploads(
       created =
@@ -1068,7 +1087,7 @@ class VidLabelingDispatchSequencerTest {
 
     val captor =
       argumentCaptor<
-        org.wfanet.measurement.edpaggregator.v1alpha.MarkRawImpressionUploadModelLinePoolAssigningRequest
+        org.wfanet.measurement.edpaggregator.v1alpha.MarkRawImpressionUploadModelLinePoolAssigningRequest,
       >()
     verifyBlocking(rawImpressionUploadModelLineService, times(2)) {
       markRawImpressionUploadModelLinePoolAssigning(captor.capture())
@@ -1094,7 +1113,8 @@ class VidLabelingDispatchSequencerTest {
 
     val result = createSequencer().dispatchNext()
 
-    // MODEL_LINE is already running on the active upload, so the created upload's instance waits.
+    // MODEL_LINE is already running on the active upload, so the created upload's instance
+    // waits.
     assertThat(result.dispatchedUpload).isNull()
     assertThat(result.queuedUploads).isEqualTo(1)
     verifyBlocking(workItemsService, never()) { createWorkItem(any()) }
@@ -1158,7 +1178,8 @@ class VidLabelingDispatchSequencerTest {
       val result = createSequencer(rpcThrottlers = recordingThrottlers.throttlers).dispatchNext()
 
       assertThat(result.dispatchedUpload).isEqualTo("$DATA_PROVIDER/rawImpressionUploads/upload-1")
-      // Memoized line: one PoolAssignmentJob batch, one SubpoolAssigner WorkItem per shard, then
+      // Memoized line: one PoolAssignmentJob batch, one SubpoolAssigner WorkItem per shard,
+      // then
       // MarkPoolAssigning once. The non-memoized MarkLabeling must NOT be called.
       verifyBlocking(poolAssignmentJobService) { batchCreatePoolAssignmentJobs(any()) }
       verifyBlocking(workItemsService, times(NUMBER_OF_SHARDS)) { createWorkItem(any()) }
@@ -1254,16 +1275,20 @@ class VidLabelingDispatchSequencerTest {
         assertThat(params.activeStartTime).isEqualTo(ACTIVE_START_TIME)
         assertThat(params.activeEndTime).isEqualTo(ACTIVE_END_TIME)
         assertThat(params.modelStorageParams.blobPrefix).isEqualTo("gs://model-bucket")
-        // The bin-packing threshold is forwarded onto SubpoolAssignerParams so the memoized Phase-1
-        // fan-out bin-packs the same way the non-memoized dispatcher does (SubpoolAssignerApp
+        // The bin-packing threshold is forwarded onto SubpoolAssignerParams so the memoized
+        // Phase-1
+        // fan-out bin-packs the same way the non-memoized dispatcher does
+        // (SubpoolAssignerApp
         // requires it > 0).
         assertThat(params.maxFileBatchSizeBytes).isEqualTo(MAX_FILE_BATCH_SIZE_BYTES)
         // The event-template descriptor + type pass through to SubpoolAssignerParams so the
-        // memoized Phase-1 last-out can stamp them on the Phase-2 VidLabeler ModelLineConfig.
+        // memoized Phase-1 last-out can stamp them on the Phase-2 VidLabeler
+        // ModelLineConfig.
         assertThat(params.eventTemplateDescriptorBlobUri)
           .isEqualTo(EVENT_TEMPLATE_DESCRIPTOR_BLOB_URI)
         assertThat(params.eventTemplateType).isEqualTo(EVENT_TEMPLATE_TYPE)
-        // Same for the PopulationSpec: Phase-2 rejects a WorkItem without it, so dropping it here
+        // Same for the PopulationSpec: Phase-2 rejects a WorkItem without it, so dropping
+        // it here
         // would strand the memoized fan-out on a crash-looping VidLabeler.
         assertThat(params.populationSpecBlobUri).isEqualTo(POPULATION_SPEC_BLOB_URI)
         assertThat(params.eventTemplateVersion).isEqualTo(EVENT_TEMPLATE_VERSION)
@@ -1366,7 +1391,7 @@ class VidLabelingDispatchSequencerTest {
         invocation ->
         val request =
           invocation.getArgument<
-            org.wfanet.measurement.edpaggregator.v1alpha.GetUploadHealingOperationRequest
+            org.wfanet.measurement.edpaggregator.v1alpha.GetUploadHealingOperationRequest,
           >(
             0
           )
@@ -1513,7 +1538,7 @@ class VidLabelingDispatchSequencerTest {
         invocation ->
         val request =
           invocation.getArgument<
-            org.wfanet.measurement.edpaggregator.v1alpha.GetUploadHealingOperationRequest
+            org.wfanet.measurement.edpaggregator.v1alpha.GetUploadHealingOperationRequest,
           >(
             0
           )
@@ -2102,7 +2127,7 @@ class VidLabelingDispatchSequencerTest {
       ->
       val request =
         invocation.getArgument<
-          org.wfanet.measurement.edpaggregator.v1alpha.GetUploadHealingOperationRequest
+          org.wfanet.measurement.edpaggregator.v1alpha.GetUploadHealingOperationRequest,
         >(
           0
         )
@@ -2846,7 +2871,8 @@ class VidLabelingDispatchSequencerTest {
       assertThat(vlWorkItemIds).hasSize(2)
       assertThat(vlWorkItemIds.toSet()).hasSize(2)
       vlWorkItemIds.forEach { assertThat(it).matches("vl-[0-9a-f-]{36}") }
-      // The WorkItem's VidLabelerParams carries the RawImpressionUpload resource name + its job.
+      // The WorkItem's VidLabelerParams carries the RawImpressionUpload resource name + its
+      // job.
       val vidLabelerParams =
         captor.firstValue.workItem.workItemParams
           .unpack<WorkItemParams>()
@@ -2993,7 +3019,8 @@ class VidLabelingDispatchSequencerTest {
 
       createSequencer().dispatchNext()
 
-      // One set of bin-packed jobs is shared across both model lines (NOT one set per line): each
+      // One set of bin-packed jobs is shared across both model lines (NOT one set per line):
+      // each
       // created VidLabelingJob lists both model lines, with one WorkItem per job.
       val jobCaptor = argumentCaptor<BatchCreateVidLabelingJobsRequest>()
       verifyBlocking(vidLabelingJobService) { batchCreateVidLabelingJobs(jobCaptor.capture()) }
@@ -3005,7 +3032,8 @@ class VidLabelingDispatchSequencerTest {
       verifyBlocking(workItemsService, times(NUMBER_OF_SHARDS)) {
         createWorkItem(wiCaptor.capture())
       }
-      // Each WorkItem carries the bundled lines in model_lines (the payload); override_model_lines
+      // Each WorkItem carries the bundled lines in model_lines (the payload);
+      // override_model_lines
       // stays empty (reserved for the operator-header override).
       for (request in wiCaptor.allValues) {
         val params =
@@ -3048,12 +3076,14 @@ class VidLabelingDispatchSequencerTest {
           .getValue(MODEL_LINE)
       assertThat(modelLineConfig.activeStartTime).isEqualTo(ACTIVE_START_TIME)
       assertThat(modelLineConfig.activeEndTime).isEqualTo(ACTIVE_END_TIME)
-      // The per-impression entity-key mappings survive the per-WorkItem ModelLineConfig rebuild.
+      // The per-impression entity-key mappings survive the per-WorkItem ModelLineConfig
+      // rebuild.
       assertThat(modelLineConfig.requiredEntityKeyFieldMappingMap)
         .containsExactly("household", "hh_col")
       assertThat(modelLineConfig.optionalEntityKeyFieldMappingMap)
         .containsExactly("creative", "cr_col")
-      // The event-template descriptor + type also survive that rebuild (Phase-2 requires them).
+      // The event-template descriptor + type also survive that rebuild (Phase-2 requires
+      // them).
       assertThat(modelLineConfig.eventTemplateDescriptorBlobUri)
         .isEqualTo(EVENT_TEMPLATE_DESCRIPTOR_BLOB_URI)
       assertThat(modelLineConfig.eventTemplateType).isEqualTo(EVENT_TEMPLATE_TYPE)
