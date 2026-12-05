@@ -100,13 +100,6 @@ requests. Do not grant public access or configure upload notifications on this
 prefix. Grant operators `storage.objects.create` and `storage.objects.get` on the
 private request prefix so the CLI can verify retries against the staged generation.
 Use the worker's configured `input-prefix` as the CLI's `--staging-prefix`.
-The CLI also reserves the request using a small control object in a sibling
-prefix and checks the previous request with the public `GetWorkItem` method.
-For input `gs://BUCKET/requests`, grant `storage.objects.create`,
-`storage.objects.get`, and `storage.objects.update` on
-`gs://BUCKET/requests-deletion-control/EDP_ID`. The worker needs read access
-there. Keep this prefix outside input lifecycle rules because its reservation
-must survive failed requests and lost submissions.
 Use a lifecycle policy to expire request files after the allowed retry
 window; a retry needs the original object generation. Configure bucket
 retention and soft delete for the impression object prefixes according to the
@@ -153,6 +146,7 @@ and invoke its launcher:
 
 ```shell
 ImpressionScrub \
+  --metadata-storage-public-api-target=METADATA_STORAGE_API_TARGET \
   --secure-computation-public-api-target=SECURE_COMPUTATION_API_TARGET \
   --secure-computation-public-api-cert-host=SECURE_COMPUTATION_CERT_HOST \
   --tls-cert-file=CLIENT_CERT_PEM \
@@ -174,7 +168,9 @@ user ID or user ID fingerprint for the selected EDP. Make sure the submitting
 account can read the storage configuration and the VID labeling configuration
 it references.
 
-The command prints the submitted WorkItem name and state. Submission does not
+The command prints the deletion resource name and state. If the API accepts the
+request but the planner cannot be queued, the command prints the accepted
+resource name and exits with an error. Retry with the same request ID and file. Submission does not
 mean the scrub or purge is complete. Track the WorkItem until it succeeds.
 Only one deletion request for an EDP can be active. Submit the next request
 after the previous WorkItem reaches `SUCCEEDED`. Retrying an interrupted submission
@@ -2230,6 +2226,36 @@ verified-no-soft-delete-buckets=example-impressions
 Set `max-files-in-parallel` to cap how many current raw Parquet files a worker
 can scan, rewrite, and verify at once. The default is 10. Use 1 to process
 files serially. The worker publishes one verified replacement at a time.
+
+Apply the Impression Deletion Metadata Storage migration and enable the service
+on both Metadata Storage servers. Provision
+`impression-deletion-queue` and its worker subscription. Drain the prior deletion
+queue and reconcile any outstanding publications before switching a provider to
+the new mode. Deploy the worker and use the same trusted storage config with
+these additional settings:
+
+```properties
+max-files-per-batch=500
+max-bytes-per-batch=68719476736
+max-concurrent-batches=10
+```
+
+The planner keeps all GCS generations of one object together and groups live
+files by impression date. The limits are 500 object families and 64 GiB per
+batch by default; a single larger family gets its own batch. The deployment
+can run up to ten batches of a deletion at once, each bounded by
+`max-files-in-parallel`. Existing plans retain the concurrency limit captured
+at admission. Active labeling can continue during staging. The cutover
+then holds the provider fence, checks for changed generations, publishes the
+verified replacements, and verifies cleanup. Archive preservation and
+optional rank cleanup may add work during the fenced phase. Measure that
+phase on a representative synthetic archive before choosing production limits.
+
+The CLI requires `--metadata-storage-public-api-target` and accepts
+optionally `--metadata-storage-public-api-cert-host`. It prints the overall
+deletion resource and state. Reuse the same `--request-id` and input file to
+retry a submission. Metadata Storage accepts the next deletion for the provider
+only when the current one is complete or it was rejected during preflight.
 
 Set `vid-labeling-config` to the same trusted configuration used by the VID
 Labeling Dispatcher. The worker reads it at startup. If the mapping changes,

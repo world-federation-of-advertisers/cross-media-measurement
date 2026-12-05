@@ -20,12 +20,14 @@ import com.google.cloud.storage.BlobInfo
 import com.google.cloud.storage.Storage
 import com.google.cloud.storage.StorageException
 import com.google.common.truth.Truth.assertThat
+import com.google.common.truth.Truth.assertWithMessage
 import io.grpc.Status
+import io.grpc.StatusException
 import io.grpc.inprocess.InProcessChannelBuilder
 import io.grpc.inprocess.InProcessServerBuilder
 import java.io.PrintWriter
 import java.io.StringWriter
-import java.time.OffsetDateTime
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertThrows
 import org.junit.Rule
 import org.junit.Test
@@ -39,9 +41,18 @@ import org.mockito.kotlin.times
 import org.mockito.kotlin.verify
 import org.mockito.kotlin.verifyNoInteractions
 import org.mockito.kotlin.whenever
+import org.wfanet.measurement.edpaggregator.impressionscrub.ImpressionDeletionCoordinator
+import org.wfanet.measurement.edpaggregator.impressionscrub.ImpressionDeletionTasks
+import org.wfanet.measurement.edpaggregator.impressionscrub.ScrubObjectVersion
+import org.wfanet.measurement.edpaggregator.v1alpha.CreateImpressionDeletionRequest
+import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionDeletion
+import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionDeletionServiceGrpcKt.ImpressionDeletionServiceCoroutineImplBase
+import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionDeletionServiceGrpcKt.ImpressionDeletionServiceCoroutineStub
+import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionDeletionTask
 import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionScrubParams.InputFormat
+import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionScrubRequestParams.ArchivedFilesAction
+import org.wfanet.measurement.edpaggregator.v1alpha.impressionScrubParams
 import org.wfanet.measurement.securecomputation.controlplane.v1alpha.EnsureWorkItemRequest
-import org.wfanet.measurement.securecomputation.controlplane.v1alpha.GetWorkItemRequest
 import org.wfanet.measurement.securecomputation.controlplane.v1alpha.WorkItem
 import org.wfanet.measurement.securecomputation.controlplane.v1alpha.WorkItemsGrpcKt.WorkItemsCoroutineImplBase
 import picocli.CommandLine
@@ -56,7 +67,7 @@ class ImpressionScrubCommandTest {
   fun `stages plaintext and ciphertext byte for byte`() {
     whenever(storage.create(any<BlobInfo>(), any<ByteArray>(), any<Storage.BlobTargetOption>()))
       .thenReturn(current)
-    val plaintext = "vid\n12345\n".encodeToByteArray()
+    val plaintext = "reference_bucket\n12345\n".encodeToByteArray()
     val ciphertext = byteArrayOf(0, -1, 24, 32, 0, 4)
 
     assertThat(stageImpressionScrubFile(storage, id, input(plaintext), InputFormat.PLAINTEXT))
@@ -74,7 +85,7 @@ class ImpressionScrubCommandTest {
   @Test
   fun `only identical staged bytes may reuse a request ID`() {
     val existingId = BlobId.of(id.bucket, id.name, 17L)
-    val plaintext = "vid\n12345\n".encodeToByteArray()
+    val plaintext = "reference_bucket\n12345\n".encodeToByteArray()
     whenever(storage.create(any<BlobInfo>(), any<ByteArray>(), any<Storage.BlobTargetOption>()))
       .thenThrow(StorageException(412, "Object exists"))
     whenever(storage.get(id)).thenReturn(current)
@@ -89,7 +100,7 @@ class ImpressionScrubCommandTest {
       stageImpressionScrubFile(
         storage,
         id,
-        input("vid\n98765\n".encodeToByteArray()),
+        input("reference_bucket\n98765\n".encodeToByteArray()),
         InputFormat.PLAINTEXT,
       )
     }
@@ -102,6 +113,7 @@ class ImpressionScrubCommandTest {
         "--tls-cert-file=cert.pem",
         "--tls-key-file=key.pem",
         "--cert-collection-file=roots.pem",
+        "--metadata-storage-public-api-target=localhost",
         "--secure-computation-public-api-target=localhost:8443",
         "--data-provider=dataProviders/edp1",
         "--input-file=ids.csv",
@@ -111,6 +123,16 @@ class ImpressionScrubCommandTest {
         "--request-id=2dad4cd7-007b-4e64-a59b-e3b2ecad109e",
       )
     val column = "--reference-bucket-column=reference_bucket"
+    assertThrows(CommandLine.MissingParameterException::class.java) {
+      CommandLine(ImpressionScrubCommand())
+        .parseArgs(
+          *options
+            .filterNot { it.startsWith("--metadata-storage-public-api-target=") }
+            .toTypedArray(),
+          column,
+          "--delete-archived-files",
+        )
+    }
     val removedModelFlag = "--model-line=modelProviders/mp/modelSuites/ms/modelLines/ml"
 
     val purgeArchives = "--purge-archived-files"
@@ -136,9 +158,9 @@ class ImpressionScrubCommandTest {
   }
 
   @Test
-  fun `launcher reuses a successful WorkItem only for the original options`() {
+  fun `launcher creates a deletion before scheduling and rejects changed options`() {
     val requestId = "2dad4cd7-007b-4e64-a59b-e3b2ecad109e"
-    val name = "workItems/impression-scrub-" + requestId
+    val name = "dataProviders/edp/impressionDeletions/impression-scrub-" + requestId
     val input = input("reference_bucket\n42\n".encodeToByteArray()).toFile()
     val stagedId = BlobId.of("test-staging", "test-prefix/edp/impression-scrub-" + requestId, 17L)
     whenever(
@@ -150,48 +172,63 @@ class ImpressionScrubCommandTest {
       )
       .thenReturn(current)
       .thenThrow(StorageException(412, "Object exists"))
-    whenever(
-        storage.create(
-          argThat<BlobInfo> { this.name == "test-prefix-deletion-control/edp" },
-          any<ByteArray>(),
-          any<Storage.BlobTargetOption>(),
-        )
-      )
-      .thenReturn(current)
     whenever(storage.get(BlobId.of(stagedId.bucket, stagedId.name))).thenReturn(current)
     whenever(current.bucket).thenReturn(stagedId.bucket)
     whenever(current.name).thenReturn(stagedId.name)
     whenever(current.generation).thenReturn(stagedId.generation)
     whenever(current.blobId).thenReturn(stagedId)
     whenever(current.size).thenReturn(input.length())
-    whenever(current.createTimeOffsetDateTime)
-      .thenReturn(OffsetDateTime.parse("2026-11-30T12:00:00Z"))
     whenever(storage.readAllBytes(stagedId, Storage.BlobSourceOption.generationMatch()))
       .thenReturn(input.readBytes())
 
-    var saved: WorkItem? = null
-    val service =
+    var saved: CreateImpressionDeletionRequest? = null
+    val plannerRequests = mutableListOf<WorkItem>()
+    var failedFirstEnqueue = false
+    val deletionService =
+      object : ImpressionDeletionServiceCoroutineImplBase() {
+        override suspend fun createImpressionDeletion(
+          request: CreateImpressionDeletionRequest
+        ): ImpressionDeletion {
+          val previous = saved
+          if (previous != null && previous != request) {
+            throw Status.ALREADY_EXISTS.asException()
+          }
+          saved = request
+          val state =
+            if (plannerRequests.size < 2) ImpressionDeletion.State.PREPARING
+            else ImpressionDeletion.State.SUCCEEDED
+          return request.impressionDeletion.toBuilder().setName(name).setState(state).build()
+        }
+      }
+    val workItemService =
       object : WorkItemsCoroutineImplBase() {
         override suspend fun ensureWorkItem(request: EnsureWorkItemRequest): WorkItem {
-          if (saved != null) throw Status.FAILED_PRECONDITION.asException()
-          val created =
-            request.workItem.toBuilder().setName(name).setState(WorkItem.State.RUNNING).build()
-          saved = created.toBuilder().setState(WorkItem.State.SUCCEEDED).build()
-          return created
-        }
-
-        override suspend fun getWorkItem(request: GetWorkItemRequest): WorkItem {
-          assertThat(request.name).isEqualTo(name)
-          return saved ?: throw Status.NOT_FOUND.asException()
+          assertThat(saved).isNotNull()
+          plannerRequests += request.workItem
+          if (!failedFirstEnqueue) {
+            failedFirstEnqueue = true
+            throw Status.UNAVAILABLE.asException()
+          }
+          return request.workItem
+            .toBuilder()
+            .setName("workItems/${request.workItemId}")
+            .setState(WorkItem.State.QUEUED)
+            .build()
         }
       }
     val serverName = InProcessServerBuilder.generateName()
-    val server = InProcessServerBuilder.forName(serverName).addService(service).build().start()
+    val server =
+      InProcessServerBuilder.forName(serverName)
+        .addService(deletionService)
+        .addService(workItemService)
+        .build()
+        .start()
     val options =
       arrayOf(
         "--tls-cert-file=cert.pem",
         "--tls-key-file=key.pem",
         "--cert-collection-file=roots.pem",
+        "--metadata-storage-public-api-target=localhost",
         "--secure-computation-public-api-target=localhost",
         "--data-provider=dataProviders/edp",
         "--input-file=" + input.absolutePath,
@@ -201,26 +238,56 @@ class ImpressionScrubCommandTest {
         "--request-id=" + requestId,
         "--delete-archived-files",
       )
-    fun submit(column: String): Pair<Int, String> {
+    fun submit(column: String, replacementPrefix: String? = null): Triple<Int, String, String> {
       val output = StringWriter()
+      val errors = StringWriter()
       val exit =
         main(
-          options + ("--reference-bucket-column=" + column),
+          options
+            .map {
+              if (replacementPrefix != null && it.startsWith("--staging-prefix=")) {
+                "--staging-prefix=$replacementPrefix"
+              } else {
+                it
+              }
+            }
+            .toTypedArray() + ("--reference-bucket-column=" + column),
           ImpressionScrubCommand({ storage }) { _, _, _ ->
             InProcessChannelBuilder.forName(serverName).build()
           },
           PrintWriter(output),
-          PrintWriter(StringWriter()),
+          PrintWriter(errors),
         )
-      return exit to output.toString().trim()
+      return Triple(exit, output.toString().trim(), errors.toString().trim())
     }
     try {
-      assertThat(submit("bucket")).isEqualTo(0 to (name + " RUNNING"))
-      assertThat(submit("bucket")).isEqualTo(0 to (name + " SUCCEEDED"))
-      val (exit, output) = submit("different_bucket")
+      for (bad in listOf("gs://other/test-prefix", "gs://test-staging/test-prefix-other")) {
+        val (exit, _, errors) = submit("bucket", bad)
+        assertThat(exit).isNotEqualTo(0)
+        assertThat(errors).contains("configured input-prefix")
+      }
+      verifyNoInteractions(storage)
+      assertThat(saved).isNull()
+      val (failedExit, _, failedErrors) = submit("bucket")
+      assertThat(failedExit).isNotEqualTo(0)
+      assertThat(failedErrors).contains(name)
+      assertThat(failedErrors).contains("same --request-id=$requestId")
+      assertThat(failedErrors).contains("UNAVAILABLE")
+      val (firstExit, firstOutput, firstErrors) = submit("bucket", "gs://test-staging/test-prefix/")
+      assertWithMessage(firstErrors).that(firstExit).isEqualTo(0)
+      assertThat(firstOutput).isEqualTo("$name PREPARING")
+      val (retryExit, retryOutput, retryErrors) = submit("bucket")
+      assertWithMessage(retryErrors).that(retryExit).isEqualTo(0)
+      assertThat(retryOutput).isEqualTo("$name SUCCEEDED")
+      val (exit, output, errors) = submit("different_bucket")
       assertThat(exit).isNotEqualTo(0)
       assertThat(output).isEmpty()
-      verify(storage, times(2)).readAllBytes(stagedId, Storage.BlobSourceOption.generationMatch())
+      assertThat(errors).contains("ALREADY_EXISTS")
+      assertThat(plannerRequests)
+        .containsExactlyElementsIn(
+          List(2) { ImpressionDeletionTasks.toWorkItem(ImpressionDeletionTasks.plan(name)) }
+        )
+      verify(storage, times(3)).readAllBytes(stagedId, Storage.BlobSourceOption.generationMatch())
     } finally {
       server.shutdownNow()
     }
@@ -239,6 +306,7 @@ class ImpressionScrubCommandTest {
         "--tls-cert-file=cert.pem",
         "--tls-key-file=key.pem",
         "--cert-collection-file=roots.pem",
+        "--metadata-storage-public-api-target=localhost",
         "--secure-computation-public-api-target=localhost",
         "--data-provider=dataProviders/edp",
         "--input-file=$file",
@@ -252,6 +320,82 @@ class ImpressionScrubCommandTest {
 
     assertThat(exit).isNotEqualTo(0)
     assertThat(errors.toString()).contains("VID labeler identity column")
+    verifyNoInteractions(storage)
+  }
+
+  @Test
+  fun batchedSubmissionCanResumeAfterFailedEnqueue() =
+    runBlocking<Unit> {
+      val id = "deletion-test"
+      val provider = "dataProviders/edp"
+      val name = "$provider/impressionDeletions/$id"
+      val expectedInput = ScrubObjectVersion("gs://staging/edp/file", 17)
+      val inputs = mutableListOf<CreateImpressionDeletionRequest>()
+      var state = ImpressionDeletion.State.PREPARING
+      val service =
+        object : ImpressionDeletionServiceCoroutineImplBase() {
+          override suspend fun createImpressionDeletion(
+            request: CreateImpressionDeletionRequest
+          ): ImpressionDeletion {
+            inputs += request
+            return request.impressionDeletion.toBuilder().setName(name).setState(state).build()
+          }
+        }
+      val serverName = InProcessServerBuilder.generateName()
+      val server = InProcessServerBuilder.forName(serverName).addService(service).build().start()
+      val channel = InProcessChannelBuilder.forName(serverName).build()
+      val dispatched = mutableListOf<ImpressionDeletionTask>()
+      val tasks =
+        ImpressionDeletionCoordinator.Tasks { task ->
+          dispatched += task
+          if (dispatched.size == 1) throw Status.UNAVAILABLE.asException()
+        }
+      suspend fun submit() =
+        submitBatchedDeletion(
+          ImpressionDeletionServiceCoroutineStub(channel),
+          tasks,
+          id,
+          impressionScrubParams {
+            dataProvider = provider
+            inputFormat = InputFormat.PLAINTEXT
+            referenceBucketColumn = "bucket"
+          },
+          expectedInput,
+          ArchivedFilesAction.DELETE_ARCHIVED_FILES,
+        )
+
+      try {
+        try {
+          submit()
+          error("Expected the first enqueue to fail")
+        } catch (e: StatusException) {
+          assertThat(e.status.code).isEqualTo(Status.Code.UNAVAILABLE)
+        }
+        assertThat(submit().state).isEqualTo(ImpressionDeletion.State.PREPARING)
+        state = ImpressionDeletion.State.SUCCEEDED
+        assertThat(submit().state).isEqualTo(ImpressionDeletion.State.SUCCEEDED)
+        val original = inputs.first()
+        assertThat(original.impressionDeletionId).isEqualTo(id)
+        assertThat(original.impressionDeletion.inputFile.generation).isEqualTo(17)
+        assertThat(inputs).containsExactly(original, original, original)
+        val planner = ImpressionDeletionTasks.plan(name)
+        assertThat(dispatched).containsExactly(planner, planner)
+      } finally {
+        channel.shutdownNow()
+        server.shutdownNow()
+      }
+    }
+
+  @Test
+  fun invalidBatchedPlaintextIsRejectedBeforeStaging() {
+    assertThrows(IllegalArgumentException::class.java) {
+      stageImpressionScrubFile(
+        storage,
+        id,
+        input("invalid_header\n123\n".encodeToByteArray()),
+        InputFormat.PLAINTEXT,
+      )
+    }
     verifyNoInteractions(storage)
   }
 
@@ -285,7 +429,7 @@ class ImpressionScrubCommandTest {
       .newFile()
       .apply {
         writeText(
-          "providers=edp\nedp.event-id-columns=event_id\nvid-labeling-config=${labeler.absolutePath}\n"
+          "providers=edp\ninput-prefix=gs://test-staging/test-prefix\nedp.event-id-columns=event_id\nvid-labeling-config=${labeler.absolutePath}\n"
         )
       }
       .absolutePath
