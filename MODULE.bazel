@@ -43,6 +43,13 @@ bazel_dep(
     repo_name = "wfa_common_jvm",
 )
 
+# Shared database cleanup must complete when a borrowing RPC is cancelled.
+git_override(
+    module_name = "common-jvm",
+    commit = "fb34b2344ca5339e1032b2144aa5fe764479b152",
+    remote = "https://github.com/world-federation-of-advertisers/common-jvm.git",
+)
+
 bazel_dep(
     name = "common-cpp",
     version = "0.14.0",
