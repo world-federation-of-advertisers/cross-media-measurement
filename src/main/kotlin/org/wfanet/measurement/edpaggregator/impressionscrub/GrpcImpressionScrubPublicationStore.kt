@@ -173,6 +173,7 @@ class GrpcImpressionScrubPublicationStore(
     val token: String,
     val original: ScrubObjectVersion,
     val staged: ScrubObjectVersion,
+    val destinationUri: String,
     val raw: Boolean,
   )
 
@@ -230,24 +231,31 @@ class GrpcImpressionScrubPublicationStore(
           )
       if (response.hasPublication()) {
         val proto = response.publication
+        val raw = proto.target == PreparedTarget.RAW_IMPRESSION_FILE
+        check(raw || (scope.purgeRankMaps && proto.target == PreparedTarget.RANK_INDEX_MAP))
         val publication =
           ImpressionScrubPublicationStore.Publication(
             proto.original.toVersion(),
             proto.staged.toVersion(),
+            destinationUri = if (raw) proto.original.uri else proto.replacementBlobUri,
           )
-        check(inventory.admitsPublication(publication.original, publication.staged))
-        val raw = proto.target == PreparedTarget.RAW_IMPRESSION_FILE
-        check(raw || (scope.purgeRankMaps && proto.target == PreparedTarget.RANK_INDEX_MAP))
-        pending = Pending(proto.publicationToken, publication.original, publication.staged, raw)
+        checkAdmitted(publication, raw)
+        pending =
+          Pending(
+            proto.publicationToken,
+            publication.original,
+            publication.staged,
+            publication.destinationUri,
+            raw,
+          )
         emit(publication)
       }
     }
 
     override suspend fun prepare(publication: ImpressionScrubPublicationStore.Publication) {
-      check(
-        pending == null && inventory.admitsPublication(publication.original, publication.staged)
-      )
+      check(pending == null)
       val target = checkNotNull(planned[publication.original]?.publicationTarget)
+      checkAdmitted(publication, raw = target == Target.Raw)
       val builder =
         PublicationProto.newBuilder()
           .setOriginal(publication.original.toProto())
@@ -260,6 +268,7 @@ class GrpcImpressionScrubPublicationStore(
               .setRankIndexBlob(target.name)
               .setOldChecksum(checkNotNull(target.map.checksum))
               .setNewChecksum(checkNotNull(publication.rankChecksum))
+              .setReplacementBlobUri(publication.destinationUri)
           )
       }
       val proto = builder.build()
@@ -279,6 +288,7 @@ class GrpcImpressionScrubPublicationStore(
           response.publicationToken,
           publication.original,
           publication.staged,
+          publication.destinationUri,
           target == Target.Raw,
         )
     }
@@ -291,7 +301,8 @@ class GrpcImpressionScrubPublicationStore(
       check(
         proto.original == publication.original &&
           proto.staged == publication.staged &&
-          published.uri == publication.original.uri
+          proto.destinationUri == publication.destinationUri &&
+          published.uri == publication.destinationUri
       )
       val size = if (proto.raw) inventory.exactSizeBytes(published) else null
       publications
@@ -307,6 +318,27 @@ class GrpcImpressionScrubPublicationStore(
           }
         )
       pending = null
+    }
+
+    private fun checkAdmitted(
+      publication: ImpressionScrubPublicationStore.Publication,
+      raw: Boolean,
+    ) {
+      check(inventory.admitsPublication(publication.original, publication.staged))
+      val destination = publication.destinationUri
+      val original = publication.original.uri
+      if (raw) {
+        check(destination == original)
+      } else {
+        check(
+          destination != original &&
+            destination != publication.staged.uri &&
+            destination.substringBeforeLast('/') == original.substringBeforeLast('/') &&
+            destination.substringAfterLast('/').startsWith("scrubbed-rank-")
+        ) {
+          "Invalid destination for the prepared rank replacement"
+        }
+      }
     }
 
     override fun retainedFiles() = flow {

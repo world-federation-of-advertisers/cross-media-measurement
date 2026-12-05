@@ -47,10 +47,12 @@ import org.wfanet.measurement.common.grpc.buildMutualTlsChannel
 import org.wfanet.measurement.edpaggregator.rawimpressions.RankIndexStore
 import org.wfanet.measurement.edpaggregator.tools.ImpressionScrubCommand
 import org.wfanet.measurement.edpaggregator.v1alpha.EncryptedDek
+import org.wfanet.measurement.edpaggregator.v1alpha.RankIndexBlob
 import org.wfanet.measurement.edpaggregator.v1alpha.RankIndexBlobServiceGrpcKt.RankIndexBlobServiceCoroutineStub
 import org.wfanet.measurement.edpaggregator.v1alpha.RawImpressionUploadFileServiceGrpcKt.RawImpressionUploadFileServiceCoroutineStub
 import org.wfanet.measurement.edpaggregator.v1alpha.getRankIndexBlobRequest
 import org.wfanet.measurement.edpaggregator.v1alpha.getRawImpressionUploadFileRequest
+import org.wfanet.measurement.edpaggregator.v1alpha.listRankIndexBlobsRequest
 import org.wfanet.measurement.gcloud.gcs.GcsStorageClient
 import org.wfanet.measurement.securecomputation.controlplane.v1alpha.WorkItem
 import org.wfanet.measurement.securecomputation.controlplane.v1alpha.WorkItemsGrpcKt.WorkItemsCoroutineStub
@@ -201,15 +203,15 @@ class ImpressionScrubCloudTest {
       val rankCatalog = RankIndexBlobServiceCoroutineStub(catalogChannel)
       suspend fun readRank(index: Int) =
         rankCatalog.getRankIndexBlob(getRankIndexBlobRequest { name = rankRegistrations[index] })
-      suspend fun readRankMap(index: Int) =
-        readRank(index).let {
-          val location = rankObjects[index]
-          assertThat(it.blobUri).isEqualTo(location.name)
-          RankIndexStore(GcsStorageClient(storage, location.bucket), kms)
-            .readBlob(location.name, it.encryptedDek, it.blobChecksum)
-            .toList()
-            .single()
-        }
+      fun rankLocation(row: RankIndexBlob, original: BlobId): BlobId =
+        if (row.blobUri.startsWith("gs://")) blobId(row.blobUri)
+        else BlobId.of(original.bucket, row.blobUri)
+
+      suspend fun readRankMap(row: RankIndexBlob, location: BlobId) =
+        RankIndexStore(GcsStorageClient(storage, location.bucket), kms)
+          .readBlob(location.name, row.encryptedDek, row.blobChecksum)
+          .toList()
+          .single()
 
       suspend fun checkRawCatalog() {
         for ((name, id) in registrations.zip(rawObjects)) {
@@ -238,7 +240,12 @@ class ImpressionScrubCloudTest {
         // Validate the synthetic fixture's own registrations before dispatching destructive
         // work.
         checkRawCatalog()
-        val originalRanks = rankObjects.indices.map { readRankMap(it) }
+        val originalRankRows = rankObjects.indices.map { readRank(it) }
+        val originalRanks =
+          originalRankRows.zip(rankObjects).map { (row, id) ->
+            assertThat(rankLocation(row, id)).isEqualTo(id)
+            readRankMap(row, id)
+          }
         val rawCsv = temp.newFile().apply { writeText(csv(rawOnlyBucket)) }
         val target = "--reference-bucket-column=" + column
         val rawWork = submit(options + "--purge-archived-files", rawCsv, target, "plaintext")
@@ -317,8 +324,39 @@ class ImpressionScrubCloudTest {
           seededRankVersions.flatMap { (id, versions) -> versions.map { origin(id, it) } }.toSet()
         val rankArchives = savedArchives("ranks", rankOrigins)
         assertThat(rankArchives.keys).containsExactlyElementsIn(rankOrigins)
+        val cleanedRankObjects = mutableListOf<BlobId>()
         for ((index, id) in rankObjects.withIndex()) {
           val original = originalRanks[index]
+          val originalRow = originalRankRows[index]
+          val rows =
+            rankCatalog
+              .listRankIndexBlobs(
+                listRankIndexBlobsRequest {
+                  parent = originalRow.name.substringBeforeLast("/rankIndexBlobs/")
+                  showDeleted = true
+                }
+              )
+              .rankIndexBlobsList
+          val retired = rows.single { it.name == originalRow.name }
+          assertThat(retired.hasDeleteTime()).isTrue()
+          assertThat(retired.blobUri).isEqualTo(originalRow.blobUri)
+          assertThat(retired.blobChecksum).isEqualTo(originalRow.blobChecksum)
+          val replacement =
+            rows.single {
+              !it.hasDeleteTime() &&
+                it.cmmsModelLine == originalRow.cmmsModelLine &&
+                it.poolOffset == originalRow.poolOffset &&
+                it.blobType == originalRow.blobType
+            }
+          assertThat(replacement.name).isNotEqualTo(retired.name)
+          assertThat(replacement.blobChecksum).isNotEqualTo(retired.blobChecksum)
+          assertThat(replacement.maxEventDate).isEqualTo(retired.maxEventDate)
+          if (originalRow.blobType == RankIndexBlob.BlobType.SNAPSHOT) {
+            assertThat(replacement.snapshotTime).isEqualTo(originalRow.createTime)
+          }
+          val replacementId = rankLocation(replacement, id)
+          assertThat(replacementId).isNotEqualTo(id)
+          cleanedRankObjects += replacementId
           val expected =
             original
               .toBuilder()
@@ -327,8 +365,10 @@ class ImpressionScrubCloudTest {
               .addRanks(original.getRanks(1))
               .setLastSeenDays(original.lastSeenDays.substring(2))
               .build()
-          assertThat(readRankMap(index)).isEqualTo(expected)
-          assertOnlyLive(storage, id, generations.getValue(id), provisionedBucket)
+          assertThat(readRankMap(replacement, replacementId)).isEqualTo(expected)
+          assertThat(versions(storage, id, Storage.BlobListOption.versions(true))).isEmpty()
+          assertThat(versions(storage, replacementId, Storage.BlobListOption.versions(true)))
+            .containsExactly(live(storage, replacementId).generation)
           for (generation in seededRankVersions.getValue(id)) {
             val copy = rankArchives.getValue(origin(id, generation))
             val metadata = checkNotNull(copy.metadata)
@@ -349,7 +389,8 @@ class ImpressionScrubCloudTest {
           }
         }
 
-        val current = (rawObjects + rankObjects).associateWith { live(storage, it).generation }
+        val current =
+          (rawObjects + cleanedRankObjects).associateWith { live(storage, it).generation }
         val unmatchedCsv = temp.newFile().apply { writeText(csv("unmatched-" + UUID.randomUUID())) }
         awaitSuccess(
           workItems,

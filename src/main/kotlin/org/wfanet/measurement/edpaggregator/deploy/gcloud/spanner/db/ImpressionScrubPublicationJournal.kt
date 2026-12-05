@@ -24,15 +24,20 @@ import com.google.cloud.spanner.Value
 import java.nio.charset.StandardCharsets.UTF_8
 import java.security.MessageDigest
 import java.util.Base64
+import java.util.UUID
 import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.toList
+import org.wfanet.measurement.common.IdGenerator
+import org.wfanet.measurement.common.generateNewId
 import org.wfanet.measurement.gcloud.spanner.AsyncDatabaseClient
 import org.wfanet.measurement.gcloud.spanner.bufferInsertMutation
 import org.wfanet.measurement.gcloud.spanner.bufferUpdateMutation
 import org.wfanet.measurement.gcloud.spanner.statement
+import org.wfanet.measurement.internal.edpaggregator.BlobType
 import org.wfanet.measurement.internal.edpaggregator.ImpressionScrubPublication
 import org.wfanet.measurement.internal.edpaggregator.VidLabelingEvictionFenceState
+import org.wfanet.measurement.internal.edpaggregator.copy
 
 /** A journal owned by EDPA metadata storage. Only call it from the trusted scrub service. */
 class ImpressionScrubPublicationJournal(
@@ -78,6 +83,17 @@ class ImpressionScrubPublicationJournal(
   ) {
     init {
       require(original.uri != staged.uri)
+      if (target is Rank) {
+        val destination = target.details.replacementBlobUri
+        require(
+          destination != original.uri &&
+            destination != staged.uri &&
+            destination.substringBeforeLast('/') == original.uri.substringBeforeLast('/') &&
+            REPLACEMENT_OBJECT_NAME.matches(destination.substringAfterLast('/'))
+        ) {
+          "Rank replacements must use a new scrubbed rank object in the original directory"
+        }
+      }
     }
 
     val token: String
@@ -110,7 +126,13 @@ class ImpressionScrubPublicationJournal(
         throw PublicationFailure(Failure.PUBLICATION_PENDING)
       }
       txn.requireNoHealingPins(provider)
-      txn.checkReferences(provider, publication)
+      when (val target = publication.target) {
+        Raw -> txn.checkRawReferences(provider, publication.original)
+        is Rank -> {
+          txn.checkRankReference(provider, publication.original, target)
+          txn.checkNewRankUri(provider, target)
+        }
+      }
       txn.bufferInsertMutation(TABLE) {
         set("DataProviderResourceId").to(provider)
         set("OperationId").to(operation)
@@ -169,9 +191,9 @@ class ImpressionScrubPublicationJournal(
         txn.readRow(TABLE, Key.of(provider, operation, publicationToken), COLUMNS)
           ?: throw PublicationFailure(Failure.PUBLICATION_NOT_PREPARED)
       val publication = row.asPublication()
-      require(publishedGeneration != publication.original.generation)
       val sizeRequired = publication.target is Raw
       require((publishedSize != null) == sizeRequired)
+      if (sizeRequired) require(publishedGeneration != publication.original.generation)
       if (!row.isNull("PublishedGeneration")) {
         if (row.getLong("PublishedGeneration") != publishedGeneration) {
           throw PublicationFailure(Failure.PUBLICATION_REPLAY_MISMATCH)
@@ -186,10 +208,9 @@ class ImpressionScrubPublicationJournal(
         }
         return@run
       }
-      val references = txn.checkReferences(provider, publication)
-      for (reference in references) {
-        when (val target = publication.target) {
-          Raw ->
+      when (val target = publication.target) {
+        Raw -> {
+          for (reference in txn.checkRawReferences(provider, publication.original)) {
             txn.bufferUpdateMutation("RawImpressionUploadFile") {
               set("DataProviderResourceId").to(provider)
               set("RawImpressionUploadId").to(reference.getLong("RawImpressionUploadId"))
@@ -201,15 +222,12 @@ class ImpressionScrubPublicationJournal(
               set("SizeBytes").to(checkNotNull(publishedSize))
               set("UpdateTime").to(Value.COMMIT_TIMESTAMP)
             }
-          is Rank ->
-            txn.bufferUpdateMutation("RankIndexBlob") {
-              set("DataProviderResourceId").to(provider)
-              set("RawImpressionUploadId").to(reference.getLong("RawImpressionUploadId"))
-              set("RankIndexBlobId").to(reference.getLong("RankIndexBlobId"))
-              set("BlobChecksum")
-                .to(GcloudByteArray.copyFrom(target.details.newChecksum.toByteArray()))
-              set("UpdateTime").to(Value.COMMIT_TIMESTAMP)
-            }
+          }
+        }
+        is Rank -> {
+          val original = txn.checkRankReference(provider, publication.original, target)
+          txn.checkNewRankUri(provider, target)
+          txn.replaceRankIndexBlob(provider, original, target)
         }
       }
       txn.bufferUpdateMutation(TABLE) {
@@ -244,69 +262,113 @@ class ImpressionScrubPublicationJournal(
     }
   }
 
-  private suspend fun AsyncDatabaseClient.ReadContext.checkReferences(
+  private suspend fun AsyncDatabaseClient.ReadContext.checkRawReferences(
     provider: String,
-    publication: Publication,
-  ): List<Struct> {
-    val original = publication.original
-    return when (val target = publication.target) {
-      Raw -> {
-        val sql =
+    original: ObjectVersion,
+  ): List<Struct> =
+    executeQuery(
+        statement(
           """
-          SELECT RawImpressionUploadId, FileId,
-                 COALESCE(CreateBlobGeneration, BlobGeneration) AS CreateBlobGeneration,
-                 COALESCE(CreateSizeBytes, SizeBytes) AS CreateSizeBytes
-          FROM RawImpressionUploadFile
-          WHERE DataProviderResourceId = @provider AND BlobUri = @uri
-            AND BlobGeneration = @generation AND DeleteTime IS NULL
-          """
+        SELECT RawImpressionUploadId, FileId,
+               COALESCE(CreateBlobGeneration, BlobGeneration) AS CreateBlobGeneration,
+               COALESCE(CreateSizeBytes, SizeBytes) AS CreateSizeBytes
+        FROM RawImpressionUploadFile
+        WHERE DataProviderResourceId = @provider AND BlobUri = @uri
+          AND BlobGeneration = @generation AND DeleteTime IS NULL
+        """
             .trimIndent()
-        executeQuery(
-            statement(sql) {
-              bind("provider").to(provider)
-              bind("uri").to(original.uri)
-              bind("generation").to(original.generation)
-            }
-          )
-          .toList()
-          .also { if (it.isEmpty()) throw PublicationFailure(Failure.REGISTRATION_CHANGED) }
-      }
-      is Rank -> {
-        val details = target.details
-        val sql =
-          """
-          SELECT R.RawImpressionUploadId, R.RankIndexBlobId, R.BlobUri, R.BlobChecksum
-          FROM RankIndexBlob AS R JOIN RawImpressionUpload AS U
-            ON U.DataProviderResourceId = R.DataProviderResourceId
-              AND U.RawImpressionUploadId = R.RawImpressionUploadId
-          WHERE R.DataProviderResourceId = @provider
-            AND U.RawImpressionUploadResourceId = @upload
-            AND R.RankIndexBlobResourceId = @rank AND R.DeleteTime IS NULL
-          """
-            .trimIndent()
-        val rows =
-          executeQuery(
-              statement(sql) {
-                bind("provider").to(provider)
-                bind("upload").to(details.rawImpressionUploadResourceId)
-                bind("rank").to(details.rankIndexBlobResourceId)
-              }
-            )
-            .toList()
-        val row = rows.singleOrNull()
-        val matches =
-          row != null &&
-            resolveRankUri(provider, row.getString("BlobUri")) == original.uri &&
-            (if (row.isNull("BlobChecksum")) details.oldChecksum.isEmpty
-            else
-              row
-                .getBytes("BlobChecksum")
-                .toByteArray()
-                .contentEquals(details.oldChecksum.toByteArray()))
-        if (!matches) throw PublicationFailure(Failure.REGISTRATION_CHANGED)
-        rows
-      }
+        ) {
+          bind("provider").to(provider)
+          bind("uri").to(original.uri)
+          bind("generation").to(original.generation)
+        }
+      )
+      .toList()
+      .also { if (it.isEmpty()) throw PublicationFailure(Failure.REGISTRATION_CHANGED) }
+
+  private suspend fun AsyncDatabaseClient.ReadContext.checkRankReference(
+    provider: String,
+    original: ObjectVersion,
+    target: Rank,
+  ): RankIndexBlobResult {
+    val details = target.details
+    val row =
+      getRankIndexBlobByResourceId(
+        provider,
+        details.rawImpressionUploadResourceId,
+        details.rankIndexBlobResourceId,
+      ) ?: throw PublicationFailure(Failure.REGISTRATION_CHANGED)
+    val rank = row.rankIndexBlob
+    if (
+      rank.hasDeleteTime() ||
+        resolveRankUri(provider, rank.blobUri) != original.uri ||
+        rank.blobChecksum != details.oldChecksum
+    ) {
+      throw PublicationFailure(Failure.REGISTRATION_CHANGED)
     }
+    return row
+  }
+
+  private suspend fun AsyncDatabaseClient.ReadContext.checkNewRankUri(
+    provider: String,
+    target: Rank,
+  ) {
+    val destination = target.details.replacementBlobUri
+    val bucketRelative = destination.removePrefix("gs://").substringAfter('/')
+    val existing =
+      executeQuery(
+          statement(
+            "SELECT 1 FROM RankIndexBlob WHERE DataProviderResourceId = @provider AND BlobUri IN UNNEST(@uris) LIMIT 1"
+          ) {
+            bind("provider").to(provider)
+            bind("uris").toStringArray(listOf(destination, bucketRelative))
+          }
+        )
+        .firstOrNull()
+    if (existing != null) throw PublicationFailure(Failure.REGISTRATION_CHANGED)
+  }
+
+  private suspend fun AsyncDatabaseClient.TransactionContext.replaceRankIndexBlob(
+    provider: String,
+    original: RankIndexBlobResult,
+    target: Rank,
+  ) {
+    val rank = original.rankIndexBlob
+    val id =
+      IdGenerator.Default.generateNewId { id ->
+        rankIndexBlobExists(provider, original.rawImpressionUploadId, id)
+      }
+    // Swap ownership of the natural key while preserving the rest of the old resource.
+    bufferUpdateMutation("RankIndexBlob") {
+      set("DataProviderResourceId").to(provider)
+      set("RawImpressionUploadId").to(original.rawImpressionUploadId)
+      set("RankIndexBlobId").to(original.rankIndexBlobId)
+      set("ReplacementRankIndexBlobId").to(id)
+      set("DeleteTime").to(Value.COMMIT_TIMESTAMP)
+      set("UpdateTime").to(Value.COMMIT_TIMESTAMP)
+    }
+    val destination = target.details.replacementBlobUri
+    insertRankIndexBlob(
+      rawImpressionUploadId = original.rawImpressionUploadId,
+      rankIndexBlobId = id,
+      rankIndexBlobResourceId = "rankIndexBlob-${UUID.randomUUID()}",
+      dataProviderResourceId = provider,
+      createRequestId = "",
+      rankIndexBlob =
+        rank.copy {
+          blobUri =
+            if (rank.blobUri.startsWith("gs://")) destination
+            else destination.removePrefix("gs://").substringAfter('/')
+          blobChecksum = target.details.newChecksum
+        },
+      snapshotTime =
+        if (rank.blobType != BlobType.BLOB_TYPE_SNAPSHOT) null
+        else if (rank.hasSnapshotTime()) rank.snapshotTime else rank.createTime,
+      snapshotOrderKey =
+        if (rank.blobType == BlobType.BLOB_TYPE_SNAPSHOT) {
+          rank.snapshotOrderKey.ifEmpty { rank.rankIndexBlobResourceId }
+        } else null,
+    )
   }
 
   private fun resolveRankUri(provider: String, registeredUri: String): String? {
@@ -334,6 +396,8 @@ class ImpressionScrubPublicationJournal(
   }
 
   companion object {
+    private val REPLACEMENT_OBJECT_NAME =
+      Regex("scrubbed-rank-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}")
     private val PUBLICATION_TOKEN = Regex("[A-Za-z0-9_-]{43}")
     private val COLUMNS =
       listOf(

@@ -149,12 +149,14 @@ class ImpressionScrubPublicationService(
         if (rank.newChecksum.size() != SHA256_BYTES || rank.oldChecksum == rank.newChecksum) {
           invalidField("publication.rank.new_checksum")
         }
+        validateGcsObjectUri(rank.replacementBlobUri, "publication.rank.replacement_blob_uri")
         builder.setRank(
           InternalPublication.Rank.newBuilder()
             .setRawImpressionUploadResourceId(key.rawImpressionUploadId)
             .setRankIndexBlobResourceId(key.rankIndexBlobId)
             .setOldChecksum(rank.oldChecksum)
             .setNewChecksum(rank.newChecksum)
+            .setReplacementBlobUri(rank.replacementBlobUri)
         )
       }
       else -> invalidField("publication.target")
@@ -166,16 +168,20 @@ class ImpressionScrubPublicationService(
     fieldName: String
   ): InternalPublication.ObjectVersion {
     if (generation <= 0) invalidField("$fieldName.generation")
+    validateGcsObjectUri(uri, "$fieldName.uri")
+    return InternalPublication.ObjectVersion.newBuilder()
+      .setUri(uri)
+      .setGeneration(generation)
+      .build()
+  }
+
+  private fun validateGcsObjectUri(uri: String, fieldName: String) {
     if (
       uri.encodeToByteArray().size > MAX_URI_BYTES ||
         !uri.startsWith("gs://") ||
         uri.indexOf('/', startIndex = 5) !in 6 until uri.lastIndex
     )
-      invalidField("$fieldName.uri")
-    return InternalPublication.ObjectVersion.newBuilder()
-      .setUri(uri)
-      .setGeneration(generation)
-      .build()
+      invalidField(fieldName)
   }
 
   private fun InternalPublication.toPrepared(token: String): PreparedImpressionScrubPublication {
@@ -191,6 +197,7 @@ class ImpressionScrubPublicationService(
       .setOriginal(original.toPublic())
       .setStaged(staged.toPublic())
       .setTarget(target)
+      .apply { if (target == Target.RANK_INDEX_MAP) replacementBlobUri = rank.replacementBlobUri }
       .build()
   }
 

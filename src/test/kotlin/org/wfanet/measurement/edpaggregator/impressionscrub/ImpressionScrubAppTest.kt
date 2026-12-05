@@ -460,6 +460,7 @@ class ImpressionScrubAppTest {
       StagedRankMap(
         ScrubObjectVersion("gs://test/staged-rank", 2),
         ByteString.copyFromUtf8("checksum"),
+        "gs://test/scrubbed-rank",
       )
     private val queue =
       object : QueueSubscriber {

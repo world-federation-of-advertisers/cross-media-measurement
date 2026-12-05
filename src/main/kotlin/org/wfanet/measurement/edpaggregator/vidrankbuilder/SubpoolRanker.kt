@@ -644,9 +644,9 @@ class SubpoolRanker(
 
   /**
    * The newest non-deleted `SNAPSHOT` blob for [poolOffset] of this (data provider, model line)
-   * across all uploads, or `null` on a cold (Day-1) subpool. The most recent `create_time` is the
+   * across all uploads, or `null` on a cold (Day-1) subpool. The most recent ranking time is the
    * current cumulative state (the design's N−1 recovery baseline). A backfill writes a `SNAPSHOT`
-   * too (the latest cumulative plus the backfill's fingerprints), so the most recent `create_time`
+   * too (the latest cumulative plus the backfill's fingerprints), so the most recent ranking time
    * always reflects the most complete cumulative.
    *
    * TODO(world-federation-of-advertisers/cross-media-measurement#4008): this lists every
@@ -680,7 +680,10 @@ class SubpoolRanker(
           if (!isEligiblePriorSnapshot(blob)) continue
           val current = latest
           if (
-            current == null || blob.createTime.toComparable() > current.createTime.toComparable()
+            current == null ||
+              blob.rankingTime() > current.rankingTime() ||
+              (blob.rankingTime() == current.rankingTime() &&
+                blob.orderKey() < current.orderKey())
           ) {
             latest = blob
           }
@@ -763,13 +766,27 @@ class SubpoolRanker(
           if (!isEligiblePriorSnapshot(blob)) continue
           if (!blob.hasMaxEventDate()) continue
           val current = best
-          if (current == null || blob.maxEventDate.epochDay() > current.maxEventDate.epochDay()) {
+          if (
+            current == null ||
+              blob.maxEventDate.epochDay() > current.maxEventDate.epochDay() ||
+              (blob.maxEventDate == current.maxEventDate &&
+                (blob.rankingTime() < current.rankingTime() ||
+                  (blob.rankingTime() == current.rankingTime() &&
+                    blob.orderKey() < current.orderKey())))
+          ) {
             best = blob
           }
         }
       }
     return best
   }
+
+  private fun RankIndexBlob.rankingTime() =
+    (if (hasSnapshotTime()) snapshotTime else createTime).toComparable()
+
+  // Match the list order used to break ties before snapshots could be replaced.
+  private fun RankIndexBlob.orderKey() =
+    snapshotOrderKey.ifEmpty { name.substringAfterLast(RANK_INDEX_BLOB_COLLECTION) }
 
   private suspend fun isEligiblePriorSnapshot(blob: RankIndexBlob): Boolean {
     val uploadName =
