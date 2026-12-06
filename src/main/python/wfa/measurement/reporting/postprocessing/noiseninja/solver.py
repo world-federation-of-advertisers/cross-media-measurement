@@ -13,7 +13,11 @@
 # limitations under the License.
 
 import numpy as np
+from collections.abc import Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
 from threading import Semaphore
+from time import monotonic
 
 from absl import logging
 
@@ -33,7 +37,24 @@ TOLERANCE = 1e-1
 HIGHS_SOLVER = "highs"
 OSQP_SOLVER = "osqp"
 MAX_ATTEMPTS = 10
+# A feasible large report can leave HiGHS iterating without convergence. Bound
+# each backend across all attempts so the existing OSQP fallback can run.
+DEFAULT_SOLVER_TIME_LIMIT_SECONDS = 60.0
+_SOLVER_TIME_LIMIT_SECONDS: ContextVar[float] = ContextVar(
+    "solver_time_limit_seconds", default=DEFAULT_SOLVER_TIME_LIMIT_SECONDS)
 SEMAPHORE = Semaphore()
+
+
+@contextmanager
+def solver_time_limit(seconds: float) -> Iterator[None]:
+  """Sets each backend's shared time budget; zero disables the time limit."""
+  if not np.isfinite(seconds) or seconds < 0:
+    raise ValueError("Solver time limit must be finite and nonnegative.")
+  token = _SOLVER_TIME_LIMIT_SECONDS.set(seconds)
+  try:
+    yield
+  finally:
+    _SOLVER_TIME_LIMIT_SECONDS.reset(token)
 
 
 class SolutionNotFoundError(ValueError):
@@ -247,11 +268,14 @@ class Solver:
     self.h.append(0.0)
 
   def _solve_with_initial_value(self, solver_name: str,
-      initial_values: np.array) -> Solution:
-    problem = self._problem()
-    solution = solve_problem(problem, solver=solver_name,
-                             initvals=initial_values, verbose=False)
-    return solution
+      initial_values: np.array, time_limit: float | None) -> Solution:
+    options = {} if time_limit is None else {"time_limit": time_limit}
+    if solver_name == OSQP_SOLVER:
+      # Default relative accuracy can leave whole-count constraint errors on
+      # large audiences. Tighten the fallback rather than relaxing validation.
+      options.update(eps_abs=1e-4, eps_rel=1e-8, max_iter=40000, polishing=True)
+    return solve_problem(self._problem(), solver=solver_name,
+                         initvals=initial_values, verbose=False, **options)
 
   def _problem(self):
     problem: Problem
@@ -294,14 +318,28 @@ class Solver:
     equality_residual = float('inf')
     inequality_residual = float('inf')
     status_code: StatusCode = StatusCode.SOLUTION_NOT_FOUND
+    time_limit = _SOLVER_TIME_LIMIT_SECONDS.get()
+    deadline = monotonic() + time_limit if time_limit else None
 
     while attempt_count < MAX_ATTEMPTS:
-      # The solver is not thread-safe in general. Synchronization mechanism is
-      # needed when it is called concurrently (e.g. in a report processing
-      # server).
-      SEMAPHORE.acquire()
-      solution = self._solve_with_initial_value(solver_name, self.base_value)
-      SEMAPHORE.release()
+      # Solver access is serialized because the backends are not thread-safe.
+      # Include queueing in the budget and always release access on exceptions.
+      if deadline is None:
+        SEMAPHORE.acquire()
+      else:
+        remaining = deadline - monotonic()
+        if remaining <= 0 or not SEMAPHORE.acquire(timeout=remaining):
+          logging.warning("%s solver exhausted its time budget.", solver_name)
+          break
+      try:
+        remaining = None if deadline is None else deadline - monotonic()
+        if remaining is not None and remaining <= 0:
+          logging.warning("%s solver exhausted its time budget.", solver_name)
+          break
+        solution = self._solve_with_initial_value(
+            solver_name, self.base_value, remaining)
+      finally:
+        SEMAPHORE.release()
 
       if self._validate_solution(solution):
         primal_residual = solution.primal_residual()
