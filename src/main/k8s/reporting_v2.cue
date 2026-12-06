@@ -43,6 +43,8 @@ package k8s
 	_kingdomMeasurementCreateBatchSize:  string | *"2"
 	_kingdomMeasurementGetBatchSize:     string | *"50"
 
+	_internalServerExtraArgs: [...string] | *[]
+
 	_postgresConfig:         #PostgresConfig
 	_reportingSpannerConfig: #SpannerConfig & {
 		database: "reporting"
@@ -184,7 +186,7 @@ package k8s
 						"--basic-reports-enabled=" + Reporting._basicReportsEnabled,
 						"--disable-metrics-reuse=false",
 						_impressionQualificationFilterConfigFileFlag,
-			] + _postgresConfig.flags + _reportingSpannerConfig.flags + _tlsArgs + _eventDescriptorArgs
+			] + _internalServerExtraArgs + _postgresConfig.flags + _reportingSpannerConfig.flags + _tlsArgs + _eventDescriptorArgs
 
 			_updatePostgresSchemaContainer: Container=#Container & {
 				image:            _images[Container.name]
