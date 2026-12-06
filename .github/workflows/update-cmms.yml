@@ -330,8 +330,8 @@ jobs:
           echo "::error::RequisitionFetcher pause time is in the future"
           exit 1
         fi
-        # Preparation counts toward the existing ten-minute drain window.
-        remaining=$(( 600 - elapsed ))
+        # Preparation counts toward the full Scheduler attempt/drain window.
+        remaining=$(( 1800 - elapsed ))
         if (( remaining > 0 )); then
           echo "Waiting $remaining seconds for the RequisitionFetcher drain window"
           sleep "$remaining"
