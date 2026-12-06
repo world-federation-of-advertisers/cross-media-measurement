@@ -131,3 +131,9 @@ databaseChangeLog:
 - include:
     file: create-measurements-by-shard-state-update-time-index.sql
     relativeToChangeLogFile: true
+- include:
+    file: add-multimeasurement-columns.sql
+    relativeToChangeLogFile: true
+- include:
+    file: update-proto-bundle-for-multimeasurements.sql
+    relativeToChangeLogFile: true

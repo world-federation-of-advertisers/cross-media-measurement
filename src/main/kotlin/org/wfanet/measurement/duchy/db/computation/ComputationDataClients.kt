@@ -192,6 +192,10 @@ private constructor(
       }
   }
 
+  /** Returns the blob [requisition] was fulfilled with, or `null` if none is stored. */
+  suspend fun getRequisitionBlob(requisition: RequisitionMetadata): Blob? =
+    requisitionStore.get(requisition.path)
+
   /** Reads and returns a single fulfilled requisition blob. */
   suspend fun readSingleRequisitionBlob(requisition: RequisitionMetadata): ByteString? {
     val path = requisition.path

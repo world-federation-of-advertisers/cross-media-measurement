@@ -484,6 +484,19 @@ This ordering is required because threshold policy metadata is not persisted
 with a result. If a deployment cannot guarantee this ordering and queue-drain
 condition, it must not enable corrector-side potential-threshold handling.
 
+### Totals in multimeasurement BasicReports
+
+When `--multimeasurement-basic-reports-enabled` is set, or a
+MeasurementConsumer is listed with
+`--multimeasurement-basic-reports-measurement-consumer`, its BasicReports are
+computed by TrusTEE v2 multimeasurements. A BasicReport computed this way
+reports only the groupings its `ResultGroupSpec`s ask for. It does not add a
+total across groups.
+
+To get a total, for example impressions across all age and gender groups,
+include a `ResultGroupSpec` whose `dimension_spec` has no `grouping`, alongside
+the grouped one.
+
 ### Troubleshooting
 
 *   `notAuthorized` error
