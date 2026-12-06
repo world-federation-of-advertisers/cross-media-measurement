@@ -303,6 +303,182 @@ class MultiEdpEntityKeyReportChecksTest {
   }
 
   @Test
+  fun `ungrouped reporting unit impression noise accounts for all publishers`() {
+    checks.verify(offsetTotalImpressions(1_500_000L, reportingUnit = true, demographics = false))
+  }
+
+  @Test
+  fun `ungrouped reporting unit impressions outside the noise allowance fail`() {
+    assertFailsWith<AssertionError> {
+      checks.verify(offsetTotalImpressions(1_800_000L, reportingUnit = true, demographics = false))
+    }
+  }
+
+  @Test
+  fun `total demographic impressions allow independent privacy noise`() {
+    checks.verify(offsetTotalImpressions(105_000L, reportingUnit = false, demographics = true))
+  }
+
+  @Test
+  fun `reporting unit impression noise accounts for all publishers`() {
+    checks.verify(offsetTotalImpressions(450_000L, reportingUnit = true, demographics = true))
+  }
+
+  @Test
+  fun `total demographic impressions outside the noise allowance fail`() {
+    assertFailsWith<AssertionError> {
+      checks.verify(offsetTotalImpressions(600_000L, reportingUnit = false, demographics = true))
+    }
+  }
+
+  @Test
+  fun `missing total demographic impressions fail with a matching zero ratio`() {
+    val perCell =
+      scenario.expectedMetrics(scenario.dates.size, mrc = true, providerCount = 1).impressions /
+        cells.size
+    assertFailsWith<AssertionError> {
+      checks.verify(offsetTotalImpressions(-perCell, reportingUnit = false, demographics = true))
+    }
+  }
+
+  private fun offsetTotalImpressions(
+    offset: Long,
+    reportingUnit: Boolean,
+    demographics: Boolean,
+  ): BasicReport {
+    fun corrected(metric: ResultGroup.MetricSet.BasicMetricSet) =
+      metric.copy {
+        impressions += offset
+        averageFrequency = (impressions.toDouble() / reach).toFloat()
+      }
+
+    return changeRows(report(checks.resultGroupSpecs), "Total reach, frequency and impressions") {
+      row ->
+      if (
+        !row.metadata.filter.impressionQualificationFilter.endsWith("/mrc") ||
+          (row.metadata.dimensionSpecSummary.groupingsCount > 0) != demographics
+      )
+        row
+      else
+        row.copy {
+          metricSet =
+            row.metricSet.copy {
+              if (reportingUnit) {
+                this.reportingUnit =
+                  row.metricSet.reportingUnit.copy {
+                    cumulative = corrected(row.metricSet.reportingUnit.cumulative)
+                  }
+              } else {
+                components.clear()
+                components +=
+                  row.metricSet.componentsList.map { component ->
+                    if (component.key != scenario.dataProviders.first().name) component
+                    else
+                      component.copy {
+                        value =
+                          component.value.copy {
+                            cumulative = corrected(component.value.cumulative)
+                          }
+                      }
+                  }
+              }
+            }
+        }
+    }
+  }
+
+  @Test
+  fun `corrected weekly histogram tails retain the cohort noise allowance`() {
+    checks.verify(offsetWeeklyHistogramTails(6_000L))
+  }
+
+  @Test
+  fun `weekly histogram tails outside the cohort allowance fail`() {
+    assertFailsWith<AssertionError> { checks.verify(offsetWeeklyHistogramTails(40_000L)) }
+  }
+
+  @Test
+  fun `missing positive weekly histogram tails fail with valid reach`() {
+    val changed =
+      changeWeeklyFrequency(report(checks.resultGroupSpecs)) { row ->
+        row.copy {
+          metricSet =
+            row.metricSet.copy {
+              reportingUnit =
+                row.metricSet.reportingUnit.copy {
+                  nonCumulative =
+                    row.metricSet.reportingUnit.nonCumulative.copy {
+                      val original = kPlusReach.toList()
+                      kPlusReach.clear()
+                      kPlusReach +=
+                        original.mapIndexed { index, value -> if (index < 2) value else 0L }
+                    }
+                }
+            }
+        }
+      }
+    assertFailsWith<AssertionError> { checks.verify(changed) }
+  }
+
+  @Test
+  fun `directly measured total histogram tails retain magnitude checks`() {
+    val changed =
+      changeRows(report(checks.resultGroupSpecs), "Total reach, frequency and impressions") { row ->
+        if (row.metadata.dimensionSpecSummary.groupingsCount > 0) row
+        else
+          row.copy {
+            metricSet =
+              row.metricSet.copy {
+                reportingUnit =
+                  row.metricSet.reportingUnit.copy {
+                    cumulative =
+                      offsetHistogramTail(row.metricSet.reportingUnit.cumulative, 600_000L)
+                  }
+              }
+          }
+      }
+    assertFailsWith<AssertionError> { checks.verify(changed) }
+  }
+
+  private fun offsetWeeklyHistogramTails(offset: Long): BasicReport =
+    changeWeeklyFrequency(report(checks.resultGroupSpecs)) { row ->
+      row.copy {
+        metricSet =
+          row.metricSet.copy {
+            reportingUnit =
+              row.metricSet.reportingUnit.copy {
+                nonCumulative =
+                  offsetHistogramTail(row.metricSet.reportingUnit.nonCumulative, offset)
+              }
+            components.clear()
+            components +=
+              row.metricSet.componentsList.map { component ->
+                component.copy {
+                  value =
+                    component.value.copy {
+                      nonCumulative = offsetHistogramTail(component.value.nonCumulative, offset)
+                    }
+                }
+              }
+          }
+      }
+    }
+
+  private fun offsetHistogramTail(
+    metric: ResultGroup.MetricSet.BasicMetricSet,
+    offset: Long,
+  ): ResultGroup.MetricSet.BasicMetricSet =
+    metric.copy {
+      kPlusReach.clear()
+      kPlusReach +=
+        metric.kPlusReachList.mapIndexed { index, value ->
+          if (index < 2) value else minOf(metric.reach, value + offset)
+        }
+      impressions = maxOf(impressions, kPlusReach.sum())
+      averageFrequency = (impressions.toDouble() / reach).toFloat()
+    }
+
+  @Test
   fun `incorrect weekly average frequency fails even with correct counts`() {
     val changed =
       changeWeeklyFrequency(report(checks.resultGroupSpecs)) { row ->
