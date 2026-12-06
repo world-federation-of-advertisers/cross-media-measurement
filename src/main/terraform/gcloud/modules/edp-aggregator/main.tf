@@ -393,7 +393,7 @@ module "requisition_fetcher_cloud_function" {
 module "requisition_fetcher_cloud_scheduler" {
   source                    = "../cloud-scheduler"
   terraform_service_account = var.terraform_service_account
-  # Wait for the active scan; the five-minute schedule still serves small workloads.
+  # Scheduler serializes this job and delays its next tick while the active scan runs.
   scheduler_config = merge(var.requisition_fetcher_scheduler_config, {
     attempt_deadline = "1800s"
   })
