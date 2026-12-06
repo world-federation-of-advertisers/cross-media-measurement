@@ -31,7 +31,7 @@ import org.wfanet.measurement.edpaggregator.vidlabeler.utils.ActiveWindow
  * 2. drops it if its event timestamp falls outside the model line's [activeWindow] (the per-model-
  *    line time filter the reader deliberately leaves to the sink),
  * 3. runs [labeler] in pool-emit mode to resolve the subpool offset(s), and
- * 4. records `(subpool, fingerprint)` for each offset, keyed by the event's `EventIdDigest` (the
+ * 4. records `(subpool, fingerprint)` for each offset, keyed by the event's `UserIdDigest` (the
  *    digest of the model line's user ID). An event without a user ID records nothing and counts as
  *    [unrouted], so Phase 2 labels it on the hash path.
  *

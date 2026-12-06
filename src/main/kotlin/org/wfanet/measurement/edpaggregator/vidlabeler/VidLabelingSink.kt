@@ -515,7 +515,7 @@ abstract class BaseVidLabelingSink<E : ParquetRawEvent>(
 
 /**
  * Memoized-path sink: typed to [ParquetDigestedEvent], so every event carries its user-ID
- * [org.wfanet.measurement.edpaggregator.rawimpressions.EventIdDigest] (null when the impression has
+ * [org.wfanet.measurement.edpaggregator.rawimpressions.UserIdDigest] (null when the impression has
  * no user ID). A hash-only event can never reach this sink.
  */
 class MemoizedVidLabelingSink(
