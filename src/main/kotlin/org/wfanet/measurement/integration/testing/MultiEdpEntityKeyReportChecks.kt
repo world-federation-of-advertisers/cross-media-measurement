@@ -203,12 +203,13 @@ internal class MultiEdpEntityKeyReportChecks(
           }
         }
         if (group.weekly && group.frequency) {
-          // Days have disjoint audiences. Full-period sums detect missing weeks or
-          // cohorts that a generous small-cell noise tolerance could otherwise hide.
+          // Sum reach to detect missing weeks. Impression noise can push corrected weekly
+          // histogram tails upward; check their magnitudes per cohort below, alongside
+          // the directly measured full-period histograms and per-week shape checks.
           verifyTotals(
             qualified.map { it.metricSet.reportingUnit.nonCumulative },
             scenario.expectedMetrics(scenario.dates.size, mrc),
-            frequency = true,
+            frequency = false,
             weekly = true,
             demographics = true,
           )
@@ -218,7 +219,7 @@ internal class MultiEdpEntityKeyReportChecks(
                 it.metricSet.componentsList.single { it.key == provider.name }.value.nonCumulative
               },
               scenario.expectedMetrics(scenario.dates.size, mrc, providerCount = 1),
-              frequency = true,
+              frequency = false,
               weekly = true,
               demographics = true,
             )

@@ -370,6 +370,97 @@ class MultiEdpEntityKeyReportChecksTest {
   }
 
   @Test
+  fun `corrected weekly histogram tails retain the cohort noise allowance`() {
+    checks.verify(offsetWeeklyHistogramTails(6_000L))
+  }
+
+  @Test
+  fun `weekly histogram tails outside the cohort allowance fail`() {
+    assertFailsWith<AssertionError> { checks.verify(offsetWeeklyHistogramTails(40_000L)) }
+  }
+
+  @Test
+  fun `missing positive weekly histogram tails fail with valid reach`() {
+    val changed =
+      changeWeeklyFrequency(report(checks.resultGroupSpecs)) { row ->
+        row.copy {
+          metricSet =
+            row.metricSet.copy {
+              reportingUnit =
+                row.metricSet.reportingUnit.copy {
+                  nonCumulative =
+                    row.metricSet.reportingUnit.nonCumulative.copy {
+                      val original = kPlusReach.toList()
+                      kPlusReach.clear()
+                      kPlusReach +=
+                        original.mapIndexed { index, value -> if (index < 2) value else 0L }
+                    }
+                }
+            }
+        }
+      }
+    assertFailsWith<AssertionError> { checks.verify(changed) }
+  }
+
+  @Test
+  fun `directly measured total histogram tails retain magnitude checks`() {
+    val changed =
+      changeRows(report(checks.resultGroupSpecs), "Total reach, frequency and impressions") { row ->
+        if (row.metadata.dimensionSpecSummary.groupingsCount > 0) row
+        else
+          row.copy {
+            metricSet =
+              row.metricSet.copy {
+                reportingUnit =
+                  row.metricSet.reportingUnit.copy {
+                    cumulative =
+                      offsetHistogramTail(row.metricSet.reportingUnit.cumulative, 600_000L)
+                  }
+              }
+          }
+      }
+    assertFailsWith<AssertionError> { checks.verify(changed) }
+  }
+
+  private fun offsetWeeklyHistogramTails(offset: Long): BasicReport =
+    changeWeeklyFrequency(report(checks.resultGroupSpecs)) { row ->
+      row.copy {
+        metricSet =
+          row.metricSet.copy {
+            reportingUnit =
+              row.metricSet.reportingUnit.copy {
+                nonCumulative =
+                  offsetHistogramTail(row.metricSet.reportingUnit.nonCumulative, offset)
+              }
+            components.clear()
+            components +=
+              row.metricSet.componentsList.map { component ->
+                component.copy {
+                  value =
+                    component.value.copy {
+                      nonCumulative = offsetHistogramTail(component.value.nonCumulative, offset)
+                    }
+                }
+              }
+          }
+      }
+    }
+
+  private fun offsetHistogramTail(
+    metric: ResultGroup.MetricSet.BasicMetricSet,
+    offset: Long,
+  ): ResultGroup.MetricSet.BasicMetricSet =
+    metric.copy {
+      kPlusReach.clear()
+      kPlusReach +=
+        metric.kPlusReachList.mapIndexed { index, value ->
+          if (index < 2) value else minOf(metric.reach, value + offset)
+        }
+      impressions = maxOf(impressions, kPlusReach.sum())
+      averageFrequency = (impressions.toDouble() / reach).toFloat()
+    }
+
+  @Test
   fun `incorrect weekly average frequency fails even with correct counts`() {
     val changed =
       changeWeeklyFrequency(report(checks.resultGroupSpecs)) { row ->
