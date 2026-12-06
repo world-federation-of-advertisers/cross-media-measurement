@@ -46,11 +46,12 @@ _accessPublicApiAddressName:                          "access-public"
 	}
 }
 
-#PublicServerMaxHeapSize:          "384M"
+// Reserve CPU and memory for concurrent creation of large requisitions.
+#PublicServerMaxHeapSize:          "512M"
 #PublicServerResourceRequirements: ResourceRequirements=#ResourceRequirements & {
 	requests: {
-		cpu:    "500m"
-		memory: "768Mi"
+		cpu:    "1000m"
+		memory: "1Gi"
 	}
 	limits: {
 		memory: ResourceRequirements.requests.memory
@@ -202,8 +203,8 @@ reporting: #Reporting & {
 				_javaOptions: {
 					maxHeapSize: #PublicServerMaxHeapSize
 					// Netty's pooled buffers are off-heap and not bounded by maxHeapSize;
-					// this keeps heap + direct + JVM overhead within the 768Mi container limit.
-					maxDirectMemorySize: "192M"
+					// this keeps heap + direct + JVM overhead within the 1Gi container limit.
+					maxDirectMemorySize: "256M"
 				}
 				resources: #PublicServerResourceRequirements
 			}

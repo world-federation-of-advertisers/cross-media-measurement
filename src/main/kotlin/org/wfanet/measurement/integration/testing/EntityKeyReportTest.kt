@@ -50,6 +50,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withTimeout
@@ -60,13 +61,17 @@ import okhttp3.tls.HeldCertificate
 import okhttp3.tls.decodeCertificatePem
 import org.measurement.integration.k8s.testing.EdpaReportingIntegrationTestConfig
 import org.measurement.integration.k8s.testing.ImpressionTestDataConfig
+import org.wfanet.measurement.api.v2alpha.DataProvidersGrpcKt.DataProvidersCoroutineStub
 import org.wfanet.measurement.api.v2alpha.EventGroup
 import org.wfanet.measurement.api.v2alpha.EventGroupKt
 import org.wfanet.measurement.api.v2alpha.EventGroupsGrpcKt.EventGroupsCoroutineStub
 import org.wfanet.measurement.api.v2alpha.ListEventGroupsRequestKt
+import org.wfanet.measurement.api.v2alpha.MeasurementsGrpcKt.MeasurementsCoroutineStub
 import org.wfanet.measurement.api.v2alpha.MediaType
 import org.wfanet.measurement.api.v2alpha.ModelLineKey
 import org.wfanet.measurement.api.v2alpha.PopulationSpec
+import org.wfanet.measurement.api.v2alpha.ProtocolConfig.Protocol.ProtocolCase
+import org.wfanet.measurement.api.v2alpha.batchGetMeasurementsRequest
 import org.wfanet.measurement.api.v2alpha.copy
 import org.wfanet.measurement.api.v2alpha.createEventGroupRequest
 import org.wfanet.measurement.api.v2alpha.event_templates.testing.v1.Common
@@ -76,6 +81,8 @@ import org.wfanet.measurement.api.v2alpha.event_templates.testing.v1.display
 import org.wfanet.measurement.api.v2alpha.event_templates.testing.v1.testEvent
 import org.wfanet.measurement.api.v2alpha.event_templates.testing.v1.video
 import org.wfanet.measurement.api.v2alpha.listEventGroupsRequest
+import org.wfanet.measurement.api.withAuthenticationKey
+import org.wfanet.measurement.common.api.grpc.batchResourcesWithAdaptiveBatchSize
 import org.wfanet.measurement.common.crypto.SigningCerts
 import org.wfanet.measurement.common.crypto.readPrivateKey
 import org.wfanet.measurement.common.getRuntimePath
@@ -110,6 +117,7 @@ import org.wfanet.measurement.reporting.v2alpha.BasicReport
 import org.wfanet.measurement.reporting.v2alpha.DimensionSpecKt
 import org.wfanet.measurement.reporting.v2alpha.EventGroupsGrpcKt.EventGroupsCoroutineStub as ReportingEventGroupsCoroutineStub
 import org.wfanet.measurement.reporting.v2alpha.ReportingSetsGrpcKt.ReportingSetsCoroutineStub
+import org.wfanet.measurement.reporting.v2alpha.ReportsGrpcKt.ReportsCoroutineStub
 import org.wfanet.measurement.reporting.v2alpha.ResultGroup
 import org.wfanet.measurement.reporting.v2alpha.ResultGroupMetricSpecKt
 import org.wfanet.measurement.reporting.v2alpha.dimensionSpec
@@ -124,6 +132,7 @@ import org.wfanet.measurement.reporting.v2alpha.resultGroupSpec
 class EntityKeyReportTest(
   private val scenario: EntityKeyReportTestScenario,
   private val includeFrequencyBreakdowns: Boolean = false,
+  private val expectedProtocol: ProtocolCase? = null,
 ) {
   private val channels = mutableListOf<ManagedChannel>()
   private val metadataTarget = environment("EDPA_PUBLIC_API_TARGET")
@@ -184,182 +193,251 @@ class EntityKeyReportTest(
   private val vidRanges = eventByVidRange.keys.toList()
   private val populationSize = vidRanges.sumOf { it.endVidInclusive - it.startVid + 1 }
 
+  suspend fun seed() {
+    try {
+      withTimeout(150.minutes) { prepareFixture(allowWrites = true) }
+    } finally {
+      channels.forEach { it.shutdown() }
+    }
+  }
+
   suspend fun run() {
     try {
       withTimeout(150.minutes) {
-        val metadataChannel =
-          channel(metadataTarget, "data_availability_tls", "edp_aggregator_root")
-        val metadata = ImpressionMetadataServiceCoroutineStub(metadataChannel)
-        val leases =
-          DataAvailabilitySyncLeaseServiceCoroutineStub(
-            metadataChannel.withDefaultDeadline(20, TimeUnit.SECONDS)
-          )
-        // Load every provider's credentials before any seeding so missing or invalid test
-        // runfiles fail immediately, rather than after writing another provider's fixture.
-        val eventGroupsByFixture =
-          fixtures.associateWith { fixture ->
-            EventGroupsCoroutineStub(
-              channel(
-                CONFIG.kingdomPublicApiTarget,
-                "${fixture.provider.certificatePrefix}_tls",
-                "kingdom_root",
-              )
-            )
-          }
-        for (fixture in fixtures) {
-          fixture.ensureEventGroups(eventGroupsByFixture.getValue(fixture))
-          fixture.seedImpressions(metadata, leases)
-          assertThat(fixture.adKeys.toSet()).hasSize(scenario.adsPerProvider)
-          fixture.verifyMetadata(metadata, fixture.adKeys)
+        val fixtureMode = System.getenv("ENTITY_KEY_REPORT_FIXTURE_MODE") ?: "seed"
+        require(fixtureMode in setOf("seed", "verify")) {
+          "ENTITY_KEY_REPORT_FIXTURE_MODE must be seed or verify"
         }
-        val referenceIds = fixtures.flatMap { it.adKeys.map { key -> referenceId(key) } }.toSet()
-        assertThat(referenceIds).hasSize(scenario.totalAds)
-        val dataProviders = scenario.dataProviders.map { it.name }
-
-        var selectedEventGroups: Map<String, Set<String>> = emptyMap()
-        var selectedReportingEventGroups: Map<String, Set<String>> = emptyMap()
-        val report =
-          reportingHarness().createBasicReportOverEventGroups(
-            runId = UUID.randomUUID().toString(),
-            reportTitle =
-              "${scenario.totalAds} ads across ${scenario.totalFiles} campaign files over 90 days",
-            campaignGroupDisplayName = "Entity key report test",
-            eventGroupReferenceIds = referenceIds,
-            eventGroupEntityTypes = setOf(AD_TYPE),
-            reportStart = reportStart,
-            reportEnd = reportEnd,
-            // Keep default embedded-summary coverage for the single-provider report. Weekly
-            // three-provider rows repeat 1,500 summaries, so use the existing compact view there.
-            excludeDeprecatedEventGroupSummaries = scenario.dataProviders.size > 1,
-            qualificationFilters =
-              multiEdpChecks?.qualificationFilters
-                ?: listOf(
-                  reportingImpressionQualificationFilter {
-                    impressionQualificationFilter = "impressionQualificationFilters/ami"
-                  }
-                ),
-          ) { groups ->
-            assertThat(groups.map { it.eventGroupReferenceId }.toSet())
-              .containsExactlyElementsIn(referenceIds)
-            assertThat(groups.map { it.cmmsDataProvider }.toSet())
-              .containsExactlyElementsIn(dataProviders)
-            assertThat(groups.map { it.cmmsEventGroup }.toSet()).hasSize(scenario.totalAds)
-            selectedEventGroups =
-              groups
-                .groupBy { it.cmmsDataProvider }
-                .mapValues { (_, values) -> values.map { it.cmmsEventGroup }.toSet() }
-            selectedReportingEventGroups =
-              groups
-                .groupBy { it.cmmsDataProvider }
-                .mapValues { (_, values) -> values.map { it.name }.toSet() }
-            for (fixture in fixtures) {
-              val selected = groups.filter { it.cmmsDataProvider == fixture.provider.name }
-              assertThat(selected.map { it.eventGroupReferenceId }.toSet())
-                .containsExactlyElementsIn(fixture.adKeys.map { referenceId(it) })
-              assertThat(selectedEventGroups.getValue(fixture.provider.name))
-                .hasSize(scenario.adsPerProvider)
-            }
-            multiEdpChecks?.resultGroupSpecs
-              ?: listOf(
-                resultGroupSpec {
-                  title = resultGroupTitle
-                  reportingUnit = reportingUnit {
-                    components += scenario.dataProviders.map { it.name }
-                  }
-                  metricFrequency = metricFrequencySpec { total = true }
-                  dimensionSpec = dimensionSpec {}
-                  resultGroupMetricSpec = resultGroupMetricSpec {
-                    reportingUnit =
-                      ResultGroupMetricSpecKt.reportingUnitMetricSetSpec {
-                        cumulative =
-                          ResultGroupMetricSpecKt.basicMetricSetSpec {
-                            reach = true
-                            kPlusReach = MAX_FREQUENCY
-                            impressions = true
-                            averageFrequency = true
-                          }
-                      }
-                  }
-                },
-                demographicResultGroup(DEMOGRAPHIC_REACH_TITLE, reachOnly = true),
-                demographicResultGroup(DEMOGRAPHIC_FREQUENCY_TITLE, reachOnly = false),
-              )
-          }
-        assertThat(report.state).isEqualTo(BasicReport.State.SUCCEEDED)
-        assertThat(report.resultGroupsList).isNotEmpty()
-        val reportingSets =
-          ReportingSetsCoroutineStub(
-            channel(CONFIG.reportingPublicApiTarget, "mc_tls", "reporting_root")
-          )
-        // Each component references a primitive ReportingSet. Read it once even though the same
-        // membership appears in the total and demographic results.
-        val membershipByReportingSet = mutableMapOf<String, Set<String>>()
-        for (result in report.resultGroupsList.flatMap { it.resultsList }) {
-          val components = result.metadata.reportingUnitSummary.reportingUnitComponentSummaryList
-          assertThat(components.map { it.component }).containsExactlyElementsIn(dataProviders)
-          for (component in components) {
-            if (scenario.dataProviders.size == 1) {
-              assertThat(component.eventGroupSummariesList.map { it.eventGroup }.toSet())
-                .containsExactlyElementsIn(
-                  selectedReportingEventGroups.getValue(component.component)
+        prepareFixture(allowWrites = fixtureMode == "seed")
+        if (expectedProtocol == null) {
+          runReport()
+        } else {
+          val clients =
+            scenario.dataProviders.associate { provider ->
+              provider.name to
+                DataProvidersCoroutineStub(
+                  channel(
+                      CONFIG.kingdomPublicApiTarget,
+                      "${provider.certificatePrefix}_tls",
+                      "kingdom_root",
+                    )
+                    .withDefaultDeadline(20, TimeUnit.SECONDS)
                 )
             }
-            assertThat(component.reportingSet).isNotEmpty()
-            val membership =
-              membershipByReportingSet[component.reportingSet]
-                ?: reportingSets
-                  .withDeadlineAfter(20, TimeUnit.SECONDS)
-                  .getReportingSet(getReportingSetRequest { name = component.reportingSet })
-                  .also { assertThat(it.hasPrimitive()).isTrue() }
-                  .primitive
-                  .cmmsEventGroupsList
-                  .toSet()
-                  .also { membershipByReportingSet[component.reportingSet] = it }
-            assertThat(membership)
-              .containsExactlyElementsIn(selectedEventGroups.getValue(component.component))
-          }
+          ReportProtocolTestContext(clients).run(expectedProtocol) { runReport() }
         }
-        if (multiEdpChecks != null) {
-          multiEdpChecks.verify(report)
-        } else {
-          assertThat(report.resultGroupsList.map { it.title })
-            .containsExactly(resultGroupTitle, DEMOGRAPHIC_REACH_TITLE, DEMOGRAPHIC_FREQUENCY_TITLE)
-          val resultGroup = report.resultGroupsList.single { it.title == resultGroupTitle }
-          val amiResult =
-            resultGroup.resultsList.single {
-              it.metadata.filter.impressionQualificationFilter ==
-                "impressionQualificationFilters/ami"
-            }
-          // Millions of impressions keep the signal well above the configured DP noise.
-          assertThat(amiResult.metricSet.reportingUnit.cumulative.impressions)
-            .isAtLeast((expectedImpressions * 0.85).toLong())
-          assertThat(amiResult.metricSet.reportingUnit.cumulative.impressions)
-            .isAtMost((expectedImpressions * 1.15).toLong())
-          assertThat(amiResult.metricSet.reportingUnit.cumulative.reach)
-            .isAtLeast((expectedReach * 0.85).toLong())
-          assertThat(amiResult.metricSet.reportingUnit.cumulative.reach)
-            .isAtMost((expectedReach * 1.15).toLong())
-          assertThat(amiResult.metricSet.reportingUnit.cumulative.kPlusReachList)
-            .hasSize(MAX_FREQUENCY)
-          for ((index, expected) in scenario.expectedKPlusReach.withIndex()) {
-            if (expected == 0L) continue
-            assertThat(amiResult.metricSet.reportingUnit.cumulative.kPlusReachList[index])
-              .isAtLeast((expected * 0.85).toLong())
-            assertThat(amiResult.metricSet.reportingUnit.cumulative.kPlusReachList[index])
-              .isAtMost((expected * 1.15).toLong())
-          }
-          assertThat(amiResult.metricSet.reportingUnit.cumulative.averageFrequency)
-            .isWithin(0.3f)
-            .of(scenario.expectedAverageFrequency)
-          verifyDemographics(report)
-        }
-        logger.info(
-          "Report ${report.name} SUCCEEDED for ${scenario.totalAds} ad keys across ${fixtures.size} DataProviders in ${scenario.totalFiles} campaign files"
-        )
       }
     } finally {
       channels.forEach { it.shutdown() }
     }
+  }
+
+  private suspend fun prepareFixture(allowWrites: Boolean) {
+    val metadataChannel = channel(metadataTarget, "data_availability_tls", "edp_aggregator_root")
+    val metadata = ImpressionMetadataServiceCoroutineStub(metadataChannel)
+    val leases =
+      DataAvailabilitySyncLeaseServiceCoroutineStub(
+        metadataChannel.withDefaultDeadline(20, TimeUnit.SECONDS)
+      )
+    // Load every provider's credentials before any seeding so missing or invalid test
+    // runfiles fail immediately, rather than after writing another provider's fixture.
+    val eventGroupsByFixture =
+      fixtures.associateWith { fixture ->
+        EventGroupsCoroutineStub(
+          channel(
+            CONFIG.kingdomPublicApiTarget,
+            "${fixture.provider.certificatePrefix}_tls",
+            "kingdom_root",
+          )
+        )
+      }
+    for (fixture in fixtures) {
+      fixture.ensureEventGroups(eventGroupsByFixture.getValue(fixture), allowWrites)
+      fixture.seedImpressions(metadata, leases, allowWrites)
+      assertThat(fixture.adKeys.toSet()).hasSize(scenario.adsPerProvider)
+      fixture.verifyMetadata(metadata, fixture.adKeys)
+    }
+  }
+
+  private suspend fun runReport() {
+    val referenceIds = fixtures.flatMap { it.adKeys.map { key -> referenceId(key) } }.toSet()
+    assertThat(referenceIds).hasSize(scenario.totalAds)
+    val dataProviders = scenario.dataProviders.map { it.name }
+
+    var selectedEventGroups: Map<String, Set<String>> = emptyMap()
+    var selectedReportingEventGroups: Map<String, Set<String>> = emptyMap()
+    val report =
+      reportingHarness().createBasicReportOverEventGroups(
+        runId = UUID.randomUUID().toString(),
+        reportTitle =
+          "${scenario.totalAds} ads across ${scenario.totalFiles} campaign files over 90 days",
+        campaignGroupDisplayName = "Entity key report test",
+        eventGroupReferenceIds = referenceIds,
+        eventGroupEntityTypes = setOf(AD_TYPE),
+        reportStart = reportStart,
+        reportEnd = reportEnd,
+        createTimeoutOverride = Duration.ofSeconds(75),
+        // Keep default embedded-summary coverage for the single-provider report. Weekly
+        // three-provider rows repeat 1,500 summaries, so use the existing compact view there.
+        excludeDeprecatedEventGroupSummaries = scenario.dataProviders.size > 1,
+        qualificationFilters =
+          multiEdpChecks?.qualificationFilters
+            ?: listOf(
+              reportingImpressionQualificationFilter {
+                impressionQualificationFilter = "impressionQualificationFilters/ami"
+              }
+            ),
+      ) { groups ->
+        assertThat(groups.map { it.eventGroupReferenceId }.toSet())
+          .containsExactlyElementsIn(referenceIds)
+        assertThat(groups.map { it.cmmsDataProvider }.toSet())
+          .containsExactlyElementsIn(dataProviders)
+        assertThat(groups.map { it.cmmsEventGroup }.toSet()).hasSize(scenario.totalAds)
+        selectedEventGroups =
+          groups
+            .groupBy { it.cmmsDataProvider }
+            .mapValues { (_, values) -> values.map { it.cmmsEventGroup }.toSet() }
+        selectedReportingEventGroups =
+          groups
+            .groupBy { it.cmmsDataProvider }
+            .mapValues { (_, values) -> values.map { it.name }.toSet() }
+        for (fixture in fixtures) {
+          val selected = groups.filter { it.cmmsDataProvider == fixture.provider.name }
+          assertThat(selected.map { it.eventGroupReferenceId }.toSet())
+            .containsExactlyElementsIn(fixture.adKeys.map { referenceId(it) })
+          assertThat(selectedEventGroups.getValue(fixture.provider.name))
+            .hasSize(scenario.adsPerProvider)
+        }
+        multiEdpChecks?.resultGroupSpecs
+          ?: listOf(
+            resultGroupSpec {
+              title = resultGroupTitle
+              reportingUnit = reportingUnit { components += scenario.dataProviders.map { it.name } }
+              metricFrequency = metricFrequencySpec { total = true }
+              dimensionSpec = dimensionSpec {}
+              resultGroupMetricSpec = resultGroupMetricSpec {
+                reportingUnit =
+                  ResultGroupMetricSpecKt.reportingUnitMetricSetSpec {
+                    cumulative =
+                      ResultGroupMetricSpecKt.basicMetricSetSpec {
+                        reach = true
+                        kPlusReach = MAX_FREQUENCY
+                        impressions = true
+                        averageFrequency = true
+                      }
+                  }
+              }
+            },
+            demographicResultGroup(DEMOGRAPHIC_REACH_TITLE, reachOnly = true),
+            demographicResultGroup(DEMOGRAPHIC_FREQUENCY_TITLE, reachOnly = false),
+          )
+      }
+    assertThat(report.state).isEqualTo(BasicReport.State.SUCCEEDED)
+    if (expectedProtocol != null) verifyProtocols(report, expectedProtocol)
+    assertThat(report.resultGroupsList).isNotEmpty()
+    val reportingSets =
+      ReportingSetsCoroutineStub(
+        channel(CONFIG.reportingPublicApiTarget, "mc_tls", "reporting_root")
+      )
+    // Each component references a primitive ReportingSet. Read it once even though the same
+    // membership appears in the total and demographic results.
+    val membershipByReportingSet = mutableMapOf<String, Set<String>>()
+    for (result in report.resultGroupsList.flatMap { it.resultsList }) {
+      val components = result.metadata.reportingUnitSummary.reportingUnitComponentSummaryList
+      assertThat(components.map { it.component }).containsExactlyElementsIn(dataProviders)
+      for (component in components) {
+        if (scenario.dataProviders.size == 1) {
+          assertThat(component.eventGroupSummariesList.map { it.eventGroup }.toSet())
+            .containsExactlyElementsIn(selectedReportingEventGroups.getValue(component.component))
+        }
+        assertThat(component.reportingSet).isNotEmpty()
+        val membership =
+          membershipByReportingSet[component.reportingSet]
+            ?: reportingSets
+              .withDeadlineAfter(20, TimeUnit.SECONDS)
+              .getReportingSet(getReportingSetRequest { name = component.reportingSet })
+              .also { assertThat(it.hasPrimitive()).isTrue() }
+              .primitive
+              .cmmsEventGroupsList
+              .toSet()
+              .also { membershipByReportingSet[component.reportingSet] = it }
+        assertThat(membership)
+          .containsExactlyElementsIn(selectedEventGroups.getValue(component.component))
+      }
+    }
+    if (multiEdpChecks != null) {
+      multiEdpChecks.verify(report)
+    } else {
+      assertThat(report.resultGroupsList.map { it.title })
+        .containsExactly(resultGroupTitle, DEMOGRAPHIC_REACH_TITLE, DEMOGRAPHIC_FREQUENCY_TITLE)
+      val resultGroup = report.resultGroupsList.single { it.title == resultGroupTitle }
+      val amiResult =
+        resultGroup.resultsList.single {
+          it.metadata.filter.impressionQualificationFilter == "impressionQualificationFilters/ami"
+        }
+      // Millions of impressions keep the signal well above the configured DP noise.
+      assertThat(amiResult.metricSet.reportingUnit.cumulative.impressions)
+        .isAtLeast((expectedImpressions * 0.85).toLong())
+      assertThat(amiResult.metricSet.reportingUnit.cumulative.impressions)
+        .isAtMost((expectedImpressions * 1.15).toLong())
+      assertThat(amiResult.metricSet.reportingUnit.cumulative.reach)
+        .isAtLeast((expectedReach * 0.85).toLong())
+      assertThat(amiResult.metricSet.reportingUnit.cumulative.reach)
+        .isAtMost((expectedReach * 1.15).toLong())
+      assertThat(amiResult.metricSet.reportingUnit.cumulative.kPlusReachList).hasSize(MAX_FREQUENCY)
+      for ((index, expected) in scenario.expectedKPlusReach.withIndex()) {
+        if (expected == 0L) continue
+        assertThat(amiResult.metricSet.reportingUnit.cumulative.kPlusReachList[index])
+          .isAtLeast((expected * 0.85).toLong())
+        assertThat(amiResult.metricSet.reportingUnit.cumulative.kPlusReachList[index])
+          .isAtMost((expected * 1.15).toLong())
+      }
+      assertThat(amiResult.metricSet.reportingUnit.cumulative.averageFrequency)
+        .isWithin(0.3f)
+        .of(scenario.expectedAverageFrequency)
+      verifyDemographics(report)
+    }
+    logger.info(
+      "Report ${report.name} SUCCEEDED for ${scenario.totalAds} ad keys across ${fixtures.size} DataProviders in ${scenario.totalFiles} campaign files"
+    )
+  }
+
+  private suspend fun verifyProtocols(report: BasicReport, protocol: ProtocolCase) {
+    val reports =
+      ReportsCoroutineStub(channel(CONFIG.reportingPublicApiTarget, "mc_tls", "reporting_root"))
+    val names = ReportProtocolChecks.measurementNames(report, reports)
+    val measurements =
+      MeasurementsCoroutineStub(
+          channel(CONFIG.kingdomPublicApiTarget, "mc_tls", "mc_trusted_certs")
+        )
+        .withAuthenticationKey(CONFIG.apiAuthenticationKey)
+    val counts = mutableMapOf<ProtocolCase, Int>()
+    measurements
+      .batchResourcesWithAdaptiveBatchSize(names.toList(), startingBatchSize = 50) { batch ->
+        withDeadlineAfter(20, TimeUnit.SECONDS)
+          .batchGetMeasurements(
+            batchGetMeasurementsRequest {
+              parent = CONFIG.measurementConsumer
+              this.names += batch
+            }
+          )
+          .measurementsList
+          .also { response ->
+            assertThat(response.map { it.name }).containsExactlyElementsIn(batch)
+          }
+      }
+      .collect { batch ->
+        ReportProtocolChecks.verify(batch, protocol)
+        for (measurement in batch) {
+          val actual = measurement.protocolConfig.protocolsList.single().protocolCase
+          counts[actual] = counts.getOrDefault(actual, 0) + 1
+        }
+      }
+    check(counts.getOrDefault(protocol, 0) > 0) { "No $protocol Measurements were exercised" }
+    check(counts.getOrDefault(ProtocolCase.DIRECT, 0) > 0) {
+      "No DIRECT Measurements were exercised"
+    }
+    logger.info("Verified ${names.size} Measurements for ${report.name}: $counts")
   }
 
   private fun demographicResultGroup(title: String, reachOnly: Boolean) = resultGroupSpec {
@@ -439,7 +517,7 @@ class EntityKeyReportTest(
         (0 until adsPerCampaign).map { ad -> adKey(campaign, ad) }
       }
 
-    suspend fun ensureEventGroups(stub: EventGroupsCoroutineStub) {
+    suspend fun ensureEventGroups(stub: EventGroupsCoroutineStub, allowWrites: Boolean) {
       val existing = mutableMapOf<String, EventGroup>()
       var template: EventGroup? = null
       var pageToken = ""
@@ -480,6 +558,9 @@ class EntityKeyReportTest(
         }
       for ((index, key) in keys.withIndex()) {
         val referenceId = referenceId(key)
+        check(allowWrites || referenceId in existing) {
+          "Shared fixture EventGroup is missing; run fixture preparation"
+        }
         val requestId = UUID.randomUUID().toString()
         val group =
           existing[referenceId]
@@ -523,6 +604,7 @@ class EntityKeyReportTest(
     suspend fun seedImpressions(
       metadata: ImpressionMetadataServiceCoroutineStub,
       leases: DataAvailabilitySyncLeaseServiceCoroutineStub,
+      allowWrites: Boolean,
     ) {
       val existing = mutableMapOf<String, ImpressionMetadata>()
       var pageToken = ""
@@ -545,78 +627,95 @@ class EntityKeyReportTest(
         pageToken = page.nextPageToken
         check(existing.size <= filesPerProvider) { "Unexpected metadata in the fixture prefix" }
       } while (pageToken.isNotEmpty())
+      val expectedBlobUris =
+        (0 until campaignsPerProvider)
+          .flatMap { campaign ->
+            reportDates.map { date ->
+              "gs://${CONFIG.storageBucket}/${metadataBlobKey(campaign, date)}"
+            }
+          }
+          .toSet()
+      check(allowWrites || existing.keys == expectedBlobUris) {
+        "Shared fixture metadata is incomplete; run fixture preparation"
+      }
       AeadConfig.register()
       StreamingAeadConfig.register()
       val kms = GcpKmsClient().withDefaultCredentials()
       assertThat(reportDates).hasSize(90)
-      coroutineScope {
-        val permits = Semaphore(4)
-        (0 until campaignsPerProvider)
-          .map { campaign ->
-            async(Dispatchers.IO) {
-              permits.withPermit {
-                val missingDates =
-                  reportDates.filter { date ->
-                    val uri = "gs://${CONFIG.storageBucket}/${metadataBlobKey(campaign, date)}"
-                    if (uri in existing) {
-                      false
-                    } else {
-                      val storedMetadata =
-                        storage.get(CONFIG.storageBucket, metadataBlobKey(campaign, date))
-                      if (storedMetadata == null) {
-                        true
-                      } else {
-                        val details = BlobDetails.parseFrom(storedMetadata.getContent())
-                        check(
-                          storage.get(
-                            CONFIG.storageBucket,
-                            "$prefix/$date/impressions-${campaignSuffix(campaign)}",
-                          ) != null
-                        ) {
-                          "The fixture metadata exists but its impressions blob is missing"
-                        }
-                        assertThat(details.modelLine).isEqualTo(CONFIG.modelLine)
-                        assertThat(details.encryptedDek.kekUri).isEqualTo(kekUri)
+      if (allowWrites) {
+        coroutineScope {
+          val permits = Semaphore(4)
+          (0 until campaignsPerProvider)
+            .map { campaign ->
+              async(Dispatchers.IO) {
+                permits.withPermit {
+                  val missingDates =
+                    reportDates.filter { date ->
+                      val uri = "gs://${CONFIG.storageBucket}/${metadataBlobKey(campaign, date)}"
+                      if (uri in existing) {
                         false
+                      } else {
+                        val storedMetadata =
+                          storage.get(CONFIG.storageBucket, metadataBlobKey(campaign, date))
+                        if (storedMetadata == null) {
+                          true
+                        } else {
+                          val details = BlobDetails.parseFrom(storedMetadata.getContent())
+                          check(
+                            storage.get(
+                              CONFIG.storageBucket,
+                              "$prefix/$date/impressions-${campaignSuffix(campaign)}",
+                            ) != null
+                          ) {
+                            "The fixture metadata exists but its impressions blob is missing"
+                          }
+                          assertThat(details.modelLine).isEqualTo(CONFIG.modelLine)
+                          assertThat(details.encryptedDek.kekUri).isEqualTo(kekUri)
+                          false
+                        }
                       }
                     }
-                  }
-                if (missingDates.isEmpty()) return@withPermit
-                val shards =
-                  missingDates.asSequence().map { date ->
-                    val timestamp = date.atStartOfDay(ZoneOffset.UTC).toInstant()
-                    val day = reportDates.indexOf(date)
-                    val groups =
-                      (0 until adsPerCampaign).asSequence().map { ad ->
-                        val firstIndex =
-                          ((campaign * adsPerCampaign + ad) * reportDates.size + day) *
-                            impressionsPerAd.toLong()
-                        EntityKeysWithLabeledEvents(
-                          listOf(campaignKey(campaign), adKey(campaign, ad)),
-                          (firstIndex until firstIndex + impressionsPerAd).asSequence().map { index
-                            ->
-                            labeledEventFor(timestamp, index, providerIndex)
-                          },
-                        )
-                      }
-                    EntityKeyedLabeledEventDateShard(date, groups)
-                  }
-                ImpressionsWriter(
-                    eventGroupReferenceId = "",
-                    eventGroupPath = "",
-                    kekUri = kekUri,
-                    kmsClient = kms,
-                    impressionsBucket = CONFIG.storageBucket,
-                    impressionsMetadataBucket = CONFIG.storageBucket,
-                    schema = "gs://",
-                    outputKey = campaignSuffix(campaign),
-                    includeEventGroupReferenceIdInImpressions = false,
-                  )
-                  .writeLabeledImpressionData(shards, CONFIG.modelLine, flatOutputBasePath = prefix)
+                  if (missingDates.isEmpty()) return@withPermit
+                  val shards =
+                    missingDates.asSequence().map { date ->
+                      val timestamp = date.atStartOfDay(ZoneOffset.UTC).toInstant()
+                      val day = reportDates.indexOf(date)
+                      val groups =
+                        (0 until adsPerCampaign).asSequence().map { ad ->
+                          val firstIndex =
+                            ((campaign * adsPerCampaign + ad) * reportDates.size + day) *
+                              impressionsPerAd.toLong()
+                          EntityKeysWithLabeledEvents(
+                            listOf(campaignKey(campaign), adKey(campaign, ad)),
+                            (firstIndex until firstIndex + impressionsPerAd).asSequence().map {
+                              index ->
+                              labeledEventFor(timestamp, index, providerIndex)
+                            },
+                          )
+                        }
+                      EntityKeyedLabeledEventDateShard(date, groups)
+                    }
+                  ImpressionsWriter(
+                      eventGroupReferenceId = "",
+                      eventGroupPath = "",
+                      kekUri = kekUri,
+                      kmsClient = kms,
+                      impressionsBucket = CONFIG.storageBucket,
+                      impressionsMetadataBucket = CONFIG.storageBucket,
+                      schema = "gs://",
+                      outputKey = campaignSuffix(campaign),
+                      includeEventGroupReferenceIdInImpressions = false,
+                    )
+                    .writeLabeledImpressionData(
+                      shards,
+                      CONFIG.modelLine,
+                      flatOutputBasePath = prefix,
+                    )
+                }
               }
             }
-          }
-          .awaitAll()
+            .awaitAll()
+        }
       }
       val expected =
         (0 until campaignsPerProvider).flatMap { campaign ->
@@ -670,6 +769,32 @@ class EntityKeyReportTest(
           existing.putAll(response.impressionMetadataList.associateBy { it.blobUri })
         }
       }
+      // Metadata can outlive its impression object. A prefix listing checks every expected
+      // campaign-day object without issuing thousands of individual GCS lookups.
+      val storedBlobNames =
+        storage
+          .list(
+            CONFIG.storageBucket,
+            Storage.BlobListOption.prefix("$prefix/"),
+            Storage.BlobListOption.fields(Storage.BlobField.NAME),
+          )
+          .iterateAll()
+          .map { it.name }
+          .toSet()
+      val expectedImpressionKeys =
+        (0 until campaignsPerProvider).flatMap { campaign ->
+          reportDates.map { date -> "$prefix/$date/impressions-${campaignSuffix(campaign)}" }
+        }
+      check(storedBlobNames.containsAll(expectedImpressionKeys)) {
+        "Shared fixture impression objects are missing; repair the fixture before running reports"
+      }
+      val referencedMetadataKeys =
+        expected.map { row ->
+          existing.getValue(row.blobUri).blobUri.removePrefix("gs://${CONFIG.storageBucket}/")
+        }
+      check(storedBlobNames.containsAll(referencedMetadataKeys)) {
+        "Shared fixture metadata objects are missing; repair the fixture before running reports"
+      }
       for (row in expected) {
         val actual = existing.getValue(row.blobUri)
         assertThat(actual.state).isEqualTo(ImpressionMetadata.State.ACTIVE)
@@ -678,7 +803,7 @@ class EntityKeyReportTest(
         assertThat(actual.entityKeysList).containsExactlyElementsIn(row.entityKeysList)
       }
       logger.info(
-        "Seeded ${scenario.filesPerProvider} campaign-day files and ${scenario.adsPerProvider} ads for $dataProvider"
+        "Verified ${scenario.filesPerProvider} campaign-day files and ${scenario.adsPerProvider} ads for $dataProvider"
       )
     }
 
@@ -810,16 +935,6 @@ class EntityKeyReportTest(
       eventGroupsClient = ReportingEventGroupsCoroutineStub(reportingChannel),
       reportingSetsClient = ReportingSetsCoroutineStub(reportingChannel),
       okHttpReportingClient = client,
-      // Include request setup and the complete response body in the creation deadline.
-      // Keep per-Metric deadlines and the 150-minute overall test timeout unchanged.
-      basicReportCreateTimeout =
-        Duration.ofMinutes(
-          when {
-            includeFrequencyBreakdowns -> 30
-            scenario.dataProviders.size > 1 -> 10
-            else -> 1
-          }
-        ),
       reportingGatewayScheme = url.scheme,
       reportingGatewayHost = url.host,
       reportingGatewayPort = url.port,
