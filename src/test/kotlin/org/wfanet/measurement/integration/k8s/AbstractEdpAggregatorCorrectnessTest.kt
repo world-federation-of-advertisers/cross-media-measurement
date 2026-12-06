@@ -22,6 +22,10 @@ import java.nio.file.Path
 import java.nio.file.Paths
 import java.time.Duration
 import kotlin.math.roundToLong
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.runBlocking
 import org.junit.Test
 import org.wfanet.measurement.api.v2alpha.EventGroup
@@ -32,6 +36,9 @@ import org.wfanet.measurement.api.v2alpha.ProtocolConfig
 import org.wfanet.measurement.api.v2alpha.differentialPrivacyParams
 import org.wfanet.measurement.api.v2alpha.listEventGroupsRequest
 import org.wfanet.measurement.api.withAuthenticationKey
+import org.wfanet.measurement.common.api.grpc.ResourceList
+import org.wfanet.measurement.common.api.grpc.flattenConcat
+import org.wfanet.measurement.common.api.grpc.listResources
 import org.wfanet.measurement.common.crypto.PrivateKeyHandle
 import org.wfanet.measurement.common.crypto.SigningCerts
 import org.wfanet.measurement.common.crypto.SigningKeyHandle
@@ -188,24 +195,10 @@ abstract class AbstractEdpAggregatorCorrectnessTest(
   @Test
   fun `EDPA EventGroup with non-default entity_type round-trips via the CMMS public API`() =
     runBlocking {
-      val response =
-        measurementSystem.publicEventGroupsStub
-          .withAuthenticationKey(measurementSystem.apiAuthenticationKey)
-          .listEventGroups(
-            listEventGroupsRequest {
-              parent = measurementSystem.measurementConsumerName
-              pageSize = 100
-              filter =
-                ListEventGroupsRequestKt.filter {
-                  dataProviderIn += measurementSystem.dataProviderNames
-                  entityTypeIn += "campaign"
-                  entityTypeIn += "creative-id"
-                }
-            }
-          )
-
-      val byRefId = response.eventGroupsList.associateBy { it.eventGroupReferenceId }
-      val creativeId: EventGroup = byRefId.getValue(CREATIVE_ID_EVENT_GROUP_REF_ID)
+      val creativeId =
+        listFixtureEventGroups(listOf("campaign", "creative-id")).first {
+          it.eventGroupReferenceId == CREATIVE_ID_EVENT_GROUP_REF_ID
+        }
       assertThat(creativeId.entityKey.entityType).isEqualTo("creative-id")
       assertThat(creativeId.entityKey.entityId).isEqualTo(CREATIVE_ID_ENTITY_ID)
       assertThat(creativeId.eventGroupMetadata.entityMetadata.fieldsMap).containsKey("placement")
@@ -224,21 +217,11 @@ abstract class AbstractEdpAggregatorCorrectnessTest(
   @Test
   fun `direct measurement with multi-entity-key blob filtering to one entity key succeeds`() =
     runBlocking {
-      val response =
-        measurementSystem.publicEventGroupsStub
-          .withAuthenticationKey(measurementSystem.apiAuthenticationKey)
-          .listEventGroups(
-            listEventGroupsRequest {
-              parent = measurementSystem.measurementConsumerName
-              pageSize = 100
-              filter =
-                ListEventGroupsRequestKt.filter {
-                  dataProviderIn += measurementSystem.dataProviderNames
-                  entityTypeIn += "creative-id"
-                }
-            }
-          )
-      val refIds = response.eventGroupsList.map { it.eventGroupReferenceId }.toSet()
+      val refIds =
+        listFixtureEventGroups(listOf("creative-id"))
+          .toList()
+          .map { it.eventGroupReferenceId }
+          .toSet()
       for (expectedRefId in MULTI_CREATIVE_REF_IDS) {
         assertThat(refIds).contains(expectedRefId)
       }
@@ -250,6 +233,29 @@ abstract class AbstractEdpAggregatorCorrectnessTest(
         reportId = ENTITY_KEY_REPORT_ID,
       )
     }
+
+  @OptIn(ExperimentalCoroutinesApi::class) // For flattenConcat.
+  private fun listFixtureEventGroups(entityTypes: List<String>): Flow<EventGroup> {
+    return measurementSystem.publicEventGroupsStub
+      .withAuthenticationKey(measurementSystem.apiAuthenticationKey)
+      .listResources { pageToken: String ->
+        val response =
+          listEventGroups(
+            listEventGroupsRequest {
+              parent = measurementSystem.measurementConsumerName
+              pageSize = 100
+              this.pageToken = pageToken
+              filter =
+                ListEventGroupsRequestKt.filter {
+                  dataProviderIn += measurementSystem.dataProviderNames
+                  entityTypeIn += entityTypes
+                }
+            }
+          )
+        ResourceList(response.eventGroupsList, response.nextPageToken)
+      }
+      .flattenConcat()
+  }
 
   interface MeasurementSystem {
     val runId: String
