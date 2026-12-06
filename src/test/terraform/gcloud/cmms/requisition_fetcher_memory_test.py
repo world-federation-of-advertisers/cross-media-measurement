@@ -142,7 +142,10 @@ class RequisitionFetcherMemoryTest(unittest.TestCase):
         # override, which must exercise the HTTP module's default in the plan.
         bindings = "\n".join(
             attribute(call, name, required=False)
-            for name in ("memory", "extra_env_vars")
+            for name in (
+                "memory", "extra_env_vars", "timeout_seconds",
+                "max_instances", "concurrency",
+            )
         )
         settings = evaluate(
             'variable "cloud_function_configs" { default = { requisition_fetcher = { extra_env_vars = '
@@ -183,6 +186,14 @@ run "actual_fetcher_memory_profile" {
     error_message = "The deployed fetcher must allocate a 4 GiB container."
   }
   assert {
+    condition = terraform_data.deploy_http_cloud_function.triggers_replace[5] == 1740
+    error_message = "Allow a large scan to finish within the scheduler attempt deadline."
+  }
+  assert {
+    condition = terraform_data.deploy_http_cloud_function.triggers_replace[6] == 1 && terraform_data.deploy_http_cloud_function.triggers_replace[7] == 1
+    error_message = "Keep one fetcher instance accepting one request."
+  }
+  assert {
     condition = length([for entry in split(",", terraform_data.deploy_http_cloud_function.triggers_replace[2]) : entry if startswith(entry, "JAVA_TOOL_OPTIONS=")]) == 1
     error_message = "Deploy exactly one JAVA_TOOL_OPTIONS value."
   }
@@ -214,6 +225,37 @@ run "actual_fetcher_memory_profile" {
             self.assertEqual(
                 result.returncode, 0, (result.stdout + result.stderr)[-8000:]
             )
+
+    def test_scheduler_waits_for_function(self):
+        edpa_source = formatted_source(
+            ROOT / "src/main/terraform/gcloud/modules/edp-aggregator/main.tf"
+        )
+        call = block_body(edpa_source, 'module "requisition_fetcher_cloud_scheduler"')
+        binding = attribute(call, "scheduler_config")
+        settings = evaluate(
+            'variable "requisition_fetcher_scheduler_config" { default = { schedule = "*/5 * * * *" } }\n'
+            "locals {\n" + binding + "\n}\n",
+            "local.scheduler_config",
+        )
+        self.assertEqual(settings["attempt_deadline"], "1800s")
+        workflow = (ROOT / ".github/workflows/update-cmms.yml").read_text()
+        drain = re.search(r"remaining=\$\(\(\s*(\d+)\s*-\s*elapsed\s*\)\)", workflow)
+        self.assertIsNotNone(drain, "Deployment must wait for in-flight fetches.")
+        self.assertGreaterEqual(
+            int(drain.group(1)), int(settings["attempt_deadline"].removesuffix("s"))
+        )
+
+        self.assertEqual(settings["schedule"], "*/5 * * * *")
+        cmms_source = formatted_source(
+            ROOT / "src/main/terraform/gcloud/cmms/edp_aggregator.tf"
+        )
+        cmms_locals = block_body(cmms_source, "locals")
+        configuration = attribute(cmms_locals, "requisition_fetcher_scheduler_config")
+        schedule = attribute(configuration, "schedule")
+        actual_schedule = evaluate(
+            "locals {\n" + schedule + "\n}\n", "local.schedule"
+        )
+        self.assertEqual(actual_schedule, settings["schedule"])
 
     def test_actual_fetcher_profile(self):
         self.plan("", ["-Xmx2G", "-XX:MaxDirectMemorySize=256M"])

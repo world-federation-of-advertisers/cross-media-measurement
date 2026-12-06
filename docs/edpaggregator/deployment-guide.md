@@ -270,11 +270,18 @@ deterministic WorkItem before creating it. If ResultsFulfiller exhausts its queu
 control plane leaves the WorkItem `FAILED` for operator investigation; scheduled fetches do not
 restart its dead-letter cycle. Rows already in `PROCESSING` remain discoverable for that recovery.
 
-The function runs with `max_instances = 1` and a `timeout_seconds` that exceeds the
-internal drain ticker interval (default `600` / 10 min in test environments; raise
-toward the gen2 HTTP maximum of `3600` for large backlogs). Widen the scheduler
-interval past the expected drain time so successive invocations never overlap. See
-the [Metadata Operator Guide](metadata-operator-guide.md) for sizing.
+The function runs with `max_instances = 1` and `concurrency = 1`. Halo-managed
+environments allow 1,740 seconds for the HTTP request and 1,800 seconds for the
+Scheduler attempt. [Cloud Scheduler serializes executions of one job](https://cloud.google.com/scheduler/docs/reference/rest/v1/projects.locations.jobs#Job):
+if a scan is still running, the next scheduled start is delayed. The five-minute
+schedule therefore keeps small workloads responsive without issuing overlapping
+scheduled requests during a longer scan.
+
+Keep the Scheduler attempt deadline above the HTTP timeout. An HTTP timeout ends
+the response but does not terminate application work; retries, duplicate deliveries,
+and independent test triggers still need idempotent handling. Instance concurrency
+alone is not a durable lock. See the [Metadata Operator Guide](metadata-operator-guide.md)
+for sizing.
 
 Config: [`RequisitionFetcherConfig`](#requisitionfetcher-config-requisitionfetcherconfig).
 

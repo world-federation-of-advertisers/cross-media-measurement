@@ -380,24 +380,24 @@ module "requisition_fetcher_cloud_function" {
   secrets_to_access                        = [for key in local.requisition_fetcher_secrets_access : local.all_secrets[key].secret_id]
   config_path                              = var.requisition_fetcher_config.local_path
 
-  # Keep FLUSH_INTERVAL < timeout_seconds < the scheduler interval. Below FLUSH_INTERVAL the
-  # function dies before the drain ticker fires and a long run dispatches nothing; above the
-  # scheduler interval a run is still going when the next fires, leaving overlap protection to
-  # max_instances = 1 (the Cloud Scheduler -> Cloud Function path has no built-in overlap guard,
-  # unlike a K8s CronJob concurrencyPolicy).
-  #
-  # A production data provider with a large UNFULFILLED backlog may need substantially longer to
-  # drain — raise timeout_seconds toward 3600s (the gen2 HTTP-trigger maximum, 60m), and widen the
-  # scheduler interval past it rather than firing rejected requests mid-drain.
-  timeout_seconds = 240
+  # A large report can require thousands of resized Kingdom pages across providers.
+  # Keep this below the scheduler's attempt deadline so one scheduled invocation can
+  # finish instead of timing out and leaving work running while another scan starts.
+  # Cloud Run's HTTP timeout ends the response; it does not terminate application work.
+  # One instance accepting one request also bounds simultaneous test-triggered scans.
+  timeout_seconds = 1740
   max_instances   = 1
+  concurrency     = 1
 }
 
 module "requisition_fetcher_cloud_scheduler" {
   source                    = "../cloud-scheduler"
   terraform_service_account = var.terraform_service_account
-  scheduler_config          = var.requisition_fetcher_scheduler_config
-  depends_on                = [module.requisition_fetcher_cloud_function]
+  # Scheduler serializes this job and delays its next tick while the active scan runs.
+  scheduler_config = merge(var.requisition_fetcher_scheduler_config, {
+    attempt_deadline = "1800s"
+  })
+  depends_on = [module.requisition_fetcher_cloud_function]
 }
 
 module "event_group_sync_cloud_function" {
