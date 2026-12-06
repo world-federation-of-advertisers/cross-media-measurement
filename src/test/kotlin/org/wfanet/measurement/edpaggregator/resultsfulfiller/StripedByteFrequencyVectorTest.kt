@@ -25,6 +25,7 @@ import kotlinx.coroutines.runBlocking
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.junit.runners.JUnit4
+import org.wfanet.measurement.computation.SampledIndexRanges
 
 @RunWith(JUnit4::class)
 class StripedByteFrequencyVectorTest {
@@ -70,6 +71,50 @@ class StripedByteFrequencyVectorTest {
 
     val array = vector.getByteArray()
     assertThat(array[index]).isEqualTo(127) // Should be capped at 127
+  }
+
+  @Test
+  fun `clippingStats keeps separate impression and VID counts for overlapping samples`() {
+    val wrapped = SampledIndexRanges(8..9, 0..2)
+    val middle = SampledIndexRanges(1..5, IntRange.EMPTY)
+    val vector = StripedByteFrequencyVector.trackingClippedImpressions(10, listOf(wrapped, middle))
+    repeat(127) { vector.increment(8) }
+    repeat(130) { vector.increment(9) }
+    repeat(129) { vector.increment(1) }
+    repeat(148) { vector.increment(4) }
+    repeat(180) { vector.increment(7) }
+
+    assertThat(vector.clippingStats(8..9, 0..2))
+      .isEqualTo(StripedByteFrequencyVector.ClippingStats(impressions = 5L, vids = 2))
+    assertThat(vector.clippingStats(1..5, IntRange.EMPTY))
+      .isEqualTo(StripedByteFrequencyVector.ClippingStats(impressions = 23L, vids = 2))
+  }
+
+  @Test
+  fun `merge retains clipped impressions and deduplicates their VIDs`() {
+    val samples =
+      listOf(
+        SampledIndexRanges(1..2, IntRange.EMPTY),
+        SampledIndexRanges(2..2, IntRange.EMPTY),
+        SampledIndexRanges(6..6, IntRange.EMPTY),
+      )
+    val first = StripedByteFrequencyVector.trackingClippedImpressions(10, samples)
+    val second = StripedByteFrequencyVector.trackingClippedImpressions(10, samples)
+    repeat(128) { first.increment(2) }
+    repeat(129) { second.increment(2) }
+    repeat(64) { first.increment(1) }
+    repeat(64) { second.increment(1) }
+    repeat(130) { second.increment(6) }
+
+    first.merge(second)
+
+    assertThat(first.clippingStats(2..2, IntRange.EMPTY))
+      .isEqualTo(StripedByteFrequencyVector.ClippingStats(impressions = 130L, vids = 1))
+    // VID 1 adds one more clipped impression: its two input counts of 64 sum to 128.
+    assertThat(first.clippingStats(1..2, IntRange.EMPTY))
+      .isEqualTo(StripedByteFrequencyVector.ClippingStats(impressions = 131L, vids = 2))
+    assertThat(first.clippingStats(6..6, IntRange.EMPTY))
+      .isEqualTo(StripedByteFrequencyVector.ClippingStats(impressions = 3L, vids = 1))
   }
 
   @Test

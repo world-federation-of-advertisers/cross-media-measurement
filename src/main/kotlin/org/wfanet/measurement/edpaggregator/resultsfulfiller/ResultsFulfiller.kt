@@ -201,7 +201,10 @@ class ResultsFulfiller(
   }
 
   private val orchestrator: EventProcessingOrchestrator<Message> by lazy {
-    EventProcessingOrchestrator<Message>(privateEncryptionKey = privateEncryptionKey)
+    EventProcessingOrchestrator<Message>(
+      privateEncryptionKey = privateEncryptionKey,
+      trackTrusTeeV2Clipping = fulfillerSelector.tracksTrusTeeV2Clipping,
+    )
   }
 
   /**

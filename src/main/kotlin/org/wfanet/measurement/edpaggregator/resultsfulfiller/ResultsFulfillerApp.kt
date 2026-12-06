@@ -82,6 +82,8 @@ import org.wfanet.measurement.storage.SelectedStorageClient
  *   methods without a dedicated per-method limit (`GetRequisition` and `ListRequisitions` each have
  *   their own).
  * @param metrics Metrics recorder for telemetry.
+ * @param dataProvidersOmittingTrusTeeV2ClippingMetric DataProvider resource names that opt out of
+ *   raw clipping telemetry.
  * @constructor Initializes the application with all required dependencies for result fulfillment.
  */
 class ResultsFulfillerApp(
@@ -104,6 +106,7 @@ class ResultsFulfillerApp(
   private val kingdomThrottler: Throttler,
   private val metrics: ResultsFulfillerMetrics,
   private val logMeasurementValues: Boolean,
+  private val dataProvidersOmittingTrusTeeV2ClippingMetric: Set<String> = emptySet(),
 ) :
   BaseTeeApplication(
     subscriptionId = subscriptionId,
@@ -243,6 +246,9 @@ class ResultsFulfillerApp(
         trusTeeV2ImpressionCountMode = fulfillerParams.trusTeeV2Config.impressionCountMode,
         trusTeeV2MaxFrequencyPerUser = fulfillerParams.trusTeeV2Config.maxFrequencyPerUserOrNull,
         logMeasurementValues = logMeasurementValues,
+        metrics = metrics,
+        omitTrusTeeV2ClippingMetric =
+          fulfillerParams.dataProvider in dataProvidersOmittingTrusTeeV2ClippingMetric,
       )
     val modelLineInfoMapWithAliases =
       if (fulfillerParams.modelLineMapMap.isEmpty()) {
