@@ -187,6 +187,25 @@ reporting: #Reporting & {
 
 	configMaps: "java": #JavaConfigMap
 
+	// Keep a serving endpoint while GKE drains a node. These are stateless API replicas;
+	// PostgreSQL connection-pool limits apply independently to each internal-server replica.
+	for name in [
+		"postgres-internal-reporting-server",
+		"reporting-v2alpha-public-api-server",
+		"reporting-grpc-gateway",
+	] {
+		deploymentPodDisruptionBudgets: "\(name)": spec: minAvailable: 1
+		deployments: "\(name)": spec: {
+			replicas: 2
+			template: spec: topologySpreadConstraints: [{
+				maxSkew:           1
+				topologyKey:       "kubernetes.io/hostname"
+				whenUnsatisfiable: "ScheduleAnyway"
+				labelSelector:     reporting.deployments[name].spec.selector
+			}]
+		}
+	}
+
 	deploymentPodDisruptionBudgets: {
 		"access-internal-api-server": spec: minAvailable: 1
 		"access-public-api-server": spec: minAvailable:   1
