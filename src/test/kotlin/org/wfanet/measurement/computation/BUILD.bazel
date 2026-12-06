@@ -132,3 +132,14 @@ kt_jvm_test(
         "@wfa_common_jvm//imports/java/org/junit",
     ],
 )
+
+kt_jvm_test(
+    name = "GaussianMechanismTest",
+    srcs = ["GaussianMechanismTest.kt"],
+    deps = [
+        "//src/main/kotlin/org/wfanet/measurement/computation:differential_privacy_params",
+        "//src/main/kotlin/org/wfanet/measurement/computation:gaussian_mechanism",
+        "@wfa_common_jvm//imports/java/com/google/common/truth",
+        "@wfa_common_jvm//imports/java/org/junit",
+    ],
+)
