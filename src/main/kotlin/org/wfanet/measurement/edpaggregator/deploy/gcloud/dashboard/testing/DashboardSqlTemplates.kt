@@ -27,6 +27,9 @@ import java.nio.file.Paths
  * could drift from the others and silently check different SQL than Terraform deploys.
  */
 object DashboardSqlTemplates {
+  private const val EXTERNAL_QUERY = "EXTERNAL_QUERY("
+  private val FROM_TABLE = Regex("""\bFROM\s+(\w+)""")
+
   private const val SQL_DIR = "src/main/terraform/gcloud/cmms/sql"
 
   /**
@@ -37,6 +40,44 @@ object DashboardSqlTemplates {
     val runfilesDir = System.getenv("TEST_SRCDIR") ?: "."
     val workspace = System.getenv("TEST_WORKSPACE") ?: "__main__"
     return Files.readString(Paths.get(runfilesDir, workspace, SQL_DIR, fileName))
+  }
+
+  /**
+   * Returns a scheduled query's source SELECT with every federated read replaced by [fixtures],
+   * keyed by the main table in the pushed-down query. Requires exactly one read per fixture.
+   */
+  fun fixtureSourceQuery(template: String, fixtures: Map<String, String>): String {
+    val sourceStart = template.indexOf("USING (")
+    val sourceEnd = template.lastIndexOf(") S")
+    check(sourceStart >= 0 && sourceEnd > sourceStart) { "Missing MERGE source query" }
+    val sql = template.substring(sourceStart + "USING (".length, sourceEnd)
+    val result = StringBuilder()
+    val used = mutableListOf<String>()
+    var cursor = 0
+    while (true) {
+      val call = sql.indexOf(EXTERNAL_QUERY, cursor)
+      if (call < 0) {
+        result.append(sql, cursor, sql.length)
+        break
+      }
+      val queryStart = sql.indexOf("'''", call)
+      val queryEnd = sql.indexOf("'''", queryStart + 3)
+      val callEnd = sql.indexOf(")", queryEnd + 3)
+      check(queryStart >= 0 && queryEnd >= 0 && callEnd >= 0) {
+        "Malformed EXTERNAL_QUERY call at offset $call"
+      }
+      // Earlier FROM clauses may sit in subqueries or CTEs.
+      val table = FROM_TABLE.findAll(sql.substring(queryStart + 3, queryEnd)).last().groupValues[1]
+      val fixture = checkNotNull(fixtures[table]) { "No fixture for federated read of $table" }
+      used += table
+      result.append(sql, cursor, call).append("(").append(fixture).append(")")
+      cursor = callEnd + 1
+    }
+    // A surviving EXTERNAL_QUERY would read real data, so substitution must be total.
+    check(used.sorted() == fixtures.keys.sorted()) {
+      "Expected one federated read per fixture ${fixtures.keys.sorted()}, found ${used.sorted()}"
+    }
+    return result.toString()
   }
 
   /**

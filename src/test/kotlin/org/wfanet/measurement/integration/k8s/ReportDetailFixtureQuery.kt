@@ -16,6 +16,7 @@
 
 package org.wfanet.measurement.integration.k8s
 
+import org.wfanet.measurement.edpaggregator.deploy.gcloud.dashboard.testing.DashboardSqlTemplates.fixtureSourceQuery
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.dashboard.testing.DashboardSqlTemplates.readSqlFile
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.dashboard.testing.DashboardSqlTemplates.render
 
@@ -93,12 +94,9 @@ class ReportDetailFixtureQuery(private val project: String, private val region: 
    */
   fun sourceQuery(platform: Boolean): String {
     val rendered = render(readSqlFile("report_detail.sql"), platform)
-    val source =
-      rendered.substring(
-        rendered.indexOf("USING (") + "USING (".length,
-        rendered.lastIndexOf(") S"),
-      )
-    return substituteFederatedReads(source)
+    return fixtureSourceQuery(rendered, fixtures)
+      .replace("\${project_id}", project)
+      .replace("\${region}", region)
   }
 
   /** Query returning the API IDs the UDF assigns to the fixture's external IDs. */
@@ -106,36 +104,6 @@ class ReportDetailFixtureQuery(private val project: String, private val region: 
     "SELECT $udf($META_DP) AS meta_dp, $udf($OTHER_DP) AS other_dp, " +
       "$udf($SHARED_EG) AS shared_eg, $udf($META_ONLY_EG) AS meta_only_eg, " +
       "$udf($OTHER_ONLY_EG) AS other_only_eg"
-
-  private fun substituteFederatedReads(sql: String): String {
-    val result = StringBuilder()
-    val used = mutableListOf<String>()
-    var cursor = 0
-    while (true) {
-      val call = sql.indexOf(EXTERNAL_QUERY, cursor)
-      if (call < 0) {
-        result.append(sql, cursor, sql.length)
-        break
-      }
-      val queryStart = sql.indexOf("'''", call)
-      val queryEnd = sql.indexOf("'''", queryStart + 3)
-      val callEnd = sql.indexOf(")", queryEnd + 3)
-      check(queryStart >= 0 && queryEnd >= 0 && callEnd >= 0) {
-        "Malformed EXTERNAL_QUERY call at offset $call"
-      }
-      // The last FROM in a pushed-down query names its main table; earlier ones may sit in CTEs.
-      val table = FROM_TABLE.findAll(sql.substring(queryStart + 3, queryEnd)).last().groupValues[1]
-      val fixture = checkNotNull(fixtures[table]) { "No fixture for federated read of $table" }
-      used += table
-      result.append(sql, cursor, call).append("(").append(fixture).append(")")
-      cursor = callEnd + 1
-    }
-    // A surviving EXTERNAL_QUERY would read real data, so the substitution must be total.
-    check(used.sorted() == fixtures.keys.sorted()) {
-      "Expected one federated read per fixture ${fixtures.keys.sorted()}, found ${used.sorted()}"
-    }
-    return result.toString().replace("\${project_id}", project).replace("\${region}", region)
-  }
 
   companion object {
     const val MC_ALPHA = "mc-alpha"
@@ -150,8 +118,5 @@ class ReportDetailFixtureQuery(private val project: String, private val region: 
     private const val SHARED_EG = 555L
     private const val META_ONLY_EG = 556L
     private const val OTHER_ONLY_EG = 557L
-
-    private const val EXTERNAL_QUERY = "EXTERNAL_QUERY("
-    private val FROM_TABLE = Regex("""\bFROM\s+(\w+)""")
   }
 }

@@ -543,6 +543,7 @@ kt_jvm_library(
     srcs = [
         "DashboardIsolationTest.kt",
         "ReportDetailFixtureQuery.kt",
+        "RequisitionOverviewFixtureQuery.kt",
     ],
     deps = [
         "//src/main/kotlin/org/wfanet/measurement/edpaggregator/deploy/gcloud/dashboard:dashboard_isolation_checks",
@@ -557,7 +558,10 @@ kt_jvm_library(
 java_test(
     name = "DashboardIsolationTest",
     timeout = "moderate",
-    data = ["//src/main/terraform/gcloud/cmms/sql:report_detail.sql"],
+    data = [
+        "//src/main/terraform/gcloud/cmms/sql:report_detail.sql",
+        "//src/main/terraform/gcloud/cmms/sql:requisition_overview.sql",
+    ],
     tags = [
         "exclusive",
         "external",
