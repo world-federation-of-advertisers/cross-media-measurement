@@ -1,6 +1,7 @@
 # DO_NOT_SUBMIT: Preserve the separately deployed scrub API only in dev validation.
 # The report stack changes no RPCs. These existing servers also host the scrub
 # publication journal and relay, which are absent from the report-only images.
+import base64
 import copy
 import json
 import os
@@ -47,6 +48,16 @@ def identity(value):
     return value["kind"], value["metadata"].get("namespace", "default"), value["metadata"]["name"]
 
 
+def payload(value):
+    if value["kind"] != "Secret":
+        return value.get("data", {})
+    # Kustomize/kubectl can encode the same bytes through data or stringData.
+    # Compare the credential bytes without copying or printing the live values.
+    data = {key: base64.b64decode(encoded) for key, encoded in value.get("data", {}).items()}
+    data.update({key: encoded.encode() for key, encoded in value.get("stringData", {}).items()})
+    return data
+
+
 def main():
     rendered = command(["kubectl", "kustomize", os.environ["KUSTOMIZE_PATH"]])
     converted = command(
@@ -76,8 +87,12 @@ def main():
                 ))
                 ident = identity(live)
                 if ident in objects:
-                    if live.get("data") != objects[ident].get("data"):
-                        raise RuntimeError("Shared metadata configuration changed: " + reference)
+                    if payload(live) != payload(objects[ident]):
+                        raise RuntimeError(
+                            "Shared metadata configuration changed: " + reference
+                            + "; live keys=" + ",".join(sorted(payload(live)))
+                            + "; archive keys=" + ",".join(sorted(payload(objects[ident])))
+                        )
                 elif kind == "Secret":
                     # Keep TLS data solely from the normal deployment archive.
                     # Never copy live credentials into the validation overlay.
