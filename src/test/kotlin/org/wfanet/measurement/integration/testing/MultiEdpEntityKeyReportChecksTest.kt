@@ -303,6 +303,73 @@ class MultiEdpEntityKeyReportChecksTest {
   }
 
   @Test
+  fun `total demographic impressions allow independent privacy noise`() {
+    checks.verify(offsetTotalDemographicImpressions(105_000L, reportingUnit = false))
+  }
+
+  @Test
+  fun `reporting unit impression noise accounts for all publishers`() {
+    checks.verify(offsetTotalDemographicImpressions(450_000L, reportingUnit = true))
+  }
+
+  @Test
+  fun `total demographic impressions outside the noise allowance fail`() {
+    assertFailsWith<AssertionError> {
+      checks.verify(offsetTotalDemographicImpressions(600_000L, reportingUnit = false))
+    }
+  }
+
+  @Test
+  fun `missing total demographic impressions fail with a matching zero ratio`() {
+    val perCell =
+      scenario.expectedMetrics(scenario.dates.size, mrc = true, providerCount = 1).impressions /
+        cells.size
+    assertFailsWith<AssertionError> {
+      checks.verify(offsetTotalDemographicImpressions(-perCell, reportingUnit = false))
+    }
+  }
+
+  private fun offsetTotalDemographicImpressions(offset: Long, reportingUnit: Boolean): BasicReport {
+    fun corrected(metric: ResultGroup.MetricSet.BasicMetricSet) =
+      metric.copy {
+        impressions += offset
+        averageFrequency = (impressions.toDouble() / reach).toFloat()
+      }
+
+    return changeRows(
+      report(checks.resultGroupSpecs),
+      "Total reach, frequency and impressions by",
+    ) { row ->
+      if (!row.metadata.filter.impressionQualificationFilter.endsWith("/mrc")) row
+      else
+        row.copy {
+          metricSet =
+            row.metricSet.copy {
+              if (reportingUnit) {
+                this.reportingUnit =
+                  row.metricSet.reportingUnit.copy {
+                    cumulative = corrected(row.metricSet.reportingUnit.cumulative)
+                  }
+              } else {
+                components.clear()
+                components +=
+                  row.metricSet.componentsList.map { component ->
+                    if (component.key != scenario.dataProviders.first().name) component
+                    else
+                      component.copy {
+                        value =
+                          component.value.copy {
+                            cumulative = corrected(component.value.cumulative)
+                          }
+                      }
+                  }
+              }
+            }
+        }
+    }
+  }
+
+  @Test
   fun `incorrect weekly average frequency fails even with correct counts`() {
     val changed =
       changeWeeklyFrequency(report(checks.resultGroupSpecs)) { row ->

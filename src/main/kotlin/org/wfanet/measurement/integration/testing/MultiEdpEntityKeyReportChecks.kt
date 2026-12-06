@@ -21,6 +21,8 @@ import com.google.type.DayOfWeek
 import java.time.LocalDate
 import java.time.ZoneOffset
 import java.time.temporal.ChronoUnit
+import kotlin.math.ceil
+import kotlin.math.sqrt
 import org.wfanet.measurement.common.toProtoTime
 import org.wfanet.measurement.reporting.v2alpha.BasicReport
 import org.wfanet.measurement.reporting.v2alpha.DimensionSpecKt
@@ -168,6 +170,7 @@ internal class MultiEdpEntityKeyReportChecks(
             group.frequency,
             group.weekly,
             group.demographics,
+            impressionProviders = scenario.dataProviders.size,
           )
           if (group.components) {
             for (provider in scenario.dataProviders) {
@@ -310,6 +313,7 @@ internal class MultiEdpEntityKeyReportChecks(
     frequency: Boolean,
     weekly: Boolean,
     demographics: Boolean,
+    impressionProviders: Int = 1,
   ) {
     for (metric in metrics) {
       assertThat(metric.reach).isAtLeast(0L)
@@ -342,7 +346,7 @@ internal class MultiEdpEntityKeyReportChecks(
           )
       }
     }
-    verifyTotals(metrics, expected, frequency, weekly, demographics)
+    verifyTotals(metrics, expected, frequency, weekly, demographics, impressionProviders)
   }
 
   private fun verifyWeeklyCohortTotals(
@@ -366,6 +370,7 @@ internal class MultiEdpEntityKeyReportChecks(
     frequency: Boolean,
     weekly: Boolean,
     demographics: Boolean,
+    impressionProviders: Int = 1,
   ) {
     close(metrics.sumOf { it.reach }, expected.reach, weekly, demographics)
     if (frequency) {
@@ -374,7 +379,15 @@ internal class MultiEdpEntityKeyReportChecks(
       // whole period. Check each histogram and reported ratio above, and retain
       // fixture-value impression checks for directly measured full-period results.
       if (!weekly || !demographics) {
-        close(metrics.sumOf { it.impressions }, expected.impressions, weekly, demographics)
+        val independentEstimates = metrics.size * impressionProviders
+        close(
+          metrics.sumOf { it.impressions },
+          expected.impressions,
+          weekly,
+          demographics,
+          minimumTolerance =
+            ceil(IMPRESSION_FIVE_SIGMA * sqrt(independentEstimates.toDouble())).toLong(),
+        )
       }
       for (i in expected.kPlusReach.indices) close(
         metrics.sumOf { it.kPlusReachList[i] },
@@ -385,7 +398,13 @@ internal class MultiEdpEntityKeyReportChecks(
     }
   }
 
-  private fun close(actual: Long, expected: Long, weekly: Boolean, demographics: Boolean) {
+  private fun close(
+    actual: Long,
+    expected: Long,
+    weekly: Boolean,
+    demographics: Boolean,
+    minimumTolerance: Long = 0L,
+  ) {
     // Partial weeks have less signal than totals. Absolute margins allow configured DP
     // noise (including six independently noised demographic cells); tight total checks
     // still detect a missing publisher, cohort, or qualification filter.
@@ -396,7 +415,7 @@ internal class MultiEdpEntityKeyReportChecks(
         expected == 0L -> if (demographics) 250_000L else 100_000L
         else -> 0L
       }
-    val tolerance = maxOf((expected * relative).toLong(), floor)
+    val tolerance = maxOf((expected * relative).toLong(), floor, minimumTolerance)
     assertThat(actual).isAtLeast(maxOf(0L, expected - tolerance))
     assertThat(actual).isAtMost(expected + tolerance)
   }
@@ -424,6 +443,9 @@ internal class MultiEdpEntityKeyReportChecks(
     }
 
   companion object {
+    // Test defaults (epsilon .011, delta 1e-12, cap 60, sampling width .2067)
+    // bound impression-count SD by 200k per provider; independent variances add.
+    private const val IMPRESSION_FIVE_SIGMA = 1_000_000.0
     private const val GENDER = "common.gender"
     private const val AGE = "common.age_group"
   }
