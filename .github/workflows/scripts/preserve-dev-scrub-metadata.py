@@ -41,6 +41,8 @@ def clean(value):
     metadata.get("annotations", {}).pop(
         "kubectl.kubernetes.io/last-applied-configuration", None
     )
+    # kubectl adds this ownership label itself and rejects it in ApplySet input.
+    metadata.get("labels", {}).pop("applyset.kubernetes.io/part-of", None)
     return value
 
 
