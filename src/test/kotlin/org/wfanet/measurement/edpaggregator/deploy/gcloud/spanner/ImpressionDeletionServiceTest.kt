@@ -17,6 +17,7 @@ package org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner
 import com.google.common.truth.Truth.assertThat
 import com.google.protobuf.Timestamp
 import com.google.type.date
+import io.grpc.Channel
 import io.grpc.Status
 import io.grpc.StatusException
 import io.grpc.inprocess.InProcessChannelBuilder
@@ -41,6 +42,7 @@ import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.ImpressionS
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.ImpressionScrubPublicationJournal.Raw
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.testing.Schemata
 import org.wfanet.measurement.edpaggregator.service.v1alpha.ImpressionDeletionService
+import org.wfanet.measurement.edpaggregator.service.v1alpha.RawImpressionUploadCorrectionCandidateService
 import org.wfanet.measurement.edpaggregator.v1alpha.AdvanceImpressionDeletionRequest
 import org.wfanet.measurement.edpaggregator.v1alpha.CreateImpressionDeletionRequest
 import org.wfanet.measurement.edpaggregator.v1alpha.GetImpressionDeletionRequest
@@ -49,9 +51,12 @@ import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionDeletion.State
 import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionDeletionServiceGrpcKt.ImpressionDeletionServiceCoroutineStub
 import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionScrubParams.InputFormat
 import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionScrubRequestParams.ArchivedFilesAction
+import org.wfanet.measurement.edpaggregator.v1alpha.RawImpressionUploadCorrectionCandidateServiceGrpcKt.RawImpressionUploadCorrectionCandidateServiceCoroutineStub
+import org.wfanet.measurement.edpaggregator.v1alpha.quarantineRawImpressionUploadRequest
 import org.wfanet.measurement.gcloud.spanner.testing.SpannerEmulatorDatabaseRule
 import org.wfanet.measurement.gcloud.spanner.testing.SpannerEmulatorRule
 import org.wfanet.measurement.internal.edpaggregator.ImpressionDeletionServiceGrpcKt.ImpressionDeletionServiceCoroutineStub as InternalDeletionStub
+import org.wfanet.measurement.internal.edpaggregator.RawImpressionUploadCorrectionCandidateServiceGrpcKt.RawImpressionUploadCorrectionCandidateServiceCoroutineStub as InternalCorrectionStub
 import org.wfanet.measurement.internal.edpaggregator.RawImpressionUploadFileServiceGrpcKt.RawImpressionUploadFileServiceCoroutineStub
 import org.wfanet.measurement.internal.edpaggregator.RawImpressionUploadModelLine
 import org.wfanet.measurement.internal.edpaggregator.RawImpressionUploadModelLineServiceGrpcKt.RawImpressionUploadModelLineServiceCoroutineStub
@@ -89,6 +94,9 @@ class ImpressionDeletionServiceTest {
         .directExecutor()
         .addService(SpannerImpressionDeletionService(spannerDatabase.databaseClient))
         .addService(
+          SpannerRawImpressionUploadCorrectionCandidateService(spannerDatabase.databaseClient)
+        )
+        .addService(
           SpannerRawImpressionUploadService(
             spannerDatabase.databaseClient,
             requireActiveDeletionForWorkItemFence = true,
@@ -115,11 +123,10 @@ class ImpressionDeletionServiceTest {
     RawImpressionUploadModelLineServiceCoroutineStub(internalChannel)
   }
 
-  private val client: ImpressionDeletionServiceCoroutineStub by lazy { newClient() }
+  private val publicChannel by lazy { newPublicChannel() }
+  private val client by lazy { ImpressionDeletionServiceCoroutineStub(publicChannel) }
 
-  private fun newClient(
-    allowedDataProvider: String? = null
-  ): ImpressionDeletionServiceCoroutineStub {
+  private fun newPublicChannel(allowedDataProvider: String? = null): Channel {
     val publicName = InProcessServerBuilder.generateName()
     grpcCleanup.register(
       InProcessServerBuilder.forName(publicName)
@@ -130,11 +137,14 @@ class ImpressionDeletionServiceTest {
             allowedDataProvider = allowedDataProvider,
           )
         )
+        .addService(
+          RawImpressionUploadCorrectionCandidateService(InternalCorrectionStub(internalChannel))
+        )
         .build()
         .start()
     )
-    return ImpressionDeletionServiceCoroutineStub(
-      grpcCleanup.register(InProcessChannelBuilder.forName(publicName).directExecutor().build())
+    return grpcCleanup.register(
+      InProcessChannelBuilder.forName(publicName).directExecutor().build()
     )
   }
 
@@ -156,7 +166,8 @@ class ImpressionDeletionServiceTest {
 
   @Test
   fun `fixture deployment denies unrelated providers before reserving a deletion`() = runBlocking {
-    val fixture = newClient(allowedDataProvider = PROVIDER)
+    val fixture =
+      ImpressionDeletionServiceCoroutineStub(newPublicChannel(allowedDataProvider = PROVIDER))
     val other = "dataProviders/other"
     val rejected =
       assertFailsWith<StatusException> {
@@ -252,31 +263,39 @@ class ImpressionDeletionServiceTest {
   }
 
   @Test
-  fun `a correction received during deletion is deferred without stopping clean labeling`() =
+  fun `corrections are rejected until cleanup finishes without stopping clean labeling`() =
     runBlocking {
       val deletion = client.createImpressionDeletion(submit("first"))
       val later = Timestamp.newBuilder().setSeconds(deletion.createTime.seconds + 60).build()
-      val correction =
-        uploads.createRawImpressionUpload(
-          createRawImpressionUploadRequest {
-            dataProviderResourceId = PROVIDER_ID
-            requestId = UUID.randomUUID().toString()
-            correctionCandidateId = UUID.randomUUID().toString()
-            rawImpressionUpload = rawImpressionUpload {
-              doneBlobUri = "gs://raw/corrected/done"
-              doneBlobGeneration = 1L
-            }
-          }
-        )
-      assertThat(correction.processingDeferred).isTrue()
+      val corrections = RawImpressionUploadCorrectionCandidateServiceCoroutineStub(publicChannel)
+      val request = quarantineRawImpressionUploadRequest {
+        parent = PROVIDER
+        requestId = UUID.randomUUID().toString()
+        rawImpressionUploadCorrectionCandidateId = UUID.randomUUID().toString()
+        doneBlobUri = "gs://raw/corrected/done"
+        doneBlobGeneration = 1L
+        doneBlobCreateTime = later
+      }
+      suspend fun verifyRejected() {
+        val error =
+          assertFailsWith<StatusException> { corrections.quarantineRawImpressionUpload(request) }
+        assertThat(error.status.code).isEqualTo(Status.Code.FAILED_PRECONDITION)
+        assertThat(error.errorInfo?.domain).isEqualTo("edpaggregator.halo-cmm.org")
+        assertThat(error.errorInfo?.reason).isEqualTo("IMPRESSION_DELETION_IN_PROGRESS")
+      }
+      verifyRejected()
       assertThat(start(register("fresh", listOf(later))).state)
         .isEqualTo(
           RawImpressionUploadModelLineState.RAW_IMPRESSION_UPLOAD_MODEL_LINE_STATE_POOL_ASSIGNING
         )
-      // A queued correction did not acquire a competing fence.
       val applying = advance(deletion, State.APPLYING)
-      release(applying, acquire(applying, 1))
+      val fence = acquire(applying, 1)
+      verifyRejected()
+      release(applying, fence)
+      verifyRejected()
       assertThat(advance(applying, State.SUCCEEDED, 1).state).isEqualTo(State.SUCCEEDED)
+      assertThat(corrections.quarantineRawImpressionUpload(request).rawImpressionUpload.name)
+        .startsWith("$PROVIDER/rawImpressionUploads/")
     }
 
   @Test
