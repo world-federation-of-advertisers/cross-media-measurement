@@ -27,3 +27,10 @@ py_test(
     srcs = ["aws_web_identity_test.py"],
     deps = ["//src/main/python/wfa/measurement/tools:aws_web_identity"],
 )
+
+py_test(
+    name = "kingdom_node_capacity_test",
+    size = "small",
+    srcs = ["kingdom_node_capacity_test.py"],
+    deps = ["//src/main/python/wfa/measurement/tools:kingdom_node_capacity"],
+)
