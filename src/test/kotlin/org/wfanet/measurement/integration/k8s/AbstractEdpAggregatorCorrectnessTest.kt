@@ -25,7 +25,7 @@ import kotlin.math.roundToLong
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.flow.toList
+import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.runBlocking
 import org.junit.Test
 import org.wfanet.measurement.api.v2alpha.EventGroup
@@ -217,14 +217,12 @@ abstract class AbstractEdpAggregatorCorrectnessTest(
   @Test
   fun `direct measurement with multi-entity-key blob filtering to one entity key succeeds`() =
     runBlocking {
-      val refIds =
-        listFixtureEventGroups(listOf("creative-id"))
-          .toList()
-          .map { it.eventGroupReferenceId }
-          .toSet()
-      for (expectedRefId in MULTI_CREATIVE_REF_IDS) {
-        assertThat(refIds).contains(expectedRefId)
+      val missing = MULTI_CREATIVE_REF_IDS.toMutableSet()
+      listFixtureEventGroups(listOf("creative-id")).firstOrNull {
+        missing.remove(it.eventGroupReferenceId)
+        missing.isEmpty()
       }
+      assertThat(missing).isEmpty()
 
       mcSimulator.testDirectReachAndFrequency(
         "1242",

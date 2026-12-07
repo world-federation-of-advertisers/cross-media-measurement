@@ -1687,7 +1687,7 @@ performs the required order:
 
 1. Pause the RequisitionFetcher scheduler after image publication and configuration validation.
    Record the confirmed pause time; control-plane and Terraform preparation count toward the
-   existing ten-minute drain window.
+   full thirty-minute Scheduler attempt window.
 2. Roll `secure-computation-internal-api-server` and
    `secure-computation-public-api-server` with WorkItem publication, legacy reconciliation, and
    dead-letter consumption paused. The APIs remain available to producers and existing workers;
@@ -1715,7 +1715,7 @@ independently. Do not manually scale the API deployments to zero: their manifest
 explicitly restore replica counts, so manual scaling can leave them stopped.
 
 DataWatcher and Pub/Sub remain running during this process. The workflow pauses the RequisitionFetcher
-Cloud Scheduler job early and Terraform keeps it paused during preparation. The existing ten-minute
+Cloud Scheduler job early and Terraform keeps it paused during preparation. The thirty-minute
 wait is measured from the confirmed pause, with preparation time deducted; it does not shorten the
 drain window or treat a Cloud Run request timeout as proof that application work has stopped. Unclaimed messages remain queued and must not be drained. Old
 and new API replicas may overlap in the first Kubernetes rolling update while old TEE workers are
