@@ -65,6 +65,7 @@ import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.updateRawIm
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.updateUploadHealingOperationState
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.updateUploadHealingStep
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.updateVidLabelingEvictionFenceState
+import org.wfanet.measurement.edpaggregator.service.internal.Errors
 import org.wfanet.measurement.gcloud.spanner.AsyncDatabaseClient
 import org.wfanet.measurement.internal.edpaggregator.AdvanceUploadHealingOperationRequest
 import org.wfanet.measurement.internal.edpaggregator.AdvanceUploadHealingStepRequest
@@ -315,8 +316,7 @@ class SpannerUploadHealingOperationService(
       ) {
         if (txn.getActiveImpressionDeletionId(request.dataProviderResourceId) != null) {
           // The controller retries ABORTED without moving the plan to NEEDS_ATTENTION.
-          throw Status.ABORTED.withDescription("Impression deletion is in progress")
-            .asRuntimeException()
+          throw Errors.impressionDeletionInProgress(Status.ABORTED)
         }
         val fence = txn.getVidLabelingEvictionFence(request.dataProviderResourceId)
         precondition(
@@ -480,8 +480,8 @@ class SpannerUploadHealingOperationService(
         throw Status.ABORTED.withDescription("upload_healing_operation etag mismatch")
           .asRuntimeException()
       }
-      precondition(txn.getActiveImpressionDeletionId(request.dataProviderResourceId) == null) {
-        "wait for impression deletion to finish before approving healing"
+      if (txn.getActiveImpressionDeletionId(request.dataProviderResourceId) != null) {
+        throw Errors.impressionDeletionInProgress(Status.FAILED_PRECONDITION)
       }
       val unassignedCandidate =
         txn
@@ -1838,8 +1838,7 @@ class SpannerUploadHealingOperationService(
     provider: String
   ) {
     if (getActiveImpressionDeletionId(provider) != null) {
-      throw Status.ABORTED.withDescription("Impression deletion is in progress")
-        .asRuntimeException()
+      throw Errors.impressionDeletionInProgress(Status.ABORTED)
     }
   }
 
