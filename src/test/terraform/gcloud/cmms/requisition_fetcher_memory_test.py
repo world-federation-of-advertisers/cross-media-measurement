@@ -240,7 +240,7 @@ run "actual_fetcher_memory_profile" {
         self.assertEqual(settings["attempt_deadline"], "1800s")
         workflow = (ROOT / ".github/workflows/update-cmms.yml").read_text()
         drain = re.search(r"remaining=\$\(\(\s*(\d+)\s*-\s*elapsed\s*\)\)", workflow)
-        self.assertIsNotNone(drain, "Deployment must wait for in-flight fetches.")
+        self.assertIsNotNone(drain, "Opt-in maintenance must allow the configured Scheduler attempt window.")
         self.assertGreaterEqual(
             int(drain.group(1)), int(settings["attempt_deadline"].removesuffix("s"))
         )
