@@ -33,12 +33,12 @@ _systemApiAddressName: string @tag("system_api_address_name")
 // a thread, so this should be greater than the number of Heralds.
 #SystemServerGrpcThreads: 5
 
-#InternalServerMaxHeapSize: "192M"
+#InternalServerMaxHeapSize: "1G"
 
 #InternalServerResourceRequirements: ResourceRequirements=#ResourceRequirements & {
 	requests: {
 		cpu:    "500m"
-		memory: "640Mi"
+		memory: "2Gi"
 	}
 	limits: {
 		memory: ResourceRequirements.requests.memory
@@ -125,7 +125,11 @@ kingdom: #Kingdom & {
 			_container: {
 				_grpcThreadPoolSize: #InternalServerGrpcThreads
 				resources:           #InternalServerResourceRequirements
-				_javaOptions: maxHeapSize: #InternalServerMaxHeapSize
+				_javaOptions: {
+					maxHeapSize:         #InternalServerMaxHeapSize
+					initialHeapSize:     "512M"
+					maxDirectMemorySize: "512M"
+				}
 			}
 			_updateSchemaContainer: resources: #SchemaUpdateResourceRequirements
 			spec: {
@@ -150,13 +154,14 @@ kingdom: #Kingdom & {
 		}
 		"v2alpha-public-api-server": {
 			_container: {
+				// Large requisitions need headroom for protobuf and Netty buffers.
 				_javaOptions: {
-					maxHeapSize:         "384M"
-					maxDirectMemorySize: "192M"
+					maxHeapSize:         "1024M"
+					maxDirectMemorySize: "512M"
 				}
 				resources: {
-					requests: memory: "768Mi"
-					limits: memory:   "768Mi"
+					requests: memory: "2Gi"
+					limits: memory:   "2Gi"
 				}
 			}
 			_rateLimitConfigPath: "/etc/\(#AppName)/config-files/rate_limit_config.textproto"

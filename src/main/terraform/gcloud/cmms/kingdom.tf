@@ -28,7 +28,8 @@ module "kingdom_default_node_pool" {
   cluster         = module.kingdom_cluster.cluster
   service_account = module.common.cluster_service_account
   machine_type    = "e2-custom-2-6144"
-  max_node_count  = 4
+  # Reserve room for both public API replicas and a rolling-update surge replica.
+  max_node_count = 7
 }
 
 module "kingdom" {
