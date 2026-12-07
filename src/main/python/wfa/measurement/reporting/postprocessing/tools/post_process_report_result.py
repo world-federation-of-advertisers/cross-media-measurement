@@ -757,6 +757,7 @@ class PostProcessReportResult:
         # Runs report post processor on each report summary v2.
         all_updated_measurements: dict[str, float] = {}
         summary_results: list[ReportSummaryProcessingResult] = []
+        solver_timeout: SolverTimeLimitError | None = None
         summaries_to_process = (
             report_summaries
             if self._enable_validation or self._enable_correction
@@ -792,10 +793,13 @@ class PostProcessReportResult:
                 constraint_violations = (
                     summary_processor.pre_correction_constraint_violations
                 )
-            except SolverTimeLimitError:
-                # Preserve the retryable condition for the job's state handling;
-                # wrapping it as INTERNAL_ERROR would permanently fail the report.
-                raise
+            except SolverTimeLimitError as error:
+                # A permanent failure in another summary takes precedence over
+                # retrying the report. Preserve the first timeout until all
+                # summaries have been checked.
+                if solver_timeout is None:
+                    solver_timeout = error
+                continue
             except Exception as error:
                 internal_error_type = type(error).__name__[:200]
                 internal_error_traceback = _bounded_traceback(error)
@@ -937,6 +941,9 @@ class PostProcessReportResult:
 
         if any(_summary_failed(result) for result in summary_results):
             raise NoiseCorrectionFailure(summary_results)
+
+        if solver_timeout is not None:
+            raise solver_timeout
 
         # Creates AddProcessedResultValuesRequest for each report summary.
         request = self._create_add_processed_result_values_requests(
