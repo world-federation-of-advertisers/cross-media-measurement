@@ -24,12 +24,12 @@ import org.jetbrains.annotations.VisibleForTesting
 import org.wfanet.measurement.edpaggregator.StorageConfig
 import org.wfanet.measurement.edpaggregator.VidLabelingRpcThrottlers
 import org.wfanet.measurement.edpaggregator.rawimpressions.DigestedEvent
-import org.wfanet.measurement.edpaggregator.rawimpressions.EventIdDigestExtractor
 import org.wfanet.measurement.edpaggregator.rawimpressions.LabelerInputMapper
 import org.wfanet.measurement.edpaggregator.rawimpressions.ParquetDigestedEvent
 import org.wfanet.measurement.edpaggregator.rawimpressions.RankUserIdColumn
 import org.wfanet.measurement.edpaggregator.rawimpressions.RawImpressionSource
 import org.wfanet.measurement.edpaggregator.rawimpressions.SubpoolFingerprintsStore
+import org.wfanet.measurement.edpaggregator.rawimpressions.UserIdDigestExtractor
 import org.wfanet.measurement.edpaggregator.v1alpha.PoolAssignmentJobServiceGrpcKt.PoolAssignmentJobServiceCoroutineStub
 import org.wfanet.measurement.edpaggregator.v1alpha.RankerJobServiceGrpcKt.RankerJobServiceCoroutineStub
 import org.wfanet.measurement.edpaggregator.v1alpha.RawImpressionUploadFileServiceGrpcKt.RawImpressionUploadFileServiceCoroutineStub
@@ -95,7 +95,7 @@ import org.wfanet.measurement.storage.ParquetStorageClient
  *   `model_blob_path`.
  * @param getSubpoolMapKekUri Resolves the key-encryption-key URI used to wrap the subpool-map DEK.
  * @param rpcThrottlers process-scoped rate limiters shared by the TEE lifecycle and Phase-0 RPCs.
- * @param eventIdDigestExtractor Computes the 12-byte `EventIdDigest` of a user ID.
+ * @param userIdDigestExtractor Computes the 12-byte `UserIdDigest` of a user ID.
  */
 class SubpoolAssignerApp(
   subscriptionId: String,
@@ -119,7 +119,7 @@ class SubpoolAssignerApp(
     suspend (modelStorageConfig: StorageConfig, modelBlobPath: String) -> PoolEmitLabeler,
   private val getSubpoolMapKekUri: (dataProvider: String) -> String,
   private val rpcThrottlers: VidLabelingRpcThrottlers,
-  private val eventIdDigestExtractor: EventIdDigestExtractor = EventIdDigestExtractor(),
+  private val userIdDigestExtractor: UserIdDigestExtractor = UserIdDigestExtractor(),
 ) :
   BaseTeeApplication(
     subscriptionId = subscriptionId,
@@ -161,7 +161,7 @@ class SubpoolAssignerApp(
             userIdColumn = userIdColumn,
             shardIndex = params.shardIndex,
             totalShards = params.totalShards,
-            eventIdDigestExtractor = eventIdDigestExtractor,
+            userIdDigestExtractor = userIdDigestExtractor,
             toEvent = { row, digest -> DigestedEvent(row, digest) },
           )
 
