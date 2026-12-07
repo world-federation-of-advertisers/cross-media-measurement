@@ -23,7 +23,6 @@ on:
       - edited
     branches:
       - main
-      - 'releases/**'
 
 permissions:
   contents: read

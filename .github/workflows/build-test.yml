@@ -20,11 +20,15 @@ on:
       - main
       - 'releases/**'
   pull_request:
+    types: [opened, reopened, synchronize, edited]
     branches:
       - main
-      - 'releases/**'
   workflow_dispatch:
     inputs:
+      allow_branch_run:
+        description: Explicitly run CI on a branch other than main or releases/**
+        type: boolean
+        default: false
       force_test_execution:
         description: Execute every test instead of accepting cached test results
         type: boolean
@@ -34,7 +38,10 @@ permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: >-
+    ${{ github.workflow }}-${{ github.ref }}${{
+      github.event.action == 'edited' &&
+      github.event.changes.base.ref.from == '' && '-metadata' || '' }}
   cancel-in-progress: true
 
 env:
@@ -43,6 +50,13 @@ env:
 
 jobs:
   build:
+    # Validate a stacked PR when it is retargeted to main.
+    if: >-
+      (github.event_name != 'workflow_dispatch' ||
+       github.ref == 'refs/heads/main' ||
+       startsWith(github.ref, 'refs/heads/releases/') ||
+       inputs.allow_branch_run) &&
+      (github.event.action != 'edited' || github.event.changes.base.ref.from != '')
     name: Build and plan tests
     runs-on: ubuntu-24.04
     steps:
@@ -233,7 +247,7 @@ jobs:
 
   build-test:
     name: Build and test
-    if: ${{ always() }}
+    if: ${{ always() && needs.build.result != 'skipped' }}
     needs: [build, tests, correctness]
     runs-on: ubuntu-24.04
     steps:

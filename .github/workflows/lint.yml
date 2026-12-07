@@ -2,19 +2,23 @@ name: Lint
 
 on:
   pull_request:
+    types: [opened, reopened, synchronize, edited]
     branches:
       - main
-      - 'releases/**'
 
 permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: >-
+    ${{ github.workflow }}-${{ github.ref }}${{
+      github.event.action == 'edited' &&
+      github.event.changes.base.ref.from == '' && '-metadata' || '' }}
   cancel-in-progress: true
 
 jobs:
   lint:
+    if: ${{ github.event.action != 'edited' || github.event.changes.base.ref.from != '' }}
     name: Lint changed files
     runs-on: ubuntu-24.04
     steps:
