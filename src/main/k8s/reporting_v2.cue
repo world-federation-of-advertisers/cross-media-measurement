@@ -36,8 +36,11 @@ package k8s
 	_certificateCacheExpirationDuration:  string | *"60m"
 	_dataProviderCacheExpirationDuration: string | *"60m"
 
-	_maxCreatedBasicReportAge:           string | *"15m"
-	_kingdomMeasurementBatchConcurrency: string | *"8"
+	_maxCreatedBasicReportAge:           string | *"1h"
+	_kingdomMeasurementBatchConcurrency: string | *"16"
+	_reportingMetricBatchSize:           string | *"8"
+	_kingdomMeasurementCreateBatchSize:  string | *"1"
+	_kingdomMeasurementGetBatchSize:     string | *"50"
 
 	// Whether every BasicReport is computed by TrusTEE v2 multimeasurements.
 	_multimeasurementBasicReportsEnabled: bool | *false
@@ -237,6 +240,9 @@ package k8s
 						"--default-report-start-hour=6",
 						"--enable-reporting-set-reporting-unit-components=\(_reportingSetReportingUnitComponentsEnabled)",
 						"--kingdom-measurement-batch-concurrency=\(Reporting._kingdomMeasurementBatchConcurrency)",
+						"--reporting-metric-batch-size=\(Reporting._reportingMetricBatchSize)",
+						"--kingdom-measurement-create-batch-size=\(Reporting._kingdomMeasurementCreateBatchSize)",
+						"--kingdom-measurement-get-batch-size=\(Reporting._kingdomMeasurementGetBatchSize)",
 						"--multimeasurement-basic-reports-enabled=\(Reporting._multimeasurementBasicReportsEnabled)",
 			] + [ for measurementConsumer in Reporting._multimeasurementBasicReportsMeasurementConsumers {
 				"--multimeasurement-basic-reports-measurement-consumer=\(measurementConsumer)"
@@ -387,6 +393,9 @@ package k8s
 						"--health-port=8080",
 						"--pdp-name=\(_populationDataProviderName)",
 						"--kingdom-measurement-batch-concurrency=\(Reporting._kingdomMeasurementBatchConcurrency)",
+						"--reporting-metric-batch-size=\(Reporting._reportingMetricBatchSize)",
+						"--kingdom-measurement-create-batch-size=\(Reporting._kingdomMeasurementCreateBatchSize)",
+						"--kingdom-measurement-get-batch-size=\(Reporting._kingdomMeasurementGetBatchSize)",
 			] + _tlsArgs + _internalApiTarget.args + _kingdomApiTarget.args + _accessApiTarget.args
 			spec: {
 				jobTemplate: spec: template: spec: _mounts: {
@@ -460,6 +469,9 @@ package k8s
 							"--pdp-name=\(_populationDataProviderName)",
 							"--max-created-basic-report-age=\(Reporting._maxCreatedBasicReportAge)",
 							"--kingdom-measurement-batch-concurrency=\(Reporting._kingdomMeasurementBatchConcurrency)",
+							"--reporting-metric-batch-size=\(Reporting._reportingMetricBatchSize)",
+							"--kingdom-measurement-create-batch-size=\(Reporting._kingdomMeasurementCreateBatchSize)",
+							"--kingdom-measurement-get-batch-size=\(Reporting._kingdomMeasurementGetBatchSize)",
 						] + _tlsArgs + _internalApiTarget.args + _kingdomApiTarget.args + _accessApiTarget.args + _eventDescriptorArgs
 					}
 				}

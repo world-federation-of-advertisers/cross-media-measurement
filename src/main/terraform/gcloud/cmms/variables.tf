@@ -86,8 +86,9 @@ variable "postgres_instance_name" {
 variable "postgres_instance_tier" {
   description = "Tier (machine type) of the PostgreSQL Cloud SQL instance."
   type        = string
-  default     = "db-f1-micro"
-  nullable    = false
+  # Large report batches cause read-I/O stalls with the smallest tier's cache capacity.
+  default  = "db-g1-small"
+  nullable = false
 }
 
 variable "postgres_password" {
@@ -353,6 +354,12 @@ variable "kingdom_system_api_target" {
 variable "duchy_aggregator_cert_id" {
   description = "Aggregator's certificate id"
   type        = string
+}
+
+variable "trustee_v2_mill_flags" {
+  description = "Flags of the TrusTEE v2 Mill, such as --trus-tee-v2-enabled and its event descriptor. Its privacy params are compiled into the image."
+  type        = list(string)
+  default     = []
 }
 
 variable "edp_simulator_names" {
