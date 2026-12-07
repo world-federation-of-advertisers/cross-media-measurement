@@ -35,8 +35,8 @@ import org.wfanet.measurement.api.v2alpha.populationSpec
 import org.wfanet.measurement.common.getRuntimePath
 import org.wfanet.measurement.common.parseTextProto
 import org.wfanet.measurement.edpaggregator.rawimpressions.DigestedEvent
-import org.wfanet.measurement.edpaggregator.rawimpressions.EventIdDigest
 import org.wfanet.measurement.edpaggregator.rawimpressions.ParquetDigestedEvent
+import org.wfanet.measurement.edpaggregator.rawimpressions.UserIdDigest
 import org.wfanet.measurement.edpaggregator.v1alpha.LabelerInputFieldMapping
 import org.wfanet.measurement.edpaggregator.v1alpha.ScalarColumn
 import org.wfanet.measurement.edpaggregator.v1alpha.VidLabelerParams
@@ -71,7 +71,7 @@ class ParquetImpressionConverterTest {
     }
 
   private fun digestedEvent(row: Map<String, ParquetValue>): ParquetDigestedEvent =
-    DigestedEvent(row, EventIdDigest(0L, 0))
+    DigestedEvent(row, UserIdDigest(0L, 0))
 
   private companion object {
     private val RUNFILES = Runfiles.preload().withSourceRepository("")

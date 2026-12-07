@@ -3955,6 +3955,72 @@ class BasicReportsServiceTest {
   }
 
   @Test
+  fun `createBasicReport rejects explicit ModelLine newer than descriptor without grouping`():
+    Unit = runBlocking {
+    val modelLine = versionedModelLine(PROD_MODEL_LINE, eventTemplateVersion = 4)
+    stubAvailableModelLines(listOf(modelLine))
+    val request =
+      createVersionedEventBasicReportRequest(modelLine.name, DimensionSpec.getDefaultInstance())
+
+    val exception = withVersionedEventStub { stub ->
+      assertFailsWith<StatusException> { stub.createBasicReport(request) }
+    }
+
+    assertThat(exception).status().code().isEqualTo(Status.Code.FAILED_PRECONDITION)
+    assertThat(exception).hasMessageThat().contains("requires event template version 4")
+    assertNoBasicReportCreated(request)
+  }
+
+  @Test
+  fun `createBasicReport skips default ModelLine newer than descriptor without grouping`(): Unit =
+    runBlocking {
+      val unsupported = versionedModelLine(PROD_MODEL_LINE, eventTemplateVersion = 4)
+      val supported =
+        versionedModelLine(
+          PROD_MODEL_LINE.copy { name = "modelProviders/123/modelSuites/123/modelLines/older" },
+          eventTemplateVersion = 3,
+        )
+      stubAvailableModelLines(listOf(unsupported, supported))
+      val request = createVersionedEventBasicReportRequest("", DimensionSpec.getDefaultInstance())
+
+      val report = withVersionedEventStub { stub -> stub.createBasicReport(request) }
+
+      assertThat(report.effectiveModelLine).isEqualTo(supported.name)
+    }
+
+  @Test
+  fun `createBasicReport replays running multimeasurement reports without starting another Report`():
+    Unit = runBlocking {
+    stubAvailableModelLines(listOf(versionedModelLine(PROD_MODEL_LINE, eventTemplateVersion = 2)))
+    val request = createVersionedEventReplayRequest()
+    val created = withVersionedEventStub { stub -> stub.createBasicReport(request) }
+
+    for (savedState in
+      listOf(
+        InternalBasicReport.State.CREATED_MULTIMEASUREMENT,
+        InternalBasicReport.State.MEASUREMENTS_CREATED,
+      )) {
+      val replayService =
+        object : InternalBasicReportsCoroutineImplBase() {
+          override suspend fun createBasicReport(
+            request: InternalCreateBasicReportRequest
+          ): InternalBasicReport {
+            return internalBasicReportsService.createBasicReport(request).copy {
+              state = savedState
+            }
+          }
+        }
+      val replayed =
+        withInternalBasicReportsStub(replayService) { internalStub ->
+          withVersionedEventStub(internalStub) { stub -> stub.createBasicReport(request) }
+        }
+      assertThat(replayed.name).isEqualTo(created.name)
+      assertThat(replayed.state).isEqualTo(BasicReport.State.RUNNING)
+    }
+    verify(reportsServiceMock, times(1)).createReport(any())
+  }
+
+  @Test
   fun `createBasicReport throws INVALID_ARGUMENT when grouping field removed in ModelLine version`():
     Unit = runBlocking {
     stubAvailableModelLines(listOf(versionedModelLine(PROD_MODEL_LINE, eventTemplateVersion = 3)))
