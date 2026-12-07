@@ -548,9 +548,80 @@ class MultiEdpEntityKeyReportChecksTest {
     assertFailsWith<AssertionError> { checks.verify(scaledWeeklyUniques(0)) }
   }
 
-  private fun scaledWeeklyUniques(numerator: Int): BasicReport =
+  @Test
+  fun `positive weekly unique correction bias retains per-week magnitude checks`() {
+    checks.verify(scaledWeeklyUniques(13, mrc = false))
+  }
+
+  @Test
+  fun `weekly unique values outside the per-week allowance fail`() {
+    assertFailsWith<AssertionError> { checks.verify(scaledWeeklyUniques(100)) }
+  }
+
+  @Test
+  fun `missing one publisher unique cohort fails with other cohorts intact`() {
+    assertFailsWith<AssertionError> {
+      checks.verify(zeroWeeklyPublisherCohort(allWeeks = true, ordinary = false))
+    }
+  }
+
+  @Test
+  fun `missing one publisher ordinary reach cohort fails with other cohorts intact`() {
+    assertFailsWith<AssertionError> {
+      checks.verify(zeroWeeklyPublisherCohort(allWeeks = true, ordinary = true))
+    }
+  }
+
+  @Test
+  fun `one noisy zero unique week retains the full-period cohort signal`() {
+    checks.verify(zeroWeeklyPublisherCohort(allWeeks = false, ordinary = false))
+  }
+
+  private fun zeroWeeklyPublisherCohort(allWeeks: Boolean, ordinary: Boolean): BasicReport {
+    val original = report(checks.resultGroupSpecs)
+    val label =
+      original.resultGroupsList
+        .single { it.title.startsWith("Weekly publisher unique") }
+        .resultsList
+        .first()
+        .metadata
+        .dimensionSpecSummary
+    var changed = false
+    return changeRows(original, "Weekly publisher unique") { row ->
+      if (
+        row.metadata.filter.impressionQualificationFilter.endsWith("/mrc") &&
+          row.metadata.dimensionSpecSummary == label &&
+          (allWeeks || !changed)
+      ) {
+        changed = true
+        row.copy {
+          metricSet =
+            row.metricSet.copy {
+              components.clear()
+              components +=
+                row.metricSet.componentsList.map { component ->
+                  if (component.key != scenario.dataProviders.first().name) component
+                  else
+                    component.copy {
+                      value =
+                        component.value.copy {
+                          if (ordinary) {
+                            nonCumulative = component.value.nonCumulative.copy { reach = 0L }
+                          }
+                          nonCumulativeUnique =
+                            component.value.nonCumulativeUnique.copy { reach = 0L }
+                        }
+                    }
+                }
+            }
+        }
+      } else row
+    }
+  }
+
+  private fun scaledWeeklyUniques(numerator: Int, mrc: Boolean = true): BasicReport =
     changeRows(report(checks.resultGroupSpecs), "Weekly publisher unique") { row ->
-      if (row.metadata.filter.impressionQualificationFilter.endsWith("/mrc")) {
+      if (row.metadata.filter.impressionQualificationFilter.endsWith(if (mrc) "/mrc" else "/ami")) {
         row.copy {
           metricSet =
             row.metricSet.copy {

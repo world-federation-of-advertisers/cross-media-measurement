@@ -195,9 +195,16 @@ internal class MultiEdpEntityKeyReportChecks(
                 group.demographics,
               )
               if (group.weekly && !group.frequency) {
-                val values = components.map { it.nonCumulativeUnique.reach }
-                for (value in values) assertThat(value).isAtLeast(0L)
-                close(values.sum(), scenario.expectedUniqueReach(days, mrc), true, true)
+                for (component in components) {
+                  assertThat(component.hasNonCumulativeUnique()).isTrue()
+                  assertThat(component.nonCumulativeUnique.reach).isAtLeast(0L)
+                }
+                close(
+                  components.sumOf { it.nonCumulativeUnique.reach },
+                  scenario.expectedUniqueReach(days, mrc),
+                  true,
+                  true,
+                )
               }
             }
           }
@@ -256,36 +263,33 @@ internal class MultiEdpEntityKeyReportChecks(
             fullPeriodRows,
             demographicCells.associateWith { expectedCellReach },
           )
-          // Every synthetic day uses new people, so summing weekly publisher uniques gives
-          // its full-period unique reach. Retain the weekly noise floor for these
-          // independent measurements; the total still rejects absent unique results.
+          // These weeks use distinct people, but correction clamps small noisy unique
+          // estimates to zero. Their sum can be biased upward and is not a fresh
+          // full-period measurement. Keep each week's magnitude bounds above and
+          // the directly measured full-period union checks; detect missing publisher
+          // results in every populated cohort over the whole period.
           for (provider in scenario.dataProviders) {
-            // Per-week noise allowances exceed a small publisher's signal. The full-period
-            // sum detects missing ordinary reach without requiring every noisy cell to be positive.
-            close(
-              qualified.sumOf {
-                it.metricSet.componentsList
-                  .single { component -> component.key == provider.name }
-                  .value
-                  .nonCumulative
-                  .reach
-              },
-              scenario.expectedMetrics(scenario.dates.size, mrc, providerCount = 1).reach,
-              false,
-              true,
-            )
-            close(
-              qualified.sumOf {
-                it.metricSet.componentsList
-                  .single { component -> component.key == provider.name }
-                  .value
-                  .nonCumulativeUnique
-                  .reach
-              },
-              scenario.expectedUniqueReach(scenario.dates.size, mrc),
-              true,
-              true,
-            )
+            for (demographicCell in demographicCells) {
+              val values =
+                qualified
+                  .filter { cell(it) == demographicCell }
+                  .map {
+                    it.metricSet.componentsList
+                      .single { component -> component.key == provider.name }
+                      .value
+                  }
+              if (
+                scenario.expectedMetrics(scenario.dates.size, mrc, providerCount = 1).reach /
+                  demographicCells.size > 0L
+              ) {
+                assertThat(values.sumOf { it.nonCumulative.reach }).isGreaterThan(0L)
+              }
+              if (
+                scenario.expectedUniqueReach(scenario.dates.size, mrc) / demographicCells.size > 0L
+              ) {
+                assertThat(values.sumOf { it.nonCumulativeUnique.reach }).isGreaterThan(0L)
+              }
+            }
           }
         }
       }
