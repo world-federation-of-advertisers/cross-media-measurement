@@ -26,6 +26,15 @@ option java_outer_classname = "DataProviderReportingConfigProto";
 
 // Reporting server configuration declaring which event template fields
 // DataProviders do not fully populate.
+//
+// For a reporting window, a DataProvider supports a field according to the
+// single `SupportPeriod` that covers the entire window. If no single period
+// covers it, the field is not supported for that window.
+//
+// A report that filters on a field or value that one of its DataProviders does
+// not support for the window is invalid. When grouping by a field, values a
+// DataProvider does not support for the window are reported under the field's
+// unspecified value.
 message DataProviderReportingConfigs {
   // Configs for the DataProviders in the deployment. There may be at most one
   // entry per DataProvider.
@@ -71,8 +80,7 @@ message DataProviderReportingConfig {
         // set.
         bool all_values = 3;
 
-        // The supported values of an enum field. The zero value is always
-        // treated as supported.
+        // The supported values of an enum field, excluding the zero value.
         EnumValues enum_values = 4;
       }
     }
@@ -81,8 +89,6 @@ message DataProviderReportingConfig {
     // be empty.
     //
     // The field is not supported before the `start_time` of the first period.
-    // For a reporting window that overlaps more than one period, a value is
-    // supported only if every overlapping period supports it.
     repeated SupportPeriod support_periods = 2;
   }
 
