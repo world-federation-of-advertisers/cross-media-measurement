@@ -251,6 +251,58 @@ class PostProcessReportResultTest(unittest.TestCase):
 
         self.assertIs(raised.exception, timeout)
 
+    @patch(
+        "src.main.python.wfa.measurement.reporting.postprocessing.tools."
+        "post_process_report_result.ReportSummaryV2Processor"
+    )
+    def test_permanent_failure_before_timeout_is_not_retryable(
+        self, mock_processor_class
+    ):
+        self._assert_permanent_failure_beats_timeout(
+            mock_processor_class, failure_first=True
+        )
+
+    @patch(
+        "src.main.python.wfa.measurement.reporting.postprocessing.tools."
+        "post_process_report_result.ReportSummaryV2Processor"
+    )
+    def test_permanent_failure_after_timeout_is_not_retryable(
+        self, mock_processor_class
+    ):
+        self._assert_permanent_failure_beats_timeout(
+            mock_processor_class, failure_first=False
+        )
+
+    def _assert_permanent_failure_beats_timeout(
+        self, mock_processor_class, failure_first
+    ):
+        processor, summary, failure = self._set_up_failed_post_processor(
+            mock_processor_class
+        )
+        timeout = SolverTimeLimitError("allowance exhausted")
+        mock_processor_class.return_value.process.side_effect = (
+            [failure, timeout] if failure_first else [timeout, failure]
+        )
+        with patch(
+            "src.main.python.wfa.measurement.reporting.postprocessing.tools."
+            "post_process_report_result.report_conversion."
+            "report_summaries_from_reporting_set_results",
+            return_value=[summary, summary],
+        ):
+            with self.assertRaises(NoiseCorrectionFailure) as raised:
+                processor.process(
+                    self.cmms_measurement_consumer_id,
+                    self.external_report_result_id,
+                    [],
+                )
+
+        self.assertEqual(
+            mock_processor_class.return_value.process.call_count, 2
+        )
+        self.assertIn(
+            failure, [result.result for result in raised.exception.summary_results]
+        )
+
     def test_constructor_rejects_thresholds_without_edps(self):
         with self.assertRaisesRegex(ValueError, "configured together"):
             PostProcessReportResult(
