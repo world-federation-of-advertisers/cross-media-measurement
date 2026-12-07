@@ -32,9 +32,10 @@ option java_outer_classname = "DataProviderReportingConfigProto";
 // covers it, the field is not supported for that window.
 //
 // A report that filters on a field or value that one of its DataProviders does
-// not support for the window is invalid. When grouping by a field, values a
-// DataProvider does not support for the window are reported under the field's
-// unspecified value.
+// not support for the window is invalid. When grouping by a field, the row for
+// a value covers only the DataProviders that support that value for the
+// window, and the row for the field's unspecified value covers what the
+// DataProviders do not support.
 message DataProviderReportingConfigs {
   // Configs for the DataProviders in the deployment. There may be at most one
   // entry per DataProvider.
@@ -54,14 +55,14 @@ message DataProviderReportingConfig {
     // A field path with respect to the local market Event message with `.`
     // as the traversal operator, e.g. `person.gender`. Required.
     //
-    // Must reference a non-virtual field. There may be at most one entry per
-    // field path.
+    // Must reference an existing non-virtual field. There may be at most one
+    // entry per field path.
     string field_path = 1;
 
     // A list of enum values.
     message EnumValues {
       // Enum value symbols rather than stringified numbers, e.g. `MALE` not
-      // `1`. Must not be empty.
+      // `1`. Each must be a value of the field's enum type. Must not be empty.
       repeated string values = 1;
     }
 
