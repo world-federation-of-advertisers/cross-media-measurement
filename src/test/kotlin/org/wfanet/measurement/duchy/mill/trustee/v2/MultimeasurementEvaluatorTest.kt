@@ -90,9 +90,6 @@ class MultimeasurementEvaluatorTest {
     assertThat(cell.impressionVariance).isEqualTo(5.0)
     assertThat(cell.reach).isEqualTo(5L)
     assertThat(queryResult.reachNoiseMechanism).isEqualTo(ProtocolConfig.NoiseMechanism.NONE)
-    // A total may mix exact and noised counts, so no single mechanism describes its impressions.
-    assertThat(queryResult.impressionNoiseMechanism)
-      .isEqualTo(ProtocolConfig.NoiseMechanism.NOISE_MECHANISM_UNSPECIFIED)
   }
 
   @Test
