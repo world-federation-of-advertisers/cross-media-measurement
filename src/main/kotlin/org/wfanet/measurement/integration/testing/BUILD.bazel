@@ -53,6 +53,11 @@ kt_jvm_library(
 )
 
 kt_jvm_library(
+    name = "entity_key_fixture_objects",
+    srcs = ["EntityKeyFixtureObjects.kt"],
+)
+
+kt_jvm_library(
     name = "entity_key_report_test",
     srcs = [
         "EntityKeyReportTest.kt",
@@ -69,10 +74,13 @@ kt_jvm_library(
         "//src/main/proto/wfa/measurement/loadtest/dataprovider:specs",
     ],
     deps = [
+        ":entity_key_fixture_objects",
         ":entity_key_report_test_scenario",
+        ":report_protocol_test_context",
         "//imports/java/com/google/crypto/tink/integration/gcpkms",
         "//imports/java/okhttp3",
         "//imports/java/okhttp3/tls",
+        "//src/main/kotlin/org/wfanet/measurement/api:api_key_credentials",
         "//src/main/kotlin/org/wfanet/measurement/api/v2alpha:resource_key",
         "//src/main/kotlin/org/wfanet/measurement/edpaggregator/dataavailability:data_availability_sync_lease_runner",
         "//src/main/kotlin/org/wfanet/measurement/integration/common:high_overlap_dataset",
@@ -85,6 +93,7 @@ kt_jvm_library(
         "//src/main/proto/wfa/measurement/api/v2alpha:event_groups_service_kt_jvm_grpc_proto",
         "//src/main/proto/wfa/measurement/api/v2alpha:media_type_kt_jvm_proto",
         "//src/main/proto/wfa/measurement/api/v2alpha:population_spec_kt_jvm_proto",
+        "//src/main/proto/wfa/measurement/api/v2alpha:protocol_config_kt_jvm_proto",
         "//src/main/proto/wfa/measurement/api/v2alpha/event_templates/testing/v1:test_event_kt_jvm_proto",
         "//src/main/proto/wfa/measurement/config/access:open_id_providers_config_kt_jvm_proto",
         "//src/main/proto/wfa/measurement/edpaggregator/v1alpha:blob_details_kt_jvm_proto",
@@ -123,5 +132,18 @@ kt_jvm_library(
     srcs = ["EntityKeyReportTestScenario.kt"],
     deps = [
         "//src/main/proto/wfa/measurement/config/edpaggregator:event_data_provider_configs_kt_jvm_proto",
+    ],
+)
+
+kt_jvm_library(
+    name = "report_protocol_test_context",
+    srcs = ["ReportProtocolTestContext.kt"],
+    deps = [
+        "//src/main/proto/wfa/measurement/api/v2alpha:data_provider_kt_jvm_proto",
+        "//src/main/proto/wfa/measurement/api/v2alpha:data_providers_service_kt_jvm_grpc_proto",
+        "//src/main/proto/wfa/measurement/api/v2alpha:data_providers_service_kt_jvm_proto",
+        "//src/main/proto/wfa/measurement/api/v2alpha:protocol_config_kt_jvm_proto",
+        "@wfa_common_jvm//imports/java/io/grpc:api",
+        "@wfa_common_jvm//imports/kotlin/kotlinx/coroutines:core",
     ],
 )
