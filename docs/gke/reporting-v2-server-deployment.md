@@ -207,10 +207,11 @@ values measurably shrank.
 ### Tune large-report creation and polling
 
 The Reporting public API, ReportScheduling, and BasicReportsReports accept
-the following flags. Their defaults are also wired through the shared
-[Reporting configuration](../../src/main/k8s/reporting_v2.cue).
+these flags. The table shows the values supplied by the shared
+[Reporting configuration](../../src/main/k8s/reporting_v2.cue); deployment-specific
+overrides can differ.
 
-| Flag | Default | Purpose |
+| Flag | Shared deployment value | Purpose |
 | --- | --- | --- |
 | `--reporting-metric-batch-size` | `8` | Maximum Metrics in a Reporting create/get batch, from 1 to 1,000. |
 | `--kingdom-measurement-create-batch-size` | `2` | Maximum Measurements in a Kingdom create batch, from 1 to 50. |
