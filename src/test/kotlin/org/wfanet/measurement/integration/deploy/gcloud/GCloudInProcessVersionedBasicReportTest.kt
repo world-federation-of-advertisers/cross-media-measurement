@@ -21,11 +21,15 @@ import com.google.protobuf.Any as ProtoAny
 import com.google.protobuf.timestamp
 import com.google.type.date
 import com.google.type.interval
+import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.runBlocking
 import org.junit.ClassRule
+import org.junit.Rule
 import org.junit.Test
+import org.junit.rules.TemporaryFolder
 import org.wfanet.measurement.api.v2alpha.DataProviderKt.dataAvailabilityMapEntry
 import org.wfanet.measurement.api.v2alpha.DataProvidersGrpcKt.DataProvidersCoroutineStub
+import org.wfanet.measurement.api.v2alpha.EventGroupKey
 import org.wfanet.measurement.api.v2alpha.Measurement
 import org.wfanet.measurement.api.v2alpha.ModelLine
 import org.wfanet.measurement.api.v2alpha.ModelLineKey
@@ -55,12 +59,17 @@ import org.wfanet.measurement.api.v2alpha.populationSpec
 import org.wfanet.measurement.api.v2alpha.replaceDataAvailabilityIntervalsRequest
 import org.wfanet.measurement.common.db.r2dbc.postgres.testing.PostgresDatabaseProviderRule
 import org.wfanet.measurement.common.identity.withPrincipalName
+import org.wfanet.measurement.common.toRange
 import org.wfanet.measurement.duchy.deploy.common.postgres.testing.Schemata.DUCHY_CHANGELOG_PATH
+import org.wfanet.measurement.edpaggregator.vidlabeler.labelReportEvents
+import org.wfanet.measurement.eventdataprovider.eventfiltration.EventFilters
 import org.wfanet.measurement.gcloud.spanner.testing.SpannerEmulatorRule
 import org.wfanet.measurement.integration.common.ALL_DUCHY_NAMES
 import org.wfanet.measurement.integration.common.IMPRESSION_QUALIFICATION_FILTER_CONFIG
 import org.wfanet.measurement.integration.common.reporting.v2.InProcessLifeOfAReportIntegrationTest
 import org.wfanet.measurement.integration.deploy.common.postgres.PostgresDuchyDependencyProviderRule
+import org.wfanet.measurement.loadtest.dataprovider.EventQuery
+import org.wfanet.measurement.loadtest.dataprovider.LabeledEvent
 import org.wfanet.measurement.reporting.deploy.v2.postgres.testing.Schemata.REPORTING_CHANGELOG_PATH
 import org.wfanet.measurement.reporting.v2alpha.BasicReport
 import org.wfanet.measurement.reporting.v2alpha.DimensionSpecKt
@@ -87,15 +96,36 @@ class GCloudInProcessVersionedBasicReportTest :
     hmssEnabled = false,
     trusTeeEnabled = false,
     eventMessageDescriptor = EVENT_DESCRIPTOR,
-    simulatorPopulationSpec = buildPopulationSpec(includeLegacy = true, includeReplacement = true),
+    simulatorPopulationSpec = buildPopulationSpec(),
     syntheticEventGroupSpecs = listOf(EVENT_GROUP_SPEC),
+    eventQueryForModelLine = LABELED_EVENTS_BY_MODEL_LINE::getValue,
   ) {
+  @get:Rule val tempFolder = TemporaryFolder()
+
   @Test
   fun `Legacy and Replacement age group reports complete using the same descriptor`() =
     runBlocking {
       val eventGroup = listEventGroups().first()
       val legacyModelLine = createModelLine(LEGACY_VERSION)
       val replacementModelLine = createModelLine(REPLACEMENT_VERSION)
+      for ((line, ageField) in
+        listOf(
+          legacyModelLine to "common.age_group",
+          replacementModelLine to "common.age_group_v2",
+        )) {
+        val vids = COHORTS.flatMap { it.vids }
+        val events =
+          labelReportEvents(
+            line,
+            eventGroup.cmmsDataProvider,
+            populationSpecForVersion(line.eventTemplateVersion),
+            tempFolder.newFolder(),
+            vids,
+            ageField,
+          )
+        LABELED_EVENTS_BY_MODEL_LINE[line.name] =
+          labeledEventQuery(eventGroup.cmmsDataProvider, events, vids)
+      }
       val channel = inProcessCmmsComponents.kingdom.publicApiChannel
       DataProvidersCoroutineStub(channel)
         .withPrincipalName(eventGroup.cmmsDataProvider)
@@ -166,6 +196,7 @@ class GCloudInProcessVersionedBasicReportTest :
             group.resultsList.map { result ->
               val age = result.metadata.dimensionSpecSummary.groupingsList.single()
               assertThat(age.path).isEqualTo(field)
+              assertThat(result.metricSet.reportingUnit.cumulative.reach).isGreaterThan(0L)
               age.value.enumValue to result.metricSet.populationSize
             }
           }
@@ -186,6 +217,29 @@ class GCloudInProcessVersionedBasicReportTest :
           "AGE_GROUP_V2_35_TO_54" to 7000L,
         ),
       )
+    }
+
+  private fun labeledEventQuery(
+    dataProvider: String,
+    events: List<LabeledEvent<VersionedReportEvent>>,
+    vids: List<Long>,
+  ): EventQuery<VersionedReportEvent> =
+    object : EventQuery<VersionedReportEvent> {
+      override fun getLabeledEvents(
+        eventGroupSpec: EventQuery.EventGroupSpec
+      ): Sequence<LabeledEvent<VersionedReportEvent>> {
+        check(
+          EventGroupKey.fromName(eventGroupSpec.eventGroup.name)?.parentKey?.toName() ==
+            dataProvider
+        )
+        val timeRange = eventGroupSpec.spec.collectionInterval.toRange()
+        val program = EventQuery.compileProgram(eventGroupSpec.spec.filter, EVENT_DESCRIPTOR)
+        return events.asSequence().filter {
+          it.timestamp in timeRange && EventFilters.matches(it.message, program)
+        }
+      }
+
+      override fun getUserVirtualIdUniverse(): Sequence<Long> = vids.asSequence()
     }
 
   private suspend fun createModelLine(version: Int): ModelLine {
@@ -216,13 +270,7 @@ class GCloudInProcessVersionedBasicReportTest :
         .createPopulation(
           createPopulationRequest {
             parent = pdp
-            population = population {
-              populationSpec =
-                buildPopulationSpec(
-                  includeLegacy = version == LEGACY_VERSION,
-                  includeReplacement = version == REPLACEMENT_VERSION,
-                )
-            }
+            population = population { populationSpec = populationSpecForVersion(version) }
           }
         )
     val release =
@@ -270,10 +318,13 @@ class GCloudInProcessVersionedBasicReportTest :
         Cohort(8001L..15000L, AgeGroup.YEARS_35_TO_54, AgeGroupV2.AGE_GROUP_V2_35_TO_54),
       )
 
-    private fun buildPopulationSpec(
-      includeLegacy: Boolean,
-      includeReplacement: Boolean,
-    ): PopulationSpec = populationSpec {
+    private val LABELED_EVENTS_BY_MODEL_LINE =
+      ConcurrentHashMap<String, EventQuery<VersionedReportEvent>>()
+
+    private fun populationSpecForVersion(version: Int): PopulationSpec =
+      buildPopulationSpec(version)
+
+    private fun buildPopulationSpec(version: Int? = null): PopulationSpec = populationSpec {
       for (cohort in COHORTS) {
         subpopulations +=
           PopulationSpecKt.subPopulation {
@@ -285,8 +336,8 @@ class GCloudInProcessVersionedBasicReportTest :
             attributes +=
               ProtoAny.pack(
                 versionedReportCommon {
-                  if (includeLegacy) ageGroup = cohort.legacy
-                  if (includeReplacement) ageGroupV2 = cohort.replacement
+                  if (version == LEGACY_VERSION) ageGroup = cohort.legacy
+                  if (version == REPLACEMENT_VERSION) ageGroupV2 = cohort.replacement
                 }
               )
           }

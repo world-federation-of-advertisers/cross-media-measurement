@@ -17,6 +17,7 @@
 package org.wfanet.measurement.integration.common.reporting.v2
 
 import com.google.protobuf.Descriptors
+import com.google.protobuf.Message
 import com.google.type.Interval
 import com.google.type.date
 import com.google.type.dateTime
@@ -149,6 +150,7 @@ abstract class InProcessLifeOfAReportIntegrationTest(
   simulatorPopulationSpec: PopulationSpec = SyntheticGenerationSpecs.POPULATION_SPEC_SMALL,
   syntheticEventGroupSpecs: List<SyntheticEventGroupSpec> =
     SyntheticGenerationSpecs.SYNTHETIC_DATA_SPECS_SMALL,
+  eventQueryForModelLine: ((String) -> EventQuery<Message>)? = null,
 ) {
 
   protected val expectedProtocol: ProtocolConfig.Protocol.ProtocolCase =
@@ -171,6 +173,7 @@ abstract class InProcessLifeOfAReportIntegrationTest(
       trusTeeEnabled = trusTeeEnabled,
       populationSpec = simulatorPopulationSpec,
       syntheticEventGroupSpecs = syntheticEventGroupSpecs,
+      eventQueryForModelLine = eventQueryForModelLine,
       eventMessageDescriptor = eventMessageDescriptor,
     )
 
