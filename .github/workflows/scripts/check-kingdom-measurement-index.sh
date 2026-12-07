@@ -22,3 +22,8 @@ if ! jq -e 'any(.[]; test("^CREATE INDEX MeasurementsByShardStateUpdateTime[[:sp
   echo "::error::Apply the Kingdom Spanner schema migration and wait for the MeasurementsByShardStateUpdateTime index to finish before deploying."
   exit 1
 fi
+
+if ! jq -e 'any(.[]; test("^CREATE INDEX RequisitionsByDataProviderStateUpdateTime[[:space:]]+ON[[:space:]]+Requisitions\\b"; "i"))' <<< "$ddl" >/dev/null; then
+  echo "::error::Apply the Kingdom Spanner schema migration and wait for the RequisitionsByDataProviderStateUpdateTime index to finish before deploying."
+  exit 1
+fi
