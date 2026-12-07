@@ -26,6 +26,12 @@ interface SubpopulationIndex {
   /** Number of subpopulations. */
   val subpopulationCount: Int
 
+  /** Number of frequency vector positions, which every base vector holds. */
+  val vectorSize: Int
+
+  /** Width of the VID sampling interval that the frequency vector positions cover. */
+  val samplingWidth: Double
+
   /** Returns the subpopulation of the VID at frequency vector [position]. */
   fun subpopulationOf(position: Int): Int
 
@@ -36,6 +42,14 @@ interface SubpopulationIndex {
    * @param path `<event template name>.<field name>`, e.g. `person.age_group`
    */
   fun attributeValue(subpopulation: Int, path: String): String?
+
+  /**
+   * Returns the enum symbols that the attribute at [path] can take, other than its default value,
+   * or `null` if [path] is not an enum population attribute.
+   *
+   * @param path `<event template name>.<field name>`, e.g. `person.age_group`
+   */
+  fun attributeSymbols(path: String): Set<String>?
 
   /** Returns the number of VIDs in [subpopulation], across the whole population. */
   fun populationSize(subpopulation: Int): Long

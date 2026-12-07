@@ -35,7 +35,8 @@ class HashRankSubpopulationIndex
 private constructor(
   private val order: HashRankOrder,
   private val globalStartIndex: Int,
-  val vectorSize: Int,
+  override val vectorSize: Int,
+  override val samplingWidth: Double,
   private val attributes: SubpopulationAttributes,
 ) : SubpopulationIndex {
   override val subpopulationCount: Int
@@ -61,6 +62,8 @@ private constructor(
    */
   override fun attributeValue(subpopulation: Int, path: String): String? =
     attributes.attributeValue(subpopulation, path)
+
+  override fun attributeSymbols(path: String): Set<String>? = attributes.attributeSymbols(path)
 
   override fun populationSize(subpopulation: Int): Long = order.subpopulationSizes[subpopulation]
 
@@ -102,7 +105,13 @@ private constructor(
       // The same ranges the DataProviders build their vectors over.
       val ranges =
         SampledIndexRanges.of(order.subpopulationByGlobalIndex.size, samplingStart, samplingWidth)
-      return HashRankSubpopulationIndex(order, ranges.primaryRange.first, ranges.size, attributes)
+      return HashRankSubpopulationIndex(
+        order,
+        ranges.primaryRange.first,
+        ranges.size,
+        samplingWidth.toDouble(),
+        attributes,
+      )
     }
   }
 }
