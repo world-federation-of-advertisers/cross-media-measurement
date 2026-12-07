@@ -195,6 +195,8 @@ class ImpressionDataSourceProvider(
         .map { SelectedStorageClient.parseBlobUri(it.blobUri) }
         .distinctBy { it.scheme to it.bucket }
         .associate { uri -> (uri.scheme to uri.bucket) to metadataStorageClientFactory(uri) }
+    // Cancellation waits for already-started blocking GCS calls to return. Transport timeouts
+    // and retry budgets limit ordinary stalls; they are not a strict whole-operation deadline.
     val dataSources = coroutineScope {
       uniqueMetadata
         .asFlow()
@@ -204,7 +206,7 @@ class ImpressionDataSourceProvider(
           metadataReadPermits.withPermit {
             val uri = SelectedStorageClient.parseBlobUri(metadata.blobUri)
             // Per-object details can overwhelm the container log stream on large inventories.
-            logger.fine("Processing impression metadata: $metadata")
+            logger.fine { "Processing impression metadata: $metadata" }
             val blobDetails =
               readBlobDetails(
                 metadata.blobUri,
