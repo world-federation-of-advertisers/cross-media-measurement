@@ -34,6 +34,7 @@ import kotlin.test.assertFailsWith
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.runTest
 import org.junit.Test
@@ -198,14 +199,53 @@ class RequisitionFetcherClientTest {
   }
 
   @Test
-  fun `trigger cancels at the three minute overall deadline`() = runTest {
+  fun `trigger continues after its own overall fetch deadline without retrying`() = runTest {
     val transport = RecordingTransport(200)
     transport.onFunctionRequest = { testScheduler.advanceTimeBy(181_000L) }
-    assertFailsWith<TimeoutCancellationException> {
-      client(TokenCredentials(listOf(Result.success(token(4102444800)))), transport).trigger()
-    }
+    client(TokenCredentials(listOf(Result.success(token(4102444800)))), transport).trigger()
     assertThat(transport.requests).hasSize(1)
     assertThat(transport.disconnectedFunctionResponses).isEqualTo(1)
+  }
+
+  @Test
+  fun `trigger preserves the authentication deadline`() = runTest {
+    val transport = RecordingTransport(200)
+    val credentials =
+      TokenCredentials(listOf(Result.success(token(4102444800)))) {
+        testScheduler.advanceTimeBy(181_000L)
+      }
+    assertFailsWith<TimeoutCancellationException> { client(credentials, transport).trigger() }
+    assertThat(transport.requests).isEmpty()
+  }
+
+  @Test
+  fun `authentication and fetch share one three minute budget`() = runTest {
+    val transport = RecordingTransport(200)
+    val credentials =
+      TokenCredentials(listOf(Result.success(token(4102444800)))) {
+        testScheduler.advanceTimeBy(70_000L)
+      }
+    transport.onFunctionRequest = { testScheduler.advanceTimeBy(111_000L) }
+    client(credentials, transport).trigger()
+    assertThat(transport.requests).hasSize(1)
+    assertThat(transport.disconnectedFunctionResponses).isEqualTo(1)
+    assertThat(testScheduler.currentTime).isEqualTo(181_000L)
+  }
+
+  @Test
+  fun `trigger preserves parent cancellation during the fetch`() = runTest {
+    val transport = RecordingTransport(200)
+    val credentials = TokenCredentials(listOf(Result.success(token(4102444800))))
+    var continuedToResults = false
+    val caller = launch {
+      client(credentials, transport).trigger()
+      continuedToResults = true
+    }
+    transport.onFunctionRequest = { caller.cancel() }
+    caller.join()
+    assertThat(caller.isCancelled).isTrue()
+    assertThat(continuedToResults).isFalse()
+    assertThat(transport.requests).hasSize(1)
   }
 
   private fun identityPoolCredentials(transport: HttpTransport): GoogleCredentials =
@@ -228,8 +268,10 @@ class RequisitionFetcherClientTest {
       HttpTransportFactory { transport },
     )
 
-  private class TokenCredentials(private val tokens: List<Result<String>>) :
-    GoogleCredentials(), IdTokenProvider {
+  private class TokenCredentials(
+    private val tokens: List<Result<String>>,
+    private val beforeToken: () -> Unit = {},
+  ) : GoogleCredentials(), IdTokenProvider {
     val audiences = mutableListOf<String>()
     val options = mutableListOf<List<IdTokenProvider.Option>>()
 
@@ -237,6 +279,7 @@ class RequisitionFetcherClientTest {
       targetAudience: String,
       options: MutableList<IdTokenProvider.Option>?,
     ): IdToken {
+      beforeToken()
       audiences += targetAudience
       this.options += options.orEmpty()
       return IdToken.create(tokens[audiences.lastIndex].getOrThrow())
