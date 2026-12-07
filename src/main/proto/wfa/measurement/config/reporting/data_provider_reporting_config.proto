@@ -35,10 +35,6 @@ message DataProviderReportingConfigs {
 }
 
 // Reporting configuration for a single DataProvider.
-//
-// TODO(world-federation-of-advertisers/cross-media-measurement#4632): Specify
-// how values a DataProvider does not support are reported for groupings, i.e.
-// how partially supported and unsupported fields map to the unspecified value.
 message DataProviderReportingConfig {
   // Resource name of the DataProvider. Required.
   string data_provider = 1
@@ -85,6 +81,8 @@ message DataProviderReportingConfig {
     // be empty.
     //
     // The field is not supported before the `start_time` of the first period.
+    // For a reporting window that overlaps more than one period, a value is
+    // supported only if every overlapping period supports it.
     repeated SupportPeriod support_periods = 2;
   }
 
