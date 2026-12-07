@@ -23,8 +23,21 @@ import io.r2dbc.spi.Connection
 import io.r2dbc.spi.ConnectionFactories
 import io.r2dbc.spi.ConnectionFactoryOptions
 import io.r2dbc.spi.TransactionDefinition
+import java.io.DataInputStream
+import java.io.DataOutputStream
+import java.io.EOFException
+import java.net.InetAddress
+import java.net.ServerSocket
+import java.net.Socket
 import java.time.Duration
 import java.util.UUID
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
+import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.seconds
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineStart
@@ -39,6 +52,7 @@ import kotlinx.coroutines.reactive.awaitSingle
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import org.junit.After
 import org.junit.AfterClass
 import org.junit.Before
@@ -179,33 +193,80 @@ class PooledPostgresDatabaseClientTest {
     }
 
   @Test
-  fun `cancelled BEGIN returns the size-one pool lease once for the next borrower`(): Unit =
-    runBlocking {
-      val connection = pool.create().awaitSingle()
-      val beginning = CompletableDeferred<Unit>()
-      var closeCount = 0
-      val guarded =
-        object : Connection by connection {
-          override fun beginTransaction(definition: TransactionDefinition): Mono<Void> {
-            return Mono.create { beginning.complete(Unit) }
-          }
+  fun `cancelled real BEGIN is acknowledged before returning the lease`(): Unit = runBlocking {
+    pool.disposeLater().awaitFirstOrNull()
+    DelayedBeginProxy(postgres.host, postgres.getMappedPort(PostgreSQLContainer.POSTGRESQL_PORT))
+      .use { proxy ->
+        val factory =
+          ConnectionFactories.get(
+            ConnectionFactoryOptions.builder()
+              .option(ConnectionFactoryOptions.DRIVER, "postgresql")
+              .option(ConnectionFactoryOptions.HOST, InetAddress.getLoopbackAddress().hostAddress)
+              .option(ConnectionFactoryOptions.PORT, proxy.port)
+              .option(ConnectionFactoryOptions.SSL, false)
+              .option(ConnectionFactoryOptions.USER, postgres.username)
+              .option(ConnectionFactoryOptions.PASSWORD, postgres.password)
+              .option(ConnectionFactoryOptions.DATABASE, postgres.databaseName)
+              .build()
+          )
+        pool =
+          ConnectionPool(
+            ConnectionPoolConfiguration.builder(factory)
+              .initialSize(0)
+              .maxSize(1)
+              .maxAcquireTime(Duration.ofSeconds(5))
+              .build()
+          )
+        client = PostgresDatabaseClient.fromConnectionFactory(pool)
+        val firstPid = readInt("SELECT pg_backend_pid() AS value")
+        val connection = pool.create().awaitSingle()
+        val closeCount = AtomicInteger()
+        val queryCount = AtomicInteger()
+        val guarded =
+          object : Connection by connection {
+            override fun createStatement(sql: String): io.r2dbc.spi.Statement {
+              queryCount.incrementAndGet()
+              return connection.createStatement(sql)
+            }
 
-          override fun close(): Mono<Void> {
-            closeCount++
-            return Mono.from(connection.close())
+            override fun close(): Mono<Void> {
+              closeCount.incrementAndGet()
+              return Mono.from(connection.close())
+            }
+          }
+        val startupClient = PostgresDatabaseClient { guarded }
+        proxy.delayNextBegin()
+        val request = launch { startupClient.singleUse().executeQuery(boundStatement("SELECT 1")) }
+        try {
+          // The real server has started BEGIN READ ONLY, but its ReadyForQuery(T) reply is held
+          // before the driver can update its cached transaction state.
+          withTimeout(5.seconds) { proxy.beginReceived.await() }
+          request.cancel()
+          assertThat(withTimeoutOrNull(100.milliseconds) { request.join() }).isNull()
+          assertThat(closeCount.get()).isEqualTo(0)
+          assertThat(pool.metrics.orElseThrow().acquiredSize()).isEqualTo(1)
+
+          proxy.releaseBegin()
+          withTimeout(5.seconds) { request.join() }
+          assertThat(request.isCancelled).isTrue()
+          assertThat(queryCount.get()).isEqualTo(0)
+          assertThat(closeCount.get()).isEqualTo(1)
+          assertThat(pool.metrics.orElseThrow().acquiredSize()).isEqualTo(0)
+          // Reuse the same physical connection: a write must not inherit the cancelled read's
+          // transaction, and it must commit normally rather than disappear in pool rollback.
+          withTimeout(5.seconds) { write("INSERT INTO $table VALUES (1)") }
+          assertThat(readInt("SELECT COUNT(*)::INTEGER AS value FROM $table")).isEqualTo(1)
+          assertThat(readInt("SELECT pg_backend_pid() AS value")).isEqualTo(firstPid)
+          proxy.checkHealthy()
+        } finally {
+          proxy.releaseBegin()
+          withContext(NonCancellable) {
+            withTimeout(5.seconds) { request.cancelAndJoin() }
+            pool.disposeLater().awaitFirstOrNull()
           }
         }
-      val startupClient = PostgresDatabaseClient { guarded }
-      val request = launch { startupClient.singleUse().executeQuery(boundStatement("SELECT 1")) }
-      withTimeout(5.seconds) { beginning.await() }
-      withTimeout(5.seconds) { request.cancelAndJoin() }
-
-      assertThat(request.isCancelled).isTrue()
-      assertThat(closeCount).isEqualTo(1)
-      assertThat(pool.metrics.orElseThrow().acquiredSize()).isEqualTo(0)
-      withTimeout(5.seconds) { write("INSERT INTO $table VALUES (1)") }
-      assertThat(readInt("SELECT COUNT(*)::INTEGER AS value FROM $table")).isEqualTo(1)
-    }
+      }
+  }
 
   @Test
   fun `queued concurrent reads and writes return every lease`(): Unit = runBlocking {
@@ -250,6 +311,95 @@ class PooledPostgresDatabaseClientTest {
       .executeQuery(boundStatement(sql))
       .consume { row -> row.get<Int>("value") }
       .single()
+  }
+
+  /**
+   * Delays only the next transaction-start acknowledgement on a real PostgreSQL connection.
+   * Startup/authentication and every other response pass through unchanged. Keeping the reply below
+   * the driver reproduces the server/client state mismatch that a mocked BEGIN misses.
+   */
+  private class DelayedBeginProxy(host: String, upstreamPort: Int) : AutoCloseable {
+    private val server = ServerSocket(0, 1, InetAddress.getLoopbackAddress())
+    private val executor =
+      Executors.newCachedThreadPool { task ->
+        Thread(task, "postgres-begin-proxy").apply { isDaemon = true }
+      }
+    private val armed = AtomicBoolean()
+    private val released = CountDownLatch(1)
+    private val closed = AtomicBoolean()
+    private val failure = AtomicReference<Throwable?>()
+    private var downstream: Socket? = null
+    private var upstream: Socket? = null
+    val beginReceived = CompletableDeferred<Unit>()
+    val port: Int
+      get() = server.localPort
+
+    init {
+      executor.execute {
+        try {
+          val clientSocket = server.accept()
+          downstream = clientSocket
+          val databaseSocket = Socket(host, upstreamPort)
+          upstream = databaseSocket
+          executor.execute {
+            try {
+              clientSocket.getInputStream().copyTo(databaseSocket.getOutputStream())
+            } catch (error: Exception) {
+              if (!closed.get()) failure.compareAndSet(null, error)
+            }
+          }
+          val input = DataInputStream(databaseSocket.getInputStream())
+          val output = DataOutputStream(clientSocket.getOutputStream())
+          while (!closed.get()) {
+            val type = input.readUnsignedByte()
+            val length = input.readInt()
+            val payload = ByteArray(length - 4)
+            input.readFully(payload)
+            // ReadyForQuery's single-byte 'T' status confirms an open transaction.
+            if (
+              type == 'Z'.code &&
+                payload.contentEquals(byteArrayOf('T'.code.toByte())) &&
+                armed.compareAndSet(true, false)
+            ) {
+              beginReceived.complete(Unit)
+              check(released.await(10, TimeUnit.SECONDS)) { "BEGIN acknowledgement not released" }
+            }
+            output.writeByte(type)
+            output.writeInt(length)
+            output.write(payload)
+            output.flush()
+          }
+        } catch (_: EOFException) {
+          // Normal connection disposal ends the PostgreSQL response stream.
+        } catch (error: Exception) {
+          if (!closed.get()) {
+            failure.compareAndSet(null, error)
+            beginReceived.completeExceptionally(error)
+          }
+        }
+      }
+    }
+
+    fun delayNextBegin() {
+      armed.set(true)
+    }
+
+    fun releaseBegin() {
+      released.countDown()
+    }
+
+    fun checkHealthy() {
+      failure.get()?.let { throw AssertionError("PostgreSQL proxy failed", it) }
+    }
+
+    override fun close() {
+      closed.set(true)
+      releaseBegin()
+      server.close()
+      downstream?.close()
+      upstream?.close()
+      executor.shutdownNow()
+    }
   }
 
   companion object {
