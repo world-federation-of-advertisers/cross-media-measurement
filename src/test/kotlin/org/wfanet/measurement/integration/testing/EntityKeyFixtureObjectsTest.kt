@@ -44,4 +44,27 @@ class EntityKeyFixtureObjectsTest {
       }
     }
   }
+
+  @Test
+  fun legacyMetadataWithExpectedImpressionUriPasses() {
+    EntityKeyFixtureObjects.verifyImpressionUri(
+      "gs://fixture/campaign-day/impressions",
+      "gs://fixture/campaign-day/impressions",
+    )
+  }
+
+  @Test
+  fun legacyMetadataCannotSelectDifferentImpressionsWhileExpectedObjectExists() {
+    val expected = "gs://fixture/campaign-day/impressions"
+    for (recorded in listOf("gs://fixture/missing", "gs://other/campaign-day/impressions")) {
+      EntityKeyFixtureObjects.verify(
+        "campaign-day/impressions",
+        0,
+        mapOf("campaign-day/impressions" to 34L),
+      )
+      assertFailsWith<IllegalStateException> {
+        EntityKeyFixtureObjects.verifyImpressionUri(recorded, expected)
+      }
+    }
+  }
 }
