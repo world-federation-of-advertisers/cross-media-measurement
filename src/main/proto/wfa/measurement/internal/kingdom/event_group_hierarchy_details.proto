@@ -53,6 +53,8 @@ enum EventGroupHierarchyState {
   EVENT_GROUP_HIERARCHY_STATE_UNSPECIFIED = 0;
 
   // The hierarchy is awaiting activation and is not served.
+  // It must remain `PENDING` until the Data Provider confirms its writers send
+  // `entity_path` when creating EventGroups covered by the hierarchy.
   PENDING = 1;
 
   // The hierarchy is served.
