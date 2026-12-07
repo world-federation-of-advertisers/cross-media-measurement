@@ -60,7 +60,7 @@ object Errors {
 
   fun uploadHealingInProgress(): StatusRuntimeException =
     Status.FAILED_PRECONDITION.withDescription(
-        "Wait for the DataProvider's upload healing to finish"
+        "Finish the DataProvider's pending correction or upload healing before deleting"
       )
       .asRuntimeException(
         errorInfo {

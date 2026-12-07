@@ -195,7 +195,8 @@ class ImpressionDeletionService(
           Status.Code.FAILED_PRECONDITION ->
             Status.FAILED_PRECONDITION.withDescription(
               when {
-                healingInProgress -> "Wait for the DataProvider's upload healing to finish"
+                healingInProgress ->
+                  "Finish the DataProvider's pending correction or upload healing, then retry deletion"
                 operation == Operation.CREATE -> "The DataProvider has an unfinished deletion"
                 else -> "The requested deletion transition is not allowed"
               }
