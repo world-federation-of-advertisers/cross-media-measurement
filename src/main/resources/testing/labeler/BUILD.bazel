@@ -27,7 +27,10 @@ filegroup(
         "ranked_model.textproto",
         "ranked_model_riegeli_list",
     ],
-    visibility = ["//src/test/kotlin/org/wfanet/measurement/edpaggregator/subpoolassigner:__pkg__"],
+    visibility = [
+        "//src/test/kotlin/org/wfanet/measurement/edpaggregator/subpoolassigner:__pkg__",
+        "//src/test/kotlin/org/wfanet/measurement/edpaggregator/vidlabeler:__pkg__",
+    ],
 )
 
 # Riegeli record file compiled from memoized_reference_test_model.textproto with the
