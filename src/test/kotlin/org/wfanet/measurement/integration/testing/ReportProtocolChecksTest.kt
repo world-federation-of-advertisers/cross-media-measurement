@@ -64,6 +64,7 @@ class ReportProtocolChecksTest {
   private val pages = mutableMapOf<String, ListReportsResponse>()
   private val listRequests = mutableListOf<ListReportsRequest>()
   private var listFailure: Status? = null
+  private var inventory: List<Report>? = null
 
   @get:Rule
   val reportServer = GrpcTestServerRule {
@@ -72,6 +73,18 @@ class ReportProtocolChecksTest {
         override suspend fun listReports(request: ListReportsRequest): ListReportsResponse {
           listRequests += request
           listFailure?.let { throw it.asException() }
+          inventory?.let { reports ->
+            val selected =
+              if (request.filter == "basic_report == \"${basicReport.name}\"") {
+                reports.filter { it.basicReport == basicReport.name }
+              } else {
+                reports
+              }
+            check(selected.all { it.basicReport == basicReport.name }) {
+              "Unrelated large Report reached metric assembly"
+            }
+            return ListReportsResponse.newBuilder().addAllReports(selected).build()
+          }
           return pages.getValue(request.pageToken)
         }
       }
@@ -116,6 +129,22 @@ class ReportProtocolChecksTest {
   }
 
   @Test
+  fun lookupFiltersBeforeAssemblingUnrelatedReports() = runTest {
+    inventory =
+      listOf(
+        linkedReport(owner = parent + "/basicReports/other", names = listOf("unrelated")),
+        linkedReport(),
+      )
+
+    assertEquals(
+      listOf("A", "B"),
+      ReportProtocolChecks.measurementNames(basicReport, ReportsCoroutineStub(reportServer.channel)),
+    )
+
+    assertEquals(1, listRequests.size)
+  }
+
+  @Test
   fun lookupSkipsNewerUnrelatedReports() = runTest {
     pages[""] = page(linkedReport(owner = parent + "/basicReports/other"), next = "owner")
     pages["owner"] = page(linkedReport())
@@ -151,6 +180,10 @@ class ReportProtocolChecksTest {
     )
     assertEquals(2, deadlines.size)
     assertEquals(0, deadlines[0].compareTo(deadlines[1]))
+    assertEquals(
+      listOf("basic_report == \"${basicReport.name}\"", "basic_report == \"${basicReport.name}\""),
+      listRequests.map { it.filter },
+    )
   }
 
   @Test

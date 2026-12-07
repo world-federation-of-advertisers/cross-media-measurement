@@ -57,6 +57,15 @@ def solver_time_limit(seconds: float) -> Iterator[None]:
     _SOLVER_TIME_LIMIT_SECONDS.reset(token)
 
 
+class SolverTimeLimitError(TimeoutError):
+  """No acceptable solution was found within a backend's time budget.
+
+  This is a retryable processing condition, not proof that the report's
+  constraints are invalid. Callers must preserve unprocessed results so a later
+  run, possibly with a larger or disabled allowance, can try again.
+  """
+
+
 class SolutionNotFoundError(ValueError):
   _non_solution: Solution
 
@@ -320,6 +329,7 @@ class Solver:
     status_code: StatusCode = StatusCode.SOLUTION_NOT_FOUND
     time_limit = _SOLVER_TIME_LIMIT_SECONDS.get()
     deadline = monotonic() + time_limit if time_limit else None
+    budget_exhausted = False
 
     while attempt_count < MAX_ATTEMPTS:
       # Solver access is serialized because the backends are not thread-safe.
@@ -330,11 +340,13 @@ class Solver:
         remaining = deadline - monotonic()
         if remaining <= 0 or not SEMAPHORE.acquire(timeout=remaining):
           logging.warning("%s solver exhausted its time budget.", solver_name)
+          budget_exhausted = True
           break
       try:
         remaining = None if deadline is None else deadline - monotonic()
         if remaining is not None and remaining <= 0:
           logging.warning("%s solver exhausted its time budget.", solver_name)
+          budget_exhausted = True
           break
         solution = self._solve_with_initial_value(
             solver_name, self.base_value, remaining)
@@ -357,6 +369,15 @@ class Solver:
             raise ValueError(f"Unknown solver: {solver_name}")
           break
       attempt_count += 1
+
+    # A backend can spend its last attempt's remaining allowance without
+    # entering the loop again. An acceptable solution still wins even if that
+    # attempt used the entire allowance.
+    if (deadline is not None and monotonic() >= deadline):
+      budget_exhausted = True
+    if budget_exhausted and smallest_primal_residual >= TOLERANCE:
+      raise SolverTimeLimitError(
+          f"{solver_name} solver exhausted its time budget.")
 
     if best_solution.found:
       # Overrides the error code if this is a partial solution.
@@ -384,21 +405,38 @@ class Solver:
     return best_solution, report_post_processor_status
 
   def solve(self) -> tuple[Solution, ReportPostProcessorStatus]:
-    logging.info(
-        "Solving the quadratic program with the HIGHS solver."
-    )
-    solution, report_post_processor_status = self._solve(HIGHS_SOLVER)
+    logging.info("Solving the quadratic program with the HIGHS solver.")
+    timeout = None
+    try:
+      solution, status = self._solve(HIGHS_SOLVER)
+    except SolverTimeLimitError as error:
+      timeout = error
+      solution = Solution(False)
+      status = ReportPostProcessorStatus(
+          status_code=StatusCode.SOLUTION_NOT_FOUND)
 
-    # If the highs solver does not converge, switch to the osqp solver which
-    # is more robust. However, OSQP in general is less accurate than HIGHS
-    # (See https://web.stanford.edu/~boyd/papers/pdf/osqp.pdf).
-    if not solution.found:
-      logging.info(
-          "Switching to OSQP solver as HIGHS solver failed to converge."
-      )
-      solution, report_post_processor_status = self._solve(OSQP_SOLVER)
+    if status.status_code == StatusCode.SOLUTION_FOUND_WITH_HIGHS:
+      return solution, status
 
-    return solution, report_post_processor_status
+    # A found vector can still violate constraints beyond the residual tolerance.
+    # Give OSQP a chance for both missing and partial HiGHS results. Its existing
+    # accuracy checks remain mandatory; the fallback never relaxes tolerance.
+    logging.info("Switching to OSQP as HIGHS did not find an acceptable solution.")
+    fallback, fallback_status = self._solve(OSQP_SOLVER)
+    if fallback_status.status_code == StatusCode.SOLUTION_FOUND_WITH_OSQP:
+      return fallback, fallback_status
+    if timeout is not None:
+      # Neither backend supplied an acceptable solution, and at least one
+      # exhausted its allowance. Preserve the report for a later processing run.
+      raise timeout
+
+    # Retain the best partial result for the existing validation/diagnostics.
+    # A partial result is never promoted to a successful status.
+    if fallback.found and (
+        not solution.found
+        or fallback.primal_residual() < solution.primal_residual()):
+      return fallback, fallback_status
+    return solution, status
 
   def translate_solution(self, solution: Solution) -> dict[int, float]:
     result: dict[int, float] = {}

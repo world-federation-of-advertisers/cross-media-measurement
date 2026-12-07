@@ -210,7 +210,7 @@ class SolverTest(unittest.TestCase):
         self.assertAlmostEqual(values[1], values[2] + values[3], places=2)
         self.assertTrue(all(value >= -TOLERANCE for value in values.values()))
 
-    def test_solve_returns_no_solution_when_both_backends_exhaust_budget(self):
+    def test_solve_raises_retryable_timeout_when_both_backends_exhaust_budget(self):
         spec = SetMeasurementsSpec()
         spec.add_measurement(1, Measurement(10, 1, "measurement"))
         now = [0.0]
@@ -224,11 +224,84 @@ class SolverTest(unittest.TestCase):
         with patch("noiseninja.solver.monotonic", side_effect=lambda: now[0]), (
             patch("noiseninja.solver.solve_problem", side_effect=bounded_backend)
         ):
-            values, status = Solver(spec).solve_and_translate()
+            with self.assertRaises(solver_module.SolverTimeLimitError):
+                Solver(spec).solve_and_translate()
 
         self.assertEqual(attempts, ["highs", "osqp"])
-        self.assertEqual(values, {})
-        self.assertEqual(status.status_code, StatusCode.SOLUTION_NOT_FOUND)
+
+    def test_solve_uses_accurate_osqp_after_partial_highs_solution(self):
+        spec = SetMeasurementsSpec()
+        spec.add_equal_relation(1, [2])
+        spec.add_measurement(1, Measurement(10, 1, "first"))
+        spec.add_measurement(2, Measurement(30, 1, "second"))
+        solver = Solver(spec)
+        attempts = []
+
+        def backend(problem, solver, **options):
+            attempts.append(solver)
+            if solver == HIGHS_SOLVER:
+                # Positive values, but the equality residual is above tolerance.
+                return Solution(problem=problem, found=True, x=np.array([10, 30]))
+            return solve_problem(problem, solver=solver, **options)
+
+        with patch("noiseninja.solver.solve_problem", side_effect=backend):
+            values, status = solver.solve_and_translate()
+
+        self.assertEqual(attempts, ["highs"] * MAX_ATTEMPTS + ["osqp"])
+        self.assertEqual(status.status_code, StatusCode.SOLUTION_FOUND_WITH_OSQP)
+        self.assertLess(status.primal_equality_residual, TOLERANCE)
+        self.assertAlmostEqual(values[1], values[2], places=2)
+
+    def test_timeout_with_partial_solution_still_requires_retry(self):
+        spec = SetMeasurementsSpec()
+        spec.add_equal_relation(1, [2])
+        spec.add_measurement(1, Measurement(10, 1, "first"))
+        spec.add_measurement(2, Measurement(30, 1, "second"))
+        now = [0.0]
+
+        def backend(problem, solver, **options):
+            now[0] += options["time_limit"]
+            return Solution(problem=problem, found=True, x=np.array([10, 30]))
+
+        with patch("noiseninja.solver.monotonic", side_effect=lambda: now[0]), (
+            patch("noiseninja.solver.solve_problem", side_effect=backend)
+        ):
+            with self.assertRaises(solver_module.SolverTimeLimitError):
+                Solver(spec).solve()
+
+    def test_solution_at_time_limit_is_accepted(self):
+        spec = SetMeasurementsSpec()
+        spec.add_measurement(1, Measurement(10, 1, "measurement"))
+        now = [0.0]
+
+        def backend(problem, solver, **options):
+            result = solve_problem(problem, solver=solver, **options)
+            now[0] += options["time_limit"]
+            return result
+
+        with patch("noiseninja.solver.monotonic", side_effect=lambda: now[0]), (
+            patch("noiseninja.solver.solve_problem", side_effect=backend)
+        ):
+            values, status = Solver(spec).solve_and_translate()
+
+        self.assertEqual(status.status_code, StatusCode.SOLUTION_FOUND_WITH_HIGHS)
+        self.assertAlmostEqual(values[1], 10.0, places=2)
+
+    def test_timeout_then_unsuccessful_fallback_remains_retryable(self):
+        spec = SetMeasurementsSpec()
+        spec.add_measurement(1, Measurement(10, 1, "measurement"))
+        now = [0.0]
+
+        def backend(problem, solver, **options):
+            if solver == HIGHS_SOLVER:
+                now[0] += options["time_limit"]
+            return Solution(problem=problem, found=False)
+
+        with patch("noiseninja.solver.monotonic", side_effect=lambda: now[0]), (
+            patch("noiseninja.solver.solve_problem", side_effect=backend)
+        ):
+            with self.assertRaises(solver_module.SolverTimeLimitError):
+                Solver(spec).solve()
 
     def test_solve_shares_backend_budget_across_attempts(self):
         spec = SetMeasurementsSpec()
@@ -267,8 +340,10 @@ class SolverTest(unittest.TestCase):
             patch("noiseninja.solver.solve_problem", side_effect=backend)
         ):
             with solver_module.solver_time_limit(2.5):
+                with self.assertRaises(solver_module.SolverTimeLimitError):
+                    Solver(spec).solve()
+            with self.assertRaises(solver_module.SolverTimeLimitError):
                 Solver(spec).solve()
-            Solver(spec).solve()
 
         self.assertEqual(budgets, [2.5, 2.5, 60.0, 60.0])
 
