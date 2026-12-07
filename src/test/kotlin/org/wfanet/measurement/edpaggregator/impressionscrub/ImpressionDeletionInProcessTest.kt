@@ -269,6 +269,29 @@ class ImpressionDeletionInProcessTest {
     }
 
   @Test
+  fun `rank cleanup cannot succeed after a soft-deleted private archive ages out`() =
+    runBlocking<Unit> {
+      val fixture = Fixture(purgeRanks = true)
+      val apply = ImpressionDeletionTasks.apply(NAME)
+      fixture.coordinator.run(ImpressionDeletionTasks.plan(NAME), 1)
+      fixture.coordinator.run(ImpressionDeletionTasks.batch(NAME, 0), 1)
+      fixture.coordinator.run(ImpressionDeletionTasks.batch(NAME, 1), 1)
+
+      fixture.savedArchive = SAVED_ARCHIVE.copy(isSoftDeleted = true)
+      val first = assertFailsWith<IllegalStateException> { fixture.coordinator.run(apply, 1) }
+      assertThat(first).hasMessageThat().contains("required raw Parquet generation is unreadable")
+      assertThat(fixture.rankLookups.map { it.version }).doesNotContain(SAVED_ARCHIVE.version)
+      assertThat(fixture.rankRemovals).isEmpty()
+
+      fixture.savedArchive = null
+      fixture.archivesRecoverable = false
+      val retry = assertFailsWith<IllegalStateException> { fixture.coordinator.run(apply, 2) }
+      assertThat(retry).hasMessageThat().contains("required raw source was unreadable")
+      assertThat(fixture.current.state).isEqualTo(State.APPLYING)
+      assertThat(fixture.publications).isEmpty()
+    }
+
+  @Test
   fun `verified rank cleanup is not repeated when raw archive cleanup retries`() =
     runBlocking<Unit> {
       val fixture = Fixture(purgeRanks = true)
@@ -404,6 +427,7 @@ class ImpressionDeletionInProcessTest {
     private var fenced = false
 
     var movingArchive = false
+    var savedArchive: RawFingerprintSource? = SAVED_ARCHIVE
 
     private val inventory = flow {
       if (fenced && movingArchive) {
@@ -488,7 +512,7 @@ class ImpressionDeletionInProcessTest {
               pendingStagingObjects.clear()
               stagingCleaned = true
             },
-            savedRawFingerprintSources = flowOf(SAVED_ARCHIVE),
+            savedRawFingerprintSources = flow { savedArchive?.let { emit(it) } },
           )
         },
         publisher = finalizer,
