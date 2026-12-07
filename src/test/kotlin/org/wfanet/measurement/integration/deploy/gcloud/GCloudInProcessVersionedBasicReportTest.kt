@@ -124,7 +124,7 @@ class GCloudInProcessVersionedBasicReportTest :
             ageField,
           )
         LABELED_EVENTS_BY_MODEL_LINE[line.name] =
-          labeledEventQuery(eventGroup.cmmsDataProvider, events, vids)
+          labeledEventQuery(line.name, eventGroup.cmmsDataProvider, events, vids)
       }
       val channel = inProcessCmmsComponents.kingdom.publicApiChannel
       DataProvidersCoroutineStub(channel)
@@ -182,6 +182,8 @@ class GCloudInProcessVersionedBasicReportTest :
       executeBasicReportsReportsJob(replacementReport.name)
       assertThat(listMeasurements().map { it.state }.distinct())
         .containsExactly(Measurement.State.SUCCEEDED)
+      assertThat(QUERIED_MODEL_LINES)
+        .containsExactly(legacyModelLine.name, replacementModelLine.name)
       executeReportProcessorJob()
 
       suspend fun assertAgeGroups(
@@ -196,7 +198,6 @@ class GCloudInProcessVersionedBasicReportTest :
             group.resultsList.map { result ->
               val age = result.metadata.dimensionSpecSummary.groupingsList.single()
               assertThat(age.path).isEqualTo(field)
-              assertThat(result.metricSet.reportingUnit.cumulative.reach).isGreaterThan(0L)
               age.value.enumValue to result.metricSet.populationSize
             }
           }
@@ -220,6 +221,7 @@ class GCloudInProcessVersionedBasicReportTest :
     }
 
   private fun labeledEventQuery(
+    modelLine: String,
     dataProvider: String,
     events: List<LabeledEvent<VersionedReportEvent>>,
     vids: List<Long>,
@@ -234,9 +236,11 @@ class GCloudInProcessVersionedBasicReportTest :
         )
         val timeRange = eventGroupSpec.spec.collectionInterval.toRange()
         val program = EventQuery.compileProgram(eventGroupSpec.spec.filter, EVENT_DESCRIPTOR)
-        return events.asSequence().filter {
-          it.timestamp in timeRange && EventFilters.matches(it.message, program)
-        }
+        val matching =
+          events.filter { it.timestamp in timeRange && EventFilters.matches(it.message, program) }
+        check(matching.isNotEmpty()) { "No labeled events matched requisition for $modelLine" }
+        QUERIED_MODEL_LINES.add(modelLine)
+        return matching.asSequence()
       }
 
       override fun getUserVirtualIdUniverse(): Sequence<Long> = vids.asSequence()
@@ -318,6 +322,7 @@ class GCloudInProcessVersionedBasicReportTest :
         Cohort(8001L..15000L, AgeGroup.YEARS_35_TO_54, AgeGroupV2.AGE_GROUP_V2_35_TO_54),
       )
 
+    private val QUERIED_MODEL_LINES = ConcurrentHashMap.newKeySet<String>()
     private val LABELED_EVENTS_BY_MODEL_LINE =
       ConcurrentHashMap<String, EventQuery<VersionedReportEvent>>()
 

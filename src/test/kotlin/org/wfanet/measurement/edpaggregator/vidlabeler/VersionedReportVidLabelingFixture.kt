@@ -52,6 +52,7 @@ import org.wfanet.virtualpeople.common.VirtualPersonActivity
 
 private const val EVENT_DAY_START_MICROS = 1615766400L * 1_000_000
 private const val DAY_MICROS = 86_400L * 1_000_000
+private const val FIXTURE_IMPRESSION_START_MICROS = EVENT_DAY_START_MICROS + DAY_MICROS / 2
 private val EVENT_DESCRIPTOR = VersionedReportEvent.getDescriptor()
 
 /** Runs the production labeling sink with deterministic VID assignment and local output storage. */
@@ -97,7 +98,7 @@ suspend fun labelReportEvents(
             LabelerOutput.newBuilder()
               .addPeople(
                 VirtualPersonActivity.newBuilder()
-                  .setVirtualPersonId(input.timestampUsec - EVENT_DAY_START_MICROS)
+                  .setVirtualPersonId(input.timestampUsec - FIXTURE_IMPRESSION_START_MICROS)
               )
               .build()
         },
@@ -133,7 +134,9 @@ suspend fun labelReportEvents(
           ParquetUndigestedEvent(
             mapOf(
               "timestamp_usec" to
-                ParquetValue.newBuilder().setInt64Value(EVENT_DAY_START_MICROS + vid).build(),
+                ParquetValue.newBuilder()
+                  .setInt64Value(FIXTURE_IMPRESSION_START_MICROS + vid)
+                  .build(),
               "viewable_fraction" to viewable,
               "placement" to placement,
               "event_id" to ParquetValue.newBuilder().setStringValue(vid.toString()).build(),
