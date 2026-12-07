@@ -26,8 +26,10 @@ import com.google.type.date
 import com.google.type.dateTime
 import com.google.type.interval
 import com.google.type.timeZone
+import io.grpc.Context
 import io.grpc.Status
 import io.grpc.StatusRuntimeException
+import io.grpc.kotlin.GrpcContextElement
 import io.opentelemetry.api.GlobalOpenTelemetry
 import io.opentelemetry.sdk.OpenTelemetrySdk
 import io.opentelemetry.sdk.testing.exporter.InMemorySpanExporter
@@ -42,6 +44,7 @@ import kotlin.test.assertFailsWith
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import org.junit.After
 import org.junit.Before
@@ -91,6 +94,7 @@ import org.wfanet.measurement.common.telemetry.ReportTraceAttributes
 import org.wfanet.measurement.common.testing.verifyProtoArgument
 import org.wfanet.measurement.common.toProtoTime
 import org.wfanet.measurement.config.reporting.MetricSpecConfig
+import org.wfanet.measurement.integration.testing.ReportProtocolChecks
 import org.wfanet.measurement.internal.reporting.v2.BatchGetMetricCalculationSpecsRequest
 import org.wfanet.measurement.internal.reporting.v2.CreateReportRequestKt
 import org.wfanet.measurement.internal.reporting.v2.MetricCalculationSpec
@@ -120,6 +124,7 @@ import org.wfanet.measurement.reporting.v2alpha.BatchGetMetricsRequest
 import org.wfanet.measurement.reporting.v2alpha.ListReportsPageToken
 import org.wfanet.measurement.reporting.v2alpha.ListReportsPageTokenKt
 import org.wfanet.measurement.reporting.v2alpha.ListReportsRequest
+import org.wfanet.measurement.reporting.v2alpha.ListReportsResponse
 import org.wfanet.measurement.reporting.v2alpha.Metric
 import org.wfanet.measurement.reporting.v2alpha.MetricResultKt.reachResult
 import org.wfanet.measurement.reporting.v2alpha.MetricResultKt.watchDurationResult
@@ -132,6 +137,9 @@ import org.wfanet.measurement.reporting.v2alpha.Report.ReportingInterval
 import org.wfanet.measurement.reporting.v2alpha.ReportKt
 import org.wfanet.measurement.reporting.v2alpha.ReportingSet
 import org.wfanet.measurement.reporting.v2alpha.ReportingSetKt
+import org.wfanet.measurement.reporting.v2alpha.ReportsGrpcKt.ReportsCoroutineImplBase as PublicReportsCoroutineImplBase
+import org.wfanet.measurement.reporting.v2alpha.ReportsGrpcKt.ReportsCoroutineStub
+import org.wfanet.measurement.reporting.v2alpha.basicReport
 import org.wfanet.measurement.reporting.v2alpha.batchCreateMetricsRequest
 import org.wfanet.measurement.reporting.v2alpha.batchCreateMetricsResponse
 import org.wfanet.measurement.reporting.v2alpha.batchGetMetricsRequest
@@ -268,6 +276,17 @@ class ReportsServiceTest {
     addService(internalReportsMock)
     addService(metricsMock)
     addService(internalMetricCalculationSpecsMock)
+    // Exercise the cloud lookup against ReportsService; only authentication is supplied here.
+    addService(
+      object : PublicReportsCoroutineImplBase() {
+        override suspend fun listReports(request: ListReportsRequest): ListReportsResponse {
+          val authenticatedContext = withPrincipalAndScopes(PRINCIPAL, SCOPES) { Context.current() }
+          return withContext(GrpcContextElement(authenticatedContext)) {
+            service.listReports(request)
+          }
+        }
+      }
+    )
   }
 
   private lateinit var service: ReportsService
@@ -4467,6 +4486,55 @@ class ReportsServiceTest {
             StreamReportsRequestKt.filter {
               cmmsMeasurementConsumerId = MEASUREMENT_CONSUMER_KEYS.first().measurementConsumerId
             }
+        }
+      )
+  }
+
+  @Test
+  fun `protocol lookup skips unrelated report metrics across pages`() = runBlocking {
+    val parent = MEASUREMENT_CONSUMER_KEYS.first().toName()
+    val owner = basicReport {
+      name = "$parent/basicReports/selected"
+      createTime = timestamp { seconds = 100 }
+    }
+    val matchingReport =
+      INTERNAL_REACH_REPORTS.pendingReport.copy {
+        createTime = timestamp { seconds = 200 }
+        details = details.copy { basicReport = owner.name }
+      }
+    val unrelatedReport =
+      INTERNAL_WATCH_DURATION_REPORTS.pendingReport.copy {
+        createTime = timestamp { seconds = 300 }
+        details = details.copy { basicReport = "$parent/basicReports/unrelated" }
+      }
+    // Page size one leaves the newer unrelated Report on its own page, with lookahead.
+    whenever(internalReportsMock.streamReports(any()))
+      .thenReturn(flowOf(unrelatedReport, matchingReport), flowOf(matchingReport))
+    val measurementA = "$parent/measurements/a"
+    val measurementB = "$parent/measurements/b"
+    val completedMetric =
+      SUCCEEDED_REACH_METRIC.copy {
+        result =
+          result.copy { cmmsMeasurements += listOf(measurementA, measurementB, measurementA) }
+      }
+    whenever(metricsMock.batchGetMetrics(any())).thenAnswer {
+      val request = it.arguments[0] as BatchGetMetricsRequest
+      check(request.namesList == listOf(completedMetric.name)) {
+        "Protocol lookup must not read Metrics from the unrelated Report"
+      }
+      batchGetMetricsResponse { metrics += completedMetric }
+    }
+
+    val names =
+      ReportProtocolChecks.measurementNames(owner, ReportsCoroutineStub(grpcTestServerRule.channel))
+
+    assertThat(names).containsExactly(measurementA, measurementB).inOrder()
+    verifyBlocking(internalReportsMock, times(2)) { streamReports(any()) }
+    verifyProtoArgument(metricsMock, MetricsCoroutineImplBase::batchGetMetrics)
+      .isEqualTo(
+        batchGetMetricsRequest {
+          this.parent = parent
+          this.names += completedMetric.name
         }
       )
   }
