@@ -26,7 +26,9 @@ import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withContext
 import org.wfanet.measurement.edpaggregator.impressionscrub.GcsImpressionScrubFiles.ObjectPrefix
@@ -77,6 +79,12 @@ class ImpressionDeletionManifests(
     /** Writes only if absent. If already present, returns the existing contents. */
     suspend fun create(key: String, value: ByteArray): ByteArray
 
+    /** Lists keys with a strongly consistent view of all writes committed before listing starts. */
+    fun listKeys(keyPrefix: String): Flow<String>
+
+    /** Reads the current writer gate without updating it. */
+    suspend fun readStagingState(key: String): StagingState?
+
     /** Applies [update] atomically, retrying it if another attempt updates the same key. */
     suspend fun updateStagingState(
       key: String,
@@ -84,18 +92,16 @@ class ImpressionDeletionManifests(
     ): StagingState
   }
 
-  /** A durable registration is retained until this attempt's writes are acknowledged. */
+  /** Tracks writer attempts. Individual uploads are tracked in separate immutable objects. */
   data class StagingState(
     val latestAttempt: Int = 0,
     val outstandingAttempts: Set<Int> = emptySet(),
     val closed: Boolean = false,
     val recoverableAttempts: Set<Int> = emptySet(),
-    val sessions: Map<Int, Set<String>> = emptyMap(),
   ) {
     init {
       require(latestAttempt >= 0 && outstandingAttempts.all { it in 1..latestAttempt })
       require(outstandingAttempts.containsAll(recoverableAttempts))
-      require(recoverableAttempts.containsAll(sessions.keys))
     }
   }
 
@@ -129,9 +135,10 @@ class ImpressionDeletionManifests(
       }
     try {
       currentCoroutineContext().ensureActive()
-      // The writer gate prevents an older attempt from registering any more sessions.
-      if (settleSession != null) {
-        settleAttempts(key, enrolled, enrolled.recoverableAttempts - attempt)
+      // Advancing the gate prevents an older attempt from authorizing any more writes.
+      val previousAttempts = enrolled.recoverableAttempts - attempt
+      if (settleSession != null && previousAttempts.isNotEmpty()) {
+        settleAttempts(key, previousAttempts)
       }
       val result = block(uploads)
       check(uploads.isSettled) { "Deletion pending: staging writes at $key are not settled" }
@@ -140,11 +147,7 @@ class ImpressionDeletionManifests(
       // Never treat a stopped process as proof that a storage request has finished.
       if (uploads.isSettled) {
         withContext(NonCancellable) {
-          storage.updateStagingState(key) { current ->
-            if (current.sessions[attempt].isNullOrEmpty()) {
-              current.withoutAttempt(attempt)
-            } else current
-          }
+          storage.updateStagingState(key) { current -> current.withoutAttempt(attempt) }
         }
       }
     }
@@ -159,7 +162,8 @@ class ImpressionDeletionManifests(
         it.copy(closed = true)
       }
     val state =
-      if (settleSession == null) closed else settleAttempts(key, closed, closed.recoverableAttempts)
+      if (settleSession == null || closed.recoverableAttempts.isEmpty()) closed
+      else settleAttempts(key, closed.recoverableAttempts)
     check(state.outstandingAttempts.isEmpty()) {
       "Deletion pending: staging writes at $key are not settled: ${state.outstandingAttempts}"
     }
@@ -171,41 +175,38 @@ class ImpressionDeletionManifests(
     session: StagingUploadSession,
   ): suspend () -> Unit {
     val id = UUID.randomUUID().toString()
+    val recordKey = sessionPrefix(key, attempt) + id
     val value = "${session.destinationUri}\n${session.sessionUri}".encodeToByteArray()
-    check(storage.create(sessionKey(key, id), value).contentEquals(value))
-    storage.updateStagingState(key) { state ->
-      check(
-        !state.closed && state.latestAttempt == attempt && attempt in state.recoverableAttempts
-      ) {
-        "Deletion staging no longer belongs to this attempt"
-      }
-      state.copy(sessions = state.sessions + (attempt to (state.sessions[attempt].orEmpty() + id)))
+    check(storage.create(recordKey, value).contentEquals(value))
+    // Cleanup closes or advances the gate before listing. Any upload this read permits was
+    // recorded before that list; later records cannot authorize an upload.
+    val state = storage.readStagingState(key)
+    check(
+      state != null &&
+        !state.closed &&
+        state.latestAttempt == attempt &&
+        attempt in state.recoverableAttempts
+    ) {
+      "Deletion staging no longer belongs to this attempt"
     }
-    return {
-      storage.updateStagingState(key) { state ->
-        val ids = state.sessions[attempt].orEmpty() - id
-        if (ids.isEmpty()) state.copy(sessions = state.sessions - attempt)
-        else state.copy(sessions = state.sessions + (attempt to ids))
-      }
-    }
+    return { recordSettlement(key, attempt, id) }
   }
 
-  private suspend fun settleAttempts(
-    key: String,
-    snapshot: StagingState,
-    attempts: Set<Int>,
-  ): StagingState {
+  private suspend fun settleAttempts(key: String, attempts: Set<Int>): StagingState {
     val settle = checkNotNull(settleSession)
     for (attempt in attempts) {
-      for (id in snapshot.sessions[attempt].orEmpty()) {
+      val prefix = sessionPrefix(key, attempt)
+      storage.listKeys(prefix).collect { recordKey ->
+        val id = recordKey.removePrefix(prefix)
+        check(SESSION_RECORD_ID.matches(id)) { "Invalid deletion staging session record ID" }
+        if (storage.exists(settlementKey(key, attempt, id))) return@collect
         val stored =
-          checkNotNull(storage.read(sessionKey(key, id))) {
-              "Deletion staging session record is missing"
-            }
+          checkNotNull(storage.read(recordKey)) { "Deletion staging session record is missing" }
             .decodeToString()
             .split('\n')
         check(stored.size == 2) { "Invalid deletion staging session record" }
         settle(StagingUploadSession(stored[0], stored[1]))
+        recordSettlement(key, attempt, id)
       }
     }
     return storage.updateStagingState(key) { state ->
@@ -217,12 +218,14 @@ class ImpressionDeletionManifests(
     copy(
       outstandingAttempts = outstandingAttempts - attempt,
       recoverableAttempts = recoverableAttempts - attempt,
-      sessions = sessions - attempt,
     )
 
-  private fun sessionKey(key: String, id: String): String {
-    require(SESSION_RECORD_ID.matches(id)) { "Invalid deletion staging session record ID" }
-    return "$key-sessions/$id"
+  private fun sessionPrefix(key: String, attempt: Int) = "$key-sessions/$attempt/"
+
+  private fun settlementKey(key: String, attempt: Int, id: String) = "$key-settled/$attempt/$id"
+
+  private suspend fun recordSettlement(key: String, attempt: Int, id: String) {
+    check(storage.create(settlementKey(key, attempt, id), byteArrayOf()).isEmpty())
   }
 
   private fun stagingKey(plan: SealedPlan, batchIndex: Int?): String {
@@ -538,6 +541,19 @@ class GcsImpressionDeletionManifestObjects(
   override suspend fun exists(key: String): Boolean =
     withContext(Dispatchers.IO) { storage.get(id(key)) != null }
 
+  override fun listKeys(keyPrefix: String): Flow<String> =
+    flow {
+        val root = "${prefix.key}/"
+        // Cloud Storage object listings include all successfully created objects before this call.
+        for (blob in
+          storage
+            .list(prefix.bucket, Storage.BlobListOption.prefix(root + keyPrefix))
+            .iterateAll()) {
+          emit(blob.name.removePrefix(root))
+        }
+      }
+      .flowOn(Dispatchers.IO)
+
   override suspend fun create(key: String, value: ByteArray): ByteArray =
     withContext(Dispatchers.IO) {
       try {
@@ -550,6 +566,13 @@ class GcsImpressionDeletionManifestObjects(
       } catch (e: StorageException) {
         if (e.code != 412) throw e
         checkNotNull(read(key)) { "An existing manifest disappeared" }
+      }
+    }
+
+  override suspend fun readStagingState(key: String): ImpressionDeletionManifests.StagingState? =
+    withContext(Dispatchers.IO) {
+      storage.get(id(key))?.let {
+        checkNotNull(it.metadata) { "Staging writer metadata is missing" }.toStagingState()
       }
     }
 
@@ -571,18 +594,9 @@ class GcsImpressionDeletionManifestObjects(
           put("latest-attempt", next.latestAttempt.toString())
           put("outstanding-attempts", next.outstandingAttempts.sorted().joinToString(","))
           put("closed", next.closed.toString())
+          put("session-record-format", SESSION_RECORD_FORMAT)
           if (next.recoverableAttempts.isNotEmpty()) {
             put("recoverable-attempts", next.recoverableAttempts.sorted().joinToString(","))
-          }
-          if (next.sessions.isNotEmpty()) {
-            put(
-              "upload-session-ids",
-              next.sessions
-                .toSortedMap()
-                .entries
-                .flatMap { (attempt, ids) -> ids.sorted().map { "$attempt:$it" } }
-                .joinToString(","),
-            )
           }
         }
         try {
@@ -608,23 +622,30 @@ class GcsImpressionDeletionManifestObjects(
       error("Unreachable")
     }
 
-  private fun Map<String, String?>.toStagingState() =
-    ImpressionDeletionManifests.StagingState(
+  private fun Map<String, String?>.toStagingState(): ImpressionDeletionManifests.StagingState {
+    val recoverableAttempts =
+      get("recoverable-attempts")?.split(',')?.map { it.toInt() }?.toSet().orEmpty()
+    val format = get("session-record-format")
+    check(
+      get("upload-session-ids") == null &&
+        (format == SESSION_RECORD_FORMAT || (format == null && recoverableAttempts.isEmpty()))
+    ) {
+      "Deletion pending: staging uploads use an unsupported record format"
+    }
+    return ImpressionDeletionManifests.StagingState(
       latestAttempt = checkNotNull(getValue("latest-attempt")).toInt(),
       outstandingAttempts =
         checkNotNull(getValue("outstanding-attempts")).let { attempts ->
           if (attempts.isEmpty()) emptySet() else attempts.split(',').map { it.toInt() }.toSet()
         },
       closed = checkNotNull(getValue("closed")).toBooleanStrict(),
-      recoverableAttempts =
-        get("recoverable-attempts")?.split(',')?.map { it.toInt() }?.toSet().orEmpty(),
-      sessions =
-        get("upload-session-ids")
-          ?.split(',')
-          ?.groupBy({ it.substringBefore(':').toInt() }, { it.substringAfter(':') })
-          ?.mapValues { (_, ids) -> ids.toSet() }
-          .orEmpty(),
+      recoverableAttempts = recoverableAttempts,
     )
+  }
 
   private fun id(key: String) = BlobId.of(prefix.bucket, prefix.key + "/" + key)
+
+  private companion object {
+    const val SESSION_RECORD_FORMAT = "per-upload"
+  }
 }
