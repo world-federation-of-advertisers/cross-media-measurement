@@ -53,6 +53,7 @@ java_image(
 kt_jvm_library(
     name = "basic_reports_reports_job_executor",
     srcs = ["BasicReportsReportsJobExecutor.kt"],
+    visibility = ["//src/test/kotlin/org/wfanet/measurement/reporting/job:__pkg__"],
     runtime_deps = ["@wfa_common_jvm//imports/java/io/grpc/netty"],
     deps = [
         "//src/main/kotlin/org/wfanet/measurement/measurementconsumer/stats:variances",
