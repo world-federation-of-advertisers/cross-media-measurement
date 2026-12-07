@@ -53,7 +53,8 @@ class EventMessageFlags {
   }
 }
 
-internal fun loadEventMessageDescriptor(
+/** Loads the annotated event message descriptor used by Reporting tools and services. */
+fun loadEventMessageDescriptor(
   eventMessageTypeUrl: String,
   descriptorSetFiles: List<File>,
 ): EventMessageDescriptor =
