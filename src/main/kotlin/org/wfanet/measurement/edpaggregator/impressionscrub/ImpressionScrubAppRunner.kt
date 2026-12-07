@@ -19,6 +19,7 @@ import com.google.crypto.tink.aead.AeadConfig
 import com.google.crypto.tink.integration.gcpkms.GcpKmsClient
 import com.google.crypto.tink.streamingaead.StreamingAeadConfig
 import java.util.Properties
+import kotlinx.coroutines.Dispatchers
 import org.wfanet.measurement.common.commandLineMain
 import org.wfanet.measurement.edpaggregator.BaseTeeAppRunner
 import org.wfanet.measurement.edpaggregator.impressionscrub.GcsImpressionScrubFiles.ObjectPrefix
@@ -49,6 +50,9 @@ class ImpressionScrubAppRunner : BaseTeeAppRunner() {
     StreamingAeadConfig.register()
     val storage = StorageOptions.newBuilder().setProjectId(googleProjectId).build().service
     val config = ImpressionScrubConfiguration.load(storage, configuration)
+    // The blocking Parquet writer waits for manifest calls on the ordinary I/O dispatcher.
+    // Use one separate, bounded view across all providers so those calls can always run.
+    val parquetStagingDispatcher = Dispatchers.IO.limitedParallelism(config.maxFilesInParallel)
     val properties = config.properties
     val providers = config.eventIdColumnsByProvider.keys.map { it.substringAfterLast('/') }.toSet()
     val input = properties.prefix("input-prefix")
@@ -120,7 +124,14 @@ class ImpressionScrubAppRunner : BaseTeeAppRunner() {
             managedRaw,
           )
         }
-        val raw = GcsImpressionScrubFiles.RawStorage(rawSource, googleProjectId, kms, kekUri)
+        val raw =
+          GcsImpressionScrubFiles.RawStorage(
+            rawSource,
+            googleProjectId,
+            kms,
+            kekUri,
+            parquetStagingDispatcher,
+          )
         val rankStorage = rankSource?.let { GcsImpressionScrubFiles.RankStorage(it, kms, kekUri) }
         name to
           GcsImpressionScrubFiles.ProviderStorage(
