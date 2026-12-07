@@ -21,12 +21,82 @@ from absl.testing import flagsaver
 
 from job import post_process_report_result_job_executor
 from job import post_process_report_result_job
+from noiseninja import solver
+from noiseninja.noised_measurements import Measurement
 from tools.potential_direct_result_minimum_thresholds import (
     PotentialDirectResultMinimumThresholds,
 )
 
 
 class PostProcessReportResultJobExecutorTest(parameterized.TestCase):
+
+    @parameterized.named_parameters(
+        ("default", 60.0, [60.0, 60.0]),
+        ("override", 2.5, [2.5, 2.5]),
+        ("unbounded", 0.0, [None] * (2 * solver.MAX_ATTEMPTS)),
+    )
+    @flagsaver.flagsaver(
+        internal_api_target="internal_api_target",
+        tls_cert_file="client_cert",
+        tls_key_file="client_key",
+        cert_collection_file="root_ca_cert",
+    )
+    @mock.patch("os.path.exists", return_value=True)
+    @mock.patch("job.post_process_report_result_job.PostProcessReportResultJob")
+    @mock.patch("job.post_process_report_result_job_executor._get_secure_credentials")
+    @mock.patch("job.post_process_report_result_job_executor._create_secure_channel")
+    def test_job_propagates_solver_time_budget(
+        self, limit, expected, mock_channel, mock_credentials, mock_job, mock_exists
+    ):
+        spec = solver.SetMeasurementsSpec()
+        spec.add_measurement(1, Measurement(10, 1, "test"))
+        now = [0.0]
+        budgets = []
+
+        def backend(name, values, time_limit):
+            budgets.append(time_limit)
+            if time_limit is not None:
+                now[0] += time_limit
+            return mock.Mock(found=False)
+
+        mock_job.return_value.execute.side_effect = lambda: solver.Solver(spec).solve()
+        with flagsaver.flagsaver(solver_time_limit_seconds=limit), (
+            mock.patch("noiseninja.solver.monotonic", side_effect=lambda: now[0])
+        ), mock.patch.object(solver.Solver, "_solve_with_initial_value", side_effect=backend):
+            post_process_report_result_job_executor.main(["test_main"])
+        self.assertEqual(budgets, expected)
+        self.assertEqual(solver._SOLVER_TIME_LIMIT_SECONDS.get(), 60.0)
+
+    @parameterized.named_parameters(
+        ("negative", "-1"),
+        ("infinite", "inf"),
+        ("nan", "nan"),
+    )
+    @flagsaver.flagsaver
+    def test_invalid_solver_time_limit_flag_fails(self, value):
+        with self.assertRaises(flags.IllegalFlagValueError):
+            flags.FLAGS([
+                "test_main",
+                "--internal-api-target=test",
+                "--tls-cert-file=test",
+                "--tls-key-file=test",
+                "--cert-collection-file=test",
+                "--solver-time-limit-seconds=" + value,
+            ])
+
+    @flagsaver.flagsaver
+    def test_solver_time_limit_alias_and_default(self):
+        self.assertEqual(flags.FLAGS["solver_time_limit_seconds"].default, 60.0)
+        flags.FLAGS([
+            "test_main",
+            "--internal-api-target=test",
+            "--tls-cert-file=test",
+            "--tls-key-file=test",
+            "--cert-collection-file=test",
+            "--solver-time-limit-seconds=0",
+        ])
+        self.assertEqual(flags.FLAGS["solver_time_limit_seconds"].value, 0.0)
+
 
 
     @parameterized.named_parameters(
