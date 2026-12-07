@@ -4296,6 +4296,14 @@ class BasicReportsServiceTest {
 
       assertThat(exception).status().code().isEqualTo(Status.Code.UNAVAILABLE)
       assertThat(exception).hasMessageThat().contains("Retry the request")
+      assertThat(exception)
+        .errorInfo()
+        .isEqualTo(
+          errorInfo {
+            domain = Errors.DOMAIN
+            reason = Errors.Reason.BASIC_REPORT_RETRY_LOOKUP_UNAVAILABLE.name
+          }
+        )
       assertThat(exception).hasMessageThat().doesNotContain(internalDetail)
       assertThat(exception.trailers?.get(internalTrailer)).isNull()
     }
