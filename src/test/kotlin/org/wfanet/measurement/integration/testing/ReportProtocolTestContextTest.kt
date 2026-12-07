@@ -63,6 +63,7 @@ class ReportProtocolTestContextTest {
       .build()
   private val values = (1..3).associate { "dataProviders/edp$it" to original }.toMutableMap()
   private val writes = mutableListOf<ReplaceDataProviderCapabilitiesRequest>()
+  private var beforeWrite: (ReplaceDataProviderCapabilitiesRequest) -> Unit = {}
   private var afterWrite: (ReplaceDataProviderCapabilitiesRequest) -> Unit = {}
   private var beforeRead: (GetDataProviderRequest) -> Unit = {}
 
@@ -82,6 +83,7 @@ class ReportProtocolTestContextTest {
           request: ReplaceDataProviderCapabilitiesRequest
         ): DataProvider {
           writes += request
+          beforeWrite(request)
           values[request.name] = request.capabilities
           afterWrite(request)
           return dataProvider {
@@ -225,7 +227,7 @@ class ReportProtocolTestContextTest {
   }
 
   @Test
-  fun `restoration failure does not stop other restorations or mask report failure`() = runTest {
+  fun `lost restoration acknowledgement is confirmed without masking report failure`() = runTest {
     val reportFailure = IllegalStateException("report failed")
     afterWrite = { if (writes.size == 4) throw Status.UNAVAILABLE.asException() }
     val actual =
@@ -233,8 +235,100 @@ class ReportProtocolTestContextTest {
         context().run(ProtocolCase.HONEST_MAJORITY_SHARE_SHUFFLE) { throw reportFailure }
       }
     assertThat(actual).isSameInstanceAs(reportFailure)
-    assertThat(actual.suppressedExceptions).hasSize(1)
+    assertThat(actual.suppressedExceptions).isEmpty()
     assertThat(writes).hasSize(6)
+    assertThat(values.values).containsExactly(original, original, original)
+  }
+
+  @Test
+  fun `transient restore write failure before commit is retried`() = runTest {
+    beforeWrite = { if (writes.size == 4) throw Status.UNAVAILABLE.asException() }
+    context().run(ProtocolCase.HONEST_MAJORITY_SHARE_SHUFFLE) {}
+    assertThat(values.values).containsExactly(original, original, original)
+    assertThat(writes).hasSize(7)
+    assertThat(writes.filter { it.capabilities == original }.map { it.name })
+      .containsExactly(
+        "dataProviders/edp3",
+        "dataProviders/edp3",
+        "dataProviders/edp2",
+        "dataProviders/edp1",
+      )
+      .inOrder()
+  }
+
+  @Test
+  fun `transient restore read failure is retried`() = runTest {
+    var restoring = false
+    var restoreReads = 0
+    beforeRead = {
+      if (restoring && it.name.endsWith("edp3") && restoreReads++ == 0) {
+        throw Status.UNAVAILABLE.asException()
+      }
+    }
+    context().run(ProtocolCase.HONEST_MAJORITY_SHARE_SHUFFLE) { restoring = true }
+    assertThat(restoreReads).isEqualTo(2)
+    assertThat(values.values).containsExactly(original, original, original)
+    assertThat(writes).hasSize(6)
+  }
+
+  @Test
+  fun `permanent restore failure preserves report failure and restores other participants`() =
+    runTest {
+      val reportFailure = IllegalStateException("report failed")
+      beforeWrite = { if (writes.size == 4) throw Status.PERMISSION_DENIED.asException() }
+      val actual =
+        assertFailsWith<IllegalStateException> {
+          context().run(ProtocolCase.HONEST_MAJORITY_SHARE_SHUFFLE) { throw reportFailure }
+        }
+      assertThat(actual).isSameInstanceAs(reportFailure)
+      assertThat(actual.suppressedExceptions).hasSize(1)
+      assertThat(writes).hasSize(6)
+      assertThat(values["dataProviders/edp1"]).isEqualTo(original)
+      assertThat(values["dataProviders/edp2"]).isEqualTo(original)
+      assertThat(values["dataProviders/edp3"]?.trusTeeSupported).isFalse()
+    }
+
+  @OptIn(ExperimentalCoroutinesApi::class)
+  @Test
+  fun `persistent restore failures cannot consume the other participants budget`() = runTest {
+    var restoring = false
+    var failedReads = 0
+    val clients =
+      values.keys.associateWith { name ->
+        mock<DataProvidersCoroutineStub> {
+          onBlocking { getDataProvider(any(), any()) } doSuspendableAnswer
+            {
+              if (restoring && name.endsWith("edp3")) {
+                failedReads++
+                delay(20.seconds)
+                throw Status.UNAVAILABLE.asException()
+              }
+              dataProvider {
+                this.name = name
+                capabilities = values.getValue(name)
+              }
+            }
+          onBlocking { replaceDataProviderCapabilities(any(), any()) } doSuspendableAnswer
+            { invocation ->
+              val request = invocation.getArgument<ReplaceDataProviderCapabilitiesRequest>(0)
+              values[name] = request.capabilities
+              dataProvider {
+                this.name = name
+                capabilities = values.getValue(name)
+              }
+            }
+        }
+      }
+    assertFailsWith<IllegalStateException> {
+      ReportProtocolTestContext(clients).run(ProtocolCase.HONEST_MAJORITY_SHARE_SHUFFLE) {
+        restoring = true
+      }
+    }
+    assertThat(failedReads).isEqualTo(3)
+    assertThat(testScheduler.currentTime).isAtMost(60_000L)
+    assertThat(values["dataProviders/edp1"]).isEqualTo(original)
+    assertThat(values["dataProviders/edp2"]).isEqualTo(original)
+    assertThat(values["dataProviders/edp3"]?.trusTeeSupported).isFalse()
   }
 
   @Test
