@@ -177,6 +177,25 @@ variable "stack_dump_interval_seconds" {
   }
 }
 
+variable "direct_aws_image_signer_ids" {
+  description = "Map of direct AWS IAM role ARNs to the image signer IDs to request from Confidential Space. An empty map leaves signer discovery enabled."
+  type        = map(list(string))
+  default     = {}
+  nullable    = false
+
+  validation {
+    condition = alltrue([
+      for role, ids in var.direct_aws_image_signer_ids : try(
+        can(regex("^arn:[^:]+:iam::[0-9]{12}:role/[^[:space:]]+$", role)) &&
+        length(ids) >= 1 && length(ids) <= 3 && length(distinct(ids)) == length(ids) &&
+        alltrue([for id in ids : can(regex("^[0-9a-f]{64}$", id))]),
+        false,
+      )
+    ])
+    error_message = "Each direct AWS IAM role ARN must map to one to three distinct lowercase SHA-256 fingerprints."
+  }
+}
+
 variable "extra_metadata" {
   description = "Extra metadata for the instance template."
   type        = map(string)
