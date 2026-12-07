@@ -27,6 +27,7 @@ from noiseninja import noise_correction_value_logging
 from noiseninja.noised_measurements import Measurement
 from noiseninja.noised_measurements import OrderedSets
 from noiseninja.noised_measurements import SetMeasurementsSpec
+from noiseninja import solver as solver_module
 from noiseninja.solver import MAX_ATTEMPTS
 from noiseninja.solver import Solver
 from wfa.measurement.internal.reporting.postprocessing import (
@@ -209,7 +210,7 @@ class SolverTest(unittest.TestCase):
         self.assertAlmostEqual(values[1], values[2] + values[3], places=2)
         self.assertTrue(all(value >= -TOLERANCE for value in values.values()))
 
-    def test_solve_returns_no_solution_when_both_backends_exhaust_budget(self):
+    def test_solve_raises_retryable_timeout_when_both_backends_exhaust_budget(self):
         spec = SetMeasurementsSpec()
         spec.add_measurement(1, Measurement(10, 1, "measurement"))
         now = [0.0]
@@ -223,11 +224,84 @@ class SolverTest(unittest.TestCase):
         with patch("noiseninja.solver.monotonic", side_effect=lambda: now[0]), (
             patch("noiseninja.solver.solve_problem", side_effect=bounded_backend)
         ):
-            values, status = Solver(spec).solve_and_translate()
+            with self.assertRaises(solver_module.SolverTimeLimitError):
+                Solver(spec).solve_and_translate()
 
         self.assertEqual(attempts, ["highs", "osqp"])
-        self.assertEqual(values, {})
-        self.assertEqual(status.status_code, StatusCode.SOLUTION_NOT_FOUND)
+
+    def test_solve_uses_accurate_osqp_after_partial_highs_solution(self):
+        spec = SetMeasurementsSpec()
+        spec.add_equal_relation(1, [2])
+        spec.add_measurement(1, Measurement(10, 1, "first"))
+        spec.add_measurement(2, Measurement(30, 1, "second"))
+        solver = Solver(spec)
+        attempts = []
+
+        def backend(problem, solver, **options):
+            attempts.append(solver)
+            if solver == HIGHS_SOLVER:
+                # Positive values, but the equality residual is above tolerance.
+                return Solution(problem=problem, found=True, x=np.array([10, 30]))
+            return solve_problem(problem, solver=solver, **options)
+
+        with patch("noiseninja.solver.solve_problem", side_effect=backend):
+            values, status = solver.solve_and_translate()
+
+        self.assertEqual(attempts, ["highs"] * MAX_ATTEMPTS + ["osqp"])
+        self.assertEqual(status.status_code, StatusCode.SOLUTION_FOUND_WITH_OSQP)
+        self.assertLess(status.primal_equality_residual, TOLERANCE)
+        self.assertAlmostEqual(values[1], values[2], places=2)
+
+    def test_timeout_with_partial_solution_still_requires_retry(self):
+        spec = SetMeasurementsSpec()
+        spec.add_equal_relation(1, [2])
+        spec.add_measurement(1, Measurement(10, 1, "first"))
+        spec.add_measurement(2, Measurement(30, 1, "second"))
+        now = [0.0]
+
+        def backend(problem, solver, **options):
+            now[0] += options["time_limit"]
+            return Solution(problem=problem, found=True, x=np.array([10, 30]))
+
+        with patch("noiseninja.solver.monotonic", side_effect=lambda: now[0]), (
+            patch("noiseninja.solver.solve_problem", side_effect=backend)
+        ):
+            with self.assertRaises(solver_module.SolverTimeLimitError):
+                Solver(spec).solve()
+
+    def test_solution_at_time_limit_is_accepted(self):
+        spec = SetMeasurementsSpec()
+        spec.add_measurement(1, Measurement(10, 1, "measurement"))
+        now = [0.0]
+
+        def backend(problem, solver, **options):
+            result = solve_problem(problem, solver=solver, **options)
+            now[0] += options["time_limit"]
+            return result
+
+        with patch("noiseninja.solver.monotonic", side_effect=lambda: now[0]), (
+            patch("noiseninja.solver.solve_problem", side_effect=backend)
+        ):
+            values, status = Solver(spec).solve_and_translate()
+
+        self.assertEqual(status.status_code, StatusCode.SOLUTION_FOUND_WITH_HIGHS)
+        self.assertAlmostEqual(values[1], 10.0, places=2)
+
+    def test_timeout_then_unsuccessful_fallback_remains_retryable(self):
+        spec = SetMeasurementsSpec()
+        spec.add_measurement(1, Measurement(10, 1, "measurement"))
+        now = [0.0]
+
+        def backend(problem, solver, **options):
+            if solver == HIGHS_SOLVER:
+                now[0] += options["time_limit"]
+            return Solution(problem=problem, found=False)
+
+        with patch("noiseninja.solver.monotonic", side_effect=lambda: now[0]), (
+            patch("noiseninja.solver.solve_problem", side_effect=backend)
+        ):
+            with self.assertRaises(solver_module.SolverTimeLimitError):
+                Solver(spec).solve()
 
     def test_solve_shares_backend_budget_across_attempts(self):
         spec = SetMeasurementsSpec()
@@ -247,9 +321,69 @@ class SolverTest(unittest.TestCase):
         ):
             values, status = Solver(spec).solve_and_translate()
 
-        self.assertEqual(budgets, [30.0, 20.0, 10.0])
+        self.assertEqual(budgets, [60.0, 50.0, 40.0, 30.0, 20.0, 10.0])
         self.assertEqual(status.status_code, StatusCode.SOLUTION_FOUND_WITH_OSQP)
         self.assertAlmostEqual(values[1], 10.0, places=2)
+
+    def test_configured_budget_reaches_both_backends_and_resets(self):
+        spec = SetMeasurementsSpec()
+        spec.add_measurement(1, Measurement(10, 1, "measurement"))
+        now = [0.0]
+        budgets = []
+
+        def backend(problem, solver, **options):
+            budgets.append(options["time_limit"])
+            now[0] += options["time_limit"]
+            return Solution(problem=problem, found=False)
+
+        with patch("noiseninja.solver.monotonic", side_effect=lambda: now[0]), (
+            patch("noiseninja.solver.solve_problem", side_effect=backend)
+        ):
+            with solver_module.solver_time_limit(2.5):
+                with self.assertRaises(solver_module.SolverTimeLimitError):
+                    Solver(spec).solve()
+            with self.assertRaises(solver_module.SolverTimeLimitError):
+                Solver(spec).solve()
+
+        self.assertEqual(budgets, [2.5, 2.5, 60.0, 60.0])
+
+    def test_zero_disables_backend_and_queue_time_limits(self):
+        spec = SetMeasurementsSpec()
+        spec.add_measurement(1, Measurement(10, 1, "measurement"))
+        semaphore = MagicMock()
+        options_seen = []
+
+        def backend(problem, solver, **options):
+            options_seen.append(options)
+            return Solution(problem=problem, found=False)
+
+        with solver_module.solver_time_limit(0), (
+            patch("noiseninja.solver.SEMAPHORE", semaphore)
+        ), patch("noiseninja.solver.monotonic", side_effect=AssertionError), (
+            patch("noiseninja.solver.solve_problem", side_effect=backend)
+        ):
+            _, status = Solver(spec).solve()
+
+        self.assertEqual(len(options_seen), 2 * MAX_ATTEMPTS)
+        self.assertTrue(all("time_limit" not in options for options in options_seen))
+        self.assertTrue(all(call.args == () and call.kwargs == {}
+                            for call in semaphore.acquire.call_args_list))
+        self.assertEqual(semaphore.release.call_count, 2 * MAX_ATTEMPTS)
+        self.assertEqual(status.status_code, StatusCode.SOLUTION_NOT_FOUND)
+
+    def test_time_budget_restores_after_nested_exception(self):
+        with solver_module.solver_time_limit(5):
+            with self.assertRaises(RuntimeError):
+                with solver_module.solver_time_limit(0):
+                    raise RuntimeError("test")
+            self.assertEqual(solver_module._SOLVER_TIME_LIMIT_SECONDS.get(), 5)
+        self.assertEqual(solver_module._SOLVER_TIME_LIMIT_SECONDS.get(), 60)
+
+    def test_invalid_time_budgets_are_rejected(self):
+        for value in (-1, float("inf"), float("-inf"), float("nan")):
+            with self.subTest(value=value), self.assertRaises(ValueError):
+                with solver_module.solver_time_limit(value):
+                    self.fail("Invalid budget was accepted.")
 
     def test_solve_releases_backend_access_after_exception(self):
         spec = SetMeasurementsSpec()
