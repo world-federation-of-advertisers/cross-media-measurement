@@ -66,16 +66,25 @@ values for a historical population.
 
 ## Before upgrading the Reporting descriptor
 
-Successfully completed BasicReports must remain readable after a descriptor
-upgrade. Deploy Reporting with support for historical grouping fingerprints
-before switching descriptors. Preserve the historical version ranges, field
-paths, and enum names found in completed results. Moving an existing field's
-`version_added` forward can make those results unreadable.
+Deploy Reporting with support for historical grouping fingerprints before
+switching descriptors. Pause Reporting result assembly and post-processing and
+let their active runs finish. Switch the descriptor on all Reporting result
+readers before resuming those jobs. Once results are written with the new
+descriptor, keep readers that can decode them during a rollback. Reverting to
+the previous descriptor alone can make new results unreadable.
 
-For the cutover, pause Reporting result assembly and post-processing and let
-their active runs finish. Leave the current descriptor in place while you
-check the stored grouping fingerprints. From the Reporting results **Spanner**
-database, export the result of this read-only query:
+### Optional check for existing completed reports
+
+Moving a grouping field's `version_added` forward, or changing its path or enum
+names, can make stored results that used that field unreadable. Check stored
+grouping fingerprints if those reports must remain readable and you are
+unsure whether they exist. You can skip the database export when the changed
+fields were unused, or when any affected reports may be left unreadable and
+rerun if needed.
+
+To check, keep the current descriptor in place and leave result assembly and
+post-processing paused. From the Reporting results **Spanner** database, export
+the result of this read-only query:
 
 ```sql
 SELECT DISTINCT Results.GroupingDimensionFingerprint
@@ -102,13 +111,9 @@ bazel run //src/main/kotlin/org/wfanet/measurement/reporting/deploy/v2/common:Ch
   --stored-fingerprints=/absolute/path/stored-fingerprints.txt
 ```
 
-Proceed only if the checker exits with code 0 for every database. If it prints
-keys and exits with code 1, keep the current descriptor and resume the paused
-jobs. Retry the upgrade after restoring compatibility for those completed
-results. Running without the export compares hypothetical keys and cannot
-establish whether any completed report is affected.
-
-Switch the descriptor on all Reporting result readers before resuming result
-assembly and post-processing. Once results are written with the new
-descriptor, keep readers that can decode those results during a rollback.
-Reverting to the previous descriptor alone can make new results unreadable.
+Exit code 0 means the stored grouping fingerprints can still be read. If the
+checker prints keys and exits with code 1, those stored keys cannot be read
+with their previous meaning. If you need to preserve those reports, keep the
+current descriptor and resume the paused jobs until compatibility is restored.
+Running without the export compares possible keys; it cannot tell you whether
+any completed report is affected.
