@@ -198,7 +198,7 @@ class SubpoolFingerprintsStoreTest {
     // Absent blob -> 0 so the forward rank build falls back to MIN_CAPACITY.
     assertThat(store.blobSize("shard-0/subpool-7", dek)).isEqualTo(0L)
     store.writeBlob("shard-0/subpool-7", dek, 7L, flowOf(pack(listOf(fp(0x11), fp(0x22)))))
-    // Present blob -> a positive byte size the caller divides by EventIdDigestBytes.WIDTH to
+    // Present blob -> a positive byte size the caller divides by UserIdDigestBytes.WIDTH to
     // estimate the fingerprint count.
     assertThat(store.blobSize("shard-0/subpool-7", dek)).isGreaterThan(0L)
   }
