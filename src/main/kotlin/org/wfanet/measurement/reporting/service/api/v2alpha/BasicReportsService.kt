@@ -51,6 +51,7 @@ import org.wfanet.measurement.api.v2alpha.ModelLineEventTemplateVersions
 import org.wfanet.measurement.api.v2alpha.ModelLinesGrpcKt.ModelLinesCoroutineStub as KingdomModelLinesCoroutineStub
 import org.wfanet.measurement.api.v2alpha.ModelSuiteKey
 import org.wfanet.measurement.api.v2alpha.enumerateValidModelLinesRequest
+import org.wfanet.measurement.api.v2alpha.getModelLineRequest
 import org.wfanet.measurement.api.withAuthenticationKey
 import org.wfanet.measurement.common.api.ResourceKey
 import org.wfanet.measurement.common.base64UrlDecode
@@ -361,12 +362,12 @@ class BasicReportsService(
         campaignDataProviderNames,
         parentKey,
       )
-    val initialModelLine = validModelLines.selectDataEligibleModelLine(requestedModelLine)
+    val initialModelLine = validModelLines.findDataEligibleModelLine(requestedModelLine)
 
     val requiredPermissionIds = buildSet {
       add(Permission.CREATE)
 
-      if (initialModelLine.type == ModelLine.Type.DEV) {
+      if (initialModelLine?.type == ModelLine.Type.DEV) {
         add(Permission.CREATE_WITH_DEV_MODEL_LINE)
       }
     }
@@ -391,11 +392,13 @@ class BasicReportsService(
       }
     }
 
-    val initialVersionError = findVersionError(initialModelLine)
+    val initialValidationError =
+      if (initialModelLine != null) findVersionError(initialModelLine)
+      else dataIneligibleModelLineError(requestedModelLine)
     val selectedModelLine =
       when {
-        initialVersionError == null -> initialModelLine
-        requestedModelLine.isEmpty() ->
+        initialValidationError == null -> initialModelLine
+        initialModelLine != null && requestedModelLine.isEmpty() ->
           validModelLines.asSequence().drop(1).firstOrNull { findVersionError(it) == null }
         else -> null
       }
@@ -418,7 +421,8 @@ class BasicReportsService(
             campaignDataProviderNames,
             parentKey,
           )
-          .selectDataEligibleModelLine(modelLineName)
+          .findDataEligibleModelLine(modelLineName)
+          ?: throw dataIneligibleModelLineError(modelLineName)
       if (savedModelLine.type == ModelLine.Type.DEV) {
         authorization.check(request.parent, setOf(Permission.CREATE_WITH_DEV_MODEL_LINE))
       }
@@ -638,7 +642,8 @@ class BasicReportsService(
       )
     }
 
-    var validationError = if (selectedModelLine == null) checkNotNull(initialVersionError) else null
+    var validationError =
+      if (selectedModelLine == null) checkNotNull(initialValidationError) else null
     val preparation =
       if (validationError == null) {
         try {
@@ -726,13 +731,37 @@ class BasicReportsService(
 
     // An existing request ID can belong to a different report or a different input payload.
     checkSavedRequestInputs(createdInternalBasicReport)
-    createResponseIfAdvanced(createdInternalBasicReport)?.let {
-      return it
+    createResponseIfAdvanced(createdInternalBasicReport)?.let { response ->
+      if (initialModelLine == null && requestedModelLine.isNotEmpty()) {
+        // No current eligibility result tells us the type of this explicitly requested line.
+        // Keep the DEV permission check on replays without requiring historical data coverage.
+        val savedModelLine =
+          try {
+            authenticatedModelLinesStub(parentKey)
+              .getModelLine(getModelLineRequest { name = requestedModelLine })
+          } catch (e: StatusException) {
+            if (e.status.code == Status.Code.NOT_FOUND) {
+              throw checkNotNull(initialValidationError)
+            }
+            throw Status.INTERNAL.withDescription("Could not check the saved ModelLine.")
+              .withCause(e)
+              .asRuntimeException()
+          }
+        when (savedModelLine.type) {
+          ModelLine.Type.PROD -> {}
+          ModelLine.Type.DEV ->
+            authorization.check(request.parent, setOf(Permission.CREATE_WITH_DEV_MODEL_LINE))
+          else -> throw checkNotNull(initialValidationError)
+        }
+      }
+      return response
     }
 
-    val selectedModelLineName = (selectedModelLine ?: initialModelLine).name
+    val selectedModelLineName = (selectedModelLine ?: initialModelLine)?.name
     val persistedModelLine =
-      createdInternalBasicReport.effectiveModelLineName ?: selectedModelLineName
+      createdInternalBasicReport.effectiveModelLineName
+        ?: selectedModelLineName
+        ?: throw checkNotNull(initialValidationError)
     val persistedReportStart = createdInternalBasicReport.savedReportStart()
     if (
       persistedModelLine != selectedModelLineName || persistedReportStart != effectiveReportStart
@@ -741,9 +770,10 @@ class BasicReportsService(
     } else if (selectedModelLine == null) {
       // A pending replay can reuse historical field selections, but the deployed descriptor must
       // still support the version before we resume creating measurements.
+      val eligibleModelLine = checkNotNull(initialModelLine)
       unsupportedEventTemplateVersion(
-          initialModelLine.name,
-          ModelLineEventTemplateVersions.resolve(initialModelLine),
+          eligibleModelLine.name,
+          ModelLineEventTemplateVersions.resolve(eligibleModelLine),
         )
         ?.let { throw it }
     }
@@ -886,19 +916,9 @@ class BasicReportsService(
     dataProviderNames: Iterable<String>,
     measurementConsumerKey: MeasurementConsumerKey,
   ): List<ModelLine> {
-    val measurementConsumerName = measurementConsumerKey.toName()
-    val measurementConsumerConfig =
-      checkNotNull(measurementConsumerConfigs.configsMap[measurementConsumerName]) {
-        "Config not found for $measurementConsumerName"
-      }
-    val measurementConsumerCredentials =
-      MeasurementConsumerCredentials.fromConfig(measurementConsumerKey, measurementConsumerConfig)
     val validModelLines: List<ModelLine> =
       try {
-          kingdomModelLinesStub
-            .withAuthenticationKey(
-              measurementConsumerCredentials.callCredentials.apiAuthenticationKey
-            )
+          authenticatedModelLinesStub(measurementConsumerKey)
             .enumerateValidModelLines(
               enumerateValidModelLinesRequest {
                 parent = ModelSuiteKey(ResourceKey.WILDCARD_ID, ResourceKey.WILDCARD_ID).toName()
@@ -926,15 +946,31 @@ class BasicReportsService(
     return validModelLines
   }
 
-  private fun List<ModelLine>.selectDataEligibleModelLine(requestModelLine: String): ModelLine {
+  private fun authenticatedModelLinesStub(
+    measurementConsumerKey: MeasurementConsumerKey
+  ): KingdomModelLinesCoroutineStub {
+    val measurementConsumerName = measurementConsumerKey.toName()
+    val measurementConsumerConfig =
+      checkNotNull(measurementConsumerConfigs.configsMap[measurementConsumerName]) {
+        "Config not found for $measurementConsumerName"
+      }
+    val measurementConsumerCredentials =
+      MeasurementConsumerCredentials.fromConfig(measurementConsumerKey, measurementConsumerConfig)
+    return kingdomModelLinesStub.withAuthenticationKey(
+      measurementConsumerCredentials.callCredentials.apiAuthenticationKey
+    )
+  }
+
+  private fun List<ModelLine>.findDataEligibleModelLine(requestModelLine: String): ModelLine? {
+    return if (requestModelLine.isEmpty()) firstOrNull() else find { it.name == requestModelLine }
+  }
+
+  private fun dataIneligibleModelLineError(requestModelLine: String): StatusRuntimeException {
     return if (requestModelLine.isEmpty()) {
-      firstOrNull()
-        ?: throw NoActiveModelLineException()
-          .asStatusRuntimeException(Status.Code.FAILED_PRECONDITION)
+      NoActiveModelLineException().asStatusRuntimeException(Status.Code.FAILED_PRECONDITION)
     } else {
-      find { it.name == requestModelLine }
-        ?: throw ModelLineNotActiveException(requestModelLine)
-          .asStatusRuntimeException(Status.Code.FAILED_PRECONDITION)
+      ModelLineNotActiveException(requestModelLine)
+        .asStatusRuntimeException(Status.Code.FAILED_PRECONDITION)
     }
   }
 
