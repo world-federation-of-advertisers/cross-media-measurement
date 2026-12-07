@@ -1035,8 +1035,8 @@ class VidLabelingSinkTest {
             "_main/src/main/resources/testing/labeler/memoized_reference_test_model_riegeli_list"
           )
       )
-    return
-    VirtualPeopleVidAssigner.fromCompiledNodeBlob(ByteString.copyFrom(Files.readAllBytes(model)))
+    val modelBytes = ByteString.copyFrom(Files.readAllBytes(model))
+    return VirtualPeopleVidAssigner.fromCompiledNodeBlob(modelBytes)
   }
 
   private fun memoizedReferencePopulation(): PopulationAttributeWriter =
