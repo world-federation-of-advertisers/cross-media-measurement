@@ -19,17 +19,21 @@ package org.wfanet.measurement.reporting.deploy.v2.gcloud.server
 import com.google.common.truth.Truth.assertThat
 import io.r2dbc.pool.ConnectionPool
 import io.r2dbc.pool.ConnectionPoolConfiguration
+import io.r2dbc.spi.Connection
 import io.r2dbc.spi.ConnectionFactories
 import io.r2dbc.spi.ConnectionFactoryOptions
+import io.r2dbc.spi.TransactionDefinition
 import java.time.Duration
 import java.util.UUID
 import kotlin.time.Duration.Companion.seconds
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.single
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.reactive.awaitFirstOrNull
+import kotlinx.coroutines.reactive.awaitSingle
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
@@ -43,6 +47,7 @@ import org.junit.runners.JUnit4
 import org.testcontainers.postgresql.PostgreSQLContainer
 import org.wfanet.measurement.common.db.r2dbc.boundStatement
 import org.wfanet.measurement.common.db.r2dbc.postgres.PostgresDatabaseClient
+import reactor.core.publisher.Mono
 
 @RunWith(JUnit4::class)
 class PooledPostgresDatabaseClientTest {
@@ -133,6 +138,69 @@ class PooledPostgresDatabaseClientTest {
         withContext(NonCancellable) { held.close() }
       }
       assertThat(borrower.isCancelled).isTrue()
+      withTimeout(5.seconds) { write("INSERT INTO $table VALUES (1)") }
+      assertThat(readInt("SELECT COUNT(*)::INTEGER AS value FROM $table")).isEqualTo(1)
+    }
+
+  @Test
+  fun `failed BEGIN returns the size-one pool lease once and preserves its error`(): Unit =
+    runBlocking {
+      val connection = pool.create().awaitSingle()
+      val failure = IllegalStateException("BEGIN failed")
+      var closeCount = 0
+      val guarded =
+        object : Connection by connection {
+          override fun beginTransaction(definition: TransactionDefinition): Mono<Void> {
+            return Mono.error(failure)
+          }
+
+          override fun close(): Mono<Void> {
+            closeCount++
+            return Mono.from(connection.close())
+          }
+        }
+      val startupClient = PostgresDatabaseClient { guarded }
+
+      val error =
+        runCatching { startupClient.singleUse().executeQuery(boundStatement("SELECT 1")) }
+          .exceptionOrNull()
+
+      // Coroutine stack-trace recovery can copy the exception; its root cause
+      // must still be the BEGIN failure, not a duplicate-close error.
+      assertThat(error).hasMessageThat().isEqualTo(failure.message)
+      assertThat(generateSequence(error) { it.cause }.last()).isSameInstanceAs(failure)
+      assertThat(closeCount).isEqualTo(1)
+      assertThat(pool.metrics.orElseThrow().acquiredSize()).isEqualTo(0)
+      // The same one-slot pool must still serve real writes and reads.
+      withTimeout(5.seconds) { write("INSERT INTO $table VALUES (1)") }
+      assertThat(readInt("SELECT COUNT(*)::INTEGER AS value FROM $table")).isEqualTo(1)
+    }
+
+  @Test
+  fun `cancelled BEGIN returns the size-one pool lease once for the next borrower`(): Unit =
+    runBlocking {
+      val connection = pool.create().awaitSingle()
+      val beginning = CompletableDeferred<Unit>()
+      var closeCount = 0
+      val guarded =
+        object : Connection by connection {
+          override fun beginTransaction(definition: TransactionDefinition): Mono<Void> {
+            return Mono.create { beginning.complete(Unit) }
+          }
+
+          override fun close(): Mono<Void> {
+            closeCount++
+            return Mono.from(connection.close())
+          }
+        }
+      val startupClient = PostgresDatabaseClient { guarded }
+      val request = launch { startupClient.singleUse().executeQuery(boundStatement("SELECT 1")) }
+      withTimeout(5.seconds) { beginning.await() }
+      withTimeout(5.seconds) { request.cancelAndJoin() }
+
+      assertThat(request.isCancelled).isTrue()
+      assertThat(closeCount).isEqualTo(1)
+      assertThat(pool.metrics.orElseThrow().acquiredSize()).isEqualTo(0)
       withTimeout(5.seconds) { write("INSERT INTO $table VALUES (1)") }
       assertThat(readInt("SELECT COUNT(*)::INTEGER AS value FROM $table")).isEqualTo(1)
     }
