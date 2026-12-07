@@ -26,9 +26,9 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.junit.runners.JUnit4
 import org.wfanet.measurement.edpaggregator.rawimpressions.DigestedEvent
-import org.wfanet.measurement.edpaggregator.rawimpressions.EventIdDigest
 import org.wfanet.measurement.edpaggregator.rawimpressions.LabelerInputMapper
 import org.wfanet.measurement.edpaggregator.rawimpressions.ParquetDigestedEvent
+import org.wfanet.measurement.edpaggregator.rawimpressions.UserIdDigest
 import org.wfanet.measurement.edpaggregator.v1alpha.LabelerInputFieldMapping
 import org.wfanet.measurement.edpaggregator.v1alpha.ScalarColumn
 import org.wfanet.measurement.edpaggregator.vidlabeler.utils.ActiveWindow
@@ -76,7 +76,7 @@ class SubpoolAssignmentSinkTest {
           "eid" to parquetValue { stringValue = eid },
           "ts" to parquetValue { int64Value = ts },
         ),
-      digest = EventIdDigest(hi, lo),
+      digest = UserIdDigest(hi, lo),
     )
 
   /** Cumulative value of the long-sum counter named [name], or 0 if not recorded. */
@@ -166,6 +166,20 @@ class SubpoolAssignmentSinkTest {
       val sink = newSink(accumulator, labeler, ActiveWindow(0, Long.MAX_VALUE))
 
       sink.processBatch(listOf(event("a", ts = 1L, hi = 1L, lo = 1)))
+
+      assertThat(sink.unrouted).isEqualTo(1L)
+      assertThat(sink.labeled).isEqualTo(0L)
+      assertThat(accumulator.subpoolIds()).isEmpty()
+    }
+
+  @Test
+  fun `counts an event without a user id as unrouted without labeling it`() =
+    runBlocking<Unit> {
+      val accumulator = SubpoolFingerprintsAccumulator()
+      val labeler = FakePoolEmitLabeler { error("An event without a user id must not be labeled") }
+      val sink = newSink(accumulator, labeler, ActiveWindow(0, Long.MAX_VALUE))
+
+      sink.processBatch(listOf(event("a", ts = 1L, hi = 1L, lo = 1).copy(digest = null)))
 
       assertThat(sink.unrouted).isEqualTo(1L)
       assertThat(sink.labeled).isEqualTo(0L)
