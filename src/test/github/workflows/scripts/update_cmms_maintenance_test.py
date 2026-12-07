@@ -51,21 +51,31 @@ def dependencies(job):
     return re.findall(r"[\w-]+", field(job, "needs"))
 
 
+def ancestors(job):
+    parents = dependencies(job)
+    return set(parents).union(*(ancestors(parent) for parent in parents))
+
+
 def enabled(
-    job, apply=True, drain=False, results=None, paused_at="", cancelled=False
+    job,
+    apply=True,
+    drain=False,
+    results=None,
+    paused_at="",
+    cancelled=False,
+    run_tests=True,
+    environment="dev",
 ):
     results = results or {}
     expression = field(job, "if")
     if not expression:
         return not cancelled and all(
-            results.get(key, "success") == "success"
-            for key in dependencies(job)
+            results.get(key, "success") == "success" for key in ancestors(job)
         )
-    # Actions applies success() implicitly unless a status function is present.
+    # Actions also considers skipped ancestors in its implicit success() guard.
     if not re.search(r"\b(cancelled|always)\(", expression):
         if cancelled or any(
-            results.get(key, "success") != "success"
-            for key in dependencies(job)
+            results.get(key, "success") != "success" for key in ancestors(job)
         ):
             return False
     expression = expression.replace("always()", "True").replace(
@@ -77,6 +87,9 @@ def enabled(
     expression = expression.replace(
         "needs.prepare-rollout.outputs.paused-at", repr(paused_at)
     )
+    expression = expression.replace(
+        "inputs.run-tests", repr(run_tests)
+    ).replace("inputs.environment", repr(environment))
     expression = re.sub(
         r"needs\.([\w-]+)\.result",
         lambda m: repr(results.get(m[1], "success")),
@@ -106,7 +119,83 @@ def enabled(
     )
 
 
+NORMAL_JOBS = (
+    "update-kingdom",
+    "update-population-fulfiller",
+    "update-secure-computation",
+    "update-edp-aggregator-service",
+    "terraform",
+    "update-aggregator-duchy",
+    "update-worker1-duchy",
+    "update-worker2-duchy",
+    "update-simulators",
+    "update-reporting-v2",
+    "prepare-high-overlap-dataset",
+    "run-tests",
+    "run-edpa-cloud-test",
+    "run-edpa-reporting-integration-test",
+    "run-dashboard-isolation-test",
+    "run-dashboard-compliance-check",
+    "run-event-group-sync-scale-test",
+)
+
+
 class UpdateCmmsMaintenanceTest(unittest.TestCase):
+
+    def test_skipped_maintenance_does_not_skip_downstream_rollout_or_tests(
+        self,
+    ):
+        results = {job: "skipped" for job in MAINTENANCE}
+        for apply in (True, False):
+            for job in NORMAL_JOBS:
+                with self.subTest(apply=apply, job=job):
+                    self.assertTrue(
+                        enabled(
+                            job, apply=apply, results=results, environment="qa"
+                        )
+                    )
+        self.assertFalse(
+            enabled(
+                "run-event-group-sync-scale-test",
+                results=results,
+                environment="dev",
+            )
+        )
+
+    def test_downstream_jobs_require_every_direct_prerequisite(self):
+        for job in NORMAL_JOBS:
+            for prerequisite in dependencies(job):
+                if job == "update-kingdom" and prerequisite in MAINTENANCE:
+                    continue
+                for result in ("failure", "cancelled", "skipped"):
+                    with self.subTest(
+                        job=job, prerequisite=prerequisite, result=result
+                    ):
+                        results = {job: "skipped" for job in MAINTENANCE}
+                        results[prerequisite] = result
+                        self.assertFalse(
+                            enabled(job, results=results, environment="qa")
+                        )
+
+    def test_cancellation_blocks_all_downstream_jobs(self):
+        for job in NORMAL_JOBS:
+            with self.subTest(job=job):
+                self.assertFalse(enabled(job, cancelled=True, environment="qa"))
+
+    def test_tests_can_be_disabled_without_disabling_deployment(self):
+        results = {job: "skipped" for job in MAINTENANCE}
+        for job in NORMAL_JOBS:
+            with self.subTest(job=job):
+                is_test_job = (
+                    job.startswith("run-")
+                    or job == "prepare-high-overlap-dataset"
+                )
+                self.assertEqual(
+                    enabled(
+                        job, results=results, environment="qa", run_tests=False
+                    ),
+                    not is_test_job,
+                )
 
     def test_maintenance_defaults_off_for_both_entry_points(self):
         self.assertEqual(
