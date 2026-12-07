@@ -38,6 +38,7 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 
 /** Triggers RequisitionFetcher using refreshable, audience-scoped Google ID tokens. */
 class RequisitionFetcherClient(
@@ -59,40 +60,49 @@ class RequisitionFetcherClient(
 
   /** Attempts one scan. A busy fetcher or a request timeout leaves fulfillment to the scheduler. */
   suspend fun trigger() {
-    withTimeout(TRIGGER_BUDGET) {
-      val started = timeSource.markNow()
-      val coroutineContext = currentCoroutineContext()
-      runInterruptible(blockingContext) {
-        // The request factory obtains credentials before executing the function request.
-        val request = requestFactory.buildGetRequest(GenericUrl(endpoint))
-        coroutineContext.ensureActive()
-        val remainingMillis = (TRIGGER_BUDGET - started.elapsedNow()).inWholeMilliseconds
-        check(remainingMillis > 1) { "RequisitionFetcher trigger budget exhausted" }
-        // Connect and read can each consume their timeout, so share the remaining budget.
-        val connectMillis = minOf(REQUEST_TIMEOUT.inWholeMilliseconds, remainingMillis / 3)
-        request.connectTimeout = connectMillis.coerceAtLeast(1).toInt()
-        request.readTimeout =
-          minOf(REQUEST_TIMEOUT.inWholeMilliseconds, remainingMillis - connectMillis).toInt()
-        request.numberOfRetries = 0
-        request.unsuccessfulResponseHandler = null
-        request.throwExceptionOnExecuteError = false
-        val response =
+    val started = timeSource.markNow()
+    // Authentication failures and its deadline remain failures. Only the authenticated fetch is
+    // best effort: the scheduler can fulfill the measurement when that request times out.
+    val request =
+      withTimeout(TRIGGER_BUDGET) {
+        runInterruptible(blockingContext) { requestFactory.buildGetRequest(GenericUrl(endpoint)) }
+      }
+    val completed =
+      withTimeoutOrNull(TRIGGER_BUDGET - started.elapsedNow()) {
+        val coroutineContext = currentCoroutineContext()
+        runInterruptible(blockingContext) {
+          coroutineContext.ensureActive()
+          val remainingMillis = (TRIGGER_BUDGET - started.elapsedNow()).inWholeMilliseconds
+          if (remainingMillis <= 1) return@runInterruptible false
+          // Connect and read share the original three-minute budget, including authentication.
+          val connectMillis = minOf(REQUEST_TIMEOUT.inWholeMilliseconds, remainingMillis / 3)
+          request.connectTimeout = connectMillis.coerceAtLeast(1).toInt()
+          request.readTimeout =
+            minOf(REQUEST_TIMEOUT.inWholeMilliseconds, remainingMillis - connectMillis).toInt()
+          request.numberOfRetries = 0
+          request.unsuccessfulResponseHandler = null
+          request.throwExceptionOnExecuteError = false
+          val response =
+            try {
+              request.execute()
+            } catch (_: SocketTimeoutException) {
+              return@runInterruptible false
+            }
           try {
-            request.execute()
-          } catch (_: SocketTimeoutException) {
-            logger.info("RequisitionFetcher request timed out; waiting for measurement results")
-            return@runInterruptible
+            when (response.statusCode) {
+              200 -> Unit
+              429 -> logger.info("RequisitionFetcher is busy; waiting for measurement results")
+              else -> throw HttpResponseException(response)
+            }
+          } finally {
+            response.disconnect()
           }
-        try {
-          when (response.statusCode) {
-            200 -> Unit
-            429 -> logger.info("RequisitionFetcher is busy; waiting for measurement results")
-            else -> throw HttpResponseException(response)
-          }
-        } finally {
-          response.disconnect()
+          true
         }
       }
+    // withTimeoutOrNull handles only this fetch deadline, preserving parent-job cancellation.
+    if (completed != true) {
+      logger.info("RequisitionFetcher request timed out; waiting for measurement results")
     }
   }
 

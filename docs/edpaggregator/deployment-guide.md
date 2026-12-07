@@ -1676,18 +1676,23 @@ already deployed (see [`docs/gke/kingdom-deployment.md`](../gke/kingdom-deployme
 
 #### Rolling out durable WorkItem publication
 
-The repository's top-level **Update CMMS** workflow is the supported upgrade path. Do not invoke its
-child deployment workflows independently; doing so bypasses the worker-quiescence barrier.
+The repository's top-level **Update CMMS** workflow is the supported upgrade path. Ordinary
+compatible upgrades use rolling updates with `drain-workers=false` (the default). They leave the
+fetcher scheduled, keep WorkItem publication and consumers enabled, and apply Terraform once.
+They do not wait for the thirty-minute maintenance window.
 
-Configure the deployment, then run **Update CMMS** once. Before changing a deployment, the workflow
-validates the RequisitionFetcher and DataWatcher configuration, including direct-dispatch namespace
-exclusion and required control-plane settings. An environment-scoped concurrency lock prevents
-two runs from interleaving the worker-quiescence and API-rollout phases. The workflow
-performs the required order:
+Before changing a deployment, both modes validate the RequisitionFetcher and DataWatcher
+configuration, including direct-dispatch namespace exclusion and required control-plane settings,
+and check Kingdom index readiness. An environment-scoped concurrency lock prevents two Update CMMS
+runs from interleaving.
+
+For an incompatible upgrade requiring coordinated shutdown, select `drain-workers=true` in
+**Update CMMS**. Do not invoke child deployment workflows independently; doing so bypasses its
+worker-quiescence barrier. This opt-in maintenance mode performs the following order:
 
 1. Pause the RequisitionFetcher scheduler after image publication and configuration validation.
    Record the confirmed pause time; control-plane and Terraform preparation count toward the
-   existing ten-minute drain window.
+   full thirty-minute Scheduler attempt window.
 2. Roll `secure-computation-internal-api-server` and
    `secure-computation-public-api-server` with WorkItem publication, legacy reconciliation, and
    dead-letter consumption paused. The APIs remain available to producers and existing workers;
@@ -1697,7 +1702,7 @@ performs the required order:
    the replacement instance template so a surge instance cannot pull work while quiescing.
 4. Wait for ResultsFulfiller, SubpoolAssigner, VidRankBuilder, and VidLabeler MIGs to become stable,
    then verify that each has target size zero and no remaining instances. Wait only the remaining
-   part of the RequisitionFetcher drain window before rolling Kingdom. For an initial deployment,
+   part of the RequisitionFetcher maintenance window before rolling Kingdom. For an initial deployment,
    Terraform creates the scheduler paused and the full window starts after that apply.
 5. Roll Kingdom, then roll the Secure Computation APIs again with WorkItem publication,
    reconciliation, and dead-letter consumption enabled. The DLQ listener defers a delivery while a
@@ -1710,14 +1715,21 @@ performs the required order:
 8. Continue the remaining deployment and tests normally.
 
 If the workflow fails after pausing RequisitionFetcher but before the final Terraform apply, leave
-RequisitionFetcher and any quiesced TEE consumers paused and rerun the complete **Update CMMS** workflow. Do not enable a TEE MIG
+RequisitionFetcher and any quiesced TEE consumers paused and rerun the complete **Update CMMS**
+workflow with `drain-workers=true`. Do not enable a TEE MIG
 independently. Do not manually scale the API deployments to zero: their manifests do not
 explicitly restore replica counts, so manual scaling can leave them stopped.
 
-DataWatcher and Pub/Sub remain running during this process. The workflow pauses the RequisitionFetcher
-Cloud Scheduler job early and Terraform keeps it paused during preparation. The existing ten-minute
-wait is measured from the confirmed pause, with preparation time deducted; it does not shorten the
-drain window or treat a Cloud Run request timeout as proof that application work has stopped. Unclaimed messages remain queued and must not be drained. Old
+DataWatcher and Pub/Sub remain running during maintenance. The workflow pauses the RequisitionFetcher
+Cloud Scheduler job early and Terraform keeps it paused during preparation. The thirty-minute
+allowance is measured from the confirmed pause, with preparation time deducted. It does not prove
+that every fetcher handler has stopped: HTTP timeouts do not terminate application work, and direct
+triggers bypass Scheduler. Avoid direct triggers during maintenance. An incompatible upgrade also
+requires confirming active fetches have ended; the timer alone cannot establish that. Automated
+admission blocking and active-handler verification are tracked in
+[#5210](https://github.com/world-federation-of-advertisers/cross-media-measurement/issues/5210).
+
+Unclaimed messages remain queued and must not be drained. Old
 and new API replicas may overlap in the first Kubernetes rolling update while old TEE workers are
 still running. Publication and legacy reconciliation are disabled on every new internal API replica
 during that rollout, preventing a new replica from introducing duplicate legacy deliveries. After

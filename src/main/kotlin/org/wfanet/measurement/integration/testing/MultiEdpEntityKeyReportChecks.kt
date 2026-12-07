@@ -269,6 +269,31 @@ internal class MultiEdpEntityKeyReportChecks(
           // the directly measured full-period union checks; detect missing publisher
           // results in every populated cohort over the whole period.
           for (provider in scenario.dataProviders) {
+            val publisherValues =
+              qualified.map {
+                it.metricSet.componentsList
+                  .single { component -> component.key == provider.name }
+                  .value
+              }
+            // Retain the earlier full-window lower bounds across all demographic cells.
+            // Clamping can bias the sums upward, so only the per-week checks cap them.
+            val expectedReach =
+              scenario.expectedMetrics(scenario.dates.size, mrc, providerCount = 1).reach
+            assertThat(publisherValues.sumOf { it.nonCumulative.reach })
+              .isAtLeast(
+                maxOf(
+                  0L,
+                  expectedReach - tolerance(expectedReach, weekly = false, demographics = true),
+                )
+              )
+            val expectedUnique = scenario.expectedUniqueReach(scenario.dates.size, mrc)
+            assertThat(publisherValues.sumOf { it.nonCumulativeUnique.reach })
+              .isAtLeast(
+                maxOf(
+                  0L,
+                  expectedUnique - tolerance(expectedUnique, weekly = true, demographics = true),
+                )
+              )
             for (demographicCell in demographicCells) {
               val values =
                 qualified
@@ -410,6 +435,17 @@ internal class MultiEdpEntityKeyReportChecks(
     demographics: Boolean,
     minimumTolerance: Long = 0L,
   ) {
+    val tolerance = tolerance(expected, weekly, demographics, minimumTolerance)
+    assertThat(actual).isAtLeast(maxOf(0L, expected - tolerance))
+    assertThat(actual).isAtMost(expected + tolerance)
+  }
+
+  private fun tolerance(
+    expected: Long,
+    weekly: Boolean,
+    demographics: Boolean,
+    minimumTolerance: Long = 0L,
+  ): Long {
     // Partial weeks have less signal than totals. Absolute margins allow configured DP
     // noise (including six independently noised demographic cells); tight total checks
     // still detect a missing publisher, cohort, or qualification filter.
@@ -420,9 +456,7 @@ internal class MultiEdpEntityKeyReportChecks(
         expected == 0L -> if (demographics) 250_000L else 100_000L
         else -> 0L
       }
-    val tolerance = maxOf((expected * relative).toLong(), floor, minimumTolerance)
-    assertThat(actual).isAtLeast(maxOf(0L, expected - tolerance))
-    assertThat(actual).isAtMost(expected + tolerance)
+    return maxOf((expected * relative).toLong(), floor, minimumTolerance)
   }
 
   private fun cell(result: ResultGroup.Result): String {

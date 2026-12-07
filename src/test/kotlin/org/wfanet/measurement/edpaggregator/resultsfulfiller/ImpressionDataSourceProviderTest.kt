@@ -16,6 +16,7 @@
 
 package org.wfanet.measurement.edpaggregator.resultsfulfiller
 
+import com.google.cloud.storage.Storage
 import com.google.common.truth.Truth.assertThat
 import com.google.protobuf.ByteString
 import com.google.protobuf.timestamp
@@ -27,18 +28,26 @@ import java.io.File
 import java.time.Duration
 import java.time.LocalDate
 import java.time.ZoneId
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.test.assertFailsWith
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.job
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.yield
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
@@ -46,6 +55,7 @@ import org.junit.runner.RunWith
 import org.junit.runners.JUnit4
 import org.mockito.kotlin.any
 import org.mockito.kotlin.argumentCaptor
+import org.mockito.kotlin.mock
 import org.mockito.kotlin.times
 import org.mockito.kotlin.verify
 import org.mockito.kotlin.whenever
@@ -66,6 +76,7 @@ import org.wfanet.measurement.edpaggregator.v1alpha.blobDetails
 import org.wfanet.measurement.edpaggregator.v1alpha.entityKeyGroup
 import org.wfanet.measurement.edpaggregator.v1alpha.impressionMetadata
 import org.wfanet.measurement.edpaggregator.v1alpha.listImpressionMetadataResponse
+import org.wfanet.measurement.gcloud.gcs.GcsStorageClient
 import org.wfanet.measurement.storage.BlobUri
 import org.wfanet.measurement.storage.ConditionalOperationStorageClient
 import org.wfanet.measurement.storage.SelectedStorageClient
@@ -323,6 +334,73 @@ class ImpressionDataSourceProviderTest {
       results.forEach { it.cancelAndJoin() }
     }
   }
+
+  @Test
+  fun `failed metadata read waits for an already started blocking GCS call to return`() =
+    runBlocking {
+      val period = interval {
+        startTime = timestamp { seconds = 1 }
+        endTime = timestamp { seconds = 2 }
+      }
+      val metadata =
+        writeMetadataFixture(InMemoryStorageClient(), listOf("first", "second"), period).map {
+          it
+            .toBuilder()
+            .setBlobUri(it.blobUri.replace("file:///metadata/", "gs://metadata/"))
+            .build()
+        }
+      whenever(impressionMetadataServiceMock.listImpressionMetadata(any()))
+        .thenReturn(listImpressionMetadataResponse { impressionMetadata += metadata })
+      val secondStarted = CountDownLatch(1)
+      val release = CountDownLatch(1)
+      val secondJob = CompletableDeferred<Job>()
+      val storage = mock<Storage>()
+      whenever(storage.get("metadata", "first")).thenAnswer {
+        check(secondStarted.await(5, TimeUnit.SECONDS)) { "Second GCS GET never started" }
+        null
+      }
+      whenever(storage.get("metadata", "second")).thenAnswer {
+        secondStarted.countDown()
+        check(release.await(10, TimeUnit.SECONDS)) { "Blocking GCS GET was not released" }
+        null
+      }
+      val gcs = GcsStorageClient(storage, "metadata")
+      val client =
+        object : ConditionalOperationStorageClient by gcs {
+          override suspend fun getBlob(blobKey: String): StorageClient.Blob? {
+            if (blobKey == "second") secondJob.complete(currentCoroutineContext().job)
+            return gcs.getBlob(blobKey)
+          }
+        }
+      val service =
+        createService(metadataStorageClientFactory = { client }, metadataReadConcurrency = 2)
+      val lookup =
+        async(Dispatchers.Default) {
+          runCatching {
+            service.listImpressionDataSources(
+              fullModelLine,
+              listOf(referenceEventGroup("fixture", period)),
+            )
+          }
+        }
+      try {
+        withTimeout(5_000) {
+          val job = secondJob.await()
+          while (!job.isCancelled) yield()
+        }
+        // Cancelling the child does not interrupt Storage.get, so the read permit is still held.
+        assertThat(lookup.isCompleted).isFalse()
+        release.countDown()
+        val failure = lookup.await().exceptionOrNull()
+        assertThat(failure).isInstanceOf(ImpressionReadException::class.java)
+        assertThat((failure as ImpressionReadException).code)
+          .isEqualTo(ImpressionReadException.Code.BLOB_NOT_FOUND)
+        assertThat(failure.blobKey).isEqualTo("gs://metadata/first")
+      } finally {
+        release.countDown()
+        lookup.cancelAndJoin()
+      }
+    }
 
   private suspend fun writeMetadataFixture(
     storage: InMemoryStorageClient,

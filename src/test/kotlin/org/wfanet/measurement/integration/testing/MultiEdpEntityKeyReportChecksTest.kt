@@ -559,6 +559,52 @@ class MultiEdpEntityKeyReportChecksTest {
   }
 
   @Test
+  fun `tiny positive ordinary reach across one publisher fails with unique reach intact`() {
+    for (mrc in listOf(false, true)) {
+      assertFailsWith<AssertionError> {
+        checks.verify(tinyPublisherReach(unique = false, mrc = mrc))
+      }
+    }
+  }
+
+  @Test
+  fun `tiny positive unique reach across one publisher fails with ordinary reach intact`() {
+    for (mrc in listOf(false, true)) {
+      assertFailsWith<AssertionError> {
+        checks.verify(tinyPublisherReach(unique = true, mrc = mrc))
+      }
+    }
+  }
+
+  private fun tinyPublisherReach(unique: Boolean, mrc: Boolean): BasicReport =
+    changeRows(report(checks.resultGroupSpecs), "Weekly publisher unique") { row ->
+      if (row.metadata.filter.impressionQualificationFilter.endsWith(if (mrc) "/mrc" else "/ami")) {
+        row.copy {
+          metricSet =
+            row.metricSet.copy {
+              components.clear()
+              components +=
+                row.metricSet.componentsList.map { component ->
+                  if (component.key != scenario.dataProviders.first().name) component
+                  else
+                    component.copy {
+                      value =
+                        component.value.copy {
+                          if (unique) {
+                            nonCumulativeUnique =
+                              component.value.nonCumulativeUnique.copy { reach = 1L }
+                          } else {
+                            nonCumulative = component.value.nonCumulative.copy { reach = 1L }
+                          }
+                        }
+                    }
+                }
+            }
+        }
+      } else row
+    }
+
+  @Test
   fun `missing one publisher unique cohort fails with other cohorts intact`() {
     assertFailsWith<AssertionError> {
       checks.verify(zeroWeeklyPublisherCohort(allWeeks = true, ordinary = false))
@@ -575,6 +621,31 @@ class MultiEdpEntityKeyReportChecksTest {
   @Test
   fun `one noisy zero unique week retains the full-period cohort signal`() {
     checks.verify(zeroWeeklyPublisherCohort(allWeeks = false, ordinary = false))
+  }
+
+  @Test
+  fun `missing weekly unique metric fails while other values remain intact`() {
+    var removed = false
+    val changed =
+      changeRows(report(checks.resultGroupSpecs), "Weekly publisher unique") { row ->
+        if (removed) row
+        else {
+          removed = true
+          row.copy {
+            metricSet =
+              row.metricSet.copy {
+                components.clear()
+                components +=
+                  row.metricSet.componentsList.map { component ->
+                    if (component.key != scenario.dataProviders.first().name) component
+                    else
+                      component.copy { value = component.value.copy { clearNonCumulativeUnique() } }
+                  }
+              }
+          }
+        }
+      }
+    assertFailsWith<AssertionError> { checks.verify(changed) }
   }
 
   private fun zeroWeeklyPublisherCohort(allWeeks: Boolean, ordinary: Boolean): BasicReport {
@@ -608,8 +679,10 @@ class MultiEdpEntityKeyReportChecksTest {
                           if (ordinary) {
                             nonCumulative = component.value.nonCumulative.copy { reach = 0L }
                           }
-                          nonCumulativeUnique =
-                            component.value.nonCumulativeUnique.copy { reach = 0L }
+                          if (!ordinary) {
+                            nonCumulativeUnique =
+                              component.value.nonCumulativeUnique.copy { reach = 0L }
+                          }
                         }
                     }
                 }
