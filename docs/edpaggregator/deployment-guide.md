@@ -2358,8 +2358,10 @@ List raw event ID columns in `event-id-columns` to protect impression identity.
 Deploy pool assignment, VID labeling, and deletion with the shared user ID mapping before
 building retained rank maps. All three use the single scalar Parquet column mapped to the model
 line's configured `profile_info.<UserInfo>.user_id`. This rank key can be different from the
-reference bucket column selected for deletion. Existing rank maps keyed by event ID are not
-compatible with this rollout.
+reference bucket column selected for deletion. Before enabling `--purge-rank-maps`, verify that
+the retained rank maps, including recoverable archived versions, were built with the configured
+user ID mapping for their model lines. This is the expected key from the first production rollout.
+Rebuild or retire any pre-release maps keyed by event ID before enabling the flag.
 
 Keep the user ID mapping fixed for each provider and model line as long as any of its rank maps
 are retained. Keep mappings for retired model lines and retain their original registrations for

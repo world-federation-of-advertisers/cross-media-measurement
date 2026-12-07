@@ -225,6 +225,9 @@ class ParquetReferenceBucketScrubber(
       val matches = matcher(field.asPrimitiveType(), index, values)
       val keyFields =
         userIdColumns.filter(schema::containsField).associateWith(schema::getFieldIndex)
+      // This file could not contribute ranks to any of the retained maps. Raw deletion still
+      // checks the requested bucket column independently.
+      if (keyFields.isEmpty()) return@withContext
       for (keyIndex in keyFields.values) {
         val keyField = schema.getType(keyIndex)
         require(
@@ -241,9 +244,6 @@ class ParquetReferenceBucketScrubber(
           ensureActive()
           val row = reader.read() ?: break
           if (!matches(row)) continue
-          check(keyFields.isNotEmpty()) {
-            "A matching raw impression file has no configured user ID column for rank purge"
-          }
           for ((keyColumn, keyIndex) in keyFields) {
             if (row.getFieldRepetitionCount(keyIndex) == 0) continue
             val userId = row.getBinary(keyIndex, 0)

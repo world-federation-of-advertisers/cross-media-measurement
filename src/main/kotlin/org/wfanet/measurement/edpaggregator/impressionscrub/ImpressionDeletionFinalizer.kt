@@ -15,7 +15,6 @@
 package org.wfanet.measurement.edpaggregator.impressionscrub
 
 import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.flow
 import org.wfanet.measurement.edpaggregator.impressionscrub.ImpressionDeletionBatchStager.Context
 import org.wfanet.measurement.edpaggregator.impressionscrub.ImpressionDeletionManifests.IndexedFamily
@@ -189,7 +188,10 @@ class ImpressionDeletionFinalizer(
           emitCandidate(version.number, archived = true)
         }
       }
-    emitAll(context.savedRawFingerprintSources)
+    context.savedRawFingerprintSources.collect { source ->
+      if (source.isSoftDeleted) unreadable()
+      emit(source)
+    }
   }
 
   /**

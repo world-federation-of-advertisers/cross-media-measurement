@@ -98,8 +98,8 @@ class GcsImpressionScrubInventory(
   fun streamSavedRawFingerprintSources(): Flow<RawFingerprintSource> =
     flow {
         val prefix = archives?.child("raw") ?: return@flow
-        check(softDeletedRawGenerations(prefix).none()) {
-          "Cannot identify rank entries while archived Parquet generations are soft-deleted"
+        for (version in softDeletedRawGenerations(prefix)) {
+          emit(RawFingerprintSource(version, archived = true, isSoftDeleted = true))
         }
         val versions =
           storage.list(

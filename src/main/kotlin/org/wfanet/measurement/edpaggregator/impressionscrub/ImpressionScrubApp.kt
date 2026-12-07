@@ -37,7 +37,11 @@ import org.wfanet.measurement.securecomputation.controlplane.v1alpha.WorkItemAtt
 import org.wfanet.measurement.securecomputation.controlplane.v1alpha.WorkItemsGrpcKt.WorkItemsCoroutineStub
 import org.wfanet.measurement.securecomputation.teesdk.BaseTeeApplication
 
-data class RawFingerprintSource(val version: ScrubObjectVersion, val archived: Boolean)
+data class RawFingerprintSource(
+  val version: ScrubObjectVersion,
+  val archived: Boolean,
+  val isSoftDeleted: Boolean = false,
+)
 
 data class ScrubRankMap(
   val version: ScrubObjectVersion,
@@ -387,14 +391,15 @@ suspend fun ImpressionScrubCatalog.Session.clearRankAssignments(
     .asFlow()
     .flatMapMerge(concurrency = maxFilesInParallel) { original ->
       flow {
-        val prepared = try {
-          Result.success(files.stageRankMap(original, scope, fingerprintsFor(original), attempt))
-        } catch (e: CancellationException) {
-          throw e
-        } catch (e: Exception) {
-          // Let the collector finish any publication already between prepare and commit.
-          Result.failure(e)
-        }
+        val prepared =
+          try {
+            Result.success(files.stageRankMap(original, scope, fingerprintsFor(original), attempt))
+          } catch (e: CancellationException) {
+            throw e
+          } catch (e: Exception) {
+            // Let the collector finish any publication already between prepare and commit.
+            Result.failure(e)
+          }
         emit(original to prepared)
       }
     }
