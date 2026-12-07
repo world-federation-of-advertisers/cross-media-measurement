@@ -684,9 +684,18 @@ class MultimeasurementCompiler(
       }
     }
 
-    /** Highest frequency a `BasicMetricSetSpec` needs a histogram bin for. */
+    /**
+     * Highest frequency a `BasicMetricSetSpec` needs a histogram bin for.
+     *
+     * @throws IllegalArgumentException if it is above [MAX_FREQUENCY]
+     */
     private val ResultGroupMetricSpec.BasicMetricSetSpec.maxFrequency: Int
-      get() = maxOf(1, kPlusReach)
+      get() {
+        require(kPlusReach <= MAX_FREQUENCY) {
+          "k_plus_reach $kPlusReach is above the multimeasurement limit of $MAX_FREQUENCY"
+        }
+        return maxOf(1, kPlusReach)
+      }
 
     /**
      * Builds the ID of the query filling [slot] of `ResultGroupSpec` [specIndex] in [window]. The
@@ -750,6 +759,9 @@ class MultimeasurementCompiler(
   companion object {
     /** Maximum number of queries in one multimeasurement. */
     const val MAX_QUERIES = 10_000
+
+    /** Largest `max_frequency` of a multimeasurement query, the largest count a vector holds. */
+    const val MAX_FREQUENCY = 127
 
     /**
      * Maximum worst-case encoded size of one multimeasurement's result, under the 4 MiB gRPC

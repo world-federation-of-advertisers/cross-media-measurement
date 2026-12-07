@@ -669,6 +669,30 @@ class MultimeasurementCompilerTest {
   }
 
   @Test
+  fun `plan throws when k_plus_reach is above 127`() {
+    val basicReport =
+      buildBasicReport(
+        listOf(AMI_IQF),
+        listOf(
+          buildSpec(
+            BOTH_COMPONENTS,
+            resultGroupMetricSpec {
+              reportingUnit =
+                ResultGroupMetricSpecKt.reportingUnitMetricSetSpec {
+                  cumulative = ResultGroupMetricSpecKt.basicMetricSetSpec { kPlusReach = 128 }
+                }
+            },
+          )
+        ),
+      )
+
+    val exception =
+      assertFailsWith<IllegalArgumentException> { compiler.plan(basicReport, COMPONENTS) }
+
+    assertThat(exception).hasMessageThat().contains("k_plus_reach 128")
+  }
+
+  @Test
   fun `compile throws for an unresolved component`() {
     assertFailsWith<IllegalArgumentException> {
       compileSingle(buildSpec(listOf("unknown"), cumulativeReportingUnit()))
