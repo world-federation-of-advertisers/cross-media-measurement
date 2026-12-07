@@ -34,10 +34,8 @@ object ReportProtocolChecks {
   /**
    * Finds the Measurements of the one Report created by BasicReports.CreateBasicReport.
    *
-   * ListReports assembles every metric result even for a one-resource page. The 2,123-metric
-   * fixture took 31 seconds in dev, so bound the entire paginated lookup to 90 seconds. Stop as
-   * soon as the owning Report is found; reading the next historical Report repeats that expensive
-   * work.
+   * Filter by the owning BasicReport before assembling metric results, so overlapping suites do not
+   * hydrate one another's large Reports. One deadline bounds the entire paginated lookup.
    */
   suspend fun measurementNames(report: BasicReport, reports: ReportsCoroutineStub): List<String> {
     val lookup = reports.withDeadlineAfter(90, TimeUnit.SECONDS)
@@ -49,6 +47,7 @@ object ReportProtocolChecks {
           listReportsRequest {
             parent = report.name.substringBeforeLast("/basicReports/")
             pageSize = 1
+            filter = "basic_report == \"${report.name}\""
             this.pageToken = pageToken
           }
         )
