@@ -22,6 +22,7 @@ on:
   pull_request:
     branches:
       - main
+      - 'releases/**'
   workflow_dispatch:
     inputs:
       allow_branch_run:

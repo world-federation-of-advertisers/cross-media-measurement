@@ -24,6 +24,7 @@ on:
       - ready_for_review
     branches:
       - main
+      - 'releases/**'
 
 permissions:
   contents: read

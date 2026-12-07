@@ -40,7 +40,8 @@ jobs:
     if: >-
       github.event_name == 'workflow_dispatch' ||
       (github.event.workflow_run.conclusion == 'success' &&
-       github.event.workflow_run.pull_requests[0].base.ref == 'main')
+       (github.event.workflow_run.pull_requests[0].base.ref == 'main' ||
+        startsWith(github.event.workflow_run.pull_requests[0].base.ref, 'releases/')))
     name: Resolve which PR triggered the signal workflow
     runs-on: ubuntu-24.04
     permissions:
