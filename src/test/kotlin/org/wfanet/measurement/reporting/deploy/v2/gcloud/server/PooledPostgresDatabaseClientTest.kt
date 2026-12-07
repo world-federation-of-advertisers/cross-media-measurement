@@ -28,9 +28,11 @@ import java.util.UUID
 import kotlin.time.Duration.Companion.seconds
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.single
+import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.reactive.awaitFirstOrNull
 import kotlinx.coroutines.reactive.awaitSingle
@@ -129,7 +131,7 @@ class PooledPostgresDatabaseClientTest {
   fun `cancelling a waiting borrower does not leak the next available connection`(): Unit =
     runBlocking {
       val held = client.readTransaction()
-      // UNDISTPATCHED starts the borrower until it suspends waiting for the held connection.
+      // UNDISPATCHED starts the borrower until it suspends waiting for the held connection.
       val borrower = launch(start = CoroutineStart.UNDISPATCHED) { client.singleUse() }
       try {
         assertThat(pool.metrics.orElseThrow().pendingAcquireSize()).isEqualTo(1)
@@ -204,6 +206,33 @@ class PooledPostgresDatabaseClientTest {
       withTimeout(5.seconds) { write("INSERT INTO $table VALUES (1)") }
       assertThat(readInt("SELECT COUNT(*)::INTEGER AS value FROM $table")).isEqualTo(1)
     }
+
+  @Test
+  fun `queued concurrent reads and writes return every lease`(): Unit = runBlocking {
+    val held = client.readTransaction()
+    val work = mutableListOf<Job>()
+    try {
+      for (value in 1..4) {
+        work +=
+          launch(start = CoroutineStart.UNDISPATCHED) {
+            write("INSERT INTO $table VALUES ($value)")
+          }
+        work +=
+          launch(start = CoroutineStart.UNDISPATCHED) {
+            readInt("SELECT pg_backend_pid() AS value")
+          }
+      }
+      // All eight requests must queue behind the deliberately held single lease.
+      assertThat(pool.metrics.orElseThrow().pendingAcquireSize()).isEqualTo(8)
+    } finally {
+      withContext(NonCancellable) { held.close() }
+    }
+    withTimeout(10.seconds) { work.joinAll() }
+
+    assertThat(pool.metrics.orElseThrow().acquiredSize()).isEqualTo(0)
+    assertThat(pool.metrics.orElseThrow().pendingAcquireSize()).isEqualTo(0)
+    assertThat(readInt("SELECT COUNT(*)::INTEGER AS value FROM $table")).isEqualTo(4)
+  }
 
   private suspend fun write(sql: String) {
     val transaction = client.readWriteTransaction()
