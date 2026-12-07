@@ -49,6 +49,7 @@ jobs:
     env:
       CONTAINER_REGISTRY: ghcr.io
       IMAGE_NAME: ${{ inputs.image-name }}
+      GCP_KMS_KEY_RESOURCE_NAME: ${{ vars.CONTAINER_IMAGE_SIGNING_TEST_KEY_RESOURCE_NAME || vars.IMAGE_SIGNING_TEST_KEY_RESOURCE_NAME }}
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
 
@@ -99,25 +100,19 @@ jobs:
         uses: google-github-actions/setup-gcloud@aa5489c8933f4cc7a4f7d45035b3b1440c9c10db # v3.0.1
 
       - id: get-public-key
-        name: Get public key for cosign annotation
-        env:
-          GCP_KMS_KEY_RESOURCE_NAME: ${{ vars.IMAGE_SIGNING_TEST_KEY_RESOURCE_NAME }}
-        run: |
-          set -euo pipefail
-          gcloud kms keys versions get-public-key "$GCP_KMS_KEY_RESOURCE_NAME" --output-file pubkey.pem
-          encoded_pub_key=$(openssl base64 -in pubkey.pem | tr -d '[:space:]' | sed 's/[=]*$//')
-          echo "encoded_pub_key=$encoded_pub_key" >> "$GITHUB_OUTPUT"
+        name: Get Confidential Space signing annotations
+        run: bash .github/workflows/scripts/get-image-signing-key.sh "$GCP_KMS_KEY_RESOURCE_NAME"
 
       - name: Build and push selected image
         run: bazelisk run "//src/main/docker:push_$IMAGE_NAME"
 
       - name: Sign selected image
         env:
-          GCP_KMS_KEY_FOR_SIGNING: "gcpkms://${{ vars.IMAGE_SIGNING_TEST_KEY_RESOURCE_NAME }}"
-          PUBLIC_KEY: ${{ steps.get-public-key.outputs.encoded_pub_key }}
+          PUBLIC_KEY: ${{ steps.get-public-key.outputs.encoded_public_key }}
+          SIGNATURE_ALGORITHM: ${{ steps.get-public-key.outputs.signature_algorithm }}
         run: |
           bazelisk run "//src/main/docker:sign_$IMAGE_NAME" -- \
             --tlog-upload=false \
-            "--key=$GCP_KMS_KEY_FOR_SIGNING" \
-            -a "dev.cosignproject.cosign/sigalg=ECDSA_P256_SHA256" \
+            "--key=gcpkms://$GCP_KMS_KEY_RESOURCE_NAME" \
+            -a "dev.cosignproject.cosign/sigalg=$SIGNATURE_ALGORITHM" \
             -a "dev.cosignproject.cosign/pub=$PUBLIC_KEY"
