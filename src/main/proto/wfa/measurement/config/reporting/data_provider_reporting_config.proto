@@ -27,10 +27,6 @@ option java_outer_classname = "DataProviderReportingConfigProto";
 // Reporting server configuration declaring which event template fields
 // DataProviders do not fully populate.
 //
-// For a reporting window, a DataProvider supports a value of a field only if
-// every `SupportPeriod` that overlaps the window supports it, and the window
-// does not start before the first period.
-//
 // A report that filters on a field or value that one of its DataProviders does
 // not support for the window is invalid. When grouping by a field, the row for
 // a value covers only the DataProviders that support that value for the
@@ -68,6 +64,10 @@ message DataProviderReportingConfig {
 
     // Support for the field from a point in time until the `start_time` of
     // the next `SupportPeriod`, or indefinitely if there is no next one.
+    //
+    // For a reporting window, a value of the field is supported only if every
+    // `SupportPeriod` that overlaps the window supports it, and the window does
+    // not start before the first period.
     message SupportPeriod {
       // Start of the period, inclusive. Required.
       google.protobuf.Timestamp start_time = 1;
