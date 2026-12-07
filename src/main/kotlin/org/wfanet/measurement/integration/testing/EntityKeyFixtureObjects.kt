@@ -26,4 +26,10 @@ object EntityKeyFixtureObjects {
       "Shared fixture object changed: $blobKey, expected generation $generation, found $stored"
     }
   }
+
+  fun verifyImpressionUri(recordedUri: String, expectedUri: String) {
+    check(recordedUri == expectedUri) {
+      "Shared fixture metadata references unexpected impressions: $recordedUri; expected $expectedUri"
+    }
+  }
 }

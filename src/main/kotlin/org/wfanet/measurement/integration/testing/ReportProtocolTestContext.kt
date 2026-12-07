@@ -75,6 +75,8 @@ class ReportProtocolTestContext(private val clients: Map<String, DataProvidersCo
     for ((name, capabilities) in originals) logger.info(
       "Original capabilities for $name: $capabilities"
     )
+    // TODO(world-federation-of-advertisers/cross-media-measurement#5205):
+    // Recover abandoned HMSS overrides after a forcibly terminated runner.
     val attempted = mutableListOf<String>()
     var failure: Throwable? = null
     try {
@@ -141,6 +143,8 @@ class ReportProtocolTestContext(private val clients: Map<String, DataProvidersCo
           client.getDataProvider(getDataProviderRequest { this.name = name }).capabilities
         if (current == original) return
         // The RPC has no etag. Preserve the exclusive-use requirement and visible-change guard.
+        // TODO(world-federation-of-advertisers/cross-media-measurement#5206):
+        // Protect the read/restore pair against concurrent capability updates.
         check(current == requested) {
           "$name capabilities changed concurrently; cannot restore the test snapshot"
         }
