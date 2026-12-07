@@ -17,7 +17,7 @@ name: "Configure Kingdom"
 run-name: >-
   Configure Kingdom [${{ inputs.environment }}] |
   apply=${{ inputs.apply }},
-  image-tag=${{ inputs.existing-image-tag }}
+  image-tag=${{ inputs.image-tag }}
 
 on:
   workflow_call:
@@ -82,10 +82,6 @@ jobs:
         with:
           workload_identity_provider: ${{ fromJSON(steps.cmms-config.outputs.config).WORKLOAD_IDENTITY_PROVIDER }}
           service_account: ${{ fromJSON(steps.cmms-config.outputs.config).GKE_CONFIG_SERVICE_ACCOUNT }}
-
-      - name: Check Kingdom Spanner index readiness
-        if: ${{ inputs.apply }}
-        run: bash .github/workflows/scripts/check-kingdom-measurement-index.sh
 
       - name: Write auth.bazelrc
         env:
@@ -180,3 +176,9 @@ jobs:
           while IFS= read -r deployment; do
             kubectl rollout status "$deployment" --namespace=default --timeout=5m
           done <<< "$deployments"
+
+      # Startup applies numbered migrations before the data server becomes ready.
+      # A new index must not be a prerequisite for the rollout that creates it.
+      - name: Check Kingdom Spanner index readiness
+        if: ${{ inputs.apply }}
+        run: bash .github/workflows/scripts/check-kingdom-measurement-index.sh

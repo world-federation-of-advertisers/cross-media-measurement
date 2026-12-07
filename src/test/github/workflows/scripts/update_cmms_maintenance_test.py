@@ -307,10 +307,21 @@ class UpdateCmmsMaintenanceTest(unittest.TestCase):
 
     def test_readiness_check_remains_required_and_pause_is_opt_in(self):
         prepare = JOBS["prepare-rollout"]
+        self.assertNotIn("Check Kingdom Spanner index readiness", prepare)
+        kingdom = (WORKFLOW.parent / "configure-kingdom.yml").read_text()
         self.assertRegex(
-            prepare,
-            r"Check Kingdom Spanner index readiness\n      if: \$\{\{"
+            kingdom,
+            r"Check Kingdom Spanner index readiness\n        if: \$\{\{"
             r" inputs.apply \}\}",
+        )
+        # Wait for the startup migrator before checking indexes introduced by it.
+        self.assertLess(
+            kingdom.index("- name: kubectl apply"),
+            kingdom.index("- name: Wait for rollout"),
+        )
+        self.assertLess(
+            kingdom.index("- name: Wait for rollout"),
+            kingdom.index("- name: Check Kingdom Spanner index readiness"),
         )
         self.assertRegex(
             prepare,
@@ -318,6 +329,18 @@ class UpdateCmmsMaintenanceTest(unittest.TestCase):
             r" \$\{\{ inputs.apply && inputs.drain-workers \}\}",
         )
         self.assertIn("prepare-rollout", dependencies("update-kingdom"))
+
+    def test_failed_kingdom_migration_or_readiness_blocks_downstream(self):
+        for job in (
+            "update-population-fulfiller",
+            "update-secure-computation",
+            "update-edp-aggregator-service",
+        ):
+            for result in ("failure", "cancelled", "skipped"):
+                with self.subTest(job=job, result=result):
+                    self.assertFalse(
+                        enabled(job, results={"update-kingdom": result})
+                    )
 
     def test_paused_recovery_warning_requires_actual_maintenance_pause(self):
         results = {"terraform": "failure"}
