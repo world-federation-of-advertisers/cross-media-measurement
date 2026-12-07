@@ -17,7 +17,7 @@
 package org.wfanet.measurement.edpaggregator.rawimpressions
 
 /**
- * A raw impression event that survived shard-filtering, tagged by whether its key [EventIdDigest]
+ * A raw impression event that survived shard-filtering, tagged by whether its key [UserIdDigest]
  * was computed.
  *
  * [row] is the reader's representation of the decoded row; the type parameter [R] keeps this
@@ -33,13 +33,13 @@ sealed interface RawEvent<R> {
 }
 
 /**
- * A [RawEvent] whose key [EventIdDigest] was computed. Memoized paths (Phase-0 subpool assignment
+ * A [RawEvent] whose key [UserIdDigest] was computed. Memoized paths (Phase-0 subpool assignment
  * and memoized Phase-2 labeling) require this variant.
  *
- * @property digest the [EventIdDigest] of the reader's key column, or null when the row's key is
+ * @property digest the [UserIdDigest] of the reader's key column, or null when the row's key is
  *   NULL or empty; distinct from the labeler's `acting_fingerprint`.
  */
-data class DigestedEvent<R>(override val row: R, val digest: EventIdDigest?) : RawEvent<R>
+data class DigestedEvent<R>(override val row: R, val digest: UserIdDigest?) : RawEvent<R>
 
 /**
  * A [RawEvent] emitted without a digest: the non-memoized single-shard Phase-2 path skips the
