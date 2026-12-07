@@ -16,6 +16,7 @@
 
 package org.wfanet.measurement.edpaggregator.service.v1alpha
 
+import com.google.rpc.errorInfo
 import io.grpc.Status
 import io.grpc.StatusException
 import io.grpc.StatusRuntimeException
@@ -26,6 +27,9 @@ import org.wfanet.measurement.api.v2alpha.DataProviderKey
 import org.wfanet.measurement.api.v2alpha.ModelLineKey
 import org.wfanet.measurement.common.base64UrlDecode
 import org.wfanet.measurement.common.base64UrlEncode
+import org.wfanet.measurement.common.grpc.asRuntimeException
+import org.wfanet.measurement.common.grpc.errorInfo
+import org.wfanet.measurement.edpaggregator.service.Errors
 import org.wfanet.measurement.edpaggregator.service.InvalidFieldValueException
 import org.wfanet.measurement.edpaggregator.service.RawImpressionUploadCorrectionCandidateKey
 import org.wfanet.measurement.edpaggregator.service.RawImpressionUploadKey
@@ -33,6 +37,7 @@ import org.wfanet.measurement.edpaggregator.service.RawImpressionUploadModelLine
 import org.wfanet.measurement.edpaggregator.service.RequiredFieldNotSetException
 import org.wfanet.measurement.edpaggregator.service.UploadHealingOperationKey
 import org.wfanet.measurement.edpaggregator.service.UploadHealingStepKey
+import org.wfanet.measurement.edpaggregator.service.internal.Errors as InternalErrors
 import org.wfanet.measurement.edpaggregator.v1alpha.AdvanceUploadHealingOperationRequest
 import org.wfanet.measurement.edpaggregator.v1alpha.AdvanceUploadHealingStepRequest
 import org.wfanet.measurement.edpaggregator.v1alpha.ApproveUploadHealingOperationRequest
@@ -695,6 +700,22 @@ class UploadHealingOperationService(
     exception: StatusException,
     publicDescription: String,
   ): StatusRuntimeException {
+    val info = exception.errorInfo
+    if (
+      (exception.status.code == Status.Code.ABORTED ||
+        exception.status.code == Status.Code.FAILED_PRECONDITION) &&
+        info?.domain == InternalErrors.DOMAIN &&
+        info.reason == InternalErrors.IMPRESSION_DELETION_IN_PROGRESS
+    ) {
+      return Status.fromCode(exception.status.code)
+        .withDescription("Wait for the DataProvider's impression deletion to finish")
+        .asRuntimeException(
+          errorInfo {
+            domain = Errors.DOMAIN
+            reason = Errors.Reason.IMPRESSION_DELETION_IN_PROGRESS.name
+          }
+        )
+    }
     val publicCode =
       when (exception.status.code) {
         Status.Code.ALREADY_EXISTS,
