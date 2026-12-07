@@ -29,6 +29,7 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.junit.runners.JUnit4
+import org.wfanet.measurement.common.grpc.errorInfo
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.findRawImpressionUploadCorrectionCandidate
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.getRawImpressionUploadByResourceId
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.getVidLabelingEvictionFence
@@ -1409,9 +1410,11 @@ class SpannerUploadHealingOperationServiceTest {
           )
         }
       assertThat(planError.status.code).isEqualTo(Status.Code.ABORTED)
+      assertThat(planError.errorInfo?.reason).isEqualTo("IMPRESSION_DELETION_IN_PROGRESS")
       val approvalError =
         assertFailsWith<StatusRuntimeException> { service.approveUploadHealingOperation(approve) }
       assertThat(approvalError.status.code).isEqualTo(Status.Code.FAILED_PRECONDITION)
+      assertThat(approvalError.errorInfo?.reason).isEqualTo("IMPRESSION_DELETION_IN_PROGRESS")
       assertThat(service.reconcileUploadHealingOperation(draft)).isEqualTo(existing)
 
       spannerDatabase.databaseClient.write(

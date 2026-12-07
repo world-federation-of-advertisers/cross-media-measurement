@@ -26,6 +26,7 @@ import org.wfanet.measurement.api.v2alpha.DataProviderKey
 import org.wfanet.measurement.api.v2alpha.ModelLineKey
 import org.wfanet.measurement.common.base64UrlDecode
 import org.wfanet.measurement.common.base64UrlEncode
+import org.wfanet.measurement.edpaggregator.service.Errors
 import org.wfanet.measurement.edpaggregator.service.InvalidFieldValueException
 import org.wfanet.measurement.edpaggregator.service.RawImpressionUploadCorrectionCandidateKey
 import org.wfanet.measurement.edpaggregator.service.RawImpressionUploadKey
@@ -695,6 +696,9 @@ class UploadHealingOperationService(
     exception: StatusException,
     publicDescription: String,
   ): StatusRuntimeException {
+    Errors.translateImpressionDeletionInProgress(exception)?.let {
+      return it
+    }
     val publicCode =
       when (exception.status.code) {
         Status.Code.ALREADY_EXISTS,
