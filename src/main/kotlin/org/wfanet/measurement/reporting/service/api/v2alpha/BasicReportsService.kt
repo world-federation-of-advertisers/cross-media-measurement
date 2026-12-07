@@ -98,6 +98,7 @@ import org.wfanet.measurement.reporting.service.api.ArgumentChangedInRequestForN
 import org.wfanet.measurement.reporting.service.api.BasicReportAlreadyExistsException
 import org.wfanet.measurement.reporting.service.api.BasicReportModelLineMismatchException
 import org.wfanet.measurement.reporting.service.api.BasicReportNotFoundException
+import org.wfanet.measurement.reporting.service.api.BasicReportRetryLookupUnavailableException
 import org.wfanet.measurement.reporting.service.api.CampaignGroupInvalidException
 import org.wfanet.measurement.reporting.service.api.DataProviderNotFoundForCampaignGroupException
 import org.wfanet.measurement.reporting.service.api.EventTemplateFieldInvalidException
@@ -992,10 +993,8 @@ class BasicReportsService(
       when (e.status.code) {
         Status.Code.NOT_FOUND -> null
         Status.Code.UNAVAILABLE ->
-          throw Status.UNAVAILABLE.withDescription(
-              "Could not check the existing BasicReport. Retry the request."
-            )
-            .asRuntimeException()
+          throw BasicReportRetryLookupUnavailableException()
+            .asStatusRuntimeException(Status.Code.UNAVAILABLE)
         else -> throw Status.INTERNAL.withCause(e).asRuntimeException()
       }
     }
