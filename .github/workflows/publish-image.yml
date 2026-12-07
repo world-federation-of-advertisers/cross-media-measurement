@@ -49,6 +49,8 @@ jobs:
     env:
       CONTAINER_REGISTRY: ghcr.io
       IMAGE_NAME: ${{ inputs.image-name }}
+      GCP_KMS_KEY_RESOURCE_NAME: ${{ vars.CONTAINER_IMAGE_SIGNING_TEST_KEY_RESOURCE_NAME || vars.IMAGE_SIGNING_TEST_KEY_RESOURCE_NAME }}
+      ADDITIONAL_GCP_KMS_KEY_RESOURCE_NAME: ${{ vars.CONTAINER_IMAGE_SIGNING_TEST_ADDITIONAL_KEY_RESOURCE_NAME }}
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
 
@@ -98,26 +100,8 @@ jobs:
       - name: Install gcloud
         uses: google-github-actions/setup-gcloud@aa5489c8933f4cc7a4f7d45035b3b1440c9c10db # v3.0.1
 
-      - id: get-public-key
-        name: Get public key for cosign annotation
-        env:
-          GCP_KMS_KEY_RESOURCE_NAME: ${{ vars.IMAGE_SIGNING_TEST_KEY_RESOURCE_NAME }}
-        run: |
-          set -euo pipefail
-          gcloud kms keys versions get-public-key "$GCP_KMS_KEY_RESOURCE_NAME" --output-file pubkey.pem
-          encoded_pub_key=$(openssl base64 -in pubkey.pem | tr -d '[:space:]' | sed 's/[=]*$//')
-          echo "encoded_pub_key=$encoded_pub_key" >> "$GITHUB_OUTPUT"
-
       - name: Build and push selected image
         run: bazelisk run "//src/main/docker:push_$IMAGE_NAME"
 
       - name: Sign selected image
-        env:
-          GCP_KMS_KEY_FOR_SIGNING: "gcpkms://${{ vars.IMAGE_SIGNING_TEST_KEY_RESOURCE_NAME }}"
-          PUBLIC_KEY: ${{ steps.get-public-key.outputs.encoded_pub_key }}
-        run: |
-          bazelisk run "//src/main/docker:sign_$IMAGE_NAME" -- \
-            --tlog-upload=false \
-            "--key=$GCP_KMS_KEY_FOR_SIGNING" \
-            -a "dev.cosignproject.cosign/sigalg=ECDSA_P256_SHA256" \
-            -a "dev.cosignproject.cosign/pub=$PUBLIC_KEY"
+        run: bash .github/workflows/scripts/sign-container-images.sh "//src/main/docker:sign_$IMAGE_NAME"

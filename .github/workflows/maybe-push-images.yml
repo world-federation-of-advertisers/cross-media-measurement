@@ -86,13 +86,17 @@ jobs:
       packages: write    
     with:
       image-tag: ${{ needs.get-image-tag.outputs.image-tag }}
-      kms-key-resource-name: "${{ vars.IMAGE_SIGNING_TEST_KEY_RESOURCE_NAME }}"
+      kms-key-resource-name: ${{ vars.CONTAINER_IMAGE_SIGNING_TEST_KEY_RESOURCE_NAME || vars.IMAGE_SIGNING_TEST_KEY_RESOURCE_NAME }}
+      # A release already has a test signer and up to two release signers.
+      # Four SHA-256 fingerprints would exceed the AWS STS session tag limit.
+      additional-kms-key-resource-name: ${{ !inputs.use-release-key && vars.CONTAINER_IMAGE_SIGNING_TEST_ADDITIONAL_KEY_RESOURCE_NAME || '' }}
       service-account: ${{ vars.IMAGE_SIGNING_TEST_SA }}
       workload-identity-provider: ${{ vars.IMAGE_SIGNING_TEST_WORKLOAD_IDENTITY_PROVIDER }}
 
   sign-images-with-release-key:
     uses: ./.github/workflows/sign-images.yml
-    needs: [get-image-tag, push-images]
+    # Both jobs append signatures to the same digest; serialize those updates.
+    needs: [get-image-tag, sign-images-with-dev-key]
     if: inputs.use-release-key
     secrets: inherit
     permissions:
@@ -101,6 +105,7 @@ jobs:
       packages: write    
     with:
       image-tag: ${{ needs.get-image-tag.outputs.image-tag }}
-      kms-key-resource-name: "${{ vars.IMAGE_SIGNING_RELEASE_KEY_RESOURCE_NAME }}"
+      kms-key-resource-name: ${{ vars.CONTAINER_IMAGE_SIGNING_RELEASE_KEY_RESOURCE_NAME || vars.IMAGE_SIGNING_RELEASE_KEY_RESOURCE_NAME }}
+      additional-kms-key-resource-name: ${{ vars.CONTAINER_IMAGE_SIGNING_RELEASE_ADDITIONAL_KEY_RESOURCE_NAME }}
       service-account: ${{ vars.IMAGE_SIGNING_RELEASE_SA }}
       workload-identity-provider: ${{ vars.IMAGE_SIGNING_RELEASE_WORKLOAD_IDENTITY_PROVIDER }}
