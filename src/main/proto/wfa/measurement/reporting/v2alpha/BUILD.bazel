@@ -19,7 +19,7 @@ IMPORT_PREFIX = "/src/main/proto"
 
 MESSAGE_LIBS = [
     ":basic_report_proto",
-    ":compact_report_results_proto",
+    ":compact_result_groups_proto",
     ":date_interval_proto",
     ":event_filter_proto",
     ":event_group_proto",
@@ -47,7 +47,7 @@ proto_library(
     srcs = ["basic_report.proto"],
     strip_import_prefix = IMPORT_PREFIX,
     deps = [
-        ":compact_report_results_proto",
+        ":compact_result_groups_proto",
         ":reporting_impression_qualification_filter_proto",
         ":reporting_interval_proto",
         ":result_group_proto",
@@ -58,8 +58,8 @@ proto_library(
 )
 
 proto_library(
-    name = "compact_report_results_proto",
-    srcs = ["compact_report_results.proto"],
+    name = "compact_result_groups_proto",
+    srcs = ["compact_result_groups.proto"],
     strip_import_prefix = IMPORT_PREFIX,
     deps = [
         ":metric_frequency_spec_proto",

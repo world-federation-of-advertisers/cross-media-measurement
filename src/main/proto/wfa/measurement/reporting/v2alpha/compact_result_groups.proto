@@ -25,19 +25,19 @@ import "wfa/measurement/reporting/v2alpha/result_group.proto";
 
 option java_package = "org.wfanet.measurement.reporting.v2alpha";
 option java_multiple_files = true;
-option java_outer_classname = "CompactReportResultsProto";
+option java_outer_classname = "CompactResultGroupsProto";
 option go_package = "github.com/world-federation-of-advertisers/cross-media-measurement/reporting/apiv2alpha/reportingpb";
 
 // Results for the `BasicReport.COMPACT` view.
 //
-// Dictionaries are local to this `CompactReportResults` message and contain
+// Dictionaries are local to this `CompactResultGroups` message and contain
 // distinct entries in first-use order across groups and rows. References are
 // one-based indices, with zero denoting absence unless documented otherwise.
 // Every nonzero index must be within its dictionary. Resource-name fields
 // retain complete resource names; indices use separate fields. Expanding these
 // results preserves the corresponding FULL view's known fields, numeric types,
 // message presence, and group and row order.
-message CompactReportResults {
+message CompactResultGroups {
   // Shared reporting-unit summaries, including complete component and
   // ReportingSet resource names.
   repeated ResultGroup.MetricMetadata.ReportingUnitSummary reporting_units = 1
@@ -75,11 +75,12 @@ message CompactReportResults {
   ];
 
   // Results for one `ResultGroup`.
-  message Group {
-    // Original result-group title.
+  message CompactResultGroup {
+    // Title from the corresponding `ResultGroup`.
     string title = 1 [(google.api.field_behavior) = OUTPUT_ONLY];
-    // Number of result rows, including rows with absent metadata or metrics.
-    // Must be nonnegative.
+    // Number of result rows. Must be nonnegative.
+    // Includes rows with absent `Result.metadata` or `Result.metric_set`.
+    // The service supplies both messages; conversion preserves empty rows.
     int32 row_count = 2 [(google.api.field_behavior) = OUTPUT_ONLY];
     // References to `windows`, aligned with result-row order.
     // Zero denotes an absent `Result.metadata` message; a nonzero index can
@@ -98,12 +99,19 @@ message CompactReportResults {
     // Metric columns aligned with result-row order.
     MetricSetColumns metrics = 7 [(google.api.field_behavior) = OUTPUT_ONLY];
   }
-  // Groups in their original order. Each group's index column is either empty
-  // (all zeros) or contains exactly `row_count` nonnegative indices. A row with
-  // no metadata must have zero indices in all four metadata columns.
-  repeated Group groups = 6 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // Groups in the same order as `BasicReport.result_groups` in the FULL view.
+  // Each metadata index column is empty (all zeros) or contains exactly
+  // `row_count` nonnegative indices in the corresponding `ResultGroup.results`
+  // order. The same position in every populated column describes the same row.
+  // A row with no metadata must have zero indices in all four metadata columns.
+  repeated CompactResultGroup groups = 6
+      [(google.api.field_behavior) = OUTPUT_ONLY];
 
-  // Presence of a nested message at each row of a group.
+  // Presence of a nested metric message at each result row.
+  //
+  // Distinguishes a present message with zero values from an absent message.
+  // For example, `non_cumulative { reach: 0 }` is present; omitting
+  // `non_cumulative` is absent. Scalar values alone cannot record this.
   //
   // Every present message column must set `presence` with exactly one `rows`
   // variant. An absent column means absence in every row. Child presence must
@@ -114,6 +122,7 @@ message CompactReportResults {
       bool all_present = 1 [(google.api.field_behavior) = OUTPUT_ONLY];
       // Least-significant-bit-first bitmap, exactly ceil(row_count / 8) bytes.
       // Bit i indicates presence in row i. Unused trailing bits must be zero.
+      // For example, byte 0x04 marks only the third row as present.
       bytes present_rows = 2 [(google.api.field_behavior) = OUTPUT_ONLY];
     }
   }

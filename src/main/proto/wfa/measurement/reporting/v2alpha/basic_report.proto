@@ -19,7 +19,7 @@ package wfa.measurement.reporting.v2alpha;
 import "google/api/field_behavior.proto";
 import "google/api/resource.proto";
 import "google/protobuf/timestamp.proto";
-import "wfa/measurement/reporting/v2alpha/compact_report_results.proto";
+import "wfa/measurement/reporting/v2alpha/compact_result_groups.proto";
 import "wfa/measurement/reporting/v2alpha/reporting_impression_qualification_filter.proto";
 import "wfa/measurement/reporting/v2alpha/reporting_interval.proto";
 import "wfa/measurement/reporting/v2alpha/result_group.proto";
@@ -128,7 +128,7 @@ message BasicReport {
   // Report results in the COMPACT view. Unset in the FULL view or when
   // `result_groups` would be empty in the FULL view. Groups with zero result
   // rows are preserved. All other resource fields are shared by both views.
-  CompactReportResults compact_results = 15
+  CompactResultGroups compact_result_groups = 15
       [(google.api.field_behavior) = OUTPUT_ONLY];
 
   // Result representation for a `BasicReport`.
@@ -139,7 +139,7 @@ message BasicReport {
     // Existing result representation in `result_groups`.
     FULL = 1;
     // Equivalent results using dictionaries and packed numeric columns in
-    // `compact_results`, with `result_groups` empty.
+    // `compact_result_groups`, with `result_groups` empty.
     COMPACT = 2;
   }
 
