@@ -88,6 +88,7 @@ import org.wfanet.measurement.integration.common.PERMISSIONS_CONFIG
 import org.wfanet.measurement.integration.common.SyntheticGenerationSpecs
 import org.wfanet.measurement.integration.common.TRUSTEE_PROTOCOL_CONFIG_CONFIG_NOISE_NO_THRESHOLDS
 import org.wfanet.measurement.integration.crypto.testing.ThrowingKmsClient
+import org.wfanet.measurement.internal.reporting.v2.ReportResultsGrpcKt.ReportResultsCoroutineStub
 import org.wfanet.measurement.internal.reporting.v2.getBasicReportRequest as internalGetBasicReportRequest
 import org.wfanet.measurement.kingdom.deploy.common.service.DataServices
 import org.wfanet.measurement.loadtest.dataprovider.EventQuery
@@ -634,7 +635,11 @@ abstract class InProcessLifeOfAReportIntegrationTest(
     }
   }
 
-  protected suspend fun executeBasicReportsReportsJob(basicReportName: String) {
+  protected suspend fun executeBasicReportsReportsJob(
+    basicReportName: String,
+    reportResultsClient: ReportResultsCoroutineStub = reportingServer.internalReportResultsClient,
+    writerEventDescriptor: Descriptors.Descriptor = eventMessageDescriptor,
+  ) {
     val basicReportKey = BasicReportKey.fromName(basicReportName)!!
 
     val internalBasicReport =
@@ -661,8 +666,8 @@ abstract class InProcessLifeOfAReportIntegrationTest(
         reportingServer.internalBasicReportsClient,
         publicReportsClient,
         reportingServer.internalMetricCalculationSpecsClient,
-        reportingServer.internalReportResultsClient,
-        EventMessageDescriptor(eventMessageDescriptor),
+        reportResultsClient,
+        EventMessageDescriptor(writerEventDescriptor),
         Clock.systemUTC(),
         MAX_CREATED_BASIC_REPORT_AGE,
       )
