@@ -191,3 +191,14 @@ kt_jvm_test(
         "@wfa_common_jvm//src/main/kotlin/org/wfanet/measurement/common/grpc/testing",
     ],
 )
+
+kt_jvm_test(
+    name = "EntityKeyFixtureObjectsTest",
+    srcs = ["EntityKeyFixtureObjectsTest.kt"],
+    test_class = "org.wfanet.measurement.integration.testing.EntityKeyFixtureObjectsTest",
+    deps = [
+        "//src/main/kotlin/org/wfanet/measurement/integration/testing:entity_key_fixture_objects",
+        "@wfa_common_jvm//imports/java/org/junit",
+        "@wfa_common_jvm//imports/kotlin/kotlin/test",
+    ],
+)
