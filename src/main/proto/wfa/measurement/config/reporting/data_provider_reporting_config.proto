@@ -12,24 +12,25 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+
 syntax = "proto3";
 
 package wfa.measurement.config.reporting;
 
 import "google/api/resource.proto";
-import "google/type/interval.proto";
+import "google/protobuf/timestamp.proto";
 
 option java_package = "org.wfanet.measurement.config.reporting";
 option java_multiple_files = true;
 option java_outer_classname = "DataProviderReportingConfigProto";
 
-// Reporting server configuration declaring, for each DataProvider, which event
-// template fields it populates.
+// Reporting server configuration declaring which event template fields
+// DataProviders do not fully populate.
 message DataProviderReportingConfigs {
   // Configs for the DataProviders in the deployment. There may be at most one
   // entry per DataProvider.
   //
-  // A DataProvider without an entry is treated as supporting every field.
+  // A DataProvider without an entry fully supports every field.
   repeated DataProviderReportingConfig configs = 1;
 }
 
@@ -43,20 +44,14 @@ message DataProviderReportingConfig {
   string data_provider = 1
       [(google.api.resource_reference).type = "halo.wfanet.org/DataProvider"];
 
-  // Support for a single event template field over a time interval.
-  message DataProviderFieldSupport {
+  // Limited support for a single event template field.
+  message DataProviderLimitedFieldSupport {
     // A field path with respect to the local market Event message with `.`
     // as the traversal operator, e.g. `person.gender`. Required.
     //
     // Must reference a non-virtual field. There may be at most one entry per
     // field path.
     string field_path = 1;
-
-    // Interval over which the field is supported. Required.
-    //
-    // The field is treated as supported for a reporting window only if this
-    // interval covers the entire window.
-    google.type.Interval supported_interval = 2;
 
     // A list of enum values.
     message EnumValues {
@@ -65,21 +60,35 @@ message DataProviderReportingConfig {
       repeated string values = 1;
     }
 
-    // Which values of an enum field the DataProvider populates.
-    //
-    // Required when the field is of enum type. Must not be set otherwise.
-    oneof enum_support {
-      // Whether the DataProvider populates every value of the enum. Must be
-      // `true` if set.
-      bool all_enum_values = 3;
+    // Support for the field from a point in time until the `start_time` of
+    // the next `SupportPeriod`, or indefinitely if there is no next one.
+    message SupportPeriod {
+      // Start of the period, inclusive. Required.
+      google.protobuf.Timestamp start_time = 1;
 
-      // The values the DataProvider populates. The zero value is always
-      // treated as supported.
-      EnumValues enum_values = 4;
+      // Support for the field during this period. Required.
+      oneof support {
+        // Whether the field is not supported. Must be `true` if set.
+        bool unsupported = 2;
+
+        // Whether every value of the field is supported. Must be `true` if
+        // set.
+        bool all_values = 3;
+
+        // The supported values of an enum field. The zero value is always
+        // treated as supported.
+        EnumValues enum_values = 4;
+      }
     }
+
+    // Support periods, in strictly increasing order of `start_time`. Must not
+    // be empty.
+    //
+    // The field is not supported before the `start_time` of the first period.
+    repeated SupportPeriod support_periods = 2;
   }
 
-  // The fields this DataProvider supports. Fields not listed are not
-  // supported.
-  repeated DataProviderFieldSupport field_supports = 2;
+  // Fields this DataProvider does not fully support. Every field without an
+  // entry is fully supported.
+  repeated DataProviderLimitedFieldSupport limited_field_supports = 2;
 }
