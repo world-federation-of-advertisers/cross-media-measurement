@@ -184,31 +184,44 @@ class ReportingApiServerFlags {
     private set
 
   // A Metric can expand into several Measurements and filter rows. Smaller batches shorten
-  // database transactions and retries when concurrent report creation causes serialization
-  // conflicts.
+  // database transactions and the number of measurement-creation waves inside one public RPC.
   @set:CommandLine.Option(
     names = ["--reporting-metric-batch-size"],
     description =
       [
         "Maximum number of Metrics per Reporting BatchCreateMetrics or BatchGetMetrics request (1-1000)."
       ],
-    defaultValue = "25",
+    defaultValue = "8",
   )
-  var reportingMetricBatchSize: Int = 25
+  var reportingMetricBatchSize: Int = 8
     private set(value) {
       require(value in 1..1000) { "--reporting-metric-batch-size must be between 1 and 1000" }
       field = value
     }
 
-  // Create requests carry encrypted requisitions. A single Measurement avoids batch size errors;
-  // larger operator-selected batches retain adaptive size reduction and transport recovery.
+  @set:CommandLine.Option(
+    names = ["--reporting-metric-batch-concurrency"],
+    description =
+      [
+        "Maximum concurrent Reporting BatchCreateMetrics or BatchGetMetrics requests per Reports RPC."
+      ],
+    defaultValue = "16",
+  )
+  var reportingMetricBatchConcurrency: Int = 16
+    private set(value) {
+      require(value > 0) { "--reporting-metric-batch-concurrency must be greater than 0" }
+      field = value
+    }
+
+  // Create requests carry encrypted requisitions. Small batches leave headroom for large
+  // EventGroup selections; adaptive size reduction also covers larger configured batches.
   @set:CommandLine.Option(
     names = ["--kingdom-measurement-create-batch-size"],
     description =
       ["Maximum number of Measurements per Kingdom BatchCreateMeasurements request (1-50)."],
-    defaultValue = "1",
+    defaultValue = "2",
   )
-  var kingdomMeasurementCreateBatchSize: Int = 1
+  var kingdomMeasurementCreateBatchSize: Int = 2
     private set(value) {
       require(value in 1..50) { "--kingdom-measurement-create-batch-size must be between 1 and 50" }
       field = value
@@ -232,13 +245,12 @@ class ReportingApiServerFlags {
     names = ["--kingdom-measurement-batch-concurrency"],
     description =
       [
-        "Number of concurrent batch requests to the Kingdom's BatchCreateMeasurements and " +
-          "BatchGetMeasurements RPCs when dispatching or syncing Measurements for a Report or " +
-          "Metric."
+        "Maximum combined concurrent Kingdom BatchCreateMeasurements and BatchGetMeasurements " +
+          "requests across all Reports and Metrics handled by this process."
       ],
-    defaultValue = "8",
+    defaultValue = "32",
   )
-  var kingdomMeasurementBatchConcurrency: Int = 8
+  var kingdomMeasurementBatchConcurrency: Int = 32
     private set(value) {
       require(value > 0) { "--kingdom-measurement-batch-concurrency must be greater than 0" }
       field = value
