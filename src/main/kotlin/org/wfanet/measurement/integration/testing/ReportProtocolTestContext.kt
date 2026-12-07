@@ -16,11 +16,15 @@
 
 package org.wfanet.measurement.integration.testing
 
+import io.grpc.Status
 import java.util.logging.Logger
 import kotlin.time.Duration.Companion.minutes
+import kotlin.time.Duration.Companion.seconds
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
+import org.wfanet.measurement.api.v2alpha.DataProvider
 import org.wfanet.measurement.api.v2alpha.DataProvidersGrpcKt.DataProvidersCoroutineStub
 import org.wfanet.measurement.api.v2alpha.ProtocolConfig.Protocol.ProtocolCase
 import org.wfanet.measurement.api.v2alpha.copy
@@ -99,29 +103,13 @@ class ReportProtocolTestContext(private val clients: Map<String, DataProvidersCo
       val cleanupFailures = mutableListOf<Throwable>()
       try {
         withContext(NonCancellable) {
-          // Each of three participants needs a read and replace with 20-second RPC deadlines.
-          // Leave room for all six calls so a slow first participant cannot strand the others.
-          withTimeout(3.minutes) {
+          withTimeout(RESTORE_BUDGET) {
             for (name in attempted.asReversed()) {
               try {
-                val client = clients.getValue(name)
-                val current =
-                  client.getDataProvider(getDataProviderRequest { this.name = name }).capabilities
-                val original = originals.getValue(name)
-                if (current == original) continue
-                // This RPC has no etag. Refuse to overwrite an unexpected concurrent owner update.
-                check(current == requested.getValue(name)) {
-                  "$name capabilities changed concurrently; cannot restore the test snapshot"
-                }
-                val restored =
-                  client.replaceDataProviderCapabilities(
-                    replaceDataProviderCapabilitiesRequest {
-                      this.name = name
-                      capabilities = original
-                    }
-                  )
-                check(restored.capabilities == original) {
-                  "$name did not restore its original capabilities"
+                // Reserve a share for every attempted participant so repeated failures restoring
+                // the first cannot consume the whole cleanup budget and strand the others.
+                withTimeout(RESTORE_BUDGET / attempted.size) {
+                  restore(name, originals.getValue(name), requested.getValue(name))
                 }
               } catch (e: Exception) {
                 cleanupFailures += e
@@ -140,7 +128,50 @@ class ReportProtocolTestContext(private val clients: Map<String, DataProvidersCo
     }
   }
 
+  private suspend fun restore(
+    name: String,
+    original: DataProvider.Capabilities,
+    requested: DataProvider.Capabilities,
+  ) {
+    val client = clients.getValue(name)
+    for (attempt in 1..MAX_RESTORE_ATTEMPTS) {
+      try {
+        // Re-read on every attempt: an ambiguous write may already have restored the original.
+        val current =
+          client.getDataProvider(getDataProviderRequest { this.name = name }).capabilities
+        if (current == original) return
+        // The RPC has no etag. Preserve the exclusive-use requirement and visible-change guard.
+        check(current == requested) {
+          "$name capabilities changed concurrently; cannot restore the test snapshot"
+        }
+        val restored =
+          client.replaceDataProviderCapabilities(
+            replaceDataProviderCapabilitiesRequest {
+              this.name = name
+              capabilities = original
+            }
+          )
+        check(restored.capabilities == original) {
+          "$name did not restore its original capabilities"
+        }
+        return
+      } catch (error: Exception) {
+        if (
+          Status.fromThrowable(error).code !in TRANSIENT_RESTORE_CODES ||
+            attempt == MAX_RESTORE_ATTEMPTS
+        ) {
+          throw error
+        }
+        delay(attempt.seconds)
+      }
+    }
+  }
+
   companion object {
+    private val RESTORE_BUDGET = 3.minutes
+    private const val MAX_RESTORE_ATTEMPTS = 3
+    private val TRANSIENT_RESTORE_CODES =
+      setOf(Status.Code.UNAVAILABLE, Status.Code.DEADLINE_EXCEEDED, Status.Code.RESOURCE_EXHAUSTED)
     private val logger = Logger.getLogger(ReportProtocolTestContext::class.java.simpleName)
   }
 }
