@@ -538,7 +538,18 @@ class QueryEvaluatorTest {
   }
 
   @Test
-  fun `cells keep summed frequencies above 127 when max_frequency is above 127`() {
+  fun `constructor throws when max_frequency is above 127`() {
+    assertFailsWith<IllegalArgumentException> {
+      QueryEvaluator(
+        listOf(testQuery(summands = listOf(0), maxFrequency = 128)),
+        DATA_PROVIDERS,
+        ParitySubpopulationIndex,
+      )
+    }
+  }
+
+  @Test
+  fun `cells fold summed frequencies above 127 into the last bin`() {
     // Position 1 sums 127 + 100 = 227, position 3 sums 127 + 127 + 127 = 381.
     val cell: QueryEvaluator.Cell =
       evaluateCells(
@@ -547,13 +558,12 @@ class QueryEvaluatorTest {
             byteArrayOf(0, 100, 0, 127, 0, 0),
             byteArrayOf(0, 0, 0, 127, 0, 0),
           ),
-          testQuery(summands = listOf(0, 1, 2), maxFrequency = 300),
+          testQuery(summands = listOf(0, 1, 2), maxFrequency = 127),
         )
         .single()
 
-    assertThat(cell.histogram.size).isEqualTo(300)
-    assertThat(cell.frequencyHistogram[226]).isEqualTo(1L)
-    assertThat(cell.frequencyHistogram[299]).isEqualTo(1L)
+    assertThat(cell.histogram.size).isEqualTo(127)
+    assertThat(cell.frequencyHistogram[126]).isEqualTo(2L)
     assertThat(cell.frequencyHistogram.sum()).isEqualTo(2L)
     assertThat(cell.impressions).isEqualTo(227L + 381L)
   }
