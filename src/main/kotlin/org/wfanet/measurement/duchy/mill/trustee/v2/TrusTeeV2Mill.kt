@@ -158,7 +158,6 @@ class TrusTeeV2Mill(
           dataProviders = vectorsByIndex.map { it.dataProvider },
           reportedImpressions = vectorsByIndex.map { it.reportedImpressions },
           subpopulations = subpopulations,
-          vidSamplingIntervalWidth = details.vidSamplingInterval.width.toDouble(),
           privacyParams = privacyParams,
         )
         .evaluate(
