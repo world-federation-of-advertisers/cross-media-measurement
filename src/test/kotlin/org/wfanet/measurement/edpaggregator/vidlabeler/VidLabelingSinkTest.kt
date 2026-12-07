@@ -1081,6 +1081,112 @@ class VidLabelingSinkTest {
     ParquetValue.newBuilder().setStringValue(value).build()
 
   @Test
+  fun `compiled ranked model retains a zero fingerprint and randomizes a null fingerprint`() =
+    runBlocking<Unit> {
+      tempFolder.root.resolve("labeled").mkdirs()
+      val model =
+        java.nio.file.Path.of(
+          Runfiles.preload()
+            .unmapped()
+            .rlocation("_main/src/main/resources/testing/labeler/ranked_model_riegeli_list")
+        )
+      val compiled =
+        VirtualPeopleVidAssigner.fromCompiledNodeBlob(
+          ByteString.copyFrom(Files.readAllBytes(model))
+        )
+      val assigner = CapturingVidAssigner(compiled::assign)
+      val config =
+        VidLabelerParamsKt.modelLineConfig {
+          eventTemplateVersion = 1
+          requiredEntityKeyFieldMapping["campaign"] = "campaign"
+          val sources =
+            mapOf(
+              "event_id.id" to "event_id",
+              "timestamp_usec" to EVENT_TIME_COLUMN,
+              "profile_info.phone_user_info.user_id_fingerprint" to "phone_fp",
+            )
+          for ((path, name) in sources) {
+            labelerInputFieldMapping += labelerInputFieldMapping {
+              fieldPath = path
+              scalar = scalarColumn { column = name }
+            }
+          }
+        }
+      val poolStart = 1_000L
+      val population =
+        PopulationAttributeWriter(
+          TestEvent.getDescriptor(),
+          populationSpec {
+            subpopulations +=
+              PopulationSpecKt.subPopulation {
+                attributes += Any.pack(person { gender = Person.Gender.FEMALE })
+                vidRanges +=
+                  PopulationSpecKt.vidRange {
+                    startVid = poolStart
+                    endVidInclusive = poolStart + 99L
+                  }
+              }
+          },
+        )
+      val digest = UserIdDigest(10L, 10)
+      val ranks = Bytes12IntMap().apply { put(digest.high, digest.low, 2) }
+      val sink =
+        sink(
+          listOf(
+            context(
+                ActiveWindow(startMicros = 0L, endMicros = 10_000L),
+                assigner = assigner,
+                rankIndex = MemoizedRankIndex.fromMaps(mapOf(poolStart to ranks)),
+              )
+              .copy(config = config)
+          ),
+          converter = ParquetImpressionConverter(TestEvent.getDescriptor(), population),
+        )
+      fun row(event: String, timestamp: Long, fingerprint: ParquetValue) =
+        DigestedEvent(
+          row =
+            mapOf(
+              "event_id" to stringValue(event),
+              EVENT_TIME_COLUMN to ParquetValue.newBuilder().setInt64Value(timestamp).build(),
+              "campaign" to stringValue(event),
+              "phone_fp" to fingerprint,
+            ),
+          digest = digest,
+        )
+
+      try {
+        sink.processBatch(
+          listOf(
+            row("zero", 1_000L, uint64Value(0L)),
+            row("null", 2_000L, ParquetValue.getDefaultInstance()),
+          )
+        )
+        sink.commit()
+      } finally {
+        sink.close()
+      }
+
+      val inputs = assigner.inputs.associateBy { it.eventId.id }
+      val zero = inputs.getValue("zero").profileInfo.phoneUserInfo
+      assertThat(zero.hasUserIdFingerprint()).isTrue()
+      assertThat(zero.userIdFingerprint).isEqualTo(0L)
+      val missing = inputs.getValue("null").profileInfo.phoneUserInfo
+      assertThat(missing.hasUserIdFingerprint()).isTrue()
+      assertThat(missing.userIdFingerprint).isNotEqualTo(0L)
+      val impressions =
+        readImpressions(readSoleBlobDetails()).associateBy { it.entityKeysList.single().entityId }
+      assertThat(impressions.getValue("zero").vid).isIn(poolStart until poolStart + 80L)
+      assertThat(impressions.getValue("null").vid).isIn(poolStart + 80L until poolStart + 100L)
+      assertThat(
+          counterValue(
+            "edpa.vid_labeler.impressions_labeled_with_random_reference_id",
+            labelAttrs(),
+          )
+        )
+        .isEqualTo(1)
+    }
+
+  @Test
   fun `commit emits one labeled impression per assigned virtual person for co-viewing`() =
     runBlocking<Unit> {
       tempFolder.root.resolve("labeled").mkdirs()
