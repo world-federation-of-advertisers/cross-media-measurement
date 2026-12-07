@@ -514,9 +514,9 @@ abstract class BaseVidLabelingSink<E : ParquetRawEvent>(
 }
 
 /**
- * Memoized-path sink: typed to [ParquetDigestedEvent], so every event carries a non-null
- * [org.wfanet.measurement.edpaggregator.rawimpressions.EventIdDigest]. The compiler proves the
- * digest is present where the rank lookup reads it — a hash-only event can never reach this sink.
+ * Memoized-path sink: typed to [ParquetDigestedEvent], so every event carries its user-ID
+ * [org.wfanet.measurement.edpaggregator.rawimpressions.EventIdDigest] (null when the impression has
+ * no user ID). A hash-only event can never reach this sink.
  */
 class MemoizedVidLabelingSink(
   inputBlobUri: String,
@@ -551,12 +551,12 @@ class MemoizedVidLabelingSink(
     converted: ConvertedImpression,
     context: ModelLineContext,
   ): LabelerInput {
-    // Append the impression's pre-computed rank(s) (keyed by its EventIdDigest) directly onto the
+    // Append the impression's pre-computed rank(s) (keyed by its user-ID digest) directly onto the
     // LabelerInput builder so the model's RankedPopulationNode leaf derives a collision-free VID
     // via Feistel. All matching per-subpool ranks are attached (a fingerprint can route to several
     // subpools across impressions); the leaf selects the one matching its own pool_offset. No match
-    // (overflow / unseen) leaves the input untouched and the leaf falls back to hashing; a model
-    // line with no rank index falls back too.
+    // (overflow / unseen) leaves the input untouched and the leaf falls back to hashing; an
+    // impression without a user ID, or a model line with no rank index, falls back too.
     // TODO(world-federation-of-advertisers/cross-media-measurement#4073): Once
     // virtual-people-common#75 (memoized_rank_fallback signal) and virtual-people-core-serving#89
     // (RankedPopulationNode hash fallback) are merged, count
@@ -564,8 +564,9 @@ class MemoizedVidLabelingSink(
     // per-(dataProvider, modelLine) counter to surface silent degradation to hash-based VID
     // assignment when subpools saturate.
     val rankIndex = context.rankIndex ?: return converted.labelerInput
+    val digest = event.digest ?: return converted.labelerInput
     val builder = converted.labelerInput.toBuilder()
-    return if (rankIndex.appendRankAssignments(event.digest, builder) == 0) {
+    return if (rankIndex.appendRankAssignments(digest, builder) == 0) {
       converted.labelerInput
     } else {
       builder.build()
