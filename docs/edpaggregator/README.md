@@ -337,9 +337,11 @@ operator-provided signing key IDs, and approved operator projects:
 
 Match the signer IDs the operator requests for this role. Confidential Space
 includes only requested IDs for signatures it verifies. It sorts the IDs and
-joins them with `=` into a single tag value. To accept multiple complete tag
-values, use an array under `StringEquals`. Do not use `ForAnyValue` or
-`ForAllValues`; AWS defines `aws:RequestTag/tag-key` as single-valued.
+joins them with `=` into one tag value. `StringEquals` compares that whole
+value: `["A", "B"]` allows either signer alone; the value `"A=B"` requires both.
+Use an array under `StringEquals` when the role should accept several complete
+tag values. Do not use `ForAnyValue` or `ForAllValues`; AWS defines
+`aws:RequestTag/tag-key` as single-valued.
 See [Rotate the direct AWS trust policy](#rotate-the-direct-aws-trust-policy)
 for deployments that share images during a key rollover.
 
@@ -425,13 +427,39 @@ custom deployment, append these two entries to the workload's existing
 ```
 
 When you supply a map, include every direct AWS role the workload uses, with
-one to three distinct fingerprints per role. Omitting the map leaves automatic
-signer discovery on.
+one to three distinct fingerprints per role. Four 64-character fingerprints
+and their three `=` separators take 259 characters, which exceeds the
+[AWS 256-character session tag limit][aws-session-tag-limit].
 
-For a new signer, ask the Halo release owner for the fingerprint or the public
-key of the exact KMS key version used to sign the image. If you have the public
-key as a PEM file, compute the fingerprint as described in the [Confidential
-Space image signature claims][image-signature-claims]:
+With an explicit list, Confidential Space includes only requested IDs with
+verified signatures. Adding an extra signature to the image won't change the
+tag for that role. If the image lacks a valid signature from a required key,
+the role can reject the next credentials request even while already-issued
+credentials still work. Omitting the map leaves automatic signer discovery on;
+an added signature can then change the whole tag and break an exact match.
+
+##### Keep signer IDs stable across releases
+
+The signer ID is a fingerprint of the public key. It stays the same across
+image releases, workload restarts, and fresh AWS sessions as long as the
+public key stays the same. Using a new KMS key version with a different
+public key changes the fingerprint.
+
+Use CloudTrail once to confirm an existing deployment's signer list, then
+record the list in its deployment configuration. The Halo release owner
+should publish the fingerprints for the KMS key versions used to sign
+releases and announce changes before switching keys.
+
+Prefer a single production release signer when the EDP's trust policy
+allows it. A role that requires both a release signer and a test signer
+depends on both keys; rotating either requires coordinating the change.
+Keep all currently required signatures available until the role switches
+to an approved new set.
+
+For a new signer, get the published fingerprint or ask the Halo release owner
+for the public key of the exact KMS key version used to sign the image. If
+you have the public key as a PEM file, use the [Confidential Space fingerprint
+command][image-signature-claims]:
 
 ```sh
 openssl pkey -pubin -in public_key.pem -outform DER | openssl sha256
@@ -502,6 +530,7 @@ aws iam get-role --role-name "${EDPA_AWS_ROLE##*/}" \
   --query 'Role.AssumeRolePolicyDocument' --output json --no-cli-pager
 ```
 
+[aws-session-tag-limit]: https://docs.aws.amazon.com/STS/latest/APIReference/API_Tag.html
 [sts-cloudtrail-example]: https://docs.aws.amazon.com/IAM/latest/UserGuide/cloudtrail-integration.html#stscloudtrailexample_web-identity
 [image-signature-claims]: https://docs.cloud.google.com/confidential-computing/confidential-space/docs/reference/token-claims#container-image-signature-claims
 
@@ -509,22 +538,26 @@ aws iam get-role --role-name "${EDPA_AWS_ROLE##*/}" \
 
 This applies to `kms_type: AWS_CONFIDENTIAL_SPACE`. The EDP changes its AWS IAM
 role trust policy; the Halo operator controls which verified signer IDs the
-workload requests for that role. No change to the AWS KMS key or its permissions
-is required. EDPs that share an AWS role cut over together.
+workload requests for that role. The AWS KMS key, its permissions, stored
+encrypted blobs, and wrapped data keys stay the same. If EDPs share an AWS
+role, coordinate the change before removing the old trust.
 
 1. **Halo operator: prepare before dual signing.** [Set the direct AWS signer
    IDs](#set-the-direct-aws-signer-ids) to match the currently accepted
-   fingerprints. Deploy the setting on an image that still uses the old signer.
+   fingerprints. Deploy the setting on the current image before moving to a
+   dual-signed image.
 
    Verify that each role can get fresh credentials and unwrap an existing
    data key. Publish a fresh digest with both signatures and test that same
    digest against an old-only and a new-only canary role. Keep workloads that
    do not yet have the setting on their existing old-only digest: automatic
    signer discovery can send both IDs and fail an old-only policy.
-2. **EDP: accept the new signer alongside the old one.** In the role trust
-   policy's existing `StringEquals` block, add the RSA-PSS fingerprint as
-   a separate accepted value. Keep all other conditions and any current
-   accepted values. For example:
+2. **EDP: accept the new signer set alongside the current one.** In the role
+   trust policy's existing `StringEquals` block, add a separate value for the
+   new set. Keep all other conditions and current accepted values. Use the
+   RSA-PSS fingerprint by itself if it is the only required signer. If the
+   new set still requires other signatures, sort all its fingerprints and
+   join them with `=`. For example, with a single new signer:
 
    ```json
    "aws:RequestTag/container.signatures.key_ids": [
@@ -533,18 +566,17 @@ is required. EDPs that share an AWS role cut over together.
    ]
    ```
 
-   If the current value includes several fingerprints, preserve the exact
-   sorted, `=`-joined value as one entry. Do not replace the two alternatives
-   with a value that requires both signatures.
+   Keep each complete signer set as its own alternative. Joining the old
+   and new release fingerprints into one value would require both signatures.
 3. **Halo operator: switch this role to RSA-PSS.** Change only this role's list
-   to `["<RSA_PSS_SIGNER_FINGERPRINT>"]` and roll the applicable workers. Using
-   fresh STS sessions, verify that the dual-signed digest unwraps an existing
-   data key for the role. Exercise EDPA encrypted inputs and TrusTEE v2
-   encrypted requisitions where deployed. Keep a known-good rollback digest
-   that also works with the new signer and the same setting. Roles that have
-   not opted in continue to request the old signer IDs.
-4. **EDP: remove the old trust.** After the new setting is live, remove every
-   allowed signer value that contains the old fingerprint. With fresh
+   to the new set, such as `["<RSA_PSS_SIGNER_FINGERPRINT>"]`, and roll the
+   applicable workers. Using fresh STS sessions, verify that the dual-signed
+   digest unwraps an existing data key for the role. Exercise EDPA encrypted
+   inputs and TrusTEE v2 encrypted requisitions where deployed. Keep a known-good
+   rollback digest that works with the new set. Roles that have not opted in
+   continue to request the old signer IDs.
+4. **EDP: remove the old trust.** After every workload using the role has
+   switched, remove each allowed value that contains the old fingerprint. With fresh
    sessions, confirm that the dual-signed digest still works and an old-only
    image cannot assume the role. Halo can keep publishing both signatures
    while other EDPs finish their own cutovers.
