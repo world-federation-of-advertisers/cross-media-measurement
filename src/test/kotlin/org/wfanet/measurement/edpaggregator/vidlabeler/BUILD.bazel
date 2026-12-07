@@ -86,7 +86,10 @@ kt_jvm_test(
 kt_jvm_test(
     name = "VidLabelingSinkTest",
     srcs = ["VidLabelingSinkTest.kt"],
-    data = ["//src/main/resources/testing/labeler:memoized_reference_test_model_riegeli"],
+    data = [
+        "//src/main/resources/testing/labeler:memoized_reference_test_model_riegeli",
+        "//src/main/resources/testing/labeler:ranked_model_riegeli",
+    ],
     test_class = "org.wfanet.measurement.edpaggregator.vidlabeler.VidLabelingSinkTest",
     deps = [
         "//src/main/kotlin/org/wfanet/measurement/edpaggregator:storage_config",
