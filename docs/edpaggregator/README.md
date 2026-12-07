@@ -378,6 +378,9 @@ event_data_provider_config {
 }
 ```
 
+If you need EDPA to request a specific set of signer IDs, see
+[Set the direct AWS signer IDs](#set-the-direct-aws-signer-ids).
+
 #### 5. Verify direct AWS access
 
 Run an onboarding test that exercises the chosen path. Confirm in AWS CloudTrail
@@ -386,6 +389,60 @@ occur. CloudTrail includes the session tags on successful calls but redacts them
 on `AccessDenied`; compare a denial with a successful call when diagnosing a
 claim mismatch.
 
+#### Set the direct AWS signer IDs
+
+1. **Find the role.** For each EDPA data provider with
+   `kms_type: AWS_CONFIDENTIAL_SPACE`, copy `kms_config.aws_role_arn` from its
+   `event_data_provider_config`. Use the full IAM role ARN, including any path.
+2. **Find the current signer IDs.** Ask the AWS role owner for the exact
+   `aws:RequestTag/container.signatures.key_ids` value under `StringEquals`
+   that the current deployment uses. If the policy accepts several values,
+   look up `container.signatures.key_ids` under `requestParameters.principalTags`
+   in a [successful CloudTrail event][sts-cloudtrail-example] for the current
+   deployment and role. Use that one value, not the union of the alternatives.
+3. **Split that value on `=`.** Each part is one lowercase, 64-character
+   SHA-256 fingerprint. For example, an AWS policy value of
+   `<RELEASE_FINGERPRINT>=<TEST_FINGERPRINT>` becomes a list with two
+   fingerprints.
+
+In a CMMS deployment, put the mapping in your Terraform `.tfvars` file. Replace
+the example role ARN and placeholders with the values from the steps above.
+
+```hcl
+direct_aws_image_signer_ids = {
+  "arn:aws:iam::123456789012:role/edpa" = ["<RELEASE_FINGERPRINT>", "<TEST_FINGERPRINT>"]
+}
+```
+
+Terraform passes the map to the EDPA TEE workers and the TrusTEE mill. For a
+custom deployment, append these two entries to the workload's existing
+`tee-cmd` array. The entire JSON map is the value of one flag.
+
+```json
+[
+  "--direct-aws-image-signer-ids",
+  "{\"arn:aws:iam::123456789012:role/edpa\":[\"<RELEASE_FINGERPRINT>\",\"<TEST_FINGERPRINT>\"]}"
+]
+```
+
+When you supply a map, include every direct AWS role the workload uses, with
+one to three distinct fingerprints per role. Omitting the map leaves automatic
+signer discovery on.
+
+For a new signer, ask the Halo release owner for the fingerprint or the public
+key of the exact KMS key version used to sign the image. If you have the public
+key as a PEM file, compute the fingerprint as described in the [Confidential
+Space image signature claims][image-signature-claims]:
+
+```sh
+openssl pkey -pubin -in public_key.pem -outform DER | openssl sha256
+```
+
+Use only the 64-character hex digest from the output.
+
+[sts-cloudtrail-example]: https://docs.aws.amazon.com/IAM/latest/UserGuide/cloudtrail-integration.html#stscloudtrailexample_web-identity
+[image-signature-claims]: https://docs.cloud.google.com/confidential-computing/confidential-space/docs/reference/token-claims#container-image-signature-claims
+
 #### Rotate the direct AWS trust policy
 
 This applies to `kms_type: AWS_CONFIDENTIAL_SPACE`. The EDP changes its AWS IAM
@@ -393,24 +450,9 @@ role trust policy; the Halo operator controls which verified signer IDs the
 workload requests for that role. No change to the AWS KMS key or its permissions
 is required. EDPs that share an AWS role cut over together.
 
-1. **Halo operator: prepare before dual signing.** Deploy the signer selection
-   on an image that still uses the old signer. Set the CMMS Terraform variable
-   `direct_aws_image_signer_ids` to a map from each direct AWS role ARN to the
-   exact IDs its existing policy accepts (one to three lowercase SHA-256
-   fingerprints). CMMS passes the same map to the EDPA TEE workers and the
-   TrusTEE mill. For a custom deployment, pass the same map as one JSON
-   argument to `--direct-aws-image-signer-ids` in the workload's `tee-cmd`.
-   If the map is supplied, every direct AWS role used by that workload needs
-   an entry.
-
-   Example `.tfvars` (replace the example ARN and fingerprints):
-
-   ```hcl
-   direct_aws_image_signer_ids = {
-     "arn:aws:iam::123456789012:role/edp-ready" = ["<OLD_SIGNER_FINGERPRINT>"]
-     "arn:aws:iam::210987654321:role/edp-later" = ["<OLD_SIGNER_FINGERPRINT>"]
-   }
-   ```
+1. **Halo operator: prepare before dual signing.** [Set the direct AWS signer
+   IDs](#set-the-direct-aws-signer-ids) to match the currently accepted
+   fingerprints. Deploy the setting on an image that still uses the old signer.
 
    Verify that each role can get fresh credentials and unwrap an existing
    data key. Publish a fresh digest with both signatures and test that same
