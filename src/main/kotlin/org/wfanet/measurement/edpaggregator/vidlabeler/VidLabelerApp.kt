@@ -44,13 +44,13 @@ import org.wfanet.measurement.common.toLocalDate
 import org.wfanet.measurement.edpaggregator.StorageConfig
 import org.wfanet.measurement.edpaggregator.VidLabelingRpcThrottlers
 import org.wfanet.measurement.edpaggregator.rawimpressions.DigestedEvent
-import org.wfanet.measurement.edpaggregator.rawimpressions.EventIdDigestExtractor
 import org.wfanet.measurement.edpaggregator.rawimpressions.LabelerInputMapper
 import org.wfanet.measurement.edpaggregator.rawimpressions.RankIndexStore
 import org.wfanet.measurement.edpaggregator.rawimpressions.RankUserIdColumn
 import org.wfanet.measurement.edpaggregator.rawimpressions.RawImpressionFileMetadata
 import org.wfanet.measurement.edpaggregator.rawimpressions.RawImpressionSource
 import org.wfanet.measurement.edpaggregator.rawimpressions.UndigestedEvent
+import org.wfanet.measurement.edpaggregator.rawimpressions.UserIdDigestExtractor
 import org.wfanet.measurement.edpaggregator.rawimpressions.generationMatchedBlobUri
 import org.wfanet.measurement.edpaggregator.service.RawImpressionUploadKey
 import org.wfanet.measurement.edpaggregator.service.UploadHealingOperationKey
@@ -145,7 +145,7 @@ import org.wfanet.measurement.storage.SelectedStorageClient
  *   the EventTemplate descriptor from the config blob. Entity keys are read per file from the
  *   Parquet footer at labeling time, not passed here.
  * @param rpcThrottlers process-scoped rate limiters shared by the TEE lifecycle and Phase-2 RPCs.
- * @param eventIdDigestExtractor computes the 12-byte `EventIdDigest` of a user ID.
+ * @param userIdDigestExtractor computes the 12-byte `UserIdDigest` of a user ID.
  */
 class VidLabelerApp(
   subscriptionId: String,
@@ -202,7 +202,7 @@ class VidLabelerApp(
           ?.toInstant()
       }
     },
-  private val eventIdDigestExtractor: EventIdDigestExtractor = EventIdDigestExtractor(),
+  private val userIdDigestExtractor: UserIdDigestExtractor = UserIdDigestExtractor(),
   // Process-scoped cache of the built memoized rank index, shared across WorkItems so consecutive
   // WorkItems for the same (dataProvider, modelLine) with an unchanged snapshot set reuse the index
   // instead of rebuilding the (tens-of-GB) structure. Defaults to a FRESH instance per constructor
@@ -530,7 +530,7 @@ class VidLabelerApp(
         metadataReadThrottler = rpcThrottlers.metadataRead,
         rawImpressionUpload = parentUpload(params.vidLabelingJob),
         userIdColumn = userIdColumn,
-        eventIdDigestExtractor = eventIdDigestExtractor,
+        userIdDigestExtractor = userIdDigestExtractor,
         inputFiles = inputFiles,
         // The memoized path probes the rank index per impression by its user-ID digest, so the
         // digest must be computed. It is null for an impression without a user ID.
@@ -648,7 +648,7 @@ class VidLabelerApp(
         rawImpressionUploadFilesStub = rawImpressionUploadFilesStub,
         metadataReadThrottler = rpcThrottlers.metadataRead,
         rawImpressionUpload = parentUpload(params.vidLabelingJob),
-        eventIdDigestExtractor = eventIdDigestExtractor,
+        userIdDigestExtractor = userIdDigestExtractor,
         inputFiles = inputFiles,
         // The non-memoized path has no rank index (rankIndex = null for every model line) and runs
         // single-shard (file-list mode), so no consumer reads the digest: skip the per-row SHA-256.
