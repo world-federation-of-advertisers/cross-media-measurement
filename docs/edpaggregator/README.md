@@ -397,9 +397,8 @@ claim mismatch.
 2. **Find the current signer IDs.** Ask the AWS role owner for the exact
    `aws:RequestTag/container.signatures.key_ids` value under `StringEquals`
    that the current deployment uses. If the policy accepts several values,
-   look up `container.signatures.key_ids` under `requestParameters.principalTags`
-   in a [successful CloudTrail event][sts-cloudtrail-example] for the current
-   deployment and role. Use that one value, not the union of the alternatives.
+   [look up the successful request in CloudTrail](#look-up-the-current-signer-tag-in-cloudtrail).
+   Use the exact tag from that request, not the union of the policy alternatives.
 3. **Split that value on `=`.** Each part is one lowercase, 64-character
    SHA-256 fingerprint. For example, an AWS policy value of
    `<RELEASE_FINGERPRINT>=<TEST_FINGERPRINT>` becomes a list with two
@@ -439,6 +438,69 @@ openssl pkey -pubin -in public_key.pem -outform DER | openssl sha256
 ```
 
 Use only the 64-character hex digest from the output.
+
+##### Look up the current signer tag in CloudTrail
+
+Run this from a shell with AWS CLI v2 and `jq`, using credentials for the AWS
+account that owns the role and allows `cloudtrail:LookupEvents`. If the Halo
+operator lacks access, the AWS role owner can run it and share the output.
+
+Set the role ARN, session name, and STS region from
+`kms_config.aws_role_arn`, `kms_config.aws_role_session_name`, and
+`kms_config.aws_region`. Use the Google Cloud project that runs the EDPA
+workload. Set the start time in UTC just before a known EDPA run on the image
+you want to match. If there is no recent successful request, record the time
+(for example, with `date -u +%Y-%m-%dT%H:%M:%SZ`), then run the
+[direct AWS access check](#5-verify-direct-aws-access) on that image with a
+fresh EDPA process so it requests new AWS credentials.
+
+```bash
+EDPA_AWS_ROLE='arn:aws:iam::123456789012:role/edpa'
+EDPA_AWS_SESSION='<aws_role_session_name>'
+EDPA_STS_REGION='<aws_region>'
+EDPA_TEE_PROJECT='<edpa-workload-google-cloud-project-id>'
+EDPA_START_TIME='<UTC time, e.g. 2026-12-07T15:00:00Z>'
+
+(
+  set -o pipefail
+  aws cloudtrail lookup-events \
+    --region "$EDPA_STS_REGION" \
+    --lookup-attributes AttributeKey=EventName,AttributeValue=AssumeRoleWithWebIdentity \
+    --start-time "$EDPA_START_TIME" \
+    --query 'Events[].CloudTrailEvent' --output json --no-cli-pager |
+  jq -e --arg role "$EDPA_AWS_ROLE" --arg session "$EDPA_AWS_SESSION" \
+    --arg project "$EDPA_TEE_PROJECT" '
+      [ .[] | fromjson
+        | select(.errorCode == null)
+        | .requestParameters
+        | select(.roleArn == $role and .roleSessionName == $session)
+        | .principalTags
+        | select(.["gce.project_id"] == $project)
+        | .["container.signatures.key_ids"] | strings | select(length > 0)
+      ] | unique
+      | if length == 1 then {signer_tag: .[0], signer_ids: (.[0] | split("="))}
+        elif length == 0 then error("No matching successful signer tag in CloudTrail")
+        else error("More than one signer tag matched; narrow the time window")
+        end'
+)
+```
+
+Copy `signer_ids` into that role's list. If no event matches, check the account,
+region, role, session name, and project, and allow time for CloudTrail to
+record the request. If several signer tags match, use a shorter window around
+a known run (add `--end-time` to the AWS command if needed). Do not combine the
+sets or guess which one belongs to the current image. See the
+[AWS example of a successful web identity event][sts-cloudtrail-example] for
+the event format.
+
+To see the role's allowed values separately, run this with `iam:GetRole`
+permission. Inspect `aws:RequestTag/container.signatures.key_ids` under
+`StringEquals` in the statement for Confidential Space:
+
+```sh
+aws iam get-role --role-name "${EDPA_AWS_ROLE##*/}" \
+  --query 'Role.AssumeRolePolicyDocument' --output json --no-cli-pager
+```
 
 [sts-cloudtrail-example]: https://docs.aws.amazon.com/IAM/latest/UserGuide/cloudtrail-integration.html#stscloudtrailexample_web-identity
 [image-signature-claims]: https://docs.cloud.google.com/confidential-computing/confidential-space/docs/reference/token-claims#container-image-signature-claims
