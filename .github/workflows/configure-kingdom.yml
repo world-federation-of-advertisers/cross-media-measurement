@@ -174,7 +174,12 @@ jobs:
             exit 1
           fi
           while IFS= read -r deployment; do
-            kubectl rollout status "$deployment" --namespace=default --timeout=5m
+            rollout_timeout=5m
+            # The data server's startup migrations can include large index backfills.
+            if [[ "${deployment##*/}" == "gcp-kingdom-data-server-deployment" ]]; then
+              rollout_timeout=30m
+            fi
+            kubectl rollout status "$deployment" --namespace=default --timeout="$rollout_timeout"
           done <<< "$deployments"
 
       # Startup applies numbered migrations before the data server becomes ready.
