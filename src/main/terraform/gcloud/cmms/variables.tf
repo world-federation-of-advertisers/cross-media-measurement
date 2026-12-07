@@ -369,8 +369,15 @@ variable "edp_simulator_names" {
 }
 
 variable "trusted_image_signing_fingerprint" {
-  description = "The trusted signing fingerprint for images by the simulators."
+  description = "The trusted signing fingerprint for simulator workloads when trusted_image_signing_fingerprints is empty."
   type        = string
+  default     = null
+}
+
+variable "trusted_image_signing_fingerprints" {
+  description = "Accepted simulator image signers. When nonempty, replaces trusted_image_signing_fingerprint."
+  type        = list(string)
+  default     = []
   nullable    = false
 }
 variable "event_group_sync_config_file_path" {

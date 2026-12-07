@@ -67,6 +67,7 @@ jobs:
       RESULTS_FULFILLER_TRUSTED_CA_CONTENT: ${{ secrets.RESULTS_FULFILLER_TRUSTED_CA_CONTENT }}
       CMMS_OPERATOR_MEMBERS_JSON: ${{ secrets.CMMS_OPERATOR_MEMBERS_JSON }}
       EDP_SIMULATOR_NAMES: '["edp1-simulator", "edp2-simulator", "edp3-simulator", "edp4-simulator", "edp5-simulator", "edp6-simulator"]'
+      TRUSTED_TEE_IMAGE_SIGNING_FINGERPRINTS: ${{ vars.TRUSTED_TEE_IMAGE_SIGNING_FINGERPRINTS }}
 
     steps:
     - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
@@ -242,6 +243,7 @@ jobs:
 
     - id: get-public-key-fingerprint
       name: Get TEE image signing key fingerprint
+      if: env.TRUSTED_TEE_IMAGE_SIGNING_FINGERPRINTS == ''
       env:
         GCP_KMS_KEY_RESOURCE_NAME: ${{ vars.IMAGE_SIGNING_TEST_KEY_RESOURCE_NAME}}
       run: |
@@ -300,6 +302,7 @@ jobs:
         DUCHY_WORKER2_TARGET: ${{ fromJSON(steps.cmms-config.outputs.config).WORKER2_PUBLIC_API_TARGET }}
         DUCHY_AGGREGATOR_TARGET: ${{ fromJSON(steps.cmms-config.outputs.config).AGGREGATOR_PUBLIC_API_TARGET }}
         TRUSTED_IMAGE_SIGNING_FINGERPRINT: ${{ steps.get-public-key-fingerprint.outputs.fingerprint }}
+        TF_VAR_trusted_image_signing_fingerprints: ${{ env.TRUSTED_TEE_IMAGE_SIGNING_FINGERPRINTS || '[]' }}
       working-directory: ${{ env.GCLOUD_MODULE_PATH }}
       run: >
         terraform plan
