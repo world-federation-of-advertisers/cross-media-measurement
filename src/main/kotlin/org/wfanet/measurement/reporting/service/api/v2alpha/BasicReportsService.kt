@@ -426,11 +426,7 @@ class BasicReportsService(
       if (savedModelLine.type == ModelLine.Type.DEV) {
         authorization.check(request.parent, setOf(Permission.CREATE_WITH_DEV_MODEL_LINE))
       }
-      unsupportedEventTemplateVersion(
-          savedModelLine.name,
-          ModelLineEventTemplateVersions.resolve(savedModelLine),
-        )
-        ?.let { throw it }
+      findVersionError(savedModelLine)?.let { throw it }
     }
 
     suspend fun prepareReport(
@@ -768,14 +764,7 @@ class BasicReportsService(
     ) {
       checkSavedModelLine(persistedModelLine, persistedReportStart)
     } else if (selectedModelLine == null) {
-      // A pending replay can reuse historical field selections, but the deployed descriptor must
-      // still support the version before we resume creating measurements.
-      val eligibleModelLine = checkNotNull(initialModelLine)
-      unsupportedEventTemplateVersion(
-          eligibleModelLine.name,
-          ModelLineEventTemplateVersions.resolve(eligibleModelLine),
-        )
-        ?.let { throw it }
+      throw checkNotNull(initialValidationError)
     }
 
     val savedFilters =

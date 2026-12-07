@@ -5,7 +5,7 @@ kt_jvm_test(
     srcs = ["CheckGroupingDescriptorCompatibilityTest.kt"],
     test_class = "org.wfanet.measurement.reporting.deploy.v2.common.CheckGroupingDescriptorCompatibilityTest",
     deps = [
-        "//src/main/kotlin/org/wfanet/measurement/reporting/deploy/v2/common:event_message_flags",
+        "//src/main/kotlin/org/wfanet/measurement/reporting/deploy/v2/common:grouping_descriptor_compatibility",
         "//src/main/kotlin/org/wfanet/measurement/reporting/service/internal:normalization",
         "//src/main/proto/wfa/measurement/api/v2alpha:event_annotations_kt_jvm_proto",
         "//src/main/proto/wfa/measurement/api/v2alpha/event_templates/testing/v1:versioned_report_event_kt_jvm_proto",
