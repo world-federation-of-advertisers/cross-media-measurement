@@ -32,6 +32,7 @@ import java.util.logging.LogManager
 import java.util.logging.Logger
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
+import org.wfanet.measurement.common.DirectAwsImageSignerFlags
 import org.wfanet.measurement.common.Instrumentation
 import org.wfanet.measurement.common.crypto.SigningCerts
 import org.wfanet.measurement.common.crypto.tink.ConfidentialSpaceToAwsWifCredentials
@@ -62,6 +63,12 @@ import picocli.CommandLine
  * Subclasses declare additional flags / wiring and implement [Runnable.run].
  */
 abstract class BaseTeeAppRunner : Runnable {
+  @CommandLine.Mixin private val directAwsImageSignerFlags = DirectAwsImageSignerFlags()
+
+  private val directAwsKmsClientFactory by lazy {
+    directAwsImageSignerFlags.configure(ConfidentialSpaceToAwsKmsClientFactory())
+  }
+
   protected val grpcTelemetry: GrpcTelemetry by lazy {
     GrpcTelemetry.create(Instrumentation.openTelemetry)
   }
@@ -256,7 +263,7 @@ abstract class BaseTeeAppRunner : Runnable {
             region = edpConfig.kmsConfig.awsRegion,
             audience = edpConfig.kmsConfig.awsAudience,
           )
-        ConfidentialSpaceToAwsKmsClientFactory().getKmsClient(confidentialSpaceToAwsConfig)
+        directAwsKmsClientFactory.getKmsClient(confidentialSpaceToAwsConfig)
       }
       EventDataProviderConfig.KmsConfig.KmsType.GCP -> {
         val gcpConfig =

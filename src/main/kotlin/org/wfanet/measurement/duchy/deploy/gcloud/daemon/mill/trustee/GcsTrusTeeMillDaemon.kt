@@ -21,6 +21,7 @@ import com.google.protobuf.ByteString
 import java.io.File
 import java.nio.file.Files
 import java.nio.file.StandardOpenOption
+import org.wfanet.measurement.common.DirectAwsImageSignerFlags
 import org.wfanet.measurement.common.commandLineMain
 import org.wfanet.measurement.common.telemetry.OpenTelemetrySdkManager
 import org.wfanet.measurement.duchy.deploy.common.daemon.mill.trustee.TrusTeeMillDaemon
@@ -40,6 +41,7 @@ private const val SECRET_VERSION = "latest"
   showDefaultValues = true,
 )
 class GcsTrusTeeMillDaemon : TrusTeeMillDaemon() {
+  @CommandLine.Mixin private val directAwsImageSignerFlags = DirectAwsImageSignerFlags()
   @CommandLine.Mixin private lateinit var gcsFlags: GcsFromFlags.Flags
 
   @CommandLine.Option(
@@ -84,6 +86,8 @@ class GcsTrusTeeMillDaemon : TrusTeeMillDaemon() {
   private lateinit var csPrivateKeySecretId: String
 
   override fun run() {
+    val directAwsKmsClientFactory =
+      directAwsImageSignerFlags.configure(ConfidentialSpaceToAwsKmsClientFactory())
     OpenTelemetrySdkManager.ensureInitialized()
     saveCerts()
 
@@ -92,7 +96,7 @@ class GcsTrusTeeMillDaemon : TrusTeeMillDaemon() {
       GcsStorageClient.fromFlags(gcs),
       GCloudKmsClientFactory(),
       GCloudToAwsKmsClientFactory(),
-      ConfidentialSpaceToAwsKmsClientFactory(),
+      directAwsKmsClientFactory,
     )
   }
 

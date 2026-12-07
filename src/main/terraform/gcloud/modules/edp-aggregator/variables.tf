@@ -12,6 +12,13 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+variable "direct_aws_image_signer_ids" {
+  description = "Map of direct AWS IAM role ARNs to the signer IDs requested by EDPA TEE workers."
+  type        = map(list(string))
+  default     = {}
+  nullable    = false
+}
+
 variable "tee_consumers_enabled" {
   description = "Whether Secure Computation WorkItem TEE consumers may run."
   type        = bool

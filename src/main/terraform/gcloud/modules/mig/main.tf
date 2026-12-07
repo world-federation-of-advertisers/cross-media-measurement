@@ -15,16 +15,19 @@
 data "google_project" "project" {}
 
 locals {
+  direct_aws_signer_args = length(var.direct_aws_image_signer_ids) == 0 ? [] : [
+    "--direct-aws-image-signer-ids", jsonencode(var.direct_aws_image_signer_ids),
+  ]
 
   metadata_map = merge(
     {
       "tee-signed-image-repos" = var.tee_signed_image_repo
       "tee-image-reference"    = var.docker_image
-      "tee-cmd"                = jsonencode(var.tee_cmd)
+      "tee-cmd"                = jsonencode(concat(var.tee_cmd, local.direct_aws_signer_args))
 
-      "google-logging-enabled"                = "true"
-      "google-monitoring-enabled"             = "true"
-      "tee-container-log-redirect"            = "true"
+      "google-logging-enabled"     = "true"
+      "google-monitoring-enabled"  = "true"
+      "tee-container-log-redirect" = "true"
     },
     var.work_item_consumption_enabled == null ? {} : {
       "tee-env-WORK_ITEM_CONSUMPTION_ENABLED" = tostring(var.work_item_consumption_enabled)

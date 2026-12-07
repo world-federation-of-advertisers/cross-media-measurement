@@ -62,6 +62,17 @@ kt_jvm_library(
 )
 
 kt_jvm_library(
+    name = "direct_aws_image_signer_flags",
+    srcs = ["DirectAwsImageSignerFlags.kt"],
+    deps = [
+        "@wfa_common_jvm//imports/java/com/google/crypto/tink",
+        "@wfa_common_jvm//imports/java/com/google/gson",
+        "@wfa_common_jvm//imports/java/picocli",
+        "@wfa_common_jvm//src/main/kotlin/org/wfanet/measurement/common/crypto/tink",
+    ],
+)
+
+kt_jvm_library(
     name = "fillable_template",
     srcs = ["FillableTemplate.kt"],
 )

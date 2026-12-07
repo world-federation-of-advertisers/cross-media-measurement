@@ -81,6 +81,13 @@ variable "trustee_mill_subnetwork_cidr_range" {
   default     = "10.127.0.0/24"
 }
 
+variable "direct_aws_image_signer_ids" {
+  description = "Map of direct AWS IAM role ARNs to the signer IDs requested by the TrusTEE mill."
+  type        = map(list(string))
+  default     = {}
+  nullable    = false
+}
+
 variable "trustee_config" {
   description = "Config for TrusTEE MIG mill"
   type = object({
