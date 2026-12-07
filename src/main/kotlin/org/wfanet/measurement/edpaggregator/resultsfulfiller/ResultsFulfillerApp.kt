@@ -178,6 +178,7 @@ class ResultsFulfillerApp(
               validEndDate = source.validEndDate.takeIf { source.hasValidEndDate() }?.toLocalDate(),
             )
           },
+        metadataReadConcurrency = pipelineConfiguration.readConcurrency,
       )
     val noiseSelector =
       when (fulfillerParams.noiseParams.noiseType) {
