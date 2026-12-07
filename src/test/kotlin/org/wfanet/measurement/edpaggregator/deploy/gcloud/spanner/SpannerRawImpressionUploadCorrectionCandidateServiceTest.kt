@@ -43,8 +43,10 @@ import org.junit.Test
 import org.junit.rules.TestRule
 import org.junit.runner.RunWith
 import org.junit.runners.JUnit4
+import org.wfanet.measurement.common.grpc.errorInfo
 import org.wfanet.measurement.common.grpc.testing.GrpcTestServerRule
 import org.wfanet.measurement.common.testing.chainRulesSequentially
+import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.findRawImpressionUploadCorrectionCandidate
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.getRawImpressionUploadByResourceId
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.getVidLabelingEvictionFence
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.insertRawImpressionUploadCorrectionCandidate
@@ -238,6 +240,67 @@ class SpannerRawImpressionUploadCorrectionCandidateServiceTest {
     assertThat(upload.registrationComplete).isTrue()
     assertThat(upload.state)
       .isEqualTo(RawImpressionUploadState.RAW_IMPRESSION_UPLOAD_STATE_CORRECTION_REQUIRED)
+  }
+
+  @Test
+  fun `candidate registration cannot write or take the deletion fence`() = runBlocking {
+    insertRawUpload(
+      1L,
+      UPLOAD_ID,
+      RawImpressionUploadState.RAW_IMPRESSION_UPLOAD_STATE_CREATED,
+      registrationComplete = false,
+    )
+    spannerDatabase.databaseClient.write(
+      listOf(
+        Mutation.newInsertBuilder("ImpressionDeletions")
+          .set("DataProviderResourceId")
+          .to(DATA_PROVIDER_ID)
+          .set("ImpressionDeletionResourceId")
+          .to("deletion")
+          .set("Details")
+          .to(com.google.cloud.ByteArray.copyFrom(byteArrayOf()))
+          .set("State")
+          .to(1L)
+          .set("CreateTime")
+          .to(Value.COMMIT_TIMESTAMP)
+          .set("UpdateTime")
+          .to(Value.COMMIT_TIMESTAMP)
+          .build(),
+        Mutation.newInsertBuilder("ActiveImpressionDeletions")
+          .set("DataProviderResourceId")
+          .to(DATA_PROVIDER_ID)
+          .set("ImpressionDeletionResourceId")
+          .to("deletion")
+          .build(),
+      )
+    )
+    suspend fun verifyRejected() {
+      val error =
+        assertFailsWith<StatusException> {
+          grpcStub.registerDetectedRawImpressionUploadCorrectionCandidate(registerRequest())
+        }
+      assertThat(error.status.code).isEqualTo(Status.Code.FAILED_PRECONDITION)
+      assertThat(error.errorInfo?.reason).isEqualTo("IMPRESSION_DELETION_IN_PROGRESS")
+    }
+
+    verifyRejected()
+    insertEvictionFence(OPERATION_ID)
+    verifyRejected()
+
+    spannerDatabase.databaseClient.singleUse().use {
+      assertThat(it.findRawImpressionUploadCorrectionCandidate(DATA_PROVIDER_ID, CANDIDATE_ID))
+        .isNull()
+      assertThat(
+          it
+            .getRawImpressionUploadByResourceId(DATA_PROVIDER_ID, UPLOAD_ID)
+            .rawImpressionUpload
+            .registrationComplete
+        )
+        .isFalse()
+      val fence = checkNotNull(it.getVidLabelingEvictionFence(DATA_PROVIDER_ID))
+      assertThat(fence.evictionOperationId).isEqualTo(OPERATION_ID)
+      assertThat(fence.etag).isEqualTo("fence-etag")
+    }
   }
 
   @Test

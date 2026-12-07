@@ -14,6 +14,7 @@
 
 package org.wfanet.measurement.edpaggregator.impressionscrub
 
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
@@ -51,6 +52,7 @@ import org.wfanet.measurement.edpaggregator.rawimpressions.UserIdDigestExtractor
 class ParquetReferenceBucketScrubber(
   private val readConfig: Configuration,
   private val writeConfig: Configuration,
+  private val stagingDispatcher: CoroutineDispatcher = Dispatchers.IO,
 ) {
   /** Returns false without writing [destination] when no value matches. */
   suspend fun stage(
@@ -62,7 +64,7 @@ class ParquetReferenceBucketScrubber(
     stagingUploads: ImpressionScrubAttempt.StagingUploads? = null,
     recoverableOutput: OutputFile? = null,
   ): Boolean =
-    withContext(Dispatchers.IO) {
+    withContext(stagingDispatcher) {
       require(source != destination) { "Scrub output must be staged separately" }
       val input = HadoopInputFile.fromPath(source, readConfig)
       val (metadata, rowCount) =

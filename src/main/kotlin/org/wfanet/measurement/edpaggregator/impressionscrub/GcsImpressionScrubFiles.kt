@@ -20,6 +20,7 @@ import com.google.crypto.tink.KmsClient
 import com.google.protobuf.ByteString
 import java.nio.ByteBuffer
 import java.util.UUID
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
@@ -89,6 +90,7 @@ class GcsImpressionScrubFiles(
     projectId: String,
     kmsClient: KmsClient,
     kekUri: String,
+    parquetStagingDispatcher: CoroutineDispatcher,
   ) {
     init {
       require(kekUri.isNotBlank() && kmsClient.doesSupport(kekUri)) {
@@ -105,7 +107,7 @@ class GcsImpressionScrubFiles(
         set("parquet.encryption.uniform.key", kekUri)
         setBoolean("parquet.encryption.plaintext.footer", true)
       }
-    val scrubber = ParquetReferenceBucketScrubber(readConf, writeConf)
+    val scrubber = ParquetReferenceBucketScrubber(readConf, writeConf, parquetStagingDispatcher)
   }
 
   class RankStorage(val source: ObjectPrefix, kmsClient: KmsClient, val kekUri: String) {
