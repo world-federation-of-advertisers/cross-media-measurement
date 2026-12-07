@@ -4318,6 +4318,24 @@ class BasicReportsServiceTest {
       verifyPendingReportResumption(replacementVersion = null)
     }
 
+  @Test
+  fun `createBasicReport rejects a pending retry whose saved ModelLine no longer supports its fields`():
+    Unit = runBlocking {
+    val request = createVersionedEventReplayRequest()
+    stubAvailableModelLines(listOf(versionedModelLine(PROD_MODEL_LINE, eventTemplateVersion = 2)))
+    wheneverBlocking { reportsServiceMock.createReport(any()) }
+      .thenThrow(Status.UNAVAILABLE.asRuntimeException())
+    withVersionedEventStub { stub ->
+      val interrupted = assertFailsWith<StatusException> { stub.createBasicReport(request) }
+      assertThat(interrupted).status().code().isEqualTo(Status.Code.INTERNAL)
+
+      stubAvailableModelLines(listOf(versionedModelLine(PROD_MODEL_LINE, eventTemplateVersion = 1)))
+      val rejected = assertFailsWith<StatusException> { stub.createBasicReport(request) }
+      assertThat(rejected).status().code().isEqualTo(Status.Code.INVALID_ARGUMENT)
+      verify(reportsServiceMock).createReport(any())
+    }
+  }
+
   private suspend fun verifyPendingReportResumption(replacementVersion: Int?) {
     val request =
       createVersionedEventReplayRequest().copy {
@@ -4416,7 +4434,7 @@ class BasicReportsServiceTest {
     if (replacementVersion != null) {
       val replacement =
         versionedModelLine(newerModelLine, eventTemplateVersion = replacementVersion)
-      stubAvailableModelLines(listOf(replacement, PROD_MODEL_LINE))
+      stubAvailableModelLines(listOf(replacement, originalLine))
     } else {
       wheneverBlocking { modelLinesServiceMock.enumerateValidModelLines(any()) } doAnswer
         { invocation ->
