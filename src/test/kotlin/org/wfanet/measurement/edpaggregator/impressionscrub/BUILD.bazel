@@ -334,6 +334,7 @@ kt_jvm_library(
     srcs = ["MemoryImpressionDeletionManifestObjects.kt"],
     deps = [
         "//src/main/kotlin/org/wfanet/measurement/edpaggregator/impressionscrub:impression_deletion_manifests",
+        "@wfa_common_jvm//imports/kotlin/kotlinx/coroutines:core",
     ],
 )
 
