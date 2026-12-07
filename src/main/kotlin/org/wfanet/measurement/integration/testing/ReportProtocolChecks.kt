@@ -34,8 +34,8 @@ object ReportProtocolChecks {
   /**
    * Finds the Measurements of the one Report created by BasicReports.CreateBasicReport.
    *
-   * The fixture creates a unique BasicReport once; no other Report references its name.
-   * This lookup relies on that test invariant, rather than proving arbitrary Report ownership.
+   * The fixture creates a unique BasicReport once; no other Report references its name. This lookup
+   * relies on that test invariant, rather than proving arbitrary Report ownership.
    *
    * Filter by the owning BasicReport before assembling metric results, so overlapping suites do not
    * hydrate one another's large Reports. One deadline bounds the entire paginated lookup.
