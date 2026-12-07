@@ -18,6 +18,7 @@ run-name: >-
   Update CMMS [${{ inputs.environment }}] |
   apply=${{ inputs.apply }},
   test=${{ inputs.run-tests }},
+  drain-workers=${{ inputs.drain-workers }},
   image-tag=${{ inputs.existing-image-tag }}
 
 concurrency:
@@ -34,6 +35,10 @@ on:
         description: "Run tests"
         type: boolean
         default: true
+      drain-workers:
+        description: "Pause fetcher and stop WorkItem TEE workers for a coordinated upgrade"
+        type: boolean
+        default: false
       apply:
         description: "Apply the new configuration"
         type: boolean
@@ -52,6 +57,10 @@ on:
         description: "Run tests"
         type: boolean
         default: true
+      drain-workers:
+        description: "Pause fetcher and stop WorkItem TEE workers for a coordinated upgrade"
+        type: boolean
+        default: false
       apply:
         description: "Apply the new configuration"
         type: boolean
@@ -163,7 +172,8 @@ jobs:
           --data-availability-monitor-config="$CONFIG_DIR/data-availability-monitor-config.textproto" \
           --data-watcher-config="$CONFIG_DIR/data-watcher-config.textproto"
 
-  pause-requisition-fetcher:
+  prepare-rollout:
+    name: Check rollout prerequisites and optionally pause fetcher
     runs-on: ubuntu-24.04
     needs: [publish-images, validate-direct-dispatch-config]
     permissions:
@@ -194,7 +204,7 @@ jobs:
 
     - name: Pause RequisitionFetcher scheduler
       id: pause
-      if: ${{ inputs.apply }}
+      if: ${{ inputs.apply && inputs.drain-workers }}
       run: |
         set -euo pipefail
         error_file="$RUNNER_TEMP/requisition-fetcher-scheduler-error"
@@ -222,8 +232,9 @@ jobs:
         echo "paused-at=$(date +%s)" >> "$GITHUB_OUTPUT"
 
   update-secure-computation-dlq-paused:
+    if: inputs.apply && inputs.drain-workers
     uses: ./.github/workflows/configure-secure-computation-control-plane.yml
-    needs: [publish-images, validate-direct-dispatch-config, pause-requisition-fetcher]
+    needs: [publish-images, validate-direct-dispatch-config, prepare-rollout]
     secrets: inherit
     permissions:
       contents: read
@@ -236,6 +247,7 @@ jobs:
       work-item-publication-enabled: false
 
   terraform-quiesced:
+    if: inputs.apply && inputs.drain-workers
     uses: ./.github/workflows/terraform-cmms-v2.yml
     needs: [publish-images, update-secure-computation-dlq-paused]
     secrets: inherit
@@ -250,8 +262,9 @@ jobs:
       requisition-fetcher-enabled: false
 
   wait-for-tee-consumers-to-stop:
+    if: inputs.apply && inputs.drain-workers
     runs-on: ubuntu-24.04
-    needs: [terraform-quiesced, pause-requisition-fetcher]
+    needs: [terraform-quiesced, prepare-rollout]
     permissions:
       contents: read
       id-token: write
@@ -304,10 +317,10 @@ jobs:
           fi
         done
 
-    - name: Wait for in-flight RequisitionFetcher invocation to finish
+    - name: Allow configured RequisitionFetcher maintenance window
       if: ${{ inputs.apply }}
       env:
-        PAUSED_AT: ${{ needs.pause-requisition-fetcher.outputs.paused-at }}
+        PAUSED_AT: ${{ needs.prepare-rollout.outputs.paused-at }}
       run: |
         set -euo pipefail
         state=$(gcloud scheduler jobs describe "$REQUISITION_FETCHER_SCHEDULER_JOB_NAME" \
@@ -317,7 +330,7 @@ jobs:
           exit 1
         fi
         # A first deployment has no confirmed pause timestamp before Terraform.
-        # Keep its full drain window instead of estimating the scheduler creation time.
+        # Keep its full maintenance window instead of estimating scheduler creation time.
         if [[ "$PAUSED_AT" == "terraform" ]]; then
           PAUSED_AT=$(date +%s)
         fi
@@ -330,16 +343,29 @@ jobs:
           echo "::error::RequisitionFetcher pause time is in the future"
           exit 1
         fi
-        # Preparation counts toward the existing ten-minute drain window.
-        remaining=$(( 600 - elapsed ))
+        # This is an allowance, not proof that fetcher application work has stopped.
+        # HTTP timeouts do not kill handlers, and direct triggers bypass Scheduler.
+        # TODO(world-federation-of-advertisers/cross-media-measurement#5210):
+        # Block new fetches and verify active handlers have stopped during maintenance.
+        # Preparation counts toward the full Scheduler attempt window.
+        remaining=$(( 1800 - elapsed ))
         if (( remaining > 0 )); then
-          echo "Waiting $remaining seconds for the RequisitionFetcher drain window"
+          echo "Waiting $remaining seconds for the RequisitionFetcher maintenance window"
           sleep "$remaining"
         fi
 
   update-kingdom:
+    # A status function permits skipped maintenance dependencies on normal updates.
+    # Required preflight and, when requested, maintenance must still succeed.
+    if: >-
+      ${{ !cancelled()
+      && needs.publish-images.result == 'success'
+      && needs.validate-direct-dispatch-config.result == 'success'
+      && needs.prepare-rollout.result == 'success'
+      && (!inputs.apply || !inputs.drain-workers
+          || needs.wait-for-tee-consumers-to-stop.result == 'success') }}
     uses: ./.github/workflows/configure-kingdom.yml
-    needs: [publish-images, wait-for-tee-consumers-to-stop]
+    needs: [publish-images, validate-direct-dispatch-config, prepare-rollout, wait-for-tee-consumers-to-stop]
     secrets: inherit
     permissions:
       contents: read
@@ -363,7 +389,7 @@ jobs:
 
   update-secure-computation:
     uses: ./.github/workflows/configure-secure-computation-control-plane.yml
-    needs: [publish-images, wait-for-tee-consumers-to-stop, update-kingdom]
+    needs: [publish-images, update-kingdom]
     secrets: inherit
     permissions:
       contents: read
@@ -377,7 +403,7 @@ jobs:
 
   update-edp-aggregator-service:
     uses: ./.github/workflows/configure-edp-aggregator.yml
-    needs: [publish-images, wait-for-tee-consumers-to-stop, update-kingdom, update-secure-computation]
+    needs: [publish-images, update-kingdom, update-secure-computation]
     secrets: inherit
     permissions:
       contents: read
@@ -664,8 +690,8 @@ jobs:
       successfully-deployed: ${{ needs.publish-images.result == 'success' && needs.run-tests.result == 'success' && needs.run-edpa-cloud-test.result == 'success' && (inputs.environment == 'dev' || needs.run-event-group-sync-scale-test.result == 'success') && needs.run-edpa-reporting-integration-test.result == 'success' && needs.run-dashboard-isolation-test.result == 'success' && needs.run-dashboard-compliance-check.result == 'success' && needs.update-secure-computation.result == 'success' && needs.scan-images.result == 'success' }}
 
   report-incomplete-rollout:
-    if: ${{ always() && inputs.apply && needs.pause-requisition-fetcher.result != 'skipped' && needs.terraform.result != 'success' }}
-    needs: [publish-images, pause-requisition-fetcher, update-secure-computation-dlq-paused, terraform-quiesced, wait-for-tee-consumers-to-stop, update-kingdom, update-secure-computation, update-edp-aggregator-service, terraform]
+    if: ${{ always() && inputs.apply && inputs.drain-workers && needs.prepare-rollout.outputs.paused-at != '' && needs.terraform.result != 'success' }}
+    needs: [publish-images, prepare-rollout, update-secure-computation-dlq-paused, terraform-quiesced, wait-for-tee-consumers-to-stop, update-kingdom, update-secure-computation, update-edp-aggregator-service, terraform]
     runs-on: ubuntu-24.04
     permissions:
       contents: read
@@ -683,5 +709,5 @@ jobs:
           printf 'Image tag: `%s`. Quiescence: `%s`. Activation: `%s`.\n\n' "$IMAGE_TAG" "$QUIESCE_RESULT" "$ACTIVATION_RESULT"
           printf 'WorkItem publication, consumers, or RequisitionFetcher may remain paused after partial changes.\n\n'
           printf 'If no newer rollout has started, correct the failure and use **Re-run failed jobs** on [this Update CMMS run](%s). This completes the original rollout and its consumer-stop and API compatibility barriers before activation.\n\n' "$RUN_URL"
-          printf 'If a newer rollout has started or the retry rejects the original revision, start a fresh full Update CMMS rollout from main. Keep consumers paused until that rollout reaches activation. Do not enable consumers through a standalone Terraform apply during a partial upgrade.\n'
+          printf 'If a newer rollout has started or the retry rejects the original revision, start a fresh full Update CMMS rollout from main with drain-workers=true. Keep consumers paused until that rollout reaches activation. Do not enable consumers through a standalone Terraform apply during a partial upgrade.\n'
         } >> "$GITHUB_STEP_SUMMARY"
