@@ -788,21 +788,98 @@ class VidLabelingSinkTest {
     }
 
   @Test
-  fun `deletion removes the user rank and the compiled model still counts the cleared impression`() =
+  fun `compiled memoized model labels and counts a Parquet row with a cleared reference bucket`() =
     runBlocking<Unit> {
       tempFolder.root.resolve("labeled").mkdirs()
-      val model =
-        java.nio.file.Path.of(
-          Runfiles.preload()
-            .unmapped()
-            .rlocation(
-              "_main/src/main/resources/testing/labeler/memoized_reference_test_model_riegeli_list"
+      val assigner = memoizedReferenceAssigner()
+      val config =
+        VidLabelerParamsKt.modelLineConfig {
+          eventTemplateVersion = 1
+          requiredEntityKeyFieldMapping["campaign"] = "campaign"
+          optionalEntityKeyFieldMapping["person"] = "reference"
+          val identityPath = "profile_info.proprietary_id_space_1_user_info"
+          val demoPath = "$identityPath.demo.demo_bucket"
+          val sources =
+            mapOf(
+              "event_id.id" to "event_id",
+              "timestamp_usec" to EVENT_TIME_COLUMN,
+              "$identityPath.user_id" to "reference",
+              "$demoPath.gender" to "gender",
+              "$demoPath.age.min_age" to "min_age",
+              "$demoPath.age.max_age" to "max_age",
             )
+          for ((path, name) in sources) {
+            labelerInputFieldMapping += labelerInputFieldMapping {
+              fieldPath = path
+              scalar = scalarColumn { column = name }
+            }
+          }
+        }
+      val digest = UserIdDigest(10L, 10)
+      val rankIndex =
+        MemoizedRankIndex.fromMaps(
+          (10_000L until 10_600L step 100L).associateWith {
+            Bytes12IntMap().apply { put(digest.high, digest.low, 1) }
+          }
         )
-      val assigner =
-        VirtualPeopleVidAssigner.fromCompiledNodeBlob(
-          ByteString.copyFrom(Files.readAllBytes(model))
+      val population = memoizedReferencePopulation()
+      val sink =
+        sink(
+          listOf(
+            context(
+                ActiveWindow(startMicros = 0L, endMicros = 10_000L),
+                assigner = assigner,
+                rankIndex = rankIndex,
+              )
+              .copy(config = config)
+          ),
+          converter = ParquetImpressionConverter(TestEvent.getDescriptor(), population),
         )
+
+      // A cleared Parquet field arrives as KIND_NOT_SET, with the event and population data
+      // intact.
+      val clearedRow =
+        DigestedEvent(
+          row =
+            mapOf(
+              "event_id" to stringValue("retained-event"),
+              EVENT_TIME_COLUMN to ParquetValue.newBuilder().setInt64Value(1_000L).build(),
+              "campaign" to stringValue("campaign-1"),
+              "reference" to ParquetValue.getDefaultInstance(),
+              "gender" to stringValue("GENDER_MALE"),
+              "min_age" to ParquetValue.newBuilder().setInt32Value(16).build(),
+              "max_age" to ParquetValue.newBuilder().setInt32Value(34).build(),
+            ),
+          digest = digest,
+        )
+      try {
+        sink.processBatch(listOf(clearedRow))
+        sink.commit()
+      } finally {
+        sink.close()
+      }
+
+      val impression = readImpressions(readSoleBlobDetails()).single()
+      assertThat(impression.vid).isIn(10_000L..10_599L)
+      // Each of the six demographic pools reserves its final ten VIDs for the unranked path.
+      assertThat(impression.vid % 100L).isAtLeast(90L)
+      assertThat(impression.entityKeysList.map { it.entityType to it.entityId })
+        .containsExactly("campaign" to "campaign-1")
+      assertThat(counterValue("edpa.vid_labeler.impressions_labeled", labelAttrs())).isEqualTo(1)
+      assertThat(
+          counterValue(
+            "edpa.vid_labeler.impressions_labeled_with_random_reference_id",
+            labelAttrs(),
+          )
+        )
+        .isEqualTo(1)
+    }
+
+  @Test
+  fun `deletion removes the rank and serving counts the impression using the surviving ID`() =
+    runBlocking<Unit> {
+      tempFolder.root.resolve("labeled").mkdirs()
+      val assigner = memoizedReferenceAssigner()
       val config =
         VidLabelerParamsKt.modelLineConfig {
           eventTemplateVersion = 1
@@ -905,40 +982,7 @@ class VidLabelingSinkTest {
         )
       assertThat(rankIndex.lookup(rankDigest)).isEmpty()
       assertThat(rankIndex.lookup(unaffectedDigest).single().localRank).isEqualTo(2L)
-      val population =
-        PopulationAttributeWriter(
-          TestEvent.getDescriptor(),
-          populationSpec {
-            val genders = listOf(Person.Gender.MALE, Person.Gender.FEMALE)
-            val ageGroups =
-              listOf(
-                Person.AgeGroup.YEARS_18_TO_34,
-                Person.AgeGroup.YEARS_35_TO_54,
-                Person.AgeGroup.YEARS_55_PLUS,
-              )
-            for ((genderIndex, gender) in genders.withIndex()) {
-              for ((ageIndex, ageGroup) in ageGroups.withIndex()) {
-                val poolStart = 10_000L + (3 * genderIndex + ageIndex) * 100L
-                subpopulations +=
-                  PopulationSpecKt.subPopulation {
-                    attributes +=
-                      Any.pack(
-                        person {
-                          this.gender = gender
-                          this.ageGroup = ageGroup
-                          socialGradeGroup = Person.SocialGradeGroup.C2_D_E
-                        }
-                      )
-                    vidRanges +=
-                      PopulationSpecKt.vidRange {
-                        startVid = poolStart
-                        endVidInclusive = poolStart + 99L
-                      }
-                  }
-              }
-            }
-          },
-        )
+      val population = memoizedReferencePopulation()
       val sink =
         sink(
           listOf(
@@ -979,14 +1023,168 @@ class VidLabelingSinkTest {
             labelAttrs(),
           )
         )
-        .isEqualTo(1)
+        .isEqualTo(0)
     }
+
+  private fun memoizedReferenceAssigner(): VidAssigner {
+    val model =
+      java.nio.file.Path.of(
+        Runfiles.preload()
+          .unmapped()
+          .rlocation(
+            "_main/src/main/resources/testing/labeler/memoized_reference_test_model_riegeli_list"
+          )
+      )
+    return
+    VirtualPeopleVidAssigner.fromCompiledNodeBlob(ByteString.copyFrom(Files.readAllBytes(model)))
+  }
+
+  private fun memoizedReferencePopulation(): PopulationAttributeWriter =
+    PopulationAttributeWriter(
+      TestEvent.getDescriptor(),
+      populationSpec {
+        val genders = listOf(Person.Gender.MALE, Person.Gender.FEMALE)
+        val ageGroups =
+          listOf(
+            Person.AgeGroup.YEARS_18_TO_34,
+            Person.AgeGroup.YEARS_35_TO_54,
+            Person.AgeGroup.YEARS_55_PLUS,
+          )
+        for ((genderIndex, gender) in genders.withIndex()) {
+          for ((ageIndex, ageGroup) in ageGroups.withIndex()) {
+            val poolStart = 10_000L + (3 * genderIndex + ageIndex) * 100L
+            subpopulations +=
+              PopulationSpecKt.subPopulation {
+                attributes +=
+                  Any.pack(
+                    person {
+                      this.gender = gender
+                      this.ageGroup = ageGroup
+                      socialGradeGroup = Person.SocialGradeGroup.C2_D_E
+                    }
+                  )
+                vidRanges +=
+                  PopulationSpecKt.vidRange {
+                    startVid = poolStart
+                    endVidInclusive = poolStart + 99L
+                  }
+              }
+          }
+        }
+      },
+    )
 
   private fun uint64Value(value: Long): ParquetValue =
     ParquetValue.newBuilder().setUint64Value(value).build()
 
   private fun stringValue(value: String): ParquetValue =
     ParquetValue.newBuilder().setStringValue(value).build()
+
+  @Test
+  fun `compiled ranked model retains a zero fingerprint and randomizes a null fingerprint`() =
+    runBlocking<Unit> {
+      tempFolder.root.resolve("labeled").mkdirs()
+      val model =
+        java.nio.file.Path.of(
+          Runfiles.preload()
+            .unmapped()
+            .rlocation("_main/src/main/resources/testing/labeler/ranked_model_riegeli_list")
+        )
+      val compiled =
+        VirtualPeopleVidAssigner.fromCompiledNodeBlob(
+          ByteString.copyFrom(Files.readAllBytes(model))
+        )
+      val assigner = CapturingVidAssigner(compiled::assign)
+      val config =
+        VidLabelerParamsKt.modelLineConfig {
+          eventTemplateVersion = 1
+          requiredEntityKeyFieldMapping["campaign"] = "campaign"
+          val sources =
+            mapOf(
+              "event_id.id" to "event_id",
+              "timestamp_usec" to EVENT_TIME_COLUMN,
+              "profile_info.phone_user_info.user_id_fingerprint" to "phone_fp",
+            )
+          for ((path, name) in sources) {
+            labelerInputFieldMapping += labelerInputFieldMapping {
+              fieldPath = path
+              scalar = scalarColumn { column = name }
+            }
+          }
+        }
+      val poolStart = 1_000L
+      val population =
+        PopulationAttributeWriter(
+          TestEvent.getDescriptor(),
+          populationSpec {
+            subpopulations +=
+              PopulationSpecKt.subPopulation {
+                attributes += Any.pack(person { gender = Person.Gender.FEMALE })
+                vidRanges +=
+                  PopulationSpecKt.vidRange {
+                    startVid = poolStart
+                    endVidInclusive = poolStart + 99L
+                  }
+              }
+          },
+        )
+      val digest = UserIdDigest(10L, 10)
+      val ranks = Bytes12IntMap().apply { put(digest.high, digest.low, 2) }
+      val sink =
+        sink(
+          listOf(
+            context(
+                ActiveWindow(startMicros = 0L, endMicros = 10_000L),
+                assigner = assigner,
+                rankIndex = MemoizedRankIndex.fromMaps(mapOf(poolStart to ranks)),
+              )
+              .copy(config = config)
+          ),
+          converter = ParquetImpressionConverter(TestEvent.getDescriptor(), population),
+        )
+      fun row(event: String, timestamp: Long, fingerprint: ParquetValue) =
+        DigestedEvent(
+          row =
+            mapOf(
+              "event_id" to stringValue(event),
+              EVENT_TIME_COLUMN to ParquetValue.newBuilder().setInt64Value(timestamp).build(),
+              "campaign" to stringValue(event),
+              "phone_fp" to fingerprint,
+            ),
+          digest = digest,
+        )
+
+      try {
+        sink.processBatch(
+          listOf(
+            row("zero", 1_000L, uint64Value(0L)),
+            row("null", 2_000L, ParquetValue.getDefaultInstance()),
+          )
+        )
+        sink.commit()
+      } finally {
+        sink.close()
+      }
+
+      val inputs = assigner.inputs.associateBy { it.eventId.id }
+      val zero = inputs.getValue("zero").profileInfo.phoneUserInfo
+      assertThat(zero.hasUserIdFingerprint()).isTrue()
+      assertThat(zero.userIdFingerprint).isEqualTo(0L)
+      val missing = inputs.getValue("null").profileInfo.phoneUserInfo
+      assertThat(missing.hasUserIdFingerprint()).isTrue()
+      assertThat(missing.userIdFingerprint).isNotEqualTo(0L)
+      val impressions =
+        readImpressions(readSoleBlobDetails()).associateBy { it.entityKeysList.single().entityId }
+      assertThat(impressions.getValue("zero").vid).isIn(poolStart until poolStart + 80L)
+      assertThat(impressions.getValue("null").vid).isIn(poolStart + 80L until poolStart + 100L)
+      assertThat(
+          counterValue(
+            "edpa.vid_labeler.impressions_labeled_with_random_reference_id",
+            labelAttrs(),
+          )
+        )
+        .isEqualTo(1)
+    }
 
   @Test
   fun `commit emits one labeled impression per assigned virtual person for co-viewing`() =
