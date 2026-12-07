@@ -384,7 +384,7 @@ module "requisition_fetcher_cloud_function" {
   # Keep this below the scheduler's attempt deadline so one scheduled invocation can
   # finish instead of timing out and leaving work running while another scan starts.
   # Cloud Run's HTTP timeout ends the response; it does not terminate application work.
-  # One instance accepting one request also bounds simultaneous test-triggered scans.
+  # Admission concurrency limits active HTTP requests; timed-out handlers can outlive them.
   timeout_seconds = 1740
   max_instances   = 1
   concurrency     = 1
