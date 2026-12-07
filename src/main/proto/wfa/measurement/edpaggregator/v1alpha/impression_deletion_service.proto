@@ -36,9 +36,9 @@ service ImpressionDeletionService {
   // Admits a deletion. Replaying the same ID and inputs returns that deletion.
   // A different deletion can be admitted only after the current one succeeds
   // or is rejected before any publication or cleanup begins.
-  // If the provider already has an eviction reservation or healing is running,
-  // creation fails with FAILED_PRECONDITION and reason UPLOAD_HEALING_IN_PROGRESS.
-  // The operator can retry after that operation finishes.
+  // If the provider already has a pending correction, an unfinished healing
+  // plan, or an eviction reservation, creation fails with FAILED_PRECONDITION
+  // and reason UPLOAD_HEALING_IN_PROGRESS. Retry after the earlier work finishes.
   rpc CreateImpressionDeletion(CreateImpressionDeletionRequest)
       returns (ImpressionDeletion) {
     option (google.api.method_signature) =
