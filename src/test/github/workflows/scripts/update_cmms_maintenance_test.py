@@ -15,8 +15,13 @@
 """Regressions for ordinary and opt-in maintenance rollouts."""
 
 import ast
+import json
+import os
 from pathlib import Path
 import re
+import subprocess
+import tempfile
+import textwrap
 import unittest
 
 WORKFLOW = (
@@ -223,6 +228,122 @@ class UpdateCmmsMaintenanceTest(unittest.TestCase):
                         results={MAINTENANCE[-1]: "skipped"},
                     )
                 )
+
+    def run_kingdom_rollout(self, deployments, failed_deployment=""):
+        kingdom = WORKFLOW.with_name("configure-kingdom.yml").read_text()
+        match = re.search(
+            r"- name: Wait for rollout\n        if: .*\n        run: \|\n"
+            r"((?:          .*\n)+)",
+            kingdom,
+        )
+        self.assertIsNotNone(match)
+        script = textwrap.dedent(match[1])
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            kubectl = root / "kubectl"
+            kubectl.write_text(
+                "#!/usr/bin/env python3\n"
+                "import json, os, sys\n"
+                'with open(os.environ["KUBECTL_LOG"], "a") as stream:\n'
+                '    stream.write(json.dumps(sys.argv[1:]) + "\\n")\n'
+                'if sys.argv[1:3] == ["get", "deployments"]:\n'
+                '    print(os.environ["FAKE_DEPLOYMENTS"])\n'
+                'elif sys.argv[1:3] == ["rollout", "status"]:\n'
+                '    if sys.argv[3] == os.environ["FAKE_FAILED_DEPLOYMENT"]:\n'
+                "        sys.exit(1)\n"
+                "else:\n"
+                "    sys.exit(2)\n"
+            )
+            kubectl.chmod(0o755)
+            log = root / "kubectl.log"
+            result = subprocess.run(
+                [
+                    "bash",
+                    "--noprofile",
+                    "--norc",
+                    "-e",
+                    "-o",
+                    "pipefail",
+                    "-c",
+                    script,
+                ],
+                env={
+                    **os.environ,
+                    "PATH": str(root) + os.pathsep + os.environ["PATH"],
+                    "KUBECTL_LOG": str(log),
+                    "FAKE_DEPLOYMENTS": "\n".join(deployments),
+                    "FAKE_FAILED_DEPLOYMENT": failed_deployment,
+                },
+                capture_output=True,
+                text=True,
+                timeout=5,
+                check=False,
+            )
+            calls = [json.loads(line) for line in log.read_text().splitlines()]
+        return result, [
+            call for call in calls if call[:2] == ["rollout", "status"]
+        ]
+
+    def test_kingdom_rollout_allows_longer_migrations_only_for_data_server(
+        self,
+    ):
+        # Match the resource name regardless of kubectl's resource-type spelling.
+        for prefix in ("deployment.apps/", "deployment/"):
+            with self.subTest(prefix=prefix):
+                deployments = [
+                    prefix + "v2alpha-public-api-server-deployment",
+                    prefix + "gcp-kingdom-data-server-deployment",
+                    prefix + "system-api-server-deployment",
+                ]
+                result, calls = self.run_kingdom_rollout(deployments)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(
+                    calls,
+                    [
+                        [
+                            "rollout",
+                            "status",
+                            deployments[0],
+                            "--namespace=default",
+                            "--timeout=5m",
+                        ],
+                        [
+                            "rollout",
+                            "status",
+                            deployments[1],
+                            "--namespace=default",
+                            "--timeout=30m",
+                        ],
+                        [
+                            "rollout",
+                            "status",
+                            deployments[2],
+                            "--namespace=default",
+                            "--timeout=5m",
+                        ],
+                    ],
+                )
+
+    def test_kingdom_rollout_stops_when_migration_or_api_rollout_fails(self):
+        deployments = [
+            "deployment.apps/gcp-kingdom-data-server-deployment",
+            "deployment.apps/v2alpha-public-api-server-deployment",
+            "deployment.apps/system-api-server-deployment",
+        ]
+        for index in (0, 1):
+            with self.subTest(failed_deployment=deployments[index]):
+                result, calls = self.run_kingdom_rollout(
+                    deployments, deployments[index]
+                )
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual(
+                    [call[2] for call in calls], deployments[: index + 1]
+                )
+
+    def test_kingdom_rollout_fails_when_no_deployments_exist(self):
+        result, calls = self.run_kingdom_rollout([])
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(calls, [])
 
     def test_normal_rollout_keeps_api_and_terraform_path(self):
         for job in (
