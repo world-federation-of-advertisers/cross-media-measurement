@@ -26,8 +26,10 @@ import com.google.type.date
 import com.google.type.dateTime
 import com.google.type.interval
 import com.google.type.timeZone
+import io.grpc.Context
 import io.grpc.Status
 import io.grpc.StatusRuntimeException
+import io.grpc.kotlin.GrpcContextElement
 import io.opentelemetry.api.GlobalOpenTelemetry
 import io.opentelemetry.sdk.OpenTelemetrySdk
 import io.opentelemetry.sdk.testing.exporter.InMemorySpanExporter
@@ -42,6 +44,7 @@ import kotlin.test.assertFailsWith
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import org.junit.After
 import org.junit.Before
@@ -80,6 +83,7 @@ import org.wfanet.measurement.access.v1alpha.principal
 import org.wfanet.measurement.api.v2alpha.MeasurementConsumerKey
 import org.wfanet.measurement.api.v2alpha.ModelLineKey
 import org.wfanet.measurement.common.Instrumentation
+import org.wfanet.measurement.common.base64UrlDecode
 import org.wfanet.measurement.common.base64UrlEncode
 import org.wfanet.measurement.common.getRuntimePath
 import org.wfanet.measurement.common.grpc.testing.GrpcTestServerRule
@@ -90,6 +94,7 @@ import org.wfanet.measurement.common.telemetry.ReportTraceAttributes
 import org.wfanet.measurement.common.testing.verifyProtoArgument
 import org.wfanet.measurement.common.toProtoTime
 import org.wfanet.measurement.config.reporting.MetricSpecConfig
+import org.wfanet.measurement.integration.testing.ReportProtocolChecks
 import org.wfanet.measurement.internal.reporting.v2.BatchGetMetricCalculationSpecsRequest
 import org.wfanet.measurement.internal.reporting.v2.CreateReportRequestKt
 import org.wfanet.measurement.internal.reporting.v2.MetricCalculationSpec
@@ -116,8 +121,10 @@ import org.wfanet.measurement.internal.reporting.v2.timeIntervals as internalTim
 import org.wfanet.measurement.reporting.service.api.v2alpha.ReportScheduleInfoServerInterceptor.Companion.withReportScheduleInfo
 import org.wfanet.measurement.reporting.v2alpha.BatchCreateMetricsRequest
 import org.wfanet.measurement.reporting.v2alpha.BatchGetMetricsRequest
+import org.wfanet.measurement.reporting.v2alpha.ListReportsPageToken
 import org.wfanet.measurement.reporting.v2alpha.ListReportsPageTokenKt
 import org.wfanet.measurement.reporting.v2alpha.ListReportsRequest
+import org.wfanet.measurement.reporting.v2alpha.ListReportsResponse
 import org.wfanet.measurement.reporting.v2alpha.Metric
 import org.wfanet.measurement.reporting.v2alpha.MetricResultKt.reachResult
 import org.wfanet.measurement.reporting.v2alpha.MetricResultKt.watchDurationResult
@@ -130,6 +137,9 @@ import org.wfanet.measurement.reporting.v2alpha.Report.ReportingInterval
 import org.wfanet.measurement.reporting.v2alpha.ReportKt
 import org.wfanet.measurement.reporting.v2alpha.ReportingSet
 import org.wfanet.measurement.reporting.v2alpha.ReportingSetKt
+import org.wfanet.measurement.reporting.v2alpha.ReportsGrpcKt.ReportsCoroutineImplBase as PublicReportsCoroutineImplBase
+import org.wfanet.measurement.reporting.v2alpha.ReportsGrpcKt.ReportsCoroutineStub
+import org.wfanet.measurement.reporting.v2alpha.basicReport
 import org.wfanet.measurement.reporting.v2alpha.batchCreateMetricsRequest
 import org.wfanet.measurement.reporting.v2alpha.batchCreateMetricsResponse
 import org.wfanet.measurement.reporting.v2alpha.batchGetMetricsRequest
@@ -266,6 +276,17 @@ class ReportsServiceTest {
     addService(internalReportsMock)
     addService(metricsMock)
     addService(internalMetricCalculationSpecsMock)
+    // Exercise the cloud lookup against ReportsService; only authentication is supplied here.
+    addService(
+      object : PublicReportsCoroutineImplBase() {
+        override suspend fun listReports(request: ListReportsRequest): ListReportsResponse {
+          val authenticatedContext = withPrincipalAndScopes(PRINCIPAL, SCOPES) { Context.current() }
+          return withContext(GrpcContextElement(authenticatedContext)) {
+            service.listReports(request)
+          }
+        }
+      }
+    )
   }
 
   private lateinit var service: ReportsService
@@ -293,7 +314,10 @@ class ReportsServiceTest {
     service = newReportsService()
   }
 
-  private fun newReportsService(metricBatchSize: Int = 1000): ReportsService =
+  private fun newReportsService(
+    metricBatchSize: Int = 1000,
+    metricBatchConcurrency: Int = 16,
+  ): ReportsService =
     ReportsService(
       InternalReportsCoroutineStub(grpcTestServerRule.channel),
       InternalMetricCalculationSpecsCoroutineStub(grpcTestServerRule.channel),
@@ -302,6 +326,7 @@ class ReportsServiceTest {
       Authorization(PermissionsGrpcKt.PermissionsCoroutineStub(grpcTestServerRule.channel)),
       randomMock,
       metricBatchSize = metricBatchSize,
+      metricBatchConcurrency = metricBatchConcurrency,
     )
 
   @After
@@ -2379,14 +2404,23 @@ class ReportsServiceTest {
 
   @Test
   fun `createReport returns report with MAX_BATCH_SIZE_FOR_BATCH_CREATE_METRICS plus 1 metrics`() =
-    assertCreateReportMetricBatching(1000)
+    assertCreateBatches(1000)
 
   @Test
   fun `createReport uses configured metric batch size and parallel requests`() =
-    assertCreateReportMetricBatching(25)
+    assertCreateBatches(25)
 
-  private fun assertCreateReportMetricBatching(batchSize: Int): Unit = runBlocking {
-    service = newReportsService(batchSize)
+  @Test
+  fun `createReport uses configured metric concurrency above three`() =
+    assertCreateBatches(25, concurrency = 7)
+
+  @Test
+  fun `ReportsService rejects zero metric batch concurrency`() {
+    assertFailsWith<IllegalArgumentException> { newReportsService(metricBatchConcurrency = 0) }
+  }
+
+  private fun assertCreateBatches(batchSize: Int, concurrency: Int = 16): Unit = runBlocking {
+    service = newReportsService(batchSize, metricBatchConcurrency = concurrency)
     val internalMetricCalculationSpec = internalMetricCalculationSpec {
       cmmsMeasurementConsumerId = MEASUREMENT_CONSUMER_KEYS.first().measurementConsumerId
       externalMetricCalculationSpecId = "1234"
@@ -2531,14 +2565,15 @@ class ReportsServiceTest {
         }
         .metricsList
     val arrivals = AtomicInteger()
-    val firstThree = CompletableDeferred<Unit>()
+    val firstWave = CompletableDeferred<Unit>()
+    val waveSize = minOf(concurrency, (intervalCount + batchSize - 1) / batchSize)
     metricsMock.stub {
       onBlocking { batchCreateMetrics(any()) } doSuspendableAnswer
         { invocation ->
           val batch = invocation.getArgument<BatchCreateMetricsRequest>(0)
-          if (batchSize == 100 && arrivals.incrementAndGet() <= 3) {
-            if (arrivals.get() == 3) firstThree.complete(Unit)
-            withTimeout(10_000) { firstThree.await() }
+          if (arrivals.incrementAndGet() <= waveSize) {
+            if (arrivals.get() == waveSize) firstWave.complete(Unit)
+            withTimeout(10_000) { firstWave.await() }
           }
           batchCreateMetricsResponse {
             metrics +=
@@ -3749,14 +3784,17 @@ class ReportsServiceTest {
 
   @Test
   fun `getReport returns the report with RUNNING when there are more than max batch size metrics`() =
-    assertGetReportMetricBatching(1000)
+    assertGetBatches(1000)
 
   @Test
-  fun `getReport uses configured metric batch size and parallel requests`() =
-    assertGetReportMetricBatching(25)
+  fun `getReport uses configured metric batch size and parallel requests`() = assertGetBatches(25)
 
-  private fun assertGetReportMetricBatching(batchSize: Int): Unit = runBlocking {
-    service = newReportsService(batchSize)
+  @Test
+  fun `getReport uses configured metric concurrency above three`() =
+    assertGetBatches(25, concurrency = 7)
+
+  private fun assertGetBatches(batchSize: Int, concurrency: Int = 16): Unit = runBlocking {
+    service = newReportsService(batchSize, metricBatchConcurrency = concurrency)
     val startSec = 1704096000L
     val incrementSec = 60 * 60 * 24
     val intervalCount = BATCH_GET_METRICS_LIMIT + 1
@@ -3868,14 +3906,15 @@ class ReportsServiceTest {
         }
         .metricsList
     val arrivals = AtomicInteger()
-    val firstThree = CompletableDeferred<Unit>()
+    val firstWave = CompletableDeferred<Unit>()
+    val waveSize = minOf(concurrency, (intervalCount + batchSize - 1) / batchSize)
     metricsMock.stub {
       onBlocking { batchGetMetrics(any()) } doSuspendableAnswer
         { invocation ->
           val batch = invocation.getArgument<BatchGetMetricsRequest>(0)
-          if (batchSize == 100 && arrivals.incrementAndGet() <= 3) {
-            if (arrivals.get() == 3) firstThree.complete(Unit)
-            withTimeout(10_000) { firstThree.await() }
+          if (arrivals.incrementAndGet() <= waveSize) {
+            if (arrivals.get() == waveSize) firstWave.complete(Unit)
+            withTimeout(10_000) { firstWave.await() }
           }
           batchGetMetricsResponse {
             metrics += availableMetrics.filter { it.name in batch.namesList }
@@ -4450,6 +4489,152 @@ class ReportsServiceTest {
         }
       )
   }
+
+  @Test
+  fun `protocol lookup skips unrelated report metrics across pages`() = runBlocking {
+    val parent = MEASUREMENT_CONSUMER_KEYS.first().toName()
+    val owner = basicReport {
+      name = "$parent/basicReports/selected"
+      createTime = timestamp { seconds = 100 }
+    }
+    val matchingReport =
+      INTERNAL_REACH_REPORTS.pendingReport.copy {
+        createTime = timestamp { seconds = 200 }
+        details = details.copy { basicReport = owner.name }
+      }
+    val unrelatedReport =
+      INTERNAL_WATCH_DURATION_REPORTS.pendingReport.copy {
+        createTime = timestamp { seconds = 300 }
+        details = details.copy { basicReport = "$parent/basicReports/unrelated" }
+      }
+    // Page size one leaves the newer unrelated Report on its own page, with lookahead.
+    whenever(internalReportsMock.streamReports(any()))
+      .thenReturn(flowOf(unrelatedReport, matchingReport), flowOf(matchingReport))
+    val measurementA = "$parent/measurements/a"
+    val measurementB = "$parent/measurements/b"
+    val completedMetric =
+      SUCCEEDED_REACH_METRIC.copy {
+        result =
+          result.copy { cmmsMeasurements += listOf(measurementA, measurementB, measurementA) }
+      }
+    whenever(metricsMock.batchGetMetrics(any())).thenAnswer {
+      val request = it.arguments[0] as BatchGetMetricsRequest
+      check(request.namesList == listOf(completedMetric.name)) {
+        "Protocol lookup must not read Metrics from the unrelated Report"
+      }
+      batchGetMetricsResponse { metrics += completedMetric }
+    }
+
+    val names =
+      ReportProtocolChecks.measurementNames(owner, ReportsCoroutineStub(grpcTestServerRule.channel))
+
+    assertThat(names).containsExactly(measurementA, measurementB).inOrder()
+    verifyBlocking(internalReportsMock, times(2)) { streamReports(any()) }
+    verifyProtoArgument(metricsMock, MetricsCoroutineImplBase::batchGetMetrics)
+      .isEqualTo(
+        batchGetMetricsRequest {
+          this.parent = parent
+          this.names += completedMetric.name
+        }
+      )
+  }
+
+  @Test
+  fun `listReports filters basic report before fetching unrelated metrics`() = runBlocking {
+    val basicReportName = "${MEASUREMENT_CONSUMER_KEYS.first().toName()}/basicReports/selected"
+    val matchingReport =
+      INTERNAL_REACH_REPORTS.pendingReport.copy {
+        details = details.copy { basicReport = basicReportName }
+      }
+    whenever(internalReportsMock.streamReports(any()))
+      .thenReturn(flowOf(matchingReport, INTERNAL_WATCH_DURATION_REPORTS.pendingReport))
+
+    val request = listReportsRequest {
+      parent = MEASUREMENT_CONSUMER_KEYS.first().toName()
+      filter = "basic_report == '$basicReportName'"
+    }
+    val result = withPrincipalAndScopes(PRINCIPAL, SCOPES) { service.listReports(request) }
+
+    assertThat(result)
+      .isEqualTo(
+        listReportsResponse {
+          reports += PENDING_REACH_REPORT.copy { basicReport = basicReportName }
+        }
+      )
+    verifyProtoArgument(metricsMock, MetricsCoroutineImplBase::batchGetMetrics)
+      .isEqualTo(
+        batchGetMetricsRequest {
+          parent = request.parent
+          names += RUNNING_REACH_METRIC.name
+        }
+      )
+  }
+
+  @Test
+  fun `listReports preserves cursor when metadata filter excludes the whole page`() = runBlocking {
+    val request = listReportsRequest {
+      parent = MEASUREMENT_CONSUMER_KEYS.first().toName()
+      pageSize = 1
+      filter = "name == '${PENDING_WATCH_DURATION_REPORT.name}'"
+    }
+    val result = withPrincipalAndScopes(PRINCIPAL, SCOPES) { service.listReports(request) }
+
+    assertThat(result.reportsList).isEmpty()
+    assertThat(result.nextPageToken).isNotEmpty()
+    assertThat(ListReportsPageToken.parseFrom(result.nextPageToken.base64UrlDecode()))
+      .isEqualTo(
+        listReportsPageToken {
+          pageSize = 1
+          cmmsMeasurementConsumerId = MEASUREMENT_CONSUMER_KEYS.first().measurementConsumerId
+          lastReport =
+            ListReportsPageTokenKt.previousPageEnd {
+              cmmsMeasurementConsumerId = MEASUREMENT_CONSUMER_KEYS.first().measurementConsumerId
+              createTime = INTERNAL_REACH_REPORTS.pendingReport.createTime
+              externalReportId = INTERNAL_REACH_REPORTS.pendingReport.externalReportId
+            }
+        }
+      )
+    verifyBlocking(metricsMock, times(0)) { batchGetMetrics(any()) }
+  }
+
+  @Test
+  fun `listReports evaluates mixed metadata and state filters after fetching metrics`() =
+    runBlocking {
+      val basicReportName = "${MEASUREMENT_CONSUMER_KEYS.first().toName()}/basicReports/selected"
+      val matchingReport =
+        INTERNAL_REACH_REPORTS.pendingReport.copy {
+          details = details.copy { basicReport = basicReportName }
+        }
+      whenever(internalReportsMock.streamReports(any()))
+        .thenReturn(flowOf(matchingReport, INTERNAL_WATCH_DURATION_REPORTS.pendingReport))
+      whenever(metricsMock.batchGetMetrics(any())).thenAnswer {
+        val request = it.arguments[0] as BatchGetMetricsRequest
+        val metrics =
+          mapOf(
+            RUNNING_REACH_METRIC.name to RUNNING_REACH_METRIC,
+            SUCCEEDED_WATCH_DURATION_METRIC.name to SUCCEEDED_WATCH_DURATION_METRIC,
+          )
+        batchGetMetricsResponse { this.metrics += request.namesList.map { metrics.getValue(it) } }
+      }
+      val request = listReportsRequest {
+        parent = MEASUREMENT_CONSUMER_KEYS.first().toName()
+        filter = "basic_report == '$basicReportName' || state == ${Report.State.SUCCEEDED.number}"
+      }
+      val result = withPrincipalAndScopes(PRINCIPAL, SCOPES) { service.listReports(request) }
+
+      assertThat(result.reportsList.map { it.name })
+        .containsExactly(PENDING_REACH_REPORT.name, PENDING_WATCH_DURATION_REPORT.name)
+      assertThat(result.reportsList.single { it.name == PENDING_WATCH_DURATION_REPORT.name }.state)
+        .isEqualTo(Report.State.SUCCEEDED)
+      verifyProtoArgument(metricsMock, MetricsCoroutineImplBase::batchGetMetrics)
+        .isEqualTo(
+          batchGetMetricsRequest {
+            parent = request.parent
+            names += RUNNING_REACH_METRIC.name
+            names += SUCCEEDED_WATCH_DURATION_METRIC.name
+          }
+        )
+    }
 
   @Test
   fun `listReports throws UNAUTHENTICATED when no principal is found`() {

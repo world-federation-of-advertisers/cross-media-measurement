@@ -16,6 +16,7 @@
 
 package org.wfanet.measurement.reporting.service.api.v2alpha
 
+import com.google.api.expr.v1alpha1.Expr
 import com.google.protobuf.Timestamp
 import com.google.protobuf.util.Timestamps
 import com.google.type.Date
@@ -119,9 +120,11 @@ class ReportsService(
   private val metricBatchSize: Int,
   private val allowSamplingIntervalWrapping: Boolean = false,
   coroutineContext: CoroutineContext = EmptyCoroutineContext,
+  private val metricBatchConcurrency: Int = 16,
 ) : ReportsCoroutineImplBase(coroutineContext) {
   init {
     require(metricBatchSize in 1..MAX_METRIC_BATCH_SIZE)
+    require(metricBatchConcurrency > 0)
   }
 
   private data class CreateReportInfo(
@@ -175,7 +178,10 @@ class ReportsService(
       }
 
     val subResults: List<InternalReport> =
-      results.subList(0, min(results.size, listReportsPageToken.pageSize))
+      prefilterReports(
+        results.subList(0, min(results.size, listReportsPageToken.pageSize)),
+        request.filter,
+      )
 
     // Get metrics.
     val metricNames: Flow<String> = flow {
@@ -211,7 +217,12 @@ class ReportsService(
       batchGetMetrics(request.parent, items)
     }
     val externalIdToMetricMap: Map<String, Metric> = buildMap {
-      submitBatchRequests(metricNames, metricBatchSize, callRpc, concurrency = 3) { response ->
+      submitBatchRequests(
+          metricNames,
+          metricBatchSize,
+          callRpc,
+          concurrency = metricBatchConcurrency,
+        ) { response ->
           response.metricsList
         }
         .collect { metrics: List<Metric> ->
@@ -332,7 +343,12 @@ class ReportsService(
         ),
       )
     val externalIdToMetricMap: Map<String, Metric> = buildMap {
-      submitBatchRequests(metricNames, metricBatchSize, callRpc, concurrency = 3) { response ->
+      submitBatchRequests(
+          metricNames,
+          metricBatchSize,
+          callRpc,
+          concurrency = metricBatchConcurrency,
+        ) { response ->
           response.metricsList
         }
         .collect { metrics: List<Metric> ->
@@ -554,11 +570,13 @@ class ReportsService(
       batchCreateMetrics(request.parent, items)
     }
     val externalIdToMetricMap: Map<String, Metric> = buildMap {
-      // Each chunk already fans out to Kingdom with its own concurrency via
-      // kingdomMeasurementBatchConcurrency, so raising concurrency at this outer layer too
-      // would multiply Kingdom's effective concurrent load rather than add to it.
-      submitBatchRequests(createMetricRequests, metricBatchSize, callRpc, concurrency = 3) {
-          response ->
+      // Overlap independent metric batches; MetricsService bounds their combined Kingdom RPCs.
+      submitBatchRequests(
+          createMetricRequests,
+          metricBatchSize,
+          callRpc,
+          concurrency = metricBatchConcurrency,
+        ) { response ->
           response.metricsList
         }
         .collect { metrics: List<Metric> ->
@@ -986,6 +1004,68 @@ class ReportsService(
     return result
   }
 
+  /**
+   * Rejects reports using filters whose inputs are already available before loading Metrics.
+   *
+   * Result-dependent filters still run after Metric synchronization. Pagination continues to use
+   * the original unfiltered page, so excluding every report can return an empty page with a token.
+   */
+  private fun prefilterReports(
+    reports: List<InternalReport>,
+    filter: String,
+  ): List<InternalReport> {
+    if (filter.isEmpty()) {
+      return reports
+    }
+    val astAndIssues =
+      try {
+        ENV.compile(filter)
+      } catch (_: NullPointerException) {
+        throw Status.INVALID_ARGUMENT.withDescription("filter is not a valid CEL expression")
+          .asRuntimeException()
+      }
+    if (astAndIssues.hasIssues()) {
+      throw Status.INVALID_ARGUMENT.withDescription(
+          "filter is not a valid CEL expression: ${astAndIssues.issues}"
+        )
+        .asRuntimeException()
+    }
+    if (!isMetadataOnlyFilter(astAndIssues.ast.expr)) {
+      return reports
+    }
+
+    val metadata =
+      reports.map { internalReport ->
+        report {
+          name =
+            ReportKey(internalReport.cmmsMeasurementConsumerId, internalReport.externalReportId)
+              .toName()
+          basicReport = internalReport.details.basicReport
+          tags.putAll(internalReport.details.tagsMap)
+          createTime = internalReport.createTime
+        }
+      }
+    val matchingNames = filterReports(metadata, filter).map { it.name }.toHashSet()
+    return reports.filter {
+      ReportKey(it.cmmsMeasurementConsumerId, it.externalReportId).toName() in matchingNames
+    }
+  }
+
+  private fun isMetadataOnlyFilter(expression: Expr): Boolean {
+    return when (expression.exprKindCase) {
+      Expr.ExprKindCase.CONST_EXPR -> true
+      Expr.ExprKindCase.IDENT_EXPR -> expression.identExpr.name in METADATA_FILTER_FIELDS
+      Expr.ExprKindCase.SELECT_EXPR -> isMetadataOnlyFilter(expression.selectExpr.operand)
+      Expr.ExprKindCase.CALL_EXPR ->
+        (!expression.callExpr.hasTarget() || isMetadataOnlyFilter(expression.callExpr.target)) &&
+          expression.callExpr.argsList.all { isMetadataOnlyFilter(it) }
+      Expr.ExprKindCase.LIST_EXPR ->
+        expression.listExpr.elementsList.all { isMetadataOnlyFilter(it) }
+      // Unknown expression shapes and comprehensions retain the full result path.
+      else -> false
+    }
+  }
+
   private fun filterReports(reports: List<Report>, filter: String): List<Report> {
     return try {
       CelPredicates.filterList(ENV, reports, filter)
@@ -1001,6 +1081,7 @@ class ReportsService(
   }
 
   companion object {
+    private val METADATA_FILTER_FIELDS = setOf("name", "basic_report", "tags", "create_time")
     private val RESOURCE_ID_REGEX = ResourceIds.AIP_122_REGEX
     private val ENV: Env = CelPredicates.buildEnvironment(Report.getDefaultInstance())
   }
