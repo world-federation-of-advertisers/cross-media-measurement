@@ -348,6 +348,9 @@ class Solver:
           logging.warning("%s solver exhausted its time budget.", solver_name)
           budget_exhausted = True
           break
+        # Native setup and polishing may exceed the backend time allowance.
+        # TODO(world-federation-of-advertisers/cross-media-measurement#5204):
+        # Enforce a deadline around the complete native call.
         solution = self._solve_with_initial_value(
             solver_name, self.base_value, remaining)
       finally:
