@@ -44,6 +44,7 @@ import org.wfanet.measurement.access.client.v1alpha.withForwardedTrustedCredenti
 import org.wfanet.measurement.api.v2alpha.DataProviderKey
 import org.wfanet.measurement.api.v2alpha.EventGroupKey
 import org.wfanet.measurement.api.v2alpha.EventMessageDescriptor
+import org.wfanet.measurement.api.v2alpha.EventTemplates
 import org.wfanet.measurement.api.v2alpha.MeasurementConsumerKey
 import org.wfanet.measurement.api.v2alpha.ModelLine
 import org.wfanet.measurement.api.v2alpha.ModelLineEventTemplateVersions
@@ -152,6 +153,8 @@ class BasicReportsService(
   data class ZonedHour(val hour: Int, val zoneId: ZoneId)
 
   private val filterEnv: Env = CelPredicates.buildEnvironment(eventMessageDescriptor.descriptor)
+  private val maxEventTemplateVersion =
+    EventTemplates.getEventDescriptor(eventMessageDescriptor.descriptor).currentVersion
 
   private sealed class ReportingSetMapKey {
     data class Composite(val composite: ReportingSet.Composite) : ReportingSetMapKey()
@@ -370,8 +373,11 @@ class BasicReportsService(
 
     authorization.check(request.parent, requiredPermissionIds)
 
-    fun findVersionError(modelLine: ModelLine): EventTemplateFieldInvalidException? {
+    fun findVersionError(modelLine: ModelLine): StatusRuntimeException? {
       val eventTemplateVersion = ModelLineEventTemplateVersions.resolve(modelLine)
+      unsupportedEventTemplateVersion(modelLine.name, eventTemplateVersion)?.let {
+        return it
+      }
       return try {
         CreateBasicReportRequestValidation.validateEventTemplateVersion(
           request.basicReport,
@@ -381,7 +387,7 @@ class BasicReportsService(
         )
         null
       } catch (e: EventTemplateFieldInvalidException) {
-        e
+        e.asStatusRuntimeException(Status.Code.INVALID_ARGUMENT)
       }
     }
 
@@ -416,6 +422,11 @@ class BasicReportsService(
       if (savedModelLine.type == ModelLine.Type.DEV) {
         authorization.check(request.parent, setOf(Permission.CREATE_WITH_DEV_MODEL_LINE))
       }
+      unsupportedEventTemplateVersion(
+          savedModelLine.name,
+          ModelLineEventTemplateVersions.resolve(savedModelLine),
+        )
+        ?.let { throw it }
     }
 
     suspend fun prepareReport(
@@ -627,12 +638,7 @@ class BasicReportsService(
       )
     }
 
-    var validationError =
-      if (selectedModelLine == null) {
-        checkNotNull(initialVersionError).asStatusRuntimeException(Status.Code.INVALID_ARGUMENT)
-      } else {
-        null
-      }
+    var validationError = if (selectedModelLine == null) checkNotNull(initialVersionError) else null
     val preparation =
       if (validationError == null) {
         try {
@@ -712,6 +718,8 @@ class BasicReportsService(
           InternalErrors.Reason.REPORTING_WINDOW_RESULT_NOT_FOUND,
           InternalErrors.Reason.BASIC_REPORT_STATE_INVALID,
           InternalErrors.Reason.INVALID_BASIC_REPORT,
+          InternalErrors.Reason.REPORT_COMPUTATION_NOT_FOUND,
+          InternalErrors.Reason.REPORT_COMPUTATION_STATE_INVALID,
           null -> Status.INTERNAL.withCause(e).asRuntimeException()
         }
       }
@@ -730,6 +738,14 @@ class BasicReportsService(
       persistedModelLine != selectedModelLineName || persistedReportStart != effectiveReportStart
     ) {
       checkSavedModelLine(persistedModelLine, persistedReportStart)
+    } else if (selectedModelLine == null) {
+      // A pending replay can reuse historical field selections, but the deployed descriptor must
+      // still support the version before we resume creating measurements.
+      unsupportedEventTemplateVersion(
+          initialModelLine.name,
+          ModelLineEventTemplateVersions.resolve(initialModelLine),
+        )
+        ?.let { throw it }
     }
 
     val savedFilters =
@@ -807,6 +823,8 @@ class BasicReportsService(
         InternalErrors.Reason.REPORTING_SET_RESULT_NOT_FOUND,
         InternalErrors.Reason.REPORTING_WINDOW_RESULT_NOT_FOUND,
         InternalErrors.Reason.INVALID_BASIC_REPORT,
+        InternalErrors.Reason.REPORT_COMPUTATION_NOT_FOUND,
+        InternalErrors.Reason.REPORT_COMPUTATION_STATE_INVALID,
         null -> Status.INTERNAL.withCause(e).asRuntimeException()
       }
     }
@@ -853,6 +871,8 @@ class BasicReportsService(
         InternalErrors.Reason.REPORTING_WINDOW_RESULT_NOT_FOUND,
         InternalErrors.Reason.BASIC_REPORT_STATE_INVALID,
         InternalErrors.Reason.INVALID_BASIC_REPORT,
+        InternalErrors.Reason.REPORT_COMPUTATION_NOT_FOUND,
+        InternalErrors.Reason.REPORT_COMPUTATION_STATE_INVALID,
         null -> Exception("Error retrieving internal ImpressionQualificationFilter", e)
       }
     }
@@ -916,6 +936,19 @@ class BasicReportsService(
         ?: throw ModelLineNotActiveException(requestModelLine)
           .asStatusRuntimeException(Status.Code.FAILED_PRECONDITION)
     }
+  }
+
+  private fun unsupportedEventTemplateVersion(
+    modelLine: String,
+    eventTemplateVersion: Int,
+  ): StatusRuntimeException? {
+    if (eventTemplateVersion <= maxEventTemplateVersion) return null
+
+    return Status.FAILED_PRECONDITION.withDescription(
+        "ModelLine $modelLine requires event template version $eventTemplateVersion; " +
+          "Reporting supports versions up to $maxEventTemplateVersion."
+      )
+      .asRuntimeException()
   }
 
   /** Finds a candidate for an idempotent retry by its public report ID. */
@@ -992,6 +1025,8 @@ class BasicReportsService(
     @Suppress("WHEN_ENUM_CAN_BE_NULL_IN_JAVA") // Protobuf enums cannot be null.
     return when (report.state) {
       InternalBasicReport.State.CREATED -> null
+      InternalBasicReport.State.CREATED_MULTIMEASUREMENT,
+      InternalBasicReport.State.MEASUREMENTS_CREATED,
       InternalBasicReport.State.REPORT_CREATED,
       InternalBasicReport.State.UNPROCESSED_RESULTS_READY,
       InternalBasicReport.State.SUCCEEDED ->
@@ -1066,6 +1101,8 @@ class BasicReportsService(
           InternalErrors.Reason.REPORTING_WINDOW_RESULT_NOT_FOUND,
           InternalErrors.Reason.BASIC_REPORT_STATE_INVALID,
           InternalErrors.Reason.INVALID_BASIC_REPORT,
+          InternalErrors.Reason.REPORT_COMPUTATION_NOT_FOUND,
+          InternalErrors.Reason.REPORT_COMPUTATION_STATE_INVALID,
           null -> Status.INTERNAL.withCause(e).asRuntimeException()
         }
       }
@@ -1125,6 +1162,8 @@ class BasicReportsService(
           InternalErrors.Reason.REPORTING_WINDOW_RESULT_NOT_FOUND,
           InternalErrors.Reason.BASIC_REPORT_STATE_INVALID,
           InternalErrors.Reason.INVALID_BASIC_REPORT,
+          InternalErrors.Reason.REPORT_COMPUTATION_NOT_FOUND,
+          InternalErrors.Reason.REPORT_COMPUTATION_STATE_INVALID,
           null -> Status.INTERNAL.withCause(e).asRuntimeException()
         }
       }

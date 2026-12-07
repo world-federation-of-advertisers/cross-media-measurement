@@ -16,6 +16,8 @@
 
 package org.wfanet.measurement.integration.common.reporting.v2
 
+import com.google.protobuf.Descriptors
+import com.google.protobuf.Message
 import com.google.type.Interval
 import com.google.type.date
 import com.google.type.dateTime
@@ -54,9 +56,11 @@ import org.wfanet.measurement.api.v2alpha.MeasurementConsumerKey
 import org.wfanet.measurement.api.v2alpha.MeasurementConsumersGrpcKt.MeasurementConsumersCoroutineStub
 import org.wfanet.measurement.api.v2alpha.MeasurementKt
 import org.wfanet.measurement.api.v2alpha.MeasurementsGrpcKt.MeasurementsCoroutineStub
+import org.wfanet.measurement.api.v2alpha.PopulationSpec
 import org.wfanet.measurement.api.v2alpha.ProtocolConfig
 import org.wfanet.measurement.api.v2alpha.RequisitionSpecKt
 import org.wfanet.measurement.api.v2alpha.eventGroup as cmmsEventGroup
+import org.wfanet.measurement.api.v2alpha.event_group_metadata.testing.SyntheticEventGroupSpec
 import org.wfanet.measurement.api.v2alpha.event_templates.testing.v1.TestEvent
 import org.wfanet.measurement.api.v2alpha.getMeasurementConsumerRequest
 import org.wfanet.measurement.api.v2alpha.listMeasurementsRequest
@@ -81,6 +85,7 @@ import org.wfanet.measurement.integration.common.HMSS_PROTOCOL_CONFIG_CONFIG
 import org.wfanet.measurement.integration.common.InProcessCmmsComponents
 import org.wfanet.measurement.integration.common.InProcessDuchy
 import org.wfanet.measurement.integration.common.PERMISSIONS_CONFIG
+import org.wfanet.measurement.integration.common.SyntheticGenerationSpecs
 import org.wfanet.measurement.integration.common.TRUSTEE_PROTOCOL_CONFIG_CONFIG_NOISE_NO_THRESHOLDS
 import org.wfanet.measurement.integration.crypto.testing.ThrowingKmsClient
 import org.wfanet.measurement.internal.reporting.v2.getBasicReportRequest as internalGetBasicReportRequest
@@ -141,6 +146,11 @@ abstract class InProcessLifeOfAReportIntegrationTest(
   private val hmssEnabled: Boolean,
   private val trusTeeEnabled: Boolean,
   private val metricSpecConfigOverride: MetricSpecConfig? = null,
+  private val eventMessageDescriptor: Descriptors.Descriptor = TestEvent.getDescriptor(),
+  simulatorPopulationSpec: PopulationSpec = SyntheticGenerationSpecs.POPULATION_SPEC_SMALL,
+  syntheticEventGroupSpecs: List<SyntheticEventGroupSpec> =
+    SyntheticGenerationSpecs.SYNTHETIC_DATA_SPECS_SMALL,
+  eventQueryForModelLine: ((String) -> EventQuery<Message>)? = null,
 ) {
 
   protected val expectedProtocol: ProtocolConfig.Protocol.ProtocolCase =
@@ -161,6 +171,10 @@ abstract class InProcessLifeOfAReportIntegrationTest(
       duchyNames = duchyNames,
       hmssEnabled = hmssEnabled,
       trusTeeEnabled = trusTeeEnabled,
+      populationSpec = simulatorPopulationSpec,
+      syntheticEventGroupSpecs = syntheticEventGroupSpecs,
+      eventQueryForModelLine = eventQueryForModelLine,
+      eventMessageDescriptor = eventMessageDescriptor,
     )
 
   private val inProcessCmmsComponentsStartup = TestRule { base, _ ->
@@ -217,7 +231,7 @@ abstract class InProcessLifeOfAReportIntegrationTest(
           SECRETS_DIR,
           measurementConsumerConfig,
           TRUSTED_CERTIFICATES,
-          TestEvent.getDescriptor(),
+          eventMessageDescriptor,
           defaultModelLineName = inProcessCmmsComponents.modelLineResourceName,
           verboseGrpcLogging = false,
           metricSpecConfigOverride = metricSpecConfigOverride,
@@ -648,7 +662,7 @@ abstract class InProcessLifeOfAReportIntegrationTest(
         publicReportsClient,
         reportingServer.internalMetricCalculationSpecsClient,
         reportingServer.internalReportResultsClient,
-        EventMessageDescriptor(TestEvent.getDescriptor()),
+        EventMessageDescriptor(eventMessageDescriptor),
         Clock.systemUTC(),
         MAX_CREATED_BASIC_REPORT_AGE,
       )

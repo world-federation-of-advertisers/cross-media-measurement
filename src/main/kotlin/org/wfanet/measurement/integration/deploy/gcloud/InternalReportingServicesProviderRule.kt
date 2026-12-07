@@ -16,6 +16,7 @@
 
 package org.wfanet.measurement.integration.deploy.gcloud
 
+import com.google.protobuf.Descriptors
 import kotlin.coroutines.EmptyCoroutineContext
 import org.junit.runner.Description
 import org.junit.runners.model.Statement
@@ -23,6 +24,7 @@ import org.wfanet.measurement.api.v2alpha.event_templates.testing.TestEvent
 import org.wfanet.measurement.common.RandomIdGenerator
 import org.wfanet.measurement.common.db.r2dbc.postgres.testing.PostgresDatabaseProviderRule
 import org.wfanet.measurement.common.testing.ProviderRule
+import org.wfanet.measurement.config.reporting.ImpressionQualificationFilterConfig
 import org.wfanet.measurement.gcloud.spanner.testing.SpannerDatabaseAdmin
 import org.wfanet.measurement.gcloud.spanner.testing.SpannerEmulatorDatabaseRule
 import org.wfanet.measurement.reporting.deploy.v2.common.service.DataServices
@@ -34,7 +36,23 @@ class InternalReportingServicesProviderRule(
   emulatorDatabaseAdmin: SpannerDatabaseAdmin,
   private val postgresDatabaseProvider: PostgresDatabaseProviderRule,
   private val impressionQualificationFilterMapping: ImpressionQualificationFilterMapping,
+  private val eventMessageDescriptor: Descriptors.Descriptor = TestEvent.getDescriptor(),
 ) : ProviderRule<Services> {
+  constructor(
+    emulatorDatabaseAdmin: SpannerDatabaseAdmin,
+    postgresDatabaseProvider: PostgresDatabaseProviderRule,
+    impressionQualificationFilterConfig: ImpressionQualificationFilterConfig,
+    eventMessageDescriptor: Descriptors.Descriptor,
+  ) : this(
+    emulatorDatabaseAdmin,
+    postgresDatabaseProvider,
+    ImpressionQualificationFilterMapping(
+      impressionQualificationFilterConfig,
+      eventMessageDescriptor,
+    ),
+    eventMessageDescriptor,
+  )
+
   private val spannerDatabase =
     SpannerEmulatorDatabaseRule(emulatorDatabaseAdmin, REPORTING_CHANGELOG_PATH)
 
@@ -53,7 +71,7 @@ class InternalReportingServicesProviderRule(
               postgresDatabaseProvider.createDatabase(),
               spannerDatabase.databaseClient,
               impressionQualificationFilterMapping,
-              TestEvent.getDescriptor(),
+              eventMessageDescriptor,
               disableMetricsReuse = false,
               validateInsertBasicReport = true,
               validateCreateReportingSet = true,

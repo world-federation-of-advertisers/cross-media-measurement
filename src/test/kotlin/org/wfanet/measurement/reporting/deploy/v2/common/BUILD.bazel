@@ -1,0 +1,19 @@
+load("@wfa_rules_kotlin_jvm//kotlin:defs.bzl", "kt_jvm_test")
+
+kt_jvm_test(
+    name = "CheckGroupingDescriptorCompatibilityTest",
+    srcs = ["CheckGroupingDescriptorCompatibilityTest.kt"],
+    test_class = "org.wfanet.measurement.reporting.deploy.v2.common.CheckGroupingDescriptorCompatibilityTest",
+    deps = [
+        "//src/main/kotlin/org/wfanet/measurement/reporting/deploy/v2/common:event_message_flags",
+        "//src/main/kotlin/org/wfanet/measurement/reporting/service/internal:normalization",
+        "//src/main/proto/wfa/measurement/api/v2alpha:event_annotations_kt_jvm_proto",
+        "//src/main/proto/wfa/measurement/api/v2alpha/event_templates/testing/v1:versioned_report_event_kt_jvm_proto",
+        "//src/main/proto/wfa/measurement/internal/reporting/v2:event_template_field_kt_jvm_proto",
+        "//src/main/proto/wfa/measurement/internal/reporting/v2:report_result_kt_jvm_proto",
+        "@wfa_common_jvm//imports/java/com/google/common/truth",
+        "@wfa_common_jvm//imports/java/com/google/protobuf",
+        "@wfa_common_jvm//imports/java/org/junit",
+        "@wfa_common_jvm//imports/java/picocli",
+    ],
+)
