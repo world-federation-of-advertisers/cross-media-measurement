@@ -295,7 +295,10 @@ class ReportsServiceTest {
     service = newReportsService()
   }
 
-  private fun newReportsService(metricBatchSize: Int = 1000): ReportsService =
+  private fun newReportsService(
+    metricBatchSize: Int = 1000,
+    metricBatchConcurrency: Int = 16,
+  ): ReportsService =
     ReportsService(
       InternalReportsCoroutineStub(grpcTestServerRule.channel),
       InternalMetricCalculationSpecsCoroutineStub(grpcTestServerRule.channel),
@@ -304,6 +307,7 @@ class ReportsServiceTest {
       Authorization(PermissionsGrpcKt.PermissionsCoroutineStub(grpcTestServerRule.channel)),
       randomMock,
       metricBatchSize = metricBatchSize,
+      metricBatchConcurrency = metricBatchConcurrency,
     )
 
   @After
@@ -2478,14 +2482,23 @@ class ReportsServiceTest {
 
   @Test
   fun `createReport returns report with MAX_BATCH_SIZE_FOR_BATCH_CREATE_METRICS plus 1 metrics`() =
-    assertCreateReportMetricBatching(1000)
+    assertCreateBatches(1000)
 
   @Test
   fun `createReport uses configured metric batch size and parallel requests`() =
-    assertCreateReportMetricBatching(25)
+    assertCreateBatches(25)
 
-  private fun assertCreateReportMetricBatching(batchSize: Int): Unit = runBlocking {
-    service = newReportsService(batchSize)
+  @Test
+  fun `createReport uses configured metric concurrency above three`() =
+    assertCreateBatches(25, concurrency = 7)
+
+  @Test
+  fun `ReportsService rejects zero metric batch concurrency`() {
+    assertFailsWith<IllegalArgumentException> { newReportsService(metricBatchConcurrency = 0) }
+  }
+
+  private fun assertCreateBatches(batchSize: Int, concurrency: Int = 16): Unit = runBlocking {
+    service = newReportsService(batchSize, metricBatchConcurrency = concurrency)
     val internalMetricCalculationSpec = internalMetricCalculationSpec {
       cmmsMeasurementConsumerId = MEASUREMENT_CONSUMER_KEYS.first().measurementConsumerId
       externalMetricCalculationSpecId = "1234"
@@ -2630,14 +2643,15 @@ class ReportsServiceTest {
         }
         .metricsList
     val arrivals = AtomicInteger()
-    val firstThree = CompletableDeferred<Unit>()
+    val firstWave = CompletableDeferred<Unit>()
+    val waveSize = minOf(concurrency, (intervalCount + batchSize - 1) / batchSize)
     metricsMock.stub {
       onBlocking { batchCreateMetrics(any()) } doSuspendableAnswer
         { invocation ->
           val batch = invocation.getArgument<BatchCreateMetricsRequest>(0)
-          if (batchSize == 100 && arrivals.incrementAndGet() <= 3) {
-            if (arrivals.get() == 3) firstThree.complete(Unit)
-            withTimeout(10_000) { firstThree.await() }
+          if (arrivals.incrementAndGet() <= waveSize) {
+            if (arrivals.get() == waveSize) firstWave.complete(Unit)
+            withTimeout(10_000) { firstWave.await() }
           }
           batchCreateMetricsResponse {
             metrics +=
@@ -3848,14 +3862,17 @@ class ReportsServiceTest {
 
   @Test
   fun `getReport returns the report with RUNNING when there are more than max batch size metrics`() =
-    assertGetReportMetricBatching(1000)
+    assertGetBatches(1000)
 
   @Test
-  fun `getReport uses configured metric batch size and parallel requests`() =
-    assertGetReportMetricBatching(25)
+  fun `getReport uses configured metric batch size and parallel requests`() = assertGetBatches(25)
 
-  private fun assertGetReportMetricBatching(batchSize: Int): Unit = runBlocking {
-    service = newReportsService(batchSize)
+  @Test
+  fun `getReport uses configured metric concurrency above three`() =
+    assertGetBatches(25, concurrency = 7)
+
+  private fun assertGetBatches(batchSize: Int, concurrency: Int = 16): Unit = runBlocking {
+    service = newReportsService(batchSize, metricBatchConcurrency = concurrency)
     val startSec = 1704096000L
     val incrementSec = 60 * 60 * 24
     val intervalCount = BATCH_GET_METRICS_LIMIT + 1
@@ -3967,14 +3984,15 @@ class ReportsServiceTest {
         }
         .metricsList
     val arrivals = AtomicInteger()
-    val firstThree = CompletableDeferred<Unit>()
+    val firstWave = CompletableDeferred<Unit>()
+    val waveSize = minOf(concurrency, (intervalCount + batchSize - 1) / batchSize)
     metricsMock.stub {
       onBlocking { batchGetMetrics(any()) } doSuspendableAnswer
         { invocation ->
           val batch = invocation.getArgument<BatchGetMetricsRequest>(0)
-          if (batchSize == 100 && arrivals.incrementAndGet() <= 3) {
-            if (arrivals.get() == 3) firstThree.complete(Unit)
-            withTimeout(10_000) { firstThree.await() }
+          if (arrivals.incrementAndGet() <= waveSize) {
+            if (arrivals.get() == waveSize) firstWave.complete(Unit)
+            withTimeout(10_000) { firstWave.await() }
           }
           batchGetMetricsResponse {
             metrics += availableMetrics.filter { it.name in batch.namesList }
