@@ -22,7 +22,6 @@ import com.google.crypto.tink.KeyTemplates
 import com.google.crypto.tink.KeysetHandle
 import com.google.crypto.tink.aead.AeadConfig
 import com.google.crypto.tink.streamingaead.StreamingAeadConfig
-import com.google.protobuf.ByteString
 import java.io.File
 import java.time.Instant
 import java.time.LocalDate
@@ -86,6 +85,7 @@ suspend fun labelReportEvents(
         scalar = scalarColumn { column = "timestamp_usec" }
       }
       eventTemplateFieldMapping["display.viewable_fraction"] = "viewable_fraction"
+      requiredEntityKeyFieldMapping["placement"] = "placement"
     }
   val context =
     ModelLineContext(
@@ -125,6 +125,7 @@ suspend fun labelReportEvents(
       encryptionKeySemaphore = Semaphore(1),
     )
   val viewable = ParquetValue.newBuilder().setFloatValue(1.0f).build()
+  val placement = ParquetValue.newBuilder().setStringValue("test-placement").build()
   try {
     for (batch in vids.chunked(1_000)) {
       sink.processBatch(
@@ -134,10 +135,8 @@ suspend fun labelReportEvents(
               "timestamp_usec" to
                 ParquetValue.newBuilder().setInt64Value(EVENT_DAY_START_MICROS + vid).build(),
               "viewable_fraction" to viewable,
-              "event_id" to
-                ParquetValue.newBuilder()
-                  .setBytesValue(ByteString.copyFromUtf8(vid.toString()))
-                  .build(),
+              "placement" to placement,
+              "event_id" to ParquetValue.newBuilder().setStringValue(vid.toString()).build(),
             )
           )
         }
