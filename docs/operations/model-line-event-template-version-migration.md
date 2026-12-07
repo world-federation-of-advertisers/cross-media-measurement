@@ -64,30 +64,35 @@ version. Population filters referencing population attributes outside that
 version are rejected, so newer fields cannot be silently treated as default
 values for a historical population.
 
-
 ## Before upgrading the Reporting descriptor
 
-Deploy Reporting with support for historical grouping fingerprints before
-activating a descriptor that retires a grouping field. Preserve each field's
-historical version range, path, and enum names while any stored results use it.
-In particular, moving an existing field's `version_added` forward can make
-results written for those earlier versions unreadable.
+Successfully completed BasicReports must remain readable after a descriptor
+upgrade. Deploy Reporting with support for historical grouping fingerprints
+before switching descriptors. Preserve the historical version ranges, field
+paths, and enum names found in completed results. Moving an existing field's
+`version_added` forward can make those results unreadable.
 
-From the Reporting results **Spanner** database, export the result of:
+For the cutover, pause Reporting result assembly and post-processing and let
+their active runs finish. Leave the current descriptor in place while you
+check the stored grouping fingerprints. From the Reporting results **Spanner**
+database, export the result of this read-only query:
 
 ```sql
-SELECT DISTINCT GroupingDimensionFingerprint
-FROM ReportingSetResults
+SELECT DISTINCT Results.GroupingDimensionFingerprint
+FROM ReportingSetResults AS Results
+JOIN BasicReports AS Reports USING (MeasurementConsumerId, ReportResultId)
+WHERE Reports.State = 4  -- SUCCEEDED: post-processing completed
 ```
 
 Save one signed decimal integer per line, without a header, as
 `stored-fingerprints.txt`. Use the Spanner database configured for report results,
-even when the internal Reporting server also uses Postgres. If the deployment
-has several results databases, repeat this check for each one.
+even when the internal Reporting server also uses Postgres. Repeat this check
+for each results database. The export excludes failed and unfinished reports.
 
-Run the comparison with the current and proposed descriptor sets. Use absolute
-paths for input files (Bazel runs the tool from a different directory). Set
-`EVENT_MESSAGE_TYPE` to the configured fully qualified event message name:
+Run the comparison once with the current and proposed descriptor sets and the
+export. Use absolute paths for input files (Bazel runs the tool from a
+different directory). Set `EVENT_MESSAGE_TYPE` to the configured fully
+qualified event message name:
 
 ```shell
 bazel run //src/main/kotlin/org/wfanet/measurement/reporting/deploy/v2/common:CheckGroupingDescriptorCompatibility -- \
@@ -97,9 +102,13 @@ bazel run //src/main/kotlin/org/wfanet/measurement/reporting/deploy/v2/common:Ch
   --stored-fingerprints=/absolute/path/stored-fingerprints.txt
 ```
 
-Exit code 0 means all supplied keys can still be read. A list of keys and exit
-code 1 means the proposed descriptor cannot decode those keys with their
-previous meaning. Keep the current descriptor until the historical
-annotations are corrected or the affected results are migrated. Without the
-export, the tool reports *possible* incompatibilities; it cannot tell whether
-those fingerprints occur in stored results.
+Proceed only if the checker exits with code 0 for every database. If it prints
+keys and exits with code 1, keep the current descriptor and resume the paused
+jobs. Retry the upgrade after restoring compatibility for those completed
+results. Running without the export compares hypothetical keys and cannot
+establish whether any completed report is affected.
+
+Switch the descriptor on all Reporting result readers before resuming result
+assembly and post-processing. Once results are written with the new
+descriptor, keep readers that can decode those results during a rollback.
+Reverting to the previous descriptor alone can make new results unreadable.
