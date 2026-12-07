@@ -769,18 +769,17 @@ class EntityKeyReportTest(
           existing.putAll(response.impressionMetadataList.associateBy { it.blobUri })
         }
       }
-      // Metadata can outlive its impression object. A prefix listing checks every expected
-      // campaign-day object without issuing thousands of individual GCS lookups.
-      val storedBlobNames =
+      // Verify object existence and pinned generations with one inventory pass.
+      val storedBlobGenerations =
         storage
           .list(
             CONFIG.storageBucket,
             Storage.BlobListOption.prefix("$prefix/"),
-            Storage.BlobListOption.fields(Storage.BlobField.NAME),
+            Storage.BlobListOption.fields(Storage.BlobField.NAME, Storage.BlobField.GENERATION),
           )
           .iterateAll()
-          .map { it.name }
-          .toSet()
+          .associate { it.name to it.generation }
+      val storedBlobNames = storedBlobGenerations.keys
       val expectedImpressionKeys =
         (0 until campaignsPerProvider).flatMap { campaign ->
           reportDates.map { date -> "$prefix/$date/impressions-${campaignSuffix(campaign)}" }
@@ -794,6 +793,22 @@ class EntityKeyReportTest(
         }
       check(storedBlobNames.containsAll(referencedMetadataKeys)) {
         "Shared fixture metadata objects are missing; repair the fixture before running reports"
+      }
+      for (campaign in 0 until campaignsPerProvider) {
+        for (date in reportDates) {
+          val metadataKey = metadataBlobKey(campaign, date)
+          val row = existing.getValue("gs://${CONFIG.storageBucket}/$metadataKey")
+          EntityKeyFixtureObjects.verify(
+            metadataKey,
+            row.metadataBlobGeneration,
+            storedBlobGenerations,
+          )
+          EntityKeyFixtureObjects.verify(
+            "$prefix/$date/impressions-${campaignSuffix(campaign)}",
+            row.impressionsBlobGeneration,
+            storedBlobGenerations,
+          )
+        }
       }
       for (row in expected) {
         val actual = existing.getValue(row.blobUri)

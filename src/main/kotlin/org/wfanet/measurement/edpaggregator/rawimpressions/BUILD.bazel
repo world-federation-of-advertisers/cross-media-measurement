@@ -78,7 +78,10 @@ kt_jvm_library(
 
 kt_jvm_library(
     name = "labeler_input_mapper",
-    srcs = ["LabelerInputMapper.kt"],
+    srcs = [
+        "LabelerInputMapper.kt",
+        "RankUserIdColumn.kt",
+    ],
     deps = [
         ":proto_row_projector",
         "//src/main/kotlin/org/wfanet/measurement/common:exception_diagnostics",
