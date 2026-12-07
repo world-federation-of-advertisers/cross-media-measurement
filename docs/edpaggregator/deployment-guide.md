@@ -2217,14 +2217,17 @@ to delete these temporary replacements while they may be needed for recovery. Ke
 request CSV generation under the separate input prefix until the deletion is terminal and its
 workers have stopped.
 
-Before updating to the worker that records resumable uploads, finish active
-deletions and stop the earlier workers. Do not mix workers that use the two
-staging protocols on the same queue. The updated worker records each staging
-upload session in the EDP's private manifest prefix before sending any bytes.
-A retry checks whether the upload completed or cancels it in Cloud Storage
-before clearing temporary objects. If the outcome is unknown, the request
-stays active. Treat these records as private credentials until each session
-has ended; do not share session URLs or expose the manifest prefix to uploaders.
+Before changing the staging upload protocol, finish active deletions and stop
+the earlier workers. Do not mix worker versions that use different staging
+protocols on the same queue. The worker records each upload session separately
+in the EDP's private manifest prefix, then checks that it still owns the attempt
+before sending any bytes. It also records the confirmation for each upload
+separately. A retry prevents the previous attempt from starting more uploads
+before checking its unconfirmed sessions. It verifies that each upload completed
+or cancels it in Cloud Storage before clearing temporary objects. If an outcome
+is unknown, the request stays active. Treat these records as private credentials
+until each session has ended; do not share session URLs or expose the manifest
+prefix to uploaders.
 
 Run `ImpressionScrub` with the standard EDPA TEE flags, the scrub subscription, the private
 `--metadata-storage-public-api-target`, and `--scrub-storage-config=FILE`. The configuration is
@@ -2407,16 +2410,18 @@ that an in-progress upload will not appear later.
 
 If the worker uses a custom Cloud Storage role, grant it
 `storage.objects.update` on writer records under the EDP's private
-deletion-manifests prefix. The worker updates these records when uploads
-settle and when it closes batch staging before cleanup.
+deletion-manifests prefix. The worker updates these records when it starts or
+settles an attempt and when it closes batch staging before cleanup. Individual
+uploads use separate session and confirmation objects.
 
 If a worker exits before Storage confirms an upload, the request stays active
 and another deletion for the same EDP cannot start. The worker error identifies
 the unresolved attempt and its writer record under the request's private manifest
 prefix. Escalate an unresolved upload to the storage operator; do not delete
-the writer record or treat elapsed time as proof of cleanup. Keep writer records
-available for the whole request. The first production rollout of writer tracking
-must include resumable upload recovery ([#5132](https://github.com/world-federation-of-advertisers/cross-media-measurement/pull/5132)).
+the records or treat elapsed time as proof of cleanup. Keep writer, session, and
+confirmation records available for the whole request. The first production rollout of
+writer tracking must include resumable upload recovery
+([#5132](https://github.com/world-federation-of-advertisers/cross-media-measurement/pull/5132)).
 An older writer record can be left behind if Storage saves it but the worker does
 not receive the response. The recovery worker cannot verify records written by
 that older protocol. Finish active requests and stop workers that use an earlier
