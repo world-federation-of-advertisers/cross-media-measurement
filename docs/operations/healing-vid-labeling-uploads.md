@@ -51,6 +51,13 @@ becomes its `ReconcileRequestId`.
 
 ## Inspect a correction
 
+For the same DataProvider, a registered correction takes precedence over
+deletion, even while the correction is waiting for approval. If deletion
+returns `UPLOAD_HEALING_IN_PROGRESS`, use the steps below to finish the
+correction before retrying deletion. If deletion was accepted first, wait for
+its cleanup to finish before retrying the correction with files that already
+reflect the deletion.
+
 Alerts identify the affected DataProvider and plan. List the plans requiring a decision or manual
 attention:
 
