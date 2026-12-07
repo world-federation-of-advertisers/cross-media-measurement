@@ -1,0 +1,85 @@
+// Copyright 2026 The Cross-Media Measurement Authors
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+syntax = "proto3";
+
+package wfa.measurement.config.reporting;
+
+import "google/api/resource.proto";
+import "google/type/interval.proto";
+
+option java_package = "org.wfanet.measurement.config.reporting";
+option java_multiple_files = true;
+option java_outer_classname = "DataProviderReportingConfigProto";
+
+// Reporting server configuration declaring, for each DataProvider, which event
+// template fields it populates.
+message DataProviderReportingConfigs {
+  // Configs for the DataProviders in the deployment. There may be at most one
+  // entry per DataProvider.
+  //
+  // A DataProvider without an entry is treated as supporting every field.
+  repeated DataProviderReportingConfig configs = 1;
+}
+
+// Reporting configuration for a single DataProvider.
+//
+// TODO(world-federation-of-advertisers/cross-media-measurement#4632): Specify
+// how values a DataProvider does not support are reported for groupings, i.e.
+// how partially supported and unsupported fields map to the unspecified value.
+message DataProviderReportingConfig {
+  // Resource name of the DataProvider. Required.
+  string data_provider = 1
+      [(google.api.resource_reference).type = "halo.wfanet.org/DataProvider"];
+
+  // Support for a single event template field over a time interval.
+  message DataProviderFieldSupport {
+    // A field path with respect to the local market Event message with `.`
+    // as the traversal operator, e.g. `person.gender`. Required.
+    //
+    // Must reference a non-virtual field. There may be at most one entry per
+    // field path.
+    string field_path = 1;
+
+    // Interval over which the field is supported. Required.
+    //
+    // The field is treated as supported for a reporting window only if this
+    // interval covers the entire window.
+    google.type.Interval supported_interval = 2;
+
+    // A list of enum values.
+    message EnumValues {
+      // Enum value symbols rather than stringified numbers, e.g. `MALE` not
+      // `1`. Must not be empty.
+      repeated string values = 1;
+    }
+
+    // Which values of an enum field the DataProvider populates.
+    //
+    // Required when the field is of enum type. Must not be set otherwise.
+    oneof enum_support {
+      // Whether the DataProvider populates every value of the enum. Must be
+      // `true` if set.
+      bool all_enum_values = 3;
+
+      // The values the DataProvider populates. The zero value is always
+      // treated as supported.
+      EnumValues enum_values = 4;
+    }
+  }
+
+  // The fields this DataProvider supports. Fields not listed are not
+  // supported.
+  repeated DataProviderFieldSupport field_supports = 2;
+}
