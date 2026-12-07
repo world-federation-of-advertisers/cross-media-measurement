@@ -165,6 +165,81 @@ class MultimeasurementEvaluatorTest {
   }
 
   @Test
+  fun `evaluate releases the reported impressions of a total query with an empty reach clause`() {
+    val reportedImpressions = listOf(exactCount(10L), exactCount(4L), exactCount(8L))
+    val unfiltered = testQuery(groupingPaths = listOf())
+    // An empty reach clause holds for every VID, like no reach filter at all.
+    val emptyClause =
+      unfiltered.copy { vidFilter = vidFilter { reachClauses += VidFilterKt.reachClause {} } }
+
+    val unfilteredCell =
+      evaluate(unfiltered, NO_NOISE, reportedImpressions)
+        .queryResultsList
+        .single()
+        .cellsList
+        .single()
+    val emptyClauseCell =
+      evaluate(emptyClause, NO_NOISE, reportedImpressions)
+        .queryResultsList
+        .single()
+        .cellsList
+        .single()
+
+    assertThat(emptyClauseCell.impressions).isEqualTo(22L)
+    assertThat(emptyClauseCell).isEqualTo(unfilteredCell)
+  }
+
+  @Test
+  fun `constructor throws when there are no queries`() {
+    assertFailsWith<IllegalArgumentException> {
+      MultimeasurementEvaluator(
+        listOf(),
+        DATA_PROVIDERS,
+        NO_REPORTED_IMPRESSIONS,
+        ParitySubpopulationIndex,
+        NO_NOISE,
+      )
+    }
+  }
+
+  @Test
+  fun `evaluate throws when the vectors are shorter than the subpopulation index`() {
+    val evaluator =
+      MultimeasurementEvaluator(
+        listOf(testQuery(groupingPaths = listOf())),
+        DATA_PROVIDERS,
+        NO_REPORTED_IMPRESSIONS,
+        ParitySubpopulationIndex,
+        NO_NOISE,
+      )
+
+    assertFailsWith<IllegalArgumentException> {
+      evaluator.evaluate(VECTORS.map { it.copyOf(ParitySubpopulationIndex.vectorSize - 2) })
+    }
+  }
+
+  @Test
+  fun `evaluate throws when the vector chunks do not cover every position`() {
+    val evaluator =
+      MultimeasurementEvaluator(
+        listOf(testQuery(groupingPaths = listOf())),
+        DATA_PROVIDERS,
+        NO_REPORTED_IMPRESSIONS,
+        ParitySubpopulationIndex,
+        NO_NOISE,
+      )
+    val shortChunk =
+      QueryEvaluator.VectorChunk(
+        startPosition = 0,
+        counts = VECTORS.map { it.copyOf(ParitySubpopulationIndex.vectorSize - 2) },
+      )
+
+    assertFailsWith<IllegalArgumentException> {
+      evaluator.evaluate(MultimeasurementEvaluator.VectorSource { sequenceOf(shortChunk) })
+    }
+  }
+
+  @Test
   fun `evaluate thresholds a total query on its reported impressions`() {
     // The vectors reach 5 VIDs with 11 impressions, below min_impressions; the reported 22 clear
     // it.
@@ -317,8 +392,7 @@ class MultimeasurementEvaluatorTest {
           listOf(query),
           listOf(DATA_PROVIDER_A, DATA_PROVIDER_B, DATA_PROVIDER_C),
           listOf(null, null, null),
-          SingleSubpopulationIndex,
-          FULL_SAMPLING_WIDTH,
+          SingleSubpopulationIndex(vectorSize = 6),
           params,
         )
         .evaluate(
@@ -390,7 +464,6 @@ class MultimeasurementEvaluatorTest {
         DATA_PROVIDERS,
         NO_REPORTED_IMPRESSIONS,
         ParitySubpopulationIndex,
-        FULL_SAMPLING_WIDTH,
         NO_NOISE,
       )
 
@@ -436,7 +509,7 @@ class MultimeasurementEvaluatorTest {
       QueryEvaluator.corrective(
         listOf(intersection),
         DATA_PROVIDERS,
-        SingleSubpopulationIndex,
+        SingleSubpopulationIndex(VECTORS.first().size),
         mapOf(QueryEvaluator.CellKey(QUERY_ID, emptyList()) to setOf(DATA_PROVIDER_B)),
       )
     for (chunk in chunksOf(VECTORS)) {
@@ -463,24 +536,32 @@ class MultimeasurementEvaluatorTest {
   }
 
   /** Every position falls in the one subpopulation, which has no attributes. */
-  private object SingleSubpopulationIndex : SubpopulationIndex {
+  private class SingleSubpopulationIndex(override val vectorSize: Int) : SubpopulationIndex {
     override val subpopulationCount: Int = 1
+    override val samplingWidth: Double = FULL_SAMPLING_WIDTH
 
     override fun subpopulationOf(position: Int): Int = 0
 
     override fun attributeValue(subpopulation: Int, path: String): String? = null
 
-    override fun populationSize(subpopulation: Int): Long = LARGE_VECTOR_SIZE.toLong()
+    override fun attributeSymbols(path: String): Set<String>? = null
+
+    override fun populationSize(subpopulation: Int): Long = vectorSize.toLong()
   }
 
   /** Even positions fall in subpopulation 0 ([YOUNG]), odd ones in subpopulation 1 ([OLD]). */
   private object ParitySubpopulationIndex : SubpopulationIndex {
     override val subpopulationCount: Int = 2
+    override val vectorSize: Int = VECTORS.first().size
+    override val samplingWidth: Double = FULL_SAMPLING_WIDTH
 
     override fun subpopulationOf(position: Int): Int = position % 2
 
     override fun attributeValue(subpopulation: Int, path: String): String? =
       if (path == AGE_GROUP_PATH) listOf(YOUNG, OLD)[subpopulation] else null
+
+    override fun attributeSymbols(path: String): Set<String>? =
+      if (path == AGE_GROUP_PATH) setOf(YOUNG, OLD) else null
 
     override fun populationSize(subpopulation: Int): Long =
       listOf(YOUNG_POPULATION_SIZE, OLD_POPULATION_SIZE)[subpopulation]
@@ -535,7 +616,6 @@ class MultimeasurementEvaluatorTest {
           DATA_PROVIDERS,
           reportedImpressions,
           ParitySubpopulationIndex,
-          FULL_SAMPLING_WIDTH,
           params,
         )
         .evaluate(VECTORS)
@@ -558,8 +638,7 @@ class MultimeasurementEvaluatorTest {
           ),
           listOf(DATA_PROVIDER_A, DATA_PROVIDER_B),
           listOf(null, null),
-          SingleSubpopulationIndex,
-          FULL_SAMPLING_WIDTH,
+          SingleSubpopulationIndex(LARGE_VECTOR_SIZE),
           params,
         )
         .evaluate(listOf(vectorA, vectorB))

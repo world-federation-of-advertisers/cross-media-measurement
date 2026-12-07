@@ -35,29 +35,31 @@ import org.wfanet.measurement.internal.duchy.VidFilter
  * another `DataProvider`. Every cell that is not suppressed is noised and thresholded by
  * [CellReleaser].
  *
- * A total query, one with no grouping and no VID filter, whose summands all carry a reported
- * impression count takes the sum of those counts as its impressions, with the sum of their
- * variances. Its cell is thresholded against that sum, which it keeps even when the slice test
- * removes a `DataProvider`'s vectors from the cell. Every other cell's impressions come from the
- * vectors.
+ * A total query, one with no grouping and a VID filter that every VID passes, whose summands all
+ * carry a reported impression count takes the sum of those counts as its impressions, with the sum
+ * of their variances. A VID filter with no attributes passes every VID if it has no reach clauses
+ * or an empty one. Its cell is thresholded against that sum, which it keeps even when the slice
+ * test removes a `DataProvider`'s vectors from the cell. Every other cell's impressions come from
+ * the vectors.
  *
  * @param queries the queries of the multimeasurement
  * @param dataProviders the `DataProvider` that fulfilled each base vector, indexed by vector index
  * @param reportedImpressions the impression count the `DataProvider` reported with each base
  *   vector, indexed by vector index, or `null` where it reported none
- * @param subpopulations the subpopulation of each vector position and its attribute values
- * @param vidSamplingIntervalWidth the width of the VID sampling interval the vectors cover
+ * @param subpopulations the subpopulation of each vector position and its attribute values, over
+ *   the VID sampling interval the vectors cover
  * @param privacyParams the noise mechanism and thresholds of the Mill
+ * @throws IllegalArgumentException if [queries] is empty
  */
 class MultimeasurementEvaluator(
   private val queries: List<Query>,
   private val dataProviders: List<String>,
   private val reportedImpressions: List<ReportedImpressions?>,
   private val subpopulations: SubpopulationIndex,
-  vidSamplingIntervalWidth: Double,
   private val privacyParams: CellPrivacyParams,
 ) {
   init {
+    require(queries.isNotEmpty()) { "A multimeasurement has at least one query" }
     require(reportedImpressions.size == dataProviders.size) {
       "Expected ${dataProviders.size} reported impression counts, got ${reportedImpressions.size}"
     }
@@ -65,9 +67,9 @@ class MultimeasurementEvaluator(
 
   private val noise = CellNoise(privacyParams)
   private val sliceSuppression =
-    SliceSuppression(privacyParams.resultMinimumThresholds, noise, vidSamplingIntervalWidth)
+    SliceSuppression(privacyParams.resultMinimumThresholds, noise, subpopulations.samplingWidth)
   private val releaser =
-    CellReleaser(privacyParams.resultMinimumThresholds, noise, vidSamplingIntervalWidth)
+    CellReleaser(privacyParams.resultMinimumThresholds, noise, subpopulations.samplingWidth)
 
   /**
    * A replayable source of the base vectors, read once per evaluation pass, so that the vectors
@@ -85,22 +87,25 @@ class MultimeasurementEvaluator(
    * Evaluates the queries over [vectors], the base vectors indexed by vector index, each holding
    * one unsigned count per position.
    *
-   * @throws IllegalArgumentException if [vectors] does not hold one vector per `DataProvider` entry
-   *   or the vectors differ in length
+   * @throws IllegalArgumentException if [vectors] does not hold one vector per `DataProvider`
+   *   entry, each of the vector size of [subpopulations]
    */
   fun evaluate(vectors: List<ByteArray>): MultimeasurementResult {
     require(vectors.size == dataProviders.size) {
       "Expected ${dataProviders.size} vectors, got ${vectors.size}"
     }
-    val vectorSize: Int = vectors.firstOrNull()?.size ?: 0
-    require(vectors.all { it.size == vectorSize }) { "Base vectors must have the same length" }
+    val vectorSize: Int = subpopulations.vectorSize
+    require(vectors.all { it.size == vectorSize }) {
+      "Base vectors must each have $vectorSize positions"
+    }
     return evaluate { inMemoryChunks(vectors, vectorSize) }
   }
 
   /**
    * Evaluates the queries over the base vectors of [vectors].
    *
-   * @throws IllegalArgumentException if a chunk does not hold one aligned array per base vector
+   * @throws IllegalArgumentException if a chunk does not hold one aligned array per base vector, or
+   *   the chunks do not cover the positions of [subpopulations] in order
    */
   fun evaluate(vectors: VectorSource): MultimeasurementResult {
     // TODO(world-federation-of-advertisers/cross-media-measurement#4532): Before the first pass,
@@ -179,7 +184,7 @@ class MultimeasurementEvaluator(
    * query and every summand carries a count, or `null` otherwise.
    */
   private fun reportedTotal(query: Query): ReportedImpressions? {
-    if (query.groupingPathsCount > 0 || query.vidFilter != VidFilter.getDefaultInstance()) {
+    if (query.groupingPathsCount > 0 || !query.vidFilter.passesEveryVid()) {
       return null
     }
     val counts: List<ReportedImpressions> =
@@ -190,9 +195,29 @@ class MultimeasurementEvaluator(
     )
   }
 
+  /** Returns whether every VID passes this filter. */
+  private fun VidFilter.passesEveryVid(): Boolean =
+    attributesCount == 0 &&
+      (reachClausesCount == 0 ||
+        reachClausesList.any { it.reachedSetsCount == 0 && it.unreachedSet.baseVectorsCount == 0 })
+
+  /**
+   * Adds the chunks of [vectors] to [evaluator].
+   *
+   * @throws IllegalArgumentException if the chunks do not cover the positions of [subpopulations]
+   *   in order
+   */
   private fun addAll(evaluator: QueryEvaluator, vectors: VectorSource) {
+    var nextPosition = 0
     for (chunk in vectors.chunks()) {
+      require(chunk.startPosition == nextPosition) {
+        "Chunk starts at position ${chunk.startPosition}, expected $nextPosition"
+      }
       evaluator.add(chunk)
+      nextPosition += chunk.counts.firstOrNull()?.size ?: 0
+    }
+    require(nextPosition == subpopulations.vectorSize) {
+      "Base vectors hold $nextPosition positions, expected ${subpopulations.vectorSize}"
     }
   }
 

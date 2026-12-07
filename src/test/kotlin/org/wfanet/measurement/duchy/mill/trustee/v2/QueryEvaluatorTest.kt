@@ -399,6 +399,54 @@ class QueryEvaluatorTest {
   }
 
   @Test
+  fun `constructor throws for a grouping path that is not a population attribute`() {
+    val query =
+      testQuery(summands = listOf(0), maxFrequency = 1, groupingPaths = listOf(UNKNOWN_PATH))
+
+    assertFailsWith<IllegalArgumentException> {
+      QueryEvaluator(listOf(query), DATA_PROVIDERS, ParitySubpopulationIndex)
+    }
+  }
+
+  @Test
+  fun `constructor throws for a repeated grouping path`() {
+    val query =
+      testQuery(
+        summands = listOf(0),
+        maxFrequency = 1,
+        groupingPaths = listOf(AGE_GROUP_PATH, AGE_GROUP_PATH),
+      )
+
+    assertFailsWith<IllegalArgumentException> {
+      QueryEvaluator(listOf(query), DATA_PROVIDERS, ParitySubpopulationIndex)
+    }
+  }
+
+  @Test
+  fun `constructor throws for an attribute filter on a field that is not a population attribute`() {
+    val filter = vidFilter {
+      attributes.put(UNKNOWN_PATH, populationAttributeValue { enumValue = FEMALE })
+    }
+    val query = testQuery(summands = listOf(0), maxFrequency = 1, filter = filter)
+
+    assertFailsWith<IllegalArgumentException> {
+      QueryEvaluator(listOf(query), DATA_PROVIDERS, ParitySubpopulationIndex)
+    }
+  }
+
+  @Test
+  fun `constructor throws for an attribute filter value that is not a value of the field`() {
+    val filter = vidFilter {
+      attributes.put(UNSET_PATH, populationAttributeValue { enumValue = "FEMLAE" })
+    }
+    val query = testQuery(summands = listOf(0), maxFrequency = 1, filter = filter)
+
+    assertFailsWith<IllegalArgumentException> {
+      QueryEvaluator(listOf(query), DATA_PROVIDERS, ParitySubpopulationIndex)
+    }
+  }
+
+  @Test
   fun `cells returns cells in query order`() {
     val first = testQuery(summands = listOf(2), maxFrequency = 1).copy { id = "first" }
     val second = testQuery(summands = listOf(0), maxFrequency = 1).copy { id = "second" }
@@ -538,7 +586,18 @@ class QueryEvaluatorTest {
   }
 
   @Test
-  fun `cells keep summed frequencies above 127 when max_frequency is above 127`() {
+  fun `constructor throws when max_frequency is above 127`() {
+    assertFailsWith<IllegalArgumentException> {
+      QueryEvaluator(
+        listOf(testQuery(summands = listOf(0), maxFrequency = 128)),
+        DATA_PROVIDERS,
+        ParitySubpopulationIndex,
+      )
+    }
+  }
+
+  @Test
+  fun `cells fold summed frequencies above 127 into the last bin`() {
     // Position 1 sums 127 + 100 = 227, position 3 sums 127 + 127 + 127 = 381.
     val cell: QueryEvaluator.Cell =
       evaluateCells(
@@ -547,13 +606,12 @@ class QueryEvaluatorTest {
             byteArrayOf(0, 100, 0, 127, 0, 0),
             byteArrayOf(0, 0, 0, 127, 0, 0),
           ),
-          testQuery(summands = listOf(0, 1, 2), maxFrequency = 300),
+          testQuery(summands = listOf(0, 1, 2), maxFrequency = 127),
         )
         .single()
 
-    assertThat(cell.histogram.size).isEqualTo(300)
-    assertThat(cell.frequencyHistogram[226]).isEqualTo(1L)
-    assertThat(cell.frequencyHistogram[299]).isEqualTo(1L)
+    assertThat(cell.histogram.size).isEqualTo(127)
+    assertThat(cell.frequencyHistogram[126]).isEqualTo(2L)
     assertThat(cell.frequencyHistogram.sum()).isEqualTo(2L)
     assertThat(cell.impressions).isEqualTo(227L + 381L)
   }
@@ -580,11 +638,20 @@ class QueryEvaluatorTest {
   /** Even positions fall in subpopulation 0 ([YOUNG]), odd ones in subpopulation 1 ([OLD]). */
   private object ParitySubpopulationIndex : SubpopulationIndex {
     override val subpopulationCount: Int = 2
+    override val vectorSize: Int = VECTOR_SIZE
+    override val samplingWidth: Double = 1.0
 
     override fun subpopulationOf(position: Int): Int = position % 2
 
     override fun attributeValue(subpopulation: Int, path: String): String? =
       if (path == AGE_GROUP_PATH) listOf(YOUNG, OLD)[subpopulation] else null
+
+    override fun attributeSymbols(path: String): Set<String>? =
+      when (path) {
+        AGE_GROUP_PATH -> setOf(YOUNG, OLD)
+        UNSET_PATH -> setOf(FEMALE, MALE)
+        else -> null
+      }
 
     override fun populationSize(subpopulation: Int): Long =
       listOf(YOUNG_POPULATION_SIZE, OLD_POPULATION_SIZE)[subpopulation]
@@ -594,6 +661,9 @@ class QueryEvaluatorTest {
     private const val QUERY_ID = "query"
     private const val AGE_GROUP_PATH = "person.age_group"
     private const val UNSET_PATH = "person.gender"
+    private const val FEMALE = "FEMALE"
+    private const val MALE = "MALE"
+    private const val UNKNOWN_PATH = "person.gendr"
     private const val YOUNG = "YEARS_18_TO_34"
     private const val OLD = "YEARS_35_TO_54"
     private const val YOUNG_POPULATION_SIZE = 100L
