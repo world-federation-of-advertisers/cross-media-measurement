@@ -53,6 +53,11 @@ kt_jvm_library(
 )
 
 kt_jvm_library(
+    name = "entity_key_fixture_objects",
+    srcs = ["EntityKeyFixtureObjects.kt"],
+)
+
+kt_jvm_library(
     name = "entity_key_report_test",
     srcs = [
         "EntityKeyReportTest.kt",
@@ -69,6 +74,7 @@ kt_jvm_library(
         "//src/main/proto/wfa/measurement/loadtest/dataprovider:specs",
     ],
     deps = [
+        ":entity_key_fixture_objects",
         ":entity_key_report_test_scenario",
         ":report_protocol_checks",
         ":report_protocol_test_context",

@@ -1654,7 +1654,8 @@ abstract class VidLabelingPipelineTestHarness(
       folder,
       fileName,
       personIds.mapIndexed { index, personId ->
-        RawEventFixture("$personId-$index", personId, eventDate, gender, ageGroup)
+        // Event IDs are unique across files so a person's ranks cannot be reused by event ID.
+        RawEventFixture("$folder/$fileName/$personId-$index", personId, eventDate, gender, ageGroup)
       },
     )
 
@@ -1970,8 +1971,9 @@ abstract class VidLabelingPipelineTestHarness(
     }
   }
 
-  protected fun digest(eventId: String): EventIdDigest =
-    EventIdDigestExtractor().extract(ByteString.copyFromUtf8(eventId))
+  /** The memoized rank key of [personId]: the digest of the mapped user ID. */
+  protected fun digest(personId: String): EventIdDigest =
+    EventIdDigestExtractor().extract(ByteString.copyFromUtf8(personId))
 
   protected suspend fun assertSnapshotsEvicted(upload: String, originals: List<RankIndexBlob>) {
     val afterEviction = listRankIndexBlobs(upload, showDeleted = true).associateBy { it.name }
