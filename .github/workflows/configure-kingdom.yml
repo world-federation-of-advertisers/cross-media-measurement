@@ -159,6 +159,12 @@ jobs:
         id: kubectl-diff
         run: kubectl diff -k "$KUSTOMIZATION_PATH/src/main/k8s/dev/kingdom" || (( $? == 1 ))
 
+      - name: Check Kingdom node CPU capacity
+        if: ${{ inputs.apply }}
+        run: >
+          python3 src/main/python/wfa/measurement/tools/kingdom_node_capacity.py
+          --kustomization "$KUSTOMIZATION_PATH/src/main/k8s/dev/kingdom"
+
       - name: kubectl apply
         if: ${{ inputs.apply }}
         run: kubectl apply -k "$KUSTOMIZATION_PATH/src/main/k8s/dev/kingdom" --namespace=default --prune --applyset=configmaps/kubectl-kingdom
