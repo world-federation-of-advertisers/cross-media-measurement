@@ -20,7 +20,6 @@ on:
       - main
       - 'releases/**'
   pull_request:
-    types: [opened, reopened, synchronize, edited]
     branches:
       - main
   workflow_dispatch:
@@ -38,10 +37,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: >-
-    ${{ github.workflow }}-${{ github.ref }}${{
-      github.event.action == 'edited' &&
-      github.event.changes.base.ref.from == '' && '-metadata' || '' }}
+  group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
 env:
@@ -50,13 +46,11 @@ env:
 
 jobs:
   build:
-    # Validate a stacked PR when it is retargeted to main.
     if: >-
-      (github.event_name != 'workflow_dispatch' ||
-       github.ref == 'refs/heads/main' ||
-       startsWith(github.ref, 'refs/heads/releases/') ||
-       inputs.allow_branch_run) &&
-      (github.event.action != 'edited' || github.event.changes.base.ref.from != '')
+      github.event_name != 'workflow_dispatch' ||
+      github.ref == 'refs/heads/main' ||
+      startsWith(github.ref, 'refs/heads/releases/') ||
+      inputs.allow_branch_run
     name: Build and plan tests
     runs-on: ubuntu-24.04
     steps:
@@ -246,7 +240,7 @@ jobs:
           path: bazel-testlogs
 
   build-test:
-    name: Build and test
+    name: ${{ needs.build.result == 'skipped' && 'CI not requested' || 'Build and test' }}
     if: ${{ always() && needs.build.result != 'skipped' }}
     needs: [build, tests, correctness]
     runs-on: ubuntu-24.04

@@ -16,7 +16,6 @@ name: Check for DO_NOT_SUBMIT comments
 
 on:
   pull_request:
-    types: [opened, reopened, synchronize, edited]
     branches:
       - main
 
@@ -24,15 +23,11 @@ permissions:
   contents: read
 
 concurrency:
-  group: >-
-    ${{ github.workflow }}-${{ github.ref }}${{
-      github.event.action == 'edited' &&
-      github.event.changes.base.ref.from == '' && '-metadata' || '' }}
+  group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
   check-do-not-submit:
-    if: ${{ github.event.action != 'edited' || github.event.changes.base.ref.from != '' }}
     name: Check for DO_NOT_SUBMIT comments
     runs-on: ubuntu-24.04
     steps:

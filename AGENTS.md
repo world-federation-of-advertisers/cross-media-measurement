@@ -104,8 +104,8 @@ Issue: #123
 **CI for stacked PRs:** Automatic PR checks run only for PRs targeting `main`.
 Do not dispatch CI when opening or updating a stacked PR unless the user explicitly
 requests that run. Manual `Build and test` runs on branches other than `main`
-or `releases/**` require `allow_branch_run=true`. Retargeting a PR to `main`
-starts its required checks automatically.
+or `releases/**` require `allow_branch_run=true`. After retargeting a stacked
+PR to `main`, push a commit to start its normal checks.
 
 ## Boundaries
 

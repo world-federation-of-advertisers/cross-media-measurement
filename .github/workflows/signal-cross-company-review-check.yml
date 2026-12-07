@@ -19,7 +19,7 @@ name: Signal cross-company review check
 on:
   pull_request:
     branches: [main]
-    types: [opened, reopened, synchronize, edited]
+    types: [opened, reopened, synchronize]
   pull_request_review:
     types: [submitted, dismissed]
 
@@ -28,9 +28,7 @@ permissions:
 
 jobs:
   signal-cross-company-check:
-    if: >-
-      github.event.pull_request.base.ref == 'main' &&
-      (github.event.action != 'edited' || github.event.changes.base.ref.from != '')
+    if: ${{ github.event.pull_request.base.ref == 'main' }}
     runs-on: ubuntu-24.04
     permissions:
       statuses: write
