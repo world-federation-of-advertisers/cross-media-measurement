@@ -83,7 +83,7 @@ jobs:
           workload_identity_provider: ${{ fromJSON(steps.cmms-config.outputs.config).WORKLOAD_IDENTITY_PROVIDER }}
           service_account: ${{ fromJSON(steps.cmms-config.outputs.config).GKE_CONFIG_SERVICE_ACCOUNT }}
 
-      - name: Check Kingdom Measurement index readiness
+      - name: Check Kingdom Spanner index readiness
         if: ${{ inputs.apply }}
         run: bash .github/workflows/scripts/check-kingdom-measurement-index.sh
 
