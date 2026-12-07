@@ -72,6 +72,7 @@ import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.updateRawIm
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.updateRawImpressionUploadRegistrationComplete
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.updateRawImpressionUploadState
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.updateVidLabelingEvictionFenceState
+import org.wfanet.measurement.edpaggregator.service.internal.Errors
 import org.wfanet.measurement.edpaggregator.service.internal.EtagMismatchException
 import org.wfanet.measurement.edpaggregator.service.internal.InvalidFieldValueException
 import org.wfanet.measurement.edpaggregator.service.internal.RawImpressionUploadAlreadyExistsException
@@ -206,6 +207,12 @@ class SpannerRawImpressionUploadService(
             return@run existing.rawImpressionUpload
           }
 
+          val deletionActive =
+            txn.getActiveImpressionDeletionId(request.dataProviderResourceId) != null
+          if (deletionActive && request.correctionCandidateId.isNotEmpty()) {
+            throw Errors.impressionDeletionInProgress(Status.FAILED_PRECONDITION)
+          }
+
           val latest =
             txn.findLatestUploadByDoneBlobUri(
               request.dataProviderResourceId,
@@ -261,15 +268,13 @@ class SpannerRawImpressionUploadService(
           }
           val replacesResourceId = previous?.rawImpressionUpload?.rawImpressionUploadResourceId
           val activeEvictionFence = txn.getVidLabelingEvictionFence(request.dataProviderResourceId)
-          val deletionActive =
-            txn.getActiveImpressionDeletionId(request.dataProviderResourceId) != null
           val availabilityHandoffGateActive =
             !deletionActive &&
               activeEvictionFence == null &&
               txn.hasAvailabilityHandoffOrCandidateGate(request.dataProviderResourceId)
           val processingDeferred =
             if (request.correctionCandidateId.isNotEmpty()) {
-              if (!deletionActive && activeEvictionFence == null) {
+              if (activeEvictionFence == null) {
                 txn
                   .readDispatchableRawImpressionUploadIds(request.dataProviderResourceId)
                   .collect { rawImpressionUploadId ->

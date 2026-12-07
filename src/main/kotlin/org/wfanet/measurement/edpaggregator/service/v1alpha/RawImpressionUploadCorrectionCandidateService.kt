@@ -25,6 +25,7 @@ import kotlin.coroutines.EmptyCoroutineContext
 import org.wfanet.measurement.api.v2alpha.DataProviderKey
 import org.wfanet.measurement.common.base64UrlDecode
 import org.wfanet.measurement.common.base64UrlEncode
+import org.wfanet.measurement.edpaggregator.service.Errors
 import org.wfanet.measurement.edpaggregator.service.InvalidFieldValueException
 import org.wfanet.measurement.edpaggregator.service.RawImpressionUploadCorrectionCandidateKey
 import org.wfanet.measurement.edpaggregator.service.RawImpressionUploadKey
@@ -460,21 +461,22 @@ class RawImpressionUploadCorrectionCandidateService(
   }
 
   private fun translateCandidateError(e: StatusException) =
-    when (e.status.code) {
-      Status.Code.NOT_FOUND ->
-        Status.NOT_FOUND.withDescription("RawImpressionUploadCorrectionCandidate not found")
-          .withCause(e)
-          .asRuntimeException()
-      Status.Code.INVALID_ARGUMENT -> Status.INVALID_ARGUMENT.withCause(e).asRuntimeException()
-      Status.Code.ALREADY_EXISTS -> Status.ALREADY_EXISTS.withCause(e).asRuntimeException()
-      Status.Code.FAILED_PRECONDITION ->
-        Status.FAILED_PRECONDITION.withCause(e).asRuntimeException()
-      Status.Code.ABORTED -> Status.ABORTED.withCause(e).asRuntimeException()
-      Status.Code.UNAVAILABLE,
-      Status.Code.DEADLINE_EXCEEDED,
-      Status.Code.RESOURCE_EXHAUSTED -> e.status.withCause(e).asRuntimeException()
-      else -> Status.INTERNAL.withCause(e).asRuntimeException()
-    }
+    Errors.translateImpressionDeletionInProgress(e)
+      ?: when (e.status.code) {
+        Status.Code.NOT_FOUND ->
+          Status.NOT_FOUND.withDescription("RawImpressionUploadCorrectionCandidate not found")
+            .withCause(e)
+            .asRuntimeException()
+        Status.Code.INVALID_ARGUMENT -> Status.INVALID_ARGUMENT.withCause(e).asRuntimeException()
+        Status.Code.ALREADY_EXISTS -> Status.ALREADY_EXISTS.withCause(e).asRuntimeException()
+        Status.Code.FAILED_PRECONDITION ->
+          Status.FAILED_PRECONDITION.withCause(e).asRuntimeException()
+        Status.Code.ABORTED -> Status.ABORTED.withCause(e).asRuntimeException()
+        Status.Code.UNAVAILABLE,
+        Status.Code.DEADLINE_EXCEEDED,
+        Status.Code.RESOURCE_EXHAUSTED -> e.status.withCause(e).asRuntimeException()
+        else -> Status.INTERNAL.withCause(e).asRuntimeException()
+      }
 
   private fun required(field: String): Nothing =
     throw RequiredFieldNotSetException(field).asStatusRuntimeException(Status.Code.INVALID_ARGUMENT)

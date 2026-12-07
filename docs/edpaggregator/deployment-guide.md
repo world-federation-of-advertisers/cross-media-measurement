@@ -2298,9 +2298,11 @@ If the provider has an eviction reservation or an executing healing operation,
 deletion submission returns `UPLOAD_HEALING_IN_PROGRESS`. Finish that operation
 and retry submission. Once deletion is admitted, the healing controller defers
 planning and the operator cannot approve or start healing for that provider
-until deletion releases its reservation. Corrections can still be recorded.
-They wait for healing while unrelated uploads with only post-cutoff inputs
-can continue labeling, except during final publication.
+until deletion releases its reservation. Metadata Storage rejects new
+corrections with `IMPRESSION_DELETION_IN_PROGRESS`. After deletion and cleanup
+finish, retry using files that already reflect the deletion. The deletion
+process does not queue rejected corrections. Unrelated uploads with only
+post-cutoff inputs can continue labeling, except during final publication.
 
 For an isolated synthetic cloud run, register the queue and its dead-letter
 queue in the existing Secure Computation queue configuration. Use
