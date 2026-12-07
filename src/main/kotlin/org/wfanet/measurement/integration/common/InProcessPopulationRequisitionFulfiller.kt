@@ -15,6 +15,7 @@
 package org.wfanet.measurement.integration.common
 
 import com.google.protobuf.ByteString
+import com.google.protobuf.Descriptors
 import io.grpc.Channel
 import java.security.cert.X509Certificate
 import java.time.Clock
@@ -51,6 +52,7 @@ class InProcessPopulationRequisitionFulfiller(
   private val kingdomPublicApiChannel: Channel,
   private val trustedCertificates: Map<ByteString, X509Certificate>,
   daemonContext: CoroutineContext = Dispatchers.Default,
+  private val eventMessageDescriptor: Descriptors.Descriptor = TestEvent.getDescriptor(),
 ) : TestRule {
   private val daemonScope = CoroutineScope(daemonContext)
   private lateinit var populationRequisitionFulfillerJob: Job
@@ -98,7 +100,7 @@ class InProcessPopulationRequisitionFulfiller(
             modelRolloutsClient,
             modelReleasesClient,
             populationsClient,
-            TestEvent.getDescriptor(),
+            eventMessageDescriptor,
             modelLinesStub =
               ModelLinesGrpcKt.ModelLinesCoroutineStub(kingdomPublicApiChannel)
                 .withPrincipalName(resourceName),

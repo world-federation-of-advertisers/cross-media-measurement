@@ -15,6 +15,7 @@
 package org.wfanet.measurement.integration.common
 
 import com.google.protobuf.ByteString
+import com.google.protobuf.Descriptors
 import io.grpc.Channel
 import java.security.cert.X509Certificate
 import java.time.Clock
@@ -67,6 +68,7 @@ class InProcessEdpSimulator(
   trustedCertificates: Map<ByteString, X509Certificate>,
   eventGroupOptions: EventGroupOptions,
   eventQuery: SyntheticGeneratorEventQuery,
+  eventMessageDescriptor: Descriptors.Descriptor,
   trusTeeSupported: Boolean = false,
   coroutineContext: CoroutineContext = Dispatchers.Default,
 ) : Health {
@@ -127,7 +129,7 @@ class InProcessEdpSimulator(
           },
         privacyBudgetManager =
           PrivacyBudgetManager(
-            PrivacyBucketFilter(TestPrivacyBucketMapper()),
+            PrivacyBucketFilter(TestPrivacyBucketMapper(eventMessageDescriptor)),
             InMemoryBackingStore(),
             10.0f,
             100.0f,

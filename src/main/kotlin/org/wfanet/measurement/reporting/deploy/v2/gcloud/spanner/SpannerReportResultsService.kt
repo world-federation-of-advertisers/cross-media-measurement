@@ -28,7 +28,6 @@ import kotlin.coroutines.EmptyCoroutineContext
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.flow.toList
-import org.wfanet.measurement.api.v2alpha.EventTemplates
 import org.wfanet.measurement.common.IdGenerator
 import org.wfanet.measurement.common.RandomIdGenerator
 import org.wfanet.measurement.common.generateNewId
@@ -107,9 +106,6 @@ class SpannerReportResultsService(
   private val idGenerator: IdGenerator = RandomIdGenerator(),
   coroutineContext: CoroutineContext = EmptyCoroutineContext,
 ) : ReportResultsGrpcKt.ReportResultsCoroutineImplBase(coroutineContext) {
-  private val eventMessageVersion =
-    EventTemplates.getEventDescriptor(impressionQualificationFilterMapping.eventMessageDescriptor)
-      .currentVersion
   private val groupingDimensions =
     GroupingDimensions(impressionQualificationFilterMapping.eventMessageDescriptor)
 
@@ -386,13 +382,19 @@ class SpannerReportResultsService(
     request: BatchCreateReportingSetResultsRequest,
     assemblyOwner: String?,
   ): BatchCreateReportingSetResultsResponse {
-    try {
-      validate(request)
-    } catch (e: RequiredFieldNotSetException) {
-      throw e.asStatusRuntimeException(Status.Code.INVALID_ARGUMENT)
-    } catch (e: InvalidFieldValueException) {
-      throw e.asStatusRuntimeException(Status.Code.INVALID_ARGUMENT)
-    }
+    val groupingFingerprints: List<Long> =
+      try {
+        validate(request)
+        request.requestsList.map {
+          groupingDimensions.getFingerprint(it.reportingSetResult.dimension.grouping)
+        }
+      } catch (e: RequiredFieldNotSetException) {
+        throw e.asStatusRuntimeException(Status.Code.INVALID_ARGUMENT)
+      } catch (e: InvalidFieldValueException) {
+        throw e.asStatusRuntimeException(Status.Code.INVALID_ARGUMENT)
+      } catch (e: IllegalArgumentException) {
+        throw Status.INVALID_ARGUMENT.withDescription(e.message).withCause(e).asRuntimeException()
+      }
 
     val externalImpressionQualificationFilterIds: List<String> =
       request.requestsList
@@ -471,8 +473,7 @@ class SpannerReportResultsService(
             }
           val metricFrequencySpecFingerprint: Long =
             Normalization.computeFingerprint(dimension.metricFrequencySpec)
-          val groupingDimensionFingerprint: Long =
-            Normalization.computeFingerprint(eventMessageVersion, dimension.grouping)
+          val groupingDimensionFingerprint: Long = groupingFingerprints[index]
           val filterFingerprint: Long? =
             if (dimension.eventFiltersList.isEmpty()) {
               null
