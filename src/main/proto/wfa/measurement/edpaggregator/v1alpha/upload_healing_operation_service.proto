@@ -30,11 +30,14 @@ option java_outer_classname = "UploadHealingOperationServiceProto";
 // Service for persisting and resuming VID-labeling upload healing workflows.
 service UploadHealingOperationService {
   // Reconciles a complete controller-computed draft.
-  // New drafts and draft updates return ABORTED while deletion owns the provider.
+  // New drafts and draft updates return ABORTED with reason
+  // IMPRESSION_DELETION_IN_PROGRESS while deletion owns the provider.
   rpc ReconcileUploadHealingOperation(ReconcileUploadHealingOperationRequest)
       returns (ReconcileUploadHealingOperationResponse) {}
 
   // Advances a durable operation checkpoint.
+  // Starting healing returns ABORTED with reason
+  // IMPRESSION_DELETION_IN_PROGRESS while deletion owns the provider.
   rpc AdvanceUploadHealingOperation(AdvanceUploadHealingOperationRequest)
       returns (UploadHealingOperation) {}
 
@@ -55,7 +58,7 @@ service UploadHealingOperationService {
       returns (ListUploadHealingOperationsResponse) {}
 
   // Approves a correction plan with the operator's decision.
-  // Returns FAILED_PRECONDITION while an impression deletion is in progress
+  // Returns FAILED_PRECONDITION with reason IMPRESSION_DELETION_IN_PROGRESS
   // for the provider. Retry approval after deletion cleanup finishes.
   rpc ApproveUploadHealingOperation(ApproveUploadHealingOperationRequest)
       returns (UploadHealingOperation) {}
