@@ -26,6 +26,7 @@ from absl import logging
 from google.protobuf import json_format
 
 from noiseninja import noise_correction_value_logging
+from noiseninja.solver import SolverTimeLimitError
 from noiseninja.noised_measurements import Measurement
 from noiseninja.noised_measurements import MeasurementSet
 from report.report import ConstraintViolation
@@ -791,6 +792,10 @@ class PostProcessReportResult:
                 constraint_violations = (
                     summary_processor.pre_correction_constraint_violations
                 )
+            except SolverTimeLimitError:
+                # Preserve the retryable condition for the job's state handling;
+                # wrapping it as INTERNAL_ERROR would permanently fail the report.
+                raise
             except Exception as error:
                 internal_error_type = type(error).__name__[:200]
                 internal_error_traceback = _bounded_traceback(error)
