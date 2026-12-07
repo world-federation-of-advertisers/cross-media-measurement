@@ -56,7 +56,7 @@ abstract class BaseRankAllocator(val poolOffset: Long, val rankedSize: Int) {
     for (map in maps) total += map.size
     if (total == 0L) return@flow
     val firstChunk = minOf(chunkEntries.toLong(), total).toInt()
-    var fps = ByteArray(firstChunk * EventIdDigestBytes.WIDTH)
+    var fps = ByteArray(firstChunk * UserIdDigestBytes.WIDTH)
     var ranks = IntArray(firstChunk)
     var seen = IntArray(firstChunk)
     var n = 0
@@ -64,9 +64,9 @@ abstract class BaseRankAllocator(val poolOffset: Long, val rankedSize: Int) {
     for (map in maps) {
       // forEach is inline, so the suspend emit() is legal inside the flow block.
       map.forEach { keyHi, keyLo, rank ->
-        val base = n * EventIdDigestBytes.WIDTH
-        EventIdDigestBytes.writeHi(fps, base, keyHi)
-        EventIdDigestBytes.writeLo(fps, base + 8, keyLo)
+        val base = n * UserIdDigestBytes.WIDTH
+        UserIdDigestBytes.writeHi(fps, base, keyHi)
+        UserIdDigestBytes.writeLo(fps, base + 8, keyLo)
         ranks[n] = rank
         seen[n] = lastSeenOf(rank)
         n++
@@ -76,7 +76,7 @@ abstract class BaseRankAllocator(val poolOffset: Long, val rankedSize: Int) {
           val remaining = total - produced
           if (remaining > 0) {
             val next = minOf(chunkEntries.toLong(), remaining).toInt()
-            fps = ByteArray(next * EventIdDigestBytes.WIDTH)
+            fps = ByteArray(next * UserIdDigestBytes.WIDTH)
             ranks = IntArray(next)
             seen = IntArray(next)
             n = 0
@@ -94,7 +94,7 @@ abstract class BaseRankAllocator(val poolOffset: Long, val rankedSize: Int) {
   ): RankIndexMap = rankIndexMap {
     poolOffset = this@BaseRankAllocator.poolOffset
     rankedSize = this@BaseRankAllocator.rankedSize
-    fingerprints = UnsafeByteOperations.unsafeWrap(fps, 0, count * EventIdDigestBytes.WIDTH)
+    fingerprints = UnsafeByteOperations.unsafeWrap(fps, 0, count * UserIdDigestBytes.WIDTH)
     val lastSeenBytes = ByteArray(count * LastSeenDayBytes.WIDTH)
     // Bulk-add ranks in one call. Per-element `this.ranks += ranks[i]` allocated one boxed Int per
     // entry and paid N virtual dispatches through DslList; addAll skips both, at the cost of the

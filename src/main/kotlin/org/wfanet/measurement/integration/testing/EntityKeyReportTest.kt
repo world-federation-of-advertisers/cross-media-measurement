@@ -16,6 +16,7 @@
 
 package org.wfanet.measurement.integration.testing
 
+import com.google.cloud.storage.BlobId
 import com.google.cloud.storage.Storage
 import com.google.cloud.storage.StorageOptions
 import com.google.common.truth.Truth.assertThat
@@ -661,6 +662,10 @@ class EntityKeyReportTest(
                           true
                         } else {
                           val details = BlobDetails.parseFrom(storedMetadata.getContent())
+                          EntityKeyFixtureObjects.verifyImpressionUri(
+                            details.blobUri,
+                            "gs://${CONFIG.storageBucket}/$prefix/$date/impressions-${campaignSuffix(campaign)}",
+                          )
                           check(
                             storage.get(
                               CONFIG.storageBucket,
@@ -794,21 +799,48 @@ class EntityKeyReportTest(
       check(storedBlobNames.containsAll(referencedMetadataKeys)) {
         "Shared fixture metadata objects are missing; repair the fixture before running reports"
       }
-      for (campaign in 0 until campaignsPerProvider) {
-        for (date in reportDates) {
-          val metadataKey = metadataBlobKey(campaign, date)
-          val row = existing.getValue("gs://${CONFIG.storageBucket}/$metadataKey")
-          EntityKeyFixtureObjects.verify(
-            metadataKey,
-            row.metadataBlobGeneration,
-            storedBlobGenerations,
-          )
-          EntityKeyFixtureObjects.verify(
-            "$prefix/$date/impressions-${campaignSuffix(campaign)}",
-            row.impressionsBlobGeneration,
-            storedBlobGenerations,
-          )
-        }
+      coroutineScope {
+        val permits = Semaphore(8)
+        (0 until campaignsPerProvider)
+          .map { campaign ->
+            async(Dispatchers.IO) {
+              permits.withPermit {
+                for (date in reportDates) {
+                  val metadataKey = metadataBlobKey(campaign, date)
+                  val row = existing.getValue("gs://${CONFIG.storageBucket}/$metadataKey")
+                  EntityKeyFixtureObjects.verify(
+                    metadataKey,
+                    row.metadataBlobGeneration,
+                    storedBlobGenerations,
+                  )
+                  val impressionKey = "$prefix/$date/impressions-${campaignSuffix(campaign)}"
+                  EntityKeyFixtureObjects.verify(
+                    impressionKey,
+                    row.impressionsBlobGeneration,
+                    storedBlobGenerations,
+                  )
+                  // Unpinned fixtures need the URI that fulfillment actually opens.
+                  if (row.metadataBlobGeneration == 0L || row.impressionsBlobGeneration == 0L) {
+                    val details =
+                      BlobDetails.parseFrom(
+                        storage.readAllBytes(
+                          BlobId.of(
+                            CONFIG.storageBucket,
+                            metadataKey,
+                            storedBlobGenerations.getValue(metadataKey),
+                          )
+                        )
+                      )
+                    EntityKeyFixtureObjects.verifyImpressionUri(
+                      details.blobUri,
+                      "gs://${CONFIG.storageBucket}/$impressionKey",
+                    )
+                  }
+                }
+              }
+            }
+          }
+          .awaitAll()
       }
       for (row in expected) {
         val actual = existing.getValue(row.blobUri)
