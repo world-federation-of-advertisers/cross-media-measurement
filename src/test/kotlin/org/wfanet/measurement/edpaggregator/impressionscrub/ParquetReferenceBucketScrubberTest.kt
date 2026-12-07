@@ -231,9 +231,8 @@ class ParquetReferenceBucketScrubberTest {
         }
       }
     assertThat(
-        generateSequence<Throwable>(failure) { it.cause }.any {
-          it.message.orEmpty().contains("No KMS URI for key 'payload'")
-        }
+        generateSequence<Throwable>(failure) { it.cause }
+          .any { it.message.orEmpty().contains("No KMS URI for key 'payload'") }
       )
       .isTrue()
 
@@ -277,6 +276,26 @@ class ParquetReferenceBucketScrubberTest {
       } catch (e: IllegalArgumentException) {
         assertThat(e).hasMessageThat().contains("column is absent")
       }
+    }
+
+  @Test
+  fun `a file without a retained rank key can still have matching reference buckets cleared`() =
+    runBlocking {
+      val input = source(conf)
+      val output = path("no-rank-key-output.pq")
+      var rankKeys = 0
+
+      scrubber.collectRankFingerprints(input, "bucket", setOf("22"), setOf("new_user_id")) { _, _ ->
+        rankKeys++
+      }
+
+      assertThat(rankKeys).isEqualTo(0)
+      assertThat(scrubber.stage(input, output, "bucket", setOf("22"))).isTrue()
+      val rows = read(output, conf)
+      assertThat(rows.map { it.getFieldRepetitionCount("bucket") })
+        .containsExactly(0, 1, 0)
+        .inOrder()
+      assertThat(rows[1].getLong("bucket", 0)).isEqualTo(11L)
     }
 
   private fun source(configuration: Configuration): Path {
