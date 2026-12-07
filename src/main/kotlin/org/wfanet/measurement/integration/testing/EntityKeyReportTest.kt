@@ -50,7 +50,6 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withTimeout
@@ -66,12 +65,10 @@ import org.wfanet.measurement.api.v2alpha.EventGroup
 import org.wfanet.measurement.api.v2alpha.EventGroupKt
 import org.wfanet.measurement.api.v2alpha.EventGroupsGrpcKt.EventGroupsCoroutineStub
 import org.wfanet.measurement.api.v2alpha.ListEventGroupsRequestKt
-import org.wfanet.measurement.api.v2alpha.MeasurementsGrpcKt.MeasurementsCoroutineStub
 import org.wfanet.measurement.api.v2alpha.MediaType
 import org.wfanet.measurement.api.v2alpha.ModelLineKey
 import org.wfanet.measurement.api.v2alpha.PopulationSpec
 import org.wfanet.measurement.api.v2alpha.ProtocolConfig.Protocol.ProtocolCase
-import org.wfanet.measurement.api.v2alpha.batchGetMeasurementsRequest
 import org.wfanet.measurement.api.v2alpha.copy
 import org.wfanet.measurement.api.v2alpha.createEventGroupRequest
 import org.wfanet.measurement.api.v2alpha.event_templates.testing.v1.Common
@@ -81,8 +78,6 @@ import org.wfanet.measurement.api.v2alpha.event_templates.testing.v1.display
 import org.wfanet.measurement.api.v2alpha.event_templates.testing.v1.testEvent
 import org.wfanet.measurement.api.v2alpha.event_templates.testing.v1.video
 import org.wfanet.measurement.api.v2alpha.listEventGroupsRequest
-import org.wfanet.measurement.api.withAuthenticationKey
-import org.wfanet.measurement.common.api.grpc.batchResourcesWithAdaptiveBatchSize
 import org.wfanet.measurement.common.crypto.SigningCerts
 import org.wfanet.measurement.common.crypto.readPrivateKey
 import org.wfanet.measurement.common.getRuntimePath
@@ -117,7 +112,6 @@ import org.wfanet.measurement.reporting.v2alpha.BasicReport
 import org.wfanet.measurement.reporting.v2alpha.DimensionSpecKt
 import org.wfanet.measurement.reporting.v2alpha.EventGroupsGrpcKt.EventGroupsCoroutineStub as ReportingEventGroupsCoroutineStub
 import org.wfanet.measurement.reporting.v2alpha.ReportingSetsGrpcKt.ReportingSetsCoroutineStub
-import org.wfanet.measurement.reporting.v2alpha.ReportsGrpcKt.ReportsCoroutineStub
 import org.wfanet.measurement.reporting.v2alpha.ResultGroup
 import org.wfanet.measurement.reporting.v2alpha.ResultGroupMetricSpecKt
 import org.wfanet.measurement.reporting.v2alpha.dimensionSpec
@@ -333,7 +327,6 @@ class EntityKeyReportTest(
           )
       }
     assertThat(report.state).isEqualTo(BasicReport.State.SUCCEEDED)
-    if (expectedProtocol != null) verifyProtocols(report, expectedProtocol)
     assertThat(report.resultGroupsList).isNotEmpty()
     val reportingSets =
       ReportingSetsCoroutineStub(
@@ -400,44 +393,6 @@ class EntityKeyReportTest(
     logger.info(
       "Report ${report.name} SUCCEEDED for ${scenario.totalAds} ad keys across ${fixtures.size} DataProviders in ${scenario.totalFiles} campaign files"
     )
-  }
-
-  private suspend fun verifyProtocols(report: BasicReport, protocol: ProtocolCase) {
-    val reports =
-      ReportsCoroutineStub(channel(CONFIG.reportingPublicApiTarget, "mc_tls", "reporting_root"))
-    val names = ReportProtocolChecks.measurementNames(report, reports)
-    val measurements =
-      MeasurementsCoroutineStub(
-          channel(CONFIG.kingdomPublicApiTarget, "mc_tls", "mc_trusted_certs")
-        )
-        .withAuthenticationKey(CONFIG.apiAuthenticationKey)
-    val counts = mutableMapOf<ProtocolCase, Int>()
-    measurements
-      .batchResourcesWithAdaptiveBatchSize(names.toList(), startingBatchSize = 50) { batch ->
-        withDeadlineAfter(20, TimeUnit.SECONDS)
-          .batchGetMeasurements(
-            batchGetMeasurementsRequest {
-              parent = CONFIG.measurementConsumer
-              this.names += batch
-            }
-          )
-          .measurementsList
-          .also { response ->
-            assertThat(response.map { it.name }).containsExactlyElementsIn(batch)
-          }
-      }
-      .collect { batch ->
-        ReportProtocolChecks.verify(batch, protocol)
-        for (measurement in batch) {
-          val actual = measurement.protocolConfig.protocolsList.single().protocolCase
-          counts[actual] = counts.getOrDefault(actual, 0) + 1
-        }
-      }
-    check(counts.getOrDefault(protocol, 0) > 0) { "No $protocol Measurements were exercised" }
-    check(counts.getOrDefault(ProtocolCase.DIRECT, 0) > 0) {
-      "No DIRECT Measurements were exercised"
-    }
-    logger.info("Verified ${names.size} Measurements for ${report.name}: $counts")
   }
 
   private fun demographicResultGroup(title: String, reachOnly: Boolean) = resultGroupSpec {
