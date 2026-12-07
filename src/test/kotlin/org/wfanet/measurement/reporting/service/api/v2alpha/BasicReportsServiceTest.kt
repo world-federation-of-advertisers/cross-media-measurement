@@ -4312,7 +4312,13 @@ class BasicReportsServiceTest {
       verifyPendingReportResumption(replacementVersion = 2)
     }
 
-  private suspend fun verifyPendingReportResumption(replacementVersion: Int) {
+  @Test
+  fun `createBasicReport resumes when only the saved start has an eligible line`(): Unit =
+    runBlocking {
+      verifyPendingReportResumption(replacementVersion = null)
+    }
+
+  private suspend fun verifyPendingReportResumption(replacementVersion: Int?) {
     val request =
       createVersionedEventReplayRequest().copy {
         basicReport =
@@ -4392,7 +4398,6 @@ class BasicReportsServiceTest {
     }
     assertThat(reportRequests).hasSize(1)
 
-    val replacement = versionedModelLine(newerModelLine, eventTemplateVersion = replacementVersion)
     val savedDevLine = modelLine {
       name = PROD_MODEL_LINE.name
       type = ModelLine.Type.DEV
@@ -4408,7 +4413,21 @@ class BasicReportsServiceTest {
     }
     assertThat(reportRequests).hasSize(1)
 
-    stubAvailableModelLines(listOf(replacement, PROD_MODEL_LINE))
+    if (replacementVersion != null) {
+      val replacement =
+        versionedModelLine(newerModelLine, eventTemplateVersion = replacementVersion)
+      stubAvailableModelLines(listOf(replacement, PROD_MODEL_LINE))
+    } else {
+      wheneverBlocking { modelLinesServiceMock.enumerateValidModelLines(any()) } doAnswer
+        { invocation ->
+          val lookup: EnumerateValidModelLinesRequest = invocation.getArgument(0)
+          enumerateValidModelLinesResponse {
+            if (lookup.timeInterval.startTime == originalStartTime) {
+              modelLines += originalLine
+            }
+          }
+        }
+    }
     withVersionedEventStub(
       defaultReportStartHour = BasicReportsService.ZonedHour(8, ZoneOffset.UTC)
     ) { stub ->
@@ -4430,7 +4449,13 @@ class BasicReportsServiceTest {
         )
       for (changedRequest in changedRequests) {
         val exception = assertFailsWith<StatusException> { stub.createBasicReport(changedRequest) }
-        assertThat(exception).status().code().isEqualTo(Status.Code.INVALID_ARGUMENT)
+        assertThat(exception)
+          .status()
+          .code()
+          .isEqualTo(
+            if (replacementVersion == null) Status.Code.FAILED_PRECONDITION
+            else Status.Code.INVALID_ARGUMENT
+          )
       }
       assertThat(reportRequests).hasSize(1)
 
@@ -4477,6 +4502,85 @@ class BasicReportsServiceTest {
     }
     verify(reportsServiceMock, times(1)).createReport(any())
   }
+
+  @Test
+  fun `createBasicReport replays a completed report whose model line is no longer eligible`():
+    Unit = runBlocking {
+    val line = versionedModelLine(PROD_MODEL_LINE, eventTemplateVersion = 2)
+    stubAvailableModelLines(listOf(line))
+    val request =
+      createVersionedEventReplayRequest().copy {
+        basicReport = basicReport.copy { clearModelLine() }
+      }
+    val original = withVersionedEventStub { stub -> stub.createBasicReport(request) }
+    stubAvailableModelLines(emptyList())
+    val completedService =
+      object : InternalBasicReportsCoroutineImplBase() {
+        override suspend fun getBasicReport(request: InternalGetBasicReportRequest) =
+          internalBasicReportsService.getBasicReport(request).copy {
+            state = InternalBasicReport.State.SUCCEEDED
+          }
+
+        override suspend fun createBasicReport(request: InternalCreateBasicReportRequest) =
+          internalBasicReportsService.createBasicReport(request).copy {
+            state = InternalBasicReport.State.SUCCEEDED
+          }
+      }
+
+    withInternalBasicReportsStub(completedService) { internalStub ->
+      withVersionedEventStub(internalStub) { stub ->
+        val unbound = request.copy { requestId = UUID.randomUUID().toString() }
+        val error = assertFailsWith<StatusException> { stub.createBasicReport(unbound) }
+        assertThat(error).status().code().isEqualTo(Status.Code.FAILED_PRECONDITION)
+
+        val replayed = stub.createBasicReport(request)
+        assertThat(replayed.name).isEqualTo(original.name)
+        assertThat(replayed.createTime).isEqualTo(original.createTime)
+        assertThat(replayed.state).isEqualTo(BasicReport.State.SUCCEEDED)
+      }
+    }
+    verify(reportsServiceMock, times(1)).createReport(any())
+  }
+
+  @Test
+  fun `createBasicReport requires DEV permission to replay an ineligible explicit line`(): Unit =
+    runBlocking {
+      val line = versionedModelLine(DEV_MODEL_LINE, eventTemplateVersion = 2)
+      stubAvailableModelLines(listOf(line))
+      val request =
+        createVersionedEventReplayRequest().copy {
+          basicReport = basicReport.copy { modelLine = line.name }
+        }
+      val original = withVersionedEventStub { stub -> stub.createBasicReport(request) }
+      stubAvailableModelLines(emptyList())
+      wheneverBlocking { modelLinesServiceMock.getModelLine(any()) }.thenReturn(line)
+      val completedService =
+        object : InternalBasicReportsCoroutineImplBase() {
+          override suspend fun getBasicReport(request: InternalGetBasicReportRequest) =
+            internalBasicReportsService.getBasicReport(request).copy {
+              state = InternalBasicReport.State.SUCCEEDED
+            }
+
+          override suspend fun createBasicReport(request: InternalCreateBasicReportRequest) =
+            internalBasicReportsService.createBasicReport(request).copy {
+              state = InternalBasicReport.State.SUCCEEDED
+            }
+        }
+
+      withInternalBasicReportsStub(completedService) { internalStub ->
+        withVersionedEventStub(
+          internalStub,
+          scopes = SCOPES - BasicReportsService.Permission.CREATE_WITH_DEV_MODEL_LINE,
+        ) { stub ->
+          val denied = assertFailsWith<StatusException> { stub.createBasicReport(request) }
+          assertThat(denied).status().code().isEqualTo(Status.Code.PERMISSION_DENIED)
+        }
+        withVersionedEventStub(internalStub) { stub ->
+          assertThat(stub.createBasicReport(request).name).isEqualTo(original.name)
+        }
+      }
+      verify(reportsServiceMock, times(1)).createReport(any())
+    }
 
   @Test
   fun `createBasicReport resumes using saved base filters after a configuration change`(): Unit =
