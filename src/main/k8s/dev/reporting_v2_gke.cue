@@ -46,11 +46,12 @@ _accessPublicApiAddressName:                          "access-public"
 	}
 }
 
-#PublicServerMaxHeapSize:          "384M"
+// Reserve CPU and memory for concurrent creation of large requisitions.
+#PublicServerMaxHeapSize:          "512M"
 #PublicServerResourceRequirements: ResourceRequirements=#ResourceRequirements & {
 	requests: {
-		cpu:    "500m"
-		memory: "768Mi"
+		cpu:    "1000m"
+		memory: "1Gi"
 	}
 	limits: {
 		memory: ResourceRequirements.requests.memory
@@ -125,6 +126,23 @@ objectSets: [
 ]
 
 reporting: #Reporting & {
+	// Create fresh Metrics instead of searching older reports for reusable results.
+	_disableMetricsReuse:             "true"
+	_reportingMetricBatchSize:        "16"
+	_reportingMetricBatchConcurrency: "8"
+	// Bound polling independently while large reports are creating Measurements.
+	_postProcessorKingdomBatchConcurrency: "8"
+	_postProcessorKingdomGetBatchSize:     "4"
+	_postProcessorMetricBatchSize:         "8"
+	// Only the GCloud server accepts this flag. Local Reporting keeps its existing arguments.
+	_postgresConnectionPoolSize: int & >=0 | *32
+	_postgresPoolMaxAcquireTime: string | *"30s"
+	_postgresPoolMaxIdleTime:    string | *"5m"
+	_internalServerExtraArgs: [
+		"--postgres-connection-pool-size=\(_postgresConnectionPoolSize)",
+		"--postgres-connection-pool-max-acquire-time=\(_postgresPoolMaxAcquireTime)",
+		"--postgres-connection-pool-max-idle-time=\(_postgresPoolMaxIdleTime)",
+	]
 	_populationDataProviderName:                 _pdpName
 	_basicReportsEnabled:                        _reportingBasicReportsEnabled
 	_reportingSetReportingUnitComponentsEnabled: _reportingReportingSetReportingUnitComponentsEnabled
@@ -143,7 +161,8 @@ reporting: #Reporting & {
 		statementTimeout: "60s"
 	}
 
-	_verboseGrpcServerLogging: true
+	// Keep full RPC payload formatting off the request path; OpenTelemetry tracing stays enabled.
+	_verboseGrpcServerLogging: false
 	if _measurementValueLoggingEnabled {
 		_logMeasurementValues: true
 	}
@@ -193,8 +212,8 @@ reporting: #Reporting & {
 				_javaOptions: {
 					maxHeapSize: #PublicServerMaxHeapSize
 					// Netty's pooled buffers are off-heap and not bounded by maxHeapSize;
-					// this keeps heap + direct + JVM overhead within the 768Mi container limit.
-					maxDirectMemorySize: "192M"
+					// this keeps heap + direct + JVM overhead within the 1Gi container limit.
+					maxDirectMemorySize: "256M"
 				}
 				resources: #PublicServerResourceRequirements
 			}

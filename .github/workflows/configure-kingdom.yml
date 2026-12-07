@@ -83,7 +83,7 @@ jobs:
           workload_identity_provider: ${{ fromJSON(steps.cmms-config.outputs.config).WORKLOAD_IDENTITY_PROVIDER }}
           service_account: ${{ fromJSON(steps.cmms-config.outputs.config).GKE_CONFIG_SERVICE_ACCOUNT }}
 
-      - name: Check Kingdom Measurement index readiness
+      - name: Check Kingdom Spanner index readiness
         if: ${{ inputs.apply }}
         run: bash .github/workflows/scripts/check-kingdom-measurement-index.sh
 
@@ -158,6 +158,12 @@ jobs:
       - name: kubectl diff
         id: kubectl-diff
         run: kubectl diff -k "$KUSTOMIZATION_PATH/src/main/k8s/dev/kingdom" || (( $? == 1 ))
+
+      - name: Check Kingdom node CPU capacity
+        if: ${{ inputs.apply }}
+        run: >
+          python3 src/main/python/wfa/measurement/tools/kingdom_node_capacity.py
+          --kustomization "$KUSTOMIZATION_PATH/src/main/k8s/dev/kingdom"
 
       - name: kubectl apply
         if: ${{ inputs.apply }}
