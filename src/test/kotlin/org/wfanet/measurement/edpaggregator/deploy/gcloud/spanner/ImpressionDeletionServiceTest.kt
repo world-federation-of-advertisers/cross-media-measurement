@@ -40,6 +40,11 @@ import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.ImpressionS
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.ImpressionScrubPublicationJournal.Publication
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.ImpressionScrubPublicationJournal.PublicationFailure
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.ImpressionScrubPublicationJournal.Raw
+import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.completeRawImpressionUploadCorrectionCandidate
+import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.completeUploadHealingOperation
+import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.insertRawImpressionUploadCorrectionCandidate
+import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.insertUploadHealingOperation
+import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.updateRawImpressionUploadCorrectionCandidate
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.testing.Schemata
 import org.wfanet.measurement.edpaggregator.service.v1alpha.ImpressionDeletionService
 import org.wfanet.measurement.edpaggregator.service.v1alpha.RawImpressionUploadCorrectionCandidateService
@@ -56,15 +61,18 @@ import org.wfanet.measurement.edpaggregator.v1alpha.quarantineRawImpressionUploa
 import org.wfanet.measurement.gcloud.spanner.testing.SpannerEmulatorDatabaseRule
 import org.wfanet.measurement.gcloud.spanner.testing.SpannerEmulatorRule
 import org.wfanet.measurement.internal.edpaggregator.ImpressionDeletionServiceGrpcKt.ImpressionDeletionServiceCoroutineStub as InternalDeletionStub
+import org.wfanet.measurement.internal.edpaggregator.RawImpressionUploadCorrectionCandidate
 import org.wfanet.measurement.internal.edpaggregator.RawImpressionUploadCorrectionCandidateServiceGrpcKt.RawImpressionUploadCorrectionCandidateServiceCoroutineStub as InternalCorrectionStub
 import org.wfanet.measurement.internal.edpaggregator.RawImpressionUploadFileServiceGrpcKt.RawImpressionUploadFileServiceCoroutineStub
 import org.wfanet.measurement.internal.edpaggregator.RawImpressionUploadModelLine
 import org.wfanet.measurement.internal.edpaggregator.RawImpressionUploadModelLineServiceGrpcKt.RawImpressionUploadModelLineServiceCoroutineStub
 import org.wfanet.measurement.internal.edpaggregator.RawImpressionUploadModelLineState
 import org.wfanet.measurement.internal.edpaggregator.RawImpressionUploadServiceGrpcKt.RawImpressionUploadServiceCoroutineStub
+import org.wfanet.measurement.internal.edpaggregator.UploadHealingOperation
 import org.wfanet.measurement.internal.edpaggregator.VidLabelingEvictionFenceState.VID_LABELING_EVICTION_FENCE_STATE_APPROVAL_PENDING
 import org.wfanet.measurement.internal.edpaggregator.acquireRawImpressionUploadEvictionFenceRequest
 import org.wfanet.measurement.internal.edpaggregator.batchCreateRawImpressionUploadFilesRequest
+import org.wfanet.measurement.internal.edpaggregator.copy
 import org.wfanet.measurement.internal.edpaggregator.createRawImpressionUploadFileRequest
 import org.wfanet.measurement.internal.edpaggregator.createRawImpressionUploadModelLineRequest
 import org.wfanet.measurement.internal.edpaggregator.createRawImpressionUploadRequest
@@ -74,9 +82,11 @@ import org.wfanet.measurement.internal.edpaggregator.markRawImpressionUploadMode
 import org.wfanet.measurement.internal.edpaggregator.markRawImpressionUploadModelLineRankingRequest
 import org.wfanet.measurement.internal.edpaggregator.markRawImpressionUploadRegistrationCompleteRequest
 import org.wfanet.measurement.internal.edpaggregator.rawImpressionUpload
+import org.wfanet.measurement.internal.edpaggregator.rawImpressionUploadCorrectionCandidate
 import org.wfanet.measurement.internal.edpaggregator.rawImpressionUploadFile
 import org.wfanet.measurement.internal.edpaggregator.rawImpressionUploadModelLine
 import org.wfanet.measurement.internal.edpaggregator.releaseRawImpressionUploadEvictionFenceRequest
+import org.wfanet.measurement.internal.edpaggregator.uploadHealingOperation
 
 class ImpressionDeletionServiceTest {
   @get:Rule
@@ -260,6 +270,64 @@ class ImpressionDeletionServiceTest {
           .newlyAcquired
       )
       .isTrue()
+  }
+
+  @Test
+  fun `deletion waits for a previously registered correction even without a fence`() = runBlocking {
+    val candidate = rawImpressionUploadCorrectionCandidate {
+      dataProviderResourceId = PROVIDER_ID
+      rawImpressionUploadCorrectionCandidateId = UUID.randomUUID().toString()
+      rawImpressionUploadResourceId = "correction-upload"
+      classification = RawImpressionUploadCorrectionCandidate.Classification.CLASSIFICATION_EDITED
+      expireTime = Timestamp.newBuilder().setSeconds(1_900_000_000L).build()
+    }
+    val database = spannerDatabase.databaseClient
+    database.readWriteTransaction().run { txn ->
+      txn.insertRawImpressionUploadCorrectionCandidate(candidate, UUID.randomUUID().toString())
+    }
+
+    val deletionRequest = submit("first")
+    suspend fun verifyDeletionBlocked() {
+      val error =
+        assertFailsWith<StatusException> { client.createImpressionDeletion(deletionRequest) }
+      assertThat(error.status.code).isEqualTo(Status.Code.FAILED_PRECONDITION)
+      assertThat(error.errorInfo?.reason).isEqualTo("UPLOAD_HEALING_IN_PROGRESS")
+      assertThat(error.status.description).contains("pending correction")
+    }
+    verifyDeletionBlocked()
+    assertThat(
+        client.createImpressionDeletion(submit("other", parent = "dataProviders/other")).state
+      )
+      .isEqualTo(State.PREPARING)
+
+    val planId = UUID.randomUUID().toString()
+    database.readWriteTransaction().run { txn ->
+      txn.insertUploadHealingOperation(
+        uploadHealingOperation {
+          dataProviderResourceId = PROVIDER_ID
+          uploadHealingOperationId = planId
+          state = UploadHealingOperation.State.UPLOAD_HEALING_OPERATION_STATE_APPROVAL_REQUIRED
+          rawImpressionUploadCorrectionCandidateIds +=
+            candidate.rawImpressionUploadCorrectionCandidateId
+        },
+        UUID.randomUUID().toString(),
+      )
+      txn.updateRawImpressionUploadCorrectionCandidate(
+        candidate.copy {
+          state = RawImpressionUploadCorrectionCandidate.State.STATE_ASSIGNED
+          uploadHealingOperationId = planId
+        },
+        emptyList(),
+        emptyList(),
+      )
+    }
+    verifyDeletionBlocked()
+
+    database.readWriteTransaction().run { txn ->
+      txn.completeRawImpressionUploadCorrectionCandidate(candidate)
+      txn.completeUploadHealingOperation(PROVIDER_ID, planId)
+    }
+    assertThat(client.createImpressionDeletion(deletionRequest).state).isEqualTo(State.PREPARING)
   }
 
   @Test

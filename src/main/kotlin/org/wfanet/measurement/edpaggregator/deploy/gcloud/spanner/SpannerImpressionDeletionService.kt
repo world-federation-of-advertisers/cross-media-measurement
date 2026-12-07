@@ -32,6 +32,8 @@ import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.getActiveIm
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.getImpressionScrubFenceAttempt
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.getVidLabelingEvictionFence
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.hasExecutingUploadHealingOperation
+import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.hasPendingVidLabelingCorrection
+import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.hasVidLabelingHealingDispatchGate
 import org.wfanet.measurement.edpaggregator.service.internal.Errors
 import org.wfanet.measurement.edpaggregator.service.internal.InvalidFieldValueException
 import org.wfanet.measurement.edpaggregator.service.internal.RequiredFieldNotSetException
@@ -79,7 +81,9 @@ class SpannerImpressionDeletionService(
         }
         if (
           txn.getVidLabelingEvictionFence(key.dataProviderResourceId) != null ||
-            txn.hasExecutingUploadHealingOperation(key.dataProviderResourceId)
+            txn.hasExecutingUploadHealingOperation(key.dataProviderResourceId) ||
+            txn.hasPendingVidLabelingCorrection(key.dataProviderResourceId) ||
+            txn.hasVidLabelingHealingDispatchGate(key.dataProviderResourceId)
         ) {
           throw Errors.uploadHealingInProgress()
         }
