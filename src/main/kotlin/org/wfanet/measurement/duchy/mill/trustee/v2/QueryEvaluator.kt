@@ -179,12 +179,24 @@ private constructor(
 
     init {
       require(summands.isNotEmpty()) { "Query ${query.id} has no summands" }
-      require(maxFrequency >= 1) { "Query ${query.id} has max_frequency $maxFrequency" }
+      require(maxFrequency in 1..MAX_VECTOR_COUNT) {
+        "Query ${query.id} has max_frequency $maxFrequency, outside 1..$MAX_VECTOR_COUNT"
+      }
       val attributeFilter: Map<String, String> =
         query.vidFilter.attributesMap.mapValues { (path, value) ->
           require(value.hasEnumValue()) { "Query ${query.id} attribute $path has no value" }
+          val symbols: Set<String> = requireAttribute(path)
+          require(value.enumValue in symbols) {
+            "Query ${query.id} filters $path on ${value.enumValue}, which is not one of its values"
+          }
           value.enumValue
         }
+      require(query.groupingPathsList.toSet().size == query.groupingPathsCount) {
+        "Query ${query.id} repeats a grouping path"
+      }
+      for (path in query.groupingPathsList) {
+        requireAttribute(path)
+      }
       val subpopulationCount = subpopulations.subpopulationCount
       passesAttributes =
         BooleanArray(subpopulationCount) { subpopulation ->
@@ -220,12 +232,22 @@ private constructor(
           if (
             failedDataProviders == null || CellKey(query.id, groups[group]) in failedDataProviders
           ) {
-            CellAccumulator(queryDataProviders.size, maxOf(MAX_VECTOR_COUNT, maxFrequency))
+            CellAccumulator(queryDataProviders.size, MAX_VECTOR_COUNT)
           } else {
             null
           }
         }
     }
+
+    /**
+     * Returns the symbols of the attribute at [path].
+     *
+     * @throws IllegalArgumentException if [path] is not an enum population attribute
+     */
+    private fun requireAttribute(path: String): Set<String> =
+      requireNotNull(subpopulations.attributeSymbols(path)) {
+        "Query ${query.id} names $path, which is not an enum population attribute"
+      }
 
     fun add(counts: List<ByteArray>, offset: Int, position: Int, subpopulation: Int) {
       if (!passesAttributes[subpopulation]) return
@@ -388,9 +410,9 @@ private constructor(
    * @property attributeValues the enum symbol of each of [groupingPaths] for this cell, or `null`
    *   where the subpopulation does not set it
    * @property histogram bin `k - 1` counts VIDs reached `k` times, the last bin folding in higher
-   *   frequencies; reach is its sum. It has `max(`[MAX_VECTOR_COUNT]`, maxFrequency)` bins, so that
-   *   summed counts above [MAX_VECTOR_COUNT] keep their frequency. The query's [frequencyHistogram]
-   *   and the impression clip both read it.
+   *   frequencies; reach is its sum. It has [MAX_VECTOR_COUNT] bins, the most a query's
+   *   `max_frequency` can be, so summed counts above [MAX_VECTOR_COUNT] fold into the last bin. The
+   *   query's [frequencyHistogram] and the impression clip both read it.
    * @property maxFrequency the query's `max_frequency`, the number of bins of [frequencyHistogram]
    * @property impressions the sum of the summed counts over reached VIDs, uncapped
    * @property populationSize the number of VIDs in this cell's subpopulations that pass the query's

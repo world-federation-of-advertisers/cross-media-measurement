@@ -75,6 +75,32 @@ class SubpopulationAttributesTest {
   }
 
   @Test
+  fun `attributeSymbols returns the values of an enum population attribute but its default`() {
+    val attributes =
+      SubpopulationAttributes.build(
+        populationSpecOf(person { ageGroup = Person.AgeGroup.YEARS_55_PLUS }),
+        EVENT_DESCRIPTOR,
+      )
+
+    assertThat(attributes.attributeSymbols("person.gender"))
+      .containsExactlyElementsIn(
+        Person.Gender.getDescriptor().values.filter { it.number != 0 }.map { it.name }
+      )
+  }
+
+  @Test
+  fun `attributeSymbols returns null for a path that is not a population attribute`() {
+    val attributes =
+      SubpopulationAttributes.build(
+        populationSpecOf(person { ageGroup = Person.AgeGroup.YEARS_55_PLUS }),
+        EVENT_DESCRIPTOR,
+      )
+
+    assertThat(attributes.attributeSymbols("video_ad.viewed_fraction")).isNull()
+    assertThat(attributes.attributeSymbols("person.gendr")).isNull()
+  }
+
+  @Test
   fun `build throws when an attribute is not an event template`() {
     assertFailsWith<IllegalArgumentException> {
       SubpopulationAttributes.build(
