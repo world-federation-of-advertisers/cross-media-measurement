@@ -39,17 +39,9 @@ bazel_dep(
 )
 bazel_dep(
     name = "common-jvm",
-    version = "0.162.0",
+    version = "0.163.0",
     repo_name = "wfa_common_jvm",
 )
-
-# Shared transaction startup and cleanup must finish before reusing a cancelled RPC connection.
-git_override(
-    module_name = "common-jvm",
-    commit = "a705a3fac8b46fb237f2e92fad1e1ee6e638f61a",
-    remote = "https://github.com/world-federation-of-advertisers/common-jvm.git",
-)
-
 bazel_dep(
     name = "common-cpp",
     version = "0.14.0",
