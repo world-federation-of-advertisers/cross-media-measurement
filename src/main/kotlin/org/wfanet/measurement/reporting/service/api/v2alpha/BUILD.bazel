@@ -231,6 +231,7 @@ kt_jvm_library(
     srcs = ["ReportsService.kt"],
     deps = [
         ":report_schedule_info_server_interceptor",
+        "//imports/java/com/google:cel-generated-pb",
         "//imports/java/org/projectnessie/cel",
         "//src/main/kotlin/org/wfanet/measurement/access/client/v1alpha:authorization",
         "//src/main/kotlin/org/wfanet/measurement/access/client/v1alpha:trusted_principal_auth_interceptor",

@@ -14,6 +14,15 @@ rate_limit {
       average_request_rate: 40
     }
   }
+  # Protocol verification can read thousands of Measurements in reduced response pages.
+  # Keep those fast batched reads independent from the shared setup-call allowance.
+  per_method_rate_limit {
+    key: "wfa.measurement.api.v2alpha.Measurements/BatchGetMeasurements"
+    value {
+      maximum_request_count: 80
+      average_request_rate: 40
+    }
+  }
   # Keep EventGroup creation from using the quota shared by other methods.
   per_method_rate_limit {
     key: "wfa.measurement.api.v2alpha.EventGroups/CreateEventGroup"
@@ -148,6 +157,21 @@ principal_rate_limit_override {
       value {
         maximum_request_count: 20
         average_request_rate: 10
+      }
+    }
+  }
+}
+
+# Give synthetic MeasurementConsumer benchmark cleanup its own bucket so it does not
+# consume the shared allowance for provider and report setup calls.
+principal_rate_limit_override {
+  key: "7C:E6:3F:EA:65:ED:71:3D:9E:59:79:A0:C8:08:C9:57:AA:C6:B1:6A"  # mc_tls.pem
+  value {
+    per_method_rate_limit {
+      key: "wfa.measurement.api.v2alpha.Measurements/CancelMeasurement"
+      value {
+        maximum_request_count: 40
+        average_request_rate: 32
       }
     }
   }
