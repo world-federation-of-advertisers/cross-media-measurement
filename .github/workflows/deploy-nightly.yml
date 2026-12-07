@@ -79,5 +79,7 @@ jobs:
             inputs: {
               environment: 'head',
               apply: true,
+              // Use the supported maintenance path for this manual nightly.
+              'drain-workers': true,
             },
           });
