@@ -399,6 +399,54 @@ class QueryEvaluatorTest {
   }
 
   @Test
+  fun `constructor throws for a grouping path that is not a population attribute`() {
+    val query =
+      testQuery(summands = listOf(0), maxFrequency = 1, groupingPaths = listOf(UNKNOWN_PATH))
+
+    assertFailsWith<IllegalArgumentException> {
+      QueryEvaluator(listOf(query), DATA_PROVIDERS, ParitySubpopulationIndex)
+    }
+  }
+
+  @Test
+  fun `constructor throws for a repeated grouping path`() {
+    val query =
+      testQuery(
+        summands = listOf(0),
+        maxFrequency = 1,
+        groupingPaths = listOf(AGE_GROUP_PATH, AGE_GROUP_PATH),
+      )
+
+    assertFailsWith<IllegalArgumentException> {
+      QueryEvaluator(listOf(query), DATA_PROVIDERS, ParitySubpopulationIndex)
+    }
+  }
+
+  @Test
+  fun `constructor throws for an attribute filter on a field that is not a population attribute`() {
+    val filter = vidFilter {
+      attributes.put(UNKNOWN_PATH, populationAttributeValue { enumValue = FEMALE })
+    }
+    val query = testQuery(summands = listOf(0), maxFrequency = 1, filter = filter)
+
+    assertFailsWith<IllegalArgumentException> {
+      QueryEvaluator(listOf(query), DATA_PROVIDERS, ParitySubpopulationIndex)
+    }
+  }
+
+  @Test
+  fun `constructor throws for an attribute filter value that is not a value of the field`() {
+    val filter = vidFilter {
+      attributes.put(UNSET_PATH, populationAttributeValue { enumValue = "FEMLAE" })
+    }
+    val query = testQuery(summands = listOf(0), maxFrequency = 1, filter = filter)
+
+    assertFailsWith<IllegalArgumentException> {
+      QueryEvaluator(listOf(query), DATA_PROVIDERS, ParitySubpopulationIndex)
+    }
+  }
+
+  @Test
   fun `cells returns cells in query order`() {
     val first = testQuery(summands = listOf(2), maxFrequency = 1).copy { id = "first" }
     val second = testQuery(summands = listOf(0), maxFrequency = 1).copy { id = "second" }
@@ -590,11 +638,20 @@ class QueryEvaluatorTest {
   /** Even positions fall in subpopulation 0 ([YOUNG]), odd ones in subpopulation 1 ([OLD]). */
   private object ParitySubpopulationIndex : SubpopulationIndex {
     override val subpopulationCount: Int = 2
+    override val vectorSize: Int = VECTOR_SIZE
+    override val samplingWidth: Double = 1.0
 
     override fun subpopulationOf(position: Int): Int = position % 2
 
     override fun attributeValue(subpopulation: Int, path: String): String? =
       if (path == AGE_GROUP_PATH) listOf(YOUNG, OLD)[subpopulation] else null
+
+    override fun attributeSymbols(path: String): Set<String>? =
+      when (path) {
+        AGE_GROUP_PATH -> setOf(YOUNG, OLD)
+        UNSET_PATH -> setOf(FEMALE, MALE)
+        else -> null
+      }
 
     override fun populationSize(subpopulation: Int): Long =
       listOf(YOUNG_POPULATION_SIZE, OLD_POPULATION_SIZE)[subpopulation]
@@ -604,6 +661,9 @@ class QueryEvaluatorTest {
     private const val QUERY_ID = "query"
     private const val AGE_GROUP_PATH = "person.age_group"
     private const val UNSET_PATH = "person.gender"
+    private const val FEMALE = "FEMALE"
+    private const val MALE = "MALE"
+    private const val UNKNOWN_PATH = "person.gendr"
     private const val YOUNG = "YEARS_18_TO_34"
     private const val OLD = "YEARS_35_TO_54"
     private const val YOUNG_POPULATION_SIZE = 100L

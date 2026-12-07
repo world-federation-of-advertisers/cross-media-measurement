@@ -185,8 +185,18 @@ private constructor(
       val attributeFilter: Map<String, String> =
         query.vidFilter.attributesMap.mapValues { (path, value) ->
           require(value.hasEnumValue()) { "Query ${query.id} attribute $path has no value" }
+          val symbols: Set<String> = requireAttribute(path)
+          require(value.enumValue in symbols) {
+            "Query ${query.id} filters $path on ${value.enumValue}, which is not one of its values"
+          }
           value.enumValue
         }
+      require(query.groupingPathsList.toSet().size == query.groupingPathsCount) {
+        "Query ${query.id} repeats a grouping path"
+      }
+      for (path in query.groupingPathsList) {
+        requireAttribute(path)
+      }
       val subpopulationCount = subpopulations.subpopulationCount
       passesAttributes =
         BooleanArray(subpopulationCount) { subpopulation ->
@@ -228,6 +238,16 @@ private constructor(
           }
         }
     }
+
+    /**
+     * Returns the symbols of the attribute at [path].
+     *
+     * @throws IllegalArgumentException if [path] is not an enum population attribute
+     */
+    private fun requireAttribute(path: String): Set<String> =
+      requireNotNull(subpopulations.attributeSymbols(path)) {
+        "Query ${query.id} names $path, which is not an enum population attribute"
+      }
 
     fun add(counts: List<ByteArray>, offset: Int, position: Int, subpopulation: Int) {
       if (!passesAttributes[subpopulation]) return

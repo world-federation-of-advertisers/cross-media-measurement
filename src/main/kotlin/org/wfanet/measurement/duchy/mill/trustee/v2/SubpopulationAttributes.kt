@@ -30,13 +30,23 @@ import org.wfanet.measurement.internal.duchy.PopulationSpec
  * are keyed by `<event template name>.<field name>`, e.g. `person.age_group`, and valued by enum
  * symbol. A field left at its default value is not set.
  */
-class SubpopulationAttributes private constructor(private val values: List<Map<String, String>>) {
+class SubpopulationAttributes
+private constructor(
+  private val values: List<Map<String, String>>,
+  private val symbolsByPath: Map<String, Set<String>>,
+) {
   /** Number of subpopulations. */
   val subpopulationCount: Int
     get() = values.size
 
   /** Returns the enum symbol at [path] for [subpopulation], or `null` if it does not set it. */
   fun attributeValue(subpopulation: Int, path: String): String? = values[subpopulation][path]
+
+  /**
+   * Returns the enum symbols that the attribute at [path] can take, other than its default value,
+   * or `null` if [path] is not an enum population attribute of the event message.
+   */
+  fun attributeSymbols(path: String): Set<String>? = symbolsByPath[path]
 
   companion object {
     /**
@@ -53,10 +63,23 @@ class SubpopulationAttributes private constructor(private val values: List<Map<S
       eventMessageDescriptor: Descriptors.Descriptor,
     ): SubpopulationAttributes {
       val typeRegistry: TypeRegistry = TypeRegistry.newBuilder().add(eventMessageDescriptor).build()
+      val populationFieldsByTemplateType:
+        Map<Descriptors.Descriptor, List<Descriptors.FieldDescriptor>> =
+        EventTemplates.getPopulationFieldsByTemplateType(eventMessageDescriptor)
       val populationFieldsByTemplate: Map<String, List<Descriptors.FieldDescriptor>> =
-        EventTemplates.getPopulationFieldsByTemplateType(eventMessageDescriptor).mapKeys {
-          it.key.fullName
+        populationFieldsByTemplateType.mapKeys { it.key.fullName }
+      val symbolsByPath: Map<String, Set<String>> = buildMap {
+        for ((templateType, fields) in populationFieldsByTemplateType) {
+          val templateName: String = EventTemplates.getTemplateDescriptor(templateType).name
+          for (field in fields) {
+            if (field.type != Descriptors.FieldDescriptor.Type.ENUM) continue
+            put(
+              "$templateName.${field.name}",
+              field.enumType.values.filter { it.number != 0 }.map { it.name }.toSet(),
+            )
+          }
         }
+      }
 
       val values: List<Map<String, String>> =
         populationSpec.subpopulationsList.map { subpopulation ->
@@ -84,7 +107,7 @@ class SubpopulationAttributes private constructor(private val values: List<Map<S
             }
           }
         }
-      return SubpopulationAttributes(values)
+      return SubpopulationAttributes(values, symbolsByPath)
     }
   }
 }
