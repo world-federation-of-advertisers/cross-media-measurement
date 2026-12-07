@@ -25,6 +25,9 @@ on:
         description: "GCP KMS key resource name for image signing"
         type: string
         required: true
+      additional-kms-key-resource-name:
+        description: "Optional second GCP KMS key to sign the same images during rotation"
+        type: string
       service-account:
         description: "Service account to access the key"
         type: string
@@ -86,12 +89,6 @@ jobs:
       - name: Install gcloud
         uses: google-github-actions/setup-gcloud@aa5489c8933f4cc7a4f7d45035b3b1440c9c10db # v3.0.1
 
-      - id: get-public-key
-        name: Get Confidential Space signing annotations
-        env:
-          GCP_KMS_KEY_RESOURCE_NAME: ${{ inputs.kms-key-resource-name }}
-        run: bash .github/workflows/scripts/get-image-signing-key.sh "$GCP_KMS_KEY_RESOURCE_NAME"
-
       - name: Build image signing script
         run: >
           tools/bazel-with-results bazelisk build
@@ -100,42 +97,9 @@ jobs:
 
       - name: Sign images
         env:
-          GCP_KMS_KEY_FOR_SIGNING: "gcpkms://${{ inputs.kms-key-resource-name }}"
-          PUBLIC_KEY: ${{ steps.get-public-key.outputs.encoded_public_key }}
-          SIGNATURE_ALGORITHM: ${{ steps.get-public-key.outputs.signature_algorithm }}
-        run: |
-          set -euo pipefail
-          targets=(
-            "//src/main/docker:sign_all_images"
-            "//src/main/docker/panel_exchange_client:sign_all_images"
-          )
-          common_flags=(
-            "--tlog-upload=false"
-            "--key=$GCP_KMS_KEY_FOR_SIGNING"
-            "-a" "dev.cosignproject.cosign/sigalg=${SIGNATURE_ALGORITHM}"
-            "-a" "dev.cosignproject.cosign/pub=${PUBLIC_KEY}"
-          )
-          signing_log=$(mktemp)
-          # Go HTTP socket and DNS errors identify transport failures at their source.
-          token_transport_errors='(dial|read|write) (tcp|udp)|lookup [^:]+:'
-          token_transport_errors+='|timeout|context deadline exceeded|EOF'
-          token_transport_errors+='|connection (reset by peer|refused|aborted)|network is unreachable|no route to host'
-          for target in "${targets[@]}"; do
-            for attempt in 1 2 3; do
-              if bazelisk run "$target" -- "${common_flags[@]}" 2>&1 | tee "$signing_log"; then
-                break
-              else
-                exit_code=$?
-              fi
-
-              if ((attempt == 3)) || ! grep -Eiq \
-                "invalid response when retrieving subject token:.*(${token_transport_errors})" \
-                "$signing_log"; then
-                exit "$exit_code"
-              fi
-
-              delay_seconds=$((15 * attempt))
-              echo "::warning::Identity-token network failure signing $target; retrying in ${delay_seconds}s (attempt $((attempt + 1)) of 3)."
-              sleep "$delay_seconds"
-            done
-          done
+          GCP_KMS_KEY_RESOURCE_NAME: ${{ inputs.kms-key-resource-name }}
+          ADDITIONAL_GCP_KMS_KEY_RESOURCE_NAME: ${{ inputs.additional-kms-key-resource-name }}
+        run: >-
+          bash .github/workflows/scripts/sign-container-images.sh
+          //src/main/docker:sign_all_images
+          //src/main/docker/panel_exchange_client:sign_all_images
