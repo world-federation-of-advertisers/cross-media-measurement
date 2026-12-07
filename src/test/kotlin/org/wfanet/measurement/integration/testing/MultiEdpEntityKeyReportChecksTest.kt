@@ -579,19 +579,24 @@ class MultiEdpEntityKeyReportChecksTest {
 
   @Test
   fun `missing weekly unique metric fails while other values remain intact`() {
+    var removed = false
     val changed =
       changeRows(report(checks.resultGroupSpecs), "Weekly publisher unique") { row ->
-        row.copy {
-          metricSet =
-            row.metricSet.copy {
-              components.clear()
-              components +=
-                row.metricSet.componentsList.map { component ->
-                  if (component.key != scenario.dataProviders.first().name) component
-                  else
-                    component.copy { value = component.value.copy { clearNonCumulativeUnique() } }
-                }
-            }
+        if (removed) row
+        else {
+          removed = true
+          row.copy {
+            metricSet =
+              row.metricSet.copy {
+                components.clear()
+                components +=
+                  row.metricSet.componentsList.map { component ->
+                    if (component.key != scenario.dataProviders.first().name) component
+                    else
+                      component.copy { value = component.value.copy { clearNonCumulativeUnique() } }
+                  }
+              }
+          }
         }
       }
     assertFailsWith<AssertionError> { checks.verify(changed) }
