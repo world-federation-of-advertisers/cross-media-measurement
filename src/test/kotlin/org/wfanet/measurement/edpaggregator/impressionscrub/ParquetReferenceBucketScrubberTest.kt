@@ -86,6 +86,47 @@ class ParquetReferenceBucketScrubberTest {
     }
 
   @Test
+  fun `matches one parsed ID list across column positions and preserves integer range checks`() =
+    runBlocking {
+      val ids =
+        ImpressionScrubIdList.read(
+          "reference_bucket\n4000000000\n".encodeToByteArray(),
+          "reference_bucket",
+        )
+      fun writeInput(name: String, fields: String, fill: (Group) -> Unit): Path {
+        val inputSchema = MessageTypeParser.parseMessageType("message input { " + fields + " }")
+        val input = path(name)
+        val row = SimpleGroupFactory(inputSchema).newGroup()
+        fill(row)
+        ExampleParquetWriter.builder(input).withConf(conf).withType(inputSchema).build().use {
+          it.write(row)
+        }
+        return input
+      }
+      val first =
+        writeInput("first.pq", "required int32 bucket (UINT_32); required int32 other;") {
+          it.append("bucket", 4_000_000_000L.toInt()).append("other", 10)
+        }
+      val second =
+        writeInput("second.pq", "required int32 other; required int32 bucket (UINT_32);") {
+          it.append("other", 20).append("bucket", 4_000_000_000L.toInt())
+        }
+      val signed = writeInput("signed.pq", "required int32 bucket;") { it.append("bucket", 1) }
+
+      for ((source, expected) in listOf(first to 10, second to 20)) {
+        val destination = path("scrubbed-" + source.name)
+        assertThat(scrubber.stage(source, destination, "bucket", ids)).isTrue()
+        val row = read(destination, encryptedConf).single()
+        assertThat(row.getFieldRepetitionCount("bucket")).isEqualTo(0)
+        assertThat(row.getInteger("other", 0)).isEqualTo(expected)
+      }
+      assertFailsWith<IllegalArgumentException> {
+        scrubber.stage(signed, path("signed-output.pq"), "bucket", ids)
+      }
+      Unit
+    }
+
+  @Test
   fun `clears an unsigned fingerprint above the signed 64-bit range`() = runBlocking {
     val fingerprintSchema =
       MessageTypeParser.parseMessageType(
@@ -242,9 +283,8 @@ class ParquetReferenceBucketScrubberTest {
         }
       }
     assertThat(
-        generateSequence<Throwable>(failure) { it.cause }.any {
-          it.message.orEmpty().contains("No KMS URI for key 'payload'")
-        }
+        generateSequence<Throwable>(failure) { it.cause }
+          .any { it.message.orEmpty().contains("No KMS URI for key 'payload'") }
       )
       .isTrue()
 
