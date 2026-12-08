@@ -316,6 +316,7 @@ class ImpressionDeletionBatchStagerTest {
               raw = null,
               ranks = null,
               managedRaw = ObjectPrefix("data", "raw"),
+              identityColumns = setOf("bucket"),
             )
         ),
       )
