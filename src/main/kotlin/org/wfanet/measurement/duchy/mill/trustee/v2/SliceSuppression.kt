@@ -19,13 +19,14 @@ package org.wfanet.measurement.duchy.mill.trustee.v2
 import org.wfanet.measurement.computation.ResultMinimumThresholds
 
 /**
- * The first level of small-cell suppression: the noised minimum-reach test of each `DataProvider`
- * slice of a cell.
+ * The first level of small-cell suppression: the minimum-reach test of each `DataProvider` slice of
+ * a cell.
  *
- * A cell's slice for a `DataProvider` is the VIDs whose membership in the cell the `DataProvider`'s
- * vectors decide, as [QueryEvaluator.Cell.sliceReach] counts them, for every `DataProvider` with a
- * vector among the query's summands or VID filter. Removing a `DataProvider` can shrink the slices
- * of the others, so a rebuilt cell takes the test again on its remaining `DataProvider`s.
+ * A cell's slice for a `DataProvider` is the VIDs in the cell that its summand vectors reached, as
+ * [QueryEvaluator.Cell.sliceReach] counts them. As TrusTEE v1 tests each contribution, the slice is
+ * tested once on its raw reach, and a `DataProvider` whose slice fails has its vectors read as
+ * zero. A slice depends on no other `DataProvider`'s vectors, so removing one `DataProvider` leaves
+ * the others' verdicts unchanged.
  *
  * @param resultMinimumThresholds the thresholds whose `min_users` each slice is tested against, or
  *   `null` to release every cell from the first pass
@@ -34,7 +35,6 @@ import org.wfanet.measurement.computation.ResultMinimumThresholds
  */
 class SliceSuppression(
   private val resultMinimumThresholds: ResultMinimumThresholds?,
-  private val noise: CellNoise,
   private val vidSamplingIntervalWidth: Double,
 ) {
   /**
@@ -47,9 +47,7 @@ class SliceSuppression(
       cell.dataProviders
         .filter { dataProvider ->
           val sliceReach: Long = cell.sliceReach[dataProvider] ?: 0L
-          !thresholds.meetsMinUsers(
-            noise.sliceNoiser(cell, dataProvider).noiseReach(sliceReach) / vidSamplingIntervalWidth
-          )
+          !thresholds.meetsMinUsers(sliceReach / vidSamplingIntervalWidth)
         }
         .toSet()
     return when {
@@ -69,8 +67,7 @@ class SliceSuppression(
 
     /**
      * Some slices failed: the cell is rebuilt in a corrective pass that reads the vectors of
-     * [failedDataProviders] as zero, along with those of any `DataProvider` that failed before, and
-     * the rebuilt cell is tested again.
+     * [failedDataProviders] as zero, and the rebuilt cell is released.
      */
     data class Correct(val failedDataProviders: Set<String>) : Verdict
   }
