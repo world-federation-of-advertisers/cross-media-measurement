@@ -323,7 +323,7 @@ class SpannerEventGroupsService(
     }
     if (
       request.orderBy.field == StreamEventGroupsRequest.OrderBy.Field.UPDATE_TIME &&
-        request.filter.hasAfter() &&
+        (request.filter.hasAfter() || request.filter.hasEventGroupKeyAfter()) &&
         !request.filter.after.hasUpdateTime()
     ) {
       throw RequiredFieldNotSetException("filter.after.update_time")

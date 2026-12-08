@@ -234,6 +234,61 @@ abstract class EventGroupsServiceTest<T : EventGroupsCoroutineImplBase> {
     }
 
   @Test
+  fun `streamEventGroups pages update times within a DataProvider`(): Unit = runBlocking {
+    val groups = createUpdateFilterGroups(6, null)
+    createUpdateFilterGroups(2, groups.first().externalMeasurementConsumerId)
+    val changed =
+      eventGroupsService.updateEventGroup(
+        updateEventGroupRequest {
+          eventGroup = groups.first().copy { providedEventGroupId = "updated-for-ordering" }
+        }
+      )
+    val expected = (groups.drop(1) + changed)
+    val request = streamEventGroupsRequest {
+      filter = filter {
+        externalDataProviderId = groups.first().externalDataProviderId
+        updatedAfter = Timestamps.fromSeconds(0)
+      }
+      orderBy = orderBy { field = StreamEventGroupsRequest.OrderBy.Field.UPDATE_TIME }
+      limit = 2
+    }
+    for (scopedRequest in
+      listOf(
+        request,
+        request.copy {
+          filter =
+            filter.copy {
+              externalMeasurementConsumerId = groups.first().externalMeasurementConsumerId
+              externalDataProviderIdIn += groups.first().externalDataProviderId
+            }
+        },
+      )) {
+      assertThat(readUpdateTimePages(scopedRequest))
+        .containsExactlyElementsIn(
+          expected.sortedWith(
+            compareBy<EventGroup> { it.updateTime.seconds }
+              .thenBy { it.updateTime.nanos }
+              .thenBy { it.externalEventGroupId }
+              .thenBy { it.externalDataProviderId }
+          )
+        )
+        .inOrder()
+      assertThat(
+          readUpdateTimePages(scopedRequest.copy { orderBy = orderBy.copy { descending = true } })
+        )
+        .containsExactlyElementsIn(
+          expected.sortedWith(
+            compareByDescending<EventGroup> { it.updateTime.seconds }
+              .thenByDescending { it.updateTime.nanos }
+              .thenBy { it.externalEventGroupId }
+              .thenBy { it.externalDataProviderId }
+          )
+        )
+        .inOrder()
+    }
+  }
+
+  @Test
   fun `streamEventGroups includes latest deleted state only when requested`(): Unit = runBlocking {
     val group = createUpdateFilterGroups(1, null).single()
     val deleted =
@@ -321,6 +376,28 @@ abstract class EventGroupsServiceTest<T : EventGroupsCoroutineImplBase> {
             filter = filter {
               after =
                 StreamEventGroupsRequestKt.FilterKt.after {
+                  eventGroupKey = eventGroupKey {
+                    externalDataProviderId = 1
+                    externalEventGroupId = 1
+                  }
+                }
+            }
+            orderBy = orderBy { field = StreamEventGroupsRequest.OrderBy.Field.UPDATE_TIME }
+          },
+          streamEventGroupsRequest {
+            filter = filter {
+              eventGroupKeyAfter = eventGroupKey {
+                externalDataProviderId = 1
+                externalEventGroupId = 1
+              }
+            }
+            orderBy = orderBy { field = StreamEventGroupsRequest.OrderBy.Field.UPDATE_TIME }
+          },
+          streamEventGroupsRequest {
+            filter = filter {
+              after =
+                StreamEventGroupsRequestKt.FilterKt.after {
+                  updateTime = invalid
                   eventGroupKey = eventGroupKey {
                     externalDataProviderId = 1
                     externalEventGroupId = 1
