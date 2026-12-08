@@ -19,11 +19,11 @@ set -euo pipefail
 ddl="$(gcloud spanner databases ddl describe kingdom \
   --project="$GCLOUD_PROJECT" --instance="$SPANNER_INSTANCE" --format=json)"
 if ! jq -e 'any(.[]; test("^CREATE INDEX MeasurementsByShardStateUpdateTime[[:space:]]+ON[[:space:]]+Measurements\\b"; "i"))' <<< "$ddl" >/dev/null; then
-  echo "::error::Apply the Kingdom Spanner schema migration and wait for the MeasurementsByShardStateUpdateTime index to finish before deploying."
+  echo "::error::Kingdom index MeasurementsByShardStateUpdateTime is not ready. Check the update-kingdom-schema init-container logs on the Kingdom data-server pods for migration or index-backfill failures, then retry Configure Kingdom."
   exit 1
 fi
 
 if ! jq -e 'any(.[]; test("^CREATE INDEX RequisitionsByDataProviderStateUpdateTime[[:space:]]+ON[[:space:]]+Requisitions\\b"; "i"))' <<< "$ddl" >/dev/null; then
-  echo "::error::Apply the Kingdom Spanner schema migration and wait for the RequisitionsByDataProviderStateUpdateTime index to finish before deploying."
+  echo "::error::Kingdom index RequisitionsByDataProviderStateUpdateTime is not ready. Check the update-kingdom-schema init-container logs on the Kingdom data-server pods for migration or index-backfill failures, then retry Configure Kingdom."
   exit 1
 fi
