@@ -120,7 +120,11 @@ object ReachAndFrequencyComputations {
     }
     val noisedHistogram =
       LongArray(maxFrequency) { index ->
-        noiser.noiseFrequencyBucket(index, rawHistogram[index], openEnded = false)
+        noiser.noiseFrequencyBucket(
+          index,
+          rawHistogram[index],
+          openEnded = index == maxFrequency - 1,
+        )
       }
     val numNoisedActiveRegisters = noisedHistogram.sum()
     if (numNoisedActiveRegisters == 0L) {

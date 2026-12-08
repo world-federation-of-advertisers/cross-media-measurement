@@ -234,6 +234,28 @@ class ReachAndFrequencyComputationsTest {
   }
 
   @Test
+  fun `computeFrequencyDistribution noises only the last bucket as open-ended`() {
+    val openEndedByIndex = mutableMapOf<Int, Boolean>()
+    val recordingNoiser =
+      object : ResultNoiser by NoNoise {
+        override fun noiseFrequencyBucket(index: Int, count: Long, openEnded: Boolean): Long {
+          openEndedByIndex[index] = openEnded
+          return count
+        }
+      }
+
+    ReachAndFrequencyComputations.computeFrequencyDistribution(
+      longArrayOf(10, 30, 60),
+      maxFrequency = 3,
+      noiser = recordingNoiser,
+      resultMinimumThresholds = null,
+      vidSamplingIntervalWidth = null,
+    )
+
+    assertThat(openEndedByIndex).containsExactly(0, false, 1, false, 2, true)
+  }
+
+  @Test
   fun `computeFrequencyDistribution throws for mismatched histogram size`() {
     val rawHistogram = longArrayOf(1, 1)
     val exception =
