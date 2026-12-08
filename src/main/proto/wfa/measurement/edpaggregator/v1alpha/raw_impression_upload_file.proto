@@ -70,9 +70,10 @@ message RawImpressionUploadFile {
     (google.api.field_behavior) = IMMUTABLE
   ];
 
-  // Cloud Storage creation time of the original generation registered for this
-  // upload. The server records a supplied time only if it matches Cloud Storage
-  // metadata for the exact URI and generation. Absent if omitted or unverified.
+  // Cloud Storage creation time of the originally registered file generation.
+  // The server verifies the time against metadata for that exact source. A
+  // replacement retains the original time even when its own generation is newer.
+  // Absent when the original time could not be verified.
   google.protobuf.Timestamp source_blob_create_time = 9 [
     (google.api.field_behavior) = OPTIONAL,
     (google.api.field_behavior) = IMMUTABLE
