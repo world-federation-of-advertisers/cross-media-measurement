@@ -82,7 +82,10 @@ class ImpressionDeletionInventory(
    * scan catches dangling registrations, including URIs outside the configured storage namespace.
    * The caller must repeat the comparison under its publication fence before changing files.
    */
-  fun list(cutoff: Instant? = null): Flow<ImpressionScrubFileFamily> = flow {
+  fun list(
+    cutoff: Instant? = null,
+    alreadyMatched: (ScrubObjectVersion) -> Boolean = { false },
+  ): Flow<ImpressionScrubFileFamily> = flow {
     fun newer(time: Instant?) = cutoff != null && time?.isAfter(cutoff) == true
     val pending = ArrayList<PendingFamily>(LOOKUP_SIZE)
     var matched = 0L
@@ -114,7 +117,12 @@ class ImpressionDeletionInventory(
           newer(entry.sourceCreatedAt) -> return@collect
           else -> error("A registered impression generation is missing")
         }
-        if (!newer(entry.registeredAt)) matched++
+        if (
+          !newer(entry.registeredAt) &&
+            !alreadyMatched(ScrubObjectVersion(entry.uri, entry.generation))
+        ) {
+          matched++
+        }
       }
       for (family in pending) {
         val inScopeLive = family.actualLive?.takeUnless { newer(it.createdAt) }?.toGeneration()

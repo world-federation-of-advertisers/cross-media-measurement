@@ -14,6 +14,7 @@
 
 package org.wfanet.measurement.edpaggregator.impressionscrub
 
+import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.flow
@@ -165,9 +166,13 @@ class ImpressionDeletionFinalizer(
     preserveArchives: Boolean,
     stage: suspend (ScrubObjectVersion) -> ScrubObjectVersion?,
     copyUnchanged: suspend (ScrubObjectVersion) -> ScrubObjectVersion,
-    relocate: suspend (ScrubObjectVersion, ScrubObjectVersion) -> Unit,
+    relocate: suspend (ScrubObjectVersion, ScrubObjectVersion, (ScrubObjectVersion) -> Unit) -> Unit,
   ): Flow<RawScrubArchiveFamily> = flow {
-    joinDeletionInventory(context.manifests.indexedBaseline(plan), context.inventory) {
+    val moved = ConcurrentHashMap.newKeySet<ScrubObjectVersion>()
+    joinDeletionInventory(
+        context.manifests.indexedBaseline(plan),
+        context.archiveInventory(moved::contains),
+      ) {
         it.family.uri
       }
       .collect { (baseline, family) ->
@@ -199,7 +204,8 @@ class ImpressionDeletionFinalizer(
             else stage(original).also { checked[generation] = it }
           val replacement = staged ?: if (preserveArchives) null else copyUnchanged(original)
           if (replacement != null) {
-            relocate(original, replacement)
+            // This inventory has already counted every registration for the original.
+            relocate(original, replacement) { moved.add(it) }
             relocated += generation
           }
         }

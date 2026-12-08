@@ -83,7 +83,10 @@ class GcsImpressionScrubInventory(
       (isRaw(id(original.uri)) || (rankPrefix?.contains(id(original.uri)) == true))
 
   /** Streams generation families in object order for the deletion batch planner. */
-  fun streamRawFileFamilies(cutoff: Instant? = null): Flow<ImpressionScrubFileFamily> =
+  fun streamRawFileFamilies(
+    cutoff: Instant? = null,
+    alreadyMatched: (ScrubObjectVersion) -> Boolean = { false },
+  ): Flow<ImpressionScrubFileFamily> =
     ImpressionDeletionInventory(
         objects = ImpressionDeletionInventory.Objects(::listRaw),
         registrations =
@@ -91,7 +94,7 @@ class GcsImpressionScrubInventory(
             override fun list(uris: List<String>): Flow<Registration> = rawRegistrations(uris)
           },
       )
-      .list(cutoff)
+      .list(cutoff, alreadyMatched)
       .flowOn(Dispatchers.IO)
 
   /** Private archive copies fall outside the batch planner's raw-file namespace. */

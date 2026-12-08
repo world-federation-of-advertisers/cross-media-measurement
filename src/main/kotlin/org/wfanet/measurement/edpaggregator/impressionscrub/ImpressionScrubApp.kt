@@ -111,10 +111,11 @@ interface ImpressionScrubCatalog {
       replacement: ScrubObjectVersion,
     ): Boolean = error("Batched publication is not configured")
 
-    /** Moves the exact registered archive to a managed raw location under the same fence. */
+    /** Reports the verified destination before moving its registration. */
     suspend fun publishRelocatedRaw(
       original: ScrubObjectVersion,
       replacement: ScrubObjectVersion,
+      beforeCommit: (ScrubObjectVersion) -> Unit,
     ): Unit = error("Managed raw publication is not configured")
 
     suspend fun purgeRetiredRankMaps(): Long = error("Rank-map purge is not configured")
@@ -371,14 +372,15 @@ suspend fun ImpressionScrubCatalog.Session.clearRankAssignments(
     .asFlow()
     .flatMapMerge(concurrency = maxFilesInParallel) { original ->
       flow {
-        val prepared = try {
-          Result.success(files.stageRankMap(original, scope, fingerprintsFor(original), attempt))
-        } catch (e: CancellationException) {
-          throw e
-        } catch (e: Exception) {
-          // Let the collector finish any publication already between prepare and commit.
-          Result.failure(e)
-        }
+        val prepared =
+          try {
+            Result.success(files.stageRankMap(original, scope, fingerprintsFor(original), attempt))
+          } catch (e: CancellationException) {
+            throw e
+          } catch (e: Exception) {
+            // Let the collector finish any publication already between prepare and commit.
+            Result.failure(e)
+          }
         emit(original to prepared)
       }
     }

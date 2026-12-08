@@ -2343,7 +2343,11 @@ separate `managed-raw-prefix` for the provider and set the same location in
 `_scrubManagedRawStoragePrefixes` on the internal Metadata Storage deployment
 (or its `--impression-scrub-managed-raw-storage-prefix=PROVIDER=gs://BUCKET/PREFIX`
 flag). Apply the raw relocation schema and update both Metadata Storage servers
-before enabling the worker with this setting. Only the deletion worker writes
+before enabling the worker with this setting. If the deletion lane already runs
+an older preview, pause new requests and finish active deletions, including
+pending publications. Replace the entire worker pool before resuming. After
+relocation, keep workers and Metadata Storage versions that support managed
+registrations until no managed registrations remain. Only the deletion worker writes
 managed replacements; the labeling workers need read access. Keep the managed
 prefix outside any publisher upload folder or watched prefix.
 
