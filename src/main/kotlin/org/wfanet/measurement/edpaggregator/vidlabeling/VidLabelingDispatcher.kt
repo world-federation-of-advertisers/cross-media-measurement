@@ -303,7 +303,10 @@ class VidLabelingDispatcher(
         }
         for (file in files) {
           require(file.blobGeneration > 0L) { "Recovery input has no exact generation" }
-          val uri = SelectedStorageClient.parseBlobUri(file.blobUri)
+          val replacement = file.replacementSource.takeIf { file.hasReplacementSource() }
+          val originalGeneration = replacement?.blobGeneration ?: file.blobGeneration
+          require(originalGeneration > 0L) { "Recovery input has no exact source generation" }
+          val uri = SelectedStorageClient.parseBlobUri(replacement?.blobUri ?: file.blobUri)
           require(
             uri.scheme == doneBlobUri.scheme &&
               uri.bucket == doneBlobUri.bucket &&
@@ -311,9 +314,20 @@ class VidLabelingDispatcher(
           ) {
             "Recovery input lies outside the source upload directory"
           }
-          val metadata = readBlobVersionMetadata(uri.key, file.blobGeneration)
-          check(metadata.generation == file.blobGeneration) { "Recovery input generation changed" }
-          check(metadata.createTime <= committedReplay.input.doneBlobCreateTime.toInstant()) {
+          // For a replacement, Metadata Storage binds this exact version to the original
+          // registered file when it commits publication. The replacement's own creation
+          // time and bucket do not establish its membership in the approved upload.
+          val sourceCreateTime =
+            if (replacement != null && file.hasSourceBlobCreateTime()) {
+              file.sourceBlobCreateTime.toInstant()
+            } else {
+              val metadata = readBlobVersionMetadata(uri.key, originalGeneration)
+              check(metadata.generation == originalGeneration) {
+                "Recovery input generation changed"
+              }
+              metadata.createTime
+            }
+          check(sourceCreateTime <= committedReplay.input.doneBlobCreateTime.toInstant()) {
             "Recovery input is newer than its approved input marker"
           }
         }
@@ -1710,7 +1724,11 @@ class VidLabelingDispatcher(
               }
             )
           }
-        for (file in response.rawImpressionUploadFilesList) files.putIfAbsent(file.blobUri, file)
+        for (file in response.rawImpressionUploadFilesList) {
+          val originalUri =
+            if (file.hasReplacementSource()) file.replacementSource.blobUri else file.blobUri
+          files.putIfAbsent(originalUri, file)
+        }
         pageToken = response.nextPageToken
       } while (pageToken.isNotEmpty())
       if (revision.uploadHealingOperation.isNotEmpty()) break
@@ -1737,8 +1755,9 @@ class VidLabelingDispatcher(
                 rawImpressionUploadFile = rawImpressionUploadFile {
                   blobUri = file.blobUri
                   blobGeneration = file.blobGeneration
-                  if (file.hasSourceBlobCreateTime())
+                  if (file.hasSourceBlobCreateTime() && !file.hasReplacementSource()) {
                     sourceBlobCreateTime = file.sourceBlobCreateTime
+                  }
                   eventDate = file.eventDate
                   sizeBytes = file.sizeBytes
                 }

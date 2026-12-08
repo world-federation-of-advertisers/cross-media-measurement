@@ -739,6 +739,13 @@ fun InternalRawImpressionUploadFile.toPublic(): RawImpressionUploadFile {
     blobUri = source.blobUri
     blobGeneration = source.blobGeneration
     if (source.hasSourceBlobCreateTime()) sourceBlobCreateTime = source.sourceBlobCreateTime
+    if (source.hasReplacementSource()) {
+      replacementSource =
+        RawImpressionUploadFile.ReplacementSource.newBuilder()
+          .setBlobUri(source.replacementSource.blobUri)
+          .setBlobGeneration(source.replacementSource.blobGeneration)
+          .build()
+    }
     sizeBytes = source.sizeBytes
     eventDate = source.eventDate
     createTime = source.createTime
