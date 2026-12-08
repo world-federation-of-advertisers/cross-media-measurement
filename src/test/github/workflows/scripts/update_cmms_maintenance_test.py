@@ -100,6 +100,10 @@ def enabled(
         lambda m: repr(results.get(m[1], "success")),
         expression,
     )
+    return evaluate(expression)
+
+
+def evaluate(expression):
     expression = (
         re.sub(r"!(?!=)", " not ", expression)
         .replace("&&", " and ")
@@ -177,6 +181,47 @@ class UpdateCmmsMaintenanceTest(unittest.TestCase):
                             results=results,
                             environment="qa",
                         )
+                    )
+
+    def test_terraform_prerequisites_select_targets_and_skip_worker_outputs(
+        self,
+    ):
+        source = WORKFLOW.with_name("terraform-cmms-v2.yml").read_text()
+        args = re.search(
+            r"TF_CLI_ARGS_plan: >-\n((?:          .*\n)+)", source
+        )[1]
+        args = (
+            args.strip()
+            .replace("\n", " ")
+            .removeprefix(chr(36) + "{{")
+            .removesuffix("}}")
+        )
+        outputs = source.split("    - name: Read WorkItem TEE MIG names\n", 1)[
+            1
+        ]
+        condition = re.search(r"if: \$\{\{ (.*?) \}\}", outputs)[1]
+        for prerequisites_only in (False, True):
+            with self.subTest(prerequisites_only=prerequisites_only):
+                selected = args.replace(
+                    "inputs.kingdom-prerequisites-only",
+                    repr(prerequisites_only),
+                )
+                self.assertEqual(
+                    evaluate(selected).split(),
+                    [
+                        "-target=module.kingdom_default_node_pool",
+                        "-target=module.kingdom.google_spanner_database_iam_member.kingdom_schema_reader",
+                    ]
+                    if prerequisites_only
+                    else [],
+                )
+                for apply in (False, True):
+                    selected = condition.replace(
+                        "inputs.kingdom-prerequisites-only",
+                        repr(prerequisites_only),
+                    ).replace("inputs.apply", repr(apply))
+                    self.assertEqual(
+                        evaluate(selected), apply and not prerequisites_only
                     )
 
     def test_skipped_maintenance_does_not_skip_downstream_rollout_or_tests(
