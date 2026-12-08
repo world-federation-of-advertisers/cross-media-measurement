@@ -100,6 +100,10 @@ def enabled(
         lambda m: repr(results.get(m[1], "success")),
         expression,
     )
+    return evaluate(expression)
+
+
+def evaluate(expression):
     expression = (
         re.sub(r"!(?!=)", " not ", expression)
         .replace("&&", " and ")
@@ -146,6 +150,79 @@ NORMAL_JOBS = (
 
 
 class UpdateCmmsMaintenanceTest(unittest.TestCase):
+
+    def test_kingdom_prerequisites_apply_only_before_normal_rollouts(self):
+        job = "prepare-kingdom-prerequisites"
+        self.assertIn(job, dependencies("update-kingdom"))
+        self.assertIn("kingdom-prerequisites-only: true", JOBS[job])
+        self.assertIn("prepare-rollout", dependencies(job))
+        for apply in (False, True):
+            for drain in (False, True):
+                with self.subTest(apply=apply, drain=drain):
+                    self.assertEqual(
+                        enabled(job, apply=apply, drain=drain),
+                        apply and not drain,
+                    )
+
+    def test_skipped_prerequisite_apply_does_not_skip_preview_or_maintenance(
+        self,
+    ):
+        for apply, drain in ((False, False), (False, True), (True, True)):
+            results = {"prepare-kingdom-prerequisites": "skipped"}
+            if not apply:
+                results.update({job: "skipped" for job in MAINTENANCE})
+            for job in NORMAL_JOBS:
+                with self.subTest(apply=apply, drain=drain, job=job):
+                    self.assertTrue(
+                        enabled(
+                            job,
+                            apply=apply,
+                            drain=drain,
+                            results=results,
+                            environment="qa",
+                        )
+                    )
+
+    def test_terraform_prerequisites_select_targets_and_skip_worker_outputs(
+        self,
+    ):
+        source = WORKFLOW.with_name("terraform-cmms-v2.yml").read_text()
+        args = re.search(
+            r"TF_CLI_ARGS_plan: >-\n((?:          .*\n)+)", source
+        )[1]
+        args = (
+            args.strip()
+            .replace("\n", " ")
+            .removeprefix(chr(36) + "{{")
+            .removesuffix("}}")
+        )
+        outputs = source.split("    - name: Read WorkItem TEE MIG names\n", 1)[
+            1
+        ]
+        condition = re.search(r"if: \$\{\{ (.*?) \}\}", outputs)[1]
+        for prerequisites_only in (False, True):
+            with self.subTest(prerequisites_only=prerequisites_only):
+                selected = args.replace(
+                    "inputs.kingdom-prerequisites-only",
+                    repr(prerequisites_only),
+                )
+                self.assertEqual(
+                    evaluate(selected).split(),
+                    [
+                        "-target=module.kingdom_default_node_pool",
+                        "-target=module.kingdom.google_spanner_database_iam_member.kingdom_schema_reader",
+                    ]
+                    if prerequisites_only
+                    else [],
+                )
+                for apply in (False, True):
+                    selected = condition.replace(
+                        "inputs.kingdom-prerequisites-only",
+                        repr(prerequisites_only),
+                    ).replace("inputs.apply", repr(apply))
+                    self.assertEqual(
+                        evaluate(selected), apply and not prerequisites_only
+                    )
 
     def test_skipped_maintenance_does_not_skip_downstream_rollout_or_tests(
         self,
