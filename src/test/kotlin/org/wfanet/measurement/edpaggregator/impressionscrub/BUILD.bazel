@@ -33,6 +33,7 @@ kt_jvm_test(
         "@wfa_common_jvm//imports/java/org/apache/parquet:parquet_common",
         "@wfa_common_jvm//imports/java/org/apache/parquet:parquet_hadoop",
         "@wfa_common_jvm//imports/java/org/junit",
+        "@wfa_common_jvm//imports/kotlin/kotlin/test",
         "@wfa_common_jvm//imports/kotlin/kotlinx/coroutines:core",
         "@wfa_common_jvm//src/main/kotlin/org/wfanet/measurement/common/crypto/tink/testing",
         "@wfa_common_jvm//src/main/kotlin/org/wfanet/measurement/storage:parquet_storage_client",
