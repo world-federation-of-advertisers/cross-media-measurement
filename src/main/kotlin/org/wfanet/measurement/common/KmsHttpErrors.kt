@@ -15,21 +15,23 @@
 package org.wfanet.measurement.common
 
 import com.google.api.client.http.HttpResponseException
+import java.security.GeneralSecurityException
 import java.util.Collections
 import java.util.IdentityHashMap
 
 /** Classifies HTTP service errors wrapped by clients such as Tink's KMS AEAD. */
-object HttpErrors {
+object KmsHttpErrors {
   /**
-   * Whether [error] reports throttling, gateway failure, temporary unavailability or a timeout.
+   * Whether a KMS [error] reports throttling, gateway failure, unavailability or a timeout.
    *
-   * Callers must bound retries and establish that replaying the operation is safe. A generic HTTP
+   * Use only for KMS operations. Callers must bound retries and establish that replay is safe. HTTP
    * 500 is excluded because its status alone does not identify a temporary failure.
    */
-  fun isRetryable(error: Throwable): Boolean = statusCode(error) in RETRYABLE_STATUS_CODES
+  fun isRetryable(error: GeneralSecurityException): Boolean =
+    statusCode(error) in RETRYABLE_STATUS_CODES
 
   /** Returns the nearest HTTP status in [error]'s cause chain, or null if none is present. */
-  fun statusCode(error: Throwable): Int? {
+  fun statusCode(error: GeneralSecurityException): Int? {
     val seen = Collections.newSetFromMap(IdentityHashMap<Throwable, Boolean>())
     var cause: Throwable? = error
     while (cause != null && seen.add(cause)) {

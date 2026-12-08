@@ -17,57 +17,55 @@ package org.wfanet.measurement.common
 import com.google.api.client.http.HttpHeaders
 import com.google.api.client.http.HttpResponseException
 import com.google.common.truth.Truth.assertThat
-import java.io.IOException
 import java.security.GeneralSecurityException
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.junit.runners.JUnit4
 
 @RunWith(JUnit4::class)
-class HttpErrorsTest {
+class KmsHttpErrorsTest {
   @Test
   fun `temporary HTTP failures remain retryable through crypto wrappers`() {
     for (code in listOf(429, 502, 503, 504)) {
       val error =
         GeneralSecurityException("decryption failed", IllegalStateException(httpError(code)))
 
-      assertThat(HttpErrors.isRetryable(error)).isTrue()
-      assertThat(HttpErrors.statusCode(error)).isEqualTo(code)
+      assertThat(KmsHttpErrors.isRetryable(error)).isTrue()
+      assertThat(KmsHttpErrors.statusCode(error)).isEqualTo(code)
     }
   }
 
   @Test
   fun `generic server errors and rejected requests are not classified as temporary`() {
     for (code in listOf(400, 401, 403, 404, 500, 501)) {
-      assertThat(HttpErrors.isRetryable(GeneralSecurityException(httpError(code)))).isFalse()
+      assertThat(KmsHttpErrors.isRetryable(GeneralSecurityException(httpError(code)))).isFalse()
     }
   }
 
   @Test
-  fun `cryptographic and network failures without an HTTP status remain unclassified`() {
-    for (error in
-      listOf(GeneralSecurityException("invalid ciphertext"), IOException("connection reset"))) {
-      assertThat(HttpErrors.isRetryable(error)).isFalse()
-      assertThat(HttpErrors.statusCode(error)).isNull()
-    }
+  fun `cryptographic failures without an HTTP status remain unclassified`() {
+    val error = GeneralSecurityException("invalid ciphertext")
+
+    assertThat(KmsHttpErrors.isRetryable(error)).isFalse()
+    assertThat(KmsHttpErrors.statusCode(error)).isNull()
   }
 
   @Test
   fun `nearest HTTP status takes precedence over nested errors`() {
-    val error = httpError(403).apply { initCause(httpError(503)) }
+    val error = GeneralSecurityException(httpError(403).apply { initCause(httpError(503)) })
 
-    assertThat(HttpErrors.isRetryable(error)).isFalse()
-    assertThat(HttpErrors.statusCode(error)).isEqualTo(403)
+    assertThat(KmsHttpErrors.isRetryable(error)).isFalse()
+    assertThat(KmsHttpErrors.statusCode(error)).isEqualTo(403)
   }
 
   @Test
   fun `cyclic cause chains do not hang classification`() {
-    val first = Exception("first")
+    val first = GeneralSecurityException("first")
     val second = Exception("second", first)
     first.initCause(second)
 
-    assertThat(HttpErrors.isRetryable(first)).isFalse()
-    assertThat(HttpErrors.statusCode(first)).isNull()
+    assertThat(KmsHttpErrors.isRetryable(first)).isFalse()
+    assertThat(KmsHttpErrors.statusCode(first)).isNull()
   }
 
   private fun httpError(code: Int): HttpResponseException =

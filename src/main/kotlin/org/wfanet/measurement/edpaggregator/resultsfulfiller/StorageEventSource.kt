@@ -28,6 +28,7 @@ import com.google.protobuf.InvalidProtocolBufferException
 import com.google.protobuf.Message
 import com.google.type.Interval
 import java.io.IOException
+import java.security.GeneralSecurityException
 import java.util.logging.Level
 import java.util.logging.Logger
 import kotlinx.coroutines.CancellationException
@@ -40,7 +41,7 @@ import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import org.wfanet.measurement.common.ExceptionDiagnostics
 import org.wfanet.measurement.common.ExponentialBackoff
-import org.wfanet.measurement.common.HttpErrors
+import org.wfanet.measurement.common.KmsHttpErrors
 import org.wfanet.measurement.edpaggregator.StorageConfig
 import org.wfanet.measurement.edpaggregator.v1alpha.BlobDetails
 import org.wfanet.measurement.edpaggregator.v1alpha.EntityKeyGroup
@@ -402,13 +403,16 @@ class StorageEventSource(
    * [InvalidProtocolBufferException] is excluded even though it is an [IOException]: a blob that
    * fails to parse is permanently corrupt data, so it must fail fast rather than burn the retry
    * budget. Other non-transient failures (a missing blob, a malformed URI, a genuine crypto error)
-   * are simply not matched. Wrapped HTTP responses use the shared retry policy before this broader
-   * network-error check.
+   * are simply not matched. Wrapped KMS HTTP responses use the shared retry policy before this
+   * broader network-error check.
    */
   private fun isRetryableReadFailure(t: Throwable): Boolean {
-    // HttpResponseException is also an IOException. Check its status first so rejected requests
-    // and generic server errors cannot enter the broad network-failure retry path.
-    if (HttpErrors.statusCode(t) != null) return HttpErrors.isRetryable(t)
+    // Tink wraps KMS HTTP responses as cryptographic errors. Check their status before the broad
+    // IOException path, without applying the KMS policy to failures from other services.
+    val kmsError = causalChain(t).filterIsInstance<GeneralSecurityException>().firstOrNull()
+    if (kmsError != null && KmsHttpErrors.statusCode(kmsError) != null) {
+      return KmsHttpErrors.isRetryable(kmsError)
+    }
     return causalChain(t).any { cause ->
       cause is IOException && cause !is InvalidProtocolBufferException
     }
