@@ -183,7 +183,7 @@ class TrusTeeRequisitionDecryptorTest {
     val protocol = encryptedProtocol(dek)
     val ciphertext = encrypt(dek, VECTOR)
 
-    for (statusCode in listOf(429, 500, 502, 503, 504)) {
+    for (statusCode in listOf(429, 502, 503, 504)) {
       failKmsDecryption(statusCode)
 
       assertFailsWith<TransientErrorException> {
@@ -211,7 +211,7 @@ class TrusTeeRequisitionDecryptorTest {
     val protocol = encryptedProtocol(dek)
     val ciphertext = encrypt(dek, VECTOR)
 
-    for (statusCode in listOf(400, 401, 403, 404)) {
+    for (statusCode in listOf(400, 401, 403, 404, 500)) {
       failKmsDecryption(statusCode)
 
       assertFailsWith<PermanentErrorException> {

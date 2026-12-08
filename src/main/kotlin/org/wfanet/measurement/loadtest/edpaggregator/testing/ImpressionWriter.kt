@@ -14,13 +14,11 @@
 
 package org.wfanet.measurement.loadtest.edpaggregator.testing
 
-import com.google.api.client.http.HttpResponseException
 import com.google.crypto.tink.KmsClient
 import com.google.protobuf.Any
 import com.google.protobuf.Message
 import com.google.type.interval
 import java.io.File
-import java.security.GeneralSecurityException
 import java.time.Duration
 import java.time.LocalDate
 import java.time.ZoneOffset
@@ -32,6 +30,7 @@ import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.retryWhen
 import org.wfanet.measurement.api.v2alpha.ModelLineKey
 import org.wfanet.measurement.common.ExponentialBackoff
+import org.wfanet.measurement.common.HttpErrors
 import org.wfanet.measurement.common.crypto.tink.withEnvelopeEncryption
 import org.wfanet.measurement.common.toProtoTime
 import org.wfanet.measurement.edpaggregator.EncryptedStorage
@@ -241,13 +240,12 @@ class ImpressionsWriter(
     return flow { emit(block()) }
       .retryWhen { cause, attempt ->
         // Tink wraps KMS HTTP errors in GeneralSecurityException.
-        val statusCode =
-          ((cause as? GeneralSecurityException)?.cause as? HttpResponseException)?.statusCode
-        if (statusCode !in TRANSIENT_KMS_HTTP_CODES || attempt >= MAX_KMS_ATTEMPTS - 1) {
+        if (!HttpErrors.isRetryable(cause) || attempt >= MAX_KMS_ATTEMPTS - 1) {
           return@retryWhen false
         }
         logger.warning(
-          "Retrying KMS key setup after HTTP $statusCode (attempt ${attempt + 2}/$MAX_KMS_ATTEMPTS)"
+          "Retrying KMS key setup after HTTP ${HttpErrors.statusCode(cause)} " +
+            "(attempt ${attempt + 2}/$MAX_KMS_ATTEMPTS)"
         )
         delay(KMS_RETRY_BACKOFF.durationForAttempt(attempt.toInt() + 1).toMillis())
         true
@@ -257,7 +255,6 @@ class ImpressionsWriter(
 
   companion object {
     private const val MAX_KMS_ATTEMPTS = 6
-    private val TRANSIENT_KMS_HTTP_CODES = setOf(429, 500, 502, 503, 504)
     private val KMS_RETRY_BACKOFF =
       ExponentialBackoff(initialDelay = Duration.ofSeconds(1), multiplier = 2.0)
 

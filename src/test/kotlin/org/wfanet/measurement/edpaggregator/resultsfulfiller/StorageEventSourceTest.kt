@@ -16,6 +16,8 @@
 
 package org.wfanet.measurement.edpaggregator.resultsfulfiller
 
+import com.google.api.client.http.HttpHeaders
+import com.google.api.client.http.HttpResponseException
 import com.google.common.truth.Truth.assertThat
 import com.google.crypto.tink.Aead
 import com.google.crypto.tink.CleartextKeysetHandle
@@ -33,6 +35,7 @@ import com.google.type.interval
 import java.io.File
 import java.io.IOException
 import java.nio.file.Files
+import java.security.GeneralSecurityException
 import java.time.Duration
 import java.time.LocalDate
 import java.time.ZoneId
@@ -2402,6 +2405,103 @@ class StorageEventSourceTest {
 
     assertThat(batches).isEmpty()
     assertThat(attempts.get()).isEqualTo(3)
+  }
+
+  @Test
+  fun `generateEventBatches retries wrapped temporary KMS HTTP failures`(): Unit = runBlocking {
+    for (statusCode in listOf(429, 502, 503, 504)) {
+      val attempts = AtomicInteger(0)
+      val eventSource = kmsHttpEventSource(statusCode, attempts, recoverOnRetry = true)
+
+      val batches = eventSource.generateEventBatches().toList()
+
+      assertThat(attempts.get()).isEqualTo(2)
+      assertThat(batches.flatMap { it.events }).hasSize(1)
+    }
+  }
+
+  @Test
+  fun `generateEventBatches does not retry nonretryable KMS HTTP failures`(): Unit = runBlocking {
+    for (statusCode in listOf(400, 401, 403, 404, 500)) {
+      val attempts = AtomicInteger(0)
+      val eventSource = kmsHttpEventSource(statusCode, attempts, recoverOnRetry = false)
+
+      assertFailsWith<GeneralSecurityException> { eventSource.generateEventBatches().toList() }
+
+      assertThat(attempts.get()).isEqualTo(1)
+    }
+  }
+
+  @Test
+  fun `generateEventBatches does not replay events after a KMS HTTP failure`(): Unit = runBlocking {
+    val attempts = AtomicInteger(0)
+    val observed = CompletableDeferred<Unit>()
+    val eventSource = kmsHttpEventSource(503, attempts, recoverOnRetry = false, observed = observed)
+    val batches = mutableListOf<EventBatch<Message>>()
+
+    assertFailsWith<GeneralSecurityException> {
+      eventSource.generateEventBatches().collect {
+        batches += it
+        observed.complete(Unit)
+      }
+    }
+
+    assertThat(attempts.get()).isEqualTo(1)
+    assertThat(batches.flatMap { it.events }).hasSize(1)
+  }
+
+  private suspend fun kmsHttpEventSource(
+    statusCode: Int,
+    attempts: AtomicInteger,
+    recoverOnRetry: Boolean,
+    observed: CompletableDeferred<Unit>? = null,
+  ): StorageEventSource {
+    val date = LocalDate.of(2025, 1, 1)
+    val sourceId = "http-$statusCode"
+    val metadataTmpPath = tmp.newFolder("metadata-$sourceId")
+    seedMetadataSources(metadataTmpPath, date, listOf(sourceId))
+    val failure =
+      GeneralSecurityException(
+        "decryption failed",
+        HttpResponseException.Builder(statusCode, "KMS failure", HttpHeaders()).build(),
+      )
+    val event =
+      LabeledEvent<Message>(
+        timestamp = date.atStartOfDay(ZoneId.of("UTC")).toInstant(),
+        vid = 1L,
+        message = TestEvent.getDefaultInstance(),
+        entityKeys = emptyList(),
+      )
+    return StorageEventSource(
+      impressionDataSourceProvider = createImpressionDataSourceProvider(metadataTmpPath),
+      resolvedEventGroups =
+        resolveEventGroups(
+          eventGroupDetailsList =
+            listOf(createEventGroupDetails(sourceId, date, date.plusDays(1), ZoneId.of("UTC"))),
+          mapping = null,
+          wholeBlobEntityTypes = emptySet(),
+        ),
+      modelLine = modelLine,
+      kmsClient = null,
+      impressionsStorageConfig = StorageConfig(rootDirectory = tmp.root),
+      descriptor = TestEvent.getDescriptor(),
+      batchSize = 1000,
+      readMaxAttempts = 3,
+      readRetryBackoff = FAST_BACKOFF,
+      eventReaderFactory = { _ ->
+        object : EventReader<Message> {
+          override suspend fun readEvents(): Flow<List<LabeledEvent<Message>>> = flow {
+            val attempt = attempts.incrementAndGet()
+            if (observed != null) {
+              emit(listOf(event))
+              observed.await()
+            }
+            if (!recoverOnRetry || attempt == 1) throw failure
+            emit(listOf(event))
+          }
+        }
+      },
+    )
   }
 
   @Test

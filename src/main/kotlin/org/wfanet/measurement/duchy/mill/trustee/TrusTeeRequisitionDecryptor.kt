@@ -14,7 +14,6 @@
 
 package org.wfanet.measurement.duchy.mill.trustee
 
-import com.google.api.client.http.HttpResponseException
 import com.google.crypto.tink.BinaryKeysetReader
 import com.google.crypto.tink.KeysetHandle
 import com.google.crypto.tink.KmsClient
@@ -27,6 +26,7 @@ import java.io.IOException
 import java.io.InputStream
 import java.nio.file.Path
 import java.security.GeneralSecurityException
+import org.wfanet.measurement.common.HttpErrors
 import org.wfanet.measurement.common.crypto.tink.ConfidentialSpaceToAwsWifCredentials
 import org.wfanet.measurement.common.crypto.tink.GCloudToAwsWifCredentials
 import org.wfanet.measurement.common.crypto.tink.GCloudWifCredentials
@@ -187,10 +187,7 @@ class TrusTeeRequisitionDecryptor(
   private fun kmsError(message: String, cause: GeneralSecurityException): Exception {
     // Tink wraps HTTP service failures as cryptographic errors. Let the mill's existing
     // bounded stage retry recover those failures instead of permanently failing the measurement.
-    val retryable =
-      generateSequence<Throwable>(cause) { it.cause }
-        .any { it is HttpResponseException && it.statusCode in TRANSIENT_KMS_HTTP_CODES }
-    return if (retryable) TransientErrorException(message, cause)
+    return if (HttpErrors.isRetryable(cause)) TransientErrorException(message, cause)
     else PermanentErrorException(message, cause)
   }
 
@@ -238,7 +235,6 @@ class TrusTeeRequisitionDecryptor(
     }
 
     private const val MAX_CACHED_KMS_CLIENTS = 128
-    private val TRANSIENT_KMS_HTTP_CODES = setOf(429, 500, 502, 503, 504)
 
     private const val OAUTH_TOKEN_TYPE_ID_TOKEN = "urn:ietf:params:oauth:token-type:id_token"
     private const val GOOGLE_STS_TOKEN_URL = "https://sts.googleapis.com/v1/token"
