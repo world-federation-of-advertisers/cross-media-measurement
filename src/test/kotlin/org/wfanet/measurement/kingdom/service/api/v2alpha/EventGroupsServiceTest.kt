@@ -421,6 +421,18 @@ class EventGroupsServiceTest {
     withMeasurementConsumerPrincipal(MEASUREMENT_CONSUMER_NAME) {
       runBlocking { service.listEventGroups(request.copy { pageToken = response.nextPageToken }) }
     }
+    val missingCursor = token.copy { lastEventGroup = lastEventGroup.copy { clearUpdateTime() } }
+    val invalidCursorError =
+      withMeasurementConsumerPrincipal(MEASUREMENT_CONSUMER_NAME) {
+        assertFailsWith<StatusRuntimeException> {
+          runBlocking {
+            service.listEventGroups(
+              request.copy { pageToken = missingCursor.toByteString().base64UrlEncode() }
+            )
+          }
+        }
+      }
+    assertThat(invalidCursorError.status.code).isEqualTo(Status.Code.INVALID_ARGUMENT)
     val changed =
       listOf(
         request.copy { filter = filter.copy { updatedAfter = timestamp { seconds = 0 } } },

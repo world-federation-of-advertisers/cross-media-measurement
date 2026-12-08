@@ -306,8 +306,8 @@ class StreamEventGroups(
       )
       """
         .trimIndent()
-    return EventGroupReader.usingUpdateTimePage(view, pageSql).apply {
-      candidates.parameters.forEach { (name, value) -> builder.bind(name).to(value) }
+    return EventGroupReader.usingUpdateTimePage(view, pageSql).fillStatementBuilder {
+      candidates.parameters.forEach { (name, value) -> bind(name).to(value) }
     }
   }
 

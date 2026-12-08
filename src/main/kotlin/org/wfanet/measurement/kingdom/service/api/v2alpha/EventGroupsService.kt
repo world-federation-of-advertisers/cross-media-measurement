@@ -504,6 +504,16 @@ class EventGroupsService(
     val pageToken: ListEventGroupsPageToken? =
       if (request.pageToken.isEmpty()) null
       else ListEventGroupsPageToken.parseFrom(request.pageToken.base64UrlDecode())
+    if (
+      pageToken != null && request.orderBy.field == ListEventGroupsRequest.OrderBy.Field.UPDATE_TIME
+    ) {
+      grpcRequire(
+        pageToken.lastEventGroup.hasUpdateTime() &&
+          Timestamps.isValid(pageToken.lastEventGroup.updateTime)
+      ) {
+        "page_token has an invalid update-time cursor"
+      }
+    }
     val pageSize =
       if (request.pageSize == 0) DEFAULT_PAGE_SIZE else request.pageSize.coerceAtMost(MAX_PAGE_SIZE)
     val internalRequest =

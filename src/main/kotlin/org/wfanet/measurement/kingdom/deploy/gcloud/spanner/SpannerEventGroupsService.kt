@@ -329,6 +329,14 @@ class SpannerEventGroupsService(
       throw RequiredFieldNotSetException("filter.after.update_time")
         .asStatusRuntimeException(Status.Code.INVALID_ARGUMENT)
     }
+    if (
+      request.orderBy.field == StreamEventGroupsRequest.OrderBy.Field.UPDATE_TIME &&
+        request.filter.after.hasUpdateTime() &&
+        !Timestamps.isValid(request.filter.after.updateTime)
+    ) {
+      throw InvalidFieldValueException("filter.after.update_time")
+        .asStatusRuntimeException(Status.Code.INVALID_ARGUMENT)
+    }
     val timestampBound =
       if (request.allowStaleReads) {
         staleReadTimestampBound
