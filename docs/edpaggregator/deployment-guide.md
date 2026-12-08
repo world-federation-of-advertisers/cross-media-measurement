@@ -1678,13 +1678,20 @@ already deployed (see [`docs/gke/kingdom-deployment.md`](../gke/kingdom-deployme
 
 The repository's top-level **Update CMMS** workflow is the supported upgrade path. Ordinary
 compatible upgrades use rolling updates with `drain-workers=false` (the default). They leave the
-fetcher scheduled, keep WorkItem publication and consumers enabled, and apply Terraform once.
-They do not wait for the thirty-minute maintenance window.
+fetcher scheduled and keep WorkItem publication and consumers enabled. Before Kingdom's rollout,
+a targeted Terraform apply prepares its node pool and schema-read permission, with their
+infrastructure dependencies, so incoming CPU requests fit and the index readiness check is authorized.
+The full Terraform apply remains after the API rollouts, before updating workers. Ordinary upgrades do not wait for
+the thirty-minute maintenance window.
 
 Before changing a deployment, both modes validate the RequisitionFetcher and DataWatcher
-configuration, including direct-dispatch namespace exclusion and required control-plane settings,
-and check Kingdom index readiness. An environment-scoped concurrency lock prevents two Update CMMS
-runs from interleaving.
+configuration, including direct-dispatch namespace exclusion and required control-plane settings.
+Kingdom index readiness is checked after the data server's startup migrator applies numbered
+schema changes and its rollout completes, before downstream deployments proceed. Configure Kingdom
+allows up to thirty minutes for the data-server rollout, with a thirty-five-minute Kubernetes
+progress deadline; other API rollout waits remain five minutes. These are maximum allowances, not
+fixed waits, and do not enable maintenance draining. An environment-scoped concurrency lock prevents
+two Update CMMS runs from interleaving.
 
 For an incompatible upgrade requiring coordinated shutdown, select `drain-workers=true` in
 **Update CMMS**. Do not invoke child deployment workflows independently; doing so bypasses its
