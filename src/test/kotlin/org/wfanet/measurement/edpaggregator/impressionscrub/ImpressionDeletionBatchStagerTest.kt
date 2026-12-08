@@ -35,6 +35,36 @@ import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionScrubRequestParams
 
 class ImpressionDeletionBatchStagerTest {
   @Test
+  fun `plans a request from staged plaintext beyond the sizing guidance`() =
+    runBlocking<Unit> {
+      val fixture = Fixture(DELETE_ARCHIVED_FILES)
+      val storage: Storage = mock()
+      val channel: ReadChannel = mock()
+      val id = BlobId.of("input", "requests/sample/ids.csv", 1L)
+      whenever(storage.reader(id, Storage.BlobSourceOption.generationMatch())).thenReturn(channel)
+      val csv = ("reference_bucket\n" + "4000000000\n".repeat(1_600_000)).encodeToByteArray()
+      val input = ByteBuffer.wrap(csv)
+      whenever(channel.read(any<ByteBuffer>())).thenAnswer {
+        if (!input.hasRemaining()) {
+          -1
+        } else {
+          val target = it.getArgument<ByteBuffer>(0)
+          val count = minOf(input.remaining(), target.remaining())
+          target.put(csv, input.position(), count)
+          input.position(input.position() + count)
+          count
+        }
+      }
+      fixture.readOverride =
+        StagedImpressionScrubIdFile(storage, "input", "requests", mock(), "unused")::read
+
+      val plan = fixture.stager.plan(fixture.deletion, 1)
+
+      assertThat(fixture.manifests.getPlan()?.dispatch).isEqualTo(plan)
+      assertThat(fixture.checked).isEmpty()
+    }
+
+  @Test
   fun `matching live and readable archived generations stage once for a retried batch`() =
     runBlocking<Unit> {
       val fixture = Fixture(PURGE_ARCHIVED_FILES)
