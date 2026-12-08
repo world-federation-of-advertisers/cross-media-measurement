@@ -20,6 +20,9 @@ import kotlinx.coroutines.withContext
 import org.apache.hadoop.conf.Configuration
 import org.apache.hadoop.fs.Path
 import org.apache.parquet.HadoopReadOptions
+import org.apache.parquet.crypto.DecryptionPropertiesFactory
+import org.apache.parquet.crypto.EncryptionPropertiesFactory
+import org.apache.parquet.crypto.FileDecryptionProperties
 import org.apache.parquet.example.data.Group
 import org.apache.parquet.example.data.simple.SimpleGroupFactory
 import org.apache.parquet.hadoop.ParquetFileReader
@@ -27,6 +30,7 @@ import org.apache.parquet.hadoop.ParquetReader
 import org.apache.parquet.hadoop.api.ReadSupport
 import org.apache.parquet.hadoop.example.ExampleParquetWriter
 import org.apache.parquet.hadoop.example.GroupReadSupport
+import org.apache.parquet.hadoop.metadata.ColumnPath
 import org.apache.parquet.hadoop.metadata.CompressionCodecName
 import org.apache.parquet.hadoop.util.HadoopInputFile
 import org.apache.parquet.hadoop.util.HadoopOutputFile
@@ -101,10 +105,38 @@ class ParquetReferenceBucketScrubber(
         } else {
           schema
         }
+      // Parquet permits plaintext when its factory or key is absent. Resolve the keys before
+      // opening the staging output and pass the resulting encryption properties explicitly.
+      val encryption =
+        checkNotNull(
+          EncryptionPropertiesFactory.loadFactory(writeConfig)
+            ?.getFileEncryptionProperties(writeConfig, destination, null)
+        ) {
+          "Encryption must be configured before writing a Parquet replacement"
+        }
+      check(
+        outputSchema.columns.all {
+          encryption.getColumnProperties(ColumnPath.get(*it.path)).isEncrypted
+        }
+      ) {
+        "Every column of a Parquet replacement must be encrypted"
+      }
+      val replacementKeyRetriever =
+        checkNotNull(
+          DecryptionPropertiesFactory.loadFactory(writeConfig)
+            ?.getFileDecryptionProperties(writeConfig, destination)
+            ?.keyRetriever
+        ) {
+          "A key retriever is required to verify an encrypted Parquet replacement"
+        }
+      val decryption =
+        FileDecryptionProperties.builder().withKeyRetriever(replacementKeyRetriever).build()
+
       val groupFactory = SimpleGroupFactory(outputSchema)
       val output = HadoopOutputFile.fromPath(destination, writeConfig)
       ExampleParquetWriter.builder(output)
         .withConf(writeConfig)
+        .withEncryption(encryption)
         .withType(outputSchema)
         .withCompressionCodec(CompressionCodecName.SNAPPY)
         .withExtraMetaData(metadata.keyValueMetaData.filterKeys { it != "writer.model.name" })
@@ -122,7 +154,9 @@ class ParquetReferenceBucketScrubber(
         }
 
       var verifiedCount = 0L
-      read(HadoopInputFile.fromPath(destination, writeConfig), writeConfig).use { reader ->
+      // The ordinary Parquet crypto factory allows plaintext. The replacement must decrypt.
+      val replacementInput = HadoopInputFile.fromPath(destination, writeConfig)
+      read(replacementInput, writeConfig, decryption).use { reader ->
         while (true) {
           ensureActive()
           val row = reader.read() ?: break
@@ -194,8 +228,15 @@ class ParquetReferenceBucketScrubber(
       }
     }
 
-  private fun read(input: InputFile, conf: Configuration): ParquetReader<Group> =
-    GroupReaderBuilder(input).withConf(conf).build()
+  private fun read(
+    input: InputFile,
+    conf: Configuration,
+    decryption: FileDecryptionProperties? = null,
+  ): ParquetReader<Group> =
+    GroupReaderBuilder(input)
+      .withConf(conf)
+      .apply { decryption?.let { withDecryption(it) } }
+      .build()
 
   private class GroupReaderBuilder(input: InputFile) : ParquetReader.Builder<Group>(input) {
     override fun getReadSupport(): ReadSupport<Group> = GroupReadSupport()
