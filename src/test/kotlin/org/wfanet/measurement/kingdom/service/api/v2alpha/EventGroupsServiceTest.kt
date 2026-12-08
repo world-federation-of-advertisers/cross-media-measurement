@@ -390,6 +390,24 @@ class EventGroupsServiceTest {
           field = ListEventGroupsRequest.OrderBy.Field.UPDATE_TIME
         }
     }
+    val updateTime = timestamp {
+      seconds = 1
+      nanos = 7
+    }
+    whenever(internalEventGroupsMock.streamEventGroups(any()))
+      .thenReturn(
+        flowOf(
+          INTERNAL_EVENT_GROUP.copy { this.updateTime = updateTime },
+          INTERNAL_EVENT_GROUP.copy {
+            externalEventGroupId = EVENT_GROUP_EXTERNAL_ID_2
+            this.updateTime = updateTime
+          },
+          INTERNAL_EVENT_GROUP.copy {
+            externalEventGroupId = EVENT_GROUP_EXTERNAL_ID_3
+            this.updateTime = updateTime
+          },
+        )
+      )
     val response =
       withMeasurementConsumerPrincipal(MEASUREMENT_CONSUMER_NAME) {
         runBlocking { service.listEventGroups(request) }
@@ -399,7 +417,7 @@ class EventGroupsServiceTest {
     assertThat(token.updatedBefore).isEqualTo(request.filter.updatedBefore)
     assertThat(token.orderBy).isEqualTo(request.orderBy)
     assertThat(token.showDeleted).isTrue()
-    assertThat(token.lastEventGroup.hasUpdateTime()).isTrue()
+    assertThat(token.lastEventGroup.updateTime).isEqualTo(updateTime)
     withMeasurementConsumerPrincipal(MEASUREMENT_CONSUMER_NAME) {
       runBlocking { service.listEventGroups(request.copy { pageToken = response.nextPageToken }) }
     }
