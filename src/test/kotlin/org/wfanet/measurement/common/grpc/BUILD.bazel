@@ -45,3 +45,19 @@ kt_jvm_test(
         "@wfa_common_jvm//src/main/kotlin/org/wfanet/measurement/common",
     ],
 )
+
+kt_jvm_test(
+    name = "GrpcReadRetriesTest",
+    srcs = ["GrpcReadRetriesTest.kt"],
+    test_class = "org.wfanet.measurement.common.grpc.GrpcReadRetriesTest",
+    deps = [
+        "//src/main/kotlin/org/wfanet/measurement/common/grpc:read_rpc_retries",
+        "@wfa_common_jvm//imports/java/com/google/common/truth",
+        "@wfa_common_jvm//imports/java/io/grpc:api",
+        "@wfa_common_jvm//imports/java/org/junit",
+        "@wfa_common_jvm//imports/kotlin/kotlin/test",
+        "@wfa_common_jvm//imports/kotlin/kotlinx/coroutines:core",
+        "@wfa_common_jvm//imports/kotlin/kotlinx/coroutines/test",
+        "@wfa_common_jvm//src/main/kotlin/org/wfanet/measurement/common",
+    ],
+)

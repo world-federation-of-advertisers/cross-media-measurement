@@ -412,10 +412,17 @@ Check metrics and traces before grepping logs — see the
 
 `KINGDOM_LIST_REQUEST_INTERVAL` controls a process-scoped throttle shared across
 RequisitionFetcher providers (default `250ms`). It paces each application-level
-ListRequisitions call, including retries with smaller pages. Account for the
+ListRequisitions call, including transient-error retries and retries with smaller
+pages. Account for the
 number of instances and other callers when sizing it against a shared Kingdom
 quota. Transport retries follow the existing common-jvm gRPC channel policy and
 are not paced separately by this throttle.
+
+The fetcher, simulator, and population provider retry `DEADLINE_EXCEEDED` and `UNAVAILABLE` listing
+failures up to three application-level attempts, using jittered exponential
+backoff and the same request. Each attempt retains its gRPC deadline. Permanent
+errors and response-size failures are not retried by this policy; oversized
+fetcher pages still use the existing page-size halving.
 
 Kingdom's [RateLimitConfig](../../src/main/proto/wfa/measurement/config/rate_limit_config.proto)
 can exempt an authenticated client from `ListRequisitions` while retaining its

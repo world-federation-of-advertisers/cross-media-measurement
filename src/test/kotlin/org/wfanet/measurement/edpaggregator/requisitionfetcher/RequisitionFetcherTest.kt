@@ -2804,18 +2804,23 @@ class RequisitionFetcherTest {
   }
 
   @Test
-  fun `fetchAndStoreRequisitions surfaces list deadlines without additional retries`() = runTest {
-    var calls = 0
-    whenever(requisitionsServiceMock.listRequisitions(any())).thenAnswer {
-      calls++
-      throw Status.DEADLINE_EXCEEDED.asRuntimeException()
+  fun `fetchAndStoreRequisitions paces every transient retry and surfaces exhausted attempts`() =
+    runTest {
+      val throttle = CountingThrottler()
+      kingdomListThrottler = throttle
+      var calls = 0
+      whenever(requisitionsServiceMock.listRequisitions(any())).thenAnswer {
+        calls++
+        throw Status.DEADLINE_EXCEEDED.asException()
+      }
+
+      val exception = assertFailsWith<Exception> { createFetcher().fetchAndStoreRequisitions() }
+
+      assertThat(Status.fromThrowable(exception).code).isEqualTo(Status.Code.DEADLINE_EXCEEDED)
+      assertThat(calls).isEqualTo(3)
+      assertThat(throttle.count.get()).isEqualTo(3)
+      assertThat(counterValue("edpa.requisition_fetcher.page_size_reductions")).isEqualTo(0)
     }
-
-    val exception = assertFailsWith<Exception> { createFetcher().fetchAndStoreRequisitions() }
-
-    assertThat(Status.fromThrowable(exception).code).isEqualTo(Status.Code.DEADLINE_EXCEEDED)
-    assertThat(calls).isEqualTo(1)
-  }
 
   @Test
   fun `fetchAndStoreRequisitions rejects unrelated RESOURCE_EXHAUSTED without shrinking pages`() =
@@ -3024,6 +3029,57 @@ class RequisitionFetcherTest {
     createFetcher().fetchAndStoreRequisitions()
 
     assertThat(captured).containsExactly(10, 5, 5).inOrder()
+  }
+
+  @Test
+  fun `fetchAndStoreRequisitions retries a failed later page without restarting the scan`() =
+    runTest {
+      val requests = mutableListOf<ListRequisitionsRequest>()
+      whenever(requisitionsServiceMock.listRequisitions(any())).thenAnswer { invocation ->
+        requests += invocation.getArgument<ListRequisitionsRequest>(0)
+        when (requests.size) {
+          1 ->
+            listRequisitionsResponse {
+              requisitions += TestRequisitionData.REQUISITION
+              nextPageToken = "next-page"
+            }
+          2 -> throw Status.DEADLINE_EXCEEDED.asException()
+          else -> listRequisitionsResponse {}
+        }
+      }
+
+      createFetcher().fetchAndStoreRequisitions()
+
+      assertThat(requests.map { it.pageToken })
+        .containsExactly("", "next-page", "next-page")
+        .inOrder()
+      assertThat(requests[2]).isEqualTo(requests[1])
+      assertThat(blobsList()).hasLength(1)
+      assertThat(counterValue("edpa.requisition_fetcher.page_size_reductions")).isEqualTo(0)
+    }
+
+  @Test
+  fun `fetchAndStoreRequisitions retains reduced page size during transient retries`() = runTest {
+    val requests = mutableListOf<ListRequisitionsRequest>()
+    whenever(requisitionsServiceMock.listRequisitions(any())).thenAnswer { invocation ->
+      requests += invocation.getArgument<ListRequisitionsRequest>(0)
+      when (requests.size) {
+        1 ->
+          throw Status.RESOURCE_EXHAUSTED.withDescription(
+              "gRPC message exceeds maximum size 4194304"
+            )
+            .asException()
+        2 -> throw Status.UNAVAILABLE.asException()
+        else -> listRequisitionsResponse { requisitions += TestRequisitionData.REQUISITION }
+      }
+    }
+
+    createFetcher().fetchAndStoreRequisitions()
+
+    assertThat(requests.map { it.pageSize }).containsExactly(10, 5, 5).inOrder()
+    assertThat(requests[2]).isEqualTo(requests[1])
+    assertThat(blobsList()).hasLength(1)
+    assertThat(counterValue("edpa.requisition_fetcher.page_size_reductions")).isEqualTo(1)
   }
 
   private fun histogramSumValue(name: String): Long {

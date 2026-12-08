@@ -59,6 +59,7 @@ import org.wfanet.measurement.common.api.grpc.ResourceList
 import org.wfanet.measurement.common.api.grpc.flattenConcat
 import org.wfanet.measurement.common.api.grpc.listResources
 import org.wfanet.measurement.common.api.grpc.listResourcesWithAdaptivePageSize
+import org.wfanet.measurement.common.grpc.GrpcReadRetries
 import org.wfanet.measurement.common.telemetry.ReportTraceAttributes
 import org.wfanet.measurement.common.throttler.Throttler
 import org.wfanet.measurement.common.toInstant
@@ -364,7 +365,9 @@ class RequisitionFetcher(
           }
           val response =
             try {
-              kingdomListThrottler.onReady { requisitionsStub.listRequisitions(request) }
+              GrpcReadRetries.Default.call {
+                kingdomListThrottler.onReady { requisitionsStub.listRequisitions(request) }
+              }
             } catch (e: StatusException) {
               val description = e.status.description.orEmpty()
               val oversized =

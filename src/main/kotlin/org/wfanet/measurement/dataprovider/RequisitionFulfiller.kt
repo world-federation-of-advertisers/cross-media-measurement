@@ -46,6 +46,7 @@ import org.wfanet.measurement.common.crypto.PrivateKeyHandle
 import org.wfanet.measurement.common.crypto.SigningKeyHandle
 import org.wfanet.measurement.common.crypto.authorityKeyIdentifier
 import org.wfanet.measurement.common.crypto.readCertificate
+import org.wfanet.measurement.common.grpc.GrpcReadRetries
 import org.wfanet.measurement.common.throttler.Throttler
 import org.wfanet.measurement.consent.client.common.NonceMismatchException
 import org.wfanet.measurement.consent.client.common.PublicKeyMismatchException
@@ -202,8 +203,12 @@ abstract class RequisitionFulfiller(
       filter = filter { states += Requisition.State.UNFULFILLED }
     }
 
-    return callKingdom("Error listing requisitions") {
-      requisitionsStub.listRequisitions(request).requisitionsList
+    return try {
+      GrpcReadRetries.Default.call {
+        kingdomRpcThrottler.onReady { requisitionsStub.listRequisitions(request).requisitionsList }
+      }
+    } catch (e: StatusException) {
+      throw Exception("Error listing requisitions", e)
     }
   }
 

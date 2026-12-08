@@ -33,11 +33,13 @@ import java.time.ZoneOffset
 import kotlin.random.Random
 import kotlin.test.assertFailsWith
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.test.runTest
 import org.junit.Test
 import org.mockito.kotlin.any
 import org.mockito.kotlin.mock
 import org.mockito.kotlin.never
 import org.mockito.kotlin.stub
+import org.mockito.kotlin.times
 import org.mockito.kotlin.verifyBlocking
 import org.wfanet.anysketch.Sketch
 import org.wfanet.anysketch.crypto.ElGamalPublicKey
@@ -391,6 +393,44 @@ class EdpSimulatorTest : AbstractEdpSimulatorTest() {
       )
     }
   }
+
+  @Test
+  fun `executeRequisitionFulfillingWorkflow retries transient lists with outbound pacing`() =
+    runTest {
+      requisitionsServiceMock.stub {
+        onBlocking { listRequisitions(any()) }
+          .thenThrow(Status.DEADLINE_EXCEEDED.asRuntimeException())
+          .thenReturn(listRequisitionsResponse {})
+      }
+      val kingdomRpcThrottler = RecordingThrottler()
+      val simulator =
+        EdpSimulator(
+          EDP_DATA,
+          EDP_DISPLAY_NAME,
+          MC_NAME,
+          certificatesStub,
+          modelLinesStub,
+          dataProvidersStub,
+          eventGroupsStub,
+          requisitionsStub,
+          requisitionFulfillmentStubMap,
+          SYNTHETIC_DATA_TIME_ZONE,
+          listOf(EventGroupOptions("", SYNTHETIC_DATA_SPEC, MEDIA_TYPES, EVENT_GROUP_METADATA)),
+          syntheticGeneratorEventQuery,
+          dummyThrottler,
+          privacyBudgetManager,
+          TRUSTED_CERTIFICATES,
+          VID_INDEX_MAP,
+          trusTeeSupported = true,
+          kingdomRpcThrottler = kingdomRpcThrottler,
+          logMeasurementValues = false,
+        )
+
+      simulator.executeRequisitionFulfillingWorkflow()
+
+      verifyBlocking(requisitionsServiceMock, times(2)) { listRequisitions(any()) }
+      assertThat(kingdomRpcThrottler.callCount).isEqualTo(2)
+    }
 
   @Test
   fun `run paces the workflow loop and Kingdom RPCs via distinct throttlers`() {
