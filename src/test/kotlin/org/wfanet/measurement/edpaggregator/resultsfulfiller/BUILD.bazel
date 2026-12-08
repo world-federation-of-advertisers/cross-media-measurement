@@ -340,6 +340,7 @@ kt_jvm_test(
     srcs = ["StorageEventSourceTest.kt"],
     test_class = "org.wfanet.measurement.edpaggregator.resultsfulfiller.StorageEventSourceTest",
     deps = [
+        "//imports/java/com/google/api/client/http",
         "//src/main/kotlin/org/wfanet/measurement/edpaggregator:storage_config",
         "//src/main/kotlin/org/wfanet/measurement/edpaggregator/resultsfulfiller:event_reader",
         "//src/main/kotlin/org/wfanet/measurement/edpaggregator/resultsfulfiller:impression_data_source_provider",
