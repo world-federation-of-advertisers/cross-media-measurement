@@ -86,6 +86,7 @@ import org.wfanet.measurement.internal.kingdom.DateInterval as InternalDateInter
 import org.wfanet.measurement.internal.kingdom.EventGroup as InternalEventGroup
 import org.wfanet.measurement.internal.kingdom.EventGroupDetails
 import org.wfanet.measurement.internal.kingdom.EventGroupDetailsKt
+import org.wfanet.measurement.internal.kingdom.EventGroupKey as InternalEventGroupKey
 import org.wfanet.measurement.internal.kingdom.EventGroupKt as InternalEventGroupKt
 import org.wfanet.measurement.internal.kingdom.EventGroupsGrpcKt.EventGroupsCoroutineStub as InternalEventGroupsCoroutineStub
 import org.wfanet.measurement.internal.kingdom.GetEventGroupRequest as InternalGetEventGroupRequest
@@ -95,6 +96,7 @@ import org.wfanet.measurement.internal.kingdom.StreamEventGroupsRequestKt
 import org.wfanet.measurement.internal.kingdom.UpdateEventGroupRequest as InternalUpdateEventGroupRequest
 import org.wfanet.measurement.internal.kingdom.batchCreateEventGroupsRequest as internalBatchCreateEventGroupsRequest
 import org.wfanet.measurement.internal.kingdom.batchUpdateEventGroupsRequest as internalBatchUpdateEventGroupsRequest
+import org.wfanet.measurement.internal.kingdom.copy
 import org.wfanet.measurement.internal.kingdom.createEventGroupRequest as internalCreateEventGroupRequest
 import org.wfanet.measurement.internal.kingdom.dateInterval as internalDateInterval
 import org.wfanet.measurement.internal.kingdom.deleteEventGroupRequest
@@ -228,7 +230,7 @@ class EventGroupsService(
         Status.Code.FAILED_PRECONDITION -> Status.FAILED_PRECONDITION
         Status.Code.NOT_FOUND -> Status.NOT_FOUND
         else -> Status.UNKNOWN
-      }.toExternalStatusRuntimeException(e, ::toPublicCreateFieldName)
+      }.toExternalStatusRuntimeException(e, ::toPublicWriteFieldName)
     }
   }
 
@@ -297,7 +299,7 @@ class EventGroupsService(
         Status.Code.FAILED_PRECONDITION -> Status.FAILED_PRECONDITION
         Status.Code.NOT_FOUND -> Status.NOT_FOUND
         else -> Status.UNKNOWN
-      }.toExternalStatusRuntimeException(e, ::toPublicCreateFieldName)
+      }.toExternalStatusRuntimeException(e, ::toPublicWriteFieldName)
     }
   }
 
@@ -322,11 +324,12 @@ class EventGroupsService(
       internalEventGroupsStub.updateEventGroup(updateRequest).toEventGroup()
     } catch (e: StatusException) {
       throw when (e.status.code) {
-        Status.Code.INVALID_ARGUMENT -> Status.INVALID_ARGUMENT
+        Status.Code.INVALID_ARGUMENT ->
+          Status.INVALID_ARGUMENT.withDescription(e.status.description)
         Status.Code.FAILED_PRECONDITION -> Status.FAILED_PRECONDITION
         Status.Code.NOT_FOUND -> Status.NOT_FOUND
         else -> Status.UNKNOWN
-      }.toExternalStatusRuntimeException(e)
+      }.toExternalStatusRuntimeException(e, ::toPublicWriteFieldName)
     }
   }
 
@@ -384,11 +387,12 @@ class EventGroupsService(
       }
     } catch (e: StatusException) {
       throw when (e.status.code) {
-        Status.Code.INVALID_ARGUMENT -> Status.INVALID_ARGUMENT
+        Status.Code.INVALID_ARGUMENT ->
+          Status.INVALID_ARGUMENT.withDescription(e.status.description)
         Status.Code.FAILED_PRECONDITION -> Status.FAILED_PRECONDITION
         Status.Code.NOT_FOUND -> Status.NOT_FOUND
         else -> Status.UNKNOWN
-      }.toExternalStatusRuntimeException(e)
+      }.toExternalStatusRuntimeException(e, ::toPublicWriteFieldName)
     }
   }
 
@@ -439,7 +443,7 @@ class EventGroupsService(
     }
   }
 
-  private fun toPublicCreateFieldName(internalFieldName: String): String {
+  private fun toPublicWriteFieldName(internalFieldName: String): String {
     return BATCH_REQUEST_FIELD_PREFIX.replaceFirst(internalFieldName, "requests[\$1].")
       .replace("event_group.entity_metadata", "event_group.event_group_metadata.entity_metadata")
   }
@@ -507,7 +511,7 @@ class EventGroupsService(
         pageSize,
         pageToken,
         request.view,
-      )
+      ) ?: return ListEventGroupsResponse.getDefaultInstance()
     val internalEventGroups: List<InternalEventGroup> =
       try {
         internalEventGroupsStub.streamEventGroups(internalRequest).toList()
@@ -569,6 +573,9 @@ class EventGroupsService(
         activityContains = internalFilter.activityContains.toDateInterval()
       }
       entityTypeIn += publicFilter.entityTypeInList
+      parentEventGroupIn += publicFilter.parentEventGroupInList
+      entityPathStartsWith += publicFilter.entityPathStartsWithList
+      showDeleted = internalFilter.showDeleted
       lastEventGroup = previousPageEnd {
         externalDataProviderId = lastInternalEventGroup.externalDataProviderId
         externalEventGroupId = lastInternalEventGroup.externalEventGroupId
@@ -584,7 +591,7 @@ class EventGroupsService(
    *
    * @throws io.grpc.StatusRuntimeException if the [ListEventGroupsRequest] is found to be invalid
    */
-  private fun buildInternalStreamEventGroupsRequest(
+  private suspend fun buildInternalStreamEventGroupsRequest(
     filter: ListEventGroupsRequest.Filter,
     showDeleted: Boolean,
     orderBy: ListEventGroupsRequest.OrderBy?,
@@ -592,8 +599,16 @@ class EventGroupsService(
     pageSize: Int,
     pageToken: ListEventGroupsPageToken?,
     view: EventGroup.View,
-  ): StreamEventGroupsRequest {
-    return streamEventGroupsRequest {
+  ): StreamEventGroupsRequest? {
+    grpcRequire(
+      filter.entityPathStartsWithList.all {
+        HIERARCHY_PATH_SEGMENT.matches(it.entityType) && HIERARCHY_PATH_SEGMENT.matches(it.entityId)
+      }
+    ) {
+      "filter.entity_path_starts_with must contain URL-safe entity types and IDs"
+    }
+
+    val internalRequest = streamEventGroupsRequest {
       allowStaleReads = true
       this.filter =
         StreamEventGroupsRequestKt.filter {
@@ -648,6 +663,7 @@ class EventGroupsService(
             } else {
               listOf(DEFAULT_ENTITY_TYPE)
             }
+          entityPathStartsWith += filter.entityPathStartsWithList.map { it.toInternal() }
           metadataSearchQuery = filter.metadataSearchQuery
           this.showDeleted = showDeleted
           if (pageToken != null) {
@@ -666,7 +682,9 @@ class EventGroupsService(
                 pageToken.dataAvailabilityEndTimeOnOrAfter != dataAvailabilityEndTimeOnOrAfter ||
                 pageToken.metadataSearchQuery != metadataSearchQuery ||
                 pageToken.activityContains != filter.activityContains ||
-                pageToken.entityTypeInList != filter.entityTypeInList
+                pageToken.entityTypeInList != filter.entityTypeInList ||
+                pageToken.parentEventGroupInList != filter.parentEventGroupInList ||
+                pageToken.entityPathStartsWithList != filter.entityPathStartsWithList
             ) {
               throw Status.INVALID_ARGUMENT.withDescription(
                   "Arguments other than page_size must remain the same for subsequent page requests"
@@ -698,9 +716,98 @@ class EventGroupsService(
       limit = pageSize + 1
       this.view = view.toInternal()
     }
+
+    if (filter.parentEventGroupInCount == 0) {
+      return internalRequest
+    }
+    val parentKeys =
+      filter.parentEventGroupInList.distinct().mapNotNull {
+        resolveHierarchyParent(it, internalRequest.filter)
+      }
+    if (parentKeys.isEmpty()) {
+      return null
+    }
+    return internalRequest.copy {
+      this.filter = this.filter.copy { parentEventGroupIn += parentKeys }
+    }
+  }
+
+  private suspend fun resolveHierarchyParent(
+    name: String,
+    filter: StreamEventGroupsRequest.Filter,
+  ): InternalEventGroupKey? {
+    val dataProviderName = EventGroupKey.fromName(name)
+    if (dataProviderName != null) {
+      val providerId = parseHierarchyParentId(dataProviderName.dataProviderId)
+      val eventGroupId = parseHierarchyParentId(dataProviderName.eventGroupId)
+      if (!filter.includesDataProvider(providerId)) {
+        return null
+      }
+      return eventGroupKey {
+        externalDataProviderId = providerId
+        externalEventGroupId = eventGroupId
+      }
+    }
+
+    val measurementConsumerName =
+      grpcRequireNotNull(MeasurementConsumerEventGroupKey.fromName(name)) {
+        "Invalid resource name in filter.parent_event_group_in"
+      }
+    val consumerId = parseHierarchyParentId(measurementConsumerName.measurementConsumerId)
+    val eventGroupId = parseHierarchyParentId(measurementConsumerName.eventGroupId)
+    if (
+      (filter.externalMeasurementConsumerId != 0L &&
+        consumerId != filter.externalMeasurementConsumerId) ||
+        (filter.externalMeasurementConsumerIdInCount > 0 &&
+          consumerId !in filter.externalMeasurementConsumerIdInList)
+    ) {
+      return null
+    }
+
+    val eventGroup =
+      try {
+        internalEventGroupsStub.getEventGroup(
+          internalGetEventGroupRequest {
+            externalMeasurementConsumerId = consumerId
+            externalEventGroupId = eventGroupId
+          }
+        )
+      } catch (e: StatusException) {
+        throw when (e.status.code) {
+          Status.Code.NOT_FOUND -> return null
+          Status.Code.DEADLINE_EXCEEDED -> Status.DEADLINE_EXCEEDED
+          else -> Status.UNKNOWN
+        }.toExternalStatusRuntimeException(e)
+      }
+    if (
+      eventGroup.externalMeasurementConsumerId != consumerId ||
+        !filter.includesDataProvider(eventGroup.externalDataProviderId)
+    ) {
+      return null
+    }
+    return eventGroupKey {
+      externalDataProviderId = eventGroup.externalDataProviderId
+      externalEventGroupId = eventGroup.externalEventGroupId
+    }
+  }
+
+  private fun StreamEventGroupsRequest.Filter.includesDataProvider(providerId: Long): Boolean =
+    (externalDataProviderId == 0L || providerId == externalDataProviderId) &&
+      (externalDataProviderIdInCount == 0 || providerId in externalDataProviderIdInList)
+
+  private fun parseHierarchyParentId(id: String): Long {
+    return try {
+      apiIdToExternalId(id)
+    } catch (_: IllegalArgumentException) {
+      throw Status.INVALID_ARGUMENT.withDescription(
+          "Invalid resource name in filter.parent_event_group_in"
+        )
+        .asRuntimeException()
+    }
   }
 
   companion object {
+    private val HIERARCHY_PATH_SEGMENT = Regex("[A-Za-z0-9._~-]+")
     private val BATCH_REQUEST_FIELD_PREFIX = Regex("^requests\\.(\\d+)\\.")
     private const val DEFAULT_PAGE_SIZE = 10
     private const val MAX_PAGE_SIZE = 2_000
@@ -780,35 +887,6 @@ private fun InternalEventGroup.toEventGroup(): EventGroup {
           eventTemplate { type = event.fullyQualifiedType }
         }
       )
-      // Public event_group_metadata is currently optional (future_disposition REQUIRED), so we
-      // construct it whenever the internal record carries any of its sub-fields.
-      if (source.details.hasMetadata() || source.hasEntityMetadata()) {
-        eventGroupMetadata = eventGroupMetadata {
-          if (source.details.hasMetadata()) {
-            val metadataSource = source.details.metadata
-            @Suppress(
-              "WHEN_ENUM_CAN_BE_NULL_IN_JAVA"
-            ) // Protobuf enum accessors cannot return null.
-            when (metadataSource.metadataCase) {
-              EventGroupDetails.EventGroupMetadata.MetadataCase.AD_METADATA -> {
-                adMetadata =
-                  EventGroupMetadataKt.adMetadata {
-                    campaignMetadata =
-                      EventGroupMetadataKt.AdMetadataKt.campaignMetadata {
-                        brandName = metadataSource.adMetadata.campaignMetadata.brandName
-                        campaignName = metadataSource.adMetadata.campaignMetadata.campaignName
-                      }
-                  }
-              }
-              EventGroupDetails.EventGroupMetadata.MetadataCase.METADATA_NOT_SET ->
-                error("metadata not set")
-            }
-          }
-          if (source.hasEntityMetadata()) {
-            this.entityMetadata = source.entityMetadata
-          }
-        }
-      }
       if (!source.details.encryptedMetadata.isEmpty) {
         encryptedMetadata = encryptedMessage {
           ciphertext = source.details.encryptedMetadata
@@ -822,11 +900,53 @@ private fun InternalEventGroup.toEventGroup(): EventGroup {
         serializedEncryptedMetadata = source.details.encryptedMetadata
       }
     }
+    if (
+      source.details.hasMetadata() ||
+        source.hasEntityMetadata() ||
+        source.hasEffectiveEntityMetadata()
+    ) {
+      eventGroupMetadata = eventGroupMetadata {
+        if (source.details.hasMetadata()) {
+          val metadataSource = source.details.metadata
+          @Suppress("WHEN_ENUM_CAN_BE_NULL_IN_JAVA") // Protobuf enum accessors cannot return null.
+          when (metadataSource.metadataCase) {
+            EventGroupDetails.EventGroupMetadata.MetadataCase.AD_METADATA -> {
+              adMetadata =
+                EventGroupMetadataKt.adMetadata {
+                  campaignMetadata =
+                    EventGroupMetadataKt.AdMetadataKt.campaignMetadata {
+                      brandName = metadataSource.adMetadata.campaignMetadata.brandName
+                      campaignName = metadataSource.adMetadata.campaignMetadata.campaignName
+                    }
+                }
+            }
+            EventGroupDetails.EventGroupMetadata.MetadataCase.METADATA_NOT_SET ->
+              error("metadata not set")
+          }
+        }
+        if (source.hasEntityMetadata()) {
+          entityMetadata = source.entityMetadata
+        }
+        if (source.hasEffectiveEntityMetadata()) {
+          effectiveEntityMetadata = source.effectiveEntityMetadata
+        }
+      }
+    }
     state = source.state.toV2Alpha()
     aggregatedActivities += source.aggregatedActivitiesList.map { it.toAggregatedActivity() }
     if (source.hasEntityKey()) {
       entityKey = source.entityKey.toEntityKey()
     }
+    entityPath += source.entityPathList.map { it.toEntityKey() }
+    if (source.externalParentEventGroupId != 0L) {
+      parentEventGroup =
+        EventGroupKey(
+            eventGroupKey.dataProviderId,
+            externalIdToApiId(source.externalParentEventGroupId),
+          )
+          .toName()
+    }
+    hasChildren = source.hasChildren
   }
 }
 
@@ -885,7 +1005,9 @@ private fun EventGroup.toInternal(
           internalEventTemplate { fullyQualifiedType = event.type }
         }
       )
-      if (source.hasEventGroupMetadata()) {
+      if (
+        source.eventGroupMetadata.selectorCase != EventGroupMetadata.SelectorCase.SELECTOR_NOT_SET
+      ) {
         metadata = source.eventGroupMetadata.toInternal()
       }
       if (source.hasEncryptedMetadata()) {
@@ -899,6 +1021,7 @@ private fun EventGroup.toInternal(
     if (source.hasEntityKey()) {
       entityKey = source.entityKey.toInternal()
     }
+    entityPath += source.entityPathList.map { it.toInternal() }
     if (source.hasEventGroupMetadata() && source.eventGroupMetadata.hasEntityMetadata()) {
       entityMetadata = source.eventGroupMetadata.entityMetadata
     }

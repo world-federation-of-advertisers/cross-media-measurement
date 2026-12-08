@@ -20,6 +20,7 @@ import "google/protobuf/timestamp.proto";
 import "google/type/date.proto";
 import "google/type/interval.proto";
 import "wfa/measurement/api/v2alpha/date_interval.proto";
+import "wfa/measurement/api/v2alpha/event_group.proto";
 import "wfa/measurement/api/v2alpha/event_groups_service.proto";
 import "wfa/measurement/api/v2alpha/exchange_step.proto";
 import "wfa/measurement/api/v2alpha/measurement.proto";
@@ -68,6 +69,8 @@ message ListEventGroupsPageToken {
   string metadata_search_query = 11;
   DateInterval activity_contains = 15;
   repeated string entity_type_in = 16;
+  repeated string parent_event_group_in = 17;
+  repeated EventGroup.EntityKey entity_path_starts_with = 18;
   ListEventGroupsRequest.OrderBy order_by = 12;
 
   message PreviousPageEnd {
