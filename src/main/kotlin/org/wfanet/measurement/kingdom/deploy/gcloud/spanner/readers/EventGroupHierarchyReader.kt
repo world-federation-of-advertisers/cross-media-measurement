@@ -30,6 +30,8 @@ class EventGroupHierarchyReader(
   private val loadLevels: suspend (InternalId) -> Map<String, List<Level>>,
   private val readMembers:
     suspend (InternalId, Set<HierarchyKey>) -> Map<HierarchyKey, EventGroupReader.Result>,
+  private val readChildren:
+    suspend (InternalId, InternalId, String, List<String>) -> List<EventGroupReader.Result>,
 ) {
   constructor(
     readContext: AsyncDatabaseClient.ReadContext
@@ -37,6 +39,16 @@ class EventGroupHierarchyReader(
     loadLevels = { readActiveHierarchyLevels(readContext, it) },
     readMembers = { dataProviderId, keys ->
       EventGroupReader().readHierarchyMembers(readContext, dataProviderId, keys)
+    },
+    readChildren = { dataProviderId, measurementConsumerId, childType, paths ->
+      EventGroupReader()
+        .readHierarchyChildCandidates(
+          readContext,
+          dataProviderId,
+          measurementConsumerId,
+          childType,
+          paths,
+        )
     },
   )
 
@@ -53,34 +65,32 @@ class EventGroupHierarchyReader(
     return group.copy { entityPath += path }
   }
 
-  /** Resolves paths and effective metadata for the input rows in order. */
-  suspend fun withEffectiveMetadata(rows: List<EventGroupReader.Result>): List<EventGroup> {
-    val ownerKeysByProvider = mutableMapOf<InternalId, MutableSet<HierarchyKey>>()
+  /** Resolves hierarchy fields and effective metadata for the input rows in order. */
+  suspend fun withHierarchyDetails(rows: List<EventGroupReader.Result>): List<EventGroup> {
+    val keysByProvider = mutableMapOf<InternalId, MutableSet<HierarchyKey>>()
     val projections =
       rows.map { row ->
         val group = withPath(row)
-        val ancestors = ancestorLevels(row.internalDataProviderId, group)
         val projection =
           Projection(
             group,
             row.internalDataProviderId,
             row.internalMeasurementConsumerId,
-            ancestors,
+            hierarchyLevels(row.internalDataProviderId, group),
           )
-        if (ancestors != null) {
-          for ((index, level) in ancestors.withIndex()) {
-            if (level.entityMetadataKeysCount > 0) {
-              ownerKeysByProvider
-                .getOrPut(projection.dataProviderId) { mutableSetOf() }
-                .add(projection.ownerKey(index))
-            }
+        val ancestors = projection.ancestorLevels
+        for ((index, level) in ancestors.withIndex()) {
+          if (level.entityMetadataKeysCount > 0 || index == ancestors.lastIndex) {
+            keysByProvider
+              .getOrPut(projection.dataProviderId) { mutableSetOf() }
+              .add(projection.ancestorKey(index))
           }
         }
         projection
       }
 
-    val ownersByProvider =
-      ownerKeysByProvider.mapValues { (dataProviderId, keys) ->
+    val ancestorsByProvider =
+      keysByProvider.mapValues { (dataProviderId, keys) ->
         buildMap {
           for ((key, row) in readMembers(dataProviderId, keys)) {
             if (
@@ -94,19 +104,33 @@ class EventGroupHierarchyReader(
           }
         }
       }
+    val parentsWithChildren = findParentsWithChildren(projections)
 
     return projections.map { projection ->
-      val ancestors = projection.ancestorLevels ?: return@map projection.group
-      val owners = ownersByProvider[projection.dataProviderId].orEmpty()
+      if (projection.hierarchyLevels == null) return@map projection.group
+
+      val path = projection.group.entityPathList
+      val ancestors = ancestorsByProvider[projection.dataProviderId].orEmpty()
       projection.group.copy {
+        val parentPath = path.dropLast(1)
+        val parent =
+          parentPath
+            .lastOrNull()
+            ?.let { ancestors[HierarchyKey(projection.measurementConsumerId, it)] }
+            ?.takeIf { it.entityPathList == parentPath }
+        if (parent != null) {
+          externalParentEventGroupId = parent.externalEventGroupId
+        }
+        hasChildren =
+          projection.childScope?.let { path in parentsWithChildren[it].orEmpty() } == true
         effectiveEntityMetadata =
           entityMetadata.copy {
-            for ((index, level) in ancestors.withIndex()) {
-              val owner = owners[projection.ownerKey(index)] ?: continue
-              if (owner.entityPathList != projection.group.entityPathList.take(index + 1)) continue
+            for ((index, level) in projection.ancestorLevels.withIndex()) {
+              val ancestor = ancestors[projection.ancestorKey(index)] ?: continue
+              if (ancestor.entityPathList != path.take(index + 1)) continue
 
               for (key in level.entityMetadataKeysList) {
-                val ownerValue = owner.entityMetadata.fieldsMap[key]
+                val ownerValue = ancestor.entityMetadata.fieldsMap[key]
                 if (ownerValue != null) {
                   fields[key] = ownerValue
                 } else {
@@ -119,7 +143,31 @@ class EventGroupHierarchyReader(
     }
   }
 
-  private suspend fun ancestorLevels(dataProviderId: InternalId, group: EventGroup): List<Level>? {
+  private suspend fun findParentsWithChildren(
+    projections: List<Projection>
+  ): Map<ChildScope, Set<List<EventGroup.EntityKey>>> {
+    val pathsByScope = mutableMapOf<ChildScope, MutableSet<List<EventGroup.EntityKey>>>()
+    for (projection in projections) {
+      val scope = projection.childScope ?: continue
+      pathsByScope.getOrPut(scope) { mutableSetOf() }.add(projection.group.entityPathList)
+    }
+    return pathsByScope.mapValues { (scope, paths) ->
+      val activeLevels = levels(scope.dataProviderId)
+      readChildren(
+          scope.dataProviderId,
+          scope.measurementConsumerId,
+          scope.entityType,
+          paths.map(EventGroupHierarchyPath::encode),
+        )
+        .mapNotNullTo(mutableSetOf()) { child ->
+          effectiveEventGroupPath(child.eventGroup, activeLevels)
+            ?.dropLast(1)
+            ?.takeIf(paths::contains)
+        }
+    }
+  }
+
+  private suspend fun hierarchyLevels(dataProviderId: InternalId, group: EventGroup): List<Level>? {
     val path = group.entityPathList
     if (group.state != EventGroup.State.ACTIVE || path.lastOrNull() != group.entityKey) return null
 
@@ -131,16 +179,31 @@ class EventGroupHierarchyReader(
     )
       return null
 
-    return prefix.dropLast(1)
+    return hierarchy
   }
+
+  private data class ChildScope(
+    val dataProviderId: InternalId,
+    val measurementConsumerId: InternalId,
+    val entityType: String,
+  )
 
   private data class Projection(
     val group: EventGroup,
     val dataProviderId: InternalId,
     val measurementConsumerId: InternalId,
-    val ancestorLevels: List<Level>?,
+    val hierarchyLevels: List<Level>?,
   ) {
-    fun ownerKey(levelIndex: Int): HierarchyKey =
+    val ancestorLevels: List<Level>
+      get() = hierarchyLevels?.take(group.entityPathCount - 1).orEmpty()
+
+    val childScope: ChildScope?
+      get() =
+        hierarchyLevels?.getOrNull(group.entityPathCount)?.let { child ->
+          ChildScope(dataProviderId, measurementConsumerId, child.entityType)
+        }
+
+    fun ancestorKey(levelIndex: Int): HierarchyKey =
       HierarchyKey(measurementConsumerId, group.getEntityPath(levelIndex))
   }
 }

@@ -83,7 +83,10 @@ class SpannerEventGroupsService(
   override suspend fun createEventGroup(request: CreateEventGroupRequest): EventGroup {
     try {
       return CreateEventGroup(request).execute(client, idGenerator) { eventGroup, commitTime ->
-        withCommittedMetadata(listOf(eventGroup), TimestampBound.ofReadTimestamp(commitTime))
+        withCommittedHierarchyDetails(
+            listOf(eventGroup),
+            TimestampBound.ofReadTimestamp(commitTime),
+          )
           .single()
       }
     } catch (e: InvalidFieldValueException) {
@@ -153,7 +156,7 @@ class SpannerEventGroupsService(
     try {
       return BatchCreateEventGroups(request).execute(client, idGenerator) { response, commitTime ->
         val eventGroupsWithMetadata =
-          withCommittedMetadata(
+          withCommittedHierarchyDetails(
             response.eventGroupsList,
             TimestampBound.ofReadTimestamp(commitTime),
           )
@@ -188,9 +191,14 @@ class SpannerEventGroupsService(
       return UpdateEventGroup(request.eventGroup).execute(client, idGenerator) {
         eventGroup,
         commitTime ->
-        withCommittedMetadata(listOf(eventGroup), TimestampBound.ofReadTimestamp(commitTime))
+        withCommittedHierarchyDetails(
+            listOf(eventGroup),
+            TimestampBound.ofReadTimestamp(commitTime),
+          )
           .single()
       }
+    } catch (e: InvalidFieldValueException) {
+      throw e.asStatusRuntimeException(Status.Code.INVALID_ARGUMENT)
     } catch (e: EventGroupInvalidArgsException) {
       throw e.asStatusRuntimeException(
         Status.Code.INVALID_ARGUMENT,
@@ -257,7 +265,7 @@ class SpannerEventGroupsService(
     try {
       return BatchUpdateEventGroups(request).execute(client, idGenerator) { response, commitTime ->
         val eventGroupsWithMetadata =
-          withCommittedMetadata(
+          withCommittedHierarchyDetails(
             response.eventGroupsList,
             TimestampBound.ofReadTimestamp(commitTime),
           )
@@ -266,6 +274,8 @@ class SpannerEventGroupsService(
           eventGroups += eventGroupsWithMetadata
         }
       }
+    } catch (e: InvalidFieldValueException) {
+      throw e.asStatusRuntimeException(Status.Code.INVALID_ARGUMENT)
     } catch (e: EventGroupInvalidArgsException) {
       throw e.asStatusRuntimeException(Status.Code.INVALID_ARGUMENT)
     } catch (e: CertificateIsInvalidException) {
@@ -290,7 +300,7 @@ class SpannerEventGroupsService(
     }
   }
 
-  private suspend fun withCommittedMetadata(
+  private suspend fun withCommittedHierarchyDetails(
     eventGroups: List<EventGroup>,
     commitTimestampBound: TimestampBound,
   ): List<EventGroup> {
@@ -311,7 +321,7 @@ class SpannerEventGroupsService(
                     ExternalId(providerId),
                     groups.map { ExternalId(it.externalEventGroupId) },
                   )
-              hierarchy.withEffectiveMetadata(rows.values.toList()).associateBy {
+              hierarchy.withHierarchyDetails(rows.values.toList()).associateBy {
                 it.externalEventGroupId
               }
             }
@@ -322,8 +332,14 @@ class SpannerEventGroupsService(
         groupsByProvider[eventGroup.externalDataProviderId]?.get(eventGroup.externalEventGroupId)
       eventGroup.copy {
         clearEffectiveEntityMetadata()
-        if (committed?.hasEffectiveEntityMetadata() == true) {
-          effectiveEntityMetadata = committed.effectiveEntityMetadata
+        externalParentEventGroupId = committed?.externalParentEventGroupId ?: 0L
+        hasChildren = committed?.hasChildren ?: false
+        if (committed != null) {
+          entityPath.clear()
+          entityPath += committed.entityPathList
+          if (committed.hasEffectiveEntityMetadata()) {
+            effectiveEntityMetadata = committed.effectiveEntityMetadata
+          }
         }
       }
     }
@@ -361,7 +377,7 @@ class SpannerEventGroupsService(
             throw Status.INVALID_ARGUMENT.withDescription("external_parent_id not specified")
               .asRuntimeException()
         }
-      return EventGroupHierarchyReader(transaction).withEffectiveMetadata(listOf(result)).single()
+      return EventGroupHierarchyReader(transaction).withHierarchyDetails(listOf(result)).single()
     }
   }
 
@@ -371,6 +387,8 @@ class SpannerEventGroupsService(
 
     try {
       return DeleteEventGroup(request).execute(client, idGenerator)
+    } catch (e: EventGroupHierarchyConflictException) {
+      throw e.asStatusRuntimeException(Status.Code.FAILED_PRECONDITION)
     } catch (e: EventGroupNotFoundException) {
       throw e.asStatusRuntimeException(Status.Code.NOT_FOUND)
     } catch (e: EventGroupNotFoundByMeasurementConsumerException) {
@@ -504,6 +522,20 @@ class SpannerEventGroupsService(
                 .readOnlyTransaction(TimestampBound.ofReadTimestamp(snapshot.readTimestamp))
                 .use { EventGroupReader().readHierarchyMembers(it, dataProviderId, keys) }
             },
+            readChildren = { dataProviderId, measurementConsumerId, childType, paths ->
+              client
+                .readOnlyTransaction(TimestampBound.ofReadTimestamp(snapshot.readTimestamp))
+                .use {
+                  EventGroupReader()
+                    .readHierarchyChildCandidates(
+                      it,
+                      dataProviderId,
+                      measurementConsumerId,
+                      childType,
+                      paths,
+                    )
+                }
+            },
           )
         emitAll(
           StreamEventGroups(
@@ -515,7 +547,7 @@ class SpannerEventGroupsService(
               internalMeasurementConsumerId = internalMeasurementConsumerId,
             )
             .execute(snapshot)
-            .withEffectiveMetadata(hierarchy)
+            .withHierarchyDetails(hierarchy)
         )
       }
     }
@@ -565,7 +597,7 @@ class SpannerEventGroupsService(
             }
 
         val page = if (request.limit > 0) matches.take(request.limit) else matches
-        emitAll(page.withEffectiveMetadata(hierarchy))
+        emitAll(page.withHierarchyDetails(hierarchy))
       }
     }
 
@@ -628,11 +660,11 @@ class SpannerEventGroupsService(
   }
 
   @OptIn(ExperimentalCoroutinesApi::class) // Flow.chunked bounds each batch of owner lookups.
-  private fun Flow<EventGroupReader.Result>.withEffectiveMetadata(
+  private fun Flow<EventGroupReader.Result>.withHierarchyDetails(
     hierarchy: EventGroupHierarchyReader
   ): Flow<EventGroup> =
     chunked(HIERARCHY_METADATA_BATCH_SIZE).transform { rows ->
-      for (eventGroup in hierarchy.withEffectiveMetadata(rows)) {
+      for (eventGroup in hierarchy.withHierarchyDetails(rows)) {
         emit(eventGroup)
       }
     }

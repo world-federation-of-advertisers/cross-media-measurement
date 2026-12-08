@@ -3160,6 +3160,174 @@ abstract class EventGroupsServiceTest<T : EventGroupsCoroutineImplBase> {
     }
 
   @Test
+  fun `updateEventGroup preserves an omitted hierarchy path when editing metadata`() =
+    runBlocking<Unit> {
+      val request = newHierarchicalCreateRequest()
+      createHierarchyParents(request)
+      val created = eventGroupsService.createEventGroup(request)
+      val metadata =
+        created.entityMetadata.copy {
+          fields["creative_name"] = value { stringValue = "Renamed creative" }
+        }
+
+      val updated =
+        eventGroupsService.updateEventGroup(
+          updateEventGroupRequest {
+            eventGroup =
+              created.copy {
+                entityPath.clear()
+                entityMetadata = metadata
+              }
+          }
+        )
+
+      assertThat(updated.entityKey).isEqualTo(created.entityKey)
+      assertThat(updated.entityPathList).containsExactlyElementsIn(created.entityPathList).inOrder()
+      assertThat(updated.entityMetadata).isEqualTo(metadata)
+      assertThat(fetchEventGroup(created).entityMetadata).isEqualTo(metadata)
+    }
+
+  @Test
+  fun `updateEventGroup rejects changes to a stored hierarchy identity`() =
+    runBlocking<Unit> {
+      val request = newHierarchicalCreateRequest()
+      createHierarchyParents(request)
+      val created = eventGroupsService.createEventGroup(request)
+      val original = fetchEventGroup(created)
+      val otherPath =
+        request.withCreativePath("X", "other-line-item", "C1").eventGroup.entityPathList
+      val invalidUpdates =
+        listOf(
+          created.copy {
+            entityPath.clear()
+            entityPath += otherPath
+          } to "event_group.entity_path",
+          created.copy { entityKey = entityKey.copy { entityId = "other-creative" } } to
+            "event_group.entity_key",
+          created.copy { entityMetadata = entityMetadata.copy { fields.remove("line_item_id") } } to
+            "event_group.entity_metadata",
+        )
+
+      for ((invalid, field) in invalidUpdates) {
+        val error =
+          assertFailsWith<StatusRuntimeException> {
+            eventGroupsService.updateEventGroup(updateEventGroupRequest { eventGroup = invalid })
+          }
+
+        assertThat(error.status.code).isEqualTo(Status.Code.INVALID_ARGUMENT)
+        assertThat(error.errorInfo?.metadataMap).containsEntry("field_name", field)
+      }
+      assertThat(fetchEventGroup(created)).isEqualTo(original)
+    }
+
+  @Test
+  fun `updateEventGroup rejects reparenting a legacy member through metadata`() =
+    runBlocking<Unit> {
+      val request = newHierarchicalCreateRequest(hierarchyActive = false)
+      val created = createLegacyEventGroup(request)
+      activateHierarchy(created.externalDataProviderId)
+      val original = fetchEventGroup(created)
+      assertThat(original.entityPathList)
+        .containsExactlyElementsIn(request.eventGroup.entityPathList)
+        .inOrder()
+
+      val error =
+        assertFailsWith<StatusRuntimeException> {
+          eventGroupsService.updateEventGroup(
+            updateEventGroupRequest {
+              eventGroup =
+                created.copy {
+                  entityMetadata =
+                    entityMetadata.copy {
+                      fields["line_item_id"] = value { stringValue = "different-line-item" }
+                    }
+                }
+            }
+          )
+        }
+
+      assertThat(error.status.code).isEqualTo(Status.Code.INVALID_ARGUMENT)
+      assertThat(error.errorInfo?.metadataMap)
+        .containsEntry("field_name", "event_group.entity_metadata")
+      assertThat(fetchEventGroup(created)).isEqualTo(original)
+    }
+
+  @Test
+  fun `updateEventGroup rejects introducing a hierarchy path through metadata`() =
+    runBlocking<Unit> {
+      val request = newHierarchicalCreateRequest(hierarchyActive = false)
+      val created =
+        createLegacyEventGroup(
+          request.copy {
+            eventGroup =
+              eventGroup.copy {
+                entityMetadata = entityMetadata.copy { fields.remove("line_item_id") }
+              }
+          }
+        )
+      activateHierarchy(created.externalDataProviderId)
+      val original = fetchEventGroup(created)
+      assertThat(original.entityPathList).isEmpty()
+
+      val error =
+        assertFailsWith<StatusRuntimeException> {
+          eventGroupsService.updateEventGroup(
+            updateEventGroupRequest {
+              eventGroup = created.copy { entityMetadata = request.eventGroup.entityMetadata }
+            }
+          )
+        }
+
+      assertThat(error.status.code).isEqualTo(Status.Code.INVALID_ARGUMENT)
+      assertThat(error.errorInfo?.metadataMap)
+        .containsEntry("field_name", "event_group.entity_metadata")
+      assertThat(fetchEventGroup(created)).isEqualTo(original)
+    }
+
+  @Test
+  fun `batchUpdateEventGroup rolls back when a later update changes a hierarchy ID`() =
+    runBlocking<Unit> {
+      val request = newHierarchicalCreateRequest()
+      val root = createHierarchyParents(request).first()
+      val child = eventGroupsService.createEventGroup(request)
+      val originalRoot = fetchEventGroup(root)
+      val originalChild = fetchEventGroup(child)
+
+      val error =
+        assertFailsWith<StatusRuntimeException> {
+          eventGroupsService.batchUpdateEventGroup(
+            batchUpdateEventGroupsRequest {
+              externalDataProviderId = root.externalDataProviderId
+              requests += updateEventGroupRequest {
+                eventGroup =
+                  originalRoot.copy {
+                    entityMetadata =
+                      entityMetadata.copy {
+                        fields["campaign_name"] = value { stringValue = "Should roll back" }
+                      }
+                  }
+              }
+              requests += updateEventGroupRequest {
+                eventGroup =
+                  child.copy {
+                    entityMetadata =
+                      entityMetadata.copy {
+                        fields["line_item_id"] = value { stringValue = "different-line-item" }
+                      }
+                  }
+              }
+            }
+          )
+        }
+
+      assertThat(error.status.code).isEqualTo(Status.Code.INVALID_ARGUMENT)
+      assertThat(error.errorInfo?.metadataMap)
+        .containsEntry("field_name", "requests.1.event_group.entity_metadata")
+      assertThat(fetchEventGroup(root)).isEqualTo(originalRoot)
+      assertThat(fetchEventGroup(child)).isEqualTo(originalChild)
+    }
+
+  @Test
   fun `batchCreateEventGroups stores supplied paths in request order and permits local fallbacks`() =
     runBlocking {
       val first = newHierarchicalCreateRequest().copy { requestId = "first-creative" }
@@ -3447,6 +3615,55 @@ abstract class EventGroupsServiceTest<T : EventGroupsCoroutineImplBase> {
         assertThat(result.hasEffectiveEntityMetadata()).isFalse()
       }
     }
+
+  @Test
+  fun `deleteEventGroup rejects a parent until its stored child is deleted`() =
+    runBlocking<Unit> {
+      val childRequest = newHierarchicalCreateRequest()
+      val parent = createHierarchyParents(childRequest).last()
+      val child = eventGroupsService.createEventGroup(childRequest)
+
+      assertParentDeletionRequiresDeletingChild(parent, child)
+    }
+
+  @Test
+  fun `deleteEventGroup rejects a parent until its legacy child is deleted`() =
+    runBlocking<Unit> {
+      val childRequest = newHierarchicalCreateRequest(hierarchyActive = false)
+      val parent = createLegacyEventGroup(childRequest.hierarchyParents().last())
+      val child = createLegacyEventGroup(childRequest)
+      activateHierarchy(parent.externalDataProviderId)
+
+      assertParentDeletionRequiresDeletingChild(parent, child)
+    }
+
+  private suspend fun assertParentDeletionRequiresDeletingChild(
+    parent: EventGroup,
+    child: EventGroup,
+  ) {
+    assertThat(fetchEventGroup(parent).hasChildren).isTrue()
+    assertThat(fetchEventGroup(child).externalParentEventGroupId)
+      .isEqualTo(parent.externalEventGroupId)
+
+    val deleteParent = deleteEventGroupRequest {
+      externalDataProviderId = parent.externalDataProviderId
+      externalEventGroupId = parent.externalEventGroupId
+    }
+    val exception =
+      assertFailsWith<StatusRuntimeException> { eventGroupsService.deleteEventGroup(deleteParent) }
+    assertThat(exception.status.code).isEqualTo(Status.Code.FAILED_PRECONDITION)
+    assertThat(fetchEventGroup(parent).state).isEqualTo(EventGroup.State.ACTIVE)
+
+    eventGroupsService.deleteEventGroup(
+      deleteEventGroupRequest {
+        externalDataProviderId = child.externalDataProviderId
+        externalEventGroupId = child.externalEventGroupId
+      }
+    )
+    assertThat(fetchEventGroup(parent).hasChildren).isFalse()
+    assertThat(eventGroupsService.deleteEventGroup(deleteParent).state)
+      .isEqualTo(EventGroup.State.DELETED)
+  }
 
   private suspend fun createLegacyEventGroup(request: CreateEventGroupRequest): EventGroup =
     eventGroupsService.createEventGroup(

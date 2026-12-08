@@ -25,9 +25,13 @@ import org.wfanet.measurement.internal.kingdom.DeleteEventGroupRequest
 import org.wfanet.measurement.internal.kingdom.EventGroup
 import org.wfanet.measurement.internal.kingdom.EventGroupDetails
 import org.wfanet.measurement.internal.kingdom.copy
+import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.common.EventGroupHierarchyConflictException
+import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.common.EventGroupHierarchyPath
 import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.common.EventGroupNotFoundException
 import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.common.EventGroupStateIllegalException
 import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.common.KingdomInternalException
+import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.common.effectiveEventGroupPath
+import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.common.readActiveHierarchyLevels
 import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.readers.EventGroupReader
 
 /**
@@ -36,6 +40,7 @@ import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.readers.EventGroupRe
  * Throws one of the following [KingdomInternalException] types on [execute]:
  * * [EventGroupNotFoundException] EventGroup not found
  * * [EventGroupStateIllegalException] EventGroup state is DELETED
+ * * [EventGroupHierarchyConflictException] EventGroup has live children
  */
 class DeleteEventGroup(private val request: DeleteEventGroupRequest) :
   SpannerWriter<EventGroup, EventGroup>() {
@@ -54,6 +59,8 @@ class DeleteEventGroup(private val request: DeleteEventGroupRequest) :
         result.eventGroup.state,
       )
     }
+    requireNoLiveChildren(result)
+
     transactionContext.bufferUpdateMutation("EventGroups") {
       set("DataProviderId" to result.internalDataProviderId.value)
       set("EventGroupId" to result.internalEventGroupId.value)
@@ -69,6 +76,34 @@ class DeleteEventGroup(private val request: DeleteEventGroupRequest) :
     return result.eventGroup.copy {
       this.state = EventGroup.State.DELETED
       clearDetails()
+    }
+  }
+
+  private suspend fun TransactionScope.requireNoLiveChildren(parent: EventGroupReader.Result) {
+    val entityKey = parent.eventGroup.entityKey
+    if (entityKey.entityId.isEmpty()) return
+
+    val hierarchies = readActiveHierarchyLevels(transactionContext, parent.internalDataProviderId)
+    val parentPath = effectiveEventGroupPath(parent.eventGroup, hierarchies) ?: return
+    val childType =
+      hierarchies[entityKey.entityType]?.getOrNull(parentPath.size)?.entityType ?: return
+    val candidates =
+      EventGroupReader()
+        .readHierarchyChildCandidates(
+          transactionContext,
+          parent.internalDataProviderId,
+          parent.internalMeasurementConsumerId,
+          childType,
+          listOf(EventGroupHierarchyPath.encode(parentPath)),
+        )
+    if (
+      candidates.any {
+        effectiveEventGroupPath(it.eventGroup, hierarchies)?.dropLast(1) == parentPath
+      }
+    ) {
+      throw EventGroupHierarchyConflictException(
+        "EventGroup has live children and cannot be deleted."
+      )
     }
   }
 

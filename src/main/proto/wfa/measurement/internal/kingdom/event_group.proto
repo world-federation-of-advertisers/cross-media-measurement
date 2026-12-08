@@ -110,4 +110,10 @@ message EventGroup {
 
   // Output-only metadata resolved from the EventGroup's hierarchy.
   google.protobuf.Struct effective_entity_metadata = 19;
+
+  // External ID of the live parent in this EventGroup's DataProvider.
+  fixed64 external_parent_event_group_id = 20;
+
+  // Whether this EventGroup has at least one live child.
+  bool has_children = 21;
 }

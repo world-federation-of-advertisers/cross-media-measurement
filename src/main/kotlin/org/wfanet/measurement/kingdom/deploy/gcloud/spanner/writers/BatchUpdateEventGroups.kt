@@ -17,10 +17,10 @@ package org.wfanet.measurement.kingdom.deploy.gcloud.spanner.writers
 import org.wfanet.measurement.common.identity.ExternalId
 import org.wfanet.measurement.internal.kingdom.BatchUpdateEventGroupsRequest
 import org.wfanet.measurement.internal.kingdom.BatchUpdateEventGroupsResponse
-import org.wfanet.measurement.internal.kingdom.EventGroupKt
 import org.wfanet.measurement.internal.kingdom.batchUpdateEventGroupsResponse
 import org.wfanet.measurement.internal.kingdom.copy
 import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.common.EventGroupNotFoundException
+import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.readers.EventGroupHierarchyReader
 import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.readers.EventGroupReader
 
 class BatchUpdateEventGroups(private val request: BatchUpdateEventGroupsRequest) :
@@ -35,32 +35,18 @@ class BatchUpdateEventGroups(private val request: BatchUpdateEventGroupsRequest)
           request.requestsList.map { ExternalId(it.eventGroup.externalEventGroupId) },
         )
 
-    for (subRequest in request.requestsList) {
-      val result: EventGroupReader.Result =
-        eventGroups[ExternalId(subRequest.eventGroup.externalEventGroupId)]
-          ?: throw EventGroupNotFoundException(
-            externalDataProviderId,
-            ExternalId(subRequest.eventGroup.externalEventGroupId),
-          )
+    val hierarchy = EventGroupHierarchyReader(transactionContext)
+    val updatedEventGroups =
+      request.requestsList.mapIndexed { index, subRequest ->
+        val externalEventGroupId = ExternalId(subRequest.eventGroup.externalEventGroupId)
+        val result =
+          eventGroups[externalEventGroupId]
+            ?: throw EventGroupNotFoundException(externalDataProviderId, externalEventGroupId)
 
-      updateEventGroup(subRequest.eventGroup, result)
-    }
+        updateEventGroup(subRequest.eventGroup, result, hierarchy, batchIndex = index)
+      }
 
-    return batchUpdateEventGroupsResponse {
-      this.eventGroups +=
-        request.requestsList.map { subRequest ->
-          // Mirror UpdateEventGroup's writer: when entity_key isn't supplied the row carries
-          // EntityType="campaign" and EntityId=NULL. Reflect that in the echoed response so
-          // it matches what a subsequent Get returns.
-          if (subRequest.eventGroup.hasEntityKey()) {
-            subRequest.eventGroup
-          } else {
-            subRequest.eventGroup.copy {
-              entityKey = EventGroupKt.entityKey { entityType = Table.DEFAULT_ENTITY_TYPE }
-            }
-          }
-        }
-    }
+    return batchUpdateEventGroupsResponse { this.eventGroups += updatedEventGroups }
   }
 
   override fun ResultScope<BatchUpdateEventGroupsResponse>.buildResult():
