@@ -26,7 +26,7 @@ import java.io.IOException
 import java.io.InputStream
 import java.nio.file.Path
 import java.security.GeneralSecurityException
-import org.wfanet.measurement.common.HttpErrors
+import org.wfanet.measurement.common.KmsHttpErrors
 import org.wfanet.measurement.common.crypto.tink.ConfidentialSpaceToAwsWifCredentials
 import org.wfanet.measurement.common.crypto.tink.GCloudToAwsWifCredentials
 import org.wfanet.measurement.common.crypto.tink.GCloudWifCredentials
@@ -187,7 +187,7 @@ class TrusTeeRequisitionDecryptor(
   private fun kmsError(message: String, cause: GeneralSecurityException): Exception {
     // Tink wraps HTTP service failures as cryptographic errors. Let the mill's existing
     // bounded stage retry recover those failures instead of permanently failing the measurement.
-    return if (HttpErrors.isRetryable(cause)) TransientErrorException(message, cause)
+    return if (KmsHttpErrors.isRetryable(cause)) TransientErrorException(message, cause)
     else PermanentErrorException(message, cause)
   }
 

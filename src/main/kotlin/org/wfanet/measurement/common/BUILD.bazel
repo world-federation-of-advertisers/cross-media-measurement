@@ -77,7 +77,7 @@ kt_jvm_library(
 )
 
 kt_jvm_library(
-    name = "http_errors",
-    srcs = ["HttpErrors.kt"],
+    name = "kms_http_errors",
+    srcs = ["KmsHttpErrors.kt"],
     deps = ["//imports/java/com/google/api/client/http"],
 )

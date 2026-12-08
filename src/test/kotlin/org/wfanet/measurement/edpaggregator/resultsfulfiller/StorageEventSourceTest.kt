@@ -2433,6 +2433,19 @@ class StorageEventSourceTest {
   }
 
   @Test
+  fun `generateEventBatches keeps non-KMS HTTP failures on the existing IO retry path`(): Unit =
+    runBlocking {
+      val attempts = AtomicInteger(0)
+      val eventSource =
+        kmsHttpEventSource(500, attempts, recoverOnRetry = true, wrapAsKmsError = false)
+
+      val batches = eventSource.generateEventBatches().toList()
+
+      assertThat(attempts.get()).isEqualTo(2)
+      assertThat(batches.flatMap { it.events }).hasSize(1)
+    }
+
+  @Test
   fun `generateEventBatches does not replay events after a KMS HTTP failure`(): Unit = runBlocking {
     val attempts = AtomicInteger(0)
     val observed = CompletableDeferred<Unit>()
@@ -2455,16 +2468,15 @@ class StorageEventSourceTest {
     attempts: AtomicInteger,
     recoverOnRetry: Boolean,
     observed: CompletableDeferred<Unit>? = null,
+    wrapAsKmsError: Boolean = true,
   ): StorageEventSource {
     val date = LocalDate.of(2025, 1, 1)
     val sourceId = "http-$statusCode"
     val metadataTmpPath = tmp.newFolder("metadata-$sourceId")
     seedMetadataSources(metadataTmpPath, date, listOf(sourceId))
+    val httpError = HttpResponseException.Builder(statusCode, "HTTP failure", HttpHeaders()).build()
     val failure =
-      GeneralSecurityException(
-        "decryption failed",
-        HttpResponseException.Builder(statusCode, "KMS failure", HttpHeaders()).build(),
-      )
+      if (wrapAsKmsError) GeneralSecurityException("decryption failed", httpError) else httpError
     val event =
       LabeledEvent<Message>(
         timestamp = date.atStartOfDay(ZoneId.of("UTC")).toInstant(),

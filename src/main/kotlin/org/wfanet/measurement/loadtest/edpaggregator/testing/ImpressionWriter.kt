@@ -19,6 +19,7 @@ import com.google.protobuf.Any
 import com.google.protobuf.Message
 import com.google.type.interval
 import java.io.File
+import java.security.GeneralSecurityException
 import java.time.Duration
 import java.time.LocalDate
 import java.time.ZoneOffset
@@ -30,7 +31,7 @@ import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.retryWhen
 import org.wfanet.measurement.api.v2alpha.ModelLineKey
 import org.wfanet.measurement.common.ExponentialBackoff
-import org.wfanet.measurement.common.HttpErrors
+import org.wfanet.measurement.common.KmsHttpErrors
 import org.wfanet.measurement.common.crypto.tink.withEnvelopeEncryption
 import org.wfanet.measurement.common.toProtoTime
 import org.wfanet.measurement.edpaggregator.EncryptedStorage
@@ -240,11 +241,12 @@ class ImpressionsWriter(
     return flow { emit(block()) }
       .retryWhen { cause, attempt ->
         // Tink wraps KMS HTTP errors in GeneralSecurityException.
-        if (!HttpErrors.isRetryable(cause) || attempt >= MAX_KMS_ATTEMPTS - 1) {
+        val kmsError = cause as? GeneralSecurityException ?: return@retryWhen false
+        if (!KmsHttpErrors.isRetryable(kmsError) || attempt >= MAX_KMS_ATTEMPTS - 1) {
           return@retryWhen false
         }
         logger.warning(
-          "Retrying KMS key setup after HTTP ${HttpErrors.statusCode(cause)} " +
+          "Retrying KMS key setup after HTTP ${KmsHttpErrors.statusCode(kmsError)} " +
             "(attempt ${attempt + 2}/$MAX_KMS_ATTEMPTS)"
         )
         delay(KMS_RETRY_BACKOFF.durationForAttempt(attempt.toInt() + 1).toMillis())

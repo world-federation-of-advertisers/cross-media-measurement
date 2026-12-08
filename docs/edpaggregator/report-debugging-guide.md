@@ -1294,9 +1294,9 @@ is stuck in `PENDING_COMPUTATION`, check the TrusTee mill MIG instance logs
   decryption trigger the mill's bounded computation-stage retries with backoff.
   HTTP **500** is excluded because a generic server error does not establish a
   temporary failure. Other rejected requests and cryptographic errors without a
-  retryable HTTP cause remain permanent failures. EDPA uses the same HTTP policy
-  for blob reads, retrying only before emitting the first event batch to prevent
-  double-counting.
+  retryable HTTP cause remain permanent failures. EDPA uses the same KMS HTTP
+  policy for DEK unwrapping, retrying only before emitting the first event batch
+  to prevent double-counting.
 - On the EDPA side (results-fulfiller, before it even ships), a TrusTEE requisition
   needs the re-encryption key mapping: `TrusTeeParams.kek_uri_to_key_name` in
   `ResultsFulfillerParams` (the `edp7-trustee-reencryption-key` mechanism) and a
