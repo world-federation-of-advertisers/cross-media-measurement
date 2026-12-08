@@ -119,7 +119,13 @@ object ReachAndFrequencyComputations {
       "Invalid histogram size: ${rawHistogram.size} against maxFrequency: $maxFrequency"
     }
     val noisedHistogram =
-      LongArray(maxFrequency) { index -> noiser.noiseFrequencyBucket(index, rawHistogram[index]) }
+      LongArray(maxFrequency) { index ->
+        noiser.noiseFrequencyBucket(
+          index,
+          rawHistogram[index],
+          openEnded = index == maxFrequency - 1,
+        )
+      }
     val numNoisedActiveRegisters = noisedHistogram.sum()
     if (numNoisedActiveRegisters == 0L) {
       return (1..maxFrequency).associate { it.toLong() to 0.0 }

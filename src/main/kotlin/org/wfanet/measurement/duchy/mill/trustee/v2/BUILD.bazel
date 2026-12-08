@@ -14,8 +14,8 @@ kt_jvm_library(
         "SubpopulationIndex.kt",
     ],
     deps = [
+        "//src/main/kotlin/org/wfanet/measurement/computation:result_noiser",
         "//src/main/proto/wfa/measurement/internal/duchy:query_kt_jvm_proto",
-        "@wfa_common_jvm//imports/java/com/google/protobuf",
     ],
 )
 
