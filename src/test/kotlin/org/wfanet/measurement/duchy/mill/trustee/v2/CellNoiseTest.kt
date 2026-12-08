@@ -142,31 +142,6 @@ class CellNoiseTest {
   }
 
   @Test
-  fun `sliceNoiser draws are those of a cell with the slice's fingerprint`() {
-    val noise = CellNoise(TRUNCATED_LAPLACE)
-    val cell = testCell(fingerprint = byteArrayOf(1), sliceFingerprintA = byteArrayOf(2))
-
-    assertThat(draws(noise.sliceNoiser(cell, DATA_PROVIDER_A)))
-      .isEqualTo(draws(noise.cellNoiser(testCell(fingerprint = byteArrayOf(2)))))
-    assertThat(draws(noise.sliceNoiser(cell, DATA_PROVIDER_A)))
-      .isNotEqualTo(draws(noise.sliceNoiser(cell, DATA_PROVIDER_B)))
-  }
-
-  @Test
-  fun `sliceNoiser draws depend on the slice fingerprint and not the cell fingerprint`() {
-    val noise = CellNoise(TRUNCATED_LAPLACE)
-
-    assertThat(draws(noise.sliceNoiser(testCell(fingerprint = byteArrayOf(1)), DATA_PROVIDER_A)))
-      .isEqualTo(draws(noise.sliceNoiser(testCell(fingerprint = byteArrayOf(2)), DATA_PROVIDER_A)))
-    assertThat(
-        draws(noise.sliceNoiser(testCell(sliceFingerprintA = byteArrayOf(1)), DATA_PROVIDER_A))
-      )
-      .isNotEqualTo(
-        draws(noise.sliceNoiser(testCell(sliceFingerprintA = byteArrayOf(2)), DATA_PROVIDER_A))
-      )
-  }
-
-  @Test
   fun `CellPrivacyParams throws for an unsupported noise mechanism`() {
     assertFailsWith<IllegalArgumentException> {
       CellPrivacyParams(NoiseMechanism.CONTINUOUS_GAUSSIAN, resultMinimumThresholds = null)
@@ -250,7 +225,6 @@ class CellNoiseTest {
       queryId: String = "query",
       attributeValues: List<String?> = listOf("A"),
       fingerprint: ByteArray = byteArrayOf(0),
-      sliceFingerprintA: ByteArray = byteArrayOf(0),
       histogram: LongArray = longArrayOf(1L),
       impressions: Long = 1L,
     ) =
@@ -265,8 +239,6 @@ class CellNoiseTest {
         sliceReach = mapOf(),
         dataProviders = setOf(DATA_PROVIDER_A, DATA_PROVIDER_B),
         fingerprint = fingerprint,
-        sliceFingerprints =
-          mapOf(DATA_PROVIDER_A to sliceFingerprintA, DATA_PROVIDER_B to byteArrayOf(3)),
       )
   }
 }

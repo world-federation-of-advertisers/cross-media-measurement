@@ -21,7 +21,6 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.junit.runners.JUnit4
 import org.wfanet.measurement.computation.ResultMinimumThresholds
-import org.wfanet.measurement.internal.duchy.NoiseMechanism
 
 @RunWith(JUnit4::class)
 class SliceSuppressionTest {
@@ -30,7 +29,6 @@ class SliceSuppressionTest {
     val suppression =
       SliceSuppression(
         resultMinimumThresholds = null,
-        noise = NO_NOISE,
         vidSamplingIntervalWidth = FULL_SAMPLING_WIDTH,
       )
 
@@ -68,7 +66,6 @@ class SliceSuppressionTest {
     val suppression =
       SliceSuppression(
         ResultMinimumThresholds(minUsers = MIN_USERS.toInt(), minImpressions = 1),
-        NO_NOISE,
         vidSamplingIntervalWidth = 0.5,
       )
 
@@ -90,12 +87,9 @@ class SliceSuppressionTest {
     private const val MIN_USERS = 5L
     private const val DATA_PROVIDER_A = "dataProviders/a"
     private const val DATA_PROVIDER_B = "dataProviders/b"
-    private val NO_NOISE =
-      CellNoise(CellPrivacyParams(NoiseMechanism.NONE, resultMinimumThresholds = null))
     private val SUPPRESSION =
       SliceSuppression(
         ResultMinimumThresholds(minUsers = MIN_USERS.toInt(), minImpressions = 1),
-        NO_NOISE,
         FULL_SAMPLING_WIDTH,
       )
 
@@ -111,8 +105,6 @@ class SliceSuppressionTest {
         sliceReach = sliceReach,
         dataProviders = setOf(DATA_PROVIDER_A, DATA_PROVIDER_B),
         fingerprint = byteArrayOf(0),
-        sliceFingerprints =
-          mapOf(DATA_PROVIDER_A to byteArrayOf(0), DATA_PROVIDER_B to byteArrayOf(0)),
       )
   }
 }
