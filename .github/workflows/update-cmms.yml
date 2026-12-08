@@ -18,6 +18,7 @@ run-name: >-
   Update CMMS [${{ inputs.environment }}] |
   apply=${{ inputs.apply }},
   test=${{ inputs.run-tests }},
+  hmss=${{ inputs.run-hmss }},
   drain-workers=${{ inputs.drain-workers }},
   image-tag=${{ inputs.existing-image-tag }}
 
@@ -57,6 +58,10 @@ on:
         description: "Run tests"
         type: boolean
         default: true
+      run-hmss:
+        description: "Run the opt-in HMSS frequency suite after the standard dev tests"
+        type: boolean
+        default: false
       drain-workers:
         description: "Pause fetcher and stop WorkItem TEE workers for a coordinated upgrade"
         type: boolean
@@ -771,6 +776,25 @@ jobs:
             --impersonate-service-account="dashboard-compliance@$GOOGLE_CLOUD_PROJECT.iam.gserviceaccount.com" \
             --project="$GOOGLE_CLOUD_PROJECT" \
             --dashboard-config="$DASHBOARD_CONFIG_FILE"
+
+  # The HMSS test temporarily changes EDP capabilities. Keep it separate from standard tests.
+  run-edpa-hmss-cloud-test:
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.environment == 'dev' && inputs.run-tests && inputs.run-hmss }}
+    needs: [
+      run-tests,
+      run-edpa-cloud-test,
+      run-edpa-reporting-integration-test,
+      run-dashboard-isolation-test,
+      run-dashboard-compliance-check
+    ]
+    uses: ./.github/workflows/edpa-reporting-integration-test.yml
+    secrets: inherit
+    permissions:
+      contents: read
+      id-token: write
+    with:
+      environment: ${{ inputs.environment }}
+      test-suite: multi-edp-hmss-frequency
 
   send-slack-notification:
     uses: ./.github/workflows/slack-nightly-build-notification.yml
