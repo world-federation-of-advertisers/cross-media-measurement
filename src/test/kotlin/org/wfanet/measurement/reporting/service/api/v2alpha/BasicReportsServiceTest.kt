@@ -3687,7 +3687,8 @@ class BasicReportsServiceTest {
   @Test
   fun `createBasicReport returns the multimeasurement BasicReport when retried after rollout is turned off`():
     Unit = runBlocking {
-    val request = createMultimeasurementBasicReportRequest().copy { requestId = "retried-request" }
+    val request =
+      createMultimeasurementBasicReportRequest().copy { requestId = UUID.randomUUID().toString() }
     val created: BasicReport =
       withPrincipalAndScopes(PRINCIPAL, SCOPES) {
         buildMultimeasurementService(multimeasurementBasicReportsEnabled = true)
