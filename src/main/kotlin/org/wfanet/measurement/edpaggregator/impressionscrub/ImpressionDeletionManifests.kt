@@ -39,6 +39,8 @@ import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionDeletionBatchManif
 import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionDeletionBatchReceipt
 import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionDeletionInventoryChunk
 import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionDeletionPlanManifest
+import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionDeletionRankSourceChunk
+import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionDeletionRankSources
 
 data class ImpressionDeletionBatchConfiguration(
   val limits: ImpressionScrubBatchLimits = ImpressionScrubBatchLimits(),
@@ -459,6 +461,65 @@ class ImpressionDeletionManifests(
     }
   }
 
+  /**
+   * Seals exact inputs before reading Parquet so readers cannot lose an expired source on retry.
+   */
+  fun rankSources(attempt: Int, sources: Flow<RawFingerprintSource>): Flow<RawFingerprintSource> =
+    flow {
+      require(attempt > 0)
+      val sealed =
+        storage.read(RANK_SOURCES)
+          ?: run {
+            val chunk = ImpressionDeletionRankSourceChunk.newBuilder()
+            var count = 0
+            suspend fun flush() {
+              val contents = chunk.build().toByteArray()
+              val stored = storage.create(rankSourceChunkKey(attempt, count), contents)
+              check(stored.contentEquals(contents)) {
+                "Rank sources changed during the same attempt"
+              }
+              count = Math.incrementExact(count)
+              chunk.clear()
+            }
+            sources.collect { source ->
+              check(!source.isSoftDeleted) { "Cannot read a soft-deleted rank source" }
+              chunk.addSources(
+                ImpressionDeletionRankSourceChunk.Source.newBuilder()
+                  .setUri(source.version.uri)
+                  .setGeneration(source.version.generation)
+                  .setArchived(source.archived)
+              )
+              if (chunk.sourcesCount == INVENTORY_CHUNK_SIZE) flush()
+            }
+            if (chunk.sourcesCount != 0) flush()
+            storage.create(
+              RANK_SOURCES,
+              ImpressionDeletionRankSources.newBuilder()
+                .setAttempt(attempt)
+                .setChunkCount(count)
+                .build()
+                .toByteArray(),
+            )
+          }
+      val snapshot = ImpressionDeletionRankSources.parseFrom(sealed)
+      check(snapshot.attempt > 0 && snapshot.chunkCount >= 0) { "Invalid rank source snapshot" }
+      for (index in 0 until snapshot.chunkCount) {
+        val contents =
+          checkNotNull(storage.read(rankSourceChunkKey(snapshot.attempt, index))) {
+            "A rank source snapshot chunk is missing"
+          }
+        val chunk = ImpressionDeletionRankSourceChunk.parseFrom(contents)
+        check(chunk.sourcesCount in 1..INVENTORY_CHUNK_SIZE) {
+          "Invalid rank source snapshot chunk"
+        }
+        for (source in chunk.sourcesList) {
+          emit(
+            RawFingerprintSource(ScrubObjectVersion(source.uri, source.generation), source.archived)
+          )
+        }
+      }
+    }
+
   suspend fun rankCleanupComplete(): Boolean = storage.exists(RANKS_COMPLETE)
 
   suspend fun recordRankCleanupComplete() {
@@ -519,10 +580,14 @@ class ImpressionDeletionManifests(
 
     private const val PLAN = "plan.pb"
     private const val RANKS_COMPLETE = "rank-cleanup-complete.pb"
+    private const val RANK_SOURCES = "rank-sources.pb"
     private const val UNREADABLE_RANK_SOURCE = "unreadable-rank-source.pb"
     private const val INVENTORY_CHUNK_SIZE = 500
 
     private fun inventoryChunkKey(attempt: Int, index: Int) = "attempt-$attempt/inventory/$index.pb"
+
+    private fun rankSourceChunkKey(attempt: Int, index: Int) =
+      "attempt-$attempt/rank-sources/$index.pb"
 
     private fun batchKey(attempt: Int, index: Int) = "attempt-$attempt/batches/$index.pb"
 

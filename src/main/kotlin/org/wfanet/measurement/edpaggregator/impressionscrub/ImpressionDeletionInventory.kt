@@ -173,8 +173,32 @@ class ImpressionDeletionInventory(
     check(matched == total) { "Some raw impression registrations have no matching storage object" }
   }
 
-  private fun listGenerationFamilies(): Flow<ListedFamily> = flow {
-    val live = Cursor(objects.list(View.LIVE, null, null))
+  /** Lists private archive sources without registration lookups or a live-object listing. */
+  fun archiveFingerprintSources(): Flow<RawFingerprintSource> = flow {
+    listGenerationFamilies(includeLive = false).collect { family ->
+      for (version in family.softDeleted) {
+        emit(
+          RawFingerprintSource(
+            ScrubObjectVersion(version.uri, version.generation),
+            archived = true,
+            isSoftDeleted = true,
+          )
+        )
+      }
+      for (version in family.versioned) {
+        emit(
+          RawFingerprintSource(ScrubObjectVersion(version.uri, version.generation), archived = true)
+        )
+      }
+    }
+  }
+
+  private fun listGenerationFamilies(includeLive: Boolean = true): Flow<ListedFamily> = flow {
+    val live =
+      Cursor(
+        if (includeLive) objects.list(View.LIVE, null, null)
+        else emptyList<ListedGeneration>().iterator()
+      )
     val versioned = Cursor(objects.list(View.VERSIONED, null, null))
     var startUri: String? = null
     do {

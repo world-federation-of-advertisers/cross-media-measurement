@@ -2287,8 +2287,10 @@ by the batches. The finalizer still checks matched files, previously retained
 private archives, and any versions that were not scanned by the batches.
 
 Before upgrading to a worker that reuses archive receipts, pause new submissions
-and let active coordinated deletions finish on the old version. The worker uses
-a new private manifest format and cannot resume plans written in the old format.
+and let active coordinated deletions finish on the old version. Replace the
+entire worker pool before resuming. Old workers can mistake an unavailable
+archive in a new receipt for a verified no-match. Use the same drain before
+rolling back. This is required only when replacing an older preview worker.
 
 After verifying cleanup, the current finalizer reports success with the same
 WorkItem attempt number it used to take the provider fence. Metadata Storage

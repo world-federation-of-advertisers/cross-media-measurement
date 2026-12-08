@@ -27,6 +27,7 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.flow.asFlow
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
@@ -45,6 +46,24 @@ import org.wfanet.measurement.edpaggregator.impressionscrub.ImpressionDeletionMa
 import org.wfanet.measurement.edpaggregator.impressionscrub.ImpressionScrubFileFamily.Generation
 
 class ImpressionDeletionManifestsTest {
+  @Test
+  fun `rank source snapshot survives a retry after an archive disappears`() =
+    runBlocking<Unit> {
+      val manifests = ImpressionDeletionManifests(MemoryImpressionDeletionManifestObjects())
+      val sources =
+        (1L..501L).map {
+          RawFingerprintSource(
+            ScrubObjectVersion("gs://fixture/archives/$it.parquet", it),
+            archived = true,
+          )
+        }
+      assertThat(manifests.rankSources(1, sources.asFlow()).toList())
+        .containsExactlyElementsIn(sources)
+        .inOrder()
+      val retry = manifests.rankSources(2, flow { error("Retry must not relist rank inputs") })
+      assertThat(retry.toList()).containsExactlyElementsIn(sources).inOrder()
+    }
+
   @Test
   fun `writer registration retries a create race without losing the older attempt`() =
     runBlocking<Unit> {
