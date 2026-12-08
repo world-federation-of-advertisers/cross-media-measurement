@@ -115,10 +115,11 @@ interface ImpressionScrubCatalog {
       replacement: ScrubObjectVersion,
     ): Boolean = error("Batched publication is not configured")
 
-    /** Moves the exact registered archive to a managed raw location under the same fence. */
+    /** Reports the verified destination before moving its registration. */
     suspend fun publishRelocatedRaw(
       original: ScrubObjectVersion,
       replacement: ScrubObjectVersion,
+      beforeCommit: (ScrubObjectVersion) -> Unit,
     ): Unit = error("Managed raw publication is not configured")
 
     suspend fun purgeRetiredRankMaps(): Long = error("Rank-map purge is not configured")

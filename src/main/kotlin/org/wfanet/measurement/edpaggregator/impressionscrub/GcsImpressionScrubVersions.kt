@@ -131,7 +131,6 @@ class GcsImpressionScrubVersions(
     cutoff: Instant,
   ): ScrubObjectVersion =
     withContext(Dispatchers.IO) {
-      check(isDisplacedRaw(original, cutoff)) { "The registered raw source is not displaced" }
       val destination = objectId(destinationUri)
       check(destinationUri != original.uri && destinationUri != staged.uri)
       val live = storage.get(destination)
@@ -147,6 +146,7 @@ class GcsImpressionScrubVersions(
         }
         return@withContext ScrubObjectVersion(destinationUri, live.generation)
       }
+      check(isDisplacedRaw(original, cutoff)) { "The registered raw source is not displaced" }
       writeArchive(
         staged,
         destinationUri,

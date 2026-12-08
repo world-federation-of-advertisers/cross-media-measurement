@@ -642,10 +642,17 @@ class ImpressionDeletionInProcessTest {
     override suspend fun publishRelocatedRaw(
       original: ScrubObjectVersion,
       replacement: ScrubObjectVersion,
+      beforeCommit: (ScrubObjectVersion) -> Unit,
     ) {
       check(fenced && original.uri != replacement.uri)
       val pins = registeredArchives.getValue(original.uri)
       check(original.generation in pins)
+      beforeCommit(
+        ScrubObjectVersion(
+          "gs://private/managed/${original.generation}.parquet",
+          replacement.generation,
+        )
+      )
       registeredArchives[original.uri] = pins - original.generation
       managedPublications += original
     }

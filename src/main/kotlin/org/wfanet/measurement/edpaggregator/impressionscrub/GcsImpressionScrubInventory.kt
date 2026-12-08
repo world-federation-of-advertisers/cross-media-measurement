@@ -92,8 +92,13 @@ class GcsImpressionScrubInventory(
     )
 
   /** Streams generation families in object order for the deletion batch planner. */
-  fun streamRawFileFamilies(cutoff: Instant? = null): Flow<ImpressionScrubFileFamily> =
-    inventory(ImpressionDeletionInventory.Objects(::listRaw)).list(cutoff).flowOn(Dispatchers.IO)
+  fun streamRawFileFamilies(
+    cutoff: Instant? = null,
+    alreadyMatched: (ScrubObjectVersion) -> Boolean = { false },
+  ): Flow<ImpressionScrubFileFamily> =
+    inventory(ImpressionDeletionInventory.Objects(::listRaw))
+      .list(cutoff, alreadyMatched)
+      .flowOn(Dispatchers.IO)
 
   /** Private archive copies fall outside the batch planner's raw-file namespace. */
   fun streamSavedRawFingerprintSources(): Flow<RawFingerprintSource> {

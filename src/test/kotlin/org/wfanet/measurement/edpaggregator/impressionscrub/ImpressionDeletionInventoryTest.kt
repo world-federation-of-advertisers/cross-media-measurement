@@ -181,6 +181,50 @@ class ImpressionDeletionInventoryTest {
     }
 
   @Test
+  fun `does not count a registration twice when an earlier family moves to a later page`() =
+    runBlocking<Unit> {
+      val cutoff = Instant.parse("2026-12-03T17:00:00Z")
+      val later = cutoff.plusSeconds(1)
+      val original = ListedGeneration(A, 3, 100, cutoff)
+      val relocated = ListedGeneration("gs://z-managed/edp/a.parquet", 7, 100, later)
+      // Fill a registration lookup so that the managed location is reconciled on a later page.
+      val fillers =
+        (1..500).map { ListedGeneration("gs://raw/edp/filler-$it.parquet", 1, 100, later) }
+      val moved = mutableSetOf<ScrubObjectVersion>()
+      val source =
+        ImpressionDeletionInventory(
+          objects =
+            ImpressionDeletionInventory.Objects { view, start, end ->
+              val entries =
+                when (view) {
+                  View.LIVE -> fillers + relocated
+                  View.VERSIONED -> fillers + original + relocated
+                  View.SOFT_DELETED -> emptyList()
+                }
+              entries
+                .sortedBy { it.uri }
+                .filter { (start == null || it.uri >= start) && (end == null || it.uri < end) }
+                .iterator()
+            },
+          registrations =
+            object : ImpressionDeletionInventory.Registrations {
+              override fun list(uris: List<String>): Flow<Registration> {
+                val entry = if (moved.isEmpty()) original else relocated
+                return if (uris.isEmpty() || entry.uri in uris)
+                  flowOf(Registration(entry.uri, entry.generation, DAY, registeredAt = cutoff))
+                else flowOf()
+              }
+            },
+        )
+      val emitted = mutableListOf<ImpressionScrubFileFamily>()
+      source.list(cutoff, moved::contains).collect { family ->
+        emitted += family
+        moved.add(ScrubObjectVersion(relocated.uri, relocated.generation))
+      }
+      assertThat(emitted.single().pinnedArchivedGenerations).containsExactly(original.generation)
+    }
+
+  @Test
   fun `inventory discovers an unregistered archive that becomes soft deleted during listing`() =
     runBlocking<Unit> {
       for (visibleInVersioned in listOf(false, true)) {
