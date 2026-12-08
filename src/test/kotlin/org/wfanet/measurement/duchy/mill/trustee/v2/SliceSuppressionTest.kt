@@ -17,7 +17,6 @@
 package org.wfanet.measurement.duchy.mill.trustee.v2
 
 import com.google.common.truth.Truth.assertThat
-import com.google.protobuf.ByteString
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.junit.runners.JUnit4
@@ -103,7 +102,6 @@ class SliceSuppressionTest {
     private fun testCell(sliceReach: Map<String, Long>) =
       QueryEvaluator.Cell(
         queryId = "query",
-        canonicalQuery = ByteString.copyFromUtf8("query"),
         groupingPaths = listOf(),
         attributeValues = listOf(),
         histogram = longArrayOf(sliceReach.values.sum()),

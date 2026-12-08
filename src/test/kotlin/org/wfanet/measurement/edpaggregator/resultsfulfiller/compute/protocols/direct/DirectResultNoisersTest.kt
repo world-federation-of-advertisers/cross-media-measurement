@@ -63,7 +63,8 @@ class DirectResultNoisersTest {
     val second = build(DirectNoiseMechanism.DETERMINISTIC_TRUNCATED_LAPLACE)
 
     assertThat(second.noiseReach(1_000L)).isEqualTo(first.noiseReach(1_000L))
-    assertThat(second.noiseFrequencyBucket(0, 500L)).isEqualTo(first.noiseFrequencyBucket(0, 500L))
+    assertThat(second.noiseFrequencyBucket(0, 500L, openEnded = false))
+      .isEqualTo(first.noiseFrequencyBucket(0, 500L, openEnded = false))
     assertThat(second.noiseImpressionsFromFrequencyHistogram(HISTOGRAM))
       .isEqualTo(first.noiseImpressionsFromFrequencyHistogram(HISTOGRAM))
   }

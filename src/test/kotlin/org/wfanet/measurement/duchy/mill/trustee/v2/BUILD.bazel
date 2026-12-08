@@ -7,6 +7,7 @@ kt_jvm_library(
     name = "query_evaluator_test",
     srcs = ["QueryEvaluatorTest.kt"],
     deps = [
+        "//src/main/kotlin/org/wfanet/measurement/computation:result_noiser",
         "//src/main/kotlin/org/wfanet/measurement/duchy/mill/trustee/v2:query_evaluator",
         "//src/main/proto/wfa/measurement/internal/duchy:query_kt_jvm_proto",
         "@wfa_common_jvm//imports/java/com/google/common/truth",
@@ -76,7 +77,6 @@ kt_jvm_library(
         "//src/main/proto/wfa/measurement/api/v2alpha:protocol_config_kt_jvm_proto",
         "//src/main/proto/wfa/measurement/internal/duchy:noise_mechanism_kt_jvm_proto",
         "@wfa_common_jvm//imports/java/com/google/common/truth",
-        "@wfa_common_jvm//imports/java/com/google/protobuf",
         "@wfa_common_jvm//imports/java/org/junit",
         "@wfa_common_jvm//imports/kotlin/kotlin/test",
     ],
@@ -97,7 +97,6 @@ kt_jvm_library(
         "//src/main/kotlin/org/wfanet/measurement/duchy/mill/trustee/v2:query_evaluator",
         "//src/main/proto/wfa/measurement/internal/duchy:noise_mechanism_kt_jvm_proto",
         "@wfa_common_jvm//imports/java/com/google/common/truth",
-        "@wfa_common_jvm//imports/java/com/google/protobuf",
         "@wfa_common_jvm//imports/java/org/junit",
     ],
 )
@@ -120,7 +119,6 @@ kt_jvm_library(
         "//src/main/proto/wfa/measurement/internal/duchy:noise_mechanism_kt_jvm_proto",
         "@wfa_common_jvm//imports/java/com/google/common/truth",
         "@wfa_common_jvm//imports/java/com/google/common/truth/extensions/proto",
-        "@wfa_common_jvm//imports/java/com/google/protobuf",
         "@wfa_common_jvm//imports/java/org/junit",
     ],
 )

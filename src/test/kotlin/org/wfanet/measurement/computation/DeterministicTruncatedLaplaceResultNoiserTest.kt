@@ -27,7 +27,8 @@ class DeterministicTruncatedLaplaceResultNoiserTest {
   @Test
   fun `draws are deterministic in the seed and params`() {
     assertThat(noiser().noiseReach(15)).isEqualTo(noiser().noiseReach(15))
-    assertThat(noiser().noiseFrequencyBucket(0, 10)).isEqualTo(noiser().noiseFrequencyBucket(0, 10))
+    assertThat(noiser().noiseFrequencyBucket(0, 10, openEnded = false))
+      .isEqualTo(noiser().noiseFrequencyBucket(0, 10, openEnded = false))
   }
 
   @Test
@@ -38,9 +39,9 @@ class DeterministicTruncatedLaplaceResultNoiserTest {
     val noiser = noiser()
 
     assertThat(noiser.noiseReach(15)).isEqualTo(16L)
-    assertThat(noiser.noiseFrequencyBucket(0, 10)).isEqualTo(6L)
-    assertThat(noiser.noiseFrequencyBucket(1, 4)).isEqualTo(2L)
-    assertThat(noiser.noiseFrequencyBucket(2, 1)).isEqualTo(1L)
+    assertThat(noiser.noiseFrequencyBucket(0, 10, openEnded = false)).isEqualTo(6L)
+    assertThat(noiser.noiseFrequencyBucket(1, 4, openEnded = false)).isEqualTo(2L)
+    assertThat(noiser.noiseFrequencyBucket(2, 1, openEnded = false)).isEqualTo(1L)
   }
 
   @Test
@@ -66,7 +67,7 @@ class DeterministicTruncatedLaplaceResultNoiserTest {
     val noiser = DeterministicTruncatedLaplaceResultNoiser.fromSeed(seed, MAX_FREQUENCY_PER_USER)
 
     assertThat(noiser.noiseReach(15)).isEqualTo(16L)
-    assertThat(noiser.noiseFrequencyBucket(0, 10)).isEqualTo(6L)
+    assertThat(noiser.noiseFrequencyBucket(0, 10, openEnded = false)).isEqualTo(6L)
     assertThat(noiser.noiseImpressions(21L)).isEqualTo(16L)
   }
 
@@ -81,7 +82,7 @@ class DeterministicTruncatedLaplaceResultNoiserTest {
   fun `bucket draws are clamped to non-negative`() {
     val noiser = noiser()
     for (index in 0 until 3) {
-      assertThat(noiser.noiseFrequencyBucket(index, 0)).isAtLeast(0L)
+      assertThat(noiser.noiseFrequencyBucket(index, 0, openEnded = false)).isAtLeast(0L)
     }
   }
 
@@ -129,8 +130,8 @@ class DeterministicTruncatedLaplaceResultNoiserTest {
       .isEqualTo("ddff6bed977d8001cf37dd15dc88025d1c4f264c82263af73b2f8ced93cf2312")
     val noiser = DeterministicTruncatedLaplaceResultNoiser(frequencies, 3, 3)
     assertThat(noiser.noiseReach(15)).isEqualTo(16L)
-    assertThat(noiser.noiseFrequencyBucket(0, 10)).isEqualTo(6L)
-    assertThat(noiser.noiseFrequencyBucket(1, 4)).isEqualTo(2L)
+    assertThat(noiser.noiseFrequencyBucket(0, 10, openEnded = false)).isEqualTo(6L)
+    assertThat(noiser.noiseFrequencyBucket(1, 4, openEnded = false)).isEqualTo(2L)
     assertThat(noiser.noiseImpressionsFromFrequencyHistogram(longArrayOf(10, 4, 1))).isEqualTo(16L)
   }
 
@@ -180,6 +181,76 @@ class DeterministicTruncatedLaplaceResultNoiserTest {
   }
 
   @Test
+  fun `open-ended bucket of frequency one draws the reach noise`() {
+    val noiser = noiser()
+
+    assertThat(noiser.noiseFrequencyBucket(0, 15, openEnded = true))
+      .isEqualTo(noiser.noiseReach(15))
+  }
+
+  @Test
+  fun `open-ended bucket draws apart from the closed bucket of the same frequency`() {
+    val noisers: List<DeterministicTruncatedLaplaceResultNoiser> =
+      List(SEED_COUNT) {
+        DeterministicTruncatedLaplaceResultNoiser.fromSeed(byteArrayOf(it.toByte()), 1)
+      }
+
+    assertThat(noisers.map { it.noiseFrequencyBucket(2, 1_000, openEnded = true) })
+      .isNotEqualTo(noisers.map { it.noiseFrequencyBucket(2, 1_000, openEnded = false) })
+  }
+
+  @Test
+  fun `open-ended bucket draws apart from the impression draw`() {
+    val noisers: List<DeterministicTruncatedLaplaceResultNoiser> =
+      List(SEED_COUNT) {
+        DeterministicTruncatedLaplaceResultNoiser.fromSeed(byteArrayOf(it.toByte()), 1)
+      }
+
+    assertThat(noisers.map { it.noiseFrequencyBucket(1, 1_000, openEnded = true) })
+      .isNotEqualTo(noisers.map { it.noiseImpressions(1_000) })
+  }
+
+  @Test
+  fun `Fingerprinter matches fingerprint with positions not added as zero`() {
+    val fingerprinter =
+      DeterministicTruncatedLaplaceResultNoiser.Fingerprinter(COMBINED.size, CONTRIBUTION_COUNT)
+    for ((position, frequency) in COMBINED.withIndex()) {
+      if (frequency != 0) {
+        fingerprinter.add(position, frequency)
+      }
+    }
+
+    assertThat(fingerprinter.finish())
+      .isEqualTo(
+        DeterministicTruncatedLaplaceResultNoiser.fingerprint(COMBINED, CONTRIBUTION_COUNT)
+      )
+  }
+
+  @Test
+  fun `Fingerprinter throws for a position that is not after the last one added`() {
+    val fingerprinter = DeterministicTruncatedLaplaceResultNoiser.Fingerprinter(4, 1)
+    fingerprinter.add(2, 1)
+
+    assertFailsWith<IllegalArgumentException> { fingerprinter.add(2, 1) }
+  }
+
+  @Test
+  fun `Fingerprinter throws for a position outside the vector`() {
+    val fingerprinter = DeterministicTruncatedLaplaceResultNoiser.Fingerprinter(4, 1)
+
+    assertFailsWith<IllegalArgumentException> { fingerprinter.add(4, 1) }
+  }
+
+  @Test
+  fun `Fingerprinter throws once finished`() {
+    val fingerprinter = DeterministicTruncatedLaplaceResultNoiser.Fingerprinter(4, 1)
+    fingerprinter.finish()
+
+    assertFailsWith<IllegalStateException> { fingerprinter.add(0, 1) }
+    assertFailsWith<IllegalStateException> { fingerprinter.finish() }
+  }
+
+  @Test
   fun `array overloads produce identical fingerprints and noise draws`() {
     val bytes = byteArrayOf(0, 1, 127, 128.toByte(), 200.toByte(), 255.toByte())
     val integers = IntArray(bytes.size) { bytes[it].toInt() and 0xFF }
@@ -191,8 +262,8 @@ class DeterministicTruncatedLaplaceResultNoiserTest {
     assertThat(byteNoiser.noiseImpressionsFromFrequencyHistogram(longArrayOf(1, 2, 3)))
       .isEqualTo(intNoiser.noiseImpressionsFromFrequencyHistogram(longArrayOf(1, 2, 3)))
     for (bucket in 0..4) {
-      assertThat(byteNoiser.noiseFrequencyBucket(bucket, 12))
-        .isEqualTo(intNoiser.noiseFrequencyBucket(bucket, 12))
+      assertThat(byteNoiser.noiseFrequencyBucket(bucket, 12, openEnded = false))
+        .isEqualTo(intNoiser.noiseFrequencyBucket(bucket, 12, openEnded = false))
     }
   }
 
@@ -200,6 +271,9 @@ class DeterministicTruncatedLaplaceResultNoiserTest {
     private const val CONTRIBUTION_COUNT = 3
     private const val MAX_FREQUENCY_PER_USER = 3
     private val COMBINED = intArrayOf(0, 1, 2, 1, 3, 0, 2)
+
+    /** Enough seeds that two differently labelled draws are all but certain to differ on one. */
+    private const val SEED_COUNT = 32
 
     private fun noiser() =
       DeterministicTruncatedLaplaceResultNoiser(

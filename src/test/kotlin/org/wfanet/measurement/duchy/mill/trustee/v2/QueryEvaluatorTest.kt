@@ -21,6 +21,7 @@ import kotlin.test.assertFailsWith
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.junit.runners.JUnit4
+import org.wfanet.measurement.computation.DeterministicTruncatedLaplaceResultNoiser
 import org.wfanet.measurement.internal.duchy.Query
 import org.wfanet.measurement.internal.duchy.VidFilter
 import org.wfanet.measurement.internal.duchy.VidFilterKt
@@ -254,17 +255,83 @@ class QueryEvaluatorTest {
   }
 
   @Test
-  fun `cells carry a canonical query that ignores the query id`() {
-    val query = testQuery(summands = listOf(0), maxFrequency = 1)
+  fun `fingerprint is the TrusTEE fingerprint of the cell's combined frequency vector`() {
+    val query = testQuery(summands = listOf(0, 1, 2), maxFrequency = 3)
+
+    assertThat(evaluateCells(VECTORS, query).single().fingerprint)
+      .isEqualTo(
+        DeterministicTruncatedLaplaceResultNoiser.fingerprint(
+          intArrayOf(1, 1, 4, 2, 3, 0),
+          contributionCount = 3,
+        )
+      )
+  }
+
+  @Test
+  fun `fingerprint reads VIDs outside the cell as zero`() {
+    val query =
+      testQuery(
+        summands = listOf(0, 1, 2),
+        maxFrequency = 3,
+        groupingPaths = listOf(AGE_GROUP_PATH),
+      )
+
+    val cells: Map<List<String?>, QueryEvaluator.Cell> =
+      evaluateCells(VECTORS, query).associateBy { it.attributeValues }
+
+    assertThat(cells.getValue(listOf(YOUNG)).fingerprint)
+      .isEqualTo(
+        DeterministicTruncatedLaplaceResultNoiser.fingerprint(
+          intArrayOf(1, 0, 4, 0, 3, 0),
+          contributionCount = 3,
+        )
+      )
+    assertThat(cells.getValue(listOf(OLD)).fingerprint)
+      .isEqualTo(
+        DeterministicTruncatedLaplaceResultNoiser.fingerprint(
+          intArrayOf(0, 1, 0, 2, 0, 0),
+          contributionCount = 3,
+        )
+      )
+  }
+
+  @Test
+  fun `fingerprint ignores the query id, summand order and max_frequency`() {
+    val query = testQuery(summands = listOf(0, 1, 2), maxFrequency = 3)
+    val fingerprint: ByteArray = evaluateCells(VECTORS, query).single().fingerprint
+
+    assertThat(evaluateCells(VECTORS, query.copy { id = "renamed" }).single().fingerprint)
+      .isEqualTo(fingerprint)
+    assertThat(
+        evaluateCells(VECTORS, testQuery(summands = listOf(2, 0, 1), maxFrequency = 3))
+          .single()
+          .fingerprint
+      )
+      .isEqualTo(fingerprint)
+    assertThat(evaluateCells(VECTORS, query.copy { maxFrequency = 1 }).single().fingerprint)
+      .isEqualTo(fingerprint)
+  }
+
+  @Test
+  fun `slice fingerprints are TrusTEE fingerprints of each DataProvider's counts in its slice`() {
+    val query = testQuery(summands = listOf(0, 1, 2), maxFrequency = 3)
 
     val cell: QueryEvaluator.Cell = evaluateCells(VECTORS, query).single()
-    val renamed: QueryEvaluator.Cell =
-      evaluateCells(VECTORS, query.copy { id = "renamed" }).single()
-    val changed: QueryEvaluator.Cell =
-      evaluateCells(VECTORS, query.copy { maxFrequency = 2 }).single()
 
-    assertThat(renamed.canonicalQuery).isEqualTo(cell.canonicalQuery)
-    assertThat(changed.canonicalQuery).isNotEqualTo(cell.canonicalQuery)
+    assertThat(cell.sliceFingerprints.getValue(DATA_PROVIDER_A))
+      .isEqualTo(
+        DeterministicTruncatedLaplaceResultNoiser.fingerprint(
+          intArrayOf(1, 1, 3, 0, 3, 0),
+          contributionCount = 2,
+        )
+      )
+    assertThat(cell.sliceFingerprints.getValue(DATA_PROVIDER_B))
+      .isEqualTo(
+        DeterministicTruncatedLaplaceResultNoiser.fingerprint(
+          intArrayOf(0, 0, 1, 2, 0, 0),
+          contributionCount = 1,
+        )
+      )
   }
 
   @Test
@@ -343,9 +410,8 @@ class QueryEvaluatorTest {
   }
 
   @Test
-  fun `corrective fingerprint matches a first pass over the zeroed vectors`() {
+  fun `corrective fingerprint combines only the vectors of DataProviders that did not fail`() {
     val query = testQuery(summands = listOf(0, 1, 2), maxFrequency = 3)
-    val zeroed = listOf(VECTORS[0], VECTORS[1], ByteArray(VECTORS[2].size))
     val evaluator =
       QueryEvaluator.corrective(
         listOf(query),
@@ -356,7 +422,12 @@ class QueryEvaluatorTest {
     evaluator.add(QueryEvaluator.VectorChunk(0, VECTORS))
 
     assertThat(evaluator.cells().single().fingerprint)
-      .isEqualTo(evaluateCells(zeroed, query).single().fingerprint)
+      .isEqualTo(
+        DeterministicTruncatedLaplaceResultNoiser.fingerprint(
+          intArrayOf(1, 1, 3, 0, 3, 0),
+          contributionCount = 2,
+        )
+      )
   }
 
   @Test
