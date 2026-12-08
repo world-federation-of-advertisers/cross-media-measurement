@@ -35,6 +35,8 @@ import org.wfanet.measurement.common.toByteString
  * the population, ties broken by VID.
  */
 object VidHashing {
+  private const val MIN_VIDS_PER_THREAD = 1024
+
   /** Default salt. */
   val SALT: ByteString = (1_618_033L + 20_240_417L).toByteString(ByteOrder.BIG_ENDIAN)
 
@@ -48,7 +50,7 @@ object VidHashing {
    * Sorts [vids], every VID of a population, into rank order, so that each VID's frequency vector
    * index is its position.
    *
-   * @param parallelism the number of threads that hash the VIDs, at least 1
+   * @param parallelism the maximum number of threads that hash the VIDs, at least 1
    * @param hashFunction the hash of a VID under a salt. Only tests pass another than [hash].
    */
   fun sortByRank(
@@ -58,7 +60,11 @@ object VidHashing {
   ) {
     require(parallelism >= 1) { "parallelism must be at least 1, got $parallelism" }
     val hashes = LongArray(vids.size)
-    hashInParallel(vids, hashes, minOf(parallelism, vids.size), hashFunction)
+    // Each thread hashes at least MIN_VIDS_PER_THREAD VIDs, so that small populations don't start
+    // more threads than the work is worth.
+    val threads: Int =
+      minOf(parallelism, (vids.size + MIN_VIDS_PER_THREAD - 1) / MIN_VIDS_PER_THREAD)
+    hashInParallel(vids, hashes, threads, hashFunction)
     FastUtilArrays.parallelQuickSort(
       0,
       vids.size,
