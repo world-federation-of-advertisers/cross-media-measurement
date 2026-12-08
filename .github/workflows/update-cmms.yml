@@ -352,10 +352,7 @@ jobs:
 
   prepare-kingdom-prerequisites:
     # Prepare infrastructure without activating new workers against old APIs.
-    if: >-
-      ${{ !cancelled() && inputs.apply && !inputs.drain-workers
-      && needs.publish-images.result == 'success'
-      && needs.prepare-rollout.result == 'success' }}
+    if: inputs.apply && !inputs.drain-workers
     uses: ./.github/workflows/terraform-cmms-v2.yml
     needs: [publish-images, prepare-rollout]
     secrets: inherit

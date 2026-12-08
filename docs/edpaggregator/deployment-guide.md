@@ -1680,8 +1680,8 @@ The repository's top-level **Update CMMS** workflow is the supported upgrade pat
 compatible upgrades use rolling updates with `drain-workers=false` (the default). They leave the
 fetcher scheduled and keep WorkItem publication and consumers enabled. Before Kingdom's rollout,
 a targeted Terraform apply prepares its node pool and schema-read permission, with their
-infrastructure dependencies, so incoming CPU requests fit and the index readiness check is authorized. This plan rejects application changes and resource deletions. The full Terraform
-apply remains after the API rollouts, before updating workers. Ordinary upgrades do not wait for
+infrastructure dependencies, so incoming CPU requests fit and the index readiness check is authorized.
+The full Terraform apply remains after the API rollouts, before updating workers. Ordinary upgrades do not wait for
 the thirty-minute maintenance window.
 
 Before changing a deployment, both modes validate the RequisitionFetcher and DataWatcher
