@@ -35,7 +35,7 @@ while (( (remaining = deadline - SECONDS) > 0 )); do
     last_result="HTTP $status"
     case "$status" in
       200) exit 0 ;;
-      404|408|503|504) ;;
+      404|408|429|502|503|504) ;;
       *)
         echo "Cloud Monitoring returned $last_result for $METRIC_TYPE in $METRIC_PROJECT." >&2
         exit 1
