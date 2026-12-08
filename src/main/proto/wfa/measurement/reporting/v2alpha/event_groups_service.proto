@@ -179,7 +179,8 @@ message ListEventGroupsRequest {
   // The view of EventGroup to return
   EventGroup.View view = 7;
 
-  // Whether to include retained EventGroups in the `DELETED` state.
+  // If false or omitted, only `ACTIVE` EventGroups are returned.
+  // If true, both `ACTIVE` and retained `DELETED` EventGroups are returned.
   bool show_deleted = 8 [(google.api.field_behavior) = OPTIONAL];
 }
 
