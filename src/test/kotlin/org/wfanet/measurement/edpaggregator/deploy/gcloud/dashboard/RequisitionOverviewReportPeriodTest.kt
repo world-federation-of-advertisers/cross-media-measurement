@@ -16,35 +16,39 @@
 
 package org.wfanet.measurement.edpaggregator.deploy.gcloud.dashboard
 
+import com.google.cloud.spanner.Struct
 import com.google.common.truth.Truth.assertThat
-import com.google.gson.JsonElement
-import com.google.gson.JsonObject
-import com.google.gson.JsonParser
 import com.google.protobuf.util.JsonFormat
 import com.google.type.date
 import com.google.type.dateTime
 import com.google.type.timeZone
+import kotlinx.coroutines.flow.toList
+import kotlinx.coroutines.runBlocking
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.junit.runners.JUnit4
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.dashboard.testing.DashboardSqlTemplates.readSqlFile
+import org.wfanet.measurement.gcloud.spanner.statement
+import org.wfanet.measurement.gcloud.spanner.testing.UsingSpannerEmulator
 import org.wfanet.measurement.internal.reporting.v2.BasicReportDetails
 import org.wfanet.measurement.internal.reporting.v2.basicReportDetails
 import org.wfanet.measurement.internal.reporting.v2.reportingInterval
+import org.wfanet.measurement.reporting.deploy.v2.gcloud.spanner.testing.Schemata
 
 /**
- * Evaluates the measurement-period expressions that `requisition_overview.sql` pushes down to the
- * reporting Spanner database against the JSON of real [BasicReportDetails] messages.
+ * Executes the BasicReport query that `requisition_overview.sql` pushes down to the reporting
+ * Spanner database, with the `BasicReports` table replaced by fixture rows.
  *
- * The Spanner emulator does not support `TO_JSON` on proto columns, so the expressions cannot be
- * executed locally. Spanner's `TO_JSON` of `BasicReportDetails` produces the proto3 JSON mapping
- * that [JsonFormat] prints, so this test applies each expression's JSON paths, in `COALESCE` order,
- * to that JSON.
+ * The Spanner emulator does not support `TO_JSON` on proto columns, so each fixture carries the
+ * proto3 JSON of a real [BasicReportDetails] in place of `TO_JSON(br.BasicReportDetails)`.
+ * Spanner's `TO_JSON` of `BasicReportDetails` produces that same mapping. Everything else in the
+ * query runs as deployed.
  */
 @RunWith(JUnit4::class)
-class RequisitionOverviewReportPeriodTest {
+class RequisitionOverviewReportPeriodTest :
+  UsingSpannerEmulator(Schemata.REPORTING_CHANGELOG_PATH) {
 
-  /** The measurement-period date parts read for one BasicReport. */
+  /** The measurement-period date parts of one output row. */
   private data class Period(
     val startYear: String?,
     val startMonth: String?,
@@ -55,95 +59,106 @@ class RequisitionOverviewReportPeriodTest {
   )
 
   @Test
-  fun `start is read from reportStart when the report uses a DateTime`() {
-    val details = basicReportDetails {
-      reportingInterval = reportingInterval {
-        reportStart = dateTime {
-          year = 2026
-          month = 3
-          day = 1
-          hours = 5
-          timeZone = timeZone { id = "America/New_York" }
-        }
-        reportEnd = date {
-          year = 2026
-          month = 4
-          day = 1
-        }
-      }
+  fun `start date is read from either report start field`() {
+    val periods: Map<String, Period> = runPushedDownQuery()
+
+    assertThat(periods)
+      .containsExactly(
+        REPORT_START_DATE_TIME,
+        Period("2026", "3", "1", "2026", "4", "1"),
+        REPORT_START_DATE,
+        Period("2026", "5", "2", "2026", "6", "2"),
+        // The BasicReport's CreateTime is a column, not part of BasicReportDetails, so it cannot
+        // fill in for a missing measurement start.
+        NO_REPORT_START,
+        Period(null, null, null, "2026", "8", "3"),
+      )
+  }
+
+  /** Runs the pushed-down query over [FIXTURES] and returns each report's measurement period. */
+  private fun runPushedDownQuery(): Map<String, Period> = runBlocking {
+    val rows: List<Struct> =
+      spannerDatabase.databaseClient
+        .singleUse()
+        .executeQuery(statement(withFixtures(PUSHED_DOWN_QUERY)))
+        .toList()
+    rows.associate { row ->
+      row.getString("ExternalReportId") to
+        Period(
+          row.stringOrNull("ReportStartYear"),
+          row.stringOrNull("ReportStartMonth"),
+          row.stringOrNull("ReportStartDay"),
+          row.stringOrNull("ReportEndYear"),
+          row.stringOrNull("ReportEndMonth"),
+          row.stringOrNull("ReportEndDay"),
+        )
     }
-
-    assertThat(readPeriod(details)).isEqualTo(Period("2026", "3", "1", "2026", "4", "1"))
   }
 
-  @Test
-  fun `start is read from reportStartDate when the report uses a Date`() {
-    val details = basicReportDetails {
-      reportingInterval = reportingInterval {
-        reportStartDate = date {
-          year = 2026
-          month = 5
-          day = 2
-        }
-        reportEnd = date {
-          year = 2026
-          month = 6
-          day = 2
-        }
-      }
-    }
-
-    assertThat(readPeriod(details)).isEqualTo(Period("2026", "5", "2", "2026", "6", "2"))
-  }
-
-  @Test
-  fun `start stays NULL when the report sets neither start field`() {
-    // The BasicReport's CreateTime is a column, not part of BasicReportDetails, so it cannot fill
-    // in for a missing measurement start.
-    val details = basicReportDetails {
-      reportingInterval = reportingInterval {
-        reportEnd = date {
-          year = 2026
-          month = 8
-          day = 3
-        }
-      }
-    }
-
-    assertThat(readPeriod(details)).isEqualTo(Period(null, null, null, "2026", "8", "3"))
-  }
-
-  private fun readPeriod(details: BasicReportDetails): Period {
-    val json: JsonObject = JsonParser.parseString(JsonFormat.printer().print(details)).asJsonObject
-    return Period(
-      evaluate("ReportStartYear", json),
-      evaluate("ReportStartMonth", json),
-      evaluate("ReportStartDay", json),
-      evaluate("ReportEndYear", json),
-      evaluate("ReportEndMonth", json),
-      evaluate("ReportEndDay", json),
-    )
-  }
-
-  /**
-   * Returns the value of the pushed-down column [alias] for [json]: the first of its JSON paths
-   * that is present, as `COALESCE(JSON_VALUE(...), ...)` returns.
-   */
-  private fun evaluate(alias: String, json: JsonObject): String? =
-    jsonPaths(alias).firstNotNullOfOrNull { path -> valueAt(json, path) }
-
-  private fun valueAt(json: JsonObject, path: List<String>): String? {
-    var node: JsonElement = json
-    for (field in path) {
-      node = (node as? JsonObject)?.get(field) ?: return null
-    }
-    return if (node.isJsonPrimitive) node.asString else null
-  }
+  private fun Struct.stringOrNull(column: String): String? =
+    if (isNull(column)) null else getString(column)
 
   companion object {
+    private const val REPORT_START_DATE_TIME = "report-start-date-time"
+    private const val REPORT_START_DATE = "report-start-date"
+    private const val NO_REPORT_START = "no-report-start"
+
+    private const val TABLE = "FROM BasicReports br"
+    private const val DETAILS_JSON = "TO_JSON(br.BasicReportDetails)"
+
+    /**
+     * The details of each fixture BasicReport, keyed by report ID. One sets each member of the
+     * `report_start_time` oneof and one sets neither.
+     */
+    private val FIXTURES: Map<String, BasicReportDetails> =
+      mapOf(
+        REPORT_START_DATE_TIME to
+          basicReportDetails {
+            reportingInterval = reportingInterval {
+              reportStart = dateTime {
+                year = 2026
+                month = 3
+                day = 1
+                hours = 5
+                timeZone = timeZone { id = "America/New_York" }
+              }
+              reportEnd = date {
+                year = 2026
+                month = 4
+                day = 1
+              }
+            }
+          },
+        REPORT_START_DATE to
+          basicReportDetails {
+            reportingInterval = reportingInterval {
+              reportStartDate = date {
+                year = 2026
+                month = 5
+                day = 2
+              }
+              reportEnd = date {
+                year = 2026
+                month = 6
+                day = 2
+              }
+            }
+          },
+        NO_REPORT_START to
+          basicReportDetails {
+            reportingInterval = reportingInterval {
+              reportEnd = date {
+                year = 2026
+                month = 8
+                day = 3
+              }
+            }
+          },
+      )
+
     /**
      * The BasicReport query `requisition_overview.sql` pushes to reporting Spanner, lifted verbatim
-     * from the Terraform template so the test reads production SQL rather than a copy.
+     * from the Terraform template so the test exercises production SQL rather than a copy.
      */
     private val PUSHED_DOWN_QUERY: String by lazy {
       val template = readSqlFile("requisition_overview.sql")
@@ -156,23 +171,23 @@ class RequisitionOverviewReportPeriodTest {
       template.substring(start + 3, end)
     }
 
-    private val JSON_PATH = Regex("""'\$\.([\w.]+)'""")
-
     /**
-     * Returns the JSON paths in the select expression for [alias], in order. The expression spans
-     * from the end of the previous select item to `AS <alias>`.
+     * Returns [query] reading [FIXTURES] instead of the `BasicReports` table, with each fixture's
+     * details as a JSON value where the query converts the proto column.
      */
-    private fun jsonPaths(alias: String): List<List<String>> {
-      val aliasIndex = PUSHED_DOWN_QUERY.indexOf(" AS $alias,")
-      check(aliasIndex >= 0) { "$alias not found in the pushed-down query" }
-      val expressionStart =
-        Regex(""" AS \w+,""").findAll(PUSHED_DOWN_QUERY.substring(0, aliasIndex)).last().range.last
-      val paths =
-        JSON_PATH.findAll(PUSHED_DOWN_QUERY.substring(expressionStart, aliasIndex))
-          .map { it.groupValues[1].split('.') }
-          .toList()
-      check(paths.isNotEmpty()) { "No JSON paths found for $alias" }
-      return paths
+    private fun withFixtures(query: String): String {
+      check(query.contains(TABLE)) { "Expected the query to read $TABLE" }
+      check(query.contains(DETAILS_JSON)) { "Expected the query to read $DETAILS_JSON" }
+      val printer = JsonFormat.printer().omittingInsignificantWhitespace()
+      val rows =
+        FIXTURES.entries.withIndex().joinToString("\n  UNION ALL\n  ") { (index, entry) ->
+          val json = printer.print(entry.value).replace("'", "\\'")
+          "SELECT ${index + 1} AS BasicReportId, 4 AS State, '${entry.key}' AS ExternalReportId, " +
+            "JSON '$json' AS BasicReportDetails"
+        }
+      return query
+        .replace(DETAILS_JSON, "br.BasicReportDetails")
+        .replace(TABLE, "FROM (\n  $rows\n) br")
     }
   }
 }
