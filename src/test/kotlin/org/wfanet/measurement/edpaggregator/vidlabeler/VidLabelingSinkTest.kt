@@ -952,7 +952,14 @@ class VidLabelingSinkTest {
           populationSpec {
             subpopulations +=
               PopulationSpecKt.subPopulation {
-                attributes += Any.pack(person { gender = Person.Gender.FEMALE })
+                attributes +=
+                  Any.pack(
+                    person {
+                      gender = Person.Gender.FEMALE
+                      ageGroup = Person.AgeGroup.YEARS_18_TO_34
+                      socialGradeGroup = Person.SocialGradeGroup.A_B_C1
+                    }
+                  )
                 vidRanges +=
                   PopulationSpecKt.vidRange {
                     startVid = poolStart
