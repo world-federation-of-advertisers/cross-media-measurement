@@ -17,13 +17,9 @@ package org.wfanet.measurement.edpaggregator.impressionscrub
 import java.nio.ByteBuffer
 import java.nio.charset.CodingErrorAction
 
-/** Validates a bounded one-column UTF-8 CSV without retaining values in error messages. */
+/** Validates a one-column UTF-8 CSV without retaining values in error messages. */
 internal object ImpressionScrubIdList {
-  const val MAX_BYTES = 16 * 1024 * 1024
-  private const val MAX_ROWS = 1_000_000
-
   fun read(bytes: ByteArray, header: String): Set<String> {
-    require(bytes.size <= MAX_BYTES) { "ID file exceeds the size limit" }
     val text =
       Charsets.UTF_8.newDecoder()
         .onMalformedInput(CodingErrorAction.REPORT)
@@ -41,11 +37,10 @@ internal object ImpressionScrubIdList {
       val line = lines.next()
       if (line.isEmpty() && !lines.hasNext()) break
       row++
-      require(row <= MAX_ROWS + 1) { "ID file exceeds the row limit" }
       values += field(line, row)
     }
     require(values.isNotEmpty()) { "ID file contains no IDs" }
-    return values
+    return ReferenceBucketIds(values)
   }
 
   private fun field(line: String, row: Int): String {
