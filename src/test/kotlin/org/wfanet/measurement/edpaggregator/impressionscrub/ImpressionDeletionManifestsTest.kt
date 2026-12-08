@@ -43,8 +43,51 @@ import org.wfanet.measurement.edpaggregator.impressionscrub.GcsImpressionScrubFi
 import org.wfanet.measurement.edpaggregator.impressionscrub.ImpressionDeletionManifests.StagedReplacement
 import org.wfanet.measurement.edpaggregator.impressionscrub.ImpressionDeletionManifests.StagingState
 import org.wfanet.measurement.edpaggregator.impressionscrub.ImpressionScrubFileFamily.Generation
+import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionDeletionBatchReceipt
+import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionDeletionPlanManifest
 
 class ImpressionDeletionManifestsTest {
+  @Test
+  fun `refuses a sealed plan from a worker that only cleared the matching column`() =
+    runBlocking<Unit> {
+      val objects = MemoryImpressionDeletionManifestObjects()
+      objects.create(
+        "plan.pb",
+        ImpressionDeletionPlanManifest.newBuilder()
+          .setPlannerAttempt(1)
+          .setMaxConcurrentBatches(1)
+          .build()
+          .toByteArray(),
+      )
+      val failure =
+        assertFailsWith<IllegalStateException> { ImpressionDeletionManifests(objects).getPlan() }
+      assertThat(failure)
+        .hasMessageThat()
+        .contains("without support for clearing all configured identities")
+    }
+
+  @Test
+  fun `refuses a receipt from a worker that only cleared the matching column`() =
+    runBlocking<Unit> {
+      val objects = MemoryImpressionDeletionManifestObjects()
+      val manifests = ImpressionDeletionManifests(objects)
+      val family =
+        ImpressionScrubFileFamily(
+          "gs://fixture/raw/file.parquet",
+          LocalDate.of(2025, 1, 1),
+          Generation(1, 100),
+          emptyList(),
+        )
+      val plan = manifests.seal(1, ImpressionDeletionBatchConfiguration(), flowOf(family))
+      val batch = manifests.loadBatch(plan, 0)
+      objects.create(
+        "attempt-1/receipts/0.pb",
+        ImpressionDeletionBatchReceipt.getDefaultInstance().toByteArray(),
+      )
+      val failure = assertFailsWith<IllegalStateException> { manifests.loadReceipt(plan, batch) }
+      assertThat(failure).hasMessageThat().contains("without clearing all configured identities")
+    }
+
   @Test
   fun `writer registration retries a create race without losing the older attempt`() =
     runBlocking<Unit> {

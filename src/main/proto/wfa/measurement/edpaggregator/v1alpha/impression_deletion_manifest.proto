@@ -26,6 +26,10 @@ message ImpressionDeletionPlanManifest {
   int32 batch_count = 2;
   int32 max_concurrent_batches = 3;
   int32 inventory_chunk_count = 4;
+
+  // Whether the plan requires clearing every configured identity on a matching
+  // row.
+  bool clears_all_identities = 5;
 }
 
 // Private immutable inventory for one batch, containing no impression values.
@@ -78,7 +82,11 @@ message ImpressionDeletionBatchReceipt {
     int64 generation = 2;
   }
 
-  // These exact unpinned generations were no longer readable during staging. This is
-  // not evidence that they contained no matches.
+  // These exact unpinned generations were no longer readable during staging.
+  // This is not evidence that they contained no matches.
   repeated UnavailableArchive unavailable_archives = 3;
+
+  // Whether staged replacements cleared every configured identity on matching
+  // rows.
+  bool clears_all_identities = 4;
 }

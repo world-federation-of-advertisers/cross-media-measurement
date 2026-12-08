@@ -2339,6 +2339,12 @@ template, an entity key, an event ID, or an event ID fingerprint, the request
 is rejected. For a matching column annotated as an unsigned integer, use
 unsigned decimal values in the CSV.
 
+Before upgrading a preview worker that cleared only the matching column, pause
+new deletions and let active requests, including pending publications, finish
+with their original worker pool. Replace all workers before resuming. Plans and
+receipts from the old worker are rejected because their replacements could still
+contain other identity fields. Use the same drain before rolling back.
+
 Use exclusive provider prefixes. Raw file names end in `.parquet`. Configure a
 separate `managed-raw-prefix` for the provider and set the same location in
 `_scrubManagedRawStoragePrefixes` on the internal Metadata Storage deployment

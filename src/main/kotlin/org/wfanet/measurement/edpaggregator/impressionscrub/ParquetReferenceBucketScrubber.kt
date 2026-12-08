@@ -137,9 +137,10 @@ class ParquetReferenceBucketScrubber(
             while (true) {
               ensureActive()
               val row = reader.read() ?: break
+              val matched = matcher(row)
+              expectedNulls.recordIdentityPresence(row, omitted, clearIdentities = matched)
               val replacement = groupFactory.newGroup()
-              copy(row, replacement, if (matcher(row)) omitted else emptySet())
-              expectedNulls.recordIdentityPresence(replacement, omitted)
+              copy(row, replacement, if (matched) omitted else emptySet())
               writer.write(replacement)
             }
           }
@@ -152,7 +153,7 @@ class ParquetReferenceBucketScrubber(
           ensureActive()
           val row = reader.read() ?: break
           check(!matcher(row)) { "A staged Parquet replacement still contains a matching value" }
-          actualNulls.recordIdentityPresence(row, omitted)
+          actualNulls.recordIdentityPresence(row, omitted, clearIdentities = false)
           verifiedCount++
         }
       }
@@ -343,9 +344,14 @@ class ParquetReferenceBucketScrubber(
   }
 
   // Verify that the same identity fields are absent on the same rows without buffering rows.
-  private fun MessageDigest.recordIdentityPresence(row: Group, identityColumns: Set<Int>) {
+  private fun MessageDigest.recordIdentityPresence(
+    row: Group,
+    identityColumns: Set<Int>,
+    clearIdentities: Boolean,
+  ) {
     for (index in identityColumns) {
-      update(if (row.getFieldRepetitionCount(index) == 0) 0.toByte() else 1.toByte())
+      val present = !clearIdentities && row.getFieldRepetitionCount(index) != 0
+      update(if (present) 1.toByte() else 0.toByte())
     }
   }
 
