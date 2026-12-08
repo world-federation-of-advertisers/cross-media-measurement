@@ -168,18 +168,29 @@ user ID or user ID fingerprint for the selected EDP. Make sure the submitting
 account can read the storage configuration and the VID labeling configuration
 it references.
 
-The command prints the deletion resource name and state. If the API accepts the
-request but the planner cannot be queued, the command prints the accepted
-resource name and exits with an error. Retry with the same request ID and file. Submission does not
-mean the scrub or purge is complete. Track the WorkItem until it succeeds.
-Only one deletion request for an EDP can be active. Submit the next request
-after the previous WorkItem reaches `SUCCEEDED`. Retrying an interrupted submission
-means keeping the same request UUID, input file, and options. If the WorkItem
-reaches `FAILED`, resolve the cause and use `RetryWorkItem` on the same WorkItem.
-If submission stops before the WorkItem is created, rerun the original command
-with the same UUID to complete it. Use a new UUID for the next request after
-the previous one succeeds. Do not treat a purge still pending under a retention
-policy as an erasure confirmation.
+### Monitor and retry a deletion
+
+The operator who submits the request is responsible for monitoring it through
+completion. Keep the original `--request-id`, input file, and options. The CLI
+prints the deletion resource name and state. A successful CLI exit means the
+request was submitted; it does not confirm deletion or cleanup.
+
+1. If the CLI is interrupted or reports that the planner could not be queued,
+   rerun the original command with the same request ID, unchanged input file,
+   and options, even if the CLI printed no resource name. This resumes the
+   same request and queues the planner if it is missing. An accepted request
+   can block the next deletion for the EDP before its planner is queued.
+2. Use the printed resource name with Metadata Storage's
+   `GetImpressionDeletion` RPC to check the overall request. If a WorkItem
+   reaches `FAILED`, resolve the cause and use Secure Computation's
+   `RetryWorkItem` RPC on that item. Then continue monitoring the overall
+   deletion.
+3. Wait for the deletion resource to reach `SUCCEEDED` before confirming
+   deletion and cleanup. A single WorkItem finishing or a GCS purge still
+   pending under a retention policy is not confirmation. `REJECTED` means
+   preflight failed before any files changed. If you need to submit a new
+   request after either terminal state, correct any preflight issue and use a
+   new request ID.
 
 ## Architecture
 
