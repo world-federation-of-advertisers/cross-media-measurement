@@ -78,6 +78,19 @@ message RawImpressionUploadFile {
     (google.api.field_behavior) = IMMUTABLE
   ];
 
+  // Server-verified origin of a file replaced by impression deletion. The
+  // current blob_uri and blob_generation identify the replacement to read.
+  ReplacementSource replacement_source = 10
+      [(google.api.field_behavior) = OUTPUT_ONLY];
+
+  message ReplacementSource {
+    // URI of the original registered file before any replacement.
+    string blob_uri = 1 [(google.api.field_behavior) = OUTPUT_ONLY];
+
+    // Exact generation of the original registered file.
+    int64 blob_generation = 2 [(google.api.field_behavior) = OUTPUT_ONLY];
+  }
+
   // The timestamp when this file was created.
   google.protobuf.Timestamp create_time = 3
       [(google.api.field_behavior) = OUTPUT_ONLY];

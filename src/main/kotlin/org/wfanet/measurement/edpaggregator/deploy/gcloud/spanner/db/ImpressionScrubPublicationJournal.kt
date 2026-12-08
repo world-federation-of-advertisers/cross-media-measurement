@@ -17,6 +17,7 @@
 package org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db
 
 import com.google.cloud.ByteArray as GcloudByteArray
+import com.google.cloud.Timestamp
 import com.google.cloud.spanner.Key
 import com.google.cloud.spanner.Options
 import com.google.cloud.spanner.Struct
@@ -45,6 +46,7 @@ class ImpressionScrubPublicationJournal(
   private val rankStoragePrefixes: Map<String, String> = emptyMap(),
   private val requireAcceptedDeletion: Boolean = false,
   private val managedRawStoragePrefixes: Map<String, String> = emptyMap(),
+  private val originalBlobCreateTimeLookup: (suspend (String, Long) -> Timestamp?)? = null,
 ) {
   enum class Failure {
     DELETION_NOT_ACTIVE,
@@ -116,9 +118,23 @@ class ImpressionScrubPublicationJournal(
     operation: String,
     etag: String,
     publication: Publication,
-  ): String =
-    database.readWriteTransaction(Options.tag("action=prepareImpressionScrubPublication")).run { txn
-      ->
+  ): String {
+    // Capture legacy source metadata while the original exact version may still be readable.
+    // Keep the external read outside the Spanner transaction and journal it before publication.
+    val lookup = originalBlobCreateTimeLookup
+    val verifiedOriginalTime =
+      if (
+        lookup != null &&
+          publication.target !is Rank &&
+          requiresSourceTime(provider, publication.original)
+      ) {
+        lookup(publication.original.uri, publication.original.generation)
+      } else {
+        null
+      }
+    val runner =
+      database.readWriteTransaction(Options.tag("action=prepareImpressionScrubPublication"))
+    return runner.run { txn ->
       txn.requireActiveDeletion(provider, operation, allowPreparing = false)
       txn.requireScrubFence(provider, operation, etag)
       val relocationUri = (publication.target as? RelocatedRaw)?.uri
@@ -139,9 +155,11 @@ class ImpressionScrubPublicationJournal(
       val existing = txn.readRow(TABLE, Key.of(provider, operation, publication.token), COLUMNS)
       if (existing != null) {
         val previous = existing.asPublication()
-        if (previous != publication) {
+        val redirect = previous != publication
+        if (redirect) {
           // An EDP upload can displace an in-place publication after Prepare. The replacement
-          // stays pinned; only an uncommitted journal entry may switch to its managed destination.
+          // stays pinned; only an uncommitted journal entry may switch to its managed
+          // destination.
           if (
             relocationUri == null ||
               !existing.isNull("PublishedGeneration") ||
@@ -151,11 +169,18 @@ class ImpressionScrubPublicationJournal(
             throw PublicationFailure(Failure.PUBLICATION_REPLAY_MISMATCH)
           }
           txn.checkRawReferences(provider, publication.original)
+        }
+        val saveSourceTime =
+          verifiedOriginalTime != null &&
+            existing.isNull("PublishedGeneration") &&
+            existing.isNull("VerifiedOriginalBlobCreateTime")
+        if (redirect || saveSourceTime) {
           txn.bufferUpdateMutation(TABLE) {
             set("DataProviderResourceId").to(provider)
             set("OperationId").to(operation)
             set("PublicationId").to(publication.token)
-            set("RawReplacementUri").to(relocationUri)
+            if (redirect) set("RawReplacementUri").to(checkNotNull(relocationUri))
+            if (saveSourceTime) set("VerifiedOriginalBlobCreateTime").to(verifiedOriginalTime)
           }
         }
         return@run publication.token
@@ -181,11 +206,14 @@ class ImpressionScrubPublicationJournal(
         set("StagedUri").to(publication.staged.uri)
         set("StagedGeneration").to(publication.staged.generation)
         if (relocationUri != null) set("RawReplacementUri").to(relocationUri)
+        if (verifiedOriginalTime != null)
+          set("VerifiedOriginalBlobCreateTime").to(verifiedOriginalTime)
         val rank = publication.target as? Rank
         rank?.let { set("RankPublication").to(GcloudByteArray.copyFrom(it.details.toByteArray())) }
       }
       publication.token
     }
+  }
 
   /** Loads any uncommitted publication so a resumed worker can reconcile the exact staged bytes. */
   suspend fun pending(provider: String, operation: String, etag: String): List<Publication> =
@@ -254,6 +282,8 @@ class ImpressionScrubPublicationJournal(
         Raw,
         is RelocatedRaw -> {
           for (reference in txn.checkRawReferences(provider, publication.original)) {
+            val sourceUri = reference.getString("ReplacementSourceBlobUri")
+            val sourceGeneration = reference.getLong("ReplacementSourceBlobGeneration")
             txn.bufferUpdateMutation("RawImpressionUploadFile") {
               set("DataProviderResourceId").to(provider)
               set("RawImpressionUploadId").to(reference.getLong("RawImpressionUploadId"))
@@ -261,6 +291,16 @@ class ImpressionScrubPublicationJournal(
               // Preserve the part of the Create request that publication changes.
               set("CreateBlobGeneration").to(reference.getLong("CreateBlobGeneration"))
               set("CreateSizeBytes").to(reference.getLong("CreateSizeBytes"))
+              set("ReplacementSourceBlobUri").to(sourceUri)
+              set("ReplacementSourceBlobGeneration").to(sourceGeneration)
+              if (
+                reference.isNull("SourceBlobCreateTime") &&
+                  sourceUri == publication.original.uri &&
+                  sourceGeneration == publication.original.generation &&
+                  !row.isNull("VerifiedOriginalBlobCreateTime")
+              ) {
+                set("SourceBlobCreateTime").to(row.getTimestamp("VerifiedOriginalBlobCreateTime"))
+              }
               if (target is RelocatedRaw) {
                 set("CreateBlobUri").to(reference.getString("CreateBlobUri"))
                 set("BlobUri").to(target.uri)
@@ -329,6 +369,30 @@ class ImpressionScrubPublicationJournal(
     }
   }
 
+  private suspend fun requiresSourceTime(provider: String, original: ObjectVersion): Boolean =
+    database.singleUse().use { txn ->
+      txn
+        .executeQuery(
+          statement(
+            """
+            SELECT 1 FROM RawImpressionUploadFile@{FORCE_INDEX=RawImpressionUploadFileByBlobUriAndGeneration}
+            WHERE DataProviderResourceId = @provider AND BlobUri = @uri
+              AND BlobGeneration = @generation AND DeleteTime IS NULL
+              AND SourceBlobCreateTime IS NULL
+              AND COALESCE(ReplacementSourceBlobUri, CreateBlobUri, BlobUri) = @uri
+              AND COALESCE(ReplacementSourceBlobGeneration, CreateBlobGeneration, BlobGeneration) = @generation
+            LIMIT 1
+            """
+              .trimIndent()
+          ) {
+            bind("provider").to(provider)
+            bind("uri").to(original.uri)
+            bind("generation").to(original.generation)
+          }
+        )
+        .firstOrNull() != null
+    }
+
   private suspend fun AsyncDatabaseClient.ReadContext.checkRawReferences(
     provider: String,
     original: ObjectVersion,
@@ -339,7 +403,11 @@ class ImpressionScrubPublicationJournal(
         SELECT RawImpressionUploadId, FileId,
                COALESCE(CreateBlobUri, BlobUri) AS CreateBlobUri,
                COALESCE(CreateBlobGeneration, BlobGeneration) AS CreateBlobGeneration,
-               COALESCE(CreateSizeBytes, SizeBytes) AS CreateSizeBytes
+               COALESCE(CreateSizeBytes, SizeBytes) AS CreateSizeBytes,
+               COALESCE(ReplacementSourceBlobUri, CreateBlobUri, BlobUri) AS ReplacementSourceBlobUri,
+               COALESCE(ReplacementSourceBlobGeneration, CreateBlobGeneration, BlobGeneration)
+                 AS ReplacementSourceBlobGeneration,
+               SourceBlobCreateTime
         FROM RawImpressionUploadFile
         WHERE DataProviderResourceId = @provider AND BlobUri = @uri
           AND BlobGeneration = @generation AND DeleteTime IS NULL
@@ -478,6 +546,7 @@ class ImpressionScrubPublicationJournal(
         "StagedGeneration",
         "RankPublication",
         "RawReplacementUri",
+        "VerifiedOriginalBlobCreateTime",
         "PublishedGeneration",
         "PublishedSizeBytes",
       )

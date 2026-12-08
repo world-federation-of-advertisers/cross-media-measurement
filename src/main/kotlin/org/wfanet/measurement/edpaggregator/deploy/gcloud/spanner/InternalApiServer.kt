@@ -122,6 +122,7 @@ class InternalApiServer : Runnable {
     runBlocking {
       spannerFlags.usingSpanner { spanner ->
         val databaseClient: AsyncDatabaseClient = spanner.databaseClient
+        val sourceBlobCreateTimeLookup = sourceBlobCreateTimeLookup()
         // Global per-method limiting (the principal extractor returns null): this is overload
         // protection, not per-client fairness.
         val rateLimitingInterceptor =
@@ -134,7 +135,7 @@ class InternalApiServer : Runnable {
                 databaseClient,
                 serviceFlags.executor.asCoroutineDispatcher(),
                 requireActiveDeletionForWorkItemFence = enableImpressionDeletionApi,
-                sourceBlobCreateTimeLookup = sourceBlobCreateTimeLookup(),
+                sourceBlobCreateTimeLookup = sourceBlobCreateTimeLookup,
               )
               .toList()
               .map { it.withInterceptor(rateLimitingInterceptor) }
@@ -147,6 +148,11 @@ class InternalApiServer : Runnable {
                   scrubRankStoragePrefixes,
                   requireAcceptedDeletion = enableImpressionDeletionApi,
                   managedRawStoragePrefixes = managedRawStoragePrefixes,
+                  originalBlobCreateTimeLookup = { uri, generation ->
+                    sourceBlobCreateTimeLookup.get(uri, generation)?.let {
+                      com.google.cloud.Timestamp.ofTimeSecondsAndNanos(it.seconds, it.nanos)
+                    }
+                  },
                 ),
                 serviceFlags.executor.asCoroutineDispatcher(),
               )
