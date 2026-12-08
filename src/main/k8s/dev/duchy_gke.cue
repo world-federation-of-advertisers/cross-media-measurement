@@ -193,6 +193,8 @@ duchy: #SpannerDuchy & {
 			if _trusteeMillSubnetworkCidrRange != _|_ {
 				spec: {
 					type: "LoadBalancer"
+					// Preserve worker IPs for the subnet ingress allowlists.
+					externalTrafficPolicy: "Local"
 					loadBalancerSourceRanges: [
 						_trusteeMillSubnetworkCidrRange,
 					]
