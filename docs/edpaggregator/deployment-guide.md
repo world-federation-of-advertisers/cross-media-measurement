@@ -2345,7 +2345,7 @@ separate `managed-raw-prefix` for the provider and set the same location in
 `_scrubManagedRawStoragePrefixes` on the internal Metadata Storage deployment
 (or its `--impression-scrub-managed-raw-storage-prefix=PROVIDER=gs://BUCKET/PREFIX`
 flag). Apply the raw relocation schema and update both Metadata Storage servers
-before enabling the worker with this setting. If the deletion lane already runs
+and the VID Labeling Dispatcher before enabling the worker with this setting. If the deletion lane already runs
 an older preview, pause new requests and finish active deletions, including
 pending publications. Replace the entire worker pool before resuming. After
 relocation, keep workers and Metadata Storage versions that support managed
@@ -2359,6 +2359,12 @@ a verified replacement in managed raw storage, and then the original is removed.
 With `--delete-archived-files`, a registered older generation without matches
 is also preserved in managed raw storage before its original is removed. An
 archive with no live registration follows the selected archive policy as usual.
+
+When healing runs afterward, it reads the registered replacement at its exact
+URI and generation. Metadata Storage records the original upload location and
+verified creation time, which the dispatcher checks against the approved upload
+marker. If neither a verified creation time nor the exact original object is
+available, recovery stops rather than approving an unverified file.
 
 Configure `rank-prefix`
 only for providers that support `--purge-rank-maps`, and include all registered rank maps in that

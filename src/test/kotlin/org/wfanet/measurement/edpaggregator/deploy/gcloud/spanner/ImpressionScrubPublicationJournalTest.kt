@@ -16,6 +16,7 @@ package org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner
 
 import com.google.cloud.ByteArray as CloudByteArray
 import com.google.cloud.Date
+import com.google.cloud.Timestamp
 import com.google.cloud.spanner.Key
 import com.google.cloud.spanner.Value
 import com.google.common.truth.Truth.assertThat
@@ -433,16 +434,24 @@ class ImpressionScrubPublicationJournalTest {
   fun `an in-place preparation can recover at a managed URI and preserves the original create identity`() =
     runBlocking {
       val prefix = "gs://private/managed"
+      val sourceTime = Timestamp.ofTimeSecondsAndNanos(42L, 0)
+      var originalReadable = true
       val journal =
         ImpressionScrubPublicationJournal(
           database,
           managedRawStoragePrefixes = mapOf(PROVIDER to prefix),
+          originalBlobCreateTimeLookup = { uri, generation ->
+            assertThat(uri).isEqualTo(RAW_URI)
+            assertThat(generation).isEqualTo(7L)
+            sourceTime.takeIf { originalReadable }
+          },
         )
       database.write(listOf(rawUpload(), rawFile(4L, RAW_URI, 7L)))
       seedFence()
       val prepared =
         Publication(ObjectVersion(RAW_URI, 7L), ObjectVersion("gs://private/staged", 6L), Raw)
       val token = journal.prepare(PROVIDER, operation, ETAG, prepared)
+      originalReadable = false
       val destination = "$prefix/impression-$token.parquet"
       val relocated = prepared.copy(target = RelocatedRaw(destination))
       assertFailsWith<IllegalArgumentException> {
@@ -469,6 +478,67 @@ class ImpressionScrubPublicationJournalTest {
       assertThat(file.createBlobUri).isEqualTo(RAW_URI)
       assertThat(file.createBlobGeneration).isEqualTo(7L)
       assertThat(file.createSizeBytes).isEqualTo(50L)
+      val replacement = file.rawImpressionUploadFile
+      assertThat(replacement.replacementSource.blobUri).isEqualTo(RAW_URI)
+      assertThat(replacement.replacementSource.blobGeneration).isEqualTo(7L)
+      assertThat(replacement.sourceBlobCreateTime.seconds).isEqualTo(sourceTime.seconds)
+
+      // A later healing registration uses the exact managed generation. It inherits proof from
+      // Metadata Storage while keeping the managed URI as its own idempotent create identity.
+      database.write(listOf(recoveryUpload(2L, "healed", "gs://data/raw/done")))
+      val service = SpannerRawImpressionUploadFileService(database)
+      val registerRetained = batchCreateRawImpressionUploadFilesRequest {
+        dataProviderResourceId = PROVIDER
+        rawImpressionUploadResourceId = "healed"
+        requests += createRawImpressionUploadFileRequest {
+          requestId = UUID.randomUUID().toString()
+          rawImpressionUploadFile = rawImpressionUploadFile {
+            blobUri = destination
+            blobGeneration = 14L
+            sizeBytes = 49L
+            eventDate = replacement.eventDate
+          }
+        }
+      }
+      val healed =
+        service
+          .batchCreateRawImpressionUploadFiles(registerRetained)
+          .rawImpressionUploadFilesList
+          .single()
+      assertThat(healed.replacementSource).isEqualTo(replacement.replacementSource)
+      assertThat(healed.sourceBlobCreateTime).isEqualTo(replacement.sourceBlobCreateTime)
+      assertThat(
+          service
+            .batchCreateRawImpressionUploadFiles(registerRetained)
+            .rawImpressionUploadFilesList
+            .single()
+        )
+        .isEqualTo(healed)
+
+      database.write(listOf(recoveryUpload(3L, "other", "gs://data/other/done")))
+      val unrelated =
+        service
+          .batchCreateRawImpressionUploadFiles(
+            registerRetained.copy { rawImpressionUploadResourceId = "other" }
+          )
+          .rawImpressionUploadFilesList
+          .single()
+      assertThat(unrelated.hasReplacementSource()).isFalse()
+      assertThat(unrelated.hasSourceBlobCreateTime()).isFalse()
+    }
+
+  private fun recoveryUpload(id: Long, resourceId: String, doneUri: String) =
+    insertMutation("RawImpressionUpload") {
+      set("DataProviderResourceId").to(PROVIDER)
+      set("RawImpressionUploadId").to(id)
+      set("RawImpressionUploadResourceId").to(resourceId)
+      set("DoneBlobUri").to(doneUri)
+      set("RegistrationComplete").to(false)
+      set("ReplacesRawImpressionUploadResourceId").to("upload")
+      set("EvictionOperationId").to(operation)
+      set("State").to(Value.protoEnum(RawImpressionUploadState.RAW_IMPRESSION_UPLOAD_STATE_CREATED))
+      set("CreateTime").to(Value.COMMIT_TIMESTAMP)
+      set("UpdateTime").to(Value.COMMIT_TIMESTAMP)
     }
 
   private fun rawUpload() =
