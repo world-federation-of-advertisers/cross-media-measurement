@@ -1287,8 +1287,16 @@ is stuck in `PENDING_COMPUTATION`, check the TrusTee mill MIG instance logs
   Causes: a misconfigured WIF provider, an unsigned or signature-mismatched mill
   image, `debug_mode` disallowed in the attestation condition, or the wrong
   impersonated service account.
-- `Failed to get DEK keyset ...` / `Failed to decrypt requisition data ...` — wrong
-  KEK URI or the decrypter service account lacks `cloudkms.cryptoKeyDecrypter`.
+- `Failed to decrypt DEK keyset ...` / `Failed to decrypt requisition data ...` —
+  inspect the underlying cause: the KEK URI may be wrong, the decrypter service
+  account may lack `cloudkms.cryptoKeyDecrypter`, or the ciphertext may be invalid.
+- Wrapped KMS HTTP **429/502/503/504** errors during client initialization or DEK
+  decryption trigger the mill's bounded computation-stage retries with backoff.
+  HTTP **500** is excluded because a generic server error does not establish a
+  temporary failure. Other rejected requests and cryptographic errors without a
+  retryable HTTP cause remain permanent failures. EDPA uses the same HTTP policy
+  for blob reads, retrying only before emitting the first event batch to prevent
+  double-counting.
 - On the EDPA side (results-fulfiller, before it even ships), a TrusTEE requisition
   needs the re-encryption key mapping: `TrusTeeParams.kek_uri_to_key_name` in
   `ResultsFulfillerParams` (the `edp7-trustee-reencryption-key` mechanism) and a
