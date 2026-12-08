@@ -136,8 +136,10 @@ class GcsImpressionScrubVersionsTest {
       whenever(storage.get(stage.blobId)).thenReturn(stage)
       whenever(stage.size).thenReturn(3L)
       whenever(saved.size).thenReturn(3L)
-      whenever(storage.reader(stage.blobId, match)).thenReturn(reader(byteArrayOf(1, 2, 3)))
-      whenever(storage.reader(saved.blobId, match)).thenReturn(reader(byteArrayOf(1, 2, 3)))
+      val stagedReader = reader(byteArrayOf(1, 2, 3))
+      val savedReader = reader(byteArrayOf(1, 2, 3))
+      whenever(storage.reader(stage.blobId, match)).thenReturn(stagedReader)
+      whenever(storage.reader(saved.blobId, match)).thenReturn(savedReader)
 
       assertThat(versions.relocateRaw(active, staged, managed, Instant.EPOCH))
         .isEqualTo(ScrubObjectVersion(managed, 91L))
