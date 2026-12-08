@@ -275,9 +275,10 @@ The default configuration uses multiple Kingdom internal and public API replicas
 with PodDisruptionBudgets. Ensure all replicas are ready before proceeding.
 
 The public API load balancer uses `externalTrafficPolicy: Local`, routing only
-through nodes with ready API pods. This avoids an extra forwarding node in each
-connection. Keep public API replicas on different nodes; connections can be
-briefly interrupted while load-balancer health checks reflect a pod move.
+through nodes with ready API pods. This avoids cross-node forwarding. Scheduling
+prefers separate nodes for the public API replicas, but if capacity is limited
+both can land on the same node, leaving one eligible backend. New connections
+can be briefly interrupted while load-balancer health checks reflect a pod move.
 
 ```
 NAME                      TYPE         CLUSTER-IP   EXTERNAL-IP  PORT(S)        AGE
