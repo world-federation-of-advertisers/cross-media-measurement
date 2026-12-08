@@ -16,6 +16,7 @@
 
 package org.wfanet.measurement.reporting.service.api.v2alpha
 
+import com.google.protobuf.util.Timestamps
 import io.grpc.Context
 import io.grpc.Deadline
 import io.grpc.Deadline.Ticker

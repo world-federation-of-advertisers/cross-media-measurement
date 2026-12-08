@@ -102,17 +102,20 @@ class EventGroupSyncScaleTest {
           .withAuthenticationKey(apiKey)
       val reportingEventGroupsStub =
         ReportingEventGroupsCoroutineStub(reportingChannel.withDefaultDeadline(RPC_DEADLINE))
-      val current = listKingdomEventGroups(kingdomEventGroupsStub).map(::toStableSourceEventGroup)
+      val current =
+        listKingdomEventGroups(kingdomEventGroupsStub, null, null, false, KINGDOM_PAGE_SIZE)
+          .map(::toStableSourceEventGroup)
       val bootstrap = buildBootstrap(current)
       val bootstrapMappings =
         uploadAndAwaitMap(bootstrap.input, bootstrap.expectedActiveReferenceIds)
-      val stable = listKingdomEventGroups(kingdomEventGroupsStub)
+      val stable =
+        listKingdomEventGroups(kingdomEventGroupsStub, null, null, false, KINGDOM_PAGE_SIZE)
       assertThat(stable).hasSize(TARGET_EVENT_GROUP_COUNT)
       val stableByReferenceId = stable.associateBy(CmmsEventGroup::getEventGroupReferenceId)
       assertMappedEventGroupResources(bootstrapMappings, stableByReferenceId)
 
       val snapshot =
-        listReportingEventGroups(reportingEventGroupsStub, null, null, false, PAGE_SIZE)
+        listReportingEventGroups(reportingEventGroupsStub, null, Instant.now(), false, PAGE_SIZE)
           .associateBy(ReportingEventGroup::getCmmsEventGroup)
           .toMutableMap()
       assertThat(snapshot).hasSize(TARGET_EVENT_GROUP_COUNT)
@@ -128,7 +131,8 @@ class EventGroupSyncScaleTest {
       val mutation = buildMutation(stableSource, selection)
       val mutationMappings = uploadAndAwaitMap(mutation.input, mutation.expectedActiveReferenceIds)
 
-      val after = listKingdomEventGroups(kingdomEventGroupsStub)
+      val after =
+        listKingdomEventGroups(kingdomEventGroupsStub, null, null, false, KINGDOM_PAGE_SIZE)
       assertThat(after).hasSize(TARGET_EVENT_GROUP_COUNT)
       val afterByReferenceId = after.associateBy(CmmsEventGroup::getEventGroupReferenceId)
       assertMappedEventGroupResources(mutationMappings, afterByReferenceId)
@@ -160,6 +164,10 @@ class EventGroupSyncScaleTest {
       val updatedBefore = Instant.now()
       val delta =
         listReportingEventGroups(reportingEventGroupsStub, updatedAfter, updatedBefore, true, 25)
+      val kingdomDelta =
+        listKingdomEventGroups(kingdomEventGroupsStub, updatedAfter, updatedBefore, true, 25)
+      assertThat(kingdomDelta.associate { it.name to it.state.name })
+        .containsExactlyEntriesIn(delta.associate { it.cmmsEventGroup to it.state.name })
       assertThat(
           delta
             .filter { it.state == ReportingEventGroup.State.DELETED }
@@ -192,7 +200,7 @@ class EventGroupSyncScaleTest {
         )
         .isEmpty()
       val reportingEventGroups =
-        listReportingEventGroups(reportingEventGroupsStub, null, null, false, PAGE_SIZE)
+        listReportingEventGroups(reportingEventGroupsStub, null, Instant.now(), false, PAGE_SIZE)
       assertThat(snapshot)
         .containsExactlyEntriesIn(
           reportingEventGroups.associateBy(ReportingEventGroup::getCmmsEventGroup)
@@ -320,7 +328,11 @@ class EventGroupSyncScaleTest {
   }
 
   private suspend fun listKingdomEventGroups(
-    eventGroupsStub: KingdomEventGroupsCoroutineStub
+    eventGroupsStub: KingdomEventGroupsCoroutineStub,
+    updatedAfter: Instant?,
+    updatedBefore: Instant?,
+    showDeleted: Boolean,
+    pageSize: Int,
   ): List<CmmsEventGroup> {
     val result = mutableListOf<CmmsEventGroup>()
     val seenPageTokens = mutableSetOf<String>()
@@ -333,17 +345,26 @@ class EventGroupSyncScaleTest {
         eventGroupsStub.listEventGroups(
           kingdomListEventGroupsRequest {
             parent = measurementConsumer
-            pageSize = KINGDOM_PAGE_SIZE
+            this.pageSize = pageSize
+            this.showDeleted = showDeleted
+            orderBy =
+              KingdomListEventGroupsRequestKt.orderBy {
+                field =
+                  org.wfanet.measurement.api.v2alpha.ListEventGroupsRequest.OrderBy.Field
+                    .UPDATE_TIME
+              }
             this.pageToken = pageToken
             filter =
               KingdomListEventGroupsRequestKt.filter {
                 dataProviderIn += dataProvider
+                if (updatedAfter != null) this.updatedAfter = updatedAfter.toProtoTime()
+                if (updatedBefore != null) this.updatedBefore = updatedBefore.toProtoTime()
                 entityTypeIn += ENTITY_TYPE
               }
           }
         )
       if (response.nextPageToken.isNotEmpty()) {
-        assertThat(response.eventGroupsCount).isEqualTo(KINGDOM_PAGE_SIZE)
+        assertThat(response.eventGroupsCount).isEqualTo(pageSize)
       }
       result += response.eventGroupsList
       pageToken = response.nextPageToken

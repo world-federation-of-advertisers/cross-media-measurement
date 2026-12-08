@@ -167,7 +167,7 @@ class EventGroupsServiceTest {
   @Test
   fun `listEventGroups preserves INVALID_ARGUMENT from backend token validation`() {
     wheneverBlocking { cmmsEventGroupsMock.listEventGroups(any()) }
-      .thenThrow(Status.INVALID_ARGUMENT.asException())
+      .thenThrow(Status.INVALID_ARGUMENT.asRuntimeException())
     val error =
       withPrincipalAndScopes(PRINCIPAL, SCOPES) {
         assertFailsWith<StatusRuntimeException> {
@@ -949,6 +949,7 @@ class EventGroupsServiceTest {
     }
 
     private val EVENT_GROUP = eventGroup {
+      state = EventGroup.State.ACTIVE
       name = EventGroupKey(MEASUREMENT_CONSUMER_ID, EVENT_GROUP_ID).toName()
       cmmsEventGroup = CMMS_EVENT_GROUP_NAME
       cmmsDataProvider = DATA_PROVIDER_NAME
@@ -978,6 +979,7 @@ class EventGroupsServiceTest {
     }
 
     private val EVENT_GROUP_2 = eventGroup {
+      state = EventGroup.State.ACTIVE
       name = EventGroupKey(MEASUREMENT_CONSUMER_ID, EVENT_GROUP_ID_2).toName()
       cmmsEventGroup = CMMS_EVENT_GROUP_NAME_2
       cmmsDataProvider = DATA_PROVIDER_NAME

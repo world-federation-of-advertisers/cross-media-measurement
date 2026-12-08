@@ -140,7 +140,8 @@ message ListEventGroupsRequest {
     google.protobuf.Timestamp updated_after = 10
         [(google.api.field_behavior) = OPTIONAL];
     // Exclusive upper bound on the latest update time, including deletion.
-    // Keep both bounds fixed while paging and overlap successive time windows.
+    // Choose this time before the first page and keep both bounds fixed.
+    // Overlap successive time windows to include boundary updates.
     google.protobuf.Timestamp updated_before = 11
         [(google.api.field_behavior) = OPTIONAL];
   }
