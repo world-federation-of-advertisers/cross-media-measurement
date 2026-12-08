@@ -167,6 +167,14 @@ principal_rate_limit_override {
 principal_rate_limit_override {
   key: "7C:E6:3F:EA:65:ED:71:3D:9E:59:79:A0:C8:08:C9:57:AA:C6:B1:6A"  # mc_tls.pem
   value {
+    # Parallel correctness suites poll with this shared synthetic client identity.
+    per_method_rate_limit {
+      key: "wfa.measurement.api.v2alpha.Measurements/GetMeasurement"
+      value {
+        maximum_request_count: 80
+        average_request_rate: 40
+      }
+    }
     per_method_rate_limit {
       key: "wfa.measurement.api.v2alpha.Measurements/CancelMeasurement"
       value {
