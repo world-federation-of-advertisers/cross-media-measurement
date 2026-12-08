@@ -163,9 +163,14 @@ using k8s YAML.
         - port: 8443
           name: grpc-port
       type: LoadBalancer
+      externalTrafficPolicy: Local
       loadBalancerSourceRanges:
         - {your_trustee_cidr_range}
 ```
+
+`externalTrafficPolicy: Local` preserves the mill source IP so that the subnet
+allowlists still match when the API pod and load balancer backend are on different
+nodes.
 
 Additionally, ensure that the network policy for the `internal-api-server`
 allows ingress from the `trustee_mill_subnetwork_cidr_range`. Again see the YAML
