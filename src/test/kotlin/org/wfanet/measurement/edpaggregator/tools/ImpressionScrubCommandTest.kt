@@ -83,6 +83,24 @@ class ImpressionScrubCommandTest {
   }
 
   @Test
+  fun `stages plaintext beyond the sizing guidance but still bounds encrypted input`() {
+    val csv = ("reference_bucket\n" + "4000000000\n".repeat(1_600_000)).encodeToByteArray()
+    val file = input(csv)
+    whenever(storage.create(any<BlobInfo>(), any<ByteArray>(), any<Storage.BlobTargetOption>()))
+      .thenReturn(current)
+
+    assertThat(stageImpressionScrubFile(storage, id, file, InputFormat.PLAINTEXT))
+      .isSameInstanceAs(current)
+    assertThrows(IllegalArgumentException::class.java) {
+      stageImpressionScrubFile(storage, id, file, InputFormat.EDP_KMS)
+    }
+    val contents = argumentCaptor<ByteArray>()
+    verify(storage)
+      .create(any<BlobInfo>(), contents.capture(), eq(Storage.BlobTargetOption.doesNotExist()))
+    assertThat(contents.firstValue).isEqualTo(csv)
+  }
+
+  @Test
   fun `only identical staged bytes may reuse a request ID`() {
     val existingId = BlobId.of(id.bucket, id.name, 17L)
     val plaintext = "reference_bucket\n12345\n".encodeToByteArray()
