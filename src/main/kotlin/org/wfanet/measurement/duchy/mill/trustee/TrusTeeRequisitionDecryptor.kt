@@ -14,6 +14,7 @@
 
 package org.wfanet.measurement.duchy.mill.trustee
 
+import com.google.api.client.http.HttpResponseException
 import com.google.crypto.tink.BinaryKeysetReader
 import com.google.crypto.tink.KeysetHandle
 import com.google.crypto.tink.KmsClient
@@ -32,6 +33,7 @@ import org.wfanet.measurement.common.crypto.tink.GCloudWifCredentials
 import org.wfanet.measurement.common.crypto.tink.KmsClientFactory
 import org.wfanet.measurement.common.crypto.tink.WifCredentials
 import org.wfanet.measurement.duchy.db.computation.ComputationDataClients.PermanentErrorException
+import org.wfanet.measurement.duchy.db.computation.ComputationDataClients.TransientErrorException
 import org.wfanet.measurement.internal.duchy.RequisitionDetails.RequisitionProtocol.TrusTee
 import org.wfanet.measurement.internal.duchy.RequisitionDetails.RequisitionProtocol.TrusTee.DataFormat
 
@@ -76,7 +78,8 @@ class TrusTeeRequisitionDecryptor(
    * The DEK is resolved once, here. Each [FrequencyVectorSource.open] calls [openData] again.
    *
    * @param protocol the TrusTEE parameters the `DataProvider` fulfilled the requisition with
-   * @throws PermanentErrorException if the DEK cannot be resolved
+   * @throws TransientErrorException if the KMS is temporarily unavailable
+   * @throws PermanentErrorException if the DEK is invalid or the KMS permanently rejects it
    * @throws IllegalArgumentException if [protocol] has no supported data format
    */
   fun openFrequencyVector(protocol: TrusTee, openData: () -> InputStream): FrequencyVectorSource {
@@ -104,6 +107,7 @@ class TrusTeeRequisitionDecryptor(
    * Returns the frequency vector held in [data], the requisition blob, as one byte per position.
    *
    * @param protocol the TrusTEE parameters the `DataProvider` fulfilled the requisition with
+   * @throws TransientErrorException if the KMS is temporarily unavailable
    * @throws PermanentErrorException if the vector cannot be decrypted
    * @throws IllegalArgumentException if [protocol] has no supported data format
    */
@@ -156,7 +160,7 @@ class TrusTeeRequisitionDecryptor(
         getCachedKmsClient(gcloudKmsClientFactory, credentials)
       }
     } catch (e: GeneralSecurityException) {
-      throw PermanentErrorException("Failed to create KMS client", e)
+      throw kmsError("Failed to create KMS client", e)
     }
   }
 
@@ -176,8 +180,18 @@ class TrusTeeRequisitionDecryptor(
         kekAead,
       )
     } catch (e: GeneralSecurityException) {
-      throw PermanentErrorException("Failed to get DEK keyset due to a cryptographic error", e)
+      throw kmsError("Failed to decrypt DEK keyset", e)
     }
+  }
+
+  private fun kmsError(message: String, cause: GeneralSecurityException): Exception {
+    // Tink wraps HTTP service failures as cryptographic errors. Let the mill's existing
+    // bounded stage retry recover those failures instead of permanently failing the measurement.
+    val retryable =
+      generateSequence<Throwable>(cause) { it.cause }
+        .any { it is HttpResponseException && it.statusCode in TRANSIENT_KMS_HTTP_CODES }
+    return if (retryable) TransientErrorException(message, cause)
+    else PermanentErrorException(message, cause)
   }
 
   private fun openDecryptingStream(
@@ -224,6 +238,7 @@ class TrusTeeRequisitionDecryptor(
     }
 
     private const val MAX_CACHED_KMS_CLIENTS = 128
+    private val TRANSIENT_KMS_HTTP_CODES = setOf(429, 500, 502, 503, 504)
 
     private const val OAUTH_TOKEN_TYPE_ID_TOKEN = "urn:ietf:params:oauth:token-type:id_token"
     private const val GOOGLE_STS_TOKEN_URL = "https://sts.googleapis.com/v1/token"

@@ -14,6 +14,8 @@
 
 package org.wfanet.measurement.duchy.mill.trustee
 
+import com.google.api.client.http.HttpHeaders
+import com.google.api.client.http.HttpResponseException
 import com.google.common.truth.Truth.assertThat
 import com.google.crypto.tink.Aead
 import com.google.crypto.tink.BinaryKeysetWriter
@@ -22,12 +24,14 @@ import com.google.crypto.tink.KeysetHandle
 import com.google.crypto.tink.KmsClient
 import com.google.crypto.tink.StreamingAead
 import com.google.crypto.tink.aead.AeadConfig
+import com.google.crypto.tink.streamingaead.PredefinedStreamingAeadParameters
 import com.google.crypto.tink.streamingaead.StreamingAeadConfig
 import com.google.protobuf.ByteString
 import com.google.protobuf.kotlin.toByteString
 import java.io.ByteArrayOutputStream
 import java.io.InputStream
 import java.nio.file.Paths
+import java.security.GeneralSecurityException
 import kotlin.test.assertFailsWith
 import org.junit.BeforeClass
 import org.junit.Test
@@ -39,6 +43,7 @@ import org.wfanet.measurement.common.crypto.tink.GCloudWifCredentials
 import org.wfanet.measurement.common.crypto.tink.KmsClientFactory
 import org.wfanet.measurement.common.crypto.tink.testing.FakeKmsClient
 import org.wfanet.measurement.duchy.db.computation.ComputationDataClients.PermanentErrorException
+import org.wfanet.measurement.duchy.db.computation.ComputationDataClients.TransientErrorException
 import org.wfanet.measurement.internal.duchy.RequisitionDetails.RequisitionProtocol.TrusTee.DataFormat
 import org.wfanet.measurement.internal.duchy.RequisitionDetailsKt.RequisitionProtocolKt.trusTee
 
@@ -170,6 +175,64 @@ class TrusTeeRequisitionDecryptorTest {
     assertFailsWith<PermanentErrorException> {
       source.open().use { readInChunks(it, chunkSize = 4096) }
     }
+  }
+
+  @Test
+  fun `readFrequencyVector reports transient KMS HTTP failures`() {
+    val dek = KeysetHandle.generateNew(PredefinedStreamingAeadParameters.AES128_GCM_HKDF_4KB)
+    val protocol = encryptedProtocol(dek)
+    val ciphertext = encrypt(dek, VECTOR)
+
+    for (statusCode in listOf(429, 500, 502, 503, 504)) {
+      failKmsDecryption(statusCode)
+
+      assertFailsWith<TransientErrorException> {
+        decryptor.readFrequencyVector(protocol, ciphertext)
+      }
+    }
+  }
+
+  @Test
+  fun `readFrequencyVector succeeds on retry after KMS HTTP 503`() {
+    val dek = KeysetHandle.generateNew(PredefinedStreamingAeadParameters.AES128_GCM_HKDF_4KB)
+    val protocol = encryptedProtocol(dek)
+    val ciphertext = encrypt(dek, VECTOR)
+    failKmsDecryption(503)
+
+    assertFailsWith<TransientErrorException> { decryptor.readFrequencyVector(protocol, ciphertext) }
+    fakeKmsClient.setAead(KEK_URI, KEK_AEAD)
+
+    assertThat(decryptor.readFrequencyVector(protocol, ciphertext)).isEqualTo(VECTOR)
+  }
+
+  @Test
+  fun `readFrequencyVector reports permanent KMS HTTP failures`() {
+    val dek = KeysetHandle.generateNew(PredefinedStreamingAeadParameters.AES128_GCM_HKDF_4KB)
+    val protocol = encryptedProtocol(dek)
+    val ciphertext = encrypt(dek, VECTOR)
+
+    for (statusCode in listOf(400, 401, 403, 404)) {
+      failKmsDecryption(statusCode)
+
+      assertFailsWith<PermanentErrorException> {
+        decryptor.readFrequencyVector(protocol, ciphertext)
+      }
+    }
+  }
+
+  private fun failKmsDecryption(statusCode: Int) {
+    fakeKmsClient.setAead(
+      KEK_URI,
+      object : Aead by KEK_AEAD {
+        override fun decrypt(ciphertext: ByteArray, associatedData: ByteArray): ByteArray {
+          // The GCP KMS AEAD wraps HTTP errors in a GeneralSecurityException.
+          throw GeneralSecurityException(
+            "decryption failed",
+            HttpResponseException.Builder(statusCode, "KMS failure", HttpHeaders()).build(),
+          )
+        }
+      },
+    )
   }
 
   private fun encryptedProtocol(dek: KeysetHandle) = trusTee {
