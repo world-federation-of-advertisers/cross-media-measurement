@@ -75,13 +75,13 @@ _duchy_cert_name: "duchies/\(_duchy_name)/certificates/\(_certificateId)"
 #FulfillmentResourceRequirements: ResourceRequirements=#ResourceRequirements & {
 	requests: {
 		cpu:    "200m"
-		memory: "1Gi"
+		memory: "2Gi"
 	}
 	limits: {
 		memory: ResourceRequirements.requests.memory
 	}
 }
-#FulfillmentMaxHeapSize:             "640M"
+#FulfillmentMaxHeapSize:             "1280M"
 #ControlServiceResourceRequirements: ResourceRequirements=#ResourceRequirements & {
 	requests: {
 		cpu:    "200m"
@@ -198,6 +198,13 @@ duchy: #SpannerDuchy & {
 					]
 				}
 			}
+		}
+	}
+
+	cronJobs: "computations-cleaner": {
+		_container: resources: {
+			requests: memory: "512Mi"
+			limits: memory:   "512Mi"
 		}
 	}
 
