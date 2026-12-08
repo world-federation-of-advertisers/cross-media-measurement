@@ -94,8 +94,12 @@ class ReportingUserSimulator(
   private val modelLineName: String,
   private val initialResultPollingDelay: Duration = Duration.ofSeconds(1),
   private val maximumResultPollingDelay: Duration = Duration.ofMinutes(1),
+  // Optional whole-call deadline for synchronous creation; polling keeps the original client.
+  private val basicReportCreateTimeout: Duration? = null,
 ) {
   private val dataProviderByName: MutableMap<String, DataProvider> = mutableMapOf()
+  private val basicReportCreateHttpClient =
+    basicReportCreateTimeout?.let(::createClientWithTimeout) ?: okHttpReportingClient
   private val basicReportHttpClient =
     BasicReportHttpClient(
       httpClient = okHttpReportingClient,
@@ -209,6 +213,9 @@ class ReportingUserSimulator(
    *
    * @param eventGroupReferenceIds EventGroups to report on
    * @param qualificationFilters the filters results are broken down by
+   * @param excludeDeprecatedEventGroupSummaries omit repeated legacy membership summaries when
+   *   polling; callers can retrieve component membership using ReportingSets.Get
+   * @param createTimeoutOverride override the HTTP create deadline for this report only
    * @param buildResultGroupSpecs builds the result group specs from the resolved EventGroups, each
    *   of which carries the DataProvider it belongs to
    */
@@ -221,6 +228,8 @@ class ReportingUserSimulator(
     reportStart: LocalDate,
     reportEnd: LocalDate,
     qualificationFilters: Iterable<ReportingImpressionQualificationFilter>,
+    excludeDeprecatedEventGroupSummaries: Boolean = false,
+    createTimeoutOverride: Duration? = null,
     buildResultGroupSpecs: (eventGroups: List<EventGroup>) -> List<ResultGroupSpec>,
   ): BasicReport {
     val measurementConsumerKey =
@@ -258,16 +267,19 @@ class ReportingUserSimulator(
       resultGroupSpecs += buildResultGroupSpecs(eventGroups)
     }
 
-    createBasicReport(basicReportKey, basicReport)
+    createBasicReport(basicReportKey, basicReport, createTimeoutOverride)
     logger.info { "Created BasicReport ${basicReportKey.toName()}. Polling for completion." }
 
-    return pollForCompletedBasicReport(buildGetBasicReportRequest(basicReportKey))
+    return pollForCompletedBasicReport(
+      buildGetBasicReportRequest(basicReportKey, excludeDeprecatedEventGroupSummaries)
+    )
   }
 
   /** Creates a [BasicReport] resource via the HTTP gateway. */
   private fun createBasicReport(
     basicReportKey: BasicReportKey,
     requestMessage: BasicReport,
+    createTimeoutOverride: Duration? = null,
   ): BasicReport {
     val url =
       HttpUrl.Builder()
@@ -285,20 +297,29 @@ class ReportingUserSimulator(
         .header("Authorization", "Bearer ${getReportingAccessToken()}")
         .build()
 
-    val response = okHttpReportingClient.newCall(request).execute()
-    val responseBody = response.body!!.string()
-    if (!response.isSuccessful) {
-      throw Exception(
-        "Error creating Basic Report: ${response.code} ${response.message} $responseBody"
-      )
+    val client =
+      createTimeoutOverride?.let(::createClientWithTimeout) ?: basicReportCreateHttpClient
+    return client.newCall(request).execute().use { response ->
+      val responseBody = response.body!!.string()
+      if (!response.isSuccessful) {
+        throw Exception(
+          "Error creating Basic Report: ${response.code} ${response.message} $responseBody"
+        )
+      }
+      BasicReport.newBuilder()
+        .also { JsonFormat.parser().ignoringUnknownFields().merge(responseBody, it) }
+        .build()
     }
-    return BasicReport.newBuilder()
-      .also { JsonFormat.parser().ignoringUnknownFields().merge(responseBody, it) }
-      .build()
   }
 
+  private fun createClientWithTimeout(timeout: Duration): OkHttpClient =
+    okHttpReportingClient.newBuilder().callTimeout(timeout).readTimeout(timeout).build()
+
   /** Builds a request reading the [BasicReport] named by [basicReportKey]. */
-  private fun buildGetBasicReportRequest(basicReportKey: BasicReportKey): Request =
+  private fun buildGetBasicReportRequest(
+    basicReportKey: BasicReportKey,
+    excludeDeprecatedEventGroupSummaries: Boolean = false,
+  ): Request =
     Request.Builder()
       .url(
         HttpUrl.Builder()
@@ -306,6 +327,11 @@ class ReportingUserSimulator(
           .host(reportingGatewayHost)
           .port(reportingGatewayPort)
           .addPathSegments("v2alpha/${basicReportKey.toName()}")
+          .apply {
+            if (excludeDeprecatedEventGroupSummaries) {
+              addQueryParameter("exclude_deprecated_event_group_summaries", "true")
+            }
+          }
           .build()
       )
       .get()
