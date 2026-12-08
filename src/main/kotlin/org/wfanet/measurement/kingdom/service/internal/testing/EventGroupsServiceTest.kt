@@ -156,7 +156,7 @@ abstract class EventGroupsServiceTest<T : EventGroupsCoroutineImplBase> {
 
   @Test
   fun `streamEventGroups filters latest updates with exclusive bounds`(): Unit = runBlocking {
-    val group = createUpdateFilterGroups(1).single()
+    val group = createUpdateFilterGroups(1, null).single()
     val before = Timestamps.fromNanos(Timestamps.toNanos(group.updateTime) + 1)
     val after = Timestamps.fromNanos(Timestamps.toNanos(group.updateTime) - 1)
     val request = streamEventGroupsRequest {
@@ -202,9 +202,9 @@ abstract class EventGroupsServiceTest<T : EventGroupsCoroutineImplBase> {
   @Test
   fun `streamEventGroups pages equal update times across shards and DataProviders`(): Unit =
     runBlocking {
-      val first = createUpdateFilterGroups(32)
+      val first = createUpdateFilterGroups(32, null)
       val second = createUpdateFilterGroups(12, first.first().externalMeasurementConsumerId)
-      createUpdateFilterGroups(4)
+      createUpdateFilterGroups(4, null)
       val expected =
         (first + second).sortedWith(
           compareBy<EventGroup> { it.updateTime.seconds }
@@ -235,7 +235,7 @@ abstract class EventGroupsServiceTest<T : EventGroupsCoroutineImplBase> {
 
   @Test
   fun `streamEventGroups includes latest deleted state only when requested`(): Unit = runBlocking {
-    val group = createUpdateFilterGroups(1).single()
+    val group = createUpdateFilterGroups(1, null).single()
     val deleted =
       eventGroupsService.deleteEventGroup(
         deleteEventGroupRequest {
@@ -264,7 +264,7 @@ abstract class EventGroupsServiceTest<T : EventGroupsCoroutineImplBase> {
   @Test
   fun `streamEventGroups defers updates during paging to the next time window`(): Unit =
     runBlocking {
-      val groups = createUpdateFilterGroups(6).sortedBy { it.externalEventGroupId }
+      val groups = createUpdateFilterGroups(6, null).sortedBy { it.externalEventGroupId }
       val cutoff = Timestamps.fromNanos(Timestamps.toNanos(groups.first().updateTime) + 1)
       val request = streamEventGroupsRequest {
         filter = filter {
@@ -342,10 +342,7 @@ abstract class EventGroupsServiceTest<T : EventGroupsCoroutineImplBase> {
       }
     }
 
-  private suspend fun createUpdateFilterGroups(
-    count: Int,
-    consumerId: Long? = null,
-  ): List<EventGroup> {
+  private suspend fun createUpdateFilterGroups(count: Int, consumerId: Long?): List<EventGroup> {
     val mc =
       consumerId
         ?: population
@@ -353,7 +350,7 @@ abstract class EventGroupsServiceTest<T : EventGroupsCoroutineImplBase> {
           .externalMeasurementConsumerId
     val dp = population.createDataProvider(dataProvidersService).externalDataProviderId
     return eventGroupsService
-      .batchCreateEventGroup(
+      .batchCreateEventGroups(
         batchCreateEventGroupsRequest {
           externalDataProviderId = dp
           repeat(count) {
