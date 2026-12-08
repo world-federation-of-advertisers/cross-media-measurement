@@ -558,11 +558,14 @@ class MultimeasurementCompiler(
       slot: Slot,
       maxFrequency: Int,
     ) {
+      // Each EventGroup is counted once, even if several of the components entail it.
       fun vectorsOf(componentIndexes: Iterable<Int>): VectorSet = vectorSet {
         baseVectors +=
-          componentIndexes
-            .flatMap { vectorsFor(plan.components[it], filter, window) }
-            .distinct()
+          vectorsFor(
+              componentIndexes.flatMap { plan.components[it].cmmsEventGroups },
+              filter,
+              window,
+            )
             .sorted()
       }
 
@@ -635,14 +638,15 @@ class MultimeasurementCompiler(
       }
     }
 
-    /** Returns the indexes of the vectors that sum to [component] over [window]. */
+    /** Returns the indexes of the vectors that sum to [cmmsEventGroups] over [window]. */
     private fun vectorsFor(
-      component: ReportingUnitComponent,
+      cmmsEventGroups: List<String>,
       filter: String,
       window: Window,
     ): List<Int> {
       val eventGroupsByDataProvider: Map<String, List<String>> =
-        component.cmmsEventGroups
+        cmmsEventGroups
+          .distinct()
           .groupBy { eventGroup ->
             requireNotNull(CmmsEventGroupKey.fromName(eventGroup)) {
                 "Invalid EventGroup name $eventGroup"
@@ -655,7 +659,7 @@ class MultimeasurementCompiler(
         for ((dataProvider, eventGroups) in eventGroupsByDataProvider) {
           for (period in periods) {
             if (period.start >= window.start && period.end <= window.end) {
-              val key = VectorKey(dataProvider, eventGroups.distinct().sorted(), filter, period)
+              val key = VectorKey(dataProvider, eventGroups.sorted(), filter, period)
               add(indexesByVector.getOrPut(key) { indexesByVector.size })
             }
           }
