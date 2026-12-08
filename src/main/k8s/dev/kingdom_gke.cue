@@ -235,6 +235,10 @@ kingdom: #Kingdom & {
 
 	services: {
 		"system-api-server": _ipAddressName:         _systemApiAddressName
-		"v2alpha-public-api-server": _ipAddressName: _publicApiAddressName
+		"v2alpha-public-api-server": {
+			_ipAddressName: _publicApiAddressName
+			// Avoid forwarding public RPCs through nodes without an API pod.
+			spec: externalTrafficPolicy: "Local"
+		}
 	}
 }
