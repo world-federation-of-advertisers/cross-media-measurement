@@ -274,6 +274,11 @@ v2alpha-public-api-server-deployment 2/2   2          2         1m
 The default configuration uses multiple Kingdom internal and public API replicas
 with PodDisruptionBudgets. Ensure all replicas are ready before proceeding.
 
+The public API load balancer uses `externalTrafficPolicy: Local`, routing only
+through nodes with ready API pods. This avoids an extra forwarding node in each
+connection. Keep public API replicas on different nodes; connections can be
+briefly interrupted while load-balancer health checks reflect a pod move.
+
 ```
 NAME                      TYPE         CLUSTER-IP   EXTERNAL-IP  PORT(S)        AGE
 gcp-kingdom-data-server   ClusterIP    10.3.245.210 <none>       8443/TCP       14d
