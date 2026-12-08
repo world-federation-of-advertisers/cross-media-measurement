@@ -90,6 +90,7 @@ import org.wfanet.measurement.loadtest.edpaggregator.testing.RawImpressionColumn
 import org.wfanet.measurement.loadtest.edpaggregator.testing.RawImpressionsWriter
 import org.wfanet.measurement.storage.MesosRecordIoStorageClient
 import org.wfanet.measurement.storage.ParquetEncryptionConfig
+import org.wfanet.measurement.storage.ParquetKmsClient
 import org.wfanet.measurement.storage.ParquetStorageClient
 import org.wfanet.measurement.storage.ParquetValue
 import org.wfanet.measurement.storage.SelectedStorageClient
@@ -905,7 +906,12 @@ class VidLabelingSinkTest {
         }
       val source = Path(tempFolder.root.resolve("before.parquet").toURI())
       val cleared = Path(tempFolder.root.resolve("after.parquet").toURI())
-      val conf = Configuration()
+      val conf =
+        Configuration().apply {
+          set("parquet.encryption.uniform.key", kekUri)
+          setBoolean("parquet.encryption.plaintext.footer", true)
+        }
+      ParquetKmsClient.register(conf, ParquetEncryptionConfig(kmsProvider = { kmsClient }))
       val schema =
         MessageTypeParser.parseMessageType(
           "message impressions { required binary event_id (STRING); required int64 " +
@@ -1119,7 +1125,14 @@ class VidLabelingSinkTest {
           populationSpec {
             subpopulations +=
               PopulationSpecKt.subPopulation {
-                attributes += Any.pack(person { gender = Person.Gender.FEMALE })
+                attributes +=
+                  Any.pack(
+                    person {
+                      gender = Person.Gender.FEMALE
+                      ageGroup = Person.AgeGroup.YEARS_18_TO_34
+                      socialGradeGroup = Person.SocialGradeGroup.A_B_C1
+                    }
+                  )
                 vidRanges +=
                   PopulationSpecKt.vidRange {
                     startVid = poolStart
