@@ -45,7 +45,7 @@ jobs:
             const pullRequest = context.payload.pull_request;
             const statusSha = pullRequest.head.sha;
             const statusContext = process.env.STATUS_CONTEXT;
-            github.rest.repos.createCommitStatus({
+            await github.rest.repos.createCommitStatus({
               owner,
               repo,
               sha: statusSha,

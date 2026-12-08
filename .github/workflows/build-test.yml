@@ -38,7 +38,14 @@ permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  # A dispatch without opt-in must not cancel an accepted build on the same ref.
+  group: >-
+    ${{ github.workflow }}-${{
+      github.event_name == 'workflow_dispatch' &&
+      github.ref != 'refs/heads/main' &&
+      !startsWith(github.ref, 'refs/heads/releases/') &&
+      !inputs.allow_branch_run && 'skipped-' || ''
+    }}${{ github.ref }}
   cancel-in-progress: true
 
 env:

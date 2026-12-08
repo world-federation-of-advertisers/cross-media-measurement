@@ -40,7 +40,8 @@ jobs:
     if: >-
       github.event_name == 'workflow_dispatch' ||
       (github.event.workflow_run.conclusion == 'success' &&
-       (github.event.workflow_run.pull_requests[0].base.ref == 'main' ||
+       (!github.event.workflow_run.pull_requests[0].base.ref ||
+        github.event.workflow_run.pull_requests[0].base.ref == 'main' ||
         startsWith(github.event.workflow_run.pull_requests[0].base.ref, 'releases/')))
     name: Resolve which PR triggered the signal workflow
     runs-on: ubuntu-24.04
@@ -67,18 +68,14 @@ jobs:
         with:
           script: |
             let pullNumber;
-            if (context.eventName === 'workflow_dispatch'){
+            if (context.eventName === 'workflow_dispatch') {
               pullNumber = Number(context.payload.inputs.pull_number);
               console.log(`PR ${pullNumber} provided by workflow_dispatch`);
             } else if (context.eventName === 'workflow_run') {
               const workflowRun = context.payload.workflow_run;
-              pullNumber = workflowRun.pull_requests?.[0]?.number;
-              if (!pullNumber) {
-                // Find the PR using head_sha and head_branch when the workflow is triggered by a 
-                // review comment on an already-merged PR, since payload.workflow_run.pull_requests 
-                // is empty in that case. This is only to prevent the workflow from failing with a 
-                // "PR not found" error and triggering an unnecessary failure notification that requires
-                // no action.
+              let pullRequest = workflowRun.pull_requests?.[0];
+              if (!pullRequest?.number) {
+                // A review of a merged PR can arrive without any associated PRs.
                 const { data: prs } =
                   await github.rest.repos.listPullRequestsAssociatedWithCommit({
                     ...context.repo,
@@ -93,15 +90,27 @@ jobs:
                     `Expected one PR for ${workflowRun.head_sha}, found ${matches.length}`
                   );
                 }
-                pullNumber = matches[0].number;
+                pullRequest = matches[0];
               }
-              console.log(`PR #${pullNumber} found in workflow_run.pull_requests`);
+              pullNumber = pullRequest.number;
+              let baseRef = pullRequest.base?.ref;
+              if (!baseRef) {
+                const { data: resolved } = await github.rest.pulls.get({
+                  ...context.repo,
+                  pull_number: pullNumber,
+                });
+                baseRef = resolved.base.ref;
+              }
+              if (baseRef !== 'main' && !baseRef.startsWith('releases/')) {
+                core.notice(`Skipping automatic review-policy check for PR #${pullNumber} targeting ${baseRef}.`);
+                return;
+              }
             }
             core.notice(`Triggered for pull-request: ${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/pull/${pullNumber}`);
             core.setOutput('pull-number', pullNumber);
 
   check-cross-company-review-policy:
-    if: ${{ github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success' }}
+    if: ${{ needs.resolve-pr.outputs.pull-number != '' }}
     needs: resolve-pr
     runs-on: ubuntu-24.04
     concurrency:
@@ -285,7 +294,7 @@ jobs:
               }
             }
 
-            main();
+            await main();
 
 
       - name: Print GitHub API rate limit

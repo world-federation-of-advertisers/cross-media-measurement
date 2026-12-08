@@ -101,12 +101,12 @@ Issue: #123
 
 **Code review:** Use [Reviewable](https://reviewable.io). Self-review before assigning reviewers. Review others' code promptly (< 48 hours).
 
-**CI for stacked PRs:** Automatic PR checks run for PRs targeting `main` or
-`releases/**`. Do not dispatch CI when opening or updating a PR against an
-ordinary feature branch unless the user explicitly requests that run. Manual
-`Build and test` runs on branches other than `main` or `releases/**` require
-`allow_branch_run=true`. After retargeting a stacked PR, push a commit to start
-its normal checks.
+**CI for stacked PRs:** `Build and test` runs automatically for PRs targeting
+`main` or `releases/**`. Do not dispatch it for a PR targeting an ordinary
+feature branch unless the user explicitly requests it. Manual runs on branches
+other than `main` or `releases/**` require `allow_branch_run=true` once the
+branch includes the updated workflow. After retargeting a stacked PR to `main`
+or a release branch, push a commit to start its normal checks.
 
 ## Boundaries
 
