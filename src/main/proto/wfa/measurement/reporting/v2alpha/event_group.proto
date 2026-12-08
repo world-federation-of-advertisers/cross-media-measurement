@@ -151,4 +151,16 @@ message EventGroup {
   // If specified, this is unique across all [EventGroup][]s for the parent
   // ([DataProvider][], [MeasurementConsumer][]) pair.
   EntityKey entity_key = 11;
+
+  // State of an EventGroup.
+  enum State {
+    // Unspecified state.
+    STATE_UNSPECIFIED = 0;
+    // Active EventGroup.
+    ACTIVE = 1;
+    // Deleted EventGroup retained by the service.
+    DELETED = 2;
+  }
+  // Current state.
+  State state = 12 [(google.api.field_behavior) = OUTPUT_ONLY];
 }
