@@ -17,6 +17,7 @@
 package org.wfanet.measurement.integration.k8s
 
 import com.google.common.truth.Truth.assertThat
+import com.google.devtools.build.runfiles.Runfiles
 import com.google.protobuf.TextFormat
 import io.grpc.Context
 import java.io.File
@@ -29,17 +30,18 @@ import org.wfanet.measurement.config.RateLimitConfig
 class KingdomRateLimitConfigTest {
   @Test
   fun `parallel fixture pages leave certificate reads available`() {
-    val config =
-      RateLimitConfig.newBuilder()
-        .apply {
-          TextFormat.merge(
-            File("src/main/k8s/testing/secretfiles/kingdom_rate_limit_config.textproto").readText(),
-            this,
+    val configPath =
+      checkNotNull(
+        Runfiles.preload()
+          .withSourceRepository("")
+          .rlocation(
+            "wfa_measurement_system/src/main/k8s/testing/secretfiles/kingdom_rate_limit_config.textproto"
           )
-        }
-        .build()
+      )
+    val config = RateLimitConfig.newBuilder()
+    TextFormat.merge(File(configPath).readText(), config)
     val timeSource = TestTimeSource()
-    val provider = RateLimiterProvider(config, timeSource) { null }
+    val provider = RateLimiterProvider(config.build(), timeSource) { null }
     val pages =
       provider.getRateLimiter(
         Context.current(),
