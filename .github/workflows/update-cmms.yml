@@ -198,10 +198,6 @@ jobs:
         workload_identity_provider: ${{ fromJSON(steps.cmms-config.outputs.config).WORKLOAD_IDENTITY_PROVIDER }}
         service_account: ${{ fromJSON(steps.cmms-config.outputs.config).TF_SERVICE_ACCOUNT }}
 
-    - name: Check Kingdom Spanner index readiness
-      if: ${{ inputs.apply }}
-      run: bash .github/workflows/scripts/check-kingdom-measurement-index.sh
-
     - name: Pause RequisitionFetcher scheduler
       id: pause
       if: ${{ inputs.apply && inputs.drain-workers }}
@@ -354,18 +350,35 @@ jobs:
           sleep "$remaining"
         fi
 
+  prepare-kingdom-prerequisites:
+    # Prepare infrastructure without activating new workers against old APIs.
+    if: inputs.apply && !inputs.drain-workers
+    uses: ./.github/workflows/terraform-cmms-v2.yml
+    needs: [publish-images, prepare-rollout]
+    secrets: inherit
+    permissions:
+      contents: read
+      id-token: write
+    with:
+      environment: ${{ inputs.environment }}
+      apply: ${{ inputs.apply }}
+      image-tag: ${{ needs.publish-images.outputs.image-tag }}
+      kingdom-prerequisites-only: true
+
   update-kingdom:
-    # A status function permits skipped maintenance dependencies on normal updates.
-    # Required preflight and, when requested, maintenance must still succeed.
+    # Preview and maintenance skip the prerequisite apply; normal updates skip draining.
+    # Require the active prerequisite without propagating either skipped branch.
     if: >-
       ${{ !cancelled()
       && needs.publish-images.result == 'success'
       && needs.validate-direct-dispatch-config.result == 'success'
       && needs.prepare-rollout.result == 'success'
+      && (!inputs.apply || inputs.drain-workers
+          || needs.prepare-kingdom-prerequisites.result == 'success')
       && (!inputs.apply || !inputs.drain-workers
           || needs.wait-for-tee-consumers-to-stop.result == 'success') }}
     uses: ./.github/workflows/configure-kingdom.yml
-    needs: [publish-images, validate-direct-dispatch-config, prepare-rollout, wait-for-tee-consumers-to-stop]
+    needs: [publish-images, validate-direct-dispatch-config, prepare-rollout, prepare-kingdom-prerequisites, wait-for-tee-consumers-to-stop]
     secrets: inherit
     permissions:
       contents: read
@@ -375,7 +388,12 @@ jobs:
       environment: ${{ inputs.environment }}
       apply: ${{ inputs.apply }}
 
+  # Explicit status guards also prevent skipped maintenance ancestors from skipping descendants.
   update-population-fulfiller:
+    if: >-
+      ${{ !cancelled()
+      && needs.publish-images.result == 'success'
+      && needs.update-kingdom.result == 'success' }}
     uses: ./.github/workflows/configure-population-fulfiller.yml
     needs: [publish-images, update-kingdom]
     secrets: inherit
@@ -388,6 +406,10 @@ jobs:
       apply: ${{ inputs.apply }}
 
   update-secure-computation:
+    if: >-
+      ${{ !cancelled()
+      && needs.publish-images.result == 'success'
+      && needs.update-kingdom.result == 'success' }}
     uses: ./.github/workflows/configure-secure-computation-control-plane.yml
     needs: [publish-images, update-kingdom]
     secrets: inherit
@@ -402,6 +424,11 @@ jobs:
       work-item-publication-enabled: true
 
   update-edp-aggregator-service:
+    if: >-
+      ${{ !cancelled()
+      && needs.publish-images.result == 'success'
+      && needs.update-kingdom.result == 'success'
+      && needs.update-secure-computation.result == 'success' }}
     uses: ./.github/workflows/configure-edp-aggregator.yml
     needs: [publish-images, update-kingdom, update-secure-computation]
     secrets: inherit
@@ -414,6 +441,11 @@ jobs:
       apply: ${{ inputs.apply }}
 
   terraform:
+    if: >-
+      ${{ !cancelled()
+      && needs.publish-images.result == 'success'
+      && needs.update-secure-computation.result == 'success'
+      && needs.update-edp-aggregator-service.result == 'success' }}
     uses: ./.github/workflows/terraform-cmms-v2.yml
     needs: [publish-images, update-secure-computation, update-edp-aggregator-service]
     secrets: inherit
@@ -428,6 +460,10 @@ jobs:
       requisition-fetcher-enabled: true
 
   update-aggregator-duchy:
+    if: >-
+      ${{ !cancelled()
+      && needs.publish-images.result == 'success'
+      && needs.terraform.result == 'success' }}
     uses: ./.github/workflows/configure-duchy.yml
     needs: [publish-images, terraform]
     secrets: inherit
@@ -441,6 +477,10 @@ jobs:
       apply: ${{ inputs.apply }}
 
   update-worker1-duchy:
+    if: >-
+      ${{ !cancelled()
+      && needs.publish-images.result == 'success'
+      && needs.terraform.result == 'success' }}
     uses: ./.github/workflows/configure-duchy.yml
     needs: [publish-images, terraform]
     secrets: inherit
@@ -454,6 +494,10 @@ jobs:
       apply: ${{ inputs.apply }}
 
   update-worker2-duchy:
+    if: >-
+      ${{ !cancelled()
+      && needs.publish-images.result == 'success'
+      && needs.terraform.result == 'success' }}
     uses: ./.github/workflows/configure-duchy.yml
     needs: [publish-images, terraform]
     secrets: inherit
@@ -467,6 +511,10 @@ jobs:
       apply: ${{ inputs.apply }}
 
   update-simulators:
+    if: >-
+      ${{ !cancelled()
+      && needs.publish-images.result == 'success'
+      && needs.terraform.result == 'success' }}
     uses: ./.github/workflows/configure-simulators.yml
     needs: [publish-images, terraform]
     secrets: inherit
@@ -483,6 +531,10 @@ jobs:
   #
   # This isn't technically part of the CMMS, but we do it here for simplicity.
   update-reporting-v2:
+    if: >-
+      ${{ !cancelled()
+      && needs.publish-images.result == 'success'
+      && needs.terraform.result == 'success' }}
     uses: ./.github/workflows/configure-reporting-v2.yml
     secrets: inherit
     needs: [ publish-images, terraform ]
@@ -527,7 +579,19 @@ jobs:
       only-if-needed: true
 
   run-tests:
-    if: inputs.run-tests
+    if: >-
+      ${{ !cancelled()
+      && inputs.run-tests
+      && needs.prepare-high-overlap-dataset.result == 'success'
+      && needs.update-kingdom.result == 'success'
+      && needs.update-population-fulfiller.result == 'success'
+      && needs.update-aggregator-duchy.result == 'success'
+      && needs.update-worker1-duchy.result == 'success'
+      && needs.update-worker2-duchy.result == 'success'
+      && needs.update-simulators.result == 'success'
+      && needs.update-reporting-v2.result == 'success'
+      && needs.update-secure-computation.result == 'success'
+      && needs.update-edp-aggregator-service.result == 'success' }}
     needs: [
       prepare-high-overlap-dataset,
       update-kingdom,
@@ -583,7 +647,11 @@ jobs:
       environment: ${{ inputs.environment }}
 
   run-event-group-sync-scale-test:
-    if: inputs.run-tests && inputs.environment != 'dev'
+    if: >-
+      ${{ !cancelled()
+      && inputs.run-tests && inputs.environment != 'dev'
+      && needs.run-edpa-cloud-test.result == 'success'
+      && needs.run-edpa-reporting-integration-test.result == 'success' }}
     needs: [run-edpa-cloud-test, run-edpa-reporting-integration-test]
     uses: ./.github/workflows/event-group-sync-scale-test.yml
     secrets: inherit
@@ -595,7 +663,19 @@ jobs:
 
   # Reports over the high overlap dataset.
   run-edpa-reporting-integration-test:
-    if: inputs.run-tests
+    if: >-
+      ${{ !cancelled()
+      && inputs.run-tests
+      && needs.prepare-high-overlap-dataset.result == 'success'
+      && needs.update-kingdom.result == 'success'
+      && needs.update-population-fulfiller.result == 'success'
+      && needs.update-aggregator-duchy.result == 'success'
+      && needs.update-worker1-duchy.result == 'success'
+      && needs.update-worker2-duchy.result == 'success'
+      && needs.update-simulators.result == 'success'
+      && needs.update-reporting-v2.result == 'success'
+      && needs.update-secure-computation.result == 'success'
+      && needs.update-edp-aggregator-service.result == 'success' }}
     needs: [
       prepare-high-overlap-dataset,
       update-kingdom,
@@ -618,7 +698,13 @@ jobs:
 
 
   run-dashboard-isolation-test:
-    if: inputs.run-tests
+    if: >-
+      ${{ !cancelled()
+      && inputs.run-tests
+      && needs.terraform.result == 'success'
+      && needs.run-tests.result == 'success'
+      && needs.run-edpa-cloud-test.result == 'success'
+      && needs.run-edpa-reporting-integration-test.result == 'success' }}
     needs: [terraform, run-tests, run-edpa-cloud-test, run-edpa-reporting-integration-test]
     uses: ./.github/workflows/dashboard-isolation-test.yml
     secrets: inherit
@@ -629,7 +715,13 @@ jobs:
       environment: ${{ inputs.environment }}
 
   run-dashboard-compliance-check:
-    if: inputs.run-tests
+    if: >-
+      ${{ !cancelled()
+      && inputs.run-tests
+      && needs.terraform.result == 'success'
+      && needs.run-tests.result == 'success'
+      && needs.run-edpa-cloud-test.result == 'success'
+      && needs.run-edpa-reporting-integration-test.result == 'success' }}
     needs: [terraform, run-tests, run-edpa-cloud-test, run-edpa-reporting-integration-test]
     runs-on: ubuntu-22.04
     permissions:

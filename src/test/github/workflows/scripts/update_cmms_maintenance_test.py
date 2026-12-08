@@ -15,8 +15,13 @@
 """Regressions for ordinary and opt-in maintenance rollouts."""
 
 import ast
+import json
+import os
 from pathlib import Path
 import re
+import subprocess
+import tempfile
+import textwrap
 import unittest
 
 WORKFLOW = (
@@ -51,21 +56,31 @@ def dependencies(job):
     return re.findall(r"[\w-]+", field(job, "needs"))
 
 
+def ancestors(job):
+    parents = dependencies(job)
+    return set(parents).union(*(ancestors(parent) for parent in parents))
+
+
 def enabled(
-    job, apply=True, drain=False, results=None, paused_at="", cancelled=False
+    job,
+    apply=True,
+    drain=False,
+    results=None,
+    paused_at="",
+    cancelled=False,
+    run_tests=True,
+    environment="dev",
 ):
     results = results or {}
     expression = field(job, "if")
     if not expression:
         return not cancelled and all(
-            results.get(key, "success") == "success"
-            for key in dependencies(job)
+            results.get(key, "success") == "success" for key in ancestors(job)
         )
-    # Actions applies success() implicitly unless a status function is present.
+    # Actions also considers skipped ancestors in its implicit success() guard.
     if not re.search(r"\b(cancelled|always)\(", expression):
         if cancelled or any(
-            results.get(key, "success") != "success"
-            for key in dependencies(job)
+            results.get(key, "success") != "success" for key in ancestors(job)
         ):
             return False
     expression = expression.replace("always()", "True").replace(
@@ -77,11 +92,18 @@ def enabled(
     expression = expression.replace(
         "needs.prepare-rollout.outputs.paused-at", repr(paused_at)
     )
+    expression = expression.replace(
+        "inputs.run-tests", repr(run_tests)
+    ).replace("inputs.environment", repr(environment))
     expression = re.sub(
         r"needs\.([\w-]+)\.result",
         lambda m: repr(results.get(m[1], "success")),
         expression,
     )
+    return evaluate(expression)
+
+
+def evaluate(expression):
     expression = (
         re.sub(r"!(?!=)", " not ", expression)
         .replace("&&", " and ")
@@ -106,7 +128,156 @@ def enabled(
     )
 
 
+NORMAL_JOBS = (
+    "update-kingdom",
+    "update-population-fulfiller",
+    "update-secure-computation",
+    "update-edp-aggregator-service",
+    "terraform",
+    "update-aggregator-duchy",
+    "update-worker1-duchy",
+    "update-worker2-duchy",
+    "update-simulators",
+    "update-reporting-v2",
+    "prepare-high-overlap-dataset",
+    "run-tests",
+    "run-edpa-cloud-test",
+    "run-edpa-reporting-integration-test",
+    "run-dashboard-isolation-test",
+    "run-dashboard-compliance-check",
+    "run-event-group-sync-scale-test",
+)
+
+
 class UpdateCmmsMaintenanceTest(unittest.TestCase):
+
+    def test_kingdom_prerequisites_apply_only_before_normal_rollouts(self):
+        job = "prepare-kingdom-prerequisites"
+        self.assertIn(job, dependencies("update-kingdom"))
+        self.assertIn("kingdom-prerequisites-only: true", JOBS[job])
+        self.assertIn("prepare-rollout", dependencies(job))
+        for apply in (False, True):
+            for drain in (False, True):
+                with self.subTest(apply=apply, drain=drain):
+                    self.assertEqual(
+                        enabled(job, apply=apply, drain=drain),
+                        apply and not drain,
+                    )
+
+    def test_skipped_prerequisite_apply_does_not_skip_preview_or_maintenance(
+        self,
+    ):
+        for apply, drain in ((False, False), (False, True), (True, True)):
+            results = {"prepare-kingdom-prerequisites": "skipped"}
+            if not apply:
+                results.update({job: "skipped" for job in MAINTENANCE})
+            for job in NORMAL_JOBS:
+                with self.subTest(apply=apply, drain=drain, job=job):
+                    self.assertTrue(
+                        enabled(
+                            job,
+                            apply=apply,
+                            drain=drain,
+                            results=results,
+                            environment="qa",
+                        )
+                    )
+
+    def test_terraform_prerequisites_select_targets_and_skip_worker_outputs(
+        self,
+    ):
+        source = WORKFLOW.with_name("terraform-cmms-v2.yml").read_text()
+        args = re.search(
+            r"TF_CLI_ARGS_plan: >-\n((?:          .*\n)+)", source
+        )[1]
+        args = (
+            args.strip()
+            .replace("\n", " ")
+            .removeprefix(chr(36) + "{{")
+            .removesuffix("}}")
+        )
+        outputs = source.split("    - name: Read WorkItem TEE MIG names\n", 1)[
+            1
+        ]
+        condition = re.search(r"if: \$\{\{ (.*?) \}\}", outputs)[1]
+        for prerequisites_only in (False, True):
+            with self.subTest(prerequisites_only=prerequisites_only):
+                selected = args.replace(
+                    "inputs.kingdom-prerequisites-only",
+                    repr(prerequisites_only),
+                )
+                self.assertEqual(
+                    evaluate(selected).split(),
+                    [
+                        "-target=module.kingdom_default_node_pool",
+                        "-target=module.kingdom.google_spanner_database_iam_member.kingdom_schema_reader",
+                    ]
+                    if prerequisites_only
+                    else [],
+                )
+                for apply in (False, True):
+                    selected = condition.replace(
+                        "inputs.kingdom-prerequisites-only",
+                        repr(prerequisites_only),
+                    ).replace("inputs.apply", repr(apply))
+                    self.assertEqual(
+                        evaluate(selected), apply and not prerequisites_only
+                    )
+
+    def test_skipped_maintenance_does_not_skip_downstream_rollout_or_tests(
+        self,
+    ):
+        results = {job: "skipped" for job in MAINTENANCE}
+        for apply in (True, False):
+            for job in NORMAL_JOBS:
+                with self.subTest(apply=apply, job=job):
+                    self.assertTrue(
+                        enabled(
+                            job, apply=apply, results=results, environment="qa"
+                        )
+                    )
+        self.assertFalse(
+            enabled(
+                "run-event-group-sync-scale-test",
+                results=results,
+                environment="dev",
+            )
+        )
+
+    def test_downstream_jobs_require_every_direct_prerequisite(self):
+        for job in NORMAL_JOBS:
+            for prerequisite in dependencies(job):
+                if job == "update-kingdom" and prerequisite in MAINTENANCE:
+                    continue
+                for result in ("failure", "cancelled", "skipped"):
+                    with self.subTest(
+                        job=job, prerequisite=prerequisite, result=result
+                    ):
+                        results = {job: "skipped" for job in MAINTENANCE}
+                        results[prerequisite] = result
+                        self.assertFalse(
+                            enabled(job, results=results, environment="qa")
+                        )
+
+    def test_cancellation_blocks_all_downstream_jobs(self):
+        for job in NORMAL_JOBS:
+            with self.subTest(job=job):
+                self.assertFalse(enabled(job, cancelled=True, environment="qa"))
+
+    def test_tests_can_be_disabled_without_disabling_deployment(self):
+        results = {job: "skipped" for job in MAINTENANCE}
+        for job in NORMAL_JOBS:
+            with self.subTest(job=job):
+                is_test_job = (
+                    job.startswith("run-")
+                    or job == "prepare-high-overlap-dataset"
+                )
+                self.assertEqual(
+                    enabled(
+                        job, results=results, environment="qa", run_tests=False
+                    ),
+                    not is_test_job,
+                )
 
     def test_maintenance_defaults_off_for_both_entry_points(self):
         self.assertEqual(
@@ -134,6 +305,122 @@ class UpdateCmmsMaintenanceTest(unittest.TestCase):
                         results={MAINTENANCE[-1]: "skipped"},
                     )
                 )
+
+    def run_kingdom_rollout(self, deployments, failed_deployment=""):
+        kingdom = WORKFLOW.with_name("configure-kingdom.yml").read_text()
+        match = re.search(
+            r"- name: Wait for rollout\n        if: .*\n        run: \|\n"
+            r"((?:          .*\n)+)",
+            kingdom,
+        )
+        self.assertIsNotNone(match)
+        script = textwrap.dedent(match[1])
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            kubectl = root / "kubectl"
+            kubectl.write_text(
+                "#!/usr/bin/env python3\n"
+                "import json, os, sys\n"
+                'with open(os.environ["KUBECTL_LOG"], "a") as stream:\n'
+                '    stream.write(json.dumps(sys.argv[1:]) + "\\n")\n'
+                'if sys.argv[1:3] == ["get", "deployments"]:\n'
+                '    print(os.environ["FAKE_DEPLOYMENTS"])\n'
+                'elif sys.argv[1:3] == ["rollout", "status"]:\n'
+                '    if sys.argv[3] == os.environ["FAKE_FAILED_DEPLOYMENT"]:\n'
+                "        sys.exit(1)\n"
+                "else:\n"
+                "    sys.exit(2)\n"
+            )
+            kubectl.chmod(0o755)
+            log = root / "kubectl.log"
+            result = subprocess.run(
+                [
+                    "bash",
+                    "--noprofile",
+                    "--norc",
+                    "-e",
+                    "-o",
+                    "pipefail",
+                    "-c",
+                    script,
+                ],
+                env={
+                    **os.environ,
+                    "PATH": str(root) + os.pathsep + os.environ["PATH"],
+                    "KUBECTL_LOG": str(log),
+                    "FAKE_DEPLOYMENTS": "\n".join(deployments),
+                    "FAKE_FAILED_DEPLOYMENT": failed_deployment,
+                },
+                capture_output=True,
+                text=True,
+                timeout=5,
+                check=False,
+            )
+            calls = [json.loads(line) for line in log.read_text().splitlines()]
+        return result, [
+            call for call in calls if call[:2] == ["rollout", "status"]
+        ]
+
+    def test_kingdom_rollout_allows_longer_migrations_only_for_data_server(
+        self,
+    ):
+        # Match the resource name regardless of kubectl's resource-type spelling.
+        for prefix in ("deployment.apps/", "deployment/"):
+            with self.subTest(prefix=prefix):
+                deployments = [
+                    prefix + "v2alpha-public-api-server-deployment",
+                    prefix + "gcp-kingdom-data-server-deployment",
+                    prefix + "system-api-server-deployment",
+                ]
+                result, calls = self.run_kingdom_rollout(deployments)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(
+                    calls,
+                    [
+                        [
+                            "rollout",
+                            "status",
+                            deployments[0],
+                            "--namespace=default",
+                            "--timeout=5m",
+                        ],
+                        [
+                            "rollout",
+                            "status",
+                            deployments[1],
+                            "--namespace=default",
+                            "--timeout=30m",
+                        ],
+                        [
+                            "rollout",
+                            "status",
+                            deployments[2],
+                            "--namespace=default",
+                            "--timeout=5m",
+                        ],
+                    ],
+                )
+
+    def test_kingdom_rollout_stops_when_migration_or_api_rollout_fails(self):
+        deployments = [
+            "deployment.apps/gcp-kingdom-data-server-deployment",
+            "deployment.apps/v2alpha-public-api-server-deployment",
+            "deployment.apps/system-api-server-deployment",
+        ]
+        for index in (0, 1):
+            with self.subTest(failed_deployment=deployments[index]):
+                result, calls = self.run_kingdom_rollout(
+                    deployments, deployments[index]
+                )
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual(
+                    [call[2] for call in calls], deployments[: index + 1]
+                )
+
+    def test_kingdom_rollout_fails_when_no_deployments_exist(self):
+        result, calls = self.run_kingdom_rollout([])
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(calls, [])
 
     def test_normal_rollout_keeps_api_and_terraform_path(self):
         for job in (
@@ -218,10 +505,21 @@ class UpdateCmmsMaintenanceTest(unittest.TestCase):
 
     def test_readiness_check_remains_required_and_pause_is_opt_in(self):
         prepare = JOBS["prepare-rollout"]
+        self.assertNotIn("Check Kingdom Spanner index readiness", prepare)
+        kingdom = (WORKFLOW.parent / "configure-kingdom.yml").read_text()
         self.assertRegex(
-            prepare,
-            r"Check Kingdom Spanner index readiness\n      if: \$\{\{"
+            kingdom,
+            r"Check Kingdom Spanner index readiness\n        if: \$\{\{"
             r" inputs.apply \}\}",
+        )
+        # Wait for the startup migrator before checking indexes introduced by it.
+        self.assertLess(
+            kingdom.index("- name: kubectl apply"),
+            kingdom.index("- name: Wait for rollout"),
+        )
+        self.assertLess(
+            kingdom.index("- name: Wait for rollout"),
+            kingdom.index("- name: Check Kingdom Spanner index readiness"),
         )
         self.assertRegex(
             prepare,
@@ -229,6 +527,18 @@ class UpdateCmmsMaintenanceTest(unittest.TestCase):
             r" \$\{\{ inputs.apply && inputs.drain-workers \}\}",
         )
         self.assertIn("prepare-rollout", dependencies("update-kingdom"))
+
+    def test_failed_kingdom_migration_or_readiness_blocks_downstream(self):
+        for job in (
+            "update-population-fulfiller",
+            "update-secure-computation",
+            "update-edp-aggregator-service",
+        ):
+            for result in ("failure", "cancelled", "skipped"):
+                with self.subTest(job=job, result=result):
+                    self.assertFalse(
+                        enabled(job, results={"update-kingdom": result})
+                    )
 
     def test_paused_recovery_warning_requires_actual_maintenance_pause(self):
         results = {"terraform": "failure"}
