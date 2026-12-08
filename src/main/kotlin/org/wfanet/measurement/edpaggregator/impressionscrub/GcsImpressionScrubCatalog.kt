@@ -145,6 +145,7 @@ class GcsImpressionScrubCatalog(
       suspend fun publishAndCommit(
         publication: ImpressionScrubPublicationStore.Publication,
         reconcile: Boolean,
+        beforeCommit: (ScrubObjectVersion) -> Unit = {},
       ) {
         val original = publication.original
         val staged = publication.staged
@@ -181,6 +182,7 @@ class GcsImpressionScrubCatalog(
               versions.relocateRaw(original, staged, current.destinationUri, cutoff)
             }
           }
+        beforeCommit(destination)
         scope.commit(current, destination)
       }
 
@@ -359,18 +361,20 @@ class GcsImpressionScrubCatalog(
           override suspend fun publishRelocatedRaw(
             original: ScrubObjectVersion,
             replacement: ScrubObjectVersion,
+            beforeCommit: (ScrubObjectVersion) -> Unit,
           ) {
             val publication =
               relocation(ImpressionScrubPublicationStore.Publication(original, replacement))
-            publish(publication, exactRaw = true)
+            publish(publication, exactRaw = true, beforeCommit = beforeCommit)
           }
 
           private suspend fun publish(
             publication: ImpressionScrubPublicationStore.Publication,
             exactRaw: Boolean = false,
+            beforeCommit: (ScrubObjectVersion) -> Unit = {},
           ) {
             if (exactRaw) scope.prepareRaw(publication) else scope.prepare(publication)
-            publishAndCommit(publication, reconcile = false)
+            publishAndCommit(publication, reconcile = false, beforeCommit = beforeCommit)
           }
 
           private fun legacyRawArchiveFamilies(): Flow<RawScrubArchiveFamily> = flow {

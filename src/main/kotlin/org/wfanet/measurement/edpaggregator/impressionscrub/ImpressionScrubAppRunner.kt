@@ -224,6 +224,9 @@ class ImpressionScrubAppRunner : BaseTeeAppRunner() {
               versions.purgeBatchedStaging(staging.child("batched").child(planId).toUri())
             },
             savedRawFingerprintSources = inventory.streamSavedRawFingerprintSources(),
+            archiveInventory = { alreadyMatched ->
+              inventory.streamRawFileFamilies(request.rawVersionCutoff, alreadyMatched)
+            },
           )
         },
         publisher = publisher,

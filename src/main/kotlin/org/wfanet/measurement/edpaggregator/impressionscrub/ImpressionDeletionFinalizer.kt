@@ -14,6 +14,7 @@
 
 package org.wfanet.measurement.edpaggregator.impressionscrub
 
+import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
 import org.wfanet.measurement.edpaggregator.impressionscrub.ImpressionDeletionBatchStager.Context
@@ -67,11 +68,14 @@ class ImpressionDeletionFinalizer(
           files,
           rankUserIdColumnsByProvider[scope.dataProvider].orEmpty(),
           maxFilesInParallel,
-          rankFingerprintSources(
-            plan,
-            context,
-            receipts,
-            checkedArchived = scope.archiveAction == PURGE_ARCHIVED_FILES,
+          context.manifests.rankSources(
+            attempt.number,
+            rankFingerprintSources(
+              plan,
+              context,
+              receipts,
+              checkedArchived = scope.archiveAction == PURGE_ARCHIVED_FILES,
+            ),
           ),
           onUnreadableRankArchive = { context.manifests.recordUnreadableRankSource() },
         )
@@ -151,7 +155,6 @@ class ImpressionDeletionFinalizer(
         it.family.uri
       }
       .collect { (baseline, family) ->
-        if (family.archived.any { it.isSoftDeleted }) unreadable()
         if (baseline != null) validateBaseline(baseline, family)
         val checked =
           baseline
@@ -170,7 +173,11 @@ class ImpressionDeletionFinalizer(
         val receipt =
           if (baseline != null && checked.isNotEmpty()) receipts.forFamily(baseline) else null
 
-        suspend fun emitCandidate(generation: Long, archived: Boolean) {
+        suspend fun emitCandidate(
+          generation: Long,
+          archived: Boolean,
+          softDeleted: Boolean = false,
+        ) {
           val version = ScrubObjectVersion(family.uri, generation)
           // A historical file may have lacked the column. Revalidate it if it becomes live.
           val previouslyChecked =
@@ -180,12 +187,13 @@ class ImpressionDeletionFinalizer(
               receipt?.replacements?.containsKey(version) == true ||
               receipt?.unavailableArchives?.contains(version) == true
           ) {
+            if (softDeleted) unreadable()
             emit(RawFingerprintSource(version, archived))
           }
         }
         family.live?.let { emitCandidate(it.number, archived = false) }
         for (version in family.archived) {
-          emitCandidate(version.number, archived = true)
+          emitCandidate(version.number, archived = true, softDeleted = version.isSoftDeleted)
         }
       }
     context.savedRawFingerprintSources.collect { source ->
@@ -206,9 +214,13 @@ class ImpressionDeletionFinalizer(
     preserveArchives: Boolean,
     stage: suspend (ScrubObjectVersion) -> ScrubObjectVersion?,
     copyUnchanged: suspend (ScrubObjectVersion) -> ScrubObjectVersion,
-    relocate: suspend (ScrubObjectVersion, ScrubObjectVersion) -> Unit,
+    relocate: suspend (ScrubObjectVersion, ScrubObjectVersion, (ScrubObjectVersion) -> Unit) -> Unit,
   ): Flow<RawScrubArchiveFamily> = flow {
-    joinDeletionInventory(context.manifests.indexedBaseline(plan), context.inventory) {
+    val moved = ConcurrentHashMap.newKeySet<ScrubObjectVersion>()
+    joinDeletionInventory(
+        context.manifests.indexedBaseline(plan),
+        context.archiveInventory(moved::contains),
+      ) {
         it.family.uri
       }
       .collect { (baseline, family) ->
@@ -242,7 +254,8 @@ class ImpressionDeletionFinalizer(
             else stage(original).also { checked[generation] = it }
           val replacement = staged ?: if (preserveArchives) null else copyUnchanged(original)
           if (replacement != null) {
-            relocate(original, replacement)
+            // This inventory has already counted every registration for the original.
+            relocate(original, replacement) { moved.add(it) }
             relocated += generation
           }
         }

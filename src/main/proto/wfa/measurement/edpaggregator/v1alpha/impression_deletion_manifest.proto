@@ -90,3 +90,20 @@ message ImpressionDeletionBatchReceipt {
   // rows.
   bool clears_all_identities = 4;
 }
+
+// Private snapshot of exact rank lookup inputs, written before readers start.
+message ImpressionDeletionRankSources {
+  int32 attempt = 1;
+  int32 chunk_count = 2;
+}
+
+// One bounded chunk of the rank source snapshot.
+message ImpressionDeletionRankSourceChunk {
+  message Source {
+    string uri = 1;
+    int64 generation = 2;
+    bool archived = 3;
+  }
+
+  repeated Source sources = 1;
+}

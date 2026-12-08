@@ -2287,8 +2287,10 @@ by the batches. The finalizer still checks matched files, previously retained
 private archives, and any versions that were not scanned by the batches.
 
 Before upgrading to a worker that reuses archive receipts, pause new submissions
-and let active coordinated deletions finish on the old version. The worker uses
-a new private manifest format and cannot resume plans written in the old format.
+and let active coordinated deletions finish on the old version. Replace the
+entire worker pool before resuming. Old workers can mistake an unavailable
+archive in a new receipt for a verified no-match. Use the same drain before
+rolling back. This is required only when replacing an older preview worker.
 
 After verifying cleanup, the current finalizer reports success with the same
 WorkItem attempt number it used to take the provider fence. Metadata Storage
@@ -2350,7 +2352,11 @@ separate `managed-raw-prefix` for the provider and set the same location in
 `_scrubManagedRawStoragePrefixes` on the internal Metadata Storage deployment
 (or its `--impression-scrub-managed-raw-storage-prefix=PROVIDER=gs://BUCKET/PREFIX`
 flag). Apply the raw relocation schema and update both Metadata Storage servers
-before enabling the worker with this setting. Only the deletion worker writes
+before enabling the worker with this setting. If the deletion lane already runs
+an older preview, pause new requests and finish active deletions, including
+pending publications. Replace the entire worker pool before resuming. After
+relocation, keep workers and Metadata Storage versions that support managed
+registrations until no managed registrations remain. Only the deletion worker writes
 managed replacements; the labeling workers need read access. Keep the managed
 prefix outside any publisher upload folder or watched prefix.
 

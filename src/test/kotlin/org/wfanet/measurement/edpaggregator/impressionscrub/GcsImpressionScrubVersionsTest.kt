@@ -123,6 +123,28 @@ class GcsImpressionScrubVersionsTest {
     }
 
   @Test
+  fun `recovers a verified managed copy after the displaced source expires`() =
+    runBlocking<Unit> {
+      val staged = ScrubObjectVersion("gs://bucket/private-stage/verified", 81L)
+      val stage = blob(81L, name = "private-stage/verified")
+      val managed = "gs://bucket/managed/raw"
+      val managedId = BlobId.of("bucket", "managed/raw")
+      val saved = blob(91L, name = "managed/raw")
+      val match = Storage.BlobSourceOption.generationMatch()
+      whenever(storage.get(managedId)).thenReturn(saved)
+      whenever(saved.metadata).thenReturn(mapOf("edpa-raw-relocation-origin" to "71:${active.uri}"))
+      whenever(storage.get(stage.blobId)).thenReturn(stage)
+      whenever(stage.size).thenReturn(3L)
+      whenever(saved.size).thenReturn(3L)
+      whenever(storage.reader(stage.blobId, match)).thenReturn(reader(byteArrayOf(1, 2, 3)))
+      whenever(storage.reader(saved.blobId, match)).thenReturn(reader(byteArrayOf(1, 2, 3)))
+
+      assertThat(versions.relocateRaw(active, staged, managed, Instant.EPOCH))
+        .isEqualTo(ScrubObjectVersion(managed, 91L))
+      verify(storage, never()).copy(any<Storage.CopyRequest>())
+    }
+
+  @Test
   fun `preserved archive compares ciphertext checksums before approving the copy`() = runBlocking {
     val staged = ScrubObjectVersion("gs://bucket/private-stage/scrubbed", 81L)
     val stage = blob(81L, name = "private-stage/scrubbed")

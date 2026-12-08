@@ -269,6 +269,52 @@ class ImpressionDeletionInProcessTest {
     }
 
   @Test
+  fun `rank cleanup honors a no-match receipt when the exact archive becomes soft-deleted`() =
+    runBlocking<Unit> {
+      val fixture = Fixture(action = PURGE_ARCHIVED_FILES, purgeRanks = true)
+      fixture.archived[A] = mutableSetOf(101L)
+      val apply = ImpressionDeletionTasks.apply(NAME)
+      fixture.coordinator.run(ImpressionDeletionTasks.plan(NAME), 1)
+      fixture.coordinator.run(ImpressionDeletionTasks.batch(NAME, 0), 1)
+      fixture.coordinator.run(ImpressionDeletionTasks.batch(NAME, 1), 1)
+      assertThat(fixture.readDuringStaging).contains(A to 101L)
+
+      fixture.softDeletedArchives += ScrubObjectVersion(A, 101L)
+      val first = assertFailsWith<IllegalStateException> { fixture.coordinator.run(apply, 1) }
+      assertThat(first).hasMessageThat().contains("affected raw archives remain recoverable")
+      assertThat(fixture.rankLookups.map { it.version }).doesNotContain(ScrubObjectVersion(A, 101L))
+      assertThat(fixture.rankRemovals).isNotEmpty()
+
+      fixture.archived.clear()
+      fixture.archivesRecoverable = false
+      fixture.coordinator.run(apply, 2)
+      assertThat(fixture.current.state).isEqualTo(State.SUCCEEDED)
+    }
+
+  @Test
+  fun `rank retry keeps the required private source even when marking its loss failed`() =
+    runBlocking<Unit> {
+      val fixture = Fixture(purgeRanks = true)
+      val apply = ImpressionDeletionTasks.apply(NAME)
+      fixture.coordinator.run(ImpressionDeletionTasks.plan(NAME), 1)
+      fixture.coordinator.run(ImpressionDeletionTasks.batch(NAME, 0), 1)
+      fixture.coordinator.run(ImpressionDeletionTasks.batch(NAME, 1), 1)
+      fixture.unavailableRankArchives += SAVED_ARCHIVE.version
+      fixture.failUnreadableMarker = true
+      val first = assertFailsWith<IllegalStateException> { fixture.coordinator.run(apply, 1) }
+      assertThat(first).hasMessageThat().contains("Cannot record unreadable rank source")
+      assertThat(fixture.rankRemovals).isEmpty()
+
+      fixture.savedArchive = null
+      fixture.archivesRecoverable = false
+      fixture.failUnreadableMarker = false
+      val retry = assertFailsWith<IllegalStateException> { fixture.coordinator.run(apply, 2) }
+      assertThat(retry).hasMessageThat().contains("Required private archive is unavailable")
+      assertThat(fixture.current.state).isEqualTo(State.APPLYING)
+      assertThat(fixture.publications).isEmpty()
+    }
+
+  @Test
   fun `rank cleanup cannot succeed after a soft-deleted private archive ages out`() =
     runBlocking<Unit> {
       val fixture = Fixture(purgeRanks = true)
@@ -428,6 +474,9 @@ class ImpressionDeletionInProcessTest {
 
     var movingArchive = false
     var savedArchive: RawFingerprintSource? = SAVED_ARCHIVE
+    val softDeletedArchives = mutableSetOf<ScrubObjectVersion>()
+    val unavailableRankArchives = mutableSetOf<ScrubObjectVersion>()
+    var failUnreadableMarker = false
 
     private val inventory = flow {
       if (fenced && movingArchive) {
@@ -469,7 +518,10 @@ class ImpressionDeletionInProcessTest {
       }
       for ((uri, generation) in live.toMap()) {
         val active = if (uri in postCutoff) null else Generation(generation, 100)
-        val retired = archived[uri].orEmpty().map { Generation(it, 100) }
+        val retired =
+          archived[uri].orEmpty().map {
+            Generation(it, 100, isSoftDeleted = ScrubObjectVersion(uri, it) in softDeletedArchives)
+          }
         if (active == null && retired.isEmpty()) continue
         emit(
           ImpressionScrubFileFamily(
@@ -482,7 +534,18 @@ class ImpressionDeletionInProcessTest {
         )
       }
     }
-    private val manifests = ImpressionDeletionManifests(MemoryImpressionDeletionManifestObjects())
+    private val manifestObjects = MemoryImpressionDeletionManifestObjects()
+    private val manifests =
+      ImpressionDeletionManifests(
+        object : ImpressionDeletionManifests.Objects by manifestObjects {
+          override suspend fun create(key: String, value: ByteArray): ByteArray {
+            check(!failUnreadableMarker || key != "unreadable-rank-source.pb") {
+              "Cannot record unreadable rank source"
+            }
+            return manifestObjects.create(key, value)
+          }
+        }
+      )
     private val finalizer =
       ImpressionDeletionFinalizer(
         this,
@@ -579,10 +642,17 @@ class ImpressionDeletionInProcessTest {
     override suspend fun publishRelocatedRaw(
       original: ScrubObjectVersion,
       replacement: ScrubObjectVersion,
+      beforeCommit: (ScrubObjectVersion) -> Unit,
     ) {
       check(fenced && original.uri != replacement.uri)
       val pins = registeredArchives.getValue(original.uri)
       check(original.generation in pins)
+      beforeCommit(
+        ScrubObjectVersion(
+          "gs://private/managed/${original.generation}.parquet",
+          replacement.generation,
+        )
+      )
       registeredArchives[original.uri] = pins - original.generation
       managedPublications += original
     }
@@ -656,10 +726,18 @@ class ImpressionDeletionInProcessTest {
       assertThat(buckets).containsExactly("example")
       assertThat(userIdColumns).containsExactly("event_id")
       rankLookups += original
+      check(original.version !in unavailableRankArchives) {
+        "Required private archive is unavailable"
+      }
       if (original.version.generation < 100) {
         emit("event_id", UserIdDigest(original.version.generation, 0))
       }
     }
+
+    override suspend fun isArchivedParquetUnavailable(
+      original: ScrubObjectVersion,
+      scope: ImpressionScrubScope.ReferenceBuckets,
+    ): Boolean = original in unavailableRankArchives
 
     override suspend fun stageRankMap(
       original: ScrubRankMap,
