@@ -23,8 +23,8 @@ option java_package = "org.wfanet.measurement.config.reporting";
 option java_multiple_files = true;
 option java_outer_classname = "DataProviderReportingConfigProto";
 
-// Reporting server configuration declaring which event template fields
-// DataProviders do not fully populate.
+// Reporting server configuration declaring which event template fields and
+// values each DataProvider supports.
 //
 // A report that filters on a field or value that one of its DataProviders does
 // not support for the window is invalid. When grouping by a field, the row for
@@ -35,7 +35,7 @@ message DataProviderReportingConfigs {
   // Configs for the DataProviders in the deployment. There may be at most one
   // entry per DataProvider.
   //
-  // A DataProvider without an entry fully supports every field.
+  // A DataProvider without an entry supports no field.
   repeated DataProviderReportingConfig configs = 1;
 }
 
@@ -45,8 +45,8 @@ message DataProviderReportingConfig {
   string data_provider = 1
       [(google.api.resource_reference).type = "halo.wfanet.org/DataProvider"];
 
-  // Limited support for a single event template field.
-  message DataProviderLimitedFieldSupport {
+  // Support for a single event template field.
+  message DataProviderFieldSupport {
     // A field path with respect to the local market Event message with `.`
     // as the traversal operator, e.g. `person.gender`. Required.
     //
@@ -81,6 +81,9 @@ message DataProviderReportingConfig {
         bool all_values = 3;
 
         // The supported values of an enum field, excluding the zero value.
+        //
+        // Must not be set for a population field, i.e. one whose
+        // `EventFieldDescriptor.population_attribute` is `true`.
         EnumValues enum_values = 4;
       }
     }
@@ -92,7 +95,7 @@ message DataProviderReportingConfig {
     repeated SupportPeriod support_periods = 2;
   }
 
-  // Fields this DataProvider does not fully support. Every field without an
-  // entry is fully supported.
-  repeated DataProviderLimitedFieldSupport limited_field_supports = 2;
+  // Fields this DataProvider supports. Every field without an entry is not
+  // supported.
+  repeated DataProviderFieldSupport field_supports = 2;
 }
