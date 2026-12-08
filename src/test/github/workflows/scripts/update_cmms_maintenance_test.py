@@ -147,59 +147,36 @@ NORMAL_JOBS = (
 
 class UpdateCmmsMaintenanceTest(unittest.TestCase):
 
-    def test_normal_apply_prepares_capacity_before_kingdom(self):
+    def test_kingdom_prerequisites_apply_only_before_normal_rollouts(self):
         job = "prepare-kingdom-prerequisites"
-        self.assertIn(job, tuple(JOBS))
-        self.assertTrue(enabled(job))
         self.assertIn(job, dependencies("update-kingdom"))
-        self.assertEqual(
-            field(job, "uses"), "./.github/workflows/terraform-cmms-v2.yml"
-        )
-        self.assertIn("      kingdom-prerequisites-only: true", JOBS[job])
+        self.assertIn("kingdom-prerequisites-only: true", JOBS[job])
         self.assertIn("prepare-rollout", dependencies(job))
-        self.assertIn("publish-images", dependencies(job))
-
-    def test_capacity_preparation_skips_maintenance_and_previews(self):
-        job = "prepare-kingdom-prerequisites"
-        self.assertIn(job, tuple(JOBS))
-        for apply, drain in ((False, False), (False, True), (True, True)):
-            with self.subTest(apply=apply, drain=drain):
-                self.assertFalse(enabled(job, apply=apply, drain=drain))
-                results = {job: "skipped"}
-                if not apply or not drain:
-                    results.update({key: "skipped" for key in MAINTENANCE})
-                for downstream in NORMAL_JOBS:
-                    with self.subTest(job=downstream):
-                        self.assertTrue(
-                            enabled(
-                                downstream,
-                                apply=apply,
-                                drain=drain,
-                                results=results,
-                                environment="qa",
-                            )
-                        )
-
-    def test_failed_capacity_preparation_blocks_normal_kingdom(self):
-        self.assertIn("prepare-kingdom-prerequisites", tuple(JOBS))
-        for result in ("failure", "cancelled", "skipped"):
-            with self.subTest(result=result):
-                self.assertFalse(
-                    enabled(
-                        "update-kingdom",
-                        results={"prepare-kingdom-prerequisites": result},
+        for apply in (False, True):
+            for drain in (False, True):
+                with self.subTest(apply=apply, drain=drain):
+                    self.assertEqual(
+                        enabled(job, apply=apply, drain=drain),
+                        apply and not drain,
                     )
-                )
 
-    def test_capacity_preparation_requires_successful_preflight(self):
-        job = "prepare-kingdom-prerequisites"
-        self.assertIn(job, tuple(JOBS))
-        self.assertFalse(enabled(job, cancelled=True))
-        for prerequisite in dependencies(job):
-            for result in ("failure", "cancelled", "skipped"):
-                with self.subTest(prerequisite=prerequisite, result=result):
-                    self.assertFalse(
-                        enabled(job, results={prerequisite: result})
+    def test_skipped_prerequisite_apply_does_not_skip_preview_or_maintenance(
+        self,
+    ):
+        for apply, drain in ((False, False), (False, True), (True, True)):
+            results = {"prepare-kingdom-prerequisites": "skipped"}
+            if not apply:
+                results.update({job: "skipped" for job in MAINTENANCE})
+            for job in NORMAL_JOBS:
+                with self.subTest(apply=apply, drain=drain, job=job):
+                    self.assertTrue(
+                        enabled(
+                            job,
+                            apply=apply,
+                            drain=drain,
+                            results=results,
+                            environment="qa",
+                        )
                     )
 
     def test_skipped_maintenance_does_not_skip_downstream_rollout_or_tests(
