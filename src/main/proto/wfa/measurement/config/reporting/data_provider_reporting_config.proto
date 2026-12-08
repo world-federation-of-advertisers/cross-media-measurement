@@ -35,7 +35,8 @@ message DataProviderReportingConfigs {
   // Configs for the DataProviders in the deployment. There may be at most one
   // entry per DataProvider.
   //
-  // A DataProvider without an entry supports no field.
+  // A DataProvider without an entry is not restricted: every field and value
+  // is supported for it.
   repeated DataProviderReportingConfig configs = 1;
 }
 
