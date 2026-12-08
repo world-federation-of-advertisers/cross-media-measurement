@@ -272,17 +272,17 @@ class ImpressionDeletionInProcessTest {
   fun `rank cleanup honors a no-match receipt when the exact archive becomes soft-deleted`() =
     runBlocking<Unit> {
       val fixture = Fixture(action = PURGE_ARCHIVED_FILES, purgeRanks = true)
-      fixture.archived[A] = mutableSetOf(101L)
+      fixture.archived[A] = mutableSetOf(111L)
       val apply = ImpressionDeletionTasks.apply(NAME)
       fixture.coordinator.run(ImpressionDeletionTasks.plan(NAME), 1)
       fixture.coordinator.run(ImpressionDeletionTasks.batch(NAME, 0), 1)
       fixture.coordinator.run(ImpressionDeletionTasks.batch(NAME, 1), 1)
-      assertThat(fixture.readDuringStaging).contains(A to 101L)
+      assertThat(fixture.readDuringStaging).contains(A to 111L)
 
-      fixture.softDeletedArchives += ScrubObjectVersion(A, 101L)
+      fixture.softDeletedArchives += ScrubObjectVersion(A, 111L)
       val first = assertFailsWith<IllegalStateException> { fixture.coordinator.run(apply, 1) }
       assertThat(first).hasMessageThat().contains("affected raw archives remain recoverable")
-      assertThat(fixture.rankLookups.map { it.version }).doesNotContain(ScrubObjectVersion(A, 101L))
+      assertThat(fixture.rankLookups.map { it.version }).doesNotContain(ScrubObjectVersion(A, 111L))
       assertThat(fixture.rankRemovals).isNotEmpty()
 
       fixture.archived.clear()
