@@ -168,9 +168,11 @@ using k8s YAML.
         - {your_trustee_cidr_range}
 ```
 
-`externalTrafficPolicy: Local` preserves the mill source IP so that the subnet
-allowlists still match when the API pod and load balancer backend are on different
-nodes.
+With `externalTrafficPolicy: Local`, the load balancer routes new connections
+only to nodes with a ready local API pod. This avoids cross-node forwarding and
+preserves the mill source IP for the subnet allowlists. If the API pod moves,
+new connections can be briefly interrupted while the load balancer updates
+which nodes are healthy.
 
 Additionally, ensure that the network policy for the `internal-api-server`
 allows ingress from the `trustee_mill_subnetwork_cidr_range`. Again see the YAML
