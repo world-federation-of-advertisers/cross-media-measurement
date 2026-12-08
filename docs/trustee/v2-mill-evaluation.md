@@ -53,6 +53,7 @@ inconsistent:
 *   a vector's length does not match the `PopulationSpec` and the sampling
     interval;
 *   a query names a vector the computation does not hold;
+*   a query's `vid_filter` has reach clauses (see Query evaluation);
 *   a vector was built against a different `PopulationSpec`. Each fulfillment
     carries the fingerprint of the `PopulationSpec` the `DataProvider` built its
     vector from, which the Mill compares with the fingerprint of the
@@ -108,14 +109,18 @@ while sorting, and the table keeps 4 bytes per VID.
 
 ## Query evaluation
 
-Each `Query` reads as `SELECT reach, frequency, impressions FROM summands WHERE
-vid_filter GROUP BY grouping_paths`.
+Each `Query` is a union: it reads as `SELECT reach, frequency, impressions FROM
+summands WHERE attributes GROUP BY grouping_paths`. The Mill does not yet support
+`vid_filter` reach clauses, which select VIDs by which vectors did or did not
+reach them, and fails a computation whose queries use them (see Alternatives
+considered). Every `DataProvider` that affects a cell is therefore one of its
+summands.
 
 ### Compilation
 
 Before reading any vector data, the Mill compiles each query:
 
-*   `summands` and every reach clause become arrays of vector indexes.
+*   `summands` become an array of vector indexes.
 *   The `vid_filter.attributes` map becomes a pass or fail flag per
     subpopulation.
 *   `grouping_paths` become a group id per subpopulation, one per distinct
@@ -152,7 +157,6 @@ for each position p, in order:
   s = subpopulation[p]
   for each query q:
     skip if q's attribute filter fails for s
-    skip if q has reach clauses and none holds at p
     f = sum of counts at p over q's summands
     skip if f == 0
     acc = q's accumulator for the group of s
@@ -163,12 +167,7 @@ for each position p, in order:
       acc.slice_reach[DataProvider] += 1
 ```
 
-A reach clause holds when the VID's count is greater than zero in at least one
-vector of every reached set and zero in every vector of the unreached set. A VID
-passes the filter when any clause holds.
-
-Time is linear in the number of positions times the summands and clause sizes
-of all queries. Memory is the chunk of each vector in flight, the accumulators,
+Time is linear in the number of positions times the summands of all queries. Memory is the chunk of each vector in flight, the accumulators,
 and the subpopulation table, so the vectors never need to be held whole.
 
 Each cell's histogram has `max(127, max_frequency)` bins: at least the 127 a
@@ -189,54 +188,55 @@ thresholds, so neither travels with the computation.
 
 A cell's slice for a `DataProvider` is the VIDs in the cell that the
 `DataProvider`'s summand vectors reached, counted once per VID. After the first
-pass, each slice of each cell takes the noised minimum-reach test:
+pass, each slice of each cell takes the minimum-reach test on its raw reach,
+scaled by the sampling interval width, as TrusTEE v1 tests each `DataProvider`'s
+contribution before it enters the aggregate:
 
 *   If every slice passes, the cell is emitted from the histogram it already
     holds.
 *   If no slice passes, the cell is suppressed.
 *   If some slices fail, the cell is rebuilt in a corrective pass in which each
-    failed `DataProvider`'s vectors are read as zero. The zero applies wherever
-    the cell's query uses those vectors, in its summands and in its reach
-    clauses alike, so a failed `DataProvider` neither adds counts nor shapes
-    which VIDs the cell covers. For example, if a cell covers the VIDs reached
-    by both A and B and B's slice fails, the rebuilt cell covers no VIDs and is
-    suppressed. The first-pass histogram cannot be corrected in place, because
-    a VID's frequency is a sum across slices that the histogram does not
-    separate.
+    failed `DataProvider`'s vectors are read as zero, as TrusTEE v1 treats a
+    contribution below the threshold. The first-pass histogram cannot be
+    corrected in place, because a VID's frequency is a sum across slices that
+    the histogram does not separate.
 
-The Mill evaluates at most two passes. The verdicts are taken once, on the
-first pass's slices, and are final: the rebuilt cell is emitted as computed,
-without testing its slices again. The corrective pass walks the vectors again
+The Mill evaluates at most two passes. A slice depends only on its own
+`DataProvider`'s vectors, so removing one `DataProvider` cannot change another's
+verdict: the verdicts are taken once, on the first pass's slices, and the
+rebuilt cell is emitted as computed. The corrective pass walks the vectors again
 but evaluates only the cells that lost a slice. Reports with many thin cells,
 deep breakdowns or short windows drop slices most often and come closest to two
 full passes.
 
-A `DataProvider`'s reported impression count is an upper bound on its reach in
-every cell. If that count is below the threshold, the Mill removes the
-`DataProvider`'s slices from every cell before the first pass, without
-allocating any histogram for them. A count the `DataProvider` noised
-is compared to the threshold directly. An exact count is pruned only when it
-falls short of the threshold by more than the noise truncation bound, so that
-the prune fires only where the noised test would fail anyway. The first Mill
+A `DataProvider`'s exact reported impression count is an upper bound on its
+reach in every cell. If that count is below the threshold, the Mill can remove
+the `DataProvider`'s slices from every cell before the first pass, without
+allocating any histogram for them, since each of its slices would fail the test
+anyway. A noised count bounds nothing, so it does not prune. The first Mill
 release does not prune yet; the slice test reaches the same verdicts, so the
 prune only saves work.
 
 ## Noise
 
-Each emitted cell is noised deterministically, so that rerunning the same
-computation returns the same figures. The noise is seeded from the measurement's
-resource name, the query's `id`, the cell's grouping values, and the cell's
-fingerprint as released: the first pass's fingerprint when no slice failed, or
-the corrective pass's otherwise, which reads failed `DataProviders`' vectors as
-zero. Each slice test is seeded likewise, but from its own fingerprint, over
-the positions and counts of that `DataProvider`'s vectors alone. A failed
-`DataProvider` therefore never influences the noise, on the released cell or on
-another `DataProvider`'s slice test, and two unrelated measurements whose cells
-hold the same data do not share noise. This
-step also computes each cell's variance.
+Each emitted cell is noised as TrusTEE v1 noises a result, with the same
+deterministic truncated-Laplace noiser and the same seed: the fingerprint of the
+cell's combined frequency vector, which holds each VID's summed summand counts
+if the VID is in the cell and zero otherwise, together with the number of
+summand vectors combined. The fingerprint is the cell's as released: the first
+pass's when no slice failed, or the corrective pass's otherwise, which reads
+failed `DataProviders`' vectors as zero, so a failed `DataProvider` never
+influences the noise. Nothing from the query or the measurement enters the
+seed, so the same data draws the same noise whatever query, `id` or
+`Measurement` it is released under, and two queries whose cells hold the same
+data share noise, as in TrusTEE v1. This step also computes each cell's
+variance.
 
 Reach and each frequency bin take a truncated-Laplace draw at sensitivity 1,
-with the attested image's privacy parameters. Under noise the result thresholds
+with the attested image's privacy parameters. Each released quantity has its own
+draw label: the top bin, which counts `max_frequency` or more, is labeled apart
+from the bin of exactly that frequency, so that results requested with different
+`max_frequency` values cannot be subtracted to an exact count. Under noise the result thresholds
 are required. The `QueryResult` reports the mechanism and the TrusTEE v2
 methodology.
 
@@ -250,8 +250,8 @@ the result changes.
 
 The clip search the EDP Aggregator uses for a `DataProvider`'s own impression
 count runs over the cell's histogram folded to 127 bins. It charges the attested
-image's privacy parameters, draws Gaussian noise seeded like the cell's other
-noise in a separate domain, and returns the impressions counted at a per-VID
+image's privacy parameters, draws Gaussian noise seeded by the cell's
+fingerprint, and returns the impressions counted at a per-VID
 clip `c` it chooses from the data, with their variance. The clip is chosen from
 noised figures, so it may be used downstream. No cell is scaled or otherwise
 adjusted: the impressions of a breakdown may add up to less than the
@@ -340,10 +340,17 @@ then completes the `Measurement`.
     order, but drops the demographic breakdowns that multimeasurement exists to
     provide.
 
+*   **Reach clauses.** A `vid_filter` reach clause selects VIDs by which vectors
+    did or did not reach them, e.g. the VIDs reached by A and not by B. It
+    would give frequency histograms and impressions for such sections of the
+    Venn diagram, which cannot be derived from unions, and unique and
+    incremental reach as a single noised result rather than as the difference
+    of two. But a `DataProvider` that appears only in a reach clause can change
+    a cell without contributing to it, and how to threshold it is not settled:
+    its effect on a cell can be small even when its own reach is large. The
+    Mill rejects reach clauses until that is designed.
+
 ## Future optimizations
 
-*   Compute one "reached" bitmask per position over the N vectors, so that
-    every reach clause becomes two mask tests instead of reading counts per
-    query.
 *   Split chunks across threads with per-thread accumulators merged at the end.
     The accumulators hold integer sums, so the result is unchanged.
