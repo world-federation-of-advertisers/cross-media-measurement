@@ -272,7 +272,6 @@ class CellReleaserTest {
         sliceReach = mapOf(),
         dataProviders = setOf(),
         fingerprint = byteArrayOf(0),
-        sliceFingerprints = mapOf(),
       )
 
     private fun suppressedCell(binCount: Int) =

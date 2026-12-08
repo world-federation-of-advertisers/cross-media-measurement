@@ -34,9 +34,7 @@ import org.wfanet.measurement.internal.duchy.NoiseMechanism
  * As in TrusTEE, each draw is seeded only by the
  * [DeterministicTruncatedLaplaceResultNoiser.fingerprint] of the data it noises, so the same data
  * draws the same noise whatever query, query id or `Measurement` it is released under. A cell's
- * figures are seeded by [QueryEvaluator.Cell.fingerprint], and each `DataProvider`'s slice test by
- * that slice's fingerprint alone, so that no `DataProvider`'s vectors change the noise on another's
- * slice test.
+ * figures are seeded by [QueryEvaluator.Cell.fingerprint].
  */
 class CellNoise(private val params: CellPrivacyParams) {
   /**
@@ -51,13 +49,6 @@ class CellNoise(private val params: CellPrivacyParams) {
    * fingerprint. Impressions are noised by [impressions] instead.
    */
   fun cellNoiser(cell: QueryEvaluator.Cell): ResultNoiser = noiser(cell.fingerprint)
-
-  /**
-   * Returns the noiser for the slice test of [dataProvider]'s slice of [cell], seeded from that
-   * slice's fingerprint.
-   */
-  fun sliceNoiser(cell: QueryEvaluator.Cell, dataProvider: String): ResultNoiser =
-    noiser(cell.sliceFingerprints.getValue(dataProvider))
 
   /** The mechanism every cell is noised with, as the public API reports it. */
   val publicNoiseMechanism: ProtocolConfig.NoiseMechanism
