@@ -233,6 +233,35 @@ BasicReportsReports also accepts `--max-created-basic-report-age` (default
 the threshold above the longest expected synchronous CreateBasicReport call;
 this flag does not extend the caller's request deadline.
 
+### Compute BasicReports with TrusTEE v2 multimeasurements
+
+By default, the Reporting public API server computes each BasicReport through a
+Report. Two flags on that server move BasicReports to TrusTEE v2
+multimeasurements instead:
+
+| Flag | Default | Purpose |
+| --- | --- | --- |
+| `--multimeasurement-basic-reports-enabled` | `false` | Computes every BasicReport with multimeasurements. |
+| `--multimeasurement-basic-reports-measurement-consumer` | none | Resource name of a MeasurementConsumer whose BasicReports are computed with multimeasurements. Can be repeated. |
+
+Roll out per MeasurementConsumer first, by listing it in
+`--multimeasurement-basic-reports-measurement-consumer`, then set
+`--multimeasurement-basic-reports-enabled` to cover every MeasurementConsumer.
+Each listed name must have an entry in `--measurement-consumer-config-file`;
+otherwise the server fails to start. The path is chosen when a BasicReport is
+created, and a BasicReport keeps that path after a flag change.
+
+Before enabling either flag, deploy:
+
+*   the Kingdom at a release that supports multimeasurements;
+*   TrusTEE in the Kingdom and an aggregator Duchy, with its Mill at a release
+    that evaluates multimeasurements. See
+    [Enabling TrusTEE in Kingdom and Duchy](../operations/enabling-trustee-in-kingdom-and-duchy.md);
+*   every DataProvider in the reports, at a release that fulfills
+    multimeasurement requisitions;
+*   the Reporting jobs at a release that creates and collects the
+    multimeasurements of BasicReports.
+
 The shared CMMS Terraform configuration defaults `postgres_instance_tier`
 to `db-g1-small`. Existing explicit overrides remain effective. Large reports
 need enough database cache capacity to avoid read-I/O stalls during creation.
