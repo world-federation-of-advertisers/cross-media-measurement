@@ -73,7 +73,7 @@ private constructor(
      * Builds a parallel map using the default hash function and FastUtil backing map.
      *
      * @param populationSpec source population definition
-     * @param partitionCount upper bound on concurrent partitions used during hashing and population
+     * @param partitionCount upper bound on concurrent partitions used to populate the index map
      */
     @JvmStatic
     fun build(
@@ -88,7 +88,8 @@ private constructor(
      *
      * @param populationSpec source population definition
      * @param hashFunction hashing routine used for every VID
-     * @param partitionCount maximum partitions to schedule; useful for capping parallelism in tests
+     * @param partitionCount maximum partitions to schedule when populating the index map; useful
+     *   for capping parallelism in tests
      */
     @VisibleForTesting
     fun buildInternal(
@@ -100,7 +101,11 @@ private constructor(
       val indexMap = Int2IntOpenHashMap().apply { defaultReturnValue(-1) }
       // The same rank order the TrusTEE v2 Mill computes, from the same shared code.
       val vids: IntArray = VidIndexMap.collectVids(populationSpec)
-      VidHashing.sortByRank(vids, hashFunction)
+      VidHashing.sortByRank(
+        vids,
+        parallelism = Runtime.getRuntime().availableProcessors(),
+        hashFunction = hashFunction,
+      )
       populateIndexMap(vids, indexMap, partitionCount = partitionCount)
       return ParallelInMemoryVidIndexMap(populationSpec, indexMap)
     }
