@@ -345,7 +345,112 @@ class EventGroupsServiceTest {
 
   @Before
   fun initService() {
-    service = EventGroupsService(EventGroupsCoroutineStub(grpcTestServerRule.channel), null)
+    service = EventGroupsService(EventGroupsCoroutineStub(grpcTestServerRule.channel))
+  }
+
+  @Test
+  fun `listEventGroups forwards update bounds with strong reads and update ordering`() {
+    val request = listEventGroupsRequest {
+      parent = MEASUREMENT_CONSUMER_NAME
+      filter = filter {
+        updatedAfter = timestamp { seconds = 1 }
+        updatedBefore = timestamp { seconds = 2 }
+      }
+      orderBy =
+        ListEventGroupsRequestKt.orderBy {
+          field = ListEventGroupsRequest.OrderBy.Field.UPDATE_TIME
+        }
+      showDeleted = true
+    }
+    withMeasurementConsumerPrincipal(MEASUREMENT_CONSUMER_NAME) {
+      runBlocking { service.listEventGroups(request) }
+    }
+    val internal: StreamEventGroupsRequest = captureFirst {
+      verify(internalEventGroupsMock).streamEventGroups(capture())
+    }
+    assertThat(internal.filter.updatedAfter).isEqualTo(request.filter.updatedAfter)
+    assertThat(internal.filter.updatedBefore).isEqualTo(request.filter.updatedBefore)
+    assertThat(internal.filter.showDeleted).isTrue()
+    assertThat(internal.allowStaleReads).isFalse()
+    assertThat(internal.orderBy.field).isEqualTo(StreamEventGroupsRequest.OrderBy.Field.UPDATE_TIME)
+  }
+
+  @Test
+  fun `listEventGroups preserves update bounds deletion flag and time cursor while paging`() {
+    val request = listEventGroupsRequest {
+      parent = MEASUREMENT_CONSUMER_NAME
+      pageSize = 2
+      showDeleted = true
+      filter = filter {
+        updatedAfter = timestamp { seconds = 1 }
+        updatedBefore = timestamp { seconds = 2 }
+      }
+      orderBy =
+        ListEventGroupsRequestKt.orderBy {
+          field = ListEventGroupsRequest.OrderBy.Field.UPDATE_TIME
+        }
+    }
+    val response =
+      withMeasurementConsumerPrincipal(MEASUREMENT_CONSUMER_NAME) {
+        runBlocking { service.listEventGroups(request) }
+      }
+    val token = ListEventGroupsPageToken.parseFrom(response.nextPageToken.base64UrlDecode())
+    assertThat(token.updatedAfter).isEqualTo(request.filter.updatedAfter)
+    assertThat(token.updatedBefore).isEqualTo(request.filter.updatedBefore)
+    assertThat(token.orderBy).isEqualTo(request.orderBy)
+    assertThat(token.showDeleted).isTrue()
+    assertThat(token.lastEventGroup.hasUpdateTime()).isTrue()
+    withMeasurementConsumerPrincipal(MEASUREMENT_CONSUMER_NAME) {
+      runBlocking { service.listEventGroups(request.copy { pageToken = response.nextPageToken }) }
+    }
+    val changed =
+      listOf(
+        request.copy { filter = filter.copy { updatedAfter = timestamp { seconds = 0 } } },
+        request.copy { filter = filter.copy { clearUpdatedBefore() } },
+        request.copy { orderBy = orderBy.copy { descending = true } },
+        request.copy { showDeleted = false },
+      )
+    for (change in changed) {
+      val error =
+        withMeasurementConsumerPrincipal(MEASUREMENT_CONSUMER_NAME) {
+          assertFailsWith<StatusRuntimeException> {
+            runBlocking {
+              service.listEventGroups(change.copy { pageToken = response.nextPageToken })
+            }
+          }
+        }
+      assertThat(error.status.code).isEqualTo(Status.Code.INVALID_ARGUMENT)
+    }
+  }
+
+  @Test
+  fun `listEventGroups rejects invalid update timestamps and reversed bounds`() {
+    val invalid = timestamp { nanos = -1 }
+    val filters =
+      listOf(
+        filter { updatedAfter = invalid },
+        filter { updatedBefore = invalid },
+        filter {
+          updatedAfter = timestamp { seconds = 2 }
+          updatedBefore = timestamp { seconds = 1 }
+        },
+      )
+    for (criteria in filters) {
+      val error =
+        withMeasurementConsumerPrincipal(MEASUREMENT_CONSUMER_NAME) {
+          assertFailsWith<StatusRuntimeException> {
+            runBlocking {
+              service.listEventGroups(
+                listEventGroupsRequest {
+                  parent = MEASUREMENT_CONSUMER_NAME
+                  filter = criteria
+                }
+              )
+            }
+          }
+        }
+      assertThat(error.status.code).isEqualTo(Status.Code.INVALID_ARGUMENT)
+    }
   }
 
   @Test

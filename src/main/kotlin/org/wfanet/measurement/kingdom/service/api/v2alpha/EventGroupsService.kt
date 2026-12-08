@@ -56,8 +56,6 @@ import org.wfanet.measurement.api.v2alpha.MeasurementConsumerKey
 import org.wfanet.measurement.api.v2alpha.MeasurementConsumerPrincipal
 import org.wfanet.measurement.api.v2alpha.MeasurementPrincipal
 import org.wfanet.measurement.api.v2alpha.MediaType
-import org.wfanet.measurement.api.v2alpha.SyncEventGroupsRequest
-import org.wfanet.measurement.api.v2alpha.SyncEventGroupsResponse
 import org.wfanet.measurement.api.v2alpha.UpdateEventGroupRequest
 import org.wfanet.measurement.api.v2alpha.batchCreateEventGroupsResponse
 import org.wfanet.measurement.api.v2alpha.batchUpdateEventGroupsResponse
@@ -110,22 +108,8 @@ import org.wfanet.measurement.internal.kingdom.updateEventGroupRequest as intern
 
 class EventGroupsService(
   private val internalEventGroupsStub: InternalEventGroupsCoroutineStub,
-  syncOptions: EventGroupSync.Options?,
   coroutineContext: CoroutineContext = EmptyCoroutineContext,
 ) : EventGroupsCoroutineImplBase(coroutineContext) {
-
-  private val sync = syncOptions?.let { EventGroupSync(internalEventGroupsStub, it) }
-
-  override suspend fun syncEventGroups(request: SyncEventGroupsRequest): SyncEventGroupsResponse {
-    // Read the principal even when disabled so anonymous requests remain unauthenticated.
-    principalFromCurrentContext
-    return (sync
-        ?: throw Status.PERMISSION_DENIED.withDescription(
-            "Operator synchronization is not configured"
-          )
-          .asRuntimeException())
-      .sync(request)
-  }
 
   private enum class Permission {
     GET,
@@ -490,6 +474,23 @@ class EventGroupsService(
       )
 
     grpcRequire(request.pageSize >= 0) { "Page size cannot be less than 0" }
+    if (request.filter.hasUpdatedAfter()) {
+      grpcRequire(Timestamps.isValid(request.filter.updatedAfter)) {
+        "filter.updated_after is invalid"
+      }
+    }
+    if (request.filter.hasUpdatedBefore()) {
+      grpcRequire(Timestamps.isValid(request.filter.updatedBefore)) {
+        "filter.updated_before is invalid"
+      }
+    }
+    if (request.filter.hasUpdatedAfter() && request.filter.hasUpdatedBefore()) {
+      grpcRequire(
+        Timestamps.compare(request.filter.updatedAfter, request.filter.updatedBefore) <= 0
+      ) {
+        "filter.updated_after must be before or equal to filter.updated_before"
+      }
+    }
 
     val parentKey: ResourceKey =
       DataProviderKey.fromName(request.parent)
@@ -536,7 +537,12 @@ class EventGroupsService(
           .map(InternalEventGroup::toEventGroup)
       if (internalEventGroups.size > pageSize) {
         nextPageToken =
-          buildNextPageToken(internalRequest.filter, request.filter, internalEventGroups)
+          buildNextPageToken(
+              internalRequest.filter,
+              request.filter,
+              request.orderByOrNull,
+              internalEventGroups,
+            )
             .toByteString()
             .base64UrlEncode()
       }
@@ -546,6 +552,7 @@ class EventGroupsService(
   private fun buildNextPageToken(
     internalFilter: StreamEventGroupsRequest.Filter,
     publicFilter: ListEventGroupsRequest.Filter,
+    orderBy: ListEventGroupsRequest.OrderBy?,
     results: List<InternalEventGroup>,
   ): ListEventGroupsPageToken {
     val lastInternalEventGroup: InternalEventGroup = results[results.lastIndex - 1]
@@ -576,9 +583,16 @@ class EventGroupsService(
         activityContains = internalFilter.activityContains.toDateInterval()
       }
       entityTypeIn += publicFilter.entityTypeInList
+      showDeleted = internalFilter.showDeleted
+      if (internalFilter.hasUpdatedAfter()) updatedAfter = internalFilter.updatedAfter
+      if (internalFilter.hasUpdatedBefore()) updatedBefore = internalFilter.updatedBefore
+      if (orderBy != null) this.orderBy = orderBy
       lastEventGroup = previousPageEnd {
         externalDataProviderId = lastInternalEventGroup.externalDataProviderId
         externalEventGroupId = lastInternalEventGroup.externalEventGroupId
+        if (orderBy?.field == ListEventGroupsRequest.OrderBy.Field.UPDATE_TIME) {
+          updateTime = lastInternalEventGroup.updateTime
+        }
         if (lastInternalEventGroup.dataAvailabilityInterval.hasStartTime()) {
           dataAvailabilityStartTime = lastInternalEventGroup.dataAvailabilityInterval.startTime
         }
@@ -601,7 +615,8 @@ class EventGroupsService(
     view: EventGroup.View,
   ): StreamEventGroupsRequest {
     return streamEventGroupsRequest {
-      allowStaleReads = true
+      // A stale read could miss committed updates before the caller advances its window.
+      allowStaleReads = !filter.hasUpdatedAfter() && !filter.hasUpdatedBefore()
       this.filter =
         StreamEventGroupsRequestKt.filter {
           if (parentKey is DataProviderKey) {
@@ -655,6 +670,8 @@ class EventGroupsService(
             } else {
               listOf(DEFAULT_ENTITY_TYPE)
             }
+          if (filter.hasUpdatedAfter()) updatedAfter = filter.updatedAfter
+          if (filter.hasUpdatedBefore()) updatedBefore = filter.updatedBefore
           metadataSearchQuery = filter.metadataSearchQuery
           this.showDeleted = showDeleted
           if (pageToken != null) {
@@ -673,7 +690,13 @@ class EventGroupsService(
                 pageToken.dataAvailabilityEndTimeOnOrAfter != dataAvailabilityEndTimeOnOrAfter ||
                 pageToken.metadataSearchQuery != metadataSearchQuery ||
                 pageToken.activityContains != filter.activityContains ||
-                pageToken.entityTypeInList != filter.entityTypeInList
+                pageToken.entityTypeInList != filter.entityTypeInList ||
+                pageToken.hasUpdatedAfter() != filter.hasUpdatedAfter() ||
+                pageToken.updatedAfter != filter.updatedAfter ||
+                pageToken.hasUpdatedBefore() != filter.hasUpdatedBefore() ||
+                pageToken.updatedBefore != filter.updatedBefore ||
+                pageToken.orderBy !=
+                  (orderBy ?: ListEventGroupsRequest.OrderBy.getDefaultInstance())
             ) {
               throw Status.INVALID_ARGUMENT.withDescription(
                   "Arguments other than page_size must remain the same for subsequent page requests"
@@ -685,6 +708,9 @@ class EventGroupsService(
                 eventGroupKey = eventGroupKey {
                   externalDataProviderId = pageToken.lastEventGroup.externalDataProviderId
                   externalEventGroupId = pageToken.lastEventGroup.externalEventGroupId
+                }
+                if (pageToken.lastEventGroup.hasUpdateTime()) {
+                  updateTime = pageToken.lastEventGroup.updateTime
                 }
                 if (pageToken.lastEventGroup.hasDataAvailabilityStartTime()) {
                   dataAvailabilityStartTime = pageToken.lastEventGroup.dataAvailabilityStartTime
@@ -743,7 +769,7 @@ class EventGroupsService(
 }
 
 /** Converts an internal [InternalEventGroup] to a public [EventGroup]. */
-internal fun InternalEventGroup.toEventGroup(): EventGroup {
+private fun InternalEventGroup.toEventGroup(): EventGroup {
   val eventGroupKey =
     EventGroupKey(
       externalIdToApiId(externalDataProviderId),
@@ -965,6 +991,8 @@ private fun ListEventGroupsRequest.OrderBy.Field.toInternal():
       StreamEventGroupsRequest.OrderBy.Field.FIELD_NOT_SPECIFIED
     ListEventGroupsRequest.OrderBy.Field.DATA_AVAILABILITY_START_TIME ->
       StreamEventGroupsRequest.OrderBy.Field.DATA_AVAILABILITY_START_TIME
+    ListEventGroupsRequest.OrderBy.Field.UPDATE_TIME ->
+      StreamEventGroupsRequest.OrderBy.Field.UPDATE_TIME
     ListEventGroupsRequest.OrderBy.Field.UNRECOGNIZED -> error("field unrecognized")
   }
 }

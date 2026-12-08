@@ -134,6 +134,6 @@ databaseChangeLog:
 - include:
     file: create-requisitions-by-data-provider-state-update-time-index.sql
     relativeToChangeLogFile: true
-- include:
-    file: add-event-group-update-time-index.sql
-    relativeToChangeLogFile: true
+  - include:
+      file: add-event-group-update-time-index.sql
+      relativeToChangelogFile: true

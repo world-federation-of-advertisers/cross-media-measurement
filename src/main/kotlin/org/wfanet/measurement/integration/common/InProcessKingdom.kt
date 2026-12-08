@@ -176,7 +176,7 @@ class InProcessKingdom(
           EventGroupActivitiesService(internalEventGroupActivitiesClient)
             .withMetadataPrincipalIdentities()
             .withApiKeyAuthenticationServerInterceptor(internalApiKeysClient),
-          EventGroupsService(internalEventGroupsClient, null)
+          EventGroupsService(internalEventGroupsClient)
             .withMetadataPrincipalIdentities()
             .withApiKeyAuthenticationServerInterceptor(internalApiKeysClient),
           EventGroupActivitiesService(internalEventGroupActivitiesClient)

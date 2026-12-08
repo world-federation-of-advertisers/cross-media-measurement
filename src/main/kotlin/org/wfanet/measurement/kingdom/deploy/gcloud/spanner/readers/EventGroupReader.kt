@@ -48,7 +48,6 @@ private constructor(private val view: EventGroup.View, private val index: Index)
   private enum class Index(val sql: String) {
     NONE(""),
     EXTERNAL_ID("@{FORCE_INDEX=EventGroupsByExternalId}"),
-    UPDATE_TIME("@{FORCE_INDEX=EventGroupsByUpdateTime}"),
   }
 
   data class Result(
@@ -58,7 +57,8 @@ private constructor(private val view: EventGroup.View, private val index: Index)
     val createRequestId: String?,
   )
 
-  override val builder: Statement.Builder = Statement.newBuilder(getSql(view, index))
+  override var builder: Statement.Builder = Statement.newBuilder(getSql(view, index))
+    private set
 
   /** Fills [builder], returning this [EventGroupReader] for chaining. */
   fun fillStatementBuilder(fill: Statement.Builder.() -> Unit): EventGroupReader {
@@ -284,9 +284,20 @@ private constructor(private val view: EventGroup.View, private val index: Index)
   }
 
   companion object {
-    /** Uses the modification-time index, with the primary key as a tie breaker. */
-    fun usingUpdateTimeIndex(): EventGroupReader =
-      EventGroupReader(EventGroup.View.BASIC, Index.UPDATE_TIME)
+    /** Reads the resources selected by a sharded update-time page. */
+    fun usingUpdateTimePage(view: EventGroup.View, pageSql: String): EventGroupReader =
+      EventGroupReader(view).apply {
+        builder =
+          Statement.newBuilder(
+            pageSql +
+              "\n" +
+              getSql(view, Index.NONE)
+                .replace(
+                  "EventGroups\n",
+                  "PageKeys JOIN EventGroups USING (DataProviderId, EventGroupId)\n",
+                )
+          )
+      }
 
     /** Returns a reader using the index ordered by DataProviderId and ExternalEventGroupId. */
     fun usingExternalIdIndex(view: EventGroup.View): EventGroupReader =

@@ -37,7 +37,14 @@ class StreamEventGroups(
   limit: Int = 0,
 ) : SimpleSpannerQuery<EventGroupReader.Result>() {
   override val reader =
-    (if (internalDataProviderId == null) {
+    (if (
+        internalMeasurementConsumerId != null &&
+          orderBy.field == StreamEventGroupsRequest.OrderBy.Field.UPDATE_TIME &&
+          requestFilter.metadataSearchQuery.isEmpty() &&
+          limit > 0
+      ) {
+        buildUpdateTimeReader(requestFilter, view, limit)
+      } else if (internalDataProviderId == null) {
         EventGroupReader(view)
       } else {
         EventGroupReader.usingExternalIdIndex(view)
@@ -58,6 +65,11 @@ class StreamEventGroups(
           StreamEventGroupsRequest.OrderBy.Field.DATA_AVAILABILITY_START_TIME -> {
             appendClause(
               "ORDER BY DataAvailabilityStartTime $sortOrder, ExternalDataProviderId ASC, ExternalEventGroupId ASC"
+            )
+          }
+          StreamEventGroupsRequest.OrderBy.Field.UPDATE_TIME -> {
+            appendClause(
+              "ORDER BY UpdateTime $sortOrder, ExternalEventGroupId ASC, ExternalDataProviderId ASC"
             )
           }
           StreamEventGroupsRequest.OrderBy.Field.UNRECOGNIZED -> error("Unrecognized field")
@@ -119,6 +131,14 @@ class StreamEventGroups(
             .trimIndent()
         )
         bind(MEDIA_TYPES).toInt64Array(filter.mediaTypesIntersectList)
+      }
+      if (filter.hasUpdatedAfter()) {
+        add("EventGroups.UpdateTime > @$UPDATED_AFTER")
+        bind(UPDATED_AFTER).to(filter.updatedAfter.toGcloudTimestamp())
+      }
+      if (filter.hasUpdatedBefore()) {
+        add("EventGroups.UpdateTime < @$UPDATED_BEFORE")
+        bind(UPDATED_BEFORE).to(filter.updatedBefore.toGcloudTimestamp())
       }
       if (filter.hasDataAvailabilityStartTimeOnOrAfter()) {
         add("DataAvailabilityStartTime >= @$DATA_AVAILABILITY_START_TIME_GTE")
@@ -189,6 +209,20 @@ class StreamEventGroups(
             bind(After.DATA_AVAILABILITY_START_TIME)
               .to(filter.after.dataAvailabilityStartTime.toGcloudTimestamp())
           }
+          StreamEventGroupsRequest.OrderBy.Field.UPDATE_TIME -> {
+            val operator = if (orderBy.descending) "<" else ">"
+            add(
+              """
+              (EventGroups.UpdateTime $operator @${After.UPDATE_TIME}
+                OR (EventGroups.UpdateTime = @${After.UPDATE_TIME}
+                  AND (ExternalEventGroupId > @${After.EXTERNAL_EVENT_GROUP_ID}
+                    OR (ExternalEventGroupId = @${After.EXTERNAL_EVENT_GROUP_ID}
+                      AND ExternalDataProviderId > @${After.EXTERNAL_DATA_PROVIDER_ID}))))
+              """
+                .trimIndent()
+            )
+            bind(After.UPDATE_TIME).to(filter.after.updateTime.toGcloudTimestamp())
+          }
           StreamEventGroupsRequest.OrderBy.Field.UNRECOGNIZED -> error("Unrecognized field")
         }
 
@@ -233,13 +267,60 @@ class StreamEventGroups(
     append(conjuncts.joinToString(" AND "))
   }
 
+  private fun buildUpdateTimeReader(
+    filter: StreamEventGroupsRequest.Filter,
+    view: EventGroup.View,
+    limit: Int,
+  ): EventGroupReader {
+    val direction = if (orderBy.descending) "DESC" else "ASC"
+    val ordering =
+      "ORDER BY UpdateTime $direction, ExternalEventGroupId ASC, ExternalDataProviderId ASC"
+    val candidates =
+      Statement.newBuilder(
+          """
+      SELECT AS STRUCT EventGroups.DataProviderId, EventGroups.EventGroupId,
+        EventGroups.UpdateTime, EventGroups.ExternalEventGroupId, DataProviders.ExternalDataProviderId
+      FROM EventGroups@{FORCE_INDEX=EventGroupsByMeasurementConsumerShardUpdateTime}
+        JOIN DataProviders USING (DataProviderId)
+        JOIN MeasurementConsumers USING (MeasurementConsumerId)
+      """
+            .trimIndent()
+        )
+        .apply {
+          appendWhereClause(filter)
+          appendClause("AND EventGroups.EventGroupIndexShardId = ShardId")
+          appendClause(ordering)
+          appendClause("LIMIT @$LIMIT")
+          bind(LIMIT).to(limit.toLong())
+        }
+        .build()
+    // Seek each shard independently, merge at most limit keys per shard, then read the page.
+    val pageSql =
+      """
+      WITH PageCandidates AS (
+        SELECT Candidate.* FROM UNNEST(GENERATE_ARRAY(0, 63)) AS ShardId
+          CROSS JOIN UNNEST(ARRAY(${candidates.sql})) AS Candidate
+      ), PageKeys AS (
+        SELECT DataProviderId, EventGroupId FROM PageCandidates
+        $ordering LIMIT @$LIMIT
+      )
+      """
+        .trimIndent()
+    return EventGroupReader.usingUpdateTimePage(view, pageSql).apply {
+      candidates.parameters.forEach { (name, value) -> builder.bind(name).to(value) }
+    }
+  }
+
   private object After {
     const val EXTERNAL_EVENT_GROUP_ID = "after_externalEventGroupId"
     const val EXTERNAL_DATA_PROVIDER_ID = "after_externalDataProviderId"
     const val DATA_AVAILABILITY_START_TIME = "after_dataAvailabilityStartTime"
+    const val UPDATE_TIME = "after_updateTime"
   }
 
   companion object {
+    private const val UPDATED_AFTER = "updatedAfter"
+    private const val UPDATED_BEFORE = "updatedBefore"
     const val LIMIT = "limit"
     const val DATA_PROVIDER_ID = "dataProviderId"
     const val MEASUREMENT_CONSUMER_ID = "measurementConsumerId"
