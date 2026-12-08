@@ -331,6 +331,8 @@ class InProcessReportingServer(
                 defaultReportStartHour = null,
                 baseExternalImpressionQualificationFilterIds = emptyList(),
                 enableReportingSetReportingUnitComponents = true,
+                multimeasurementBasicReportsEnabled = false,
+                multimeasurementBasicReportsMeasurementConsumers = emptySet(),
               )
               .withTrustedPrincipalAuthentication(),
             ImpressionQualificationFiltersService(

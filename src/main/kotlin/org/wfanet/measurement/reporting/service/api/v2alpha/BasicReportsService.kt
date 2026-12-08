@@ -155,8 +155,8 @@ class BasicReportsService(
   private val baseExternalImpressionQualificationFilterIds: Iterable<String>,
   private val enableReportingSetReportingUnitComponents: Boolean = false,
   private val emitCelNullGuardsForNestedMembers: Boolean = false,
-  private val multimeasurementBasicReportsEnabled: Boolean = false,
-  private val multimeasurementBasicReportsMeasurementConsumers: Set<String> = emptySet(),
+  private val multimeasurementBasicReportsEnabled: Boolean,
+  private val multimeasurementBasicReportsMeasurementConsumers: Set<String>,
   coroutineContext: CoroutineContext = EmptyCoroutineContext,
 ) : BasicReportsCoroutineImplBase(coroutineContext) {
   data class ZonedHour(val hour: Int, val zoneId: ZoneId)

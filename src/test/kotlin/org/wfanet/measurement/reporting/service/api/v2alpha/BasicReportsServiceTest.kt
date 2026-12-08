@@ -355,6 +355,8 @@ class BasicReportsServiceTest {
         defaultReportStartHour = null,
         baseExternalImpressionQualificationFilterIds = emptyList(),
         enableReportingSetReportingUnitComponents = true,
+        multimeasurementBasicReportsEnabled = false,
+        multimeasurementBasicReportsMeasurementConsumers = emptySet(),
       )
   }
 
@@ -672,6 +674,8 @@ class BasicReportsServiceTest {
         defaultReportStartHour = null,
         baseExternalImpressionQualificationFilterIds = emptyList(),
         enableReportingSetReportingUnitComponents = false,
+        multimeasurementBasicReportsEnabled = false,
+        multimeasurementBasicReportsMeasurementConsumers = emptySet(),
       )
 
     val exception =
@@ -1372,6 +1376,8 @@ class BasicReportsServiceTest {
           defaultReportStartHour =
             BasicReportsService.ZonedHour(hour = 5, zoneId = ZoneId.of("America/Los_Angeles")),
           baseExternalImpressionQualificationFilterIds = emptyList(),
+          multimeasurementBasicReportsEnabled = false,
+          multimeasurementBasicReportsMeasurementConsumers = emptySet(),
         )
 
       val measurementConsumerKey = MeasurementConsumerKey(CMMS_MEASUREMENT_CONSUMER_ID)
@@ -1442,6 +1448,8 @@ class BasicReportsServiceTest {
         defaultReportStartHour =
           BasicReportsService.ZonedHour(hour = 5, zoneId = ZoneId.of("America/Los_Angeles")),
         baseExternalImpressionQualificationFilterIds = emptyList(),
+        multimeasurementBasicReportsEnabled = false,
+        multimeasurementBasicReportsMeasurementConsumers = emptySet(),
       )
 
     val measurementConsumerKey = MeasurementConsumerKey(CMMS_MEASUREMENT_CONSUMER_ID)
@@ -1523,6 +1531,8 @@ class BasicReportsServiceTest {
           defaultReportStartHour =
             BasicReportsService.ZonedHour(hour = 5, zoneId = ZoneOffset.ofTotalSeconds(14400)),
           baseExternalImpressionQualificationFilterIds = emptyList(),
+          multimeasurementBasicReportsEnabled = false,
+          multimeasurementBasicReportsMeasurementConsumers = emptySet(),
         )
 
       val measurementConsumerKey = MeasurementConsumerKey(CMMS_MEASUREMENT_CONSUMER_ID)
@@ -3675,6 +3685,29 @@ class BasicReportsServiceTest {
     }
 
   @Test
+  fun `createBasicReport returns the multimeasurement BasicReport when retried after rollout is turned off`():
+    Unit = runBlocking {
+    val request = createMultimeasurementBasicReportRequest().copy { requestId = "retried-request" }
+    val created: BasicReport =
+      withPrincipalAndScopes(PRINCIPAL, SCOPES) {
+        buildMultimeasurementService(multimeasurementBasicReportsEnabled = true)
+          .createBasicReport(request)
+      }
+
+    val retried: BasicReport =
+      withPrincipalAndScopes(PRINCIPAL, SCOPES) {
+        buildMultimeasurementService(multimeasurementBasicReportsEnabled = false)
+          .createBasicReport(request)
+      }
+
+    assertThat(retried.name).isEqualTo(created.name)
+    assertThat(retried.state).isEqualTo(BasicReport.State.RUNNING)
+    verify(reportsServiceMock, never()).createReport(any())
+    assertThat(getInternalBasicReport(request.basicReportId).state)
+      .isEqualTo(InternalBasicReport.State.CREATED_MULTIMEASUREMENT)
+  }
+
+  @Test
   fun `createBasicReport compiles a multi-component spec with only component metrics`(): Unit =
     runBlocking {
       val measurementConsumerKey = MeasurementConsumerKey(CMMS_MEASUREMENT_CONSUMER_ID)
@@ -4225,6 +4258,8 @@ class BasicReportsServiceTest {
         defaultReportStartHour = null,
         baseExternalImpressionQualificationFilterIds =
           listOf(INTERNAL_AMI_IQF.externalImpressionQualificationFilterId),
+        multimeasurementBasicReportsEnabled = false,
+        multimeasurementBasicReportsMeasurementConsumers = emptySet(),
       )
 
     val measurementConsumerKey = MeasurementConsumerKey(CMMS_MEASUREMENT_CONSUMER_ID)
@@ -4343,6 +4378,8 @@ class BasicReportsServiceTest {
         defaultReportStartHour = null,
         baseExternalImpressionQualificationFilterIds =
           listOf(INTERNAL_AMI_IQF.externalImpressionQualificationFilterId),
+        multimeasurementBasicReportsEnabled = false,
+        multimeasurementBasicReportsMeasurementConsumers = emptySet(),
       )
 
     val measurementConsumerKey = MeasurementConsumerKey(CMMS_MEASUREMENT_CONSUMER_ID)
@@ -4474,6 +4511,8 @@ class BasicReportsServiceTest {
               INTERNAL_AMI_IQF.externalImpressionQualificationFilterId,
               INTERNAL_MRC_IQF.externalImpressionQualificationFilterId,
             ),
+          multimeasurementBasicReportsEnabled = false,
+          multimeasurementBasicReportsMeasurementConsumers = emptySet(),
         )
 
       val measurementConsumerKey = MeasurementConsumerKey(CMMS_MEASUREMENT_CONSUMER_ID)
@@ -6026,6 +6065,8 @@ class BasicReportsServiceTest {
           defaultReportStartHour =
             BasicReportsService.ZonedHour(hour = 5, zoneId = ZoneId.of("America/Los_Angeles")),
           baseExternalImpressionQualificationFilterIds = emptyList(),
+          multimeasurementBasicReportsEnabled = false,
+          multimeasurementBasicReportsMeasurementConsumers = emptySet(),
         )
 
       val measurementConsumerKey = MeasurementConsumerKey(CMMS_MEASUREMENT_CONSUMER_ID)
@@ -6101,6 +6142,8 @@ class BasicReportsServiceTest {
           defaultReportStartHour =
             BasicReportsService.ZonedHour(hour = 5, zoneId = ZoneId.of("America/Los_Angeles")),
           baseExternalImpressionQualificationFilterIds = emptyList(),
+          multimeasurementBasicReportsEnabled = false,
+          multimeasurementBasicReportsMeasurementConsumers = emptySet(),
         )
 
       val measurementConsumerKey = MeasurementConsumerKey(CMMS_MEASUREMENT_CONSUMER_ID)
@@ -6175,6 +6218,8 @@ class BasicReportsServiceTest {
         defaultReportStartHour =
           BasicReportsService.ZonedHour(hour = 5, zoneId = ZoneId.of("America/Los_Angeles")),
         baseExternalImpressionQualificationFilterIds = emptyList(),
+        multimeasurementBasicReportsEnabled = false,
+        multimeasurementBasicReportsMeasurementConsumers = emptySet(),
       )
 
     val measurementConsumerKey = MeasurementConsumerKey(CMMS_MEASUREMENT_CONSUMER_ID)
