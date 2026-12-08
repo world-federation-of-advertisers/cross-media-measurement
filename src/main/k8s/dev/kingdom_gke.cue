@@ -134,7 +134,9 @@ kingdom: #Kingdom & {
 			}
 			_updateSchemaContainer: resources: #SchemaUpdateResourceRequirements
 			spec: {
-				replicas: 2
+				// Outlast Configure Kingdom's 30-minute wait for startup migrations.
+				progressDeadlineSeconds: 35 * 60
+				replicas:                2
 				template: spec: #ServiceAccountPodSpec & {
 					serviceAccountName: #InternalServerServiceAccount
 					// Prefer separate nodes for availability during drains without blocking
