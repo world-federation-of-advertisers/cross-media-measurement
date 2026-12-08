@@ -17,12 +17,12 @@
 package org.wfanet.measurement.duchy.mill.trustee.v2
 
 import com.google.common.truth.Truth.assertThat
-import com.google.protobuf.ByteString
 import kotlin.test.assertFailsWith
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.junit.runners.JUnit4
 import org.wfanet.measurement.api.v2alpha.ProtocolConfig
+import org.wfanet.measurement.computation.DeterministicTruncatedLaplaceResultNoiser
 import org.wfanet.measurement.computation.ResultMinimumThresholds
 import org.wfanet.measurement.computation.ResultNoiser
 import org.wfanet.measurement.internal.duchy.NoiseMechanism
@@ -34,7 +34,7 @@ class CellNoiseTest {
     val noiser = CellNoise(NO_NOISE).cellNoiser(testCell())
 
     assertThat(noiser.noiseReach(5L)).isEqualTo(5L)
-    assertThat(noiser.noiseFrequencyBucket(0, 3L)).isEqualTo(3L)
+    assertThat(noiser.noiseFrequencyBucket(0, 3L, openEnded = false)).isEqualTo(3L)
   }
 
   @Test
@@ -75,17 +75,22 @@ class CellNoiseTest {
   }
 
   @Test
-  fun `impressions under noise depend on the canonical query`() {
+  fun `impressions under noise depend on the fingerprint`() {
     val noise = CellNoise(TRUNCATED_LAPLACE)
-    val cell = testCell(histogram = heavyHistogram(), impressions = HEAVY_IMPRESSIONS)
-    val otherQueryCell =
+    val cell =
       testCell(
-        canonicalQuery = OTHER_CANONICAL_QUERY,
+        fingerprint = byteArrayOf(1),
+        histogram = heavyHistogram(),
+        impressions = HEAVY_IMPRESSIONS,
+      )
+    val otherDataCell =
+      testCell(
+        fingerprint = byteArrayOf(2),
         histogram = heavyHistogram(),
         impressions = HEAVY_IMPRESSIONS,
       )
 
-    assertThat(noise.impressions(cell)).isNotEqualTo(noise.impressions(otherQueryCell))
+    assertThat(noise.impressions(cell)).isNotEqualTo(noise.impressions(otherDataCell))
   }
 
   @Test
@@ -105,27 +110,27 @@ class CellNoiseTest {
   }
 
   @Test
-  fun `cellNoiser draws depend on the canonical query`() {
-    val noise = CellNoise(TRUNCATED_LAPLACE)
-
-    assertThat(draws(noise.cellNoiser(testCell())))
-      .isNotEqualTo(draws(noise.cellNoiser(testCell(canonicalQuery = OTHER_CANONICAL_QUERY))))
-  }
-
-  @Test
-  fun `cellNoiser draws depend on the grouping values`() {
+  fun `cellNoiser draws do not depend on the grouping values`() {
     val noise = CellNoise(TRUNCATED_LAPLACE)
 
     assertThat(draws(noise.cellNoiser(testCell(attributeValues = listOf("A")))))
-      .isNotEqualTo(draws(noise.cellNoiser(testCell(attributeValues = listOf("B")))))
+      .isEqualTo(draws(noise.cellNoiser(testCell(attributeValues = listOf("B")))))
   }
 
   @Test
-  fun `cellNoiser tells an unset grouping value from an empty one`() {
-    val noise = CellNoise(TRUNCATED_LAPLACE)
+  fun `cellNoiser draws are the TrusTEE draws for the same frequency vector`() {
+    val combinedFrequencyVector = intArrayOf(0, 2, 1, 0, 5)
+    val contributionCount = 2
+    val fingerprint: ByteArray =
+      DeterministicTruncatedLaplaceResultNoiser.fingerprint(
+        combinedFrequencyVector,
+        contributionCount,
+      )
 
-    assertThat(draws(noise.cellNoiser(testCell(attributeValues = listOf(null)))))
-      .isNotEqualTo(draws(noise.cellNoiser(testCell(attributeValues = listOf("")))))
+    assertThat(draws(CellNoise(TRUNCATED_LAPLACE).cellNoiser(testCell(fingerprint = fingerprint))))
+      .isEqualTo(
+        draws(DeterministicTruncatedLaplaceResultNoiser(combinedFrequencyVector, contributionCount))
+      )
   }
 
   @Test
@@ -137,14 +142,14 @@ class CellNoiseTest {
   }
 
   @Test
-  fun `sliceNoiser draws differ by DataProvider and from the cell draws`() {
+  fun `sliceNoiser draws are those of a cell with the slice's fingerprint`() {
     val noise = CellNoise(TRUNCATED_LAPLACE)
-    val cell = testCell()
+    val cell = testCell(fingerprint = byteArrayOf(1), sliceFingerprintA = byteArrayOf(2))
 
     assertThat(draws(noise.sliceNoiser(cell, DATA_PROVIDER_A)))
-      .isNotEqualTo(draws(noise.sliceNoiser(cell, DATA_PROVIDER_B)))
+      .isEqualTo(draws(noise.cellNoiser(testCell(fingerprint = byteArrayOf(2)))))
     assertThat(draws(noise.sliceNoiser(cell, DATA_PROVIDER_A)))
-      .isNotEqualTo(draws(noise.cellNoiser(cell)))
+      .isNotEqualTo(draws(noise.sliceNoiser(cell, DATA_PROVIDER_B)))
   }
 
   @Test
@@ -216,8 +221,6 @@ class CellNoiseTest {
   }
 
   companion object {
-    private val CANONICAL_QUERY: ByteString = ByteString.copyFromUtf8("query")
-    private val OTHER_CANONICAL_QUERY: ByteString = ByteString.copyFromUtf8("other query")
     private const val DATA_PROVIDER_A = "a"
     private const val DATA_PROVIDER_B = "b"
     private val NO_NOISE = CellPrivacyParams(NoiseMechanism.NONE, resultMinimumThresholds = null)
@@ -232,7 +235,8 @@ class CellNoiseTest {
      * differ even though each draw rounds into a small range.
      */
     private fun draws(noiser: ResultNoiser): List<Long> =
-      List(DRAW_COUNT) { noiser.noiseFrequencyBucket(it, 1_000L) } + noiser.noiseReach(1_000L)
+      List(DRAW_COUNT) { noiser.noiseFrequencyBucket(it, 1_000L, openEnded = false) } +
+        noiser.noiseReach(1_000L)
 
     private const val DRAW_COUNT = 32
 
@@ -244,7 +248,6 @@ class CellNoiseTest {
 
     private fun testCell(
       queryId: String = "query",
-      canonicalQuery: ByteString = CANONICAL_QUERY,
       attributeValues: List<String?> = listOf("A"),
       fingerprint: ByteArray = byteArrayOf(0),
       sliceFingerprintA: ByteArray = byteArrayOf(0),
@@ -253,7 +256,6 @@ class CellNoiseTest {
     ) =
       QueryEvaluator.Cell(
         queryId = queryId,
-        canonicalQuery = canonicalQuery,
         groupingPaths = listOf("person.age_group"),
         attributeValues = attributeValues,
         histogram = histogram,
@@ -264,7 +266,7 @@ class CellNoiseTest {
         dataProviders = setOf(DATA_PROVIDER_A, DATA_PROVIDER_B),
         fingerprint = fingerprint,
         sliceFingerprints =
-          mapOf(DATA_PROVIDER_A to sliceFingerprintA, DATA_PROVIDER_B to byteArrayOf(0)),
+          mapOf(DATA_PROVIDER_A to sliceFingerprintA, DATA_PROVIDER_B to byteArrayOf(3)),
       )
   }
 }

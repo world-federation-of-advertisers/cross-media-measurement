@@ -16,14 +16,10 @@
 
 package org.wfanet.measurement.duchy.mill.trustee.v2
 
-import com.google.protobuf.ByteString
-import com.google.protobuf.CodedOutputStream
-import java.nio.ByteBuffer
-import java.security.MessageDigest
+import org.wfanet.measurement.computation.DeterministicTruncatedLaplaceResultNoiser
 import org.wfanet.measurement.internal.duchy.Query
 import org.wfanet.measurement.internal.duchy.VectorSet
 import org.wfanet.measurement.internal.duchy.VidFilter
-import org.wfanet.measurement.internal.duchy.copy
 
 /**
  * Evaluates TrusTEE v2 [Query]s over base frequency vectors, without noise or suppression.
@@ -151,7 +147,6 @@ private constructor(
         vectorsOfDataProvider[dataProvider].filter { it in unreachedVectors }.toIntArray()
       }
     private val maxFrequency: Int = query.maxFrequency
-    private val canonicalQuery: ByteString = canonicalQueryOf(query)
     val queryId: String = query.id
 
     /** Whether each subpopulation passes [VidFilter.getAttributesMap]. */
@@ -165,14 +160,6 @@ private constructor(
     private val zeroedVectors: Array<BooleanArray?>
     /** For each group, its running totals, or `null` if it is not evaluated in this pass. */
     private val accumulators: Array<CellAccumulator?>
-    /** Scratch buffer for folding a position and its vector counts into a fingerprint. */
-    private val fingerprintBuffer: ByteBuffer =
-      ByteBuffer.allocate(
-        Int.SIZE_BYTES *
-          (1 + maxOf(summands.size, vectorsOfDataProvider.maxOfOrNull { it.size } ?: 0))
-      )
-    /** The count of each summand at the position being added, read once per position. */
-    private val summandCounts = IntArray(summands.size)
 
     val cellKeys: List<CellKey>
       get() = groups.map { CellKey(query.id, it) }
@@ -232,7 +219,14 @@ private constructor(
           if (
             failedDataProviders == null || CellKey(query.id, groups[group]) in failedDataProviders
           ) {
-            CellAccumulator(queryDataProviders.size, MAX_VECTOR_COUNT)
+            val zeroed: BooleanArray? = zeroedVectors[group]
+            CellAccumulator(
+              vectorSize = subpopulations.vectorSize,
+              histogramSize = MAX_VECTOR_COUNT,
+              contributionCount = summands.count { zeroed == null || !zeroed[it] },
+              sliceContributionCounts =
+                IntArray(queryDataProviders.size) { vectorsOfDataProvider[it].size },
+            )
           } else {
             null
           }
@@ -255,10 +249,8 @@ private constructor(
       val accumulator: CellAccumulator = accumulators[group] ?: return
       val zeroed: BooleanArray? = zeroedVectors[group]
       var frequency = 0L
-      for (index in summands.indices) {
-        val count: Int = countAt(counts, summands[index], offset, zeroed)
-        summandCounts[index] = count
-        frequency += count
+      for (summand in summands) {
+        frequency += countAt(counts, summand, offset, zeroed)
       }
       // A VID no summand reached is in no cell, whatever the VID filter says.
       if (frequency == 0L) return
@@ -267,18 +259,13 @@ private constructor(
 
       if (inCell) {
         accumulator.addFrequency(frequency)
-        fingerprintBuffer.clear()
-        fingerprintBuffer.putInt(position)
-        for (count in summandCounts) {
-          fingerprintBuffer.putInt(count)
-        }
-        accumulator.fingerprint.update(fingerprintBuffer.array(), 0, fingerprintBuffer.position())
+        accumulator.fingerprinter.add(position, frequency.toInt())
       }
 
       // A DataProvider's slice holds the VIDs in the cell that any of its vectors reached, and the
       // VIDs the cell left out that its unreached-set vectors reached. A VID counts once toward a
       // slice, however many of the DataProvider's vectors reached it. The slice's own fingerprint
-      // covers only that DataProvider's counts, so that one DataProvider's vectors do not change
+      // combines only that DataProvider's counts, so that one DataProvider's vectors do not change
       // another's slice test.
       for (dataProvider in queryDataProviders.indices) {
         val sliceVectors: IntArray =
@@ -289,16 +276,11 @@ private constructor(
           }
         if (sliceVectors.none { countAt(counts, it, offset, zeroed) > 0 }) continue
         accumulator.sliceReach[dataProvider]++
-        fingerprintBuffer.clear()
-        fingerprintBuffer.putInt(position)
+        var sliceFrequency = 0
         for (vector in vectorsOfDataProvider[dataProvider]) {
-          fingerprintBuffer.putInt(countAt(counts, vector, offset, zeroed))
+          sliceFrequency += countAt(counts, vector, offset, zeroed)
         }
-        accumulator.sliceFingerprints[dataProvider].update(
-          fingerprintBuffer.array(),
-          0,
-          fingerprintBuffer.position(),
-        )
+        accumulator.sliceFingerprinters[dataProvider].add(position, sliceFrequency)
       }
     }
 
@@ -311,7 +293,6 @@ private constructor(
           queryDataProviders.indices.filter { queryDataProviders[it] !in failed }
         Cell(
           queryId = query.id,
-          canonicalQuery = canonicalQuery,
           groupingPaths = query.groupingPathsList,
           attributeValues = groups[group],
           histogram = accumulator.histogram,
@@ -323,10 +304,10 @@ private constructor(
               .filter { accumulator.sliceReach[it] > 0L }
               .associate { queryDataProviders[it] to accumulator.sliceReach[it] },
           dataProviders = sliced.map { queryDataProviders[it] }.toSet(),
-          fingerprint = accumulator.fingerprint.digest(),
+          fingerprint = accumulator.fingerprinter.finish(),
           sliceFingerprints =
             sliced.associate {
-              queryDataProviders[it] to accumulator.sliceFingerprints[it].digest()
+              queryDataProviders[it] to accumulator.sliceFingerprinters[it].finish()
             },
         )
       }
@@ -359,25 +340,40 @@ private constructor(
     return indexes
   }
 
-  /** Per-cell running totals. */
-  private class CellAccumulator(dataProviderCount: Int, histogramSize: Int) {
+  /**
+   * Per-cell running totals.
+   *
+   * @param vectorSize the number of positions in every base vector
+   * @param contributionCount the number of summand vectors the cell combines
+   * @param sliceContributionCounts the number of vectors each summand `DataProvider`'s slice
+   *   combines, by its index
+   */
+  private class CellAccumulator(
+    vectorSize: Int,
+    histogramSize: Int,
+    contributionCount: Int,
+    sliceContributionCounts: IntArray,
+  ) {
     /** See [Cell.histogram]. */
     val histogram = LongArray(histogramSize)
     var impressions = 0L
       private set
 
     /** The slice reach of each summand `DataProvider`, by its index. */
-    val sliceReach = LongArray(dataProviderCount)
+    val sliceReach = LongArray(sliceContributionCounts.size)
 
-    /** Running SHA-256 over each reached VID's position and summand counts, in position order. */
-    val fingerprint: MessageDigest = MessageDigest.getInstance(FINGERPRINT_ALGORITHM)
+    /** See [Cell.fingerprint]. */
+    val fingerprinter =
+      DeterministicTruncatedLaplaceResultNoiser.Fingerprinter(vectorSize, contributionCount)
 
-    /**
-     * Running SHA-256 of each summand `DataProvider`'s slice, by its index, over the position and
-     * that `DataProvider`'s summand counts of each VID in the slice, in position order.
-     */
-    val sliceFingerprints: Array<MessageDigest> =
-      Array(dataProviderCount) { MessageDigest.getInstance(FINGERPRINT_ALGORITHM) }
+    /** See [Cell.sliceFingerprints]; by `DataProvider` index. */
+    val sliceFingerprinters: Array<DeterministicTruncatedLaplaceResultNoiser.Fingerprinter> =
+      Array(sliceContributionCounts.size) {
+        DeterministicTruncatedLaplaceResultNoiser.Fingerprinter(
+          vectorSize,
+          sliceContributionCounts[it],
+        )
+      }
 
     /** Adds a VID reached [frequency] times. */
     fun addFrequency(frequency: Long) {
@@ -405,8 +401,6 @@ private constructor(
   /**
    * The unnoised figures for one query and grouping combination.
    *
-   * @property canonicalQuery the query without its id, serialized deterministically, which names
-   *   the same query alike across runs
    * @property attributeValues the enum symbol of each of [groupingPaths] for this cell, or `null`
    *   where the subpopulation does not set it
    * @property histogram bin `k - 1` counts VIDs reached `k` times, the last bin folding in higher
@@ -423,15 +417,18 @@ private constructor(
    * @property dataProviders the `DataProvider`s with a vector among the query's summands or VID
    *   filter, any of which can add VIDs to this cell or remove them from it, whose slices the
    *   suppression test covers. A corrective pass leaves out the `DataProvider`s it reads as zero.
-   * @property fingerprint SHA-256 over each reached VID's position and summand counts, in position
-   *   order, which seeds the cell's noise
-   * @property sliceFingerprints for each of [dataProviders], SHA-256 over the position and that
-   *   `DataProvider`'s counts in the query's vectors of each VID in its slice, in position order,
-   *   which seeds the noise of its slice test
+   * @property fingerprint the [DeterministicTruncatedLaplaceResultNoiser.fingerprint] of the cell's
+   *   combined frequency vector: each VID's summed summand counts if it is in the cell, and zero
+   *   otherwise, with the number of summand vectors as the contribution count. It seeds the cell's
+   *   noise.
+   * @property sliceFingerprints for each of [dataProviders], the
+   *   [DeterministicTruncatedLaplaceResultNoiser.fingerprint] of its slice: each VID's summed
+   *   counts in that `DataProvider`'s vectors of the query if it is in the slice, and zero
+   *   otherwise, with the number of those vectors as the contribution count. It seeds the slice
+   *   test's noise.
    */
   class Cell(
     val queryId: String,
-    val canonicalQuery: ByteString,
     val groupingPaths: List<String>,
     val attributeValues: List<String?>,
     val histogram: LongArray,
@@ -467,19 +464,6 @@ private constructor(
      * It is also the largest per-VID impression clip, since a clip above it bounds nothing.
      */
     const val MAX_VECTOR_COUNT: Int = Byte.MAX_VALUE.toInt()
-
-    private const val FINGERPRINT_ALGORITHM = "SHA-256"
-
-    /** Returns [query] without its id, serialized deterministically. */
-    private fun canonicalQueryOf(query: Query): ByteString {
-      val output: ByteString.Output = ByteString.newOutput()
-      val coded: CodedOutputStream = CodedOutputStream.newInstance(output)
-      // The VID filter's attributes are a map, whose default serialization order is unspecified.
-      coded.useDeterministicSerialization()
-      query.copy { clearId() }.writeTo(coded)
-      coded.flush()
-      return output.toByteString()
-    }
 
     /**
      * Creates an evaluator for a corrective pass, which evaluates only the cells in

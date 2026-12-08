@@ -44,8 +44,13 @@ interface ResultNoiser {
    */
   fun noiseImpressions(impressions: Long): Long
 
-  /** Returns the count for the frequency bucket at [index] (frequency `index + 1`) with noise. */
-  fun noiseFrequencyBucket(index: Int, count: Long): Long
+  /**
+   * Returns the count for the frequency bucket at [index] with noise.
+   *
+   * @param openEnded whether the bucket counts frequency `index + 1` or more rather than exactly
+   *   `index + 1`
+   */
+  fun noiseFrequencyBucket(index: Int, count: Long, openEnded: Boolean): Long
 }
 
 /** A [ResultNoiser] that releases the raw values. */
@@ -57,7 +62,7 @@ object NoNoise : ResultNoiser {
 
   override fun noiseImpressions(impressions: Long): Long = impressions
 
-  override fun noiseFrequencyBucket(index: Int, count: Long): Long = count
+  override fun noiseFrequencyBucket(index: Int, count: Long, openEnded: Boolean): Long = count
 }
 
 /**
@@ -95,7 +100,7 @@ class GaussianResultNoiser(
       reachDpParams.delta,
     )
 
-  override fun noiseFrequencyBucket(index: Int, count: Long): Long =
+  override fun noiseFrequencyBucket(index: Int, count: Long, openEnded: Boolean): Long =
     noise
       .addNoise(
         count,
@@ -111,7 +116,10 @@ class GaussianResultNoiser(
  * A [ResultNoiser] drawing deterministic truncated-Laplace noise.
  *
  * Each draw is a pure function of the seed and an output label. Reach uses [REACH_LABEL], the
- * impression threshold uses [IMPRESSION_LABEL], and frequency bucket `f` uses `f`.
+ * impression threshold uses [IMPRESSION_LABEL], the bucket of exactly frequency `f` uses `f`, and
+ * the bucket of frequency `f` or more uses `-f`, except that frequency 1 or more is reach and uses
+ * [REACH_LABEL]. A count therefore draws the same noise whichever `max_frequency` it is released
+ * under, and no two different counts share a draw.
  */
 class DeterministicTruncatedLaplaceResultNoiser
 private constructor(private val fingerprint: ByteArray, private val maxFrequencyPerUser: Int) :
@@ -154,8 +162,18 @@ private constructor(private val fingerprint: ByteArray, private val maxFrequency
   override fun noiseImpressions(impressions: Long): Long =
     impressions + impressionSampler.sampleRounded(fingerprint, label(IMPRESSION_LABEL))
 
-  override fun noiseFrequencyBucket(index: Int, count: Long): Long =
-    (count + frequencySampler.sampleRounded(fingerprint, label(index + 1))).coerceAtLeast(0L)
+  override fun noiseFrequencyBucket(index: Int, count: Long, openEnded: Boolean): Long {
+    val frequency: Int = index + 1
+    val bucketLabel: Int =
+      when {
+        !openEnded -> frequency
+        frequency == 1 -> REACH_LABEL
+        else -> -frequency
+      }
+    return (count + frequencySampler.sampleRounded(fingerprint, label(bucketLabel))).coerceAtLeast(
+      0L
+    )
+  }
 
   private fun label(value: Int): ByteArray =
     ByteBuffer.allocate(Int.SIZE_BYTES).putInt(value).array()
@@ -201,18 +219,75 @@ private constructor(private val fingerprint: ByteArray, private val maxFrequency
       contributionCount: Int,
       frequencyAt: (Int) -> Int,
     ): ByteArray {
-      val digest = MessageDigest.getInstance("SHA-256")
-      val buffer = ByteBuffer.allocate(FINGERPRINT_BUFFER_SIZE_BYTES)
-      buffer.putInt(contributionCount)
-      for (index in 0 until size) {
-        if (buffer.remaining() < Int.SIZE_BYTES) {
-          digest.update(buffer.array(), 0, buffer.position())
-          buffer.clear()
-        }
-        buffer.putInt(frequencyAt(index))
+      val fingerprinter = Fingerprinter(size, contributionCount)
+      for (position in 0 until size) {
+        fingerprinter.add(position, frequencyAt(position))
       }
+      return fingerprinter.finish()
+    }
+  }
+
+  /**
+   * Computes [fingerprint] over a combined frequency vector of [size] positions that is given one
+   * nonzero position at a time, in increasing position order. Positions not added have frequency
+   * zero.
+   *
+   * @param contributionCount the number of frequency vectors combined, after input suppression
+   */
+  class Fingerprinter(private val size: Int, contributionCount: Int) {
+    private val digest: MessageDigest = MessageDigest.getInstance("SHA-256")
+    private val buffer: ByteBuffer = ByteBuffer.allocate(FINGERPRINT_BUFFER_SIZE_BYTES)
+    /** The position the next frequency is written at. */
+    private var nextPosition = 0
+    private var finished = false
+
+    init {
+      require(size >= 0) { "size must not be negative, got $size" }
+      buffer.putInt(contributionCount)
+    }
+
+    /**
+     * Adds [frequency] at [position].
+     *
+     * @throws IllegalArgumentException if [position] is not after the last position added or is not
+     *   in `0 until size`
+     * @throws IllegalStateException if [finish] has been called
+     */
+    fun add(position: Int, frequency: Int) {
+      check(!finished) { "The fingerprint has already been finished" }
+      require(position in nextPosition until size) {
+        "Position $position is not in $nextPosition until $size"
+      }
+      writeZerosUntil(position)
+      write(frequency)
+    }
+
+    /**
+     * Returns the fingerprint, with every position not added as zero.
+     *
+     * @throws IllegalStateException if [finish] has already been called
+     */
+    fun finish(): ByteArray {
+      check(!finished) { "The fingerprint has already been finished" }
+      finished = true
+      writeZerosUntil(size)
       digest.update(buffer.array(), 0, buffer.position())
       return digest.digest()
+    }
+
+    private fun writeZerosUntil(position: Int) {
+      while (nextPosition < position) {
+        write(0)
+      }
+    }
+
+    private fun write(frequency: Int) {
+      if (buffer.remaining() < Int.SIZE_BYTES) {
+        digest.update(buffer.array(), 0, buffer.position())
+        buffer.clear()
+      }
+      buffer.putInt(frequency)
+      nextPosition++
     }
   }
 }
