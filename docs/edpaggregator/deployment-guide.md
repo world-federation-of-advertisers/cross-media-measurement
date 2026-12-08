@@ -139,8 +139,14 @@ Use `--input-format plaintext` for an unencrypted file; the CLI
 uploads it unchanged. Use `--input-format edp-kms` for a file encrypted
 directly with the DataProvider's Cloud KMS key and no additional authenticated
 data. The CLI uploads that ciphertext unchanged; only the worker decrypts it.
-Direct Cloud KMS encryption limits the original CSV to 64 KiB. Plaintext
-requests support files up to 16 MiB and one million rows.
+Direct Cloud KMS encryption limits the original CSV to 64 KiB.
+
+Plan for up to about one million users per plaintext request when each user has one reference ID.
+The reference IDs are numbers up to about four billion. Written as decimal digits in the CSV,
+one million IDs take about 10.5 MiB with one ID per line and LF line endings. This should cover
+most deletion requests. Use caution with files larger than 16 MiB or one million data rows:
+the workers load the list into memory. Check memory and runtime at the planned worker
+concurrency before submitting a larger request.
 
 For example, build `//src/main/kotlin/org/wfanet/measurement/edpaggregator/tools:ImpressionScrub`
 and invoke its launcher:
