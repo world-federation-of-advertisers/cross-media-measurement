@@ -50,6 +50,7 @@ import org.wfanet.measurement.api.v2alpha.ModelSuiteKey
 import org.wfanet.measurement.api.v2alpha.enumerateValidModelLinesRequest
 import org.wfanet.measurement.api.withAuthenticationKey
 import org.wfanet.measurement.common.api.ResourceKey
+import org.wfanet.measurement.common.api.grpc.AdaptiveRequestSize
 import org.wfanet.measurement.common.base64UrlDecode
 import org.wfanet.measurement.common.base64UrlEncode
 import org.wfanet.measurement.common.cel.CelPredicates
@@ -870,7 +871,20 @@ class BasicReportsService(
     val internalListBasicReportsResponse =
       try {
         val internalRequest: InternalListBasicReportsRequest = request.toInternal()
-        internalBasicReportsStub.listBasicReports(internalRequest)
+        // Retry the same cursor with fewer reports; only a successful page advances it.
+        AdaptiveRequestSize.call(
+            startingSize = internalRequest.pageSize,
+            minimumSize = 1,
+            shouldReduceSize = { it.status.code == Status.Code.RESOURCE_EXHAUSTED },
+            onSizeReduced = { oldSize, newSize ->
+              logger.info("Reducing BasicReport list page size from $oldSize to $newSize")
+            },
+          ) { pageSize ->
+            internalBasicReportsStub.listBasicReports(
+              internalRequest.copy { this.pageSize = pageSize }
+            )
+          }
+          .response
       } catch (e: InvalidFieldValueException) {
         throw e.asStatusRuntimeException(Status.Code.INVALID_ARGUMENT)
       } catch (e: ArgumentChangedInRequestForNextPageException) {

@@ -57,6 +57,7 @@ import org.junit.runners.JUnit4
 import org.mockito.kotlin.any
 import org.mockito.kotlin.argumentCaptor
 import org.mockito.kotlin.doAnswer
+import org.mockito.kotlin.doThrow
 import org.mockito.kotlin.never
 import org.mockito.kotlin.spy
 import org.mockito.kotlin.times
@@ -116,6 +117,7 @@ import org.wfanet.measurement.internal.reporting.v2.EventTemplateFieldKt as Inte
 import org.wfanet.measurement.internal.reporting.v2.ImpressionQualificationFilterSpec as InternalImpressionQualificationFilterSpec
 import org.wfanet.measurement.internal.reporting.v2.ImpressionQualificationFiltersGrpcKt.ImpressionQualificationFiltersCoroutineStub as InternalImpressionQualificationFiltersCoroutineStub
 import org.wfanet.measurement.internal.reporting.v2.ListBasicReportsPageTokenKt
+import org.wfanet.measurement.internal.reporting.v2.ListBasicReportsRequest as InternalListBasicReportsRequest
 import org.wfanet.measurement.internal.reporting.v2.ListBasicReportsRequestKt as InternalListBasicReportsRequestKt
 import org.wfanet.measurement.internal.reporting.v2.ListMetricCalculationSpecsRequestKt
 import org.wfanet.measurement.internal.reporting.v2.MeasurementConsumersGrpcKt.MeasurementConsumersCoroutineStub
@@ -163,6 +165,7 @@ import org.wfanet.measurement.internal.reporting.v2.impressionQualificationFilte
 import org.wfanet.measurement.internal.reporting.v2.insertBasicReportRequest
 import org.wfanet.measurement.internal.reporting.v2.listBasicReportsPageToken
 import org.wfanet.measurement.internal.reporting.v2.listBasicReportsRequest as internalListBasicReportsRequest
+import org.wfanet.measurement.internal.reporting.v2.listBasicReportsResponse as internalListBasicReportsResponse
 import org.wfanet.measurement.internal.reporting.v2.listMetricCalculationSpecsRequest
 import org.wfanet.measurement.internal.reporting.v2.measurementConsumer
 import org.wfanet.measurement.internal.reporting.v2.metricCalculationSpec as internalMetricCalculationSpec
@@ -11751,6 +11754,147 @@ class BasicReportsServiceTest {
       assertThat(exception).status().code().isEqualTo(Status.Code.PERMISSION_DENIED)
       assertThat(exception).hasMessageThat().contains(BasicReportsService.Permission.GET)
     }
+
+  @Test
+  fun `listBasicReports retries a smaller page without changing its cursor or projection`(): Unit =
+    runBlocking {
+      val parent = MeasurementConsumerKey(CMMS_MEASUREMENT_CONSUMER_ID).toName()
+      val initialToken = listBasicReportsPageToken {
+        lastBasicReport =
+          ListBasicReportsPageTokenKt.previousPageEnd {
+            cmmsMeasurementConsumerId = CMMS_MEASUREMENT_CONSUMER_ID
+            externalBasicReportId = "previous-report"
+            createTime = timestamp { seconds = 100 }
+          }
+      }
+      val nextToken =
+        initialToken.copy {
+          lastBasicReport =
+            lastBasicReport.copy {
+              externalBasicReportId = "unreachable"
+              createTime = timestamp { seconds = 200 }
+            }
+        }
+      val unreachable = BasicReportKey(CMMS_MEASUREMENT_CONSUMER_ID, "unreachable").toName()
+      val response = internalListBasicReportsResponse {
+        basicReports +=
+          (1..2).map { number ->
+            internalBasicReport {
+              cmmsMeasurementConsumerId = CMMS_MEASUREMENT_CONSUMER_ID
+              externalBasicReportId = "report-" + number
+              externalCampaignGroupId = "campaign"
+              state = InternalBasicReport.State.SUCCEEDED
+              createTime = timestamp { seconds = 200 }
+              details = basicReportDetails {
+                title = "title-" + number
+                reportingInterval = internalReportingInterval {
+                  reportStart = dateTime { day = 3 }
+                  reportEnd = date { day = 5 }
+                }
+              }
+            }
+          }
+        nextPageToken = nextToken
+        this.unreachable += unreachable
+      }
+      doThrow(
+          Status.RESOURCE_EXHAUSTED.withDescription("oversized internal response")
+            .asRuntimeException()
+        )
+        .doReturn(response)
+        .whenever(internalBasicReportsServiceImpl)
+        .listBasicReports(any())
+      val request = listBasicReportsRequest {
+        this.parent = parent
+        pageSize = 6
+        pageToken = initialToken.toByteString().base64UrlEncode()
+        filter = ListBasicReportsRequestKt.filter { createTimeAfter = timestamp { seconds = 50 } }
+        excludeDeprecatedEventGroupSummaries = true
+      }
+
+      val result = withPrincipalAndScopes(PRINCIPAL, SCOPES) { service.listBasicReports(request) }
+
+      assertThat(result.basicReportsList.map { it.name })
+        .containsExactly(
+          BasicReportKey(CMMS_MEASUREMENT_CONSUMER_ID, "report-1").toName(),
+          BasicReportKey(CMMS_MEASUREMENT_CONSUMER_ID, "report-2").toName(),
+        )
+        .inOrder()
+      assertThat(result.basicReportsList.map { it.title })
+        .containsExactly("title-1", "title-2")
+        .inOrder()
+      assertThat(result.nextPageToken).isEqualTo(nextToken.toByteString().base64UrlEncode())
+      assertThat(result.unreachableList).containsExactly(unreachable)
+      val requests = argumentCaptor<InternalListBasicReportsRequest>()
+      verify(internalBasicReportsServiceImpl, times(2)).listBasicReports(requests.capture())
+      val expectedRequest = internalListBasicReportsRequest {
+        filter =
+          InternalListBasicReportsRequestKt.filter {
+            cmmsMeasurementConsumerId = CMMS_MEASUREMENT_CONSUMER_ID
+            createTimeAfter = timestamp { seconds = 50 }
+          }
+        pageSize = 6
+        pageToken = initialToken
+        excludeDeprecatedEventGroupSummaries = true
+      }
+      assertThat(requests.allValues)
+        .containsExactly(expectedRequest, expectedRequest.copy { pageSize = 3 })
+        .inOrder()
+    }
+
+  @Test
+  fun `listBasicReports stops at one report and sanitizes the size error`(): Unit = runBlocking {
+    doThrow(
+        Status.RESOURCE_EXHAUSTED.withDescription("private oversized response").asRuntimeException()
+      )
+      .whenever(internalBasicReportsServiceImpl)
+      .listBasicReports(any())
+    val request = listBasicReportsRequest {
+      parent = MeasurementConsumerKey(CMMS_MEASUREMENT_CONSUMER_ID).toName()
+      pageSize = 1
+      excludeDeprecatedEventGroupSummaries = false
+    }
+
+    val exception =
+      assertFailsWith<StatusRuntimeException> {
+        withPrincipalAndScopes(PRINCIPAL, SCOPES) { service.listBasicReports(request) }
+      }
+
+    assertThat(exception).status().code().isEqualTo(Status.Code.INTERNAL)
+    assertThat(exception.status.description).isNull()
+    verify(internalBasicReportsServiceImpl, times(1))
+      .listBasicReports(
+        internalListBasicReportsRequest {
+          filter =
+            InternalListBasicReportsRequestKt.filter {
+              cmmsMeasurementConsumerId = CMMS_MEASUREMENT_CONSUMER_ID
+            }
+          pageSize = 1
+          excludeDeprecatedEventGroupSummaries = false
+        }
+      )
+  }
+
+  @Test
+  fun `listBasicReports does not halve on an unrelated internal error`(): Unit = runBlocking {
+    doThrow(Status.INTERNAL.withDescription("private backend failure").asRuntimeException())
+      .whenever(internalBasicReportsServiceImpl)
+      .listBasicReports(any())
+    val request = listBasicReportsRequest {
+      parent = MeasurementConsumerKey(CMMS_MEASUREMENT_CONSUMER_ID).toName()
+      pageSize = MAX_PAGE_SIZE
+      excludeDeprecatedEventGroupSummaries = true
+    }
+
+    val exception =
+      assertFailsWith<StatusRuntimeException> {
+        withPrincipalAndScopes(PRINCIPAL, SCOPES) { service.listBasicReports(request) }
+      }
+
+    assertThat(exception).status().code().isEqualTo(Status.Code.INTERNAL)
+    assertThat(exception.status.description).isNull()
+    verify(internalBasicReportsServiceImpl, times(1)).listBasicReports(any())
+  }
 
   @Test
   fun `listBasicReports returns basic report when page size 1`(): Unit = runBlocking {
