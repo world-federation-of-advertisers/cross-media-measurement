@@ -135,6 +135,14 @@ message ListEventGroupsRequest {
     //
     // If unspecified, the server will treat this as if it contains "campaign".
     repeated string entity_type_in = 9 [(google.api.field_behavior) = OPTIONAL];
+
+    // Exclusive lower bound on the latest update time, including deletion.
+    google.protobuf.Timestamp updated_after = 10
+        [(google.api.field_behavior) = OPTIONAL];
+    // Exclusive upper bound on the latest update time, including deletion.
+    // Keep both bounds fixed while paging and overlap successive time windows.
+    google.protobuf.Timestamp updated_before = 11
+        [(google.api.field_behavior) = OPTIONAL];
   }
 
   // Result filter.
@@ -152,6 +160,9 @@ message ListEventGroupsRequest {
       // [start_time][google.type.Interval.start_time] of
       // [EventGroup.data_availability_interval][].
       DATA_AVAILABILITY_START_TIME = 1;
+      // Latest update time, including deletion. Equal times are ordered by
+      // EventGroup ID, then DataProvider ID.
+      UPDATE_TIME = 2;
     }
     // Field to order by.
     Field field = 1 [(google.api.field_behavior) = REQUIRED];
@@ -166,6 +177,9 @@ message ListEventGroupsRequest {
 
   // The view of EventGroup to return
   EventGroup.View view = 7;
+
+  // Whether to include retained EventGroups in the `DELETED` state.
+  bool show_deleted = 8 [(google.api.field_behavior) = OPTIONAL];
 }
 
 // Response message for `ListEventGroups` method.

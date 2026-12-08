@@ -44,6 +44,7 @@ import org.wfanet.measurement.api.withAuthenticationKey
 import org.wfanet.measurement.common.crypto.SigningCerts
 import org.wfanet.measurement.common.grpc.buildMutualTlsChannel
 import org.wfanet.measurement.common.grpc.withDefaultDeadline
+import org.wfanet.measurement.common.toProtoTime
 import org.wfanet.measurement.edpaggregator.eventgroups.v1alpha.EventGroup as SourceEventGroup
 import org.wfanet.measurement.edpaggregator.eventgroups.v1alpha.EventGroup.MediaType
 import org.wfanet.measurement.edpaggregator.eventgroups.v1alpha.EventGroupKt.MetadataKt.AdMetadataKt.campaignMetadata
@@ -110,6 +111,13 @@ class EventGroupSyncScaleTest {
       val stableByReferenceId = stable.associateBy(CmmsEventGroup::getEventGroupReferenceId)
       assertMappedEventGroupResources(bootstrapMappings, stableByReferenceId)
 
+      val snapshot =
+        listReportingEventGroups(reportingEventGroupsStub, null, null, false, PAGE_SIZE)
+          .associateBy(ReportingEventGroup::getCmmsEventGroup)
+          .toMutableMap()
+      assertThat(snapshot).hasSize(TARGET_EVENT_GROUP_COUNT)
+      // Overlap the boundary to tolerate small clock differences between the test and Kingdom.
+      val updatedAfter = Instant.now().minusSeconds(5)
       val stableSource = stable.map(::toStableSourceEventGroup)
       val selection =
         EventGroupSyncScaleTestData.selectMutations(
@@ -149,7 +157,46 @@ class EventGroupSyncScaleTest {
         }
       assertThat(changedOmittedReferenceIds).isEmpty()
 
-      val reportingEventGroups = listReportingEventGroups(reportingEventGroupsStub)
+      val updatedBefore = Instant.now()
+      val delta =
+        listReportingEventGroups(reportingEventGroupsStub, updatedAfter, updatedBefore, true, 25)
+      assertThat(
+          delta
+            .filter { it.state == ReportingEventGroup.State.DELETED }
+            .map(ReportingEventGroup::getEventGroupReferenceId)
+        )
+        .containsAtLeastElementsIn(selection.deletedReferenceIds)
+      assertThat(
+          delta
+            .filter { it.state == ReportingEventGroup.State.ACTIVE }
+            .map(ReportingEventGroup::getEventGroupReferenceId)
+        )
+        .containsAtLeastElementsIn(selection.addedReferenceIds + selection.updatedReferenceIds)
+      assertThat(delta.map(ReportingEventGroup::getCmmsEventGroup).distinct()).hasSize(delta.size)
+      for (group in delta) {
+        if (group.state == ReportingEventGroup.State.DELETED) snapshot.remove(group.cmmsEventGroup)
+        else snapshot[group.cmmsEventGroup] = group
+      }
+      val activeDelta =
+        listReportingEventGroups(reportingEventGroupsStub, updatedAfter, updatedBefore, false, 25)
+      assertThat(activeDelta.map(ReportingEventGroup::getState))
+        .doesNotContain(ReportingEventGroup.State.DELETED)
+      assertThat(
+          listReportingEventGroups(
+            reportingEventGroupsStub,
+            Instant.now().plusSeconds(86_400),
+            null,
+            true,
+            PAGE_SIZE,
+          )
+        )
+        .isEmpty()
+      val reportingEventGroups =
+        listReportingEventGroups(reportingEventGroupsStub, null, null, false, PAGE_SIZE)
+      assertThat(snapshot)
+        .containsExactlyEntriesIn(
+          reportingEventGroups.associateBy(ReportingEventGroup::getCmmsEventGroup)
+        )
       assertThat(reportingEventGroups).hasSize(TARGET_EVENT_GROUP_COUNT)
       assertThat(reportingEventGroups.map(ReportingEventGroup::getEventGroupReferenceId))
         .containsExactlyElementsIn(mutation.expectedActiveReferenceIds)
@@ -305,7 +352,11 @@ class EventGroupSyncScaleTest {
   }
 
   private suspend fun listReportingEventGroups(
-    eventGroupsStub: ReportingEventGroupsCoroutineStub
+    eventGroupsStub: ReportingEventGroupsCoroutineStub,
+    updatedAfter: Instant?,
+    updatedBefore: Instant?,
+    showDeleted: Boolean,
+    pageSize: Int,
   ): List<ReportingEventGroup> {
     val result = mutableListOf<ReportingEventGroup>()
     val seenPageTokens = mutableSetOf<String>()
@@ -318,11 +369,20 @@ class EventGroupSyncScaleTest {
         eventGroupsStub.listEventGroups(
           reportingListEventGroupsRequest {
             parent = measurementConsumer
-            pageSize = PAGE_SIZE
+            this.pageSize = pageSize
+            this.showDeleted = showDeleted
+            orderBy =
+              ReportingListEventGroupsRequestKt.orderBy {
+                field =
+                  org.wfanet.measurement.reporting.v2alpha.ListEventGroupsRequest.OrderBy.Field
+                    .UPDATE_TIME
+              }
             this.pageToken = pageToken
             structuredFilter =
               ReportingListEventGroupsRequestKt.filter {
                 cmmsDataProviderIn += dataProvider
+                if (updatedAfter != null) this.updatedAfter = updatedAfter.toProtoTime()
+                if (updatedBefore != null) this.updatedBefore = updatedBefore.toProtoTime()
                 entityTypeIn += ENTITY_TYPE
               }
           }

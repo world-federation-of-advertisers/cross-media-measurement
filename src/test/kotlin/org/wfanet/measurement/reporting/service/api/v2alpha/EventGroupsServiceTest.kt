@@ -25,6 +25,7 @@ import com.google.type.interval
 import io.grpc.Deadline
 import io.grpc.Status
 import io.grpc.StatusRuntimeException
+import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneOffset
 import kotlin.test.assertFailsWith
@@ -131,6 +132,163 @@ class EventGroupsServiceTest {
         MEASUREMENT_CONSUMER_CONFIGS,
         ticker = fakeTicker,
       )
+  }
+
+  @Test
+  fun `listEventGroups rejects invalid update filters`() {
+    val invalid = com.google.protobuf.Timestamp.newBuilder().setNanos(-1).build()
+    val criteria =
+      listOf(
+        ListEventGroupsRequestKt.filter { updatedAfter = invalid },
+        ListEventGroupsRequestKt.filter { updatedBefore = invalid },
+        ListEventGroupsRequestKt.filter {
+          updatedAfter = Instant.parse("2026-01-02T00:00:00Z").toProtoTime()
+          updatedBefore = Instant.parse("2026-01-01T00:00:00Z").toProtoTime()
+        },
+      )
+    for (filter in criteria) {
+      val error =
+        withPrincipalAndScopes(PRINCIPAL, SCOPES) {
+          assertFailsWith<StatusRuntimeException> {
+            runBlocking {
+              service.listEventGroups(
+                listEventGroupsRequest {
+                  parent = MEASUREMENT_CONSUMER_NAME
+                  structuredFilter = filter
+                }
+              )
+            }
+          }
+        }
+      assertThat(error.status.code).isEqualTo(Status.Code.INVALID_ARGUMENT)
+    }
+  }
+
+  @Test
+  fun `listEventGroups preserves INVALID_ARGUMENT from backend token validation`() {
+    wheneverBlocking { cmmsEventGroupsMock.listEventGroups(any()) }
+      .thenThrow(Status.INVALID_ARGUMENT.asException())
+    val error =
+      withPrincipalAndScopes(PRINCIPAL, SCOPES) {
+        assertFailsWith<StatusRuntimeException> {
+          runBlocking {
+            service.listEventGroups(
+              listEventGroupsRequest {
+                parent = MEASUREMENT_CONSUMER_NAME
+                pageToken = "invalid-page"
+              }
+            )
+          }
+        }
+      }
+    assertThat(error.status.code).isEqualTo(Status.Code.INVALID_ARGUMENT)
+  }
+
+  @Test
+  fun `listEventGroups forwards update filters ordering and deleted flag for one MeasurementConsumer`() {
+    val request = listEventGroupsRequest {
+      parent = MEASUREMENT_CONSUMER_NAME
+      pageSize = 10
+      showDeleted = true
+      structuredFilter =
+        ListEventGroupsRequestKt.filter {
+          updatedAfter = Instant.parse("2026-01-01T00:00:00Z").toProtoTime()
+          updatedBefore = Instant.parse("2026-01-02T00:00:00Z").toProtoTime()
+        }
+      orderBy =
+        ListEventGroupsRequestKt.orderBy {
+          field = ListEventGroupsRequest.OrderBy.Field.UPDATE_TIME
+        }
+    }
+    withPrincipalAndScopes(PRINCIPAL, SCOPES) { runBlocking { service.listEventGroups(request) } }
+    verifyProtoArgument(cmmsEventGroupsMock, EventGroupsCoroutineImplBase::listEventGroups)
+      .isEqualTo(
+        cmmsListEventGroupsRequest {
+          parent = request.parent
+          pageSize = request.pageSize
+          showDeleted = true
+          filter =
+            CmmsListEventGroupsRequestKt.filter {
+              updatedAfter = request.structuredFilter.updatedAfter
+              updatedBefore = request.structuredFilter.updatedBefore
+            }
+          orderBy =
+            CmmsListEventGroupsRequestKt.orderBy {
+              field = CmmsListEventGroupsRequest.OrderBy.Field.UPDATE_TIME
+            }
+        }
+      )
+  }
+
+  @Test
+  fun `listEventGroups returns active and deleted states and preserves backend page token`() {
+    wheneverBlocking { cmmsEventGroupsMock.listEventGroups(any()) } doReturn
+      cmmsListEventGroupsResponse {
+        eventGroups += CMMS_EVENT_GROUP.copy { state = CmmsEventGroup.State.ACTIVE }
+        eventGroups += CMMS_EVENT_GROUP_2.copy { state = CmmsEventGroup.State.DELETED }
+        nextPageToken = "next-window-page"
+      }
+    val response =
+      withPrincipalAndScopes(PRINCIPAL, SCOPES) {
+        runBlocking {
+          service.listEventGroups(
+            listEventGroupsRequest {
+              parent = MEASUREMENT_CONSUMER_NAME
+              pageSize = 2
+              showDeleted = true
+            }
+          )
+        }
+      }
+    assertThat(response.eventGroupsList)
+      .containsExactly(
+        EVENT_GROUP.copy { state = EventGroup.State.ACTIVE },
+        EVENT_GROUP_2.copy { state = EventGroup.State.DELETED },
+      )
+      .inOrder()
+    assertThat(response.nextPageToken).isEqualTo("next-window-page")
+  }
+
+  @Test
+  fun `listEventGroups keeps update criteria on every backend page`() {
+    wheneverBlocking { cmmsEventGroupsMock.listEventGroups(any()) } doReturn
+      cmmsListEventGroupsResponse {
+        eventGroups += CMMS_EVENT_GROUP
+        nextPageToken = "second-page"
+      } doReturn
+      cmmsListEventGroupsResponse { eventGroups += CMMS_EVENT_GROUP_2 }
+    val request = listEventGroupsRequest {
+      parent = MEASUREMENT_CONSUMER_NAME
+      pageSize = 2
+      showDeleted = true
+      structuredFilter =
+        ListEventGroupsRequestKt.filter {
+          updatedAfter = Instant.parse("2026-01-01T00:00:00Z").toProtoTime()
+        }
+      orderBy =
+        ListEventGroupsRequestKt.orderBy {
+          field = ListEventGroupsRequest.OrderBy.Field.UPDATE_TIME
+        }
+    }
+    val response =
+      withPrincipalAndScopes(PRINCIPAL, SCOPES) { runBlocking { service.listEventGroups(request) } }
+    assertThat(response.eventGroupsList).hasSize(2)
+    val requests =
+      org.mockito.kotlin.argumentCaptor<org.wfanet.measurement.api.v2alpha.ListEventGroupsRequest>()
+    runBlocking {
+      org.mockito.kotlin
+        .verify(cmmsEventGroupsMock, org.mockito.kotlin.times(2))
+        .listEventGroups(requests.capture())
+    }
+    assertThat(requests.allValues.map { it.filter.updatedAfter })
+      .containsExactly(request.structuredFilter.updatedAfter, request.structuredFilter.updatedAfter)
+    assertThat(requests.allValues.map { it.showDeleted }).containsExactly(true, true)
+    assertThat(requests.allValues.map { it.orderBy.field })
+      .containsExactly(
+        CmmsListEventGroupsRequest.OrderBy.Field.UPDATE_TIME,
+        CmmsListEventGroupsRequest.OrderBy.Field.UPDATE_TIME,
+      )
+    assertThat(requests.lastValue.pageToken).isEqualTo("second-page")
   }
 
   @Test
