@@ -21,9 +21,11 @@ import com.google.crypto.tink.KeysetHandle
 import com.google.crypto.tink.RegistryConfiguration
 import com.google.crypto.tink.aead.AeadConfig
 import java.nio.file.Files
+import kotlin.test.assertFailsWith
 import kotlinx.coroutines.runBlocking
 import org.apache.hadoop.conf.Configuration
 import org.apache.hadoop.fs.Path
+import org.apache.parquet.HadoopReadOptions
 import org.apache.parquet.example.data.Group
 import org.apache.parquet.example.data.simple.SimpleGroupFactory
 import org.apache.parquet.hadoop.ParquetFileReader
@@ -44,7 +46,8 @@ import org.wfanet.measurement.storage.ParquetKmsClient
 class ParquetReferenceBucketScrubberTest {
   @get:Rule val temp = TemporaryFolder()
   private val conf = Configuration()
-  private val scrubber = ParquetReferenceBucketScrubber(conf, conf)
+  private val encryptedConf = encryptedConfiguration()
+  private val scrubber = ParquetReferenceBucketScrubber(conf, encryptedConf)
   private val schema =
     MessageTypeParser.parseMessageType(
       "message input { required int64 bucket = 3; required binary other (STRING); " +
@@ -58,15 +61,20 @@ class ParquetReferenceBucketScrubberTest {
       val output = path("output.pq")
       assertThat(scrubber.stage(source, output, "bucket", setOf("22"))).isTrue()
 
-      ParquetFileReader.open(HadoopInputFile.fromPath(output, conf)).use { file ->
-        val metadata = file.footer.fileMetaData
-        assertThat(metadata.keyValueMetaData["event_date"]).isEqualTo("2026-01-01")
-        assertThat(metadata.schema.getType("bucket").repetition).isEqualTo(Type.Repetition.OPTIONAL)
-        assertThat(metadata.schema.getType("bucket").id.intValue()).isEqualTo(3)
-        assertThat(metadata.schema.getType("nested")).isEqualTo(schema.getType("nested"))
-      }
+      ParquetFileReader.open(
+          HadoopInputFile.fromPath(output, encryptedConf),
+          HadoopReadOptions.builder(encryptedConf, output).build(),
+        )
+        .use { file ->
+          val metadata = file.footer.fileMetaData
+          assertThat(metadata.keyValueMetaData["event_date"]).isEqualTo("2026-01-01")
+          assertThat(metadata.schema.getType("bucket").repetition)
+            .isEqualTo(Type.Repetition.OPTIONAL)
+          assertThat(metadata.schema.getType("bucket").id.intValue()).isEqualTo(3)
+          assertThat(metadata.schema.getType("nested")).isEqualTo(schema.getType("nested"))
+        }
 
-      val rows = read(output, conf)
+      val rows = read(output, encryptedConf)
       assertThat(rows.map { it.getFieldRepetitionCount("bucket") })
         .containsExactly(0, 1, 0)
         .inOrder()
@@ -96,7 +104,7 @@ class ParquetReferenceBucketScrubberTest {
       )
       .isTrue()
 
-    val rewritten = read(output, conf)
+    val rewritten = read(output, encryptedConf)
     assertThat(rewritten[0].getFieldRepetitionCount("user_id_fingerprint")).isEqualTo(0)
     assertThat(rewritten[1].getLong("user_id_fingerprint", 0)).isEqualTo(7L)
   }
@@ -129,7 +137,7 @@ class ParquetReferenceBucketScrubberTest {
     }
 
     assertThat(scrubber.stage(input, output, "bucket", setOf("399"))).isTrue()
-    val rewritten = read(output, conf)
+    val rewritten = read(output, encryptedConf)
     assertThat(rewritten).hasSize(400)
     assertThat(rewritten.last().getFieldRepetitionCount("bucket")).isEqualTo(0)
     assertThat(rewritten.first().getLong("bucket", 0)).isEqualTo(0)
@@ -148,29 +156,32 @@ class ParquetReferenceBucketScrubberTest {
   }
 
   @Test
+  fun `rejects a missing crypto factory or key before opening the replacement`() = runBlocking {
+    val input = source(conf)
+
+    for (setting in listOf("parquet.crypto.factory.class", "parquet.encryption.uniform.key")) {
+      val output = path("output.pq")
+      val incomplete = Configuration(encryptedConf).apply { unset(setting) }
+      val failure =
+        assertFailsWith<IllegalStateException> {
+          ParquetReferenceBucketScrubber(conf, incomplete)
+            .stage(input, output, "bucket", setOf("22"))
+        }
+      assertThat(failure).hasMessageThat().contains("Encryption must be configured")
+      assertThat(Files.exists(temp.root.toPath().resolve("output.pq"))).isFalse()
+    }
+  }
+
+  @Test
   fun `PME input stays encrypted after scrubbing`() = runBlocking {
-    AeadConfig.register()
-    val kms = FakeKmsClient()
-    val kek = "fake-kms://test/parquet"
-    kms.setAead(
-      kek,
-      KeysetHandle.generateNew(KeyTemplates.get("AES128_GCM"))
-        .getPrimitive(RegistryConfiguration.get(), Aead::class.java),
-    )
-    val encrypted =
-      Configuration().apply {
-        set("parquet.encryption.uniform.key", kek)
-        setBoolean("parquet.encryption.plaintext.footer", true)
-      }
-    ParquetKmsClient.register(encrypted, ParquetEncryptionConfig(kmsProvider = { kms }))
-    val source = source(encrypted)
+    val input = source(encryptedConf)
     val output = path("output.pq")
     assertThat(
-        ParquetReferenceBucketScrubber(encrypted, encrypted)
-          .stage(source, output, "bucket", setOf("22"))
+        ParquetReferenceBucketScrubber(encryptedConf, encryptedConf)
+          .stage(input, output, "bucket", setOf("22"))
       )
       .isTrue()
-    assertThat(read(output, encrypted).map { it.getFieldRepetitionCount("bucket") })
+    assertThat(read(output, encryptedConf).map { it.getFieldRepetitionCount("bucket") })
       .containsExactly(0, 1, 0)
       .inOrder()
     assertThrows(Exception::class.java) { read(output, conf) }
@@ -251,7 +262,7 @@ class ParquetReferenceBucketScrubberTest {
   @Test
   fun `historical files without the column remain unchanged and do not contribute fingerprints`() =
     runBlocking {
-      val parquet = ParquetReferenceBucketScrubber(conf, conf)
+      val parquet = ParquetReferenceBucketScrubber(conf, encryptedConf)
       val source = source(conf)
       val destination = path("historical-output.pq")
 
@@ -291,12 +302,28 @@ class ParquetReferenceBucketScrubberTest {
 
       assertThat(rankKeys).isEqualTo(0)
       assertThat(scrubber.stage(input, output, "bucket", setOf("22"))).isTrue()
-      val rows = read(output, conf)
+      val rows = read(output, encryptedConf)
       assertThat(rows.map { it.getFieldRepetitionCount("bucket") })
         .containsExactly(0, 1, 0)
         .inOrder()
       assertThat(rows[1].getLong("bucket", 0)).isEqualTo(11L)
     }
+
+  private fun encryptedConfiguration(): Configuration {
+    AeadConfig.register()
+    val kms = FakeKmsClient()
+    val kek = "fake-kms://test/parquet"
+    kms.setAead(
+      kek,
+      KeysetHandle.generateNew(KeyTemplates.get("AES128_GCM"))
+        .getPrimitive(RegistryConfiguration.get(), Aead::class.java),
+    )
+    return Configuration().apply {
+      set("parquet.encryption.uniform.key", kek)
+      setBoolean("parquet.encryption.plaintext.footer", true)
+      ParquetKmsClient.register(this, ParquetEncryptionConfig(kmsProvider = { kms }))
+    }
+  }
 
   private fun source(configuration: Configuration): Path {
     val source = path("source.pq")
