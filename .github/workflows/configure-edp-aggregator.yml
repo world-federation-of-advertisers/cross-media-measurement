@@ -204,6 +204,11 @@ jobs:
     - name: Export KUSTOMIZE_PATH
       run: echo "KUSTOMIZE_PATH=$KUSTOMIZATION_PATH/src/main/k8s/dev/edp_aggregator" >> $GITHUB_ENV
 
+    # DO_NOT_SUBMIT: Keep the independently deployed scrub APIs in dev validation.
+    - name: Preserve existing dev scrub metadata services
+      if: ${{ inputs.environment == 'dev' }}
+      run: python3 .github/workflows/scripts/preserve-dev-scrub-metadata.py
+
     - name: kubectl diff
       id: kubectl-diff
       run: kubectl diff -k "$KUSTOMIZE_PATH" || (( $? == 1 ))

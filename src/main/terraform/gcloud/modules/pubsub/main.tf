@@ -30,6 +30,13 @@ resource "google_pubsub_subscription" "subscription" {
   enable_message_ordering    = var.enable_message_ordering
   message_retention_duration = var.subscription_queue_retention_period
 
+  dynamic "expiration_policy" {
+    for_each = var.subscription_never_expires ? [true] : []
+    content {
+      ttl = ""
+    }
+  }
+
   dead_letter_policy {
     dead_letter_topic     = google_pubsub_topic.dead_letter_topic.id
     max_delivery_attempts = var.max_delivery_attempts

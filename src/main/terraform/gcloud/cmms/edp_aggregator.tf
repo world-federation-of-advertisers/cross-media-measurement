@@ -713,6 +713,14 @@ resource "google_project_iam_custom_role" "terraform_logging_notification_rules"
 }
 
 module "edp_aggregator" {
+  # DO_NOT_SUBMIT: Preserve the existing #5065 lane only for this dev validation.
+  # Its worker image is retained because this report stack does not build that feature.
+  impression_scrub_image_tag = "6d743d7a35c04b34b36882ae95b30dfacfc186d5"
+  impression_scrub_dev_fixture = var.impression_scrub_dev_fixture_enabled ? {
+    metadata_target           = var.metadata_storage_public_api_target
+    secure_computation_target = var.secure_computation_public_api_target
+  } : null
+
   vid_labeling_dispatch_work_item_queue = local.vid_labeling_dispatch_work_item_queue
   event_group_sync_memory               = var.event_group_sync_memory
   source                                = "../modules/edp-aggregator"
