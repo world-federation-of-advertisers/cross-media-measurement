@@ -137,8 +137,9 @@ locals {
   # Secrets access for data_watcher_delete (same as data_watcher)
   data_watcher_delete_secrets_access = local.data_watcher_secrets_access
 
-  # Cleanup does not call the Secure Computation control plane.
-  data_availability_cleanup_secrets_access = local.data_availability_service_secrets_access
+  data_availability_cleanup_secrets_access = concat(
+    local.data_availability_sync_secrets_access, ["secure_computation_root_ca"]
+  )
 
   requisition_fetcher_secrets_access = concat(
     [
@@ -233,6 +234,11 @@ module "vid_models_bucket" {
 }
 
 resource "google_storage_bucket_object" "upload_data_watcher_config" {
+  # Queued routes need the dispatcher, queue, push IAM and publisher grant first.
+  depends_on = [
+    module.vid_labeling_dispatch_work_item_queue,
+    google_pubsub_topic_iam_member.vid_dispatch_publisher,
+  ]
   name           = var.data_watcher_config.destination
   bucket         = module.config_files_bucket.storage_bucket.name
   source         = var.data_watcher_config.local_path
@@ -351,10 +357,13 @@ module "data_watcher_delete_cloud_function" {
   additional_trigger_event_types              = ["archived"]
   retry_on_failure                            = true
   uploaded_config_generation                  = google_storage_bucket_object.upload_data_watcher_delete_config.generation
+  max_instances                               = var.data_watcher_delete_max_instances
+  concurrency                                 = 1
 }
 
 module "requisition_fetcher_cloud_function" {
   source = "../http-cloud-function"
+  memory = "4GiB"
 
   depends_on = [
     module.secrets,
@@ -371,24 +380,24 @@ module "requisition_fetcher_cloud_function" {
   secrets_to_access                        = [for key in local.requisition_fetcher_secrets_access : local.all_secrets[key].secret_id]
   config_path                              = var.requisition_fetcher_config.local_path
 
-  # Keep FLUSH_INTERVAL < timeout_seconds < the scheduler interval. Below FLUSH_INTERVAL the
-  # function dies before the drain ticker fires and a long run dispatches nothing; above the
-  # scheduler interval a run is still going when the next fires, leaving overlap protection to
-  # max_instances = 1 (the Cloud Scheduler -> Cloud Function path has no built-in overlap guard,
-  # unlike a K8s CronJob concurrencyPolicy).
-  #
-  # A production data provider with a large UNFULFILLED backlog may need substantially longer to
-  # drain — raise timeout_seconds toward 3600s (the gen2 HTTP-trigger maximum, 60m), and widen the
-  # scheduler interval past it rather than firing rejected requests mid-drain.
-  timeout_seconds = 240
+  # A large report can require thousands of resized Kingdom pages across providers.
+  # Keep this below the scheduler's attempt deadline so one scheduled invocation can
+  # finish instead of timing out and leaving work running while another scan starts.
+  # Cloud Run's HTTP timeout ends the response; it does not terminate application work.
+  # Admission concurrency limits active HTTP requests; timed-out handlers can outlive them.
+  timeout_seconds = 1740
   max_instances   = 1
+  concurrency     = 1
 }
 
 module "requisition_fetcher_cloud_scheduler" {
   source                    = "../cloud-scheduler"
   terraform_service_account = var.terraform_service_account
-  scheduler_config          = var.requisition_fetcher_scheduler_config
-  depends_on                = [module.requisition_fetcher_cloud_function]
+  # Scheduler serializes this job and delays its next tick while the active scan runs.
+  scheduler_config = merge(var.requisition_fetcher_scheduler_config, {
+    attempt_deadline = "1800s"
+  })
+  depends_on = [module.requisition_fetcher_cloud_function]
 }
 
 module "event_group_sync_cloud_function" {
@@ -464,6 +473,11 @@ module "data_availability_cleanup_cloud_function" {
   uber_jar_path                            = var.cloud_function_configs.data_availability_cleanup.uber_jar_path
   config_path                              = var.data_availability_sync_config.local_path
   secrets_to_access                        = [for key in local.data_availability_cleanup_secrets_access : local.all_secrets[key].secret_id]
+  # The metadata throttler is shared within an instance; each instance handles one delivery.
+  max_instances   = var.data_availability_cleanup_max_instances
+  concurrency     = 1
+  timeout_seconds = 600
+
 }
 
 module "result_fulfiller_queue" {
@@ -788,6 +802,161 @@ resource "google_cloud_run_service_iam_member" "data_availability_sync_work_item
   service    = var.data_availability_sync_function_name
   role       = "roles/run.invoker"
   member     = "serviceAccount:${module.data_availability_sync_cloud_function.cloud_function_service_account.email}"
+}
+module "data_availability_cleanup_work_item_queue" {
+  source = "../pubsub"
+
+  depends_on = [google_service_account_iam_member.data_availability_cleanup_work_item_token_creator]
+
+  topic_name                 = var.data_availability_cleanup_work_item_queue.topic_name
+  subscription_name          = var.data_availability_cleanup_work_item_queue.subscription_name
+  ack_deadline_seconds       = var.data_availability_cleanup_work_item_queue.ack_deadline_seconds
+  max_delivery_attempts      = var.data_availability_cleanup_work_item_queue.max_delivery_attempts
+  minimum_backoff            = var.data_availability_cleanup_work_item_queue.minimum_backoff
+  maximum_backoff            = var.data_availability_cleanup_work_item_queue.maximum_backoff
+  enable_message_ordering    = false
+  push_endpoint              = "https://${data.google_client_config.default.region}-${local.google_project_id}.cloudfunctions.net/${var.data_availability_cleanup_function_name}"
+  push_service_account_email = module.data_availability_cleanup_cloud_function.cloud_function_service_account.email
+  push_audience              = "https://${data.google_client_config.default.region}-${local.google_project_id}.cloudfunctions.net/${var.data_availability_cleanup_function_name}"
+}
+
+resource "google_pubsub_topic_iam_member" "data_availability_cleanup_work_item_publisher" {
+  topic  = module.data_availability_cleanup_work_item_queue.pubsub_topic.id
+  role   = "roles/pubsub.publisher"
+  member = var.pubsub_iam_service_account_member
+}
+
+resource "google_pubsub_topic_iam_member" "data_availability_cleanup_work_item_dead_letter_publisher" {
+  topic  = module.data_availability_cleanup_work_item_queue.dead_letter_topic.id
+  role   = "roles/pubsub.publisher"
+  member = var.pubsub_iam_service_account_member
+}
+
+resource "google_pubsub_subscription_iam_member" "data_availability_cleanup_work_item_dead_letter_subscriber" {
+  subscription = module.data_availability_cleanup_work_item_queue.dead_letter_subscription.name
+  role         = "roles/pubsub.subscriber"
+  member       = var.pubsub_iam_service_account_member
+}
+
+# Allow operator workloads using the EDPA internal identity to redeliver failed cleanup work.
+resource "google_pubsub_topic_iam_member" "data_availability_cleanup_work_item_operator_publisher" {
+  topic  = module.data_availability_cleanup_work_item_queue.pubsub_topic.id
+  role   = "roles/pubsub.publisher"
+  member = module.edp_aggregator_internal.iam_service_account.member
+}
+
+resource "google_pubsub_subscription_iam_member" "data_availability_cleanup_work_item_operator_dead_letter_subscriber" {
+  subscription = module.data_availability_cleanup_work_item_queue.dead_letter_subscription.name
+  role         = "roles/pubsub.subscriber"
+  member       = module.edp_aggregator_internal.iam_service_account.member
+}
+
+resource "google_service_account_iam_member" "data_availability_cleanup_work_item_token_creator" {
+  service_account_id = module.data_availability_cleanup_cloud_function.cloud_function_service_account.name
+  role               = "roles/iam.serviceAccountTokenCreator"
+  member             = "serviceAccount:service-${data.google_project.project.number}@gcp-sa-pubsub.iam.gserviceaccount.com"
+}
+
+resource "google_cloud_run_service_iam_member" "data_availability_cleanup_work_item_invoker" {
+  depends_on = [module.data_availability_cleanup_cloud_function]
+  service    = var.data_availability_cleanup_function_name
+  role       = "roles/run.invoker"
+  member     = "serviceAccount:${module.data_availability_cleanup_cloud_function.cloud_function_service_account.email}"
+}
+
+resource "google_monitoring_alert_policy" "data_availability_cleanup_queue" {
+  display_name          = "Metadata cleanup is delayed or has failed deliveries"
+  combiner              = "OR"
+  notification_channels = var.data_availability_cleanup_alert_notification_channels
+
+  conditions {
+    display_name = "Oldest cleanup delivery exceeds the configured age"
+    condition_threshold {
+      filter          = "resource.type = \"pubsub_subscription\" AND metric.type = \"pubsub.googleapis.com/subscription/oldest_unacked_message_age\" AND resource.labels.subscription_id = \"${module.data_availability_cleanup_work_item_queue.pubsub_subscription.name}\""
+      comparison      = "COMPARISON_GT"
+      threshold_value = var.data_availability_cleanup_max_queue_age_seconds
+      duration        = "300s"
+      aggregations {
+        alignment_period   = "60s"
+        per_series_aligner = "ALIGN_MAX"
+      }
+    }
+  }
+  conditions {
+    display_name = "Cleanup dead-letter queue contains failed deliveries"
+    condition_threshold {
+      filter          = "resource.type = \"pubsub_subscription\" AND metric.type = \"pubsub.googleapis.com/subscription/num_undelivered_messages\" AND resource.labels.subscription_id = \"${module.data_availability_cleanup_work_item_queue.dead_letter_subscription.name}\""
+      comparison      = "COMPARISON_GT"
+      threshold_value = 0
+      duration        = "300s"
+      aggregations {
+        alignment_period   = "60s"
+        per_series_aligner = "ALIGN_MAX"
+      }
+    }
+  }
+  conditions {
+    display_name = "Cleanup delivery was dead-lettered"
+    condition_threshold {
+      filter = join(" AND ", [
+        "resource.type = \"pubsub_subscription\"",
+        "metric.type = \"pubsub.googleapis.com/subscription/dead_letter_message_count\"",
+        "resource.labels.subscription_id = \"${module.data_availability_cleanup_work_item_queue.pubsub_subscription.name}\"",
+        "metric.labels.response_code = \"success\"",
+      ])
+      comparison      = "COMPARISON_GT"
+      threshold_value = 0
+      duration        = "0s"
+      aggregations {
+        alignment_period   = "300s"
+        per_series_aligner = "ALIGN_SUM"
+      }
+    }
+  }
+  documentation {
+    content   = "Check the oldest cleanup delivery and WorkItem failures. Increase cleanup worker capacity only within the metadata API budget. Retry failed WorkItems after repairing the cause. Storage deletion continues while cleanup waits."
+    mime_type = "text/markdown"
+  }
+}
+
+# Log-based alerts require Logging notification-rule permissions.
+resource "google_project_iam_member" "terraform_logging_notification_rules" {
+  project = data.google_project.project.id
+  role    = var.terraform_logging_notification_rules_role
+  member  = "serviceAccount:${var.terraform_service_account}"
+}
+
+# IAM writes can succeed before the new permission is available to Monitoring.
+resource "time_sleep" "terraform_logging_notification_rules_propagation" {
+  depends_on      = [google_project_iam_member.terraform_logging_notification_rules]
+  create_duration = "120s"
+  triggers = {
+    iam_binding = google_project_iam_member.terraform_logging_notification_rules.id
+  }
+}
+
+resource "google_monitoring_alert_policy" "data_availability_cleanup_failed_work_item" {
+  depends_on = [time_sleep.terraform_logging_notification_rules_propagation]
+
+  display_name          = "Metadata cleanup WorkItem requires operator retry"
+  combiner              = "OR"
+  notification_channels = var.data_availability_cleanup_alert_notification_channels
+  conditions {
+    display_name = "Cleanup worker records a failed WorkItem"
+    condition_matched_log {
+      filter = "textPayload:\"Cleanup WorkItem requires operator retry\" OR jsonPayload.message:\"Cleanup WorkItem requires operator retry\""
+    }
+  }
+  alert_strategy {
+    notification_rate_limit {
+      period = "3600s"
+    }
+    auto_close = "86400s"
+  }
+  documentation {
+    content   = "Find the failed WorkItem in the cleanup worker log, repair the cause, and retry that WorkItem. Other files continue processing."
+    mime_type = "text/markdown"
+  }
 }
 resource "google_compute_address" "edp_aggregator_api_server" {
   name    = "edp-aggregator-system"
@@ -1358,4 +1527,70 @@ module "vid_labeling_availability_monitoring" {
 
   publication_status_storage_roots = var.data_availability_publication_status_storage_roots
   publication_status_writer_member = "serviceAccount:${module.data_availability_sync_cloud_function.cloud_function_service_account.email}"
+}
+
+locals {
+  vid_dispatch_queues   = var.vid_labeling_dispatch_work_item_queue == null ? {} : { dispatch = var.vid_labeling_dispatch_work_item_queue }
+  vid_dispatch_endpoint = "https://${data.google_client_config.default.region}-${local.google_project_id}.cloudfunctions.net/${var.cloud_function_configs.vid_labeling_dispatcher.function_name}"
+}
+
+module "vid_labeling_dispatch_work_item_queue" {
+  source                     = "../pubsub"
+  for_each                   = local.vid_dispatch_queues
+  depends_on                 = [google_service_account_iam_member.vid_dispatch_token_creator, google_cloud_run_service_iam_member.vid_dispatch_work_item_invoker]
+  topic_name                 = each.value.topic_name
+  subscription_name          = each.value.subscription_name
+  ack_deadline_seconds       = each.value.ack_deadline_seconds
+  max_delivery_attempts      = each.value.max_delivery_attempts
+  minimum_backoff            = each.value.minimum_backoff
+  maximum_backoff            = each.value.maximum_backoff
+  push_endpoint              = local.vid_dispatch_endpoint
+  push_audience              = local.vid_dispatch_endpoint
+  push_service_account_email = module.vid_labeling_dispatcher_cloud_function.cloud_function_service_account.email
+}
+
+resource "google_service_account_iam_member" "vid_dispatch_token_creator" {
+  for_each           = local.vid_dispatch_queues
+  service_account_id = module.vid_labeling_dispatcher_cloud_function.cloud_function_service_account.name
+  role               = "roles/iam.serviceAccountTokenCreator"
+  member             = "serviceAccount:service-${data.google_project.project.number}@gcp-sa-pubsub.iam.gserviceaccount.com"
+}
+
+resource "google_cloud_run_service_iam_member" "vid_dispatch_work_item_invoker" {
+  for_each   = local.vid_dispatch_queues
+  depends_on = [module.vid_labeling_dispatcher_cloud_function]
+  service    = var.cloud_function_configs.vid_labeling_dispatcher.function_name
+  role       = "roles/run.invoker"
+  member     = "serviceAccount:${module.vid_labeling_dispatcher_cloud_function.cloud_function_service_account.email}"
+}
+
+resource "google_pubsub_topic_iam_member" "vid_dispatch_publisher" {
+  for_each = module.vid_labeling_dispatch_work_item_queue
+  topic    = each.value.pubsub_topic.id
+  role     = "roles/pubsub.publisher"
+  member   = var.pubsub_iam_service_account_member
+}
+
+resource "google_pubsub_topic_iam_member" "vid_dispatch_dlq_publisher" {
+  for_each = module.vid_labeling_dispatch_work_item_queue
+  topic    = each.value.dead_letter_topic.id
+  role     = "roles/pubsub.publisher"
+  member   = var.pubsub_iam_service_account_member
+}
+
+resource "google_pubsub_subscription_iam_member" "vid_dispatch_dlq_subscriber" {
+  for_each     = module.vid_labeling_dispatch_work_item_queue
+  subscription = each.value.dead_letter_subscription.name
+  role         = "roles/pubsub.subscriber"
+  member       = var.pubsub_iam_service_account_member
+}
+
+# TODO(world-federation-of-advertisers/cross-media-measurement#4912):
+# Configure approved notification channels and verify receipt.
+module "vid_labeling_dispatch_monitoring" {
+  source                      = "../edp-aggregator-dispatch-monitoring"
+  for_each                    = module.vid_labeling_dispatch_work_item_queue
+  project_id                  = local.google_project_id
+  dead_letter_subscription_id = each.value.dead_letter_subscription.name
+  notification_channels       = var.vid_labeling_healing_alert_notification_channels
 }

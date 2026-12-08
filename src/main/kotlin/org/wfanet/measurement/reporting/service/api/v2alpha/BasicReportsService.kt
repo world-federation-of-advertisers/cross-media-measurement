@@ -567,6 +567,8 @@ class BasicReportsService(
           InternalErrors.Reason.REPORTING_WINDOW_RESULT_NOT_FOUND,
           InternalErrors.Reason.BASIC_REPORT_STATE_INVALID,
           InternalErrors.Reason.INVALID_BASIC_REPORT,
+          InternalErrors.Reason.REPORT_COMPUTATION_NOT_FOUND,
+          InternalErrors.Reason.REPORT_COMPUTATION_STATE_INVALID,
           null -> Status.INTERNAL.withCause(e).asRuntimeException()
         }
       }
@@ -576,6 +578,8 @@ class BasicReportsService(
     @Suppress("WHEN_ENUM_CAN_BE_NULL_IN_JAVA") // Protobuf enums cannot be null.
     when (createdInternalBasicReport.state) {
       InternalBasicReport.State.CREATED -> {}
+      InternalBasicReport.State.CREATED_MULTIMEASUREMENT,
+      InternalBasicReport.State.MEASUREMENTS_CREATED,
       InternalBasicReport.State.REPORT_CREATED,
       InternalBasicReport.State.UNPROCESSED_RESULTS_READY,
       InternalBasicReport.State.SUCCEEDED ->
@@ -620,18 +624,20 @@ class BasicReportsService(
       reportId = "a${UUID.randomUUID()}"
     }
 
-    try {
-      reportsStub.withForwardedTrustedCredentials().createReport(createReportRequest)
-    } catch (e: StatusException) {
-      throw Status.INTERNAL.withCause(e).asRuntimeException()
-    }
+    val createdReport: Report =
+      try {
+        reportsStub.withForwardedTrustedCredentials().createReport(createReportRequest)
+      } catch (e: StatusException) {
+        throw Status.INTERNAL.withCause(e).asRuntimeException()
+      }
+    val createdReportKey = checkNotNull(ReportKey.fromName(createdReport.name))
 
     try {
       internalBasicReportsStub.setExternalReportId(
         setExternalReportIdRequest {
           cmmsMeasurementConsumerId = parentKey.measurementConsumerId
           externalBasicReportId = request.basicReportId
-          externalReportId = createReportRequest.reportId
+          externalReportId = createdReportKey.reportId
         }
       )
     } catch (e: StatusException) {
@@ -652,21 +658,18 @@ class BasicReportsService(
         InternalErrors.Reason.REPORTING_SET_RESULT_NOT_FOUND,
         InternalErrors.Reason.REPORTING_WINDOW_RESULT_NOT_FOUND,
         InternalErrors.Reason.INVALID_BASIC_REPORT,
+        InternalErrors.Reason.REPORT_COMPUTATION_NOT_FOUND,
+        InternalErrors.Reason.REPORT_COMPUTATION_STATE_INVALID,
         null -> Status.INTERNAL.withCause(e).asRuntimeException()
       }
     }
 
     logger.info {
-      val reportName =
-        ReportKey(parentKey.measurementConsumerId, createReportRequest.reportId).toName()
-      "Associated xmm.basic_report.name=$basicReportName xmm.report.name=$reportName"
+      "Associated xmm.basic_report.name=$basicReportName xmm.report.name=${createdReport.name}"
     }
     Span.current()
       .setAttribute(ReportTraceAttributes.BASIC_REPORT_NAME, basicReportName)
-      .setAttribute(
-        ReportTraceAttributes.REPORT_NAME,
-        ReportKey(parentKey.measurementConsumerId, createReportRequest.reportId).toName(),
-      )
+      .setAttribute(ReportTraceAttributes.REPORT_NAME, createdReport.name)
 
     return createdInternalBasicReport.toBasicReport(
       populateDeprecatedReportingUnitEventGroupSummaries = false
@@ -703,6 +706,8 @@ class BasicReportsService(
         InternalErrors.Reason.REPORTING_WINDOW_RESULT_NOT_FOUND,
         InternalErrors.Reason.BASIC_REPORT_STATE_INVALID,
         InternalErrors.Reason.INVALID_BASIC_REPORT,
+        InternalErrors.Reason.REPORT_COMPUTATION_NOT_FOUND,
+        InternalErrors.Reason.REPORT_COMPUTATION_STATE_INVALID,
         null -> Exception("Error retrieving internal ImpressionQualificationFilter", e)
       }
     }
@@ -805,6 +810,7 @@ class BasicReportsService(
           internalGetBasicReportRequest {
             cmmsMeasurementConsumerId = measurementConsumerKey.measurementConsumerId
             externalBasicReportId = basicReportId
+            excludeDeprecatedEventGroupSummaries = request.excludeDeprecatedEventGroupSummaries
           }
         )
       } catch (e: StatusException) {
@@ -824,6 +830,8 @@ class BasicReportsService(
           InternalErrors.Reason.REPORTING_WINDOW_RESULT_NOT_FOUND,
           InternalErrors.Reason.BASIC_REPORT_STATE_INVALID,
           InternalErrors.Reason.INVALID_BASIC_REPORT,
+          InternalErrors.Reason.REPORT_COMPUTATION_NOT_FOUND,
+          InternalErrors.Reason.REPORT_COMPUTATION_STATE_INVALID,
           null -> Status.INTERNAL.withCause(e).asRuntimeException()
         }
       }
@@ -883,6 +891,8 @@ class BasicReportsService(
           InternalErrors.Reason.REPORTING_WINDOW_RESULT_NOT_FOUND,
           InternalErrors.Reason.BASIC_REPORT_STATE_INVALID,
           InternalErrors.Reason.INVALID_BASIC_REPORT,
+          InternalErrors.Reason.REPORT_COMPUTATION_NOT_FOUND,
+          InternalErrors.Reason.REPORT_COMPUTATION_STATE_INVALID,
           null -> Status.INTERNAL.withCause(e).asRuntimeException()
         }
       }
@@ -994,6 +1004,7 @@ class BasicReportsService(
           }
         }
       this.pageSize = pageSize
+      excludeDeprecatedEventGroupSummaries = source.excludeDeprecatedEventGroupSummaries
       if (decodedPageToken != null) {
         pageToken = decodedPageToken
       }

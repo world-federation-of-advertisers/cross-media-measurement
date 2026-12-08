@@ -58,6 +58,7 @@ import org.mockito.kotlin.any
 import org.mockito.kotlin.argumentCaptor
 import org.mockito.kotlin.doAnswer
 import org.mockito.kotlin.never
+import org.mockito.kotlin.spy
 import org.mockito.kotlin.times
 import org.mockito.kotlin.verify
 import org.mockito.kotlin.whenever
@@ -108,12 +109,14 @@ import org.wfanet.measurement.config.reporting.measurementConsumerConfigs
 import org.wfanet.measurement.gcloud.spanner.testing.SpannerEmulatorDatabaseRule
 import org.wfanet.measurement.gcloud.spanner.testing.SpannerEmulatorRule
 import org.wfanet.measurement.internal.reporting.v2.AddProcessedResultValuesRequestKt
+import org.wfanet.measurement.internal.reporting.v2.BasicReport as InternalBasicReport
 import org.wfanet.measurement.internal.reporting.v2.BasicReportsGrpcKt.BasicReportsCoroutineStub as InternalBasicReportsCoroutineStub
 import org.wfanet.measurement.internal.reporting.v2.DimensionSpecKt as InternalDimensionSpecKt
 import org.wfanet.measurement.internal.reporting.v2.EventTemplateFieldKt as InternalEventTemplateFieldKt
 import org.wfanet.measurement.internal.reporting.v2.ImpressionQualificationFilterSpec as InternalImpressionQualificationFilterSpec
 import org.wfanet.measurement.internal.reporting.v2.ImpressionQualificationFiltersGrpcKt.ImpressionQualificationFiltersCoroutineStub as InternalImpressionQualificationFiltersCoroutineStub
 import org.wfanet.measurement.internal.reporting.v2.ListBasicReportsPageTokenKt
+import org.wfanet.measurement.internal.reporting.v2.ListBasicReportsRequestKt as InternalListBasicReportsRequestKt
 import org.wfanet.measurement.internal.reporting.v2.ListMetricCalculationSpecsRequestKt
 import org.wfanet.measurement.internal.reporting.v2.MeasurementConsumersGrpcKt.MeasurementConsumersCoroutineStub
 import org.wfanet.measurement.internal.reporting.v2.MetricCalculationSpec
@@ -159,6 +162,7 @@ import org.wfanet.measurement.internal.reporting.v2.impressionQualificationFilte
 import org.wfanet.measurement.internal.reporting.v2.impressionQualificationFilterSpec as internalImpressionQualificationFilterSpec
 import org.wfanet.measurement.internal.reporting.v2.insertBasicReportRequest
 import org.wfanet.measurement.internal.reporting.v2.listBasicReportsPageToken
+import org.wfanet.measurement.internal.reporting.v2.listBasicReportsRequest as internalListBasicReportsRequest
 import org.wfanet.measurement.internal.reporting.v2.listMetricCalculationSpecsRequest
 import org.wfanet.measurement.internal.reporting.v2.measurementConsumer
 import org.wfanet.measurement.internal.reporting.v2.metricCalculationSpec as internalMetricCalculationSpec
@@ -193,6 +197,7 @@ import org.wfanet.measurement.reporting.v2alpha.DimensionSpecKt
 import org.wfanet.measurement.reporting.v2alpha.EventTemplateFieldKt
 import org.wfanet.measurement.reporting.v2alpha.ListBasicReportsRequestKt
 import org.wfanet.measurement.reporting.v2alpha.MediaType
+import org.wfanet.measurement.reporting.v2alpha.Report
 import org.wfanet.measurement.reporting.v2alpha.ReportKt
 import org.wfanet.measurement.reporting.v2alpha.ReportingImpressionQualificationFilter
 import org.wfanet.measurement.reporting.v2alpha.ReportingImpressionQualificationFilterKt
@@ -234,8 +239,12 @@ class BasicReportsServiceTest {
   }
 
   private val reportsServiceMock: ReportsCoroutineImplBase = mockService {
-    onBlocking { createReport(any()) }
-      .thenReturn(report { name = ReportKey("a1234", "a1234").toName() })
+    onBlocking { createReport(any()) } doAnswer
+      { invocation ->
+        val request: CreateReportRequest = invocation.getArgument(0)
+        val parentKey = checkNotNull(MeasurementConsumerKey.fromName(request.parent))
+        report { name = ReportKey(parentKey, request.reportId).toName() }
+      }
   }
 
   private val modelLinesServiceMock: ModelLinesCoroutineImplBase = mockService {
@@ -245,22 +254,30 @@ class BasicReportsServiceTest {
 
   private val postgresDatabaseClient by lazy { postgresDatabaseProvider.createDatabase() }
 
+  private lateinit var internalBasicReportsServiceImpl: SpannerBasicReportsService
+
   val grpcTestServerRule = GrpcTestServerRule {
     val spannerDatabaseClient = spannerDatabase.databaseClient
     val idGenerator = RandomIdGenerator(Clock.systemUTC(), Random(1))
 
     addService(permissionsServiceMock)
     addService(reportsServiceMock)
-    addService(
-      SpannerBasicReportsService(
-        spannerDatabaseClient,
-        postgresDatabaseClient,
-        IMPRESSION_QUALIFICATION_FILTER_MAPPING,
-        validateInsertBasicReport = true,
+    internalBasicReportsServiceImpl =
+      spy(
+        SpannerBasicReportsService(
+          spannerDatabaseClient,
+          postgresDatabaseClient,
+          IMPRESSION_QUALIFICATION_FILTER_MAPPING,
+          validateInsertBasicReport = true,
+        )
       )
-    )
+    addService(internalBasicReportsServiceImpl)
     addService(
-      SpannerReportResultsService(spannerDatabaseClient, IMPRESSION_QUALIFICATION_FILTER_MAPPING)
+      SpannerReportResultsService(
+        spannerDatabaseClient,
+        IMPRESSION_QUALIFICATION_FILTER_MAPPING,
+        clock = Clock.systemUTC(),
+      )
     )
     addService(PostgresMeasurementConsumersService(idGenerator, postgresDatabaseClient))
     addService(PostgresMetricCalculationSpecsService(idGenerator, postgresDatabaseClient))
@@ -1191,6 +1208,81 @@ class BasicReportsServiceTest {
       assertThat(repeatedBasicReport.name).isEqualTo(createdBasicReport.name)
       // The repeated request does not create a second Report.
       verify(reportsServiceMock, times(1)).createReport(any())
+    }
+
+  @Test
+  fun `createBasicReport links the original Report when retrying a lost create response`(): Unit =
+    runBlocking {
+      val measurementConsumerKey = MeasurementConsumerKey(CMMS_MEASUREMENT_CONSUMER_ID)
+      val campaignGroupKey = ReportingSetKey(measurementConsumerKey, "1234")
+      measurementConsumersService.createMeasurementConsumer(
+        measurementConsumer {
+          cmmsMeasurementConsumerId = measurementConsumerKey.measurementConsumerId
+        }
+      )
+      internalReportingSetsService.createReportingSet(
+        createReportingSetRequest {
+          reportingSet =
+            INTERNAL_CAMPAIGN_GROUP.copy {
+              cmmsMeasurementConsumerId = measurementConsumerKey.measurementConsumerId
+              externalCampaignGroupId = campaignGroupKey.reportingSetId
+            }
+          externalReportingSetId = campaignGroupKey.reportingSetId
+        }
+      )
+      val request = createBasicReportRequest {
+        parent = measurementConsumerKey.toName()
+        basicReport = BASIC_REPORT.copy { campaignGroup = campaignGroupKey.toName() }
+        basicReportId = "retry-report"
+        requestId = UUID.randomUUID().toString()
+      }
+
+      val reportsByRequestId = mutableMapOf<String, Report>()
+      val createReportRequests = mutableListOf<CreateReportRequest>()
+      wheneverBlocking { reportsServiceMock.createReport(any()) } doAnswer
+        { invocation ->
+          val createRequest: CreateReportRequest = invocation.getArgument(0)
+          createReportRequests += createRequest
+          val savedReport =
+            reportsByRequestId.getOrPut(createRequest.requestId) {
+              createRequest.report.copy {
+                name = ReportKey(measurementConsumerKey, createRequest.reportId).toName()
+              }
+            }
+          if (createReportRequests.size == 1) {
+            throw Status.UNAVAILABLE.withDescription("Response lost after Report creation")
+              .asRuntimeException()
+          }
+          savedReport
+        }
+
+      val exception =
+        assertFailsWith<StatusRuntimeException> {
+          withPrincipalAndScopes(PRINCIPAL, SCOPES) { service.createBasicReport(request) }
+        }
+      assertThat(exception).status().code().isEqualTo(Status.Code.INTERNAL)
+      val getInternalRequest = internalGetBasicReportRequest {
+        cmmsMeasurementConsumerId = measurementConsumerKey.measurementConsumerId
+        externalBasicReportId = request.basicReportId
+      }
+      val interruptedBasicReport = internalBasicReportsService.getBasicReport(getInternalRequest)
+      assertThat(interruptedBasicReport.state).isEqualTo(InternalBasicReport.State.CREATED)
+      assertThat(interruptedBasicReport.externalReportId).isEmpty()
+      assertThat(reportsByRequestId).hasSize(1)
+
+      val response =
+        withPrincipalAndScopes(PRINCIPAL, SCOPES) { service.createBasicReport(request) }
+      val persistedBasicReport = internalBasicReportsService.getBasicReport(getInternalRequest)
+      assertThat(createReportRequests).hasSize(2)
+      assertThat(createReportRequests[1].requestId).isEqualTo(createReportRequests[0].requestId)
+      assertThat(createReportRequests[1].reportId).isNotEqualTo(createReportRequests[0].reportId)
+      assertThat(reportsByRequestId).hasSize(1)
+      assertThat(response.state).isEqualTo(BasicReport.State.RUNNING)
+      assertThat(persistedBasicReport.state).isEqualTo(InternalBasicReport.State.REPORT_CREATED)
+      assertThat(persistedBasicReport.externalReportId).isEqualTo(createReportRequests[0].reportId)
+      val span = spanExporter.finishedSpanItems.last { it.name == "reporting.basic_report.create" }
+      assertThat(span.attributes.get(ReportTraceAttributes.REPORT_NAME))
+        .isEqualTo(reportsByRequestId.values.single().name)
     }
 
   @Test
@@ -10229,7 +10321,7 @@ class BasicReportsServiceTest {
     }
 
   @Test
-  fun `getBasicReport returns basic report when found`() = runBlocking {
+  fun `getBasicReport returns basic report when found`(): Unit = runBlocking {
     val cmmsMeasurementConsumerId = "1234"
     val cmmsDataProviderId = "1235"
     val reportingSetId = "4322"
@@ -11551,6 +11643,37 @@ class BasicReportsServiceTest {
         .first()
     assertThat(excludedComponentSummary.eventGroupSummariesList).isEmpty()
     assertThat(excludedComponentSummary.reportingSet).isNotEmpty()
+    verify(internalBasicReportsServiceImpl)
+      .getBasicReport(
+        internalGetBasicReportRequest {
+          this.cmmsMeasurementConsumerId = cmmsMeasurementConsumerId
+          externalBasicReportId = basicReportId
+          excludeDeprecatedEventGroupSummaries = true
+        }
+      )
+
+    val excludedList =
+      withPrincipalAndScopes(PRINCIPAL, SCOPES) {
+        service.listBasicReports(
+          listBasicReportsRequest {
+            parent = MeasurementConsumerKey(cmmsMeasurementConsumerId).toName()
+            pageSize = 1
+            excludeDeprecatedEventGroupSummaries = true
+          }
+        )
+      }
+    assertThat(excludedList.basicReportsList).containsExactly(excludedResponse)
+    verify(internalBasicReportsServiceImpl)
+      .listBasicReports(
+        internalListBasicReportsRequest {
+          filter =
+            InternalListBasicReportsRequestKt.filter {
+              this.cmmsMeasurementConsumerId = cmmsMeasurementConsumerId
+            }
+          pageSize = 1
+          excludeDeprecatedEventGroupSummaries = true
+        }
+      )
   }
 
   @Test

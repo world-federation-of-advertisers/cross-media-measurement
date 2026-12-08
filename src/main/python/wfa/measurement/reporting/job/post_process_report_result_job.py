@@ -23,6 +23,7 @@ from grpc_status import rpc_status
 
 from google.rpc import error_details_pb2
 from noiseninja import noise_correction_value_logging
+from noiseninja.solver import SolverTimeLimitError
 from wfa.measurement.internal.reporting.v2 import basic_report_pb2
 from wfa.measurement.internal.reporting.v2 import basic_reports_service_pb2
 from wfa.measurement.internal.reporting.v2 import basic_reports_service_pb2_grpc
@@ -123,7 +124,7 @@ def _extract_error_info(
         logging.warning(
             "Failed to parse google.rpc.Status from grpc-status-details-bin"
             " trailer",
-            exc_info=True,
+            exc_info=noise_correction_value_logging.is_enabled(),
         )
         return None
     if status is None:
@@ -276,7 +277,8 @@ class PostProcessReportResultJob:
 
         This method calls the post-processor to correct the report results. If
         successful, it updates the report with the processed values. If an
-        error occurs, it marks the report as FAILED.
+        permanent error occurs, it marks the report as FAILED. Solver timeouts
+        preserve UNPROCESSED_RESULTS_READY for the next job invocation.
 
         Args:
             basic_report: The basic_report_pb2.BasicReport to process.
@@ -298,6 +300,17 @@ class PostProcessReportResultJob:
                 basic_report.external_report_result_id,
                 self._ami_mrc_exempted_edps,
             )
+        except SolverTimeLimitError as error:
+            # Measurements and unprocessed results are already stored. Leaving
+            # the state unchanged lets the next scan retry, including after an
+            # operator increases or disables the solver's time allowance.
+            logging.warning(
+                "xmm.lifecycle.stage=noise_correction xmm.outcome=in_progress "
+                "xmm.error.retryable=true %s "
+                "Solver time budget exhausted; will retry next tick",
+                _error_fields(error),
+            )
+            return False
         except post_process_report_result.NoiseCorrectionFailure as error:
             for summary_result in error.summary_results:
                 post_process_report_result.log_noise_correction_diagnostic(
@@ -316,7 +329,7 @@ class PostProcessReportResultJob:
                 _error_fields(error),
                 basic_report.external_basic_report_id,
                 basic_report.cmms_measurement_consumer_id,
-                exc_info=True,
+                exc_info=self._log_noise_correction_values,
             )
             self._fail_basic_report(basic_report)
             return False
@@ -380,7 +393,7 @@ class PostProcessReportResultJob:
                     _error_fields(e),
                     basic_report.external_basic_report_id,
                     basic_report.cmms_measurement_consumer_id,
-                    exc_info=True,
+                    exc_info=self._log_noise_correction_values,
                 )
                 self._fail_basic_report(basic_report)
                 return False
@@ -394,7 +407,7 @@ class PostProcessReportResultJob:
                     e.code().name,
                     basic_report.external_basic_report_id,
                     basic_report.cmms_measurement_consumer_id,
-                    exc_info=True,
+                    exc_info=self._log_noise_correction_values,
                 )
                 self._fail_basic_report(basic_report)
                 return False
@@ -410,7 +423,7 @@ class PostProcessReportResultJob:
                 e.code().name,
                 basic_report.external_basic_report_id,
                 basic_report.cmms_measurement_consumer_id,
-                exc_info=True,
+                exc_info=self._log_noise_correction_values,
             )
             return False
         except Exception as error:
@@ -422,7 +435,7 @@ class PostProcessReportResultJob:
                 _error_fields(error),
                 basic_report.external_basic_report_id,
                 basic_report.cmms_measurement_consumer_id,
-                exc_info=True,
+                exc_info=self._log_noise_correction_values,
             )
             self._fail_basic_report(basic_report)
             return False
@@ -470,7 +483,7 @@ class PostProcessReportResultJob:
                 _error_fields(error),
                 basic_report.external_basic_report_id,
                 basic_report.cmms_measurement_consumer_id,
-                exc_info=True,
+                exc_info=self._log_noise_correction_values,
             )
             return False
 

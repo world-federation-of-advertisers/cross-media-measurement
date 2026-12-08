@@ -54,10 +54,10 @@ import org.wfanet.measurement.common.crypto.tink.testing.FakeKmsClient
 import org.wfanet.measurement.common.crypto.tink.withEnvelopeEncryption
 import org.wfanet.measurement.edpaggregator.StorageConfig
 import org.wfanet.measurement.edpaggregator.rawimpressions.DigestedEvent
-import org.wfanet.measurement.edpaggregator.rawimpressions.EventIdDigest
 import org.wfanet.measurement.edpaggregator.rawimpressions.ParquetDigestedEvent
 import org.wfanet.measurement.edpaggregator.rawimpressions.ParquetRawEvent
 import org.wfanet.measurement.edpaggregator.rawimpressions.RawImpressionFileMetadata
+import org.wfanet.measurement.edpaggregator.rawimpressions.UserIdDigest
 import org.wfanet.measurement.edpaggregator.v1alpha.BlobDetails
 import org.wfanet.measurement.edpaggregator.v1alpha.LabeledImpression
 import org.wfanet.measurement.edpaggregator.v1alpha.LabeledImpressionKt
@@ -524,6 +524,32 @@ class VidLabelingSinkTest {
     }
 
   @Test
+  fun `memoized path skips the rank lookup for an impression without a user id`() =
+    runBlocking<Unit> {
+      tempFolder.root.resolve("labeled").mkdirs()
+      // A zero digest is ranked, so a lookup with a placeholder key would attach this rank.
+      val subpoolMap = Bytes12IntMap().apply { put(0L, 0, 7) }
+      val rankIndex = MemoizedRankIndex.fromMaps(mapOf(POOL_OFFSET to subpoolMap))
+      val assigner = CapturingVidAssigner(VID)
+      val sink =
+        sink(
+          listOf(
+            context(
+              ActiveWindow(startMicros = 0L, endMicros = 10_000L),
+              assigner = assigner,
+              rankIndex = rankIndex,
+            )
+          )
+        )
+
+      sink.processBatch(listOf(rawEvent(eventTimeMicros = 1_000L, idByte = 0).copy(digest = null)))
+      sink.commit()
+      sink.close()
+
+      assertThat(assigner.inputs.single().rankAssignmentsList).isEmpty()
+    }
+
+  @Test
   fun `commit emits one labeled impression per assigned virtual person for co-viewing`() =
     runBlocking<Unit> {
       tempFolder.root.resolve("labeled").mkdirs()
@@ -622,6 +648,62 @@ class VidLabelingSinkTest {
 
       assertFailsWith<IllegalArgumentException> {
         sink.processBatch(listOf(rawEvent(eventTimeMicros = 1_000L, idByte = 1)))
+      }
+    }
+
+  @Test
+  fun `writer failure excludes processed values while preserving publication failure`() =
+    runBlocking {
+      val marker = "SYNTHETIC_PRIVATE_VALUE"
+      val cause = IllegalArgumentException(marker)
+      val failure =
+        IllegalStateException(marker, cause).apply {
+          addSuppressed(IllegalArgumentException(marker))
+        }
+      val failingAead =
+        object : Aead {
+          override fun encrypt(plaintext: ByteArray?, associatedData: ByteArray?): ByteArray =
+            throw failure
+
+          override fun decrypt(ciphertext: ByteArray?, associatedData: ByteArray?): ByteArray =
+            throw failure
+        }
+      val failingKms = FakeKmsClient().apply { setAead(kekUri, failingAead) }
+      val output = CopyOnWriteArrayList<String>()
+      val handler =
+        object : java.util.logging.Handler() {
+          override fun publish(record: java.util.logging.LogRecord) {
+            output += java.util.logging.SimpleFormatter().format(record)
+          }
+
+          override fun flush() {}
+
+          override fun close() {}
+        }
+      val logger = java.util.logging.Logger.getLogger(BaseVidLabelingSink::class.java.name)
+      logger.addHandler(handler)
+      val publications = CopyOnWriteArrayList<LabeledOutputPublication>()
+      tempFolder.root.resolve("labeled").mkdirs()
+      val sink =
+        sink(
+          contexts = listOf(context(ActiveWindow(startMicros = 1_000L, endMicros = 2_000L))),
+          encryptKmsClient = failingKms,
+          publicationObserver = { publications += it },
+        )
+      try {
+        sink.processBatch(listOf(rawEvent(eventTimeMicros = 1_500L, idByte = 1)))
+        assertFailsWith<Exception> { sink.commit() }
+        assertThat(output.joinToString("\n")).doesNotContain(marker)
+        assertThat(output.joinToString("\n")).contains("java.lang.IllegalStateException")
+        assertThat(output.joinToString("\n"))
+          .contains("Caused by: java.lang.IllegalArgumentException")
+        val publication = publications.single()
+        assertThat(publication.outcome).isEqualTo("failed")
+        assertThat(generateSequence(publication.error) { it.cause }.toList()).contains(failure)
+        assertThat(failure.message).isEqualTo(marker)
+      } finally {
+        sink.close()
+        logger.removeHandler(handler)
       }
     }
 
@@ -837,7 +919,7 @@ class VidLabelingSinkTest {
     try {
       sink.processBatch(
         rows.mapIndexed { index, row ->
-          DigestedEvent(row, EventIdDigest(high = index.toLong(), low = index))
+          DigestedEvent(row, UserIdDigest(high = index.toLong(), low = index))
         }
       )
       sink.commit()
@@ -937,7 +1019,7 @@ class VidLabelingSinkTest {
           EVENT_TIME_COLUMN to ParquetValue.newBuilder().setInt64Value(eventTimeMicros).build(),
           HOUSEHOLD_ID_COLUMN to ParquetValue.newBuilder().setInt64Value(idByte.toLong()).build(),
         ),
-      digest = EventIdDigest(high = idByte.toLong(), low = idByte),
+      digest = UserIdDigest(high = idByte.toLong(), low = idByte),
     )
 
   companion object {

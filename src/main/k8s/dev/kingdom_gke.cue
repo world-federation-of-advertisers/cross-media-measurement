@@ -33,12 +33,22 @@ _systemApiAddressName: string @tag("system_api_address_name")
 // a thread, so this should be greater than the number of Heralds.
 #SystemServerGrpcThreads: 5
 
-#InternalServerMaxHeapSize: "192M"
+#InternalServerMaxHeapSize: "1G"
 
 #InternalServerResourceRequirements: ResourceRequirements=#ResourceRequirements & {
 	requests: {
-		cpu:    "500m"
-		memory: "640Mi"
+		cpu:    "2000m"
+		memory: "2Gi"
+	}
+	limits: {
+		memory: ResourceRequirements.requests.memory
+	}
+}
+
+#SchemaUpdateResourceRequirements: ResourceRequirements=#ResourceRequirements & {
+	requests: {
+		cpu:    "10m"
+		memory: "384Mi"
 	}
 	limits: {
 		memory: ResourceRequirements.requests.memory
@@ -74,7 +84,8 @@ kingdom: #Kingdom & {
 	_kingdom_secret_name: _secret_name
 	_spannerConfig: database: "kingdom"
 
-	_verboseGrpcServerLogging: true
+	// Keep full RPC payload formatting off the request path; OpenTelemetry tracing stays enabled.
+	_verboseGrpcServerLogging: false
 	_trusTeeEnabled:           true
 
 	_imageSuffixes: [string]: string
@@ -106,7 +117,8 @@ kingdom: #Kingdom & {
 	configMaps: "java": #JavaConfigMap
 
 	deploymentPodDisruptionBudgets: {
-		"gcp-kingdom-data-server": spec: minAvailable: 1
+		"gcp-kingdom-data-server": spec: minAvailable:   1
+		"v2alpha-public-api-server": spec: minAvailable: 1
 	}
 
 	deployments: {
@@ -114,10 +126,17 @@ kingdom: #Kingdom & {
 			_container: {
 				_grpcThreadPoolSize: #InternalServerGrpcThreads
 				resources:           #InternalServerResourceRequirements
-				_javaOptions: maxHeapSize: #InternalServerMaxHeapSize
+				_javaOptions: {
+					maxHeapSize:         #InternalServerMaxHeapSize
+					initialHeapSize:     "512M"
+					maxDirectMemorySize: "512M"
+				}
 			}
+			_updateSchemaContainer: resources: #SchemaUpdateResourceRequirements
 			spec: {
-				replicas: 2
+				// Outlast Configure Kingdom's 30-minute wait for startup migrations.
+				progressDeadlineSeconds: 35 * 60
+				replicas:                2
 				template: spec: #ServiceAccountPodSpec & {
 					serviceAccountName: #InternalServerServiceAccount
 					// Prefer separate nodes for availability during drains without blocking
@@ -137,7 +156,28 @@ kingdom: #Kingdom & {
 			}
 		}
 		"v2alpha-public-api-server": {
+			_container: {
+				// Large requisitions need headroom for protobuf and Netty buffers.
+				_javaOptions: {
+					maxHeapSize:         "1024M"
+					maxDirectMemorySize: "512M"
+				}
+				resources: {
+					requests: memory: "2Gi"
+					limits: memory:   "2Gi"
+				}
+			}
 			_rateLimitConfigPath: "/etc/\(#AppName)/config-files/rate_limit_config.textproto"
+			spec: {
+				replicas: 2
+				// Prefer separate nodes without blocking scheduling at limited capacity.
+				template: spec: topologySpreadConstraints: [{
+					maxSkew:           1
+					topologyKey:       "kubernetes.io/hostname"
+					whenUnsatisfiable: "ScheduleAnyway"
+					labelSelector:     kingdom.deployments["v2alpha-public-api-server"].spec.selector
+				}]
+			}
 		}
 	}
 

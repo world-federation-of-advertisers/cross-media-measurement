@@ -57,6 +57,30 @@ None of the names below are prescriptive — they are only examples.
 
 ---
 
+## Measurement value logging
+
+Halo's Terraform and Kubernetes examples and cloud-test fixtures enable
+measurement-value logging by default. The application flags themselves default
+to disabled. Markets may want to disable the example settings according to their
+data-access and log-retention policies.
+
+| Configuration | Halo example default | How to disable |
+| --- | --- | --- |
+| ResultsFulfiller in the CMMS Terraform example | `log_measurement_values = true` | Set `log_measurement_values = false` in your Terraform variables. |
+| Reporting, EDP simulators, and population fulfillment in the Halo GKE examples | CUE tag `log_measurement_values=true` | Pass `-t log_measurement_values=false` to the CUE renderer, or set the component's `_logMeasurementValues` to `false`. |
+| Python report post-processing in the Halo GKE examples | CUE tag `log_noise_correction_values=true` | Pass `-t log_noise_correction_values=false` to the CUE renderer, or set `_logNoiseCorrectionValues` to `false`. |
+
+For workloads deployed from custom configurations, set
+`--log-measurement-values=false` and `--log-noise-correction-values=false` on the
+applicable processes. Identifiers, stages, verdicts, and failure types remain
+available. The impression verifier omits raw impression fields from both sample
+and failure logs regardless of the count-logging setting.
+
+See [Measurement value diagnostics](/docs/edpaggregator/report-debugging-guide.md#measurement-value-diagnostics)
+for the values controlled by each flag. Full gRPC request/response debug logging
+has its own setting; markets that disable value logging should review that
+setting as well.
+
 ## Architecture
 
 The EDP Aggregator is a distributed system spanning the following Google Cloud
@@ -183,10 +207,22 @@ decide whether the path matches a watched pattern, which processing flow to acti
 and which downstream API or function to call. It fans every incoming EDP file into
 the correct pipeline.
 
-The two watched-path types per EDP:
+The watched-path types per EDP:
 
 1. **Event group detection** — an event-group blob creates an EventGroupSync WorkItem.
 2. **Impressions / data availability** — an external `done` marker creates a DataAvailabilitySync WorkItem.
+3. **Raw VID dispatch** — a raw-upload `done` marker creates a dispatch WorkItem on
+   `vid-labeling-dispatch-queue`. The worker registers the upload and starts the existing labeling
+   pipeline. Routes configure the provider-only `VidLabelingDispatcherParams` template.
+   DataWatcher constructs complete `VidLabelingDispatchWorkItemParams` after the storage event
+   supplies the exact source identity and recovery authorization. The source is application-owned
+   so approved historical recovery can reuse its original generation.
+
+Deploy the release that introduces queued routes with one **Update CMMS** run, during a window
+with no raw `done` notifications in flight and no active healing operation. Terraform creates the
+dispatch queue and its IAM grants before it uploads the DataWatcher configuration. Follow
+[the VID dispatch migration guide](../operations/migrating-vid-labeling-dispatch.md) for the
+deployment order, generation-checked CLI retries and rollback.
 
 Requisition blobs are not watched in the recommended configuration. RequisitionFetcher creates
 their WorkItems directly after the blob and all associated metadata rows are durable.
@@ -234,11 +270,18 @@ deterministic WorkItem before creating it. If ResultsFulfiller exhausts its queu
 control plane leaves the WorkItem `FAILED` for operator investigation; scheduled fetches do not
 restart its dead-letter cycle. Rows already in `PROCESSING` remain discoverable for that recovery.
 
-The function runs with `max_instances = 1` and a `timeout_seconds` that exceeds the
-internal drain ticker interval (default `600` / 10 min in test environments; raise
-toward the gen2 HTTP maximum of `3600` for large backlogs). Widen the scheduler
-interval past the expected drain time so successive invocations never overlap. See
-the [Metadata Operator Guide](metadata-operator-guide.md) for sizing.
+The function runs with `max_instances = 1` and `concurrency = 1`. Halo-managed
+environments allow 1,740 seconds for the HTTP request and 1,800 seconds for the
+Scheduler attempt. [Cloud Scheduler serializes executions of one job](https://cloud.google.com/scheduler/docs/reference/rest/v1/projects.locations.jobs#Job):
+if a scan is still running, the next scheduled start is delayed. The five-minute
+schedule therefore keeps small workloads responsive without issuing overlapping
+scheduled requests during a longer scan.
+
+Keep the Scheduler attempt deadline above the HTTP timeout. An HTTP timeout ends
+the response but does not terminate application work; retries, duplicate deliveries,
+and independent test triggers still need idempotent handling. Instance concurrency
+alone is not a durable lock. See the [Metadata Operator Guide](metadata-operator-guide.md)
+for sizing.
 
 Config: [`RequisitionFetcherConfig`](#requisitionfetcher-config-requisitionfetcherconfig).
 
@@ -661,7 +704,7 @@ requisition_fulfiller_config = {
     java_tool_options             = "-Xmx..."   # optional
     docker_image                  = "ghcr.io/.../results_fulfiller:<tag>"
     mig_distribution_policy_zones = ["REGION-a", "REGION-b"]
-    app_flags                     = ["--flag=value", ...]
+    app_flags                     = ["--log-measurement-values=true", "--flag=value", ...]
   }
 }
 ```
@@ -719,9 +762,24 @@ One variable per function/worker service account:
 `data_availability_sync_service_account_name`,
 `data_availability_cleanup_service_account_name`,
 `data_availability_monitor_service_account_name`,
-`vid_labeling_healing_controller_service_account_name`, plus `terraform_service_account`
-(used to attach MIG service accounts to VMs) and `pubsub_iam_service_account_member`
-(the Secure Computation control-plane SA granted publisher on the queues).
+`vid_labeling_healing_controller_service_account_name`, plus
+`pubsub_iam_service_account_member` (the Secure Computation control-plane SA granted
+publisher on the queues).
+
+Set `terraform_service_account` to the email of the service account running
+Terraform. This deployment identity must already have permission to manage
+project IAM bindings and Monitoring alert policies; for example,
+`roles/resourcemanager.projectIamAdmin` and `roles/monitoring.alertPolicyEditor`,
+or equivalent permissions. The module lets it attach MIG service accounts to VMs
+and grants a custom role containing only `logging.notificationRules.create`,
+`delete`, `get`, `list`, and `update`. These permissions are required by the
+failed-cleanup log-based alert in addition to the Monitoring role.
+
+CMMS creates this custom role after its existing role-admin bootstrap, with a
+120-second IAM propagation wait. EDPA waits another 120 seconds after granting
+the custom role before creating the alert. The waits repeat if their IAM bindings
+change; a normal deployment handles this ordering. See the
+[module's cleanup alert prerequisites](../../src/main/terraform/gcloud/modules/edp-aggregator/README.md#workitem-delivery).
 
 The module also requires the deployed **function names** for the functions the
 DataWatcher / DataWatcherDelete invoke over HTTP (used to grant `run.invoker`):
@@ -851,9 +909,9 @@ per_method_rate_limit {
 ```
 
 Both VID Labeling scheduler jobs use a 660-second attempt deadline, retaining 60 seconds of response
-headroom beyond the monitor function's 600-second timeout. The GCS-triggered DataWatcher has a
-540-second timeout and calls a dispatcher capped at 480 seconds, so that synchronous caller also
-retains one minute of shutdown and response headroom.
+headroom beyond the monitor function's 600-second timeout. Legacy HTTP DataWatcher deliveries retain
+a 540-second caller timeout and a 480-second dispatcher timeout. Queued dispatch returns after durable
+task creation; the worker retains its 480-second timeout.
 
 The dispatcher and monitor accept these optional environment variables:
 
@@ -1618,18 +1676,30 @@ already deployed (see [`docs/gke/kingdom-deployment.md`](../gke/kingdom-deployme
 
 #### Rolling out durable WorkItem publication
 
-The repository's top-level **Update CMMS** workflow is the supported upgrade path. Do not invoke its
-child deployment workflows independently; doing so bypasses the worker-quiescence barrier.
+The repository's top-level **Update CMMS** workflow is the supported upgrade path. Ordinary
+compatible upgrades use rolling updates with `drain-workers=false` (the default). They leave the
+fetcher scheduled and keep WorkItem publication and consumers enabled. Before Kingdom's rollout,
+a targeted Terraform apply prepares its node pool and schema-read permission, with their
+infrastructure dependencies, so incoming CPU requests fit and the index readiness check is authorized.
+The full Terraform apply remains after the API rollouts, before updating workers. Ordinary upgrades do not wait for
+the thirty-minute maintenance window.
 
-Configure the deployment, then run **Update CMMS** once. Before changing a deployment, the workflow
-validates the RequisitionFetcher and DataWatcher configuration, including direct-dispatch namespace
-exclusion and required control-plane settings. An environment-scoped concurrency lock prevents
-two runs from interleaving the worker-quiescence and API-rollout phases. The workflow
-performs the required order:
+Before changing a deployment, both modes validate the RequisitionFetcher and DataWatcher
+configuration, including direct-dispatch namespace exclusion and required control-plane settings.
+Kingdom index readiness is checked after the data server's startup migrator applies numbered
+schema changes and its rollout completes, before downstream deployments proceed. Configure Kingdom
+allows up to thirty minutes for the data-server rollout, with a thirty-five-minute Kubernetes
+progress deadline; other API rollout waits remain five minutes. These are maximum allowances, not
+fixed waits, and do not enable maintenance draining. An environment-scoped concurrency lock prevents
+two Update CMMS runs from interleaving.
+
+For an incompatible upgrade requiring coordinated shutdown, select `drain-workers=true` in
+**Update CMMS**. Do not invoke child deployment workflows independently; doing so bypasses its
+worker-quiescence barrier. This opt-in maintenance mode performs the following order:
 
 1. Pause the RequisitionFetcher scheduler after image publication and configuration validation.
    Record the confirmed pause time; control-plane and Terraform preparation count toward the
-   existing ten-minute drain window.
+   full thirty-minute Scheduler attempt window.
 2. Roll `secure-computation-internal-api-server` and
    `secure-computation-public-api-server` with WorkItem publication, legacy reconciliation, and
    dead-letter consumption paused. The APIs remain available to producers and existing workers;
@@ -1639,7 +1709,7 @@ performs the required order:
    the replacement instance template so a surge instance cannot pull work while quiescing.
 4. Wait for ResultsFulfiller, SubpoolAssigner, VidRankBuilder, and VidLabeler MIGs to become stable,
    then verify that each has target size zero and no remaining instances. Wait only the remaining
-   part of the RequisitionFetcher drain window before rolling Kingdom. For an initial deployment,
+   part of the RequisitionFetcher maintenance window before rolling Kingdom. For an initial deployment,
    Terraform creates the scheduler paused and the full window starts after that apply.
 5. Roll Kingdom, then roll the Secure Computation APIs again with WorkItem publication,
    reconciliation, and dead-letter consumption enabled. The DLQ listener defers a delivery while a
@@ -1652,14 +1722,21 @@ performs the required order:
 8. Continue the remaining deployment and tests normally.
 
 If the workflow fails after pausing RequisitionFetcher but before the final Terraform apply, leave
-RequisitionFetcher and any quiesced TEE consumers paused and rerun the complete **Update CMMS** workflow. Do not enable a TEE MIG
+RequisitionFetcher and any quiesced TEE consumers paused and rerun the complete **Update CMMS**
+workflow with `drain-workers=true`. Do not enable a TEE MIG
 independently. Do not manually scale the API deployments to zero: their manifests do not
 explicitly restore replica counts, so manual scaling can leave them stopped.
 
-DataWatcher and Pub/Sub remain running during this process. The workflow pauses the RequisitionFetcher
-Cloud Scheduler job early and Terraform keeps it paused during preparation. The existing ten-minute
-wait is measured from the confirmed pause, with preparation time deducted; it does not shorten the
-drain window or treat a Cloud Run request timeout as proof that application work has stopped. Unclaimed messages remain queued and must not be drained. Old
+DataWatcher and Pub/Sub remain running during maintenance. The workflow pauses the RequisitionFetcher
+Cloud Scheduler job early and Terraform keeps it paused during preparation. The thirty-minute
+allowance is measured from the confirmed pause, with preparation time deducted. It does not prove
+that every fetcher handler has stopped: HTTP timeouts do not terminate application work, and direct
+triggers bypass Scheduler. Avoid direct triggers during maintenance. An incompatible upgrade also
+requires confirming active fetches have ended; the timer alone cannot establish that. Automated
+admission blocking and active-handler verification are tracked in
+[#5210](https://github.com/world-federation-of-advertisers/cross-media-measurement/issues/5210).
+
+Unclaimed messages remain queued and must not be drained. Old
 and new API replicas may overlap in the first Kubernetes rolling update while old TEE workers are
 still running. Publication and legacy reconciliation are disabled on every new internal API replica
 during that rollout, preventing a new replica from introducing duplicate legacy deliveries. After
@@ -1910,6 +1987,20 @@ image is not `STABLE`). Never use a debug image in production.
 ---
 
 ## Debugging notes
+
+### TEE exception diagnostics
+
+TEE attempt failures and labeled-output writer logs report exception types, status
+codes, and code locations without arbitrary exception messages. Use WorkItem and
+attempt resource names to correlate failures. Update diagnostic queries that
+depend on exception text; `WorkItemAttempt.error_message` contains approved
+diagnostic metadata and remains limited to 1,024 characters.
+
+Deploy protected images for every enabled SubpoolAssigner, VidRankBuilder,
+VidLabeler, and ResultsFulfiller consumer using the existing rollout and attestation
+procedures. Old workers retain their previous diagnostic behavior until replaced.
+Use a protected image for rollback. Previously stored errors and logs are not
+rewritten by an image update.
 
 * **Config caching** — the ResultsFulfiller and functions generally read their config at process
   start. After changing a config file in `EDPA_CONFIG_BUCKET`, recreate the affected MIG VMs or
