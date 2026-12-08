@@ -311,11 +311,19 @@ internal fun stageImpressionScrubFile(
   inputFile: Path,
   inputFormat: InputFormat,
 ): Blob {
-  val limit =
-    if (inputFormat == InputFormat.EDP_KMS) StagedImpressionScrubIdFile.MAX_KMS_CIPHERTEXT_BYTES
-    else 16 * 1024 * 1024
-  val bytes = Files.newInputStream(inputFile).use { it.readNBytes(limit + 1) }
-  require(bytes.size in 1..limit) { "The ID file is empty or exceeds the size limit" }
+  val bytes =
+    if (inputFormat == InputFormat.EDP_KMS) {
+      val limit = StagedImpressionScrubIdFile.MAX_KMS_CIPHERTEXT_BYTES
+      Files.newInputStream(inputFile)
+        .use { it.readNBytes(limit + 1) }
+        .also {
+          require(it.size in 1..limit) {
+            "The encrypted ID file is empty or exceeds the size limit"
+          }
+        }
+    } else {
+      Files.readAllBytes(inputFile).also { require(it.isNotEmpty()) { "The ID file is empty" } }
+    }
   if (inputFormat == InputFormat.PLAINTEXT) {
     ImpressionScrubIdList.read(bytes, "reference_bucket")
   }

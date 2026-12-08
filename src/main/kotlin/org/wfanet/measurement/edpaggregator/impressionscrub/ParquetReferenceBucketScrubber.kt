@@ -15,6 +15,7 @@
 package org.wfanet.measurement.edpaggregator.impressionscrub
 
 import java.security.MessageDigest
+import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -43,6 +44,7 @@ import org.apache.parquet.io.InputFile
 import org.apache.parquet.io.OutputFile
 import org.apache.parquet.io.PositionOutputStream
 import org.apache.parquet.io.api.Binary
+import org.apache.parquet.schema.LogicalTypeAnnotation
 import org.apache.parquet.schema.LogicalTypeAnnotation.IntLogicalTypeAnnotation
 import org.apache.parquet.schema.LogicalTypeAnnotation.StringLogicalTypeAnnotation
 import org.apache.parquet.schema.MessageType
@@ -336,52 +338,56 @@ class ParquetReferenceBucketScrubber(
   }
 
   private fun matcher(type: PrimitiveType, index: Int, values: Set<String>): (Group) -> Boolean {
+    val compile = { compileMatcher(type, values) }
+    val match = (values as? ReferenceBucketIds)?.matcher(type, compile) ?: compile()
+    return { row -> row.getFieldRepetitionCount(index) != 0 && match(row, index) }
+  }
+
+  private fun compileMatcher(type: PrimitiveType, values: Set<String>): BucketMatcher {
     val annotation = type.logicalTypeAnnotation
-    val matchesValue: (Group) -> Boolean =
-      when (type.primitiveTypeName) {
-        PrimitiveTypeName.INT32 -> {
-          require(annotation == null || annotation is IntLogicalTypeAnnotation) {
-            "Reference bucket column must contain integers or UTF-8 strings"
-          }
-          val signed = annotation !is IntLogicalTypeAnnotation || annotation.isSigned
-          val bits = (annotation as? IntLogicalTypeAnnotation)?.bitWidth ?: 32
-          val minimum = if (signed) -(1L shl (bits - 1)) else 0L
-          val maximum = if (signed) (1L shl (bits - 1)) - 1 else (1L shl bits) - 1
-          val ids =
-            values.mapTo(mutableSetOf()) {
-              val id = it.toLongOrNull()
-              require(id != null && id in minimum..maximum) {
-                "Reference bucket is outside the Parquet integer column range"
-              }
-              id.toInt()
+    return when (type.primitiveTypeName) {
+      PrimitiveTypeName.INT32 -> {
+        require(annotation == null || annotation is IntLogicalTypeAnnotation) {
+          "Reference bucket column must contain integers or UTF-8 strings"
+        }
+        val signed = annotation !is IntLogicalTypeAnnotation || annotation.isSigned
+        val bits = (annotation as? IntLogicalTypeAnnotation)?.bitWidth ?: 32
+        val minimum = if (signed) -(1L shl (bits - 1)) else 0L
+        val maximum = if (signed) (1L shl (bits - 1)) - 1 else (1L shl bits) - 1
+        val ids =
+          values.mapTo(mutableSetOf()) {
+            val id = it.toLongOrNull()
+            require(id != null && id in minimum..maximum) {
+              "Reference bucket is outside the Parquet integer column range"
             }
-          val match: (Group) -> Boolean = { it.getInteger(index, 0) in ids }
-          match
-        }
-        PrimitiveTypeName.INT64 -> {
-          require(annotation == null || annotation is IntLogicalTypeAnnotation) {
-            "Reference bucket column must contain integers or UTF-8 strings"
+            id.toInt()
           }
-          val signed = annotation !is IntLogicalTypeAnnotation || annotation.isSigned
-          val ids =
-            values.mapTo(mutableSetOf()) {
-              val id = if (signed) it.toLongOrNull() else it.toULongOrNull()?.toLong()
-              requireNotNull(id) { "Reference bucket is outside the Parquet integer column range" }
-            }
-          val match: (Group) -> Boolean = { it.getLong(index, 0) in ids }
-          match
-        }
-        PrimitiveTypeName.BINARY -> {
-          require(annotation == null || annotation is StringLogicalTypeAnnotation) {
-            "Reference bucket column must contain integers or UTF-8 strings"
-          }
-          val ids = values.mapTo(mutableSetOf()) { Binary.fromString(it) }
-          val match: (Group) -> Boolean = { it.getBinary(index, 0) in ids }
-          match
-        }
-        else -> throw IllegalArgumentException("Unsupported reference bucket column type")
+        val match: BucketMatcher = { row, index -> row.getInteger(index, 0) in ids }
+        match
       }
-    return { row -> row.getFieldRepetitionCount(index) != 0 && matchesValue(row) }
+      PrimitiveTypeName.INT64 -> {
+        require(annotation == null || annotation is IntLogicalTypeAnnotation) {
+          "Reference bucket column must contain integers or UTF-8 strings"
+        }
+        val signed = annotation !is IntLogicalTypeAnnotation || annotation.isSigned
+        val ids =
+          values.mapTo(mutableSetOf()) {
+            val id = if (signed) it.toLongOrNull() else it.toULongOrNull()?.toLong()
+            requireNotNull(id) { "Reference bucket is outside the Parquet integer column range" }
+          }
+        val match: BucketMatcher = { row, index -> row.getLong(index, 0) in ids }
+        match
+      }
+      PrimitiveTypeName.BINARY -> {
+        require(annotation == null || annotation is StringLogicalTypeAnnotation) {
+          "Reference bucket column must contain integers or UTF-8 strings"
+        }
+        val ids = values.mapTo(mutableSetOf()) { Binary.fromString(it) }
+        val match: BucketMatcher = { row, index -> row.getBinary(index, 0) in ids }
+        match
+      }
+      else -> throw IllegalArgumentException("Unsupported reference bucket column type")
+    }
   }
 
   // Verify that the same identity fields are absent on the same rows without buffering rows.
@@ -428,4 +434,25 @@ class ParquetReferenceBucketScrubber(
       }
     }
   }
+}
+
+private typealias BucketMatcher = (Group, Int) -> Boolean
+
+/** Reuses the typed lookup for every file with the same column type in this ID list's lifetime. */
+internal class ReferenceBucketIds(private val values: Set<String>) : Set<String> by values {
+  private val lookups = ConcurrentHashMap<ColumnType, BucketMatcher>()
+
+  fun matcher(type: PrimitiveType, compile: () -> BucketMatcher): BucketMatcher =
+    lookups.computeIfAbsent(ColumnType(type.primitiveTypeName, type.logicalTypeAnnotation)) {
+      compile()
+    }
+
+  override fun equals(other: Any?): Boolean = values == other
+
+  override fun hashCode(): Int = values.hashCode()
+
+  private data class ColumnType(
+    val name: PrimitiveTypeName,
+    val annotation: LogicalTypeAnnotation?,
+  )
 }
