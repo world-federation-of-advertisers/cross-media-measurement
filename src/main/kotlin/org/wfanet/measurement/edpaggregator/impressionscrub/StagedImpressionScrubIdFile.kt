@@ -43,9 +43,6 @@ class StagedImpressionScrubIdFile(
         "ID file is outside the DataProvider's staging location"
       }
       val id = BlobId.of(blobUri.bucket, blobUri.key, request.idFile.generation)
-      val limit =
-        if (request.inputFormat == InputFormat.EDP_KMS) MAX_KMS_CIPHERTEXT_BYTES
-        else ImpressionScrubIdList.MAX_BYTES
       val bytes = ByteArrayOutputStream()
       val buffer = ByteBuffer.allocate(16 * 1024)
       storage.reader(id, Storage.BlobSourceOption.generationMatch()).use { reader ->
@@ -54,7 +51,11 @@ class StagedImpressionScrubIdFile(
           buffer.clear()
           val count = reader.read(buffer)
           if (count < 0) break
-          require(bytes.size() + count <= limit) { "ID file exceeds the size limit" }
+          if (request.inputFormat == InputFormat.EDP_KMS) {
+            require(bytes.size() + count <= MAX_KMS_CIPHERTEXT_BYTES) {
+              "Encrypted ID file exceeds the size limit"
+            }
+          }
           bytes.write(buffer.array(), 0, count)
         }
       }
