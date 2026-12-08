@@ -350,18 +350,35 @@ jobs:
           sleep "$remaining"
         fi
 
+  prepare-kingdom-prerequisites:
+    # Prepare infrastructure without activating new workers against old APIs.
+    if: inputs.apply && !inputs.drain-workers
+    uses: ./.github/workflows/terraform-cmms-v2.yml
+    needs: [publish-images, prepare-rollout]
+    secrets: inherit
+    permissions:
+      contents: read
+      id-token: write
+    with:
+      environment: ${{ inputs.environment }}
+      apply: ${{ inputs.apply }}
+      image-tag: ${{ needs.publish-images.outputs.image-tag }}
+      kingdom-prerequisites-only: true
+
   update-kingdom:
-    # A status function permits skipped maintenance dependencies on normal updates.
-    # Required preflight and, when requested, maintenance must still succeed.
+    # Preview and maintenance skip the prerequisite apply; normal updates skip draining.
+    # Require the active prerequisite without propagating either skipped branch.
     if: >-
       ${{ !cancelled()
       && needs.publish-images.result == 'success'
       && needs.validate-direct-dispatch-config.result == 'success'
       && needs.prepare-rollout.result == 'success'
+      && (!inputs.apply || inputs.drain-workers
+          || needs.prepare-kingdom-prerequisites.result == 'success')
       && (!inputs.apply || !inputs.drain-workers
           || needs.wait-for-tee-consumers-to-stop.result == 'success') }}
     uses: ./.github/workflows/configure-kingdom.yml
-    needs: [publish-images, validate-direct-dispatch-config, prepare-rollout, wait-for-tee-consumers-to-stop]
+    needs: [publish-images, validate-direct-dispatch-config, prepare-rollout, prepare-kingdom-prerequisites, wait-for-tee-consumers-to-stop]
     secrets: inherit
     permissions:
       contents: read
