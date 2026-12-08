@@ -41,9 +41,9 @@ import org.wfanet.measurement.internal.kingdom.dateInterval
 import org.wfanet.measurement.internal.kingdom.eventGroup
 
 class EventGroupReader
-private constructor(private val view: EventGroup.View, private val index: Index) :
+private constructor(private val view: EventGroup.View, private val index: Index, pageSql: String?) :
   BaseSpannerReader<EventGroupReader.Result>() {
-  constructor(view: EventGroup.View = EventGroup.View.BASIC) : this(view, Index.NONE)
+  constructor(view: EventGroup.View = EventGroup.View.BASIC) : this(view, Index.NONE, null)
 
   private enum class Index(val sql: String) {
     NONE(""),
@@ -57,8 +57,18 @@ private constructor(private val view: EventGroup.View, private val index: Index)
     val createRequestId: String?,
   )
 
-  override var builder: Statement.Builder = Statement.newBuilder(getSql(view, index))
-    private set
+  override val builder: Statement.Builder =
+    Statement.newBuilder(
+      if (pageSql == null) getSql(view, index)
+      else
+        pageSql +
+          "\n" +
+          getSql(view, index)
+            .replace(
+              "EventGroups\n",
+              "PageKeys JOIN EventGroups USING (DataProviderId, EventGroupId)\n",
+            )
+    )
 
   /** Fills [builder], returning this [EventGroupReader] for chaining. */
   fun fillStatementBuilder(fill: Statement.Builder.() -> Unit): EventGroupReader {
@@ -286,22 +296,11 @@ private constructor(private val view: EventGroup.View, private val index: Index)
   companion object {
     /** Reads the resources selected by a sharded update-time page. */
     fun usingUpdateTimePage(view: EventGroup.View, pageSql: String): EventGroupReader =
-      EventGroupReader(view).apply {
-        builder =
-          Statement.newBuilder(
-            pageSql +
-              "\n" +
-              getSql(view, Index.NONE)
-                .replace(
-                  "EventGroups\n",
-                  "PageKeys JOIN EventGroups USING (DataProviderId, EventGroupId)\n",
-                )
-          )
-      }
+      EventGroupReader(view, Index.NONE, pageSql)
 
     /** Returns a reader using the index ordered by DataProviderId and ExternalEventGroupId. */
     fun usingExternalIdIndex(view: EventGroup.View): EventGroupReader =
-      EventGroupReader(view, Index.EXTERNAL_ID)
+      EventGroupReader(view, Index.EXTERNAL_ID, null)
 
     private fun baseSql(index: Index) =
       """
