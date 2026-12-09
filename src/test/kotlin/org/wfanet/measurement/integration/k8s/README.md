@@ -79,5 +79,8 @@ It stops if it finds a raw file or incomplete upload it cannot attribute.
 The test generates fresh synthetic identifiers, writes two days of encrypted
 impression files and their archived generations, and registers them through
 EDPA. It submits plaintext and EDP KMS encrypted reference-bucket CSV files,
-then verifies the raw data and catalog registrations. It also checks that the unrelated object is unchanged. The test retains
-its synthetic objects for debugging; it never uses an existing EDP.
+then verifies the raw data and catalog registrations. It also checks that the
+unrelated object is unchanged. Runs reuse the dedicated synthetic EDP, so a
+later run can remove archived generations from earlier runs even when they do
+not match its deletion request. Use the test output for debugging; earlier
+archives are disposable.
