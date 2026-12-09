@@ -31,6 +31,7 @@ import java.time.Duration
 import java.time.Instant
 import java.time.ZoneId
 import java.time.ZoneOffset
+import kotlin.test.assertFailsWith
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -154,20 +155,18 @@ class SpannerWorkItemAttemptsServiceTest : WorkItemAttemptsServiceTest() {
         .isEqualTo(clock.instant().plus(Duration.ofMinutes(5)).epochSecond)
 
       val rejected =
-        kotlin
-          .runCatching {
-            attemptsService.createWorkItemAttempt(
-              createWorkItemAttemptRequest {
-                expectedWorkItemGeneration = workItem.generation
-                supportsAttemptLease = true
-                workItemAttempt = workItemAttempt {
-                  workItemResourceId = workItem.workItemResourceId
-                  workItemAttemptResourceId = "live-lease-denied"
-                }
+        assertFailsWith<StatusRuntimeException> {
+          attemptsService.createWorkItemAttempt(
+            createWorkItemAttemptRequest {
+              expectedWorkItemGeneration = workItem.generation
+              supportsAttemptLease = true
+              workItemAttempt = workItemAttempt {
+                workItemResourceId = workItem.workItemResourceId
+                workItemAttemptResourceId = "live-lease-denied"
               }
-            )
-          }
-          .exceptionOrNull() as StatusRuntimeException
+            }
+          )
+        }
       assertThat(rejected.status.code).isEqualTo(Status.Code.FAILED_PRECONDITION)
       assertThat(reader.collectAllMetrics()).isEmpty()
 
@@ -185,19 +184,18 @@ class SpannerWorkItemAttemptsServiceTest : WorkItemAttemptsServiceTest() {
       clock.advance(Duration.ofMinutes(6))
       // Spanner rejects the oversized ID at commit, after the replacement was buffered.
       val failedCommit =
-        runCatching {
-            attemptsService.createWorkItemAttempt(
-              createWorkItemAttemptRequest {
-                expectedWorkItemGeneration = workItem.generation
-                supportsAttemptLease = true
-                workItemAttempt = workItemAttempt {
-                  workItemResourceId = workItem.workItemResourceId
-                  workItemAttemptResourceId = "a".repeat(64)
-                }
+        assertFailsWith<SpannerException> {
+          attemptsService.createWorkItemAttempt(
+            createWorkItemAttemptRequest {
+              expectedWorkItemGeneration = workItem.generation
+              supportsAttemptLease = true
+              workItemAttempt = workItemAttempt {
+                workItemResourceId = workItem.workItemResourceId
+                workItemAttemptResourceId = "a".repeat(64)
               }
-            )
-          }
-          .exceptionOrNull() as SpannerException
+            }
+          )
+        }
       assertThat(failedCommit.errorCode).isEqualTo(ErrorCode.FAILED_PRECONDITION)
       assertThat(failedCommit).hasMessageThat().contains("WorkItemAttemptResourceId")
       assertThat(reader.collectAllMetrics()).isEmpty()
