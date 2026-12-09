@@ -39,8 +39,15 @@ bazel_dep(
 )
 bazel_dep(
     name = "common-jvm",
-    version = "0.162.0",
+    version = "0.163.0",
     repo_name = "wfa_common_jvm",
+)
+
+# Remove this override once the pinned release includes common-jvm#429.
+git_override(
+    module_name = "common-jvm",
+    commit = "81ddbfdd2be10f63099eb09b6dc537d42eaeb325",
+    remote = "https://github.com/world-federation-of-advertisers/common-jvm.git",
 )
 
 bazel_dep(
