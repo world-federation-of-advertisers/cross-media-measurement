@@ -198,7 +198,8 @@ class SpannerWorkItemAttemptsServiceTest : WorkItemAttemptsServiceTest() {
             )
           }
           .exceptionOrNull() as SpannerException
-      assertThat(failedCommit.errorCode).isEqualTo(ErrorCode.INVALID_ARGUMENT)
+      assertThat(failedCommit.errorCode).isEqualTo(ErrorCode.FAILED_PRECONDITION)
+      assertThat(failedCommit).hasMessageThat().contains("WorkItemAttemptResourceId")
       assertThat(reader.collectAllMetrics()).isEmpty()
       assertThat(
           attemptsService
