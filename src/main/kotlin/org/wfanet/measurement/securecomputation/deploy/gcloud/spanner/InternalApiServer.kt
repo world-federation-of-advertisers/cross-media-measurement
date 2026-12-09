@@ -227,15 +227,11 @@ class InternalApiServer : Runnable {
             }
 
           val queueMetrics =
-            if (!workItemMetricsEnabled) null
+            if (!workItemMetricsEnabled || queueMapping.queues.isEmpty()) null
             else
               WorkItemQueueMetrics(
                 queueMapping.queues,
-                {
-                  databaseClient.singleUse().use {
-                    it.readQueueWorkItemStates(queueMapping.queues.map { queue -> queue.queueId })
-                  }
-                },
+                { databaseClient.readQueueWorkItemStates(queueMapping.queues.map { it.queueId }) },
               )
           queueMetrics.use {
             runInternalApiServerJobs(
