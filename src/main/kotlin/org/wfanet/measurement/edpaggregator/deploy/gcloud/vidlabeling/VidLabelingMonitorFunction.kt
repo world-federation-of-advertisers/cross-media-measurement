@@ -377,11 +377,17 @@ class VidLabelingMonitorFunction : HttpFunction {
         if (result.dispatchedUpload != null) {
           logger.info("Dispatched ${result.dispatchedUpload} for ${config.dataProvider}")
         }
-        RunOutcome(hasIssues = result.dispatchError, completed = !result.dispatchError)
+        RunOutcome(
+          hasIssues = result.dispatchError,
+          completed = !result.dispatchError && !result.availabilityCheckFailed,
+        )
       }
       MonitorMode.HEALTH -> {
         val result = monitor.runHealth()
-        RunOutcome(hasIssues = result.hasIssues, completed = !result.dataQualityCheckFailed)
+        RunOutcome(
+          hasIssues = result.hasIssues,
+          completed = !result.dataQualityCheckFailed && !result.availabilityCheckFailed,
+        )
       }
     }
   }
