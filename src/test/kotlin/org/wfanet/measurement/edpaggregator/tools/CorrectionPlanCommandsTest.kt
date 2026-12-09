@@ -29,12 +29,16 @@ import org.mockito.kotlin.verify
 import org.mockito.kotlin.whenever
 import org.wfanet.measurement.common.grpc.testing.GrpcTestServerRule
 import org.wfanet.measurement.common.grpc.testing.mockService
+import org.wfanet.measurement.edpaggregator.v1alpha.ListUploadHealingStepsRequest
 import org.wfanet.measurement.edpaggregator.v1alpha.RawImpressionUploadCorrectionCandidate
 import org.wfanet.measurement.edpaggregator.v1alpha.UploadHealingOperation
 import org.wfanet.measurement.edpaggregator.v1alpha.UploadHealingOperationServiceGrpcKt
+import org.wfanet.measurement.edpaggregator.v1alpha.UploadHealingOperationView
 import org.wfanet.measurement.edpaggregator.v1alpha.copy
 import org.wfanet.measurement.edpaggregator.v1alpha.listUploadHealingOperationsResponse
+import org.wfanet.measurement.edpaggregator.v1alpha.listUploadHealingStepsResponse
 import org.wfanet.measurement.edpaggregator.v1alpha.uploadHealingOperation
+import org.wfanet.measurement.edpaggregator.v1alpha.uploadHealingStep
 import org.wfanet.measurement.edpaggregator.vidlabeling.RequestIds
 import picocli.CommandLine
 
@@ -57,16 +61,20 @@ class CorrectionPlanCommandsTest {
   @Test
   fun `list command reads every actionable page without upload details`() =
     runBlocking<Unit> {
+      val secondPlan = PLAN.copy { name = "$DATA_PROVIDER/uploadHealingOperations/2" }
+      whenever(service.listUploadHealingSteps(any()))
+        .thenReturn(
+          listUploadHealingStepsResponse { uploadHealingSteps += step(PLAN.name, 1) },
+          listUploadHealingStepsResponse {},
+        )
+      whenever(service.getUploadHealingOperation(any())).thenReturn(PLAN, secondPlan)
       whenever(service.listUploadHealingOperations(any()))
         .thenReturn(
           listUploadHealingOperationsResponse {
             uploadHealingOperations += PLAN
             nextPageToken = "next"
           },
-          listUploadHealingOperationsResponse {
-            uploadHealingOperations +=
-              PLAN.copy { name = "$DATA_PROVIDER/uploadHealingOperations/2" }
-          },
+          listUploadHealingOperationsResponse { uploadHealingOperations += secondPlan },
         )
       val output = mutableListOf<String>()
 
@@ -76,6 +84,8 @@ class CorrectionPlanCommandsTest {
 
       assertThat(exitCode).isEqualTo(0)
       assertThat(output).hasSize(2)
+      assertThat(output[0]).contains("steps=1")
+      assertThat(output[1]).contains("steps=0")
       assertThat(output.joinToString("\n")).doesNotContain("rawImpressionUploads")
       val requests =
         argumentCaptor<
@@ -89,12 +99,27 @@ class CorrectionPlanCommandsTest {
         )
         .inOrder()
       assertThat(requests.secondValue.pageToken).isEqualTo("next")
+      assertThat(requests.allValues.map { it.view })
+        .containsExactlyElementsIn(List(2) { UploadHealingOperationView.BASIC })
+      val stepsRequests = argumentCaptor<ListUploadHealingStepsRequest>()
+      verify(service, times(2)).listUploadHealingSteps(stepsRequests.capture())
+      assertThat(stepsRequests.allValues.map { it.parent })
+        .containsExactly(PLAN.name, secondPlan.name)
+        .inOrder()
     }
 
   @Test
   fun `get command prints the complete plan`() =
     runBlocking<Unit> {
       whenever(service.getUploadHealingOperation(any())).thenReturn(PLAN)
+      whenever(service.listUploadHealingSteps(any()))
+        .thenReturn(
+          listUploadHealingStepsResponse {
+            uploadHealingSteps += step(PLAN.name, 1)
+            nextPageToken = "step-next"
+          },
+          listUploadHealingStepsResponse { uploadHealingSteps += step(PLAN.name, 2) },
+        )
       val output = mutableListOf<String>()
 
       val exitCode =
@@ -102,7 +127,17 @@ class CorrectionPlanCommandsTest {
           .execute(PLAN.name, *CONNECTION_ARGS)
 
       assertThat(exitCode).isEqualTo(0)
-      assertThat(output.single()).contains(CANDIDATE)
+      val plan = output.single()
+      assertThat(plan).contains(CANDIDATE)
+      val first = plan.indexOf("${PLAN.name}/uploadHealingSteps/1")
+      val second = plan.indexOf("${PLAN.name}/uploadHealingSteps/2")
+      assertThat(first).isAtLeast(0)
+      assertThat(second).isGreaterThan(first)
+      val stepsRequests = argumentCaptor<ListUploadHealingStepsRequest>()
+      verify(service, times(2)).listUploadHealingSteps(stepsRequests.capture())
+      assertThat(stepsRequests.allValues.map { it.pageToken })
+        .containsExactly("", "step-next")
+        .inOrder()
     }
 
   @Test
@@ -191,6 +226,10 @@ class CorrectionPlanCommandsTest {
         "approve-correction-plan",
         "retry-correction-plan",
       )
+  }
+
+  private fun step(operation: String, id: Int) = uploadHealingStep {
+    name = "$operation/uploadHealingSteps/$id"
   }
 
   companion object {

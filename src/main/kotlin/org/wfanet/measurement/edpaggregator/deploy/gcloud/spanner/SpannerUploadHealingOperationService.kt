@@ -18,6 +18,7 @@ package org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner
 
 import com.google.cloud.spanner.Options
 import com.google.protobuf.ByteString
+import com.google.protobuf.MessageLite
 import com.google.protobuf.kotlin.toByteString
 import com.google.protobuf.util.Timestamps
 import io.grpc.Status
@@ -25,8 +26,10 @@ import java.security.MessageDigest
 import java.util.UUID
 import kotlin.coroutines.CoroutineContext
 import kotlin.coroutines.EmptyCoroutineContext
-import kotlinx.coroutines.flow.collectIndexed
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.firstOrNull
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.takeWhile
 import kotlinx.coroutines.flow.toList
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.UploadHealingOperationResult
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.approveRawImpressionUploadCorrectionCandidate
@@ -39,6 +42,7 @@ import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.findLatestU
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.findRawImpressionUploadCorrectionCandidate
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.findUploadHealingOperation
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.findUploadHealingOperationByMutationRequestId
+import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.findUploadHealingStep
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.getRawImpressionUploadByResourceId
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.getRawImpressionUploadModelLineByResourceIds
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.getVidLabelingEvictionFence
@@ -52,6 +56,7 @@ import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.readRawImpr
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.readRawImpressionUploadModelLines
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.readRawImpressionUploads
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.readUploadHealingOperations
+import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.readUploadHealingSteps
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.recordUploadHealingOperationMutation
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.reopenRawImpressionUploadCorrectionCandidate
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.replaceUploadHealingOperationPlan
@@ -71,12 +76,15 @@ import org.wfanet.measurement.internal.edpaggregator.ApproveUploadHealingOperati
 import org.wfanet.measurement.internal.edpaggregator.BlobType
 import org.wfanet.measurement.internal.edpaggregator.FinalizeUploadHealingOperationRequest
 import org.wfanet.measurement.internal.edpaggregator.GetUploadHealingOperationRequest
+import org.wfanet.measurement.internal.edpaggregator.GetUploadHealingStepRequest
 import org.wfanet.measurement.internal.edpaggregator.ListRankIndexBlobsRequest
 import org.wfanet.measurement.internal.edpaggregator.ListRawImpressionUploadCorrectionCandidatesRequestKt
 import org.wfanet.measurement.internal.edpaggregator.ListRawImpressionUploadModelLinesRequest
 import org.wfanet.measurement.internal.edpaggregator.ListUploadHealingOperationsPageTokenKt
 import org.wfanet.measurement.internal.edpaggregator.ListUploadHealingOperationsRequest
 import org.wfanet.measurement.internal.edpaggregator.ListUploadHealingOperationsResponse
+import org.wfanet.measurement.internal.edpaggregator.ListUploadHealingStepsRequest
+import org.wfanet.measurement.internal.edpaggregator.ListUploadHealingStepsResponse
 import org.wfanet.measurement.internal.edpaggregator.RawImpressionUploadCorrectionCandidate
 import org.wfanet.measurement.internal.edpaggregator.RawImpressionUploadModelLineFailureReason
 import org.wfanet.measurement.internal.edpaggregator.RawImpressionUploadModelLineRecoveryAction
@@ -91,6 +99,8 @@ import org.wfanet.measurement.internal.edpaggregator.VidLabelingEvictionFenceSta
 import org.wfanet.measurement.internal.edpaggregator.copy
 import org.wfanet.measurement.internal.edpaggregator.listUploadHealingOperationsPageToken
 import org.wfanet.measurement.internal.edpaggregator.listUploadHealingOperationsResponse
+import org.wfanet.measurement.internal.edpaggregator.listUploadHealingStepsPageToken
+import org.wfanet.measurement.internal.edpaggregator.listUploadHealingStepsResponse
 
 /** Spanner-backed persistence for resumable VID-labeling upload healing. */
 class SpannerUploadHealingOperationService(
@@ -178,7 +188,12 @@ class SpannerUploadHealingOperationService(
   ): UploadHealingOperation {
     requireNotBlank(request.dataProviderResourceId, "data_provider_resource_id")
     requireNotBlank(request.uploadHealingOperationId, "upload_healing_operation_id")
-    return getOperation(request.dataProviderResourceId, request.uploadHealingOperationId)
+    return getOperation(
+        request.dataProviderResourceId,
+        request.uploadHealingOperationId,
+        excludeSteps = request.excludeSteps,
+      )
+      .also { if (request.excludeSteps) it.checkReadSize() }
   }
 
   override suspend fun listUploadHealingOperations(
@@ -202,36 +217,42 @@ class SpannerUploadHealingOperationService(
           "page_token does not belong to data_provider_resource_id"
         }
         require(request.pageToken.filter == request.filter) { "page_token does not match filter" }
+        require(request.pageToken.excludeSteps == request.excludeSteps) {
+          "page_token does not match view"
+        }
         request.pageToken.after
       } else {
         null
       }
     databaseClient.readOnlyTransaction().use { txn ->
-      return listUploadHealingOperationsResponse {
+      val (operations, hasMore) =
         txn
           .readUploadHealingOperations(
             request.dataProviderResourceId,
             request.filter,
             pageSize + 1,
             after,
+            excludeSteps = request.excludeSteps,
           )
-          .collectIndexed { index, result ->
-            if (index == pageSize) {
-              val last = uploadHealingOperations.last()
-              nextPageToken = listUploadHealingOperationsPageToken {
-                dataProviderResourceId = request.dataProviderResourceId
-                filter = request.filter
-                this.after =
-                  ListUploadHealingOperationsPageTokenKt.after {
-                    createTime = last.createTime
-                    uploadHealingOperationId = last.uploadHealingOperationId
-                  }
-              }
-            } else {
-              uploadHealingOperations += result.uploadHealingOperation
+          .map { it.uploadHealingOperation }
+          .readPage(pageSize, boundBySize = request.excludeSteps)
+      return listUploadHealingOperationsResponse {
+          uploadHealingOperations += operations
+          if (hasMore) {
+            val last = operations.last()
+            nextPageToken = listUploadHealingOperationsPageToken {
+              dataProviderResourceId = request.dataProviderResourceId
+              filter = request.filter
+              excludeSteps = request.excludeSteps
+              this.after =
+                ListUploadHealingOperationsPageTokenKt.after {
+                  createTime = last.createTime
+                  uploadHealingOperationId = last.uploadHealingOperationId
+                }
             }
           }
-      }
+        }
+        .also { if (request.excludeSteps) it.checkReadSize() }
     }
   }
 
@@ -406,6 +427,77 @@ class SpannerUploadHealingOperationService(
       )
     }
     return getOperation(request.dataProviderResourceId, request.uploadHealingOperationId)
+  }
+
+  override suspend fun getUploadHealingStep(
+    request: GetUploadHealingStepRequest
+  ): UploadHealingStep {
+    requireNotBlank(request.dataProviderResourceId, "data_provider_resource_id")
+    requireNotBlank(request.uploadHealingOperationId, "upload_healing_operation_id")
+    require(request.uploadHealingStepId > 0) { "upload_healing_step_id must be positive" }
+    return databaseClient.readOnlyTransaction().use { txn ->
+      val step =
+        txn.findUploadHealingStep(
+          request.dataProviderResourceId,
+          request.uploadHealingOperationId,
+          request.uploadHealingStepId,
+        )
+          ?: throw Status.NOT_FOUND.withDescription("Upload healing step not found")
+            .asRuntimeException()
+      step.also { it.checkReadSize() }
+    }
+  }
+
+  override suspend fun listUploadHealingSteps(
+    request: ListUploadHealingStepsRequest
+  ): ListUploadHealingStepsResponse {
+    val provider = request.dataProviderResourceId
+    val operationId = request.uploadHealingOperationId
+    requireNotBlank(provider, "data_provider_resource_id")
+    requireNotBlank(operationId, "upload_healing_operation_id")
+    require(request.pageSize >= 0) { "page_size must be non-negative" }
+    val pageSize =
+      if (request.pageSize == 0) DEFAULT_PAGE_SIZE else request.pageSize.coerceAtMost(MAX_PAGE_SIZE)
+    val after = if (request.hasPageToken()) request.pageToken else null
+    if (after != null) {
+      require(
+        after.dataProviderResourceId == provider &&
+          after.uploadHealingOperationId == operationId &&
+          after.operationEtag.isNotEmpty() &&
+          after.uploadHealingStepId > 0 &&
+          after.sequenceNumber >= 0
+      ) {
+        "invalid page_token for this operation"
+      }
+    }
+    return databaseClient.readOnlyTransaction().use { txn ->
+      val operation =
+        txn
+          .findUploadHealingOperation(provider, operationId, excludeSteps = true)
+          ?.uploadHealingOperation ?: throw notFound(operationId)
+      if (after != null && after.operationEtag != operation.etag) {
+        throw Status.ABORTED.withDescription(
+            "upload_healing_operation changed; restart the listing"
+          )
+          .asRuntimeException()
+      }
+      val (steps, hasMore) =
+        txn.readUploadHealingSteps(provider, operationId, pageSize + 1, after).readPage(pageSize)
+      listUploadHealingStepsResponse {
+          uploadHealingSteps += steps
+          if (hasMore) {
+            val last = steps.last()
+            nextPageToken = listUploadHealingStepsPageToken {
+              dataProviderResourceId = provider
+              uploadHealingOperationId = operationId
+              operationEtag = operation.etag
+              sequenceNumber = last.sequenceNumber
+              uploadHealingStepId = last.uploadHealingStepId
+            }
+          }
+        }
+        .also { it.checkReadSize() }
+    }
   }
 
   override suspend fun approveUploadHealingOperation(
@@ -878,10 +970,11 @@ class SpannerUploadHealingOperationService(
   private suspend fun getOperation(
     dataProviderResourceId: String,
     operationId: String,
+    excludeSteps: Boolean = false,
   ): UploadHealingOperation =
     databaseClient.readOnlyTransaction().use { readContext ->
       readContext
-        .findUploadHealingOperation(dataProviderResourceId, operationId)
+        .findUploadHealingOperation(dataProviderResourceId, operationId, excludeSteps)
         ?.uploadHealingOperation ?: throw notFound(operationId)
     }
 
@@ -1885,6 +1978,39 @@ class SpannerUploadHealingOperationService(
     Status.ALREADY_EXISTS.withDescription("request_id was already used for another mutation")
       .asRuntimeException()
 
+  private data class Page<T>(val items: List<T>, val hasMore: Boolean)
+
+  private suspend fun <T : MessageLite> Flow<T>.readPage(
+    pageSize: Int,
+    boundBySize: Boolean = true,
+  ): Page<T> {
+    var count = 0
+    var bytes = 0
+    var hasMore = false
+    val items =
+      takeWhile { item ->
+          // Up to six bytes for the repeated message tag and length prefix.
+          val cost = if (boundBySize) item.serializedSize + 6 else 0
+          hasMore = count == pageSize || (count > 0 && bytes + cost > PREFERRED_PAGE_PAYLOAD_BYTES)
+          if (!hasMore) {
+            count++
+            bytes += cost
+          }
+          !hasMore
+        }
+        .toList()
+    return Page(items, hasMore)
+  }
+
+  private fun MessageLite.checkReadSize() {
+    if (serializedSize > MAX_GRPC_MESSAGE_BYTES) {
+      throw Status.RESOURCE_EXHAUSTED.withDescription(
+          "The healing read exceeds the response size limit"
+        )
+        .asRuntimeException()
+    }
+  }
+
   private fun notFound(operationId: String) =
     Status.NOT_FOUND.withDescription("UploadHealingOperation $operationId not found")
       .asRuntimeException()
@@ -1902,6 +2028,9 @@ class SpannerUploadHealingOperationService(
       setOf(LEGACY_PLAN_FORMAT_VERSION, CURRENT_PLAN_FORMAT_VERSION)
     private const val DEFAULT_PAGE_SIZE = 50
     private const val MAX_PAGE_SIZE = 100
+    // Prefer small pages, but allow a single item up to the default gRPC receive limit.
+    private const val PREFERRED_PAGE_PAYLOAD_BYTES = 1024 * 1024
+    private const val MAX_GRPC_MESSAGE_BYTES = 4 * 1024 * 1024
     private val HEALING_DISPATCH_GATE_STATES =
       listOf(
         UploadHealingOperation.State.UPLOAD_HEALING_OPERATION_STATE_APPROVAL_REQUIRED,
