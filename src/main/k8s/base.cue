@@ -431,7 +431,8 @@ objects: [ for objectSet in objectSets for object in objectSet {object}]
 	restartPolicy?: "Always" | "Never" | "OnFailure"
 	containers: [ for _, container in _containers {container}]
 	volumes: [ for _, volume in _volumes {volume}]
-	serviceAccountName?: string
+	terminationGracePeriodSeconds?: int64 & >=0
+	serviceAccountName?:            string
 	nodeSelector?: [_=string]: string
 	topologySpreadConstraints?: [...{
 		maxSkew:           int & >=1
