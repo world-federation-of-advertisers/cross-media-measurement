@@ -26,12 +26,14 @@ import java.io.IOException
 import java.io.InputStream
 import java.nio.file.Path
 import java.security.GeneralSecurityException
+import org.wfanet.measurement.common.KmsHttpErrors
 import org.wfanet.measurement.common.crypto.tink.ConfidentialSpaceToAwsWifCredentials
 import org.wfanet.measurement.common.crypto.tink.GCloudToAwsWifCredentials
 import org.wfanet.measurement.common.crypto.tink.GCloudWifCredentials
 import org.wfanet.measurement.common.crypto.tink.KmsClientFactory
 import org.wfanet.measurement.common.crypto.tink.WifCredentials
 import org.wfanet.measurement.duchy.db.computation.ComputationDataClients.PermanentErrorException
+import org.wfanet.measurement.duchy.db.computation.ComputationDataClients.TransientErrorException
 import org.wfanet.measurement.internal.duchy.RequisitionDetails.RequisitionProtocol.TrusTee
 import org.wfanet.measurement.internal.duchy.RequisitionDetails.RequisitionProtocol.TrusTee.DataFormat
 
@@ -76,7 +78,8 @@ class TrusTeeRequisitionDecryptor(
    * The DEK is resolved once, here. Each [FrequencyVectorSource.open] calls [openData] again.
    *
    * @param protocol the TrusTEE parameters the `DataProvider` fulfilled the requisition with
-   * @throws PermanentErrorException if the DEK cannot be resolved
+   * @throws TransientErrorException if the KMS is temporarily unavailable
+   * @throws PermanentErrorException if the DEK is invalid or the KMS permanently rejects it
    * @throws IllegalArgumentException if [protocol] has no supported data format
    */
   fun openFrequencyVector(protocol: TrusTee, openData: () -> InputStream): FrequencyVectorSource {
@@ -104,6 +107,7 @@ class TrusTeeRequisitionDecryptor(
    * Returns the frequency vector held in [data], the requisition blob, as one byte per position.
    *
    * @param protocol the TrusTEE parameters the `DataProvider` fulfilled the requisition with
+   * @throws TransientErrorException if the KMS is temporarily unavailable
    * @throws PermanentErrorException if the vector cannot be decrypted
    * @throws IllegalArgumentException if [protocol] has no supported data format
    */
@@ -156,7 +160,7 @@ class TrusTeeRequisitionDecryptor(
         getCachedKmsClient(gcloudKmsClientFactory, credentials)
       }
     } catch (e: GeneralSecurityException) {
-      throw PermanentErrorException("Failed to create KMS client", e)
+      throw kmsError("Failed to create KMS client", e)
     }
   }
 
@@ -176,8 +180,15 @@ class TrusTeeRequisitionDecryptor(
         kekAead,
       )
     } catch (e: GeneralSecurityException) {
-      throw PermanentErrorException("Failed to get DEK keyset due to a cryptographic error", e)
+      throw kmsError("Failed to decrypt DEK keyset", e)
     }
+  }
+
+  private fun kmsError(message: String, cause: GeneralSecurityException): Exception {
+    // Tink wraps HTTP service failures as cryptographic errors. Let the mill's existing
+    // bounded stage retry recover those failures instead of permanently failing the measurement.
+    return if (KmsHttpErrors.isRetryable(cause)) TransientErrorException(message, cause)
+    else PermanentErrorException(message, cause)
   }
 
   private fun openDecryptingStream(
