@@ -90,7 +90,7 @@ class VidLabelingHealingControllerFunction(
             Tracing.traceSuspending("VidLabelingHealingControllerFunction") { runController() }
           }
         }
-      completed = result.failedDataProviders == 0
+      completed = result.failedDataProviders == 0 && result.recoveryChecksCompleted
       response.setStatusCode(204)
     } finally {
       scheduledMetrics.record(VidLabelingScheduledRunMetrics.Task.HEALING, null, completed)

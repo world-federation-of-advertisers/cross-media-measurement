@@ -386,7 +386,10 @@ class VidLabelingMonitorFunction : HttpFunction {
         val result = monitor.runHealth()
         RunOutcome(
           hasIssues = result.hasIssues,
-          completed = !result.dataQualityCheckFailed && !result.availabilityCheckFailed,
+          completed =
+            !result.dataQualityCheckFailed &&
+              !result.availabilityCheckFailed &&
+              !result.phaseRecoveryCheckFailed,
         )
       }
     }
