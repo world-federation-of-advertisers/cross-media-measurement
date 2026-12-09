@@ -34,7 +34,7 @@ locals {
     }
     availability_rpc_transient = {
       name     = "Availability Sync transient Kingdom RPC errors"
-      query    = "increase({\"workload.googleapis.com/edpa.data_availability.cmms_rpc_errors\",project_id=${jsonencode(local.google_project_id)},monitored_resource=\"generic_task\",edpa_data_availability_sync_status_code=~\"UNAVAILABLE|DEADLINE_EXCEEDED|RESOURCE_EXHAUSTED\"}[5m]) > 0"
+      query    = "sum by (edpa_data_availability_sync_data_provider_key) (increase({\"workload.googleapis.com/edpa.data_availability.cmms_rpc_errors\",project_id=${jsonencode(local.google_project_id)},monitored_resource=\"generic_task\",edpa_data_availability_sync_status_code=~\"UNAVAILABLE|DEADLINE_EXCEEDED|RESOURCE_EXHAUSTED\"}[5m])) > 0"
       duration = "1800s"
       action   = "Check the Data availability dashboard, compare the affected provider and model line with its delivery plan, and inspect the relevant function execution logs."
     }
