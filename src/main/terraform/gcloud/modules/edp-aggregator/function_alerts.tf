@@ -12,12 +12,6 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-variable "edpa_function_metric_policies_enabled" {
-  description = "Enable policies that need new EDPA exports after verifying those signals and enabled job identities."
-  type        = bool
-  default     = false
-}
-
 locals {
   edpa_paused_function_policies = {
     fetcher_recent_provider_missing = var.requisition_fetcher_scheduler_config.paused
