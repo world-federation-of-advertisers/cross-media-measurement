@@ -159,6 +159,7 @@ def check_worker_policies(plan, project):
         'oldest_active_fulfilment',
         'oldest_active_other',
         'oldest_active_vid',
+        'vid_work_item_latency',
         'work_item_abandoned_replacement',
     }
     found = {}
