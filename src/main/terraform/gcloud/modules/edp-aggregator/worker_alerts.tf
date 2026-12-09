@@ -118,7 +118,7 @@ locals {
     }
     work_item_abandoned_replacement = {
       name     = "Secure Computation replaces abandoned attempts"
-      query    = "sum by (edpa_secure_computation_queue) (increase({\"workload.googleapis.com/edpa.secure_computation.work_item_attempts_replaced\",project_id=${jsonencode(local.google_project_id)},monitored_resource=\"k8s_container\"}[5m])) > 0"
+      query    = "sum by (edpa_secure_computation_queue) (increase({\"workload.googleapis.com/edpa.secure_computation.work_item_attempts_replaced\",project_id=${jsonencode(local.google_project_id)},monitored_resource=\"k8s_container\"}[1h])) >= 3"
       duration = "0s"
       action   = "Open EDPA Fulfilment or VID labelling. Confirm queue age, WorkItem state, and worker capacity before retrying work."
     }
@@ -134,16 +134,34 @@ locals {
       duration = "0s"
       action   = "Open EDPA Fulfilment or VID labelling. Confirm queue age, WorkItem state, and worker capacity before retrying work."
     }
+    oldest_active_cleanup = {
+      name     = "Oldest active cleanup WorkItem exceeds its queue target"
+      query    = "max by (edpa_secure_computation_queue) ({\"workload.googleapis.com/edpa.secure_computation.oldest_active_work_item_age\",project_id=${jsonencode(local.google_project_id)},monitored_resource=\"k8s_container\",container_name=\"secure-computation-internal-api-server-container\",edpa_secure_computation_queue=~\"data-availability-cleanup-queue\"} and on (edpa_secure_computation_queue, project_id, location, cluster_name, namespace_name, pod_name, container_name) topk by (edpa_secure_computation_queue) (1, {\"workload.googleapis.com/edpa.secure_computation.work_item_snapshot_time\",project_id=${jsonencode(local.google_project_id)},monitored_resource=\"k8s_container\",container_name=\"secure-computation-internal-api-server-container\"} > (time() * 1000 - 120000))) > ${var.data_availability_cleanup_max_queue_age_seconds}"
+      duration = "0s"
+      action   = "Open EDPA Fulfilment or VID labelling. Confirm queue age, WorkItem state, and worker capacity before retrying work."
+    }
     oldest_active_other = {
       name     = "Oldest active other WorkItem exceeds its queue target"
-      query    = "max by (edpa_secure_computation_queue) ({\"workload.googleapis.com/edpa.secure_computation.oldest_active_work_item_age\",project_id=${jsonencode(local.google_project_id)},monitored_resource=\"k8s_container\",container_name=\"secure-computation-internal-api-server-container\",edpa_secure_computation_queue=~\"data-availability-sync-queue|data-availability-cleanup-queue|event-group-sync-queue|vid-labeling-dispatch-queue\"} and on (edpa_secure_computation_queue, project_id, location, cluster_name, namespace_name, pod_name, container_name) topk by (edpa_secure_computation_queue) (1, {\"workload.googleapis.com/edpa.secure_computation.work_item_snapshot_time\",project_id=${jsonencode(local.google_project_id)},monitored_resource=\"k8s_container\",container_name=\"secure-computation-internal-api-server-container\"} > (time() * 1000 - 120000))) > 3600"
+      query    = "max by (edpa_secure_computation_queue) ({\"workload.googleapis.com/edpa.secure_computation.oldest_active_work_item_age\",project_id=${jsonencode(local.google_project_id)},monitored_resource=\"k8s_container\",container_name=\"secure-computation-internal-api-server-container\",edpa_secure_computation_queue=~\"data-availability-sync-queue|event-group-sync-queue|vid-labeling-dispatch-queue\"} and on (edpa_secure_computation_queue, project_id, location, cluster_name, namespace_name, pod_name, container_name) topk by (edpa_secure_computation_queue) (1, {\"workload.googleapis.com/edpa.secure_computation.work_item_snapshot_time\",project_id=${jsonencode(local.google_project_id)},monitored_resource=\"k8s_container\",container_name=\"secure-computation-internal-api-server-container\"} > (time() * 1000 - 120000))) > 3600"
       duration = "0s"
       action   = "Open EDPA Fulfilment or VID labelling. Confirm queue age, WorkItem state, and worker capacity before retrying work."
     }
   }
 }
 
+variable "edpa_worker_metric_policies_enabled" {
+  description = "Enable alerts that need the new fulfilment or WorkItem metric producers after verifying their exports."
+  type        = bool
+  default     = false
+}
+
 locals {
+  edpa_worker_telemetry_dependent = toset([
+    "fulfilment_consecutive_failures", "fulfilment_failure_ratio",
+    "fulfilment_report_latency", "fulfilment_requisition_latency",
+    "oldest_active_cleanup", "oldest_active_fulfilment", "oldest_active_other",
+    "oldest_active_vid", "work_item_abandoned_replacement",
+  ])
   edpa_vid_capacity_alert_rules = {
     for phase, config in var.vid_labeling_workers : "vid_mig_capacity_${phase}" => {
       name = "VID ${replace(phase, "_", " ")} MIG is at its configured maximum"
@@ -168,10 +186,12 @@ resource "google_monitoring_alert_policy" "edpa_worker_and_infrastructure" {
     local.edpa_infrastructure_alert_rules,
   )
 
-  project               = local.google_project_id
-  display_name          = "EDPA: ${each.value.name}"
-  combiner              = "OR"
-  enabled               = var.operator_alert_notification_channels != null
+  project      = local.google_project_id
+  display_name = "EDPA: ${each.value.name}"
+  combiner     = "OR"
+  enabled = var.operator_alert_notification_channels != null && (
+    var.edpa_worker_metric_policies_enabled || !contains(local.edpa_worker_telemetry_dependent, each.key)
+  )
   notification_channels = coalesce(var.operator_alert_notification_channels, [])
   severity              = "ERROR"
 
