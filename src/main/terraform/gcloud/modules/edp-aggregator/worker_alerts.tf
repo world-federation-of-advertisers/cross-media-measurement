@@ -160,7 +160,7 @@ locals {
     "fulfilment_consecutive_failures", "fulfilment_failure_ratio",
     "fulfilment_report_latency", "fulfilment_requisition_latency",
     "oldest_active_cleanup", "oldest_active_fulfilment", "oldest_active_other",
-    "oldest_active_vid", "work_item_abandoned_replacement",
+    "oldest_active_vid", "vid_work_item_latency", "work_item_abandoned_replacement",
   ])
   edpa_vid_capacity_alert_rules = {
     for phase, config in var.vid_labeling_workers : "vid_mig_capacity_${phase}" => {

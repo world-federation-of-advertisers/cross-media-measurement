@@ -69,6 +69,31 @@ class VidLabelerAppMetrics(meter: Meter = Instrumentation.meter) {
       .histogramBuilder("edpa.vid_labeler_app.work_item_duration")
       .setDescription("Wall time to process one VID-labeling WorkItem")
       .setUnit("s")
+      // Keep the default bounds and extend them past the four-hour paging threshold.
+      .setExplicitBucketBoundariesAdvice(
+        listOf(
+          0.0,
+          5.0,
+          10.0,
+          25.0,
+          50.0,
+          75.0,
+          100.0,
+          250.0,
+          500.0,
+          750.0,
+          1_000.0,
+          2_500.0,
+          5_000.0,
+          7_500.0,
+          10_000.0,
+          10_800.0,
+          14_400.0,
+          21_600.0,
+          43_200.0,
+          86_400.0,
+        )
+      )
       .build()
 
   /** Attribute key for the `DataProvider` resource name. */
