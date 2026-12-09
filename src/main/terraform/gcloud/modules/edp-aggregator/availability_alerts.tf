@@ -14,12 +14,6 @@
 
 locals {
   edpa_availability_alert_rules = {
-    availability_rpc_errors = {
-      name     = "Availability Sync persistent Kingdom RPC errors"
-      query    = "increase({\"workload.googleapis.com/edpa.data_availability.cmms_rpc_errors\",project_id=${jsonencode(local.google_project_id)},monitored_resource=\"generic_task\"}[5m]) > 0"
-      duration = "1800s"
-      action   = "Check the Data availability dashboard, compare the affected provider and model line with its delivery plan, and inspect the relevant function execution logs."
-    }
     availability_validation = {
       name     = "Availability snapshot validation failure"
       query    = "increase({\"workload.googleapis.com/edpa.data_availability.snapshot_validation_failures\",project_id=${jsonencode(local.google_project_id)},monitored_resource=\"generic_task\"}[5m]) > 0"
@@ -35,6 +29,18 @@ locals {
     availability_cleanup_retry = {
       name     = "Availability cleanup WorkItems require operator retry"
       query    = "increase({\"workload.googleapis.com/edpa.data_availability.cleanup_work_item_failures\",project_id=${jsonencode(local.google_project_id)},monitored_resource=\"generic_task\"}[5m]) > 0"
+      duration = "0s"
+      action   = "Check the Data availability dashboard, compare the affected provider and model line with its delivery plan, and inspect the relevant function execution logs."
+    }
+    availability_rpc_transient = {
+      name     = "Availability Sync transient Kingdom RPC errors"
+      query    = "increase({\"workload.googleapis.com/edpa.data_availability.cmms_rpc_errors\",project_id=${jsonencode(local.google_project_id)},monitored_resource=\"generic_task\",edpa_data_availability_sync_status_code=~\"UNAVAILABLE|DEADLINE_EXCEEDED|RESOURCE_EXHAUSTED\"}[5m]) > 0"
+      duration = "1800s"
+      action   = "Check the Data availability dashboard, compare the affected provider and model line with its delivery plan, and inspect the relevant function execution logs."
+    }
+    availability_rpc_persistent = {
+      name     = "Availability Sync persistent Kingdom RPC errors"
+      query    = "increase({\"workload.googleapis.com/edpa.data_availability.cmms_rpc_errors\",project_id=${jsonencode(local.google_project_id)},monitored_resource=\"generic_task\",edpa_data_availability_sync_status_code=~\"PERMISSION_DENIED|UNAUTHENTICATED|INVALID_ARGUMENT|NOT_FOUND|FAILED_PRECONDITION\"}[5m]) > 0"
       duration = "0s"
       action   = "Check the Data availability dashboard, compare the affected provider and model line with its delivery plan, and inspect the relevant function execution logs."
     }
@@ -68,9 +74,15 @@ locals {
       duration = "0s"
       action   = "Check the Data availability dashboard, compare the affected provider and model line with its delivery plan, and inspect the relevant function execution logs."
     }
+    availability_monitor_run_errors = {
+      name     = "Availability Monitor check execution failed"
+      query    = "increase({\"workload.googleapis.com/edpa.data_availability.monitor_runs\",project_id=${jsonencode(local.google_project_id)},monitored_resource=\"generic_task\",outcome=\"error\"}[5m]) > 0"
+      duration = "0s"
+      action   = "Check the Data availability dashboard, compare the affected provider and model line with its delivery plan, and inspect the relevant function execution logs."
+    }
     availability_monitor_overdue = {
       name     = "Availability Monitor provider or model line missed a scheduled check"
-      query    = "time() - max by (data_provider_name, edpa_data_availability_monitor_model_line, edpa_data_availability_monitor_edp_impression_path) (max_over_time({\"workload.googleapis.com/edpa.data_availability.monitor_last_success\",project_id=${jsonencode(local.google_project_id)},monitored_resource=\"generic_task\",data_provider_name!=\"\"}[7d])) > 90000"
+      query    = "time() - max by (data_provider_name, edpa_data_availability_monitor_model_line, edpa_data_availability_monitor_edp_impression_path) (max_over_time({\"workload.googleapis.com/edpa.data_availability.monitor_last_success\",project_id=${jsonencode(local.google_project_id)},monitored_resource=\"generic_task\"}[7d])) > 90000"
       duration = "0s"
       action   = "Check the Data availability dashboard, compare the affected provider and model line with its delivery plan, and inspect the relevant function execution logs."
     }

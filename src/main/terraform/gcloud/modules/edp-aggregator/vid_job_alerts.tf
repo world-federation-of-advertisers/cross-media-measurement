@@ -98,6 +98,12 @@ locals {
       duration = "0s"
       action   = "Open EDPA VID labelling and inspect the failed task and provider before starting a replay or recovery."
     }
+    vid_correction_candidates = {
+      name     = "VID dispatcher found correction candidates"
+      query    = "increase({\"workload.googleapis.com/edpa.vid_labeling_dispatcher.correction_candidates\",project_id=${jsonencode(local.google_project_id)},monitored_resource=\"generic_task\"}[5m]) > 0"
+      duration = "0s"
+      action   = "Open EDPA VID labelling and inspect the failed task and provider before starting a replay or recovery."
+    }
     vid_recovery_twice = {
       name     = "VID recovery step failures in consecutive daily windows"
       query    = "(sum by (edpa_vid_labeling_monitor_data_provider) (increase({\"workload.googleapis.com/edpa.vid_labeling_monitor.recovery_step_failures\",project_id=${jsonencode(local.google_project_id)},monitored_resource=\"generic_task\"}[8h])) > 0) and on (edpa_vid_labeling_monitor_data_provider) (sum by (edpa_vid_labeling_monitor_data_provider) (increase({\"workload.googleapis.com/edpa.vid_labeling_monitor.recovery_step_failures\",project_id=${jsonencode(local.google_project_id)},monitored_resource=\"generic_task\"}[8h] offset 1d)) > 0)"
