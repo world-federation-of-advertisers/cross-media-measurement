@@ -16,6 +16,8 @@
 
 package org.wfanet.measurement.securecomputation.deploy.gcloud.spanner
 
+import com.google.cloud.spanner.ErrorCode
+import com.google.cloud.spanner.SpannerException
 import com.google.common.truth.Truth.assertThat
 import com.google.protobuf.Any
 import com.google.protobuf.Message
@@ -39,6 +41,8 @@ import org.junit.Test
 import org.wfa.measurement.queue.testing.testWork
 import org.wfanet.measurement.common.IdGenerator
 import org.wfanet.measurement.common.grpc.errorInfo
+import org.wfanet.measurement.config.securecomputation.QueuesConfigKt.queueInfo
+import org.wfanet.measurement.config.securecomputation.queuesConfig
 import org.wfanet.measurement.gcloud.spanner.statement
 import org.wfanet.measurement.gcloud.spanner.testing.SpannerEmulatorDatabaseRule
 import org.wfanet.measurement.gcloud.spanner.testing.SpannerEmulatorRule
@@ -49,6 +53,7 @@ import org.wfanet.measurement.internal.securecomputation.controlplane.createWork
 import org.wfanet.measurement.internal.securecomputation.controlplane.createWorkItemRequest
 import org.wfanet.measurement.internal.securecomputation.controlplane.failWorkItemAttemptRequest
 import org.wfanet.measurement.internal.securecomputation.controlplane.failWorkItemRequest
+import org.wfanet.measurement.internal.securecomputation.controlplane.getWorkItemAttemptRequest
 import org.wfanet.measurement.internal.securecomputation.controlplane.getWorkItemRequest
 import org.wfanet.measurement.internal.securecomputation.controlplane.listWorkItemAttemptsRequest
 import org.wfanet.measurement.internal.securecomputation.controlplane.renewWorkItemAttemptRequest
@@ -178,6 +183,35 @@ class SpannerWorkItemAttemptsServiceTest : WorkItemAttemptsServiceTest() {
         .isEqualTo(clock.instant().plus(Duration.ofMinutes(5)).epochSecond)
 
       clock.advance(Duration.ofMinutes(6))
+      // Spanner rejects the oversized ID at commit, after the replacement was buffered.
+      val failedCommit =
+        runCatching {
+            attemptsService.createWorkItemAttempt(
+              createWorkItemAttemptRequest {
+                expectedWorkItemGeneration = workItem.generation
+                supportsAttemptLease = true
+                workItemAttempt = workItemAttempt {
+                  workItemResourceId = workItem.workItemResourceId
+                  workItemAttemptResourceId = "a".repeat(64)
+                }
+              }
+            )
+          }
+          .exceptionOrNull() as SpannerException
+      assertThat(failedCommit.errorCode).isEqualTo(ErrorCode.INVALID_ARGUMENT)
+      assertThat(reader.collectAllMetrics()).isEmpty()
+      assertThat(
+          attemptsService
+            .getWorkItemAttempt(
+              getWorkItemAttemptRequest {
+                workItemResourceId = attempt.workItemResourceId
+                workItemAttemptResourceId = attempt.workItemAttemptResourceId
+              }
+            )
+            .state
+        )
+        .isEqualTo(WorkItemAttempt.State.ACTIVE)
+
       val replacementAttempt =
         attemptsService.createWorkItemAttempt(
           createWorkItemAttemptRequest {
@@ -191,7 +225,7 @@ class SpannerWorkItemAttemptsServiceTest : WorkItemAttemptsServiceTest() {
         )
       val abandonedAttempt =
         attemptsService.getWorkItemAttempt(
-          org.wfanet.measurement.internal.securecomputation.controlplane.getWorkItemAttemptRequest {
+          getWorkItemAttemptRequest {
             workItemResourceId = attempt.workItemResourceId
             workItemAttemptResourceId = attempt.workItemAttemptResourceId
           }
@@ -208,7 +242,7 @@ class SpannerWorkItemAttemptsServiceTest : WorkItemAttemptsServiceTest() {
       assertThat(currentWorkItem.generation).isEqualTo(workItem.generation)
       assertThat(publicationRunner.publishPendingWorkItems()).isEqualTo(0)
       assertThat(publisher.messages).isEmpty()
-      assertCommittedReplacement(reader)
+      assertCommittedReplacement(reader, "test-topid-id")
     } finally {
       provider.close()
     }
@@ -352,18 +386,26 @@ class SpannerWorkItemAttemptsServiceTest : WorkItemAttemptsServiceTest() {
       val reader = InMemoryMetricReader.create()
       val provider = SdkMeterProvider.builder().registerMetricReader(reader).build()
       try {
+        val queueId = "second-attempt-queue"
+        val queueMapping =
+          QueueMapping(
+            queuesConfig {
+              queueInfos.add(queueInfo { queueResourceId = queueId })
+              queueInfos.add(queueInfo { queueResourceId = "test-topid-id" })
+            }
+          )
         val publisher = RecordingPublisher()
         val publicationRunner =
           WorkItemPublicationRunner(
             spannerDatabase.databaseClient,
-            TestConfig.QUEUE_MAPPING,
+            queueMapping,
             publisher,
             clock = clock,
           )
         val attemptsService =
           SpannerWorkItemAttemptsService(
             spannerDatabase.databaseClient,
-            TestConfig.QUEUE_MAPPING,
+            queueMapping,
             IdGenerator.Default,
             Dispatchers.Default,
             clock = clock,
@@ -373,7 +415,7 @@ class SpannerWorkItemAttemptsServiceTest : WorkItemAttemptsServiceTest() {
         val workItemsService =
           SpannerWorkItemsService(
             spannerDatabase.databaseClient,
-            TestConfig.QUEUE_MAPPING,
+            queueMapping,
             IdGenerator.Default,
             publicationRunner,
           )
@@ -382,7 +424,7 @@ class SpannerWorkItemAttemptsServiceTest : WorkItemAttemptsServiceTest() {
             createWorkItemRequest {
               this.workItem = workItem {
                 workItemResourceId = "legacy-worker-item"
-                queueResourceId = "test-topid-id"
+                queueResourceId = queueId
                 workItemParams = Any.pack(testWork { userName = "UserName" })
               }
             }
@@ -420,13 +462,13 @@ class SpannerWorkItemAttemptsServiceTest : WorkItemAttemptsServiceTest() {
             }
           )
         assertThat(replacement.attemptNumber).isEqualTo(2)
-        assertCommittedReplacement(reader)
+        assertCommittedReplacement(reader, queueId)
       } finally {
         provider.close()
       }
     }
 
-  private fun assertCommittedReplacement(reader: InMemoryMetricReader) {
+  private fun assertCommittedReplacement(reader: InMemoryMetricReader, queueId: String) {
     val metric =
       reader.collectAllMetrics().single {
         it.name == "edpa.secure_computation.work_item_attempts_replaced"
@@ -434,7 +476,7 @@ class SpannerWorkItemAttemptsServiceTest : WorkItemAttemptsServiceTest() {
     val point = metric.longSumData.points.single()
     assertThat(point.value).isEqualTo(1)
     assertThat(point.attributes.get(AttributeKey.stringKey("edpa.secure_computation.queue")))
-      .isEqualTo("test-topid-id")
+      .isEqualTo(queueId)
   }
 
   @Test
