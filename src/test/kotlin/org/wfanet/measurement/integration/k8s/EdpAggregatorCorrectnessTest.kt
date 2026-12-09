@@ -18,8 +18,12 @@ package org.wfanet.measurement.integration.k8s
 
 import com.google.api.client.http.javanet.NetHttpTransport
 import com.google.auth.oauth2.GoogleCredentials
+import com.google.cloud.logging.Logging
+import com.google.cloud.logging.LoggingOptions
+import com.google.cloud.logging.Payload
 import com.google.cloud.storage.StorageOptions
 import com.google.common.truth.Truth.assertThat
+import com.google.common.truth.Truth.assertWithMessage
 import com.google.protobuf.TypeRegistry
 import com.google.protobuf.timestamp
 import com.google.type.interval
@@ -27,6 +31,7 @@ import io.grpc.ManagedChannel
 import java.net.URI
 import java.nio.file.Paths
 import java.time.Duration
+import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
@@ -34,12 +39,15 @@ import java.util.UUID
 import java.util.logging.Logger
 import kotlin.time.Duration.Companion.minutes
 import kotlin.time.Duration.Companion.seconds
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.asFlow
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import org.junit.ClassRule
 import org.junit.Test
 import org.junit.rules.TestRule
@@ -96,6 +104,73 @@ import org.wfanet.measurement.storage.MesosRecordIoStorageClient
 import org.wfanet.measurement.storage.SelectedStorageClient
 
 class EdpAggregatorCorrectnessTest : AbstractEdpAggregatorCorrectnessTest(measurementSystem) {
+
+  override suspend fun verifyTrusTeeWorkItems(measurement: String, startedAt: Instant) {
+    if (System.getenv("REQUIRE_TRUSTEE_WORK_ITEMS") != "true") return
+    require(
+      Regex("measurementConsumers/[A-Za-z0-9_-]+/measurements/[A-Za-z0-9_-]+").matches(measurement)
+    )
+    val project = checkNotNull(System.getenv("GOOGLE_CLOUD_PROJECT"))
+    val receipt =
+      Regex(
+        "TrusTEE WorkItem applied: measurement=${Regex.escape(measurement)} " +
+          "stage=(INITIALIZED|COMPUTING) attempt=(workItems/[A-Za-z0-9_-]+/workItemAttempts/[A-Za-z0-9_-]+)"
+      )
+    val observedStages = mutableSetOf<String>()
+    LoggingOptions.newBuilder().setProjectId(project).build().service.use { logging ->
+      withTimeoutOrNull(3.minutes) {
+        while (observedStages.size < 2) {
+          val applied =
+            withContext(Dispatchers.IO) {
+              trusteeLogMessages(logging, startedAt, "measurement=$measurement").mapNotNull {
+                receipt.matchEntire(it)
+              }
+            }
+          for (entry in applied) {
+            val (stage, attempt) = entry.destructured
+            if (stage in observedStages) continue
+            val success = "WorkItemAttempt $attempt succeeded and message was acknowledged."
+            val acked =
+              withContext(Dispatchers.IO) {
+                success in trusteeLogMessages(logging, startedAt, success)
+              }
+            if (acked) observedStages += stage
+          }
+          if (observedStages.size < 2) delay(5.seconds)
+        }
+      }
+    }
+    assertWithMessage("Successful signed TrusTEE WorkItem stages for %s", measurement)
+      .that(observedStages)
+      .containsExactly("INITIALIZED", "COMPUTING")
+  }
+
+  private fun trusteeLogMessages(
+    logging: Logging,
+    startedAt: Instant,
+    message: String,
+  ): List<String> {
+    val filter =
+      """
+      timestamp >= "$startedAt"
+      resource.type = "gce_instance"
+      log_id("confidential-space-launcher")
+      jsonPayload._HOSTNAME =~ "^trustee-mill-"
+      (jsonPayload.message : "$message" OR jsonPayload.MESSAGE : "$message")
+    """
+        .trimIndent()
+    return logging
+      .listLogEntries(Logging.EntryListOption.filter(filter), Logging.EntryListOption.pageSize(100))
+      .values
+      .mapNotNull { entry ->
+        when (val payload = entry.getPayload<Payload<*>>()) {
+          is Payload.JsonPayload ->
+            ((payload.dataAsMap["message"] ?: payload.dataAsMap["MESSAGE"]) as? String)
+              ?.removePrefix("INFO: ")
+          else -> null
+        }
+      }
+  }
 
   override val EVENT_GROUP_FILTERING_LAMBDA_DIRECT_MEASUREMENTS: (CmmsEventGroup) -> Boolean = {
     it.eventGroupReferenceId == EDP7_DIRECT_EVENT_GROUP_REF_ID

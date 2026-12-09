@@ -10,6 +10,7 @@ load(
     "PDP_K8S_SETTINGS",
     "REPORTING_K8S_SETTINGS",
     "SIMULATOR_K8S_SETTINGS",
+    "TRUSTEE_WORK_ITEM_INVOCATION_ENABLED",
     "secure_computation_cue_tags",
 )
 load("//build/k8s:defs.bzl", "kustomization_dir")
@@ -197,30 +198,44 @@ kustomization_dir(
     ],
 )
 
+config_setting(
+    name = "trustee_work_item_invocation_enabled",
+    define_values = {TRUSTEE_WORK_ITEM_INVOCATION_ENABLED: "true"},
+)
+
+AGGREGATOR_DUCHY_CUE_TAGS = {
+    "duchy_name": "aggregator",
+    "duchy_protocols_setup_config": "aggregator_protocols_setup_config.textproto",
+    "secret_name": SECRET_NAME,
+    "public_api_address_name": DUCHY_K8S_SETTINGS.public_api_address_name,
+    "system_api_address_name": DUCHY_K8S_SETTINGS.system_api_address_name,
+    "certificate_id": DUCHY_K8S_SETTINGS.certificate_id,
+    "cloud_storage_bucket": DUCHY_K8S_SETTINGS.storage_bucket,
+    "container_registry": IMAGE_REPOSITORY_SETTINGS.container_registry,
+    "image_repo_prefix": IMAGE_REPOSITORY_SETTINGS.repository_prefix,
+    "image_tag": IMAGE_REPOSITORY_SETTINGS.image_tag,
+    "google_cloud_project": GCLOUD_SETTINGS.project,
+    "spanner_instance": GCLOUD_SETTINGS.spanner_instance,
+    "kingdom_system_api_target": KINGDOM_K8S_SETTINGS.system_api_target,
+    "kingdom_public_api_target": KINGDOM_K8S_SETTINGS.public_api_target,
+    "aggregator_system_api_target": DUCHY_K8S_SETTINGS.aggregator_system_api_target,
+    "worker1_system_api_target": DUCHY_K8S_SETTINGS.worker1_system_api_target,
+    "worker2_system_api_target": DUCHY_K8S_SETTINGS.worker2_system_api_target,
+    "internal_api_address_name": DUCHY_K8S_SETTINGS.internal_api_address_name,
+    "trustee_mill_subnetwork_cidr_range": DUCHY_K8S_SETTINGS.trustee_mill_subnetwork_cidr_range,
+}
+
 cue_dump(
     name = "aggregator_duchy_gke",
     srcs = ["duchy_gke.cue"],
-    cue_tags = {
-        "duchy_name": "aggregator",
-        "duchy_protocols_setup_config": "aggregator_protocols_setup_config.textproto",
-        "secret_name": SECRET_NAME,
-        "public_api_address_name": DUCHY_K8S_SETTINGS.public_api_address_name,
-        "system_api_address_name": DUCHY_K8S_SETTINGS.system_api_address_name,
-        "certificate_id": DUCHY_K8S_SETTINGS.certificate_id,
-        "cloud_storage_bucket": DUCHY_K8S_SETTINGS.storage_bucket,
-        "container_registry": IMAGE_REPOSITORY_SETTINGS.container_registry,
-        "image_repo_prefix": IMAGE_REPOSITORY_SETTINGS.repository_prefix,
-        "image_tag": IMAGE_REPOSITORY_SETTINGS.image_tag,
-        "google_cloud_project": GCLOUD_SETTINGS.project,
-        "spanner_instance": GCLOUD_SETTINGS.spanner_instance,
-        "kingdom_system_api_target": KINGDOM_K8S_SETTINGS.system_api_target,
-        "kingdom_public_api_target": KINGDOM_K8S_SETTINGS.public_api_target,
-        "aggregator_system_api_target": DUCHY_K8S_SETTINGS.aggregator_system_api_target,
-        "worker1_system_api_target": DUCHY_K8S_SETTINGS.worker1_system_api_target,
-        "worker2_system_api_target": DUCHY_K8S_SETTINGS.worker2_system_api_target,
-        "internal_api_address_name": DUCHY_K8S_SETTINGS.internal_api_address_name,
-        "trustee_mill_subnetwork_cidr_range": DUCHY_K8S_SETTINGS.trustee_mill_subnetwork_cidr_range,
-    },
+    cue_tags = select({
+        ":trustee_work_item_invocation_enabled": dict(
+            AGGREGATOR_DUCHY_CUE_TAGS,
+            trustee_work_item_api_target = DUCHY_K8S_SETTINGS.trustee_work_item_api_target,
+            trustee_work_item_invocation_enabled = "true",
+        ),
+        "//conditions:default": AGGREGATOR_DUCHY_CUE_TAGS,
+    }),
     tags = ["manual"],
     deps = [
         ":base_gke",

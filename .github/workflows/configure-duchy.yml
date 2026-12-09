@@ -111,7 +111,25 @@ jobs:
     - name: Write ~/.bazelrc
       env:
         IMAGE_TAG: ${{ inputs.image-tag }}
+        TRUSTEE_WORK_ITEM_QUEUE_PROVISIONED: ${{ fromJSON(steps.cmms-config.outputs.config).TRUSTEE_WORK_ITEM_QUEUE_PROVISIONED || 'false' }}
+        TRUSTEE_WORK_ITEM_INVOCATION_ENABLED: ${{ fromJSON(steps.cmms-config.outputs.config).TRUSTEE_WORK_ITEM_INVOCATION_ENABLED || 'false' }}
+        TRUSTEE_WORK_ITEM_PUBLISHER_ENABLED: ${{ inputs.environment == 'dev' && (fromJSON(steps.cmms-config.outputs.config).TRUSTEE_WORK_ITEM_PUBLISHER_ENABLED || 'false') || 'false' }}
+        TRUSTEE_WORK_ITEM_API_TARGET: ${{ fromJSON(steps.cmms-config.outputs.config).SECURE_COMPUTATION_PUBLIC_API_TARGET }}
       run: |
+        publisher_enabled=false
+        if [[ "$DUCHY_NAME" == aggregator ]]; then
+          case "$TRUSTEE_WORK_ITEM_PUBLISHER_ENABLED" in
+            false) ;;
+            true)
+              if [[ "$TRUSTEE_WORK_ITEM_QUEUE_PROVISIONED" != true || "$TRUSTEE_WORK_ITEM_INVOCATION_ENABLED" != true ]]; then
+                echo 'Provision the TrusTEE queue and enable the worker before starting the publisher' >&2
+                exit 1
+              fi
+              publisher_enabled=true
+              ;;
+            *) echo 'TRUSTEE_WORK_ITEM_PUBLISHER_ENABLED must be true or false' >&2; exit 1 ;;
+          esac
+        fi
         cat << EOF > ~/.bazelrc
         common --config=ci
         build --remote_download_outputs=toplevel  # Need build output.
@@ -130,6 +148,8 @@ jobs:
         build --define duchy_internal_api_address_name=${DUCHY_NAME}-duchy-internal
         build --define duchy_storage_bucket=$STORAGE_BUCKET
         build --define trustee_mill_subnetwork_cidr_range=10.127.0.0/24
+        build --define "trustee_work_item_invocation_enabled=$publisher_enabled"
+        build --define "trustee_work_item_api_target=$TRUSTEE_WORK_ITEM_API_TARGET"
         EOF
 
     - name: Export BAZEL_BIN
