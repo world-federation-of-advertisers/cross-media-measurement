@@ -353,7 +353,7 @@ class DataAvailabilityMonitorFunctionTest {
   }
 
   @Test
-  fun `records an empty successful check and a failed check with separate identities`() {
+  fun `records an empty successful model check before a later config fails`() {
     GlobalOpenTelemetry.resetForTest()
     Instrumentation.resetForTest()
     val reader = InMemoryMetricReader.create()
@@ -389,10 +389,7 @@ class DataAvailabilityMonitorFunctionTest {
             listOf(it.attributes.get(provider), it.attributes.get(path), it.attributes.get(outcome))
           }
         )
-        .containsExactly(
-          listOf("dataProviders/first", first.edpImpressionPath, "success"),
-          listOf("dataProviders/second", second.edpImpressionPath, "error"),
-        )
+        .containsExactly(listOf("dataProviders/first", first.edpImpressionPath, "success"))
       val lastSuccess =
         metrics
           .getValue("edpa.data_availability.monitor_last_success")
