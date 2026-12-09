@@ -35,13 +35,6 @@ class VidLabelingDispatcherMetrics(meter: Meter = Instrumentation.meter) {
       .setUnit("s")
       .build()
 
-  /** Counter for the number of VID labeling work items created. */
-  val workItemsCreatedCounter: LongCounter =
-    meter
-      .counterBuilder("edpa.vid_labeling_dispatcher.work_items_created")
-      .setDescription("Number of VID labeling work items created")
-      .build()
-
   /** Counter for the number of raw impression files processed. */
   val filesProcessedCounter: LongCounter =
     meter

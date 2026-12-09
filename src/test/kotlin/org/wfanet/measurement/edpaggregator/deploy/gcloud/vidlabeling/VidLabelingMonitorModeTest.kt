@@ -17,9 +17,16 @@
 package org.wfanet.measurement.edpaggregator.deploy.gcloud.vidlabeling
 
 import com.google.common.truth.Truth.assertThat
+import io.opentelemetry.api.common.AttributeKey
+import io.opentelemetry.sdk.metrics.SdkMeterProvider
+import io.opentelemetry.sdk.testing.exporter.InMemoryMetricReader
+import java.io.IOException
+import kotlinx.coroutines.runBlocking
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.junit.runners.JUnit4
+import org.wfanet.measurement.config.edpaggregator.vidLabelingConfig
+import org.wfanet.measurement.edpaggregator.vidlabeling.VidLabelingScheduledRunMetrics
 
 @RunWith(JUnit4::class)
 class VidLabelingMonitorModeTest {
@@ -47,4 +54,56 @@ class VidLabelingMonitorModeTest {
   fun `returns null for an empty mode`() {
     assertThat(parseMonitorMode("")).isNull()
   }
+
+  @Test
+  fun `scheduled modes report independent results and continue after a provider fails`() =
+    runBlocking {
+      val reader = InMemoryMetricReader.create()
+      SdkMeterProvider.builder().registerMetricReader(reader).build().use { meterProvider ->
+        val metrics = VidLabelingScheduledRunMetrics(meterProvider.get("vid-function-test"))
+        val providers =
+          listOf("dataProviders/first", "dataProviders/second").map { name ->
+            vidLabelingConfig { dataProvider = name }
+          }
+        val dispatchIssues =
+          runScheduledMonitor(providers, MonitorMode.DISPATCH, metrics) { config, mode ->
+            assertThat(mode).isEqualTo(MonitorMode.DISPATCH)
+            if (config == providers.first()) throw IOException("broken dispatch")
+            RunOutcome(hasIssues = false, completed = true)
+          }
+        val healthIssues =
+          runScheduledMonitor(providers, MonitorMode.HEALTH, metrics) { config, mode ->
+            assertThat(mode).isEqualTo(MonitorMode.HEALTH)
+            if (config == providers.first()) RunOutcome(hasIssues = true, completed = true)
+            else RunOutcome(hasIssues = true, completed = false)
+          }
+        assertThat(dispatchIssues).isTrue()
+        assertThat(healthIssues).isTrue()
+        val samples = reader.collectAllMetrics().associateBy { it.name }
+        val task = AttributeKey.stringKey("task")
+        val provider = AttributeKey.stringKey("data_provider_name")
+        val result = AttributeKey.stringKey("result")
+        assertThat(
+            samples.getValue("edpa.vid_labeling.scheduled_runs").longSumData.points.map {
+              Triple(
+                it.attributes.get(task),
+                it.attributes.get(provider),
+                it.attributes.get(result),
+              ) to it.value
+            }
+          )
+          .containsExactly(
+            Triple("dispatch", "dataProviders/first", "error") to 1L,
+            Triple("dispatch", "dataProviders/second", "success") to 1L,
+            Triple("health", "dataProviders/first", "success") to 1L,
+            Triple("health", "dataProviders/second", "error") to 1L,
+          )
+        assertThat(
+            samples.getValue("edpa.vid_labeling.scheduled_last_success").longGaugeData.points.map {
+              it.attributes.get(task) to it.attributes.get(provider)
+            }
+          )
+          .containsExactly("dispatch" to "dataProviders/second", "health" to "dataProviders/first")
+      }
+    }
 }
