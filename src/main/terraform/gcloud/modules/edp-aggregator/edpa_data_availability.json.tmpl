@@ -1,0 +1,625 @@
+{
+  "displayName": "Halo Ops - EDPA - Data availability",
+  "dashboardFilters": [
+    {
+      "filterType": "METRIC_LABEL",
+      "labelKey": "edpa_data_availability_sync_data_provider_key"
+    },
+    {
+      "filterType": "METRIC_LABEL",
+      "labelKey": "edpa_data_availability_monitor_edp_impression_path"
+    },
+    {
+      "filterType": "METRIC_LABEL",
+      "labelKey": "edpa_data_availability_monitor_model_line"
+    },
+    {
+      "filterType": "METRIC_LABEL",
+      "labelKey": "edpa_data_availability_cleanup_data_provider_key"
+    },
+    {
+      "filterType": "METRIC_LABEL",
+      "labelKey": "edpa_data_availability_recovery_edp_impression_path"
+    }
+  ],
+  "mosaicLayout": {
+    "columns": 48,
+    "tiles": [
+      {
+        "xPos": 0,
+        "yPos": 0,
+        "width": 48,
+        "height": 5,
+        "widget": {
+          "title": "Data availability",
+          "text": {
+            "content": "Availability publication and data freshness are separate. Use the provider key on sync and cleanup charts, or the storage path and model line when investigating monitoring dates. Missing samples do not indicate that deliveries are current. Snapshot validation and terminal cleanup signals may have no series until their first error.",
+            "format": "MARKDOWN"
+          }
+        }
+      },
+      {
+        "xPos": 0,
+        "yPos": 5,
+        "width": 24,
+        "height": 14,
+        "widget": {
+          "title": "Availability records synced",
+          "xyChart": {
+            "dataSets": [
+              {
+                "plotType": "LINE",
+                "minAlignmentPeriod": "300s",
+                "timeSeriesQuery": {
+                  "timeSeriesFilter": {
+                    "filter": "metric.type = \"workload.googleapis.com/edpa.data_availability.records_synced\" AND resource.labels.project_id = \"${project}\"",
+                    "aggregation": {
+                      "alignmentPeriod": "300s",
+                      "perSeriesAligner": "ALIGN_DELTA",
+                      "crossSeriesReducer": "REDUCE_SUM",
+                      "groupByFields": [
+                        "metric.labels.edpa_data_availability_sync_data_provider_key"
+                      ]
+                    }
+                  }
+                }
+              }
+            ],
+            "yAxis": {
+              "label": "records / 5 min",
+              "scale": "LINEAR"
+            }
+          }
+        }
+      },
+      {
+        "xPos": 24,
+        "yPos": 5,
+        "width": 24,
+        "height": 14,
+        "widget": {
+          "title": "Availability sync latency p95",
+          "xyChart": {
+            "dataSets": [
+              {
+                "plotType": "LINE",
+                "minAlignmentPeriod": "300s",
+                "timeSeriesQuery": {
+                  "timeSeriesFilter": {
+                    "filter": "metric.type = \"workload.googleapis.com/edpa.data_availability.sync_duration\" AND resource.labels.project_id = \"${project}\"",
+                    "aggregation": {
+                      "alignmentPeriod": "300s",
+                      "perSeriesAligner": "ALIGN_DELTA",
+                      "crossSeriesReducer": "REDUCE_PERCENTILE_95",
+                      "groupByFields": [
+                        "metric.labels.edpa_data_availability_sync_data_provider_key"
+                      ]
+                    }
+                  }
+                }
+              }
+            ],
+            "yAxis": {
+              "label": "seconds",
+              "scale": "LINEAR"
+            }
+          }
+        }
+      },
+      {
+        "xPos": 0,
+        "yPos": 19,
+        "width": 24,
+        "height": 14,
+        "widget": {
+          "title": "Snapshot validation failures",
+          "xyChart": {
+            "dataSets": [
+              {
+                "plotType": "LINE",
+                "minAlignmentPeriod": "300s",
+                "timeSeriesQuery": {
+                  "timeSeriesFilter": {
+                    "filter": "metric.type = \"workload.googleapis.com/edpa.data_availability.snapshot_validation_failures\" AND resource.labels.project_id = \"${project}\"",
+                    "aggregation": {
+                      "alignmentPeriod": "300s",
+                      "perSeriesAligner": "ALIGN_DELTA",
+                      "crossSeriesReducer": "REDUCE_SUM",
+                      "groupByFields": [
+                        "metric.labels.edpa_data_availability_sync_data_provider_key"
+                      ]
+                    }
+                  }
+                }
+              }
+            ],
+            "yAxis": {
+              "label": "failures / 5 min",
+              "scale": "LINEAR"
+            }
+          }
+        }
+      },
+      {
+        "xPos": 24,
+        "yPos": 19,
+        "width": 24,
+        "height": 14,
+        "widget": {
+          "title": "Kingdom RPC failures by status and provider",
+          "xyChart": {
+            "dataSets": [
+              {
+                "plotType": "LINE",
+                "minAlignmentPeriod": "300s",
+                "timeSeriesQuery": {
+                  "timeSeriesFilter": {
+                    "filter": "metric.type = \"workload.googleapis.com/edpa.data_availability.cmms_rpc_errors\" AND resource.labels.project_id = \"${project}\"",
+                    "aggregation": {
+                      "alignmentPeriod": "300s",
+                      "perSeriesAligner": "ALIGN_DELTA",
+                      "crossSeriesReducer": "REDUCE_SUM",
+                      "groupByFields": [
+                        "metric.labels.edpa_data_availability_sync_data_provider_key",
+                        "metric.labels.edpa_data_availability_sync_status_code"
+                      ]
+                    }
+                  }
+                }
+              }
+            ],
+            "yAxis": {
+              "label": "errors / 5 min",
+              "scale": "LINEAR"
+            }
+          }
+        }
+      },
+      {
+        "xPos": 0,
+        "yPos": 33,
+        "width": 24,
+        "height": 14,
+        "widget": {
+          "title": "Sync dates by result",
+          "xyChart": {
+            "dataSets": [
+              {
+                "plotType": "LINE",
+                "minAlignmentPeriod": "300s",
+                "timeSeriesQuery": {
+                  "timeSeriesFilter": {
+                    "filter": "metric.type = \"workload.googleapis.com/edpa.data_availability.date_count\" AND resource.labels.project_id = \"${project}\" AND metric.labels.edpa_data_availability_monitor_source = \"sync\"",
+                    "aggregation": {
+                      "alignmentPeriod": "300s",
+                      "perSeriesAligner": "ALIGN_DELTA",
+                      "crossSeriesReducer": "REDUCE_SUM",
+                      "groupByFields": [
+                        "metric.labels.edpa_data_availability_monitor_model_line",
+                        "metric.labels.edpa_data_availability_monitor_date_status",
+                        "metric.labels.edpa_data_availability_monitor_edp_impression_path"
+                      ]
+                    }
+                  }
+                }
+              }
+            ],
+            "yAxis": {
+              "label": "dates / 5 min",
+              "scale": "LINEAR"
+            }
+          }
+        }
+      },
+      {
+        "xPos": 24,
+        "yPos": 33,
+        "width": 24,
+        "height": 14,
+        "widget": {
+          "title": "Monitor dates by result",
+          "xyChart": {
+            "dataSets": [
+              {
+                "plotType": "LINE",
+                "minAlignmentPeriod": "300s",
+                "timeSeriesQuery": {
+                  "timeSeriesFilter": {
+                    "filter": "metric.type = \"workload.googleapis.com/edpa.data_availability.date_count\" AND resource.labels.project_id = \"${project}\" AND metric.labels.edpa_data_availability_monitor_source = \"monitor\"",
+                    "aggregation": {
+                      "alignmentPeriod": "300s",
+                      "perSeriesAligner": "ALIGN_DELTA",
+                      "crossSeriesReducer": "REDUCE_SUM",
+                      "groupByFields": [
+                        "metric.labels.edpa_data_availability_monitor_model_line",
+                        "metric.labels.edpa_data_availability_monitor_date_status",
+                        "metric.labels.edpa_data_availability_monitor_edp_impression_path"
+                      ]
+                    }
+                  }
+                }
+              }
+            ],
+            "yAxis": {
+              "label": "dates / 5 min",
+              "scale": "LINEAR"
+            }
+          }
+        }
+      },
+      {
+        "xPos": 0,
+        "yPos": 47,
+        "width": 24,
+        "height": 14,
+        "widget": {
+          "title": "Provider path and model line freshness",
+          "xyChart": {
+            "dataSets": [
+              {
+                "plotType": "LINE",
+                "minAlignmentPeriod": "300s",
+                "timeSeriesQuery": {
+                  "timeSeriesFilter": {
+                    "filter": "metric.type = \"workload.googleapis.com/edpa.data_availability.stale_days\" AND resource.labels.project_id = \"${project}\"",
+                    "aggregation": {
+                      "alignmentPeriod": "300s",
+                      "perSeriesAligner": "ALIGN_MAX",
+                      "crossSeriesReducer": "REDUCE_MAX",
+                      "groupByFields": [
+                        "metric.labels.edpa_data_availability_monitor_model_line",
+                        "metric.labels.edpa_data_availability_monitor_edp_impression_path"
+                      ]
+                    }
+                  }
+                }
+              }
+            ],
+            "yAxis": {
+              "label": "days",
+              "scale": "LINEAR"
+            }
+          }
+        }
+      },
+      {
+        "xPos": 24,
+        "yPos": 47,
+        "width": 24,
+        "height": 14,
+        "widget": {
+          "title": "Dates with gaps",
+          "xyChart": {
+            "dataSets": [
+              {
+                "plotType": "LINE",
+                "minAlignmentPeriod": "300s",
+                "timeSeriesQuery": {
+                  "timeSeriesFilter": {
+                    "filter": "metric.type = \"workload.googleapis.com/edpa.data_availability.date_count\" AND resource.labels.project_id = \"${project}\" AND metric.labels.edpa_data_availability_monitor_source = \"monitor\" AND metric.labels.edpa_data_availability_monitor_date_status = \"gap\"",
+                    "aggregation": {
+                      "alignmentPeriod": "300s",
+                      "perSeriesAligner": "ALIGN_DELTA",
+                      "crossSeriesReducer": "REDUCE_SUM",
+                      "groupByFields": [
+                        "metric.labels.edpa_data_availability_monitor_model_line",
+                        "metric.labels.edpa_data_availability_monitor_edp_impression_path"
+                      ]
+                    }
+                  }
+                }
+              }
+            ],
+            "yAxis": {
+              "label": "dates / 5 min",
+              "scale": "LINEAR"
+            }
+          }
+        }
+      },
+      {
+        "xPos": 0,
+        "yPos": 61,
+        "width": 24,
+        "height": 14,
+        "widget": {
+          "title": "Cleanup execution errors",
+          "xyChart": {
+            "dataSets": [
+              {
+                "plotType": "LINE",
+                "minAlignmentPeriod": "300s",
+                "timeSeriesQuery": {
+                  "timeSeriesFilter": {
+                    "filter": "metric.type = \"workload.googleapis.com/edpa.data_availability.cleanup_errors\" AND resource.labels.project_id = \"${project}\"",
+                    "aggregation": {
+                      "alignmentPeriod": "300s",
+                      "perSeriesAligner": "ALIGN_DELTA",
+                      "crossSeriesReducer": "REDUCE_SUM",
+                      "groupByFields": [
+                        "metric.labels.edpa_data_availability_cleanup_data_provider_key"
+                      ]
+                    }
+                  }
+                }
+              }
+            ],
+            "yAxis": {
+              "label": "errors / 5 min",
+              "scale": "LINEAR"
+            }
+          }
+        }
+      },
+      {
+        "xPos": 24,
+        "yPos": 61,
+        "width": 24,
+        "height": 14,
+        "widget": {
+          "title": "Cleanup duration p95",
+          "xyChart": {
+            "dataSets": [
+              {
+                "plotType": "LINE",
+                "minAlignmentPeriod": "300s",
+                "timeSeriesQuery": {
+                  "timeSeriesFilter": {
+                    "filter": "metric.type = \"workload.googleapis.com/edpa.data_availability.cleanup_duration\" AND resource.labels.project_id = \"${project}\"",
+                    "aggregation": {
+                      "alignmentPeriod": "300s",
+                      "perSeriesAligner": "ALIGN_DELTA",
+                      "crossSeriesReducer": "REDUCE_PERCENTILE_95",
+                      "groupByFields": [
+                        "metric.labels.edpa_data_availability_cleanup_data_provider_key"
+                      ]
+                    }
+                  }
+                }
+              }
+            ],
+            "yAxis": {
+              "label": "seconds",
+              "scale": "LINEAR"
+            }
+          }
+        }
+      },
+      {
+        "xPos": 0,
+        "yPos": 75,
+        "width": 24,
+        "height": 14,
+        "widget": {
+          "title": "Metadata records deleted",
+          "xyChart": {
+            "dataSets": [
+              {
+                "plotType": "LINE",
+                "minAlignmentPeriod": "300s",
+                "timeSeriesQuery": {
+                  "timeSeriesFilter": {
+                    "filter": "metric.type = \"workload.googleapis.com/edpa.data_availability.records_deleted\" AND resource.labels.project_id = \"${project}\"",
+                    "aggregation": {
+                      "alignmentPeriod": "300s",
+                      "perSeriesAligner": "ALIGN_DELTA",
+                      "crossSeriesReducer": "REDUCE_SUM",
+                      "groupByFields": [
+                        "metric.labels.edpa_data_availability_cleanup_data_provider_key"
+                      ]
+                    }
+                  }
+                }
+              }
+            ],
+            "yAxis": {
+              "label": "records / 5 min",
+              "scale": "LINEAR"
+            }
+          }
+        }
+      },
+      {
+        "xPos": 24,
+        "yPos": 75,
+        "width": 24,
+        "height": 14,
+        "widget": {
+          "title": "Weekly recovery errors",
+          "xyChart": {
+            "dataSets": [
+              {
+                "plotType": "LINE",
+                "minAlignmentPeriod": "300s",
+                "timeSeriesQuery": {
+                  "timeSeriesFilter": {
+                    "filter": "metric.type = \"workload.googleapis.com/edpa.data_availability_recovery.errors\" AND resource.labels.project_id = \"${project}\" AND resource.type = \"k8s_container\"",
+                    "aggregation": {
+                      "alignmentPeriod": "300s",
+                      "perSeriesAligner": "ALIGN_MAX",
+                      "crossSeriesReducer": "REDUCE_MAX",
+                      "groupByFields": [
+                        "metric.labels.edpa_data_availability_recovery_edp_impression_path"
+                      ]
+                    }
+                  }
+                }
+              }
+            ],
+            "yAxis": {
+              "label": "errors",
+              "scale": "LINEAR"
+            }
+          }
+        }
+      },
+      {
+        "xPos": 0,
+        "yPos": 89,
+        "width": 24,
+        "height": 14,
+        "widget": {
+          "title": "Weekly recovery blob failures",
+          "xyChart": {
+            "dataSets": [
+              {
+                "plotType": "LINE",
+                "minAlignmentPeriod": "300s",
+                "timeSeriesQuery": {
+                  "timeSeriesFilter": {
+                    "filter": "metric.type = \"workload.googleapis.com/edpa.data_availability_recovery.failed_blobs\" AND resource.labels.project_id = \"${project}\" AND resource.type = \"k8s_container\"",
+                    "aggregation": {
+                      "alignmentPeriod": "300s",
+                      "perSeriesAligner": "ALIGN_MAX",
+                      "crossSeriesReducer": "REDUCE_MAX",
+                      "groupByFields": [
+                        "metric.labels.edpa_data_availability_recovery_edp_impression_path"
+                      ]
+                    }
+                  }
+                }
+              }
+            ],
+            "yAxis": {
+              "label": "blobs",
+              "scale": "LINEAR"
+            }
+          }
+        }
+      },
+      {
+        "xPos": 24,
+        "yPos": 89,
+        "width": 24,
+        "height": 14,
+        "widget": {
+          "title": "Weekly recovery undelete failures",
+          "xyChart": {
+            "dataSets": [
+              {
+                "plotType": "LINE",
+                "minAlignmentPeriod": "300s",
+                "timeSeriesQuery": {
+                  "timeSeriesFilter": {
+                    "filter": "metric.type = \"workload.googleapis.com/edpa.data_availability_recovery.failed_undeletes\" AND resource.labels.project_id = \"${project}\" AND resource.type = \"k8s_container\"",
+                    "aggregation": {
+                      "alignmentPeriod": "300s",
+                      "perSeriesAligner": "ALIGN_MAX",
+                      "crossSeriesReducer": "REDUCE_MAX",
+                      "groupByFields": [
+                        "metric.labels.edpa_data_availability_recovery_edp_impression_path"
+                      ]
+                    }
+                  }
+                }
+              }
+            ],
+            "yAxis": {
+              "label": "failed undeletes",
+              "scale": "LINEAR"
+            }
+          }
+        }
+      },
+      {
+        "xPos": 0,
+        "yPos": 103,
+        "width": 24,
+        "height": 14,
+        "widget": {
+          "title": "Weekly recovery missing blobs",
+          "xyChart": {
+            "dataSets": [
+              {
+                "plotType": "LINE",
+                "minAlignmentPeriod": "300s",
+                "timeSeriesQuery": {
+                  "timeSeriesFilter": {
+                    "filter": "metric.type = \"workload.googleapis.com/edpa.data_availability_recovery.missing_blobs\" AND resource.labels.project_id = \"${project}\" AND resource.type = \"k8s_container\"",
+                    "aggregation": {
+                      "alignmentPeriod": "300s",
+                      "perSeriesAligner": "ALIGN_MAX",
+                      "crossSeriesReducer": "REDUCE_MAX",
+                      "groupByFields": [
+                        "metric.labels.edpa_data_availability_recovery_edp_impression_path"
+                      ]
+                    }
+                  }
+                }
+              }
+            ],
+            "yAxis": {
+              "label": "blobs",
+              "scale": "LINEAR"
+            }
+          }
+        }
+      },
+      {
+        "xPos": 24,
+        "yPos": 103,
+        "width": 24,
+        "height": 14,
+        "widget": {
+          "title": "Deleted records with blobs",
+          "xyChart": {
+            "dataSets": [
+              {
+                "plotType": "LINE",
+                "minAlignmentPeriod": "300s",
+                "timeSeriesQuery": {
+                  "timeSeriesFilter": {
+                    "filter": "metric.type = \"workload.googleapis.com/edpa.data_availability_recovery.deleted_records_with_blobs\" AND resource.labels.project_id = \"${project}\" AND resource.type = \"k8s_container\"",
+                    "aggregation": {
+                      "alignmentPeriod": "300s",
+                      "perSeriesAligner": "ALIGN_MAX",
+                      "crossSeriesReducer": "REDUCE_MAX",
+                      "groupByFields": [
+                        "metric.labels.edpa_data_availability_recovery_edp_impression_path"
+                      ]
+                    }
+                  }
+                }
+              }
+            ],
+            "yAxis": {
+              "label": "records",
+              "scale": "LINEAR"
+            }
+          }
+        }
+      },
+      {
+        "xPos": 0,
+        "yPos": 117,
+        "width": 24,
+        "height": 14,
+        "widget": {
+          "title": "Cleanup WorkItems needing operator retry",
+          "xyChart": {
+            "dataSets": [
+              {
+                "plotType": "LINE",
+                "minAlignmentPeriod": "300s",
+                "timeSeriesQuery": {
+                  "timeSeriesFilter": {
+                    "filter": "metric.type = \"workload.googleapis.com/edpa.data_availability.cleanup_work_item_failures\" AND resource.labels.project_id = \"${project}\" AND resource.type = \"generic_task\"",
+                    "aggregation": {
+                      "alignmentPeriod": "300s",
+                      "perSeriesAligner": "ALIGN_DELTA",
+                      "crossSeriesReducer": "REDUCE_SUM"
+                    }
+                  }
+                }
+              }
+            ],
+            "yAxis": {
+              "label": "events / 5 min",
+              "scale": "LINEAR"
+            }
+          }
+        }
+      }
+    ]
+  }
+}

@@ -2221,3 +2221,33 @@ response: CREATED, update_time equal to create_time, the creation-time etag and 
 error_message. Identity and immutable membership are retained. GetVidLabelingJob
 exposes current lifecycle metadata and full stored diagnostics. Original creation
 responses prevent later failure text from inflating creation replay batches.
+
+## Operator monitoring dashboards
+
+Open **Monitoring → Dashboards** in the CMMS project for the desired environment
+and look for **Halo Ops - EDPA**. Each dashboard reads metrics from that project.
+
+| Dashboard | Start here when you need to know |
+|---|---|
+| Overview | Are messages aging, retries exhausting, or Cloud Run functions failing? |
+| Fulfilment | Are requisitions completing, and is the worker group near capacity? |
+| VID labelling | Which processing phase is slow, failing, or accumulating work? |
+| Data availability | Is each configured model line receiving and publishing current data? |
+| Event Groups | Are Event Groups and activity being reconciled with the Kingdom? |
+| Infrastructure | Are Cloud Run, Pub/Sub, API servers, or Spanner contributing to a failure? |
+
+Use the dashboard filters for charts with the corresponding dimensions. The VID
+labelling view has separate provider and model line labels for WorkItems and
+impressions. The Data availability view uses provider keys for sync and cleanup
+and storage paths and model lines for monitor results. Leave the Event Groups
+provider filter on all values when investigating a failure that occurred before
+provider resolution. Error charts only have samples after an error is reported;
+a missing sample also occurs when an optional workload is disabled.
+
+Oldest unacknowledged delivery is the initial stuck-work signal. End-to-end
+fulfilment latency only measures completed work. Confidential Space and Cloud Run
+do not expose a comparable application restart counter; the Infrastructure view
+shows actual Kubernetes container restarts. Overview includes the age of the
+latest Fetcher latency sample as an activity proxy; the provider filter applies
+to the native Fetcher charts. Independent scheduled VID and availability success
+series and Scheduler failures require additional metric producers.
