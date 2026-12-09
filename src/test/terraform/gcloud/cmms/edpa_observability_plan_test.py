@@ -100,6 +100,11 @@ def check_function_policies(plan, project):
         'availability_monitor_overdue': ('monitor_last_success', 'data_provider_name', '90000'),
         'upload_overdue': ('data_availability.upload_overdue',),
         'no_completed_upload': ('data_availability.no_completed_upload',),
+        'availability_rpc_persistent': ('edpa_data_availability_sync_status_code', 'PERMISSION_DENIED', 'UNAUTHENTICATED', 'FAILED_PRECONDITION'),
+        'availability_rpc_transient': ('edpa_data_availability_sync_status_code', 'UNAVAILABLE', 'DEADLINE_EXCEEDED', 'RESOURCE_EXHAUSTED'),
+        'availability_monitor_run_errors': ('monitor_runs', 'outcome="error"'),
+        'vid_labeling_dispatcher_http_failures': ('response_code_class="5xx"', '15m', '>= 3'),
+        'vid_correction_candidates': ('vid_labeling_dispatcher.correction_candidates',),
         'availability_cleanup_retry': ('data_availability.cleanup_work_item_failures',),
         'vid_missing_dispatch': ('task="dispatch"', 'scheduled_last_success'),
         'vid_missing_health': ('task="health"', 'scheduled_last_success'),
@@ -111,7 +116,22 @@ def check_function_policies(plan, project):
     expected_periods = {
         'function_memory': '900s',
         'function_capacity': '1800s',
-        'availability_rpc_errors': '1800s',
+        'availability_rpc_transient': '1800s',
+        'availability_rpc_persistent': '0s',
+    }
+    telemetry_dependent = {
+        'activities_missing',
+        'availability_monitor_overdue',
+        'availability_monitor_run_errors',
+        'event_group_run_failures',
+        'fetcher_recent_provider_missing',
+        'monitor_gap_dates',
+        'no_completed_upload',
+        'upload_overdue',
+        'vid_missing_dispatch',
+        'vid_missing_health',
+        'vid_missing_healing',
+        'weekly_recovery_overdue',
     }
     found = {}
     for resource in resources(plan["planned_values"]["root_module"]):
@@ -119,11 +139,11 @@ def check_function_policies(plan, project):
             continue
         alert = resource["values"]
         assert alert["project"] == project and alert["severity"] == "ERROR", resource["address"]
-        assert alert["enabled"] is (route is not None), resource["address"]
         assert set(alert["notification_channels"] or []) == set((route or {}).get("channels", [])), resource["address"]
         condition, = alert["conditions"]
         rule, = condition["condition_prometheus_query_language"]
         name = rule["alert_rule"]
+        assert alert["enabled"] is (route is not None and name not in telemetry_dependent), name
         assert resource["address"] == prefix + json.dumps(name) + "]", name
         assert "project_id=" + json.dumps(project) in rule["query"], name
         assert all(term in rule["query"] for term in expected_terms.get(name, ())), name
