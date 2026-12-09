@@ -490,7 +490,9 @@ class VidLabelingMonitorTest {
       whenever(rawImpressionUploadModelLineService.getRawImpressionUploadModelLine(any()))
         .thenReturn(row)
 
-      assertThat(createMonitor().runDispatch().dispatchError).isFalse()
+      val result = createMonitor().runDispatch()
+      assertThat(result.availabilityCheckFailed).isTrue()
+      assertThat(result.dispatchError).isFalse()
 
       assertThat(tasks.values.map { it.generation }).containsExactly(1L, 2L).inOrder()
       assertThat(tasks.values.map { it.state })
@@ -928,7 +930,9 @@ class VidLabelingMonitorTest {
       whenever(rawImpressionUploadModelLineService.getRawImpressionUploadModelLine(any()))
         .thenThrow(Status.UNAVAILABLE.asRuntimeException())
 
-      assertThat(createMonitor().runDispatch().dispatchError).isFalse()
+      val result = createMonitor().runDispatch()
+      assertThat(result.availabilityCheckFailed).isTrue()
+      assertThat(result.dispatchError).isFalse()
 
       assertThat(items.values.single().state).isEqualTo(WorkItem.State.SUCCEEDED)
       assertThat(items.values.single().generation).isEqualTo(1L)
@@ -1367,7 +1371,8 @@ class VidLabelingMonitorTest {
           }
         )
 
-      createMonitor().runDispatch()
+      val result = createMonitor().runDispatch()
+      assertThat(result.availabilityCheckFailed).isFalse()
 
       verifyBlocking(workItemsService, never()) { retryWorkItem(any()) }
       assertThat(
