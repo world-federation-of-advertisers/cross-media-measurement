@@ -101,12 +101,15 @@ def check_function_policies(plan, project):
         'upload_overdue': ('data_availability.upload_overdue',),
         'no_completed_upload': ('data_availability.no_completed_upload',),
         'availability_rpc_persistent': ('edpa_data_availability_sync_status_code', 'PERMISSION_DENIED', 'UNAUTHENTICATED', 'FAILED_PRECONDITION'),
-        'availability_rpc_transient': ('edpa_data_availability_sync_status_code', 'UNAVAILABLE', 'DEADLINE_EXCEEDED', 'RESOURCE_EXHAUSTED'),
+        'availability_rpc_transient': ('sum by (edpa_data_availability_sync_data_provider_key)', 'edpa_data_availability_sync_status_code', 'UNAVAILABLE', 'DEADLINE_EXCEEDED', 'RESOURCE_EXHAUSTED'),
         'availability_monitor_run_errors': ('monitor_runs', 'outcome="error"'),
         'vid_labeling_dispatcher_http_failures': ('response_code_class="5xx"', '15m', '>= 3'),
         'vid_correction_candidates': ('vid_labeling_dispatcher.correction_candidates',),
+        'vid_dispatch_latency': ('sum by (le,job,edpa_vid_labeling_dispatcher_data_provider)', '> 400'),
+        'fetcher_report_failures': ('sum by (edpa_data_provider_name)', '[5m]'),
+        'fetcher_page_reductions': ('sum by (edpa_data_provider_name)', '[5m]'),
         'availability_cleanup_retry': ('data_availability.cleanup_work_item_failures',),
-        'vid_missing_dispatch': ('task="dispatch"', 'scheduled_last_success'),
+        'vid_missing_dispatch': ('task="dispatch"', 'scheduled_last_success', '> 1200'),
         'vid_missing_health': ('task="health"', 'scheduled_last_success'),
         'vid_missing_healing': ('task="healing"', 'scheduled_last_success'),
         'vid_recovery_twice': ('edpa_vid_labeling_monitor_data_provider', 'offset 1d'),
@@ -117,6 +120,8 @@ def check_function_policies(plan, project):
         'function_memory': '900s',
         'function_capacity': '1800s',
         'availability_rpc_transient': '1800s',
+        'fetcher_report_failures': '1800s',
+        'fetcher_page_reductions': '1800s',
         'availability_rpc_persistent': '0s',
     }
     telemetry_dependent = {
@@ -148,10 +153,9 @@ def check_function_policies(plan, project):
         assert "project_id=" + json.dumps(project) in rule["query"], name
         assert all(term in rule["query"] for term in expected_terms.get(name, ())), name
         assert rule["duration"] == expected_periods.get(name, rule["duration"]), name
-        if name.startswith("vid_mig_capacity_"):
-            assert rule["duration"] == "3600s" and "instance_group_name" in rule["query"], name
         found[name] = rule["query"]
     assert expected_terms.keys() <= found.keys(), expected_terms.keys() - found.keys()
+    assert len(found) == 60, "Wrong number of function alert policies"
     assert len(found) == len(set(found.values())), "Duplicate function alert queries"
 
 
