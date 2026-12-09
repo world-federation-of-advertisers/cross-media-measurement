@@ -17,6 +17,7 @@
 package org.wfanet.measurement.securecomputation.deploy.gcloud.spanner
 
 import com.google.common.truth.Truth.assertThat
+import java.io.IOException
 import java.util.concurrent.CountDownLatch
 import kotlin.test.assertFailsWith
 import kotlinx.coroutines.CompletableDeferred
@@ -26,6 +27,7 @@ import kotlinx.coroutines.withTimeout
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.junit.runners.JUnit4
+import org.wfanet.measurement.securecomputation.service.internal.QueueMapping
 import picocli.CommandLine
 
 @RunWith(JUnit4::class)
@@ -63,6 +65,52 @@ class InternalApiServerTest {
     }
 
     assertThat(publicationRunnerExecuted).isTrue()
+  }
+
+  @Test
+  fun `failed state poll does not stop the server or its other jobs`() = runBlocking {
+    val stopServer = CountDownLatch(1)
+    val firstPollEnded = CompletableDeferred<Unit>()
+    val publicationContinued = CompletableDeferred<Unit>()
+    val listenerContinued = CompletableDeferred<Unit>()
+    var polling = false
+
+    WorkItemQueueMetrics(
+        listOf(QueueMapping.Queue(11, "example")),
+        { throw IOException("failed poll") },
+        awaitNextPoll = {
+          if (polling) {
+            firstPollEnded.complete(Unit)
+            awaitCancellation()
+          }
+          polling = true
+        },
+      )
+      .use { metrics ->
+        withTimeout(5_000) {
+          runInternalApiServerJobs(
+            blockingServer = { stopServer.await() },
+            shutdownServer = { stopServer.countDown() },
+            backgroundJobs =
+              listOf(
+                { metrics.run() },
+                {
+                  firstPollEnded.await()
+                  publicationContinued.complete(Unit)
+                  listenerContinued.await()
+                  stopServer.countDown()
+                },
+                {
+                  firstPollEnded.await()
+                  listenerContinued.complete(Unit)
+                  awaitCancellation()
+                },
+              ),
+          )
+        }
+      }
+    assertThat(publicationContinued.isCompleted).isTrue()
+    assertThat(listenerContinued.isCompleted).isTrue()
   }
 
   @Test
