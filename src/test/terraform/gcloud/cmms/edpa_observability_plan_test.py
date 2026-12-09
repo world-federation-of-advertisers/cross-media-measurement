@@ -170,6 +170,16 @@ def check_function_policies(plan, project):
         else:
             assert rule["query"] == "vector(0) > 0", name
         for job_id, job in jobs.items():
+            if kind == "fetcher_http":
+                assert all(
+                    term in rule["query"]
+                    for term in (
+                        '"run.googleapis.com/request_count"',
+                        'monitored_resource="cloud_run_revision"',
+                        'response_code="200"',
+                        'service_name=' + json.dumps(job["labels"]["service_name"]),
+                    )
+                ), name
             age = job["max_age_seconds"]
             assert '"edpa_scheduled_job_id",' in rule["query"], name
             assert json.dumps(job_id.replace("$", "$$")) in rule["query"], name
