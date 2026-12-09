@@ -65,6 +65,24 @@ class LabelerInputMapperTest {
   }
 
   @Test
+  fun `projects integer user IDs as decimal strings without changing string IDs`() {
+    val mapper = mapperOf(scalar("profile_info.phone_user_info.user_id", "reference"))
+    val cases =
+      listOf(
+        parquetValue { int32Value = 123 } to "123",
+        parquetValue { int64Value = -1L } to "-1",
+        parquetValue { uint32Value = 4_000_000_000u.toInt() } to "4000000000",
+        parquetValue { uint64Value = -1L } to "18446744073709551615",
+        parquetValue { stringValue = "00123" } to "00123",
+        ParquetValue.getDefaultInstance() to "",
+      )
+    for ((id, expected) in cases) {
+      val input = mapper.project(mapOf("reference" to id))
+      assertThat(input.profileInfo.phoneUserInfo.userId).isEqualTo(expected)
+    }
+  }
+
+  @Test
   fun `skips columns that are absent or NULL`() {
     val mapper = mapperOf(scalar("timestamp_usec", "ts"))
 
@@ -532,10 +550,17 @@ class LabelerInputMapperTest {
 
     val kinds = mapper.referencedColumnKinds()
     assertThat(kinds.keys).containsExactly("eid", "g", "min", "max", "c1", "c2")
-    // event-id + composite user_id leaves + enum-lookup column are read as strings.
+    // Event IDs and enum lookups still require strings; user IDs may also be integral.
     assertThat(kinds["eid"]).containsExactly(KindCase.STRING_VALUE)
     assertThat(kinds["g"]).containsExactly(KindCase.STRING_VALUE)
-    assertThat(kinds["c1"]).containsExactly(KindCase.STRING_VALUE)
+    assertThat(kinds["c1"])
+      .containsExactly(
+        KindCase.STRING_VALUE,
+        KindCase.INT32_VALUE,
+        KindCase.INT64_VALUE,
+        KindCase.UINT32_VALUE,
+        KindCase.UINT64_VALUE,
+      )
     // age min/max columns accept integral kinds.
     assertThat(kinds["min"]).contains(KindCase.INT64_VALUE)
   }
