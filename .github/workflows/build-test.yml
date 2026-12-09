@@ -54,7 +54,7 @@ jobs:
           free-disk-space: 'false'
       - name: Test Parquet ID handling across the deletion stack
         run: >-
-          tools/bazel-with-results bazel test --lockfile_mode=update --test_output=errors
+          tools/bazel-with-results bazel test --lockfile_mode=error --test_output=errors
           //src/test/kotlin/org/wfanet/measurement/edpaggregator/rawimpressions:LabelerInputMapperTest
           //src/test/kotlin/org/wfanet/measurement/edpaggregator/rawimpressions:RawImpressionSourceTest
           //src/test/kotlin/org/wfanet/measurement/edpaggregator/rawimpressions:RawImpressionFileMetadataTest

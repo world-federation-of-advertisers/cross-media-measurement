@@ -480,10 +480,3 @@ single_version_override(
     module_name = "boringssl",
     version = BORINGSSL_VERSION,
 )
-
-# CI-only: validate the storage reader changes before a common-jvm release.
-git_override(
-    module_name = "common-jvm",
-    commit = "4008c0394391745283749a5d5d6f00d2aedf9dc1",
-    remote = "https://github.com/world-federation-of-advertisers/common-jvm.git",
-)
