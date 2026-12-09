@@ -28,7 +28,7 @@ locals {
     }
     edpa_internal_memory = {
       name     = "edp-aggregator-internal-api-server container memory above 90 percent"
-      query    = "max by (container_name, pod_name) ({\"kubernetes.io/container/memory/limit_utilization\",project_id=${jsonencode(local.google_project_id)},monitored_resource=\"k8s_container\",container_name=\"edp-aggregator-internal-api-server-container\"}) > 0.9"
+      query    = "sum by (container_name,pod_name,namespace_name,cluster_name,location) ({\"kubernetes.io/container/memory/limit_utilization\",project_id=${jsonencode(local.google_project_id)},monitored_resource=\"k8s_container\",container_name=\"edp-aggregator-internal-api-server-container\"}) > 0.9"
       duration = "900s"
       action   = "Open EDPA Infrastructure, filter to the affected service and RPC method, and inspect pod logs and the dependencies for that request."
     }
@@ -52,7 +52,7 @@ locals {
     }
     edpa_system_memory = {
       name     = "edp-aggregator-system-api-server container memory above 90 percent"
-      query    = "max by (container_name, pod_name) ({\"kubernetes.io/container/memory/limit_utilization\",project_id=${jsonencode(local.google_project_id)},monitored_resource=\"k8s_container\",container_name=\"edp-aggregator-system-api-server-container\"}) > 0.9"
+      query    = "sum by (container_name,pod_name,namespace_name,cluster_name,location) ({\"kubernetes.io/container/memory/limit_utilization\",project_id=${jsonencode(local.google_project_id)},monitored_resource=\"k8s_container\",container_name=\"edp-aggregator-system-api-server-container\"}) > 0.9"
       duration = "900s"
       action   = "Open EDPA Infrastructure, filter to the affected service and RPC method, and inspect pod logs and the dependencies for that request."
     }
@@ -76,7 +76,7 @@ locals {
     }
     secure_public_memory = {
       name     = "secure-computation-public-api-server container memory above 90 percent"
-      query    = "max by (container_name, pod_name) ({\"kubernetes.io/container/memory/limit_utilization\",project_id=${jsonencode(local.google_project_id)},monitored_resource=\"k8s_container\",container_name=\"secure-computation-public-api-server-container\"}) > 0.9"
+      query    = "sum by (container_name,pod_name,namespace_name,cluster_name,location) ({\"kubernetes.io/container/memory/limit_utilization\",project_id=${jsonencode(local.google_project_id)},monitored_resource=\"k8s_container\",container_name=\"secure-computation-public-api-server-container\"}) > 0.9"
       duration = "900s"
       action   = "Open EDPA Infrastructure, filter to the affected service and RPC method, and inspect pod logs and the dependencies for that request."
     }
@@ -100,7 +100,7 @@ locals {
     }
     secure_internal_memory = {
       name     = "secure-computation-internal-api-server container memory above 90 percent"
-      query    = "max by (container_name, pod_name) ({\"kubernetes.io/container/memory/limit_utilization\",project_id=${jsonencode(local.google_project_id)},monitored_resource=\"k8s_container\",container_name=\"secure-computation-internal-api-server-container\"}) > 0.9"
+      query    = "sum by (container_name,pod_name,namespace_name,cluster_name,location) ({\"kubernetes.io/container/memory/limit_utilization\",project_id=${jsonencode(local.google_project_id)},monitored_resource=\"k8s_container\",container_name=\"secure-computation-internal-api-server-container\"}) > 0.9"
       duration = "900s"
       action   = "Open EDPA Infrastructure, filter to the affected service and RPC method, and inspect pod logs and the dependencies for that request."
     }
@@ -112,7 +112,7 @@ locals {
     }
     spanner_high_priority_cpu = {
       name     = "Spanner high-priority CPU above 65 percent"
-      query    = "max by (instance_id) ({\"spanner.googleapis.com/instance/cpu/utilization_by_priority\",project_id=${jsonencode(local.google_project_id)},monitored_resource=\"spanner_instance\",priority=\"high\",instance_id=${jsonencode(var.spanner_instance.name)}}) > 0.65"
+      query    = "sum by (instance_id) ({\"spanner.googleapis.com/instance/cpu/utilization_by_priority\",project_id=${jsonencode(local.google_project_id)},monitored_resource=\"spanner_instance\",priority=\"high\",instance_id=${jsonencode(var.spanner_instance.name)}}) > 0.65"
       duration = "900s"
       action   = "Open the EDPA Infrastructure dashboard and inspect Spanner CPU and high priority workloads for the affected instance."
     }
