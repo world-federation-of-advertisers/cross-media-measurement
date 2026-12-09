@@ -171,6 +171,35 @@ class ParquetReferenceBucketScrubberTest {
     }
 
   @Test
+  fun `clears a nullable string reference without changing existing NULL or nonmatching IDs`() =
+    runBlocking {
+      val inputSchema =
+        MessageTypeParser.parseMessageType(
+          "message input { optional binary bucket (STRING); required int32 event; }"
+        )
+      val groups = SimpleGroupFactory(inputSchema)
+      val input = path("nullable-strings.pq")
+      ExampleParquetWriter.builder(input).withConf(conf).withType(inputSchema).build().use {
+        it.write(groups.newGroup().append("event", 1).append("bucket", "123"))
+        it.write(groups.newGroup().append("event", 2))
+        it.write(groups.newGroup().append("event", 3).append("bucket", "00123"))
+        it.write(groups.newGroup().append("event", 4).append("bucket", "0"))
+      }
+
+      val output = path("output.pq")
+      assertThat(scrubber.stage(input, output, "bucket", setOf("123"))).isTrue()
+
+      val rows = read(output, encryptedConf)
+      assertThat(rows.map { it.getInteger("event", 0) }).containsExactly(1, 2, 3, 4).inOrder()
+      assertThat(rows.map { it.getFieldRepetitionCount("bucket") })
+        .containsExactly(0, 0, 1, 1)
+        .inOrder()
+      assertThat(rows[2].getString("bucket", 0)).isEqualTo("00123")
+      assertThat(rows[3].getString("bucket", 0)).isEqualTo("0")
+      assertThat(rows.first().type.getType("bucket")).isEqualTo(inputSchema.getType("bucket"))
+    }
+
+  @Test
   fun `clears an unsigned fingerprint above the signed 64-bit range`() = runBlocking {
     val fingerprintSchema =
       MessageTypeParser.parseMessageType(
