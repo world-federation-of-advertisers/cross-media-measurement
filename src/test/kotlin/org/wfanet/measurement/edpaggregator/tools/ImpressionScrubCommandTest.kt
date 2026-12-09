@@ -28,7 +28,7 @@ import java.io.PrintWriter
 import java.io.StringWriter
 import java.time.OffsetDateTime
 import java.util.concurrent.TimeUnit
-import org.junit.Assert.assertThrows
+import kotlin.test.assertFailsWith
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
@@ -44,7 +44,7 @@ import org.wfanet.measurement.securecomputation.controlplane.v1alpha.EnsureWorkI
 import org.wfanet.measurement.securecomputation.controlplane.v1alpha.GetWorkItemRequest
 import org.wfanet.measurement.securecomputation.controlplane.v1alpha.WorkItem
 import org.wfanet.measurement.securecomputation.controlplane.v1alpha.WorkItemsGrpcKt.WorkItemsCoroutineImplBase
-import picocli.CommandLine
+import picocli.CommandLine.ExitCode
 
 class ImpressionScrubCommandTest {
   @get:Rule val temporaryFolder = TemporaryFolder()
@@ -80,7 +80,7 @@ class ImpressionScrubCommandTest {
 
     assertThat(stageImpressionScrubFile(storage, id, file, InputFormat.PLAINTEXT))
       .isSameInstanceAs(current)
-    assertThrows(IllegalArgumentException::class.java) {
+    assertFailsWith<IllegalArgumentException> {
       stageImpressionScrubFile(storage, id, file, InputFormat.EDP_KMS)
     }
     val contents = argumentCaptor<ByteArray>()
@@ -103,7 +103,7 @@ class ImpressionScrubCommandTest {
 
     assertThat(stageImpressionScrubFile(storage, id, input(plaintext), InputFormat.PLAINTEXT))
       .isSameInstanceAs(current)
-    assertThrows(IllegalArgumentException::class.java) {
+    assertFailsWith<IllegalArgumentException> {
       stageImpressionScrubFile(
         storage,
         id,
@@ -130,13 +130,23 @@ class ImpressionScrubCommandTest {
     val column = "--reference-bucket-column=reference_bucket"
     val model = "--model-line=modelProviders/mp/modelSuites/ms/modelLines/ml"
 
-    CommandLine(ImpressionScrubCommand()).parseArgs(*options, column)
-    assertThrows(CommandLine.ParameterException::class.java) {
-      CommandLine(ImpressionScrubCommand()).parseArgs(*options, column, model)
+    fun usageError(args: Array<String>): String {
+      val output = StringWriter()
+      val errors = StringWriter()
+      val command =
+        ImpressionScrubCommand(
+          storageProvider = { error("Invalid CLI arguments must not access storage") },
+          channelFactory = { _, _, _ ->
+            error("Invalid CLI arguments must not open an API connection")
+          },
+        )
+      assertThat(main(args, command, PrintWriter(output), PrintWriter(errors)))
+        .isEqualTo(ExitCode.USAGE)
+      assertThat(output.toString()).isEmpty()
+      return errors.toString().lineSequence().first()
     }
-    assertThrows(CommandLine.ParameterException::class.java) {
-      CommandLine(ImpressionScrubCommand()).parseArgs(*options)
-    }
+    assertThat(usageError(options)).contains("--reference-bucket-column")
+    assertThat(usageError(options + arrayOf(column, model))).contains("--model-line")
   }
 
   @Test
