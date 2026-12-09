@@ -964,9 +964,22 @@ checking an approved route, also pass `--expect-channel CHANNEL` once for each
 approved resource name. This checks the plan against the expected route even if
 the route was omitted from the Terraform inputs.
 
-Run the provider-mocked routing checks from the CMMS Terraform directory with
-`terraform test -filter=tests/edpa_observability.tftest.hcl -var-file=envs/dev.tfvars`.
-This checks plan behavior without invoking deployment scripts.
+From the CMMS Terraform directory, render the provider-mocked routing plans
+without invoking deployment scripts:
+
+```sh
+terraform test -filter=tests/edpa_observability.tftest.hcl -var-file=envs/dev.tfvars -json -verbose > /tmp/edpa-routing-plans.jsonl
+```
+
+From the repository root, verify that all 17 policies select the expected route
+in the legacy, routed, and opt-out fixture cases:
+
+```sh
+python3 src/test/terraform/gcloud/cmms/edpa_observability_plan_test.py --routing-fixture /tmp/edpa-routing-plans.jsonl
+```
+
+Use the saved-plan check above on the environment's existing Terraform state
+before adding a managed route.
 
 An approved opt-out still needs an `owner` and a nonempty `opt_out_reason`; omit
 `channels` for that case. An omitted route preserves the legacy channel inputs
