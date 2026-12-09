@@ -335,10 +335,8 @@ class ParquetReferenceBucketScrubberTest {
 
     // A match must fail the rewrite, not be reported as a verified miss.
     val failure =
-      assertThrows(Exception::class.java) {
-        runBlocking {
-          restrictedScrubber.stage(input, path("missing-payload-key.pq"), "bucket", setOf("22"))
-        }
+      assertFailsWith<Exception> {
+        restrictedScrubber.stage(input, path("missing-payload-key.pq"), "bucket", setOf("22"))
       }
     assertThat(
         generateSequence<Throwable>(failure) { it.cause }
