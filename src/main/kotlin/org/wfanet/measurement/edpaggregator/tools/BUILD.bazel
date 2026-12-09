@@ -298,7 +298,6 @@ kt_jvm_library(
     name = "vid_labeling_rollout_check",
     srcs = ["VidLabelingRolloutCheck.kt"],
     deps = [
-        "//src/main/proto/wfa/measurement/config/edpaggregator:vid_labeling_config_kt_jvm_proto",
         "//src/main/proto/wfa/measurement/edpaggregator/v1alpha:pool_assignment_job_kt_jvm_proto",
         "//src/main/proto/wfa/measurement/edpaggregator/v1alpha:pool_assignment_job_service_kt_jvm_grpc_proto",
         "//src/main/proto/wfa/measurement/edpaggregator/v1alpha:ranker_job_service_kt_jvm_grpc_proto",
@@ -327,11 +326,5 @@ kt_jvm_library(
 java_binary(
     name = "VidLabelingRolloutCheck",
     main_class = "org.wfanet.measurement.edpaggregator.tools.VidLabelingRolloutCheckKt",
-    runtime_deps = [":vid_labeling_rollout_check"],
-)
-
-java_binary(
-    name = "VidLabelingRolloutScope",
-    main_class = "org.wfanet.measurement.edpaggregator.tools.VidLabelingRolloutScope",
     runtime_deps = [":vid_labeling_rollout_check"],
 )

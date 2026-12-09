@@ -16,7 +16,6 @@ package org.wfanet.measurement.edpaggregator.tools
 
 import com.google.protobuf.ListValue
 import com.google.protobuf.Struct
-import com.google.protobuf.TextFormat
 import com.google.protobuf.Value
 import com.google.protobuf.util.JsonFormat
 import java.io.File
@@ -28,7 +27,6 @@ import org.wfanet.measurement.common.commandLineMain
 import org.wfanet.measurement.common.crypto.SigningCerts
 import org.wfanet.measurement.common.grpc.TlsFlags
 import org.wfanet.measurement.common.grpc.buildMutualTlsChannel
-import org.wfanet.measurement.config.edpaggregator.VidLabelingConfigs
 import org.wfanet.measurement.edpaggregator.v1alpha.ListPoolAssignmentJobsRequestKt
 import org.wfanet.measurement.edpaggregator.v1alpha.ListRankerJobsRequestKt
 import org.wfanet.measurement.edpaggregator.v1alpha.ListRawImpressionUploadModelLinesRequestKt
@@ -498,41 +496,3 @@ class VidLabelingRolloutCheck : Runnable {
 }
 
 fun main(args: Array<String>) = commandLineMain(VidLabelingRolloutCheck(), args)
-
-/** Read the deployment's complete provider scope using its actual protobuf config parser. */
-@CommandLine.Command(name = "vid-labeling-rollout-scope", mixinStandardHelpOptions = true)
-class VidLabelingRolloutScope : Runnable {
-  @CommandLine.Option(names = ["--vid-labeling-config"], required = true)
-  private lateinit var configFile: File
-
-  override fun run() {
-    val builder = VidLabelingConfigs.newBuilder()
-    configFile.reader().use { TextFormat.getParser().merge(it, builder) }
-    val configs = builder.build().configsList
-    val providers = configs.map { it.dataProvider }
-    require(providers.isNotEmpty() && providers.distinct().size == providers.size) {
-      "VID provider scope is missing or duplicated"
-    }
-    require(
-      providers.all {
-        it.startsWith("dataProviders/") &&
-          it.count { c -> c == '/' } == 1 &&
-          it.substringAfter('/').isNotEmpty()
-      }
-    ) {
-      "Invalid configured provider"
-    }
-    require(configs.all { it.maxFileBatchSizeBytes > 0 }) { "Packing contract is missing" }
-    val list = ListValue.newBuilder()
-    providers.sorted().forEach { list.addValues(Value.newBuilder().setStringValue(it)) }
-    val summary =
-      Struct.newBuilder()
-        .putFields("providers", Value.newBuilder().setListValue(list).build())
-        .build()
-    println(JsonFormat.printer().omittingInsignificantWhitespace().print(summary))
-  }
-
-  companion object {
-    @JvmStatic fun main(args: Array<String>) = commandLineMain(VidLabelingRolloutScope(), args)
-  }
-}
