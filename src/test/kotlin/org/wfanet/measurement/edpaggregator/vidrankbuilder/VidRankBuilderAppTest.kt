@@ -368,13 +368,20 @@ class VidRankBuilderAppTest {
   fun `runWork carries the queued version and other pass-through fields into VidLabelerParams`() =
     runBlocking<Unit> {
       val published = mutableListOf<CreateWorkItemRequest>()
-      val queuedParams = buildMessage(validParams().copy { eventTemplateVersion = 3 })
+      val queuedParams =
+        buildMessage(
+          validParams().copy {
+            eventTemplateVersion = 3
+            referenceBucketColumns.addAll(listOf("bucket_a", "bucket_b"))
+          }
+        )
 
       createApp(workItemsStub = recordingWorkItems(published)).runWork(queuedParams)
 
       val labelerParams = publishedParams(published.single())
       assertThat(labelerParams.dataProvider).isEqualTo(DATA_PROVIDER)
       assertThat(labelerParams.modelLinesList).containsExactly(MODEL_LINE)
+      assertThat(labelerParams.referenceBucketColumnsList).containsExactly("bucket_a", "bucket_b")
       assertThat(labelerParams.modelBlobPathsMap.getValue(MODEL_LINE)).isEqualTo("model/blob")
       assertThat(labelerParams.modelStorageParams.gcsProjectId).isEqualTo("test-project")
       assertThat(labelerParams.vidLabelingJob).isNotEmpty()

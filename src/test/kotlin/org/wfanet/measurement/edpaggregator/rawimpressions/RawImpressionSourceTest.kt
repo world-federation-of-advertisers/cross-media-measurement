@@ -138,6 +138,8 @@ class RawImpressionSourceTest {
     shardIndex: Int = 0,
     totalShards: Int = 1,
     extractor: UserIdDigestExtractor = UserIdDigestExtractor(),
+    referenceBucketColumns: Set<String> = emptySet(),
+    labelerUserIdColumns: Set<String> = emptySet(),
   ): RawImpressionSource<ParquetRawEvent> =
     RawImpressionSource(
       parquetStorageClient = client,
@@ -149,6 +151,8 @@ class RawImpressionSourceTest {
       totalShards = totalShards,
       userIdDigestExtractor = extractor,
       metrics = testMetrics,
+      referenceBucketColumns = referenceBucketColumns,
+      labelerUserIdColumns = labelerUserIdColumns,
       toEvent = { row, d -> if (d != null) DigestedEvent(row, d) else UndigestedEvent(row) },
     )
 
@@ -399,6 +403,59 @@ class RawImpressionSourceTest {
       assertThat(counterValue(EMITTED)).isEqualTo(3)
       assertThat(counterValue(DROPPED)).isEqualTo(0)
     }
+
+  @Test
+  fun `streamBlobs validates multiple reference buckets and permits unrelated signed IDs`(): Unit =
+    runBlocking {
+      val client = newClient()
+      writeFile(
+        client,
+        "buckets.parquet",
+        listOf(
+          parquetRow {
+            columns["event_id"] = parquetValue { stringValue = "e1" }
+            columns["bucket_a"] = parquetValue { uint32Value = 4_000_000_000u.toInt() }
+            columns["bucket_b"] = parquetValue { int64Value = 0L }
+            columns["other_user_id"] = parquetValue { int32Value = 123 }
+          }
+        ),
+      )
+      val ids = ConcurrentLinkedQueue<String>()
+      newSource(
+          client,
+          referenceBucketColumns = setOf("bucket_a", "bucket_b"),
+          labelerUserIdColumns = setOf("other_user_id"),
+        )
+        .streamBlobs(collectingSink(ids))
+      assertThat(ids).containsExactly("e1")
+    }
+
+  @Test
+  fun `streamBlobs rejects a signed reference bucket even when another bucket has a valid type`():
+    Unit = runBlocking {
+    val client = newClient()
+    writeFile(
+      client,
+      "invalid-bucket.parquet",
+      listOf(
+        parquetRow {
+          columns["event_id"] = parquetValue { stringValue = "e1" }
+          columns["bucket_a"] = parquetValue { uint32Value = 0 }
+          columns["bucket_b"] = parquetValue { int32Value = 123 }
+        }
+      ),
+    )
+
+    val failure =
+      assertFailsWith<IllegalArgumentException> {
+        newSource(client, referenceBucketColumns = setOf("bucket_a", "bucket_b")).streamBlobs { _, _
+          ->
+          error("The invalid file must not open a sink")
+        }
+      }
+    assertThat(failure).hasMessageThat().contains("Reference bucket column 'bucket_b'")
+    assertThat(failure).hasMessageThat().contains("unsigned 32-bit integer")
+  }
 
   @Test
   fun `streamBlobs rejects raw binary as a user ID`(): Unit = runBlocking {

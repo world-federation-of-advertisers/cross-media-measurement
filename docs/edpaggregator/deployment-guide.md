@@ -869,6 +869,26 @@ supply:
 Leave `vid_labeling_workers = {}` to skip the phase workers/queues; provide worker
 entries only once your market has adopted VID labeling.
 
+In both the dispatcher and monitor configs, each `VidLabelingConfig` must declare
+`reference_buckets`. List each reference bucket Parquet column by name. Every
+listed column must map to a labeler user ID or fingerprint. A provider with
+no reference buckets must set `reference_buckets {}`.
+
+For example:
+
+```textproto
+reference_buckets {
+  columns: "bucket_a"
+  columns: "bucket_b"
+}
+```
+
+Pool assignment and VID labeling check every declared reference bucket column
+in each input file's schema. Use UTF-8 strings, unsigned 32-bit integers, or
+64-bit integers for these columns. Signed 32-bit values remain supported for
+other user IDs. Before upgrading the dispatcher and monitor together, update
+both config files and verify the schemas of retained reference bucket columns.
+
 Each `VidLabelingConfig` must set `raw_impressions_blob_prefix` to that DataProvider's dedicated,
 bucket-relative raw-only root, without leading or trailing `/` characters. Keep labeled output,
 rank-index, and temporary work prefixes outside it. Configured labeled-output descendants are

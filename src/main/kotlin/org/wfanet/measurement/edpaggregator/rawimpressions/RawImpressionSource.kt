@@ -200,6 +200,7 @@ class RawImpressionSource<E : ParquetRawEvent>(
   // > 1 the digest is always computed regardless, since the shard filter needs it.
   needsDigest: Boolean = true,
   labelerUserIdColumns: Set<String> = emptySet(),
+  private val referenceBucketColumns: Set<String> = emptySet(),
   // Builds the reader's event type from a decoded row and the (nullable) computed digest. The
   // digest is null when it was not computed or when the row's [userIdColumn] is NULL or empty.
   // Digested readers pass `{ row, digest -> DigestedEvent(row, digest) }`; the non-memoized
@@ -538,7 +539,12 @@ class RawImpressionSource<E : ParquetRawEvent>(
 
   private fun validateUserIdColumns(blobUri: String, footer: ParquetFooter) {
     for (field in footer.schema.fields) {
-      if (field.name in userIdColumns) {
+      if (field.name in referenceBucketColumns) {
+        require(field.isStringOrIntegerId(referenceBucket = true)) {
+          "Reference bucket column '${field.name}' of '$blobUri' must be a scalar Parquet " +
+            "UTF-8 string, unsigned 32-bit integer, or 64-bit integer (found $field)"
+        }
+      } else if (field.name in userIdColumns) {
         require(field.isStringOrIntegerId()) {
           "User ID column '${field.name}' of '$blobUri' must be a scalar Parquet string or integer " +
             "(found $field)"
@@ -548,13 +554,20 @@ class RawImpressionSource<E : ParquetRawEvent>(
   }
 
   /** Tests the declared type before the row decoder can collapse distinct logical types. */
-  private fun Type.isStringOrIntegerId(): Boolean {
+  private fun Type.isStringOrIntegerId(referenceBucket: Boolean = false): Boolean {
     if (!isPrimitive || isRepetition(Type.Repetition.REPEATED)) return false
     val primitive = asPrimitiveType()
     val annotation = primitive.logicalTypeAnnotation
     return when (primitive.primitiveTypeName) {
       PrimitiveTypeName.BINARY -> annotation is LogicalTypeAnnotation.StringLogicalTypeAnnotation
-      PrimitiveTypeName.INT32,
+      PrimitiveTypeName.INT32 ->
+        if (referenceBucket) {
+          annotation is LogicalTypeAnnotation.IntLogicalTypeAnnotation &&
+            !annotation.isSigned &&
+            annotation.bitWidth == 32
+        } else {
+          annotation == null || annotation is LogicalTypeAnnotation.IntLogicalTypeAnnotation
+        }
       PrimitiveTypeName.INT64 ->
         annotation == null || annotation is LogicalTypeAnnotation.IntLogicalTypeAnnotation
       else -> false

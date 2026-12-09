@@ -532,6 +532,7 @@ class VidLabelerApp(
         rawImpressionUpload = parentUpload(params.vidLabelingJob),
         userIdColumn = userIdColumn,
         labelerUserIdColumns = mapper.userIdColumns,
+        referenceBucketColumns = params.referenceBucketColumnsList.toSet(),
         userIdDigestExtractor = userIdDigestExtractor,
         inputFiles = inputFiles,
         // The memoized path probes the rank index per impression by its user-ID digest, so the
@@ -656,6 +657,7 @@ class VidLabelerApp(
         // single-shard (file-list mode), so no consumer reads the digest: skip the per-row SHA-256.
         needsDigest = false,
         labelerUserIdColumns = mappers.flatMap { it.userIdColumns }.toSet(),
+        referenceBucketColumns = params.referenceBucketColumnsList.toSet(),
         toEvent = { row, _ -> UndigestedEvent(row) },
       )
 

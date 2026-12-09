@@ -161,6 +161,7 @@ class SubpoolAssignerApp(
             rawImpressionUpload = params.rawImpressionUpload,
             userIdColumn = userIdColumn,
             labelerUserIdColumns = mapper.userIdColumns,
+            referenceBucketColumns = params.referenceBucketColumnsList.toSet(),
             shardIndex = params.shardIndex,
             totalShards = params.totalShards,
             userIdDigestExtractor = userIdDigestExtractor,
@@ -232,6 +233,7 @@ class SubpoolAssignerApp(
       }
       return vidRankBuilderParams {
         dataProvider = params.dataProvider
+        referenceBucketColumns.addAll(params.referenceBucketColumnsList)
         rawImpressionStorageParams =
           params.rawImpressionStorageParams.toVidRankBuilderStorageParams()
         vidLabeledImpressionsStorageParams =

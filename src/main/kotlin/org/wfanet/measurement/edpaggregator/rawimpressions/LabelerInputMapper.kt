@@ -128,6 +128,33 @@ class LabelerInputMapper(mappings: List<LabelerInputFieldMapping>) {
     private val REQUIRED_FIELD_PATHS = listOf("event_id.id")
 
     private val ROOT: Descriptor = LabelerInput.getDescriptor()
+    private val identityFieldPaths =
+      ROOT.findFieldByName("profile_info")
+        .messageType
+        .fields
+        .filter { it.javaType == JavaType.MESSAGE && it.messageType == UserInfo.getDescriptor() }
+        .flatMap { field ->
+          listOf(
+            "profile_info.${field.name}.user_id",
+            "profile_info.${field.name}.user_id_fingerprint",
+          )
+        }
+        .toSet()
+
+    /** Scalar and fallback Parquet columns that supply a user identity. */
+    fun identitySourceColumns(mappings: Iterable<LabelerInputFieldMapping>): Set<String> =
+      mappings
+        .asSequence()
+        .filter { it.fieldPath in identityFieldPaths }
+        .flatMap {
+          when (it.sourceCase) {
+            LabelerInputFieldMapping.SourceCase.SCALAR -> sequenceOf(it.scalar.column)
+            LabelerInputFieldMapping.SourceCase.COMPOSITE_IDENTITY ->
+              it.compositeIdentity.columnsList.asSequence()
+            else -> emptySequence()
+          }
+        }
+        .toSet()
 
     private fun buildApplier(
       mapping: LabelerInputFieldMapping,
