@@ -3,5 +3,12 @@ load("@io_bazel_rules_go//go:def.bzl", "go_test")
 go_test(
     name = "grpcgateway_test",
     srcs = ["grpcgateway_test.go"],
-    embed = ["//src/main/go/reporting:grpcgateway"],
+    data = ["//src/main/go/reporting:grpc_gateway"],
+    env = {"REPORTING_GATEWAY_BINARY": "$(rlocationpath //src/main/go/reporting:grpc_gateway)"},
+    deps = [
+        "//src/main/proto/wfa/measurement/reporting/v2alpha:reportingpb_go_grpc_proto",
+        "@io_bazel_rules_go//go/runfiles",
+        "@org_golang_google_grpc//:grpc",
+        "@org_golang_google_grpc//credentials",
+    ],
 )
