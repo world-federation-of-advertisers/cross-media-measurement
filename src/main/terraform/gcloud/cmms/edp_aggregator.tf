@@ -13,6 +13,14 @@
 # limitations under the License.
 
 locals {
+  edpa_operator_dashboard_template_names = var.edpa_operator_dashboards_enabled ? toset([
+    "edpa_overview",
+    "edpa_fulfilment",
+    "edpa_vid_labelling",
+    "edpa_data_availability",
+    "edpa_event_group",
+    "edpa_infrastructure",
+  ]) : toset([])
 
   edp_secret_mount_paths = {
     edp7 = {
