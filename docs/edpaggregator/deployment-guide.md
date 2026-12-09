@@ -2294,6 +2294,8 @@ Inspect the affected function or CronJob and its latest logs before replaying
 work. A successful scheduled check can still report late or missing data. A
 provider series that has never reported does not satisfy history based checks;
 verify the enabled provider and job inventory independently before activation.
+Leave `edpa_function_metric_policies_enabled` off until verification passes;
+routing and legacy alert delivery are independent from this setting.
 Confirm the fallback VID schedule and observe distinct dispatch, health and
 healing series before changing the route. Use the saved plan checker with
 `--require-function-policies PROJECT` to inspect the policy catalog.
