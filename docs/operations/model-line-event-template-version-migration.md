@@ -50,7 +50,8 @@ version.
    shared resolution rule. Keep the local version settings while any older
    dispatcher, monitor, or PDP revision may still read them. Existing PDP CUE
    overlays can still set `modelLineEventTemplateVersionsConfigPath`; the new
-   PDP accepts and ignores the resulting flag.
+   PDP accepts and ignores the resulting flag. Keep these settings through
+   the first release that switches readers to the shared rule.
 5. Once all affected revisions use the shared rule, remove
    `event_template_version` from the dispatcher and monitor configs. Remove
    `modelLineEventTemplateVersionsConfigPath` from external PDP overlays before
@@ -84,3 +85,62 @@ the workers:
 
 Each WorkItem carries a copy of the mappings. Updating the shared configs does
 not repair an existing WorkItem, and retrying it does not refresh its mappings.
+
+## Before upgrading the Reporting descriptor
+
+Deploy Reporting with support for historical grouping fingerprints before
+switching descriptors. Pause Reporting result assembly and post-processing and
+let their active runs finish. Switch the descriptor on all Reporting result
+readers and writers before resuming those jobs. During rollback, keep readers
+and writers that support historical grouping fingerprints while the new
+descriptor is active. If you roll back to an older writer, leave result
+assembly paused until a compatible writer and descriptor are in place. Keep
+readers that can decode the keys already stored: reverting to the previous
+descriptor alone can make new results unreadable.
+
+### Optional check for reports with stored results
+
+Moving a grouping field's `version_added` forward, or changing its path or enum
+names, can make stored results that used that field unreadable. Check stored
+grouping fingerprints if those reports must remain readable and you are
+unsure whether they exist. This includes completed reports and reports whose
+results are stored but still need post-processing. You can skip the export if
+you know neither group used the changed fields, or if any affected reports may
+be left unreadable and rerun.
+
+To check, keep the current descriptor in place and leave result assembly and
+post-processing paused. From the Reporting results **Spanner** database, export
+the result of this read-only query:
+
+```sql
+SELECT DISTINCT Results.GroupingDimensionFingerprint
+FROM ReportingSetResults AS Results
+JOIN BasicReports AS Reports USING (MeasurementConsumerId, ReportResultId)
+WHERE Reports.State IN (3, 4)  -- UNPROCESSED_RESULTS_READY or SUCCEEDED
+```
+
+Save one signed decimal integer per line, without a header, as
+`stored-fingerprints.txt`. Use the Spanner database configured for report results,
+even when the internal Reporting server also uses Postgres. Repeat this check
+for each results database. The export excludes failed reports and reports
+whose results have not been assembled.
+
+Run the comparison once with the current and proposed descriptor sets and the
+export. Use absolute paths for input files (Bazel runs the tool from a
+different directory). Set `EVENT_MESSAGE_TYPE` to the configured fully
+qualified event message name:
+
+```shell
+bazel run //src/main/kotlin/org/wfanet/measurement/reporting/deploy/v2/common:CheckGroupingDescriptorCompatibility -- \
+  --event-message-type-url="type.googleapis.com/${EVENT_MESSAGE_TYPE}" \
+  --old-descriptor=/absolute/path/current.pb \
+  --new-descriptor=/absolute/path/proposed.pb \
+  --stored-fingerprints=/absolute/path/stored-fingerprints.txt
+```
+
+Exit code 0 means the stored grouping fingerprints can still be read. If the
+checker prints keys and exits with code 1, those stored keys cannot be read
+with their previous meaning. If you need to preserve those reports, keep the
+current descriptor and resume the paused jobs until compatibility is restored.
+Running without the export compares possible keys; it cannot tell you whether
+any report with stored results is affected.
