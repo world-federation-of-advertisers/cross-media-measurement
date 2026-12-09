@@ -123,3 +123,26 @@ kt_jvm_test(
         "@wfa_common_jvm//imports/kotlin/org/mockito/kotlin",
     ],
 )
+
+kt_jvm_test(
+    name = "GcsImpressionScrubInventoryTest",
+    srcs = ["GcsImpressionScrubInventoryTest.kt"],
+    test_class = "org.wfanet.measurement.edpaggregator.impressionscrub.GcsImpressionScrubInventoryTest",
+    deps = [
+        "//src/main/kotlin/org/wfanet/measurement/edpaggregator/impressionscrub:gcs_impression_scrub_files",
+        "//src/main/kotlin/org/wfanet/measurement/edpaggregator/impressionscrub:gcs_impression_scrub_inventory",
+        "//src/main/kotlin/org/wfanet/measurement/edpaggregator/impressionscrub:grpc_impression_scrub_publication_store",
+        "//src/main/kotlin/org/wfanet/measurement/edpaggregator/impressionscrub:impression_scrub_app",
+        "//src/main/proto/wfa/measurement/edpaggregator/v1alpha:raw_impression_upload_file_kt_jvm_proto",
+        "//src/main/proto/wfa/measurement/edpaggregator/v1alpha:raw_impression_upload_file_service_kt_jvm_grpc_proto",
+        "//src/main/proto/wfa/measurement/edpaggregator/v1alpha:raw_impression_upload_kt_jvm_proto",
+        "//src/main/proto/wfa/measurement/edpaggregator/v1alpha:raw_impression_upload_service_kt_jvm_grpc_proto",
+        "@wfa_common_jvm//imports/java/com/google/api/gax",
+        "@wfa_common_jvm//imports/java/com/google/cloud/storage",
+        "@wfa_common_jvm//imports/java/com/google/common/truth",
+        "@wfa_common_jvm//imports/java/org/junit",
+        "@wfa_common_jvm//imports/kotlin/kotlinx/coroutines:core",
+        "@wfa_common_jvm//imports/kotlin/org/mockito/kotlin",
+        "@wfa_common_jvm//src/main/kotlin/org/wfanet/measurement/common/grpc/testing",
+    ],
+)

@@ -64,12 +64,16 @@ class GcsImpressionScrubInventory(
       check(pins.any { it.version == active }) {
         "The live impression generation is not registered"
       }
-      live +=
-        PlannedFile(
-          active,
-          pins.map { it.version.generation }.toSet() - active.generation,
-          Target.Raw,
-        )
+      val archivedPins = pins.map { it.version.generation }.toSet() - active.generation
+      withContext(Dispatchers.IO) {
+        for (generation in archivedPins) {
+          ensureActive()
+          check(storage.get(id(uri, generation))?.generation == generation) {
+            "A registered archived impression generation is missing or unreadable"
+          }
+        }
+      }
+      live += PlannedFile(active, archivedPins, Target.Raw)
     }
     for (uri in objectNames - registrations.keys) {
       check(current(uri) == null) { "A live impression in the scrub scope is not registered" }
@@ -110,6 +114,7 @@ class GcsImpressionScrubInventory(
             }
           )
       for (upload in uploadPage.rawImpressionUploadsList) {
+        check(upload.registrationComplete) { "A raw impression upload is still registering files" }
         var fileToken: String? = null
         do {
           val filePage =
