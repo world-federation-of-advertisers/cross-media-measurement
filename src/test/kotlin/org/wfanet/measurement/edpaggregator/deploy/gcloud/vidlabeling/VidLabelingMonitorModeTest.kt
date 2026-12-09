@@ -16,17 +16,25 @@
 
 package org.wfanet.measurement.edpaggregator.deploy.gcloud.vidlabeling
 
+import com.google.cloud.functions.HttpRequest
+import com.google.cloud.functions.HttpResponse
 import com.google.common.truth.Truth.assertThat
 import io.opentelemetry.api.common.AttributeKey
 import io.opentelemetry.sdk.metrics.SdkMeterProvider
 import io.opentelemetry.sdk.testing.exporter.InMemoryMetricReader
-import java.io.IOException
+import java.io.BufferedWriter
+import java.io.StringWriter
 import java.time.Instant
+import java.util.Optional
 import kotlinx.coroutines.runBlocking
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.junit.runners.JUnit4
+import org.mockito.kotlin.mock
+import org.mockito.kotlin.verify
+import org.mockito.kotlin.whenever
 import org.wfanet.measurement.config.edpaggregator.vidLabelingConfig
+import org.wfanet.measurement.edpaggregator.vidlabeling.VidLabelingMonitor
 import org.wfanet.measurement.edpaggregator.vidlabeling.VidLabelingScheduledRunMetrics
 
 @RunWith(JUnit4::class)
@@ -68,26 +76,46 @@ class VidLabelingMonitorModeTest {
           listOf("dataProviders/first", "dataProviders/second").map { name ->
             vidLabelingConfig { dataProvider = name }
           }
-        val initialHealthIssues =
-          runScheduledMonitor(listOf(providers.last()), MonitorMode.HEALTH, metrics) { _, _ ->
-            RunOutcome(hasIssues = false, completed = true)
-          }
-        assertThat(initialHealthIssues).isFalse()
+        val monitors = providers.associateWith { mock<VidLabelingMonitor>() }
+        val function = VidLabelingMonitorFunction(metrics, { providers }) { monitors.getValue(it) }
+        fun invoke(mode: String) {
+          val request = mock<HttpRequest>()
+          whenever(request.getFirstQueryParameter("mode")).thenReturn(Optional.of(mode))
+          val response = mock<HttpResponse>()
+          whenever(response.writer).thenReturn(BufferedWriter(StringWriter()))
+          function.service(request, response)
+          verify(response).setStatusCode(200)
+        }
+        val completeHealth =
+          VidLabelingMonitor.HealthResult(
+            stuckUploads = emptyList(),
+            failedModelLines = emptyList(),
+            missingLabeledOutputs = 0,
+            lateArrivingFiles = 0,
+            missingDoneBlobs = 0,
+            zeroImpressionDates = 0,
+            unregisteredDoneBlobs = 0,
+            ambiguousDoneMarkerLayouts = 0,
+            missingRawFiles = 0,
+            dataQualityCheckFailed = false,
+            availabilityCheckFailed = false,
+            phaseRecoveryCheckFailed = false,
+            recoveredTransitions = 0,
+            recoveryExhausted = 0,
+            unrecoverableRecoveries = 0,
+          )
+        val first = monitors.getValue(providers.first())
+        val second = monitors.getValue(providers.last())
+        whenever(first.runHealth()).thenReturn(completeHealth.copy(stuckUploads = listOf("upload")))
+        whenever(second.runHealth())
+          .thenReturn(completeHealth, completeHealth.copy(phaseRecoveryCheckFailed = true))
+        val dispatch = VidLabelingMonitor.DispatchOnlyResult(null, 0, false, false)
+        whenever(first.runDispatch()).thenReturn(dispatch.copy(availabilityCheckFailed = true))
+        whenever(second.runDispatch()).thenReturn(dispatch)
+        invoke("health")
         now = firstRun.plusSeconds(3600)
-        val dispatchIssues =
-          runScheduledMonitor(providers, MonitorMode.DISPATCH, metrics) { config, mode ->
-            assertThat(mode).isEqualTo(MonitorMode.DISPATCH)
-            if (config == providers.first()) throw IOException("broken dispatch")
-            RunOutcome(hasIssues = false, completed = true)
-          }
-        val healthIssues =
-          runScheduledMonitor(providers, MonitorMode.HEALTH, metrics) { config, mode ->
-            assertThat(mode).isEqualTo(MonitorMode.HEALTH)
-            if (config == providers.first()) RunOutcome(hasIssues = true, completed = true)
-            else RunOutcome(hasIssues = false, completed = false)
-          }
-        assertThat(dispatchIssues).isTrue()
-        assertThat(healthIssues).isTrue()
+        invoke("dispatch")
+        invoke("health")
         val samples = reader.collectAllMetrics().associateBy { it.name }
         val task = AttributeKey.stringKey("task")
         val provider = AttributeKey.stringKey("data_provider_name")
@@ -104,7 +132,7 @@ class VidLabelingMonitorModeTest {
           .containsExactly(
             Triple("dispatch", "dataProviders/first", "error") to 1L,
             Triple("dispatch", "dataProviders/second", "success") to 1L,
-            Triple("health", "dataProviders/first", "success") to 1L,
+            Triple("health", "dataProviders/first", "success") to 2L,
             Triple("health", "dataProviders/second", "success") to 1L,
             Triple("health", "dataProviders/second", "error") to 1L,
           )
