@@ -462,7 +462,7 @@ class ImpressionScrubCloudTest {
     deletions: ImpressionDeletionServiceCoroutineStub,
     name: String,
   ) {
-    withTimeout(720_000L) {
+    withTimeout(CLOUD_WORKER_TIMEOUT.toMillis()) {
       while (true) {
         val state =
           deletions
@@ -482,7 +482,7 @@ class ImpressionScrubCloudTest {
 
   private suspend fun awaitSuccess(workItems: WorkItemsCoroutineStub, name: String) {
     // A worker scaled to zero waits for the Pub/Sub backlog metric before booting.
-    withTimeout(720_000L) {
+    withTimeout(CLOUD_WORKER_TIMEOUT.toMillis()) {
       while (true) {
         when (val state = workItems.getWorkItem(getWorkItemRequest { this.name = name }).state) {
           WorkItem.State.SUCCEEDED -> {
@@ -580,6 +580,7 @@ class ImpressionScrubCloudTest {
   }
 
   companion object {
+    private val CLOUD_WORKER_TIMEOUT = Duration.ofMinutes(12)
     private const val ARCHIVE_ORIGIN = "edpa-archive-origin"
   }
 }
