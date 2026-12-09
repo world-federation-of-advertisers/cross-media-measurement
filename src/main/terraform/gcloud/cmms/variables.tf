@@ -578,6 +578,43 @@ variable "vid_labeling_healing_labeled_output_object_prefixes" {
   }
 }
 
+variable "edpa_operator_alert_route" {
+  description = "Approved EDPA operator notification route. Null preserves legacy channel inputs during migration."
+  type = object({
+    owner          = string
+    channels       = optional(list(string), [])
+    opt_out_reason = optional(string)
+  })
+  default = null
+
+  validation {
+    condition = var.edpa_operator_alert_route == null ? true : try(
+      trimspace(var.edpa_operator_alert_route.owner) != "" &&
+      (
+        var.edpa_operator_alert_route.opt_out_reason == null ?
+        length(var.edpa_operator_alert_route.channels) > 0 :
+        length(var.edpa_operator_alert_route.channels) == 0 && trimspace(var.edpa_operator_alert_route.opt_out_reason) != ""
+      ) &&
+      alltrue([
+        for channel in var.edpa_operator_alert_route.channels :
+        can(regex("^projects/[A-Za-z0-9._:-]+/notificationChannels/[0-9]+$", channel))
+      ]) &&
+      length(distinct(var.edpa_operator_alert_route.channels)) == length(var.edpa_operator_alert_route.channels),
+      false,
+    )
+    error_message = "Set a route owner and unique Cloud Monitoring channel resource names, or an owner and an explicit opt-out reason with no channels."
+  }
+
+  validation {
+    condition = var.edpa_operator_alert_route == null ? true : alltrue([
+      for channel in var.edpa_operator_alert_route.channels :
+      startswith(channel, "projects/${data.google_client_config.default.project}/notificationChannels/") ||
+      startswith(channel, "projects/${data.google_project.project.number}/notificationChannels/")
+    ])
+    error_message = "EDPA operator channels must belong to the CMMS project."
+  }
+}
+
 variable "vid_labeling_healing_alert_notification_channels" {
   description = "Monitoring notification channels for VID-labeling healing alerts."
   type        = list(string)
