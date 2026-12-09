@@ -1388,7 +1388,7 @@
               {
                 "plotType": "LINE",
                 "timeSeriesQuery": {
-                  "prometheusQuery": "(time() - max by (task, data_provider_name) (max_over_time({\"workload.googleapis.com/edpa.vid_labeling.scheduled_last_success\",project_id=\"${project}\",monitored_resource=\"generic_task\",task=\"healing\", $${scheduled_provider}}[7d]))) / 3600"
+                  "prometheusQuery": "(time() - max by (task, data_provider_name) (max_over_time({\"workload.googleapis.com/edpa.vid_labeling.scheduled_last_success\",project_id=\"${project}\",monitored_resource=\"generic_task\",task=\"healing\"}[7d]))) / 3600"
                 },
                 "minAlignmentPeriod": "300s"
               }
@@ -1406,14 +1406,14 @@
         "width": 24,
         "height": 14,
         "widget": {
-          "title": "Scheduled VID results",
+          "title": "VID health and dispatch runs by outcome",
           "xyChart": {
             "dataSets": [
               {
                 "plotType": "LINE",
                 "timeSeriesQuery": {
                   "timeSeriesFilter": {
-                    "filter": "metric.type = \"workload.googleapis.com/edpa.vid_labeling.scheduled_runs\" AND resource.labels.project_id = \"${project}\" AND resource.type = \"generic_task\" $${scheduled_provider}",
+                    "filter": "metric.type = \"workload.googleapis.com/edpa.vid_labeling.scheduled_runs\" AND resource.labels.project_id = \"${project}\" AND resource.type = \"generic_task\" $${scheduled_provider} AND metric.labels.task != \"healing\"",
                     "aggregation": {
                       "alignmentPeriod": "300s",
                       "perSeriesAligner": "ALIGN_DELTA",
@@ -1422,6 +1422,40 @@
                         "metric.labels.task",
                         "metric.labels.result",
                         "metric.labels.data_provider_name"
+                      ]
+                    }
+                  }
+                },
+                "minAlignmentPeriod": "300s"
+              }
+            ],
+            "yAxis": {
+              "label": "runs / 5 min",
+              "scale": "LINEAR"
+            }
+          }
+        }
+      },
+      {
+        "xPos": 24,
+        "yPos": 285,
+        "width": 24,
+        "height": 14,
+        "widget": {
+          "title": "Global VID healing runs by outcome",
+          "xyChart": {
+            "dataSets": [
+              {
+                "plotType": "LINE",
+                "timeSeriesQuery": {
+                  "timeSeriesFilter": {
+                    "filter": "metric.type = \"workload.googleapis.com/edpa.vid_labeling.scheduled_runs\" AND resource.labels.project_id = \"${project}\" AND resource.type = \"generic_task\" AND metric.labels.task = \"healing\"",
+                    "aggregation": {
+                      "alignmentPeriod": "300s",
+                      "perSeriesAligner": "ALIGN_DELTA",
+                      "crossSeriesReducer": "REDUCE_SUM",
+                      "groupByFields": [
+                        "metric.labels.result"
                       ]
                     }
                   }
