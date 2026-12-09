@@ -36,7 +36,6 @@ spanner_emulator_test(
     srcs = ["SpannerWorkItemAttemptsServiceTest.kt"],
     test_class = "org.wfanet.measurement.securecomputation.deploy.gcloud.spanner.SpannerWorkItemAttemptsServiceTest",
     deps = [
-        "//imports/java/com/google/cloud/spanner",
         "//imports/java/io/opentelemetry/api",
         "//imports/java/io/opentelemetry/sdk:sdk_metrics",
         "//src/main/kotlin/org/wfanet/measurement/securecomputation/deploy/gcloud/spanner:services",
