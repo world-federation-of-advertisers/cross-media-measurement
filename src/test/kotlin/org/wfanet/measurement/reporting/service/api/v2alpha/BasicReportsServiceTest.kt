@@ -12034,7 +12034,20 @@ class BasicReportsServiceTest {
     }
 
   @Test
-  fun `listBasicReports stops at one report and sanitizes the size error`(): Unit = runBlocking {
+  fun `listBasicReports retries down to one report and sanitizes the size error`(): Unit =
+    runBlocking {
+      assertUnrecoverableListSizeError(startingPageSize = 6, expectedPageSizes = listOf(6, 3, 1))
+    }
+
+  @Test
+  fun `listBasicReports attempts an oversized page of one report only once`(): Unit = runBlocking {
+    assertUnrecoverableListSizeError(startingPageSize = 1, expectedPageSizes = listOf(1))
+  }
+
+  private suspend fun assertUnrecoverableListSizeError(
+    startingPageSize: Int,
+    expectedPageSizes: List<Int>,
+  ) {
     doThrow(
         Status.RESOURCE_EXHAUSTED.withDescription(
             "Decompressed gRPC message exceeds maximum size 4194304"
@@ -12045,7 +12058,7 @@ class BasicReportsServiceTest {
       .listBasicReports(any())
     val request = listBasicReportsRequest {
       parent = MeasurementConsumerKey(CMMS_MEASUREMENT_CONSUMER_ID).toName()
-      pageSize = 1
+      pageSize = startingPageSize
       excludeDeprecatedEventGroupSummaries = false
     }
 
@@ -12056,17 +12069,21 @@ class BasicReportsServiceTest {
 
     assertThat(exception).status().code().isEqualTo(Status.Code.INTERNAL)
     assertThat(exception.status.description).isNull()
-    verify(internalBasicReportsServiceImpl, times(1))
-      .listBasicReports(
-        internalListBasicReportsRequest {
-          filter =
-            InternalListBasicReportsRequestKt.filter {
-              cmmsMeasurementConsumerId = CMMS_MEASUREMENT_CONSUMER_ID
-            }
-          pageSize = 1
-          excludeDeprecatedEventGroupSummaries = false
+    val requests = argumentCaptor<InternalListBasicReportsRequest>()
+    verify(internalBasicReportsServiceImpl, times(expectedPageSizes.size))
+      .listBasicReports(requests.capture())
+    val expectedRequest = internalListBasicReportsRequest {
+      filter =
+        InternalListBasicReportsRequestKt.filter {
+          cmmsMeasurementConsumerId = CMMS_MEASUREMENT_CONSUMER_ID
         }
+      excludeDeprecatedEventGroupSummaries = false
+    }
+    assertThat(requests.allValues)
+      .containsExactlyElementsIn(
+        expectedPageSizes.map { size -> expectedRequest.copy { pageSize = size } }
       )
+      .inOrder()
   }
 
   @Test
