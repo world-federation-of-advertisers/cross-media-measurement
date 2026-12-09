@@ -17,7 +17,7 @@
         "widget": {
           "title": "Overview",
           "text": {
-            "content": "Start with delivery age, new dead letters and function 5xx responses. A drained DLQ can still have recent dead letters. A blank heartbeat or chart is not evidence of success. See the component dashboards before replaying work. For Fetcher, the latency sample is a proxy for activity. The provider filter applies to the native Fetcher charts. Schedule success panels show known success. Blank means there is no sample in the displayed history. Fetcher completion comes from its per-provider latency report, and Dashboard Compliance completion comes from its 2xx response. The compliance result is shown separately.",
+            "content": "Start with delivery age, new dead letters and function 5xx responses. A drained DLQ can still have recent dead letters. A blank heartbeat or chart is not evidence of success. See the component dashboards before replaying work. For Fetcher, the latency sample is a proxy for activity. The provider filter applies to the native Fetcher charts. Schedule success panels show known success. Blank means there is no sample in the displayed history. Fetcher activity uses the last positive latency count, which can be re-exported without a new run, and Dashboard Compliance completion comes from its 2xx response. The compliance result is shown separately.",
             "format": "MARKDOWN"
           }
         }
@@ -165,7 +165,7 @@
         "width": 24,
         "height": 14,
         "widget": {
-          "title": "Minutes since last reported Fetcher completion",
+          "title": "Minutes since last positive Fetcher sample (activity proxy)",
           "xyChart": {
             "dataSets": [
               {
