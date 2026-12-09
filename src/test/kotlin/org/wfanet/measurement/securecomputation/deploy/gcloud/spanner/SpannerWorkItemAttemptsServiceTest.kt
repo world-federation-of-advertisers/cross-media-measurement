@@ -21,6 +21,9 @@ import com.google.protobuf.Any
 import com.google.protobuf.Message
 import io.grpc.Status
 import io.grpc.StatusRuntimeException
+import io.opentelemetry.api.common.AttributeKey
+import io.opentelemetry.sdk.metrics.SdkMeterProvider
+import io.opentelemetry.sdk.testing.exporter.InMemoryMetricReader
 import java.time.Clock
 import java.time.Duration
 import java.time.Instant
@@ -92,97 +95,123 @@ class SpannerWorkItemAttemptsServiceTest : WorkItemAttemptsServiceTest() {
   @Test
   fun `redelivery replaces expired attempt at the same WorkItem generation`() = runBlocking {
     val clock = MutableClock(Instant.now().plusSeconds(10))
-    val publisher = RecordingPublisher()
-    val publicationRunner =
-      WorkItemPublicationRunner(
-        spannerDatabase.databaseClient,
-        TestConfig.QUEUE_MAPPING,
-        publisher,
-        clock = clock,
-      )
-    val attemptsService =
-      SpannerWorkItemAttemptsService(
-        spannerDatabase.databaseClient,
-        TestConfig.QUEUE_MAPPING,
-        IdGenerator.Default,
-        Dispatchers.Default,
-        clock = clock,
-        attemptLeaseDuration = Duration.ofMinutes(5),
-      )
-    val workItemsService =
-      SpannerWorkItemsService(
-        spannerDatabase.databaseClient,
-        TestConfig.QUEUE_MAPPING,
-        IdGenerator.Default,
-        publicationRunner,
-      )
-    val workItem =
-      workItemsService.createWorkItem(
-        createWorkItemRequest {
-          this.workItem = workItem {
-            workItemResourceId = "leased-work-item"
-            queueResourceId = "test-topid-id"
-            workItemParams = Any.pack(testWork { userName = "UserName" })
+    val reader = InMemoryMetricReader.create()
+    val provider = SdkMeterProvider.builder().registerMetricReader(reader).build()
+    try {
+      val publisher = RecordingPublisher()
+      val publicationRunner =
+        WorkItemPublicationRunner(
+          spannerDatabase.databaseClient,
+          TestConfig.QUEUE_MAPPING,
+          publisher,
+          clock = clock,
+        )
+      val attemptsService =
+        SpannerWorkItemAttemptsService(
+          spannerDatabase.databaseClient,
+          TestConfig.QUEUE_MAPPING,
+          IdGenerator.Default,
+          Dispatchers.Default,
+          clock = clock,
+          attemptLeaseDuration = Duration.ofMinutes(5),
+          meter = provider.get("work-item-attempt-test"),
+        )
+      val workItemsService =
+        SpannerWorkItemsService(
+          spannerDatabase.databaseClient,
+          TestConfig.QUEUE_MAPPING,
+          IdGenerator.Default,
+          publicationRunner,
+        )
+      val workItem =
+        workItemsService.createWorkItem(
+          createWorkItemRequest {
+            this.workItem = workItem {
+              workItemResourceId = "leased-work-item"
+              queueResourceId = "test-topid-id"
+              workItemParams = Any.pack(testWork { userName = "UserName" })
+            }
           }
-        }
-      )
-    publisher.clear()
-    val attempt =
-      attemptsService.createWorkItemAttempt(
-        createWorkItemAttemptRequest {
-          expectedWorkItemGeneration = workItem.generation
-          supportsAttemptLease = true
-          workItemAttempt = workItemAttempt {
-            workItemResourceId = workItem.workItemResourceId
-            workItemAttemptResourceId = "leased-attempt"
+        )
+      publisher.clear()
+      val attempt =
+        attemptsService.createWorkItemAttempt(
+          createWorkItemAttemptRequest {
+            expectedWorkItemGeneration = workItem.generation
+            supportsAttemptLease = true
+            workItemAttempt = workItemAttempt {
+              workItemResourceId = workItem.workItemResourceId
+              workItemAttemptResourceId = "leased-attempt"
+            }
           }
-        }
-      )
-    assertThat(attempt.leaseExpirationTime.seconds)
-      .isEqualTo(clock.instant().plus(Duration.ofMinutes(5)).epochSecond)
+        )
+      assertThat(attempt.leaseExpirationTime.seconds)
+        .isEqualTo(clock.instant().plus(Duration.ofMinutes(5)).epochSecond)
 
-    clock.advance(Duration.ofMinutes(4))
-    val renewed =
-      attemptsService.renewWorkItemAttempt(
-        renewWorkItemAttemptRequest {
-          workItemResourceId = attempt.workItemResourceId
-          workItemAttemptResourceId = attempt.workItemAttemptResourceId
-        }
-      )
-    assertThat(renewed.leaseExpirationTime.seconds)
-      .isEqualTo(clock.instant().plus(Duration.ofMinutes(5)).epochSecond)
-
-    clock.advance(Duration.ofMinutes(6))
-    val replacementAttempt =
-      attemptsService.createWorkItemAttempt(
-        createWorkItemAttemptRequest {
-          expectedWorkItemGeneration = workItem.generation
-          supportsAttemptLease = true
-          workItemAttempt = workItemAttempt {
-            workItemResourceId = workItem.workItemResourceId
-            workItemAttemptResourceId = "replacement-attempt"
+      val rejected =
+        kotlin
+          .runCatching {
+            attemptsService.createWorkItemAttempt(
+              createWorkItemAttemptRequest {
+                expectedWorkItemGeneration = workItem.generation
+                supportsAttemptLease = true
+                workItemAttempt = workItemAttempt {
+                  workItemResourceId = workItem.workItemResourceId
+                  workItemAttemptResourceId = "live-lease-denied"
+                }
+              }
+            )
           }
-        }
-      )
-    val abandonedAttempt =
-      attemptsService.getWorkItemAttempt(
-        org.wfanet.measurement.internal.securecomputation.controlplane.getWorkItemAttemptRequest {
-          workItemResourceId = attempt.workItemResourceId
-          workItemAttemptResourceId = attempt.workItemAttemptResourceId
-        }
-      )
-    val currentWorkItem =
-      workItemsService.getWorkItem(
-        getWorkItemRequest { workItemResourceId = workItem.workItemResourceId }
-      )
+          .exceptionOrNull() as StatusRuntimeException
+      assertThat(rejected.status.code).isEqualTo(Status.Code.FAILED_PRECONDITION)
+      assertThat(reader.collectAllMetrics()).isEmpty()
 
-    assertThat(abandonedAttempt.state).isEqualTo(WorkItemAttempt.State.FAILED)
-    assertThat(replacementAttempt.state).isEqualTo(WorkItemAttempt.State.ACTIVE)
-    assertThat(replacementAttempt.attemptNumber).isEqualTo(2)
-    assertThat(currentWorkItem.state).isEqualTo(WorkItem.State.RUNNING)
-    assertThat(currentWorkItem.generation).isEqualTo(workItem.generation)
-    assertThat(publicationRunner.publishPendingWorkItems()).isEqualTo(0)
-    assertThat(publisher.messages).isEmpty()
+      clock.advance(Duration.ofMinutes(4))
+      val renewed =
+        attemptsService.renewWorkItemAttempt(
+          renewWorkItemAttemptRequest {
+            workItemResourceId = attempt.workItemResourceId
+            workItemAttemptResourceId = attempt.workItemAttemptResourceId
+          }
+        )
+      assertThat(renewed.leaseExpirationTime.seconds)
+        .isEqualTo(clock.instant().plus(Duration.ofMinutes(5)).epochSecond)
+
+      clock.advance(Duration.ofMinutes(6))
+      val replacementAttempt =
+        attemptsService.createWorkItemAttempt(
+          createWorkItemAttemptRequest {
+            expectedWorkItemGeneration = workItem.generation
+            supportsAttemptLease = true
+            workItemAttempt = workItemAttempt {
+              workItemResourceId = workItem.workItemResourceId
+              workItemAttemptResourceId = "replacement-attempt"
+            }
+          }
+        )
+      val abandonedAttempt =
+        attemptsService.getWorkItemAttempt(
+          org.wfanet.measurement.internal.securecomputation.controlplane.getWorkItemAttemptRequest {
+            workItemResourceId = attempt.workItemResourceId
+            workItemAttemptResourceId = attempt.workItemAttemptResourceId
+          }
+        )
+      val currentWorkItem =
+        workItemsService.getWorkItem(
+          getWorkItemRequest { workItemResourceId = workItem.workItemResourceId }
+        )
+
+      assertThat(abandonedAttempt.state).isEqualTo(WorkItemAttempt.State.FAILED)
+      assertThat(replacementAttempt.state).isEqualTo(WorkItemAttempt.State.ACTIVE)
+      assertThat(replacementAttempt.attemptNumber).isEqualTo(2)
+      assertThat(currentWorkItem.state).isEqualTo(WorkItem.State.RUNNING)
+      assertThat(currentWorkItem.generation).isEqualTo(workItem.generation)
+      assertThat(publicationRunner.publishPendingWorkItems()).isEqualTo(0)
+      assertThat(publisher.messages).isEmpty()
+      assertCommittedReplacement(reader)
+    } finally {
+      provider.close()
+    }
   }
 
   @Test
@@ -320,60 +349,93 @@ class SpannerWorkItemAttemptsServiceTest : WorkItemAttemptsServiceTest() {
   fun `attempt from caller without lease support remains active without redelivery`() =
     runBlocking {
       val clock = MutableClock(Instant.now().plusSeconds(10))
-      val publisher = RecordingPublisher()
-      val publicationRunner =
-        WorkItemPublicationRunner(
-          spannerDatabase.databaseClient,
-          TestConfig.QUEUE_MAPPING,
-          publisher,
-          clock = clock,
-        )
-      val attemptsService =
-        SpannerWorkItemAttemptsService(
-          spannerDatabase.databaseClient,
-          TestConfig.QUEUE_MAPPING,
-          IdGenerator.Default,
-          Dispatchers.Default,
-          clock = clock,
-          attemptLeaseDuration = Duration.ofMinutes(5),
-        )
-      val workItemsService =
-        SpannerWorkItemsService(
-          spannerDatabase.databaseClient,
-          TestConfig.QUEUE_MAPPING,
-          IdGenerator.Default,
-          publicationRunner,
-        )
-      val workItem =
-        workItemsService.createWorkItem(
-          createWorkItemRequest {
-            this.workItem = workItem {
-              workItemResourceId = "legacy-worker-item"
-              queueResourceId = "test-topid-id"
-              workItemParams = Any.pack(testWork { userName = "UserName" })
+      val reader = InMemoryMetricReader.create()
+      val provider = SdkMeterProvider.builder().registerMetricReader(reader).build()
+      try {
+        val publisher = RecordingPublisher()
+        val publicationRunner =
+          WorkItemPublicationRunner(
+            spannerDatabase.databaseClient,
+            TestConfig.QUEUE_MAPPING,
+            publisher,
+            clock = clock,
+          )
+        val attemptsService =
+          SpannerWorkItemAttemptsService(
+            spannerDatabase.databaseClient,
+            TestConfig.QUEUE_MAPPING,
+            IdGenerator.Default,
+            Dispatchers.Default,
+            clock = clock,
+            attemptLeaseDuration = Duration.ofMinutes(5),
+            meter = provider.get("work-item-attempt-test"),
+          )
+        val workItemsService =
+          SpannerWorkItemsService(
+            spannerDatabase.databaseClient,
+            TestConfig.QUEUE_MAPPING,
+            IdGenerator.Default,
+            publicationRunner,
+          )
+        val workItem =
+          workItemsService.createWorkItem(
+            createWorkItemRequest {
+              this.workItem = workItem {
+                workItemResourceId = "legacy-worker-item"
+                queueResourceId = "test-topid-id"
+                workItemParams = Any.pack(testWork { userName = "UserName" })
+              }
             }
-          }
-        )
-      val attempt =
-        attemptsService.createWorkItemAttempt(
-          createWorkItemAttemptRequest {
-            expectedWorkItemGeneration = workItem.generation
-            workItemAttempt = workItemAttempt {
-              workItemResourceId = workItem.workItemResourceId
-              workItemAttemptResourceId = "legacy-worker-attempt"
+          )
+        val attempt =
+          attemptsService.createWorkItemAttempt(
+            createWorkItemAttemptRequest {
+              expectedWorkItemGeneration = workItem.generation
+              workItemAttempt = workItemAttempt {
+                workItemResourceId = workItem.workItemResourceId
+                workItemAttemptResourceId = "legacy-worker-attempt"
+              }
             }
-          }
-        )
+          )
 
-      assertThat(attempt.hasLeaseExpirationTime()).isFalse()
-      clock.advance(Duration.ofHours(1))
-      assertThat(
-          workItemsService
-            .getWorkItem(getWorkItemRequest { workItemResourceId = workItem.workItemResourceId })
-            .state
-        )
-        .isEqualTo(WorkItem.State.RUNNING)
+        assertThat(attempt.hasLeaseExpirationTime()).isFalse()
+        assertThat(reader.collectAllMetrics()).isEmpty()
+
+        clock.advance(Duration.ofHours(1))
+        assertThat(
+            workItemsService
+              .getWorkItem(getWorkItemRequest { workItemResourceId = workItem.workItemResourceId })
+              .state
+          )
+          .isEqualTo(WorkItem.State.RUNNING)
+        val replacement =
+          attemptsService.createWorkItemAttempt(
+            createWorkItemAttemptRequest {
+              expectedWorkItemGeneration = workItem.generation
+              supportsAttemptLease = true
+              workItemAttempt = workItemAttempt {
+                workItemResourceId = workItem.workItemResourceId
+                workItemAttemptResourceId = "legacy-worker-replacement"
+              }
+            }
+          )
+        assertThat(replacement.attemptNumber).isEqualTo(2)
+        assertCommittedReplacement(reader)
+      } finally {
+        provider.close()
+      }
     }
+
+  private fun assertCommittedReplacement(reader: InMemoryMetricReader) {
+    val metric =
+      reader.collectAllMetrics().single {
+        it.name == "edpa.secure_computation.work_item_attempts_replaced"
+      }
+    val point = metric.longSumData.points.single()
+    assertThat(point.value).isEqualTo(1)
+    assertThat(point.attributes.get(AttributeKey.stringKey("edpa.secure_computation.queue")))
+      .isEqualTo("test-topid-id")
+  }
 
   @Test
   fun `failWorkItemAttempt records failure without scheduling publication`() = runBlocking {
