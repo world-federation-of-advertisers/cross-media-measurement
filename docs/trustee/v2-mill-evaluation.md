@@ -110,11 +110,11 @@ while sorting, and the table keeps 4 bytes per VID.
 ## Query evaluation
 
 Each `Query` is a union: it reads as `SELECT reach, frequency, impressions FROM
-summands WHERE attributes GROUP BY grouping_paths`. The Mill does not yet support
-`vid_filter` reach clauses, which select VIDs by which vectors did or did not
-reach them, and fails a computation whose queries use them (see Alternatives
-considered). Every `DataProvider` that affects a cell is therefore one of its
-summands.
+summands WHERE attributes GROUP BY grouping_paths`. The Mill does not yet
+support `vid_filter` reach clauses, which select VIDs by which vectors did or
+did not reach them, and fails a computation whose queries use them (see
+Alternatives considered). Every `DataProvider` that affects a cell is therefore
+one of its summands.
 
 ### Compilation
 
@@ -167,8 +167,9 @@ for each position p, in order:
       acc.slice_reach[DataProvider] += 1
 ```
 
-Time is linear in the number of positions times the summands of all queries. Memory is the chunk of each vector in flight, the accumulators,
-and the subpopulation table, so the vectors never need to be held whole.
+Time is linear in the number of positions times the summands of all queries.
+Memory is the chunk of each vector in flight, the accumulators, and the
+subpopulation table, so the vectors never need to be held whole.
 
 Each cell's histogram has `max(127, max_frequency)` bins: at least the 127 a
 single base vector holds for one VID, and more when the query asks for higher
@@ -223,22 +224,24 @@ Each emitted cell is noised as TrusTEE v1 noises a result, with the same
 deterministic truncated-Laplace noiser and the same seed: the fingerprint of the
 cell's combined frequency vector, which holds each VID's summed summand counts
 if the VID is in the cell and zero otherwise, together with the number of
-summand vectors combined. The fingerprint is the cell's as released: the first
-pass's when no slice failed, or the corrective pass's otherwise, which reads
-failed `DataProviders`' vectors as zero, so a failed `DataProvider` never
-influences the noise. Nothing from the query or the measurement enters the
-seed, so the same data draws the same noise whatever query, `id` or
-`Measurement` it is released under, and two queries whose cells hold the same
-data share noise, as in TrusTEE v1. This step also computes each cell's
-variance.
+summand `DataProviders` it combines, which in TrusTEE v1 is the number of
+vectors. A total summed from one vector or from several vectors of the same
+`DataProviders` therefore draws the same noise. The fingerprint is the cell's as
+released: the first pass's when no slice failed, or the corrective pass's
+otherwise, which reads failed `DataProviders`' vectors as zero, so a failed
+`DataProvider` never influences the noise. Nothing from the query or the
+measurement enters the seed, so the same data draws the same noise whatever
+query, `id` or `Measurement` it is released under, and two queries whose cells
+hold the same data share noise, as in TrusTEE v1. This step also computes each
+cell's variance.
 
 Reach and each frequency bin take a truncated-Laplace draw at sensitivity 1,
 with the attested image's privacy parameters. Each released quantity has its own
 draw label: the top bin, which counts `max_frequency` or more, is labeled apart
 from the bin of exactly that frequency, so that results requested with different
-`max_frequency` values cannot be subtracted to an exact count. Under noise the result thresholds
-are required. The `QueryResult` reports the mechanism and the TrusTEE v2
-methodology.
+`max_frequency` values cannot be subtracted to an exact count. Under noise the
+result thresholds are required. The `QueryResult` reports the mechanism and the
+TrusTEE v2 methodology.
 
 ## Impressions
 
