@@ -80,7 +80,7 @@ variable "config_path" {
 }
 
 variable "timeout_seconds" {
-  description = "Function request timeout in seconds. A single invocation is force-terminated after this. Null uses the gcloud default (60s for gen2)."
+  description = "Function HTTP request timeout in seconds. The response ends after this, but application work may continue. Null uses the gcloud default (60s for gen2)."
   type        = number
   nullable    = true
   default     = null
