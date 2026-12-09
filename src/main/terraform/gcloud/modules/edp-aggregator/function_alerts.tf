@@ -12,7 +12,19 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+variable "edpa_function_metric_policies_enabled" {
+  description = "Enable policies that need new EDPA exports after verifying those signals and enabled job identities."
+  type        = bool
+  default     = false
+}
+
 locals {
+  edpa_function_telemetry_dependent = toset([
+    "activities_missing", "availability_monitor_overdue", "availability_monitor_run_errors",
+    "event_group_run_failures", "fetcher_recent_provider_missing", "monitor_gap_dates",
+    "no_completed_upload", "upload_overdue", "vid_missing_dispatch", "vid_missing_health",
+    "vid_missing_healing", "weekly_recovery_overdue",
+  ])
   edpa_operator_function_names = sort([
     for config in var.cloud_function_configs : config.function_name
   ])
@@ -34,11 +46,12 @@ locals {
   }
   edpa_function_instance_cap_query = join(" or ", [
     for service, cap in local.edpa_function_instance_caps : format(
-      "sum by (service_name) ({%s,project_id=%s,monitored_resource=%s,service_name=%s}) >= %d",
+      "sum by (service_name) ({%s,project_id=%s,monitored_resource=%s,service_name=%s,state=%s}) >= %d",
       jsonencode("run.googleapis.com/container/instance_count"),
       jsonencode(local.google_project_id),
       jsonencode("cloud_run_revision"),
       jsonencode(service),
+      jsonencode("active"),
       cap,
     )
   ])
@@ -48,7 +61,7 @@ locals {
   edpa_function_alert_rules = {
     queue_function_http_errors = {
       name     = "Event and queue functions: sustained non-2xx responses"
-      query    = "sum by (service_name) (increase({\"run.googleapis.com/request_count\",project_id=${jsonencode(local.google_project_id)},monitored_resource=\"cloud_run_revision\",service_name=~${jsonencode(join("|", local.edpa_event_function_names))},response_code_class!~\"2xx\"}[30m])) / (sum by (service_name) (increase({\"run.googleapis.com/request_count\",project_id=${jsonencode(local.google_project_id)},monitored_resource=\"cloud_run_revision\",service_name=~${jsonencode(join("|", local.edpa_event_function_names))}}[30m])) > 0) > 0.05"
+      query    = "sum by (service_name) (increase({\"run.googleapis.com/request_count\",project_id=${jsonencode(local.google_project_id)},monitored_resource=\"cloud_run_revision\",service_name=~${jsonencode(join("|", local.edpa_event_function_names))},response_code_class!~\"2xx\"}[30m])) / (sum by (service_name) (increase({\"run.googleapis.com/request_count\",project_id=${jsonencode(local.google_project_id)},monitored_resource=\"cloud_run_revision\",service_name=~${jsonencode(join("|", local.edpa_event_function_names))}}[30m])) >= 5) > 0.05"
       duration = "0s"
       action   = "Open the EDPA Infrastructure dashboard, then inspect Cloud Run revision request and error logs for this service."
     }
@@ -138,13 +151,19 @@ locals {
     }
     fetcher_recent_provider_missing = {
       name     = "Previously reporting Fetcher provider has no samples for 20 minutes"
-      query    = "max by (edpa_data_provider_name) (present_over_time({\"workload.googleapis.com/edpa.requisition_fetcher.fetch_latency_count\",project_id=${jsonencode(local.google_project_id)},monitored_resource=\"generic_task\"}[7d])) unless on (edpa_data_provider_name) max by (edpa_data_provider_name) (present_over_time({\"workload.googleapis.com/edpa.requisition_fetcher.fetch_latency_count\",project_id=${jsonencode(local.google_project_id)},monitored_resource=\"generic_task\"}[20m]))"
+      query    = "sum by (edpa_data_provider_name) (increase({\"workload.googleapis.com/edpa.requisition_fetcher.fetch_latency_count\",project_id=${jsonencode(local.google_project_id)},monitored_resource=\"generic_task\"}[7d])) > 0 unless on (edpa_data_provider_name) sum by (edpa_data_provider_name) (increase({\"workload.googleapis.com/edpa.requisition_fetcher.fetch_latency_count\",project_id=${jsonencode(local.google_project_id)},monitored_resource=\"generic_task\"}[20m])) > 0"
       duration = "0s"
-      action   = "Check the configured provider, Scheduler, and the Fetcher logs. The history-based rule requires at least one previous sample."
+      action   = "Check the configured provider, Scheduler, and the Fetcher logs. The rule requires history and an independently verified normal runtime shorter than the grace period."
     }
     requisition_fetcher_http_failures = {
       name     = "Requisition fetcher: all recent requests fail"
       query    = "(sum by (service_name) (increase({\"run.googleapis.com/request_count\",project_id=${jsonencode(local.google_project_id)},monitored_resource=\"cloud_run_revision\",service_name=${jsonencode(var.cloud_function_configs.requisition_fetcher.function_name)},response_code_class=\"5xx\"}[15m])) == sum by (service_name) (increase({\"run.googleapis.com/request_count\",project_id=${jsonencode(local.google_project_id)},monitored_resource=\"cloud_run_revision\",service_name=${jsonencode(var.cloud_function_configs.requisition_fetcher.function_name)}}[15m]))) and on (service_name) (sum by (service_name) (increase({\"run.googleapis.com/request_count\",project_id=${jsonencode(local.google_project_id)},monitored_resource=\"cloud_run_revision\",service_name=${jsonencode(var.cloud_function_configs.requisition_fetcher.function_name)}}[15m])) >= 3)"
+      duration = "0s"
+      action   = "Open the EDPA Infrastructure dashboard, then inspect Cloud Run revision request and error logs for this service."
+    }
+    vid_labeling_dispatcher_http_failures = {
+      name     = "Vid labeling dispatcher: all recent requests fail"
+      query    = "(sum by (service_name) (increase({\"run.googleapis.com/request_count\",project_id=${jsonencode(local.google_project_id)},monitored_resource=\"cloud_run_revision\",service_name=${jsonencode(var.cloud_function_configs.vid_labeling_dispatcher.function_name)},response_code_class=\"5xx\"}[15m])) == sum by (service_name) (increase({\"run.googleapis.com/request_count\",project_id=${jsonencode(local.google_project_id)},monitored_resource=\"cloud_run_revision\",service_name=${jsonencode(var.cloud_function_configs.vid_labeling_dispatcher.function_name)}}[15m]))) and on (service_name) (sum by (service_name) (increase({\"run.googleapis.com/request_count\",project_id=${jsonencode(local.google_project_id)},monitored_resource=\"cloud_run_revision\",service_name=${jsonencode(var.cloud_function_configs.vid_labeling_dispatcher.function_name)}}[15m])) >= 3)"
       duration = "0s"
       action   = "Open the EDPA Infrastructure dashboard, then inspect Cloud Run revision request and error logs for this service."
     }
@@ -188,10 +207,12 @@ resource "google_monitoring_alert_policy" "edpa_function_and_job" {
     local.edpa_availability_alert_rules,
     local.edpa_vid_job_alert_rules,
   )
-  project               = local.google_project_id
-  display_name          = "EDPA: ${each.value.name}"
-  combiner              = "OR"
-  enabled               = var.operator_alert_notification_channels != null
+  project      = local.google_project_id
+  display_name = "EDPA: ${each.value.name}"
+  combiner     = "OR"
+  enabled = var.operator_alert_notification_channels != null && (
+    var.edpa_function_metric_policies_enabled || !contains(local.edpa_function_telemetry_dependent, each.key)
+  )
   notification_channels = coalesce(var.operator_alert_notification_channels, [])
   severity              = "ERROR"
 
