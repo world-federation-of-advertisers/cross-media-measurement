@@ -373,6 +373,7 @@ class ImpressionDeletionInProcessTest {
 
       val failure = assertFailsWith<IllegalStateException> { fixture.coordinator.run(apply, 1) }
       assertThat(failure).hasMessageThat().contains("affected raw archives remain recoverable")
+      assertThat(fixture.current.state).isEqualTo(State.RANKS_CLEANED)
       val lookups = fixture.rankLookups.toList()
       assertThat(lookups).contains(RawFingerprintSource(ScrubObjectVersion(A, 10), archived = true))
 
@@ -618,7 +619,7 @@ class ImpressionDeletionInProcessTest {
     ): ImpressionDeletion {
       check((workItemAttemptNumber != null) == (state != State.REJECTED))
       check(current == this.current)
-      check(state != State.APPLYING || fenced)
+      check(state !in setOf(State.APPLYING, State.RANKS_CLEANED) || fenced)
       check(state != State.SUCCEEDED || stagingCleaned)
       this.current = current.toBuilder().setState(state).build()
       return this.current
@@ -653,7 +654,7 @@ class ImpressionDeletionInProcessTest {
       original: ScrubObjectVersion,
       replacement: ScrubObjectVersion,
     ): Boolean {
-      check(fenced && current.state == State.APPLYING)
+      check(fenced && current.state == if (purgeRanks) State.RANKS_CLEANED else State.APPLYING)
       if (live[original.uri] != original.generation) return false
       publications += original.uri to original.generation
       live[original.uri] = replacement.generation

@@ -218,9 +218,9 @@ class ImpressionDeletionCoordinatorTest {
       deletion: ImpressionDeletion,
       plan: Plan,
       attemptNumber: Int,
-      beginApplying: suspend () -> Unit,
+      progress: ImpressionDeletionCoordinator.PublicationProgress,
     ) {
-      beginApplying()
+      progress.beginApplying()
       assertThat(this.deletion.state).isEqualTo(State.APPLYING)
       check(!failCleanup) { "Archived files remain recoverable" }
     }

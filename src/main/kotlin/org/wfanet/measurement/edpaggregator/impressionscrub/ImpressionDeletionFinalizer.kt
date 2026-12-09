@@ -36,7 +36,7 @@ class ImpressionDeletionFinalizer(
     plan: SealedPlan,
     context: Context,
     attempt: ImpressionScrubAttempt,
-    beginApplying: suspend () -> Unit,
+    progress: ImpressionDeletionCoordinator.PublicationProgress,
   ) {
     val scope = request.scope
     catalog.withScope(request, attempt) { session ->
@@ -56,8 +56,10 @@ class ImpressionDeletionFinalizer(
           }
 
       val receipts = BatchReceipts(plan, context.manifests)
-      beginApplying()
-      if (scope.purgeRankMaps && !context.manifests.rankCleanupComplete()) {
+      progress.beginApplying()
+      if (
+        scope.purgeRankMaps && !progress.ranksCleaned && !context.manifests.rankCleanupComplete()
+      ) {
         check(!context.manifests.sawUnreadableRankSource()) {
           "Cannot verify rank cleanup because a required raw source was unreadable"
         }
@@ -81,6 +83,9 @@ class ImpressionDeletionFinalizer(
         )
         // A retry can finish raw and archive cleanup without rescanning deleted sources.
         context.manifests.recordRankCleanupComplete()
+      }
+      if (scope.purgeRankMaps && !progress.ranksCleaned) {
+        progress.recordRanksCleaned()
       }
       live.publish(request, attempt, plan, context.manifests, context.inventory, session)
       val archives =

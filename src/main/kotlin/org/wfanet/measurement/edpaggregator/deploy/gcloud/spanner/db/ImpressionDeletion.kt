@@ -35,29 +35,55 @@ suspend fun AsyncDatabaseClient.ReadContext.hasActiveImpressionDeletion(
   provider: String,
   operation: String,
   allowPreparing: Boolean,
+  allowRanksCleaned: Boolean = true,
 ): Boolean {
-  val state = getFenceDeletion(provider, operation, listOf("State"))?.getLong("State")
-  return state == State.APPLYING.number.toLong() ||
-    (allowPreparing && state == State.PREPARING.number.toLong())
+  val state = getFenceDeletion(provider, operation, listOf("State"))?.state()
+  return when (state) {
+    State.PREPARING -> allowPreparing
+    State.APPLYING -> true
+    State.RANKS_CLEANED -> allowRanksCleaned
+    else -> false
+  }
+}
+
+data class ImpressionDeletionFencePolicy(val cutoff: Timestamp, val holdsRankWriters: Boolean)
+
+/** Old uploads stay paused; a rank cleanup also pauses writers until rank verification. */
+suspend fun AsyncDatabaseClient.ReadContext.getImpressionDeletionFencePolicy(
+  provider: String,
+  operation: String,
+): ImpressionDeletionFencePolicy? {
+  val row =
+    getFenceDeletion(provider, operation, listOf("State", "Details", "CreateTime")) ?: return null
+  return row.toFencePolicy()
 }
 
 /**
- * Returns the cutoff for a coordinated deletion that only changes raw storage.
- *
- * A rank cleanup still uses the provider-wide drain: an active rank writer can publish a new
- * cumulative map seeded from an older map even if the upload itself only contains clean rows.
+ * Preserves rank and registration safeguards even if a partially applied attempt releases its
+ * fence.
  */
-suspend fun AsyncDatabaseClient.ReadContext.getRawOnlyDeletionFenceCutoff(
-  provider: String,
-  operation: String,
-): Timestamp? {
+suspend fun AsyncDatabaseClient.ReadContext.getApplyingImpressionDeletionFencePolicy(
+  provider: String
+): ImpressionDeletionFencePolicy? {
+  val id = getActiveImpressionDeletionId(provider) ?: return null
   val row =
-    getFenceDeletion(provider, operation, listOf("State", "Details", "CreateTime")) ?: return null
-  val state = State.forNumber(row.getLong("State").toInt())
-  if (state != State.PREPARING && state != State.APPLYING) return null
-  val details = ImpressionDeletionDetails.parseFrom(row.getBytes("Details").toByteArray())
-  return if (details.purgeRankMaps) null else row.getTimestamp("CreateTime")
+    readRow("ImpressionDeletions", Key.of(provider, id), listOf("State", "Details", "CreateTime"))
+      ?: return null
+  if (row.state() !in setOf(State.APPLYING, State.RANKS_CLEANED)) return null
+  return row.toFencePolicy()
 }
+
+private fun Struct.toFencePolicy(): ImpressionDeletionFencePolicy? {
+  val state = state()
+  if (state !in setOf(State.PREPARING, State.APPLYING, State.RANKS_CLEANED)) return null
+  val details = ImpressionDeletionDetails.parseFrom(getBytes("Details").toByteArray())
+  return ImpressionDeletionFencePolicy(
+    getTimestamp("CreateTime"),
+    holdsRankWriters = details.purgeRankMaps && state != State.RANKS_CLEANED,
+  )
+}
+
+private fun Struct.state(): State? = State.forNumber(getLong("State").toInt())
 
 private suspend fun AsyncDatabaseClient.ReadContext.getFenceDeletion(
   provider: String,

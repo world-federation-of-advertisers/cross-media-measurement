@@ -39,12 +39,13 @@ import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.findInProgr
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.findNewerSnapshotBasis
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.findRawImpressionUploadModelLineByRequestId
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.findRawImpressionUploadModelLinesByRequestIds
+import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.getApplyingImpressionDeletionFencePolicy
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.getImpressionDeletionCutoff
+import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.getImpressionDeletionFencePolicy
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.getRawImpressionUploadByResourceId
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.getRawImpressionUploadId
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.getRawImpressionUploadModelLineByResourceIds
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.getRawImpressionUploadState
-import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.getRawOnlyDeletionFenceCutoff
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.getVidLabelingEvictionFence
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.getVidLabelingEvictionOperationId
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.hasPendingVidLabelingCorrection
@@ -1026,6 +1027,7 @@ class SpannerRawImpressionUploadModelLineService(
               dataProviderResourceId,
               rawImpressionUploadResourceId,
               currentState,
+              nextState,
             )
           } else {
             ""
@@ -1194,7 +1196,7 @@ class SpannerRawImpressionUploadModelLineService(
     if (
       upload.processingDeferred ||
         upload.evictionOperationId == operationId ||
-        getRawOnlyDeletionFenceCutoff(dataProviderResourceId, operationId) != null
+        getImpressionDeletionFencePolicy(dataProviderResourceId, operationId) != null
     )
       return
     throw Status.FAILED_PRECONDITION.withDescription(
@@ -1208,6 +1210,7 @@ class SpannerRawImpressionUploadModelLineService(
     dataProviderResourceId: String,
     rawImpressionUploadResourceId: String,
     currentState: State,
+    nextState: State,
   ): String {
     val fence = getVidLabelingEvictionFence(dataProviderResourceId)
     val result =
@@ -1217,6 +1220,24 @@ class SpannerRawImpressionUploadModelLineService(
     if (currentState !in PROCESSING_STATES && result.isHeldForImpressionDeletion(deletionCutoff)) {
       throw Status.FAILED_PRECONDITION.withDescription(
           "RawImpressionUpload $rawImpressionUploadResourceId is held for impression deletion"
+        )
+        .asRuntimeException()
+    }
+    val policy =
+      if (fence != null) {
+        getImpressionDeletionFencePolicy(dataProviderResourceId, fence.evictionOperationId)
+      } else if (deletionCutoff != null && nextState in RANK_WRITING_STATES) {
+        getApplyingImpressionDeletionFencePolicy(dataProviderResourceId)
+      } else {
+        null
+      }
+    if (
+      policy?.holdsRankWriters == true &&
+        nextState in RANK_WRITING_STATES &&
+        currentState !in RANK_WRITING_STATES
+    ) {
+      throw Status.FAILED_PRECONDITION.withDescription(
+          "Wait for impression deletion to finish rank cleanup before starting memoized labeling"
         )
         .asRuntimeException()
     }
@@ -1242,12 +1263,10 @@ class SpannerRawImpressionUploadModelLineService(
       }
       return ""
     }
-    val rawOnlyCutoff =
-      getRawOnlyDeletionFenceCutoff(dataProviderResourceId, fence.evictionOperationId)
     if (
-      rawOnlyCutoff != null &&
+      policy != null &&
         upload.registrationComplete &&
-        !result.isHeldForImpressionDeletion(rawOnlyCutoff)
+        !result.isHeldForImpressionDeletion(policy.cutoff)
     ) {
       return ""
     }
@@ -1341,6 +1360,12 @@ class SpannerRawImpressionUploadModelLineService(
     private const val MAX_PAGE_SIZE = 100
     private const val MAX_BATCH_SIZE = 50
     private const val DEFAULT_PAGE_SIZE = 50
+
+    private val RANK_WRITING_STATES =
+      setOf(
+        State.RAW_IMPRESSION_UPLOAD_MODEL_LINE_STATE_POOL_ASSIGNING,
+        State.RAW_IMPRESSION_UPLOAD_MODEL_LINE_STATE_RANKING,
+      )
 
     private val PROCESSING_STATES =
       setOf(

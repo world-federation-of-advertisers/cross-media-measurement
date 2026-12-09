@@ -33,9 +33,10 @@ import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.RawImpressi
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.findExistingUploadFilesByRequestIds
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.findProviderUploadFilePageEnd
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.findRetainedReplacementFiles
+import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.getApplyingImpressionDeletionFencePolicy
+import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.getImpressionDeletionFencePolicy
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.getRawImpressionUploadByResourceId
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.getRawImpressionUploadFileByResourceId
-import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.getRawOnlyDeletionFenceCutoff
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.getUploadFilesByResourceIds
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.getVidLabelingEvictionFence
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.insertRawImpressionUploadFile
@@ -731,9 +732,14 @@ class SpannerRawImpressionUploadFileService(
   private suspend fun AsyncDatabaseClient.ReadContext.getRawDeletionRegistrationCutoff(
     provider: String
   ): Timestamp? {
-    val fence = getVidLabelingEvictionFence(provider) ?: return null
-    if (fence.state != VID_LABELING_EVICTION_FENCE_STATE_EVICTING) return null
-    return getRawOnlyDeletionFenceCutoff(provider, fence.evictionOperationId)?.toProto()
+    val fence = getVidLabelingEvictionFence(provider)
+    val policy =
+      if (fence?.state == VID_LABELING_EVICTION_FENCE_STATE_EVICTING) {
+        getImpressionDeletionFencePolicy(provider, fence.evictionOperationId)
+      } else {
+        getApplyingImpressionDeletionFencePolicy(provider)
+      }
+    return policy?.cutoff?.toProto()
   }
 
   private fun requireSourceAfterRawDeletionCutoff(source: Timestamp?, cutoff: Timestamp?) {

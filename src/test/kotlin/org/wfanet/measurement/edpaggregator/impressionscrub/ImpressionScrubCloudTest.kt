@@ -475,7 +475,8 @@ class ImpressionScrubCloudTest {
           ImpressionDeletion.State.REJECTED ->
             error("Synthetic impression deletion rejected: " + name)
           ImpressionDeletion.State.PREPARING,
-          ImpressionDeletion.State.APPLYING -> delay(1_000)
+          ImpressionDeletion.State.APPLYING,
+          ImpressionDeletion.State.RANKS_CLEANED -> delay(1_000)
           else -> error("Unexpected deletion state: " + state)
         }
       }

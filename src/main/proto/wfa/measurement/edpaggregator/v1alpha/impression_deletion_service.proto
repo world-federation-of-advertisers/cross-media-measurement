@@ -128,6 +128,10 @@ message ImpressionDeletion {
 
     // The request failed validation before any file changes began.
     REJECTED = 4;
+
+    // Rank maps have been verified. Clean uploads may start rank work while
+    // raw publication and archive cleanup finish.
+    RANKS_CLEANED = 5;
   }
 
   // Current phase.
@@ -182,8 +186,10 @@ message AdvanceImpressionDeletionRequest {
         "edpaggregator.halo-cmm.org/ImpressionDeletion"
   ];
 
-  // The new phase. PREPARING may advance to APPLYING or REJECTED; APPLYING
-  // may advance to SUCCEEDED after all cleanup finishes.
+  // PREPARING may advance to APPLYING or REJECTED. If rank cleanup was
+  // requested, APPLYING advances to RANKS_CLEANED after rank verification.
+  // After raw publication and archive cleanup, APPLYING (without rank cleanup)
+  // or RANKS_CLEANED may advance to SUCCEEDED.
   //
   // (-- api-linter: core::0216::state-field-output-only=disabled
   //     aip.dev/not-precedent: This field is the requested destination.
@@ -195,8 +201,8 @@ message AdvanceImpressionDeletionRequest {
   string etag = 3 [(google.api.field_behavior) = REQUIRED];
 
   // The finalizer's WorkItem attempt number used to acquire the provider fence.
-  // Required for `APPLYING` and `SUCCEEDED`; omitted for `REJECTED`.
-  // Entering `APPLYING` requires the attempt to own the drained fence.
+  // Required for `APPLYING`, `RANKS_CLEANED` and `SUCCEEDED`; omitted for `REJECTED`.
+  // Entering `APPLYING` or `RANKS_CLEANED` requires the attempt to own the drained fence.
   // Reporting `SUCCEEDED` requires it to have released the fence after cleanup.
   optional int32 work_item_attempt_number = 4
       [(google.api.field_behavior) = OPTIONAL];

@@ -2329,9 +2329,12 @@ continue labeling throughout staging, publication, and archive cleanup.
 Publication waits for older work already running; queued older work resumes
 after deletion completes. During publication, Metadata Storage asks callers
 to retry registrations of older or unverified versions after the deletion.
-A request with rank cleanup uses the provider fence to drain labeling before
-replacing rank maps. The worker verifies and publishes replacements for
-in-scope versions before completing archive cleanup. When preserving archives,
+If the request includes rank cleanup, the finalizer first waits for ongoing
+memoized rank work. It holds new memoized work that could copy old rank entries;
+clean uploads that do not need new ranks can keep labeling. Once the finalizer
+verifies rank cleanup, Metadata Storage reports `RANKS_CLEANED` and clean uploads
+can start memoized rank work again. The deletion remains active until the worker
+publishes raw replacements and verifies archive cleanup. When preserving archives,
 it reuses the batch results for unchanged raw generations. Optional rank
 cleanup also reuses the no-match results for versions already checked by the
 batches. The finalizer checks matched files, previously retained private
@@ -2348,9 +2351,9 @@ fence when it starts publication and when it reports success after cleanup.
 Metadata Storage requires that attempt to own a drained fence before allowing
 publication. It checks the attempt again before releasing the provider's
 deletion reservation. Deploy both updated Metadata Storage servers and the
-updated worker before enabling coordinated deletion. Finish any requests
-started with workers that do not send the attempt number on both transitions
-before upgrading.
+updated worker before enabling coordinated deletion. If upgrading a preview
+deployment, finish older requests before switching both servers and the worker
+to the version that reports `RANKS_CLEANED`.
 
 The CLI requires `--metadata-storage-public-api-target` and accepts
 optionally `--metadata-storage-public-api-cert-host`. It prints the overall

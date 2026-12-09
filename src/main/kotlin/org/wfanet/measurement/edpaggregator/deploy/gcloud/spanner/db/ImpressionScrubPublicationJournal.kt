@@ -135,7 +135,12 @@ class ImpressionScrubPublicationJournal(
     val runner =
       database.readWriteTransaction(Options.tag("action=prepareImpressionScrubPublication"))
     return runner.run { txn ->
-      txn.requireActiveDeletion(provider, operation, allowPreparing = false)
+      txn.requireActiveDeletion(
+        provider,
+        operation,
+        allowPreparing = false,
+        allowRanksCleaned = publication.target !is Rank,
+      )
       txn.requireScrubFence(provider, operation, etag)
       val relocationUri = (publication.target as? RelocatedRaw)?.uri
       if (relocationUri != null) {
@@ -278,6 +283,14 @@ class ImpressionScrubPublicationJournal(
         }
         return@run
       }
+      if (publication.target is Rank) {
+        txn.requireActiveDeletion(
+          provider,
+          operation,
+          allowPreparing = false,
+          allowRanksCleaned = false,
+        )
+      }
       when (val target = publication.target) {
         Raw,
         is RelocatedRaw -> {
@@ -332,9 +345,11 @@ class ImpressionScrubPublicationJournal(
     provider: String,
     operation: String,
     allowPreparing: Boolean,
+    allowRanksCleaned: Boolean = true,
   ) {
     if (
-      requireAcceptedDeletion && !hasActiveImpressionDeletion(provider, operation, allowPreparing)
+      requireAcceptedDeletion &&
+        !hasActiveImpressionDeletion(provider, operation, allowPreparing, allowRanksCleaned)
     ) {
       throw PublicationFailure(Failure.DELETION_NOT_ACTIVE)
     }
