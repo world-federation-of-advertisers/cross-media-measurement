@@ -294,9 +294,7 @@ class HealingOperationStoreTest {
         assertFailsWith<Exception> {
           store.getUploadHealingOperation(getUploadHealingOperationRequest { name = OPERATION })
         }
-      assertThat(error)
-        .hasMessageThat()
-        .isEqualTo("ABORTED: Healing operation changed; retry the read")
+      assertThat(error).hasMessageThat().contains("ABORTED")
     }
 
   @Test

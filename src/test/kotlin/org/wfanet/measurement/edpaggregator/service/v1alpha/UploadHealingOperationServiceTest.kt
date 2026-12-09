@@ -151,6 +151,8 @@ class UploadHealingOperationServiceTest {
         }
       assertThat(full.serializedSize).isGreaterThan(4 * 1024 * 1024)
       val metadata = full.copy { steps.clear() }
+      val getProjections = mutableListOf<Boolean>()
+      val listProjections = mutableListOf<Boolean>()
       whenever(internalService.getUploadHealingOperation(any())).thenAnswer { invocation ->
         val request =
           invocation.getArgument<
@@ -158,6 +160,7 @@ class UploadHealingOperationServiceTest {
           >(
             0
           )
+        getProjections += request.excludeSteps
         if (request.excludeSteps) metadata else INTERNAL_OPERATION
       }
       whenever(internalService.listUploadHealingOperations(any())).thenAnswer { invocation ->
@@ -167,6 +170,7 @@ class UploadHealingOperationServiceTest {
           >(
             0
           )
+        listProjections += request.excludeSteps
         internalOperationsResponse {
           uploadHealingOperations += if (request.excludeSteps) metadata else INTERNAL_OPERATION
         }
@@ -196,6 +200,8 @@ class UploadHealingOperationServiceTest {
       val legacy =
         service.getUploadHealingOperation(getUploadHealingOperationRequest { this.name = name })
       assertThat(legacy.stepsCount).isEqualTo(1)
+      assertThat(getProjections).containsExactly(true, false).inOrder()
+      assertThat(listProjections).containsExactly(true)
     }
 
   @Test
@@ -252,6 +258,22 @@ class UploadHealingOperationServiceTest {
         )
       assertThat(last.uploadHealingStepsList).isEmpty()
       assertThat(last.nextPageToken).isEmpty()
+      for (otherParent in
+        listOf(
+          "dataProviders/other/uploadHealingOperations/$OPERATION_ID",
+          "$DATA_PROVIDER/uploadHealingOperations/another-operation",
+        )) {
+        val error =
+          assertFailsWith<StatusRuntimeException> {
+            service.listUploadHealingSteps(
+              listUploadHealingStepsRequest {
+                parent = otherParent
+                pageToken = first.nextPageToken
+              }
+            )
+          }
+        assertThat(error.status.code).isEqualTo(Status.Code.INVALID_ARGUMENT)
+      }
     }
 
   @Test
