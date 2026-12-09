@@ -133,12 +133,13 @@ class VidLabelingSinkTest {
     encryptionKeySemaphore: Semaphore =
       Semaphore(BaseVidLabelingSink.DEFAULT_ENCRYPTION_KEY_PARALLELISM),
     publicationObserver: (LabeledOutputPublication) -> Unit = {},
+    nullableColumns: Set<String> = fileMetadata.nullableColumns,
   ) =
     MemoizedVidLabelingSink(
       inputBlobUri = "file:///raw/file-1.parquet",
       modelLineContexts = contexts,
       impressionConverter = converter,
-      fileMetadata = fileMetadata,
+      fileMetadata = fileMetadata.copy(nullableColumns = nullableColumns),
       encryptKmsClient = encryptKmsClient,
       encryptKekUri = kekUri,
       outputStorageParams = outputStorageParams,
@@ -624,6 +625,7 @@ class VidLabelingSinkTest {
           ),
           converter =
             ParquetImpressionConverter(TestEvent.getDescriptor(), POPULATION_ATTRIBUTE_WRITER),
+          nullableColumns = setOf("reference"),
         )
       val rows =
         listOf(
@@ -734,6 +736,7 @@ class VidLabelingSinkTest {
           ),
           converter =
             ParquetImpressionConverter(TestEvent.getDescriptor(), POPULATION_ATTRIBUTE_WRITER),
+          nullableColumns = setOf("email", "phone_fp"),
         )
 
       try {
@@ -789,6 +792,109 @@ class VidLabelingSinkTest {
     }
 
   @Test
+  fun `fallback never fills an identity from a required Parquet column`() =
+    runBlocking<Unit> {
+      tempFolder.root.resolve("labeled").mkdirs()
+      val assigner = CapturingVidAssigner { FixedVidAssigner(VID).assign(it) }
+      val config =
+        VidLabelerParamsKt.modelLineConfig {
+          eventTemplateVersion = 1
+          requiredEntityKeyFieldMapping["campaign"] = "campaign"
+          val sources =
+            mapOf(
+              "event_id.id" to "event_id",
+              "timestamp_usec" to EVENT_TIME_COLUMN,
+              "profile_info.email_user_info.user_id" to "required_email",
+              "profile_info.logged_in_id_user_info.user_id" to "nullable_id",
+              "profile_info.phone_user_info.user_id_fingerprint" to "nullable_phone",
+            )
+          for ((path, name) in sources) {
+            labelerInputFieldMapping += labelerInputFieldMapping {
+              fieldPath = path
+              scalar = scalarColumn { column = name }
+            }
+          }
+        }
+      val context =
+        context(ActiveWindow(startMicros = 0L, endMicros = 10_000L), assigner = assigner)
+          .copy(config = config)
+      val conf = Configuration()
+      val file = tempFolder.root.resolve("identity-nullability.parquet")
+      val schema =
+        MessageTypeParser.parseMessageType(
+          """
+          message impression {
+            required binary event_id (STRING);
+            required int64 $EVENT_TIME_COLUMN;
+            required binary campaign (STRING);
+            required binary required_email (STRING);
+            optional binary nullable_id (STRING);
+            optional int64 nullable_phone (UINT_64);
+          }
+          """
+            .trimIndent()
+        )
+      val groups = SimpleGroupFactory(schema)
+      fun impression(event: String, micros: Long) =
+        groups
+          .newGroup()
+          .append("event_id", event)
+          .append(EVENT_TIME_COLUMN, micros)
+          .append("campaign", "campaign-1")
+          .append("required_email", "")
+      ExampleParquetWriter.builder(Path(file.toURI()))
+        .withConf(conf)
+        .withType(schema)
+        .withExtraMetaData(mapOf(RawImpressionFileMetadata.EVENT_DATE_KEY to "2026-06-30"))
+        .build()
+        .use {
+          it.write(impression("all-blank", 1_000L))
+          it.write(impression("zero-is-present", 2_000L).append("nullable_phone", 0L))
+        }
+      val reader = ParquetStorageClient(conf, Path(tempFolder.root.toURI()))
+      val blob = checkNotNull(reader.getBlob(file.name))
+      val footer = blob.readFooter()
+      val rows = blob.readRows().toList().map { DigestedEvent(row = it, digest = null) }
+      val sink =
+        sink(
+          listOf(context),
+          converter =
+            ParquetImpressionConverter(TestEvent.getDescriptor(), POPULATION_ATTRIBUTE_WRITER),
+          fileMetadata =
+            RawImpressionFileMetadata.fromFooterMetadata(
+              footer.keyValueMetadata,
+              footer.nullableColumns,
+            ),
+        )
+      try {
+        sink.processBatch(rows)
+        sink.commit()
+      } finally {
+        sink.close()
+      }
+
+      val inputs = assigner.inputs.associateBy { it.eventId.id }
+      val blank = inputs.getValue("all-blank").profileInfo
+      assertThat(blank.emailUserInfo.userId).isEmpty()
+      assertThat(Base64.getUrlDecoder().decode(blank.loggedInIdUserInfo.userId)).hasLength(16)
+      assertThat(blank.phoneUserInfo.hasUserIdFingerprint()).isTrue()
+      assertThat(blank.phoneUserInfo.userIdFingerprint).isNotEqualTo(0L)
+      val populated = inputs.getValue("zero-is-present").profileInfo
+      assertThat(populated.emailUserInfo.userId).isEmpty()
+      assertThat(populated.loggedInIdUserInfo.userId).isEmpty()
+      assertThat(populated.phoneUserInfo.hasUserIdFingerprint()).isTrue()
+      assertThat(populated.phoneUserInfo.userIdFingerprint).isEqualTo(0L)
+      assertThat(readImpressions(readSoleBlobDetails())).hasSize(2)
+      assertThat(
+          counterValue(
+            "edpa.vid_labeler.impressions_labeled_with_random_reference_id",
+            labelAttrs(),
+          )
+        )
+        .isEqualTo(1L)
+    }
+
+  @Test
   fun `compiled memoized model labels and counts a Parquet row with a cleared reference bucket`() =
     runBlocking<Unit> {
       tempFolder.root.resolve("labeled").mkdirs()
@@ -835,6 +941,7 @@ class VidLabelingSinkTest {
               .copy(config = config)
           ),
           converter = ParquetImpressionConverter(TestEvent.getDescriptor(), population),
+          nullableColumns = setOf("reference"),
         )
 
       // A cleared Parquet field arrives as KIND_NOT_SET, with the event and population data
@@ -1154,6 +1261,7 @@ class VidLabelingSinkTest {
               .copy(config = config)
           ),
           converter = ParquetImpressionConverter(TestEvent.getDescriptor(), population),
+          nullableColumns = setOf("phone_fp"),
         )
       fun row(event: String, timestamp: Long, fingerprint: ParquetValue) =
         DigestedEvent(
