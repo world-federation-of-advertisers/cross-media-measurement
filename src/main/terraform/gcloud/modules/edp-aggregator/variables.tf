@@ -764,7 +764,7 @@ variable "edpa_scheduled_job_inventory" {
     condition = alltrue([
       for id, item in var.edpa_scheduled_job_inventory :
       try(trimspace(id) != "" &&
-        try(toset(keys(item.labels)) == toset({
+        try(jsonencode(keys(item.labels)) == jsonencode(sort({
           availability = ["data_provider_name", "edpa_data_availability_monitor_storage_root", "edpa_data_availability_monitor_model_line", "edpa_data_availability_monitor_edp_impression_path"]
           vid_dispatch = ["data_provider_name"]
           vid_health   = ["data_provider_name"]
@@ -773,15 +773,19 @@ variable "edpa_scheduled_job_inventory" {
           fetcher_http = ["service_name"]
           compliance   = ["service_name"]
           activities   = ["container_name"]
-          recovery     = ["edpa_data_availability_recovery_edp_impression_path"]
-        }[item.job]), false) &&
-        alltrue([for value in values(item.labels) : try(trimspace(value) != "", false)]) &&
+          recovery     = ["container_name", "edpa_data_availability_recovery_edp_impression_path"]
+        }[item.job])), false) &&
+        alltrue([for key, value in item.labels : try(
+          trimspace(value) != "" || (
+            item.job == "availability" && contains(["data_provider_name", "edpa_data_availability_monitor_edp_impression_path"], key) && value == ""
+          ), false)
+        ]) &&
         item.enabled_since_seconds != null && item.enabled_since_seconds > 0 &&
         item.enabled_since_seconds == floor(item.enabled_since_seconds) &&
         item.max_age_seconds != null && item.max_age_seconds >= 60 && item.max_age_seconds <= 691200 &&
       item.max_age_seconds == floor(item.max_age_seconds), false)
     ])
-    error_message = "Set a supported job with its exact nonempty identity labels, a positive integral deployment epoch, and an integral max age from 60 seconds through eight days."
+    error_message = "Set a supported job with its exact identity labels (only the availability provider and root path can be empty), a positive integral deployment epoch, and an integral max age from 60 seconds through eight days."
   }
 
   validation {
@@ -790,5 +794,69 @@ variable "edpa_scheduled_job_inventory" {
       try(jsonencode([item.job, item.labels]), null)
     ])) == length(var.edpa_scheduled_job_inventory)
     error_message = "Each scheduled job and label set can be configured only once."
+  }
+}
+
+locals {
+  # Use the same expected identities for the alert catalog and Overview. Epoch
+  # gauges report the completion time directly. For the other jobs use the
+  # timestamp of a positive completion sample (or a zero-error recovery run).
+  edpa_scheduled_job_sources = {
+    availability = { metric = "workload.googleapis.com/edpa.data_availability.monitor_last_success", resource = "generic_task", labels = {}, sample_condition = "" }
+    vid_dispatch = { metric = "workload.googleapis.com/edpa.vid_labeling.scheduled_last_success", resource = "generic_task", labels = { task = "dispatch" }, sample_condition = "" }
+    vid_health   = { metric = "workload.googleapis.com/edpa.vid_labeling.scheduled_last_success", resource = "generic_task", labels = { task = "health" }, sample_condition = "" }
+    vid_healing  = { metric = "workload.googleapis.com/edpa.vid_labeling.scheduled_last_success", resource = "generic_task", labels = { task = "healing" }, sample_condition = "" }
+    fetcher      = { metric = "workload.googleapis.com/edpa.requisition_fetcher.fetch_latency_count", resource = "generic_task", labels = {}, sample_condition = "> 0" }
+    fetcher_http = { metric = "run.googleapis.com/request_count", resource = "cloud_run_revision", labels = { response_code = "200" }, sample_condition = "> 0" }
+    compliance   = { metric = "run.googleapis.com/request_count", resource = "cloud_run_revision", labels = { response_code_class = "2xx" }, sample_condition = "> 0" }
+    activities   = { metric = "workload.googleapis.com/edpa.event_group_activity.sync_latency_count", resource = "k8s_container", labels = {}, sample_condition = "> 0" }
+    recovery     = { metric = "workload.googleapis.com/edpa.data_availability_recovery.errors", resource = "k8s_container", labels = {}, sample_condition = "== 0" }
+  }
+
+  edpa_paused_scheduled_jobs = toset(concat(
+    var.requisition_fetcher_scheduler_config.paused ? ["fetcher", "fetcher_http"] : [],
+    var.vid_labeling_healing_controller_scheduler_config.paused ? ["vid_healing"] : [],
+  ))
+
+  edpa_enabled_scheduled_jobs = {
+    for id, job in var.edpa_scheduled_job_inventory : id => job
+    if !contains(local.edpa_paused_scheduled_jobs, job.job)
+  }
+  edpa_scheduled_job_selectors = {
+    for id, job in local.edpa_enabled_scheduled_jobs : id => format("{%s,%s}",
+      jsonencode(local.edpa_scheduled_job_sources[job.job].metric),
+      join(",", [for k, v in merge(job.labels, local.edpa_scheduled_job_sources[job.job].labels, {
+        monitored_resource = local.edpa_scheduled_job_sources[job.job].resource
+        project_id         = local.google_project_id
+      }) : format("%s=%s", k, jsonencode(v))]),
+    )
+  }
+  edpa_scheduled_job_last_success = {
+    for id, job in local.edpa_enabled_scheduled_jobs : id => (
+      local.edpa_scheduled_job_sources[job.job].sample_condition == ""
+      ? format("max(max_over_time(%s[%ds]))", local.edpa_scheduled_job_selectors[id], job.max_age_seconds)
+      : format("max(max_over_time(timestamp(%s %s)[%ds:1m]))",
+      local.edpa_scheduled_job_selectors[id], local.edpa_scheduled_job_sources[job.job].sample_condition, job.max_age_seconds)
+    )
+  }
+  edpa_scheduled_job_identity_labels = {
+    for id, job in local.edpa_enabled_scheduled_jobs : id => merge(job.labels, {
+      edpa_scheduled_job_id   = id
+      edpa_scheduled_job_kind = job.job
+    })
+  }
+  # Begin with an explicit expectation so a job can alert even if it has never
+  # emitted a series. Both the schedule grace and fresh sample are constrained
+  # to this deployment, so a previous run cannot hide a newly enabled job.
+  edpa_scheduled_job_overdue = {
+    for id, job in local.edpa_enabled_scheduled_jobs : id => format("%s%s%s",
+      join("", [for k in keys(local.edpa_scheduled_job_identity_labels[id]) : "label_replace("]),
+      format("((vector(time() - %d) > %d) unless on () (%s >= scalar(clamp_min(vector(time() - %d), %d))))",
+        job.enabled_since_seconds, job.max_age_seconds, local.edpa_scheduled_job_last_success[id],
+      job.max_age_seconds, job.enabled_since_seconds),
+      join("", [for k, v in local.edpa_scheduled_job_identity_labels[id] :
+        format(",%s,%s,\"__name__\",\".*\")", jsonencode(k), jsonencode(replace(v, "$", "$$")))
+      ]),
+    )
   }
 }
