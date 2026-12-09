@@ -65,6 +65,7 @@ import org.wfanet.measurement.internal.edpaggregator.RawImpressionUploadCorrecti
 import org.wfanet.measurement.internal.edpaggregator.RawImpressionUploadCorrectionCandidateServiceGrpcKt.RawImpressionUploadCorrectionCandidateServiceCoroutineStub as InternalCorrectionStub
 import org.wfanet.measurement.internal.edpaggregator.RawImpressionUploadFileServiceGrpcKt.RawImpressionUploadFileServiceCoroutineStub
 import org.wfanet.measurement.internal.edpaggregator.RawImpressionUploadModelLine
+import org.wfanet.measurement.internal.edpaggregator.RawImpressionUploadModelLine.FailureReason
 import org.wfanet.measurement.internal.edpaggregator.RawImpressionUploadModelLineServiceGrpcKt.RawImpressionUploadModelLineServiceCoroutineStub
 import org.wfanet.measurement.internal.edpaggregator.RawImpressionUploadModelLineState
 import org.wfanet.measurement.internal.edpaggregator.RawImpressionUploadServiceGrpcKt.RawImpressionUploadServiceCoroutineStub
@@ -82,6 +83,7 @@ import org.wfanet.measurement.internal.edpaggregator.createRawImpressionUploadMo
 import org.wfanet.measurement.internal.edpaggregator.createRawImpressionUploadRequest
 import org.wfanet.measurement.internal.edpaggregator.getRawImpressionUploadRequest
 import org.wfanet.measurement.internal.edpaggregator.listRawImpressionUploadsRequest
+import org.wfanet.measurement.internal.edpaggregator.markRawImpressionUploadModelLineFailedRequest
 import org.wfanet.measurement.internal.edpaggregator.markRawImpressionUploadModelLinePoolAssigningRequest
 import org.wfanet.measurement.internal.edpaggregator.markRawImpressionUploadModelLineRankingRequest
 import org.wfanet.measurement.internal.edpaggregator.markRawImpressionUploadRegistrationCompleteRequest
@@ -585,6 +587,70 @@ class ImpressionDeletionServiceTest {
         RawImpressionUploadModelLineState.RAW_IMPRESSION_UPLOAD_MODEL_LINE_STATE_POOL_ASSIGNING
       )
   }
+
+  @Test
+  fun `raw only cutover allows clean uploads and waits for running older work only`() =
+    runBlocking {
+      val queued = register("queued", listOf(null))
+      val running = start(register("running", listOf(null)))
+      val deletion = client.createImpressionDeletion(submit("first"))
+      val cleanTime = Timestamp.newBuilder().setSeconds(deletion.createTime.seconds + 60).build()
+      val reserved = acquire(deletion, 1, drain = false)
+      val draining = advanceFence(deletion, reserved, VID_LABELING_EVICTION_FENCE_STATE_DRAINING)
+      val cleanWhileDraining = start(register("clean-while-draining", listOf(cleanTime)))
+
+      assertThat(cleanWhileDraining.state)
+        .isEqualTo(
+          RawImpressionUploadModelLineState.RAW_IMPRESSION_UPLOAD_MODEL_LINE_STATE_POOL_ASSIGNING
+        )
+      val blocked =
+        assertFailsWith<StatusException> {
+          advanceFence(deletion, draining, VID_LABELING_EVICTION_FENCE_STATE_EVICTING)
+        }
+      assertThat(blocked.status.code).isEqualTo(Status.Code.FAILED_PRECONDITION)
+      modelLines.markRawImpressionUploadModelLineFailed(
+        markRawImpressionUploadModelLineFailedRequest {
+          dataProviderResourceId = PROVIDER_ID
+          rawImpressionUploadResourceId = running.rawImpressionUploadResourceId
+          rawImpressionUploadModelLineResourceId = running.rawImpressionUploadModelLineResourceId
+          etag = running.etag
+          requestId = UUID.randomUUID().toString()
+          errorMessage = "Work item stopped"
+          failureReason =
+            FailureReason.RAW_IMPRESSION_UPLOAD_MODEL_LINE_FAILURE_REASON_PROCESSING_FAILURE
+        }
+      )
+
+      val fence = advanceFence(deletion, draining, VID_LABELING_EVICTION_FENCE_STATE_EVICTING)
+      val applying = advance(deletion, State.APPLYING, 1)
+      val cleanDuringCutover =
+        start(register("clean-during-cutover", listOf(cleanTime, cleanTime), batch = true))
+      assertThat(cleanDuringCutover.state)
+        .isEqualTo(
+          RawImpressionUploadModelLineState.RAW_IMPRESSION_UPLOAD_MODEL_LINE_STATE_POOL_ASSIGNING
+        )
+      assertThat(held(queued)).isTrue()
+      assertThat(assertFailsWith<StatusException> { start(queued) }.status.code)
+        .isEqualTo(Status.Code.FAILED_PRECONDITION)
+
+      val oldRegistration =
+        assertFailsWith<StatusException> {
+          register("old-after-cutover", listOf(deletion.createTime))
+        }
+      assertThat(oldRegistration.status.code).isEqualTo(Status.Code.FAILED_PRECONDITION)
+      val unverifiedRegistration =
+        assertFailsWith<StatusException> {
+          register("unverified-after-cutover", listOf(cleanTime, null), batch = true)
+        }
+      assertThat(unverifiedRegistration.status.code).isEqualTo(Status.Code.FAILED_PRECONDITION)
+
+      release(applying, fence)
+      advance(applying, State.SUCCEEDED, 1)
+      assertThat(start(queued).state)
+        .isEqualTo(
+          RawImpressionUploadModelLineState.RAW_IMPRESSION_UPLOAD_MODEL_LINE_STATE_POOL_ASSIGNING
+        )
+    }
 
   @Test
   fun `a newer reported time cannot qualify an older generation for labeling`() = runBlocking {

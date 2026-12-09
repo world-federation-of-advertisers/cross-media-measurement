@@ -35,7 +35,9 @@ import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.findProvide
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.findRetainedReplacementFiles
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.getRawImpressionUploadByResourceId
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.getRawImpressionUploadFileByResourceId
+import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.getRawOnlyDeletionFenceCutoff
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.getUploadFilesByResourceIds
+import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.getVidLabelingEvictionFence
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.insertRawImpressionUploadFile
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.rawImpressionUploadFileExists
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.readRawImpressionUploadFiles
@@ -62,6 +64,7 @@ import org.wfanet.measurement.internal.edpaggregator.RawImpressionUpload
 import org.wfanet.measurement.internal.edpaggregator.RawImpressionUploadFile
 import org.wfanet.measurement.internal.edpaggregator.RawImpressionUploadFileServiceGrpcKt.RawImpressionUploadFileServiceCoroutineImplBase
 import org.wfanet.measurement.internal.edpaggregator.RawImpressionUploadState
+import org.wfanet.measurement.internal.edpaggregator.VidLabelingEvictionFenceState.VID_LABELING_EVICTION_FENCE_STATE_EVICTING
 import org.wfanet.measurement.internal.edpaggregator.batchCreateRawImpressionUploadFilesResponse
 import org.wfanet.measurement.internal.edpaggregator.batchDeleteRawImpressionUploadFilesResponse
 import org.wfanet.measurement.internal.edpaggregator.copy
@@ -160,6 +163,10 @@ class SpannerRawImpressionUploadFileService(
           val sourceTime =
             source?.sourceBlobCreateTime?.takeIf { source.hasSourceBlobCreateTime() }
               ?: verifiedSourceTime.takeIf { source == null }
+          requireSourceAfterRawDeletionCutoff(
+            sourceTime,
+            txn.getRawDeletionRegistrationCutoff(file.dataProviderResourceId),
+          )
           val fileId: Long =
             idGenerator.generateNewId { id ->
               txn.rawImpressionUploadFileExists(
@@ -321,6 +328,7 @@ class SpannerRawImpressionUploadFileService(
                 .filter { it.requestId !in existingByRequestId }
                 .map { it.rawImpressionUploadFile },
             )
+          val deletionCutoff = txn.getRawDeletionRegistrationCutoff(request.dataProviderResourceId)
           request.requestsList.zip(verifiedSourceTimes).map { (subRequest, verifiedSourceTime) ->
             if (
               subRequest.requestId.isNotEmpty() &&
@@ -338,6 +346,7 @@ class SpannerRawImpressionUploadFileService(
             val sourceTime =
               source?.sourceBlobCreateTime?.takeIf { source.hasSourceBlobCreateTime() }
                 ?: verifiedSourceTime.takeIf { source == null }
+            requireSourceAfterRawDeletionCutoff(sourceTime, deletionCutoff)
             val fileId: Long =
               idGenerator.generateNewId { id ->
                 txn.rawImpressionUploadFileExists(
@@ -716,6 +725,23 @@ class SpannerRawImpressionUploadFileService(
             deleteTime = commitTimestamp
           }
         }
+    }
+  }
+
+  private suspend fun AsyncDatabaseClient.ReadContext.getRawDeletionRegistrationCutoff(
+    provider: String
+  ): Timestamp? {
+    val fence = getVidLabelingEvictionFence(provider) ?: return null
+    if (fence.state != VID_LABELING_EVICTION_FENCE_STATE_EVICTING) return null
+    return getRawOnlyDeletionFenceCutoff(provider, fence.evictionOperationId)?.toProto()
+  }
+
+  private fun requireSourceAfterRawDeletionCutoff(source: Timestamp?, cutoff: Timestamp?) {
+    if (cutoff != null && (source == null || Timestamps.compare(source, cutoff) <= 0)) {
+      throw Status.FAILED_PRECONDITION.withDescription(
+          "Wait for impression deletion to finish before registering an older or unverified file"
+        )
+        .asRuntimeException()
     }
   }
 

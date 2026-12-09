@@ -16,10 +16,13 @@
 
 package org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db
 
+import com.google.cloud.Timestamp
 import com.google.cloud.spanner.Key
+import com.google.cloud.spanner.Struct
 import org.wfanet.measurement.edpaggregator.deletionPublicationOperationId
 import org.wfanet.measurement.gcloud.spanner.AsyncDatabaseClient
 import org.wfanet.measurement.internal.edpaggregator.ImpressionDeletion.State
+import org.wfanet.measurement.internal.edpaggregator.ImpressionDeletionDetails
 
 suspend fun AsyncDatabaseClient.ReadContext.getActiveImpressionDeletionId(
   provider: String
@@ -33,10 +36,35 @@ suspend fun AsyncDatabaseClient.ReadContext.hasActiveImpressionDeletion(
   operation: String,
   allowPreparing: Boolean,
 ): Boolean {
-  val id = getActiveImpressionDeletionId(provider) ?: return false
-  if (deletionPublicationOperationId(provider, id) != operation) return false
-  val state =
-    readRow("ImpressionDeletions", Key.of(provider, id), listOf("State"))?.getLong("State")
+  val state = getFenceDeletion(provider, operation, listOf("State"))?.getLong("State")
   return state == State.APPLYING.number.toLong() ||
     (allowPreparing && state == State.PREPARING.number.toLong())
+}
+
+/**
+ * Returns the cutoff for a coordinated deletion that only changes raw storage.
+ *
+ * A rank cleanup still uses the provider-wide drain: an active rank writer can publish a new
+ * cumulative map seeded from an older map even if the upload itself only contains clean rows.
+ */
+suspend fun AsyncDatabaseClient.ReadContext.getRawOnlyDeletionFenceCutoff(
+  provider: String,
+  operation: String,
+): Timestamp? {
+  val row =
+    getFenceDeletion(provider, operation, listOf("State", "Details", "CreateTime")) ?: return null
+  val state = State.forNumber(row.getLong("State").toInt())
+  if (state != State.PREPARING && state != State.APPLYING) return null
+  val details = ImpressionDeletionDetails.parseFrom(row.getBytes("Details").toByteArray())
+  return if (details.purgeRankMaps) null else row.getTimestamp("CreateTime")
+}
+
+private suspend fun AsyncDatabaseClient.ReadContext.getFenceDeletion(
+  provider: String,
+  operation: String,
+  columns: List<String>,
+): Struct? {
+  val id = getActiveImpressionDeletionId(provider) ?: return null
+  if (deletionPublicationOperationId(provider, id) != operation) return null
+  return readRow("ImpressionDeletions", Key.of(provider, id), columns)
 }
