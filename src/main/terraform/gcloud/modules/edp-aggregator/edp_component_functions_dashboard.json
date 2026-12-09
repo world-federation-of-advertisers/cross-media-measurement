@@ -120,7 +120,7 @@
             },
             "dataSets": [
               {
-                "legendTemplate": "p50 ${metric.labels.component} ${metric.labels.function}",
+                "legendTemplate": "p50 ${metric.labels.data_provider_name} ${metric.labels.component} ${metric.labels.function}",
                 "minAlignmentPeriod": "300s",
                 "plotType": "LINE",
                 "targetAxis": "Y1",
@@ -130,6 +130,7 @@
                       "alignmentPeriod": "300s",
                       "crossSeriesReducer": "REDUCE_PERCENTILE_50",
                       "groupByFields": [
+                        "metric.label.\"data_provider_name\"",
                         "metric.label.\"component\"",
                         "metric.label.\"function\""
                       ],
@@ -141,7 +142,7 @@
                 }
               },
               {
-                "legendTemplate": "p95 ${metric.labels.component} ${metric.labels.function}",
+                "legendTemplate": "p95 ${metric.labels.data_provider_name} ${metric.labels.component} ${metric.labels.function}",
                 "minAlignmentPeriod": "300s",
                 "plotType": "LINE",
                 "targetAxis": "Y1",
@@ -151,6 +152,7 @@
                       "alignmentPeriod": "300s",
                       "crossSeriesReducer": "REDUCE_PERCENTILE_95",
                       "groupByFields": [
+                        "metric.label.\"data_provider_name\"",
                         "metric.label.\"component\"",
                         "metric.label.\"function\""
                       ],
