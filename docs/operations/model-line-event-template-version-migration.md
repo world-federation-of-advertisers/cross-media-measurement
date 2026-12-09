@@ -66,3 +66,19 @@ Population validation requires every population attribute active in the selected
 version. Population filters referencing population attributes outside that
 version are rejected, so newer fields cannot be silently treated as default
 values for a historical population.
+
+## Before upgrading VID-labeling workers
+
+The new workers reject raw event mappings to any field annotated as a population
+attribute, including fields outside the model line's selected template version.
+Before upgrading the workers:
+
+1. Remove all population fields from `event_template_field_mapping` in both the
+   dispatcher and monitor configs. Keep declared demographic inputs required by
+   the model in `labeler_input_field_mapping`.
+2. Make sure the dispatcher and monitor use the corrected configs before
+   creating more work. Let affected queued and in-flight WorkItems finish on
+   the old workers, or regenerate that work using the corrected configs.
+
+Each WorkItem carries a copy of the mappings. Updating the shared configs does
+not repair an existing WorkItem, and retrying it does not refresh its mappings.
