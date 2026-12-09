@@ -143,6 +143,7 @@ class SubpoolAssignerAppTest {
       val row =
         mapOf(
           "raw_event_id" to parquetValue { stringValue = "event-1" },
+          "raw_person_id" to parquetValue { stringValue = "person-1" },
           "raw_time" to parquetValue { int64Value = 1_000_000_000L },
         )
       val parquetBlob =
@@ -151,6 +152,7 @@ class SubpoolAssignerAppTest {
           onBlocking { readSchema() } doReturn
             mapOf(
               "raw_event_id" to ParquetValue.KindCase.STRING_VALUE,
+              "raw_person_id" to ParquetValue.KindCase.STRING_VALUE,
               "raw_time" to ParquetValue.KindCase.INT64_VALUE,
             )
           onBlocking { readKeyValueMetadata() } doReturn emptyMap()
