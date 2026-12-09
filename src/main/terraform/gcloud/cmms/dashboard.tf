@@ -1271,9 +1271,7 @@ resource "google_monitoring_metric_descriptor" "dashboard_compliance_errors" {
 
 # Metric-based alert policy. The function records failed-check counts per section to the
 # edpa.dashboard_compliance.failed_checks gauge and increments edpa.dashboard_compliance.errors
-# on a genuine crash; this policy fires on either. Channels are attached out-of-band (as with
-# the
-# gcs-bucket DLQ alert); with none configured the policy still records incidents but pages no one.
+# on a genuine crash; this policy fires on either.
 resource "google_monitoring_alert_policy" "dashboard_compliance_failures" {
   count = local.deploy_dashboard_compliance_scheduler ? 1 : 0
   depends_on = [
@@ -1311,13 +1309,13 @@ resource "google_monitoring_alert_policy" "dashboard_compliance_failures" {
     }
   }
 
-  notification_channels = var.dashboard_alert_notification_channels
+  notification_channels = var.edpa_operator_alert_route == null ? var.dashboard_alert_notification_channels : var.edpa_operator_alert_route.channels
 
   alert_strategy {
     auto_close = "1800s"
   }
 
   documentation {
-    content = "The scheduled DashboardComplianceCheck reported one or more failed checks (edpa.dashboard_compliance.failed_checks > 0). Inspect the dashboard-compliance-check Cloud Function logs for SEVERE 'ALERT:' entries. Notification channels attach out-of-band via dashboard_alert_notification_channels; none are paged until one is set."
+    content = "The scheduled DashboardComplianceCheck reported one or more failed checks (edpa.dashboard_compliance.failed_checks > 0). Inspect the dashboard-compliance-check Cloud Function logs for SEVERE 'ALERT:' entries. Use the deployment guide to verify the intended operator received a notification."
   }
 }

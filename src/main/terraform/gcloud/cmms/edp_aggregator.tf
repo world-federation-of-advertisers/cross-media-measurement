@@ -721,6 +721,7 @@ resource "google_project_iam_custom_role" "terraform_logging_notification_rules"
 }
 
 module "edp_aggregator" {
+  operator_alert_notification_channels  = var.edpa_operator_alert_route == null ? null : var.edpa_operator_alert_route.channels
   vid_labeling_dispatch_work_item_queue = local.vid_labeling_dispatch_work_item_queue
   event_group_sync_memory               = var.event_group_sync_memory
   source                                = "../modules/edp-aggregator"
