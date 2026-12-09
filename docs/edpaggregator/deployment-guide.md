@@ -2094,3 +2094,6 @@ shows actual Kubernetes container restarts. Overview includes the age of the
 latest Fetcher latency sample as an activity proxy; the provider filter applies
 to the native Fetcher charts. Independent scheduled VID and availability success
 series and Scheduler failures require additional metric producers.
+
+Fulfilment and VID labelling show the same per-VM heap chart because the
+deployed worker templates share a telemetry service name.
