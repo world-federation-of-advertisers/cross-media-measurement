@@ -3762,10 +3762,11 @@ class EventGroupSyncTest {
     assertThat(results).isEmpty()
     verifyBlocking(eventGroupsServiceMock, times(0)) { batchCreateEventGroups(any()) }
     verifyBlocking(eventGroupsServiceMock, times(0)) { batchUpdateEventGroups(any()) }
-    val failureMetric = getMetrics().single { it.name == "edpa.event_group.sync_failure" }
+    val metrics = getMetrics()
+    val failureMetric = metrics.single { it.name == "edpa.event_group.sync_failure" }
     assertThat(failureMetric.longSumData.points.sumOf { it.value }).isEqualTo(2)
     val ratio =
-      getMetrics()
+      metrics
         .single { it.name == "edpa.event_group.sync_run_failure_ratio" }
         .histogramData
         .points
