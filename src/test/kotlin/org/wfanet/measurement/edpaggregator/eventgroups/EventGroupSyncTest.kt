@@ -3764,6 +3764,14 @@ class EventGroupSyncTest {
     verifyBlocking(eventGroupsServiceMock, times(0)) { batchUpdateEventGroups(any()) }
     val failureMetric = getMetrics().single { it.name == "edpa.event_group.sync_failure" }
     assertThat(failureMetric.longSumData.points.sumOf { it.value }).isEqualTo(2)
+    val ratio =
+      getMetrics()
+        .single { it.name == "edpa.event_group.sync_run_failure_ratio" }
+        .histogramData
+        .points
+        .single()
+    assertThat(ratio.count).isEqualTo(1L)
+    assertThat(ratio.sum).isEqualTo(1.0)
   }
 
   @Test
@@ -3934,7 +3942,7 @@ class EventGroupSyncTest {
           clientAccountsStub,
           unlinkedClientAccountsStub,
           inputs.asFlow(),
-          MinimumIntervalThrottler(Clock.systemUTC(), Duration.ofMillis(1)),
+          MinimumIntervalThrottler(Clock.systemUTC(), Duration.ZERO),
           100,
           entityKeyTypes = emptyList(),
           eventGroupReferenceIdEntityKeyMapping = null,
