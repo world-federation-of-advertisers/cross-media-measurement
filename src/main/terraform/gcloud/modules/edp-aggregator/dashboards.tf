@@ -40,14 +40,19 @@ resource "google_monitoring_dashboard" "edpa" {
   for_each = var.operator_dashboard_templates
   project  = coalesce(var.operator_dashboard_project, local.google_project_id)
   dashboard_json = templatefile("${path.module}/${each.key}.json.tmpl", {
-    project                      = coalesce(var.operator_dashboard_project, local.google_project_id)
-    main_subscriptions           = replace(join(", ", [for name in local.edpa_dashboard_main_subscriptions : jsonencode(name)]), "\"", "\\\"")
-    dead_letter_subscriptions    = replace(join(", ", [for name in local.edpa_dashboard_dead_letter_subscriptions : jsonencode(name)]), "\"", "\\\"")
-    vid_subscriptions            = replace(join(", ", [for queue in module.vid_labeling_queue : jsonencode(queue.pubsub_subscription.name)]), "\"", "\\\"")
-    vid_dlq_subscriptions        = replace(join(", ", [for queue in module.vid_labeling_queue : jsonencode(queue.dead_letter_subscription.name)]), "\"", "\\\"")
-    fulfiller_subscription       = module.result_fulfiller_queue.pubsub_subscription.name
-    fulfiller_queue              = var.requisition_fulfiller_config.queue.topic_name
-    fetcher_service              = var.cloud_function_configs.requisition_fetcher.function_name
+    project                   = coalesce(var.operator_dashboard_project, local.google_project_id)
+    main_subscriptions        = replace(join(", ", [for name in local.edpa_dashboard_main_subscriptions : jsonencode(name)]), "\"", "\\\"")
+    dead_letter_subscriptions = replace(join(", ", [for name in local.edpa_dashboard_dead_letter_subscriptions : jsonencode(name)]), "\"", "\\\"")
+    vid_subscriptions         = replace(join(", ", [for queue in module.vid_labeling_queue : jsonencode(queue.pubsub_subscription.name)]), "\"", "\\\"")
+    vid_dlq_subscriptions     = replace(join(", ", [for queue in module.vid_labeling_queue : jsonencode(queue.dead_letter_subscription.name)]), "\"", "\\\"")
+    fulfiller_subscription    = module.result_fulfiller_queue.pubsub_subscription.name
+    fulfiller_queue           = var.requisition_fulfiller_config.queue.topic_name
+    fetcher_service           = var.cloud_function_configs.requisition_fetcher.function_name
+    scheduled_job_overdue = jsonencode(
+      length(local.edpa_scheduled_job_overdue) == 0
+      ? "vector(0) > 0"
+      : format("(%s) / 3600", join(" or ", values(local.edpa_scheduled_job_overdue)))
+    )
     fulfiller_dlq_subscription   = module.result_fulfiller_queue.dead_letter_subscription.name
     event_group_subscription     = module.event_group_sync_work_item_queue.pubsub_subscription.name
     event_group_dlq_subscription = module.event_group_sync_work_item_queue.dead_letter_subscription.name
