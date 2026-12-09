@@ -74,7 +74,7 @@ locals {
     queue_function_http_errors = {
       name     = "Event and queue functions: sustained non-2xx responses"
       query    = "sum by (service_name) (increase({\"run.googleapis.com/request_count\",project_id=${jsonencode(local.google_project_id)},monitored_resource=\"cloud_run_revision\",service_name=~${jsonencode(join("|", local.edpa_event_function_names))},response_code_class!~\"2xx\"}[30m])) / (sum by (service_name) (increase({\"run.googleapis.com/request_count\",project_id=${jsonencode(local.google_project_id)},monitored_resource=\"cloud_run_revision\",service_name=~${jsonencode(join("|", local.edpa_event_function_names))}}[30m])) >= 5) > 0.05"
-      duration = "0s"
+      duration = "120s"
       action   = "Open the EDPA Infrastructure dashboard, then inspect Cloud Run revision request and error logs for this service."
     }
     function_memory = {
