@@ -17,7 +17,7 @@
         "widget": {
           "title": "Overview",
           "text": {
-            "content": "Start with delivery age, new dead letters and function 5xx responses. A drained DLQ can still have recent dead letters. A blank heartbeat or chart is not evidence of success. See the component dashboards before replaying work. The provider filter applies to the native Fetcher charts.",
+            "content": "Start with delivery age, new dead letters and function 5xx responses. A drained DLQ can still have recent dead letters. A blank heartbeat or chart is not evidence of success. See the component dashboards before replaying work. For Fetcher, the latency sample is a proxy for activity. The provider filter applies to the native Fetcher charts. Schedule success panels show known success. Blank means there is no sample in the displayed history. Fetcher and Dashboard Compliance currently expose activity proxies.",
             "format": "MARKDOWN"
           }
         }
@@ -358,6 +358,102 @@
             ],
             "yAxis": {
               "label": "messages",
+              "scale": "LINEAR"
+            }
+          }
+        }
+      },
+      {
+        "xPos": 24,
+        "yPos": 75,
+        "width": 24,
+        "height": 14,
+        "widget": {
+          "title": "Time since last successful availability check",
+          "xyChart": {
+            "dataSets": [
+              {
+                "plotType": "LINE",
+                "timeSeriesQuery": {
+                  "prometheusQuery": "(time() - max by (data_provider_name, edpa_data_availability_monitor_model_line, edpa_data_availability_monitor_edp_impression_path) (max_over_time({\"workload.googleapis.com/edpa.data_availability.monitor_last_success\",project_id=\"${project}\",monitored_resource=\"generic_task\"}[7d]))) / 3600"
+                },
+                "minAlignmentPeriod": "300s"
+              }
+            ],
+            "yAxis": {
+              "label": "hours",
+              "scale": "LINEAR"
+            }
+          }
+        }
+      },
+      {
+        "xPos": 0,
+        "yPos": 89,
+        "width": 24,
+        "height": 14,
+        "widget": {
+          "title": "Time since last successful VID dispatch",
+          "xyChart": {
+            "dataSets": [
+              {
+                "plotType": "LINE",
+                "timeSeriesQuery": {
+                  "prometheusQuery": "(time() - max by (task, data_provider_name) (max_over_time({\"workload.googleapis.com/edpa.vid_labeling.scheduled_last_success\",project_id=\"${project}\",monitored_resource=\"generic_task\",task=\"dispatch\"}[7d]))) / 3600"
+                },
+                "minAlignmentPeriod": "300s"
+              }
+            ],
+            "yAxis": {
+              "label": "hours",
+              "scale": "LINEAR"
+            }
+          }
+        }
+      },
+      {
+        "xPos": 24,
+        "yPos": 89,
+        "width": 24,
+        "height": 14,
+        "widget": {
+          "title": "Time since last successful VID health",
+          "xyChart": {
+            "dataSets": [
+              {
+                "plotType": "LINE",
+                "timeSeriesQuery": {
+                  "prometheusQuery": "(time() - max by (task, data_provider_name) (max_over_time({\"workload.googleapis.com/edpa.vid_labeling.scheduled_last_success\",project_id=\"${project}\",monitored_resource=\"generic_task\",task=\"health\"}[7d]))) / 3600"
+                },
+                "minAlignmentPeriod": "300s"
+              }
+            ],
+            "yAxis": {
+              "label": "hours",
+              "scale": "LINEAR"
+            }
+          }
+        }
+      },
+      {
+        "xPos": 0,
+        "yPos": 103,
+        "width": 24,
+        "height": 14,
+        "widget": {
+          "title": "Time since last successful VID healing",
+          "xyChart": {
+            "dataSets": [
+              {
+                "plotType": "LINE",
+                "timeSeriesQuery": {
+                  "prometheusQuery": "(time() - max by (task, data_provider_name) (max_over_time({\"workload.googleapis.com/edpa.vid_labeling.scheduled_last_success\",project_id=\"${project}\",monitored_resource=\"generic_task\",task=\"healing\"}[7d]))) / 3600"
+                },
+                "minAlignmentPeriod": "300s"
+              }
+            ],
+            "yAxis": {
+              "label": "hours",
               "scale": "LINEAR"
             }
           }
