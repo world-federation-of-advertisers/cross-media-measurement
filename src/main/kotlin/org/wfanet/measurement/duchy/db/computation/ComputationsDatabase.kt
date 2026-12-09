@@ -69,6 +69,9 @@ interface ComputationsDatabaseReader {
   suspend fun readRequisitionBlobKeys(localId: Long): List<String>
 }
 
+/** Identifies the local computation row and stage attempt acquired by a named claim. */
+data class TargetedClaim(val localComputationId: Long, val attempt: Long)
+
 /**
  * Relational database for keeping track of Computations of a single protocol type as they progress
  * through stages of a Computation within a Duchy.
@@ -144,6 +147,19 @@ interface ComputationsDatabaseTransactor<ProtocolT, StageT, StageDetailsT, Compu
     lockDuration: Duration,
     prioritizedStages: List<StageT> = listOf(),
   ): String?
+
+  /**
+   * Claims the named computation only if its protocol, stage, and lock allow it.
+   *
+   * @return the committed row and stage attempt, or null if not claimable.
+   */
+  suspend fun claimTask(
+    globalId: String,
+    protocol: ProtocolT,
+    stage: StageT,
+    ownerId: String,
+    lockDuration: Duration,
+  ): TargetedClaim?
 
   /**
    * Transitions a computation to a new stage.

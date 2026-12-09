@@ -18,6 +18,7 @@ import io.grpc.Status
 import java.time.Duration
 import java.time.Instant
 import org.wfanet.measurement.common.toJson
+import org.wfanet.measurement.common.toProtoTime
 import org.wfanet.measurement.duchy.db.computation.AfterTransition
 import org.wfanet.measurement.duchy.db.computation.BlobRef
 import org.wfanet.measurement.duchy.db.computation.ComputationEditToken
@@ -26,6 +27,7 @@ import org.wfanet.measurement.duchy.db.computation.ComputationProtocolStagesEnum
 import org.wfanet.measurement.duchy.db.computation.ComputationStatMetric
 import org.wfanet.measurement.duchy.db.computation.ComputationsDatabase
 import org.wfanet.measurement.duchy.db.computation.EndComputationReason
+import org.wfanet.measurement.duchy.db.computation.TargetedClaim
 import org.wfanet.measurement.duchy.db.computation.toCompletedReason
 import org.wfanet.measurement.duchy.service.internal.ComputationLockOwnerMismatchException
 import org.wfanet.measurement.duchy.service.internal.ComputationTokenVersionMismatchException
@@ -383,6 +385,37 @@ private constructor(
     }
     return claimed.localId.toString()
   }
+
+  override suspend fun claimTask(
+    globalId: String,
+    protocol: ComputationType,
+    stage: ComputationStage,
+    ownerId: String,
+    lockDuration: Duration,
+  ): TargetedClaim? =
+    synchronized(tokens) {
+      val localId = globalId.toLongOrNull() ?: return@synchronized null
+      val token = tokens[localId]
+      if (
+        token == null ||
+          token.globalComputationId != globalId ||
+          stageToProtocol(stage) != protocol ||
+          token.computationStage != stage ||
+          claimedComputations.containsKey(globalId)
+      ) {
+        return@synchronized null
+      }
+      val attempt = token.attempt + 1
+      tokens[token.localComputationId] =
+        token.copy {
+          this.attempt = attempt
+          lockOwner = ownerId
+          lockExpirationTime = Instant.now().plus(lockDuration).toProtoTime()
+          version += 1
+        }
+      claimedComputations[globalId] = ownerId
+      TargetedClaim(token.localComputationId, attempt.toLong())
+    }
 
   override suspend fun readComputationToken(globalId: String): ComputationToken? =
     tokens[globalId.toLong()]
