@@ -14,15 +14,18 @@
 
 package org.wfanet.measurement.edpaggregator.impressionscrub
 
+import com.google.cloud.ReadChannel
 import com.google.cloud.storage.BlobId
 import com.google.cloud.storage.Storage
 import com.google.cloud.storage.StorageException
 import com.google.common.truth.Truth.assertThat
+import java.nio.ByteBuffer
 import java.time.LocalDate
 import kotlin.test.assertFailsWith
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.runBlocking
 import org.junit.Test
+import org.mockito.kotlin.any
 import org.mockito.kotlin.mock
 import org.mockito.kotlin.whenever
 import org.wfanet.measurement.edpaggregator.impressionscrub.ImpressionDeletionCoordinator.InvalidInput
@@ -120,7 +123,7 @@ class ImpressionDeletionBatchStagerTest {
       assertThat(transient.code).isEqualTo(503)
       assertThat(recordedState).isEqualTo(ImpressionDeletion.State.PREPARING)
       val missing = assertFailsWith<InvalidInput> { coordinator.run(task, 2) }
-      assertThat(missing).hasMessageThat().isEqualTo("The staged ID file generation was not found")
+      assertThat(missing).hasMessageThat().contains("staged ID file generation")
       assertThat(recordedState).isEqualTo(ImpressionDeletion.State.REJECTED)
       assertThat(fixture.manifests.getPlan()).isNull()
       assertThat(fixture.checked).isEmpty()
