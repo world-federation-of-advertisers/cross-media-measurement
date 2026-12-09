@@ -75,3 +75,9 @@ kt_jvm_library(
         "@wfa_common_jvm//src/main/kotlin/org/wfanet/measurement/common",
     ],
 )
+
+kt_jvm_library(
+    name = "kms_http_errors",
+    srcs = ["KmsHttpErrors.kt"],
+    deps = ["//imports/java/com/google/api/client/http"],
+)
