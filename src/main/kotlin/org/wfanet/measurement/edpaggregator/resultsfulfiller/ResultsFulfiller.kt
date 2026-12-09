@@ -150,6 +150,13 @@ class ResultsFulfiller(
   private val impressionValidator: RequisitionImpressionValidator? = null,
 ) {
 
+  private val providerMetricAttributes =
+    Attributes.of(ResultsFulfillerMetrics.dataProviderKey, dataProvider)
+  private val requisitionSuccessAttributes =
+    ResultsFulfillerMetrics.statusSuccess.toBuilder().putAll(providerMetricAttributes).build()
+  private val requisitionFailureAttributes =
+    ResultsFulfillerMetrics.statusFailure.toBuilder().putAll(providerMetricAttributes).build()
+
   private val selectedModelLine =
     groupedRequisitions.selectedModelLine.takeIf(String::isNotEmpty)?.takeUnless { selected ->
       // Legacy routing can persist the configured storage alias in selected_model_line.
@@ -1014,7 +1021,7 @@ class ResultsFulfiller(
     val reportLatencySeconds =
       Duration.between(earliestCreateTime, reportCompletionTime).toNanos().toDouble() /
         NANOS_TO_SECONDS
-    metrics.reportFulfillmentLatency.record(reportLatencySeconds)
+    metrics.reportFulfillmentLatency.record(reportLatencySeconds, providerMetricAttributes)
     span.addEvent(
       EVENT_REPORT_PROCESSING_FINISHED,
       Attributes.builder()
@@ -1038,9 +1045,10 @@ class ResultsFulfiller(
     val requisitionLatency =
       Duration.between(requisitionMetadata.cmmsCreateTime.toInstant(), Instant.now())
     metrics.requisitionFulfillmentLatency.record(
-      requisitionLatency.toNanos().toDouble() / NANOS_TO_SECONDS
+      requisitionLatency.toNanos().toDouble() / NANOS_TO_SECONDS,
+      providerMetricAttributes,
     )
-    metrics.requisitionsProcessed.add(1, ResultsFulfillerMetrics.statusSuccess)
+    metrics.requisitionsProcessed.add(1, requisitionSuccessAttributes)
     span.addEvent(
       EVENT_REQUISITION_PROCESSING_FINISHED,
       Attributes.builder()
@@ -1105,7 +1113,7 @@ class ResultsFulfiller(
         }
         .build(),
     )
-    metrics.requisitionsProcessed.add(1, ResultsFulfillerMetrics.statusFailure)
+    metrics.requisitionsProcessed.add(1, requisitionFailureAttributes)
   }
 
   private fun publicRefusalDescription(error: RequisitionRefusalException): String =
