@@ -20,6 +20,7 @@ import com.google.crypto.tink.KeyTemplates
 import com.google.crypto.tink.KeysetHandle
 import com.google.crypto.tink.RegistryConfiguration
 import com.google.crypto.tink.aead.AeadConfig
+import java.nio.ByteBuffer
 import java.nio.file.Files
 import kotlin.test.assertFailsWith
 import kotlinx.coroutines.runBlocking
@@ -40,6 +41,8 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import org.wfanet.measurement.common.crypto.tink.testing.FakeKmsClient
+import org.wfanet.measurement.edpaggregator.rawimpressions.UserIdDigest
+import org.wfanet.measurement.edpaggregator.rawimpressions.UserIdDigestExtractor
 import org.wfanet.measurement.storage.ParquetEncryptionConfig
 import org.wfanet.measurement.storage.ParquetKmsClient
 
@@ -222,6 +225,54 @@ class ParquetReferenceBucketScrubberTest {
     assertThat(rewritten[0].getFieldRepetitionCount("user_id_fingerprint")).isEqualTo(0)
     assertThat(rewritten[1].getLong("user_id_fingerprint", 0)).isEqualTo(7L)
   }
+
+  @Test
+  fun `rank cleanup hashes integer keys as the same decimal strings as pool assignment`() =
+    runBlocking {
+      val inputSchema =
+        MessageTypeParser.parseMessageType(
+          "message input { required binary bucket (STRING); required int64 signed_key; " +
+            "optional int32 unsigned_key (UINT_32); }"
+        )
+      val groups = SimpleGroupFactory(inputSchema)
+      val input = path("numeric-ranks.pq")
+      ExampleParquetWriter.builder(input).withConf(conf).withType(inputSchema).build().use {
+        it.write(
+          groups
+            .newGroup()
+            .append("bucket", "match")
+            .append("signed_key", 0L)
+            .append("unsigned_key", -1)
+        )
+        it.write(groups.newGroup().append("bucket", "match").append("signed_key", -1L))
+        it.write(
+          groups
+            .newGroup()
+            .append("bucket", "keep")
+            .append("signed_key", 7L)
+            .append("unsigned_key", 8)
+        )
+      }
+
+      val emitted = mutableListOf<Pair<String, UserIdDigest>>()
+      scrubber.collectRankFingerprints(
+        input,
+        "bucket",
+        setOf("match"),
+        setOf("signed_key", "unsigned_key"),
+      ) { column, digest ->
+        emitted += column to digest
+      }
+
+      val extractor = UserIdDigestExtractor()
+      fun digest(value: String) = extractor.extract(ByteBuffer.wrap(value.encodeToByteArray()))
+      assertThat(emitted)
+        .containsExactly(
+          "signed_key" to digest("0"),
+          "signed_key" to digest("-1"),
+          "unsigned_key" to digest("4294967295"),
+        )
+    }
 
   @Test
   fun `makes no replacement for an unmatched Parquet file`() = runBlocking {

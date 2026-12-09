@@ -14,6 +14,7 @@
 
 package org.wfanet.measurement.edpaggregator.impressionscrub
 
+import java.nio.ByteBuffer
 import java.security.MessageDigest
 import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.CoroutineDispatcher
@@ -52,8 +53,10 @@ import org.apache.parquet.schema.PrimitiveType
 import org.apache.parquet.schema.PrimitiveType.PrimitiveTypeName
 import org.apache.parquet.schema.Type
 import org.apache.parquet.schema.Types
+import org.wfanet.measurement.edpaggregator.rawimpressions.ProtoRowProjector
 import org.wfanet.measurement.edpaggregator.rawimpressions.UserIdDigest
 import org.wfanet.measurement.edpaggregator.rawimpressions.UserIdDigestExtractor
+import org.wfanet.measurement.storage.parquetValue
 
 /** Streams an exact Parquet input into an unpublished replacement using the source schema. */
 class ParquetReferenceBucketScrubber(
@@ -262,42 +265,85 @@ class ParquetReferenceBucketScrubber(
         "Reference bucket column must contain a single scalar"
       }
       val matches = matcher(field.asPrimitiveType(), index, values)
-      val keyFields =
-        userIdColumns.filter(schema::containsField).associateWith(schema::getFieldIndex)
+      val keyReaders =
+        userIdColumns.filter(schema::containsField).associateWith {
+          rankUserIdBytes(schema, schema.getFieldIndex(it))
+        }
       // This file could not contribute ranks to any of the retained maps. Raw deletion still
       // checks the requested bucket column independently.
-      if (keyFields.isEmpty()) return@withContext
-      for (keyIndex in keyFields.values) {
-        val keyField = schema.getType(keyIndex)
-        require(
-          keyField.isPrimitive &&
-            keyField.asPrimitiveType().primitiveTypeName == PrimitiveTypeName.BINARY &&
-            keyField.repetition != Type.Repetition.REPEATED
-        ) {
-          "Rank user ID columns must contain scalar bytes or text"
-        }
-      }
+      if (keyReaders.isEmpty()) return@withContext
       val digests = UserIdDigestExtractor()
       read(input, readConfig).use { reader ->
         while (true) {
           ensureActive()
           val row = reader.read() ?: break
           if (!matches(row)) continue
-          for ((keyColumn, keyIndex) in keyFields) {
-            if (row.getFieldRepetitionCount(keyIndex) == 0) continue
-            val userId = row.getBinary(keyIndex, 0)
-            val bytes =
-              if (schema.getType(keyIndex).logicalTypeAnnotation is StringLogicalTypeAnnotation) {
-                java.nio.ByteBuffer.wrap(userId.toStringUsingUTF8().encodeToByteArray())
-              } else {
-                userId.toByteBuffer()
-              }
+          for ((keyColumn, readKey) in keyReaders) {
+            val bytes = readKey(row) ?: continue
             // Pool assignment does not rank rows with a missing or empty key.
             if (bytes.hasRemaining()) emit(keyColumn, digests.extract(bytes))
           }
         }
       }
     }
+
+  /**
+   * Mirrors the reader's byte encoding for the scalar Parquet user IDs that can contribute ranks.
+   */
+  private fun rankUserIdBytes(schema: MessageType, index: Int): (Group) -> ByteBuffer? {
+    val field = schema.getType(index)
+    require(field.isPrimitive && field.repetition != Type.Repetition.REPEATED) {
+      "Rank user ID columns must contain a single scalar"
+    }
+    val annotation = field.logicalTypeAnnotation
+    val unsigned = annotation is IntLogicalTypeAnnotation && !annotation.isSigned
+    val read: (Group) -> ByteBuffer =
+      when (field.asPrimitiveType().primitiveTypeName) {
+        PrimitiveTypeName.BINARY ->
+          if (annotation is StringLogicalTypeAnnotation) {
+            { row ->
+              ByteBuffer.wrap(row.getBinary(index, 0).toStringUsingUTF8().encodeToByteArray())
+            }
+          } else {
+            { row -> row.getBinary(index, 0).toByteBuffer() }
+          }
+        PrimitiveTypeName.INT32 -> {
+          require(annotation == null || annotation is IntLogicalTypeAnnotation) {
+            "Rank user ID columns must contain scalar bytes, text, or integers"
+          }
+          val readInt: (Group) -> ByteBuffer = { row ->
+            val value = parquetValue {
+              if (unsigned) uint32Value = row.getInteger(index, 0)
+              else int32Value = row.getInteger(index, 0)
+            }
+            ByteBuffer.wrap(
+              requireNotNull(ProtoRowProjector.decimalIntegerOrNull(value)).encodeToByteArray()
+            )
+          }
+          readInt
+        }
+        PrimitiveTypeName.INT64 -> {
+          require(annotation == null || annotation is IntLogicalTypeAnnotation) {
+            "Rank user ID columns must contain scalar bytes, text, or integers"
+          }
+          val readLong: (Group) -> ByteBuffer = { row ->
+            val value = parquetValue {
+              if (unsigned) uint64Value = row.getLong(index, 0)
+              else int64Value = row.getLong(index, 0)
+            }
+            ByteBuffer.wrap(
+              requireNotNull(ProtoRowProjector.decimalIntegerOrNull(value)).encodeToByteArray()
+            )
+          }
+          readLong
+        }
+        else ->
+          throw IllegalArgumentException(
+            "Rank user ID columns must contain scalar bytes, text, or integers"
+          )
+      }
+    return { row -> if (row.getFieldRepetitionCount(index) == 0) null else read(row) }
+  }
 
   private fun CoroutineScope.hasMatchingBucket(
     file: ParquetFileReader,
