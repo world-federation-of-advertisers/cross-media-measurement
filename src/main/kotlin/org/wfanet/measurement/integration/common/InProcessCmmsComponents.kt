@@ -89,6 +89,7 @@ class InProcessCmmsComponents(
   private val syntheticEventGroupSpecs: List<SyntheticEventGroupSpec> =
     SyntheticGenerationSpecs.SYNTHETIC_DATA_SPECS_SMALL,
   private val duchyNames: List<String> = ALL_DUCHY_NAMES,
+  private val trusTeeQueue: (() -> InProcessDuchy.TrusTeeQueue)? = null,
 ) : TestRule {
   private val kingdomDataServices: DataServices
     get() = kingdomDataServicesRule.value
@@ -120,6 +121,7 @@ class InProcessCmmsComponents(
         trustedCertificates = TRUSTED_CERTIFICATES,
         trusTeeKmsClient = trusTeeKmsClient,
         verboseGrpcLogging = false,
+        trusTeeQueue = if (it == "aggregator") trusTeeQueue else null,
       )
     }
   }

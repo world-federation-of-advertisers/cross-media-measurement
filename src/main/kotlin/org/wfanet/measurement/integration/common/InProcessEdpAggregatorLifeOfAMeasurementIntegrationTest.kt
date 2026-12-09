@@ -55,6 +55,8 @@ import org.wfanet.measurement.eventdataprovider.requisition.v2alpha.common.InMem
 import org.wfanet.measurement.gcloud.pubsub.testing.GooglePubSubEmulatorClient
 import org.wfanet.measurement.gcloud.pubsub.testing.GooglePubSubEmulatorProvider
 import org.wfanet.measurement.gcloud.spanner.testing.SpannerDatabaseAdmin
+import org.wfanet.measurement.integration.common.InProcessEdpAggregatorComponents.Companion.TRUS_TEE_SUBSCRIPTION
+import org.wfanet.measurement.integration.common.InProcessEdpAggregatorComponents.Companion.TRUS_TEE_TOPIC
 import org.wfanet.measurement.kingdom.deploy.common.service.DataServices
 import org.wfanet.measurement.loadtest.dataprovider.EntityKey
 import org.wfanet.measurement.loadtest.measurementconsumer.EdpAggregatorMeasurementConsumerSimulator
@@ -76,6 +78,7 @@ abstract class InProcessEdpAggregatorLifeOfAMeasurementIntegrationTest(
   hmssEnabled: Boolean,
   trusTeeEnabled: Boolean,
   private val resultMinimumThresholdsByEdp: Map<String, ResultsFulfillerParams.KAnonymityParams>,
+  private val useTrusTeeWorkItems: Boolean = false,
 ) {
 
   private val pubSubClient: GooglePubSubEmulatorClient by lazy {
@@ -102,6 +105,7 @@ abstract class InProcessEdpAggregatorLifeOfAMeasurementIntegrationTest(
       trusTeeKmsClient = sharedKmsClient,
       hmssEnabled = hmssEnabled,
       trusTeeEnabled = trusTeeEnabled,
+      trusTeeQueue = if (useTrusTeeWorkItems) ::trusTeeQueue else null,
     )
 
   @JvmField
@@ -211,6 +215,7 @@ abstract class InProcessEdpAggregatorLifeOfAMeasurementIntegrationTest(
     InProcessEdpAggregatorComponents(
       secureComputationDatabaseAdmin = secureComputationDatabaseAdmin,
       storagePath = tempPath,
+      useTrusTeeWorkItems = useTrusTeeWorkItems,
       pubSubClient = pubSubClient,
       eventGroupConfigsByEdp = eventGroupConfigsByEdp,
       populationSpec = populationSpec,
@@ -220,11 +225,17 @@ abstract class InProcessEdpAggregatorLifeOfAMeasurementIntegrationTest(
       wholeBlobEntityTypes = emptySet(),
     )
 
+  private fun trusTeeQueue() = inProcessEdpAggregatorComponents.trusTeeQueue()
+
   @Before
   fun setup() {
     runBlocking {
       pubSubClient.createTopic(PROJECT_ID, FULFILLER_TOPIC_ID)
       pubSubClient.createSubscription(PROJECT_ID, SUBSCRIPTION_ID, FULFILLER_TOPIC_ID)
+      if (useTrusTeeWorkItems) {
+        pubSubClient.createTopic(PROJECT_ID, TRUS_TEE_TOPIC)
+        pubSubClient.createSubscription(PROJECT_ID, TRUS_TEE_SUBSCRIPTION, TRUS_TEE_TOPIC)
+      }
     }
     inProcessCmmsComponents.startDaemons()
     modelLineInfoMap[inProcessCmmsComponents.modelLineResourceName] = MODEL_LINE_INFO
@@ -339,6 +350,10 @@ abstract class InProcessEdpAggregatorLifeOfAMeasurementIntegrationTest(
     runBlocking {
       pubSubClient.deleteTopic(PROJECT_ID, FULFILLER_TOPIC_ID)
       pubSubClient.deleteSubscription(PROJECT_ID, SUBSCRIPTION_ID)
+      if (useTrusTeeWorkItems) {
+        pubSubClient.deleteSubscription(PROJECT_ID, TRUS_TEE_SUBSCRIPTION)
+        pubSubClient.deleteTopic(PROJECT_ID, TRUS_TEE_TOPIC)
+      }
     }
   }
 

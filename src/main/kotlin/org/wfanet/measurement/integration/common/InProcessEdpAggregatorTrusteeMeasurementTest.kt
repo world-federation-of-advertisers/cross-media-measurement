@@ -14,12 +14,15 @@
 
 package org.wfanet.measurement.integration.common
 
+import com.google.common.truth.Truth.assertThat
 import kotlin.test.assertFailsWith
+import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
 import org.junit.Test
 import org.wfanet.measurement.api.v2alpha.ProtocolConfig
 import org.wfanet.measurement.common.testing.ProviderRule
 import org.wfanet.measurement.gcloud.spanner.testing.SpannerDatabaseAdmin
+import org.wfanet.measurement.internal.duchy.TrusTeeStageWorkItemParams.Stage
 import org.wfanet.measurement.kingdom.deploy.common.service.DataServices
 import org.wfanet.measurement.system.v1alpha.ComputationLogEntriesGrpcKt.ComputationLogEntriesCoroutineStub
 
@@ -35,6 +38,7 @@ abstract class InProcessEdpAggregatorTrusteeMeasurementTest(
     secureComputationDatabaseAdmin,
     hmssEnabled = false,
     trusTeeEnabled = true,
+    useTrusTeeWorkItems = true,
     resultMinimumThresholdsByEdp = SUPPRESSING_RESULT_MINIMUM_THRESHOLDS_BY_EDP,
   ) {
 
@@ -45,6 +49,7 @@ abstract class InProcessEdpAggregatorTrusteeMeasurementTest(
   @Test
   fun `create a TrusTee reach-only measurement and check the result is equal to the expected result`() =
     runBlocking {
+      inProcessEdpAggregatorComponents.allowTrusTeeLastEdpToFetch()
       mcSimulator.testReachOnly(
         "1234",
         ProtocolConfig.Protocol.ProtocolCase.TRUS_TEE,
@@ -53,23 +58,46 @@ abstract class InProcessEdpAggregatorTrusteeMeasurementTest(
             it.eventGroupReferenceId !in MULTI_ENTITY_KEY_REF_IDS
         },
       )
+      assertTrusTeeStageWork()
     }
 
   @Test
   fun `create a TrusTee RF measurement and check the result is equal to the expected result`() =
     runBlocking {
-      mcSimulator.testReachAndFrequency(
-        "1234",
-        ProtocolConfig.Protocol.ProtocolCase.TRUS_TEE,
-        eventGroupFilter = {
-          it.eventGroupReferenceId != MULTIPARTY_NO_NOISE_EDP_EVENT_GROUP_REF_ID &&
-            it.eventGroupReferenceId !in MULTI_ENTITY_KEY_REF_IDS
-        },
-      )
+      val measurement = async {
+        mcSimulator.testReachAndFrequency(
+          "1234",
+          ProtocolConfig.Protocol.ProtocolCase.TRUS_TEE,
+          eventGroupFilter = {
+            it.eventGroupReferenceId != MULTIPARTY_NO_NOISE_EDP_EVENT_GROUP_REF_ID &&
+              it.eventGroupReferenceId !in MULTI_ENTITY_KEY_REF_IDS
+          },
+        )
+      }
+      val globalId = inProcessEdpAggregatorComponents.awaitTrusTeeInitialization()
+      val aggregator = inProcessCmmsComponents.duchies.single { it.externalDuchyId == "aggregator" }
+      aggregator.awaitPartialTrusTeeFulfillment(globalId)
+      aggregator.awaitTrusTeeReconciliation()
+      assertThat(inProcessEdpAggregatorComponents.listTrusTeeStageWork()).hasSize(1)
+
+      inProcessEdpAggregatorComponents.allowTrusTeeLastEdpToFetch()
+      measurement.await()
+      assertTrusTeeStageWork()
+      inProcessEdpAggregatorComponents.assertTrusTeeRedelivery()
     }
+
+  private suspend fun assertTrusTeeStageWork() {
+    val stages = inProcessEdpAggregatorComponents.awaitTrusTeeStageWork()
+    assertThat(stages.map { it.first.globalComputationId }.toSet()).hasSize(1)
+    assertThat(stages.map { it.first.stage }).containsExactly(Stage.INITIALIZED, Stage.COMPUTING)
+    assertThat(stages.map { it.second }).containsExactly(1, 1)
+    val aggregator = inProcessCmmsComponents.duchies.single { it.externalDuchyId == "aggregator" }
+    assertThat(aggregator.trusTeePollingClaims).isEqualTo(0)
+  }
 
   @Test
   fun `TrusTee measurement fails when EDP requires no noise`() {
+    inProcessEdpAggregatorComponents.allowTrusTeeLastEdpToFetch()
     assertFailsWith<IllegalStateException>("Expected measurement to fail") {
       runBlocking {
         mcSimulator.testReachOnly(
