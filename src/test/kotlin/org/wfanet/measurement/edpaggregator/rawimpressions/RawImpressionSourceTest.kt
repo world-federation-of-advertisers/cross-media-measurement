@@ -44,6 +44,7 @@ import org.wfanet.measurement.edpaggregator.v1alpha.listRawImpressionUploadFiles
 import org.wfanet.measurement.edpaggregator.v1alpha.rawImpressionUploadFile
 import org.wfanet.measurement.storage.ParquetRow
 import org.wfanet.measurement.storage.ParquetStorageClient
+import org.wfanet.measurement.storage.ParquetStorageClient.ParquetFooter
 import org.wfanet.measurement.storage.ParquetValue
 import org.wfanet.measurement.storage.parquetRow
 import org.wfanet.measurement.storage.parquetValue
@@ -132,17 +133,17 @@ class RawImpressionSourceTest {
     client: ParquetStorageClient,
     shardIndex: Int = 0,
     totalShards: Int = 1,
-    extractor: EventIdDigestExtractor = EventIdDigestExtractor(),
+    extractor: UserIdDigestExtractor = UserIdDigestExtractor(),
   ): RawImpressionSource<ParquetRawEvent> =
     RawImpressionSource(
       parquetStorageClient = client,
       rawImpressionUploadFilesStub = filesStub,
       metadataReadThrottler = metadataReadThrottler,
       rawImpressionUpload = UPLOAD,
-      eventIdColumn = "event_id",
+      userIdColumn = "event_id",
       shardIndex = shardIndex,
       totalShards = totalShards,
-      eventIdDigestExtractor = extractor,
+      userIdDigestExtractor = extractor,
       metrics = testMetrics,
       toEvent = { row, d -> if (d != null) DigestedEvent(row, d) else UndigestedEvent(row) },
     )
@@ -166,7 +167,7 @@ class RawImpressionSourceTest {
     opened: ConcurrentLinkedQueue<String>? = null,
     committed: ConcurrentLinkedQueue<String>? = null,
     closed: ConcurrentLinkedQueue<String>? = null,
-  ): suspend (String, Map<String, String>) -> RawImpressionSource.BlobSink<ParquetRawEvent> =
+  ): suspend (String, ParquetFooter) -> RawImpressionSource.BlobSink<ParquetRawEvent> =
     { blobUri, _ ->
       opened?.add(blobUri)
       object : RawImpressionSource.BlobSink<ParquetRawEvent> {
@@ -219,8 +220,8 @@ class RawImpressionSourceTest {
         rawImpressionUploadFilesStub = filesStub,
         metadataReadThrottler = metadataReadThrottler,
         rawImpressionUpload = UPLOAD,
-        eventIdColumn = "event_id",
-        eventIdDigestExtractor = EventIdDigestExtractor(),
+        userIdColumn = "event_id",
+        userIdDigestExtractor = UserIdDigestExtractor(),
         metrics = testMetrics,
         inputFiles = listOf("$UPLOAD/files/x", "$UPLOAD/files/y"),
         toEvent = { row, d -> if (d != null) DigestedEvent(row, d) else UndigestedEvent(row) },
@@ -323,7 +324,7 @@ class RawImpressionSourceTest {
     val ids = (1..40).map { "event-$it" }
     writeFile(client, "s/a.parquet", ids.map { row(it) })
 
-    val extractor = EventIdDigestExtractor()
+    val extractor = UserIdDigestExtractor()
     val totalShards = 4
     val shardIndex = 1
     val expected =
@@ -353,8 +354,7 @@ class RawImpressionSourceTest {
           rawImpressionUploadFilesStub = filesStub,
           metadataReadThrottler = metadataReadThrottler,
           rawImpressionUpload = UPLOAD,
-          eventIdColumn = "event_id",
-          eventIdDigestExtractor = EventIdDigestExtractor(),
+          userIdDigestExtractor = UserIdDigestExtractor(),
           metrics = testMetrics,
           needsDigest = false,
           toEvent = { row, d -> if (d != null) DigestedEvent(row, d) else UndigestedEvent(row) },
@@ -415,6 +415,33 @@ class RawImpressionSourceTest {
   }
 
   @Test
+  fun `streamBlobs delivers a row without a key only from shard 0 and without a digest`(): Unit =
+    runBlocking {
+      val client = newClient()
+      writeFile(client, "k/a.parquet", listOf(row("")))
+
+      val eventsByShard =
+        (0 until 4).map { shardIndex ->
+          val collected = ConcurrentLinkedQueue<ParquetRawEvent>()
+          newSource(client, shardIndex, totalShards = 4).streamBlobs { _, _ ->
+            object : RawImpressionSource.BlobSink<ParquetRawEvent> {
+              override suspend fun processBatch(events: List<ParquetRawEvent>) {
+                collected.addAll(events)
+              }
+
+              override suspend fun commit() {}
+
+              override suspend fun close() {}
+            }
+          }
+          collected.toList()
+        }
+
+      assertThat(eventsByShard[0].single()).isInstanceOf(UndigestedEvent::class.java)
+      assertThat(eventsByShard.drop(1).flatten()).isEmpty()
+    }
+
+  @Test
   fun `constructor rejects invalid arguments`() {
     // totalShards must be positive.
     assertFailsWith<IllegalArgumentException> {
@@ -426,7 +453,7 @@ class RawImpressionSourceTest {
         "event_id",
         0,
         0,
-        EventIdDigestExtractor(),
+        UserIdDigestExtractor(),
         toEvent = { row, d -> if (d != null) DigestedEvent(row, d) else UndigestedEvent(row) },
       )
     }
@@ -440,7 +467,7 @@ class RawImpressionSourceTest {
         "event_id",
         5,
         2,
-        EventIdDigestExtractor(),
+        UserIdDigestExtractor(),
         toEvent = { row, d -> if (d != null) DigestedEvent(row, d) else UndigestedEvent(row) },
       )
     }
@@ -454,7 +481,7 @@ class RawImpressionSourceTest {
         "event_id",
         0,
         1,
-        EventIdDigestExtractor(),
+        UserIdDigestExtractor(),
         toEvent = { row, d -> if (d != null) DigestedEvent(row, d) else UndigestedEvent(row) },
         maxOpenFiles = 0,
       )
@@ -469,11 +496,11 @@ class RawImpressionSourceTest {
         "event_id",
         0,
         1,
-        EventIdDigestExtractor(),
+        UserIdDigestExtractor(),
         toEvent = { row, d -> if (d != null) DigestedEvent(row, d) else UndigestedEvent(row) },
       )
     }
-    // eventIdColumn must be non-blank.
+    // userIdColumn must be non-blank.
     assertFailsWith<IllegalArgumentException> {
       RawImpressionSource(
         newClient(),
@@ -483,8 +510,21 @@ class RawImpressionSourceTest {
         "  ",
         0,
         1,
-        EventIdDigestExtractor(),
+        UserIdDigestExtractor(),
         toEvent = { row, d -> if (d != null) DigestedEvent(row, d) else UndigestedEvent(row) },
+      )
+    }
+    // Sharding needs the column even when downstream does not use the digest.
+    assertFailsWith<IllegalArgumentException> {
+      RawImpressionSource(
+        newClient(),
+        filesStub,
+        metadataReadThrottler,
+        UPLOAD,
+        totalShards = 2,
+        userIdDigestExtractor = UserIdDigestExtractor(),
+        needsDigest = false,
+        toEvent = { row, _ -> UndigestedEvent(row) },
       )
     }
   }

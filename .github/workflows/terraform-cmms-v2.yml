@@ -45,6 +45,10 @@ on:
         description: Whether the RequisitionFetcher scheduler may start new invocations
         type: boolean
         default: true
+      kingdom-prerequisites-only:
+        description: Prepare Kingdom node capacity and schema-read permission before API rollout
+        type: boolean
+        default: false
     outputs:
       work_item_tee_mig_names:
         description: WorkItem-consuming Managed Instance Group names as JSON
@@ -72,28 +76,16 @@ jobs:
     steps:
     - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
 
+    # GitHub can skip a successful preflight when rerunning failed jobs.
+    - name: Recheck deployment revision on retry
+      if: ${{ fromJSON(github.run_attempt) > 1 }}
+      run: bash .github/workflows/scripts/check-cmms-deployment-revision.sh
+
     - name: Load CMMS environment configuration
       id: cmms-config
       uses: ./.github/actions/load-cmms-environment
       with:
         environment: ${{ inputs.environment }}
-
-    - name: Compute commit age
-      id: compute-commit-age
-      env:
-        COMMIT_SHA: ${{ github.sha }}
-      run: |
-        commit_ts=$(git show --no-patch --pretty="%ct" "${COMMIT_SHA}")
-        now_ts=$(date -u +%s)
-        days_diff=$(( (now_ts - commit_ts) / 86400 ))
-        echo "commit-age-days=${days_diff}" | tee -a "$GITHUB_OUTPUT"
-
-    - name: Check commit age
-      if: ${{ fromJSON(steps.compute-commit-age.outputs.commit-age-days) > 5 }}
-      uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
-      with:
-        script: |
-          core.setFailed('This workflow cannot be run from a commit older than 5 days. Commit ${{ github.sha }} was committed ${{ steps.compute-commit-age.outputs.commit-age-days }} days ago')
 
     - name: Write auth.bazelrc
       env:
@@ -331,7 +323,12 @@ jobs:
 
     - name: terraform plan
       env:
+        TF_CLI_ARGS_plan: >-
+          ${{ inputs.kingdom-prerequisites-only
+          && '-target=module.kingdom_default_node_pool -target=module.kingdom.google_spanner_database_iam_member.kingdom_schema_reader'
+          || '' }}
         TERRAFORM_SERVICE_ACCOUNT: ${{ fromJSON(steps.cmms-config.outputs.config).TF_SERVICE_ACCOUNT }}
+        KINGDOM_SCHEMA_READER_SERVICE_ACCOUNT: ${{ fromJSON(steps.cmms-config.outputs.config).GKE_CONFIG_SERVICE_ACCOUNT }}
         POSTGRES_PASSWORD: ${{ secrets.POSTGRES_PASSWORD }}
         RESULTS_FULFILLER_TRUSTED_CA_FILE: ${{ runner.temp }}/results-fulfiller-trusted-root-ca.pem
         IMAGE_TAG: ${{ inputs.image-tag }}
@@ -347,6 +344,7 @@ jobs:
         -var="spanner_instance_name=$SPANNER_INSTANCE"
         -var="storage_bucket_name=$STORAGE_BUCKET"
         -var="terraform_service_account=$TERRAFORM_SERVICE_ACCOUNT"
+        -var="kingdom_schema_reader_service_account=$KINGDOM_SCHEMA_READER_SERVICE_ACCOUNT"
         -var="postgres_instance_name=$POSTGRES_INSTANCE"
         -var="postgres_password=$POSTGRES_PASSWORD"
         -var="kingdom_public_api_target=$KINGDOM_PUBLIC_API_TARGET"
@@ -396,7 +394,7 @@ jobs:
 
     - name: Read WorkItem TEE MIG names
       id: terraform_outputs
-      if: ${{ inputs.apply }}
+      if: ${{ inputs.apply && !inputs.kingdom-prerequisites-only }}
       working-directory: ${{ env.GCLOUD_MODULE_PATH }}
       run: |
         mig_names=$(terraform output -json work_item_tee_mig_names | jq -c .)

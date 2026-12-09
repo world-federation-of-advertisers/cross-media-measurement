@@ -106,6 +106,23 @@ for notifications; the queue age threshold is
 Alerts also count deliveries sent to the dead-letter queue, even after those
 deliveries have been acknowledged.
 
+CMMS creates a project custom role containing only
+`logging.notificationRules.create`, `delete`, `get`, `list`, and `update`, using
+its existing Terraform role-admin bootstrap. This module grants that role to
+`terraform_service_account` and waits 120 seconds for IAM propagation before
+creating the failed-WorkItem alert. The wait runs again if the IAM binding changes.
+Log-based alerts create Logging notification rules, whose permissions are not
+included in `roles/monitoring.alertPolicyEditor`.
+
+When using this module outside CMMS, supply the project custom role ID as
+`terraform_logging_notification_rules_role`. Create the role before the module
+runs; CMMS handles that ordering and a 120-second role-admin propagation wait.
+
+Set `terraform_service_account` to the deployment service account's email. The
+deployment identity must already have permission to manage project IAM bindings
+and Monitoring alert policies. `roles/monitoring.alertPolicyEditor` provides the
+Monitoring permissions; equivalent roles are also sufficient.
+
 #### Switch cleanup to WorkItems
 
 Uploads and file deletions can continue during these steps:
@@ -305,3 +322,12 @@ report alone does not establish that cleanup received the notification. Inspect
 the dead-letter subscription for failed deliveries and keep the event, object,
 and metadata identifiers in the test record. Remove the remaining test objects
 and verify cleanup after completing the check.
+
+## Durable VID dispatch WorkItems
+
+Configure `vid_labeling_dispatch_work_item_queue` to create the dispatch queue,
+its authenticated push delivery to the dispatcher, the dead-letter queue, their
+IAM grants and failure alerts. The DataWatcher configuration upload depends on
+the queue and its publisher grant, so raw-upload routes can use the queue in the
+same apply. The dispatcher also accepts legacy HTTP deliveries. See the
+[migration and retry guide](../../../../../../docs/operations/migrating-vid-labeling-dispatch.md).
