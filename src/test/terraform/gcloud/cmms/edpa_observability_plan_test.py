@@ -97,7 +97,6 @@ def check_function_policies(plan, project):
         'function_memory': ('container/memory/utilizations_bucket', '0.99', '0.85'),
         'function_capacity': ('container/instance_count', 'service_name'),
         'event_group_run_failures': ('le="+Inf"', 'le="0.05"', 'data_provider_name'),
-        'availability_monitor_overdue': ('monitor_last_success', 'data_provider_name', '90000'),
         'upload_overdue': ('data_availability.upload_overdue',),
         'no_completed_upload': ('data_availability.no_completed_upload',),
         'availability_rpc_persistent': ('edpa_data_availability_sync_status_code', 'PERMISSION_DENIED', 'UNAUTHENTICATED', 'FAILED_PRECONDITION'),
@@ -109,22 +108,10 @@ def check_function_policies(plan, project):
         'fetcher_report_failures': ('sum by (edpa_data_provider_name)', '[5m]'),
         'fetcher_page_reductions': ('sum by (edpa_data_provider_name)', '[5m]'),
         'availability_cleanup_retry': ('data_availability.cleanup_work_item_failures',),
-        'vid_missing_dispatch': ('task="dispatch"', 'scheduled_last_success', '> 1200'),
-        'vid_missing_health': ('task="health"', 'scheduled_last_success'),
-        'vid_missing_healing': ('task="healing"', 'scheduled_last_success'),
         'vid_recovery_twice': ('edpa_vid_labeling_monitor_data_provider', 'offset 1d'),
-        'weekly_recovery_overdue': ('[8d]', 'edpa_data_availability_recovery_edp_impression_path'),
-        'activities_missing': ('[25h]', 'container_name'),
     }
     required_intervals = {
-        "activities_missing": "300s",
-        "availability_monitor_overdue": "300s",
-        "fetcher_recent_provider_missing": "300s",
-        "vid_missing_dispatch": "300s",
-        "vid_missing_healing": "300s",
-        "vid_missing_health": "300s",
         "vid_recovery_twice": "300s",
-        "weekly_recovery_overdue": "7200s",
     }
     expected_periods = {
         'queue_function_http_errors': '120s',
@@ -149,6 +136,16 @@ def check_function_policies(plan, project):
         'vid_missing_healing',
         'weekly_recovery_overdue',
     }
+    scheduled_jobs = {
+        "activities_missing": "activities",
+        "availability_monitor_overdue": "availability",
+        "fetcher_recent_provider_missing": "fetcher",
+        "vid_missing_dispatch": "vid_dispatch",
+        "vid_missing_health": "vid_health",
+        "vid_missing_healing": "vid_healing",
+        "weekly_recovery_overdue": "recovery",
+    }
+    inventory = inputs.get("edpa_scheduled_job_inventory") or {}
     found = {}
     for resource in resources(plan["planned_values"]["root_module"]):
         if not resource["address"].startswith(prefix):
@@ -159,20 +156,36 @@ def check_function_policies(plan, project):
         condition, = alert["conditions"]
         rule, = condition["condition_prometheus_query_language"]
         name = rule["alert_rule"]
-        paused = (
-            (name == "vid_missing_healing" and not inputs.get("tee_consumers_enabled", True))
-            or (name == "fetcher_recent_provider_missing" and not inputs.get("requisition_fetcher_enabled", True))
-        )
-        assert alert["enabled"] is (route is not None and not paused and (telemetry_enabled or name not in telemetry_dependent)), name
+        kind = scheduled_jobs.get(name)
+        jobs = {key: row for key, row in inventory.items() if row["job"] == kind}
+        if (
+            (kind == "vid_healing" and not inputs.get("tee_consumers_enabled", True))
+            or (kind == "fetcher" and not inputs.get("requisition_fetcher_enabled", True))
+        ):
+            jobs = {}
+        eligible = kind is None or bool(jobs)
+        assert alert["enabled"] is (route is not None and eligible and (telemetry_enabled or name not in telemetry_dependent)), name
         assert resource["address"] == prefix + json.dumps(name) + "]", name
-        assert "project_id=" + json.dumps(project) in rule["query"], name
-        assert all(term in rule["query"] for term in expected_terms.get(name, ())), name
-        assert rule["evaluation_interval"] == required_intervals.get(name, "60s"), name
+        if eligible:
+            assert "project_id=" + json.dumps(project) in rule["query"], name
+            assert all(term in rule["query"] for term in expected_terms.get(name, ())), name
+        else:
+            assert rule["query"] == "vector(0) > 0", name
+        for job_id, job in jobs.items():
+            age = job["max_age_seconds"]
+            assert '"edpa_scheduled_job_id",' in rule["query"], name
+            assert json.dumps(job_id.replace("$", "$$")) in rule["query"], name
+            assert f'vector(time() - {job["enabled_since_seconds"]}) > {age}' in rule["query"], name
+        age = max((job["max_age_seconds"] for job in jobs.values()), default=0)
+        interval = "7200s" if age > 604800 else "300s" if age > 90000 else "60s"
+        assert rule["evaluation_interval"] == required_intervals.get(name, interval), name
         assert rule["duration"] == expected_periods.get(name, rule["duration"]), name
         found[name] = rule["query"]
     assert expected_terms.keys() <= found.keys(), expected_terms.keys() - found.keys()
     assert len(found) == 60, "Wrong number of function alert policies"
-    assert len(found) == len(set(found.values())), "Duplicate function alert queries"
+    assert scheduled_jobs.keys() <= found.keys(), scheduled_jobs.keys() - found.keys()
+    real_queries = [q for q in found.values() if q != "vector(0) > 0"]
+    assert len(real_queries) == len(set(real_queries)), "Duplicate function alert queries"
 
 
 
