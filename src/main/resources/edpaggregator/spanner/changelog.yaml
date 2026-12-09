@@ -130,3 +130,6 @@ databaseChangeLog:
   - include:
       file: add-requisition-metadata-withdrawn-state.sql
       relativeToChangeLogFile: true
+  - include:
+      file: add-pool-assignment-completion.sql
+      relativeToChangeLogFile: true

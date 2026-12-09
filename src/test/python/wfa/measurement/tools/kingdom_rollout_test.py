@@ -35,6 +35,22 @@ MANIFEST = Path(
 
 class KingdomRolloutTest(unittest.TestCase):
 
+    def test_public_api_routes_to_local_ready_endpoints(self):
+        manifest = json.loads(MANIFEST.read_text())
+        services = {
+            item["metadata"]["name"]: item["spec"]
+            for item in manifest["items"]
+            if item["kind"] == "Service"
+        }
+        public = services["v2alpha-public-api-server"]
+        self.assertEqual(public["type"], "LoadBalancer")
+        self.assertEqual(public["externalTrafficPolicy"], "Local")
+        self.assertEqual([port["port"] for port in public["ports"]], [8443])
+        self.assertEqual(
+            services["system-api-server"].get("externalTrafficPolicy", "Cluster"),
+            "Cluster",
+        )
+
     def test_deployment_deadlines_outlast_workflow_waits(self):
         manifest = json.loads(MANIFEST.read_text())
         deployments = {
