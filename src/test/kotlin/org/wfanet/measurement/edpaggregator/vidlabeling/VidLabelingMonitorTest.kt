@@ -3468,6 +3468,7 @@ class VidLabelingMonitorTest {
 
     val result = createMonitor().runHealth()
 
+    assertThat(result.phaseRecoveryCheckFailed).isFalse()
     assertThat(result.unrecoverableRecoveries).isEqualTo(1)
     assertThat(result.recoveredTransitions).isEqualTo(0)
     assertThat(result.hasIssues).isTrue()
@@ -3497,6 +3498,7 @@ class VidLabelingMonitorTest {
 
     val result = createMonitor().runHealth()
 
+    assertThat(result.phaseRecoveryCheckFailed).isTrue()
     assertThat(result.unrecoverableRecoveries).isEqualTo(0)
     assertThat(result.recoveredTransitions).isEqualTo(0)
     assertThat(collectMetrics().gaugeValue("edpa.vid_labeling_monitor.recovery_unrecoverable"))
@@ -3844,6 +3846,7 @@ class VidLabelingMonitorTest {
 
     val result = createMonitor().runHealth()
 
+    assertThat(result.phaseRecoveryCheckFailed).isTrue()
     assertThat(result.recoveredTransitions).isEqualTo(0)
     assertThat(result.recoveryExhausted).isEqualTo(0)
     assertThat(collectMetrics().counterValue("edpa.vid_labeling_monitor.recovery_step_failures"))
