@@ -19,17 +19,65 @@ package org.wfanet.measurement.edpaggregator.deploy.gcloud.vidlabeling
 import com.google.common.truth.Truth.assertThat
 import com.google.protobuf.util.Durations
 import kotlin.test.assertFailsWith
+import org.junit.Rule
 import org.junit.Test
+import org.junit.rules.TemporaryFolder
 import org.junit.runner.RunWith
 import org.junit.runners.JUnit4
+import org.wfanet.measurement.common.parseTextProto
 import org.wfanet.measurement.config.edpaggregator.VidLabelingConfig
 import org.wfanet.measurement.config.edpaggregator.VidLabelingConfigKt
+import org.wfanet.measurement.config.edpaggregator.VidLabelingConfigs
 import org.wfanet.measurement.config.edpaggregator.vidLabelingConfig
 import org.wfanet.measurement.edpaggregator.v1alpha.LabelerInputFieldMapping
 import org.wfanet.measurement.edpaggregator.v1alpha.ScalarColumn
 
 @RunWith(JUnit4::class)
 class VidLabelingConfigValidationTest {
+  @get:Rule val tempFolder = TemporaryFolder()
+
+  @Test
+  fun `loads a legacy config file without forwarding its version override to dispatch`() {
+    val configFile =
+      tempFolder.newFile("config.textproto").apply {
+        writeText(
+          """
+          configs {
+            data_provider: "$DATA_PROVIDER"
+            model_line_configs {
+              key: "$MODEL_LINE"
+              value {
+                event_template_descriptor_blob_uri: "gs://descriptors/event-template-set.binpb"
+                event_template_type: "wfa.measurement.api.v2alpha.event_templates.testing.TestEvent"
+                population_spec_blob_uri: "gs://configs/population-spec.textproto"
+                event_template_version: 3
+                labeler_input_field_mapping { field_path: "event_id.id" scalar { column: "event_id_col" } }
+                required_entity_key_field_mapping { key: "person" value: "person_col" }
+              }
+            }
+          }
+          """
+            .trimIndent()
+        )
+      }
+
+    val config =
+      configFile
+        .reader()
+        .use { parseTextProto(it, VidLabelingConfigs.getDefaultInstance()) }
+        .configsList
+        .single()
+    requireValidModelLineConfigs(config)
+    val dispatchConfig =
+      VidLabelingFunctionHelpers.convertModelLineConfigs(config.modelLineConfigsMap)
+        .getValue(MODEL_LINE)
+
+    // The sequencer will pin Kingdom's version (or v1 if unset) when it creates new work.
+    assertThat(dispatchConfig.eventTemplateVersion).isEqualTo(0)
+    assertThat(dispatchConfig.populationSpecBlobUri)
+      .isEqualTo("gs://configs/population-spec.textproto")
+  }
+
   @Test
   fun `passes for a fully-populated model line config`() {
     requireValidModelLineConfigs(configWith(validModelLineConfig()))
