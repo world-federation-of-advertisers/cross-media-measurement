@@ -117,6 +117,16 @@ def check_function_policies(plan, project):
         'weekly_recovery_overdue': ('[8d]', 'edpa_data_availability_recovery_edp_impression_path'),
         'activities_missing': ('[25h]', 'container_name'),
     }
+    required_intervals = {
+        "activities_missing": "300s",
+        "availability_monitor_overdue": "300s",
+        "fetcher_recent_provider_missing": "300s",
+        "vid_missing_dispatch": "300s",
+        "vid_missing_healing": "300s",
+        "vid_missing_health": "300s",
+        "vid_recovery_twice": "300s",
+        "weekly_recovery_overdue": "7200s",
+    }
     expected_periods = {
         'function_memory': '900s',
         'function_capacity': '1800s',
@@ -157,6 +167,7 @@ def check_function_policies(plan, project):
         assert resource["address"] == prefix + json.dumps(name) + "]", name
         assert "project_id=" + json.dumps(project) in rule["query"], name
         assert all(term in rule["query"] for term in expected_terms.get(name, ())), name
+        assert rule["evaluation_interval"] == required_intervals.get(name, "60s"), name
         assert rule["duration"] == expected_periods.get(name, rule["duration"]), name
         found[name] = rule["query"]
     assert expected_terms.keys() <= found.keys(), expected_terms.keys() - found.keys()
