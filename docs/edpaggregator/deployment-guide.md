@@ -2224,6 +2224,10 @@ responses prevent later failure text from inflating creation replay batches.
 
 ## Operator monitoring dashboards
 
+After verifying the dashboard metric producers and scheduled job inventory, set
+`edpa_operator_dashboards_enabled = true` in the CMMS environment configuration
+and apply Terraform to deploy all six dashboards. The dashboards are off by default.
+
 Open **Monitoring → Dashboards** in the CMMS project for the desired environment
 and look for **Halo Ops - EDPA**. Each dashboard reads metrics from that project.
 
