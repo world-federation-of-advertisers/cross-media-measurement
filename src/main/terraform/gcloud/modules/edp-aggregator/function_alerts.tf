@@ -13,6 +13,19 @@
 # limitations under the License.
 
 locals {
+  # Cloud Monitoring requires longer evaluation intervals when the query
+  # looks beyond the most recent 25 hours of samples.
+  edpa_function_policy_evaluation_intervals = {
+    activities_missing              = "300s"
+    availability_monitor_overdue    = "300s"
+    fetcher_recent_provider_missing = "300s"
+    vid_missing_dispatch            = "300s"
+    vid_missing_healing             = "300s"
+    vid_missing_health              = "300s"
+    vid_recovery_twice              = "300s"
+    weekly_recovery_overdue         = "7200s"
+  }
+
   edpa_paused_function_policies = {
     fetcher_recent_provider_missing = var.requisition_fetcher_scheduler_config.paused
     vid_missing_healing             = var.vid_labeling_healing_controller_scheduler_config.paused
@@ -220,7 +233,7 @@ resource "google_monitoring_alert_policy" "edpa_function_and_job" {
     condition_prometheus_query_language {
       query                     = each.value.query
       duration                  = each.value.duration
-      evaluation_interval       = "60s"
+      evaluation_interval       = lookup(local.edpa_function_policy_evaluation_intervals, each.key, "60s")
       rule_group                = "edpa_functions_and_jobs"
       alert_rule                = each.key
       disable_metric_validation = true
