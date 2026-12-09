@@ -49,8 +49,10 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.junit.runners.JUnit4
+import org.wfanet.measurement.api.v2alpha.MeasurementKt
 import org.wfanet.measurement.api.v2alpha.event_templates.testing.Person
 import org.wfanet.measurement.api.v2alpha.event_templates.testing.TestEvent
+import org.wfanet.measurement.api.v2alpha.query
 import org.wfanet.measurement.common.IdGenerator
 import org.wfanet.measurement.common.grpc.ProtobufServiceConfig
 import org.wfanet.measurement.common.grpc.errorInfo
@@ -79,7 +81,9 @@ import org.wfanet.measurement.internal.reporting.v2.ReportingSetResultKt.reporti
 import org.wfanet.measurement.internal.reporting.v2.ReportingSetResultKt.reportingWindowResult
 import org.wfanet.measurement.internal.reporting.v2.ReportingSetResultView
 import org.wfanet.measurement.internal.reporting.v2.ReportingSetsGrpc
+import org.wfanet.measurement.internal.reporting.v2.ReportingUnitKt
 import org.wfanet.measurement.internal.reporting.v2.ResultGroupKt.MetricSetKt.basicMetricSet
+import org.wfanet.measurement.internal.reporting.v2.ResultGroupQueryMappingKt
 import org.wfanet.measurement.internal.reporting.v2.addProcessedResultValuesRequest
 import org.wfanet.measurement.internal.reporting.v2.basicReport
 import org.wfanet.measurement.internal.reporting.v2.basicReportDetails
@@ -93,20 +97,28 @@ import org.wfanet.measurement.internal.reporting.v2.createBasicReportRequest
 import org.wfanet.measurement.internal.reporting.v2.createReportResultRequest
 import org.wfanet.measurement.internal.reporting.v2.createReportingSetRequest
 import org.wfanet.measurement.internal.reporting.v2.createReportingSetResultRequest
+import org.wfanet.measurement.internal.reporting.v2.dataProviderKey
 import org.wfanet.measurement.internal.reporting.v2.discardReportResultRequest
 import org.wfanet.measurement.internal.reporting.v2.eventFilter
 import org.wfanet.measurement.internal.reporting.v2.eventTemplateField
 import org.wfanet.measurement.internal.reporting.v2.failBasicReportRequest
 import org.wfanet.measurement.internal.reporting.v2.getBasicReportRequest
 import org.wfanet.measurement.internal.reporting.v2.getReportResultRequest
+import org.wfanet.measurement.internal.reporting.v2.listReportComputationsRequest
 import org.wfanet.measurement.internal.reporting.v2.listReportingSetResultsRequest
 import org.wfanet.measurement.internal.reporting.v2.measurementConsumer
 import org.wfanet.measurement.internal.reporting.v2.metricFrequencySpec
+import org.wfanet.measurement.internal.reporting.v2.reportComputation
 import org.wfanet.measurement.internal.reporting.v2.reportResult
+import org.wfanet.measurement.internal.reporting.v2.reportingImpressionQualificationFilter
 import org.wfanet.measurement.internal.reporting.v2.reportingInterval
 import org.wfanet.measurement.internal.reporting.v2.reportingSet
 import org.wfanet.measurement.internal.reporting.v2.reportingSetResult
+import org.wfanet.measurement.internal.reporting.v2.reportingUnit
+import org.wfanet.measurement.internal.reporting.v2.resultGroupQueryMapping
+import org.wfanet.measurement.internal.reporting.v2.resultGroupSpec
 import org.wfanet.measurement.internal.reporting.v2.setExternalReportIdRequest
+import org.wfanet.measurement.internal.reporting.v2.setReportComputationMeasurementIdRequest
 import org.wfanet.measurement.reporting.service.internal.Errors
 import org.wfanet.measurement.reporting.service.internal.ImpressionQualificationFilterMapping
 
@@ -1146,6 +1158,30 @@ abstract class ReportResultsServiceTest {
   }
 
   @Test
+  fun `batchCreateReportingSetResults updates multimeasurement BasicReport state`() {
+    val basicReport: BasicReport = ensureMeasurementConsumer(multimeasurement = true)
+    setMeasurementsCreated(basicReport)
+    val reportResult: ReportResult =
+      reportResultsStub.createReportResult(CREATE_REPORT_RESULT_REQUEST)
+    val request =
+      BATCH_CREATE_REPORTING_SET_RESULTS_REQUEST.withExternalReportResultId(
+          reportResult.externalReportResultId
+        )
+        .copy { externalBasicReportId = basicReport.externalBasicReportId }
+
+    reportResultsStub.batchCreateReportingSetResults(request)
+
+    val updatedBasicReport: BasicReport =
+      basicReportsStub.getBasicReport(
+        getBasicReportRequest {
+          cmmsMeasurementConsumerId = request.cmmsMeasurementConsumerId
+          externalBasicReportId = request.externalBasicReportId
+        }
+      )
+    assertThat(updatedBasicReport.state).isEqualTo(BasicReport.State.UNPROCESSED_RESULTS_READY)
+  }
+
+  @Test
   fun `batchCreateReportingSetResults throws when event filters are not normalized`() {
     ensureMeasurementConsumer()
     val reportResult: ReportResult =
@@ -1672,7 +1708,10 @@ abstract class ReportResultsServiceTest {
   /**
    * Ensures that a MeasurementConsumer exists in the DB accessible by the ReportResults service.
    */
-  private fun ensureMeasurementConsumer(): BasicReport {
+  private fun ensureMeasurementConsumer(): BasicReport =
+    ensureMeasurementConsumer(multimeasurement = false)
+
+  private fun ensureMeasurementConsumer(multimeasurement: Boolean): BasicReport {
     val reportingSetsStub = ReportingSetsGrpc.newBlockingV2Stub(grpcChannel)
     val measurementConsumersStub = MeasurementConsumersGrpc.newBlockingV2Stub(grpcChannel)
 
@@ -1756,8 +1795,64 @@ abstract class ReportResultsServiceTest {
                 timeZone = timeZone { id = "America/Los_Angeles" }
               }
             }
+            if (multimeasurement) {
+              resultGroupSpecs += resultGroupSpec {
+                reportingUnit = reportingUnit {
+                  dataProviderKeys =
+                    ReportingUnitKt.dataProviderKeys {
+                      dataProviderKeys += dataProviderKey {
+                        this.cmmsDataProviderId = cmmsDataProviderId
+                      }
+                    }
+                }
+              }
+              effectiveImpressionQualificationFilters += reportingImpressionQualificationFilter {
+                externalImpressionQualificationFilterId =
+                  AMI_IQF.externalImpressionQualificationFilterId
+              }
+            }
           }
         }
+        if (multimeasurement) {
+          reportComputations += reportComputation {
+            this.multimeasurement =
+              MeasurementKt.multimeasurement { queries += query { id = "query-1" } }.toByteString()
+            mappings += resultGroupQueryMapping {
+              queryId = "query-1"
+              externalImpressionQualificationFilterId =
+                AMI_IQF.externalImpressionQualificationFilterId
+              reportingUnit =
+                ResultGroupQueryMappingKt.reportingSet {
+                  externalReportingSetId = campaignGroup.externalReportingSetId
+                }
+            }
+          }
+        }
+      }
+    )
+  }
+
+  /**
+   * Moves a multimeasurement [basicReport] to [BasicReport.State.MEASUREMENTS_CREATED] by setting
+   * the `Measurement` ID of its only `ReportComputation`.
+   */
+  private fun setMeasurementsCreated(basicReport: BasicReport) {
+    basicReportsStub.setReportComputationMeasurementId(
+      setReportComputationMeasurementIdRequest {
+        cmmsMeasurementConsumerId = basicReport.cmmsMeasurementConsumerId
+        externalBasicReportId = basicReport.externalBasicReportId
+        externalReportComputationId =
+          basicReportsStub
+            .listReportComputations(
+              listReportComputationsRequest {
+                cmmsMeasurementConsumerId = basicReport.cmmsMeasurementConsumerId
+                externalBasicReportId = basicReport.externalBasicReportId
+              }
+            )
+            .reportComputationsList
+            .single()
+            .externalReportComputationId
+        cmmsMeasurementId = "measurement-1"
       }
     )
   }
