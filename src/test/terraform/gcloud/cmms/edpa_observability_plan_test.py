@@ -126,6 +126,7 @@ def check_worker_policies(plan, project):
     """Check planned worker alerts, including route gate, source identity, and P1 policy shape."""
     inputs = {name: entry["value"] for name, entry in plan["variables"].items()}
     route = inputs.get("edpa_operator_alert_route")
+    telemetry_enabled = inputs.get("edpa_worker_metric_policies_enabled", False)
     prefix = EDPA + 'google_monitoring_alert_policy.edpa_worker_and_infrastructure['
     expected_terms = {
         'fulfilment_failure_ratio': ('edpa_data_provider_name!=""', '0.05', '[1h]'),
@@ -181,7 +182,7 @@ def check_worker_policies(plan, project):
         condition, = alert["conditions"]
         rule, = condition["condition_prometheus_query_language"]
         name = rule["alert_rule"]
-        assert alert["enabled"] is (route is not None and name not in telemetry_dependent), name
+        assert alert["enabled"] is (route is not None and (telemetry_enabled or name not in telemetry_dependent)), name
         assert resource["address"] == prefix + json.dumps(name) + "]", name
         assert "project_id=" + json.dumps(project) in rule["query"], name
         assert all(term in rule["query"] for term in expected_terms.get(name, ())), name
