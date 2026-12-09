@@ -27,8 +27,14 @@ import org.wfanet.measurement.common.Instrumentation
 /**
  * OpenTelemetry metrics for the Results Fulfiller pipeline.
  *
- * Metrics are emitted using the shared EDPA telemetry module and tagged with resource attributes
- * configured during SDK initialization (service name, environment, data provider).
+ * The requisition outcome counter and both end-to-end latency histograms record the WorkItem's
+ * provider on each point as `edpa.data_provider_name`. The outcome counter additionally records
+ * `edpa.results_fulfiller.status`.
+ *
+ * Before expanding the existing Cloud Monitoring descriptors, verify compatibility with old writers
+ * or drain the worker group via Update CMMS before enabling the new image. The rollback image must
+ * also supply the provider label unless legacy writes have been verified. Preserve the descriptors
+ * to retain earlier observations.
  *
  * @param meter The OpenTelemetry meter to use for creating metrics instruments.
  */
@@ -105,6 +111,8 @@ class ResultsFulfillerMetrics(meter: Meter) {
       .build()
 
   companion object {
+    val dataProviderKey: AttributeKey<String> = AttributeKey.stringKey("edpa.data_provider_name")
+
     private val statusKey = AttributeKey.stringKey("edpa.results_fulfiller.status")
 
     val statusSuccess: Attributes = Attributes.of(statusKey, "success")
