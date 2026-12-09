@@ -12,7 +12,6 @@ kt_jvm_test(
     ],
     test_class = "org.wfanet.measurement.securecomputation.deploy.gcloud.spanner.InternalApiServerTest",
     deps = [
-        "//src/main/kotlin/org/wfanet/measurement/securecomputation/deploy/gcloud/spanner/db",
         "//src/main/kotlin/org/wfanet/measurement/securecomputation/service/internal:queue_mapping",
         "@wfa_common_jvm//imports/java/com/google/common/truth",
         "@wfa_common_jvm//imports/java/org/junit",
