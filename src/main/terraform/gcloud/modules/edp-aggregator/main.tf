@@ -318,6 +318,8 @@ module "secrets" {
 module "data_watcher_cloud_function" {
   source = "../gcs-bucket-cloud-function"
 
+  alert_notification_channels = var.operator_alert_notification_channels == null ? [] : var.operator_alert_notification_channels
+
   depends_on = [module.secrets]
 
   cloud_function_service_account_name         = var.data_watcher_service_account_name
@@ -340,6 +342,8 @@ module "data_watcher_cloud_function" {
 
 module "data_watcher_delete_cloud_function" {
   source = "../gcs-bucket-cloud-function"
+
+  alert_notification_channels = var.operator_alert_notification_channels == null ? [] : var.operator_alert_notification_channels
 
   depends_on = [module.secrets]
 
@@ -867,7 +871,7 @@ resource "google_cloud_run_service_iam_member" "data_availability_cleanup_work_i
 resource "google_monitoring_alert_policy" "data_availability_cleanup_queue" {
   display_name          = "Metadata cleanup is delayed or has failed deliveries"
   combiner              = "OR"
-  notification_channels = var.data_availability_cleanup_alert_notification_channels
+  notification_channels = var.operator_alert_notification_channels == null ? var.data_availability_cleanup_alert_notification_channels : var.operator_alert_notification_channels
 
   conditions {
     display_name = "Oldest cleanup delivery exceeds the configured age"
@@ -940,7 +944,7 @@ resource "google_monitoring_alert_policy" "data_availability_cleanup_failed_work
 
   display_name          = "Metadata cleanup WorkItem requires operator retry"
   combiner              = "OR"
-  notification_channels = var.data_availability_cleanup_alert_notification_channels
+  notification_channels = var.operator_alert_notification_channels == null ? var.data_availability_cleanup_alert_notification_channels : var.operator_alert_notification_channels
   conditions {
     display_name = "Cleanup worker records a failed WorkItem"
     condition_matched_log {
@@ -1426,7 +1430,7 @@ resource "google_monitoring_alert_policy" "vid_labeling_healing" {
   depends_on            = [google_monitoring_metric_descriptor.vid_labeling_healing]
   display_name          = "EDPA VID-labeling healing ${replace(each.value, "_", " ")}"
   combiner              = "OR"
-  notification_channels = var.vid_labeling_healing_alert_notification_channels
+  notification_channels = var.operator_alert_notification_channels == null ? var.vid_labeling_healing_alert_notification_channels : var.operator_alert_notification_channels
 
   conditions {
     display_name = each.value
@@ -1523,7 +1527,7 @@ resource "google_cloud_run_service_iam_member" "event_group_sync_work_item_invok
 module "vid_labeling_availability_monitoring" {
   source                = "../edp-aggregator-availability-monitoring"
   thresholds            = var.vid_labeling_availability_alert_thresholds
-  notification_channels = var.vid_labeling_healing_alert_notification_channels
+  notification_channels = var.operator_alert_notification_channels == null ? var.vid_labeling_healing_alert_notification_channels : var.operator_alert_notification_channels
 
   publication_status_storage_roots = var.data_availability_publication_status_storage_roots
   publication_status_writer_member = "serviceAccount:${module.data_availability_sync_cloud_function.cloud_function_service_account.email}"
@@ -1592,5 +1596,5 @@ module "vid_labeling_dispatch_monitoring" {
   for_each                    = module.vid_labeling_dispatch_work_item_queue
   project_id                  = local.google_project_id
   dead_letter_subscription_id = each.value.dead_letter_subscription.name
-  notification_channels       = var.vid_labeling_healing_alert_notification_channels
+  notification_channels       = var.operator_alert_notification_channels == null ? var.vid_labeling_healing_alert_notification_channels : var.operator_alert_notification_channels
 }

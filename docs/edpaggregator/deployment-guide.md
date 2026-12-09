@@ -275,11 +275,18 @@ The watched-path types per EDP:
    supplies the exact source identity and recovery authorization. The source is application-owned
    so approved historical recovery can reuse its original generation.
 
-Deploy the release that introduces queued routes with one **Update CMMS** run, during a window
-with no raw `done` notifications in flight and no active healing operation. Terraform creates the
-dispatch queue and its IAM grants before it uploads the DataWatcher configuration. Follow
-[the VID dispatch migration guide](../operations/migrating-vid-labeling-dispatch.md) for the
-deployment order, generation-checked CLI retries and rollback.
+Before introducing a queued route, first run Update CMMS from an approved
+current ref that keeps the deployed DataWatcher config path and file contents.
+Use a published compatible image tag and set only the approved
+[operator route](#operator-alert-notifications) in the environment's tfvars.
+Review the Terraform plan before applying: it must provision the dispatch queue
+and both dispatch policies without uploading a changed DataWatcher config.
+Verify receipt of a test notification before following the
+[VID dispatch migration guide](../operations/migrating-vid-labeling-dispatch.md)
+to switch DataWatcher. Choose a window with no raw `done` notifications in flight
+and no active healing operation.
+For environments already using queued dispatch, verify the existing route without
+switching modes.
 
 Requisition blobs are not watched in the recommended configuration. RequisitionFetcher creates
 their WorkItems directly after the blob and all associated metadata rows are durable.
@@ -971,9 +978,11 @@ and secret mapping variables should mount only the metadata and control-plane mT
 roots.
 
 The module creates alerts for approval pending, stalled controllers, manifest mismatches,
-out-of-retention candidates, and plans in `NEEDS_ATTENTION`. Configure
-`vid_labeling_healing_alert_notification_channels`; each incident links its condition to the plan
-inspection or retry action, while approval remains a separate operator decision.
+out-of-retention candidates, and plans in `NEEDS_ATTENTION`. Use the
+[operator notification route](#operator-alert-notifications) in managed CMMS.
+Standalone deployments can use `vid_labeling_healing_alert_notification_channels`
+when no shared route is set. Each incident links to inspection or retry steps;
+approval is a separate operator decision.
 
 Availability recovery uses the same notification channels. The dispatch and health passes emit
 per-DataProvider gauges for pending age, failed execution generations, terminal task
@@ -996,10 +1005,9 @@ equivalent status-object write access for non-GCS sources.
 The `vid_labeling_availability_alert_thresholds` defaults are 24 hours for pending age, three failed
 execution generations, and one hour of publication silence. Terminal failures and monitoring
 errors alert at one. Each observed threshold breach is evaluated without an additional retest
-window: the ages and execution counts already include the relevant persistence. Configure the existing
-`vid_labeling_healing_alert_notification_channels` to deliver these incidents. An empty list
-creates incidents without sending notifications. Before relying on delivery, verify the channel
-in Cloud Monitoring and confirm that a test notification reaches the intended operator.
+window: the ages and execution counts already include the relevant persistence.
+Availability policies use the same [operator route](#operator-alert-notifications) as healing.
+Verify test receipt before relying on delivery.
 
 With Terraform 1.7 or newer, check the alert policy module without creating cloud resources with
 `terraform test` in
@@ -1069,6 +1077,46 @@ internal API server uses the latter three flags for its dead-letter listeners. V
 human-readable durations such as `500ms` or `1000ms` and must be positive.
 
 ---
+
+## Operator alert notifications
+
+TODO(world-federation-of-advertisers/cross-media-measurement#4912): Configure
+approved routes in the managed environments and record test notification receipt.
+Track this work in [issue #4912](https://github.com/world-federation-of-advertisers/cross-media-measurement/issues/4912).
+
+For each CMMS environment, record the team responsible for receiving EDPA alerts.
+Set `edpa_operator_alert_route` in that environment's Terraform inputs. Set
+`owner` to the responsible team and `channels` to the approved Cloud Monitoring
+resource names (`projects/PROJECT/notificationChannels/CHANNEL_ID`). Review the
+plan for both DataWatcher triggers, cleanup, VID healing and availability,
+queued VID dispatch, and Dashboard Compliance where those policies are deployed.
+CMMS reads managed settings from `src/main/terraform/gcloud/cmms/envs/dev.tfvars`,
+`head.tfvars`, and `qa.tfvars` in the same directory.
+
+To check a saved CMMS plan without sending messages, from the repository root run:
+
+```shell
+terraform -chdir=src/main/terraform/gcloud/cmms show -json tfplan |
+  python3 src/test/terraform/gcloud/cmms/edpa_observability_plan_test.py /dev/stdin \
+    --require-dispatch --require-compliance
+```
+
+Omit either flag only when the corresponding component is disabled. When
+checking an approved route, also pass `--expect-channel CHANNEL` once for each
+approved resource name. This checks the plan against the expected route even if
+the route was omitted from the Terraform inputs.
+
+An approved opt-out still needs an `owner` and a nonempty `opt_out_reason`; omit
+`channels` for that case. An omitted route preserves the legacy channel inputs
+during migration. In particular, opening a Monitoring incident on an unrouted
+policy does not notify the operator.
+
+Send a test to each approved route during setup and confirm receipt with the
+intended operator. Record the environment, route and owner, linked policy IDs,
+test time and receipt evidence in the operator's deployment record. Before a new
+queued VID dispatch cutover, the failed-dispatch and retry-exhausted policies
+must be deployed on a nonempty approved route with confirmed test delivery.
+An opt-out cannot satisfy this prerequisite.
 
 ## Config file formats
 
