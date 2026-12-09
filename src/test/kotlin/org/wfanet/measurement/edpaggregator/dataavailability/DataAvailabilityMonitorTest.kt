@@ -2063,4 +2063,51 @@ class DataAvailabilityMonitorTest {
     assertThat(status.gapDates).isEmpty()
     assertThat(status.latestDate).isEqualTo(LocalDate.of(2026, 3, 14))
   }
+
+  @Test
+  fun `checks separate a never delivered model line from days since its latest completed upload`() =
+    runBlocking {
+      val storageClient = createStorageClient()
+      val date = TODAY.minusDays(1).toString()
+      ensureDirectories(MODEL_LINE_B.modelLineId, date)
+      createDataFile(storageClient, MODEL_LINE_B.modelLineId, date)
+      createDoneBlob(storageClient, MODEL_LINE_B.modelLineId, date)
+
+      val monitor =
+        DataAvailabilityMonitor(
+          storageClient = storageClient,
+          edpImpressionPath = EDP_IMPRESSION_PATH,
+          activeModelLines = setOf(MODEL_LINE_A, MODEL_LINE_B),
+          impressionMetadataStub = null,
+          dataProviderName = "dataProviders/example",
+        )
+      monitor.checkFullStatus(
+        maxStaleDays = 3,
+        timeZone = TIME_ZONE,
+        clock = { TODAY },
+        unprocessedDoneThreshold = Duration.ofHours(24),
+        spuriousDeletionLookbackDays = null,
+      )
+      val metrics = collectMetrics()
+      val noUpload =
+        metrics
+          .single { it.name == "edpa.data_availability.no_completed_upload" }
+          .longGaugeData
+          .points
+      assertThat(
+          noUpload.associate {
+            it.attributes.get(DataAvailabilityMonitorMetrics.MODEL_LINE_ATTR) to it.value
+          }
+        )
+        .containsExactly(MODEL_LINE_A.toName(), 1L, MODEL_LINE_B.toName(), 0L)
+      val stale =
+        metrics
+          .single { it.name == "edpa.data_availability.latest_completed_upload_stale_days" }
+          .longGaugeData
+          .points
+          .single()
+      assertThat(stale.value).isEqualTo(1L)
+      assertThat(stale.attributes.get(DataAvailabilityMonitorMetrics.MODEL_LINE_ATTR))
+        .isEqualTo(MODEL_LINE_B.toName())
+    }
 }

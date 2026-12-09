@@ -40,6 +40,7 @@ import org.wfanet.measurement.config.edpaggregator.TransportLayerSecurityParams
 import org.wfanet.measurement.edpaggregator.ModelLineCutover
 import org.wfanet.measurement.edpaggregator.ModelLineCutoverValidator
 import org.wfanet.measurement.edpaggregator.dataavailability.DataAvailabilityMonitor
+import org.wfanet.measurement.edpaggregator.dataavailability.DataAvailabilityMonitorMetrics
 import org.wfanet.measurement.edpaggregator.telemetry.EdpaTelemetry
 import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionMetadataServiceGrpcKt.ImpressionMetadataServiceCoroutineStub
 import org.wfanet.measurement.gcloud.gcs.GcsStorageClient
@@ -111,7 +112,24 @@ class DataAvailabilityMonitorFunction : HttpFunction {
       // HttpFunction.service is synchronous; runBlocking bridges to suspend functions.
       val hasAnyIssues = runBlocking {
         monitorConfigs.configsList
-          .map { config -> checkAndLogConfigIssues(config, monitoringWindows) }
+          .map { config ->
+            var checkCompleted = false
+            try {
+              checkAndLogConfigIssues(config, monitoringWindows).also { checkCompleted = true }
+            } finally {
+              config.modelLineConfigsList
+                .map { it.modelLine }
+                .toSet()
+                .forEach { modelLine ->
+                  DataAvailabilityMonitorMetrics.recordCheck(
+                    config.edpImpressionPath,
+                    config.dataProviderName.ifBlank { null },
+                    modelLine,
+                    checkCompleted,
+                  )
+                }
+            }
+          }
           .any { it }
       }
 
