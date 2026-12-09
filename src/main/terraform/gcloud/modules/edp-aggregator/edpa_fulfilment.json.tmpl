@@ -1,6 +1,11 @@
 {
   "displayName": "Halo Ops - EDPA - Fulfilment",
-  "dashboardFilters": [],
+  "dashboardFilters": [
+    {
+      "filterType": "METRIC_LABEL",
+      "labelKey": "edpa_data_provider_name"
+    }
+  ],
   "mosaicLayout": {
     "columns": 48,
     "tiles": [
@@ -12,7 +17,7 @@
         "widget": {
           "title": "Fulfilment",
           "text": {
-            "content": "Use oldest queue delivery age to spot stalled work. Latencies only include completions. The instance group threshold is its configured maximum. Confidential Space does not expose application restarts; changes in VM count can be autoscaling. Heap is grouped by VM. Current deployment uses a shared telemetry service name, so the heap panel contains both fulfilment and VID workers.",
+            "content": "Use oldest queue delivery age to spot stalled work. Latencies only include completions. The instance group threshold is its configured maximum. Confidential Space does not expose application restarts; changes in VM count can be autoscaling. Heap is grouped by VM. Current deployment uses a shared telemetry service name, so the heap panel contains both fulfilment and VID workers. Unlabeled older worker samples remain in the overall charts. A missing fresh WorkItem snapshot is unknown; zero means the snapshot included the queue but saw no WorkItems for that state.",
             "format": "MARKDOWN"
           }
         }
@@ -448,6 +453,191 @@
             ],
             "yAxis": {
               "label": "messages",
+              "scale": "LINEAR"
+            }
+          }
+        }
+      },
+      {
+        "xPos": 24,
+        "yPos": 75,
+        "width": 24,
+        "height": 14,
+        "widget": {
+          "title": "Requisition outcomes for reporting providers",
+          "xyChart": {
+            "dataSets": [
+              {
+                "plotType": "LINE",
+                "timeSeriesQuery": {
+                  "timeSeriesFilter": {
+                    "filter": "metric.type = \"workload.googleapis.com/edpa.results_fulfiller.requisitions_processed\" AND resource.labels.project_id = \"${project}\" AND resource.type = \"gce_instance\" AND metric.labels.edpa_data_provider_name != \"\"",
+                    "aggregation": {
+                      "alignmentPeriod": "300s",
+                      "perSeriesAligner": "ALIGN_DELTA",
+                      "crossSeriesReducer": "REDUCE_SUM",
+                      "groupByFields": [
+                        "metric.labels.edpa_data_provider_name",
+                        "metric.labels.edpa_results_fulfiller_status"
+                      ]
+                    }
+                  }
+                },
+                "minAlignmentPeriod": "300s"
+              }
+            ],
+            "yAxis": {
+              "label": "requisitions / 5 min",
+              "scale": "LINEAR"
+            }
+          }
+        }
+      },
+      {
+        "xPos": 0,
+        "yPos": 89,
+        "width": 24,
+        "height": 14,
+        "widget": {
+          "title": "Report p95 for reporting providers",
+          "xyChart": {
+            "dataSets": [
+              {
+                "plotType": "LINE",
+                "timeSeriesQuery": {
+                  "timeSeriesFilter": {
+                    "filter": "metric.type = \"workload.googleapis.com/edpa.results_fulfiller.report_fulfillment_latency\" AND resource.labels.project_id = \"${project}\" AND resource.type = \"gce_instance\" AND metric.labels.edpa_data_provider_name != \"\"",
+                    "aggregation": {
+                      "alignmentPeriod": "300s",
+                      "perSeriesAligner": "ALIGN_DELTA",
+                      "crossSeriesReducer": "REDUCE_PERCENTILE_95",
+                      "groupByFields": [
+                        "metric.labels.edpa_data_provider_name"
+                      ]
+                    }
+                  }
+                },
+                "minAlignmentPeriod": "300s"
+              }
+            ],
+            "yAxis": {
+              "label": "seconds",
+              "scale": "LINEAR"
+            }
+          }
+        }
+      },
+      {
+        "xPos": 24,
+        "yPos": 89,
+        "width": 24,
+        "height": 14,
+        "widget": {
+          "title": "Requisition p95 for reporting providers",
+          "xyChart": {
+            "dataSets": [
+              {
+                "plotType": "LINE",
+                "timeSeriesQuery": {
+                  "timeSeriesFilter": {
+                    "filter": "metric.type = \"workload.googleapis.com/edpa.results_fulfiller.requisition_fulfillment_latency\" AND resource.labels.project_id = \"${project}\" AND resource.type = \"gce_instance\" AND metric.labels.edpa_data_provider_name != \"\"",
+                    "aggregation": {
+                      "alignmentPeriod": "300s",
+                      "perSeriesAligner": "ALIGN_DELTA",
+                      "crossSeriesReducer": "REDUCE_PERCENTILE_95",
+                      "groupByFields": [
+                        "metric.labels.edpa_data_provider_name"
+                      ]
+                    }
+                  }
+                },
+                "minAlignmentPeriod": "300s"
+              }
+            ],
+            "yAxis": {
+              "label": "seconds",
+              "scale": "LINEAR"
+            }
+          }
+        }
+      },
+      {
+        "xPos": 0,
+        "yPos": 103,
+        "width": 24,
+        "height": 14,
+        "widget": {
+          "title": "Oldest queued or running WorkItem by queue",
+          "xyChart": {
+            "dataSets": [
+              {
+                "plotType": "LINE",
+                "timeSeriesQuery": {
+                  "prometheusQuery": "max by (edpa_secure_computation_queue) ({\"workload.googleapis.com/edpa.secure_computation.oldest_active_work_item_age\",project_id=\"${project}\",monitored_resource=\"k8s_container\"} and on (edpa_secure_computation_queue, project_id, cluster_name, namespace_name, pod_name) (({\"workload.googleapis.com/edpa.secure_computation.work_item_snapshot_time\",project_id=\"${project}\",monitored_resource=\"k8s_container\"} == on (edpa_secure_computation_queue) group_left max by (edpa_secure_computation_queue) ({\"workload.googleapis.com/edpa.secure_computation.work_item_snapshot_time\",project_id=\"${project}\",monitored_resource=\"k8s_container\"})) > time() - 120))"
+                },
+                "minAlignmentPeriod": "300s"
+              }
+            ],
+            "yAxis": {
+              "label": "seconds",
+              "scale": "LINEAR"
+            }
+          }
+        }
+      },
+      {
+        "xPos": 24,
+        "yPos": 103,
+        "width": 24,
+        "height": 14,
+        "widget": {
+          "title": "WorkItems by queue and state",
+          "xyChart": {
+            "dataSets": [
+              {
+                "plotType": "LINE",
+                "timeSeriesQuery": {
+                  "prometheusQuery": "max by (edpa_secure_computation_queue, edpa_secure_computation_work_item_state) ({\"workload.googleapis.com/edpa.secure_computation.work_items_by_state\",project_id=\"${project}\",monitored_resource=\"k8s_container\"} and on (edpa_secure_computation_queue, project_id, cluster_name, namespace_name, pod_name) (({\"workload.googleapis.com/edpa.secure_computation.work_item_snapshot_time\",project_id=\"${project}\",monitored_resource=\"k8s_container\"} == on (edpa_secure_computation_queue) group_left max by (edpa_secure_computation_queue) ({\"workload.googleapis.com/edpa.secure_computation.work_item_snapshot_time\",project_id=\"${project}\",monitored_resource=\"k8s_container\"})) > time() - 120))"
+                },
+                "minAlignmentPeriod": "300s"
+              }
+            ],
+            "yAxis": {
+              "label": "items",
+              "scale": "LINEAR"
+            }
+          }
+        }
+      },
+      {
+        "xPos": 0,
+        "yPos": 117,
+        "width": 24,
+        "height": 14,
+        "widget": {
+          "title": "Abandoned attempts replaced by queue",
+          "xyChart": {
+            "dataSets": [
+              {
+                "plotType": "LINE",
+                "timeSeriesQuery": {
+                  "timeSeriesFilter": {
+                    "filter": "metric.type = \"workload.googleapis.com/edpa.secure_computation.work_item_attempts_replaced\" AND resource.labels.project_id = \"${project}\" AND resource.type = \"k8s_container\"",
+                    "aggregation": {
+                      "alignmentPeriod": "300s",
+                      "perSeriesAligner": "ALIGN_DELTA",
+                      "crossSeriesReducer": "REDUCE_SUM",
+                      "groupByFields": [
+                        "metric.labels.edpa_secure_computation_queue"
+                      ]
+                    }
+                  }
+                },
+                "minAlignmentPeriod": "300s"
+              }
+            ],
+            "yAxis": {
+              "label": "attempts / 5 min",
               "scale": "LINEAR"
             }
           }

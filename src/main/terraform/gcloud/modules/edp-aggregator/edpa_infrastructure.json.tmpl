@@ -12,7 +12,7 @@
         "widget": {
           "title": "Infrastructure",
           "text": {
-            "content": "Use Cloud Run request errors and latency, Pub/Sub age, API pod restarts and Spanner performance to isolate platform failures. Cloud Run instance changes reflect scaling and do not identify application restarts.",
+            "content": "Use Cloud Run request errors and latency, Pub/Sub age, API pod restarts and Spanner performance to isolate platform failures. Cloud Run instance changes reflect scaling and do not identify application restarts. A Scheduler failure counts one completed scheduler attempt reporting ERROR for an EDPA job.",
             "format": "MARKDOWN"
           }
         }
@@ -577,6 +577,40 @@
             ],
             "yAxis": {
               "label": "messages",
+              "scale": "LINEAR"
+            }
+          }
+        }
+      },
+      {
+        "xPos": 24,
+        "yPos": 117,
+        "width": 24,
+        "height": 14,
+        "widget": {
+          "title": "Failed Cloud Scheduler executions by job",
+          "xyChart": {
+            "dataSets": [
+              {
+                "plotType": "LINE",
+                "timeSeriesQuery": {
+                  "timeSeriesFilter": {
+                    "filter": "metric.type = \"logging.googleapis.com/user/edpa_scheduler_failed_attempts\" AND resource.labels.project_id = \"${project}\" AND resource.type = \"cloud_scheduler_job\"",
+                    "aggregation": {
+                      "alignmentPeriod": "300s",
+                      "perSeriesAligner": "ALIGN_SUM",
+                      "crossSeriesReducer": "REDUCE_SUM",
+                      "groupByFields": [
+                        "resource.labels.job_id"
+                      ]
+                    }
+                  }
+                },
+                "minAlignmentPeriod": "300s"
+              }
+            ],
+            "yAxis": {
+              "label": "failed executions / 5 min",
               "scale": "LINEAR"
             }
           }
