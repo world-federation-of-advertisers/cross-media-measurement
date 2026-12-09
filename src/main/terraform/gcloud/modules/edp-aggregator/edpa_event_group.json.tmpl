@@ -17,7 +17,7 @@
         "widget": {
           "title": "Event Groups",
           "text": {
-            "content": "Compare item sync with activity reconciliation. Provider filters apply to provider-labelled application series; clear the filter to see errors that occurred before resolving a provider.",
+            "content": "Compare item sync with activity reconciliation. Provider filters apply to provider-labelled application series; clear the filter to see errors that occurred before resolving a provider. The histogram records one ratio per completed item run; failed batches and invalid inputs keep their own signals.",
             "format": "MARKDOWN"
           }
         }
@@ -732,6 +732,40 @@
             ],
             "yAxis": {
               "label": "messages",
+              "scale": "LINEAR"
+            }
+          }
+        }
+      },
+      {
+        "xPos": 24,
+        "yPos": 145,
+        "width": 24,
+        "height": 14,
+        "widget": {
+          "title": "Event Group sync-run failure ratio p99 by provider",
+          "xyChart": {
+            "dataSets": [
+              {
+                "plotType": "LINE",
+                "timeSeriesQuery": {
+                  "timeSeriesFilter": {
+                    "filter": "metric.type = \"workload.googleapis.com/edpa.event_group.sync_run_failure_ratio\" AND resource.labels.project_id = \"${project}\" AND resource.type = \"generic_task\"",
+                    "aggregation": {
+                      "alignmentPeriod": "300s",
+                      "perSeriesAligner": "ALIGN_DELTA",
+                      "crossSeriesReducer": "REDUCE_PERCENTILE_99",
+                      "groupByFields": [
+                        "metric.labels.data_provider_name"
+                      ]
+                    }
+                  }
+                },
+                "minAlignmentPeriod": "300s"
+              }
+            ],
+            "yAxis": {
+              "label": "ratio",
               "scale": "LINEAR"
             }
           }
