@@ -168,7 +168,11 @@ abstract class BaseVidLabelingSink<E : ParquetRawEvent>(
 
   private val referenceIdFallbacks =
     modelLineContexts.associate { context ->
-      context.modelLine to ReferenceIdFallback(context.config.labelerInputFieldMappingList)
+      context.modelLine to
+        ReferenceIdFallback(
+          context.config.labelerInputFieldMappingList,
+          fileMetadata.nullableColumns,
+        )
     }
 
   override suspend fun processBatch(events: List<E>) {
@@ -690,19 +694,29 @@ data class ModelLineContext(
 private data class OutputGroupKey(val modelLine: String)
 
 /**
- * Restores only missing identities defined by this model line's mapping, on the transient model
- * input. Population attributes, event identity, and the entity keys projected from Parquet are
- * independent of the replacement.
+ * Fills missing identities only when their Parquet source columns allow NULL. The deletion worker
+ * makes required identity columns nullable before clearing them. A blank in a required source
+ * column therefore keeps its original meaning. Replacements exist only on the transient model
+ * input; population attributes, event identity, and entity keys are independent of replacement.
  */
-private class ReferenceIdFallback(mappings: List<LabelerInputFieldMapping>) {
+private class ReferenceIdFallback(
+  mappings: List<LabelerInputFieldMapping>,
+  nullableColumns: Set<String>,
+) {
   private data class Slot(
     val field: FieldDescriptor,
-    val mapsId: Boolean,
-    val mapsFingerprint: Boolean,
+    val replaceId: Boolean,
+    val replaceFingerprint: Boolean,
   )
 
-  private val slots: List<Slot> =
-    ProfileInfo.getDescriptor().fields.mapNotNull { field ->
+  private val slots: List<Slot> = buildSlots(mappings, nullableColumns)
+
+  private fun buildSlots(
+    mappings: List<LabelerInputFieldMapping>,
+    nullableColumns: Set<String>,
+  ): List<Slot> {
+    val byPath = mappings.associateBy { it.fieldPath }
+    return ProfileInfo.getDescriptor().fields.mapNotNull { field ->
       if (
         field.type != FieldDescriptor.Type.MESSAGE ||
           field.isRepeated ||
@@ -711,22 +725,40 @@ private class ReferenceIdFallback(mappings: List<LabelerInputFieldMapping>) {
         return@mapNotNull null
       }
       val prefix = "profile_info.${field.name}."
-      val mapsId = mappings.any { it.fieldPath == prefix + "user_id" }
-      val mapsFingerprint = mappings.any { it.fieldPath == prefix + "user_id_fingerprint" }
-      if (mapsId || mapsFingerprint) Slot(field, mapsId, mapsFingerprint) else null
+      val id = byPath[prefix + "user_id"]
+      val fingerprint = byPath[prefix + "user_id_fingerprint"]
+      if (id == null && fingerprint == null) return@mapNotNull null
+      Slot(
+        field,
+        id?.hasOnlyNullableSources(nullableColumns) == true,
+        fingerprint?.hasOnlyNullableSources(nullableColumns) == true,
+      )
+    }
+  }
+
+  private fun LabelerInputFieldMapping.hasOnlyNullableSources(
+    nullableColumns: Set<String>
+  ): Boolean =
+    when (sourceCase) {
+      LabelerInputFieldMapping.SourceCase.SCALAR -> scalar.column in nullableColumns
+      LabelerInputFieldMapping.SourceCase.COMPOSITE_IDENTITY ->
+        compositeIdentity.columnsCount > 0 &&
+          compositeIdentity.columnsList.all { it in nullableColumns }
+      else -> false
     }
 
-  /** Fills identity slots only when the impression has no usable mapped identity. */
+  /** Fills eligible identity slots only when the impression has no usable mapped identity. */
   fun replaceMissingIds(input: LabelerInput): LabelerInput? {
     if (slots.any { slot -> (input.profileInfo.getField(slot.field) as UserInfo).hasIdentity() }) {
       return null
     }
     var replacement: LabelerInput.Builder? = null
     for (slot in slots) {
+      if (!slot.replaceId && !slot.replaceFingerprint) continue
       val userInfo = input.profileInfo.getField(slot.field) as UserInfo
       val userInfoBuilder = userInfo.toBuilder()
       // Serving derives a fingerprint from the synthetic string when both fields are mapped.
-      if (slot.mapsId) {
+      if (slot.replaceId) {
         userInfoBuilder.userId = ENCODER.encodeToString(ByteArray(16).also(RANDOM::nextBytes))
         userInfoBuilder.clearUserIdFingerprint()
       } else {
