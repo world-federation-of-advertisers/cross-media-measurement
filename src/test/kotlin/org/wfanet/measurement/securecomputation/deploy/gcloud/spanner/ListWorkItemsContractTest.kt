@@ -35,6 +35,7 @@ import org.wfanet.measurement.gcloud.spanner.testing.SpannerEmulatorDatabaseRule
 import org.wfanet.measurement.gcloud.spanner.testing.SpannerEmulatorRule
 import org.wfanet.measurement.internal.securecomputation.controlplane.WorkItemsGrpcKt.WorkItemsCoroutineStub as InternalWorkItemsCoroutineStub
 import org.wfanet.measurement.internal.securecomputation.controlplane.createWorkItemRequest as internalCreateWorkItemRequest
+import org.wfanet.measurement.internal.securecomputation.controlplane.failWorkItemRequest
 import org.wfanet.measurement.internal.securecomputation.controlplane.workItem as internalWorkItem
 import org.wfanet.measurement.securecomputation.controlplane.v1alpha.ListWorkItemsRequest
 import org.wfanet.measurement.securecomputation.controlplane.v1alpha.ListWorkItemsRequestKt
@@ -89,6 +90,45 @@ class ListWorkItemsContractTest {
       assertThat(secondPage.nextPageToken).isEmpty()
       assertThat((firstPage.workItemsList + secondPage.workItemsList).map { it.queue }.toSet())
         .containsExactly(QUEUE_A)
+    }
+
+  @Test
+  fun `terminal exclusion skips failed work across pages and is bound to the cursor`() =
+    runBlocking<Unit> {
+      create("queued-a-1", QUEUE_A)
+      create("failed-a", QUEUE_A)
+      create("queued-b", QUEUE_B)
+      create("queued-a-2", QUEUE_A)
+      internalService.failWorkItem(failWorkItemRequest { workItemResourceId = "failed-a" })
+
+      val allInQueue = ListWorkItemsRequestKt.filter { queueIn += "queues/$QUEUE_A" }
+      val nonterminal =
+        ListWorkItemsRequestKt.filter {
+          queueIn += "queues/$QUEUE_A"
+          excludeTerminal = true
+        }
+      val firstPage = workItems.listWorkItems(request(pageSize = 1, filter = nonterminal))
+      val secondPage =
+        workItems.listWorkItems(
+          request(pageSize = 1, filter = nonterminal, pageToken = firstPage.nextPageToken)
+        )
+
+      assertThat(firstPage.workItemsList.map { it.name }).containsExactly("workItems/queued-a-1")
+      assertThat(firstPage.nextPageToken).isNotEmpty()
+      assertThat(secondPage.workItemsList.map { it.name }).containsExactly("workItems/queued-a-2")
+      assertThat(secondPage.nextPageToken).isEmpty()
+      assertThat(
+          workItems.listWorkItems(request(filter = allInQueue)).workItemsList.map { it.name }
+        )
+        .containsExactly("workItems/queued-a-1", "workItems/failed-a", "workItems/queued-a-2")
+
+      val error =
+        assertFailsWith<StatusException> {
+          workItems.listWorkItems(
+            request(pageSize = 1, filter = allInQueue, pageToken = firstPage.nextPageToken)
+          )
+        }
+      assertThat(error.status.code).isEqualTo(Status.Code.INVALID_ARGUMENT)
     }
 
   @Test

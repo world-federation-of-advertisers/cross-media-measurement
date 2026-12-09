@@ -153,6 +153,10 @@ message ListWorkItemsRequest {
     //     for set-membership filter fields. --)
     repeated WorkItem.State state_in = 2
         [(google.api.field_behavior) = OPTIONAL];
+
+    // If true, omit SUCCEEDED and FAILED WorkItems. Other states are not
+    // excluded by this field. Defaults to false.
+    bool exclude_terminal = 3 [(google.api.field_behavior) = OPTIONAL];
   }
 
   // Optional. A structured filter to apply to the results. This API uses

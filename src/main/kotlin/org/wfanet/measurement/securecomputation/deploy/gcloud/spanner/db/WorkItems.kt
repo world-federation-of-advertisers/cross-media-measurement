@@ -300,6 +300,7 @@ fun AsyncDatabaseClient.ReadContext.readWorkItems(
   after: ListWorkItemsPageToken.After? = null,
   queueIds: Collection<Long> = emptyList(),
   states: Collection<WorkItem.State> = emptyList(),
+  excludeTerminal: Boolean = false,
 ): Flow<WorkItemResult> {
   val conditions = buildList {
     if (after != null) {
@@ -312,6 +313,9 @@ fun AsyncDatabaseClient.ReadContext.readWorkItems(
     }
     if (states.isNotEmpty()) {
       add("State IN UNNEST(@states)")
+    }
+    if (excludeTerminal) {
+      add("State NOT IN UNNEST(@terminalStates)")
     }
   }
   val sql = buildString {
@@ -333,6 +337,12 @@ fun AsyncDatabaseClient.ReadContext.readWorkItems(
       }
       if (states.isNotEmpty()) {
         bind("states").toInt64Array(states.map { it.number.toLong() })
+      }
+      if (excludeTerminal) {
+        bind("terminalStates")
+          .toInt64Array(
+            listOf(WorkItem.State.SUCCEEDED.number.toLong(), WorkItem.State.FAILED.number.toLong())
+          )
       }
       bind("limit").to(limit.toLong())
     }

@@ -84,6 +84,8 @@ message ListWorkItemsRequest {
     repeated string queue_resource_ids = 1;
     // Matches `WorkItem`s in any of these states. Empty matches all states.
     repeated WorkItem.State states = 2;
+    // Omit SUCCEEDED and FAILED WorkItems when true.
+    bool exclude_terminal = 3;
   }
   // Results match all populated filter fields.
   Filter filter = 3;

@@ -249,8 +249,8 @@ message MarkPoolAssignmentJobSucceededRequest {
   // `SubpoolFingerprints` blobs. The service reduces these to a maximum across
   // all shards of the (upload, model line); on the last shard out it returns
   // that maximum in `LastShardResult` and persists it on
-  // `RawImpressionUploadModelLine.max_event_date`. Unset for a shard that wrote
-  // no impressions.
+  // `RawImpressionUploadModelLine.max_event_date`. Required when
+  // `pool_offsets` is nonempty and omitted otherwise.
   google.type.Date max_event_date = 6 [(google.api.field_behavior) = OPTIONAL];
 }
 
@@ -260,17 +260,19 @@ message MarkPoolAssignmentJobSucceededResponse {
   // The updated PoolAssignmentJob.
   PoolAssignmentJob pool_assignment_job = 1;
 
-  // Original result of the final shard completing for the upload and model
-  // line. Present for every final shard; absent for a non-final shard. An empty
-  // result starts direct labeling. Nonempty offsets and a date start ranking.
-  // A retry with the same request ID and immutable input returns this result.
+  // Ranking inputs from the final shard's original completion. Present only
+  // when that completion produced ranked memberships. A retry with the same
+  // request ID and immutable input returns the same result.
   LastShardResult last_shard_result = 2;
 
-  // Result of the final shard completing. Empty when no ranked memberships
-  // were produced; otherwise contains both pool offsets and their maximum date.
+  // Whether this was the final shard to complete, including when no ranked
+  // memberships were found. A retry preserves the original decision.
+  bool last_shard = 3;
+
+  // Ranked outputs across all shards of the upload and model line.
   message LastShardResult {
-    // Pool offsets discovered during Phase 0. Empty for direct labeling;
-    // nonempty for ranking, in which case `max_event_date` is also present.
+    // Pool offsets discovered during Phase 0. When present, `max_event_date`
+    // is also present.
     repeated int64 pool_offsets = 1 [(google.api.field_behavior) = OPTIONAL];
 
     // The maximum event date (UTC) across all shards, reduced from every
