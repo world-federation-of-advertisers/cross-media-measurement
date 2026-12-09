@@ -849,7 +849,7 @@ variable "edpa_scheduled_job_inventory" {
 locals {
   # Use the same expected identities for the alert catalog and Overview. Epoch
   # gauges report the completion time directly. For the other jobs use the
-  # timestamp of a positive completion sample (or a zero-error recovery run).
+  # presence of a positive completion sample (or a zero-error recovery run).
   edpa_scheduled_job_sources = {
     availability = { metric = "workload.googleapis.com/edpa.data_availability.monitor_last_success", resource = "generic_task", labels = {}, sample_condition = "" }
     vid_dispatch = { metric = "workload.googleapis.com/edpa.vid_labeling.scheduled_last_success", resource = "generic_task", labels = { task = "dispatch" }, sample_condition = "" }
@@ -880,12 +880,14 @@ locals {
       }) : format("%s=%s", k, jsonencode(v))]),
     )
   }
-  edpa_scheduled_job_last_success = {
+  edpa_scheduled_job_recent_success = {
     for id, job in local.edpa_enabled_scheduled_jobs : id => (
       local.edpa_scheduled_job_sources[job.job].sample_condition == ""
-      ? format("max(max_over_time(%s[%ds]))", local.edpa_scheduled_job_selectors[id], job.max_age_seconds)
-      : format("max(max_over_time(timestamp(%s %s)[%ds:1m]))",
-      local.edpa_scheduled_job_selectors[id], local.edpa_scheduled_job_sources[job.job].sample_condition, job.max_age_seconds)
+      ? format("max(max_over_time(%s[%ds])) >= (time() - %d)",
+      local.edpa_scheduled_job_selectors[id], job.max_age_seconds, job.max_age_seconds)
+      : local.edpa_scheduled_job_sources[job.job].sample_condition == "== 0"
+      ? format("min(min_over_time(%s[%ds])) == 0", local.edpa_scheduled_job_selectors[id], job.max_age_seconds)
+      : format("max(max_over_time(%s[%ds])) > 0", local.edpa_scheduled_job_selectors[id], job.max_age_seconds)
     )
   }
   edpa_scheduled_job_identity_labels = {
@@ -895,14 +897,13 @@ locals {
     })
   }
   # Begin with an explicit expectation so a job can alert even if it has never
-  # emitted a series. Both the schedule grace and fresh sample are constrained
-  # to this deployment, so a previous run cannot hide a newly enabled job.
+  # emitted a series. After startup grace, the lookback starts after enablement,
+  # so a previous deployment cannot hide a newly enabled job.
   edpa_scheduled_job_overdue = {
     for id, job in local.edpa_enabled_scheduled_jobs : id => format("%s%s%s",
       join("", [for k in keys(local.edpa_scheduled_job_identity_labels[id]) : "label_replace("]),
-      format("((vector(time() - %d) > %d) unless on () (%s >= scalar(clamp_min(vector(time() - %d), %d))))",
-        job.enabled_since_seconds, job.max_age_seconds, local.edpa_scheduled_job_last_success[id],
-      job.max_age_seconds, job.enabled_since_seconds),
+      format("((vector(time() - %d) > %d) unless on () (%s))",
+      job.enabled_since_seconds, job.max_age_seconds, local.edpa_scheduled_job_recent_success[id]),
       join("", [for k, v in local.edpa_scheduled_job_identity_labels[id] :
         format(",%s,%s,\"__name__\",\".*\")", jsonencode(k), jsonencode(replace(v, "$", "$$")))
       ]),
