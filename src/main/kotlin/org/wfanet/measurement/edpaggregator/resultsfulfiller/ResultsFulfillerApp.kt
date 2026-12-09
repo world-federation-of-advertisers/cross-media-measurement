@@ -23,6 +23,7 @@ import com.google.protobuf.Parser
 import java.nio.file.Paths
 import java.security.cert.X509Certificate
 import org.wfanet.measurement.api.v2alpha.DataProviderCertificateKey
+import org.wfanet.measurement.api.v2alpha.ModelLinesGrpcKt.ModelLinesCoroutineStub
 import org.wfanet.measurement.api.v2alpha.ProtocolConfig
 import org.wfanet.measurement.common.crypto.SigningKeyHandle
 import org.wfanet.measurement.common.crypto.readCertificate
@@ -102,6 +103,7 @@ class ResultsFulfillerApp(
   private val requisitionsThrottler: Throttler,
   private val kingdomThrottler: Throttler,
   private val metrics: ResultsFulfillerMetrics,
+  private val logMeasurementValues: Boolean,
 ) :
   BaseTeeApplication(
     subscriptionId = subscriptionId,
@@ -127,6 +129,9 @@ class ResultsFulfillerApp(
     val groupedRequisitions =
       loadGroupedRequisitions(requisitionsBlobUri, requisitionsStorageConfig)
     val requisitionsStub = requisitionStubFactory.buildRequisitionsStub(fulfillerParams)
+    // Shares the Requisitions stub's Kingdom channel and caller credentials.
+    val modelLinesStub =
+      ModelLinesCoroutineStub(requisitionsStub.channel, requisitionsStub.callOptions)
 
     val requisitionFulfillmentStubsMap =
       requisitionStubFactory.buildRequisitionFulfillmentStubs(fulfillerParams)
@@ -173,6 +178,7 @@ class ResultsFulfillerApp(
               validEndDate = source.validEndDate.takeIf { source.hasValidEndDate() }?.toLocalDate(),
             )
           },
+        metadataReadConcurrency = pipelineConfiguration.readConcurrency,
       )
     val noiseSelector =
       when (fulfillerParams.noiseParams.noiseType) {
@@ -237,6 +243,7 @@ class ResultsFulfillerApp(
         kekUriToKeyNameMap = fulfillerParams.trusteeParams.kekUriToKeyNameMap,
         trusTeeV2ImpressionCountMode = fulfillerParams.trusTeeV2Config.impressionCountMode,
         trusTeeV2MaxFrequencyPerUser = fulfillerParams.trusTeeV2Config.maxFrequencyPerUserOrNull,
+        logMeasurementValues = logMeasurementValues,
       )
     val modelLineInfoMapWithAliases =
       if (fulfillerParams.modelLineMapMap.isEmpty()) {
@@ -270,6 +277,7 @@ class ResultsFulfillerApp(
         requisitionsStub = requisitionsStub,
         requisitionsThrottler = requisitionsThrottler,
         kingdomThrottler = kingdomThrottler,
+        modelLinesStub = modelLinesStub,
         privateEncryptionKey = loadPrivateKey(encryptionPrivateKeyFile),
         groupedRequisitions = groupedRequisitions,
         modelLineInfoMap = modelLineInfoMapWithAliases,

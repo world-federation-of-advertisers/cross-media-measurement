@@ -20,7 +20,6 @@ import com.google.type.Date
 import com.google.type.date
 import io.grpc.StatusException
 import java.time.LocalDate
-import java.util.logging.Logger
 import kotlinx.coroutines.flow.collect
 import org.wfanet.measurement.common.api.ResourceKey
 import org.wfanet.measurement.common.api.grpc.ResourceList
@@ -39,7 +38,8 @@ import org.wfanet.measurement.edpaggregator.v1alpha.listRankIndexBlobsRequest
 import org.wfanet.measurement.edpaggregator.v1alpha.listRawImpressionUploadModelLinesRequest
 
 /**
- * Storage garbage-collection of aged-out `DAY_ONLY` rank-index blobs for a single subpool.
+ * Storage garbage-collection of aged-out `DAY_ONLY` rank-index blobs for one data provider and
+ * model line.
  *
  * Since the cumulative `SNAPSHOT` now carries each fingerprint's `last_seen` recency (see
  * [RankAllocator]), the **rank-freeing** decision is made entirely in heap by
@@ -71,40 +71,46 @@ class SubpoolRetention(
   private val rpcThrottlers: VidLabelingRpcThrottlers,
   private val rawImpressionUploadModelLinesStub: RawImpressionUploadModelLineServiceCoroutineStub,
 ) {
-  /** Soft-deletes and hard-deletes the aged-out `DAY_ONLY` blobs of [poolOffset]. */
-  suspend fun deleteAgedBlobs(poolOffset: Long) {
+  /** Sweeps aged files across all subpools, resolving each candidate upload's owner once. */
+  suspend fun deleteAgedBlobs() {
     val cutoff = today.minusDays(retentionDays.toLong() + 1L) // strictly older than RETENTION_DAYS
-    val candidates = listDeletionCandidates(poolOffset, cutoff)
-    if (candidates.isEmpty()) return
-
-    logger.info(
-      "Subpool $poolOffset for $modelLine: garbage-collecting ${candidates.size} aged DAY_ONLY blob(s)"
-    )
+    // The list is ordered by create time, so one upload may have candidates on several pages.
+    // Retain one decision per affected upload; keep only one page of blob metadata at a time.
     val deletionAllowedByUpload = mutableMapOf<String, Boolean>()
-    for (candidate in candidates) {
-      val key =
-        checkNotNull(RankIndexBlobKey.fromName(candidate.name)) {
-          "Malformed rank-index resource: ${candidate.name}"
+    listDeletionCandidates(cutoff).collect { page ->
+      for ((upload, candidates) in page.groupBy(::candidateUpload)) {
+        val allowed =
+          deletionAllowedByUpload[upload]
+            ?: ownerAllowsDeletion(upload).also { deletionAllowedByUpload[upload] = it }
+        if (!allowed) continue
+        for (candidate in candidates) {
+          // Keep the row discoverable until its bytes are gone so deletion can be retried.
+          rankIndexStore.delete(candidate.blobUri)
+          rpcThrottlers.metadataWrite.onReady {
+            rankIndexBlobsStub.deleteRankIndexBlob(
+              deleteRankIndexBlobRequest { name = candidate.name }
+            )
+          }
         }
-      val upload = key.parentKey.toName()
-      check(
-        upload.startsWith("$dataProvider/rawImpressionUploads/") &&
-          candidate.cmmsModelLine == modelLine &&
-          candidate.blobType == RankIndexBlob.BlobType.DAY_ONLY &&
-          candidate.poolOffset == poolOffset
-      ) {
-        "Unexpected rank-index cleanup candidate"
-      }
-      val allowed =
-        deletionAllowedByUpload[upload]
-          ?: ownerAllowsDeletion(upload).also { deletionAllowedByUpload[upload] = it }
-      if (!allowed) continue
-      // Keep the row discoverable until its bytes are gone so a failed storage deletion is retried.
-      rankIndexStore.delete(candidate.blobUri)
-      rpcThrottlers.metadataWrite.onReady {
-        rankIndexBlobsStub.deleteRankIndexBlob(deleteRankIndexBlobRequest { name = candidate.name })
       }
     }
+  }
+
+  private fun candidateUpload(candidate: RankIndexBlob): String {
+    val key =
+      checkNotNull(RankIndexBlobKey.fromName(candidate.name)) {
+        "Malformed rank-index resource: ${candidate.name}"
+      }
+    check(
+      dataProvider == "dataProviders/${key.parentKey.dataProviderId}" &&
+        candidate.cmmsModelLine == modelLine &&
+        candidate.blobType == RankIndexBlob.BlobType.DAY_ONLY &&
+        candidate.hasPoolOffset() &&
+        !candidate.hasDeleteTime()
+    ) {
+      "Unexpected rank-index cleanup candidate"
+    }
+    return key.parentKey.toName()
   }
 
   /** Completed executions and nonretryable evictions no longer need their labeling inputs. */
@@ -154,45 +160,29 @@ class SubpoolRetention(
     }
   }
 
-  /**
-   * `DAY_ONLY` blobs for [poolOffset] whose `max_event_date` is on or before [cutoff], not deleted.
-   */
-  private suspend fun listDeletionCandidates(
-    poolOffset: Long,
-    cutoff: LocalDate,
-  ): List<RankIndexBlob> {
-    val candidates = mutableListOf<RankIndexBlob>()
-    rankIndexBlobsStub
-      .listResources { pageToken: String ->
-        val response =
-          rpcThrottlers.metadataRead.onReady {
-            rankIndexBlobsStub.listRankIndexBlobs(
-              listRankIndexBlobsRequest {
-                parent = "$dataProvider/rawImpressionUploads/${ResourceKey.WILDCARD_ID}"
-                filter =
-                  ListRankIndexBlobsRequestKt.filter {
-                    blobType = RankIndexBlob.BlobType.DAY_ONLY
-                    cmmsModelLine = modelLine
-                    this.poolOffset = poolOffset
-                    maxEventDateOnOrBefore = cutoff.toDate()
-                  }
-                this.pageToken = pageToken
-              }
-            )
-          }
-        ResourceList(response.rankIndexBlobsList, response.nextPageToken)
-      }
-      .collect { page -> candidates.addAll(page) }
-    return candidates
-  }
+  private fun listDeletionCandidates(cutoff: LocalDate) =
+    rankIndexBlobsStub.listResources { pageToken: String ->
+      val response =
+        rpcThrottlers.metadataRead.onReady {
+          rankIndexBlobsStub.listRankIndexBlobs(
+            listRankIndexBlobsRequest {
+              parent = "$dataProvider/rawImpressionUploads/${ResourceKey.WILDCARD_ID}"
+              filter =
+                ListRankIndexBlobsRequestKt.filter {
+                  blobType = RankIndexBlob.BlobType.DAY_ONLY
+                  cmmsModelLine = modelLine
+                  maxEventDateOnOrBefore = cutoff.toDate()
+                }
+              this.pageToken = pageToken
+            }
+          )
+        }
+      ResourceList(response.rankIndexBlobsList, response.nextPageToken)
+    }
 
   private fun LocalDate.toDate(): Date = date {
     year = this@toDate.year
     month = this@toDate.monthValue
     day = this@toDate.dayOfMonth
-  }
-
-  companion object {
-    private val logger = Logger.getLogger(SubpoolRetention::class.java.name)
   }
 }

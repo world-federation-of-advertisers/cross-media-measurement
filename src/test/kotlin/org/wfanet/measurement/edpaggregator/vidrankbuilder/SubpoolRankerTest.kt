@@ -115,23 +115,11 @@ class SubpoolRankerTest {
     rpcThrottlers: VidLabelingRpcThrottlers = VidLabelingRpcThrottlersTestHelper.alwaysReady(),
     allowedPriorSnapshotRawImpressionUploads: Set<String> = emptySet(),
   ): SubpoolRanker {
-    val retention =
-      SubpoolRetention(
-        fake.stub,
-        rankStore,
-        DP,
-        MODEL_LINE,
-        RETENTION_DAYS,
-        TODAY,
-        rpcThrottlers,
-        rawImpressionUploadModelLinesStub = modelLinesStub(),
-      )
     return SubpoolRanker(
       subpoolFingerprintsStore = subpoolStore,
       rankIndexStore = rankStore,
       rankIndexBlobsStub = fake.stub,
       rawImpressionUploadModelLinesStub = modelLinesStub(),
-      retention = retention,
       dataProvider = DP,
       rawImpressionUpload = upload,
       modelLine = MODEL_LINE,
@@ -256,7 +244,7 @@ class SubpoolRankerTest {
       )
       .isTrue()
     assertThat(recordingThrottlers.kingdom.invocationCount).isEqualTo(0)
-    assertThat(recordingThrottlers.metadataRead.invocationCount).isEqualTo(3)
+    assertThat(recordingThrottlers.metadataRead.invocationCount).isEqualTo(2)
     assertThat(recordingThrottlers.metadataWrite.invocationCount).isEqualTo(1)
     assertThat(recordingThrottlers.controlPlane.invocationCount).isEqualTo(0)
   }
@@ -913,8 +901,8 @@ class SubpoolRankerTest {
     private fun pack(fps: List<Pair<Long, Int>>): ByteString {
       val bytes = ByteArray(fps.size * 12)
       fps.forEachIndexed { i, (hi, lo) ->
-        EventIdDigestBytes.writeHi(bytes, i * 12, hi)
-        EventIdDigestBytes.writeLo(bytes, i * 12 + 8, lo)
+        UserIdDigestBytes.writeHi(bytes, i * 12, hi)
+        UserIdDigestBytes.writeLo(bytes, i * 12 + 8, lo)
       }
       return ByteString.copyFrom(bytes)
     }
@@ -924,8 +912,8 @@ class SubpoolRankerTest {
       for (record in records) {
         val fps = record.fingerprints
         for (i in 0 until record.ranksCount) {
-          val hi = EventIdDigestBytes.readHi(fps, i * 12)
-          val lo = EventIdDigestBytes.readLo(fps, i * 12 + 8)
+          val hi = UserIdDigestBytes.readHi(fps, i * 12)
+          val lo = UserIdDigestBytes.readLo(fps, i * 12 + 8)
           out[hi to lo] =
             record.getRanks(i) to
               LastSeenDayBytes.read(record.lastSeenDays, i * LastSeenDayBytes.WIDTH)

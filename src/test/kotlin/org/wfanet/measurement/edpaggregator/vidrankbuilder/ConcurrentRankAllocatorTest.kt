@@ -406,8 +406,8 @@ class ConcurrentRankAllocatorTest {
       for (record in records) {
         val fps = record.fingerprints
         for (i in 0 until record.ranksCount) {
-          val hi = EventIdDigestBytes.readHi(fps, i * EventIdDigestBytes.WIDTH)
-          val lo = EventIdDigestBytes.readLo(fps, i * EventIdDigestBytes.WIDTH + 8)
+          val hi = UserIdDigestBytes.readHi(fps, i * UserIdDigestBytes.WIDTH)
+          val lo = UserIdDigestBytes.readLo(fps, i * UserIdDigestBytes.WIDTH + 8)
           out[hi to lo] = record.getRanks(i)
         }
       }
@@ -420,8 +420,8 @@ class ConcurrentRankAllocatorTest {
         for (record in allocator.streamCumulativeChunks().toList()) {
           val fps = record.fingerprints
           for (i in 0 until record.ranksCount) {
-            val hi = EventIdDigestBytes.readHi(fps, i * EventIdDigestBytes.WIDTH)
-            val lo = EventIdDigestBytes.readLo(fps, i * EventIdDigestBytes.WIDTH + 8)
+            val hi = UserIdDigestBytes.readHi(fps, i * UserIdDigestBytes.WIDTH)
+            val lo = UserIdDigestBytes.readLo(fps, i * UserIdDigestBytes.WIDTH + 8)
             out[hi to lo] = LastSeenDayBytes.read(record.lastSeenDays, i * LastSeenDayBytes.WIDTH)
           }
         }

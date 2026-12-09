@@ -194,7 +194,7 @@ class SubpoolRetentionTest {
         rawImpressionUploadModelLinesStub = ownerStub(),
       )
 
-    retention.deleteAgedBlobs(POOL)
+    retention.deleteAgedBlobs()
 
     verifyBlocking(stub) { deleteRankIndexBlob(any(), any()) }
     assertThat(storageClient.getBlob("day/old")).isNull()
@@ -222,7 +222,7 @@ class SubpoolRetentionTest {
         rawImpressionUploadModelLinesStub = ownerStub(),
       )
 
-    retention.deleteAgedBlobs(POOL)
+    retention.deleteAgedBlobs()
 
     verifyBlocking(stub, never()) { deleteRankIndexBlob(any(), any()) }
     assertThat(rankStore.readBlob("day/keep", kept.encryptedDek).toList()).isNotEmpty()
@@ -261,7 +261,7 @@ class SubpoolRetentionTest {
         rawImpressionUploadModelLinesStub = ownerStub(),
       )
 
-    assertFailsWith<IOException> { retention.deleteAgedBlobs(POOL) }
+    assertFailsWith<IOException> { retention.deleteAgedBlobs() }
     verifyBlocking(stub, never()) { deleteRankIndexBlob(any(), any()) }
   }
 
@@ -295,12 +295,12 @@ class SubpoolRetentionTest {
         rawImpressionUploadModelLinesStub = ownerStub(),
       )
 
-    assertFailsWith<StatusException> { retention.deleteAgedBlobs(POOL) }
+    assertFailsWith<StatusException> { retention.deleteAgedBlobs() }
 
     assertThat(rowDeleted).isFalse()
     assertThat(storageClient.getBlob("day/metadata-retry")).isNull()
 
-    retention.deleteAgedBlobs(POOL)
+    retention.deleteAgedBlobs()
 
     assertThat(rowDeleted).isTrue()
     assertThat(deleteAttempts).isEqualTo(2)
@@ -324,7 +324,7 @@ class SubpoolRetentionTest {
         rawImpressionUploadModelLinesStub = ownerStub(),
       )
 
-    retention.deleteAgedBlobs(POOL)
+    retention.deleteAgedBlobs()
 
     verifyBlocking(stub) { deleteRankIndexBlob(any(), any()) }
     assertThat(storageClient.getBlob("day/boundary-delete")).isNull()
@@ -347,7 +347,7 @@ class SubpoolRetentionTest {
         rawImpressionUploadModelLinesStub = ownerStub(),
       )
 
-    retention.deleteAgedBlobs(POOL)
+    retention.deleteAgedBlobs()
 
     verifyBlocking(stub, never()) { deleteRankIndexBlob(any(), any()) }
     assertThat(rankStore.readBlob("day/boundary-keep", kept.encryptedDek).toList()).isNotEmpty()
@@ -378,7 +378,7 @@ class SubpoolRetentionTest {
           VidLabelingRpcThrottlersTestHelper.alwaysReady(),
           ownerStub(),
         )
-      retention.deleteAgedBlobs(POOL)
+      retention.deleteAgedBlobs()
       assertThat(storageClient.getBlob(candidate.blobUri)).isNotNull()
       verifyBlocking(stub, never()) { deleteRankIndexBlob(any(), any()) }
     }
@@ -394,7 +394,7 @@ class SubpoolRetentionTest {
         VidLabelingRpcThrottlersTestHelper.alwaysReady(),
         ownerStub(),
       )
-      .deleteAgedBlobs(POOL)
+      .deleteAgedBlobs()
     assertThat(storageClient.getBlob(candidate.blobUri)).isNotNull()
   }
 
@@ -414,7 +414,7 @@ class SubpoolRetentionTest {
         VidLabelingRpcThrottlersTestHelper.alwaysReady(),
         ownerStub(),
       )
-      .deleteAgedBlobs(POOL)
+      .deleteAgedBlobs()
     assertThat(storageClient.getBlob(candidate.blobUri)).isNull()
     verifyBlocking(stub) { deleteRankIndexBlob(any(), any()) }
   }
@@ -435,7 +435,7 @@ class SubpoolRetentionTest {
           VidLabelingRpcThrottlersTestHelper.alwaysReady(),
           ownerStub(),
         )
-        .deleteAgedBlobs(POOL)
+        .deleteAgedBlobs()
     }
     assertThat(storageClient.getBlob(candidate.blobUri)).isNotNull()
     verifyBlocking(stub, never()) { deleteRankIndexBlob(any(), any()) }
@@ -463,7 +463,7 @@ class SubpoolRetentionTest {
           VidLabelingRpcThrottlersTestHelper.alwaysReady(),
           owners,
         )
-        .deleteAgedBlobs(POOL)
+        .deleteAgedBlobs()
     }
     assertThat(storageClient.getBlob(candidate.blobUri)).isNotNull()
     verifyBlocking(stub, never()) { deleteRankIndexBlob(any(), any()) }

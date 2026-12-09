@@ -25,6 +25,8 @@ import com.google.crypto.tink.KeysetHandle
 import com.google.crypto.tink.KmsClient
 import com.google.crypto.tink.aead.AeadConfig
 import com.google.protobuf.ByteString
+import com.google.protobuf.Message
+import com.google.protobuf.Parser
 import com.google.protobuf.timestamp
 import io.grpc.Status
 import io.grpc.StatusException
@@ -39,6 +41,7 @@ import io.opentelemetry.sdk.trace.export.SimpleSpanProcessor
 import java.time.Instant
 import java.time.LocalDate
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
@@ -46,12 +49,21 @@ import java.util.concurrent.atomic.AtomicReference
 import java.util.logging.Handler
 import java.util.logging.LogRecord
 import java.util.logging.Logger
+import java.util.logging.SimpleFormatter
 import kotlin.test.assertFailsWith
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.channels.ReceiveChannel
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.toList
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import org.apache.hadoop.conf.Configuration
+import org.apache.hadoop.fs.Path
 import org.junit.After
 import org.junit.Before
 import org.junit.Rule
@@ -69,8 +81,14 @@ import org.mockito.kotlin.never
 import org.mockito.kotlin.stub
 import org.mockito.kotlin.times
 import org.mockito.kotlin.verifyBlocking
+import org.wfanet.measurement.api.v2alpha.PopulationSpecKt
+import org.wfanet.measurement.api.v2alpha.event_templates.testing.Person
+import org.wfanet.measurement.api.v2alpha.event_templates.testing.TestEvent
+import org.wfanet.measurement.api.v2alpha.event_templates.testing.person
+import org.wfanet.measurement.api.v2alpha.populationSpec
 import org.wfanet.measurement.common.Instrumentation
 import org.wfanet.measurement.common.crypto.tink.testing.FakeKmsClient
+import org.wfanet.measurement.common.crypto.tink.withEnvelopeEncryption
 import org.wfanet.measurement.common.grpc.testing.GrpcTestServerRule
 import org.wfanet.measurement.common.grpc.testing.mockService
 import org.wfanet.measurement.common.pack
@@ -82,8 +100,11 @@ import org.wfanet.measurement.edpaggregator.rawimpressions.RankIndexStore
 import org.wfanet.measurement.edpaggregator.rawimpressions.RawImpressionFileMetadata
 import org.wfanet.measurement.edpaggregator.telemetry.VidLabelingTraceAttributes
 import org.wfanet.measurement.edpaggregator.testing.VidLabelingRpcThrottlersTestHelper
+import org.wfanet.measurement.edpaggregator.v1alpha.BlobDetails
 import org.wfanet.measurement.edpaggregator.v1alpha.DataAvailabilitySyncParams
 import org.wfanet.measurement.edpaggregator.v1alpha.EncryptedDek
+import org.wfanet.measurement.edpaggregator.v1alpha.LabeledImpression
+import org.wfanet.measurement.edpaggregator.v1alpha.LabeledImpressionKt
 import org.wfanet.measurement.edpaggregator.v1alpha.LabelerInputFieldMapping
 import org.wfanet.measurement.edpaggregator.v1alpha.ListRawImpressionUploadModelLinesRequest
 import org.wfanet.measurement.edpaggregator.v1alpha.MarkVidLabelingJobSucceededRequest
@@ -101,7 +122,12 @@ import org.wfanet.measurement.edpaggregator.v1alpha.VidLabelerParams
 import org.wfanet.measurement.edpaggregator.v1alpha.VidLabelerParamsKt
 import org.wfanet.measurement.edpaggregator.v1alpha.VidLabelingJob
 import org.wfanet.measurement.edpaggregator.v1alpha.VidLabelingJobServiceGrpcKt
+import org.wfanet.measurement.edpaggregator.v1alpha.ageBucket
+import org.wfanet.measurement.edpaggregator.v1alpha.ageRange
+import org.wfanet.measurement.edpaggregator.v1alpha.bucketLookup
 import org.wfanet.measurement.edpaggregator.v1alpha.copy
+import org.wfanet.measurement.edpaggregator.v1alpha.enumLookup
+import org.wfanet.measurement.edpaggregator.v1alpha.labelerInputFieldMapping
 import org.wfanet.measurement.edpaggregator.v1alpha.listRankIndexBlobsResponse
 import org.wfanet.measurement.edpaggregator.v1alpha.listRawImpressionUploadFilesResponse
 import org.wfanet.measurement.edpaggregator.v1alpha.listRawImpressionUploadModelLinesResponse
@@ -111,23 +137,38 @@ import org.wfanet.measurement.edpaggregator.v1alpha.rankIndexMap
 import org.wfanet.measurement.edpaggregator.v1alpha.rawImpressionUpload
 import org.wfanet.measurement.edpaggregator.v1alpha.rawImpressionUploadFile
 import org.wfanet.measurement.edpaggregator.v1alpha.rawImpressionUploadModelLine
+import org.wfanet.measurement.edpaggregator.v1alpha.scalarColumn
 import org.wfanet.measurement.edpaggregator.v1alpha.uploadHealingOperation
 import org.wfanet.measurement.edpaggregator.v1alpha.vidLabelerParams
 import org.wfanet.measurement.edpaggregator.v1alpha.vidLabelingJob
 import org.wfanet.measurement.edpaggregator.vidlabeling.DataAvailabilitySyncWorkItems
 import org.wfanet.measurement.edpaggregator.vidlabeling.WorkItemIds
+import org.wfanet.measurement.queue.MessageConsumer
 import org.wfanet.measurement.queue.QueueSubscriber
 import org.wfanet.measurement.securecomputation.controlplane.v1alpha.CreateWorkItemRequest
+import org.wfanet.measurement.securecomputation.controlplane.v1alpha.FailWorkItemAttemptRequest
 import org.wfanet.measurement.securecomputation.controlplane.v1alpha.GetWorkItemRequest
 import org.wfanet.measurement.securecomputation.controlplane.v1alpha.RetryWorkItemRequest
 import org.wfanet.measurement.securecomputation.controlplane.v1alpha.WorkItem
-import org.wfanet.measurement.securecomputation.controlplane.v1alpha.WorkItem.WorkItemParams.DataPathParams.StorageEventType
+import org.wfanet.measurement.securecomputation.controlplane.v1alpha.WorkItemAttempt
 import org.wfanet.measurement.securecomputation.controlplane.v1alpha.WorkItemAttemptsGrpcKt
 import org.wfanet.measurement.securecomputation.controlplane.v1alpha.WorkItemKt.workItemParams
 import org.wfanet.measurement.securecomputation.controlplane.v1alpha.WorkItemsGrpcKt
 import org.wfanet.measurement.securecomputation.controlplane.v1alpha.copy
+import org.wfanet.measurement.securecomputation.controlplane.v1alpha.getWorkItemAttemptRequest
+import org.wfanet.measurement.securecomputation.controlplane.v1alpha.workItem
+import org.wfanet.measurement.securecomputation.controlplane.v1alpha.workItemAttempt
+import org.wfanet.measurement.storage.MesosRecordIoStorageClient
+import org.wfanet.measurement.storage.ParquetEncryptionConfig
 import org.wfanet.measurement.storage.ParquetStorageClient
+import org.wfanet.measurement.storage.ParquetValue
+import org.wfanet.measurement.storage.SelectedStorageClient
+import org.wfanet.measurement.storage.parquetRow
+import org.wfanet.measurement.storage.parquetValue
 import org.wfanet.measurement.storage.testing.InMemoryStorageClient
+import org.wfanet.virtualpeople.common.LabelerInput
+import org.wfanet.virtualpeople.common.LabelerOutput
+import org.wfanet.virtualpeople.common.VirtualPersonActivity
 
 @RunWith(JUnit4::class)
 class VidLabelerAppTest {
@@ -210,7 +251,7 @@ class VidLabelerAppTest {
   private lateinit var encryptedDek: EncryptedDek
   private lateinit var openTelemetry: OpenTelemetrySdk
   private lateinit var spanExporter: InMemorySpanExporter
-  private val logRecords = mutableListOf<LogRecord>()
+  private val logRecords = CopyOnWriteArrayList<LogRecord>()
   private val rootLogger = Logger.getLogger("")
   private val logHandler =
     object : Handler() {
@@ -266,7 +307,7 @@ class VidLabelerAppTest {
     Instrumentation.resetForTest()
   }
 
-  /** Seeds one SNAPSHOT RankIndexBlob and stubs the service to return its row. */
+  /** Seeds one DAY_ONLY RankIndexBlob and stubs the service to return its row. */
   private fun seedRankIndexBlob() = runBlocking {
     val checksum =
       rankStore.writeBlob(
@@ -316,7 +357,12 @@ class VidLabelerAppTest {
       { _, _ ->
         mockVidAssigner
       },
+    converter: ImpressionConverter = ImpressionConverter { _, _ ->
+      error("impressionConverter should not be invoked")
+    },
     metrics: VidLabelerAppMetrics = VidLabelerAppMetrics(),
+    queueSubscriber: QueueSubscriber = mockQueueSubscriber,
+    parquetStorageClient: ParquetStorageClient = mockParquetStorageClient,
     rpcThrottlers: VidLabelingRpcThrottlers = VidLabelingRpcThrottlersTestHelper.alwaysReady(),
     writeGcsObject: suspend (String?, BlobInfo, ByteArray, Long) -> Long = { _, _, _, _ ->
       error("writeGcsObject should not be invoked")
@@ -328,7 +374,7 @@ class VidLabelerAppTest {
   ): VidLabelerApp {
     return VidLabelerApp(
       subscriptionId = "test-subscription",
-      queueSubscriber = mockQueueSubscriber,
+      queueSubscriber = queueSubscriber,
       parser = WorkItem.parser(),
       workItemsClient = workItemsStub,
       workItemAttemptsClient = workItemAttemptsStub,
@@ -343,14 +389,10 @@ class VidLabelerAppTest {
       rawImpressionUploadFilesStub = rawImpressionUploadFilesStub,
       rawImpressionUploadsStub = rawImpressionUploadsStub,
       uploadHealingOperationsStub = uploadHealingOperationsStub,
-      buildParquetStorageClient = { _, _ -> mockParquetStorageClient },
+      buildParquetStorageClient = { _, _ -> parquetStorageClient },
       buildVidRankMapStorageClient = { vidRankMapStorageClient },
-      // The model is loaded up-front by VidLabeler.label(); the converter never runs because the
-      // (mocked) RawImpressionUploadFileService returns no files, so there are no events to label.
       loadAssigner = loadAssigner,
-      buildImpressionConverter = { _, _ ->
-        ImpressionConverter { _, _ -> error("impressionConverter should not be invoked") }
-      },
+      buildImpressionConverter = { _, _ -> converter },
       rpcThrottlers = rpcThrottlers,
       writeGcsObject = writeGcsObject,
       getGcsObjectGeneration = getGcsObjectGeneration,
@@ -378,6 +420,11 @@ class VidLabelerAppTest {
           LabelerInputFieldMapping.newBuilder()
             .setFieldPath("event_id.id")
             .setScalar(ScalarColumn.newBuilder().setColumn("event_id_column"))
+            .build()
+        labelerInputFieldMapping +=
+          LabelerInputFieldMapping.newBuilder()
+            .setFieldPath("profile_info.proprietary_id_space_1_user_info.user_id")
+            .setScalar(ScalarColumn.newBuilder().setColumn("person_id_column"))
             .build()
       },
     )
@@ -512,6 +559,305 @@ class VidLabelerAppTest {
   }
 
   @Test
+  fun `run excludes enum lookup input from encrypted Parquet failure diagnostics`() = runBlocking {
+    assertParquetFailure(
+      labelerInputFieldMapping {
+        fieldPath = PRIVATE_GENDER_PATH
+        enumLookup = enumLookup {
+          column = "input"
+          lookupTable["M"] = "GENDER_MALE"
+        }
+      },
+      parquetValue { stringValue = PRIVATE_VALUE },
+      PRIVATE_VALUE,
+    )
+  }
+
+  @Test
+  fun `run excludes age bucket input from encrypted Parquet failure diagnostics`() = runBlocking {
+    assertParquetFailure(
+      labelerInputFieldMapping {
+        fieldPath = PRIVATE_AGE_PATH
+        ageRange = ageRange {
+          bucketLookup = bucketLookup {
+            column = "input"
+            bucketTable["18-24"] = ageBucket {
+              minAge = 18
+              maxAge = 24
+            }
+          }
+        }
+      },
+      parquetValue { stringValue = PRIVATE_VALUE },
+      PRIVATE_VALUE,
+    )
+  }
+
+  @Test
+  fun `run excludes scalar enum input from encrypted Parquet failure diagnostics`() = runBlocking {
+    assertParquetFailure(
+      privateScalar(PRIVATE_GENDER_PATH),
+      parquetValue { stringValue = PRIVATE_VALUE },
+      PRIVATE_VALUE,
+    )
+  }
+
+  @Test
+  fun `run excludes numeric input from encrypted Parquet failure diagnostics`() = runBlocking {
+    assertParquetFailure(
+      privateScalar("geo.country_id"),
+      parquetValue { int64Value = 9876543210L },
+      "9876543210",
+    )
+  }
+
+  @Test
+  fun `run excludes numeric age from encrypted Parquet failure diagnostics`() = runBlocking {
+    assertParquetFailure(
+      labelerInputFieldMapping {
+        fieldPath = PRIVATE_AGE_PATH
+        ageRange = ageRange { singleAgeColumn = "input" }
+      },
+      parquetValue { int64Value = -9876543210L },
+      "-9876543210",
+    )
+  }
+
+  @Test
+  fun `run excludes wrapped dependency text after decrypting Parquet`() = runBlocking {
+    assertParquetFailure(
+      privateScalar("timestamp_usec"),
+      parquetValue { int64Value = 1_500L },
+      PRIVATE_VALUE,
+      converterOverride =
+        ImpressionConverter { _, _ ->
+          throw IllegalStateException("Processing failed", IllegalArgumentException(PRIVATE_VALUE))
+            .apply { addSuppressed(IllegalArgumentException(PRIVATE_VALUE)) }
+        },
+    )
+  }
+
+  @Test
+  fun `run reports configured missing path before processing encrypted Parquet input`() =
+    runBlocking {
+      assertParquetFailure(
+        privateScalar("CONFIGURED_MISSING_FIELD"),
+        parquetValue { stringValue = PRIVATE_VALUE },
+        PRIVATE_VALUE,
+        expectedConfiguration = "CONFIGURED_MISSING_FIELD",
+      )
+    }
+
+  private suspend fun assertParquetFailure(
+    mapping: LabelerInputFieldMapping,
+    value: ParquetValue,
+    marker: String,
+    converterOverride: ImpressionConverter? = null,
+    expectedConfiguration: String? = null,
+  ) = coroutineScope {
+    val configuration =
+      Configuration().apply {
+        set("parquet.encryption.footer.key", "footer")
+        set("parquet.encryption.column.keys", "column:input")
+        set("parquet.encryption.plaintext.footer", "true")
+      }
+    val parquet =
+      ParquetStorageClient(
+        configuration,
+        Path(tempFolder.root.toURI()),
+        encryptionConfig =
+          ParquetEncryptionConfig(
+            kmsProvider = { kmsClient },
+            keyMapping = mapOf("footer" to kekUri, "column" to kekUri),
+          ),
+      )
+    val file = tempFolder.root.resolve("private-row.parquet")
+    val row = parquetRow {
+      columns["event_id_column"] = parquetValue { stringValue = "event-1" }
+      columns["entity"] = parquetValue { stringValue = "campaign-1" }
+      columns["input"] = value
+    }
+    parquet.writeBlob(file.name, flowOf(row.toByteString()), mapOf("event_date" to "2020-01-01"))
+    val physicalBytes = file.readBytes().toString(Charsets.ISO_8859_1)
+    assertThat(physicalBytes).doesNotContain(marker)
+    val inputFile = rawImpressionUploadFile {
+      name = "$UPLOAD/files/private-row"
+      blobUri = file.toURI().toString()
+      sizeBytes = file.length()
+      blobGeneration = 1L
+      eventDate =
+        com.google.type.date {
+          year = 2020
+          month = 1
+          day = 1
+        }
+    }
+    rawImpressionUploadFilesService.stub {
+      onBlocking { getRawImpressionUploadFile(any()) } doReturn inputFile
+    }
+    vidLabelingJobsService.stub {
+      onBlocking { getVidLabelingJob(any()) } doReturn
+        vidLabelingJob {
+          name = VID_LABELING_JOB
+          state = VidLabelingJob.State.CREATED
+          etag = "etag-1"
+          rawImpressionUploadFiles += inputFile.name
+        }
+    }
+    val attempt = workItemAttempt {
+      name = "workItems/private-parquet/workItemAttempts/attempt"
+      state = WorkItemAttempt.State.ACTIVE
+    }
+    val stored = AtomicReference(attempt)
+    workItemAttemptsService.stub {
+      onBlocking { createWorkItemAttempt(any()) } doReturn attempt
+      onBlocking { failWorkItemAttempt(any()) } doAnswer
+        { invocation ->
+          val request = invocation.getArgument<FailWorkItemAttemptRequest>(0)
+          stored.set(
+            attempt.copy {
+              state = WorkItemAttempt.State.FAILED
+              errorMessage = request.errorMessage
+            }
+          )
+          stored.get()
+        }
+      onBlocking { getWorkItemAttempt(any()) } doAnswer { stored.get() }
+    }
+    val messages = Channel<QueueSubscriber.QueueMessage<WorkItem>>(1)
+    val subscriber =
+      object : QueueSubscriber {
+        @Suppress("UNCHECKED_CAST")
+        override fun <T : Message> subscribe(
+          subscriptionId: String,
+          parser: Parser<T>,
+        ): ReceiveChannel<QueueSubscriber.QueueMessage<T>> =
+          messages as ReceiveChannel<QueueSubscriber.QueueMessage<T>>
+
+        override fun close() {
+          messages.close()
+        }
+      }
+    val populationWriter =
+      PopulationAttributeWriter(
+        TestEvent.getDescriptor(),
+        populationSpec {
+          subpopulations +=
+            PopulationSpecKt.subPopulation {
+              attributes +=
+                com.google.protobuf.Any.pack(
+                  person {
+                    gender = Person.Gender.FEMALE
+                    ageGroup = Person.AgeGroup.YEARS_35_TO_54
+                    socialGradeGroup = Person.SocialGradeGroup.C2_D_E
+                  }
+                )
+              vidRanges +=
+                PopulationSpecKt.vidRange {
+                  startVid = 1L
+                  endVidInclusive = 1_000L
+                }
+            }
+        },
+      )
+    val converted = AtomicBoolean(false)
+    val delegate =
+      converterOverride ?: ParquetImpressionConverter(TestEvent.getDescriptor(), populationWriter)
+    val app =
+      createApp(
+        queueSubscriber = subscriber,
+        parquetStorageClient = parquet,
+        converter =
+          ImpressionConverter { event, config ->
+            converted.set(true)
+            assertThat(event.row.getValue("input")).isEqualTo(value)
+            delegate.convert(event, config)
+          },
+      )
+    val params =
+      nonMemoizedParams().copy {
+        modelLineConfigs[MODEL_LINE] =
+          modelLineConfigs.getValue(MODEL_LINE).copy {
+            eventTemplateVersion = 1
+            labelerInputFieldMapping += mapping
+            requiredEntityKeyFieldMapping["campaign"] = "entity"
+          }
+      }
+    val disposition = CompletableDeferred<String>()
+    val consumer =
+      object : MessageConsumer {
+        override fun ack() {
+          disposition.complete("ack")
+        }
+
+        override fun nack() {
+          disposition.complete("nack")
+        }
+      }
+    messages.send(
+      QueueSubscriber.QueueMessage(
+        body =
+          workItem {
+            name = "workItems/private-parquet"
+            generation = 1L
+            workItemParams = buildMessage(params)
+          },
+        consumer = consumer,
+        ackId = "private-parquet",
+      )
+    )
+    val job = launch { app.run() }
+    try {
+      assertThat(disposition.await()).isEqualTo("nack")
+    } finally {
+      job.cancelAndJoin()
+      subscriber.close()
+    }
+    val request = argumentCaptor<FailWorkItemAttemptRequest>()
+    verifyBlocking(workItemAttemptsService) { failWorkItemAttempt(request.capture()) }
+    if (expectedConfiguration == null) {
+      assertThat(converted.get()).isTrue()
+    } else {
+      assertThat(converted.get()).isFalse()
+    }
+    assertThat(request.firstValue.errorMessage).doesNotContain(marker)
+    assertThat(request.firstValue.errorMessage).isNotEmpty()
+    if (converterOverride == null) {
+      assertThat(request.firstValue.errorMessage).contains("ValidationFailure")
+      if (expectedConfiguration == null) {
+        assertThat(request.firstValue.errorMessage).contains("field=")
+      } else {
+        assertThat(request.firstValue.errorMessage).contains(expectedConfiguration)
+        assertThat(request.firstValue.errorMessage).contains("missing_segment=")
+      }
+    } else {
+      assertThat(request.firstValue.errorMessage).contains("IllegalStateException")
+    }
+    val readBack =
+      workItemAttemptsStub.getWorkItemAttempt(getWorkItemAttemptRequest { name = attempt.name })
+    assertThat(readBack.errorMessage).isEqualTo(request.firstValue.errorMessage)
+    assertThat(readBack.errorMessage).doesNotContain(marker)
+    if (expectedConfiguration != null) {
+      assertThat(readBack.errorMessage).contains(expectedConfiguration)
+      assertThat(logRecords.joinToString("\n") { SimpleFormatter().format(it) })
+        .contains(expectedConfiguration)
+    }
+
+    assertThat(logRecords.joinToString("\n") { SimpleFormatter().format(it) })
+      .doesNotContain(marker)
+    assertThat(logRecords.joinToString("\n") { SimpleFormatter().format(it) })
+      .contains("Error processing message")
+    assertThat(spanExporter.finishedSpanItems.joinToString()).doesNotContain(marker)
+    verifyBlocking(vidLabelingJobsService, never()) { markVidLabelingJobSucceeded(any()) }
+    verifyBlocking(vidLabelingJobsService, never()) { markVidLabelingJobFailed(any()) }
+  }
+
+  private fun privateScalar(path: String): LabelerInputFieldMapping = labelerInputFieldMapping {
+    fieldPath = path
+    scalar = scalarColumn { column = "input" }
+  }
+
+  @Test
   fun `runWork marks job succeeded`() = runBlocking {
     seedRankIndexBlob()
     vidLabelingJobsService.stub {
@@ -561,6 +907,275 @@ class VidLabelerAppTest {
       logRecords.single { it.message.contains("event=edpa.vid_labeling.label_completed ") }
     assertThat(completionLog.message).contains("xmm.lifecycle.stage=label")
   }
+
+  @Test
+  fun `runWork accepts completed zero membership labeling without rank indexes`() = runBlocking {
+    rawImpressionUploadModelLinesService.stub {
+      onBlocking { listRawImpressionUploadModelLines(any()) } doReturn
+        listRawImpressionUploadModelLinesResponse {
+          rawImpressionUploadModelLines += rawImpressionUploadModelLine {
+            name = PARENT_NAME
+            cmmsModelLine = MODEL_LINE
+            state = RawImpressionUploadModelLine.State.LABELING
+            poolAssignmentComplete = true
+          }
+        }
+    }
+    vidLabelingJobsService.stub {
+      onBlocking { getVidLabelingJob(any()) } doReturn
+        vidLabelingJob {
+          name = VID_LABELING_JOB
+          state = VidLabelingJob.State.CREATED
+          etag = "etag-1"
+        }
+      onBlocking { markVidLabelingJobSucceeded(any()) } doReturn
+        markVidLabelingJobSucceededResponse {
+          vidLabelingJob = vidLabelingJob { name = VID_LABELING_JOB }
+        }
+    }
+    createApp().runWork(buildMessage(memoizedParams()))
+    verifyBlocking(rankIndexBlobsService, never()) { listRankIndexBlobs(any()) }
+    verifyBlocking(vidLabelingJobsService) { markVidLabelingJobSucceeded(any()) }
+  }
+
+  private fun stubCompletedPhase0(
+    offsets: List<Long> = emptyList(),
+    state: RawImpressionUploadModelLine.State = RawImpressionUploadModelLine.State.LABELING,
+    withDate: Boolean = false,
+    withCompletion: Boolean = true,
+  ) {
+    rawImpressionUploadModelLinesService.stub {
+      onBlocking { listRawImpressionUploadModelLines(any()) } doReturn
+        listRawImpressionUploadModelLinesResponse {
+          rawImpressionUploadModelLines += rawImpressionUploadModelLine {
+            name = PARENT_NAME
+            cmmsModelLine = MODEL_LINE
+            this.state = state
+            poolOffsets += offsets
+            poolAssignmentComplete = withCompletion
+            if (withDate)
+              maxEventDate =
+                com.google.type.date {
+                  year = 2026
+                  month = 6
+                  day = 30
+                }
+          }
+        }
+    }
+    vidLabelingJobsService.stub {
+      onBlocking { getVidLabelingJob(any()) } doReturn
+        vidLabelingJob {
+          name = VID_LABELING_JOB
+          this.state = VidLabelingJob.State.CREATED
+          etag = "etag-1"
+        }
+      onBlocking { markVidLabelingJobSucceeded(any()) } doReturn
+        markVidLabelingJobSucceededResponse {
+          vidLabelingJob = vidLabelingJob { name = VID_LABELING_JOB }
+        }
+    }
+  }
+
+  @Test
+  fun `runWork encrypts ordinary output with the configured labeled-output KEK`() =
+    runBlocking<Unit> {
+      stubCompletedPhase0()
+      val inputFile = "$UPLOAD/files/ordinary"
+      vidLabelingJobsService.stub {
+        onBlocking { getVidLabelingJob(any()) } doReturn
+          vidLabelingJob {
+            name = VID_LABELING_JOB
+            state = VidLabelingJob.State.CREATED
+            etag = "etag-1"
+            rawImpressionUploadFiles += inputFile
+          }
+      }
+      rawImpressionUploadFilesService.stub {
+        onBlocking { getRawImpressionUploadFile(any()) } doReturn
+          rawImpressionUploadFile {
+            name = inputFile
+            blobUri = "gs://raw-bucket/ordinary.parquet"
+            blobGeneration = 1L
+          }
+      }
+      val row = parquetRow {
+        columns["event_id_column"] = parquetValue { stringValue = "ordinary-event" }
+        columns["person_id_column"] = parquetValue { stringValue = "ordinary" }
+      }
+      val blob =
+        mock<ParquetStorageClient.ParquetBlob> {
+          onBlocking { readSchema() } doReturn
+            mapOf(
+              "event_id_column" to ParquetValue.KindCase.STRING_VALUE,
+              "person_id_column" to ParquetValue.KindCase.STRING_VALUE,
+            )
+          onBlocking { readRows() } doReturn flowOf(row.columnsMap)
+          onBlocking { readKeyValueMetadata() } doReturn
+            mapOf(RawImpressionFileMetadata.EVENT_DATE_KEY to "2026-06-30")
+        }
+      mockParquetStorageClient.stub { onBlocking { getBlob(any()) } doReturn blob }
+      val attributes =
+        PopulationAttributeWriter(
+          TestEvent.getDescriptor(),
+          populationSpec {
+            subpopulations +=
+              PopulationSpecKt.subPopulation {
+                attributes +=
+                  com.google.protobuf.Any.pack(
+                    person {
+                      gender = Person.Gender.FEMALE
+                      ageGroup = Person.AgeGroup.YEARS_35_TO_54
+                      socialGradeGroup = Person.SocialGradeGroup.C2_D_E
+                    }
+                  )
+                vidRanges +=
+                  PopulationSpecKt.vidRange {
+                    startVid = 1L
+                    endVidInclusive = 100L
+                  }
+              }
+          },
+        )
+      val converter = ImpressionConverter { _, _ ->
+        ConvertedImpression(
+          labelerInput = LabelerInput.newBuilder().setTimestampUsec(1782777600000000L).build(),
+          buildEvent = { TestEvent.getDefaultInstance() },
+          entityKeys =
+            listOf(
+              LabeledImpressionKt.entityKey {
+                entityType = "person"
+                entityId = "ordinary"
+              }
+            ),
+          populationAttributeWriter = attributes,
+        )
+      }
+      val assigner =
+        object : VidAssigner {
+          override fun assign(input: LabelerInput): LabelerOutput {
+            assertThat(input.rankAssignmentsCount).isEqualTo(0)
+            return LabelerOutput.newBuilder()
+              .addPeople(VirtualPersonActivity.newBuilder().setVirtualPersonId(42L))
+              .build()
+          }
+        }
+      tempFolder.root.resolve("output-bucket").mkdirs()
+      createApp(converter = converter, loadAssigner = { _, _ -> assigner })
+        .runWork(buildMessage(memoizedParams()))
+      val metadataFile =
+        tempFolder.root.walkTopDown().single { it.isFile && it.name.endsWith(".metadata.binpb") }
+      val details = BlobDetails.parseFrom(metadataFile.readBytes())
+      assertThat(details.encryptedDek.kekUri).isEqualTo(kekUri)
+      val parsed = SelectedStorageClient.parseBlobUri(details.blobUri)
+      val client =
+        SelectedStorageClient(parsed, tempFolder.root, null)
+          .withEnvelopeEncryption(kmsClient, kekUri, details.encryptedDek.ciphertext)
+      val impressions =
+        MesosRecordIoStorageClient(client).getBlob(parsed.key)!!.read().toList().map {
+          LabeledImpression.parseFrom(it)
+        }
+      assertThat(impressions).hasSize(1)
+      assertThat(impressions.single().vid).isEqualTo(42L)
+      assertThat(impressions.single().entityKeysList.single().entityId).isEqualTo("ordinary")
+      verifyBlocking(rankIndexBlobsService, never()) { listRankIndexBlobs(any()) }
+    }
+
+  @Test
+  fun `runWork completes empty work without merged encryption material`() = runBlocking {
+    stubCompletedPhase0()
+    createApp().runWork(buildMessage(memoizedParams()))
+    verifyBlocking(rankIndexBlobsService, never()) { listRankIndexBlobs(any()) }
+    verifyBlocking(vidLabelingJobsService) { markVidLabelingJobSucceeded(any()) }
+  }
+
+  @Test
+  fun `runWork rejects empty completion with no configured output KEK`() = runBlocking {
+    stubCompletedPhase0()
+    val error =
+      assertFailsWith<IllegalArgumentException> {
+        createApp(encryptKekUris = emptyMap()).runWork(buildMessage(memoizedParams()))
+      }
+    assertThat(error).hasMessageThat().contains("encrypt KEK URI not found")
+    verifyBlocking(vidLabelingJobsService, never()) { markVidLabelingJobSucceeded(any()) }
+  }
+
+  @Test
+  fun `runWork rejects empty configured output KEK`() = runBlocking {
+    stubCompletedPhase0()
+    val error =
+      assertFailsWith<IllegalArgumentException> {
+        createApp(encryptKekUris = mapOf(DATA_PROVIDER_NAME to ""))
+          .runWork(buildMessage(memoizedParams()))
+      }
+    assertThat(error).hasMessageThat().contains("KEK URI")
+    verifyBlocking(vidLabelingJobsService, never()) { markVidLabelingJobSucceeded(any()) }
+  }
+
+  @Test
+  fun `runWork rejects empty completion with an inconsistent ranked date`() = runBlocking {
+    stubCompletedPhase0(withDate = true)
+    val error =
+      assertFailsWith<IllegalStateException> { createApp().runWork(buildMessage(memoizedParams())) }
+    assertThat(error).hasMessageThat().contains("ranked event date")
+    verifyBlocking(vidLabelingJobsService, never()) { markVidLabelingJobSucceeded(any()) }
+  }
+
+  @Test
+  fun `runWork waits for the empty completion parent to enter labeling`() = runBlocking {
+    stubCompletedPhase0(state = RawImpressionUploadModelLine.State.POOL_ASSIGNING)
+    val error =
+      assertFailsWith<IllegalStateException> { createApp().runWork(buildMessage(memoizedParams())) }
+    assertThat(error).hasMessageThat().contains("requires LABELING")
+    verifyBlocking(vidLabelingJobsService, never()) { markVidLabelingJobSucceeded(any()) }
+  }
+
+  @Test
+  fun `runWork does not label a failed empty completion`() = runBlocking {
+    stubCompletedPhase0(state = RawImpressionUploadModelLine.State.FAILED)
+    assertFailsWith<IllegalStateException> { createApp().runWork(buildMessage(memoizedParams())) }
+    verifyBlocking(vidLabelingJobsService, never()) { markVidLabelingJobSucceeded(any()) }
+  }
+
+  @Test
+  fun `runWork does not infer empty completion from absent rank indexes`() = runBlocking {
+    stubCompletedPhase0(withCompletion = false)
+    val error =
+      assertFailsWith<IllegalStateException> { createApp().runWork(buildMessage(memoizedParams())) }
+    assertThat(error).hasMessageThat().contains("No expected ranked subpools")
+    verifyBlocking(vidLabelingJobsService, never()) { markVidLabelingJobSucceeded(any()) }
+  }
+
+  @Test
+  fun `runWork rejects a missing daily index even when another expected subpool is present`() =
+    runBlocking {
+      seedRankIndexBlob()
+      stubCompletedPhase0(offsets = listOf(0L, 7L), withDate = true)
+      val error =
+        assertFailsWith<IllegalStateException> {
+          createApp().runWork(buildMessage(memoizedParams()))
+        }
+      assertThat(error)
+        .hasMessageThat()
+        .contains("Missing DAY_ONLY rank-index blobs for pool offsets [7]")
+      verifyBlocking(vidLabelingJobsService, never()) { markVidLabelingJobSucceeded(any()) }
+    }
+
+  @Test
+  fun `runWork checks required offsets before reusing the cached index`() =
+    runBlocking<Unit> {
+      seedRankIndexBlob()
+      stubCompletedPhase0(offsets = listOf(0L), withDate = true)
+      val app = createApp()
+      app.runWork(buildMessage(memoizedParams()))
+      stubCompletedPhase0(offsets = listOf(0L, 7L), withDate = true)
+      val error =
+        assertFailsWith<IllegalStateException> { app.runWork(buildMessage(memoizedParams())) }
+      assertThat(error)
+        .hasMessageThat()
+        .contains("Missing DAY_ONLY rank-index blobs for pool offsets [7]")
+      verifyBlocking(vidLabelingJobsService, times(1)) { markVidLabelingJobSucceeded(any()) }
+    }
 
   @Test
   fun `runWork labels the non-memoized path and marks job succeeded`() =
@@ -650,7 +1265,6 @@ class VidLabelerAppTest {
       markRawImpressionUploadModelLineAvailabilitySyncing(any())
     }
     assertThat(recordingThrottlers.kingdom.invocationCount).isEqualTo(0)
-    // Includes the upload's model-line lookup for expected rank subpools.
     assertThat(recordingThrottlers.metadataRead.invocationCount).isEqualTo(6)
     assertThat(recordingThrottlers.metadataWrite.invocationCount).isEqualTo(2)
     assertThat(recordingThrottlers.controlPlane.invocationCount).isEqualTo(1)
@@ -977,7 +1591,6 @@ class VidLabelerAppTest {
       request.firstValue.workItem.workItemParams.unpack(WorkItem.WorkItemParams::class.java)
     assertThat(workItemParams.dataPathParams.dataPath).isEqualTo(doneBlobUri)
     assertThat(workItemParams.dataPathParams.generation).isEqualTo(321L)
-    assertThat(workItemParams.dataPathParams.eventType).isEqualTo(StorageEventType.FINALIZED)
     assertThat(workItemParams.traceContextMap).containsKey("traceparent")
     val appParams = workItemParams.appParams.unpack(DataAvailabilitySyncParams::class.java)
     assertThat(appParams.dataProvider).isEqualTo(DATA_PROVIDER_NAME)
@@ -1112,9 +1725,6 @@ class VidLabelerAppTest {
       .inOrder()
     assertThat(workItemParams.map { it.dataPathParams.generation })
       .containsExactly(321L, 322L)
-      .inOrder()
-    assertThat(workItemParams.map { it.dataPathParams.eventType })
-      .containsExactly(StorageEventType.FINALIZED, StorageEventType.FINALIZED)
       .inOrder()
     assertThat(
         workItemParams.map { it.appParams.unpack(DataAvailabilitySyncParams::class.java).eventDate }
@@ -2715,6 +3325,9 @@ class VidLabelerAppTest {
   }
 
   companion object {
+    private const val PRIVATE_VALUE = "SYNTHETIC_PRIVATE_VALUE"
+    private const val PRIVATE_GENDER_PATH = "profile_info.email_user_info.demo.demo_bucket.gender"
+    private const val PRIVATE_AGE_PATH = "profile_info.email_user_info.demo.demo_bucket.age"
     private const val DATA_PROVIDER_NAME = "dataProviders/edp123"
     private const val UPLOAD = "dataProviders/edp123/rawImpressionUploads/up1"
     private const val VID_LABELING_JOB =

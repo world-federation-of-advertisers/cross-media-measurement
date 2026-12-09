@@ -66,6 +66,13 @@ class ResultsFulfillerAppRunner : BaseTeeAppRunner() {
   )
   private lateinit var trustedCertCollectionFilePath: String
 
+  @CommandLine.Option(
+    names = ["--log-measurement-values"],
+    defaultValue = "false",
+    description = ["Include measurement values in diagnostic logs. Disabled by default."],
+  )
+  private var logMeasurementValues: Boolean = false
+
   @CommandLine.ArgGroup(exclusive = false, multiplicity = "1..*", heading = "Duchy info\n")
   lateinit var duchyInfos: List<DuchyFlags>
     private set
@@ -178,7 +185,7 @@ class ResultsFulfillerAppRunner : BaseTeeAppRunner() {
     names = ["--pipeline-read-concurrency"],
     description =
       [
-        "Maximum number of impression blobs read and DEK-decrypted concurrently. Bounds the " +
+        "Maximum concurrent metadata reads or impression-blob reads and DEK decryptions. Bounds " +
           "outbound Cloud Storage and Cloud KMS fan-out so a work item cannot exhaust Cloud NAT " +
           "ports or overwhelm KMS."
       ],
@@ -310,6 +317,7 @@ class ResultsFulfillerAppRunner : BaseTeeAppRunner() {
         kingdomThrottler =
           MaximumRateThrottler(1_000_000_000.0 / kingdomRequisitionsMinInterval.toNanos()),
         metrics = metrics,
+        logMeasurementValues = logMeasurementValues,
       )
 
     runBlockingWithTelemetry { resultsFulfillerApp.run() }

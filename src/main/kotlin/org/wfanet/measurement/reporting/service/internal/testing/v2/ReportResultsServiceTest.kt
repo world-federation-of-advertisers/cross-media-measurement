@@ -22,6 +22,7 @@ import com.google.common.truth.extensions.proto.ProtoTruth
 import com.google.common.truth.extensions.proto.ProtoTruth.assertThat
 import com.google.rpc.errorInfo
 import com.google.type.DayOfWeek
+import com.google.type.copy
 import com.google.type.date
 import com.google.type.dateTime
 import com.google.type.timeZone
@@ -31,14 +32,27 @@ import io.grpc.StatusException
 import io.grpc.inprocess.InProcessChannelBuilder
 import io.grpc.inprocess.InProcessServerBuilder
 import io.grpc.testing.GrpcCleanupRule
+import java.time.Clock
+import java.time.Duration
+import java.time.Instant
+import java.time.ZoneId
+import java.time.ZoneOffset
+import java.util.UUID
+import java.util.concurrent.Callable
+import java.util.concurrent.ConcurrentLinkedQueue
+import java.util.concurrent.CyclicBarrier
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.test.assertFailsWith
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.junit.runners.JUnit4
+import org.wfanet.measurement.api.v2alpha.MeasurementKt
 import org.wfanet.measurement.api.v2alpha.event_templates.testing.Person
 import org.wfanet.measurement.api.v2alpha.event_templates.testing.TestEvent
+import org.wfanet.measurement.api.v2alpha.query
 import org.wfanet.measurement.common.IdGenerator
 import org.wfanet.measurement.common.grpc.ProtobufServiceConfig
 import org.wfanet.measurement.common.grpc.errorInfo
@@ -49,7 +63,9 @@ import org.wfanet.measurement.internal.reporting.v2.AddProcessedResultValuesRequ
 import org.wfanet.measurement.internal.reporting.v2.AddProcessedResultValuesRequestKt
 import org.wfanet.measurement.internal.reporting.v2.BasicReport
 import org.wfanet.measurement.internal.reporting.v2.BasicReportsGrpc
+import org.wfanet.measurement.internal.reporting.v2.BatchCreateReportResultAssemblyRequest
 import org.wfanet.measurement.internal.reporting.v2.BatchCreateReportingSetResultsRequest
+import org.wfanet.measurement.internal.reporting.v2.BeginReportResultAssemblyRequest
 import org.wfanet.measurement.internal.reporting.v2.EventTemplateFieldKt
 import org.wfanet.measurement.internal.reporting.v2.MeasurementConsumersGrpc
 import org.wfanet.measurement.internal.reporting.v2.ReportResult
@@ -65,40 +81,66 @@ import org.wfanet.measurement.internal.reporting.v2.ReportingSetResultKt.reporti
 import org.wfanet.measurement.internal.reporting.v2.ReportingSetResultKt.reportingWindowResult
 import org.wfanet.measurement.internal.reporting.v2.ReportingSetResultView
 import org.wfanet.measurement.internal.reporting.v2.ReportingSetsGrpc
+import org.wfanet.measurement.internal.reporting.v2.ReportingUnitKt
 import org.wfanet.measurement.internal.reporting.v2.ResultGroupKt.MetricSetKt.basicMetricSet
+import org.wfanet.measurement.internal.reporting.v2.ResultGroupQueryMappingKt
 import org.wfanet.measurement.internal.reporting.v2.addProcessedResultValuesRequest
 import org.wfanet.measurement.internal.reporting.v2.basicReport
 import org.wfanet.measurement.internal.reporting.v2.basicReportDetails
+import org.wfanet.measurement.internal.reporting.v2.batchCreateReportResultAssemblyRequest
 import org.wfanet.measurement.internal.reporting.v2.batchCreateReportingSetResultsRequest
 import org.wfanet.measurement.internal.reporting.v2.batchCreateReportingSetResultsResponse
+import org.wfanet.measurement.internal.reporting.v2.beginReportResultAssemblyRequest
+import org.wfanet.measurement.internal.reporting.v2.cleanupReportResultAssembliesRequest
 import org.wfanet.measurement.internal.reporting.v2.copy
 import org.wfanet.measurement.internal.reporting.v2.createBasicReportRequest
 import org.wfanet.measurement.internal.reporting.v2.createReportResultRequest
 import org.wfanet.measurement.internal.reporting.v2.createReportingSetRequest
 import org.wfanet.measurement.internal.reporting.v2.createReportingSetResultRequest
+import org.wfanet.measurement.internal.reporting.v2.dataProviderKey
+import org.wfanet.measurement.internal.reporting.v2.discardReportResultRequest
 import org.wfanet.measurement.internal.reporting.v2.eventFilter
 import org.wfanet.measurement.internal.reporting.v2.eventTemplateField
+import org.wfanet.measurement.internal.reporting.v2.failBasicReportRequest
 import org.wfanet.measurement.internal.reporting.v2.getBasicReportRequest
 import org.wfanet.measurement.internal.reporting.v2.getReportResultRequest
+import org.wfanet.measurement.internal.reporting.v2.listReportComputationsRequest
 import org.wfanet.measurement.internal.reporting.v2.listReportingSetResultsRequest
 import org.wfanet.measurement.internal.reporting.v2.measurementConsumer
 import org.wfanet.measurement.internal.reporting.v2.metricFrequencySpec
+import org.wfanet.measurement.internal.reporting.v2.reportComputation
 import org.wfanet.measurement.internal.reporting.v2.reportResult
+import org.wfanet.measurement.internal.reporting.v2.reportingImpressionQualificationFilter
 import org.wfanet.measurement.internal.reporting.v2.reportingInterval
 import org.wfanet.measurement.internal.reporting.v2.reportingSet
 import org.wfanet.measurement.internal.reporting.v2.reportingSetResult
+import org.wfanet.measurement.internal.reporting.v2.reportingUnit
+import org.wfanet.measurement.internal.reporting.v2.resultGroupQueryMapping
+import org.wfanet.measurement.internal.reporting.v2.resultGroupSpec
 import org.wfanet.measurement.internal.reporting.v2.setExternalReportIdRequest
+import org.wfanet.measurement.internal.reporting.v2.setReportComputationMeasurementIdRequest
 import org.wfanet.measurement.reporting.service.internal.Errors
 import org.wfanet.measurement.reporting.service.internal.ImpressionQualificationFilterMapping
 
 @RunWith(JUnit4::class)
 abstract class ReportResultsServiceTest {
+  private val forcedIds = ConcurrentLinkedQueue<Long>()
+  private var currentTime: Instant = Instant.parse("2026-01-01T00:00:00Z")
+  protected val clock: Clock =
+    object : Clock() {
+      override fun instant(): Instant = currentTime
+
+      override fun getZone(): ZoneId = ZoneOffset.UTC
+
+      override fun withZone(zone: ZoneId): Clock = Clock.fixed(currentTime, zone)
+    }
+
   private val idGenerator =
     object : IdGenerator {
       private val nextId = AtomicLong(1)
 
       override fun generateId(): Long {
-        return nextId.getAndIncrement()
+        return forcedIds.poll() ?: nextId.getAndIncrement()
       }
     }
 
@@ -137,6 +179,682 @@ abstract class ReportResultsServiceTest {
     idGenerator: IdGenerator,
     impressionQualificationFilterMapping: ImpressionQualificationFilterMapping,
   ): List<BindableService>
+
+  private fun newAssemblyRequest(): BeginReportResultAssemblyRequest {
+    val basicReport = ensureMeasurementConsumer()
+    basicReportsStub.setExternalReportId(
+      setExternalReportIdRequest {
+        cmmsMeasurementConsumerId = basicReport.cmmsMeasurementConsumerId
+        externalBasicReportId = basicReport.externalBasicReportId
+        externalReportId = "report"
+      }
+    )
+    return beginReportResultAssemblyRequest {
+      cmmsMeasurementConsumerId = basicReport.cmmsMeasurementConsumerId
+      externalBasicReportId = basicReport.externalBasicReportId
+      reportResult = CREATE_REPORT_RESULT_REQUEST.reportResult
+      requestId = UUID.randomUUID().toString()
+    }
+  }
+
+  private fun assemblyBatch(
+    begin: BeginReportResultAssemblyRequest,
+    result: ReportResult,
+    finalBatch: Boolean,
+  ): BatchCreateReportResultAssemblyRequest {
+    return batchCreateReportResultAssemblyRequest {
+      cmmsMeasurementConsumerId = begin.cmmsMeasurementConsumerId
+      externalBasicReportId = begin.externalBasicReportId
+      externalReportResultId = result.externalReportResultId
+      requests += BATCH_CREATE_REPORTING_SET_RESULTS_REQUEST.requestsList
+      this.finalBatch = finalBatch
+    }
+  }
+
+  @Test
+  fun `beginReportResultAssembly repeats the same request and protects an active attempt`() {
+    val begin = newAssemblyRequest()
+    val result = reportResultsStub.beginReportResultAssembly(begin)
+    assertThat(reportResultsStub.beginReportResultAssembly(begin)).isEqualTo(result)
+    val exception =
+      assertFailsWith<StatusException> {
+        reportResultsStub.beginReportResultAssembly(
+          begin.copy { requestId = UUID.randomUUID().toString() }
+        )
+      }
+    assertThat(exception.status.code).isEqualTo(Status.Code.ALREADY_EXISTS)
+    val owner =
+      basicReportsStub.getBasicReport(
+        getBasicReportRequest {
+          cmmsMeasurementConsumerId = begin.cmmsMeasurementConsumerId
+          externalBasicReportId = begin.externalBasicReportId
+        }
+      )
+    assertThat(owner.state).isEqualTo(BasicReport.State.REPORT_CREATED)
+    assertThat(owner.externalReportResultId).isEqualTo(0L)
+  }
+
+  @Test
+  fun `beginReportResultAssembly retry normalizes a nonempty timezone version`() {
+    val begin =
+      newAssemblyRequest().copy {
+        reportResult =
+          reportResult.copy {
+            reportStart =
+              reportStart.copy {
+                timeZone = timeZone {
+                  id = "Europe/Rome"
+                  version = "2025b"
+                }
+                nanos = 123456789
+              }
+          }
+      }
+
+    val result = reportResultsStub.beginReportResultAssembly(begin)
+
+    assertThat(result.reportStart)
+      .isEqualTo(
+        begin.reportResult.reportStart.copy { timeZone = timeZone.copy { clearVersion() } }
+      )
+    assertThat(reportResultsStub.beginReportResultAssembly(begin)).isEqualTo(result)
+    assertThat(
+        reportResultsStub.getReportResult(
+          getReportResultRequest {
+            cmmsMeasurementConsumerId = begin.cmmsMeasurementConsumerId
+            externalReportResultId = result.externalReportResultId
+          }
+        )
+      )
+      .isEqualTo(result)
+  }
+
+  @Test
+  fun `concurrent assembly begins grant ownership to exactly one worker`() {
+    val begin = newAssemblyRequest()
+    val executor = Executors.newFixedThreadPool(2)
+    val barrier = CyclicBarrier(2)
+    try {
+      val futures =
+        (0..1).map {
+          executor.submit(
+            Callable {
+              barrier.await(30, TimeUnit.SECONDS)
+              try {
+                reportResultsStub.beginReportResultAssembly(
+                  begin.copy { requestId = UUID.randomUUID().toString() }
+                )
+              } catch (e: StatusException) {
+                assertThat(e.status.code).isEqualTo(Status.Code.ALREADY_EXISTS)
+                null
+              }
+            }
+          )
+        }
+      val results = futures.map { it.get(30, TimeUnit.SECONDS) }
+      assertThat(results.filterNotNull()).hasSize(1)
+    } finally {
+      executor.shutdownNow()
+    }
+  }
+
+  @Test
+  fun `begin and batch assembly validate required scope and attempt fields`() {
+    val begin = newAssemblyRequest()
+    for (request in
+      listOf(
+        begin.copy { cmmsMeasurementConsumerId = "" },
+        begin.copy { externalBasicReportId = "" },
+        begin.copy { requestId = "" },
+        begin.copy { requestId = "invalid" },
+        begin.copy { clearReportResult() },
+      )) {
+      val exception =
+        assertFailsWith<StatusException> { reportResultsStub.beginReportResultAssembly(request) }
+      assertThat(exception.status.code).isEqualTo(Status.Code.INVALID_ARGUMENT)
+    }
+    val result = reportResultsStub.beginReportResultAssembly(begin)
+    val batch = assemblyBatch(begin, result, finalBatch = false)
+    for (request in
+      listOf(
+        batch.copy { cmmsMeasurementConsumerId = "" },
+        batch.copy { externalBasicReportId = "" },
+        batch.copy { externalReportResultId = 0L },
+      )) {
+      val exception =
+        assertFailsWith<StatusException> {
+          reportResultsStub.batchCreateReportResultAssembly(request)
+        }
+      assertThat(exception.status.code).isEqualTo(Status.Code.INVALID_ARGUMENT)
+    }
+    val wrongTenant =
+      assertFailsWith<StatusException> {
+        reportResultsStub.batchCreateReportResultAssembly(
+          batch.copy { cmmsMeasurementConsumerId = "other-consumer" }
+        )
+      }
+    assertThat(wrongTenant.status.code).isEqualTo(Status.Code.NOT_FOUND)
+  }
+
+  @Test
+  fun `beginReportResultAssembly rejects request ID reused with different metadata`() {
+    val begin = newAssemblyRequest()
+    reportResultsStub.beginReportResultAssembly(begin)
+    val exception =
+      assertFailsWith<StatusException> {
+        reportResultsStub.beginReportResultAssembly(
+          begin.copy {
+            reportResult = reportResult.copy { reportStart = reportStart.copy { day = day + 1 } }
+          }
+        )
+      }
+    assertThat(exception.status.code).isEqualTo(Status.Code.INVALID_ARGUMENT)
+  }
+
+  @Test
+  fun `expired assembly discards a committed prefix and fences the old worker`() {
+    val begin = newAssemblyRequest()
+    val old = reportResultsStub.beginReportResultAssembly(begin)
+    reportResultsStub.batchCreateReportResultAssembly(assemblyBatch(begin, old, finalBatch = false))
+    currentTime = currentTime.plus(Duration.ofMinutes(11))
+    val replacement =
+      reportResultsStub.beginReportResultAssembly(
+        begin.copy { requestId = UUID.randomUUID().toString() }
+      )
+    assertThat(replacement.externalReportResultId).isNotEqualTo(old.externalReportResultId)
+    val stale =
+      assertFailsWith<StatusException> {
+        reportResultsStub.batchCreateReportResultAssembly(
+          assemblyBatch(begin, old, finalBatch = true)
+        )
+      }
+    assertThat(stale.status.code).isEqualTo(Status.Code.NOT_FOUND)
+    reportResultsStub.batchCreateReportResultAssembly(
+      assemblyBatch(begin, replacement, finalBatch = true)
+    )
+    val rows =
+      reportResultsStub.listReportingSetResults(
+        listReportingSetResultsRequest {
+          cmmsMeasurementConsumerId = begin.cmmsMeasurementConsumerId
+          externalReportResultId = replacement.externalReportResultId
+          view = ReportingSetResultView.REPORTING_SET_RESULT_VIEW_UNPROCESSED
+        }
+      )
+    assertThat(rows.reportingSetResultsCount)
+      .isEqualTo(BATCH_CREATE_REPORTING_SET_RESULTS_REQUEST.requestsCount)
+    val owner =
+      basicReportsStub.getBasicReport(
+        getBasicReportRequest {
+          cmmsMeasurementConsumerId = begin.cmmsMeasurementConsumerId
+          externalBasicReportId = begin.externalBasicReportId
+        }
+      )
+    assertThat(owner.state).isEqualTo(BasicReport.State.UNPROCESSED_RESULTS_READY)
+    assertThat(owner.externalReportResultId).isEqualTo(replacement.externalReportResultId)
+  }
+
+  @Test
+  fun `expired assembly batches leave committed children and owner unchanged`() {
+    val begin = newAssemblyRequest()
+    val result = reportResultsStub.beginReportResultAssembly(begin)
+    reportResultsStub.batchCreateReportResultAssembly(
+      assemblyBatch(begin, result, finalBatch = false)
+    )
+    val listRequest = listReportingSetResultsRequest {
+      cmmsMeasurementConsumerId = begin.cmmsMeasurementConsumerId
+      externalReportResultId = result.externalReportResultId
+      view = ReportingSetResultView.REPORTING_SET_RESULT_VIEW_UNPROCESSED
+    }
+    val committed = reportResultsStub.listReportingSetResults(listRequest)
+    val ownerRequest = getBasicReportRequest {
+      cmmsMeasurementConsumerId = begin.cmmsMeasurementConsumerId
+      externalBasicReportId = begin.externalBasicReportId
+    }
+    val owner = basicReportsStub.getBasicReport(ownerRequest)
+    currentTime = currentTime.plus(Duration.ofMinutes(11))
+
+    for (finalBatch in listOf(false, true)) {
+      val expired =
+        assertFailsWith<StatusException> {
+          reportResultsStub.batchCreateReportResultAssembly(
+            assemblyBatch(begin, result, finalBatch = finalBatch)
+          )
+        }
+      assertThat(expired.status.code).isEqualTo(Status.Code.FAILED_PRECONDITION)
+    }
+    assertThat(reportResultsStub.listReportingSetResults(listRequest)).isEqualTo(committed)
+    assertThat(basicReportsStub.getBasicReport(ownerRequest)).isEqualTo(owner)
+
+    reportResultsStub.cleanupReportResultAssemblies(
+      cleanupReportResultAssembliesRequest {
+        cmmsMeasurementConsumerId = begin.cmmsMeasurementConsumerId
+      }
+    )
+    val missing =
+      assertFailsWith<StatusException> {
+        reportResultsStub.getReportResult(
+          getReportResultRequest {
+            cmmsMeasurementConsumerId = begin.cmmsMeasurementConsumerId
+            externalReportResultId = result.externalReportResultId
+          }
+        )
+      }
+    assertThat(missing.status.code).isEqualTo(Status.Code.NOT_FOUND)
+  }
+
+  @Test
+  fun `assembly batch at exact lease expiry requires a fresh attempt`() {
+    val begin = newAssemblyRequest()
+    val expired = reportResultsStub.beginReportResultAssembly(begin)
+    currentTime = currentTime.plus(Duration.ofMinutes(10))
+
+    val failure =
+      assertFailsWith<StatusException> {
+        reportResultsStub.batchCreateReportResultAssembly(
+          assemblyBatch(begin, expired, finalBatch = true)
+        )
+      }
+    assertThat(failure.status.code).isEqualTo(Status.Code.FAILED_PRECONDITION)
+    assertThat(
+        reportResultsStub
+          .listReportingSetResults(
+            listReportingSetResultsRequest {
+              cmmsMeasurementConsumerId = begin.cmmsMeasurementConsumerId
+              externalReportResultId = expired.externalReportResultId
+              view = ReportingSetResultView.REPORTING_SET_RESULT_VIEW_UNPROCESSED
+            }
+          )
+          .reportingSetResultsList
+      )
+      .isEmpty()
+    val ownerRequest = getBasicReportRequest {
+      cmmsMeasurementConsumerId = begin.cmmsMeasurementConsumerId
+      externalBasicReportId = begin.externalBasicReportId
+    }
+    val owner = basicReportsStub.getBasicReport(ownerRequest)
+    assertThat(owner.state).isEqualTo(BasicReport.State.REPORT_CREATED)
+    assertThat(owner.externalReportResultId).isEqualTo(0L)
+
+    val replacement =
+      reportResultsStub.beginReportResultAssembly(
+        begin.copy { requestId = UUID.randomUUID().toString() }
+      )
+    assertThat(replacement.externalReportResultId).isNotEqualTo(expired.externalReportResultId)
+    reportResultsStub.batchCreateReportResultAssembly(
+      assemblyBatch(begin, replacement, finalBatch = true)
+    )
+    val completed = basicReportsStub.getBasicReport(ownerRequest)
+    assertThat(completed.state).isEqualTo(BasicReport.State.UNPROCESSED_RESULTS_READY)
+    assertThat(completed.externalReportResultId).isEqualTo(replacement.externalReportResultId)
+  }
+
+  @Test
+  fun `batch writes renew the lease and only the final batch completes assembly`() {
+    val begin = newAssemblyRequest()
+    val result = reportResultsStub.beginReportResultAssembly(begin)
+    currentTime = currentTime.plus(Duration.ofMinutes(9))
+    reportResultsStub.batchCreateReportResultAssembly(
+      assemblyBatch(begin, result, finalBatch = false)
+    )
+    currentTime = currentTime.plus(Duration.ofMinutes(2))
+    reportResultsStub.cleanupReportResultAssemblies(
+      cleanupReportResultAssembliesRequest {
+        cmmsMeasurementConsumerId = begin.cmmsMeasurementConsumerId
+      }
+    )
+    val owner =
+      basicReportsStub.getBasicReport(
+        getBasicReportRequest {
+          cmmsMeasurementConsumerId = begin.cmmsMeasurementConsumerId
+          externalBasicReportId = begin.externalBasicReportId
+        }
+      )
+    assertThat(owner.state).isEqualTo(BasicReport.State.REPORT_CREATED)
+    reportResultsStub.batchCreateReportResultAssembly(
+      assemblyBatch(begin, result, finalBatch = true).copy { requests.clear() }
+    )
+    basicReportsStub.failBasicReport(
+      failBasicReportRequest {
+        cmmsMeasurementConsumerId = begin.cmmsMeasurementConsumerId
+        externalBasicReportId = begin.externalBasicReportId
+      }
+    )
+    currentTime = currentTime.plus(Duration.ofMinutes(20))
+    reportResultsStub.cleanupReportResultAssemblies(
+      cleanupReportResultAssembliesRequest {
+        cmmsMeasurementConsumerId = begin.cmmsMeasurementConsumerId
+      }
+    )
+    reportResultsStub.discardReportResult(
+      discardReportResultRequest {
+        cmmsMeasurementConsumerId = begin.cmmsMeasurementConsumerId
+        externalReportResultId = result.externalReportResultId
+      }
+    )
+    assertThat(
+        reportResultsStub.getReportResult(
+          getReportResultRequest {
+            cmmsMeasurementConsumerId = begin.cmmsMeasurementConsumerId
+            externalReportResultId = result.externalReportResultId
+          }
+        )
+      )
+      .isEqualTo(result)
+    assertThat(reportResultsStub.beginReportResultAssembly(begin)).isEqualTo(result)
+  }
+
+  @Test
+  fun `cleanupReportResultAssemblies removes crashed attempts before their first batch`() {
+    val begin = newAssemblyRequest()
+    val result = reportResultsStub.beginReportResultAssembly(begin)
+    currentTime = currentTime.plus(Duration.ofMinutes(11))
+    reportResultsStub.cleanupReportResultAssemblies(
+      cleanupReportResultAssembliesRequest { cmmsMeasurementConsumerId = "another-consumer" }
+    )
+    assertThat(
+        reportResultsStub.getReportResult(
+          getReportResultRequest {
+            cmmsMeasurementConsumerId = begin.cmmsMeasurementConsumerId
+            externalReportResultId = result.externalReportResultId
+          }
+        )
+      )
+      .isEqualTo(result)
+    reportResultsStub.cleanupReportResultAssemblies(
+      cleanupReportResultAssembliesRequest {
+        cmmsMeasurementConsumerId = begin.cmmsMeasurementConsumerId
+      }
+    )
+    val missing =
+      assertFailsWith<StatusException> {
+        reportResultsStub.getReportResult(
+          getReportResultRequest {
+            cmmsMeasurementConsumerId = begin.cmmsMeasurementConsumerId
+            externalReportResultId = result.externalReportResultId
+          }
+        )
+      }
+    assertThat(missing.status.code).isEqualTo(Status.Code.NOT_FOUND)
+  }
+
+  @Test
+  fun `cleanupReportResultAssemblies removes terminal report attempts without waiting for expiry`() {
+    val begin = newAssemblyRequest()
+    val result = reportResultsStub.beginReportResultAssembly(begin)
+    basicReportsStub.failBasicReport(
+      failBasicReportRequest {
+        cmmsMeasurementConsumerId = begin.cmmsMeasurementConsumerId
+        externalBasicReportId = begin.externalBasicReportId
+      }
+    )
+    reportResultsStub.cleanupReportResultAssemblies(
+      cleanupReportResultAssembliesRequest {
+        cmmsMeasurementConsumerId = begin.cmmsMeasurementConsumerId
+      }
+    )
+    val missing =
+      assertFailsWith<StatusException> {
+        reportResultsStub.getReportResult(
+          getReportResultRequest {
+            cmmsMeasurementConsumerId = begin.cmmsMeasurementConsumerId
+            externalReportResultId = result.externalReportResultId
+          }
+        )
+      }
+    assertThat(missing.status.code).isEqualTo(Status.Code.NOT_FOUND)
+  }
+
+  @Test
+  fun `cleanupReportResultAssemblies bounds work per run and eventually reclaims all attempts`() {
+    val template = ensureMeasurementConsumer()
+    val results =
+      (0..100).map { index ->
+        val owner =
+          basicReportsStub.createBasicReport(
+            createBasicReportRequest {
+              basicReport = template.copy { externalBasicReportId = "assembly-$index" }
+            }
+          )
+        basicReportsStub.setExternalReportId(
+          setExternalReportIdRequest {
+            cmmsMeasurementConsumerId = owner.cmmsMeasurementConsumerId
+            externalBasicReportId = owner.externalBasicReportId
+            externalReportId = "report-$index"
+          }
+        )
+        reportResultsStub.beginReportResultAssembly(
+          beginReportResultAssemblyRequest {
+            cmmsMeasurementConsumerId = owner.cmmsMeasurementConsumerId
+            externalBasicReportId = owner.externalBasicReportId
+            reportResult = CREATE_REPORT_RESULT_REQUEST.reportResult
+            requestId = UUID.randomUUID().toString()
+          }
+        )
+      }
+    currentTime = currentTime.plus(Duration.ofMinutes(11))
+    val cleanup = cleanupReportResultAssembliesRequest {
+      cmmsMeasurementConsumerId = template.cmmsMeasurementConsumerId
+    }
+    reportResultsStub.cleanupReportResultAssemblies(cleanup)
+    val remaining =
+      results.filter { result ->
+        try {
+          reportResultsStub.getReportResult(
+            getReportResultRequest {
+              cmmsMeasurementConsumerId = result.cmmsMeasurementConsumerId
+              externalReportResultId = result.externalReportResultId
+            }
+          )
+          true
+        } catch (e: StatusException) {
+          assertThat(e.status.code).isEqualTo(Status.Code.NOT_FOUND)
+          false
+        }
+      }
+    assertThat(remaining).hasSize(1)
+    reportResultsStub.cleanupReportResultAssemblies(cleanup)
+    val missing =
+      assertFailsWith<StatusException> {
+        reportResultsStub.getReportResult(
+          getReportResultRequest {
+            cmmsMeasurementConsumerId = remaining.single().cmmsMeasurementConsumerId
+            externalReportResultId = remaining.single().externalReportResultId
+          }
+        )
+      }
+    assertThat(missing.status.code).isEqualTo(Status.Code.NOT_FOUND)
+  }
+
+  @Test
+  fun `legacy APIs cannot write owned results or publish over an owned attempt`() {
+    val begin = newAssemblyRequest()
+    val result = reportResultsStub.beginReportResultAssembly(begin)
+    val exception =
+      assertFailsWith<StatusException> {
+        reportResultsStub.batchCreateReportingSetResults(
+          BATCH_CREATE_REPORTING_SET_RESULTS_REQUEST.copy {
+            externalReportResultId = result.externalReportResultId
+          }
+        )
+      }
+    assertThat(exception.status.code).isEqualTo(Status.Code.FAILED_PRECONDITION)
+    val legacy = reportResultsStub.createReportResult(CREATE_REPORT_RESULT_REQUEST)
+    val legacyException =
+      assertFailsWith<StatusException> {
+        reportResultsStub.batchCreateReportingSetResults(
+          BATCH_CREATE_REPORTING_SET_RESULTS_REQUEST.copy {
+            externalReportResultId = legacy.externalReportResultId
+            externalBasicReportId = begin.externalBasicReportId
+          }
+        )
+      }
+    assertThat(legacyException.status.code).isEqualTo(Status.Code.FAILED_PRECONDITION)
+    val wrongOwner =
+      assertFailsWith<StatusException> {
+        reportResultsStub.batchCreateReportResultAssembly(
+          assemblyBatch(begin, result, finalBatch = false).copy {
+            externalBasicReportId = "missing"
+          }
+        )
+      }
+    assertThat(wrongOwner.status.code).isEqualTo(Status.Code.NOT_FOUND)
+  }
+
+  @Test
+  fun `discardReportResult reclaims committed prefix and permits a complete retry`() {
+    val basicReport = ensureMeasurementConsumer()
+    basicReportsStub.setExternalReportId(
+      setExternalReportIdRequest {
+        cmmsMeasurementConsumerId = basicReport.cmmsMeasurementConsumerId
+        externalBasicReportId = basicReport.externalBasicReportId
+        externalReportId = "report"
+      }
+    )
+    val result = reportResultsStub.createReportResult(CREATE_REPORT_RESULT_REQUEST)
+    val requests =
+      (0..100).map { index ->
+        BATCH_CREATE_REPORTING_SET_RESULTS_REQUEST.requestsList.first().copy {
+          reportingSetResult =
+            reportingSetResult.copy {
+              dimension = dimension.copy { externalReportingSetId = "set$index" }
+            }
+        }
+      }
+    val firstBatch =
+      BATCH_CREATE_REPORTING_SET_RESULTS_REQUEST.copy {
+          this.requests.clear()
+          this.requests += requests.take(100)
+        }
+        .withExternalReportResultId(result.externalReportResultId)
+    reportResultsStub.batchCreateReportingSetResults(firstBatch)
+    val secondBatch =
+      firstBatch
+        .copy {
+          this.requests.clear()
+          this.requests +=
+            requests.last().copy {
+              reportingSetResult =
+                reportingSetResult.copy {
+                  dimension = dimension.copy { externalReportingSetId = "" }
+                }
+            }
+        }
+        .withExternalReportResultId(result.externalReportResultId)
+    val failure =
+      assertFailsWith<StatusException> {
+        reportResultsStub.batchCreateReportingSetResults(secondBatch)
+      }
+    assertThat(failure.status.code).isEqualTo(Status.Code.INVALID_ARGUMENT)
+    val request = discardReportResultRequest {
+      cmmsMeasurementConsumerId = result.cmmsMeasurementConsumerId
+      externalReportResultId = result.externalReportResultId
+    }
+    reportResultsStub.discardReportResult(request)
+    reportResultsStub.discardReportResult(request)
+    val error =
+      assertFailsWith<StatusException> {
+        reportResultsStub.getReportResult(
+          getReportResultRequest {
+            cmmsMeasurementConsumerId = result.cmmsMeasurementConsumerId
+            externalReportResultId = result.externalReportResultId
+          }
+        )
+      }
+    assertThat(error.status.code).isEqualTo(Status.Code.NOT_FOUND)
+
+    val retry = reportResultsStub.createReportResult(CREATE_REPORT_RESULT_REQUEST)
+    for ((index, batch) in requests.chunked(100).withIndex()) {
+      reportResultsStub.batchCreateReportingSetResults(
+        firstBatch
+          .copy {
+            this.requests.clear()
+            this.requests += batch
+            if (index == 1) externalBasicReportId = basicReport.externalBasicReportId
+          }
+          .withExternalReportResultId(retry.externalReportResultId)
+      )
+    }
+    val results =
+      reportResultsStub.listReportingSetResults(
+        listReportingSetResultsRequest {
+          cmmsMeasurementConsumerId = retry.cmmsMeasurementConsumerId
+          externalReportResultId = retry.externalReportResultId
+        }
+      )
+    assertThat(results.reportingSetResultsList.map { it.dimension.externalReportingSetId })
+      .containsExactlyElementsIn((0..100).map { "set$it" })
+  }
+
+  @Test
+  fun `discardReportResult preserves results already associated with a BasicReport`() {
+    val basicReport = ensureMeasurementConsumer()
+    basicReportsStub.setExternalReportId(
+      setExternalReportIdRequest {
+        cmmsMeasurementConsumerId = basicReport.cmmsMeasurementConsumerId
+        externalBasicReportId = basicReport.externalBasicReportId
+        externalReportId = "report"
+      }
+    )
+    val result = reportResultsStub.createReportResult(CREATE_REPORT_RESULT_REQUEST)
+    val created =
+      reportResultsStub.batchCreateReportingSetResults(
+        BATCH_CREATE_REPORTING_SET_RESULTS_REQUEST.withExternalReportResultId(
+            result.externalReportResultId
+          )
+          .copy { externalBasicReportId = basicReport.externalBasicReportId }
+      )
+    reportResultsStub.discardReportResult(
+      discardReportResultRequest {
+        cmmsMeasurementConsumerId = result.cmmsMeasurementConsumerId
+        externalReportResultId = result.externalReportResultId
+      }
+    )
+
+    assertThat(
+        reportResultsStub.getReportResult(
+          getReportResultRequest {
+            cmmsMeasurementConsumerId = result.cmmsMeasurementConsumerId
+            externalReportResultId = result.externalReportResultId
+          }
+        )
+      )
+      .isEqualTo(result)
+    assertThat(
+        reportResultsStub
+          .listReportingSetResults(
+            listReportingSetResultsRequest {
+              cmmsMeasurementConsumerId = result.cmmsMeasurementConsumerId
+              externalReportResultId = result.externalReportResultId
+            }
+          )
+          .reportingSetResultsList
+      )
+      .containsExactlyElementsIn(created.reportingSetResultsList)
+    assertThat(
+        basicReportsStub
+          .getBasicReport(
+            getBasicReportRequest {
+              cmmsMeasurementConsumerId = basicReport.cmmsMeasurementConsumerId
+              externalBasicReportId = basicReport.externalBasicReportId
+            }
+          )
+          .state
+      )
+      .isEqualTo(BasicReport.State.UNPROCESSED_RESULTS_READY)
+  }
+
+  @Test
+  fun `discardReportResult requires measurement consumer and result IDs`() {
+    for (request in
+      listOf(
+        discardReportResultRequest { externalReportResultId = 1 },
+        discardReportResultRequest { cmmsMeasurementConsumerId = "mc" },
+      )) {
+      val error =
+        assertFailsWith<StatusException> { reportResultsStub.discardReportResult(request) }
+      assertThat(error.status.code).isEqualTo(Status.Code.INVALID_ARGUMENT)
+    }
+  }
 
   @Test
   fun `createReportResult creates ReportResult`() {
@@ -232,6 +950,181 @@ abstract class ReportResultsServiceTest {
   }
 
   @Test
+  fun `batchCreateReportingSetResults retries persisted internal and external ID collisions`() {
+    ensureMeasurementConsumer()
+    val reportResult = reportResultsStub.createReportResult(CREATE_REPORT_RESULT_REQUEST)
+    val request =
+      BATCH_CREATE_REPORTING_SET_RESULTS_REQUEST.withExternalReportResultId(
+        reportResult.externalReportResultId
+      )
+    forcedIds.addAll(listOf(900_001L, 900_002L))
+    val existing =
+      reportResultsStub
+        .batchCreateReportingSetResults(
+          request.copy {
+            requests.clear()
+            requests += request.requestsList.first()
+          }
+        )
+        .reportingSetResultsList
+        .single()
+    assertThat(existing.externalReportingSetResultId).isEqualTo(900_002L)
+
+    forcedIds.addAll(listOf(900_001L, 900_002L, 900_003L, 900_004L))
+    val created =
+      reportResultsStub
+        .batchCreateReportingSetResults(
+          request.copy {
+            requests.clear()
+            requests += request.requestsList[1]
+          }
+        )
+        .reportingSetResultsList
+        .single()
+
+    assertThat(created.externalReportingSetResultId)
+      .isNotEqualTo(existing.externalReportingSetResultId)
+    assertThat(created.dimension).isEqualTo(request.requestsList[1].reportingSetResult.dimension)
+    assertWithMessage("Existing and new results retain their windows and values")
+      .about(ProtoTruth.protos())
+      .that(
+        reportResultsStub
+          .listReportingSetResults(
+            listReportingSetResultsRequest {
+              cmmsMeasurementConsumerId = request.cmmsMeasurementConsumerId
+              externalReportResultId = request.externalReportResultId
+            }
+          )
+          .reportingSetResultsList
+      )
+      .ignoringRepeatedFieldOrderOfFieldDescriptors(UNORDERED_FIELDS)
+      .containsExactly(existing, created)
+  }
+
+  @Test
+  fun `batchCreateReportingSetResults retains the noncolliding ID when one ID collides`() {
+    ensureMeasurementConsumer()
+    val reportResult = reportResultsStub.createReportResult(CREATE_REPORT_RESULT_REQUEST)
+    val request =
+      BATCH_CREATE_REPORTING_SET_RESULTS_REQUEST.withExternalReportResultId(
+        reportResult.externalReportResultId
+      )
+    fun createResult(index: Int): ReportingSetResult =
+      reportResultsStub
+        .batchCreateReportingSetResults(
+          request.copy {
+            requests.clear()
+            requests += request.requestsList[index]
+          }
+        )
+        .reportingSetResultsList
+        .single()
+
+    forcedIds.addAll(listOf(900_001L, 900_002L))
+    val existing = createResult(0)
+    forcedIds.addAll(listOf(900_001L, 900_003L, 900_004L))
+    val internalCollision = createResult(1)
+    forcedIds.addAll(listOf(900_005L, 900_002L, 900_006L))
+    val externalCollision = createResult(2)
+
+    assertThat(existing.externalReportingSetResultId).isEqualTo(900_002L)
+    assertThat(internalCollision.externalReportingSetResultId).isEqualTo(900_003L)
+    assertThat(externalCollision.externalReportingSetResultId).isEqualTo(900_006L)
+    assertWithMessage("ID retries preserve all existing and newly created results")
+      .about(ProtoTruth.protos())
+      .that(
+        reportResultsStub
+          .listReportingSetResults(
+            listReportingSetResultsRequest {
+              cmmsMeasurementConsumerId = request.cmmsMeasurementConsumerId
+              externalReportResultId = request.externalReportResultId
+            }
+          )
+          .reportingSetResultsList
+      )
+      .ignoringRepeatedFieldOrderOfFieldDescriptors(UNORDERED_FIELDS)
+      .containsExactly(existing, internalCollision, externalCollision)
+  }
+
+  @Test
+  fun `batchCreateReportingSetResults retries duplicate IDs within the batch`() {
+    ensureMeasurementConsumer()
+    val reportResult = reportResultsStub.createReportResult(CREATE_REPORT_RESULT_REQUEST)
+    val request =
+      BATCH_CREATE_REPORTING_SET_RESULTS_REQUEST.withExternalReportResultId(
+          reportResult.externalReportResultId
+        )
+        .copy {
+          requests.clear()
+          requests +=
+            BATCH_CREATE_REPORTING_SET_RESULTS_REQUEST.requestsList.map {
+              it.copy {
+                reportingSetResult = reportingSetResult.copy { reportingWindowResults.clear() }
+              }
+            }
+        }
+    forcedIds.addAll(
+      listOf(
+        900_001L,
+        900_002L,
+        900_001L,
+        900_003L,
+        900_002L,
+        900_004L,
+        900_003L,
+        900_005L,
+        900_004L,
+        900_006L,
+      )
+    )
+
+    val response = reportResultsStub.batchCreateReportingSetResults(request)
+
+    assertThat(response.reportingSetResultsList.map { it.externalReportingSetResultId })
+      .containsNoDuplicates()
+    assertThat(response.reportingSetResultsList).hasSize(request.requestsCount)
+    assertThat(response.reportingSetResultsList.map { it.dimension })
+      .containsExactlyElementsIn(request.requestsList.map { it.reportingSetResult.dimension })
+      .inOrder()
+  }
+
+  @Test
+  fun `batchCreateReportingSetResults retries duplicate window IDs for a new parent`() {
+    ensureMeasurementConsumer()
+    val reportResult = reportResultsStub.createReportResult(CREATE_REPORT_RESULT_REQUEST)
+    val request =
+      BATCH_CREATE_REPORTING_SET_RESULTS_REQUEST.withExternalReportResultId(
+          reportResult.externalReportResultId
+        )
+        .copy {
+          requests.clear()
+          requests += BATCH_CREATE_REPORTING_SET_RESULTS_REQUEST.requestsList.first()
+        }
+    forcedIds.addAll(listOf(900_001L, 900_002L, 900_003L, 900_003L, 900_004L))
+
+    val response = reportResultsStub.batchCreateReportingSetResults(request)
+
+    assertThat(response.reportingSetResultsList.single().reportingWindowResultsList)
+      .containsExactlyElementsIn(
+        request.requestsList.single().reportingSetResult.reportingWindowResultsList
+      )
+    assertWithMessage("Both windows survive an ID retry")
+      .about(ProtoTruth.protos())
+      .that(
+        reportResultsStub
+          .listReportingSetResults(
+            listReportingSetResultsRequest {
+              cmmsMeasurementConsumerId = request.cmmsMeasurementConsumerId
+              externalReportResultId = request.externalReportResultId
+            }
+          )
+          .reportingSetResultsList
+      )
+      .ignoringRepeatedFieldOrderOfFieldDescriptors(UNORDERED_FIELDS)
+      .containsExactlyElementsIn(response.reportingSetResultsList)
+  }
+
+  @Test
   fun `batchCreateReportingSetResults updates BasicReport state`() {
     val basicReport: BasicReport = ensureMeasurementConsumer()
     val externalReportId = "report-1"
@@ -262,6 +1155,30 @@ abstract class ReportResultsServiceTest {
     assertThat(updatedBasicReport.state).isEqualTo(BasicReport.State.UNPROCESSED_RESULTS_READY)
     assertThat(updatedBasicReport.externalReportResultId)
       .isEqualTo(reportResult.externalReportResultId)
+  }
+
+  @Test
+  fun `batchCreateReportingSetResults updates multimeasurement BasicReport state`() {
+    val basicReport: BasicReport = ensureMeasurementConsumer(multimeasurement = true)
+    setMeasurementsCreated(basicReport)
+    val reportResult: ReportResult =
+      reportResultsStub.createReportResult(CREATE_REPORT_RESULT_REQUEST)
+    val request =
+      BATCH_CREATE_REPORTING_SET_RESULTS_REQUEST.withExternalReportResultId(
+          reportResult.externalReportResultId
+        )
+        .copy { externalBasicReportId = basicReport.externalBasicReportId }
+
+    reportResultsStub.batchCreateReportingSetResults(request)
+
+    val updatedBasicReport: BasicReport =
+      basicReportsStub.getBasicReport(
+        getBasicReportRequest {
+          cmmsMeasurementConsumerId = request.cmmsMeasurementConsumerId
+          externalBasicReportId = request.externalBasicReportId
+        }
+      )
+    assertThat(updatedBasicReport.state).isEqualTo(BasicReport.State.UNPROCESSED_RESULTS_READY)
   }
 
   @Test
@@ -791,7 +1708,10 @@ abstract class ReportResultsServiceTest {
   /**
    * Ensures that a MeasurementConsumer exists in the DB accessible by the ReportResults service.
    */
-  private fun ensureMeasurementConsumer(): BasicReport {
+  private fun ensureMeasurementConsumer(): BasicReport =
+    ensureMeasurementConsumer(multimeasurement = false)
+
+  private fun ensureMeasurementConsumer(multimeasurement: Boolean): BasicReport {
     val reportingSetsStub = ReportingSetsGrpc.newBlockingV2Stub(grpcChannel)
     val measurementConsumersStub = MeasurementConsumersGrpc.newBlockingV2Stub(grpcChannel)
 
@@ -875,8 +1795,64 @@ abstract class ReportResultsServiceTest {
                 timeZone = timeZone { id = "America/Los_Angeles" }
               }
             }
+            if (multimeasurement) {
+              resultGroupSpecs += resultGroupSpec {
+                reportingUnit = reportingUnit {
+                  dataProviderKeys =
+                    ReportingUnitKt.dataProviderKeys {
+                      dataProviderKeys += dataProviderKey {
+                        this.cmmsDataProviderId = cmmsDataProviderId
+                      }
+                    }
+                }
+              }
+              effectiveImpressionQualificationFilters += reportingImpressionQualificationFilter {
+                externalImpressionQualificationFilterId =
+                  AMI_IQF.externalImpressionQualificationFilterId
+              }
+            }
           }
         }
+        if (multimeasurement) {
+          reportComputations += reportComputation {
+            this.multimeasurement =
+              MeasurementKt.multimeasurement { queries += query { id = "query-1" } }.toByteString()
+            mappings += resultGroupQueryMapping {
+              queryId = "query-1"
+              externalImpressionQualificationFilterId =
+                AMI_IQF.externalImpressionQualificationFilterId
+              reportingUnit =
+                ResultGroupQueryMappingKt.reportingSet {
+                  externalReportingSetId = campaignGroup.externalReportingSetId
+                }
+            }
+          }
+        }
+      }
+    )
+  }
+
+  /**
+   * Moves a multimeasurement [basicReport] to [BasicReport.State.MEASUREMENTS_CREATED] by setting
+   * the `Measurement` ID of its only `ReportComputation`.
+   */
+  private fun setMeasurementsCreated(basicReport: BasicReport) {
+    basicReportsStub.setReportComputationMeasurementId(
+      setReportComputationMeasurementIdRequest {
+        cmmsMeasurementConsumerId = basicReport.cmmsMeasurementConsumerId
+        externalBasicReportId = basicReport.externalBasicReportId
+        externalReportComputationId =
+          basicReportsStub
+            .listReportComputations(
+              listReportComputationsRequest {
+                cmmsMeasurementConsumerId = basicReport.cmmsMeasurementConsumerId
+                externalBasicReportId = basicReport.externalBasicReportId
+              }
+            )
+            .reportComputationsList
+            .single()
+            .externalReportComputationId
+        cmmsMeasurementId = "measurement-1"
       }
     )
   }

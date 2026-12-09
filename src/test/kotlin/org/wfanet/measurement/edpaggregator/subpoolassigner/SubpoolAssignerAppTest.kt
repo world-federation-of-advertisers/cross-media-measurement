@@ -40,6 +40,8 @@ import org.wfanet.measurement.edpaggregator.v1alpha.RawImpressionUploadServiceGr
 import org.wfanet.measurement.edpaggregator.v1alpha.ScalarColumn
 import org.wfanet.measurement.edpaggregator.v1alpha.SubpoolAssignerParams
 import org.wfanet.measurement.edpaggregator.v1alpha.SubpoolAssignerParamsKt
+import org.wfanet.measurement.edpaggregator.v1alpha.VidLabelingJobServiceGrpcKt.VidLabelingJobServiceCoroutineStub
+import org.wfanet.measurement.edpaggregator.v1alpha.copy
 import org.wfanet.measurement.edpaggregator.v1alpha.subpoolAssignerParams
 import org.wfanet.measurement.queue.QueueSubscriber
 import org.wfanet.measurement.securecomputation.controlplane.v1alpha.WorkItem
@@ -53,6 +55,16 @@ private const val DATA_PROVIDER = "dataProviders/dp"
 private const val UPLOAD = "dataProviders/dp/rawImpressionUploads/up1"
 private const val ALLOWED_PRIOR_UPLOAD = "dataProviders/dp/rawImpressionUploads/up0"
 private const val MODEL_LINE = "modelProviders/mp/modelSuites/ms/modelLines/ml1"
+private val EVENT_ID_MAPPING: LabelerInputFieldMapping =
+  LabelerInputFieldMapping.newBuilder()
+    .setFieldPath("event_id.id")
+    .setScalar(ScalarColumn.newBuilder().setColumn("raw_event_id"))
+    .build()
+private val USER_ID_MAPPING: LabelerInputFieldMapping =
+  LabelerInputFieldMapping.newBuilder()
+    .setFieldPath("profile_info.proprietary_id_space_1_user_info.user_id")
+    .setScalar(ScalarColumn.newBuilder().setColumn("raw_person_id"))
+    .build()
 
 /** Tests Phase-0 model validation and the Phase-1 params template. */
 @RunWith(JUnit4::class)
@@ -74,11 +86,8 @@ class SubpoolAssignerAppTest {
     rawImpressionUpload = UPLOAD
     modelLine = MODEL_LINE
     modelBlobPath = "model/blob"
-    labelerInputFieldMapping +=
-      LabelerInputFieldMapping.newBuilder()
-        .setFieldPath("event_id.id")
-        .setScalar(ScalarColumn.newBuilder().setColumn("raw_event_id"))
-        .build()
+    labelerInputFieldMapping += EVENT_ID_MAPPING
+    labelerInputFieldMapping += USER_ID_MAPPING
     eventTemplateFieldMapping.put("banner_ad.viewable", "raw_viewable")
     eventTemplateDescriptorBlobUri = "descriptor/event-template.pb"
     eventTemplateType = "wfa.measurement.api.v2alpha.event_templates.testing.TestEvent"
@@ -105,30 +114,7 @@ class SubpoolAssignerAppTest {
             }
         }
       val parquetStorageClient = mock<ParquetStorageClient>()
-      val app =
-        SubpoolAssignerApp(
-          subscriptionId = "subpool-assigner-subscription",
-          queueSubscriber = mock<QueueSubscriber>(),
-          parser = WorkItem.parser(),
-          workItemsClient = mock<WorkItemsCoroutineStub>(),
-          workItemAttemptsClient = mock<WorkItemAttemptsCoroutineStub>(),
-          vidRankBuilderQueue = "queues/vid-rank-builder",
-          kmsClients = mapOf(DATA_PROVIDER to mock<KmsClient>()),
-          getSubpoolMapStorageConfig = { StorageConfig(blobPrefix = it.blobPrefix) },
-          getRawImpressionsStorageConfig = { StorageConfig(blobPrefix = it.blobPrefix) },
-          getModelStorageConfig = { StorageConfig(blobPrefix = it.blobPrefix) },
-          rawImpressionUploadsStub = mock<RawImpressionUploadServiceCoroutineStub>(),
-          rawImpressionUploadModelLinesStub =
-            mock<RawImpressionUploadModelLineServiceCoroutineStub>(),
-          rankerJobsStub = mock<RankerJobServiceCoroutineStub>(),
-          poolAssignmentJobsStub = mock<PoolAssignmentJobServiceCoroutineStub>(),
-          rawImpressionUploadFilesStub = filesStub,
-          buildParquetStorageClient = { _, _ -> parquetStorageClient },
-          buildSubpoolMapStorageClient = { mock<ConditionalOperationStorageClient>() },
-          loadPoolEmitLabeler = { _, _ -> throw modelFailure },
-          getSubpoolMapKekUri = { "kms://test-key" },
-          rpcThrottlers = VidLabelingRpcThrottlersTestHelper.alwaysReady(),
-        )
+      val app = buildApp(filesStub, parquetStorageClient) { throw modelFailure }
       val message = workItemParams { appParams = validParams().pack() }.pack()
 
       val exception = assertFailsWith<IllegalArgumentException> { app.runWork(message) }
@@ -136,6 +122,71 @@ class SubpoolAssignerAppTest {
       assertThat(exception).isSameInstanceAs(modelFailure)
       verifyNoInteractions(filesStub, parquetStorageClient)
     }
+
+  @Test
+  fun `runWork rejects an ambiguous user id mapping before reading raw impressions`() =
+    runBlocking<Unit> {
+      val filesStub = mock<RawImpressionUploadFileServiceCoroutineStub>()
+      val parquetStorageClient = mock<ParquetStorageClient>()
+      val app = buildApp(filesStub, parquetStorageClient) { error("Model must not be loaded") }
+      val params =
+        validParams().copy {
+          labelerInputFieldMapping +=
+            LabelerInputFieldMapping.newBuilder()
+              .setFieldPath("profile_info.email_user_info.user_id")
+              .setScalar(ScalarColumn.newBuilder().setColumn("raw_email"))
+              .build()
+        }
+      val message = workItemParams { appParams = params.pack() }.pack()
+
+      val exception = assertFailsWith<IllegalArgumentException> { app.runWork(message) }
+
+      assertThat(exception).hasMessageThat().contains("exactly one profile_info user_id field")
+      verifyNoInteractions(filesStub, parquetStorageClient)
+    }
+
+  @Test
+  fun `rejects an empty labeling queue before starting work`() {
+    val filesStub = mock<RawImpressionUploadFileServiceCoroutineStub>()
+    val parquetStorageClient = mock<ParquetStorageClient>()
+    assertFailsWith<IllegalArgumentException> {
+      buildApp(filesStub, parquetStorageClient, vidLabelerQueue = "") {
+        error("Model loader must not run")
+      }
+    }
+    verifyNoInteractions(filesStub, parquetStorageClient)
+  }
+
+  private fun buildApp(
+    filesStub: RawImpressionUploadFileServiceCoroutineStub,
+    parquetStorageClient: ParquetStorageClient,
+    vidLabelerQueue: String = "queues/vid-labeler",
+    loadPoolEmitLabeler: () -> PoolEmitLabeler,
+  ) =
+    SubpoolAssignerApp(
+      subscriptionId = "subpool-assigner-subscription",
+      queueSubscriber = mock<QueueSubscriber>(),
+      parser = WorkItem.parser(),
+      workItemsClient = mock<WorkItemsCoroutineStub>(),
+      workItemAttemptsClient = mock<WorkItemAttemptsCoroutineStub>(),
+      vidRankBuilderQueue = "queues/vid-rank-builder",
+      vidLabelerQueue = vidLabelerQueue,
+      kmsClients = mapOf(DATA_PROVIDER to mock<KmsClient>()),
+      getSubpoolMapStorageConfig = { StorageConfig(blobPrefix = it.blobPrefix) },
+      getRawImpressionsStorageConfig = { StorageConfig(blobPrefix = it.blobPrefix) },
+      getModelStorageConfig = { StorageConfig(blobPrefix = it.blobPrefix) },
+      rawImpressionUploadsStub = mock<RawImpressionUploadServiceCoroutineStub>(),
+      rawImpressionUploadModelLinesStub = mock<RawImpressionUploadModelLineServiceCoroutineStub>(),
+      rankerJobsStub = mock<RankerJobServiceCoroutineStub>(),
+      vidLabelingJobsStub = mock<VidLabelingJobServiceCoroutineStub>(),
+      poolAssignmentJobsStub = mock<PoolAssignmentJobServiceCoroutineStub>(),
+      rawImpressionUploadFilesStub = filesStub,
+      buildParquetStorageClient = { _, _ -> parquetStorageClient },
+      buildSubpoolMapStorageClient = { mock<ConditionalOperationStorageClient>() },
+      loadPoolEmitLabeler = { _, _ -> loadPoolEmitLabeler() },
+      getSubpoolMapKekUri = { "kms://test-key" },
+      rpcThrottlers = VidLabelingRpcThrottlersTestHelper.alwaysReady(),
+    )
 
   @Test
   fun `forwards max_file_batch_size_bytes verbatim into the template`() {
@@ -165,12 +216,7 @@ class SubpoolAssignerAppTest {
     assertThat(template.modelBlobPath).isEqualTo("model/blob")
     assertThat(template.totalShards).isEqualTo(4)
     assertThat(template.labelerInputFieldMappingList)
-      .containsExactly(
-        LabelerInputFieldMapping.newBuilder()
-          .setFieldPath("event_id.id")
-          .setScalar(ScalarColumn.newBuilder().setColumn("raw_event_id"))
-          .build()
-      )
+      .containsExactly(EVENT_ID_MAPPING, USER_ID_MAPPING)
     assertThat(template.eventTemplateFieldMappingMap)
       .containsExactly("banner_ad.viewable", "raw_viewable")
     // Event-template descriptor forwarded so the Phase-1 last-out can stamp it on Phase-2, which

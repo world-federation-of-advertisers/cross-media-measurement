@@ -46,11 +46,12 @@ _accessPublicApiAddressName:                          "access-public"
 	}
 }
 
-#PublicServerMaxHeapSize:          "384M"
+// Reserve CPU and memory for concurrent creation of large requisitions.
+#PublicServerMaxHeapSize:          "512M"
 #PublicServerResourceRequirements: ResourceRequirements=#ResourceRequirements & {
 	requests: {
-		cpu:    "500m"
-		memory: "768Mi"
+		cpu:    "1000m"
+		memory: "1Gi"
 	}
 	limits: {
 		memory: ResourceRequirements.requests.memory
@@ -65,6 +66,16 @@ _accessPublicApiAddressName:                          "access-public"
 	limits: {
 		memory: ResourceRequirements.requests.memory
 	}
+}
+
+// Measurement synchronization can hold several decoded gRPC responses at once. The generic
+// cron-job heap is too small for large requisition specs, even when each response fits 4 MiB.
+#BasicReportsReportsResourceRequirements: ResourceRequirements=#ResourceRequirements & {
+	requests: {
+		cpu:    "10m"
+		memory: "1Gi"
+	}
+	limits: memory: ResourceRequirements.requests.memory
 }
 
 // External exposure for the MCP server (Option B): a GKE Ingress terminates
@@ -110,22 +121,28 @@ objectSets: [
 	reporting.services,
 	reporting.cronJobs,
 	reporting.networkPolicies,
-	[_accessInternalApiDisruptionBudget],
+	reporting.deploymentPodDisruptionBudgets,
 	if _mcpHost != "" && _oauthIssuer != "" {[_reportingMcpManagedCertificate, _reportingMcpIngress]},
 ]
 
-_accessInternalApiDisruptionBudget: #PodDisruptionBudget & {
-	metadata: {
-		_component: "reporting"
-		name:       "access-internal-api-server"
-	}
-	spec: {
-		minAvailable: 1
-		selector:     reporting.deployments["access-internal-api-server"].spec.selector
-	}
-}
-
 reporting: #Reporting & {
+	// Create fresh Metrics instead of searching older reports for reusable results.
+	_disableMetricsReuse:             "true"
+	_reportingMetricBatchSize:        "16"
+	_reportingMetricBatchConcurrency: "8"
+	// Bound polling independently while large reports are creating Measurements.
+	_postProcessorKingdomBatchConcurrency: "8"
+	_postProcessorKingdomGetBatchSize:     "4"
+	_postProcessorMetricBatchSize:         "8"
+	// Only the GCloud server accepts this flag. Local Reporting keeps its existing arguments.
+	_postgresConnectionPoolSize: int & >=0 | *32
+	_postgresPoolMaxAcquireTime: string | *"30s"
+	_postgresPoolMaxIdleTime:    string | *"5m"
+	_internalServerExtraArgs: [
+		"--postgres-connection-pool-size=\(_postgresConnectionPoolSize)",
+		"--postgres-connection-pool-max-acquire-time=\(_postgresPoolMaxAcquireTime)",
+		"--postgres-connection-pool-max-idle-time=\(_postgresPoolMaxIdleTime)",
+	]
 	_populationDataProviderName:                 _pdpName
 	_basicReportsEnabled:                        _reportingBasicReportsEnabled
 	_reportingSetReportingUnitComponentsEnabled: _reportingReportingSetReportingUnitComponentsEnabled
@@ -144,8 +161,20 @@ reporting: #Reporting & {
 		statementTimeout: "60s"
 	}
 
-	_verboseGrpcServerLogging: true
-	_logNoiseCorrectionValues: true
+	// Keep full RPC payload formatting off the request path; OpenTelemetry tracing stays enabled.
+	_verboseGrpcServerLogging: false
+	if _measurementValueLoggingEnabled {
+		_logMeasurementValues: true
+	}
+	if !_measurementValueLoggingEnabled {
+		_logMeasurementValues: false
+	}
+	if _noiseCorrectionValueLoggingEnabled {
+		_logNoiseCorrectionValues: true
+	}
+	if !_noiseCorrectionValueLoggingEnabled {
+		_logNoiseCorrectionValues: false
+	}
 
 	serviceAccounts: {
 		"\(#InternalServerServiceAccount)": #WorkloadIdentityServiceAccount & {
@@ -157,6 +186,30 @@ reporting: #Reporting & {
 	}
 
 	configMaps: "java": #JavaConfigMap
+
+	// Keep a serving endpoint while GKE drains a node. These are stateless API replicas;
+	// PostgreSQL connection-pool limits apply independently to each internal-server replica.
+	for name in [
+		"postgres-internal-reporting-server",
+		"reporting-v2alpha-public-api-server",
+		"reporting-grpc-gateway",
+	] {
+		deploymentPodDisruptionBudgets: "\(name)": spec: minAvailable: 1
+		deployments: "\(name)": spec: {
+			replicas: 2
+			template: spec: topologySpreadConstraints: [{
+				maxSkew:           1
+				topologyKey:       "kubernetes.io/hostname"
+				whenUnsatisfiable: "ScheduleAnyway"
+				labelSelector:     reporting.deployments[name].spec.selector
+			}]
+		}
+	}
+
+	deploymentPodDisruptionBudgets: {
+		"access-internal-api-server": spec: minAvailable: 1
+		"access-public-api-server": spec: minAvailable:   1
+	}
 
 	deployments: {
 		"postgres-internal-reporting-server": {
@@ -178,8 +231,8 @@ reporting: #Reporting & {
 				_javaOptions: {
 					maxHeapSize: #PublicServerMaxHeapSize
 					// Netty's pooled buffers are off-heap and not bounded by maxHeapSize;
-					// this keeps heap + direct + JVM overhead within the 768Mi container limit.
-					maxDirectMemorySize: "192M"
+					// this keeps heap + direct + JVM overhead within the 1Gi container limit.
+					maxDirectMemorySize: "256M"
 				}
 				resources: #PublicServerResourceRequirements
 			}
@@ -214,6 +267,16 @@ reporting: #Reporting & {
 				}
 			}
 		}
+		"access-public-api-server": spec: {
+			replicas: 2
+			// Prefer separate nodes without blocking scheduling when capacity is limited.
+			template: spec: topologySpreadConstraints: [{
+				maxSkew:           1
+				topologyKey:       "kubernetes.io/hostname"
+				whenUnsatisfiable: "ScheduleAnyway"
+				labelSelector:     reporting.deployments["access-public-api-server"].spec.selector
+			}]
+		}
 	}
 
 	cronJobs: {
@@ -227,7 +290,12 @@ reporting: #Reporting & {
 				resources: #CronJobResourceRequirements
 			}
 			spec: jobTemplate: spec: template: spec: _initContainers: "basic-reports-reports": {
-				resources: #CronJobResourceRequirements
+				_javaOptions: {
+					maxHeapSize: "512M"
+					// Leave space for Netty's buffers and JVM overhead within the 1Gi container.
+					maxDirectMemorySize: "256M"
+				}
+				resources: #BasicReportsReportsResourceRequirements
 			}
 		}
 	}

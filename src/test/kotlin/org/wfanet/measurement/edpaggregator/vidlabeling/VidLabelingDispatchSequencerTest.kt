@@ -42,14 +42,20 @@ import org.junit.runner.RunWith
 import org.junit.runners.JUnit4
 import org.mockito.kotlin.any
 import org.mockito.kotlin.argumentCaptor
+import org.mockito.kotlin.clearInvocations
 import org.mockito.kotlin.never
+import org.mockito.kotlin.reset
 import org.mockito.kotlin.times
 import org.mockito.kotlin.verifyBlocking
 import org.mockito.kotlin.whenever
+import org.wfanet.measurement.api.v2alpha.EventTemplates
+import org.wfanet.measurement.api.v2alpha.ListModelRolloutsRequest
 import org.wfanet.measurement.api.v2alpha.ModelLinesGrpcKt
 import org.wfanet.measurement.api.v2alpha.ModelRolloutsGrpcKt
 import org.wfanet.measurement.api.v2alpha.ModelShardKt.modelBlob
 import org.wfanet.measurement.api.v2alpha.ModelShardsGrpcKt
+import org.wfanet.measurement.api.v2alpha.event_templates.testing.TestEvent
+import org.wfanet.measurement.api.v2alpha.event_templates.testing.VersionedEvent
 import org.wfanet.measurement.api.v2alpha.listModelRolloutsResponse
 import org.wfanet.measurement.api.v2alpha.listModelShardsResponse
 import org.wfanet.measurement.api.v2alpha.modelLine
@@ -243,6 +249,9 @@ class VidLabelingDispatchSequencerTest {
     )
   }
 
+  private var configuredModelLineConfigs = MODEL_LINE_CONFIGS
+  private var descriptorReadError: Exception? = null
+
   private fun createSequencer(
     numberOfShards: Int = NUMBER_OF_SHARDS,
     subpoolAssignerParamsTemplate: SubpoolAssignerParams = SUBPOOL_ASSIGNER_PARAMS_TEMPLATE,
@@ -265,7 +274,15 @@ class VidLabelingDispatchSequencerTest {
       queueName = QUEUE_NAME,
       poolAssignerQueueName = POOL_ASSIGNER_QUEUE_NAME,
       numberOfShards = numberOfShards,
-      modelLineConfigs = MODEL_LINE_CONFIGS,
+      modelLineConfigs = configuredModelLineConfigs,
+      validateEventTemplateVersion = { config, version ->
+        descriptorReadError?.let { throw it }
+        val descriptor =
+          if (config.eventTemplateType == VersionedEvent.getDescriptor().fullName) {
+            VersionedEvent.getDescriptor()
+          } else TestEvent.getDescriptor()
+        EventTemplates.getPopulationFields(descriptor, version)
+      },
       rawImpressionUploadFileStub = rawImpressionUploadFileStub,
       vidLabelingJobStub = vidLabelingJobStub,
       maxFileBatchSizeBytes = MAX_FILE_BATCH_SIZE_BYTES,
@@ -2590,6 +2607,124 @@ class VidLabelingDispatchSequencerTest {
     }
 
   @Test
+  fun `dispatchNext skips an event-only memoized line and queues its healthy sibling`() =
+    runBlocking {
+      val eventOnly =
+        MODEL_LINE_CONFIGS.getValue(MODEL_LINE).labelerInputFieldMappingList.filter {
+          it.fieldPath == "event_id.id"
+        }
+      assertDispatchSkipsInvalidMemoizedLine(eventOnly, RawImpressionUploadModelLine.State.CREATED)
+    }
+
+  @Test
+  fun `dispatchNext rejects a misspelled user ID path alongside a supported one`() = runBlocking {
+    assertDispatchSkipsInvalidMemoizedLine(
+      mappingsWithMisspelledUserId(),
+      RawImpressionUploadModelLine.State.CREATED,
+    )
+  }
+
+  @Test
+  fun `dispatchNext rejects conflicting types for the memoized rank key column`() = runBlocking {
+    val mappings =
+      MODEL_LINE_CONFIGS.getValue(MODEL_LINE).labelerInputFieldMappingList.map {
+        if (it.fieldPath == "timestamp_usec") {
+          it.toBuilder().setScalar(ScalarColumn.newBuilder().setColumn("phone_id")).build()
+        } else {
+          it
+        }
+      }
+    assertDispatchSkipsInvalidMemoizedLine(mappings, RawImpressionUploadModelLine.State.CREATED)
+  }
+
+  @Test
+  fun `dispatchNext does not requeue an invalid claimed memoized line or block its sibling`() =
+    runBlocking {
+      assertDispatchSkipsInvalidMemoizedLine(
+        mappingsWithMisspelledUserId(),
+        RawImpressionUploadModelLine.State.POOL_ASSIGNING,
+      )
+    }
+
+  private fun mappingsWithMisspelledUserId(): List<LabelerInputFieldMapping> =
+    MODEL_LINE_CONFIGS.getValue(MODEL_LINE).labelerInputFieldMappingList +
+      LabelerInputFieldMapping.newBuilder()
+        .setFieldPath("profile_info.logged_in_user_info.user_id")
+        .setScalar(ScalarColumn.newBuilder().setColumn("login_id"))
+        .build()
+
+  private suspend fun assertDispatchSkipsInvalidMemoizedLine(
+    invalidMappings: List<LabelerInputFieldMapping>,
+    invalidLineState: RawImpressionUploadModelLine.State,
+  ) {
+    val uploadState =
+      if (invalidLineState == RawImpressionUploadModelLine.State.CREATED) {
+        RawImpressionUpload.State.CREATED
+      } else {
+        RawImpressionUpload.State.ACTIVE
+      }
+    val input = upload("upload-1", uploadState, FIXED_NOW)
+    if (uploadState == RawImpressionUpload.State.CREATED) {
+      stubUploads(created = listOf(input))
+    } else {
+      stubUploads(active = listOf(input))
+    }
+    val validLine =
+      modelLine(input.name, MODEL_LINE_2, RawImpressionUploadModelLine.State.CREATED, "healthy")
+    stubModelLines(modelLine(input.name, MODEL_LINE, invalidLineState, "invalid"), validLine)
+    stubMemoizedDispatch()
+    val nonMemoizedRelease = "$MODEL_SUITE/modelReleases/direct"
+    whenever(modelRolloutsService.listModelRollouts(any())).thenAnswer { invocation ->
+      val request = invocation.getArgument<ListModelRolloutsRequest>(0)
+      val release = if (request.parent == MODEL_LINE_2) nonMemoizedRelease else MODEL_RELEASE
+      listModelRolloutsResponse { modelRollouts += modelRollout { modelRelease = release } }
+    }
+    whenever(modelShardsService.listModelShards(any()))
+      .thenReturn(
+        listModelShardsResponse {
+          modelShards += modelShard {
+            modelRelease = MODEL_RELEASE
+            modelBlob = modelBlob { modelBlobPath = MODEL_BLOB_PATH }
+            memoizedVidAssignmentEnabled = true
+          }
+          modelShards += modelShard {
+            modelRelease = nonMemoizedRelease
+            modelBlob = modelBlob { modelBlobPath = MODEL_BLOB_PATH }
+          }
+        }
+      )
+    stubNonMemoizedFilesAndJobs()
+    stubMarkTransitions()
+    configuredModelLineConfigs =
+      MODEL_LINE_CONFIGS +
+        (MODEL_LINE to
+          MODEL_LINE_CONFIGS.getValue(MODEL_LINE).copy {
+            labelerInputFieldMapping.clear()
+            labelerInputFieldMapping.addAll(invalidMappings)
+          })
+
+    val result = createSequencer().dispatchNext()
+
+    assertThat(result.dispatchedUpload).isEqualTo(input.name)
+    verifyBlocking(rawImpressionUploadModelLineService, never()) {
+      markRawImpressionUploadModelLinePoolAssigning(any())
+    }
+    verifyBlocking(poolAssignmentJobService, never()) { batchCreatePoolAssignmentJobs(any()) }
+    val workItems = argumentCaptor<CreateWorkItemRequest>()
+    verifyBlocking(workItemsService, times(NUMBER_OF_SHARDS)) {
+      createWorkItem(workItems.capture())
+    }
+    for (request in workItems.allValues) {
+      val params =
+        request.workItem.workItemParams
+          .unpack<WorkItemParams>()
+          .appParams
+          .unpack<VidLabelerParams>()
+      assertThat(params.modelLinesList).containsExactly(MODEL_LINE_2)
+    }
+  }
+
+  @Test
   fun `dispatchNext fails fast when a memoized model line lacks vid_rank_map_storage_params`() =
     runBlocking<Unit> {
       stubUploads(
@@ -3093,6 +3228,217 @@ class VidLabelingDispatchSequencerTest {
     assertThat(shardInfo).isNull()
   }
 
+  private suspend fun dispatchWithVersions(
+    memoized: Boolean,
+    repositoryVersion: Int?,
+    localVersion: Int?,
+    repositoryReadError: Status?,
+  ) {
+    reset(modelLinesService)
+    clearInvocations(workItemsService, rawImpressionUploadModelLineService)
+    stubUploads(created = listOf(upload("upload-1", RawImpressionUpload.State.CREATED, FIXED_NOW)))
+    stubModelLines(createdModelLine())
+    if (memoized) stubMemoizedDispatch()
+    else {
+      stubShardResolution(memoized = false)
+      stubNonMemoizedFilesAndJobs()
+      stubMarkTransitions()
+      whenever(workItemsService.createWorkItem(any())).thenReturn(workItem {})
+    }
+    configuredModelLineConfigs =
+      MODEL_LINE_CONFIGS.mapValues { (_, config) ->
+        config.copy {
+          eventTemplateVersion = localVersion ?: 0
+          eventTemplateType = VersionedEvent.getDescriptor().fullName
+        }
+      }
+    whenever(modelLinesService.getModelLine(any()))
+      .thenReturn(
+        modelLine {
+          name = MODEL_LINE
+          activeStartTime = ACTIVE_START_TIME
+          activeEndTime = ACTIVE_END_TIME
+          if (repositoryVersion != null) eventTemplateVersion = repositoryVersion
+        }
+      )
+    if (repositoryReadError != null) {
+      whenever(modelLinesService.getModelLine(any()))
+        .thenThrow(repositoryReadError.asRuntimeException())
+    }
+    createSequencer().dispatchNext()
+  }
+
+  private suspend fun assertDispatchAcrossBackfill(memoized: Boolean) {
+    for ((repositoryVersion, localVersion) in listOf(null to 3, 3 to 3, 3 to null)) {
+      dispatchWithVersions(memoized, repositoryVersion, localVersion, null)
+      val captor = argumentCaptor<CreateWorkItemRequest>()
+      verifyBlocking(workItemsService, times(NUMBER_OF_SHARDS)) { createWorkItem(captor.capture()) }
+      for (request in captor.allValues) {
+        val appParams = request.workItem.workItemParams.unpack<WorkItemParams>().appParams
+        val pinnedVersion =
+          if (memoized) appParams.unpack<SubpoolAssignerParams>().eventTemplateVersion
+          else
+            appParams
+              .unpack<VidLabelerParams>()
+              .modelLineConfigsMap
+              .getValue(MODEL_LINE)
+              .eventTemplateVersion
+        assertThat(pinnedVersion).isEqualTo(3)
+      }
+      if (memoized) {
+        verifyBlocking(rawImpressionUploadModelLineService) {
+          markRawImpressionUploadModelLinePoolAssigning(any())
+        }
+      } else {
+        verifyBlocking(rawImpressionUploadModelLineService) {
+          markRawImpressionUploadModelLineLabeling(any())
+        }
+      }
+    }
+  }
+
+  @Test
+  fun `memoized dispatch preserves pinned version across backfill and config removal`() =
+    runBlocking {
+      assertDispatchAcrossBackfill(true)
+    }
+
+  @Test
+  fun `non-memoized dispatch preserves pinned version across backfill and config removal`() =
+    runBlocking {
+      assertDispatchAcrossBackfill(false)
+    }
+
+  private suspend fun assertInvalidVersionsLeaveWorkUnclaimed(
+    memoized: Boolean,
+    repositoryVersion: Int?,
+    localVersion: Int?,
+    message: String,
+  ) {
+    val exception =
+      assertFailsWith<IllegalArgumentException> {
+        dispatchWithVersions(memoized, repositoryVersion, localVersion, null)
+      }
+    assertThat(exception.message).contains(message)
+    assertNoVersionDispatch()
+  }
+
+  private suspend fun assertNoVersionDispatch() {
+    verifyBlocking(workItemsService, never()) { createWorkItem(any()) }
+    verifyBlocking(rawImpressionUploadModelLineService, never()) {
+      markRawImpressionUploadModelLinePoolAssigning(any())
+    }
+    verifyBlocking(rawImpressionUploadModelLineService, never()) {
+      markRawImpressionUploadModelLineLabeling(any())
+    }
+    verifyBlocking(poolAssignmentJobService, never()) { batchCreatePoolAssignmentJobs(any()) }
+    verifyBlocking(vidLabelingJobService, never()) { batchCreateVidLabelingJobs(any()) }
+  }
+
+  @Test
+  fun `memoized dispatch rejects conflicting versions before claiming work`() = runBlocking {
+    assertInvalidVersionsLeaveWorkUnclaimed(true, 3, 1, "does not match")
+  }
+
+  @Test
+  fun `non-memoized dispatch rejects conflicting versions before claiming work`() = runBlocking {
+    assertInvalidVersionsLeaveWorkUnclaimed(false, 3, 1, "does not match")
+  }
+
+  @Test
+  fun `memoized dispatch rejects missing versions before claiming work`() = runBlocking {
+    assertInvalidVersionsLeaveWorkUnclaimed(true, null, null, "missing")
+  }
+
+  @Test
+  fun `non-memoized dispatch rejects missing versions before claiming work`() = runBlocking {
+    assertInvalidVersionsLeaveWorkUnclaimed(false, null, null, "missing")
+  }
+
+  @Test
+  fun `memoized dispatch rejects present invalid repository versions despite local fallback`() =
+    runBlocking {
+      for (version in listOf(0, -1)) {
+        assertInvalidVersionsLeaveWorkUnclaimed(true, version, 1, "positive")
+      }
+    }
+
+  @Test
+  fun `non-memoized dispatch rejects present invalid repository versions despite local fallback`() =
+    runBlocking {
+      for (version in listOf(0, -1)) {
+        assertInvalidVersionsLeaveWorkUnclaimed(false, version, 1, "positive")
+      }
+    }
+
+  @Test
+  fun `memoized dispatch rejects invalid local configuration before claiming work`() = runBlocking {
+    assertInvalidVersionsLeaveWorkUnclaimed(true, null, -1, "positive")
+  }
+
+  @Test
+  fun `non-memoized dispatch rejects invalid local configuration before claiming work`() =
+    runBlocking {
+      assertInvalidVersionsLeaveWorkUnclaimed(false, null, -1, "positive")
+    }
+
+  @Test
+  fun `memoized dispatch rejects unsupported descriptor versions before claiming work`() =
+    runBlocking {
+      for ((repositoryVersion, localVersion) in listOf(4 to null, null to 4, 4 to 4)) {
+        assertInvalidVersionsLeaveWorkUnclaimed(
+          true,
+          repositoryVersion,
+          localVersion,
+          "exceeds current version",
+        )
+      }
+    }
+
+  @Test
+  fun `non-memoized dispatch rejects unsupported descriptor versions before claiming work`() =
+    runBlocking {
+      for ((repositoryVersion, localVersion) in listOf(4 to null, null to 4, 4 to 4)) {
+        assertInvalidVersionsLeaveWorkUnclaimed(
+          false,
+          repositoryVersion,
+          localVersion,
+          "exceeds current version",
+        )
+      }
+    }
+
+  @Test
+  fun `descriptor read failure leaves memoized and non-memoized work unclaimed`() = runBlocking {
+    descriptorReadError = java.io.IOException("Descriptor unavailable")
+    for (memoized in listOf(true, false)) {
+      val error =
+        assertFailsWith<java.io.IOException> { dispatchWithVersions(memoized, 3, null, null) }
+      assertThat(error.message).contains("Descriptor unavailable")
+      assertNoVersionDispatch()
+    }
+  }
+
+  private suspend fun assertRepositoryFailureLeavesWorkUnclaimed(memoized: Boolean) {
+    for (status in listOf(Status.UNAVAILABLE, Status.NOT_FOUND)) {
+      val exception =
+        assertFailsWith<StatusException> { dispatchWithVersions(memoized, null, 3, status) }
+      assertThat(exception.status.code).isEqualTo(status.code)
+      assertNoVersionDispatch()
+    }
+  }
+
+  @Test
+  fun `memoized dispatch does not use local fallback on repository read failure`() = runBlocking {
+    assertRepositoryFailureLeavesWorkUnclaimed(true)
+  }
+
+  @Test
+  fun `non-memoized dispatch does not use local fallback on repository read failure`() =
+    runBlocking {
+      assertRepositoryFailureLeavesWorkUnclaimed(false)
+    }
+
   companion object {
     private const val DATA_PROVIDER = "dataProviders/edp123"
     private const val MODEL_SUITE = "modelProviders/mp1/modelSuites/ms1"
@@ -3172,13 +3518,23 @@ class VidLabelingDispatchSequencerTest {
           VidLabelerParamsKt.modelLineConfig {
             labelerInputFieldMapping +=
               LabelerInputFieldMapping.newBuilder()
-                .setFieldPath("age")
-                .setScalar(ScalarColumn.newBuilder().setColumn("user_age"))
+                .setFieldPath("event_id.id")
+                .setScalar(ScalarColumn.newBuilder().setColumn("event_id"))
                 .build()
             labelerInputFieldMapping +=
               LabelerInputFieldMapping.newBuilder()
-                .setFieldPath("gender")
-                .setScalar(ScalarColumn.newBuilder().setColumn("user_gender"))
+                .setFieldPath("profile_info.phone_user_info.user_id")
+                .setScalar(ScalarColumn.newBuilder().setColumn("phone_id"))
+                .build()
+            labelerInputFieldMapping +=
+              LabelerInputFieldMapping.newBuilder()
+                .setFieldPath("timestamp_usec")
+                .setScalar(ScalarColumn.newBuilder().setColumn("event_timestamp"))
+                .build()
+            labelerInputFieldMapping +=
+              LabelerInputFieldMapping.newBuilder()
+                .setFieldPath("device_type")
+                .setScalar(ScalarColumn.newBuilder().setColumn("device_type"))
                 .build()
             requiredEntityKeyFieldMapping["household"] = "hh_col"
             optionalEntityKeyFieldMapping["creative"] = "cr_col"
@@ -3189,10 +3545,21 @@ class VidLabelingDispatchSequencerTest {
           },
         MODEL_LINE_2 to
           VidLabelerParamsKt.modelLineConfig {
+            eventTemplateVersion = EVENT_TEMPLATE_VERSION
             labelerInputFieldMapping +=
               LabelerInputFieldMapping.newBuilder()
-                .setFieldPath("age")
-                .setScalar(ScalarColumn.newBuilder().setColumn("user_age"))
+                .setFieldPath("event_id.id")
+                .setScalar(ScalarColumn.newBuilder().setColumn("event_id"))
+                .build()
+            labelerInputFieldMapping +=
+              LabelerInputFieldMapping.newBuilder()
+                .setFieldPath("profile_info.phone_user_info.user_id")
+                .setScalar(ScalarColumn.newBuilder().setColumn("phone_id"))
+                .build()
+            labelerInputFieldMapping +=
+              LabelerInputFieldMapping.newBuilder()
+                .setFieldPath("timestamp_usec")
+                .setScalar(ScalarColumn.newBuilder().setColumn("event_timestamp"))
                 .build()
           },
       )

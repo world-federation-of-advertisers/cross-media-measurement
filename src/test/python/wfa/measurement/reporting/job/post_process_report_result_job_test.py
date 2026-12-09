@@ -25,6 +25,7 @@ from google.rpc import error_details_pb2
 from google.rpc import status_pb2
 from google.protobuf import any_pb2
 from noiseninja import noise_correction_value_logging
+from noiseninja.solver import SolverTimeLimitError
 from job import post_process_report_result_job
 from tools import post_process_report_result
 from tools.potential_direct_result_minimum_thresholds import (
@@ -35,6 +36,102 @@ BasicReport = basic_report_pb2.BasicReport
 
 
 class PostProcessReportResultJobTest(unittest.TestCase):
+
+    def test_exception_logs_omit_values_when_disabled(self):
+        self._assert_exception_value_logging(False)
+
+    def test_exception_logs_include_values_when_enabled(self):
+        self._assert_exception_value_logging(True)
+
+    def _assert_exception_value_logging(self, enabled: bool):
+        for stage in ("post_process", "writeback"):
+            with self.subTest(stage=stage):
+                job = post_process_report_result_job.PostProcessReportResultJob(
+                    mock.create_autospec(grpc.Channel),
+                    log_noise_correction_values=enabled,
+                    enable_validation=True,
+                    enable_correction=True,
+                )
+                basic_report = BasicReport(
+                    cmms_measurement_consumer_id="mc_id_1",
+                    external_basic_report_id="basic_report_1",
+                    external_report_result_id=101,
+                )
+                self.mock_post_processor.process.side_effect = None
+                self.mock_report_results_stub.AddProcessedResultValues.side_effect = None
+                if stage == "post_process":
+                    self.mock_post_processor.process.side_effect = ValueError(
+                        "Invalid reach=938475629"
+                    )
+                else:
+                    self.mock_post_processor.process.return_value = (
+                        report_results_service_pb2.AddProcessedResultValuesRequest(
+                            cmms_measurement_consumer_id="mc_id_1",
+                            external_report_result_id=101,
+                        )
+                    )
+                    self.mock_report_results_stub.AddProcessedResultValues.side_effect = (
+                        ValueError("Invalid reach=938475629")
+                    )
+
+                with self.assertLogs(level="WARNING") as captured:
+                    self.assertFalse(job._process_basic_report(basic_report))
+
+                output = "\n".join(captured.output)
+                self.assertIn("xmm.error.type=ValueError", output)
+                self.assertIn("basic_report_1", output)
+                if enabled:
+                    self.assertIn("reach=938475629", output)
+                else:
+                    self.assertNotIn("938475629", output)
+                    self.assertNotIn("Traceback", output)
+
+    def test_mismatched_status_trailer_omits_values_when_disabled(self):
+        self._assert_mismatched_status_trailer_logging(False)
+
+    def test_mismatched_status_trailer_includes_values_when_enabled(self):
+        self._assert_mismatched_status_trailer_logging(True)
+
+    def _assert_mismatched_status_trailer_logging(self, enabled: bool):
+        job = post_process_report_result_job.PostProcessReportResultJob(
+            mock.create_autospec(grpc.Channel),
+            log_noise_correction_values=enabled,
+            enable_validation=True,
+            enable_correction=True,
+        )
+        basic_report = BasicReport(
+            cmms_measurement_consumer_id="mc_id_1",
+            external_basic_report_id="basic_report_1",
+            external_report_result_id=101,
+        )
+        self.mock_post_processor.process.return_value = (
+            report_results_service_pb2.AddProcessedResultValuesRequest(
+                cmms_measurement_consumer_id="mc_id_1",
+                external_report_result_id=101,
+            )
+        )
+        rpc_error = self._make_rpc_error_with_error_info(
+            grpc.StatusCode.FAILED_PRECONDITION,
+            reason="BASIC_REPORT_STATE_INVALID",
+            metadata={"basicReportState": "SUCCEEDED"},
+            details_text="Invalid reach=938475629",
+        )
+        rpc_error.details = lambda: "Different status text"
+        self.mock_report_results_stub.AddProcessedResultValues.side_effect = rpc_error
+
+        with self.assertLogs(level="WARNING") as captured:
+            self.assertFalse(job._process_basic_report(basic_report))
+
+        output = "\n".join(captured.output)
+        self.assertIn("Failed to parse google.rpc.Status", output)
+        self.assertIn("FAILED_PRECONDITION", output)
+        self.mock_basic_reports_stub.FailBasicReport.assert_called_once()
+        if enabled:
+            self.assertIn("reach=938475629", output)
+            self.assertIn("ValueError", output)
+        else:
+            self.assertNotIn("938475629", output)
+            self.assertNotIn("Traceback", output)
 
     def test_assembly_only_writes_processed_results(self):
         job = post_process_report_result_job.PostProcessReportResultJob(
@@ -197,6 +294,56 @@ class PostProcessReportResultJobTest(unittest.TestCase):
 
         self.assertTrue(job._process_basic_report(basic_report))
         self.assertFalse(noise_correction_value_logging.is_enabled())
+
+    def test_solver_timeout_retries_same_report_and_continues_other_reports(self):
+        reports = [
+            BasicReport(
+                cmms_measurement_consumer_id="mc_id_1",
+                external_basic_report_id=f"basic_report_{i}",
+                external_report_result_id=i,
+                state=BasicReport.UNPROCESSED_RESULTS_READY,
+            )
+            for i in (1, 2)
+        ]
+        self.mock_basic_reports_stub.ListBasicReports.return_value = (
+            basic_reports_service_pb2.ListBasicReportsResponse(basic_reports=reports)
+        )
+        requests = [
+            report_results_service_pb2.AddProcessedResultValuesRequest(
+                cmms_measurement_consumer_id="mc_id_1",
+                external_report_result_id=i,
+            )
+            for i in (1, 2)
+        ]
+        self.mock_post_processor.process.side_effect = [
+            SolverTimeLimitError("allowance exhausted"),
+            requests[1],
+            requests[0],
+            requests[1],
+        ]
+
+        with self.assertLogs(level="WARNING") as captured:
+            self.assertFalse(self.job.execute())
+        self.assertIn("xmm.error.retryable=true", "\n".join(captured.output))
+        self.mock_basic_reports_stub.FailBasicReport.assert_not_called()
+        self.mock_report_results_stub.AddProcessedResultValues.assert_called_once_with(
+            requests[1]
+        )
+
+        # The next invocation sees the same ready results, without recreating
+        # measurements. A longer allowance or a successful retry can finish it.
+        self.assertTrue(self.job.execute())
+        self.mock_basic_reports_stub.FailBasicReport.assert_not_called()
+        self.mock_report_results_stub.AddProcessedResultValues.assert_any_call(
+            requests[0]
+        )
+        self.assertEqual(
+            self.mock_report_results_stub.AddProcessedResultValues.call_count, 3
+        )
+        for call in self.mock_basic_reports_stub.ListBasicReports.call_args_list:
+            self.assertEqual(
+                call.args[0].filter.state, BasicReport.UNPROCESSED_RESULTS_READY
+            )
 
     def test_execute_unprocessed_reports_successfully(self):
         # Sets up mock objects.
@@ -406,7 +553,7 @@ class PostProcessReportResultJobTest(unittest.TestCase):
             "xmm.error.type=Exception",
             "basic_report_1",
             "mc_id_1",
-            exc_info=True,
+            exc_info=False,
         )
 
     def _noise_correction_failure(self):

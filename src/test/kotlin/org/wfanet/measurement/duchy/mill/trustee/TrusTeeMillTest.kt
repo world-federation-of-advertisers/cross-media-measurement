@@ -14,6 +14,8 @@
 
 package org.wfanet.measurement.duchy.mill.trustee
 
+import com.google.api.client.http.HttpHeaders
+import com.google.api.client.http.HttpResponseException
 import com.google.common.truth.Truth.assertThat
 import com.google.common.truth.extensions.proto.ProtoTruth.assertThat
 import com.google.crypto.tink.Aead
@@ -109,6 +111,7 @@ import org.wfanet.measurement.internal.duchy.computationToken
 import org.wfanet.measurement.internal.duchy.config.RoleInComputation
 import org.wfanet.measurement.internal.duchy.copy
 import org.wfanet.measurement.internal.duchy.differentialPrivacyParams
+import org.wfanet.measurement.internal.duchy.enqueueComputationRequest
 import org.wfanet.measurement.internal.duchy.protocol.TrusTee.ComputationDetails as TrusTeeDetails
 import org.wfanet.measurement.internal.duchy.protocol.TrusTee.Stage
 import org.wfanet.measurement.internal.duchy.protocol.TrusTeeKt
@@ -774,6 +777,34 @@ class TrusTeeMillTest {
   }
 
   @Test
+  fun `computingPhase fails when Confidential Space KMS AEAD initialization fails`(): Unit =
+    runBlocking {
+      writeRequisitionData()
+      fakeComputationDb.addComputation(
+        LOCAL_ID,
+        Stage.COMPUTING.toProtocolStage(),
+        computationDetails = COMPUTATION_DETAILS,
+        requisitions = listOf(REQUISITION_CONFIDENTIAL_SPACE),
+      )
+      val unavailableClient: KmsClient = mock()
+      whenever(unavailableClient.getAead(KEK_URI_1))
+        .thenThrow(GeneralSecurityException("Failed to initialize KMS AEAD"))
+      whenever(mockConfidentialSpaceToAwsKmsClientFactory.getKmsClient(any()))
+        .thenReturn(unavailableClient)
+
+      createMill().claimAndProcessWork()
+
+      val token = fakeComputationDb[LOCAL_ID]!!
+      assertThat(token.computationStage).isEqualTo(Stage.COMPLETE.toProtocolStage())
+      assertThat(token.computationDetails.endingState)
+        .isEqualTo(ComputationDetails.CompletedReason.FAILED)
+      verify(mockComputationParticipants).failComputationParticipant(any())
+      verify(mockProcessor, never()).addFrequencyVector(any())
+      verify(mockProcessor, never()).computeResult()
+      verify(mockSystemComputations, never()).setComputationResult(any())
+    }
+
+  @Test
   fun `computingPhase fails when encrypted_dek decryption fails`(): Unit = runBlocking {
     writeRequisitionData()
     val corruptedRequisition1 =
@@ -811,7 +842,80 @@ class TrusTeeMillTest {
   }
 
   @Test
-  fun `computingPhase fails with transient error from kms`(): Unit = runBlocking {
+  fun `computingPhase retries KMS HTTP 503 and completes`(): Unit = runBlocking {
+    writeRequisitionData()
+    fakeComputationDb.addComputation(
+      LOCAL_ID,
+      Stage.COMPUTING.toProtocolStage(),
+      computationDetails = COMPUTATION_DETAILS,
+      requisitions = REQUISITIONS,
+    )
+    fakeKmsClient.setAead(
+      KEK_URI_1,
+      object : Aead by KEK_AEAD_1 {
+        override fun decrypt(ciphertext: ByteArray, associatedData: ByteArray): ByteArray {
+          throw GeneralSecurityException(
+            "decryption failed",
+            HttpResponseException.Builder(503, "Service Unavailable", HttpHeaders()).build(),
+          )
+        }
+      },
+    )
+    val mill = createMill()
+
+    mill.claimAndProcessWork()
+
+    val retryToken = fakeComputationDb[LOCAL_ID]!!
+    assertThat(retryToken.computationStage).isEqualTo(Stage.COMPUTING.toProtocolStage())
+    verify(mockComputationParticipants, never()).failComputationParticipant(any())
+    verify(mockSystemComputations, never()).setComputationResult(any())
+
+    fakeKmsClient.setAead(KEK_URI_1, KEK_AEAD_1)
+    whenever(mockProcessor.computeResult()).thenReturn(MEASUREMENT_RESULT)
+    // Make the enqueued retry immediately eligible without waiting for the backoff clock.
+    computationDataClients.computationsClient.enqueueComputation(
+      enqueueComputationRequest {
+        token = retryToken
+        delaySecond = 0
+      }
+    )
+    mill.claimAndProcessWork()
+
+    val completedToken = fakeComputationDb[LOCAL_ID]!!
+    assertThat(completedToken.computationStage).isEqualTo(Stage.COMPLETE.toProtocolStage())
+    assertThat(completedToken.computationDetails.endingState)
+      .isEqualTo(ComputationDetails.CompletedReason.SUCCEEDED)
+    verify(mockComputationParticipants, never()).failComputationParticipant(any())
+    verify(mockSystemComputations).setComputationResult(any())
+  }
+
+  @Test
+  fun `computingPhase retries temporary KMS client initialization failure`(): Unit = runBlocking {
+    writeRequisitionData()
+    fakeComputationDb.addComputation(
+      LOCAL_ID,
+      Stage.COMPUTING.toProtocolStage(),
+      computationDetails = COMPUTATION_DETAILS,
+      requisitions = REQUISITIONS,
+    )
+    whenever(mockGcloudKmsClientFactory.getKmsClient(any())).thenAnswer {
+      throw GeneralSecurityException(
+        "Failed to create KMS client",
+        HttpResponseException.Builder(503, "Service Unavailable", HttpHeaders()).build(),
+      )
+    }
+
+    createMill().claimAndProcessWork()
+
+    assertThat(fakeComputationDb[LOCAL_ID]!!.computationStage)
+      .isEqualTo(Stage.COMPUTING.toProtocolStage())
+    verify(mockComputationParticipants, never()).failComputationParticipant(any())
+    verify(mockProcessor, never()).computeResult()
+    verify(mockSystemComputations, never()).setComputationResult(any())
+  }
+
+  @Test
+  fun `computingPhase fails for KMS errors without a retryable HTTP cause`(): Unit = runBlocking {
     writeRequisitionData()
     fakeComputationDb.addComputation(
       LOCAL_ID,

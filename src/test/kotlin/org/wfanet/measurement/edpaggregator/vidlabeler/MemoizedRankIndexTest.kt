@@ -48,8 +48,8 @@ import org.mockito.kotlin.doAnswer
 import org.mockito.kotlin.doReturn
 import org.mockito.kotlin.mock
 import org.wfanet.measurement.common.crypto.tink.testing.FakeKmsClient
-import org.wfanet.measurement.edpaggregator.rawimpressions.EventIdDigest
 import org.wfanet.measurement.edpaggregator.rawimpressions.RankIndexStore
+import org.wfanet.measurement.edpaggregator.rawimpressions.UserIdDigest
 import org.wfanet.measurement.edpaggregator.testing.VidLabelingRpcThrottlersTestHelper
 import org.wfanet.measurement.edpaggregator.v1alpha.EncryptedDek
 import org.wfanet.measurement.edpaggregator.v1alpha.ListRankIndexBlobsRequest
@@ -80,6 +80,23 @@ class MemoizedRankIndexTest {
   private lateinit var storageClient: InMemoryStorageClient
   private lateinit var rankStore: RankIndexStore
   private lateinit var dek: EncryptedDek
+
+  @Test
+  fun `empty preserves the output KEK and appends no rank assignments`() {
+    val index = MemoizedRankIndex.empty("fake-kms://output")
+    val builder = LabelerInput.newBuilder()
+    assertThat(index.kekUri).isEqualTo("fake-kms://output")
+    assertThat(index.subpoolCount).isEqualTo(0)
+    assertThat(index.lookup(UserIdDigest(1L, 2))).isEmpty()
+    assertThat(index.appendRankAssignments(UserIdDigest(1L, 2), builder)).isEqualTo(0)
+    assertThat(builder.rankAssignmentsCount).isEqualTo(0)
+  }
+
+  @Test
+  fun `empty rejects a missing output KEK`() {
+    val error = assertFailsWith<IllegalArgumentException> { MemoizedRankIndex.empty("") }
+    assertThat(error).hasMessageThat().contains("KEK URI")
+  }
 
   @Before
   fun setUp() {
@@ -875,13 +892,13 @@ class MemoizedRankIndexTest {
     /** A 12-byte fingerprint whose every byte is [tag]. */
     private fun fp(tag: Int): ByteArray = ByteArray(12) { tag.toByte() }
 
-    /** The [EventIdDigest] of a 12-byte fingerprint (big-endian high 8 bytes, low 4 bytes). */
-    private fun digestOf(bytes: ByteArray): EventIdDigest {
+    /** The [UserIdDigest] of a 12-byte fingerprint (big-endian high 8 bytes, low 4 bytes). */
+    private fun digestOf(bytes: ByteArray): UserIdDigest {
       var high = 0L
       for (i in 0 until 8) high = (high shl 8) or (bytes[i].toLong() and 0xFF)
       var low = 0
       for (i in 8 until 12) low = (low shl 8) or (bytes[i].toInt() and 0xFF)
-      return EventIdDigest(high, low)
+      return UserIdDigest(high, low)
     }
   }
 }

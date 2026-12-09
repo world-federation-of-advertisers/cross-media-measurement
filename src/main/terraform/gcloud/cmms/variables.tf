@@ -12,6 +12,13 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+variable "log_measurement_values" {
+  description = "Enable measurement-value diagnostics in the Halo ResultsFulfiller example. Markets may set this to false."
+  type        = bool
+  default     = true
+  nullable    = false
+}
+
 variable "cluster_location" {
   description = "Location of Kubernetes clusters. Defaults to provider zone."
   type        = string
@@ -41,6 +48,12 @@ variable "spanner_instance_name" {
   type        = string
   default     = "halo-cmms"
   nullable    = false
+}
+
+variable "kingdom_schema_reader_service_account" {
+  description = "Service account email used to verify Kingdom schema readiness during deployment."
+  type        = string
+  default     = null
 }
 
 variable "spanner_instance_config" {
@@ -79,8 +92,9 @@ variable "postgres_instance_name" {
 variable "postgres_instance_tier" {
   description = "Tier (machine type) of the PostgreSQL Cloud SQL instance."
   type        = string
-  default     = "db-f1-micro"
-  nullable    = false
+  # Leave connection headroom for 32-slot Reporting pools, rollout replicas, and other clients.
+  default  = "db-custom-2-8192"
+  nullable = false
 }
 
 variable "postgres_password" {
@@ -109,7 +123,7 @@ variable "vid_models_storage_bucket_name" {
 }
 
 variable "terraform_service_account" {
-  description = "Service account used by terraform that needs to attach the MIG service account to the VM."
+  description = "Email of the Terraform deployment service account. Must already be able to manage project IAM bindings and Monitoring alert policies; EDPA grants a custom role limited to Logging notification rules."
   type        = string
   nullable    = false
 }
@@ -568,6 +582,51 @@ variable "dashboard_compliance_uber_jar_path" {
   type        = string
   nullable    = true
   default     = null
+}
+
+variable "data_watcher_delete_work_item_config_file_path" {
+  description = "Deletion watcher configuration for WorkItem routing."
+  type        = string
+}
+
+variable "data_availability_cleanup_work_item_dispatch_enabled" {
+  description = "Switch deletion events to WorkItems after upgrading the queue registry, cleanup worker, and deletion watcher."
+  type        = bool
+  default     = false
+}
+
+variable "data_availability_cleanup_max_instances" {
+  description = "Maximum cleanup instances, with one request per instance."
+  type        = number
+  default     = 5
+}
+
+variable "data_availability_cleanup_alert_notification_channels" {
+  description = "Monitoring notification channels for cleanup queue alerts."
+  type        = list(string)
+  default     = []
+}
+
+variable "data_availability_cleanup_max_queue_age_seconds" {
+  description = "Maximum cleanup delivery age before alerting."
+  type        = number
+  default     = 1800
+}
+
+variable "data_watcher_delete_max_instances" {
+  description = "Maximum deletion watcher instances, with one request per instance."
+  type        = number
+  default     = 10
+}
+
+variable "data_watcher_delete_control_plane_throttler_millis" {
+  description = "Minimum interval between deletion watcher's control-plane RPCs per instance."
+  type        = number
+  default     = 100
+  validation {
+    condition     = var.data_watcher_delete_control_plane_throttler_millis >= 0 && floor(var.data_watcher_delete_control_plane_throttler_millis) == var.data_watcher_delete_control_plane_throttler_millis
+    error_message = "Throttler milliseconds must be a nonnegative integer."
+  }
 }
 
 variable "dashboard_alert_notification_channels" {

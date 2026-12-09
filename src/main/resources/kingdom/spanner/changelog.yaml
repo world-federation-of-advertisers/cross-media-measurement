@@ -125,3 +125,12 @@ databaseChangeLog:
 - include:
     file: create-unlinked-client-accounts-table.sql
     relativeToChangeLogFile: true
+- include:
+    file: add-model-line-event-template-version.sql
+    relativeToChangeLogFile: true
+- include:
+    file: create-measurements-by-shard-state-update-time-index.sql
+    relativeToChangeLogFile: true
+- include:
+    file: create-requisitions-by-data-provider-state-update-time-index.sql
+    relativeToChangeLogFile: true

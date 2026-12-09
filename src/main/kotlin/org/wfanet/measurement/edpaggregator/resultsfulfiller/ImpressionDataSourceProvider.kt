@@ -25,15 +25,20 @@ import java.time.LocalDate
 import java.time.ZoneOffset
 import java.util.logging.Logger
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.asFlow
 import kotlinx.coroutines.flow.toList
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import org.wfanet.measurement.api.v2alpha.ModelLineKey
 import org.wfanet.measurement.common.ExponentialBackoff
 import org.wfanet.measurement.common.api.grpc.ResourceList
 import org.wfanet.measurement.common.api.grpc.flattenConcat
-import org.wfanet.measurement.common.api.grpc.listResourcesWithAdaptivePageSize
+import org.wfanet.measurement.common.api.grpc.listResources
 import org.wfanet.measurement.common.flatten
+import org.wfanet.measurement.common.mapConcurrently
 import org.wfanet.measurement.common.toInstant
 import org.wfanet.measurement.edpaggregator.StorageConfig
 import org.wfanet.measurement.edpaggregator.dataavailability.DataAvailabilityBlobs
@@ -41,11 +46,13 @@ import org.wfanet.measurement.edpaggregator.v1alpha.BlobDetails
 import org.wfanet.measurement.edpaggregator.v1alpha.EntityKey
 import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionMetadata
 import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionMetadataServiceGrpcKt.ImpressionMetadataServiceCoroutineStub
+import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionMetadataView
 import org.wfanet.measurement.edpaggregator.v1alpha.ListImpressionMetadataRequest
 import org.wfanet.measurement.edpaggregator.v1alpha.ListImpressionMetadataRequestKt
 import org.wfanet.measurement.edpaggregator.v1alpha.entityKey
 import org.wfanet.measurement.edpaggregator.v1alpha.listImpressionMetadataRequest
 import org.wfanet.measurement.storage.BlobUri
+import org.wfanet.measurement.storage.ConditionalOperationStorageClient
 import org.wfanet.measurement.storage.SelectedStorageClient
 import org.wfanet.measurement.storage.StorageClient
 
@@ -78,6 +85,8 @@ data class ModelLineDataSource(
  *   giving up. Transient gRPC failures (`UNAVAILABLE` / `DEADLINE_EXCEEDED`, e.g. a server-side
  *   rate limit or an overloaded metadata service) are retried so they do not fail the whole report.
  * @param listRetryBackoff exponential backoff applied between transient list retries.
+ * @param metadataStorageClientFactory builds a bucket-scoped client for metadata reads.
+ * @param metadataReadConcurrency maximum simultaneous metadata reads on this provider.
  */
 class ImpressionDataSourceProvider(
   private val impressionMetadataStub: ImpressionMetadataServiceCoroutineStub,
@@ -94,7 +103,22 @@ class ImpressionDataSourceProvider(
   },
   private val listMaxAttempts: Int = DEFAULT_LIST_MAX_ATTEMPTS,
   private val listRetryBackoff: ExponentialBackoff = ExponentialBackoff(),
+  private val metadataStorageClientFactory: (BlobUri) -> ConditionalOperationStorageClient =
+    { uri ->
+      SelectedStorageClient(
+          uri,
+          impressionsMetadataStorageConfig.rootDirectory,
+          impressionsMetadataStorageConfig.projectId,
+        )
+        .underlyingClient
+    },
+  private val metadataReadConcurrency: Int = 16,
 ) {
+  init {
+    require(metadataReadConcurrency > 0) { "Metadata read concurrency must be positive" }
+  }
+
+  private val metadataReadPermits = Semaphore(metadataReadConcurrency)
 
   /** Lists impression data sources for [eventGroups], batching selectors by interval. */
   suspend fun listImpressionDataSources(
@@ -157,18 +181,50 @@ class ImpressionDataSourceProvider(
       }
     }
 
-    return metadata
-      .distinctBy { Triple(it.blobUri, it.metadataBlobGeneration, it.impressionsBlobGeneration) }
-      .map { metadata ->
-        logger.info("Processing impression metadata: $metadata")
-        val blobDetails = readBlobDetails(metadata.blobUri, metadata.metadataBlobGeneration)
-        ImpressionDataSource(
-          modelLine = modelLine,
-          interval = metadata.interval,
-          blobDetails = blobDetails,
-          blobGeneration = metadata.impressionsBlobGeneration,
-        )
+    val uniqueMetadata =
+      metadata.distinctBy {
+        Triple(it.blobUri, it.metadataBlobGeneration, it.impressionsBlobGeneration)
       }
+    logger.info(
+      "Reading ${uniqueMetadata.size} impression metadata objects with concurrency $metadataReadConcurrency"
+    )
+    // A campaign-day inventory can contain thousands of small metadata objects. Share the
+    // bucket clients for this lookup, but read each object's contents and generation afresh.
+    val storageClients =
+      uniqueMetadata
+        .map { SelectedStorageClient.parseBlobUri(it.blobUri) }
+        .distinctBy { it.scheme to it.bucket }
+        .associate { uri -> (uri.scheme to uri.bucket) to metadataStorageClientFactory(uri) }
+    // Cancellation waits for already-started blocking GCS calls to return. Transport timeouts
+    // and retry budgets limit ordinary stalls; they are not a strict whole-operation deadline.
+    val dataSources = coroutineScope {
+      uniqueMetadata
+        .asFlow()
+        .mapConcurrently(this, metadataReadConcurrency) { metadata ->
+          // mapConcurrently preserves input order but buffers additional tasks. The shared
+          // permits bound actual reads, including concurrent lookups on this provider.
+          metadataReadPermits.withPermit {
+            val uri = SelectedStorageClient.parseBlobUri(metadata.blobUri)
+            // Per-object details can overwhelm the container log stream on large inventories.
+            logger.fine { "Processing impression metadata: $metadata" }
+            val blobDetails =
+              readBlobDetails(
+                metadata.blobUri,
+                metadata.metadataBlobGeneration,
+                storageClients.getValue(uri.scheme to uri.bucket),
+              )
+            ImpressionDataSource(
+              modelLine = modelLine,
+              interval = metadata.interval,
+              blobDetails = blobDetails,
+              blobGeneration = metadata.impressionsBlobGeneration,
+            )
+          }
+        }
+        .toList()
+    }
+    logger.info("Read ${dataSources.size} impression metadata objects")
+    return dataSources
       .groupBy { it.blobDetails.blobUri }
       .values
       .flatMap { aliases ->
@@ -184,12 +240,7 @@ class ImpressionDataSourceProvider(
   ): Flow<ImpressionMetadata> {
     logger.info("Resolving path for impression metadata: $filter")
 
-    // Fetches a single page, retrying the transient gRPC statuses that are safe to replay here
-    // (ListImpressionMetadata is an idempotent read): UNAVAILABLE and DEADLINE_EXCEEDED, so a
-    // server-side rate limit or an overloaded metadata service self-heals instead of failing the
-    // whole report. RESOURCE_EXHAUSTED is the adaptive page-size signal (typically the gRPC inbound
-    // message-size limit): it is propagated raw so listResourcesWithAdaptivePageSize can halve the
-    // page size and retry. Any other status fails the report.
+    // Retry transient failures of this idempotent read without advancing the page token.
     suspend fun listPage(
       pageToken: String,
       pageSize: Int,
@@ -205,11 +256,11 @@ class ImpressionDataSourceProvider(
                 this.filter = filter
                 this.pageSize = pageSize
                 this.pageToken = pageToken
+                view = ImpressionMetadataView.IMPRESSION_METADATA_VIEW_BASIC
               }
             )
           return ResourceList(response.impressionMetadataList, response.nextPageToken)
         } catch (e: StatusException) {
-          if (e.status.code == Status.Code.RESOURCE_EXHAUSTED) throw e
           val retryable =
             e.status.code == Status.Code.UNAVAILABLE ||
               e.status.code == Status.Code.DEADLINE_EXCEEDED
@@ -230,17 +281,8 @@ class ImpressionDataSourceProvider(
     }
 
     return impressionMetadataStub
-      .listResourcesWithAdaptivePageSize(
-        startingPageSize = LIST_IMPRESSION_METADATA_STARTING_PAGE_SIZE,
-        minPageSize = MIN_LIST_IMPRESSION_METADATA_PAGE_SIZE,
-        onPageSizeReduced = { oldSize, newSize ->
-          logger.warning(
-            "ListImpressionMetadata returned RESOURCE_EXHAUSTED at page_size=$oldSize for " +
-              "dataProvider=$dataProvider; halving to $newSize and retrying"
-          )
-        },
-      ) { pageToken: String, pageSize: Int ->
-        listPage(pageToken, pageSize)
+      .listResources { pageToken: String ->
+        listPage(pageToken, LIST_IMPRESSION_METADATA_PAGE_SIZE)
       }
       .flattenConcat()
   }
@@ -294,15 +336,13 @@ class ImpressionDataSourceProvider(
    * @throws com.google.protobuf.InvalidProtocolBufferException if parsing fails due to invalid
    *   metadata contents.
    */
-  private suspend fun readBlobDetails(metadataPath: String, generation: Long): BlobDetails {
+  private suspend fun readBlobDetails(
+    metadataPath: String,
+    generation: Long,
+    storageClient: ConditionalOperationStorageClient,
+  ): BlobDetails {
     val storageClientUri = SelectedStorageClient.parseBlobUri(metadataPath)
-    val storageClient =
-      SelectedStorageClient(
-        storageClientUri,
-        impressionsMetadataStorageConfig.rootDirectory,
-        impressionsMetadataStorageConfig.projectId,
-      )
-    logger.info("Reading impression metadata from $metadataPath")
+    logger.fine("Reading impression metadata from $metadataPath")
     val blob =
       GenerationMatchedStorageClient(storageClient, generation).getBlob(storageClientUri.key)
         ?: throw ImpressionReadException(
@@ -326,16 +366,8 @@ class ImpressionDataSourceProvider(
   companion object {
     private val logger: Logger = Logger.getLogger(this::class.java.name)
 
-    /**
-     * Page size to request for `ListImpressionMetadata`. Large so a whole interval's metadata is
-     * fetched in a handful of RPCs instead of hundreds; `listResourcesWithAdaptivePageSize` halves
-     * it toward [MIN_LIST_IMPRESSION_METADATA_PAGE_SIZE] if a page ever exceeds the gRPC message
-     * limit. Must be <= the services' MAX_PAGE_SIZE or the server clamps it back down.
-     */
-    private const val LIST_IMPRESSION_METADATA_STARTING_PAGE_SIZE = 1000
-
-    /** Floor for the adaptive page size. */
-    private const val MIN_LIST_IMPRESSION_METADATA_PAGE_SIZE = 1
+    /** Page size for compact impression metadata responses. */
+    private const val LIST_IMPRESSION_METADATA_PAGE_SIZE = 1000
 
     /** Default maximum total attempts (first attempt + retries) per ListImpressionMetadata page. */
     private const val DEFAULT_LIST_MAX_ATTEMPTS = 4

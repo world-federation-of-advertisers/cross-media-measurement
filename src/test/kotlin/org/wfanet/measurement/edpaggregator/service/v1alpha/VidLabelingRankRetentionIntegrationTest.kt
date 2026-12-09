@@ -49,7 +49,7 @@ internal class VidLabelingRankRetentionIntegrationTest :
     runBlocking {
       setToday(EVENT_DATE)
       val first = processSingleEventUpload("saved-rank-first", EVENT_DATE, "alice-event", "alice")
-      val historicalRank = rankFor(first, "alice-event", RankIndexBlob.BlobType.SNAPSHOT)
+      val historicalRank = rankFor(first, "alice", RankIndexBlob.BlobType.SNAPSHOT)
       val historicalVid = vidFor(EVENT_DATE, "alice")
 
       setToday(EVENT_DATE.plusDays(1))
@@ -75,7 +75,7 @@ internal class VidLabelingRankRetentionIntegrationTest :
       val currentDate = EVENT_DATE.plusDays(4)
       val current =
         processSingleEventUpload("saved-rank-current", currentDate, "alice-event", "alice")
-      val currentRank = rankFor(current, "alice-event", RankIndexBlob.BlobType.SNAPSHOT)
+      val currentRank = rankFor(current, "alice", RankIndexBlob.BlobType.SNAPSHOT)
       val currentVid = vidFor(currentDate, "alice")
       assertThat(currentRank.rank).isNotEqualTo(historicalRank.rank)
       assertThat(currentVid).isNotEqualTo(historicalVid)
@@ -83,8 +83,8 @@ internal class VidLabelingRankRetentionIntegrationTest :
       val backfillDate = EVENT_DATE.plusDays(2)
       val backfill =
         processSingleEventUpload("saved-rank-backfill", backfillDate, "alice-event", "alice")
-      val savedRank = rankFor(backfill, "alice-event", RankIndexBlob.BlobType.DAY_ONLY)
-      val cumulativeRank = rankFor(backfill, "alice-event", RankIndexBlob.BlobType.SNAPSHOT)
+      val savedRank = rankFor(backfill, "alice", RankIndexBlob.BlobType.DAY_ONLY)
+      val cumulativeRank = rankFor(backfill, "alice", RankIndexBlob.BlobType.SNAPSHOT)
       assertThat(savedRank.rank).isEqualTo(historicalRank.rank)
       assertThat(cumulativeRank.rank).isEqualTo(currentRank.rank)
       assertThat(cumulativeRank.lastSeen).isEqualTo(currentRank.lastSeen)
@@ -93,7 +93,7 @@ internal class VidLabelingRankRetentionIntegrationTest :
 
       val nextDate = EVENT_DATE.plusDays(5)
       val next = processSingleEventUpload("saved-rank-next", nextDate, "alice-event", "alice")
-      assertThat(rankFor(next, "alice-event", RankIndexBlob.BlobType.SNAPSHOT).rank)
+      assertThat(rankFor(next, "alice", RankIndexBlob.BlobType.SNAPSHOT).rank)
         .isEqualTo(currentRank.rank)
       assertThat(vidFor(nextDate, "alice")).isEqualTo(currentVid)
     }
@@ -135,14 +135,14 @@ internal class VidLabelingRankRetentionIntegrationTest :
   fun `expired rank is reallocated without colliding with a returning fingerprint`() = runBlocking {
     setToday(EVENT_DATE)
     val first = processSingleEventUpload("expiry-d1", EVENT_DATE, "alice-event", "alice")
-    val aliceRank = rankFor(first, "alice-event", RankIndexBlob.BlobType.SNAPSHOT)
+    val aliceRank = rankFor(first, "alice", RankIndexBlob.BlobType.SNAPSHOT)
 
     setToday(EVENT_DATE.plusDays(1))
     val renewal =
       processSingleEventUpload("expiry-d2", EVENT_DATE.plusDays(1), "alice-event", "alice")
-    assertThat(rankFor(renewal, "alice-event", RankIndexBlob.BlobType.SNAPSHOT).rank)
+    assertThat(rankFor(renewal, "alice", RankIndexBlob.BlobType.SNAPSHOT).rank)
       .isEqualTo(aliceRank.rank)
-    assertThat(rankFor(renewal, "alice-event", RankIndexBlob.BlobType.SNAPSHOT).lastSeen)
+    assertThat(rankFor(renewal, "alice", RankIndexBlob.BlobType.SNAPSHOT).lastSeen)
       .isEqualTo(EVENT_DATE.plusDays(1))
 
     val reuseDate = EVENT_DATE.plusDays(3)
@@ -152,14 +152,14 @@ internal class VidLabelingRankRetentionIntegrationTest :
         RawEventFixture("reuser-event-$index", "reuser-$index", reuseDate)
       }
     val reused = processUpload("expiry-d33", candidates)
-    val candidateIdsByDigest = candidates.associate { digest(it.eventId) to it.eventId }
+    val candidateDigests = candidates.map { digest(it.personId) }.toSet()
     val reuser =
       rankEntries(reused, RankIndexBlob.BlobType.SNAPSHOT).single {
         it.poolOffset == aliceRank.poolOffset &&
           it.rank == aliceRank.rank &&
-          it.digest in candidateIdsByDigest
+          it.digest in candidateDigests
       }
-    val reuserPerson = candidates.single { digest(it.eventId) == reuser.digest }.personId
+    val reuserPerson = candidates.single { digest(it.personId) == reuser.digest }.personId
     val reuserVid = vidFor(reuseDate, reuserPerson)
 
     val returnDate = EVENT_DATE.plusDays(4)
@@ -167,6 +167,41 @@ internal class VidLabelingRankRetentionIntegrationTest :
     processSingleEventUpload("expiry-d34", returnDate, "alice-event", "alice")
 
     assertThat(vidFor(returnDate, "alice")).isNotEqualTo(reuserVid)
+  }
+
+  @Test
+  fun `repeated impressions of one person share one rank and VID`() = runBlocking {
+    setToday(EVENT_DATE)
+    val upload =
+      processUpload(
+        "repeat",
+        listOf(
+          RawEventFixture("repeat-event-1", "repeat-person", EVENT_DATE),
+          RawEventFixture("repeat-event-2", "repeat-person", EVENT_DATE),
+        ),
+      )
+
+    assertThat(rankEntries(upload, RankIndexBlob.BlobType.DAY_ONLY).map { it.digest })
+      .containsExactly(digest("repeat-person"))
+    val vids = readLabeledPeople(MEMOIZED_MODEL_LINE).map { it.vid }
+    assertThat(vids).hasSize(2)
+    assertThat(vids.toSet()).hasSize(1)
+    assertThat(Math.floorMod(vids.first(), 100L)).isLessThan(90L)
+  }
+
+  @Test
+  fun `returning person reuses the retained rank and VID with a new event id`() = runBlocking {
+    setToday(EVENT_DATE)
+    val first = processSingleEventUpload("return-d1", EVENT_DATE, "return-event-1", "returner")
+    val firstRank = rankFor(first, "returner", RankIndexBlob.BlobType.SNAPSHOT)
+
+    setToday(EVENT_DATE.plusDays(1))
+    val second =
+      processSingleEventUpload("return-d2", EVENT_DATE.plusDays(1), "return-event-2", "returner")
+
+    assertThat(rankFor(second, "returner", RankIndexBlob.BlobType.SNAPSHOT).rank)
+      .isEqualTo(firstRank.rank)
+    assertThat(vidFor(EVENT_DATE.plusDays(1), "returner")).isEqualTo(vidFor(EVENT_DATE, "returner"))
   }
 
   @Test
@@ -208,14 +243,14 @@ internal class VidLabelingRankRetentionIntegrationTest :
       )
     fileStorage.failNextDelete(candidateKey)
 
-    assertFailsWith<IOException> { retention.deleteAgedBlobs(candidate.poolOffset) }
+    assertFailsWith<IOException> { retention.deleteAgedBlobs() }
 
     val afterFailure =
       listRankIndexBlobs(upload.name, showDeleted = true).single { it.name == candidate.name }
     assertThat(afterFailure.hasDeleteTime()).isFalse()
     assertThat(fileStorage.getBlob(candidateKey)).isNotNull()
 
-    retention.deleteAgedBlobs(candidate.poolOffset)
+    retention.deleteAgedBlobs()
 
     val afterRetry =
       listRankIndexBlobs(upload.name, showDeleted = true).single { it.name == candidate.name }
@@ -246,7 +281,7 @@ internal class VidLabelingRankRetentionIntegrationTest :
       }
     val full = processUpload("empty-index-full", events)
     val ranked = rankEntries(full, RankIndexBlob.BlobType.SNAPSHOT).map { it.digest }.toSet()
-    val overflow = events.first { digest(it.eventId) !in ranked }
+    val overflow = events.first { digest(it.personId) !in ranked }
     val nextDate = EVENT_DATE.plusDays(1)
     setToday(nextDate)
     val upload = processUpload("empty-index-next", listOf(overflow.copy(eventDate = nextDate)))
@@ -283,7 +318,7 @@ internal class VidLabelingRankRetentionIntegrationTest :
       )
     val owner = listModelLines(upload.name).single()
     assertThat(owner.state).isEqualTo(RawImpressionUploadModelLine.State.LABELING)
-    retention.deleteAgedBlobs(candidate.poolOffset)
+    retention.deleteAgedBlobs()
     assertThat(mapStorage.getBlob(candidate.blobUri)).isNotNull()
 
     val failed =
@@ -295,7 +330,7 @@ internal class VidLabelingRankRetentionIntegrationTest :
           failureReason = RawImpressionUploadModelLine.FailureReason.PROCESSING_FAILURE
         }
       )
-    retention.deleteAgedBlobs(candidate.poolOffset)
+    retention.deleteAgedBlobs()
     assertThat(mapStorage.getBlob(candidate.blobUri)).isNotNull()
 
     modelLineRowsStub.markRawImpressionUploadModelLineLabeling(
@@ -309,7 +344,7 @@ internal class VidLabelingRankRetentionIntegrationTest :
     awaitPipelineIdle()
     assertThat(listModelLines(upload.name).single().state)
       .isEqualTo(RawImpressionUploadModelLine.State.COMPLETED)
-    retention.deleteAgedBlobs(candidate.poolOffset)
+    retention.deleteAgedBlobs()
     assertThat(mapStorage.getBlob(candidate.blobUri)).isNull()
     assertThat(listRankIndexBlobs(upload.name).single().blobType)
       .isEqualTo(RankIndexBlob.BlobType.SNAPSHOT)
@@ -402,9 +437,9 @@ internal class VidLabelingRankRetentionIntegrationTest :
 
   private suspend fun rankFor(
     upload: RawImpressionUpload,
-    eventId: String,
+    personId: String,
     blobType: RankIndexBlob.BlobType,
-  ): RankEntryFixture = rankEntries(upload, blobType).single { it.digest == digest(eventId) }
+  ): RankEntryFixture = rankEntries(upload, blobType).single { it.digest == digest(personId) }
 
   private suspend fun vidFor(date: java.time.LocalDate, personId: String): Long =
     readLabeledPeople(MEMOIZED_MODEL_LINE)

@@ -24,6 +24,7 @@ import io.opentelemetry.sdk.OpenTelemetrySdk
 import io.opentelemetry.sdk.testing.exporter.InMemorySpanExporter
 import io.opentelemetry.sdk.trace.SdkTracerProvider
 import io.opentelemetry.sdk.trace.export.SimpleSpanProcessor
+import java.time.LocalDate
 import java.util.concurrent.atomic.AtomicReference
 import java.util.logging.Handler
 import java.util.logging.LogRecord
@@ -46,27 +47,36 @@ import org.mockito.kotlin.verifyBlocking
 import org.wfanet.measurement.common.Instrumentation
 import org.wfanet.measurement.common.telemetry.XmmTraceAttributes
 import org.wfanet.measurement.edpaggregator.VidLabelingRpcThrottlers
+import org.wfanet.measurement.edpaggregator.rawimpressions.RankIndexStore
 import org.wfanet.measurement.edpaggregator.telemetry.VidLabelingTraceAttributes
 import org.wfanet.measurement.edpaggregator.testing.VidLabelingRpcThrottlersTestHelper
 import org.wfanet.measurement.edpaggregator.v1alpha.BatchCreateVidLabelingJobsRequest
+import org.wfanet.measurement.edpaggregator.v1alpha.ListRankIndexBlobsRequest
 import org.wfanet.measurement.edpaggregator.v1alpha.ListRankerJobsRequest
+import org.wfanet.measurement.edpaggregator.v1alpha.ListRawImpressionUploadModelLinesRequest
+import org.wfanet.measurement.edpaggregator.v1alpha.RankIndexBlob
+import org.wfanet.measurement.edpaggregator.v1alpha.RankIndexBlobServiceGrpcKt.RankIndexBlobServiceCoroutineStub
 import org.wfanet.measurement.edpaggregator.v1alpha.RankerJob
 import org.wfanet.measurement.edpaggregator.v1alpha.RankerJobServiceGrpcKt.RankerJobServiceCoroutineStub
 import org.wfanet.measurement.edpaggregator.v1alpha.RawImpressionUploadFileServiceGrpcKt.RawImpressionUploadFileServiceCoroutineStub
 import org.wfanet.measurement.edpaggregator.v1alpha.RawImpressionUploadModelLine
 import org.wfanet.measurement.edpaggregator.v1alpha.RawImpressionUploadModelLineServiceGrpcKt.RawImpressionUploadModelLineServiceCoroutineStub
+import org.wfanet.measurement.edpaggregator.v1alpha.RawImpressionUploadServiceGrpcKt.RawImpressionUploadServiceCoroutineStub
 import org.wfanet.measurement.edpaggregator.v1alpha.VidLabelerParams
 import org.wfanet.measurement.edpaggregator.v1alpha.VidLabelerParamsKt
 import org.wfanet.measurement.edpaggregator.v1alpha.VidLabelingJob
 import org.wfanet.measurement.edpaggregator.v1alpha.VidLabelingJobServiceGrpcKt.VidLabelingJobServiceCoroutineStub
 import org.wfanet.measurement.edpaggregator.v1alpha.batchCreateVidLabelingJobsResponse
 import org.wfanet.measurement.edpaggregator.v1alpha.copy
+import org.wfanet.measurement.edpaggregator.v1alpha.listRankIndexBlobsResponse
 import org.wfanet.measurement.edpaggregator.v1alpha.listRankerJobsResponse
 import org.wfanet.measurement.edpaggregator.v1alpha.listRawImpressionUploadFilesResponse
 import org.wfanet.measurement.edpaggregator.v1alpha.listRawImpressionUploadModelLinesResponse
 import org.wfanet.measurement.edpaggregator.v1alpha.listVidLabelingJobsResponse
 import org.wfanet.measurement.edpaggregator.v1alpha.markRankerJobSucceededResponse
+import org.wfanet.measurement.edpaggregator.v1alpha.rankIndexBlob
 import org.wfanet.measurement.edpaggregator.v1alpha.rankerJob
+import org.wfanet.measurement.edpaggregator.v1alpha.rawImpressionUpload
 import org.wfanet.measurement.edpaggregator.v1alpha.rawImpressionUploadFile
 import org.wfanet.measurement.edpaggregator.v1alpha.rawImpressionUploadModelLine
 import org.wfanet.measurement.edpaggregator.v1alpha.vidLabelerParams
@@ -292,18 +302,27 @@ class VidRankBuilderTest {
     rankedSizes: Map<Long, Int> = subpoolRankedSizes,
     rpcThrottlers: VidLabelingRpcThrottlers = VidLabelingRpcThrottlersTestHelper.alwaysReady(),
     traceContextProvider: () -> Map<String, String> = { emptyMap() },
+    retention: SubpoolRetention = mock(),
+    rankerJobName: String = RANKER_JOB,
+    jobSubpoolMapBlobUris: Map<Long, String> = subpoolMapBlobUris,
   ) =
     VidRankBuilder(
       subpoolRanker = subpoolRanker,
+      deleteAgedDailyRanks = retention::deleteAgedBlobs,
       rankerJobsStub = rankerJobsStub,
       rawImpressionUploadModelLinesStub = modelLinesStub,
       vidLabelingJobsStub = vidLabelingJobsStub,
+      rawImpressionUploadsStub =
+        mock<RawImpressionUploadServiceCoroutineStub> {
+          onBlocking { getRawImpressionUpload(any(), any()) } doReturn
+            rawImpressionUpload { registrationComplete = true }
+        },
       rawImpressionUploadFilesStub = filesStub,
       workItemsStub = workItemsStub,
       rawImpressionUpload = UPLOAD,
       modelLine = MODEL_LINE,
-      rankerJob = RANKER_JOB,
-      subpoolMapBlobUris = subpoolMapBlobUris,
+      rankerJob = rankerJobName,
+      subpoolMapBlobUris = jobSubpoolMapBlobUris,
       subpoolRankedSizes = rankedSizes,
       vidLabelerParamsTemplate = VID_LABELER_TEMPLATE,
       vidLabelerQueue = vidLabelerQueue,
@@ -311,6 +330,89 @@ class VidRankBuilderTest {
       rpcThrottlers = rpcThrottlers,
       traceContextProvider = traceContextProvider,
     )
+
+  @Test
+  fun `separate subpool workers sweep paginated aged owners only at the labeling handoff`() =
+    runBlocking {
+      for ((subpoolCount, backlog) in listOf(1 to 2, 8 to 25)) {
+        val uploads = (0 until backlog).map { "dataProviders/dp/rawImpressionUploads/old-$it" }
+        // Interleave uploads across ranker jobs and page boundaries, as independent rankers
+        // publish files at different times.
+        val candidates =
+          (0 until subpoolCount).flatMap { offset ->
+            uploads.map { upload ->
+              rankIndexBlob {
+                name = "$upload/rankIndexBlobs/blob-$offset"
+                cmmsModelLine = MODEL_LINE
+                blobType = RankIndexBlob.BlobType.DAY_ONLY
+                poolOffset = offset.toLong()
+                blobUri = "$upload/day-$offset"
+              }
+            }
+          }
+        val pages = candidates.chunked(7)
+        val rankIndexBlobs =
+          mock<RankIndexBlobServiceCoroutineStub> {
+            onBlocking { listRankIndexBlobs(any(), any()) } doAnswer
+              { invocation ->
+                val request = invocation.getArgument<ListRankIndexBlobsRequest>(0)
+                assertThat(request.filter.hasPoolOffset()).isFalse()
+                assertThat(request.filter.hasMaxEventDateOnOrBefore()).isTrue()
+                val index = request.pageToken.toIntOrNull() ?: 0
+                listRankIndexBlobsResponse {
+                  rankIndexBlobs += pages[index]
+                  if (index + 1 < pages.size) nextPageToken = (index + 1).toString()
+                }
+              }
+          }
+        val lookups = mutableListOf<String>()
+        val owners =
+          mock<RawImpressionUploadModelLineServiceCoroutineStub> {
+            onBlocking { listRawImpressionUploadModelLines(any(), any()) } doAnswer
+              { invocation ->
+                val request = invocation.getArgument<ListRawImpressionUploadModelLinesRequest>(0)
+                lookups += request.parent
+                listRawImpressionUploadModelLinesResponse {
+                  rawImpressionUploadModelLines += rawImpressionUploadModelLine {
+                    name = "${request.parent}/rawImpressionUploadModelLines/owner"
+                    cmmsModelLine = MODEL_LINE
+                    state = RawImpressionUploadModelLine.State.COMPLETED
+                  }
+                }
+              }
+          }
+        val store = mock<RankIndexStore>()
+        for (offset in 0 until subpoolCount) {
+          val last = offset == subpoolCount - 1
+          val result =
+            builder(
+                rankerMock(),
+                rankerJobsMock(isLastJob = last),
+                workItemsStub = recordingWorkItems(mutableListOf()),
+                rankedSizes = mapOf(offset.toLong() to 100),
+                rankerJobName = "$UPLOAD/rankerJobs/job-$offset",
+                jobSubpoolMapBlobUris = mapOf(offset.toLong() to "merged/subpool-$offset"),
+                retention =
+                  SubpoolRetention(
+                    rankIndexBlobs,
+                    store,
+                    "dataProviders/dp",
+                    MODEL_LINE,
+                    retentionDays = 30,
+                    today = LocalDate.of(2026, 9, 1),
+                    rpcThrottlers = VidLabelingRpcThrottlersTestHelper.alwaysReady(),
+                    rawImpressionUploadModelLinesStub = owners,
+                  ),
+              )
+              .run()
+          assertThat(result.lastJobOut).isEqualTo(last)
+          if (!last) assertThat(lookups).isEmpty()
+        }
+        assertThat(lookups).containsExactlyElementsIn(uploads)
+        verifyBlocking(rankIndexBlobs, times(pages.size)) { listRankIndexBlobs(any(), any()) }
+        verifyBlocking(rankIndexBlobs, times(candidates.size)) { deleteRankIndexBlob(any(), any()) }
+      }
+    }
 
   @Test
   fun `non-last job ranks its subpools and marks succeeded without fan-out`() = runBlocking {
@@ -405,7 +507,8 @@ class VidRankBuilderTest {
       assertThat(params.modelBlobPathsMap.getValue(MODEL_LINE)).isEqualTo("model/blob")
       verifyBlocking(modelLines) { markRawImpressionUploadModelLineLabeling(any(), any()) }
       assertThat(recordingThrottlers.kingdom.invocationCount).isEqualTo(0)
-      assertThat(recordingThrottlers.metadataRead.invocationCount).isEqualTo(4)
+      // Registration is checked before listing the sealed upload's files.
+      assertThat(recordingThrottlers.metadataRead.invocationCount).isEqualTo(5)
       assertThat(recordingThrottlers.metadataWrite.invocationCount).isEqualTo(3)
       assertThat(recordingThrottlers.controlPlane.invocationCount).isEqualTo(1)
       val rankSpan = spanExporter.finishedSpanItems.single { it.name == "edpa.vid_labeling.rank" }
@@ -944,9 +1047,15 @@ class VidRankBuilderTest {
     val subject =
       VidRankBuilder(
         subpoolRanker = ranker,
+        deleteAgedDailyRanks = {},
         rankerJobsStub = rankerJobs,
         rawImpressionUploadModelLinesStub = modelLinesMock(),
         vidLabelingJobsStub = vidLabelingJobsMock(),
+        rawImpressionUploadsStub =
+          mock<RawImpressionUploadServiceCoroutineStub> {
+            onBlocking { getRawImpressionUpload(any(), any()) } doReturn
+              rawImpressionUpload { registrationComplete = true }
+          },
         rawImpressionUploadFilesStub = filesMock(),
         workItemsStub = mock(),
         rawImpressionUpload = UPLOAD,
@@ -1020,6 +1129,34 @@ class VidRankBuilderTest {
     }
 
   @Test
+  fun `cleanup failure after the labeling handoff does not fail the rank job`() = runBlocking {
+    val modelLines = modelLinesMock(RawImpressionUploadModelLine.State.RANKING)
+    val published = mutableListOf<CreateWorkItemRequest>()
+    val retention =
+      mock<SubpoolRetention> {
+        onBlocking { deleteAgedBlobs() } doAnswer
+          {
+            verifyBlocking(modelLines) { markRawImpressionUploadModelLineLabeling(any(), any()) }
+            assertThat(published).hasSize(1)
+            throw IllegalStateException("simulated failure deleting an expired object")
+          }
+      }
+
+    val result =
+      builder(
+          rankerMock(),
+          rankerJobsMock(isLastJob = true),
+          modelLines,
+          workItemsStub = recordingWorkItems(published),
+          retention = retention,
+        )
+        .run()
+
+    assertThat(result.lastJobOut).isTrue()
+    verifyBlocking(retention) { deleteAgedBlobs() }
+  }
+
+  @Test
   fun `last job out tolerates a benign race flipping the parent to LABELING`() = runBlocking {
     // Another runner (or the Monitor) already advanced the parent: the flip comes back ABORTED.
     // The last-job-out must treat it as done, not fail.
@@ -1043,9 +1180,13 @@ class VidRankBuilderTest {
           }
       }
 
-    val result = builder(rankerMock(), rankerJobsMock(isLastJob = true), modelLines).run()
+    val retention = mock<SubpoolRetention>()
+    val result =
+      builder(rankerMock(), rankerJobsMock(isLastJob = true), modelLines, retention = retention)
+        .run()
 
     assertThat(result.lastJobOut).isTrue()
+    verifyBlocking(retention, never()) { deleteAgedBlobs() }
   }
 
   @Test
@@ -1109,9 +1250,15 @@ class VidRankBuilderTest {
     val subject =
       VidRankBuilder(
         subpoolRanker = rankerMock(),
+        deleteAgedDailyRanks = {},
         rankerJobsStub = rankerJobs,
         rawImpressionUploadModelLinesStub = modelLinesMock(),
         vidLabelingJobsStub = vidLabelingJobs,
+        rawImpressionUploadsStub =
+          mock<RawImpressionUploadServiceCoroutineStub> {
+            onBlocking { getRawImpressionUpload(any(), any()) } doReturn
+              rawImpressionUpload { registrationComplete = true }
+          },
         rawImpressionUploadFilesStub = filesMock(),
         workItemsStub = mock(),
         rawImpressionUpload = UPLOAD,

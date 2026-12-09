@@ -18,7 +18,6 @@ package org.wfanet.measurement.integration.k8s
 
 import com.google.api.client.http.javanet.NetHttpTransport
 import com.google.auth.oauth2.GoogleCredentials
-import com.google.cloud.storage.Storage
 import com.google.cloud.storage.StorageOptions
 import com.google.common.truth.Truth.assertThat
 import com.google.protobuf.TypeRegistry
@@ -41,7 +40,6 @@ import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
-import kotlinx.coroutines.withTimeoutOrNull
 import org.junit.ClassRule
 import org.junit.Test
 import org.junit.rules.TestRule
@@ -59,6 +57,7 @@ import org.wfanet.measurement.api.v2alpha.MeasurementConsumerKey
 import org.wfanet.measurement.api.v2alpha.MeasurementConsumersGrpcKt
 import org.wfanet.measurement.api.v2alpha.MeasurementsGrpcKt
 import org.wfanet.measurement.api.v2alpha.ModelLineKey
+import org.wfanet.measurement.api.v2alpha.ModelLinesGrpcKt.ModelLinesCoroutineStub
 import org.wfanet.measurement.api.v2alpha.PopulationSpec
 import org.wfanet.measurement.api.v2alpha.ProtocolConfig
 import org.wfanet.measurement.api.v2alpha.event_group_metadata.testing.SyntheticEventGroupSpec
@@ -336,8 +335,10 @@ class EdpAggregatorCorrectnessTest : AbstractEdpAggregatorCorrectnessTest(measur
     }
 
     companion object {
-      // 300s to absorb event-group-sync Cloud Function cold starts: a JVM gen2 CF cold start after
-      // a fresh deploy routinely lands in the 45-90s range, and this waits for the output blob
+      // 300s to absorb event-group-sync Cloud Function cold starts: a JVM gen2 CF cold start
+      // after
+      // a fresh deploy routinely lands in the 45-90s range, and this waits for the output
+      // blob
       // (cold
       // start + processing + write-back), so 120s left too little headroom.
       private const val EVENT_GROUP_SYNC_TIMEOUT = 300_000L
@@ -371,7 +372,8 @@ class EdpAggregatorCorrectnessTest : AbstractEdpAggregatorCorrectnessTest(measur
       // The pipeline (and WriteReusedLabeledImpressionsRule) write under
       // `<edp_impression_path>/model-line/<modelLineId>/<date>/`, so the `done` markers that
       // trigger the DataAvailabilitySync must sit in that same per-model-line folder. Use the
-      // non-memoized model line the pre-labeled data is stamped with (the line the measurements
+      // non-memoized model line the pre-labeled data is stamped with (the line the
+      // measurements
       // use).
       val modelLine = provisionModelResources.nonMemoizedModelLine ?: TEST_CONFIG.modelLine
       val modelLineId =
@@ -459,15 +461,18 @@ class EdpAggregatorCorrectnessTest : AbstractEdpAggregatorCorrectnessTest(measur
       private val START_DATE: LocalDate = LocalDate.parse("2021-03-15", DATE_FORMATTER)
       private val END_DATE: LocalDate = LocalDate.parse("2021-03-21", DATE_FORMATTER)
 
-      // Single-sourced from [Edp7PipelinedDates]. For these dates the deployed VidLabeler drops
+      // Single-sourced from [Edp7PipelinedDates]. For these dates the deployed VidLabeler
+      // drops
       // edp7's own `done` marker, so the test must NOT. All earlier dates use pre-labeled
-      // impressions staged under edp/edp7/model-line/<id>/<date>/ (like the direct EDP), so the
+      // impressions staged under edp/edp7/model-line/<id>/<date>/ (like the direct EDP), so
+      // the
       // test
       // drops an edp7 `done` for them too.
       private val EDP7_PIPELINED_DATES: Set<LocalDate> = Edp7PipelinedDates.DATES
 
       // External fixture paths match GenerateSyntheticData, DataAvailabilitySync's external
-      // configuration, and DataWatcher. The deployed VidLabeler uses its separate internal path.
+      // configuration, and DataWatcher. The deployed VidLabeler uses its separate internal
+      // path.
       private const val EDP7_IMPRESSION_PATH = "edp/edp7"
       private const val EDPA_META_IMPRESSION_PATH = "edp/edpa_meta"
 
@@ -479,7 +484,8 @@ class EdpAggregatorCorrectnessTest : AbstractEdpAggregatorCorrectnessTest(measur
             buildList {
               // Direct EDP: test-dropped for every date.
               add("gs://$bucket/$EDPA_META_IMPRESSION_PATH/model-line/$modelLineId/$ds/done")
-              // Pipelined EDP: only the pre-labeled (non-pipelined) dates get a test-dropped
+              // Pipelined EDP: only the pre-labeled (non-pipelined) dates get a
+              // test-dropped
               // `done`;
               // the pipeline drops its own for EDP7_PIPELINED_DATES.
               if (date !in EDP7_PIPELINED_DATES) {
@@ -494,10 +500,6 @@ class EdpAggregatorCorrectnessTest : AbstractEdpAggregatorCorrectnessTest(measur
 
   private class RunningMeasurementSystem : MeasurementSystem, TestRule {
     override val runId: String by lazy { UUID.randomUUID().toString() }
-
-    private val storageClient = StorageOptions.getDefaultInstance().service
-    private val bucket = TEST_CONFIG.storageBucket
-    private val directRequisitionStoragePrefix = "edp7/requisitions-v2/"
 
     private lateinit var _mcSimulator: MeasurementConsumerSimulator
 
@@ -532,43 +534,6 @@ class EdpAggregatorCorrectnessTest : AbstractEdpAggregatorCorrectnessTest(measur
       )
     }
 
-    private fun triggerRequisitionFetcher() {
-      val client = requisitionFetcherClient
-
-      // Snapshot existing direct-dispatch blobs so the readiness check observes this test's group
-      // without deleting inputs that another WorkItem may still need.
-      val existingBlobNames =
-        storageClient
-          .list(bucket, Storage.BlobListOption.prefix(directRequisitionStoragePrefix))
-          .iterateAll()
-          .map { it.name }
-          .toSet()
-
-      // Trigger RequisitionFetcher until it writes the direct-dispatch group for this test.
-      runBlocking {
-        withTimeoutOrNull(REQUISITIONS_SYNC_TIMEOUT) {
-          var areRequisitionsReady: Boolean
-
-          do {
-            client.trigger()
-
-            areRequisitionsReady =
-              storageClient
-                .list(bucket, Storage.BlobListOption.prefix(directRequisitionStoragePrefix))
-                .iterateAll()
-                .any { it.name !in existingBlobNames }
-
-            if (!areRequisitionsReady) {
-              logger.info("Waiting for requisitions to appear...")
-              delay(REQUISITIONS_SYNC_POLLING_INTERVAL)
-            } else {
-              logger.info("Requisitions written to the Storage Client")
-            }
-          } while (!areRequisitionsReady)
-        }
-      }
-    }
-
     private fun createMcSimulator(): MeasurementConsumerSimulator {
 
       val reportName =
@@ -586,6 +551,7 @@ class EdpAggregatorCorrectnessTest : AbstractEdpAggregatorCorrectnessTest(measur
         MeasurementsGrpcKt.MeasurementsCoroutineStub(publicApiChannel),
         MeasurementConsumersGrpcKt.MeasurementConsumersCoroutineStub(publicApiChannel),
         CertificatesGrpcKt.CertificatesCoroutineStub(publicApiChannel),
+        ModelLinesCoroutineStub(publicApiChannel),
         MEASUREMENT_CONSUMER_SIGNING_CERTS.trustedCertificates,
         TestEvent.getDefaultInstance(),
         ProtocolConfig.NoiseMechanism.CONTINUOUS_GAUSSIAN,
@@ -596,9 +562,11 @@ class EdpAggregatorCorrectnessTest : AbstractEdpAggregatorCorrectnessTest(measur
         listEventGroupsEntityTypes = listOf("campaign", "creative-id"),
         listEventGroupsDataProviders = EDPA_DATA_PROVIDERS,
         kingdomApiThrottler = MaximumRateThrottler(maxPerSecond = 5.0),
-        onMeasurementsCreated = ::triggerRequisitionFetcher,
-        // Compute the expected reach/frequency from the VIDs and population attributes the deployed
-        // non-memoized model assigns (not the raw synthetic ones), matching the pre-staged and
+        onMeasurementsCreated = { runBlocking { requisitionFetcherClient.trigger() } },
+        // Compute the expected reach/frequency from the VIDs and population attributes the
+        // deployed
+        // non-memoized model assigns (not the raw synthetic ones), matching the pre-staged
+        // and
         // pipelined labeled data.
         eventRelabeler = { impression ->
           nonMemoizedVidLabeler.relabel(
@@ -615,9 +583,6 @@ class EdpAggregatorCorrectnessTest : AbstractEdpAggregatorCorrectnessTest(measur
     }
 
     companion object {
-      private const val REQUISITIONS_SYNC_TIMEOUT = 60_000L * 5
-      private const val REQUISITIONS_SYNC_POLLING_INTERVAL = 5000L
-
       private val channels = mutableListOf<ManagedChannel>()
 
       val publicApiChannel =
@@ -776,8 +741,10 @@ class EdpAggregatorCorrectnessTest : AbstractEdpAggregatorCorrectnessTest(measur
     private val seedRawImpressions = SeedRawImpressionsRule(populationSpec, edp7EventGroupConfigs)
     private val awaitVidLabeling = AwaitVidLabelingRule { seedRawImpressions.doneBlobGenerations }
     // Writes pre-labeled impressions stamped with the non-memoized model line for the dates the
-    // pipeline does not produce, so the `done` blobs dropped by createDoneBlobs register them under
-    // that line. Each impression is relabeled with the non-memoized labeler so its VID matches what
+    // pipeline does not produce, so the `done` blobs dropped by createDoneBlobs register them
+    // under
+    // that line. Each impression is relabeled with the non-memoized labeler so its VID matches
+    // what
     // the pipeline assigns on the pipelined day. Must run after provisionModelResources (needs
     // nonMemoizedModelLine) and uploadEventGroup, and before createDoneBlobs.
     private val writeReusedLabeledImpressions =

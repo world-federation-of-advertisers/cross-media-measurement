@@ -33,8 +33,8 @@ import org.wfanet.measurement.common.api.ResourceKey
 import org.wfanet.measurement.common.api.grpc.ResourceList
 import org.wfanet.measurement.common.api.grpc.listResources
 import org.wfanet.measurement.common.throttler.Throttler
-import org.wfanet.measurement.edpaggregator.rawimpressions.EventIdDigest
 import org.wfanet.measurement.edpaggregator.rawimpressions.RankIndexStore
+import org.wfanet.measurement.edpaggregator.rawimpressions.UserIdDigest
 import org.wfanet.measurement.edpaggregator.service.RankIndexBlobKey
 import org.wfanet.measurement.edpaggregator.service.RawImpressionUploadKey
 import org.wfanet.measurement.edpaggregator.v1alpha.ListRankIndexBlobsRequestKt
@@ -42,7 +42,7 @@ import org.wfanet.measurement.edpaggregator.v1alpha.RankIndexBlob
 import org.wfanet.measurement.edpaggregator.v1alpha.RankIndexBlobServiceGrpcKt.RankIndexBlobServiceCoroutineStub
 import org.wfanet.measurement.edpaggregator.v1alpha.listRankIndexBlobsRequest
 import org.wfanet.measurement.edpaggregator.vidlabeler.utils.Bytes12IntMap
-import org.wfanet.measurement.edpaggregator.vidrankbuilder.EventIdDigestBytes
+import org.wfanet.measurement.edpaggregator.vidrankbuilder.UserIdDigestBytes
 import org.wfanet.virtualpeople.common.LabelerInput
 import org.wfanet.virtualpeople.common.RankAssignment
 import org.wfanet.virtualpeople.common.rankAssignment
@@ -52,7 +52,7 @@ import org.wfanet.virtualpeople.common.rankAssignment
  *
  * Holds one [Bytes12IntMap] (`fingerprint -> rank`) per subpool, built once per WorkItem from the
  * saved `DAY_ONLY` rank-index blobs of one upload and model line. For each impression the labeler
- * looks up the impression's 12-byte [EventIdDigest] (the same key the Phase-0 `SubpoolAssigner` and
+ * looks up the impression's 12-byte [UserIdDigest] (the same key the Phase-0 `SubpoolAssigner` and
  * Phase-1 `VidRankBuilder` use) and, when the fingerprint holds a rank, emits a [RankAssignment]
  * for the owning subpool. The caller attaches it to the `LabelerInput` so the model's
  * `RankedPopulationNode` leaf derives a collision-free VID via Feistel; a miss leaves the input
@@ -99,7 +99,7 @@ private constructor(
    * Kept for tests and callers that want the list; the hot labeling path uses
    * [appendRankAssignments] to avoid the intermediate list + per-match message allocations.
    */
-  fun lookup(digest: EventIdDigest): List<RankAssignment> = buildList {
+  fun lookup(digest: UserIdDigest): List<RankAssignment> = buildList {
     for (i in poolOffsets.indices) {
       val rank = maps[i].get(digest.high, digest.low)
       if (rank != Bytes12IntMap.NOT_PRESENT) {
@@ -120,7 +120,7 @@ private constructor(
    * (they are built in place). Probes every subpool in the same order as [lookup]; a return of `0`
    * means the fingerprint is unranked (overflow / unseen).
    */
-  fun appendRankAssignments(digest: EventIdDigest, builder: LabelerInput.Builder): Int {
+  fun appendRankAssignments(digest: UserIdDigest, builder: LabelerInput.Builder): Int {
     var appended = 0
     for (i in poolOffsets.indices) {
       val rank = maps[i].get(digest.high, digest.low)
@@ -151,6 +151,12 @@ private constructor(
 
   companion object {
     private val logger = Logger.getLogger(MemoizedRankIndex::class.java.name)
+
+    /** Builds an empty index with the KEK used to wrap labeled output. */
+    fun empty(kekUri: String): MemoizedRankIndex {
+      require(kekUri.isNotEmpty()) { "Output KEK URI must not be empty" }
+      return MemoizedRankIndex(LongArray(0), emptyArray(), kekUri)
+    }
 
     /** Default number of subpool blobs decrypted/built concurrently. */
     // TODO(world-federation-of-advertisers/cross-media-measurement#4741): Make reader parallelism a
@@ -456,8 +462,8 @@ private constructor(
         // GC-thrashed the index load into a crawl at 4B scale (hundreds of millions of entries).
         var offset = 0
         for (i in 0 until record.ranksCount) {
-          val high = EventIdDigestBytes.readHi(fingerprints, offset)
-          val low = EventIdDigestBytes.readLo(fingerprints, offset + 8)
+          val high = UserIdDigestBytes.readHi(fingerprints, offset)
+          val low = UserIdDigestBytes.readLo(fingerprints, offset + 8)
           val rank = record.getRanks(i)
           check(
             rank in 0 until record.rankedSize && map.get(high, low) == Bytes12IntMap.NOT_PRESENT
