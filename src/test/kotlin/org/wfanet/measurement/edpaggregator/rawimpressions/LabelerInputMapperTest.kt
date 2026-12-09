@@ -67,6 +67,7 @@ class LabelerInputMapperTest {
   @Test
   fun `projects integer user IDs as decimal strings without changing string IDs`() {
     val mapper = mapperOf(scalar("profile_info.phone_user_info.user_id", "reference"))
+    assertThat(mapper.userIdColumns).containsExactly("reference")
     val cases =
       listOf(
         parquetValue { int32Value = 123 } to "123",
@@ -548,6 +549,7 @@ class LabelerInputMapperTest {
         },
       )
 
+    assertThat(mapper.userIdColumns).containsExactly("c1", "c2")
     val kinds = mapper.referencedColumnKinds()
     assertThat(kinds.keys).containsExactly("eid", "g", "min", "max", "c1", "c2")
     // Event IDs and enum lookups still require strings; user IDs may also be integral.

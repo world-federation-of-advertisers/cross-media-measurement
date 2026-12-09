@@ -28,6 +28,9 @@ import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.runBlocking
 import org.apache.hadoop.conf.Configuration
 import org.apache.hadoop.fs.Path
+import org.apache.parquet.example.data.simple.SimpleGroupFactory
+import org.apache.parquet.hadoop.example.ExampleParquetWriter
+import org.apache.parquet.schema.MessageTypeParser
 import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
@@ -386,17 +389,82 @@ class RawImpressionSourceTest {
     }
 
   @Test
-  fun `streamBlobs reads a raw BINARY (ByteString) event-id column`(): Unit = runBlocking {
+  fun `streamBlobs rejects raw binary as a user ID`(): Unit = runBlocking {
     val client = newClient()
-    writeFile(client, "b/a.parquet", listOf(rowWithBytesId("e1"), rowWithBytesId("e2")))
+    writeFile(client, "binary.parquet", listOf(rowWithBytesId("e1")))
     val subject = newSource(client)
 
-    val sink = ConcurrentLinkedQueue<String>()
-    subject.streamBlobs(collectingSink(sink))
-
-    assertThat(sink.toList()).containsExactly("e1", "e2")
-    assertThat(counterValue(EMITTED)).isEqualTo(2)
+    val error =
+      assertFailsWith<IllegalArgumentException> {
+        subject.streamBlobs { _, _ ->
+          throw AssertionError("Must validate the ID before opening its sink")
+        }
+      }
+    assertThat(error).hasMessageThat().contains("scalar Parquet string or integer")
   }
+
+  @Test
+  fun `streamBlobs rejects logical decimals before hashing even after a valid first file`(): Unit =
+    runBlocking {
+      val client = newClient()
+      writeFile(client, "first.parquet", listOf(row("123")))
+      val key = "decimal.parquet"
+      val schema =
+        MessageTypeParser.parseMessageType(
+          "message Row { required int32 event_id (DECIMAL(9,2)); }"
+        )
+      val path = Path(tempDir.root.resolve(key).toURI())
+      ExampleParquetWriter.builder(path).withConf(Configuration()).withType(schema).build().use {
+        it.write(SimpleGroupFactory(schema).newGroup().append("event_id", 123))
+      }
+      filesService.blobUris = filesService.blobUris + key
+      val subject = newSource(client)
+      subject.validateSchema(mapOf("event_id" to setOf(ParquetValue.KindCase.STRING_VALUE)))
+      val opened = ConcurrentLinkedQueue<String>()
+      val error =
+        assertFailsWith<IllegalArgumentException> {
+          subject.streamBlobs(collectingSink(ConcurrentLinkedQueue(), opened = opened))
+        }
+      assertThat(error).hasMessageThat().contains("DECIMAL")
+      assertThat(opened.map { it.substringAfterLast('/') }).doesNotContain(key)
+    }
+
+  @Test
+  fun `streamBlobs rejects non string logical binary IDs even when no digest is needed`(): Unit =
+    runBlocking {
+      val client = newClient()
+      val key = "json.parquet"
+      val schema =
+        MessageTypeParser.parseMessageType(
+          "message Row { optional binary person_id (JSON); required binary event_id (STRING); }"
+        )
+      val path = Path(tempDir.root.resolve(key).toURI())
+      ExampleParquetWriter.builder(path).withConf(Configuration()).withType(schema).build().use {
+        it.write(
+          SimpleGroupFactory(schema).newGroup().append("event_id", "e1").append("person_id", "123")
+        )
+      }
+      filesService.blobUris = listOf(key)
+      val subject =
+        RawImpressionSource<ParquetRawEvent>(
+          parquetStorageClient = client,
+          rawImpressionUploadFilesStub = filesStub,
+          metadataReadThrottler = metadataReadThrottler,
+          rawImpressionUpload = UPLOAD,
+          userIdDigestExtractor = UserIdDigestExtractor(),
+          needsDigest = false,
+          labelerUserIdColumns = setOf("person_id"),
+          toEvent = { row, _ -> UndigestedEvent(row) },
+        )
+      val error =
+        assertFailsWith<IllegalArgumentException> {
+          subject.streamBlobs { _, _ ->
+            throw AssertionError("Must validate the ID before opening its sink")
+          }
+        }
+      assertThat(error).hasMessageThat().contains("User ID column 'person_id'")
+      assertThat(error).hasMessageThat().contains("JSON")
+    }
 
   @Test
   fun `streamBlobs hashes integer user IDs as their decimal strings`(): Unit = runBlocking {
@@ -453,7 +521,7 @@ class RawImpressionSourceTest {
     )
     val subject = newSource(client)
 
-    assertFailsWith<IllegalStateException> {
+    assertFailsWith<IllegalArgumentException> {
       subject.streamBlobs(collectingSink(ConcurrentLinkedQueue()))
     }
   }

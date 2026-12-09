@@ -61,7 +61,7 @@ class LabelerInputMapper(mappings: List<LabelerInputFieldMapping>) {
 
   private class ColumnProjection(private val path: List<FieldDescriptor>) {
     private val leaf = path.last()
-    private val isStringUserId =
+    val isStringUserId =
       path.size == 3 &&
         path.first().name == "profile_info" &&
         leaf.name == "user_id" &&
@@ -85,6 +85,9 @@ class LabelerInputMapper(mappings: List<LabelerInputFieldMapping>) {
   private val appliers: List<Applier>
   private val referencedColumnKinds: Map<String, Set<KindCase>>
 
+  /** Parquet columns supplying [UserInfo.userId], including all composite ID alternatives. */
+  val userIdColumns: Set<String>
+
   init {
     val fieldPaths = mappings.map { it.fieldPath }
     if (fieldPaths.size != fieldPaths.toSet().size) {
@@ -96,8 +99,10 @@ class LabelerInputMapper(mappings: List<LabelerInputFieldMapping>) {
       }
     }
     val columnKinds = LinkedHashMap<String, Set<KindCase>>()
-    appliers = mappings.map { buildApplier(it, columnKinds) }
+    val userIds = LinkedHashSet<String>()
+    appliers = mappings.map { buildApplier(it, columnKinds, userIds) }
     referencedColumnKinds = columnKinds
+    userIdColumns = userIds.toSet()
   }
 
   /** Builds a [LabelerInput] from [row], setting only the mapped, non-NULL columns. */
@@ -127,6 +132,7 @@ class LabelerInputMapper(mappings: List<LabelerInputFieldMapping>) {
     private fun buildApplier(
       mapping: LabelerInputFieldMapping,
       columnKinds: MutableMap<String, Set<KindCase>>,
+      userIds: MutableSet<String>,
     ): Applier {
       val fieldPath = mapping.fieldPath
       require(fieldPath.isNotEmpty()) { "Empty labeler-input field path" }
@@ -135,6 +141,7 @@ class LabelerInputMapper(mappings: List<LabelerInputFieldMapping>) {
           val column = mapping.scalar.column
           val projection = ColumnProjection(ProtoRowProjector.resolvePath(ROOT, fieldPath))
           record(columnKinds, column, projection.acceptedKinds)
+          if (projection.isStringUserId) userIds.add(column)
           Applier { row, builder ->
             val value = presentValue(row, column) ?: return@Applier
             projection.apply(builder, column, value)
@@ -208,6 +215,7 @@ class LabelerInputMapper(mappings: List<LabelerInputFieldMapping>) {
           val projection = ColumnProjection(ProtoRowProjector.resolvePath(ROOT, fieldPath))
           for (column in composite.columnsList) {
             record(columnKinds, column, projection.acceptedKinds)
+            if (projection.isStringUserId) userIds.add(column)
           }
           Applier { row, builder ->
             for (column in composite.columnsList) {

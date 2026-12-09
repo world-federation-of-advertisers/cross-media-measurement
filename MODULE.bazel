@@ -42,6 +42,14 @@ bazel_dep(
     version = "0.163.0",
     repo_name = "wfa_common_jvm",
 )
+
+# Remove this backport once the pinned release includes common-jvm#429.
+single_version_override(
+    module_name = "common-jvm",
+    patch_strip = 1,
+    patches = ["//build/common-jvm/patches:parquet_footer_nullability.patch"],
+)
+
 bazel_dep(
     name = "common-cpp",
     version = "0.14.0",
