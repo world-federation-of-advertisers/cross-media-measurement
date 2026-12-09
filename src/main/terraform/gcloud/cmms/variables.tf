@@ -50,6 +50,12 @@ variable "spanner_instance_name" {
   nullable    = false
 }
 
+variable "kingdom_schema_reader_service_account" {
+  description = "Service account email used to verify Kingdom schema readiness during deployment."
+  type        = string
+  default     = null
+}
+
 variable "spanner_instance_config" {
   description = "Google Cloud Spanner instance configuration name."
   type        = string
@@ -86,8 +92,9 @@ variable "postgres_instance_name" {
 variable "postgres_instance_tier" {
   description = "Tier (machine type) of the PostgreSQL Cloud SQL instance."
   type        = string
-  default     = "db-f1-micro"
-  nullable    = false
+  # Leave connection headroom for 32-slot Reporting pools, rollout replicas, and other clients.
+  default  = "db-custom-2-8192"
+  nullable = false
 }
 
 variable "postgres_password" {
@@ -116,7 +123,7 @@ variable "vid_models_storage_bucket_name" {
 }
 
 variable "terraform_service_account" {
-  description = "Service account used by terraform that needs to attach the MIG service account to the VM."
+  description = "Email of the Terraform deployment service account. Must already be able to manage project IAM bindings and Monitoring alert policies; EDPA grants a custom role limited to Logging notification rules."
   type        = string
   nullable    = false
 }
