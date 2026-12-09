@@ -4218,6 +4218,9 @@ class ResultsFulfillerTest {
         .points
     assertThat(requisitionLatency).isNotEmpty()
     assertThat(requisitionLatency.single().count).isAtLeast(1)
+    assertThat(requisitionLatency.single().boundaries).contains(10800.0)
+    // The 3-hour threshold needs a finite bucket above it for histogram_quantile.
+    assertThat(requisitionLatency.single().boundaries.last()).isGreaterThan(10800.0)
     assertThat(requisitionLatency.single().attributes.get(providerKey)).isEqualTo(EDP_NAME)
 
     val reportLatency =
@@ -4227,6 +4230,9 @@ class ResultsFulfillerTest {
         .points
     assertThat(reportLatency).isNotEmpty()
     assertThat(reportLatency.single().count).isAtLeast(1)
+    assertThat(reportLatency.single().boundaries).contains(10800.0)
+    // The 3-hour threshold needs a finite bucket above it for histogram_quantile.
+    assertThat(reportLatency.single().boundaries.last()).isGreaterThan(10800.0)
     assertThat(reportLatency.single().attributes.get(providerKey)).isEqualTo(EDP_NAME)
 
     val frequencyVector =
