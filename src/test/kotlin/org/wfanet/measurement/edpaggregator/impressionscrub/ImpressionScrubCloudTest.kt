@@ -25,6 +25,7 @@ import java.io.File
 import java.time.Duration
 import java.util.Properties
 import java.util.UUID
+import kotlin.test.assertFailsWith
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.runBlocking
@@ -35,7 +36,6 @@ import org.apache.parquet.crypto.ParquetCryptoRuntimeException
 import org.apache.parquet.example.data.Group
 import org.apache.parquet.hadoop.ParquetReader
 import org.apache.parquet.hadoop.example.GroupReadSupport
-import org.junit.Assert.assertThrows
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
@@ -194,7 +194,7 @@ class ImpressionScrubCloudTest {
           return ("reference_bucket\n" + quoted + "\n").encodeToByteArray()
         }
         val rawCsv = temp.newFile().apply { writeBytes(csvFor(selectedBucket)) }
-        val rawWork = submit(options, rawCsv, "--reference-bucket-column=" + column, "plaintext")
+        val rawWork = submit(options, rawCsv, column, "plaintext")
         awaitSuccess(workItems, rawWork)
         checkRawCatalog()
 
@@ -217,8 +217,7 @@ class ImpressionScrubCloudTest {
               kms.getAead(setting("input-kms-key")).encrypt(csvFor(encryptedBucket), byteArrayOf())
             )
           }
-        val repeatWork =
-          submit(options, encryptedCsv, "--reference-bucket-column=" + column, "edp-kms")
+        val repeatWork = submit(options, encryptedCsv, column, "edp-kms")
         awaitSuccess(workItems, repeatWork)
         checkRawCatalog()
         for (id in rawObjects) {
@@ -241,11 +240,21 @@ class ImpressionScrubCloudTest {
       }
     }
 
-  private fun submit(options: List<String>, file: File, target: String, encoding: String): String {
+  private fun submit(
+    options: List<String>,
+    file: File,
+    referenceBucketColumn: String,
+    encoding: String,
+  ): String {
     val id = UUID.randomUUID()
     val args =
       options +
-        listOf("--request-id=" + id, "--input-file=" + file, "--input-format=" + encoding, target)
+        listOf(
+          "--request-id=" + id,
+          "--input-file=" + file,
+          "--input-format=" + encoding,
+          "--reference-bucket-column=" + referenceBucketColumn,
+        )
     assertThat(CommandLine(ImpressionScrubCommand()).execute(*args.toTypedArray())).isEqualTo(0)
     return "workItems/impression-scrub-" + id
   }
@@ -288,7 +297,7 @@ class ImpressionScrubCloudTest {
 
   private fun assertParquetRequiresKeys(storage: Storage, objectVersion: Blob) {
     val path = downloadParquet(storage, objectVersion)
-    assertThrows(ParquetCryptoRuntimeException::class.java) {
+    assertFailsWith<ParquetCryptoRuntimeException> {
       ParquetReader.builder(GroupReadSupport(), path).withConf(Configuration(false)).build().use {
         it.read()
       }
