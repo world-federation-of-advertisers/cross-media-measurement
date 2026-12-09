@@ -329,14 +329,12 @@ java_binary(
     runtime_deps = [":vid_labeling_rollout_check"],
 )
 
-
 kt_jvm_library(
     name = "vid_labeling_publication_smoke",
     testonly = True,
     srcs = ["VidLabelingPublicationSmoke.kt"],
     deps = [
         "//src/main/kotlin/org/wfanet/measurement/edpaggregator:storage_config",
-        "//src/main/kotlin/org/wfanet/measurement/edpaggregator/rawimpressions:event_id_digest",
         "//src/main/kotlin/org/wfanet/measurement/edpaggregator/rawimpressions:raw_impression_file_metadata",
         "//src/main/kotlin/org/wfanet/measurement/edpaggregator/rawimpressions:raw_impression_source",
         "//src/main/kotlin/org/wfanet/measurement/edpaggregator/vidlabeler:vid_assigner",
