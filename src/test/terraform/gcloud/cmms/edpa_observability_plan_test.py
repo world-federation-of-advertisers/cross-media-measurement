@@ -129,7 +129,10 @@ if __name__ == "__main__":
     parser.add_argument("--require-compliance", action="store_true")
     parser.add_argument("--expect-channel", action="append")
     args = parser.parse_args()
+    plan = None
+    if not args.routing_fixture:
+        plan = json.loads(args.plan_json.read_text())
+        check_route(plan, args.require_dispatch, args.require_compliance, args.expect_channel)
+
     if args.routing_fixture:
         check_routing_fixture(args.plan_json)
-    else:
-        check_route(json.loads(args.plan_json.read_text()), args.require_dispatch, args.require_compliance, args.expect_channel)
