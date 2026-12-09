@@ -794,67 +794,42 @@ schema through the internal server's schema-updater init container, rolls metada
 services, and uses Terraform to roll compatible workers and flags. Do not sequence
 individual services or edit Terraform-owned MIGs, schedulers, or flags by hand.
 
-#### Online compatibility and the maintenance alternative
+#### Maintenance procedure for the completion and batching upgrade
 
-Prefer an online rollout when deployed and candidate contracts are compatible.
-The first upgrade to this completion/batching contract cannot safely mix active
-legacy memoized work with updated producers. Its exact state/API incompatibilities are:
+Existing memoized work must drain before the first upgrade to the new completion
+and batching contracts. An old SubpoolAssigner interprets any present
+`last_shard_result` as ranking, whereas an empty result now means direct labeling.
+New packing limits can change the immutable membership of an existing batch slot.
+Legacy successful marks can also lack evidence of their original inputs.
 
-- Older SubpoolAssigner code interprets any present `last_shard_result` as ranking.
-  The new present-empty result means direct labeling, and the RPC has no caller-version
-  negotiation to provide both meanings during a mixed rollout.
-- Labeling-job membership is immutable and request IDs identify batch slots. New
-  packing limits can change an existing slot. The service must reject that replay;
-  existing uploads have no persisted packing-version choice.
-- Legacy successful marks may lack original-input fingerprints. Aggregate current
-  state cannot prove that a replay matches the original immutable request.
+1. Confirm a quiet intake window with each affected publisher, or verify that the
+   deployment can hold and replay new VID notifications. Publishers own raw
+   `done` markers. A momentarily empty queue does not hold intake, and stopping
+   workers does not stop publishers. Defer new healing operations and let active
+   healing finish. Keep VID workers running while outstanding work drains.
+2. Run `VidLabelingRolloutCheck --mode=MAINTENANCE` with every affected EDP and
+   VID WorkItem queue, including dispatch and availability sync. It checks queues,
+   uploads, model lines, and healing operations before and after one maximum
+   synchronization-lease lifetime plus margin. Keep the intake boundary in place
+   between checks and until deployment verification completes.
+3. In WFA environments, run Update CMMS with `apply=true` and
+   `drain-workers=true`. With a separate deployment pipeline, stop the drained
+   workers, apply the EDPA schema migrations, verify the upgraded metadata services
+   are ready, and then start the compatible VID workers.
+4. Publish a fresh zero-membership test upload through the normal test publisher
+   and verify it with `VidLabelingRolloutCheck --mode=ZERO_MEMBERSHIP`. Resume
+   production intake and healing only after deployment and smoke verification succeed.
 
-These constraints do not require paused uploads for every future deployment.
-An online bridge for active legacy work must provide response compatibility and stable
-per-upload packing before producer activation. This release does not claim that
-bridge exists. Operators requiring online compatibility can retain their current
-release until those conditions are supported. For this breaking upgrade, use the
-simpler maintenance alternative below:
+The rollout checker uses read-only service APIs. `DRAINED` is a point-in-time
+diagnostic. Use `MAINTENANCE` for the upgrade.
 
-1. Pause new raw **done markers** at the input publisher and defer new healing
-   approvals for the window. Leave existing consumers running while work finishes;
-   do not mutate Terraform-owned resources out of band.
-2. Run `VidLabelingRolloutCheck --mode=DRAINED` with every deployment EDP and VID queue,
-   including availability handoff. It lists only unfinished WorkItems in those queues,
-   unfinished uploads, unfinished model lines across all uploads and unfinished healing
-   operations, so its cost follows outstanding work rather than retained history. It
-   fails on queued/running work, nonterminal uploads, unfinished healing, unknown states,
-   missing evidence or query errors. Proceed only after it succeeds.
-   `--mode=MAINTENANCE` repeats these checks after waiting one maximum synchronization-lease
-   lifetime plus margin (`--max-sync-lease-lifetime`, default `10m`, and
-   `--sync-lease-margin`, default `1m`). With intake paused and no unfinished work, no
-   worker can renew a lease, so any abandoned lease has expired before the second check.
-   The check uses only service APIs and needs no database access.
-3. Run one normal Update CMMS deployment with `apply=true` and
-   `vid-labeling-readiness=true`. Its normal schema/service/Terraform sequence is
-   followed by read-only checks of schema-init success, expected metadata images,
-   stable MIG templates, consumer enablement and required worker flags.
-4. Submit one fresh zero-membership smoke upload through the normal test-input
-   publisher, with impressions outside the active window. Verify it using
-   `VidLabelingRolloutCheck --mode=ZERO_MEMBERSHIP` and its exact done URI/generation,
-   model line and expected shard count. The verifier requires completed empty
-   assignment, every expected shard successful, no ranked date/merged DEK or RankerJobs,
-   successful labeling and exact registered-file coverage.
-5. Resume production done markers only after deployment readiness and the smoke
-   verification succeed. A failed check leaves the window closed for diagnosis.
-
-The CLI performs only List RPCs with server-side state filters, complete pagination and a
-bounded deadline. A server that predates a filter returns a complete listing, which the CLI
-still evaluates correctly. It never creates, retries, updates or deletes API resources. Smoke input
-is application test data emitted by the normal publisher. The readiness script uses
-only get/describe/list commands and never changes Terraform-owned state.
-
-Example preflight (repeat `--data-provider` for every configured EDP and use the
-queues from the deployment registry):
+Example maintenance preflight (repeat `--data-provider` for every affected EDP and
+use the queue names from the deployment registry):
 
 ```shell
 bazel run //src/main/kotlin/org/wfanet/measurement/edpaggregator/tools:VidLabelingRolloutCheck -- \
-  --mode=DRAINED --data-provider=dataProviders/edp7 \
+  --mode=MAINTENANCE --data-provider=dataProviders/edp7 \
+  --queue=queues/vid-labeling-dispatch-queue \
   --queue=queues/subpool-assigner-queue --queue=queues/vid-rank-builder-queue \
   --queue=queues/vid-labeler-queue --queue=queues/data-availability-sync-queue \
   --edpa-public-api-target=EDPA_TARGET --control-plane-target=CONTROL_PLANE_TARGET \
