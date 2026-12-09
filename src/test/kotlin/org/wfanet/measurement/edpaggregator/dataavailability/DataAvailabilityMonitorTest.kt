@@ -2148,8 +2148,8 @@ class DataAvailabilityMonitorTest {
     val backendFailure = IOException("Model B storage listing failed")
     val storage =
       object : StorageClient by delegate {
-        override suspend fun listBlobKeysAndPrefixes(prefix: String?): Flow<String> {
-          if (prefix?.endsWith("/${MODEL_LINE_B.modelLineId}/") == true) throw backendFailure
+        override suspend fun listBlobKeysAndPrefixes(prefix: String): Flow<String> {
+          if (prefix.endsWith("/${MODEL_LINE_B.modelLineId}/")) throw backendFailure
           return delegate.listBlobKeysAndPrefixes(prefix)
         }
       }
