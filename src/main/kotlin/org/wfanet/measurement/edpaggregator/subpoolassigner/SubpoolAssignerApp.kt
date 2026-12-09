@@ -145,6 +145,7 @@ class SubpoolAssignerApp(
       requireNotNull(kmsClients[dataProvider]) { "KMS client not found for $dataProvider" }
 
     val userIdColumn = RankUserIdColumn.require(params.labelerInputFieldMappingList)
+    val mapper = LabelerInputMapper(params.labelerInputFieldMappingList)
 
     loadPoolEmitLabeler(getModelStorageConfig(params.modelStorageParams), params.modelBlobPath)
       .use { labeler ->
@@ -159,13 +160,13 @@ class SubpoolAssignerApp(
             metadataReadThrottler = rpcThrottlers.metadataRead,
             rawImpressionUpload = params.rawImpressionUpload,
             userIdColumn = userIdColumn,
+            labelerUserIdColumns = mapper.userIdColumns,
             shardIndex = params.shardIndex,
             totalShards = params.totalShards,
             userIdDigestExtractor = userIdDigestExtractor,
             toEvent = { row, digest -> DigestedEvent(row, digest) },
           )
 
-        val mapper = LabelerInputMapper(params.labelerInputFieldMappingList)
         // Schema-drift guard: fail fast if a mapped raw column is missing from the upload's parquet
         // schema (e.g. renamed upstream) instead of silently unsetting the field on every
         // impression.

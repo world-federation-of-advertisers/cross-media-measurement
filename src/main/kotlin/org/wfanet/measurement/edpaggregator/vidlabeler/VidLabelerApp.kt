@@ -516,6 +516,7 @@ class VidLabelerApp(
 
     // Memoized ranks are keyed by the model line's user ID column (the same key Phase 0 hashed).
     val userIdColumn = RankUserIdColumn.require(config.labelerInputFieldMappingList)
+    val mapper = LabelerInputMapper(config.labelerInputFieldMappingList)
 
     // File-list mode: label exactly the RawImpressionUploadFiles carried on this WorkItem's
     // VidLabelingJob (the bin-packed batch), each read whole (no fingerprint-shard filter).
@@ -530,6 +531,7 @@ class VidLabelerApp(
         metadataReadThrottler = rpcThrottlers.metadataRead,
         rawImpressionUpload = parentUpload(params.vidLabelingJob),
         userIdColumn = userIdColumn,
+        labelerUserIdColumns = mapper.userIdColumns,
         userIdDigestExtractor = userIdDigestExtractor,
         inputFiles = inputFiles,
         // The memoized path probes the rank index per impression by its user-ID digest, so the
@@ -540,9 +542,7 @@ class VidLabelerApp(
 
     // Schema-drift guard (#3993): fail fast if a mapped raw column is missing from the file schema
     // (e.g. renamed upstream) instead of silently unsetting the field on every labeled impression.
-    rawImpressionSource.validateSchema(
-      LabelerInputMapper(config.labelerInputFieldMappingList).referencedColumnKinds()
-    )
+    rawImpressionSource.validateSchema(mapper.referencedColumnKinds())
 
     val activeWindow =
       ActiveWindow.of(
@@ -637,6 +637,8 @@ class VidLabelerApp(
 
     val firstModelLine = modelLines.first()
     val firstConfig = configsByModelLine.getValue(firstModelLine)
+    val mappers =
+      configsByModelLine.values.map { LabelerInputMapper(it.labelerInputFieldMappingList) }
 
     val rawImpressionSource =
       RawImpressionSource(
@@ -653,6 +655,7 @@ class VidLabelerApp(
         // The non-memoized path has no rank index (rankIndex = null for every model line) and runs
         // single-shard (file-list mode), so no consumer reads the digest: skip the per-row SHA-256.
         needsDigest = false,
+        labelerUserIdColumns = mappers.flatMap { it.userIdColumns }.toSet(),
         toEvent = { row, _ -> UndigestedEvent(row) },
       )
 
@@ -662,9 +665,8 @@ class VidLabelerApp(
     // schema; fail fast at the first file rather than silently unsetting fields for every row.
     val mergedColumnKinds =
       LinkedHashMap<String, Set<org.wfanet.measurement.storage.ParquetValue.KindCase>>()
-    for (modelLineConfig in configsByModelLine.values) {
-      for ((column, kinds) in
-        LabelerInputMapper(modelLineConfig.labelerInputFieldMappingList).referencedColumnKinds()) {
+    for (mapper in mappers) {
+      for ((column, kinds) in mapper.referencedColumnKinds()) {
         mergedColumnKinds[column] = mergedColumnKinds[column]?.let { it intersect kinds } ?: kinds
       }
     }
