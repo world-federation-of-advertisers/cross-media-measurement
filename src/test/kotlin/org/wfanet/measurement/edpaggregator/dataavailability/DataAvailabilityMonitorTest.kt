@@ -2077,6 +2077,48 @@ class DataAvailabilityMonitorTest {
   }
 
   @Test
+  fun `closed model line does not page even when its last delivery was overdue`(): Unit =
+    runBlocking {
+      val storage = createStorageClient()
+      val lastDelivery = "2026-03-10"
+      val cutoff = LocalDate.of(2026, 3, 14)
+      ensureDirectories(MODEL_LINE_A.modelLineId, lastDelivery)
+      createDataFile(storage, MODEL_LINE_A.modelLineId, lastDelivery)
+      createDoneBlob(storage, MODEL_LINE_A.modelLineId, lastDelivery)
+      val monitor =
+        DataAvailabilityMonitor(
+          storageClient = storage,
+          edpImpressionPath = EDP_IMPRESSION_PATH,
+          activeModelLines = setOf(MODEL_LINE_A),
+          monitoringWindows =
+            mapOf(
+              MODEL_LINE_A.toName() to
+                DataAvailabilityMonitor.MonitoringWindow(endDateInclusive = cutoff)
+            ),
+          impressionMetadataStub = null,
+          dataProviderName = DATA_PROVIDER_NAME,
+        )
+
+      for ((date, expected) in listOf(cutoff to 1L, cutoff.plusDays(1) to 0L)) {
+        metricExporter.reset()
+        val status =
+          monitor
+            .checkFullStatus(
+              maxStaleDays = 3,
+              timeZone = TIME_ZONE,
+              clock = { date },
+              unprocessedDoneThreshold = Duration.ofHours(24),
+              spuriousDeletionLookbackDays = null,
+            )
+            .statuses
+            .single()
+        assertThat(status.isStale).isTrue()
+        val overdue = collectMetrics().single { it.name == "edpa.data_availability.upload_overdue" }
+        assertThat(overdue.longGaugeData.points.single().value).isEqualTo(expected)
+      }
+    }
+
+  @Test
   fun `flags a never delivered replacement only after its cutover delivery grace`(): Unit =
     runBlocking {
       val replacement = MODEL_LINE_A
