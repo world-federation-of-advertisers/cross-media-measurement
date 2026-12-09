@@ -68,11 +68,21 @@ import org.wfanet.measurement.storage.filesystem.FileSystemStorageClient
  * - OpenTelemetry variables (e.g. `OTEL_EXPORTER_OTLP_ENDPOINT`): Optional. Configures telemetry
  *   export for metrics recorded by [DataAvailabilityMonitor].
  *
- * Configuration is loaded eagerly at class initialization via [runBlocking]. If the config blob is
- * unavailable at startup, the Cloud Function class will fail to load (fail-fast).
+ * The Functions Framework constructor loads configuration before serving a request. If the config
+ * blob is unavailable at startup, construction fails.
  */
-class DataAvailabilityMonitorFunction : HttpFunction {
-  init {
+class DataAvailabilityMonitorFunction
+internal constructor(
+  private val monitorConfigs: DataAvailabilityMonitorConfigs,
+  private val fileSystemPath: String?,
+  private val flushTelemetry: () -> Unit,
+) : HttpFunction {
+  constructor() :
+    this(
+      loadMonitorConfigs(),
+      System.getenv("DATA_AVAILABILITY_FILE_SYSTEM_PATH"),
+      { EdpaTelemetry.flush() },
+    ) {
     EdpaTelemetry.ensureInitialized()
   }
 
@@ -146,7 +156,7 @@ class DataAvailabilityMonitorFunction : HttpFunction {
       response.setStatusCode(500)
       response.writer.write("Internal error: ${e.message}")
     } finally {
-      EdpaTelemetry.flush()
+      flushTelemetry()
     }
   }
 
@@ -332,9 +342,9 @@ class DataAvailabilityMonitorFunction : HttpFunction {
   companion object {
     private val logger: Logger = Logger.getLogger(this::class.java.name)
 
-    private val fileSystemPath: String? = System.getenv("DATA_AVAILABILITY_FILE_SYSTEM_PATH")
-
-    private val impressionMetadataTarget = EnvVars.checkNotNullOrEmpty("IMPRESSION_METADATA_TARGET")
+    private val impressionMetadataTarget by lazy {
+      EnvVars.checkNotNullOrEmpty("IMPRESSION_METADATA_TARGET")
+    }
 
     private val impressionMetadataCertHost: String? = System.getenv("IMPRESSION_METADATA_CERT_HOST")
 
@@ -367,18 +377,11 @@ class DataAvailabilityMonitorFunction : HttpFunction {
       }
     }
 
-    private val configBlobKey: String =
-      requireNotNull(System.getenv("CONFIG_BLOB_KEY")) {
-        "CONFIG_BLOB_KEY environment variable must be set"
-      }
-
-    /**
-     * Eagerly loaded at class init via [runBlocking]. Cloud Functions initialize the class on the
-     * framework's classloading thread before serving the first request, making this effectively the
-     * application startup phase. If the config blob is unavailable, the class will fail to load
-     * (fail-fast), causing the Cloud Function to reject all requests with a load error.
-     */
-    private val monitorConfigs: DataAvailabilityMonitorConfigs = runBlocking {
+    private fun loadMonitorConfigs(): DataAvailabilityMonitorConfigs = runBlocking {
+      val configBlobKey =
+        requireNotNull(System.getenv("CONFIG_BLOB_KEY")) {
+          "CONFIG_BLOB_KEY environment variable must be set"
+        }
       EdpAggregatorConfig.getConfigAsProtoMessage(
         configBlobKey,
         DataAvailabilityMonitorConfigs.getDefaultInstance(),
