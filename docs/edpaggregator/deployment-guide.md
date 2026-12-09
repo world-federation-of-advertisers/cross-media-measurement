@@ -2335,12 +2335,14 @@ entire worker pool before resuming. Old workers can mistake an unavailable
 archive in a new receipt for a verified no-match. Use the same drain before
 rolling back. This is required only when replacing an older preview worker.
 
-After verifying cleanup, the current finalizer reports success with the same
-WorkItem attempt number it used to take the provider fence. Metadata Storage
-checks that this attempt still owns completion before it releases the
-provider's deletion reservation. Deploy both updated Metadata Storage servers
-and the updated worker before enabling coordinated deletion. Finish any requests
-started with workers that do not send the attempt number before upgrading.
+The finalizer sends the WorkItem attempt number it used to take the provider
+fence when it starts publication and when it reports success after cleanup.
+Metadata Storage requires that attempt to own a drained fence before allowing
+publication. It checks the attempt again before releasing the provider's
+deletion reservation. Deploy both updated Metadata Storage servers and the
+updated worker before enabling coordinated deletion. Finish any requests
+started with workers that do not send the attempt number on both transitions
+before upgrading.
 
 The CLI requires `--metadata-storage-public-api-target` and accepts
 optionally `--metadata-storage-public-api-cert-host`. It prints the overall
