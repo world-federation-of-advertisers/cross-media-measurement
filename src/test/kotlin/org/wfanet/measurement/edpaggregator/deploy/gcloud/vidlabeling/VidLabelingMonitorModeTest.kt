@@ -21,6 +21,7 @@ import io.opentelemetry.api.common.AttributeKey
 import io.opentelemetry.sdk.metrics.SdkMeterProvider
 import io.opentelemetry.sdk.testing.exporter.InMemoryMetricReader
 import java.io.IOException
+import java.time.Instant
 import kotlinx.coroutines.runBlocking
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -60,11 +61,19 @@ class VidLabelingMonitorModeTest {
     runBlocking {
       val reader = InMemoryMetricReader.create()
       SdkMeterProvider.builder().registerMetricReader(reader).build().use { meterProvider ->
-        val metrics = VidLabelingScheduledRunMetrics(meterProvider.get("vid-function-test"))
+        val firstRun = Instant.parse("2026-12-01T00:00:00Z")
+        var now = firstRun
+        val metrics = VidLabelingScheduledRunMetrics(meterProvider.get("vid-function-test")) { now }
         val providers =
           listOf("dataProviders/first", "dataProviders/second").map { name ->
             vidLabelingConfig { dataProvider = name }
           }
+        val initialHealthIssues =
+          runScheduledMonitor(listOf(providers.last()), MonitorMode.HEALTH, metrics) { _, _ ->
+            RunOutcome(hasIssues = false, completed = true)
+          }
+        assertThat(initialHealthIssues).isFalse()
+        now = firstRun.plusSeconds(3600)
         val dispatchIssues =
           runScheduledMonitor(providers, MonitorMode.DISPATCH, metrics) { config, mode ->
             assertThat(mode).isEqualTo(MonitorMode.DISPATCH)
@@ -75,7 +84,7 @@ class VidLabelingMonitorModeTest {
           runScheduledMonitor(providers, MonitorMode.HEALTH, metrics) { config, mode ->
             assertThat(mode).isEqualTo(MonitorMode.HEALTH)
             if (config == providers.first()) RunOutcome(hasIssues = true, completed = true)
-            else RunOutcome(hasIssues = true, completed = false)
+            else RunOutcome(hasIssues = false, completed = false)
           }
         assertThat(dispatchIssues).isTrue()
         assertThat(healthIssues).isTrue()
@@ -96,14 +105,19 @@ class VidLabelingMonitorModeTest {
             Triple("dispatch", "dataProviders/first", "error") to 1L,
             Triple("dispatch", "dataProviders/second", "success") to 1L,
             Triple("health", "dataProviders/first", "success") to 1L,
+            Triple("health", "dataProviders/second", "success") to 1L,
             Triple("health", "dataProviders/second", "error") to 1L,
           )
         assertThat(
             samples.getValue("edpa.vid_labeling.scheduled_last_success").longGaugeData.points.map {
-              it.attributes.get(task) to it.attributes.get(provider)
+              Triple(it.attributes.get(task), it.attributes.get(provider), it.value)
             }
           )
-          .containsExactly("dispatch" to "dataProviders/second", "health" to "dataProviders/first")
+          .containsExactly(
+            Triple("dispatch", "dataProviders/second", now.epochSecond),
+            Triple("health", "dataProviders/first", now.epochSecond),
+            Triple("health", "dataProviders/second", firstRun.epochSecond),
+          )
       }
     }
 }
