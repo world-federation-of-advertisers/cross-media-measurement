@@ -1602,6 +1602,11 @@ the buckets, secrets, all Cloud Functions and their IAM, the ResultsFulfiller qu
 MIG, the schedulers, networking, the Spanner database, and the Metadata Storage API
 service account, and uploads every config file to `EDPA_CONFIG_BUCKET`.
 
+When VID dispatch metrics are created or changed, Terraform uses `gcloud` to
+check that the metrics are visible in Cloud Monitoring before creating or updating
+the alerts. On the Terraform runner, authenticate `gcloud` as the deployment
+identity and ensure it has `monitoring.metricDescriptors.get` on the project.
+
 ```bash
 terraform init
 terraform plan
