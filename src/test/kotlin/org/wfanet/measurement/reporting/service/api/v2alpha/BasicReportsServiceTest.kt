@@ -4753,6 +4753,50 @@ class BasicReportsServiceTest {
   }
 
   @Test
+  fun `createBasicReport requires one ModelLine to support every population filter term`(): Unit =
+    runBlocking {
+      val legacy = versionedModelLine(PROD_MODEL_LINE, eventTemplateVersion = 1)
+      val replacement =
+        legacy.copy {
+          name = "modelProviders/123/modelSuites/123/modelLines/replacement"
+          eventTemplateVersion = 3
+        }
+      val supportsBoth =
+        legacy.copy {
+          name = "modelProviders/123/modelSuites/123/modelLines/overlap"
+          eventTemplateVersion = 2
+        }
+      // The replacement line dropped the retired field, and the legacy line predates the later one.
+      stubAvailableModelLines(listOf(replacement, legacy))
+      val request =
+        createVersionedEventBasicReportRequest(
+          "",
+          dimensionSpec {
+            filters += eventFilter {
+              terms += eventTemplateField {
+                path = RETIRED_FIELD_PATH
+                value = EventTemplateFieldKt.fieldValue { enumValue = "SEGMENT_B" }
+              }
+              terms += eventTemplateField {
+                path = LATER_FIELD_PATH
+                value = EventTemplateFieldKt.fieldValue { enumValue = "SEGMENT_A" }
+              }
+            }
+          },
+        )
+
+      withVersionedEventStub { stub ->
+        val error = assertFailsWith<StatusException> { stub.createBasicReport(request) }
+        assertThat(error).status().code().isEqualTo(Status.Code.INVALID_ARGUMENT)
+        assertNoBasicReportCreated(request)
+
+        stubAvailableModelLines(listOf(replacement, legacy, supportsBoth))
+        val report = stub.createBasicReport(request)
+        assertThat(report.effectiveModelLine).isEqualTo(supportsBoth.name)
+      }
+    }
+
+  @Test
   fun `createBasicReport uses the concurrently saved line for downstream metric specs`(): Unit =
     runBlocking {
       val incompatible = versionedModelLine(PROD_MODEL_LINE, eventTemplateVersion = 1)
