@@ -148,9 +148,12 @@ not select a default. Before upgrading the PDP, backfill historical model
 lines whose population needs v2 or later. See the
 [migration guide](../operations/model-line-event-template-version-migration.md).
 
-After upgrading, remove `--model-line-event-template-versions-config` from any
-existing deployment arguments and remove the corresponding file from the PDP
-ConfigMap. The new daemon accepts the old flag during rollout and ignores it.
+Existing CUE overlays may keep `modelLineEventTemplateVersionsConfigPath`
+and its mounted file during the upgrade. The template still emits
+`--model-line-event-template-versions-config` when this path is set, and the new
+daemon accepts and ignores the flag. Once all PDP revisions use Kingdom, remove
+the setting or explicit flag and the corresponding file from the PDP ConfigMap
+before using a template that no longer accepts the setting.
 
 ## Apply the K8s Kustomization
 

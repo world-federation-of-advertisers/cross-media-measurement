@@ -47,12 +47,16 @@ version.
    Repeating the same version is idempotent. Changing an initialized value fails
    with `FAILED_PRECONDITION`. Existing v1 lines can leave the field unset.
 4. Deploy the PDP and EDPA VID-labeling dispatcher and monitor that use the
-   shared resolution rule. Keep the EDPA's shared configuration objects intact
-   while older dispatcher or monitor revisions may still read them.
+   shared resolution rule. Keep the local version settings while any older
+   dispatcher, monitor, or PDP revision may still read them. Existing PDP CUE
+   overlays can still set `modelLineEventTemplateVersionsConfigPath`; the new
+   PDP accepts and ignores the resulting flag.
 5. Once all affected revisions use the shared rule, remove
-   `event_template_version` from the dispatcher and monitor configs and remove
-   the old PDP flag and mounted file from any external manifests. Restore these
-   settings before rolling back to a revision that uses local versions.
+   `event_template_version` from the dispatcher and monitor configs. Remove
+   `modelLineEventTemplateVersionsConfigPath` from external PDP overlays before
+   using a template that no longer accepts it, or remove the legacy flag from
+   manifests that set it directly. Then remove the mounted version file. Restore
+   the old settings before rolling back to a revision that uses local versions.
 
 Every selected Kingdom model line must have fulfillment configuration. A
 legacy storage alias already configured for a non-cutover group can locate
