@@ -58,7 +58,9 @@ internal class WorkItemQueueMetrics(
   private val oldestAge =
     meter
       .gaugeBuilder("edpa.secure_computation.oldest_active_work_item_age")
-      .setDescription("Age of the oldest queued or running WorkItem in a read snapshot")
+      .setDescription(
+        "Age of the oldest queued or running WorkItem in a read snapshot (zero when empty)"
+      )
       .setUnit("s")
       .ofLongs()
       .buildObserver()
@@ -66,7 +68,7 @@ internal class WorkItemQueueMetrics(
     meter
       .gaugeBuilder("edpa.secure_computation.work_item_snapshot_time")
       .setDescription("Unix time of the work item snapshot; select the newest reporting replica")
-      .setUnit("s")
+      .setUnit("ms")
       .ofLongs()
       .buildObserver()
 
@@ -82,22 +84,27 @@ internal class WorkItemQueueMetrics(
           for (queue in queues) {
             val rows = byQueue[queue.queueId].orEmpty()
             val queueLabels = Attributes.of(QUEUE, queue.queueResourceId)
-            sampledAt.record(current.sampledAt.epochSecond, queueLabels)
+            sampledAt.record(current.sampledAt.toEpochMilli(), queueLabels)
             for (state in STATES) {
               counts.record(
                 rows.firstOrNull { it.state == state }?.count ?: 0L,
                 queueLabels.toBuilder().put(STATE, state.name.lowercase()).build(),
               )
             }
-            rows
-              .filter { it.state != WorkItem.State.FAILED }
-              .minOfOrNull { it.oldestCreateTime }
-              ?.let {
-                oldestAge.record(
-                  Duration.between(it, current.sampledAt).seconds.coerceAtLeast(0),
-                  queueLabels,
-                )
-              }
+            val oldestCreateTime =
+              rows.filter { it.state != WorkItem.State.FAILED }.minOfOrNull { it.oldestCreateTime }
+            // An explicit empty reading supersedes the previous point from this replica.
+            oldestAge.record(
+              oldestCreateTime?.let {
+                Duration.between(it, current.sampledAt).seconds.coerceAtLeast(0)
+              } ?: 0L,
+              queueLabels,
+            )
+          }
+        } else {
+          // Publish invalidation so a backend lookback cannot treat the last read as current.
+          for (queue in queues) {
+            sampledAt.record(0L, Attributes.of(QUEUE, queue.queueResourceId))
           }
         }
       },
