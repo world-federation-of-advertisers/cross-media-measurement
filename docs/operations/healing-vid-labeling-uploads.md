@@ -58,6 +58,9 @@ token is tied to one version of the operation. If a request returns `ABORTED`,
 restart from the first page. When reading metadata together with steps, recheck
 the operation etag after listing. Use `GetUploadHealingStep` for a named step.
 The default view still includes steps for clients that have not migrated.
+Roll out the Spanner service first, then the public API, then clients that use
+the new view and step RPCs. Restart an in-progress listing if it crosses a
+service upgrade and its page token is no longer accepted.
 
 Alerts identify the affected DataProvider and plan. List the plans requiring a decision or manual
 attention:
