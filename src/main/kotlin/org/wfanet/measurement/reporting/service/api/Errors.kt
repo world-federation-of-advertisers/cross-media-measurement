@@ -34,6 +34,7 @@ object Errors {
   enum class Reason {
     BASIC_REPORT_NOT_FOUND,
     BASIC_REPORT_ALREADY_EXISTS,
+    BASIC_REPORT_RETRY_LOOKUP_UNAVAILABLE,
     REPORTING_SET_NOT_FOUND,
     METRIC_NOT_FOUND,
     CAMPAIGN_GROUP_INVALID,
@@ -141,6 +142,14 @@ class BasicReportAlreadyExistsException(name: String, cause: Throwable? = null) 
     "BasicReport $name already exists",
     mapOf(Errors.Metadata.BASIC_REPORT to name),
     cause,
+  )
+
+class BasicReportRetryLookupUnavailableException :
+  ServiceException(
+    Errors.Reason.BASIC_REPORT_RETRY_LOOKUP_UNAVAILABLE,
+    "Could not check the existing BasicReport. Retry the request.",
+    emptyMap(),
+    null,
   )
 
 class ReportingSetNotFoundException(name: String, cause: Throwable? = null) :
