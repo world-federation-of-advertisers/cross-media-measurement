@@ -683,3 +683,15 @@ variable "trustee_work_item_queue_provisioned" {
   default     = false
   nullable    = false
 }
+
+variable "trustee_work_item_invocation_enabled" {
+  description = "Whether the signed TrusTEE v1 mill consumes WorkItems instead of polling."
+  type        = bool
+  default     = false
+  nullable    = false
+
+  validation {
+    condition     = !var.trustee_work_item_invocation_enabled || var.trustee_work_item_queue_provisioned
+    error_message = "TrusTEE WorkItem invocation requires the queue to be provisioned."
+  }
+}

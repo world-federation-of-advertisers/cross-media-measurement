@@ -14,7 +14,10 @@
 
 output "work_item_tee_mig_names" {
   description = "Names of Managed Instance Groups that consume Secure Computation WorkItems."
-  value       = module.edp_aggregator.work_item_tee_mig_names
+  value = concat(
+    module.edp_aggregator.work_item_tee_mig_names,
+    var.trustee_work_item_queue_provisioned ? [module.aggregator_duchy.trustee_mig_name] : [],
+  )
 }
 
 output "report_trace_operator_service_account_email" {

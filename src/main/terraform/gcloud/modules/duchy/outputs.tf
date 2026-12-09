@@ -20,3 +20,8 @@ output "system_v1alpha_api_address" {
   description = "`google_compute_address` for v1alpha system API"
   value       = google_compute_address.system_v1alpha
 }
+
+output "trustee_mig_name" {
+  description = "Name of the signed TrusTEE mill MIG, if configured."
+  value       = one(module.trustee_mill[*].managed_instance_group_name)
+}

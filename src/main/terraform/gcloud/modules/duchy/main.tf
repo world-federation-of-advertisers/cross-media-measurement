@@ -16,7 +16,13 @@ data "google_client_config" "default" {}
 data "google_project" "project" {}
 
 locals {
-  database_name = var.database_name == null ? "${var.name}-duchy" : var.database_name
+  database_name           = var.database_name == null ? "${var.name}-duchy" : var.database_name
+  trustee_work_item_queue = try(var.trustee_config.work_item_queue, null)
+  trustee_work_item_secret_ids = local.trustee_work_item_queue == null ? [] : [
+    local.trustee_work_item_queue.tls_cert_secret,
+    local.trustee_work_item_queue.tls_key_secret,
+    local.trustee_work_item_queue.trust_root_secret,
+  ]
 
   trustee_secrets_to_access = var.trustee_config != null ? [
     {
@@ -192,6 +198,7 @@ module "trustee_mill" {
   base_instance_name            = var.trustee_config.base_instance_name
   managed_instance_group_name   = var.trustee_config.managed_instance_group_name
   mig_service_account_name      = var.trustee_config.mig_service_account_name
+  enabled                       = var.trustee_config.enabled
   min_replicas                  = var.trustee_config.replicas
   max_replicas                  = var.trustee_config.replicas
   machine_type                  = var.trustee_config.machine_type
@@ -200,10 +207,24 @@ module "trustee_mill" {
   mig_distribution_policy_zones = var.trustee_config.mig_distribution_policy_zones
   terraform_service_account     = var.trustee_config.terraform_service_account
   disk_image_family             = var.trustee_config.disk_image_family
-  tee_cmd                       = var.trustee_config.app_flags
-  secrets_to_access             = local.trustee_secrets_to_access
-  subnetwork_name               = google_compute_subnetwork.trustee_mill_subnetwork[0].name
-  extra_metadata                = {
+  tee_cmd = concat(var.trustee_config.app_flags, local.trustee_work_item_queue == null ? [] : [
+    "--trustee-work-item-subscription", local.trustee_work_item_queue.subscription_id,
+    "--trustee-work-item-api-target", local.trustee_work_item_queue.api_target,
+    "--trustee-work-item-tls-cert-secret-id", local.trustee_work_item_queue.tls_cert_secret,
+    "--trustee-work-item-tls-key-secret-id", local.trustee_work_item_queue.tls_key_secret,
+    "--trustee-work-item-cert-collection-secret-id", local.trustee_work_item_queue.trust_root_secret,
+    "--trustee-work-item-tls-cert-file", "/tmp/secrets/secure_computation_client.pem",
+    "--trustee-work-item-tls-key-file", "/tmp/secrets/secure_computation_client.key",
+    "--trustee-work-item-cert-collection-file", "/tmp/secrets/secure_computation_root.pem",
+  ])
+  secrets_to_access = concat(local.trustee_secrets_to_access, [
+    for secret_id in local.trustee_work_item_secret_ids : {
+      secret_id = secret_id
+      version   = "latest"
+    }
+  ])
+  subnetwork_name = google_compute_subnetwork.trustee_mill_subnetwork[0].name
+  extra_metadata = {
     "tee-env-OTEL_SERVICE_NAME"                     = "duchy.${var.name}.trustee-mill"
     "tee-env-OTEL_METRICS_EXPORTER"                 = "google_cloud_monitoring"
     "tee-env-OTEL_TRACES_EXPORTER"                  = "google_cloud_trace"
@@ -211,6 +232,14 @@ module "trustee_mill" {
     "tee-env-OTEL_EXPORTER_GOOGLE_CLOUD_PROJECT_ID" = data.google_project.project.project_id
     "tee-env-OTEL_METRIC_EXPORT_INTERVAL"           = "60000"
   }
+}
+
+resource "google_pubsub_subscription_iam_member" "trustee_work_item_worker" {
+  count = local.trustee_work_item_queue == null ? 0 : 1
+
+  subscription = local.trustee_work_item_queue.subscription_id
+  role         = "roles/pubsub.subscriber"
+  member       = module.trustee_mill[0].mig_service_account.member
 }
 
 module "secrets" {
