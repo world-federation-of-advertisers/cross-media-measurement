@@ -17,7 +17,7 @@
         "widget": {
           "title": "Overview",
           "text": {
-            "content": "Start with delivery age, new dead letters and function 5xx responses. A drained DLQ can still have recent dead letters. A blank heartbeat or chart is not evidence of success. See the component dashboards before replaying work. For Fetcher, the latency sample is a proxy for activity. The provider filter applies to the native Fetcher charts. Schedule success panels show known success. Blank means there is no sample in the displayed history. Fetcher and Dashboard Compliance currently expose activity proxies.",
+            "content": "Start with delivery age, new dead letters and function 5xx responses. A drained DLQ can still have recent dead letters. A blank heartbeat or chart is not evidence of success. See the component dashboards before replaying work. For Fetcher, the latency sample is a proxy for activity. The provider filter applies to the native Fetcher charts. Schedule success panels show known success. Blank means there is no sample in the displayed history. Fetcher completion comes from its per-provider latency report, and Dashboard Compliance completion comes from its 2xx response. The compliance result is shown separately.",
             "format": "MARKDOWN"
           }
         }
@@ -154,6 +154,30 @@
             ],
             "yAxis": {
               "label": "requests / 5 min",
+              "scale": "LINEAR"
+            }
+          }
+        }
+      },
+      {
+        "xPos": 0,
+        "yPos": 33,
+        "width": 24,
+        "height": 14,
+        "widget": {
+          "title": "Minutes since last reported Fetcher completion",
+          "xyChart": {
+            "dataSets": [
+              {
+                "plotType": "LINE",
+                "minAlignmentPeriod": "300s",
+                "timeSeriesQuery": {
+                  "prometheusQuery": "(time() - max by (edpa_data_provider_name) (max_over_time((timestamp({\"workload.googleapis.com/edpa.requisition_fetcher.fetch_latency_count\",project_id=\"${project}\",monitored_resource=\"generic_task\",edpa_data_provider_name!=\"\"}) and ({\"workload.googleapis.com/edpa.requisition_fetcher.fetch_latency_count\",project_id=\"${project}\",monitored_resource=\"generic_task\",edpa_data_provider_name!=\"\"} > 0))[1d:1m]))) / 60"
+                }
+              }
+            ],
+            "yAxis": {
+              "label": "minutes",
               "scale": "LINEAR"
             }
           }
@@ -454,6 +478,30 @@
             ],
             "yAxis": {
               "label": "hours",
+              "scale": "LINEAR"
+            }
+          }
+        }
+      },
+      {
+        "xPos": 24,
+        "yPos": 103,
+        "width": 24,
+        "height": 14,
+        "widget": {
+          "title": "Minutes since last completed Dashboard Compliance check",
+          "xyChart": {
+            "dataSets": [
+              {
+                "plotType": "LINE",
+                "timeSeriesQuery": {
+                  "prometheusQuery": "(time() - max by (service_name) (max_over_time((timestamp({\"run.googleapis.com/request_count\",project_id=\"${project}\",monitored_resource=\"cloud_run_revision\",service_name=\"dashboard-compliance-check\",response_code_class=\"2xx\"}) and ({\"run.googleapis.com/request_count\",project_id=\"${project}\",monitored_resource=\"cloud_run_revision\",service_name=\"dashboard-compliance-check\",response_code_class=\"2xx\"} > 0))[7d:1m]))) / 60"
+                },
+                "minAlignmentPeriod": "300s"
+              }
+            ],
+            "yAxis": {
+              "label": "minutes",
               "scale": "LINEAR"
             }
           }
