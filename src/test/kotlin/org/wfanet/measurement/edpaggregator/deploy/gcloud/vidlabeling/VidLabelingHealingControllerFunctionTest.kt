@@ -186,7 +186,10 @@ class VidLabelingHealingControllerFunctionTest {
   fun `service runs controller and returns no content`() {
     val invoked = CompletableDeferred<Unit>()
     val response = mock<com.google.cloud.functions.HttpResponse>()
-    val function = VidLabelingHealingControllerFunction { invoked.complete(Unit) }
+    val function = VidLabelingHealingControllerFunction {
+      invoked.complete(Unit)
+      VidLabelingHealingController.RunResult()
+    }
 
     function.service(httpRequest(), response)
 
@@ -487,6 +490,7 @@ class VidLabelingHealingControllerFunctionTest {
         yield()
         afterSuspension = Tracing.currentW3CTraceContext()
       }
+      VidLabelingHealingController.RunResult()
     }
 
     function.service(httpRequest(), response)
@@ -511,6 +515,7 @@ class VidLabelingHealingControllerFunctionTest {
         yield()
         afterSuspension = Tracing.currentW3CTraceContext()
       }
+      VidLabelingHealingController.RunResult()
     }
 
     function.service(
