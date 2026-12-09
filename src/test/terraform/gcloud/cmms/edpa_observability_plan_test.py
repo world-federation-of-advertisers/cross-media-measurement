@@ -131,10 +131,15 @@ def check_worker_policies(plan, project):
         'fulfilment_failure_ratio': ('edpa_data_provider_name!=""', '0.05', '[1h]'),
         'fulfilment_mig_capacity': ('compute.googleapis.com/instance_group/size', 'instance_group_name'),
         'vid_rank_capacity': ('entry_count', 'ranked_size', 'pool_offset', '0.9'),
-        'work_item_abandoned_replacement': ('work_item_attempts_replaced', 'edpa_secure_computation_queue'),
+        'work_item_abandoned_replacement': ('work_item_attempts_replaced', 'edpa_secure_computation_queue', '[1h]', '>= 3'),
         'oldest_active_fulfilment': ('topk by', 'oldest_active_work_item_age', 'time() * 1000 - 120000', 'pod_name', '10800'),
         'oldest_active_vid': ('topk by', 'vid-rank-builder-queue', '14400'),
-        'oldest_active_other': ('topk by', 'data-availability-cleanup-queue', '3600'),
+        'oldest_active_cleanup': ('topk by', 'data-availability-cleanup-queue'),
+        'oldest_active_other': ('topk by', 'data-availability-sync-queue', '3600'),
+        'edpa_internal_rpc_p95': ('histogram_quantile(0.95', ') > 2000', 'rpc_method'),
+        'edpa_system_rpc_p95': ('histogram_quantile(0.95', ') > 2000', 'rpc_method'),
+        'secure_public_rpc_p95': ('histogram_quantile(0.95', ') > 2000', 'rpc_method'),
+        'secure_internal_rpc_p95': ('histogram_quantile(0.95', ') > 2000', 'rpc_method'),
         'edpa_internal_rpc_errors': ('rpc_service', 'rpc_method', 'edp-aggregator-internal-api-server-container'),
         'edpa_system_rpc_errors': ('rpc_service', 'rpc_method', 'edp-aggregator-system-api-server-container'),
         'secure_public_rpc_errors': ('rpc_service', 'rpc_method', 'secure-computation-public-api-server-container'),
@@ -145,17 +150,28 @@ def check_worker_policies(plan, project):
         'fulfilment_mig_capacity': '1800s',
         'spanner_high_priority_cpu': '900s',
     }
+    telemetry_dependent = {
+        'fulfilment_consecutive_failures',
+        'fulfilment_failure_ratio',
+        'fulfilment_report_latency',
+        'fulfilment_requisition_latency',
+        'oldest_active_cleanup',
+        'oldest_active_fulfilment',
+        'oldest_active_other',
+        'oldest_active_vid',
+        'work_item_abandoned_replacement',
+    }
     found = {}
     for resource in resources(plan["planned_values"]["root_module"]):
         if not resource["address"].startswith(prefix):
             continue
         alert = resource["values"]
         assert alert["project"] == project and alert["severity"] == "ERROR", resource["address"]
-        assert alert["enabled"] is (route is not None), resource["address"]
         assert set(alert["notification_channels"] or []) == set((route or {}).get("channels", [])), resource["address"]
         condition, = alert["conditions"]
         rule, = condition["condition_prometheus_query_language"]
         name = rule["alert_rule"]
+        assert alert["enabled"] is (route is not None and name not in telemetry_dependent), name
         assert resource["address"] == prefix + json.dumps(name) + "]", name
         assert "project_id=" + json.dumps(project) in rule["query"], name
         assert all(term in rule["query"] for term in expected_terms.get(name, ())), name
