@@ -81,6 +81,63 @@ for the values controlled by each flag. Full gRPC request/response debug logging
 has its own setting; markets that disable value logging should review that
 setting as well.
 
+## Scrubbing retained impression identifiers
+
+The impression scrub worker and its queue must be deployed before submitting
+requests. Give operators access to a private staging prefix dedicated to scrub
+requests. Grant operators both storage.objects.create and storage.objects.get
+on that prefix: the CLI reads the existing generation to verify a retry. Do
+not grant public access or configure upload notifications on this prefix. Use a lifecycle policy to expire request files after the allowed retry
+window; a retry needs the original object generation. Configure bucket
+retention and soft delete for the impression object prefixes according to the
+market's erasure obligations. A version held by these policies may remain
+recoverable even after Cloud Storage accepts a delete.
+
+Submit the **reference buckets** to delete from raw Parquet. The request applies
+to the specified top-level column and preserves impression rows and their event IDs.
+Coordinate replays, corrections, and backfills with the operator responsible
+for the upstream data; scrub requests do not filter future uploads.
+
+Create a one-column UTF-8 CSV file with a header of `reference_bucket` and one bucket per row.
+Use `--input-format plaintext` for an unencrypted file; the CLI
+uploads it unchanged. Use `--input-format edp-kms` for a file encrypted
+directly with the DataProvider's Cloud KMS key and no additional authenticated
+data. The CLI uploads that ciphertext unchanged; only the worker decrypts it.
+Direct Cloud KMS encryption limits the original CSV to 64 KiB.
+
+Plan for up to about one million users per plaintext request when each user has one reference ID.
+The reference IDs are numbers up to about four billion. Written as decimal digits in the CSV,
+one million IDs take about 10.5 MiB with one ID per line and LF line endings. This should cover
+most deletion requests. Use caution with files larger than 16 MiB or one million data rows:
+the workers load the list into memory. Check memory and runtime at the planned worker
+concurrency before submitting a larger request.
+
+For example, build `//src/main/kotlin/org/wfanet/measurement/edpaggregator/tools:ImpressionScrub`
+and invoke its launcher:
+
+```shell
+ImpressionScrub \
+  --secure-computation-public-api-target=SECURE_COMPUTATION_API_TARGET \
+  --secure-computation-public-api-cert-host=SECURE_COMPUTATION_CERT_HOST \
+  --tls-cert-file=CLIENT_CERT_PEM \
+  --tls-key-file=CLIENT_KEY_PEM \
+  --cert-collection-file=TRUSTED_ROOTS_PEM \
+  --data-provider=dataProviders/DATA_PROVIDER_ID \
+  --staging-prefix=gs://PRIVATE_STAGING_BUCKET/scrub-requests \
+  --request-id=REQUEST_UUID \
+  --reference-bucket-column=publisher_reference_bucket \
+  --input-format=plaintext \
+  --input-file=REFERENCE_BUCKETS_CSV
+```
+
+The command prints the submitted WorkItem name and state. Submission does not
+mean the scrub or purge is complete. Track the WorkItem until it succeeds.
+The CLI waits at most 30 seconds for each WorkItem RPC. If a submission times
+out or its outcome is unknown, retry with the same request UUID, input file,
+and options. Use a new UUID when submitting an amended
+request. Do not treat a purge still pending under a retention policy as an
+erasure confirmation.
+
 ## Architecture
 
 The EDP Aggregator is a distributed system spanning the following Google Cloud
