@@ -150,8 +150,8 @@ def check_function_policies(plan, project):
         rule, = condition["condition_prometheus_query_language"]
         name = rule["alert_rule"]
         paused = (
-            (name == "vid_missing_healing" and inputs.get("vid_labeling_healing_controller_scheduler_paused", False))
-            or (name == "fetcher_recent_provider_missing" and inputs.get("requisition_fetcher_scheduler_paused", False))
+            (name == "vid_missing_healing" and not inputs.get("tee_consumers_enabled", True))
+            or (name == "fetcher_recent_provider_missing" and not inputs.get("requisition_fetcher_enabled", True))
         )
         assert alert["enabled"] is (route is not None and not paused and (telemetry_enabled or name not in telemetry_dependent)), name
         assert resource["address"] == prefix + json.dumps(name) + "]", name
