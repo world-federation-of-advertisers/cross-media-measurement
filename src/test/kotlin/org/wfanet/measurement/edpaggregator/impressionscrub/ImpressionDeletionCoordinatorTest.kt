@@ -54,6 +54,7 @@ class ImpressionDeletionCoordinatorTest {
       fixture.failCleanup = true
       assertFailsWith<IllegalStateException> { fixture.run(fixture.applyTask) }
       assertThat(fixture.deletion.state).isEqualTo(State.APPLYING)
+      assertThat(fixture.startedBy).isEqualTo(1)
 
       fixture.failCleanup = false
       fixture.run(fixture.applyTask, attempt = 2)
@@ -152,6 +153,9 @@ class ImpressionDeletionCoordinatorTest {
     val tasks = mutableSetOf<ImpressionDeletionTask>()
     val finished = mutableSetOf<Int>()
     val stageWrites = mutableListOf<Int>()
+    var startedBy: Int? = null
+      private set
+
     var completedBy: Int? = null
       private set
 
@@ -173,8 +177,9 @@ class ImpressionDeletionCoordinatorTest {
       state: State,
       workItemAttemptNumber: Int?,
     ): ImpressionDeletion {
-      check((workItemAttemptNumber != null) == (state == State.SUCCEEDED))
+      check((workItemAttemptNumber != null) == (state != State.REJECTED))
       check(current.etag == deletion.etag)
+      if (state == State.APPLYING) startedBy = workItemAttemptNumber
       if (state == State.SUCCEEDED) completedBy = workItemAttemptNumber
       deletion =
         deletion.toBuilder().setState(state).setEtag((deletion.etag.toInt() + 1).toString()).build()
