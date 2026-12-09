@@ -47,6 +47,7 @@ import org.wfanet.measurement.edpaggregator.v1alpha.UploadHealingOperationServic
 import org.wfanet.measurement.edpaggregator.v1alpha.VidLabelingJobServiceGrpcKt
 import org.wfanet.measurement.edpaggregator.vidlabeling.VidLabelingDispatchSequencer
 import org.wfanet.measurement.edpaggregator.vidlabeling.VidLabelingMonitor
+import org.wfanet.measurement.edpaggregator.vidlabeling.VidLabelingScheduledRunMetrics
 import org.wfanet.measurement.gcloud.gcs.GcsStorageClient
 import org.wfanet.measurement.securecomputation.controlplane.v1alpha.WorkItemsGrpcKt
 import org.wfanet.measurement.storage.StorageClient
@@ -120,10 +121,42 @@ fun parseMonitorMode(rawMode: String?): MonitorMode? =
     else -> null
   }
 
+private val monitorRunLogger = Logger.getLogger(VidLabelingMonitorFunction::class.java.name)
+
+internal data class RunOutcome(val hasIssues: Boolean, val completed: Boolean)
+
+internal suspend fun runScheduledMonitor(
+  configs: List<VidLabelingConfig>,
+  mode: MonitorMode,
+  metrics: VidLabelingScheduledRunMetrics,
+  runConfig: suspend (VidLabelingConfig, MonitorMode) -> RunOutcome,
+): Boolean {
+  val task =
+    when (mode) {
+      MonitorMode.DISPATCH -> VidLabelingScheduledRunMetrics.Task.DISPATCH
+      MonitorMode.HEALTH -> VidLabelingScheduledRunMetrics.Task.HEALTH
+    }
+  var hasIssues = false
+  for (config in configs) {
+    val outcome =
+      try {
+        runConfig(config, mode)
+      } catch (e: Exception) {
+        monitorRunLogger.log(Level.SEVERE, "Monitor failed for ${config.dataProvider}", e)
+        RunOutcome(hasIssues = true, completed = false)
+      }
+    metrics.record(task, config.dataProvider, outcome.completed)
+    hasIssues = hasIssues || outcome.hasIssues
+  }
+  return hasIssues
+}
+
 class VidLabelingMonitorFunction : HttpFunction {
   init {
     EdpaTelemetry.ensureInitialized()
   }
+
+  private val scheduledMetrics = VidLabelingScheduledRunMetrics()
 
   override fun service(request: HttpRequest, response: HttpResponse) {
     try {
@@ -141,16 +174,12 @@ class VidLabelingMonitorFunction : HttpFunction {
       // require() checks, or a backend error) is logged and treated as an issue, but does not abort
       // monitoring for the other DataProviders.
       val hasAnyIssues = runBlocking {
-        monitorConfigs.configsList
-          .map { config ->
-            try {
-              runMonitorForConfig(config, mode)
-            } catch (e: Exception) {
-              logger.log(Level.SEVERE, "Monitor failed for ${config.dataProvider}", e)
-              true
-            }
-          }
-          .any { it }
+        runScheduledMonitor(
+          monitorConfigs.configsList,
+          mode,
+          scheduledMetrics,
+          ::runMonitorForConfig,
+        )
       }
 
       // Always return 200 on a completed run. Pipeline issues (stuck/failed uploads, data-quality
@@ -175,10 +204,13 @@ class VidLabelingMonitorFunction : HttpFunction {
   /**
    * Builds a [VidLabelingMonitor] for a single [config]'s DataProvider and runs the [mode] cadence.
    *
-   * @return `true` if this config had an issue: a dispatch failure in [MonitorMode.DISPATCH], or
-   *   any health issue in [MonitorMode.HEALTH].
+   * Reports whether this config had an issue: a dispatch failure in [MonitorMode.DISPATCH], or any
+   * health issue in [MonitorMode.HEALTH].
    */
-  private suspend fun runMonitorForConfig(config: VidLabelingConfig, mode: MonitorMode): Boolean {
+  private suspend fun runMonitorForConfig(
+    config: VidLabelingConfig,
+    mode: MonitorMode,
+  ): RunOutcome {
     require(config.numberOfShards > 0) {
       "number_of_shards must be positive for data provider: ${config.dataProvider}"
     }
@@ -345,9 +377,12 @@ class VidLabelingMonitorFunction : HttpFunction {
         if (result.dispatchedUpload != null) {
           logger.info("Dispatched ${result.dispatchedUpload} for ${config.dataProvider}")
         }
-        result.dispatchError
+        RunOutcome(hasIssues = result.dispatchError, completed = !result.dispatchError)
       }
-      MonitorMode.HEALTH -> monitor.runHealth().hasIssues
+      MonitorMode.HEALTH -> {
+        val result = monitor.runHealth()
+        RunOutcome(hasIssues = result.hasIssues, completed = !result.dataQualityCheckFailed)
+      }
     }
   }
 
