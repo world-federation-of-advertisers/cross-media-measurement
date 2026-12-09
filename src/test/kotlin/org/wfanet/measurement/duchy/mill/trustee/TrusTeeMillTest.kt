@@ -26,7 +26,11 @@ import com.google.crypto.tink.KmsClient
 import com.google.crypto.tink.StreamingAead
 import com.google.crypto.tink.aead.AeadConfig
 import com.google.crypto.tink.streamingaead.StreamingAeadConfig
+import com.google.protobuf.Any as ProtoAny
 import com.google.protobuf.ByteString
+import com.google.protobuf.InvalidProtocolBufferException
+import com.google.protobuf.Message
+import com.google.protobuf.Parser
 import com.google.protobuf.kotlin.toByteString
 import io.grpc.Status
 import io.grpc.StatusException
@@ -39,14 +43,20 @@ import java.io.ByteArrayOutputStream
 import java.security.GeneralSecurityException
 import java.time.Clock
 import java.time.Duration
+import java.time.Instant
+import java.time.ZoneId
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.atomic.AtomicReference
 import java.util.logging.Handler
 import java.util.logging.LogRecord
 import java.util.logging.Logger
 import kotlin.io.path.Path
 import kotlin.test.assertFailsWith
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.channels.ReceiveChannel
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
@@ -55,8 +65,12 @@ import org.junit.runner.RunWith
 import org.junit.runners.JUnit4
 import org.mockito.kotlin.any
 import org.mockito.kotlin.argumentCaptor
+import org.mockito.kotlin.doAnswer
+import org.mockito.kotlin.doReturn
+import org.mockito.kotlin.doThrow
 import org.mockito.kotlin.mock
 import org.mockito.kotlin.never
+import org.mockito.kotlin.spy
 import org.mockito.kotlin.times
 import org.mockito.kotlin.verify
 import org.mockito.kotlin.whenever
@@ -81,6 +95,7 @@ import org.wfanet.measurement.common.identity.DuchyInfo
 import org.wfanet.measurement.common.telemetry.ReportTraceAttributes
 import org.wfanet.measurement.common.testing.chainRulesSequentially
 import org.wfanet.measurement.common.testing.verifyProtoArgument
+import org.wfanet.measurement.common.toProtoTime
 import org.wfanet.measurement.consent.client.common.toEncryptionPublicKey
 import org.wfanet.measurement.duchy.db.computation.ComputationDataClients
 import org.wfanet.measurement.duchy.db.computation.testing.FakeComputationsDatabase
@@ -106,18 +121,36 @@ import org.wfanet.measurement.internal.duchy.RequisitionDetails.RequisitionProto
 import org.wfanet.measurement.internal.duchy.RequisitionDetailsKt
 import org.wfanet.measurement.internal.duchy.RequisitionDetailsKt.RequisitionProtocolKt.TrusTeeKt.awsKmsParams as requisitionAwsKmsParams
 import org.wfanet.measurement.internal.duchy.RequisitionDetailsKt.RequisitionProtocolKt.trusTee as requisitionTrusTee
+import org.wfanet.measurement.internal.duchy.TrusTeeStageWorkItemParams.Stage as WorkStage
+import org.wfanet.measurement.internal.duchy.claimWorkResponse
 import org.wfanet.measurement.internal.duchy.computationDetails
 import org.wfanet.measurement.internal.duchy.computationToken
 import org.wfanet.measurement.internal.duchy.config.RoleInComputation
 import org.wfanet.measurement.internal.duchy.copy
 import org.wfanet.measurement.internal.duchy.differentialPrivacyParams
 import org.wfanet.measurement.internal.duchy.enqueueComputationRequest
+import org.wfanet.measurement.internal.duchy.getComputationTokenResponse
 import org.wfanet.measurement.internal.duchy.protocol.TrusTee.ComputationDetails as TrusTeeDetails
 import org.wfanet.measurement.internal.duchy.protocol.TrusTee.Stage
 import org.wfanet.measurement.internal.duchy.protocol.TrusTeeKt
+import org.wfanet.measurement.internal.duchy.recordRequisitionFulfillmentRequest
+import org.wfanet.measurement.internal.duchy.trusTeeStageWorkItemParams
 import org.wfanet.measurement.measurementconsumer.stats.DeterministicMethodology
+import org.wfanet.measurement.queue.MessageConsumer
+import org.wfanet.measurement.queue.QueueSubscriber
+import org.wfanet.measurement.securecomputation.controlplane.v1alpha.FailWorkItemAttemptRequest
+import org.wfanet.measurement.securecomputation.controlplane.v1alpha.WorkItem
+import org.wfanet.measurement.securecomputation.controlplane.v1alpha.WorkItemAttemptsGrpcKt.WorkItemAttemptsCoroutineImplBase
+import org.wfanet.measurement.securecomputation.controlplane.v1alpha.WorkItemAttemptsGrpcKt.WorkItemAttemptsCoroutineStub
+import org.wfanet.measurement.securecomputation.controlplane.v1alpha.WorkItemKt.workItemParams
+import org.wfanet.measurement.securecomputation.controlplane.v1alpha.WorkItemsGrpcKt.WorkItemsCoroutineImplBase
+import org.wfanet.measurement.securecomputation.controlplane.v1alpha.WorkItemsGrpcKt.WorkItemsCoroutineStub
+import org.wfanet.measurement.securecomputation.controlplane.v1alpha.workItem
+import org.wfanet.measurement.securecomputation.controlplane.v1alpha.workItemAttempt
 import org.wfanet.measurement.storage.filesystem.FileSystemStorageClient
+import org.wfanet.measurement.system.v1alpha.Computation
 import org.wfanet.measurement.system.v1alpha.ComputationControlGrpcKt.ComputationControlCoroutineImplBase
+import org.wfanet.measurement.system.v1alpha.ComputationKt
 import org.wfanet.measurement.system.v1alpha.ComputationLogEntriesGrpcKt
 import org.wfanet.measurement.system.v1alpha.ComputationLogEntriesGrpcKt.ComputationLogEntriesCoroutineImplBase
 import org.wfanet.measurement.system.v1alpha.ComputationParticipant
@@ -128,7 +161,9 @@ import org.wfanet.measurement.system.v1alpha.ComputationParticipantsGrpcKt.Compu
 import org.wfanet.measurement.system.v1alpha.ComputationsGrpcKt
 import org.wfanet.measurement.system.v1alpha.ComputationsGrpcKt.ComputationsCoroutineImplBase as SystemComputationsCoroutineImplBase
 import org.wfanet.measurement.system.v1alpha.Requisition
+import org.wfanet.measurement.system.v1alpha.computation
 import org.wfanet.measurement.system.v1alpha.computationParticipant
+import org.wfanet.measurement.system.v1alpha.copy
 import org.wfanet.measurement.system.v1alpha.setComputationResultRequest
 import org.wfanet.measurement.system.v1alpha.setParticipantRequisitionParamsRequest
 
@@ -158,8 +193,11 @@ class TrusTeeMillTest {
   private val mockComputationLogEntries: ComputationLogEntriesCoroutineImplBase = mockService()
   private val mockComputationStats: ComputationStatsCoroutineImplBase = mockService()
 
-  private val fakeComputationDb = FakeComputationsDatabase()
+  private val fakeComputationDb = spy(FakeComputationsDatabase())
+  private val workItems: WorkItemsCoroutineImplBase = mockService()
+  private val workItemAttempts: WorkItemAttemptsCoroutineImplBase = mockService()
 
+  private lateinit var duchyComputationsService: ComputationsService
   private lateinit var computationDataClients: ComputationDataClients
   private lateinit var requisitionStore: RequisitionStore
   private lateinit var computationStore: ComputationStore
@@ -179,21 +217,25 @@ class TrusTeeMillTest {
           computationStore,
           requisitionStore,
         )
+      addService(workItems)
+      addService(workItemAttempts)
       addService(mockComputationControl)
       addService(mockSystemComputations)
       addService(mockComputationLogEntries)
       addService(mockComputationParticipants)
       addService(mockComputationStats)
-      addService(
-        ComputationsService(
-          fakeComputationDb,
-          systemComputationLogEntriesStub,
-          computationStore,
-          requisitionStore,
-          DUCHY_ID,
-          clock = Clock.systemUTC(),
+      duchyComputationsService =
+        spy(
+          ComputationsService(
+            fakeComputationDb,
+            systemComputationLogEntriesStub,
+            computationStore,
+            requisitionStore,
+            DUCHY_ID,
+            clock = Clock.systemUTC(),
+          )
         )
-      )
+      addService(duchyComputationsService)
     }
 
   @get:Rule val ruleChain = chainRulesSequentially(tempDirectory, grpcTestServerRule)
@@ -203,6 +245,10 @@ class TrusTeeMillTest {
     // For test only, EDPs share the same fakeKmsClient.
     fakeKmsClient.setAead(KEK_URI_1, KEK_AEAD_1)
     fakeKmsClient.setAead(KEK_URI_2, KEK_AEAD_2)
+    runBlocking {
+      whenever(mockSystemComputations.getComputation(any()))
+        .thenReturn(kingdomState(Computation.State.PENDING_COMPUTATION))
+    }
   }
 
   private val systemComputationStub: ComputationsGrpcKt.ComputationsCoroutineStub by lazy {
@@ -223,7 +269,7 @@ class TrusTeeMillTest {
     ComputationStatsCoroutineStub(grpcTestServerRule.channel)
   }
 
-  private fun createMill(): TrusTeeMill {
+  private fun createMill(clock: Clock = Clock.systemUTC(), maximumAttempts: Int = 10): TrusTeeMill {
     val csCertificate = Certificate(DUCHY_CERT_NAME, DUCHY_SIGNING_CERT)
 
     return TrusTeeMill(
@@ -242,6 +288,8 @@ class TrusTeeMillTest {
       gcloudToAwsKmsClientFactory = mockGcloudToAwsKmsClientFactory,
       confidentialSpaceToAwsKmsClientFactory = mockConfidentialSpaceToAwsKmsClientFactory,
       attestationTokenPath = ATTESTATION_TOKEN_PATH,
+      clock = clock,
+      maximumAttempts = maximumAttempts,
     )
   }
 
@@ -278,7 +326,16 @@ class TrusTeeMillTest {
 
   private suspend fun captureReportTraceLifecycleFields(
     block: suspend () -> Unit
-  ): List<Map<String, String>> {
+  ): List<Map<String, String>> =
+    captureLogMessages(block)
+      .filter { it.contains("xmm.lifecycle.stage=duchy_stage_attempt") }
+      .map { message ->
+        message.split(' ').associate { field ->
+          field.substringBefore('=') to field.substringAfter('=')
+        }
+      }
+
+  private suspend fun captureLogMessages(block: suspend () -> Unit): List<String> {
     val messages = CopyOnWriteArrayList<String>()
     val handler =
       object : Handler() {
@@ -297,13 +354,7 @@ class TrusTeeMillTest {
     } finally {
       rootLogger.removeHandler(handler)
     }
-    return messages
-      .filter { it.contains("xmm.lifecycle.stage=duchy_stage_attempt") }
-      .map { message ->
-        message.split(' ').associate { field ->
-          field.substringBefore('=') to field.substringAfter('=')
-        }
-      }
+    return messages.toList()
   }
 
   private fun expectedReportTraceLifecycleFields(
@@ -392,6 +443,980 @@ class TrusTeeMillTest {
       .isEqualTo(Stage.COMPLETE.toProtocolStage())
     assertThat(fakeComputationDb[LOCAL_ID]!!.computationDetails.endingState)
       .isEqualTo(ComputationDetails.CompletedReason.SUCCEEDED)
+  }
+
+  @Test
+  fun `initialization delivery reconciles fulfillment observed before local initialization`() =
+    runBlocking<Unit> {
+      var state = Computation.State.PENDING_REQUISITION_PARAMS
+      whenever(mockSystemComputations.getComputation(any())).thenAnswer { kingdomState(state) }
+      whenever(mockComputationParticipants.getComputationParticipant(any()))
+        .thenReturn(
+          computationParticipant {
+            name = ComputationParticipantKey(GLOBAL_ID, DUCHY_ID).toName()
+            this.state = ComputationParticipant.State.CREATED
+          }
+        )
+      whenever(mockComputationParticipants.setParticipantRequisitionParams(any())).thenAnswer {
+        runBlocking { recordReadyRequisition(0) }
+        state = Computation.State.PENDING_COMPUTATION
+        ComputationParticipant.getDefaultInstance()
+      }
+      doAnswer { invocation ->
+          // A second fulfillment races the first local version-checked advance.
+          runBlocking { recordReadyRequisition(1) }
+          invocation.callRealMethod()
+        }
+        .doCallRealMethod()
+        .whenever(duchyComputationsService)
+        .advanceComputationStage(any())
+      addQueuedComputation(Stage.INITIALIZED)
+
+      assertThat(deliverStage(WorkStage.INITIALIZED, mill = createMill(maximumAttempts = 1)))
+        .isTrue()
+      assertThat(fakeComputationDb[LOCAL_ID]!!.computationStage)
+        .isEqualTo(Stage.COMPUTING.toProtocolStage())
+
+      assertThat(deliverStage(WorkStage.INITIALIZED)).isTrue()
+      verify(mockComputationParticipants).setParticipantRequisitionParams(any())
+      verify(mockProcessor, never()).computeResult()
+      verify(workItemAttempts, times(2)).completeWorkItemAttempt(any())
+    }
+
+  private suspend fun recordReadyRequisition(index: Int) {
+    duchyComputationsService.recordRequisitionFulfillment(
+      recordRequisitionFulfillmentRequest {
+        token = fakeComputationDb[LOCAL_ID]!!
+        key = token.requisitionsList[index].externalKey
+        blobPath = "early-$index"
+        publicApiVersion = "v2alpha"
+      }
+    )
+  }
+
+  @Test
+  fun `cancelled initialization can acknowledge prior params without an execution receipt`() =
+    runBlocking<Unit> {
+      addQueuedComputation(Stage.INITIALIZED)
+      val baseClock = Clock.systemUTC()
+      val readTime = AtomicReference(baseClock.instant())
+      val workerClock =
+        object : Clock() {
+          override fun getZone(): ZoneId = baseClock.zone
+
+          override fun withZone(zone: ZoneId): Clock = Clock.fixed(readTime.get(), zone)
+
+          override fun instant(): Instant = readTime.get()
+        }
+      var cancelled = false
+      val participant = computationParticipant {
+        name = ComputationParticipantKey(GLOBAL_ID, DUCHY_ID).toName()
+        requisitionParams =
+          ComputationParticipantKt.requisitionParams {
+            trusTee = ComputationParticipant.RequisitionParams.TrusTee.getDefaultInstance()
+          }
+      }
+      whenever(mockSystemComputations.getComputation(any())).thenAnswer {
+        kingdomState(
+            if (cancelled) Computation.State.CANCELLED
+            else Computation.State.PENDING_REQUISITION_FULFILLMENT
+          )
+          .toBuilder()
+          .addComputationParticipants(participant)
+          .build()
+      }
+      whenever(mockComputationParticipants.getComputationParticipant(any())).thenAnswer {
+        cancelled = true
+        readTime.set(baseClock.instant().plusSeconds(600))
+        participant
+      }
+
+      val messages = captureLogMessages {
+        assertThat(deliverStage(WorkStage.INITIALIZED, mill = createMill(workerClock))).isTrue()
+      }
+      assertThat(messages.filter { it.startsWith("TrusTEE WorkItem applied:") }).isEmpty()
+      verify(mockComputationParticipants, never()).setParticipantRequisitionParams(any())
+      verify(duchyComputationsService, never()).advanceComputationStage(any())
+      verify(workItemAttempts).completeWorkItemAttempt(any())
+    }
+
+  @Test
+  fun `initialization timeout before the Duchy commit can be retried`() = runBlocking {
+    assertInitializationTimeoutRecovery(commitBeforeTimeout = false)
+  }
+
+  @Test
+  fun `initialization timeout after the Duchy commit can be replayed`() = runBlocking {
+    assertInitializationTimeoutRecovery(commitBeforeTimeout = true)
+  }
+
+  private suspend fun assertInitializationTimeoutRecovery(commitBeforeTimeout: Boolean) {
+    addQueuedComputation(Stage.INITIALIZED)
+    var paramsSet = false
+    whenever(mockSystemComputations.getComputation(any())).thenAnswer {
+      kingdomState(
+        if (paramsSet) Computation.State.PENDING_REQUISITION_FULFILLMENT
+        else Computation.State.PENDING_REQUISITION_PARAMS
+      )
+    }
+    whenever(mockComputationParticipants.getComputationParticipant(any())).thenAnswer {
+      computationParticipant {
+        name = ComputationParticipantKey(GLOBAL_ID, DUCHY_ID).toName()
+        if (paramsSet)
+          requisitionParams = ComputationParticipant.RequisitionParams.getDefaultInstance()
+      }
+    }
+    whenever(mockComputationParticipants.setParticipantRequisitionParams(any())).thenAnswer {
+      paramsSet = true
+      ComputationParticipant.getDefaultInstance()
+    }
+    doAnswer { invocation ->
+        if (commitBeforeTimeout) invocation.callRealMethod()
+        throw Status.DEADLINE_EXCEEDED.asRuntimeException()
+      }
+      .doCallRealMethod()
+      .whenever(duchyComputationsService)
+      .advanceComputationStage(any())
+
+    val firstDelivery = captureLogMessages {
+      assertThat(deliverStage(WorkStage.INITIALIZED)).isEqualTo(commitBeforeTimeout)
+    }
+    val stageAfterTimeout = if (commitBeforeTimeout) Stage.WAIT_TO_START else Stage.INITIALIZED
+    assertThat(fakeComputationDb[LOCAL_ID]!!.computationStage)
+      .isEqualTo(stageAfterTimeout.toProtocolStage())
+    val replay = captureLogMessages { assertThat(deliverStage(WorkStage.INITIALIZED)).isTrue() }
+    assertThat(fakeComputationDb[LOCAL_ID]!!.computationStage)
+      .isEqualTo(Stage.WAIT_TO_START.toProtocolStage())
+    val marker = "TrusTEE WorkItem applied:"
+    assertThat(firstDelivery.count { it.startsWith(marker) })
+      .isEqualTo(if (commitBeforeTimeout) 1 else 0)
+    assertThat(replay.count { it.startsWith(marker) }).isEqualTo(if (commitBeforeTimeout) 0 else 1)
+    verify(mockComputationParticipants).setParticipantRequisitionParams(any())
+    verify(mockComputationParticipants, never()).failComputationParticipant(any())
+    verify(workItemAttempts, times(if (commitBeforeTimeout) 0 else 1)).failWorkItemAttempt(any())
+    verify(workItemAttempts, times(if (commitBeforeTimeout) 2 else 1))
+      .completeWorkItemAttempt(any())
+  }
+
+  @Test
+  fun `an initialized delivery stops at waiting while requisitions are outstanding`() =
+    runBlocking<Unit> {
+      whenever(mockSystemComputations.getComputation(any()))
+        .thenReturn(kingdomState(Computation.State.PENDING_REQUISITION_FULFILLMENT))
+      whenever(mockComputationParticipants.getComputationParticipant(any()))
+        .thenReturn(
+          computationParticipant {
+            name = ComputationParticipantKey(GLOBAL_ID, DUCHY_ID).toName()
+            requisitionParams = ComputationParticipant.RequisitionParams.getDefaultInstance()
+          }
+        )
+      addQueuedComputation(Stage.INITIALIZED)
+
+      assertThat(deliverStage(WorkStage.INITIALIZED)).isTrue()
+      assertThat(deliverStage(WorkStage.COMPUTING)).isFalse()
+
+      assertThat(fakeComputationDb[LOCAL_ID]!!.computationStage)
+        .isEqualTo(Stage.WAIT_TO_START.toProtocolStage())
+      verify(mockProcessor, never()).computeResult()
+      verify(workItemAttempts).completeWorkItemAttempt(any())
+      verify(workItemAttempts).failWorkItemAttempt(any())
+    }
+
+  @Test
+  fun `a busy or expired claim never sends results to Kingdom`() =
+    runBlocking<Unit> {
+      whenever(mockSystemComputations.getComputation(any()))
+        .thenReturn(kingdomState(Computation.State.PENDING_COMPUTATION))
+      addQueuedComputation(Stage.COMPUTING)
+      val expiredWorker = createMill(Clock.offset(Clock.systemUTC(), Duration.ofHours(1)))
+
+      assertThat(deliverStage(WorkStage.COMPUTING, mill = expiredWorker)).isFalse()
+      val attempt = fakeComputationDb[LOCAL_ID]!!.attempt
+
+      assertThat(deliverStage(WorkStage.COMPUTING)).isFalse()
+      assertThat(fakeComputationDb[LOCAL_ID]!!.attempt).isEqualTo(attempt)
+      verify(mockProcessor, never()).computeResult()
+      verify(mockSystemComputations, never()).setComputationResult(any())
+      verify(workItemAttempts, never()).completeWorkItemAttempt(any())
+    }
+
+  @Test
+  fun `a worker that loses the Duchy lock during computation cannot write a result`() =
+    runBlocking<Unit> {
+      addQueuedComputation(Stage.COMPUTING)
+      whenever(mockSystemComputations.getComputation(any()))
+        .thenReturn(kingdomState(Computation.State.PENDING_COMPUTATION))
+      val baseClock = Clock.systemUTC()
+      val elapsed = AtomicReference(Duration.ZERO)
+      val workerClock =
+        object : Clock() {
+          override fun getZone(): ZoneId = baseClock.zone
+
+          override fun withZone(zone: ZoneId): Clock =
+            Clock.offset(baseClock.withZone(zone), elapsed.get())
+
+          override fun instant(): Instant = baseClock.instant().plus(elapsed.get())
+        }
+      whenever(mockProcessor.computeResult()).thenAnswer {
+        elapsed.set(Duration.ofMinutes(6))
+        MEASUREMENT_RESULT
+      }
+      writeRequisitionData()
+
+      assertThat(deliverStage(WorkStage.COMPUTING, mill = createMill(workerClock))).isFalse()
+
+      assertThat(fakeComputationDb[LOCAL_ID]!!.computationStage)
+        .isEqualTo(Stage.COMPUTING.toProtocolStage())
+      verify(mockSystemComputations, never()).setComputationResult(any())
+      verify(mockComputationParticipants, never()).failComputationParticipant(any())
+      verify(workItemAttempts).failWorkItemAttempt(any())
+    }
+
+  @Test
+  fun `a definitive result write rejection does not retry the computation`() =
+    runBlocking<Unit> {
+      addQueuedComputation(Stage.COMPUTING)
+      whenever(mockSystemComputations.getComputation(any()))
+        .thenReturn(kingdomState(Computation.State.PENDING_COMPUTATION))
+      whenever(mockSystemComputations.setComputationResult(any()))
+        .thenThrow(Status.PERMISSION_DENIED.asRuntimeException())
+      whenever(mockProcessor.computeResult()).thenReturn(MEASUREMENT_RESULT)
+      writeRequisitionData()
+
+      repeat(2) { assertThat(deliverStage(WorkStage.COMPUTING)).isFalse() }
+
+      assertThat(fakeComputationDb[LOCAL_ID]!!.computationDetails.endingState)
+        .isEqualTo(ComputationDetails.CompletedReason.FAILED)
+      verify(mockComputationParticipants).failComputationParticipant(any())
+      verify(mockProcessor).computeResult()
+      verify(mockSystemComputations).setComputationResult(any())
+      verify(workItemAttempts, never()).completeWorkItemAttempt(any())
+    }
+
+  @Test
+  fun `an exhausted stage fails without running the TrusTEE processor`() =
+    runBlocking<Unit> {
+      addQueuedComputation(Stage.COMPUTING)
+      whenever(mockSystemComputations.getComputation(any()))
+        .thenReturn(kingdomState(Computation.State.PENDING_COMPUTATION))
+
+      assertThat(deliverStage(WorkStage.COMPUTING, mill = createMill(maximumAttempts = 0)))
+        .isFalse()
+
+      assertThat(fakeComputationDb[LOCAL_ID]!!.computationDetails.endingState)
+        .isEqualTo(ComputationDetails.CompletedReason.FAILED)
+      verify(mockProcessor, never()).computeResult()
+      verify(mockComputationParticipants).failComputationParticipant(any())
+    }
+
+  @Test
+  fun `a timed out Duchy finish does not fail an already accepted Kingdom result`() =
+    runBlocking<Unit> {
+      addQueuedComputation(Stage.COMPUTING)
+      var state = Computation.State.PENDING_COMPUTATION
+      whenever(mockSystemComputations.getComputation(any())).thenAnswer { kingdomState(state) }
+      whenever(mockSystemComputations.setComputationResult(any())).thenAnswer {
+        state = Computation.State.SUCCEEDED
+        kingdomState(state)
+      }
+      doThrow(Status.DEADLINE_EXCEEDED.asRuntimeException())
+        .doCallRealMethod()
+        .whenever(fakeComputationDb)
+        .endComputation(any(), any(), any(), any())
+      whenever(mockProcessor.computeResult()).thenReturn(MEASUREMENT_RESULT)
+      writeRequisitionData()
+
+      assertThat(deliverStage(WorkStage.COMPUTING)).isFalse()
+      val messages = captureLogMessages { assertThat(deliverStage(WorkStage.COMPUTING)).isTrue() }
+      val id = TrusTeeStageWorkItems.id(DUCHY_ID, GLOBAL_ID, WorkStage.COMPUTING)
+      val attempt = "workItems/$id/workItemAttempts/attempt"
+      assertThat(messages.filter { it.startsWith("TrusTEE WorkItem applied:") })
+        .containsExactly(
+          "TrusTEE WorkItem applied: measurement=measurementConsumers/consumer/measurements/measurement stage=COMPUTING attempt=$attempt"
+        )
+      verify(workItemAttempts).completeWorkItemAttempt(any())
+
+      assertThat(fakeComputationDb[LOCAL_ID]!!.computationDetails.endingState)
+        .isEqualTo(ComputationDetails.CompletedReason.SUCCEEDED)
+      verify(mockComputationParticipants, never()).failComputationParticipant(any())
+      verify(mockSystemComputations).setComputationResult(any())
+      verify(mockProcessor).computeResult()
+    }
+
+  @Test
+  fun `polling after rollback recovers an accepted result before the attempt limit`() =
+    runBlocking<Unit> {
+      addQueuedComputation(Stage.COMPUTING)
+      var state = Computation.State.PENDING_COMPUTATION
+      whenever(mockSystemComputations.getComputation(any())).thenAnswer { kingdomState(state) }
+      whenever(mockSystemComputations.setComputationResult(any())).thenAnswer {
+        state = Computation.State.SUCCEEDED
+        throw Status.DEADLINE_EXCEEDED.asRuntimeException()
+      }
+      whenever(mockProcessor.computeResult()).thenReturn(MEASUREMENT_RESULT)
+      writeRequisitionData()
+      val mill = createMill(maximumAttempts = 1)
+      assertThat(mill.claimAndProcessWork()).isTrue()
+      assertThat(fakeComputationDb[LOCAL_ID]!!.computationStage)
+        .isEqualTo(Stage.COMPUTING.toProtocolStage())
+
+      assertThat(mill.claimAndProcessWork()).isTrue()
+      assertThat(fakeComputationDb[LOCAL_ID]!!.computationDetails.endingState)
+        .isEqualTo(ComputationDetails.CompletedReason.SUCCEEDED)
+      verify(mockProcessor).computeResult()
+      verify(mockSystemComputations).setComputationResult(any())
+      verify(mockComputationParticipants, never()).failComputationParticipant(any())
+    }
+
+  @Test
+  fun `polling preserves a result that wins after an exhausted attempt checks Kingdom`() =
+    runBlocking<Unit> {
+      addQueuedComputation(Stage.COMPUTING)
+      var state = Computation.State.PENDING_COMPUTATION
+      whenever(mockSystemComputations.getComputation(any())).thenAnswer { kingdomState(state) }
+      whenever(mockSystemComputations.setComputationResult(any()))
+        .thenThrow(Status.DEADLINE_EXCEEDED.asRuntimeException())
+      whenever(mockComputationParticipants.failComputationParticipant(any())).thenAnswer {
+        state = Computation.State.SUCCEEDED
+        throw Status.FAILED_PRECONDITION.asRuntimeException()
+      }
+      whenever(mockProcessor.computeResult()).thenReturn(MEASUREMENT_RESULT)
+      writeRequisitionData()
+      val mill = createMill(maximumAttempts = 1)
+      assertThat(mill.claimAndProcessWork()).isTrue()
+
+      assertThat(mill.claimAndProcessWork()).isTrue()
+      assertThat(fakeComputationDb[LOCAL_ID]!!.computationDetails.endingState)
+        .isEqualTo(ComputationDetails.CompletedReason.SUCCEEDED)
+      verify(mockProcessor).computeResult()
+      verify(mockSystemComputations).setComputationResult(any())
+      verify(mockComputationParticipants).failComputationParticipant(any())
+    }
+
+  @Test
+  fun `polling reconciles a result accepted before its write reaches Kingdom`() = runBlocking {
+    assertPollingReconcilesAcceptedResult(Status.FAILED_PRECONDITION)
+  }
+
+  @Test
+  fun `polling recovers a result when the response is unknown after commit`() = runBlocking {
+    assertPollingReconcilesAcceptedResult(Status.UNKNOWN)
+  }
+
+  private suspend fun assertPollingReconcilesAcceptedResult(status: Status) {
+    addQueuedComputation(Stage.COMPUTING)
+    whenever(mockSystemComputations.getComputation(any()))
+      .thenReturn(kingdomState(Computation.State.SUCCEEDED))
+    whenever(mockSystemComputations.setComputationResult(any()))
+      .thenThrow(status.asRuntimeException())
+    whenever(mockProcessor.computeResult()).thenReturn(MEASUREMENT_RESULT)
+    writeRequisitionData()
+
+    assertThat(createMill().claimAndProcessWork()).isTrue()
+    assertThat(fakeComputationDb[LOCAL_ID]!!.computationDetails.endingState)
+      .isEqualTo(ComputationDetails.CompletedReason.SUCCEEDED)
+    verify(mockSystemComputations).setComputationResult(any())
+    verify(mockComputationParticipants, never()).failComputationParticipant(any())
+  }
+
+  @Test
+  fun `a committed Duchy finish still emits a receipt when its response times out`() =
+    runBlocking<Unit> {
+      addQueuedComputation(Stage.COMPUTING)
+      var state = Computation.State.PENDING_COMPUTATION
+      whenever(mockSystemComputations.getComputation(any())).thenAnswer { kingdomState(state) }
+      whenever(mockSystemComputations.setComputationResult(any())).thenAnswer {
+        state = Computation.State.SUCCEEDED
+        kingdomState(state)
+      }
+      doAnswer { invocation ->
+          invocation.callRealMethod()
+          throw Status.DEADLINE_EXCEEDED.asRuntimeException()
+        }
+        .whenever(fakeComputationDb)
+        .endComputation(any(), any(), any(), any())
+      whenever(mockProcessor.computeResult()).thenReturn(MEASUREMENT_RESULT)
+      writeRequisitionData()
+
+      val messages = captureLogMessages { assertThat(deliverStage(WorkStage.COMPUTING)).isTrue() }
+      assertThat(messages.filter { it.startsWith("TrusTEE WorkItem applied:") }).hasSize(1)
+      assertThat(fakeComputationDb[LOCAL_ID]!!.computationDetails.endingState)
+        .isEqualTo(ComputationDetails.CompletedReason.SUCCEEDED)
+      verify(workItemAttempts).completeWorkItemAttempt(any())
+      verify(mockComputationParticipants, never()).failComputationParticipant(any())
+    }
+
+  @Test
+  fun `a failed Kingdom write cannot confirm a terminal stage`() =
+    runBlocking<Unit> {
+      addQueuedComputation(Stage.COMPUTING)
+      whenever(mockSystemComputations.getComputation(any()))
+        .thenReturn(kingdomState(Computation.State.PENDING_COMPUTATION))
+      whenever(mockComputationParticipants.failComputationParticipant(any()))
+        .thenThrow(Status.PERMISSION_DENIED.asRuntimeException())
+
+      assertThat(deliverStage(WorkStage.COMPUTING, mill = createMill(maximumAttempts = 0)))
+        .isFalse()
+
+      assertThat(fakeComputationDb[LOCAL_ID]!!.computationStage)
+        .isEqualTo(Stage.COMPUTING.toProtocolStage())
+      verify(mockProcessor, never()).computeResult()
+      verify(workItemAttempts, never()).completeWorkItemAttempt(any())
+    }
+
+  @Test
+  fun `accepted result is recovered without computing or submitting it again`() =
+    runBlocking<Unit> {
+      whenever(mockSystemComputations.getComputation(any()))
+        .thenReturn(kingdomState(Computation.State.SUCCEEDED))
+      addQueuedComputation(Stage.COMPUTING)
+
+      assertThat(deliverStage(WorkStage.COMPUTING)).isTrue()
+      assertThat(fakeComputationDb[LOCAL_ID]!!.computationDetails.endingState)
+        .isEqualTo(ComputationDetails.CompletedReason.SUCCEEDED)
+
+      assertThat(deliverStage(WorkStage.COMPUTING)).isTrue()
+      verify(mockProcessor, never()).computeResult()
+      verify(mockSystemComputations, never()).setComputationResult(any())
+      verify(workItemAttempts, times(2)).completeWorkItemAttempt(any())
+    }
+
+  @Test
+  fun `a lost result response is acknowledged only after the accepted outcome is read`() =
+    runBlocking<Unit> {
+      var state = Computation.State.PENDING_COMPUTATION
+      whenever(mockSystemComputations.getComputation(any())).thenAnswer { kingdomState(state) }
+      whenever(mockSystemComputations.setComputationResult(any())).thenAnswer {
+        state = Computation.State.SUCCEEDED
+        throw Status.UNKNOWN.asException()
+      }
+      whenever(mockProcessor.computeResult()).thenReturn(MEASUREMENT_RESULT)
+      writeRequisitionData()
+      addQueuedComputation(Stage.COMPUTING)
+
+      assertThat(deliverStage(WorkStage.COMPUTING)).isTrue()
+      assertThat(fakeComputationDb[LOCAL_ID]!!.computationDetails.endingState)
+        .isEqualTo(ComputationDetails.CompletedReason.SUCCEEDED)
+
+      verify(mockProcessor).computeResult()
+      verify(mockSystemComputations).setComputationResult(any())
+      verify(workItemAttempts).completeWorkItemAttempt(any())
+    }
+
+  @Test
+  fun `changed Duchy claim identities cannot write a result`() =
+    runBlocking<Unit> {
+      val claimed = computationToken {
+        globalComputationId = GLOBAL_ID
+        localComputationId = LOCAL_ID
+        computationStage = Stage.COMPUTING.toProtocolStage()
+        computationDetails = COMPUTATION_DETAILS
+        version = 1
+        attempt = 1
+        lockOwner = MILL_ID
+        lockExpirationTime = Instant.now().plusSeconds(300).toProtoTime()
+      }
+      doReturn(claimWorkResponse { token = claimed })
+        .whenever(duchyComputationsService)
+        .claimTrusTeeStage(any())
+      whenever(mockSystemComputations.getComputation(any()))
+        .thenReturn(kingdomState(Computation.State.PENDING_COMPUTATION))
+      val staleClaims =
+        listOf(
+          claimed.copy { localComputationId++ },
+          claimed.copy { computationStage = Stage.COMPLETE.toProtocolStage() },
+          claimed.copy { version++ },
+          claimed.copy { attempt++ },
+          claimed.copy { lockOwner = "other" },
+        )
+      for (stale in staleClaims) {
+        doReturn(getComputationTokenResponse { token = stale })
+          .whenever(duchyComputationsService)
+          .getComputationToken(any())
+        assertThat(deliverStage(WorkStage.COMPUTING)).isFalse()
+      }
+      verify(mockProcessor, never()).computeResult()
+      verify(mockSystemComputations, never()).setComputationResult(any())
+      verify(workItemAttempts, never()).completeWorkItemAttempt(any())
+    }
+
+  @Test
+  fun `initialization redelivery that repairs fulfillment emits a receipt`() =
+    runBlocking<Unit> {
+      addQueuedComputation(Stage.WAIT_TO_START)
+      whenever(mockSystemComputations.getComputation(any()))
+        .thenReturn(kingdomState(Computation.State.PENDING_COMPUTATION))
+
+      val messages = captureLogMessages {
+        assertThat(deliverStage(WorkStage.INITIALIZED)).isTrue()
+        assertThat(deliverStage(WorkStage.INITIALIZED)).isTrue()
+      }
+      val id = TrusTeeStageWorkItems.id(DUCHY_ID, GLOBAL_ID, WorkStage.INITIALIZED)
+      assertThat(messages.filter { it.startsWith("TrusTEE WorkItem applied:") })
+        .containsExactly(
+          "TrusTEE WorkItem applied: measurement=measurementConsumers/consumer/measurements/measurement stage=INITIALIZED attempt=workItems/$id/workItemAttempts/attempt"
+        )
+      assertThat(fakeComputationDb[LOCAL_ID]!!.computationStage)
+        .isEqualTo(Stage.COMPUTING.toProtocolStage())
+      verify(mockComputationParticipants, never()).setParticipantRequisitionParams(any())
+    }
+
+  @Test
+  fun `an initialization permission error remains permanent`() =
+    runBlocking<Unit> {
+      addQueuedComputation(Stage.INITIALIZED)
+      var state = Computation.State.PENDING_REQUISITION_FULFILLMENT
+      whenever(mockSystemComputations.getComputation(any())).thenAnswer { kingdomState(state) }
+      whenever(mockComputationParticipants.getComputationParticipant(any()))
+        .thenReturn(
+          computationParticipant {
+            name = ComputationParticipantKey(GLOBAL_ID, DUCHY_ID).toName()
+            requisitionParams = ComputationParticipant.RequisitionParams.getDefaultInstance()
+          }
+        )
+      whenever(mockComputationParticipants.failComputationParticipant(any())).thenAnswer {
+        state = Computation.State.FAILED
+        ComputationParticipant.getDefaultInstance()
+      }
+      doThrow(Status.PERMISSION_DENIED.asRuntimeException())
+        .whenever(duchyComputationsService)
+        .advanceComputationStage(any())
+
+      assertThat(deliverStage(WorkStage.INITIALIZED)).isFalse()
+      assertThat(fakeComputationDb[LOCAL_ID]!!.computationDetails.endingState)
+        .isEqualTo(ComputationDetails.CompletedReason.FAILED)
+      verify(mockComputationParticipants).failComputationParticipant(any())
+      verify(workItemAttempts).failWorkItemAttempt(any())
+      verify(workItems, never()).failWorkItem(any())
+      verify(workItemAttempts, never()).completeWorkItemAttempt(any())
+    }
+
+  @Test
+  fun `a claim for a different computation or protocol cannot enter the processor`() =
+    runBlocking<Unit> {
+      val validToken = computationToken {
+        globalComputationId = GLOBAL_ID
+        computationStage = Stage.COMPUTING.toProtocolStage()
+        computationDetails = COMPUTATION_DETAILS
+      }
+      val wrongTokens =
+        listOf(
+          validToken.copy { globalComputationId = "other" },
+          validToken.copy { computationStage = Stage.INITIALIZED.toProtocolStage() },
+          validToken.copy { clearComputationDetails() },
+        )
+      for (wrong in wrongTokens) {
+        doReturn(claimWorkResponse { token = wrong })
+          .whenever(duchyComputationsService)
+          .claimTrusTeeStage(any())
+        assertThat(deliverStage(WorkStage.COMPUTING)).isFalse()
+      }
+
+      verify(mockSystemComputations, never()).getComputation(any())
+      verify(mockProcessor, never()).computeResult()
+      verify(workItemAttempts, never()).completeWorkItemAttempt(any())
+    }
+
+  @Test
+  fun `an unavailable Duchy read cannot confirm an already claimed or purged stage`() =
+    runBlocking<Unit> {
+      doThrow(Status.UNAVAILABLE.asRuntimeException())
+        .whenever(fakeComputationDb)
+        .readComputationToken(GLOBAL_ID)
+
+      assertThat(deliverStage(WorkStage.COMPUTING)).isFalse()
+      verify(mockSystemComputations, never()).getComputation(any())
+      verify(workItemAttempts).failWorkItemAttempt(any())
+      verify(workItemAttempts, never()).completeWorkItemAttempt(any())
+    }
+
+  @Test
+  fun `a malformed work envelope cannot acquire a local attempt`() =
+    runBlocking<Unit> {
+      addQueuedComputation(Stage.INITIALIZED)
+
+      assertThat(deliverStage(WorkStage.INITIALIZED, params = ProtoAny.getDefaultInstance()))
+        .isFalse()
+
+      assertThat(fakeComputationDb[LOCAL_ID]!!.attempt).isEqualTo(0)
+      verify(workItemAttempts).failWorkItemAttempt(any())
+      verify(workItems, never()).failWorkItem(any())
+      verify(workItemAttempts, never()).completeWorkItemAttempt(any())
+    }
+
+  @Test
+  fun `queued compute retries while Kingdom has not made it ready`() =
+    runBlocking<Unit> {
+      addQueuedComputation(Stage.COMPUTING)
+      whenever(mockSystemComputations.getComputation(any()))
+        .thenReturn(kingdomState(Computation.State.PENDING_REQUISITION_FULFILLMENT))
+
+      assertThat(deliverStage(WorkStage.COMPUTING)).isFalse()
+      assertThat(fakeComputationDb[LOCAL_ID]!!.computationStage)
+        .isEqualTo(Stage.COMPUTING.toProtocolStage())
+      verify(mockProcessor, never()).computeResult()
+      verify(mockSystemComputations, never()).setComputationResult(any())
+      verify(workItemAttempts, never()).completeWorkItemAttempt(any())
+    }
+
+  @Test
+  fun `terminal compute fails only the delivered attempt`() =
+    runBlocking<Unit> {
+      addQueuedComputation(Stage.COMPUTING)
+      whenever(mockSystemComputations.getComputation(any()))
+        .thenReturn(kingdomState(Computation.State.CANCELLED))
+      whenever(workItemAttempts.failWorkItemAttempt(any()))
+        .thenThrow(Status.FAILED_PRECONDITION.asRuntimeException())
+
+      assertThat(deliverStage(WorkStage.COMPUTING)).isFalse()
+      assertThat(fakeComputationDb[LOCAL_ID]!!.computationStage)
+        .isEqualTo(Stage.COMPUTING.toProtocolStage())
+      verify(mockProcessor, never()).computeResult()
+      verify(mockComputationParticipants, never()).failComputationParticipant(any())
+      verify(workItemAttempts, never()).completeWorkItemAttempt(any())
+      val requests = argumentCaptor<FailWorkItemAttemptRequest>()
+      verify(workItemAttempts).failWorkItemAttempt(requests.capture())
+      assertThat(requests.firstValue.name)
+        .isEqualTo(
+          "workItems/${TrusTeeStageWorkItems.id(DUCHY_ID, GLOBAL_ID, WorkStage.COMPUTING)}/workItemAttempts/attempt"
+        )
+      verify(workItems, never()).failWorkItem(any())
+    }
+
+  @Test
+  fun `initialization replay is settled while the winning result awaits local finish`() =
+    runBlocking<Unit> {
+      addQueuedComputation(Stage.COMPUTING)
+      whenever(mockSystemComputations.getComputation(any()))
+        .thenReturn(kingdomState(Computation.State.SUCCEEDED))
+
+      assertThat(deliverStage(WorkStage.INITIALIZED)).isTrue()
+      assertThat(fakeComputationDb[LOCAL_ID]!!.computationStage)
+        .isEqualTo(Stage.COMPUTING.toProtocolStage())
+      verify(mockComputationParticipants, never()).setParticipantRequisitionParams(any())
+      verify(mockSystemComputations, never()).setComputationResult(any())
+      verify(workItemAttempts).completeWorkItemAttempt(any())
+    }
+
+  @Test
+  fun `a result that wins during exhausted attempt failure stays successful`() =
+    runBlocking<Unit> {
+      addQueuedComputation(Stage.COMPUTING)
+      var state = Computation.State.PENDING_COMPUTATION
+      whenever(mockSystemComputations.getComputation(any())).thenAnswer { kingdomState(state) }
+      whenever(mockComputationParticipants.failComputationParticipant(any())).thenAnswer {
+        state = Computation.State.SUCCEEDED
+        throw Status.FAILED_PRECONDITION.asRuntimeException()
+      }
+
+      assertThat(deliverStage(WorkStage.COMPUTING, mill = createMill(maximumAttempts = 0))).isTrue()
+      assertThat(fakeComputationDb[LOCAL_ID]!!.computationDetails.endingState)
+        .isEqualTo(ComputationDetails.CompletedReason.SUCCEEDED)
+      verify(mockProcessor, never()).computeResult()
+      verify(mockSystemComputations, never()).setComputationResult(any())
+      verify(workItemAttempts).completeWorkItemAttempt(any())
+    }
+
+  @Test
+  fun `a rejected Kingdom failure is retried while the result is still pending`() = runBlocking {
+    assertRejectedFailure(Computation.State.PENDING_COMPUTATION, Stage.COMPUTING)
+  }
+
+  @Test
+  fun `a rejected Kingdom failure does not finish a cancelled computation`() = runBlocking {
+    assertRejectedFailure(Computation.State.CANCELLED, Stage.COMPUTING)
+  }
+
+  @Test
+  fun `a rejected Kingdom failure can finish a computation Kingdom confirms failed`() =
+    runBlocking {
+      assertRejectedFailure(Computation.State.FAILED, Stage.COMPLETE)
+    }
+
+  private suspend fun assertRejectedFailure(outcome: Computation.State, expectedLocalStage: Stage) {
+    addQueuedComputation(Stage.COMPUTING)
+    var state = Computation.State.PENDING_COMPUTATION
+    whenever(mockSystemComputations.getComputation(any())).thenAnswer { kingdomState(state) }
+    whenever(mockComputationParticipants.failComputationParticipant(any())).thenAnswer {
+      state = outcome
+      throw Status.FAILED_PRECONDITION.asRuntimeException()
+    }
+
+    assertThat(deliverStage(WorkStage.COMPUTING, mill = createMill(maximumAttempts = 0))).isFalse()
+    assertThat(fakeComputationDb[LOCAL_ID]!!.computationStage)
+      .isEqualTo(expectedLocalStage.toProtocolStage())
+    if (outcome == Computation.State.FAILED) {
+      assertThat(fakeComputationDb[LOCAL_ID]!!.computationDetails.endingState)
+        .isEqualTo(ComputationDetails.CompletedReason.FAILED)
+    }
+    verify(mockProcessor, never()).computeResult()
+    verify(workItemAttempts, never()).completeWorkItemAttempt(any())
+    verify(workItems, never()).failWorkItem(any())
+  }
+
+  @Test
+  fun `work item identity is stable and distinguishes each route component`() {
+    val id = TrusTeeStageWorkItems.id(DUCHY_ID, GLOBAL_ID, WorkStage.INITIALIZED)
+
+    assertThat(TrusTeeStageWorkItems.id(DUCHY_ID, GLOBAL_ID, WorkStage.INITIALIZED)).isEqualTo(id)
+    assertThat(
+        listOf(
+          id,
+          TrusTeeStageWorkItems.id("another-duchy", GLOBAL_ID, WorkStage.INITIALIZED),
+          TrusTeeStageWorkItems.id(DUCHY_ID, "another-computation", WorkStage.INITIALIZED),
+          TrusTeeStageWorkItems.id(DUCHY_ID, GLOBAL_ID, WorkStage.COMPUTING),
+        )
+      )
+      .containsNoDuplicates()
+  }
+
+  @Test
+  fun `initialization replay on cancellation requires durable parameters for this participant`() =
+    runBlocking<Unit> {
+      // Both deliveries have the same route and no local row. Kingdom preserves the participant
+      // parameters only when the initialization effect happened before the terminal transition.
+      val cancelled = kingdomState(Computation.State.CANCELLED)
+      val otherParticipant = computationParticipant {
+        name = ComputationParticipantKey(GLOBAL_ID, "other").toName()
+        requisitionParams =
+          ComputationParticipantKt.requisitionParams {
+            trusTee = ComputationParticipant.RequisitionParams.TrusTee.getDefaultInstance()
+          }
+      }
+      val initialized =
+        cancelled.copy {
+          computationParticipants +=
+            otherParticipant.copy { name = ComputationParticipantKey(GLOBAL_ID, DUCHY_ID).toName() }
+        }
+      whenever(mockSystemComputations.getComputation(any()))
+        .thenReturn(cancelled.copy { computationParticipants += otherParticipant })
+        .thenReturn(
+          cancelled.copy {
+            computationParticipants += computationParticipant {
+              name = ComputationParticipantKey(GLOBAL_ID, DUCHY_ID).toName()
+            }
+          }
+        )
+        .thenReturn(initialized)
+
+      repeat(2) { assertThat(deliverStage(WorkStage.INITIALIZED)).isFalse() }
+      verify(workItemAttempts, times(2)).failWorkItemAttempt(any())
+      verify(workItemAttempts, never()).completeWorkItemAttempt(any())
+      assertThat(deliverStage(WorkStage.INITIALIZED)).isTrue()
+      verify(workItems, never()).failWorkItem(any())
+      verify(workItemAttempts).completeWorkItemAttempt(any())
+      verify(mockComputationParticipants, never()).setParticipantRequisitionParams(any())
+      addQueuedComputation(Stage.INITIALIZED)
+      assertThat(deliverStage(WorkStage.INITIALIZED)).isTrue()
+      verify(workItemAttempts, times(2)).completeWorkItemAttempt(any())
+      verify(workItems, never()).failWorkItem(any())
+    }
+
+  @Test
+  fun `no local claim cannot acknowledge a successful computation of another identity or protocol`() =
+    runBlocking<Unit> {
+      val succeeded = kingdomState(Computation.State.SUCCEEDED)
+      whenever(mockSystemComputations.getComputation(any()))
+        .thenReturn(succeeded.copy { name = "computations/other" })
+        .thenReturn(
+          succeeded.copy {
+            mpcProtocolConfig =
+              ComputationKt.mpcProtocolConfig {
+                trusTeeV2 = Computation.MpcProtocolConfig.TrusTeeV2.getDefaultInstance()
+              }
+          }
+        )
+        .thenReturn(succeeded)
+
+      assertThat(deliverStage(WorkStage.COMPUTING)).isFalse()
+      assertThat(deliverStage(WorkStage.COMPUTING)).isFalse()
+      verify(workItemAttempts, never()).completeWorkItemAttempt(any())
+      assertThat(deliverStage(WorkStage.COMPUTING)).isTrue()
+      verify(mockProcessor, never()).computeResult()
+      verify(workItemAttempts).completeWorkItemAttempt(any())
+    }
+
+  @Test
+  fun `cancellation during result submission does not run computation failure handling`() =
+    runBlocking<Unit> {
+      addQueuedComputation(Stage.COMPUTING)
+      var state = Computation.State.PENDING_COMPUTATION
+      whenever(mockSystemComputations.getComputation(any())).thenAnswer { kingdomState(state) }
+      whenever(mockSystemComputations.setComputationResult(any())).thenAnswer {
+        state = Computation.State.CANCELLED
+        throw Status.FAILED_PRECONDITION.asRuntimeException()
+      }
+      whenever(mockProcessor.computeResult()).thenReturn(MEASUREMENT_RESULT)
+      writeRequisitionData()
+
+      assertThat(deliverStage(WorkStage.COMPUTING)).isFalse()
+      verify(workItemAttempts).failWorkItemAttempt(any())
+      verify(workItems, never()).failWorkItem(any())
+      verify(mockComputationParticipants, never()).failComputationParticipant(any())
+      verify(workItemAttempts, never()).completeWorkItemAttempt(any())
+      assertThat(fakeComputationDb[LOCAL_ID]!!.computationStage)
+        .isEqualTo(Stage.COMPUTING.toProtocolStage())
+    }
+
+  @Test
+  fun `an unavailable Kingdom cannot confirm work for a purged computation`() =
+    runBlocking<Unit> {
+      whenever(mockSystemComputations.getComputation(any()))
+        .thenThrow(Status.UNAVAILABLE.asRuntimeException())
+        .thenReturn(kingdomState(Computation.State.SUCCEEDED))
+
+      assertThat(deliverStage(WorkStage.COMPUTING)).isFalse()
+      assertThat(deliverStage(WorkStage.COMPUTING)).isTrue()
+      verify(mockProcessor, never()).computeResult()
+      verify(workItemAttempts).completeWorkItemAttempt(any())
+    }
+
+  @Test
+  fun `a result RPC timeout retries when Kingdom has not committed`() =
+    runBlocking<Unit> {
+      addQueuedComputation(Stage.COMPUTING)
+      whenever(mockSystemComputations.getComputation(any()))
+        .thenReturn(kingdomState(Computation.State.PENDING_COMPUTATION))
+      whenever(mockSystemComputations.setComputationResult(any()))
+        .thenThrow(Status.DEADLINE_EXCEEDED.asRuntimeException())
+      whenever(mockProcessor.computeResult()).thenReturn(MEASUREMENT_RESULT)
+      writeRequisitionData()
+
+      assertThat(deliverStage(WorkStage.COMPUTING)).isFalse()
+      assertThat(fakeComputationDb[LOCAL_ID]!!.computationStage)
+        .isEqualTo(Stage.COMPUTING.toProtocolStage())
+      verify(mockSystemComputations).setComputationResult(any())
+      verify(workItemAttempts, never()).completeWorkItemAttempt(any())
+    }
+
+  @Test
+  fun `queue will not acknowledge initialization if Kingdom still expects parameters`() =
+    runBlocking<Unit> {
+      addQueuedComputation(Stage.WAIT_TO_START)
+      whenever(mockSystemComputations.getComputation(any()))
+        .thenReturn(kingdomState(Computation.State.PENDING_REQUISITION_PARAMS))
+
+      assertThat(deliverStage(WorkStage.INITIALIZED)).isFalse()
+      assertThat(fakeComputationDb[LOCAL_ID]!!.computationStage)
+        .isEqualTo(Stage.WAIT_TO_START.toProtocolStage())
+      verify(workItemAttempts, never()).completeWorkItemAttempt(any())
+    }
+
+  @Test
+  fun `queue stage routing rejects either a blank ID or an unsupported stage`() {
+    for ((id, stage) in
+      listOf("" to WorkStage.INITIALIZED, GLOBAL_ID to WorkStage.STAGE_UNSPECIFIED)) {
+      assertFailsWith<IllegalArgumentException> { TrusTeeStageWorkItems.params(id, stage) }
+      val wire =
+        ProtoAny.pack(
+          workItemParams {
+            appParams =
+              ProtoAny.pack(
+                trusTeeStageWorkItemParams {
+                  globalComputationId = id
+                  this.stage = stage
+                }
+              )
+          }
+        )
+      assertFailsWith<InvalidProtocolBufferException> { TrusTeeStageWorkItems.unpack(wire) }
+    }
+  }
+
+  @Test
+  fun `queue worker rejects a lease outside the allowed watchdog window`() =
+    runBlocking<Unit> {
+      assertFailsWith<IllegalArgumentException> {
+        deliverStage(WorkStage.COMPUTING, lockDuration = Duration.ofHours(2))
+      }
+      assertFailsWith<IllegalArgumentException> {
+        deliverStage(WorkStage.COMPUTING, lockDuration = Duration.ofMinutes(3))
+      }
+      verify(workItemAttempts, never()).completeWorkItemAttempt(any())
+    }
+
+  private fun kingdomState(state: Computation.State) = computation {
+    name = "computations/$GLOBAL_ID"
+    this.state = state
+    measurement = "measurementConsumers/consumer/measurements/measurement"
+    mpcProtocolConfig =
+      ComputationKt.mpcProtocolConfig {
+        trusTee = Computation.MpcProtocolConfig.TrusTee.getDefaultInstance()
+      }
+  }
+
+  private fun addQueuedComputation(stage: Stage) {
+    fakeComputationDb.addComputation(
+      LOCAL_ID,
+      stage.toProtocolStage(),
+      computationDetails = COMPUTATION_DETAILS,
+      requisitions = REQUISITIONS,
+    )
+  }
+
+  private suspend fun deliverStage(
+    stage: WorkStage,
+    mill: TrusTeeMill = createMill(),
+    params: ProtoAny = TrusTeeStageWorkItems.params(GLOBAL_ID, stage),
+    lockDuration: Duration = Duration.ofMinutes(5),
+  ): Boolean {
+    val workItemName = "workItems/${TrusTeeStageWorkItems.id(DUCHY_ID, GLOBAL_ID, stage)}"
+    whenever(workItemAttempts.createWorkItemAttempt(any()))
+      .thenReturn(
+        workItemAttempt {
+          name = "$workItemName/workItemAttempts/attempt"
+          leaseExpirationTime = Instant.now().plusSeconds(600).toProtoTime()
+        }
+      )
+    var acknowledged: Boolean? = null
+    val queue = Channel<QueueSubscriber.QueueMessage<WorkItem>>(1)
+    queue.send(
+      QueueSubscriber.QueueMessage(
+        body =
+          workItem {
+            name = workItemName
+            generation = 1
+            workItemParams = params
+          },
+        ackId = "ack",
+        consumer =
+          object : MessageConsumer {
+            override fun ack() {
+              acknowledged = true
+            }
+
+            override fun nack() {
+              acknowledged = false
+            }
+          },
+      )
+    )
+    queue.close()
+    val subscriber =
+      object : QueueSubscriber {
+        @Suppress("UNCHECKED_CAST")
+        override fun <T : Message> subscribe(
+          subscriptionId: String,
+          parser: Parser<T>,
+        ): ReceiveChannel<QueueSubscriber.QueueMessage<T>> =
+          queue as ReceiveChannel<QueueSubscriber.QueueMessage<T>>
+
+        override fun close() {
+          queue.cancel()
+        }
+      }
+    TrusTeeWorkItemApplication(
+        "test-subscription",
+        subscriber,
+        WorkItemsCoroutineStub(grpcTestServerRule.channel),
+        WorkItemAttemptsCoroutineStub(grpcTestServerRule.channel),
+        mill,
+        lockDuration = lockDuration,
+        maxAttemptRuntime = Duration.ofMinutes(3),
+        attemptStopGracePeriod = Duration.ofSeconds(5),
+      )
+      .use { app -> withTimeout(15_000) { app.run() } }
+    return checkNotNull(acknowledged)
   }
 
   @Test
