@@ -283,7 +283,7 @@ package k8s
 			spec: template: spec: {
 				// Give the gateway's two-minute HTTP drain time to complete.
 				terminationGracePeriodSeconds: 130
-				_dependencies: _ | *[_reportingApiTarget.serviceName]
+				_dependencies:                 _ | *[_reportingApiTarget.serviceName]
 			}
 		}
 
