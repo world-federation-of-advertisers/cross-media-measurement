@@ -48,6 +48,7 @@ import org.wfanet.measurement.edpaggregator.v1alpha.listRawImpressionUploadFiles
 import org.wfanet.measurement.edpaggregator.v1alpha.rawImpressionUploadFile
 import org.wfanet.measurement.storage.ParquetRow
 import org.wfanet.measurement.storage.ParquetStorageClient
+import org.wfanet.measurement.storage.ParquetStorageClient.ParquetFooter
 import org.wfanet.measurement.storage.ParquetValue
 import org.wfanet.measurement.storage.parquetRow
 import org.wfanet.measurement.storage.parquetValue
@@ -170,7 +171,7 @@ class RawImpressionSourceTest {
     opened: ConcurrentLinkedQueue<String>? = null,
     committed: ConcurrentLinkedQueue<String>? = null,
     closed: ConcurrentLinkedQueue<String>? = null,
-  ): suspend (String, Map<String, String>) -> RawImpressionSource.BlobSink<ParquetRawEvent> =
+  ): suspend (String, ParquetFooter) -> RawImpressionSource.BlobSink<ParquetRawEvent> =
     { blobUri, _ ->
       opened?.add(blobUri)
       object : RawImpressionSource.BlobSink<ParquetRawEvent> {

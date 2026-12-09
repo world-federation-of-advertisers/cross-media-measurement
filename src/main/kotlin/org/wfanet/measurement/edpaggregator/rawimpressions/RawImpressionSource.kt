@@ -42,6 +42,7 @@ import org.wfanet.measurement.edpaggregator.v1alpha.RawImpressionUploadFileServi
 import org.wfanet.measurement.edpaggregator.v1alpha.getRawImpressionUploadFileRequest
 import org.wfanet.measurement.edpaggregator.v1alpha.listRawImpressionUploadFilesRequest
 import org.wfanet.measurement.storage.ParquetStorageClient
+import org.wfanet.measurement.storage.ParquetStorageClient.ParquetFooter
 import org.wfanet.measurement.storage.ParquetValue
 
 /**
@@ -288,9 +289,9 @@ class RawImpressionSource<E : ParquetRawEvent>(
    * [UserIdDigest]) are responsible for de-duplicating in their [BlobSink].
    *
    * @param openSink mints a fresh [BlobSink] for one input file, given its `blobUri` and the file's
-   *   plaintext Parquet footer key-value metadata (read once per file). Called once per file. The
-   *   returned sink's [BlobSink.processBatch] is invoked concurrently (see [BlobSink]); any state
-   *   shared across files captured by this lambda must be concurrency-safe.
+   *   plaintext Parquet footer (read once per file). Called once per file. The returned sink's
+   *   [BlobSink.processBatch] is invoked concurrently (see [BlobSink]); any state shared across
+   *   files captured by this lambda must be concurrency-safe.
    */
   /**
    * Reads the schema of the upload's first input file and fails if any column the mapping needs is
@@ -323,8 +324,12 @@ class RawImpressionSource<E : ParquetRawEvent>(
   }
 
   suspend fun streamBlobs(
-    openSink: suspend (blobUri: String, footerMetadata: Map<String, String>) -> BlobSink<E>
+    openSink: suspend (blobUri: String, footer: ParquetFooter) -> BlobSink<E>
   ) {
+    val openValidatedSink: suspend (String, ParquetFooter) -> BlobSink<E> = { blobUri, footer ->
+      validateUserIdColumns(blobUri, footer)
+      openSink(blobUri, footer)
+    }
     val blobs = discoverBlobs()
     logger.info(
       "Starting raw-impression read of ${blobs.size} file(s) for shard " +
@@ -341,7 +346,9 @@ class RawImpressionSource<E : ParquetRawEvent>(
     coroutineScope {
       for (blob in blobs) {
         launch(readDispatcher) {
-          openFiles.withPermit { processBlob(blob, openSink, cpuDispatcher, inFlight, progress) }
+          openFiles.withPermit {
+            processBlob(blob, openValidatedSink, cpuDispatcher, inFlight, progress)
+          }
         }
       }
     }
@@ -355,7 +362,7 @@ class RawImpressionSource<E : ParquetRawEvent>(
    */
   private suspend fun processBlob(
     blob: RawImpressionBlob,
-    openSink: suspend (blobUri: String, footerMetadata: Map<String, String>) -> BlobSink<E>,
+    openSink: suspend (blobUri: String, footer: ParquetFooter) -> BlobSink<E>,
     cpuDispatcher: CoroutineDispatcher,
     inFlight: Semaphore,
     progress: ProgressTracker,
@@ -367,16 +374,8 @@ class RawImpressionSource<E : ParquetRawEvent>(
     val parquetBlob =
       parquetStorageClient.getBlob(generationMatchedBlobUri)
         ?: error("Raw-impression blob not found: $blobUri")
-    val footer = parquetStorageClient.readFooter(generationMatchedBlobUri)
-    for (field in footer.schema.fields) {
-      if (field.name in userIdColumns) {
-        require(field.isStringOrIntegerId()) {
-          "User ID column '${field.name}' of '$blobUri' must be a scalar Parquet string or integer " +
-            "(found $field)"
-        }
-      }
-    }
-    val sink = openSink(blobUri, footer.keyValueMetadata)
+    // The labeler uses the event date and the declared nullability of its identity columns.
+    val sink = openSink(blobUri, parquetStorageClient.readFooter(generationMatchedBlobUri))
     var primary: Throwable? = null
     try {
       // The per-file scope owns this file's batch jobs; it returns the reader's
@@ -536,6 +535,17 @@ class RawImpressionSource<E : ParquetRawEvent>(
 
   private fun org.wfanet.measurement.edpaggregator.v1alpha.RawImpressionUploadFile
     .toRawImpressionBlob(): RawImpressionBlob = RawImpressionBlob(blobUri, blobGeneration)
+
+  private fun validateUserIdColumns(blobUri: String, footer: ParquetFooter) {
+    for (field in footer.schema.fields) {
+      if (field.name in userIdColumns) {
+        require(field.isStringOrIntegerId()) {
+          "User ID column '${field.name}' of '$blobUri' must be a scalar Parquet string or integer " +
+            "(found $field)"
+        }
+      }
+    }
+  }
 
   /** Tests the declared type before the row decoder can collapse distinct logical types. */
   private fun Type.isStringOrIntegerId(): Boolean {
