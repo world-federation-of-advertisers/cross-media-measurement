@@ -16,19 +16,35 @@ locals {
   # Cloud Monitoring requires longer evaluation intervals when the query
   # looks beyond the most recent 25 hours of samples.
   edpa_function_policy_evaluation_intervals = {
-    activities_missing              = "300s"
-    availability_monitor_overdue    = "300s"
-    fetcher_recent_provider_missing = "300s"
-    vid_missing_dispatch            = "300s"
-    vid_missing_healing             = "300s"
-    vid_missing_health              = "300s"
-    vid_recovery_twice              = "300s"
-    weekly_recovery_overdue         = "7200s"
+    vid_recovery_twice = "300s"
   }
 
-  edpa_paused_function_policies = {
-    fetcher_recent_provider_missing = var.requisition_fetcher_scheduler_config.paused
-    vid_missing_healing             = var.vid_labeling_healing_controller_scheduler_config.paused
+  edpa_schedule_alert_jobs = {
+    activities_missing              = "activities"
+    availability_monitor_overdue    = "availability"
+    fetcher_recent_provider_missing = "fetcher"
+    vid_missing_dispatch            = "vid_dispatch"
+    vid_missing_health              = "vid_health"
+    vid_missing_healing             = "vid_healing"
+    weekly_recovery_overdue         = "recovery"
+  }
+  edpa_schedule_alert_identities = {
+    for rule, kind in local.edpa_schedule_alert_jobs : rule => [
+      for id, job in local.edpa_enabled_scheduled_jobs : id if job.job == kind
+    ]
+  }
+  edpa_schedule_alert_queries = {
+    for rule, ids in local.edpa_schedule_alert_identities : rule =>
+    length(ids) == 0 ? "vector(0) > 0" : join(" or ", [for id in ids : local.edpa_scheduled_job_overdue[id]])
+  }
+  edpa_schedule_alert_ages = {
+    for rule, ids in local.edpa_schedule_alert_identities : rule =>
+    max(concat([0], [for id in ids : local.edpa_enabled_scheduled_jobs[id].max_age_seconds])...)
+  }
+  # Cloud Monitoring requires a slower evaluation when querying older samples.
+  edpa_schedule_alert_intervals = {
+    for rule, age in local.edpa_schedule_alert_ages : rule =>
+    age > 604800 ? "7200s" : age > 90000 ? "300s" : "60s"
   }
 
   edpa_function_telemetry_dependent = toset([
@@ -162,10 +178,10 @@ locals {
       action   = "Compare fetch volume, backing RPCs, and instance pressure in EDPA Overview."
     }
     fetcher_recent_provider_missing = {
-      name     = "Previously reporting Fetcher provider has no samples for 20 minutes"
-      query    = "sum by (edpa_data_provider_name) (increase({\"workload.googleapis.com/edpa.requisition_fetcher.fetch_latency_count\",project_id=${jsonencode(local.google_project_id)},monitored_resource=\"generic_task\"}[7d])) > 0 unless on (edpa_data_provider_name) sum by (edpa_data_provider_name) (increase({\"workload.googleapis.com/edpa.requisition_fetcher.fetch_latency_count\",project_id=${jsonencode(local.google_project_id)},monitored_resource=\"generic_task\"}[20m])) > 0"
+      name     = "Requisition Fetcher provider missed its scheduled run"
+      query    = local.edpa_schedule_alert_queries.fetcher_recent_provider_missing
       duration = "0s"
-      action   = "Check the configured provider, Scheduler, and the Fetcher logs. The rule requires history and an independently verified normal runtime shorter than the grace period."
+      action   = "Check the configured provider, Scheduler, and the Fetcher logs. Verify that normal runtime fits the configured grace."
     }
     requisition_fetcher_http_failures = {
       name     = "Requisition fetcher: all recent requests fail"
@@ -204,10 +220,10 @@ locals {
       action   = "Check the daily CronJob, its latest Job logs, and the Event Groups dashboard."
     }
     activities_missing = {
-      name     = "Previously reporting Event Group Activities job missed its daily run"
-      query    = "max by (container_name) (present_over_time({\"workload.googleapis.com/edpa.event_group_activity.sync_latency_count\",project_id=${jsonencode(local.google_project_id)},monitored_resource=\"k8s_container\",container_name=~\"sync-event-group-activities.*\"}[7d])) unless on (container_name) max by (container_name) (present_over_time({\"workload.googleapis.com/edpa.event_group_activity.sync_latency_count\",project_id=${jsonencode(local.google_project_id)},monitored_resource=\"k8s_container\",container_name=~\"sync-event-group-activities.*\"}[25h]))"
+      name     = "Event Group Activities missed its scheduled run"
+      query    = local.edpa_schedule_alert_queries.activities_missing
       duration = "0s"
-      action   = "Check the last started Job and its configuration. The history-based rule requires an earlier sample for each job."
+      action   = "Check the last started Job and its configuration."
     }
   }
 }
@@ -222,7 +238,7 @@ resource "google_monitoring_alert_policy" "edpa_function_and_job" {
   project      = local.google_project_id
   display_name = "EDPA: ${each.value.name}"
   combiner     = "OR"
-  enabled = var.operator_alert_notification_channels != null && !lookup(local.edpa_paused_function_policies, each.key, false) && (
+  enabled = var.operator_alert_notification_channels != null && (length(lookup(local.edpa_schedule_alert_identities, each.key, ["unscheduled"])) > 0) && (
     var.edpa_function_metric_policies_enabled || !contains(local.edpa_function_telemetry_dependent, each.key)
   )
   notification_channels = coalesce(var.operator_alert_notification_channels, [])
@@ -233,7 +249,7 @@ resource "google_monitoring_alert_policy" "edpa_function_and_job" {
     condition_prometheus_query_language {
       query                     = each.value.query
       duration                  = each.value.duration
-      evaluation_interval       = lookup(local.edpa_function_policy_evaluation_intervals, each.key, "60s")
+      evaluation_interval       = lookup(merge(local.edpa_function_policy_evaluation_intervals, local.edpa_schedule_alert_intervals), each.key, "60s")
       rule_group                = "edpa_functions_and_jobs"
       alert_rule                = each.key
       disable_metric_validation = true

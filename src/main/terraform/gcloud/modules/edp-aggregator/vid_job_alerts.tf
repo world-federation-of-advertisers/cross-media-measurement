@@ -13,13 +13,6 @@
 # limitations under the License.
 
 locals {
-  # Support the minute cadence and the documented hourly fallback. Other cron
-  # schedules use the daily grace until a specific alert interval is configured.
-  edpa_vid_dispatch_max_age_seconds = try(
-    tonumber(regex("^[*]/([0-9]+) [*] [*] [*] [*]$", var.vid_labeling_dispatch_scheduler_config.schedule)[0]) * 240,
-    (tonumber(regex("^[0-9]+ [*]/([0-9]+) [*] [*] [*]$", var.vid_labeling_dispatch_scheduler_config.schedule)[0]) + 1) * 3600,
-    25 * 3600,
-  )
   edpa_vid_job_alert_rules = {
     uploads_stuck = {
       name     = "VID monitor uploads stuck"
@@ -119,19 +112,19 @@ locals {
     }
     vid_missing_dispatch = {
       name     = "Scheduled VID dispatch has no recent success"
-      query    = "time() - max by (task, data_provider_name) (max_over_time({\"workload.googleapis.com/edpa.vid_labeling.scheduled_last_success\",project_id=${jsonencode(local.google_project_id)},monitored_resource=\"generic_task\",task=\"dispatch\"}[7d])) > ${local.edpa_vid_dispatch_max_age_seconds}"
+      query    = local.edpa_schedule_alert_queries.vid_missing_dispatch
       duration = "0s"
       action   = "Open EDPA VID labelling and inspect the failed task and provider before starting a replay or recovery."
     }
     vid_missing_health = {
       name     = "Scheduled VID health has no recent success"
-      query    = "time() - max by (task, data_provider_name) (max_over_time({\"workload.googleapis.com/edpa.vid_labeling.scheduled_last_success\",project_id=${jsonencode(local.google_project_id)},monitored_resource=\"generic_task\",task=\"health\"}[7d])) > 90000"
+      query    = local.edpa_schedule_alert_queries.vid_missing_health
       duration = "0s"
       action   = "Open EDPA VID labelling and inspect the failed task and provider before starting a replay or recovery."
     }
     vid_missing_healing = {
       name     = "Scheduled VID healing has no recent success"
-      query    = "time() - max by (task, data_provider_name) (max_over_time({\"workload.googleapis.com/edpa.vid_labeling.scheduled_last_success\",project_id=${jsonencode(local.google_project_id)},monitored_resource=\"generic_task\",task=\"healing\"}[7d])) > 1200"
+      query    = local.edpa_schedule_alert_queries.vid_missing_healing
       duration = "0s"
       action   = "Open EDPA VID labelling and inspect the failed task and provider before starting a replay or recovery."
     }
