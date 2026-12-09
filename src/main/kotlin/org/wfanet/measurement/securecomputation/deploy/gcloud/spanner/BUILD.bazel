@@ -19,6 +19,7 @@ kt_jvm_library(
             "//src/test/kotlin/org/wfanet/measurement/securecomputation/deploy:__subpackages__",
         ],
     deps = [
+        "//imports/java/io/opentelemetry/api",
         "//src/main/kotlin/org/wfanet/measurement/common:id_generator",
         "//src/main/kotlin/org/wfanet/measurement/common/telemetry:report_tracing",
         "//src/main/kotlin/org/wfanet/measurement/securecomputation/controlplane/v1alpha:resource_conversion",
