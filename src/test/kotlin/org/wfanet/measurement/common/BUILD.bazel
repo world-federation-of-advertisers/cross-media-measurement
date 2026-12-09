@@ -3,6 +3,19 @@ load("@wfa_rules_kotlin_jvm//kotlin:defs.bzl", "kt_jvm_test")
 package(default_testonly = True)
 
 kt_jvm_test(
+    name = "ExceptionDiagnosticsTest",
+    srcs = ["ExceptionDiagnosticsTest.kt"],
+    test_class = "org.wfanet.measurement.common.ExceptionDiagnosticsTest",
+    deps = [
+        "//src/main/kotlin/org/wfanet/measurement/common:exception_diagnostics",
+        "@wfa_common_jvm//imports/java/com/google/common/truth",
+        "@wfa_common_jvm//imports/java/com/google/protobuf",
+        "@wfa_common_jvm//imports/java/io/grpc:api",
+        "@wfa_common_jvm//imports/java/org/junit",
+    ],
+)
+
+kt_jvm_test(
     name = "sorted_lists_test",
     srcs = ["SortedListsTest.kt"],
     test_class = "org.wfanet.measurement.common.SortedListsTest",
@@ -37,5 +50,17 @@ kt_jvm_test(
         "@wfa_common_jvm//imports/java/com/google/protobuf",
         "@wfa_common_jvm//imports/java/org/junit",
         "@wfa_common_jvm//imports/kotlin/com/google/type:datetime_kt_jvm_proto",
+    ],
+)
+
+kt_jvm_test(
+    name = "KmsHttpErrorsTest",
+    srcs = ["KmsHttpErrorsTest.kt"],
+    test_class = "org.wfanet.measurement.common.KmsHttpErrorsTest",
+    deps = [
+        "//imports/java/com/google/api/client/http",
+        "//src/main/kotlin/org/wfanet/measurement/common:kms_http_errors",
+        "@wfa_common_jvm//imports/java/com/google/common/truth",
+        "@wfa_common_jvm//imports/java/org/junit",
     ],
 )

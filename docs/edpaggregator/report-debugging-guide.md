@@ -568,6 +568,25 @@ bazel run \
   --output-dir=/tmp/vid-labeling-traces
 ```
 
+To inspect dispatch before an upload record exists, replace
+`--raw-impression-upload` with `--data-provider`, `--done-object-uri`,
+`--done-object-generation`, and `--done-object-create-time` (ISO-8601 creation
+time of that exact GCS generation). Lookup computes DataWatcher's deterministic
+task name and uses GetWorkItem, independently of global history and the inventory
+page limit. Only the object-path hash is rendered.
+
+Ordinary dispatch requires no recovery flags. To also inspect an authorized
+recovery intent, supply both `--dispatch-source-upload` and
+`--dispatch-healing-operation` with its immutable resource names. Lookup reads
+at most two task names and lists attempts only for tasks found. It does not
+discover unspecified recovery intents from mutable object metadata.
+`--dispatch-data-watcher-identifier` defaults to `vid-labeling-dispatch`;
+override it when the admitting watched-path configuration uses another identifier.
+Upload lookup obtains source creation time from the upload; supply the same
+recovery flags to identify an authorized historical replay intent.
+Missing identity or failed RPCs leave lookup incomplete, rather than certifying
+absence. Stored task/attempt states remain separate from telemetry completeness.
+
 Repeat `--raw-impression-upload` for a batch. Each upload is isolated into a
 path-safe Markdown artifact, and one malformed or failed upload does not stop
 the remaining batch. The command exits nonzero for incomplete evidence unless
@@ -1268,8 +1287,16 @@ is stuck in `PENDING_COMPUTATION`, check the TrusTee mill MIG instance logs
   Causes: a misconfigured WIF provider, an unsigned or signature-mismatched mill
   image, `debug_mode` disallowed in the attestation condition, or the wrong
   impersonated service account.
-- `Failed to get DEK keyset ...` / `Failed to decrypt requisition data ...` — wrong
-  KEK URI or the decrypter service account lacks `cloudkms.cryptoKeyDecrypter`.
+- `Failed to decrypt DEK keyset ...` / `Failed to decrypt requisition data ...` —
+  inspect the underlying cause: the KEK URI may be wrong, the decrypter service
+  account may lack `cloudkms.cryptoKeyDecrypter`, or the ciphertext may be invalid.
+- Wrapped KMS HTTP **429/502/503/504** errors during client initialization or DEK
+  decryption trigger the mill's bounded computation-stage retries with backoff.
+  HTTP **500** is excluded because a generic server error does not establish a
+  temporary failure. Other rejected requests and cryptographic errors without a
+  retryable HTTP cause remain permanent failures. EDPA uses the same KMS HTTP
+  policy for DEK unwrapping, retrying only before emitting the first event batch
+  to prevent double-counting.
 - On the EDPA side (results-fulfiller, before it even ships), a TrusTEE requisition
   needs the re-encryption key mapping: `TrusTeeParams.kek_uri_to_key_name` in
   `ResultsFulfillerParams` (the `edp7-trustee-reencryption-key` mechanism) and a

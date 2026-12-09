@@ -17,23 +17,34 @@
 package org.wfanet.measurement.integration.k8s
 
 import com.google.common.truth.Truth.assertThat
+import com.google.common.truth.Truth.assertWithMessage
 import java.nio.file.Path
 import java.nio.file.Paths
 import java.time.Duration
+import kotlin.math.roundToLong
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.runBlocking
 import org.junit.Test
 import org.wfanet.measurement.api.v2alpha.EventGroup
 import org.wfanet.measurement.api.v2alpha.EventGroupsGrpcKt.EventGroupsCoroutineStub
 import org.wfanet.measurement.api.v2alpha.ListEventGroupsRequestKt
+import org.wfanet.measurement.api.v2alpha.MeasurementSpecKt.vidSamplingInterval
 import org.wfanet.measurement.api.v2alpha.ProtocolConfig
 import org.wfanet.measurement.api.v2alpha.differentialPrivacyParams
 import org.wfanet.measurement.api.v2alpha.listEventGroupsRequest
 import org.wfanet.measurement.api.withAuthenticationKey
+import org.wfanet.measurement.common.api.grpc.ResourceList
+import org.wfanet.measurement.common.api.grpc.flattenConcat
+import org.wfanet.measurement.common.api.grpc.listResources
 import org.wfanet.measurement.common.crypto.PrivateKeyHandle
 import org.wfanet.measurement.common.crypto.SigningCerts
 import org.wfanet.measurement.common.crypto.SigningKeyHandle
 import org.wfanet.measurement.integration.common.loadEncryptionPrivateKey
 import org.wfanet.measurement.integration.common.loadSigningKey
+import org.wfanet.measurement.integration.testing.GaussianReachAndFrequencyBounds
 import org.wfanet.measurement.loadtest.measurementconsumer.MeasurementConsumerSimulator
 
 abstract class AbstractEdpAggregatorCorrectnessTest(
@@ -110,34 +121,84 @@ abstract class AbstractEdpAggregatorCorrectnessTest(
   @Test
   fun `create a TrusTee RF measurement and check the result is equal to the expected result`() =
     runBlocking {
-      mcSimulator.testReachAndFrequency(
-        "1238",
-        ProtocolConfig.Protocol.ProtocolCase.TRUS_TEE,
-        eventGroupFilter = EVENT_GROUP_FILTERING_LAMBDA_CROSS_PUB,
-      )
+      // Use every fixture VID to isolate aggregation from sampling noise.
+      val result =
+        mcSimulator.executeReachAndFrequency(
+          "1238",
+          ProtocolConfig.Protocol.ProtocolCase.TRUS_TEE,
+          vidSamplingInterval = vidSamplingInterval { width = 1.0f },
+          eventGroupFilter = EVENT_GROUP_FILTERING_LAMBDA_CROSS_PUB,
+        )
+      val requisitions = result.measurementInfo.requisitions
+      assertThat(requisitions).hasSize(2)
+      assertThat(requisitions.flatMap { it.eventGroups }.map { it.eventGroupReferenceId })
+        .containsExactly(EDP7_DIRECT_EVENT_GROUP_REF_ID, EDPA_META_EVENT_GROUP_REF_ID)
+      val protocol = result.measurementInfo.measurement.protocolConfig.protocolsList.single()
+      assertThat(protocol.protocolCase).isEqualTo(ProtocolConfig.Protocol.ProtocolCase.TRUS_TEE)
+      assertThat(protocol.trusTee.noiseMechanism)
+        .isEqualTo(ProtocolConfig.NoiseMechanism.CONTINUOUS_GAUSSIAN)
+      assertThat(protocol.trusTee.hasResultMinimumThresholds()).isFalse()
+
+      val spec = result.measurementInfo.measurementSpec.reachAndFrequency
+      // Fixed counts for the two publishers of the clean synthetic fixture.
+      val fixtureCounts = longArrayOf(0, 944, 0, 883, 0, 40, 0, 21, 0, 1)
+      assertThat(spec.maximumFrequency).isEqualTo(fixtureCounts.size)
+      val expectedReach = result.expectedResult.reach.value
+      assertWithMessage("Clean fixture reach").that(expectedReach).isEqualTo(fixtureCounts.sum())
+      val expectedFrequencies = result.expectedResult.frequency.relativeFrequencyDistributionMap
+      val expectedCounts =
+        LongArray(spec.maximumFrequency) { index ->
+          (expectedFrequencies.getOrDefault(index + 1L, 0.0) * expectedReach).roundToLong()
+        }
+      assertWithMessage("Clean fixture frequency counts")
+        .that(expectedCounts.asList())
+        .containsExactlyElementsIn(fixtureCounts.asList())
+        .inOrder()
+      val bounds =
+        GaussianReachAndFrequencyBounds.fromExpectedCounts(
+          fixtureCounts,
+          spec.reachPrivacyParams.epsilon,
+          spec.reachPrivacyParams.delta,
+          spec.frequencyPrivacyParams.epsilon,
+          spec.frequencyPrivacyParams.delta,
+        )
+      assertWithMessage("Reach below bound (fixture: %s)", expectedReach)
+        .that(result.actualResult.reach.value)
+        .isAtLeast(bounds.reach.first)
+      assertWithMessage("Reach above bound (fixture: %s)", expectedReach)
+        .that(result.actualResult.reach.value)
+        .isAtMost(bounds.reach.last)
+      val actualFrequencies = result.actualResult.frequency.relativeFrequencyDistributionMap
+      assertThat(actualFrequencies.keys)
+        .containsExactlyElementsIn(1L..spec.maximumFrequency.toLong())
+      assertThat(actualFrequencies.values.sum()).isWithin(1e-9).of(1.0)
+      for ((index, band) in bounds.frequencies.withIndex()) {
+        val frequency = index + 1L
+        val actual = actualFrequencies.getValue(frequency)
+        assertWithMessage(
+            "Frequency %s relative share (fixture count: %s)",
+            frequency,
+            expectedCounts[index],
+          )
+          .that(actual)
+          .isAtLeast(band.start)
+        assertWithMessage(
+            "Frequency %s relative share (fixture count: %s)",
+            frequency,
+            expectedCounts[index],
+          )
+          .that(actual)
+          .isAtMost(band.endInclusive)
+      }
     }
 
   @Test
   fun `EDPA EventGroup with non-default entity_type round-trips via the CMMS public API`() =
     runBlocking {
-      val response =
-        measurementSystem.publicEventGroupsStub
-          .withAuthenticationKey(measurementSystem.apiAuthenticationKey)
-          .listEventGroups(
-            listEventGroupsRequest {
-              parent = measurementSystem.measurementConsumerName
-              pageSize = 100
-              filter =
-                ListEventGroupsRequestKt.filter {
-                  dataProviderIn += measurementSystem.dataProviderNames
-                  entityTypeIn += "campaign"
-                  entityTypeIn += "creative-id"
-                }
-            }
-          )
-
-      val byRefId = response.eventGroupsList.associateBy { it.eventGroupReferenceId }
-      val creativeId: EventGroup = byRefId.getValue(CREATIVE_ID_EVENT_GROUP_REF_ID)
+      val creativeId =
+        listFixtureEventGroups(listOf("campaign", "creative-id")).first {
+          it.eventGroupReferenceId == CREATIVE_ID_EVENT_GROUP_REF_ID
+        }
       assertThat(creativeId.entityKey.entityType).isEqualTo("creative-id")
       assertThat(creativeId.entityKey.entityId).isEqualTo(CREATIVE_ID_ENTITY_ID)
       assertThat(creativeId.eventGroupMetadata.entityMetadata.fieldsMap).containsKey("placement")
@@ -156,24 +217,12 @@ abstract class AbstractEdpAggregatorCorrectnessTest(
   @Test
   fun `direct measurement with multi-entity-key blob filtering to one entity key succeeds`() =
     runBlocking {
-      val response =
-        measurementSystem.publicEventGroupsStub
-          .withAuthenticationKey(measurementSystem.apiAuthenticationKey)
-          .listEventGroups(
-            listEventGroupsRequest {
-              parent = measurementSystem.measurementConsumerName
-              pageSize = 100
-              filter =
-                ListEventGroupsRequestKt.filter {
-                  dataProviderIn += measurementSystem.dataProviderNames
-                  entityTypeIn += "creative-id"
-                }
-            }
-          )
-      val refIds = response.eventGroupsList.map { it.eventGroupReferenceId }.toSet()
-      for (expectedRefId in MULTI_CREATIVE_REF_IDS) {
-        assertThat(refIds).contains(expectedRefId)
+      val missing = MULTI_CREATIVE_REF_IDS.toMutableSet()
+      listFixtureEventGroups(listOf("creative-id")).firstOrNull {
+        missing.remove(it.eventGroupReferenceId)
+        missing.isEmpty()
       }
+      assertThat(missing).isEmpty()
 
       mcSimulator.testDirectReachAndFrequency(
         "1242",
@@ -182,6 +231,29 @@ abstract class AbstractEdpAggregatorCorrectnessTest(
         reportId = ENTITY_KEY_REPORT_ID,
       )
     }
+
+  @OptIn(ExperimentalCoroutinesApi::class) // For flattenConcat.
+  private fun listFixtureEventGroups(entityTypes: List<String>): Flow<EventGroup> {
+    return measurementSystem.publicEventGroupsStub
+      .withAuthenticationKey(measurementSystem.apiAuthenticationKey)
+      .listResources { pageToken: String ->
+        val response =
+          listEventGroups(
+            listEventGroupsRequest {
+              parent = measurementSystem.measurementConsumerName
+              pageSize = 100
+              this.pageToken = pageToken
+              filter =
+                ListEventGroupsRequestKt.filter {
+                  dataProviderIn += measurementSystem.dataProviderNames
+                  entityTypeIn += entityTypes
+                }
+            }
+          )
+        ResourceList(response.eventGroupsList, response.nextPageToken)
+      }
+      .flattenConcat()
+  }
 
   interface MeasurementSystem {
     val runId: String

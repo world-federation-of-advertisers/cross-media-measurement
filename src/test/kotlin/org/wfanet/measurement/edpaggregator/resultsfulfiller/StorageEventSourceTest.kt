@@ -16,6 +16,8 @@
 
 package org.wfanet.measurement.edpaggregator.resultsfulfiller
 
+import com.google.api.client.http.HttpHeaders
+import com.google.api.client.http.HttpResponseException
 import com.google.common.truth.Truth.assertThat
 import com.google.crypto.tink.Aead
 import com.google.crypto.tink.CleartextKeysetHandle
@@ -33,14 +35,17 @@ import com.google.type.interval
 import java.io.File
 import java.io.IOException
 import java.nio.file.Files
+import java.security.GeneralSecurityException
 import java.time.Duration
 import java.time.LocalDate
 import java.time.ZoneId
 import java.util.Base64
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.test.assertFailsWith
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.runBlocking
@@ -2366,18 +2371,228 @@ class StorageEventSourceTest {
             override suspend fun readEvents(): Flow<List<LabeledEvent<Message>>> = flow {
               // Fail transiently on the first two attempts, then succeed with an empty read.
               if (attempts.incrementAndGet() < 3) {
-                throw IOException("transient read failure")
+                throw IOException(
+                  "SYNTHETIC_PRIVATE_VALUE",
+                  IllegalStateException("SYNTHETIC_PRIVATE_VALUE"),
+                )
               }
             }
           }
         },
       )
 
-    val batches = eventSource.generateEventBatches().toList()
+    val output = java.util.concurrent.CopyOnWriteArrayList<String>()
+    val handler =
+      object : java.util.logging.Handler() {
+        override fun publish(record: java.util.logging.LogRecord) {
+          output += java.util.logging.SimpleFormatter().format(record)
+        }
+
+        override fun flush() {}
+
+        override fun close() {}
+      }
+    val logger = java.util.logging.Logger.getLogger("")
+    logger.addHandler(handler)
+    val batches =
+      try {
+        eventSource.generateEventBatches().toList()
+      } finally {
+        logger.removeHandler(handler)
+      }
+    assertThat(output.joinToString("\n")).doesNotContain("SYNTHETIC_PRIVATE_VALUE")
+    assertThat(output.joinToString("\n")).contains("Transient failure opening")
 
     assertThat(batches).isEmpty()
     assertThat(attempts.get()).isEqualTo(3)
   }
+
+  @Test
+  fun `generateEventBatches retries wrapped temporary KMS HTTP failures`(): Unit = runBlocking {
+    for (statusCode in listOf(429, 502, 503, 504)) {
+      val attempts = AtomicInteger(0)
+      val eventSource = kmsHttpEventSource(statusCode, attempts, recoverOnRetry = true)
+
+      val batches = eventSource.generateEventBatches().toList()
+
+      assertThat(attempts.get()).isEqualTo(2)
+      assertThat(batches.flatMap { it.events }).hasSize(1)
+    }
+  }
+
+  @Test
+  fun `generateEventBatches does not retry nonretryable KMS HTTP failures`(): Unit = runBlocking {
+    for (statusCode in listOf(400, 401, 403, 404, 500)) {
+      val attempts = AtomicInteger(0)
+      val eventSource = kmsHttpEventSource(statusCode, attempts, recoverOnRetry = false)
+
+      assertFailsWith<GeneralSecurityException> { eventSource.generateEventBatches().toList() }
+
+      assertThat(attempts.get()).isEqualTo(1)
+    }
+  }
+
+  @Test
+  fun `generateEventBatches keeps non-KMS HTTP failures on the existing IO retry path`(): Unit =
+    runBlocking {
+      val attempts = AtomicInteger(0)
+      val eventSource =
+        kmsHttpEventSource(500, attempts, recoverOnRetry = true, wrapAsKmsError = false)
+
+      val batches = eventSource.generateEventBatches().toList()
+
+      assertThat(attempts.get()).isEqualTo(2)
+      assertThat(batches.flatMap { it.events }).hasSize(1)
+    }
+
+  @Test
+  fun `generateEventBatches does not replay events after a KMS HTTP failure`(): Unit = runBlocking {
+    val attempts = AtomicInteger(0)
+    val observed = CompletableDeferred<Unit>()
+    val eventSource = kmsHttpEventSource(503, attempts, recoverOnRetry = false, observed = observed)
+    val batches = mutableListOf<EventBatch<Message>>()
+
+    assertFailsWith<GeneralSecurityException> {
+      eventSource.generateEventBatches().collect {
+        batches += it
+        observed.complete(Unit)
+      }
+    }
+
+    assertThat(attempts.get()).isEqualTo(1)
+    assertThat(batches.flatMap { it.events }).hasSize(1)
+  }
+
+  private suspend fun kmsHttpEventSource(
+    statusCode: Int,
+    attempts: AtomicInteger,
+    recoverOnRetry: Boolean,
+    observed: CompletableDeferred<Unit>? = null,
+    wrapAsKmsError: Boolean = true,
+  ): StorageEventSource {
+    val date = LocalDate.of(2025, 1, 1)
+    val sourceId = "http-$statusCode"
+    val metadataTmpPath = tmp.newFolder("metadata-$sourceId")
+    seedMetadataSources(metadataTmpPath, date, listOf(sourceId))
+    val httpError = HttpResponseException.Builder(statusCode, "HTTP failure", HttpHeaders()).build()
+    val failure =
+      if (wrapAsKmsError) GeneralSecurityException("decryption failed", httpError) else httpError
+    val event =
+      LabeledEvent<Message>(
+        timestamp = date.atStartOfDay(ZoneId.of("UTC")).toInstant(),
+        vid = 1L,
+        message = TestEvent.getDefaultInstance(),
+        entityKeys = emptyList(),
+      )
+    return StorageEventSource(
+      impressionDataSourceProvider = createImpressionDataSourceProvider(metadataTmpPath),
+      resolvedEventGroups =
+        resolveEventGroups(
+          eventGroupDetailsList =
+            listOf(createEventGroupDetails(sourceId, date, date.plusDays(1), ZoneId.of("UTC"))),
+          mapping = null,
+          wholeBlobEntityTypes = emptySet(),
+        ),
+      modelLine = modelLine,
+      kmsClient = null,
+      impressionsStorageConfig = StorageConfig(rootDirectory = tmp.root),
+      descriptor = TestEvent.getDescriptor(),
+      batchSize = 1000,
+      readMaxAttempts = 3,
+      readRetryBackoff = FAST_BACKOFF,
+      eventReaderFactory = { _ ->
+        object : EventReader<Message> {
+          override suspend fun readEvents(): Flow<List<LabeledEvent<Message>>> = flow {
+            val attempt = attempts.incrementAndGet()
+            if (observed != null) {
+              emit(listOf(event))
+              observed.await()
+            }
+            if (!recoverOnRetry || attempt == 1) throw failure
+            emit(listOf(event))
+          }
+        }
+      },
+    )
+  }
+
+  @Test
+  fun `generateEventBatches does not retry a transient failure after emitting a batch`(): Unit =
+    runBlocking {
+      val date = LocalDate.of(2025, 1, 1)
+      val metadataTmpPath = tmp.newFolder("metadata-partial-read")
+      seedMetadataSources(metadataTmpPath, date, listOf("partial-group"))
+      val attempts = AtomicInteger(0)
+      val observed = CompletableDeferred<Unit>()
+      val failure = IOException("SYNTHETIC_PRIVATE_VALUE")
+      val event =
+        LabeledEvent<Message>(
+          timestamp = date.atStartOfDay(ZoneId.of("UTC")).toInstant(),
+          vid = 1L,
+          message = TestEvent.getDefaultInstance(),
+          entityKeys = emptyList(),
+        )
+      val eventSource =
+        StorageEventSource(
+          impressionDataSourceProvider = createImpressionDataSourceProvider(metadataTmpPath),
+          resolvedEventGroups =
+            resolveEventGroups(
+              eventGroupDetailsList =
+                listOf(
+                  createEventGroupDetails("partial-group", date, date.plusDays(1), ZoneId.of("UTC"))
+                ),
+              mapping = null,
+              wholeBlobEntityTypes = emptySet(),
+            ),
+          modelLine = modelLine,
+          kmsClient = null,
+          impressionsStorageConfig = StorageConfig(rootDirectory = tmp.root),
+          descriptor = TestEvent.getDescriptor(),
+          batchSize = 1000,
+          readMaxAttempts = 3,
+          readRetryBackoff = FAST_BACKOFF,
+          eventReaderFactory = { _ ->
+            object : EventReader<Message> {
+              override suspend fun readEvents(): Flow<List<LabeledEvent<Message>>> = flow {
+                attempts.incrementAndGet()
+                emit(listOf(event))
+                observed.await()
+                throw failure
+              }
+            }
+          },
+        )
+      val output = java.util.concurrent.CopyOnWriteArrayList<String>()
+      val handler =
+        object : java.util.logging.Handler() {
+          override fun publish(record: java.util.logging.LogRecord) {
+            output += java.util.logging.SimpleFormatter().format(record)
+          }
+
+          override fun flush() {}
+
+          override fun close() {}
+        }
+      val logger = java.util.logging.Logger.getLogger("")
+      val batches = mutableListOf<EventBatch<Message>>()
+      logger.addHandler(handler)
+      val thrown =
+        try {
+          assertFailsWith<IOException> {
+            eventSource.generateEventBatches().collect { batch ->
+              batches += batch
+              observed.complete(Unit)
+            }
+          }
+        } finally {
+          logger.removeHandler(handler)
+        }
+      assertThat(generateSequence<Throwable>(thrown) { it.cause }.any { it === failure }).isTrue()
+      assertThat(attempts.get()).isEqualTo(1)
+      assertThat(batches).hasSize(1)
+      assertThat(batches.single().events).containsExactly(event)
+      assertThat(output.joinToString("\n")).doesNotContain("Transient failure opening")
+    }
 
   @Test
   fun `generateEventBatches does not retry a non-transient per-blob read failure`(): Unit =
