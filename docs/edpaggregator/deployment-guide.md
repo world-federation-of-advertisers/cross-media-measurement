@@ -2287,3 +2287,18 @@ response: CREATED, update_time equal to create_time, the creation-time etag and 
 error_message. Identity and immutable membership are retained. GetVidLabelingJob
 exposes current lifecycle metadata and full stored diagnostics. Original creation
 responses prevent later failure text from inflating creation replay batches.
+
+### Respond to a function or scheduled job alert
+
+Inspect the affected function or CronJob and its latest logs before replaying
+work. A successful scheduled check can still report late or missing data. A
+provider series that has never reported does not satisfy history based checks;
+verify the enabled provider and job inventory independently before activation.
+Confirm the fallback VID schedule and observe distinct dispatch, health and
+healing series before changing the route. Use the saved plan checker with
+`--require-function-policies PROJECT` to inspect the policy catalog.
+
+Keep the legacy cleanup and availability alerts enabled while comparing the new
+policies against live series for the same failures. Retire the old cleanup log
+alert only after the equivalent policy has fired and an operator has confirmed
+receipt in [issue #4912](https://github.com/world-federation-of-advertisers/cross-media-measurement/issues/4912).
