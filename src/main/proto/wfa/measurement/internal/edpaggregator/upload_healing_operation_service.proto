@@ -31,6 +31,10 @@ service UploadHealingOperationService {
       returns (UploadHealingOperation);
   rpc ListUploadHealingOperations(ListUploadHealingOperationsRequest)
       returns (ListUploadHealingOperationsResponse);
+  rpc GetUploadHealingStep(GetUploadHealingStepRequest)
+      returns (UploadHealingStep);
+  rpc ListUploadHealingSteps(ListUploadHealingStepsRequest)
+      returns (ListUploadHealingStepsResponse);
   rpc ApproveUploadHealingOperation(ApproveUploadHealingOperationRequest)
       returns (UploadHealingOperation);
   rpc FinalizeUploadHealingOperation(FinalizeUploadHealingOperationRequest)
@@ -54,6 +58,7 @@ message ReconcileUploadHealingOperationRequest {
 message GetUploadHealingOperationRequest {
   string data_provider_resource_id = 1;
   string upload_healing_operation_id = 2;
+  bool exclude_steps = 3;
 }
 
 message ListUploadHealingOperationsRequest {
@@ -65,6 +70,7 @@ message ListUploadHealingOperationsRequest {
     repeated UploadHealingOperation.State state_in = 1;
   }
   Filter filter = 4;
+  bool exclude_steps = 5;
 }
 
 message ListUploadHealingOperationsResponse {
@@ -81,6 +87,33 @@ message ListUploadHealingOperationsPageToken {
     string upload_healing_operation_id = 2;
   }
   After after = 3;
+  bool exclude_steps = 4;
+}
+
+message GetUploadHealingStepRequest {
+  string data_provider_resource_id = 1;
+  string upload_healing_operation_id = 2;
+  int64 upload_healing_step_id = 3;
+}
+
+message ListUploadHealingStepsRequest {
+  string data_provider_resource_id = 1;
+  string upload_healing_operation_id = 2;
+  int32 page_size = 3;
+  ListUploadHealingStepsPageToken page_token = 4;
+}
+
+message ListUploadHealingStepsResponse {
+  repeated UploadHealingStep upload_healing_steps = 1;
+  ListUploadHealingStepsPageToken next_page_token = 2;
+}
+
+message ListUploadHealingStepsPageToken {
+  string data_provider_resource_id = 1;
+  string upload_healing_operation_id = 2;
+  string operation_etag = 3;
+  int64 sequence_number = 4;
+  int64 upload_healing_step_id = 5;
 }
 
 message ApproveUploadHealingOperationRequest {

@@ -58,6 +58,14 @@ correction before retrying deletion. If deletion was accepted first, wait for
 its cleanup to finish before retrying the correction with files that already
 reflect the deletion.
 
+API clients can request the `BASIC` view of `GetUploadHealingOperation` and
+`ListUploadHealingOperations` for operation metadata. Fetch the ordered details
+with `ListUploadHealingSteps`, using the operation's name as the parent. Each page
+token is tied to one version of the operation. If a request returns `ABORTED`,
+restart from the first page. When reading metadata together with steps, recheck
+the operation etag after listing. Use `GetUploadHealingStep` for a named step.
+The default view still includes steps for clients that have not migrated.
+
 Alerts identify the affected DataProvider and plan. List the plans requiring a decision or manual
 attention:
 

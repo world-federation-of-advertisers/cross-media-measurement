@@ -24,11 +24,12 @@ import org.wfanet.measurement.edpaggregator.v1alpha.ListUploadHealingOperationsR
 import org.wfanet.measurement.edpaggregator.v1alpha.RawImpressionUploadCorrectionCandidate
 import org.wfanet.measurement.edpaggregator.v1alpha.UploadHealingOperation
 import org.wfanet.measurement.edpaggregator.v1alpha.UploadHealingOperationServiceGrpcKt.UploadHealingOperationServiceCoroutineStub
+import org.wfanet.measurement.edpaggregator.v1alpha.UploadHealingOperationView
 import org.wfanet.measurement.edpaggregator.v1alpha.approveUploadHealingOperationRequest
-import org.wfanet.measurement.edpaggregator.v1alpha.getUploadHealingOperationRequest
 import org.wfanet.measurement.edpaggregator.v1alpha.listUploadHealingOperationsRequest
 import org.wfanet.measurement.edpaggregator.v1alpha.retryUploadHealingOperationRequest
 import org.wfanet.measurement.edpaggregator.vidlabeling.RequestIds
+import org.wfanet.measurement.edpaggregator.vidlabeling.VidLabelingMetadataReader
 import picocli.CommandLine.Command
 import picocli.CommandLine.Option
 import picocli.CommandLine.Parameters
@@ -200,20 +201,24 @@ class CorrectionPlanClient(private val stub: UploadHealingOperationServiceCorout
           listUploadHealingOperationsRequest {
             this.parent = parent
             pageSize = PAGE_SIZE
+            view = UploadHealingOperationView.BASIC
             if (pageToken.isNotEmpty()) this.pageToken = pageToken
             if (states.isNotEmpty()) {
               filter = ListUploadHealingOperationsRequestKt.filter { stateIn += states }
             }
           }
         )
-      operations += response.uploadHealingOperationsList
+      operations +=
+        response.uploadHealingOperationsList.map {
+          VidLabelingMetadataReader.withHealingSteps(stub, it)
+        }
       pageToken = response.nextPageToken
     } while (pageToken.isNotEmpty())
     return operations
   }
 
   suspend fun get(name: String): UploadHealingOperation =
-    stub.getUploadHealingOperation(getUploadHealingOperationRequest { this.name = name })
+    VidLabelingMetadataReader.getHealingOperationWithSteps(stub, name)
 
   suspend fun approve(
     name: String,

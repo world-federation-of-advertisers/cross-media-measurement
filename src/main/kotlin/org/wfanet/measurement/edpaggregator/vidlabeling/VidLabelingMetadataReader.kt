@@ -15,6 +15,8 @@
 package org.wfanet.measurement.edpaggregator.vidlabeling
 
 import com.google.protobuf.Message
+import io.grpc.Status
+import io.grpc.StatusException
 import org.wfanet.measurement.common.api.grpc.ResourceList
 import org.wfanet.measurement.common.throttler.Throttler
 import org.wfanet.measurement.edpaggregator.v1alpha.ListRankIndexBlobsRequestKt.filter as rankIndexFilter
@@ -25,12 +27,99 @@ import org.wfanet.measurement.edpaggregator.v1alpha.RawImpressionUpload
 import org.wfanet.measurement.edpaggregator.v1alpha.RawImpressionUploadModelLine
 import org.wfanet.measurement.edpaggregator.v1alpha.RawImpressionUploadModelLineServiceGrpcKt.RawImpressionUploadModelLineServiceCoroutineStub
 import org.wfanet.measurement.edpaggregator.v1alpha.RawImpressionUploadServiceGrpcKt.RawImpressionUploadServiceCoroutineStub
+import org.wfanet.measurement.edpaggregator.v1alpha.UploadHealingOperation
+import org.wfanet.measurement.edpaggregator.v1alpha.UploadHealingOperationServiceGrpcKt.UploadHealingOperationServiceCoroutineStub
+import org.wfanet.measurement.edpaggregator.v1alpha.UploadHealingOperationView
+import org.wfanet.measurement.edpaggregator.v1alpha.UploadHealingStep
+import org.wfanet.measurement.edpaggregator.v1alpha.copy
+import org.wfanet.measurement.edpaggregator.v1alpha.getUploadHealingOperationRequest
 import org.wfanet.measurement.edpaggregator.v1alpha.listRankIndexBlobsRequest
 import org.wfanet.measurement.edpaggregator.v1alpha.listRawImpressionUploadModelLinesRequest
 import org.wfanet.measurement.edpaggregator.v1alpha.listRawImpressionUploadsRequest
+import org.wfanet.measurement.edpaggregator.v1alpha.listUploadHealingStepsRequest
 
 /** Throttled reads of upload revisions, model lines, and rank snapshots. */
 object VidLabelingMetadataReader {
+  /** Reads a consistent operation and its steps, throttling each RPC separately. */
+  suspend fun getHealingOperationWithSteps(
+    stub: UploadHealingOperationServiceCoroutineStub,
+    name: String,
+    throttler: Throttler? = null,
+  ): UploadHealingOperation {
+    val operation =
+      read(throttler) {
+        stub.getUploadHealingOperation(
+          getUploadHealingOperationRequest {
+            this.name = name
+            view = UploadHealingOperationView.BASIC
+          }
+        )
+      }
+    // Leave an unexpected identity for the caller's existing validation.
+    if (operation.name != name) return operation
+    return withHealingSteps(stub, operation, throttler)
+  }
+
+  /** Reads steps belonging to the supplied operation version. */
+  suspend fun withHealingSteps(
+    stub: UploadHealingOperationServiceCoroutineStub,
+    operation: UploadHealingOperation,
+    throttler: Throttler? = null,
+  ): UploadHealingOperation {
+    // Older servers ignore the BASIC view and may already have returned the full plan.
+    if (operation.stepsCount > 0) return operation
+
+    val steps = mutableListOf<UploadHealingStep>()
+    var token = ""
+    try {
+      do {
+        val page =
+          read(throttler) {
+            stub.listUploadHealingSteps(
+              listUploadHealingStepsRequest {
+                parent = operation.name
+                pageToken = token
+              }
+            )
+          }
+        steps += page.uploadHealingStepsList
+        token = page.nextPageToken
+      } while (token.isNotEmpty())
+    } catch (e: StatusException) {
+      if (e.status.code != Status.Code.UNIMPLEMENTED || token.isNotEmpty()) throw e
+      // A newer public adapter can sit in front of an older persistence server. Refetch
+      // the legacy view, but never combine a new plan with the old summary.
+      val legacy =
+        read(throttler) {
+          stub.getUploadHealingOperation(getUploadHealingOperationRequest { name = operation.name })
+        }
+      if (legacy.name != operation.name || legacy.etag != operation.etag) {
+        throw Status.ABORTED.withDescription("Healing operation changed; retry the read")
+          .asException()
+      }
+      return legacy
+    }
+    val current =
+      read(throttler) {
+        stub.getUploadHealingOperation(
+          getUploadHealingOperationRequest {
+            name = operation.name
+            view = UploadHealingOperationView.BASIC
+          }
+        )
+      }
+    // The List cursor pins its own version. Compare the operation again to
+    // confirm that the metadata and step pages describe the same version.
+    if (current.name != operation.name || current.etag != operation.etag) {
+      throw Status.ABORTED.withDescription("Healing operation changed; retry the read")
+        .asException()
+    }
+    return operation.copy { this.steps += steps }
+  }
+
+  private suspend fun <T> read(throttler: Throttler?, call: suspend () -> T): T =
+    if (throttler == null) call() else throttler.onReady { call() }
+
   /** One page of registered revisions of [doneBlobUri]. */
   suspend fun uploadRevisionsPage(
     stub: RawImpressionUploadServiceCoroutineStub,
