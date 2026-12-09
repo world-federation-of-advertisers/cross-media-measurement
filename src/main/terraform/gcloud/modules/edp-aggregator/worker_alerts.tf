@@ -149,12 +149,6 @@ locals {
   }
 }
 
-variable "edpa_worker_metric_policies_enabled" {
-  description = "Enable alerts that need the new fulfilment or WorkItem metric producers after verifying their exports."
-  type        = bool
-  default     = false
-}
-
 locals {
   edpa_worker_telemetry_dependent = toset([
     "fulfilment_consecutive_failures", "fulfilment_failure_ratio",
