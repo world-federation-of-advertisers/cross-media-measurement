@@ -38,7 +38,7 @@
         "widget": {
           "title": "Overview",
           "text": {
-            "content": "Start with delivery age, new dead letters and function 5xx responses. A drained DLQ can still have recent dead letters. A blank heartbeat or chart is not evidence of success. See the component dashboards before replaying work. For Fetcher, the latency sample is a proxy for activity. Use the Fetcher provider menu for Fetcher metrics and the scheduled provider menu for availability and VID series. Availability also supports impression path and model line. The missed scheduled runs panel lists configured jobs after their grace period, including jobs that never reported. It covers all configured jobs, regardless of the provider filters. The success panels below show known success; blank means no sample in the displayed history. Fetcher activity uses the last positive latency count, which can be re-exported without a new run, and Dashboard Compliance completion comes from its 2xx response. The compliance result is shown separately. The Fetcher function returns HTTP 200 only after every configured provider completes, including when there is no work.",
+            "content": "Start with delivery age, new dead letters and function 5xx responses. A drained DLQ can still have recent dead letters. A blank heartbeat or chart is not evidence of success. See the component dashboards before replaying work. Use the Fetcher provider menu for Fetcher metrics and the scheduled provider menu for availability and VID series. Availability also supports impression path and model line. The missed scheduled runs panel lists configured jobs after their grace period, including jobs that never reported. It covers all configured jobs, regardless of the provider filters. The success panels below show known success; blank means no sample in the displayed history. Dashboard Compliance completion comes from its 2xx response. The compliance result is shown separately. The Fetcher function returns HTTP 200 only after every configured provider completes, including when there is no work.",
             "format": "MARKDOWN"
           }
         }
@@ -175,30 +175,6 @@
             ],
             "yAxis": {
               "label": "requests / 5 min",
-              "scale": "LINEAR"
-            }
-          }
-        }
-      },
-      {
-        "xPos": 0,
-        "yPos": 33,
-        "width": 24,
-        "height": 14,
-        "widget": {
-          "title": "Minutes since last positive Fetcher sample (activity proxy)",
-          "xyChart": {
-            "dataSets": [
-              {
-                "plotType": "LINE",
-                "minAlignmentPeriod": "300s",
-                "timeSeriesQuery": {
-                  "prometheusQuery": "(time() - max by (edpa_data_provider_name) (max_over_time((timestamp({\"workload.googleapis.com/edpa.requisition_fetcher.fetch_latency_count\",project_id=\"${project}\",monitored_resource=\"generic_task\",edpa_data_provider_name!=\"\", $${fetcher_provider}}) and ({\"workload.googleapis.com/edpa.requisition_fetcher.fetch_latency_count\",project_id=\"${project}\",monitored_resource=\"generic_task\",edpa_data_provider_name!=\"\", $${fetcher_provider}} > 0))[1d:1m]))) / 60"
-                }
-              }
-            ],
-            "yAxis": {
-              "label": "minutes",
               "scale": "LINEAR"
             }
           }
