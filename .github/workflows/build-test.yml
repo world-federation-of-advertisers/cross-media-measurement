@@ -60,4 +60,5 @@ jobs:
           //src/test/kotlin/org/wfanet/measurement/edpaggregator/rawimpressions:RawImpressionFileMetadataTest
           //src/test/kotlin/org/wfanet/measurement/edpaggregator/vidlabeler:VidLabelerTest
           //src/test/kotlin/org/wfanet/measurement/edpaggregator/vidlabeler:VidLabelingSinkTest
+          //src/test/kotlin/org/wfanet/measurement/edpaggregator/vidlabeling:VidLabelingDispatchSequencerTest
           //src/test/kotlin/org/wfanet/measurement/edpaggregator/impressionscrub:ParquetReferenceBucketScrubberTest
