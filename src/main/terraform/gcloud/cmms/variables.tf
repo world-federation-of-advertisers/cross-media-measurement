@@ -676,3 +676,16 @@ variable "data_availability_publication_status_storage_roots" {
     error_message = "Each bucket needs at least one bucket-relative prefix; use an empty prefix for the bucket root."
   }
 }
+
+# Job labels are the stable series identity exported to Cloud Monitoring.
+variable "edpa_scheduled_job_inventory" {
+  description = "Enabled EDPA schedules by stable ID. Set enabled_since_seconds to the deployment epoch and max_age_seconds to the job cadence plus grace. Omit paused, retired, and undeployed jobs."
+  type = map(object({
+    job                   = string
+    labels                = optional(map(string), {})
+    enabled_since_seconds = number
+    max_age_seconds       = number
+  }))
+  default  = {}
+  nullable = false
+}

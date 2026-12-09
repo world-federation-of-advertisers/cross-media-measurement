@@ -747,3 +747,48 @@ variable "vid_labeling_dispatch_work_item_queue" {
   })
   default = null
 }
+
+# Job labels are the stable series identity exported to Cloud Monitoring.
+variable "edpa_scheduled_job_inventory" {
+  description = "Enabled EDPA schedules by stable ID. Set enabled_since_seconds to the deployment epoch and max_age_seconds to the job cadence plus grace. Omit paused, retired, and undeployed jobs."
+  type = map(object({
+    job                   = string
+    labels                = optional(map(string), {})
+    enabled_since_seconds = number
+    max_age_seconds       = number
+  }))
+  default  = {}
+  nullable = false
+
+  validation {
+    condition = alltrue([
+      for id, item in var.edpa_scheduled_job_inventory :
+      try(trimspace(id) != "" &&
+        try(toset(keys(item.labels)) == toset({
+          availability = ["data_provider_name", "edpa_data_availability_monitor_storage_root", "edpa_data_availability_monitor_model_line", "edpa_data_availability_monitor_edp_impression_path"]
+          vid_dispatch = ["data_provider_name"]
+          vid_health   = ["data_provider_name"]
+          vid_healing  = []
+          fetcher      = ["edpa_data_provider_name"]
+          fetcher_http = ["service_name"]
+          compliance   = ["service_name"]
+          activities   = ["container_name"]
+          recovery     = ["edpa_data_availability_recovery_edp_impression_path"]
+        }[item.job]), false) &&
+        alltrue([for value in values(item.labels) : try(trimspace(value) != "", false)]) &&
+        item.enabled_since_seconds != null && item.enabled_since_seconds > 0 &&
+        item.enabled_since_seconds == floor(item.enabled_since_seconds) &&
+        item.max_age_seconds != null && item.max_age_seconds >= 60 && item.max_age_seconds <= 691200 &&
+      item.max_age_seconds == floor(item.max_age_seconds), false)
+    ])
+    error_message = "Set a supported job with its exact nonempty identity labels, a positive integral deployment epoch, and an integral max age from 60 seconds through eight days."
+  }
+
+  validation {
+    condition = length(distinct([
+      for item in values(var.edpa_scheduled_job_inventory) :
+      try(jsonencode([item.job, item.labels]), null)
+    ])) == length(var.edpa_scheduled_job_inventory)
+    error_message = "Each scheduled job and label set can be configured only once."
+  }
+}
