@@ -431,7 +431,7 @@ objects: [ for objectSet in objectSets for object in objectSet {object}]
 	containers: [ for _, container in _containers {container}]
 	volumes: [ for _, volume in _volumes {volume}]
 	terminationGracePeriodSeconds?: int64 & >=0
-	serviceAccountName?: string
+	serviceAccountName?:            string
 	nodeSelector?: [_=string]: string
 	topologySpreadConstraints?: [...{
 		maxSkew:           int & >=1
