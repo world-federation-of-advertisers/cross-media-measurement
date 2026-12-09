@@ -298,9 +298,9 @@ class RawImpressionSource<E : ParquetRawEvent>(
    * absent or has an incompatible type, so a renamed/dropped/retyped raw-impression column fails
    * loud at startup rather than silently leaving the target
    * [org.wfanet.virtualpeople.common.LabelerInput] field unset (or throwing) on every row
-   * (schema-drift detection, cross-media-measurement#3993). The schema is derived from the first
-   * row, so an **empty (zero-row)** first file fails loud immediately (there is also nothing to
-   * process). No-op if [columnKinds] is empty or the upload has no files.
+   * (schema-drift detection, cross-media-measurement#3993). The schema comes from the footer, so a
+   * NULL in the first row does not affect validation. No-op if [columnKinds] is empty or the upload
+   * has no files.
    *
    * @param columnKinds column -> the [ParquetValue.KindCase]s the mapper accepts for it (see
    *   [org.wfanet.measurement.edpaggregator.rawimpressions.LabelerInputMapper.referencedColumnKinds]).
