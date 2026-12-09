@@ -3,7 +3,23 @@
   "dashboardFilters": [
     {
       "filterType": "METRIC_LABEL",
-      "labelKey": "edpa_data_provider_name"
+      "labelKey": "edpa_data_provider_name",
+      "templateVariable": "fetcher_provider"
+    },
+    {
+      "filterType": "METRIC_LABEL",
+      "labelKey": "data_provider_name",
+      "templateVariable": "scheduled_provider"
+    },
+    {
+      "filterType": "METRIC_LABEL",
+      "labelKey": "edpa_data_availability_monitor_edp_impression_path",
+      "templateVariable": "impression_path"
+    },
+    {
+      "filterType": "METRIC_LABEL",
+      "labelKey": "edpa_data_availability_monitor_model_line",
+      "templateVariable": "availability_model_line"
     }
   ],
   "mosaicLayout": {
@@ -17,7 +33,7 @@
         "widget": {
           "title": "Overview",
           "text": {
-            "content": "Start with delivery age, new dead letters and function 5xx responses. A drained DLQ can still have recent dead letters. A blank heartbeat or chart is not evidence of success. See the component dashboards before replaying work. For Fetcher, the latency sample is a proxy for activity. The provider filter applies to the native Fetcher charts. Schedule success panels show known success. Blank means there is no sample in the displayed history. Fetcher activity uses the last positive latency count, which can be re-exported without a new run, and Dashboard Compliance completion comes from its 2xx response. The compliance result is shown separately.",
+            "content": "Start with delivery age, new dead letters and function 5xx responses. A drained DLQ can still have recent dead letters. A blank heartbeat or chart is not evidence of success. See the component dashboards before replaying work. For Fetcher, the latency sample is a proxy for activity. Use the Fetcher provider menu for Fetcher metrics and the scheduled provider menu for availability and VID series. Availability also supports impression path and model line. Schedule success panels show known success. Blank means there is no sample in the displayed history. Fetcher activity uses the last positive latency count, which can be re-exported without a new run, and Dashboard Compliance completion comes from its 2xx response. The compliance result is shown separately. The Fetcher function returns HTTP 200 only after every configured provider completes, including when there is no work.",
             "format": "MARKDOWN"
           }
         }
@@ -172,7 +188,7 @@
                 "plotType": "LINE",
                 "minAlignmentPeriod": "300s",
                 "timeSeriesQuery": {
-                  "prometheusQuery": "(time() - max by (edpa_data_provider_name) (max_over_time((timestamp({\"workload.googleapis.com/edpa.requisition_fetcher.fetch_latency_count\",project_id=\"${project}\",monitored_resource=\"generic_task\",edpa_data_provider_name!=\"\"}) and ({\"workload.googleapis.com/edpa.requisition_fetcher.fetch_latency_count\",project_id=\"${project}\",monitored_resource=\"generic_task\",edpa_data_provider_name!=\"\"} > 0))[1d:1m]))) / 60"
+                  "prometheusQuery": "(time() - max by (edpa_data_provider_name) (max_over_time((timestamp({\"workload.googleapis.com/edpa.requisition_fetcher.fetch_latency_count\",project_id=\"${project}\",monitored_resource=\"generic_task\",edpa_data_provider_name!=\"\", $${fetcher_provider}}) and ({\"workload.googleapis.com/edpa.requisition_fetcher.fetch_latency_count\",project_id=\"${project}\",monitored_resource=\"generic_task\",edpa_data_provider_name!=\"\", $${fetcher_provider}} > 0))[1d:1m]))) / 60"
                 }
               }
             ],
@@ -231,7 +247,7 @@
                 "minAlignmentPeriod": "300s",
                 "timeSeriesQuery": {
                   "timeSeriesFilter": {
-                    "filter": "metric.type = \"workload.googleapis.com/edpa.requisition_fetcher.requisitions_fetched\" AND resource.labels.project_id = \"${project}\"",
+                    "filter": "metric.type = \"workload.googleapis.com/edpa.requisition_fetcher.requisitions_fetched\" AND resource.labels.project_id = \"${project}\" $${fetcher_provider}",
                     "aggregation": {
                       "alignmentPeriod": "300s",
                       "perSeriesAligner": "ALIGN_DELTA",
@@ -265,7 +281,7 @@
                 "minAlignmentPeriod": "300s",
                 "timeSeriesQuery": {
                   "timeSeriesFilter": {
-                    "filter": "metric.type = \"workload.googleapis.com/edpa.requisition_fetcher.recovery_rebuilds\" AND resource.labels.project_id = \"${project}\"",
+                    "filter": "metric.type = \"workload.googleapis.com/edpa.requisition_fetcher.recovery_rebuilds\" AND resource.labels.project_id = \"${project}\" $${fetcher_provider}",
                     "aggregation": {
                       "alignmentPeriod": "300s",
                       "perSeriesAligner": "ALIGN_DELTA",
@@ -299,7 +315,7 @@
                 "minAlignmentPeriod": "300s",
                 "timeSeriesQuery": {
                   "timeSeriesFilter": {
-                    "filter": "metric.type = \"workload.googleapis.com/edpa.requisition_fetcher.storage_writes\" AND resource.labels.project_id = \"${project}\"",
+                    "filter": "metric.type = \"workload.googleapis.com/edpa.requisition_fetcher.storage_writes\" AND resource.labels.project_id = \"${project}\" $${fetcher_provider}",
                     "aggregation": {
                       "alignmentPeriod": "300s",
                       "perSeriesAligner": "ALIGN_DELTA",
@@ -333,7 +349,7 @@
                 "minAlignmentPeriod": "300s",
                 "timeSeriesQuery": {
                   "timeSeriesFilter": {
-                    "filter": "metric.type = \"workload.googleapis.com/edpa.requisition_fetcher.fetch_latency\" AND resource.labels.project_id = \"${project}\"",
+                    "filter": "metric.type = \"workload.googleapis.com/edpa.requisition_fetcher.fetch_latency\" AND resource.labels.project_id = \"${project}\" $${fetcher_provider}",
                     "aggregation": {
                       "alignmentPeriod": "300s",
                       "perSeriesAligner": "ALIGN_DELTA",
@@ -399,7 +415,7 @@
               {
                 "plotType": "LINE",
                 "timeSeriesQuery": {
-                  "prometheusQuery": "(time() - max by (data_provider_name, edpa_data_availability_monitor_model_line, edpa_data_availability_monitor_edp_impression_path) (max_over_time({\"workload.googleapis.com/edpa.data_availability.monitor_last_success\",project_id=\"${project}\",monitored_resource=\"generic_task\"}[7d]))) / 3600"
+                  "prometheusQuery": "(time() - max by (data_provider_name, edpa_data_availability_monitor_model_line, edpa_data_availability_monitor_edp_impression_path) (max_over_time({\"workload.googleapis.com/edpa.data_availability.monitor_last_success\",project_id=\"${project}\",monitored_resource=\"generic_task\", $${scheduled_provider}, $${impression_path}, $${availability_model_line}}[7d]))) / 3600"
                 },
                 "minAlignmentPeriod": "300s"
               }
@@ -423,7 +439,7 @@
               {
                 "plotType": "LINE",
                 "timeSeriesQuery": {
-                  "prometheusQuery": "(time() - max by (task, data_provider_name) (max_over_time({\"workload.googleapis.com/edpa.vid_labeling.scheduled_last_success\",project_id=\"${project}\",monitored_resource=\"generic_task\",task=\"dispatch\"}[7d]))) / 3600"
+                  "prometheusQuery": "(time() - max by (task, data_provider_name) (max_over_time({\"workload.googleapis.com/edpa.vid_labeling.scheduled_last_success\",project_id=\"${project}\",monitored_resource=\"generic_task\",task=\"dispatch\", $${scheduled_provider}}[7d]))) / 3600"
                 },
                 "minAlignmentPeriod": "300s"
               }
@@ -447,7 +463,7 @@
               {
                 "plotType": "LINE",
                 "timeSeriesQuery": {
-                  "prometheusQuery": "(time() - max by (task, data_provider_name) (max_over_time({\"workload.googleapis.com/edpa.vid_labeling.scheduled_last_success\",project_id=\"${project}\",monitored_resource=\"generic_task\",task=\"health\"}[7d]))) / 3600"
+                  "prometheusQuery": "(time() - max by (task, data_provider_name) (max_over_time({\"workload.googleapis.com/edpa.vid_labeling.scheduled_last_success\",project_id=\"${project}\",monitored_resource=\"generic_task\",task=\"health\", $${scheduled_provider}}[7d]))) / 3600"
                 },
                 "minAlignmentPeriod": "300s"
               }
@@ -471,7 +487,7 @@
               {
                 "plotType": "LINE",
                 "timeSeriesQuery": {
-                  "prometheusQuery": "(time() - max by (task, data_provider_name) (max_over_time({\"workload.googleapis.com/edpa.vid_labeling.scheduled_last_success\",project_id=\"${project}\",monitored_resource=\"generic_task\",task=\"healing\"}[7d]))) / 3600"
+                  "prometheusQuery": "(time() - max by (task, data_provider_name) (max_over_time({\"workload.googleapis.com/edpa.vid_labeling.scheduled_last_success\",project_id=\"${project}\",monitored_resource=\"generic_task\",task=\"healing\", $${scheduled_provider}}[7d]))) / 3600"
                 },
                 "minAlignmentPeriod": "300s"
               }
@@ -496,6 +512,30 @@
                 "plotType": "LINE",
                 "timeSeriesQuery": {
                   "prometheusQuery": "(time() - max by (service_name) (max_over_time((timestamp({\"run.googleapis.com/request_count\",project_id=\"${project}\",monitored_resource=\"cloud_run_revision\",service_name=\"dashboard-compliance-check\",response_code_class=\"2xx\"}) and ({\"run.googleapis.com/request_count\",project_id=\"${project}\",monitored_resource=\"cloud_run_revision\",service_name=\"dashboard-compliance-check\",response_code_class=\"2xx\"} > 0))[7d:1m]))) / 60"
+                },
+                "minAlignmentPeriod": "300s"
+              }
+            ],
+            "yAxis": {
+              "label": "minutes",
+              "scale": "LINEAR"
+            }
+          }
+        }
+      },
+      {
+        "xPos": 0,
+        "yPos": 117,
+        "width": 24,
+        "height": 14,
+        "widget": {
+          "title": "Minutes since last successful Requisition Fetcher invocation",
+          "xyChart": {
+            "dataSets": [
+              {
+                "plotType": "LINE",
+                "timeSeriesQuery": {
+                  "prometheusQuery": "(time() - max by (service_name) (max_over_time((timestamp({\"run.googleapis.com/request_count\",project_id=\"${project}\",monitored_resource=\"cloud_run_revision\",service_name=\"${fetcher_service}\",response_code=\"200\"}) and ({\"run.googleapis.com/request_count\",project_id=\"${project}\",monitored_resource=\"cloud_run_revision\",service_name=\"${fetcher_service}\",response_code=\"200\"} > 0))[7d:1m]))) / 60"
                 },
                 "minAlignmentPeriod": "300s"
               }
