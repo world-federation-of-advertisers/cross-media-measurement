@@ -299,7 +299,6 @@ kt_jvm_library(
     srcs = ["ImpressionScrubCommand.kt"],
     deps = [
         "//src/main/kotlin/org/wfanet/measurement/api/v2alpha:resource_key",
-        "//src/main/kotlin/org/wfanet/measurement/edpaggregator/impressionscrub:gcs_impression_scrub_submission_gate",
         "//src/main/kotlin/org/wfanet/measurement/edpaggregator/impressionscrub:impression_deletion_coordinator",
         "//src/main/kotlin/org/wfanet/measurement/edpaggregator/impressionscrub:impression_scrub_app",
         "//src/main/kotlin/org/wfanet/measurement/edpaggregator/impressionscrub:impression_scrub_column_policy",
