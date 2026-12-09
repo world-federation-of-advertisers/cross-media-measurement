@@ -21,6 +21,7 @@ import com.google.protobuf.ByteString
 import io.opentelemetry.sdk.metrics.SdkMeterProvider
 import io.opentelemetry.sdk.metrics.data.LongPointData
 import io.opentelemetry.sdk.testing.exporter.InMemoryMetricReader
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ConcurrentLinkedQueue
 import kotlin.test.assertFailsWith
 import kotlinx.coroutines.flow.flow
@@ -297,11 +298,11 @@ class RawImpressionSourceTest {
   fun `streamBlobs does not commit but still closes a sink when a file fails`(): Unit =
     runBlocking {
       val client = newClient()
-      // event_id written as INT64 → readEventIdBytes throws mid-file (unwrapper).
+      // A Boolean user ID cannot be converted into a digest.
       writeFile(
         client,
         "fail/a.parquet",
-        listOf(parquetRow { columns["event_id"] = parquetValue { int64Value = 7L } }),
+        listOf(parquetRow { columns["event_id"] = parquetValue { boolValue = true } }),
       )
       val subject = newSource(client)
 
@@ -399,13 +400,57 @@ class RawImpressionSourceTest {
   }
 
   @Test
+  fun `streamBlobs hashes integer user IDs as their decimal strings`(): Unit = runBlocking {
+    val client = newClient()
+    writeFile(
+      client,
+      "numeric/uint32.parquet",
+      listOf(parquetRow { columns["event_id"] = parquetValue { uint32Value = -1 } }),
+    )
+    writeFile(client, "numeric/string.parquet", listOf(row("4294967295")))
+    writeFile(
+      client,
+      "numeric/int64.parquet",
+      listOf(parquetRow { columns["event_id"] = parquetValue { int64Value = 0L } }),
+    )
+    writeFile(client, "numeric/zero.parquet", listOf(row("0")))
+
+    val digests = ConcurrentHashMap<String, UserIdDigest>()
+    val extractor = UserIdDigestExtractor()
+    newSource(client, extractor = extractor).streamBlobs { blobUri, _ ->
+      object : RawImpressionSource.BlobSink<ParquetRawEvent> {
+        override suspend fun processBatch(events: List<ParquetRawEvent>) {
+          val digest = requireNotNull((events.single() as DigestedEvent).digest)
+          digests[blobUri.substringAfterLast('/')] = digest
+        }
+
+        override suspend fun commit() {}
+
+        override suspend fun close() {}
+      }
+    }
+    val unsignedDigest = extractor.extract(ByteString.copyFromUtf8("4294967295"))
+    val zeroDigest = extractor.extract(ByteString.copyFromUtf8("0"))
+    assertThat(digests)
+      .containsExactly(
+        "uint32.parquet",
+        unsignedDigest,
+        "string.parquet",
+        unsignedDigest,
+        "int64.parquet",
+        zeroDigest,
+        "zero.parquet",
+        zeroDigest,
+      )
+  }
+
+  @Test
   fun `streamBlobs fails on an unexpected event-id column type`(): Unit = runBlocking {
     val client = newClient()
-    // event_id written as INT64 → decoded as Long → neither String nor ByteString.
     writeFile(
       client,
       "bad/a.parquet",
-      listOf(parquetRow { columns["event_id"] = parquetValue { int64Value = 7L } }),
+      listOf(parquetRow { columns["event_id"] = parquetValue { boolValue = true } }),
     )
     val subject = newSource(client)
 

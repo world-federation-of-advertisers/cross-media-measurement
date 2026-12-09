@@ -100,6 +100,7 @@ kt_jvm_library(
     ],
     deps = [
         ":column_schema_validation",
+        ":proto_row_projector",
         ":raw_impression_blob",
         ":user_id_digest",
         ":user_id_digest_extractor",

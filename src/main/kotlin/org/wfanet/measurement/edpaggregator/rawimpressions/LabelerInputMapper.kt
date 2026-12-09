@@ -27,6 +27,7 @@ import org.wfanet.measurement.edpaggregator.v1alpha.LabelerInputFieldMapping
 import org.wfanet.measurement.storage.ParquetValue
 import org.wfanet.measurement.storage.ParquetValue.KindCase
 import org.wfanet.virtualpeople.common.LabelerInput
+import org.wfanet.virtualpeople.common.UserInfo
 
 /**
  * Maps a flat parquet row (column name -> [ParquetValue]) into a [LabelerInput] using the per-(EDP,
@@ -56,6 +57,29 @@ import org.wfanet.virtualpeople.common.LabelerInput
 class LabelerInputMapper(mappings: List<LabelerInputFieldMapping>) {
   private fun interface Applier {
     fun apply(row: Map<String, ParquetValue>, builder: LabelerInput.Builder)
+  }
+
+  private class ColumnProjection(private val path: List<FieldDescriptor>) {
+    private val leaf = path.last()
+    private val isStringUserId =
+      path.size == 3 &&
+        path.first().name == "profile_info" &&
+        leaf.name == "user_id" &&
+        leaf.containingType == UserInfo.getDescriptor()
+    val acceptedKinds =
+      ProtoRowProjector.acceptedKinds(leaf).let { kinds ->
+        if (isStringUserId) kinds + ProtoRowProjector.INTEGER_KINDS else kinds
+      }
+
+    fun apply(builder: LabelerInput.Builder, column: String, value: ParquetValue) {
+      val integerUserId =
+        if (isStringUserId) ProtoRowProjector.decimalIntegerOrNull(value) else null
+      ProtoRowProjector.setLeaf(
+        builder,
+        path,
+        integerUserId ?: ProtoRowProjector.convert(value, leaf, column),
+      )
+    }
   }
 
   private val appliers: List<Applier>
@@ -124,15 +148,11 @@ class LabelerInputMapper(mappings: List<LabelerInputFieldMapping>) {
       return when (mapping.sourceCase) {
         LabelerInputFieldMapping.SourceCase.SCALAR -> {
           val column = mapping.scalar.column
-          val path = ProtoRowProjector.resolvePath(ROOT, fieldPath)
-          record(columnKinds, column, ProtoRowProjector.acceptedKinds(path.last()))
+          val projection = ColumnProjection(ProtoRowProjector.resolvePath(ROOT, fieldPath))
+          record(columnKinds, column, projection.acceptedKinds)
           Applier { row, builder ->
             val value = presentValue(row, column) ?: return@Applier
-            ProtoRowProjector.setLeaf(
-              builder,
-              path,
-              ProtoRowProjector.convert(value, path.last(), column),
-            )
+            projection.apply(builder, column, value)
           }
         }
         LabelerInputFieldMapping.SourceCase.ENUM_LOOKUP -> {
@@ -200,18 +220,14 @@ class LabelerInputMapper(mappings: List<LabelerInputFieldMapping>) {
           if (composite.columnsList.isEmpty()) {
             throw ValidationFailure.invalidConfiguration(expected = Type.COMPOSITE_IDENTITY_COLUMNS)
           }
-          val path = ProtoRowProjector.resolvePath(ROOT, fieldPath)
+          val projection = ColumnProjection(ProtoRowProjector.resolvePath(ROOT, fieldPath))
           for (column in composite.columnsList) {
-            record(columnKinds, column, ProtoRowProjector.acceptedKinds(path.last()))
+            record(columnKinds, column, projection.acceptedKinds)
           }
           Applier { row, builder ->
             for (column in composite.columnsList) {
               val value = presentValue(row, column) ?: continue
-              ProtoRowProjector.setLeaf(
-                builder,
-                path,
-                ProtoRowProjector.convert(value, path.last(), column),
-              )
+              projection.apply(builder, column, value)
               return@Applier
             }
           }

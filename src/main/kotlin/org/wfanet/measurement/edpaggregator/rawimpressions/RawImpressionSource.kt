@@ -149,9 +149,10 @@ typealias ParquetUndigestedEvent = UndigestedEvent<Map<String, ParquetValue>>
  *   `dataProviders/{data_provider}/rawImpressionUploads/{raw_impression_upload}`.
  * @property userIdColumn parquet column hashed into each row's [UserIdDigest]: the shard key and,
  *   on the memoized path, the rank key. Required only for sharding or rank lookup. A `STRING`
- *   (BINARY+STRING) or raw `BINARY` column; both are accepted. A NULL or empty value yields a null
- *   digest, and such rows are kept only by shard 0. Downstream reads any other columns it needs
- *   (e.g. event time for per-model-line windowing) from [DigestedEvent.row].
+ *   (BINARY+STRING), raw `BINARY`, or integer column is accepted. Integers are hashed as their
+ *   decimal strings. A NULL or empty value yields a null digest, and such rows are kept only by
+ *   shard 0. Downstream reads any other columns it needs (e.g. event time for per-model-line
+ *   windowing) from [DigestedEvent.row].
  */
 class RawImpressionSource<E : ParquetRawEvent>(
   private val parquetStorageClient: ParquetStorageClient,
@@ -521,9 +522,8 @@ class RawImpressionSource<E : ParquetRawEvent>(
     .toRawImpressionBlob(): RawImpressionBlob = RawImpressionBlob(blobUri, blobGeneration)
 
   /**
-   * Reads the [userIdColumn] from [row] as bytes, or returns null when it is NULL or empty. Parquet
-   * may surface it either as a `STRING_VALUE` (BINARY+STRING) or a `BYTES_VALUE` (raw BINARY); both
-   * are accepted.
+   * Reads the [userIdColumn] from [row] as bytes, or returns null when it is NULL or empty. Strings
+   * and raw binary use their bytes; integers use the same decimal string as LabelerInput.
    */
   private fun readUserIdBytes(
     row: Map<String, ParquetValue>,
@@ -537,10 +537,11 @@ class RawImpressionSource<E : ParquetRawEvent>(
         ParquetValue.KindCase.STRING_VALUE -> ByteString.copyFromUtf8(v.stringValue)
         ParquetValue.KindCase.BYTES_VALUE -> v.bytesValue
         else ->
-          error(
-            "user ID column '$column' of '$blobUri' has unexpected kind " +
-              "${v.kindCase} (expected STRING_VALUE or BYTES_VALUE)"
-          )
+          ProtoRowProjector.decimalIntegerOrNull(v)?.let(ByteString::copyFromUtf8)
+            ?: error(
+              "user ID column '$column' of '$blobUri' has unexpected kind " +
+                "${v.kindCase} (expected a string, binary, or integer)"
+            )
       }
     return if (bytes.isEmpty) null else bytes
   }
