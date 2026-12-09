@@ -29,7 +29,7 @@ object ResultsFulfillerMetrics {
   private val meter = Instrumentation.meter
 
   val fulfillmentLatency: DoubleHistogram = meter
-    .histogramBuilder("edpa.results_fulfiller.fulfillment_latency")
+    .histogramBuilder("edpa.results_fulfiller.report_fulfillment_latency")
     .setUnit("s")
     .build()
 
@@ -154,7 +154,7 @@ edpa.{component}.{metric_name}
 ```
 
 Examples:
-- `edpa.results_fulfiller.fulfillment_latency`
+- `edpa.results_fulfiller.report_fulfillment_latency`
 - `edpa.data_watcher.queue_writes`
 - `edpa.event_group.sync_latency`
 
@@ -165,12 +165,10 @@ Examples:
 ## Component Metrics (from monitoring plan)
 
 ### Data Watcher
-- `edpa.data_watcher.match_latency` (histogram, s)
 - `edpa.data_watcher.queue_writes` (counter)
-- `edpa.data_watcher.done_blob_timestamp` (histogram, ms)
 
 ### Results Fulfiller
-- `edpa.results_fulfiller.fulfillment_latency` (histogram, s)
+- `edpa.results_fulfiller.report_fulfillment_latency` (histogram, s)
 - `edpa.results_fulfiller.requisitions_processed` (counter)
 - `edpa.results_fulfiller.vid_index_build_duration` (histogram, s)
 - `edpa.results_fulfiller.frequency_vector_duration` (histogram, s)
