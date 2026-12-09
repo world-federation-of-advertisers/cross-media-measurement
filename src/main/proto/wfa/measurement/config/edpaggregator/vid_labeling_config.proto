@@ -88,10 +88,10 @@ message VidLabelingConfig {
     string population_spec_blob_uri = 7
         [(google.api.field_behavior) = REQUIRED];
 
-    // Fallback event schema version for model lines without repository
-    // metadata. Omit when the ModelLine defines the version. A supplied value
-    // must match the repository version when both are present.
-    int32 event_template_version = 8;
+    // Kept for parsing existing config files during rollout. The dispatcher and
+    // monitor ignore this setting and use ModelLine.event_template_version (or
+    // v1 if unset).
+    int32 event_template_version = 8 [deprecated = true];
   }
 
   // Map from model line resource name to its configuration.
