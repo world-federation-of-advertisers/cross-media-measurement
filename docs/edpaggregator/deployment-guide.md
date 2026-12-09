@@ -912,12 +912,17 @@ The ResultsFulfiller calls it to compare its impression count with the count Met
   `org.wfanet.measurement.edpcomponents.meta:meta-impression-query` from edp-components' GitHub
   Packages at the version named by `META_IMPRESSION_QUERY_ARTIFACT_VERSION` in the environment's
   `.github/env-configs/<environment>/cmms.json`, and passes the downloaded path to Terraform. Pin
-  an immutable version: a release such as `0.2.0`, or `0.0.0-<12-character commit>`. Clearing the
+  an immutable version: a release such as `0.4.0`, or `0.0.0-<12-character commit>`. Clearing the
   path removes the function.
 * **Secrets.** Create `meta-access-token` and `meta-app-secret` in Secret Manager before deploying.
   They are created outside Terraform, so the credentials never pass through Terraform state, and
   the function reads their `latest` versions as the `META_ACCESS_TOKEN` and `META_APP_SECRET`
   environment variables.
+* **Metrics.** Terraform sets the function's `DATA_PROVIDER_NAME` to Meta's `DataProvider`, the
+  `meta` entry in the environment's `envs/<environment>/dashboard-config.json`, and grants the
+  function `roles/monitoring.metricWriter`. The function labels its `edp_component.*` metrics with
+  that `data_provider_name`, and the EDP Component Functions dashboard shows its requests,
+  failures, latency, and per-account access.
 * **Invoker.** Terraform grants `roles/run.invoker` on this function to the ResultsFulfiller's
   service account, the caller it is deployed for.
 * **Deployed test.** Update CMMS runs `meta-impression-query-test.yml` after an apply with tests
@@ -929,6 +934,9 @@ The ResultsFulfiller calls it to compare its impression count with the count Met
   `entity_id`, `entity_type`, `start_epoch_seconds`, `end_epoch_seconds`, and
   `expected_impressions`. It is a secret because it names a real campaign and its impression
   count.
+  The workflow then checks that the test's requests reached Cloud Monitoring with the labels the
+  dashboard uses, and runs the dashboard's account table query, failing if it errors or shows no
+  recent access.
 
 ---
 

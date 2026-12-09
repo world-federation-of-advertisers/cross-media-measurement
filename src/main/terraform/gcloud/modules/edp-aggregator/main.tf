@@ -1524,7 +1524,7 @@ module "meta_impression_query_cloud_function" {
   terraform_service_account                = var.terraform_service_account
   function_name                            = local.meta_impression_query_function_name
   entry_point                              = "org.wfanet.measurement.edpcomponents.meta.MetaImpressionQueryFunction"
-  extra_env_vars                           = "OTEL_METRICS_EXPORTER=google_cloud_monitoring,OTEL_SERVICE_NAME=meta.impression_query"
+  extra_env_vars                           = "DATA_PROVIDER_NAME=${var.meta_impression_query_data_provider_name},OTEL_METRICS_EXPORTER=google_cloud_monitoring,OTEL_SERVICE_NAME=meta.impression_query"
   secret_mappings                          = "META_ACCESS_TOKEN=meta-access-token:latest,META_APP_SECRET=meta-app-secret:latest"
   uber_jar_path                            = var.meta_impression_query_uber_jar_path
   secrets_to_access                        = ["meta-access-token", "meta-app-secret"]
@@ -1551,11 +1551,11 @@ resource "google_project_iam_member" "meta_impression_query_metric_writer" {
   member  = "serviceAccount:${module.meta_impression_query_cloud_function[0].cloud_function_service_account.email}"
 }
 
-# The metric names and attributes come from edp-components' MetaImpressionQueryMetrics; change both
-# together.
-resource "google_monitoring_dashboard" "meta_impression_query" {
+# One dashboard for every EDP component function. The metric names and labels come from
+# edp-components' EdpComponentMetrics; change both together.
+resource "google_monitoring_dashboard" "edp_component_functions" {
   count          = local.deploy_meta_impression_query ? 1 : 0
-  dashboard_json = file("${path.module}/meta_impression_query_dashboard.json")
+  dashboard_json = file("${path.module}/edp_component_functions_dashboard.json")
 }
 
 # Lets Update CMMS mint an ID token as the Results Fulfiller, so the post-deploy test calls the
