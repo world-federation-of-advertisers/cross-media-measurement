@@ -22,7 +22,7 @@ locals {
     }
     edpa_internal_rpc_p95 = {
       name     = "edp-aggregator-internal-api-server RPC p95 above two seconds"
-      query    = "histogram_quantile(0.95, sum by (le,container_name, rpc_service, rpc_method) (rate({\"workload.googleapis.com/rpc.server.duration_bucket\",project_id=${jsonencode(local.google_project_id)},monitored_resource=\"k8s_container\",container_name=\"edp-aggregator-internal-api-server-container\",rpc_service!~\"grpc[.]health[.]v1[.]Health|grpc[.]reflection[.].*\"}[5m]))) > 2"
+      query    = "histogram_quantile(0.95, sum by (le,container_name, rpc_service, rpc_method) (rate({\"workload.googleapis.com/rpc.server.duration_bucket\",project_id=${jsonencode(local.google_project_id)},monitored_resource=\"k8s_container\",container_name=\"edp-aggregator-internal-api-server-container\",rpc_service!~\"grpc[.]health[.]v1[.]Health|grpc[.]reflection[.].*\"}[5m]))) > 2000"
       duration = "900s"
       action   = "Open EDPA Infrastructure, filter to the affected service and RPC method, and inspect pod logs and the dependencies for that request."
     }
@@ -42,6 +42,12 @@ locals {
       name     = "edp-aggregator-system-api-server server error ratio above 5 percent"
       query    = "sum by (container_name, rpc_service, rpc_method) (increase({\"workload.googleapis.com/rpc.server.duration_count\",project_id=${jsonencode(local.google_project_id)},monitored_resource=\"k8s_container\",container_name=\"edp-aggregator-system-api-server-container\",rpc_service!~\"grpc[.]health[.]v1[.]Health|grpc[.]reflection[.].*\",rpc_grpc_status_code=~\"1|2|4|13|14\"}[5m])) / (sum by (container_name, rpc_service, rpc_method) (increase({\"workload.googleapis.com/rpc.server.duration_count\",project_id=${jsonencode(local.google_project_id)},monitored_resource=\"k8s_container\",container_name=\"edp-aggregator-system-api-server-container\",rpc_service!~\"grpc[.]health[.]v1[.]Health|grpc[.]reflection[.].*\"}[5m])) > 0) > 0.05"
       duration = "600s"
+      action   = "Open EDPA Infrastructure, filter to the affected service and RPC method, and inspect pod logs and the dependencies for that request."
+    }
+    edpa_system_rpc_p95 = {
+      name     = "edp-aggregator-system-api-server RPC p95 above two seconds"
+      query    = "histogram_quantile(0.95, sum by (le,container_name, rpc_service, rpc_method) (rate({\"workload.googleapis.com/rpc.server.duration_bucket\",project_id=${jsonencode(local.google_project_id)},monitored_resource=\"k8s_container\",container_name=\"edp-aggregator-system-api-server-container\",rpc_service!~\"grpc[.]health[.]v1[.]Health|grpc[.]reflection[.].*\"}[5m]))) > 2000"
+      duration = "900s"
       action   = "Open EDPA Infrastructure, filter to the affected service and RPC method, and inspect pod logs and the dependencies for that request."
     }
     edpa_system_memory = {
@@ -64,7 +70,7 @@ locals {
     }
     secure_public_rpc_p95 = {
       name     = "secure-computation-public-api-server RPC p95 above two seconds"
-      query    = "histogram_quantile(0.95, sum by (le,container_name, rpc_service, rpc_method) (rate({\"workload.googleapis.com/rpc.server.duration_bucket\",project_id=${jsonencode(local.google_project_id)},monitored_resource=\"k8s_container\",container_name=\"secure-computation-public-api-server-container\",rpc_service!~\"grpc[.]health[.]v1[.]Health|grpc[.]reflection[.].*\"}[5m]))) > 2"
+      query    = "histogram_quantile(0.95, sum by (le,container_name, rpc_service, rpc_method) (rate({\"workload.googleapis.com/rpc.server.duration_bucket\",project_id=${jsonencode(local.google_project_id)},monitored_resource=\"k8s_container\",container_name=\"secure-computation-public-api-server-container\",rpc_service!~\"grpc[.]health[.]v1[.]Health|grpc[.]reflection[.].*\"}[5m]))) > 2000"
       duration = "900s"
       action   = "Open EDPA Infrastructure, filter to the affected service and RPC method, and inspect pod logs and the dependencies for that request."
     }
@@ -88,7 +94,7 @@ locals {
     }
     secure_internal_rpc_p95 = {
       name     = "secure-computation-internal-api-server RPC p95 above two seconds"
-      query    = "histogram_quantile(0.95, sum by (le,container_name, rpc_service, rpc_method) (rate({\"workload.googleapis.com/rpc.server.duration_bucket\",project_id=${jsonencode(local.google_project_id)},monitored_resource=\"k8s_container\",container_name=\"secure-computation-internal-api-server-container\",rpc_service!~\"grpc[.]health[.]v1[.]Health|grpc[.]reflection[.].*\"}[5m]))) > 2"
+      query    = "histogram_quantile(0.95, sum by (le,container_name, rpc_service, rpc_method) (rate({\"workload.googleapis.com/rpc.server.duration_bucket\",project_id=${jsonencode(local.google_project_id)},monitored_resource=\"k8s_container\",container_name=\"secure-computation-internal-api-server-container\",rpc_service!~\"grpc[.]health[.]v1[.]Health|grpc[.]reflection[.].*\"}[5m]))) > 2000"
       duration = "900s"
       action   = "Open EDPA Infrastructure, filter to the affected service and RPC method, and inspect pod logs and the dependencies for that request."
     }
