@@ -144,6 +144,52 @@ class ParquetReferenceBucketScrubberTest {
     }
 
   @Test
+  fun `rejects signed 32-bit reference bucket columns even for small IDs`() =
+    runBlocking<Unit> {
+      for (annotation in listOf("", " (INT_32)")) {
+        val input = path(if (annotation.isEmpty()) "plain-int32.pq" else "signed-int32.pq")
+        val schema =
+          MessageTypeParser.parseMessageType("message input { required int32 bucket$annotation; }")
+        ExampleParquetWriter.builder(input).withConf(conf).withType(schema).build().use {
+          it.write(SimpleGroupFactory(schema).newGroup().append("bucket", 123))
+        }
+
+        val output = path("signed-output.pq")
+        val error =
+          assertFailsWith<IllegalArgumentException> {
+            scrubber.stage(input, output, "bucket", setOf("123"))
+          }
+        assertThat(error).hasMessageThat().contains("unsigned 32-bit integer")
+        assertThat(Files.exists(temp.root.toPath().resolve("signed-output.pq"))).isFalse()
+      }
+    }
+
+  @Test
+  fun `clears zero and four billion in an unsigned 32-bit reference bucket column`() =
+    runBlocking<Unit> {
+      val input = path("unsigned-int32.pq")
+      val schema =
+        MessageTypeParser.parseMessageType(
+          "message input { required int32 bucket (UINT_32); required int32 other; }"
+        )
+      val factory = SimpleGroupFactory(schema)
+      ExampleParquetWriter.builder(input).withConf(conf).withType(schema).build().use { writer ->
+        for ((event, bucket) in listOf(0u, 4_000_000_000u, 123u).withIndex()) {
+          writer.write(factory.newGroup().append("bucket", bucket.toInt()).append("other", event))
+        }
+      }
+
+      val output = path("unsigned-output.pq")
+      assertThat(scrubber.stage(input, output, "bucket", setOf("0", "4000000000"))).isTrue()
+      val rows = read(output, encryptedConf)
+      assertThat(rows.map { it.getFieldRepetitionCount("bucket") })
+        .containsExactly(0, 0, 1)
+        .inOrder()
+      assertThat(rows.map { it.getInteger("other", 0) }).containsExactly(0, 1, 2).inOrder()
+      assertThat(rows.last().getInteger("bucket", 0)).isEqualTo(123)
+    }
+
+  @Test
   fun `makes no replacement for an unmatched Parquet file`() = runBlocking {
     val source = source(conf)
     val output = path("output.pq")
