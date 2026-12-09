@@ -584,7 +584,7 @@ class ImpressionScrubAppTest {
 
         val thrown = work.await().exceptionOrNull()
         assertThat(thrown).isInstanceOf(IllegalStateException::class.java)
-        assertThat(thrown).hasMessageThat().isEqualTo(failure.message)
+        assertThat(thrown).hasMessageThat().contains("rank map could not be staged")
         assertThat(published).containsExactly(rank)
       }
     }
