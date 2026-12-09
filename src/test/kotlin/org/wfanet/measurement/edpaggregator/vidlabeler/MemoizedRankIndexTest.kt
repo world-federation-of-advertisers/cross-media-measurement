@@ -82,8 +82,8 @@ class MemoizedRankIndexTest {
     val builder = LabelerInput.newBuilder()
     assertThat(index.kekUri).isEqualTo("fake-kms://output")
     assertThat(index.subpoolCount).isEqualTo(0)
-    assertThat(index.lookup(EventIdDigest(1L, 2))).isEmpty()
-    assertThat(index.appendRankAssignments(EventIdDigest(1L, 2), builder)).isEqualTo(0)
+    assertThat(index.lookup(UserIdDigest(1L, 2))).isEmpty()
+    assertThat(index.appendRankAssignments(UserIdDigest(1L, 2), builder)).isEqualTo(0)
     assertThat(builder.rankAssignmentsCount).isEqualTo(0)
   }
 
