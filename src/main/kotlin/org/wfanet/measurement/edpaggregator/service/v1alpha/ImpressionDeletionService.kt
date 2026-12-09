@@ -133,7 +133,7 @@ class ImpressionDeletionService(
         else -> invalidField("target_state")
       }
     val attemptField = "work_item_attempt_number"
-    if (state == InternalDeletion.State.SUCCEEDED) {
+    if (state != InternalDeletion.State.REJECTED) {
       if (!request.hasWorkItemAttemptNumber()) missingField(attemptField)
       if (request.workItemAttemptNumber <= 0) invalidField(attemptField)
     } else if (request.hasWorkItemAttemptNumber()) {
@@ -185,7 +185,7 @@ class ImpressionDeletionService(
             Status.ALREADY_EXISTS.withDescription("Deletion ID is already in use")
           Status.Code.ABORTED ->
             Status.ABORTED.withDescription(
-              if (superseded) "A different WorkItem attempt owns deletion completion"
+              if (superseded) "A different WorkItem attempt owns this deletion transition"
               else "Impression deletion changed; reread and retry"
             )
           Status.Code.FAILED_PRECONDITION ->

@@ -45,6 +45,7 @@ import org.wfanet.measurement.internal.edpaggregator.ImpressionDeletion.State
 import org.wfanet.measurement.internal.edpaggregator.ImpressionDeletionDetails
 import org.wfanet.measurement.internal.edpaggregator.ImpressionDeletionKey
 import org.wfanet.measurement.internal.edpaggregator.ImpressionDeletionServiceGrpcKt.ImpressionDeletionServiceCoroutineImplBase
+import org.wfanet.measurement.internal.edpaggregator.VidLabelingEvictionFenceState.VID_LABELING_EVICTION_FENCE_STATE_EVICTING
 
 /**
  * Persists one complete deletion and its exclusive provider reservation in a single transaction.
@@ -119,8 +120,8 @@ class SpannerImpressionDeletionService(
         .asRuntimeException()
     }
     val attemptField = "work_item_attempt_number"
-    val completionOperation =
-      if (request.targetState == State.SUCCEEDED) {
+    val finalizerOperation =
+      if (request.targetState != State.REJECTED) {
         if (!request.hasWorkItemAttemptNumber()) {
           throw RequiredFieldNotSetException(attemptField)
             .asStatusRuntimeException(Status.Code.INVALID_ARGUMENT)
@@ -143,10 +144,20 @@ class SpannerImpressionDeletionService(
       runner.run { txn ->
         val row = txn.find(key) ?: throw notFound()
         val current = row.toDeletion(key)
-        if (completionOperation != null) {
-          // Check before the replay path so only the winning attempt can replay its completion.
+        val replay =
+          current.state == request.targetState &&
+            !row.isNull("PreviousEtag") &&
+            row.getString("PreviousEtag") == request.etag
+        if (!replay && current.etag != request.etag) {
+          throw Status.ABORTED.withDescription("Deletion etag no longer matches")
+            .asRuntimeException()
+        }
+        val fence =
+          finalizerOperation?.let { txn.getVidLabelingEvictionFence(key.dataProviderResourceId) }
+        if (finalizerOperation != null) {
+          // Even a replay must come from the attempt that has not been superseded.
           val latest =
-            txn.getImpressionScrubFenceAttempt(key.dataProviderResourceId, completionOperation)
+            txn.getImpressionScrubFenceAttempt(key.dataProviderResourceId, finalizerOperation)
               ?: throw Status.FAILED_PRECONDITION.withDescription(
                   "No finalizer acquired the deletion fence"
                 )
@@ -156,16 +167,17 @@ class SpannerImpressionDeletionService(
           }
         }
         if (
-          current.state == request.targetState &&
-            !row.isNull("PreviousEtag") &&
-            row.getString("PreviousEtag") == request.etag
+          request.targetState == State.APPLYING &&
+            (fence == null ||
+              fence.evictionOperationId != finalizerOperation ||
+              fence.state != VID_LABELING_EVICTION_FENCE_STATE_EVICTING)
         ) {
-          return@run AdvanceResult(current, false)
-        }
-        if (current.etag != request.etag) {
-          throw Status.ABORTED.withDescription("Deletion etag no longer matches")
+          throw Status.FAILED_PRECONDITION.withDescription(
+              "The finalizer must hold the drained deletion fence"
+            )
             .asRuntimeException()
         }
+        if (replay) return@run AdvanceResult(current, false)
         val allowed =
           when (current.state) {
             State.PREPARING ->
@@ -182,9 +194,7 @@ class SpannerImpressionDeletionService(
             .asRuntimeException()
         }
         if (
-          completionOperation != null &&
-            txn.getVidLabelingEvictionFence(key.dataProviderResourceId)?.evictionOperationId ==
-              completionOperation
+          request.targetState == State.SUCCEEDED && fence?.evictionOperationId == finalizerOperation
         ) {
           throw Status.FAILED_PRECONDITION.withDescription(
               "The finalizer has not released the deletion fence"
