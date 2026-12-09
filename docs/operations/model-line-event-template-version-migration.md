@@ -47,13 +47,17 @@ version.
    Repeating the same version is idempotent. Changing an initialized value fails
    with `FAILED_PRECONDITION`. Existing v1 lines can leave the field unset.
 4. Deploy the PDP and EDPA VID-labeling dispatcher and monitor that use the
-   shared resolution rule. Keep the EDPA's shared configuration objects intact
-   while older dispatcher or monitor revisions may still read them. Keep this configuration
-   through the first release that switches readers to the shared rule.
+   shared resolution rule. Keep the local version settings while any older
+   dispatcher, monitor, or PDP revision may still read them. Existing PDP CUE
+   overlays can still set `modelLineEventTemplateVersionsConfigPath`; the new
+   PDP accepts and ignores the resulting flag. Keep these settings through
+   the first release that switches readers to the shared rule.
 5. Once all affected revisions use the shared rule, remove
-   `event_template_version` from the dispatcher and monitor configs and remove
-   the old PDP flag and mounted file from any external manifests. Restore these
-   settings before rolling back to a revision that uses local versions.
+   `event_template_version` from the dispatcher and monitor configs. Remove
+   `modelLineEventTemplateVersionsConfigPath` from external PDP overlays before
+   using a template that no longer accepts it, or remove the legacy flag from
+   manifests that set it directly. Then remove the mounted version file. Restore
+   the old settings before rolling back to a revision that uses local versions.
 
 Every selected Kingdom model line must have fulfillment configuration. A
 legacy storage alias already configured for a non-cutover group can locate
@@ -63,6 +67,24 @@ Population validation requires every population attribute active in the selected
 version. Population filters referencing population attributes outside that
 version are rejected, so newer fields cannot be silently treated as default
 values for a historical population.
+
+## Before upgrading VID-labeling workers
+
+The new workers reject raw event mappings to any field annotated as a population
+attribute, including fields outside the model line's selected template version.
+If neither the current configs nor queued or in-flight WorkItems contain those
+mappings, no config change or drain is needed. Otherwise, before upgrading
+the workers:
+
+1. Remove all population fields from `event_template_field_mapping` in both the
+   dispatcher and monitor configs. Keep declared demographic inputs required by
+   the model in `labeler_input_field_mapping`.
+2. Make sure the dispatcher and monitor use the corrected configs before
+   creating more work. Let affected queued and in-flight WorkItems finish on
+   the old workers, or regenerate that work using the corrected configs.
+
+Each WorkItem carries a copy of the mappings. Updating the shared configs does
+not repair an existing WorkItem, and retrying it does not refresh its mappings.
 
 ## Before upgrading the Reporting descriptor
 
