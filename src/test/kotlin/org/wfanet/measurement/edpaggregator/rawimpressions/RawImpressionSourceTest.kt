@@ -297,28 +297,39 @@ class RawImpressionSourceTest {
   }
 
   @Test
-  fun `streamBlobs does not commit but still closes a sink when a file fails`(): Unit =
+  fun `streamBlobs closes the sink without committing when processBatch fails`(): Unit =
     runBlocking {
       val client = newClient()
-      // A Boolean user ID cannot be converted into a digest.
-      writeFile(
-        client,
-        "fail/a.parquet",
-        listOf(parquetRow { columns["event_id"] = parquetValue { boolValue = true } }),
-      )
+      val key = "fail/a.parquet"
+      writeFile(client, key, listOf(row("valid-user")))
       val subject = newSource(client)
+      val calls = ConcurrentLinkedQueue<String>()
 
-      val committed = ConcurrentLinkedQueue<String>()
-      val closed = ConcurrentLinkedQueue<String>()
-      assertFailsWith<IllegalStateException> {
-        subject.streamBlobs(
-          collectingSink(ConcurrentLinkedQueue(), committed = committed, closed = closed)
-        )
-      }
-      // Failure ⇒ commit() is skipped (no partial output published) but close() still
-      // runs (resources released — no leak).
-      assertThat(committed).isEmpty()
-      assertThat(closed.toList()).containsExactly("fail/a.parquet")
+      val failure =
+        assertFailsWith<IllegalStateException> {
+          subject.streamBlobs { blobUri, _ ->
+            assertThat(blobUri).isEqualTo(key)
+            calls.add("open")
+            object : RawImpressionSource.BlobSink<ParquetRawEvent> {
+              override suspend fun processBatch(events: List<ParquetRawEvent>) {
+                assertThat(events.map(::eventId)).containsExactly("valid-user")
+                calls.add("processBatch")
+                error("Batch processing failed")
+              }
+
+              override suspend fun commit() {
+                calls.add("commit")
+              }
+
+              override suspend fun close() {
+                calls.add("close")
+              }
+            }
+          }
+        }
+
+      assertThat(failure).hasMessageThat().isEqualTo("Batch processing failed")
+      assertThat(calls.toList()).containsExactly("open", "processBatch", "close").inOrder()
     }
 
   @Test
