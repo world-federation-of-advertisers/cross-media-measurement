@@ -51,4 +51,68 @@ class TrusTeeMillFlags : MillFlags() {
   )
   lateinit var pollingInterval: Duration
     private set
+
+  @CommandLine.ArgGroup(exclusive = false, multiplicity = "0..1")
+  var workItems: WorkItemFlags? = null
+    private set
+
+  class WorkItemFlags {
+    @CommandLine.Option(names = ["--trustee-work-item-subscription"], required = true)
+    lateinit var subscription: String
+      private set
+
+    @CommandLine.Option(names = ["--trustee-work-item-api-target"], required = true)
+    lateinit var target: String
+      private set
+
+    @CommandLine.Option(names = ["--trustee-work-item-api-cert-host"])
+    var certHost: String? = null
+      private set
+
+    @CommandLine.Option(names = ["--trustee-work-item-tls-cert-file"], required = true)
+    lateinit var certFile: File
+      private set
+
+    @CommandLine.Option(names = ["--trustee-work-item-tls-key-file"], required = true)
+    lateinit var keyFile: File
+      private set
+
+    @CommandLine.Option(names = ["--trustee-work-item-cert-collection-file"], required = true)
+    lateinit var certCollectionFile: File
+      private set
+
+    @CommandLine.Option(names = ["--trustee-work-item-max-runtime"], defaultValue = "3m")
+    lateinit var maxRuntime: Duration
+      private set
+
+    @CommandLine.Option(names = ["--trustee-work-item-stop-grace"], defaultValue = "15s")
+    lateinit var stopGrace: Duration
+      private set
+
+    /** Rejects incomplete or unsafe queue configuration before loading remote credentials. */
+    fun validate(lockDuration: Duration) {
+      require(
+        SUBSCRIPTION_ID.matches(subscription) &&
+          !subscription.startsWith("goog") &&
+          target.isNotBlank()
+      ) {
+        "A valid Pub/Sub subscription ID and WorkItem API target are required"
+      }
+      require(listOf(certFile, keyFile, certCollectionFile).all { it.path.isNotBlank() }) {
+        "WorkItem TLS file paths must not be blank"
+      }
+      require(
+        maxRuntime in Duration.ofMillis(1)..Duration.ofHours(1) &&
+          stopGrace in Duration.ofMillis(1)..Duration.ofHours(1) &&
+          lockDuration <= Duration.ofHours(1) &&
+          lockDuration > maxRuntime.plus(stopGrace).plusSeconds(10)
+      ) {
+        "TrusTEE's work lock must cover the WorkItem runtime, stop grace, and a ten-second margin"
+      }
+    }
+
+    private companion object {
+      val SUBSCRIPTION_ID = Regex("[A-Za-z][A-Za-z0-9._~+%\\-]{2,254}")
+    }
+  }
 }

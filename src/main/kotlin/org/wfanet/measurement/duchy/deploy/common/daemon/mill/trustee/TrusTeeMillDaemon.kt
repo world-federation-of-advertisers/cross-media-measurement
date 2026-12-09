@@ -16,6 +16,10 @@ package org.wfanet.measurement.duchy.deploy.common.daemon.mill.trustee
 
 import com.google.protobuf.ByteString
 import io.grpc.Channel
+import io.grpc.Status
+import io.grpc.StatusException
+import java.time.Duration
+import java.util.logging.Logger
 import kotlinx.coroutines.CoroutineName
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
@@ -36,9 +40,14 @@ import org.wfanet.measurement.duchy.mill.Certificate
 import org.wfanet.measurement.duchy.mill.MillBase
 import org.wfanet.measurement.duchy.mill.MillWorkLoop
 import org.wfanet.measurement.duchy.mill.trustee.TrusTeeMill
+import org.wfanet.measurement.duchy.mill.trustee.TrusTeeWorkItemApplication
 import org.wfanet.measurement.duchy.mill.trustee.processor.TrusTeeProcessorImpl
 import org.wfanet.measurement.internal.duchy.ComputationStatsGrpcKt.ComputationStatsCoroutineStub
 import org.wfanet.measurement.internal.duchy.ComputationsGrpcKt.ComputationsCoroutineStub
+import org.wfanet.measurement.queue.QueueSubscriber
+import org.wfanet.measurement.securecomputation.controlplane.v1alpha.WorkItemAttemptsGrpcKt.WorkItemAttemptsCoroutineStub
+import org.wfanet.measurement.securecomputation.controlplane.v1alpha.WorkItemsGrpcKt.WorkItemsCoroutineStub
+import org.wfanet.measurement.securecomputation.controlplane.v1alpha.getWorkItemRequest
 import org.wfanet.measurement.storage.StorageClient
 import org.wfanet.measurement.system.v1alpha.ComputationLogEntriesGrpcKt.ComputationLogEntriesCoroutineStub as SystemComputationLogEntriesCoroutineStub
 import org.wfanet.measurement.system.v1alpha.ComputationParticipantsGrpcKt.ComputationParticipantsCoroutineStub as SystemComputationParticipantsCoroutineStub
@@ -55,6 +64,7 @@ abstract class TrusTeeMillDaemon : Runnable {
     gcloudKmsClientFactory: KmsClientFactory<GCloudWifCredentials>,
     gcloudToAwsKmsClientFactory: KmsClientFactory<GCloudToAwsWifCredentials>,
     confidentialSpaceToAwsKmsClientFactory: KmsClientFactory<ConfidentialSpaceToAwsWifCredentials>,
+    createQueueSubscriber: () -> QueueSubscriber,
   ) {
     val duchyName = flags.duchy.duchyName
 
@@ -134,8 +144,49 @@ abstract class TrusTeeMillDaemon : Runnable {
 
     runBlocking {
       withContext(CoroutineName("Mill $millId")) {
-        MillWorkLoop.run(flags.pollingInterval) { mill.claimAndProcessWork() }
+        val queue = flags.workItems
+        if (queue == null) {
+          MillWorkLoop.run(flags.pollingInterval) { mill.claimAndProcessWork() }
+        } else {
+          val channel =
+            buildMutualTlsChannel(
+                queue.target,
+                SigningCerts.fromPemFiles(queue.certFile, queue.keyFile, queue.certCollectionFile),
+                queue.certHost,
+              )
+              .withShutdownTimeout(flags.channelShutdownTimeout)
+          val workItemsChannel = channel.withDefaultDeadline(Duration.ofSeconds(10))
+          val workItems = WorkItemsCoroutineStub(workItemsChannel)
+          try {
+            // A get of a fixed name cannot create work. A NOT_FOUND response still proves mTLS.
+            try {
+              workItems.getWorkItem(
+                getWorkItemRequest { name = "workItems/trustee-worker-readiness" }
+              )
+            } catch (e: StatusException) {
+              if (e.status.code != Status.Code.NOT_FOUND) throw e
+            }
+            logger.info("TrusTEE WorkItems API authentication verified")
+            TrusTeeWorkItemApplication(
+                queue.subscription,
+                createQueueSubscriber(),
+                workItems,
+                WorkItemAttemptsCoroutineStub(workItemsChannel),
+                mill,
+                flags.workLockDuration,
+                queue.maxRuntime,
+                queue.stopGrace,
+              )
+              .use { it.run() }
+          } finally {
+            channel.shutdownNow()
+          }
+        }
       }
     }
+  }
+
+  private companion object {
+    val logger: Logger = Logger.getLogger(TrusTeeMillDaemon::class.java.name)
   }
 }
