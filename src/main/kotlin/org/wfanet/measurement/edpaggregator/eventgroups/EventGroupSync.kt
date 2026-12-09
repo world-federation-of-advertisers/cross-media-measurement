@@ -615,7 +615,6 @@ class EventGroupSync(
         ),
         errorMessage = "Event Group sync failed",
       ) { _ ->
-        itemCounts.attempts++
         metrics.syncAttempts.add(1, metricAttributes())
         val existingEventGroup: CmmsEventGroup? =
           findExistingEventGroup(eventGroup, existingByKey, existingByEntityKey)
@@ -702,6 +701,8 @@ class EventGroupSync(
       }
       WriteAction.None -> {}
     }
+    // Invalid duplicates return above; do not include them in the per-run denominator.
+    itemCounts.attempts++
   }
 
   /**
