@@ -16,15 +16,21 @@
 
 package org.wfanet.measurement.edpaggregator.deploy.gcloud.dataavailability
 
+import com.google.cloud.functions.HttpRequest as FunctionRequest
+import com.google.cloud.functions.HttpResponse as FunctionResponse
 import com.google.common.truth.Truth.assertThat
 import com.google.protobuf.ByteString
 import com.google.protobuf.TextFormat
-import com.google.protobuf.UnknownFieldSet
 import com.google.protobuf.duration
 import com.google.type.date
-import com.sun.net.httpserver.HttpServer
+import io.opentelemetry.api.GlobalOpenTelemetry
+import io.opentelemetry.api.common.AttributeKey
+import io.opentelemetry.sdk.OpenTelemetrySdk
+import io.opentelemetry.sdk.metrics.SdkMeterProvider
+import io.opentelemetry.sdk.testing.exporter.InMemoryMetricReader
 import java.io.File
-import java.net.InetSocketAddress
+import java.io.PrintWriter
+import java.io.StringWriter
 import java.net.URI
 import java.net.http.HttpClient
 import java.net.http.HttpRequest
@@ -32,8 +38,6 @@ import java.net.http.HttpResponse
 import java.nio.file.Paths
 import java.time.LocalDate
 import java.time.ZoneId
-import java.util.concurrent.LinkedBlockingQueue
-import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Rule
@@ -41,6 +45,10 @@ import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import org.junit.runner.RunWith
 import org.junit.runners.JUnit4
+import org.mockito.kotlin.mock
+import org.mockito.kotlin.verify
+import org.mockito.kotlin.whenever
+import org.wfanet.measurement.common.Instrumentation
 import org.wfanet.measurement.config.edpaggregator.StorageParamsKt.fileSystemStorage
 import org.wfanet.measurement.config.edpaggregator.copy
 import org.wfanet.measurement.config.edpaggregator.dataAvailabilityMonitorConfig
@@ -52,16 +60,7 @@ import org.wfanet.measurement.gcloud.testing.FunctionsFrameworkInvokerProcess
 import org.wfanet.measurement.storage.filesystem.FileSystemStorageClient
 
 /**
- * Tests for [DataAvailabilityMonitorFunction] running in a separate JVM via
- * [FunctionsFrameworkInvokerProcess].
- *
- * TODO(world-federation-of-advertisers/cross-media-measurement#3988): Most tests assert on the HTTP
- *   response — see metrics export coverage separately from the subprocess. The function reports
- *   data availability issues via metrics and SEVERE logs (HTTP 500 is reserved for genuine function
- *   failures), so the "issue detected" tests below collapse into smoke tests verifying the function
- *   ran. Real semantic coverage of the alert paths lives in [DataAvailabilityMonitorTest], which
- *   uses [InMemoryMetricExporter] in-process. Once an in-process OTLP receiver is available,
- *   retrofit these tests to assert on the metric/log emissions.
+ * Exercises the deployed entry point and measures scheduled check outcomes with an in-memory SDK.
  */
 @RunWith(JUnit4::class)
 class DataAvailabilityMonitorFunctionTest {
@@ -139,7 +138,7 @@ class DataAvailabilityMonitorFunctionTest {
     storageClient.writeBlob(metadataPath, ByteString.copyFromUtf8("data"))
   }
 
-  private fun startFunction(configText: String, extraEnv: Map<String, String> = emptyMap()): Int {
+  private fun startFunction(configText: String): Int {
     val configBucketDir = File(tempFolder.root, "configbucket")
     configBucketDir.mkdirs()
     File(configBucketDir, "monitor_config.textproto").writeText(configText)
@@ -160,7 +159,7 @@ class DataAvailabilityMonitorFunctionTest {
           "OTEL_METRICS_EXPORTER" to "none",
           "OTEL_TRACES_EXPORTER" to "none",
           "OTEL_LOGS_EXPORTER" to "none",
-        ) + extraEnv
+        )
       )
     }
   }
@@ -355,14 +354,13 @@ class DataAvailabilityMonitorFunctionTest {
 
   @Test
   fun `records an empty successful check and a failed check with separate identities`() {
-    val receiver = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
-    val exports = LinkedBlockingQueue<UnknownFieldSet>()
-    receiver.createContext("/v1/metrics") { request ->
-      request.requestBody.use { body -> exports.add(UnknownFieldSet.parseFrom(body)) }
-      request.sendResponseHeaders(200, -1)
-      request.close()
-    }
-    receiver.start()
+    GlobalOpenTelemetry.resetForTest()
+    Instrumentation.resetForTest()
+    val reader = InMemoryMetricReader.create()
+    val otel =
+      OpenTelemetrySdk.builder()
+        .setMeterProvider(SdkMeterProvider.builder().registerMetricReader(reader).build())
+        .buildAndRegisterGlobal()
     try {
       val first =
         createConfig("edp/first/impressions").configsList.single().copy {
@@ -373,64 +371,46 @@ class DataAvailabilityMonitorFunctionTest {
           dataProviderName = "dataProviders/second"
           timeZone = "invalid/time-zone"
         }
-      // Ensure filesystem listing succeeds even though neither provider has completed uploads.
       File(tempFolder.root, first.edpImpressionPath).mkdirs()
       val config = dataAvailabilityMonitorConfigs { configs += listOf(first, second) }
-      val port =
-        startFunction(
-          TextFormat.printer().printToString(config),
-          mapOf(
-            "OTEL_METRICS_EXPORTER" to "otlp",
-            "OTEL_EXPORTER_OTLP_METRICS_PROTOCOL" to "http/protobuf",
-            "OTEL_EXPORTER_OTLP_METRICS_ENDPOINT" to
-              "http://127.0.0.1:${receiver.address.port}/v1/metrics",
-          ),
+      val response = mock<FunctionResponse>()
+      whenever(response.writer).thenReturn(PrintWriter(StringWriter()))
+      val function = DataAvailabilityMonitorFunction(config, tempFolder.root.path) {}
+      function.service(mock<FunctionRequest>(), response)
+      verify(response).setStatusCode(500)
+      val metrics = reader.collectAllMetrics().associateBy { it.name }
+      val provider = AttributeKey.stringKey("data_provider_name")
+      val path = AttributeKey.stringKey("edpa.data_availability_monitor.edp_impression_path")
+      val model = AttributeKey.stringKey("edpa.data_availability_monitor.model_line")
+      val outcome = AttributeKey.stringKey("outcome")
+      assertThat(
+          metrics.getValue("edpa.data_availability.monitor_runs").longSumData.points.map {
+            assertThat(it.attributes.get(model)).isEqualTo(MODEL_LINE_RESOURCE_NAME)
+            listOf(it.attributes.get(provider), it.attributes.get(path), it.attributes.get(outcome))
+          }
         )
-      assertThat(invokeFunction(port).statusCode()).isEqualTo(500)
-      val report = checkNotNull(exports.poll(10, TimeUnit.SECONDS)) { "No metrics export received" }
-      // Decode only the OTLP fields under test: resource/scope/metric, gauge or
-      // sum points, and the string labels on each numeric point.
-      val metrics = report.messages(1).flatMap { it.messages(2) }.flatMap { it.messages(2) }
-      val keyed = metrics.associateBy { it.string(1) }
-      fun labels(metric: String, dataField: Int): List<Map<String, String>> =
-        keyed.getValue(metric).messages(dataField).single().messages(1).map { point ->
-          point.messages(7).associate { it.string(1) to it.messages(2).single().string(1) }
-        }
-      val provider = "data_provider_name"
-      val path = "edpa.data_availability_monitor.edp_impression_path"
-      val model = "edpa.data_availability_monitor.model_line"
-      val common = mapOf(model to MODEL_LINE_RESOURCE_NAME)
-      assertThat(labels("edpa.data_availability.monitor_runs", 7))
         .containsExactly(
-          common +
-            mapOf(
-              provider to "dataProviders/first",
-              path to first.edpImpressionPath,
-              "outcome" to "success",
-            ),
-          common +
-            mapOf(
-              provider to "dataProviders/second",
-              path to second.edpImpressionPath,
-              "outcome" to "error",
-            ),
+          listOf("dataProviders/first", first.edpImpressionPath, "success"),
+          listOf("dataProviders/second", second.edpImpressionPath, "error"),
         )
-      assertThat(labels("edpa.data_availability.monitor_last_success", 5))
-        .containsExactly(
-          common + mapOf(provider to "dataProviders/first", path to first.edpImpressionPath)
-        )
-      assertThat(keyed)
+      val lastSuccess =
+        metrics
+          .getValue("edpa.data_availability.monitor_last_success")
+          .longGaugeData
+          .points
+          .single()
+      assertThat(lastSuccess.attributes.get(provider)).isEqualTo("dataProviders/first")
+      assertThat(lastSuccess.attributes.get(path)).isEqualTo(first.edpImpressionPath)
+      assertThat(lastSuccess.attributes.get(model)).isEqualTo(MODEL_LINE_RESOURCE_NAME)
+      assertThat(lastSuccess.value).isGreaterThan(0L)
+      assertThat(metrics)
         .doesNotContainKey("edpa.data_availability.latest_completed_upload_stale_days")
     } finally {
-      receiver.stop(0)
+      otel.close()
+      Instrumentation.resetForTest()
+      GlobalOpenTelemetry.resetForTest()
     }
   }
-
-  private fun UnknownFieldSet.messages(number: Int): List<UnknownFieldSet> =
-    getField(number).lengthDelimitedList.map { UnknownFieldSet.parseFrom(it) }
-
-  private fun UnknownFieldSet.string(number: Int): String =
-    getField(number).lengthDelimitedList.single().toStringUtf8()
 
   companion object {
     private fun LocalDate.toProtoDate() = date {
