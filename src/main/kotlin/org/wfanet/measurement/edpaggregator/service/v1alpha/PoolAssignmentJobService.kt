@@ -348,17 +348,25 @@ class PoolAssignmentJobService(
           }
         )
       } catch (e: StatusException) {
+        if (InternalErrors.getReason(e) == InternalErrors.Reason.INVALID_FIELD_VALUE) {
+          throw InvalidFieldValueException("max_event_date", e) { field ->
+              "$field must be present exactly when pool_offsets is nonempty"
+            }
+            .asStatusRuntimeException(Status.Code.INVALID_ARGUMENT)
+        }
         throw handleInternalError(e)
       }
 
     return markPoolAssignmentJobSucceededResponse {
       poolAssignmentJob = internalResponse.poolAssignmentJob.toPublic()
-      if (internalResponse.hasLastShardResult()) {
+      val rankingResult = internalResponse.lastShardResult
+      val hasRankedOutput = rankingResult.poolOffsetsCount > 0
+      // Older internal servers expose ranked completions through the result alone.
+      lastShard = internalResponse.lastShard || hasRankedOutput
+      if (hasRankedOutput) {
         this.lastShardResult = lastShardResult {
-          poolOffsets += internalResponse.lastShardResult.poolOffsetsList
-          if (internalResponse.lastShardResult.hasMaxEventDate()) {
-            maxEventDate = internalResponse.lastShardResult.maxEventDate
-          }
+          poolOffsets += rankingResult.poolOffsetsList
+          maxEventDate = rankingResult.maxEventDate
         }
       }
     }

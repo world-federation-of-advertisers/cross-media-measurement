@@ -718,9 +718,8 @@ class PoolAssignmentJobServiceTest {
     assertThat(response.poolAssignmentJob.state).isEqualTo(PoolAssignmentJob.State.SUCCEEDED)
     assertThat(response.poolAssignmentJob.name).isEqualTo(created.name)
     assertThat(response.poolAssignmentJob.encryptedDek).isEqualTo(ENCRYPTED_DEK)
-    assertThat(response.hasLastShardResult()).isTrue()
-    assertThat(response.lastShardResult.poolOffsetsList).isEmpty()
-    assertThat(response.lastShardResult.hasMaxEventDate()).isFalse()
+    assertThat(response.lastShard).isTrue()
+    assertThat(response.hasLastShardResult()).isFalse()
   }
 
   @Test
@@ -749,9 +748,8 @@ class PoolAssignmentJobServiceTest {
         etag = shard.etag
       }
       val result = service.markPoolAssignmentJobSucceeded(request)
-      assertThat(result.hasLastShardResult()).isTrue()
-      assertThat(result.lastShardResult.poolOffsetsList).isEmpty()
-      assertThat(result.lastShardResult.hasMaxEventDate()).isFalse()
+      assertThat(result.lastShard).isTrue()
+      assertThat(result.hasLastShardResult()).isFalse()
       assertThat(result.poolAssignmentJob.hasEncryptedDek()).isFalse()
       val parent =
         spannerDatabase.databaseClient.singleUse().use { txn ->
@@ -809,12 +807,20 @@ class PoolAssignmentJobServiceTest {
             encryptedDek = ENCRYPTED_DEK
           }
         }
+      val invalid =
+        assertFailsWith<StatusRuntimeException> {
+          service.markPoolAssignmentJobSucceeded(requests[0].toBuilder().addPoolOffsets(7L).build())
+        }
+      assertThat(invalid.status.code).isEqualTo(Status.Code.INVALID_ARGUMENT)
+      assertThat(invalid.errorInfo?.metadataMap?.get(Errors.Metadata.FIELD_NAME.key))
+        .isEqualTo("max_event_date")
+
       val early = service.markPoolAssignmentJobSucceeded(requests[0])
       val final = service.markPoolAssignmentJobSucceeded(requests[1])
+      assertThat(early.lastShard).isFalse()
       assertThat(early.hasLastShardResult()).isFalse()
-      assertThat(final.hasLastShardResult()).isTrue()
-      assertThat(final.lastShardResult.poolOffsetsList).isEmpty()
-      assertThat(final.lastShardResult.hasMaxEventDate()).isFalse()
+      assertThat(final.lastShard).isTrue()
+      assertThat(final.hasLastShardResult()).isFalse()
       assertThat(service.markPoolAssignmentJobSucceeded(requests[0])).isEqualTo(early)
       assertThat(service.markPoolAssignmentJobSucceeded(requests[1])).isEqualTo(final)
       val row =

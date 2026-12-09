@@ -797,8 +797,9 @@ individual services or edit Terraform-owned MIGs, schedulers, or flags by hand.
 #### Maintenance procedure for the completion and batching upgrade
 
 Existing memoized work must drain before the first upgrade to the new completion
-and batching contracts. An old SubpoolAssigner interprets any present
-`last_shard_result` as ranking, whereas an empty result now means direct labeling.
+and batching contracts. The pool-assignment API reports final-shard completion
+separately from the ranking inputs. Deploy the metadata services that expose
+the completion signal before enabling workers that use it for direct labeling.
 New packing limits can change the immutable membership of an existing batch slot.
 Legacy successful marks can also lack evidence of their original inputs.
 

@@ -519,6 +519,44 @@ class SpannerPoolAssignmentJobServiceTest : PoolAssignmentJobServiceTest() {
   }
 
   @Test
+  fun `invalid ranked output leaves the shard and parent available for a corrected mark`() =
+    runBlocking {
+      val (api, request) = originalMarkInput()
+      val getRequest = getPoolAssignmentJobRequest {
+        dataProviderResourceId = request.dataProviderResourceId
+        rawImpressionUploadResourceId = request.rawImpressionUploadResourceId
+        poolAssignmentJobResourceId = request.poolAssignmentJobResourceId
+      }
+      val before = api.getPoolAssignmentJob(getRequest)
+      val mismatchedInputs =
+        listOf(
+          request.copy {
+            poolOffsets.clear()
+            maxEventDate = request.maxEventDate.toBuilder().setDay(26).build()
+          },
+          request.copy {
+            clearMaxEventDate()
+            poolOffsets.clear()
+            poolOffsets += 19L
+          },
+        )
+
+      for (invalid in mismatchedInputs) {
+        val error =
+          assertFailsWith<StatusRuntimeException> { api.markPoolAssignmentJobSucceeded(invalid) }
+        assertThat(error.status.code).isEqualTo(Status.Code.INVALID_ARGUMENT)
+        assertThat(api.getPoolAssignmentJob(getRequest)).isEqualTo(before)
+      }
+
+      val result = api.markPoolAssignmentJobSucceeded(request)
+      assertThat(result.lastShard).isTrue()
+      assertThat(result.lastShardResult.poolOffsetsList)
+        .containsExactlyElementsIn(request.poolOffsetsList)
+      assertThat(result.lastShardResult.maxEventDate).isEqualTo(request.maxEventDate)
+      assertThat(api.markPoolAssignmentJobSucceeded(request)).isEqualTo(result)
+    }
+
+  @Test
   fun `markPoolAssignmentJobSucceeded rejects changed immutable input on replay`() = runBlocking {
     val (api, request) = originalMarkInput()
     val original = api.markPoolAssignmentJobSucceeded(request)

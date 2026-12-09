@@ -18,6 +18,8 @@ import com.google.protobuf.ListValue
 import com.google.protobuf.Struct
 import com.google.protobuf.Value
 import com.google.protobuf.util.JsonFormat
+import io.grpc.Status
+import io.grpc.StatusException
 import java.io.File
 import java.time.Duration
 import kotlinx.coroutines.delay
@@ -103,9 +105,9 @@ class VidLabelingRolloutChecker(
   /**
    * Proves no outstanding VID work or unfinished upload/healing state in the supplied scope.
    *
-   * Every collection is read with a server-side state filter, so the cost is bounded by the
-   * outstanding work rather than by retained history. Rows outside the filter are still evaluated,
-   * so a server that predates a filter yields a complete (unbounded) read rather than a false pass.
+   * WorkItem queries exclude only terminal states so unfamiliar states still block rollout.
+   * Server-side filters keep retained history out of the results. Rows returned by older servers
+   * that do not support a filter are still evaluated.
    */
   suspend fun requireDrained(providers: Set<String>, queues: Set<String>) {
     require(providers.isNotEmpty() && queues.isNotEmpty()) { "Deployment scope must be explicit" }
@@ -119,7 +121,9 @@ class VidLabelingRolloutChecker(
         }
         queueId
       }
-    val items = pages { token ->
+    var continuingWorkItemScan = false
+    suspend fun listWorkItems(excludeTerminal: Boolean): List<WorkItem> = pages { token ->
+      continuingWorkItemScan = token.isNotEmpty()
       val response =
         workItems.listWorkItems(
           listWorkItemsRequest {
@@ -128,12 +132,21 @@ class VidLabelingRolloutChecker(
             filter =
               ListWorkItemsRequestKt.filter {
                 queueIn += queueIds.map { QUEUE_PREFIX + it }
-                stateIn += UNFINISHED_WORK_ITEM_STATES
+                this.excludeTerminal = excludeTerminal
               }
           }
         )
       response.workItemsList to response.nextPageToken
     }
+    val items =
+      try {
+        listWorkItems(excludeTerminal = true)
+      } catch (e: StatusException) {
+        if (!continuingWorkItemScan || e.status.code != Status.Code.INVALID_ARGUMENT) throw e
+        // A mixed-version backend can reject a cursor for the newer filter. Restart from the
+        // beginning with the same queue scope and check all returned states locally.
+        listWorkItems(excludeTerminal = false)
+      }
     for (item in items) {
       check(item.queue.isNotEmpty()) { "WorkItem queue missing" }
       if (item.queue !in queueIds) continue
@@ -339,13 +352,6 @@ class VidLabelingRolloutChecker(
 
   companion object {
     private const val QUEUE_PREFIX = "queues/"
-    private val UNFINISHED_WORK_ITEM_STATES =
-      WorkItem.State.values().filter {
-        it != WorkItem.State.STATE_UNSPECIFIED &&
-          it != WorkItem.State.UNRECOGNIZED &&
-          it != WorkItem.State.SUCCEEDED &&
-          it != WorkItem.State.FAILED
-      }
     private val TERMINAL_UPLOAD_STATES =
       setOf(
         RawImpressionUpload.State.COMPLETED,
