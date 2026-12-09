@@ -2127,6 +2127,7 @@ class DataAvailabilityMonitorTest {
         unprocessedDoneThreshold = Duration.ofHours(24),
         spuriousDeletionLookbackDays = null,
       )
+      metricExporter.reset()
       val newlyOverdue =
         collectMetrics()
           .single { it.name == "edpa.data_availability.upload_overdue" }
