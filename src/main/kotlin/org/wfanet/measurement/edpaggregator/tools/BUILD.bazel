@@ -325,3 +325,59 @@ java_binary(
     visibility = ["//visibility:public"],
     runtime_deps = [":impression_scrub_command"],
 )
+
+kt_jvm_library(
+    name = "impression_deletion_smoke_fixture",
+    srcs = ["ImpressionDeletionSmokeFixture.kt"],
+    deps = [
+        "@wfa_common_jvm//imports/java/com/google/crypto/tink",
+        "@wfa_common_jvm//imports/java/org/apache/hadoop:hadoop_client_api",
+        "@wfa_common_jvm//imports/java/org/apache/parquet:parquet_column",
+        "@wfa_common_jvm//imports/java/org/apache/parquet:parquet_hadoop",
+        "@wfa_common_jvm//src/main/kotlin/org/wfanet/measurement/storage:parquet_storage_client",
+    ],
+)
+
+kt_jvm_library(
+    name = "impression_deletion_smoke_test_command",
+    srcs = ["ImpressionDeletionSmokeTestCommand.kt"],
+    deps = [
+        ":impression_deletion_smoke_fixture",
+        ":impression_scrub_command",
+        "//imports/java/com/google/crypto/tink/integration/gcpkms",
+        "//src/main/kotlin/org/wfanet/measurement/edpaggregator/impressionscrub:impression_scrub_column_policy",
+        "//src/main/kotlin/org/wfanet/measurement/edpaggregator/rawimpressions:rank_index_store",
+        "//src/main/kotlin/org/wfanet/measurement/edpaggregator/rawimpressions:user_id_digest",
+        "//src/main/kotlin/org/wfanet/measurement/edpaggregator/rawimpressions:user_id_digest_extractor",
+        "//src/main/proto/wfa/measurement/edpaggregator/v1alpha:encrypted_dek_kt_jvm_proto",
+        "//src/main/proto/wfa/measurement/edpaggregator/v1alpha:impression_deletion_service_kt_jvm_grpc_proto",
+        "//src/main/proto/wfa/measurement/edpaggregator/v1alpha:rank_index_blob_kt_jvm_proto",
+        "//src/main/proto/wfa/measurement/edpaggregator/v1alpha:rank_index_blob_service_kt_jvm_grpc_proto",
+        "//src/main/proto/wfa/measurement/edpaggregator/v1alpha:rank_index_map_kt_jvm_proto",
+        "//src/main/proto/wfa/measurement/edpaggregator/v1alpha:raw_impression_upload_file_kt_jvm_proto",
+        "//src/main/proto/wfa/measurement/edpaggregator/v1alpha:raw_impression_upload_file_service_kt_jvm_grpc_proto",
+        "//src/main/proto/wfa/measurement/edpaggregator/v1alpha:raw_impression_upload_kt_jvm_proto",
+        "//src/main/proto/wfa/measurement/edpaggregator/v1alpha:raw_impression_upload_service_kt_jvm_grpc_proto",
+        "@wfa_common_jvm//imports/java/com/google/api/gax",
+        "@wfa_common_jvm//imports/java/com/google/cloud/storage",
+        "@wfa_common_jvm//imports/java/com/google/crypto/tink",
+        "@wfa_common_jvm//imports/java/com/google/protobuf",
+        "@wfa_common_jvm//imports/java/io/grpc:api",
+        "@wfa_common_jvm//imports/java/picocli",
+        "@wfa_common_jvm//imports/kotlin/kotlinx/coroutines:core",
+        "@wfa_common_jvm//src/main/kotlin/org/wfanet/measurement/common/crypto:signing_certs",
+        "@wfa_common_jvm//src/main/kotlin/org/wfanet/measurement/common/grpc",
+        "@wfa_common_jvm//src/main/kotlin/org/wfanet/measurement/gcloud/gcs",
+        "@wfa_common_jvm//src/main/kotlin/org/wfanet/measurement/storage:selected_storage_client",
+    ],
+)
+
+java_binary(
+    name = "ImpressionDeletionSmokeTest",
+    main_class = "org.wfanet.measurement.edpaggregator.tools.ImpressionDeletionSmokeTestCommandKt",
+    visibility = ["//visibility:public"],
+    runtime_deps = [
+        ":impression_deletion_smoke_test_command",
+        "@wfa_common_jvm//imports/java/org/apache/hadoop:hadoop_client_runtime",
+    ],
+)

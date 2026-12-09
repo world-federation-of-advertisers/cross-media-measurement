@@ -362,3 +362,23 @@ kt_jvm_test(
         "@wfa_common_jvm//src/main/kotlin/org/wfanet/measurement/common/grpc",
     ],
 )
+
+kt_jvm_test(
+    name = "ImpressionDeletionSmokeFixtureTest",
+    srcs = ["ImpressionDeletionSmokeFixtureTest.kt"],
+    test_class = "org.wfanet.measurement.edpaggregator.tools.ImpressionDeletionSmokeFixtureTest",
+    runtime_deps = ["@wfa_common_jvm//imports/java/org/apache/hadoop:hadoop_client_runtime"],
+    deps = [
+        "//src/main/kotlin/org/wfanet/measurement/edpaggregator/impressionscrub:impression_scrub_app",
+        "//src/main/kotlin/org/wfanet/measurement/edpaggregator/tools:impression_deletion_smoke_fixture",
+        "@wfa_common_jvm//imports/java/com/google/crypto/tink",
+        "@wfa_common_jvm//imports/java/org/apache/hadoop:hadoop_client_api",
+        "@wfa_common_jvm//imports/java/org/apache/parquet:parquet_column",
+        "@wfa_common_jvm//imports/java/org/apache/parquet:parquet_hadoop",
+        "@wfa_common_jvm//imports/java/org/junit",
+        "@wfa_common_jvm//imports/kotlin/kotlin/test",
+        "@wfa_common_jvm//imports/kotlin/kotlinx/coroutines:core",
+        "@wfa_common_jvm//src/main/kotlin/org/wfanet/measurement/common/crypto/tink/testing",
+        "@wfa_common_jvm//src/main/kotlin/org/wfanet/measurement/storage:parquet_storage_client",
+    ],
+)

@@ -114,7 +114,7 @@ existing labeled files.
 
 To also remove matching assignments from the DataProvider’s registered rank index maps across
 model lines and dates, add `--purge-rank-maps` after meeting the rank cleanup rollout
-prerequisite below. The worker uses each model line's configured account ID to find the
+prerequisite below. The worker uses each memoized model line's configured user ID to find the
 assignments for matching rows in current and retained raw files. It completes rank cleanup before
 clearing the raw values, so include the flag on the first request. If older raw copies are soft-deleted,
 the worker cannot read them to find fingerprints and stops before changing any files.
@@ -201,6 +201,83 @@ request was submitted; it does not confirm deletion or cleanup.
    preflight failed before any files changed. If you need to submit a new
    request after either terminal state, correct any preflight issue and use a
    new request ID.
+
+### Verify deletion with synthetic impressions
+
+Run this acceptance check after deploying the deletion lane and before
+enabling it for real providers. It uses the market's deployed upload watcher,
+VID labeling, Metadata Storage, deletion queue and worker.
+
+1. Onboard a **dedicated synthetic DataProvider** with its own test Cloud KMS
+   key and GCS bucket. Enable Object Versioning and disable retention,
+   object holds, and soft delete on that bucket. Set the bucket label
+   `edpa-deletion-fixture` to the first 32 lowercase hex characters of the
+   SHA-256 of the full, case-sensitive provider resource name. For example:
+   `printf '%s' 'dataProviders/SYNTHETIC_PROVIDER_ID' | sha256sum | cut -c1-32`.
+   Use the bucket only for
+   this provider's `raw-prefix`, `managed-raw-prefix`, `private-stage`,
+   `archive-prefix` and optional `rank-prefix`. Never put real data under
+   this DataProvider: the chosen archive policy can affect all its archives.
+   Run only one smoke test for this provider at a time.
+2. Configure the provider's dispatcher and model line to accept this fixture.
+   Map `event_id` to `event_id.id`, `event_time_usec` to `timestamp_usec`,
+   and `campaign_id` to a campaign entity key. Register the fixture campaign
+   under the entity ID `smoke-campaign`. The two identity columns are
+   `reference_bucket` (Parquet UINT64; map it to a
+   `profile_info.<UserInfo>.user_id_fingerprint` field) and
+   `secondary_user_id` (STRING; map it to a
+   `profile_info.<UserInfo>.user_id` field). Use a synthetic model whose
+   inputs are covered by these columns. Map no identity column to an event
+   template or entity key. For optional rank validation, enable a memoized
+   model with `secondary_user_id` as its key. The VID labeling and deletion
+   workers must both be able to use the test key through their normal KMS
+   configuration.
+3. Run with the market's deletion submitter certificate and trusted roots for
+   both public API endpoints. The runner's Google Cloud Application Default
+   Credentials need to read the deployed configuration, create the fixture
+   objects, read and list fixture versions (including archives), stage the
+   encrypted request, and encrypt and decrypt using **the test key only**.
+
+From the repository at the deployed release, use two consecutive unused UTC
+event dates in the active configuration and an existing private artifacts
+directory:
+
+```shell
+bazel run //src/main/kotlin/org/wfanet/measurement/edpaggregator/tools:ImpressionDeletionSmokeTest -- \
+  --metadata-storage-public-api-target=METADATA_STORAGE_API_TARGET \
+  --secure-computation-public-api-target=SECURE_COMPUTATION_API_TARGET \
+  --tls-cert-file=DELETION_SUBMITTER_CERT_PEM \
+  --tls-key-file=DELETION_SUBMITTER_KEY_PEM \
+  --cert-collection-file=TRUSTED_ROOTS_PEM \
+  --data-provider=dataProviders/SYNTHETIC_PROVIDER_ID \
+  --scrub-storage-config=gs://EDPA_CONFIG_BUCKET/impression-scrub.properties \
+  --kek-uri=gcp-kms://projects/TEST_PROJECT/locations/global/keyRings/TEST_RING/cryptoKeys/TEST_KEY \
+  --first-event-date=YYYY-MM-DD \
+  --artifacts-directory=/path/to/private-artifacts \
+  --purge-archived-files
+```
+
+Set exactly one archive flag. Use `--delete-archived-files` on a separate
+run to check whole archive deletion. Add `--purge-rank-maps` only when the
+fixture uses memoized labeling and rank cleanup is configured. If either API
+requires an explicit certificate host, supply the same host flags as the
+deletion CLI.
+
+The command uploads two encrypted Parquet files, including an old generation
+of each, and publishes the usual `done` markers. It waits for labeling,
+submits a KMS-encrypted deletion CSV, and waits for `SUCCEEDED`. It then
+downloads the exact registered generations and verifies that both identities
+are NULL on matching rows, campaign and impression data and unmatched rows
+are unchanged, and data columns still require KMS. It checks that original
+generations are no longer recoverable and verifies the cleaned archive contents
+or their absence, depending on the selected policy. When rank cleanup is
+enabled it also checks that the matching rank entries disappeared and other
+entries stayed intact. The command prints `PASS` only after these checks.
+
+If a run fails, keep the printed deletion resource, request UUID, and encrypted
+CSV. [Monitor and retry the same request](#monitor-and-retry-a-deletion) before
+starting another run. The tool leaves the synthetic objects in place for
+inspection. Use fresh dates for subsequent runs.
 
 ## Architecture
 
@@ -2375,8 +2452,8 @@ provider:
 * **Deletion accepted first:** Metadata Storage rejects new corrections with
   `IMPRESSION_DELETION_IN_PROGRESS`. After deletion and cleanup finish, retry
   with files that already reflect the deletion. Rejected corrections are not
-  queued. Unrelated uploads with only post-cutoff inputs can continue labeling,
-  except during final publication.
+  queued. Unrelated uploads with only verified post-cutoff inputs can continue labeling.
+  Memoized rank work waits if that step could copy ranks being deleted.
 
 For an isolated synthetic cloud run, register the queue and its dead-letter
 queue in the existing Secure Computation queue configuration. Use
