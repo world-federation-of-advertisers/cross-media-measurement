@@ -1106,6 +1106,10 @@ checking an approved route, also pass `--expect-channel CHANNEL` once for each
 approved resource name. This checks the plan against the expected route even if
 the route was omitted from the Terraform inputs.
 
+Run the provider-mocked routing checks from the CMMS Terraform directory with
+`terraform test -filter=tests/edpa_observability.tftest.hcl -var-file=envs/dev.tfvars`.
+This checks plan behavior without invoking deployment scripts.
+
 An approved opt-out still needs an `owner` and a nonempty `opt_out_reason`; omit
 `channels` for that case. An omitted route preserves the legacy channel inputs
 during migration. In particular, opening a Monitoring incident on an unrouted
