@@ -2094,9 +2094,8 @@ a missing sample also occurs when an optional workload is disabled.
 Oldest unacknowledged delivery is the initial stuck-work signal. End-to-end
 fulfilment latency only measures completed work. Confidential Space and Cloud Run
 do not expose a comparable application restart counter; the Infrastructure view
-shows actual Kubernetes container restarts. Overview includes the age of the
-latest Fetcher latency sample as an activity proxy; the provider filter applies
-to the native Fetcher charts. Independent scheduled VID and availability success
+shows actual Kubernetes container restarts. Use the Fetcher provider filter for latency, volume, and errors. The latency
+histogram does not report when a provider last completed successfully. Independent scheduled VID and availability success
 series and Scheduler failures require additional metric producers.
 
 Fulfilment and VID labelling show the same per-VM heap chart because the

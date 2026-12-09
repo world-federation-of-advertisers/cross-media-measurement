@@ -17,7 +17,7 @@
         "widget": {
           "title": "Overview",
           "text": {
-            "content": "Start with delivery age, new dead letters and function 5xx responses. A drained DLQ can still have recent dead letters. A blank heartbeat or chart is not evidence of success. See the component dashboards before replaying work. For Fetcher, the latency sample is a proxy for activity. The provider filter applies to the native Fetcher charts.",
+            "content": "Start with delivery age, new dead letters and function 5xx responses. A drained DLQ can still have recent dead letters. A blank heartbeat or chart is not evidence of success. See the component dashboards before replaying work. The provider filter applies to the native Fetcher charts.",
             "format": "MARKDOWN"
           }
         }
@@ -154,30 +154,6 @@
             ],
             "yAxis": {
               "label": "requests / 5 min",
-              "scale": "LINEAR"
-            }
-          }
-        }
-      },
-      {
-        "xPos": 0,
-        "yPos": 33,
-        "width": 24,
-        "height": 14,
-        "widget": {
-          "title": "Minutes since last observed Fetcher latency sample",
-          "xyChart": {
-            "dataSets": [
-              {
-                "plotType": "LINE",
-                "minAlignmentPeriod": "300s",
-                "timeSeriesQuery": {
-                  "prometheusQuery": "min by (edpa_data_provider_name) ((time() - max_over_time(timestamp({\"workload.googleapis.com/edpa.requisition_fetcher.fetch_latency_count\",monitored_resource=\"generic_task\",project_id=\"${project}\"})[24h:1m])) / 60)"
-                }
-              }
-            ],
-            "yAxis": {
-              "label": "minutes",
               "scale": "LINEAR"
             }
           }
