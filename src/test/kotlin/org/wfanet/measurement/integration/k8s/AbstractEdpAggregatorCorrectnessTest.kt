@@ -21,6 +21,7 @@ import com.google.common.truth.Truth.assertWithMessage
 import java.nio.file.Path
 import java.nio.file.Paths
 import java.time.Duration
+import java.time.Instant
 import kotlin.math.roundToLong
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
@@ -118,9 +119,12 @@ abstract class AbstractEdpAggregatorCorrectnessTest(
       )
     }
 
+  protected open suspend fun verifyTrusTeeWorkItems(measurement: String, startedAt: Instant) {}
+
   @Test
   fun `create a TrusTee RF measurement and check the result is equal to the expected result`() =
     runBlocking {
+      val startedAt = Instant.now()
       // Use every fixture VID to isolate aggregation from sampling noise.
       val result =
         mcSimulator.executeReachAndFrequency(
@@ -190,6 +194,7 @@ abstract class AbstractEdpAggregatorCorrectnessTest(
           .that(actual)
           .isAtMost(band.endInclusive)
       }
+      verifyTrusTeeWorkItems(result.measurementInfo.measurement.name, startedAt)
     }
 
   @Test

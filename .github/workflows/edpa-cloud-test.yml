@@ -14,7 +14,7 @@
 
 name: Run EDP Aggregator Cloud Test
 
-run-name: Run EDP Aggregator Cloud Test [${{ inputs.environment }}]
+run-name: Run EDP Aggregator Cloud Test [${{ inputs.environment }}]${{ inputs.require-trustee-work-item-receipts && ' [TrusTEE WorkItems required]' || '' }}
 
 on:
   workflow_call:
@@ -39,6 +39,10 @@ on:
         description: "Run the metadata query scale test with a reusable 411,720-file account/campaign/adset fixture"
         type: boolean
         default: false
+      require-trustee-work-item-receipts:
+        description: "Require signed TrusTEE WorkItem receipts in the dev correctness test"
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -58,6 +62,23 @@ jobs:
         uses: ./.github/actions/load-cmms-environment
         with:
           environment: ${{ inputs.environment }}
+
+      - name: Validate TrusTEE pilot prerequisites
+        if: ${{ inputs.require-trustee-work-item-receipts }}
+        env:
+          ENVIRONMENT_NAME: ${{ inputs.environment }}
+          QUERY_SCALE_ONLY: ${{ inputs.impression-metadata-query-scale }}
+          TRUSTEE_WORK_ITEM_QUEUE_PROVISIONED: ${{ fromJSON(steps.cmms-config.outputs.config).TRUSTEE_WORK_ITEM_QUEUE_PROVISIONED }}
+          TRUSTEE_WORK_ITEM_INVOCATION_ENABLED: ${{ fromJSON(steps.cmms-config.outputs.config).TRUSTEE_WORK_ITEM_INVOCATION_ENABLED }}
+          TRUSTEE_WORK_ITEM_PUBLISHER_ENABLED: ${{ fromJSON(steps.cmms-config.outputs.config).TRUSTEE_WORK_ITEM_PUBLISHER_ENABLED }}
+        run: |
+          if [[ "$ENVIRONMENT_NAME" != dev || "$QUERY_SCALE_ONLY" == true ||
+                "$TRUSTEE_WORK_ITEM_QUEUE_PROVISIONED" != true ||
+                "$TRUSTEE_WORK_ITEM_INVOCATION_ENABLED" != true ||
+                "$TRUSTEE_WORK_ITEM_PUBLISHER_ENABLED" != true ]]; then
+            echo 'TrusTEE receipt verification requires the dev correctness test with queue, worker and publisher enabled' >&2
+            exit 1
+          fi
 
       - name: Set up Bazel
         uses: world-federation-of-advertisers/actions/setup-bazel@390a9ea948eef416333f8c257ef6116552a42d23 # v2.6.0
@@ -153,6 +174,7 @@ jobs:
         id: run-tests
         if: ${{ !inputs.impression-metadata-query-scale }}
         env:
+          REQUIRE_TRUSTEE_WORK_ITEMS: ${{ (inputs.require-trustee-work-item-receipts || (inputs.environment == 'dev' && fromJSON(steps.cmms-config.outputs.config).TRUSTEE_WORK_ITEM_INVOCATION_ENABLED == 'true' && fromJSON(steps.cmms-config.outputs.config).TRUSTEE_WORK_ITEM_PUBLISHER_ENABLED == 'true')) && 'true' || 'false' }}
           DASHBOARD_CONFIG_FILE: src/main/terraform/gcloud/cmms/envs/${{ inputs.environment }}/dashboard-config.json
           EDPA_PUBLIC_API_TARGET: ${{ fromJSON(steps.cmms-config.outputs.config).METADATA_STORAGE_PUBLIC_API_TARGET }}
           # Deployed Spanner instance; lets SeedRawImpressionsRule hard-delete this test's own
@@ -184,6 +206,7 @@ jobs:
           tools/bazel-with-results bazel test \
           --test_env=GOOGLE_APPLICATION_CREDENTIALS \
           --test_env=GOOGLE_CLOUD_PROJECT \
+          --test_env=REQUIRE_TRUSTEE_WORK_ITEMS \
           --test_env=MODEL_SUITE \
           --test_env=PIPELINED_DATA_PROVIDER \
           --test_env=EDPA_DATA_PROVIDERS \

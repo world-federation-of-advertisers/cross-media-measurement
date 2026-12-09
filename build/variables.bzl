@@ -111,6 +111,7 @@ DUCHY_K8S_SETTINGS = struct(
     system_api_address_name = "$(duchy_system_api_address_name)",
     internal_api_address_name = "$(duchy_internal_api_address_name)",
     trustee_mill_subnetwork_cidr_range = "$(trustee_mill_subnetwork_cidr_range)",
+    trustee_work_item_api_target = "$(trustee_work_item_api_target)",
     public_api_eip_allocs = "$(duchy_public_api_eip_allocs)",
     system_api_eip_allocs = "$(duchy_system_api_eip_allocs)",
 )
@@ -232,3 +233,5 @@ def secure_computation_cue_tags(secret_name):
                 else:
                     configs["//conditions:default"] = config_tags
     return select(configs)
+
+TRUSTEE_WORK_ITEM_INVOCATION_ENABLED = "trustee_work_item_invocation_enabled"

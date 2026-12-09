@@ -71,6 +71,7 @@ import ("strings")
 
 	_millPollingInterval: string
 	_duchyInternalServerContainerArgs: [...string]
+	_duchyInternalServerExtraArgs: [...string] | *[]
 
 	_akid_to_principal_map_file_flag:                   "--authority-key-identifier-to-principal-map-file=/etc/\(#AppName)/config-files/authority_key_identifier_to_principal_map.textproto"
 	_async_computations_control_service_target_flag:    "--async-computation-control-service-target=" + (#Target & {name: "\(_name)-async-computation-control-server"}).target
@@ -223,7 +224,7 @@ import ("strings")
 						"--channel-shutdown-timeout=3s",
 						"--port=8443",
 						"--health-port=8080",
-			] + _duchyInternalServerContainerArgs + _blob_storage_flags
+			] + _duchyInternalServerContainerArgs + _blob_storage_flags + _duchyInternalServerExtraArgs
 			_updateSchemaContainer: #Container & {
 				image:            _images["update-duchy-schema"]
 				imagePullPolicy?: _container.imagePullPolicy

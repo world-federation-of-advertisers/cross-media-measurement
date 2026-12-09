@@ -14,19 +14,23 @@
 
 package k8s
 
-_duchy_name:                     string @tag("duchy_name")
-_duchy_protocols_setup_config:   string @tag("duchy_protocols_setup_config")
-_secret_name:                    string @tag("secret_name")
-_cloudStorageBucket:             string @tag("cloud_storage_bucket")
-_certificateId:                  string @tag("certificate_id")
-_publicApiAddressName:           string @tag("public_api_address_name")
-_systemApiAddressName:           string @tag("system_api_address_name")
-_internalApiAddressName:         string @tag("internal_api_address_name")
-_trusteeMillSubnetworkCidrRange: string @tag("trustee_mill_subnetwork_cidr_range")
-_aggregatorSystemApiTarget:      string @tag("aggregator_system_api_target")
-_worker1SystemApiTarget:         string @tag("worker1_system_api_target")
-_worker2SystemApiTarget:         string @tag("worker2_system_api_target")
-_duchyKeyEncryptionKeyFile:      string @tag("duchy_key_encryption_key_file")
+_duchy_name:                      string            @tag("duchy_name")
+_duchy_protocols_setup_config:    string            @tag("duchy_protocols_setup_config")
+_secret_name:                     string            @tag("secret_name")
+_cloudStorageBucket:              string            @tag("cloud_storage_bucket")
+_certificateId:                   string            @tag("certificate_id")
+_publicApiAddressName:            string            @tag("public_api_address_name")
+_systemApiAddressName:            string            @tag("system_api_address_name")
+_internalApiAddressName:          string            @tag("internal_api_address_name")
+_trusteeMillSubnetworkCidrRange:  string            @tag("trustee_mill_subnetwork_cidr_range")
+_aggregatorSystemApiTarget:       string            @tag("aggregator_system_api_target")
+_worker1SystemApiTarget:          string            @tag("worker1_system_api_target")
+_worker2SystemApiTarget:          string            @tag("worker2_system_api_target")
+_duchyKeyEncryptionKeyFile:       string            @tag("duchy_key_encryption_key_file")
+_trusteeWorkItemPublisherEnabled: string | *"false" @tag("trustee_work_item_invocation_enabled")
+_trusteeWorkItemApiTarget:        string            @tag("trustee_work_item_api_target")
+
+#TrusteePublisherTlsDirectory: "/var/run/secrets/trustee-work-item-publisher"
 
 _duchy_cert_name: "duchies/\(_duchy_name)/certificates/\(_certificateId)"
 
@@ -109,6 +113,16 @@ duchy: #SpannerDuchy & {
 		}
 	}
 	_duchy_secret_name: _secret_name
+	if _duchy_name == "aggregator" && _trusteeWorkItemPublisherEnabled == "true" {
+		_duchyInternalServerExtraArgs: [
+			"--protocols-setup-config=/var/run/secrets/files/\(_duchy_protocols_setup_config)",
+			"--trustee-work-item-queue=trus-tee-v1-queue",
+			"--trustee-work-item-api-target=" + _trusteeWorkItemApiTarget,
+			"--trustee-work-item-tls-cert-file=" + #TrusteePublisherTlsDirectory + "/tls.crt",
+			"--trustee-work-item-tls-key-file=" + #TrusteePublisherTlsDirectory + "/tls.key",
+			"--trustee-work-item-cert-collection-file=" + #TrusteePublisherTlsDirectory + "/ca.crt",
+		]
+	}
 	_computation_control_targets: {
 		"aggregator": _aggregatorSystemApiTarget
 		"worker1":    _worker1SystemApiTarget
@@ -140,6 +154,11 @@ duchy: #SpannerDuchy & {
 			}
 			spec: template: spec: #ServiceAccountPodSpec & {
 				serviceAccountName: #InternalServerServiceAccount
+				if _duchy_name == "aggregator" && _trusteeWorkItemPublisherEnabled == "true" {
+					_mounts: "trustee-work-item-publisher-tls": #SecretMount & {
+						volumeMount: mountPath: #TrusteePublisherTlsDirectory
+					}
+				}
 			}
 		}
 		"herald-daemon-deployment": {

@@ -227,3 +227,60 @@ Finally, enable the TrusTEE protocol feature flag in the Kingdom. This is
 controlled by the
 [`--enable-trustee`](../../src/main/kotlin/org/wfanet/measurement/kingdom/deploy/common/server/V2alphaPublicApiServer.kt)
 flag.
+
+## Dev pilot: TrusTEE v1 WorkItems
+
+The default remains the signed mill's polling path. Provisioning the queue
+(`TRUSTEE_WORK_ITEM_QUEUE_PROVISIONED`) is separate from switching the worker
+(`TRUSTEE_WORK_ITEM_INVOCATION_ENABLED`) and starting the publisher
+(`TRUSTEE_WORK_ITEM_PUBLISHER_ENABLED`). All three are initially false in dev.
+
+1. Deploy the compatible claim RPC, result fence and signed image in polling mode.
+   Set `TRUSTEE_WORK_ITEM_QUEUE_PROVISIONED=true` and keep invocation false.
+   Run **Update CMMS** in dev with `apply=true` and `drain-workers=true`.
+   Verify both subscriptions exist and that the Secure Computation service has
+   publisher access to the TrusTEE topic and subscriber access to its DLQ.
+2. Prepare a dedicated Kubernetes Secret named
+   `trustee-work-item-publisher-tls` for the dev aggregator. It must contain
+   its Secure Computation client certificate and key as `tls.crt` and
+   `tls.key`, and the Secure Computation root as `ca.crt`. Provision separate
+   Secret Manager secrets `trustee-work-item-client-tls-pem` and
+   `trustee-work-item-client-tls-key` for the signed mill's client pair, issued
+   by the Secure Computation CA. Verify both have enabled versions.
+3. Set invocation true for the dev pilot; keep the publisher false. Run
+   **Update CMMS** with `apply=true`, `drain-workers=true`, and
+   `run-tests=false`. Verify zero TrusTEE instances during quiesce. Check the
+   replacement signed workers for `TrusTEE WorkItems API authentication verified`,
+   and confirm the subscriber has access to `trus-tee-v1-queue-sub`.
+4. Set the publisher true. Dispatch **Configure Duchy** for dev and
+   `aggregator`, with the same image tag and `apply=true`. Keep the regular
+   update schedule paused until the staged switch is complete.
+5. From the pilot revision, dispatch **Run EDP Aggregator Cloud Test** for dev
+   with `require-trustee-work-item-receipts` selected. The R&F scenario checks
+   that the signed worker applied both stages for the new measurement and
+   acknowledged each exact WorkItem attempt. Before enabling invocation, verify that `TF_SERVICE_ACCOUNT`
+   for the dev EDPA cloud test can list the TrusTEE MIG's
+   `confidential-space-launcher` log entries. Run the existing deployed
+   reporting and simulator regressions before extending the pilot.
+
+To roll back:
+
+1. Set the publisher false while keeping invocation true. Dispatch
+   **Configure Duchy** for dev and `aggregator` with the current image tag and
+   `apply=true`. Wait for the rollout and verify the computation server has no
+   `--trustee-work-item-queue` flag.
+2. Set invocation false and keep provisioning true. Run **Update CMMS** with
+   `apply=true` and `drain-workers=true`. Verify the TrusTEE MIG reaches zero
+   during quiesce and that replacement workers run in polling mode.
+3. Keep the queue and DLQ provisioned. Their subscriptions do not expire
+   from inactivity, but Pub/Sub keeps messages for only seven days. If either
+   subscription was paused near or beyond that window, inspect the retained
+   WorkItems before restarting the queue worker. For each `QUEUED` item whose
+   notification expired, or `FAILED` item whose failure has been fixed, confirm
+   its Duchy stage is still runnable and no worker is processing it. Read the
+   latest WorkItem and pass its generation as `expected_work_item_generation`
+   to `RetryWorkItem` to create a fresh delivery. For a `RUNNING` item left by
+   a drained worker, first confirm its attempt has expired and is abandoned,
+   then call `FailWorkItemAttempt` for that exact attempt before rereading and
+   retrying the WorkItem. Skip stages polling already
+   applied and computations that have ended.
