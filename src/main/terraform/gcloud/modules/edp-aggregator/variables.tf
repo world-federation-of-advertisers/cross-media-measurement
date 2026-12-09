@@ -736,6 +736,22 @@ variable "meta_impression_query_uber_jar_path" {
   default     = null
 }
 
+variable "meta_impression_query_data_provider_name" {
+  description = "Resource name of Meta's DataProvider, such as dataProviders/123. The Meta impression-query Cloud Function labels its metrics with it as data_provider_name. Required when the function is deployed."
+  type        = string
+  nullable    = true
+  default     = null
+
+  validation {
+    condition = (
+      var.meta_impression_query_uber_jar_path == null ||
+      var.meta_impression_query_uber_jar_path == "" ||
+      can(regex("^dataProviders/[^/]+$", var.meta_impression_query_data_provider_name))
+    )
+    error_message = "meta_impression_query_data_provider_name must be a DataProvider resource name when the Meta impression-query Cloud Function is deployed."
+  }
+}
+
 variable "meta_impression_query_edp_display_name" {
   description = "Key in edps_certs of Meta's DataProvider, whose TLS certificate the Meta impression-query Cloud Function presents when it looks up EventGroups in the Kingdom."
   type        = string
