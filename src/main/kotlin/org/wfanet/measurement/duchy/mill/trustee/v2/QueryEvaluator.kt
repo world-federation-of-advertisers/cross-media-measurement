@@ -202,12 +202,13 @@ private constructor(
           if (
             failedDataProviders == null || CellKey(query.id, groups[group]) in failedDataProviders
           ) {
-            val zeroed: BooleanArray? = zeroedVectors[group]
+            val failed: Set<String> =
+              failedDataProviders?.get(CellKey(query.id, groups[group])) ?: emptySet()
             CellAccumulator(
               vectorSize = subpopulations.vectorSize,
               histogramSize = MAX_VECTOR_COUNT,
-              contributionCount = summands.count { zeroed == null || !zeroed[it] },
               dataProviderCount = queryDataProviders.size,
+              contributionCount = queryDataProviders.count { it !in failed },
             )
           } else {
             null
@@ -294,14 +295,15 @@ private constructor(
    * Per-cell running totals.
    *
    * @param vectorSize the number of positions in every base vector
-   * @param contributionCount the number of summand vectors the cell combines
+   * @param contributionCount the number of summand `DataProvider`s the cell combines, after input
+   *   suppression
    * @param dataProviderCount the number of summand `DataProvider`s
    */
   private class CellAccumulator(
     vectorSize: Int,
     histogramSize: Int,
-    contributionCount: Int,
     dataProviderCount: Int,
+    contributionCount: Int,
   ) {
     /** See [Cell.histogram]. */
     val histogram = LongArray(histogramSize)
@@ -357,8 +359,9 @@ private constructor(
    *   test covers. A corrective pass leaves out the `DataProvider`s it reads as zero.
    * @property fingerprint the [DeterministicTruncatedLaplaceResultNoiser.fingerprint] of the cell's
    *   combined frequency vector: each VID's summed summand counts if it is in the cell, and zero
-   *   otherwise, with the number of summand vectors as the contribution count. It seeds the cell's
-   *   noise.
+   *   otherwise, with the number of summand `DataProvider`s as the contribution count, as in
+   *   TrusTEE, where each `DataProvider` contributes one vector. It seeds the cell's noise, and
+   *   does not depend on how many vectors of each `DataProvider` the counts were summed from.
    */
   class Cell(
     val queryId: String,
