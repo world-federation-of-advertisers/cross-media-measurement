@@ -770,6 +770,30 @@
             }
           }
         }
+      },
+      {
+        "xPos": 0,
+        "yPos": 159,
+        "width": 24,
+        "height": 14,
+        "widget": {
+          "title": "Event Group sync runs above 5% failures",
+          "xyChart": {
+            "dataSets": [
+              {
+                "plotType": "LINE",
+                "timeSeriesQuery": {
+                  "prometheusQuery": "sum by (data_provider_name) (increase({\"workload.googleapis.com/edpa.event_group.sync_run_failure_ratio_bucket\",project_id=\"${project}\",monitored_resource=\"generic_task\",le=\"+Inf\"}[5m])) - sum by (data_provider_name) (increase({\"workload.googleapis.com/edpa.event_group.sync_run_failure_ratio_bucket\",project_id=\"${project}\",monitored_resource=\"generic_task\",le=\"0.05\"}[5m]))"
+                },
+                "minAlignmentPeriod": "300s"
+              }
+            ],
+            "yAxis": {
+              "label": "runs / 5 min",
+              "scale": "LINEAR"
+            }
+          }
+        }
       }
     ]
   }
