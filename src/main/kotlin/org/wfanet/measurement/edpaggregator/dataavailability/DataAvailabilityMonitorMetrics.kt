@@ -97,8 +97,15 @@ object DataAvailabilityMonitorMetrics {
     get() = gauge("no_completed_upload", "Active model line has no completed upload", "1")
 
   /** Record the check, even if it found stale or missing data. Only success advances the clock. */
-  fun recordCheck(path: String, provider: String?, modelLine: String, success: Boolean) {
-    val labels = attributes(path, provider, modelLine)
+  fun recordCheck(
+    path: String,
+    provider: String?,
+    modelLine: String,
+    storageRoot: String?,
+    success: Boolean,
+    now: Instant,
+  ) {
+    val labels = attributes(path, provider, modelLine, storageRoot)
     Instrumentation.meter
       .counterBuilder("edpa.data_availability.monitor_runs")
       .setDescription("Availability monitor check executions")
@@ -106,15 +113,23 @@ object DataAvailabilityMonitorMetrics {
       .add(1, labels.toBuilder().put(OUTCOME_ATTR, if (success) "success" else "error").build())
     if (success) {
       gauge("monitor_last_success", "Unix time of the latest completed availability check", "s")
-        .set(Instant.now().epochSecond, labels)
+        .set(now.epochSecond, labels)
     }
   }
 
-  fun attributes(path: String, provider: String?, modelLine: String): Attributes =
+  fun attributes(
+    path: String,
+    provider: String?,
+    modelLine: String,
+    storageRoot: String?,
+  ): Attributes =
     Attributes.builder()
       .put(EDP_IMPRESSION_PATH_ATTR, path)
       .put(MODEL_LINE_ATTR, modelLine)
-      .apply { if (provider != null) put(PROVIDER_ATTR, provider) }
+      .apply {
+        if (provider != null) put(PROVIDER_ATTR, provider)
+        if (storageRoot != null) put(STORAGE_ROOT_ATTR, storageRoot)
+      }
       .build()
 
   private fun gauge(name: String, description: String, unit: String): LongGauge =
@@ -126,6 +141,9 @@ object DataAvailabilityMonitorMetrics {
       .build()
 
   private val PROVIDER_ATTR: AttributeKey<String> = AttributeKey.stringKey("data_provider_name")
+  val STORAGE_ROOT_ATTR: AttributeKey<String> =
+    AttributeKey.stringKey("edpa.data_availability_monitor.storage_root")
+
   private val OUTCOME_ATTR: AttributeKey<String> = AttributeKey.stringKey("outcome")
 
   val MODEL_LINE_ATTR: AttributeKey<String> =

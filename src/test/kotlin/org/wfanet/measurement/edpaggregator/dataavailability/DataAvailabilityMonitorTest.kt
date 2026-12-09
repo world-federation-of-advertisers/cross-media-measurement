@@ -19,6 +19,7 @@ package org.wfanet.measurement.edpaggregator.dataavailability
 import com.google.common.truth.Truth.assertThat
 import com.google.protobuf.ByteString
 import io.opentelemetry.api.GlobalOpenTelemetry
+import io.opentelemetry.api.common.AttributeKey
 import io.opentelemetry.sdk.OpenTelemetrySdk
 import io.opentelemetry.sdk.metrics.SdkMeterProvider
 import io.opentelemetry.sdk.metrics.data.MetricData
@@ -26,6 +27,7 @@ import io.opentelemetry.sdk.metrics.export.MetricReader
 import io.opentelemetry.sdk.metrics.export.PeriodicMetricReader
 import io.opentelemetry.sdk.testing.exporter.InMemoryMetricExporter
 import java.io.File
+import java.io.IOException
 import java.time.Duration
 import java.time.Instant
 import java.time.LocalDate
@@ -2138,4 +2140,57 @@ class DataAvailabilityMonitorTest {
       assertThat(newlyOverdue.attributes.get(DataAvailabilityMonitorMetrics.MODEL_LINE_ATTR))
         .isEqualTo(MODEL_LINE_B.toName())
     }
+
+  @Test
+  fun `records successful failed and unattempted model lines at their actual check boundary`():
+    Unit = runBlocking {
+    val delegate = createStorageClient()
+    val backendFailure = IOException("Model B storage listing failed")
+    val storage =
+      object : StorageClient by delegate {
+        override suspend fun listBlobKeysAndPrefixes(prefix: String?): Flow<String> {
+          if (prefix?.endsWith("/${MODEL_LINE_B.modelLineId}/") == true) throw backendFailure
+          return delegate.listBlobKeysAndPrefixes(prefix)
+        }
+      }
+    val third = ModelLineKey("provider1", "suite1", "modelLineC")
+    val now = Instant.parse("2026-03-16T12:00:00Z")
+    val monitor =
+      DataAvailabilityMonitor(
+        storageClient = storage,
+        edpImpressionPath = EDP_IMPRESSION_PATH,
+        activeModelLines = setOf(MODEL_LINE_A, MODEL_LINE_B, third),
+        impressionMetadataStub = null,
+        dataProviderName = DATA_PROVIDER_NAME,
+        clock = { now },
+        storageRoot = "gs://first-bucket",
+      )
+
+    assertThat(
+        assertFailsWith<IOException> {
+          monitor.checkFullStatus(
+            3,
+            TIME_ZONE,
+            Duration.ofHours(24),
+            spuriousDeletionLookbackDays = null,
+          )
+        }
+      )
+      .hasMessageThat()
+      .isEqualTo(backendFailure.message)
+    val metrics = collectMetrics().associateBy { it.name }
+    val outcome = AttributeKey.stringKey("outcome")
+    assertThat(
+        metrics.getValue("edpa.data_availability.monitor_runs").longSumData.points.map {
+          assertThat(it.attributes.get(DataAvailabilityMonitorMetrics.STORAGE_ROOT_ATTR))
+            .isEqualTo("gs://first-bucket")
+          it.attributes.get(MODEL_LINE_ATTR) to it.attributes.get(outcome)
+        }
+      )
+      .containsExactly(MODEL_LINE_A.toName() to "success", MODEL_LINE_B.toName() to "error")
+    val lastSuccess =
+      metrics.getValue("edpa.data_availability.monitor_last_success").longGaugeData.points.single()
+    assertThat(lastSuccess.attributes.get(MODEL_LINE_ATTR)).isEqualTo(MODEL_LINE_A.toName())
+    assertThat(lastSuccess.value).isEqualTo(now.epochSecond)
+  }
 }

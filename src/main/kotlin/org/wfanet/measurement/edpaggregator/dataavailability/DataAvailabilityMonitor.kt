@@ -78,6 +78,7 @@ class DataAvailabilityMonitor(
   private val impressionMetadataStub: ImpressionMetadataServiceCoroutineStub?,
   private val dataProviderName: String?,
   private val clock: () -> Instant = { Instant.now() },
+  private val storageRoot: String? = null,
 ) {
   init {
     require(!edpImpressionPath.startsWith("/")) { "edpImpressionPath cannot start with a slash" }
@@ -218,13 +219,31 @@ class DataAvailabilityMonitor(
 
     val statuses =
       activeModelLines.map { modelLineKey ->
-        val window = monitoringWindows[modelLineKey.toName()]
-        val dateInfo =
-          getDateInfoForModelLine(modelLineKey, spuriousDeletionInterval, unprocessedDoneThreshold)
-            .within(window)
-        val status = buildFullStatus(modelLineKey, dateInfo, today, maxStaleDays, window)
-        recordProviderMetrics(status, window, today, maxStaleDays)
-        status
+        val modelLine = modelLineKey.toName()
+        val window = monitoringWindows[modelLine]
+        var completed = false
+        try {
+          val dateInfo =
+            getDateInfoForModelLine(
+                modelLineKey,
+                spuriousDeletionInterval,
+                unprocessedDoneThreshold,
+              )
+              .within(window)
+          val status = buildFullStatus(modelLineKey, dateInfo, today, maxStaleDays, window)
+          recordProviderMetrics(status, window, today, maxStaleDays)
+          completed = true
+          status
+        } finally {
+          DataAvailabilityMonitorMetrics.recordCheck(
+            edpImpressionPath,
+            dataProviderName,
+            modelLine,
+            storageRoot,
+            completed,
+            clock(),
+          )
+        }
       }
     statuses.forEach { recordMetrics(it) }
     return MonitorResult(statuses = statuses)
@@ -682,6 +701,7 @@ class DataAvailabilityMonitor(
         edpImpressionPath,
         dataProviderName,
         status.modelLineKey.toName(),
+        storageRoot,
       )
     status.staleDays?.let {
       DataAvailabilityMonitorMetrics.providerStaleDays.set(it.toLong(), labels)
