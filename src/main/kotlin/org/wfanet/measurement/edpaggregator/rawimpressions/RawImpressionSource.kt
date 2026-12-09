@@ -363,10 +363,11 @@ class RawImpressionSource<E : ParquetRawEvent>(
     val blobUri = blob.blobUri
     val startTime: TimeSource.Monotonic.ValueTimeMark = TimeSource.Monotonic.markNow()
     logger.fine { "Reading raw-impression file $blobUri" }
+    val generationMatchedBlobUri = blob.generationMatchedBlobUri
     val parquetBlob =
-      parquetStorageClient.getBlob(blob.generationMatchedBlobUri)
+      parquetStorageClient.getBlob(generationMatchedBlobUri)
         ?: error("Raw-impression blob not found: $blobUri")
-    val footer = parquetBlob.readFooter()
+    val footer = parquetStorageClient.readFooter(generationMatchedBlobUri)
     for (field in footer.schema.fields) {
       if (field.name in userIdColumns) {
         require(field.isStringOrIntegerId()) {
