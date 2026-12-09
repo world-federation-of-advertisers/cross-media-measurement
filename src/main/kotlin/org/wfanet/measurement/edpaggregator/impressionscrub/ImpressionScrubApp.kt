@@ -361,6 +361,10 @@ suspend fun ImpressionScrubCatalog.Session.clearRankAssignments(
     (rankFingerprintSources ?: fingerprintSources())
       .flatMapMerge(concurrency = maxFilesInParallel) { source ->
         flow<Unit> {
+          if (source.isSoftDeleted) {
+            onUnreadableRankArchive()
+            error("Cannot identify rank entries: a required raw Parquet generation is unreadable")
+          }
           try {
             files.collectRankFingerprints(source, scope, buckets, columns) { column, digest ->
               // Readers emit from their IO contexts. Keep one limit across all columns and files.

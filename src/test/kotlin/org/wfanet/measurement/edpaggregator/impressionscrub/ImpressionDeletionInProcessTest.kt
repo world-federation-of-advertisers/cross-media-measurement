@@ -338,6 +338,30 @@ class ImpressionDeletionInProcessTest {
     }
 
   @Test
+  fun `soft-deleted archive is retained even when recording the unreadable marker fails`() =
+    runBlocking<Unit> {
+      val fixture = Fixture(purgeRanks = true)
+      val apply = ImpressionDeletionTasks.apply(NAME)
+      fixture.coordinator.run(ImpressionDeletionTasks.plan(NAME), 1)
+      fixture.coordinator.run(ImpressionDeletionTasks.batch(NAME, 0), 1)
+      fixture.coordinator.run(ImpressionDeletionTasks.batch(NAME, 1), 1)
+
+      fixture.savedArchive = SAVED_ARCHIVE.copy(isSoftDeleted = true)
+      fixture.failUnreadableMarker = true
+      val first = assertFailsWith<IllegalStateException> { fixture.coordinator.run(apply, 1) }
+      assertThat(first).hasMessageThat().contains("Cannot record unreadable rank source")
+
+      fixture.savedArchive = null
+      fixture.archivesRecoverable = false
+      fixture.failUnreadableMarker = false
+      val retry = assertFailsWith<IllegalStateException> { fixture.coordinator.run(apply, 2) }
+      assertThat(retry).hasMessageThat().contains("required raw Parquet generation is unreadable")
+      assertThat(fixture.rankLookups.map { it.version }).doesNotContain(SAVED_ARCHIVE.version)
+      assertThat(fixture.current.state).isEqualTo(State.APPLYING)
+      assertThat(fixture.publications).isEmpty()
+    }
+
+  @Test
   fun `verified rank cleanup is not repeated when raw archive cleanup retries`() =
     runBlocking<Unit> {
       val fixture = Fixture(purgeRanks = true)

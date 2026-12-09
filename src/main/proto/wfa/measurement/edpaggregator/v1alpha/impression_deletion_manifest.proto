@@ -95,6 +95,8 @@ message ImpressionDeletionRankSourceChunk {
     string uri = 1;
     int64 generation = 2;
     bool archived = 3;
+    // Retain unreadable versions so expiry cannot hide them from a retry.
+    bool soft_deleted = 4;
   }
 
   repeated Source sources = 1;
