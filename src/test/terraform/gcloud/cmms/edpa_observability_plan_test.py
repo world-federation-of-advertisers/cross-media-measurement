@@ -86,7 +86,6 @@ def check_route(plan, require_dispatch=False, require_compliance=False, expected
 
 
 
-
 def check_function_policies(plan, project):
     """Check planned function alerts, including route gate, source identity, and P1 policy shape."""
     inputs = {name: entry["value"] for name, entry in plan["variables"].items()}
@@ -176,6 +175,7 @@ def check_function_policies(plan, project):
     assert len(found) == len(set(found.values())), "Duplicate function alert queries"
 
 
+
 def check_routing_fixture(path):
     """Verify every routed policy in the three valid runs of the CMMS Terraform test."""
     fixture_channels = {
@@ -223,12 +223,9 @@ if __name__ == "__main__":
     plan = None
     if not args.routing_fixture:
         plan = json.loads(args.plan_json.read_text())
+        if args.require_function_policies:
+            check_function_policies(plan, args.require_function_policies)
         check_route(plan, args.require_dispatch, args.require_compliance, args.expect_channel)
 
     if args.routing_fixture:
         check_routing_fixture(args.plan_json)
-    else:
-        plan = json.loads(args.plan_json.read_text())
-        check_route(plan, args.require_dispatch, args.require_compliance, args.expect_channel)
-        if args.require_function_policies:
-            check_function_policies(plan, args.require_function_policies)
