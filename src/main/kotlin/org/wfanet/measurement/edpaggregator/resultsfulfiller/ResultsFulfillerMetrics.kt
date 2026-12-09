@@ -44,6 +44,7 @@ class ResultsFulfillerMetrics(meter: Meter) {
       .histogramBuilder("edpa.results_fulfiller.requisition_fulfillment_latency")
       .setDescription("End-to-end latency per requisition (s)")
       .setUnit("s")
+      .setExplicitBucketBoundariesAdvice(FULFILLMENT_LATENCY_SECONDS)
       .build()
 
   val reportFulfillmentLatency: DoubleHistogram =
@@ -51,6 +52,7 @@ class ResultsFulfillerMetrics(meter: Meter) {
       .histogramBuilder("edpa.results_fulfiller.report_fulfillment_latency")
       .setDescription("End-to-end latency per report (s)")
       .setUnit("s")
+      .setExplicitBucketBoundariesAdvice(FULFILLMENT_LATENCY_SECONDS)
       .build()
 
   val reportProcessingDuration: DoubleHistogram =
@@ -111,6 +113,31 @@ class ResultsFulfillerMetrics(meter: Meter) {
       .build()
 
   companion object {
+    // Keep the existing bounds and make the three-hour paging threshold measurable.
+    private val FULFILLMENT_LATENCY_SECONDS =
+      listOf(
+        0.0,
+        5.0,
+        10.0,
+        25.0,
+        50.0,
+        75.0,
+        100.0,
+        250.0,
+        500.0,
+        750.0,
+        1_000.0,
+        2_500.0,
+        5_000.0,
+        7_500.0,
+        10_000.0,
+        10_800.0,
+        14_400.0,
+        21_600.0,
+        43_200.0,
+        86_400.0,
+      )
+
     val dataProviderKey: AttributeKey<String> = AttributeKey.stringKey("edpa.data_provider_name")
 
     private val statusKey = AttributeKey.stringKey("edpa.results_fulfiller.status")
