@@ -26,6 +26,7 @@ import java.io.File
 import java.time.Duration
 import java.util.Properties
 import java.util.UUID
+import java.util.logging.Logger
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.runBlocking
@@ -60,6 +61,7 @@ import picocli.CommandLine
  * no retention or soft-delete holds.
  */
 class ImpressionScrubCloudTest {
+  private val logger = Logger.getLogger(javaClass.name)
   @get:Rule val temp = TemporaryFolder()
 
   @Test
@@ -235,7 +237,7 @@ class ImpressionScrubCloudTest {
       while (true) {
         when (val state = workItems.getWorkItem(getWorkItemRequest { this.name = name }).state) {
           WorkItem.State.SUCCEEDED -> {
-            println("$name SUCCEEDED")
+            logger.info { "$name SUCCEEDED" }
             return@withTimeout
           }
           WorkItem.State.FAILED -> error("Synthetic scrub WorkItem failed: " + name)

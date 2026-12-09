@@ -49,7 +49,7 @@ The dev stack provisions a Pub/Sub queue, a Confidential Space worker that scale
 to zero, and a dedicated versioned bucket and Cloud KMS key. Its only provider is
 `dataProviders/edpa-scrub-cloud-fixture`. The worker connects to the existing system
 API over mutual TLS. That server checks the worker's exact certificate and provider
-on every scrub call, then forwards nine scrub methods over its private connection
+on every scrub call, then forwards eight scrub methods over its private connection
 to the internal catalog. The worker identity has no access to the shared impression
 or rank buckets. The fixture key uses the worker's Google Cloud service account;
 ordinary providers keep their existing EDP key authentication.
