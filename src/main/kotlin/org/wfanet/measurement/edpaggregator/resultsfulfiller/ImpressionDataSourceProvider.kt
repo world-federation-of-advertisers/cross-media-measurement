@@ -25,15 +25,20 @@ import java.time.LocalDate
 import java.time.ZoneOffset
 import java.util.logging.Logger
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.asFlow
 import kotlinx.coroutines.flow.toList
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import org.wfanet.measurement.api.v2alpha.ModelLineKey
 import org.wfanet.measurement.common.ExponentialBackoff
 import org.wfanet.measurement.common.api.grpc.ResourceList
 import org.wfanet.measurement.common.api.grpc.flattenConcat
 import org.wfanet.measurement.common.api.grpc.listResources
 import org.wfanet.measurement.common.flatten
+import org.wfanet.measurement.common.mapConcurrently
 import org.wfanet.measurement.common.toInstant
 import org.wfanet.measurement.edpaggregator.StorageConfig
 import org.wfanet.measurement.edpaggregator.dataavailability.DataAvailabilityBlobs
@@ -47,6 +52,7 @@ import org.wfanet.measurement.edpaggregator.v1alpha.ListImpressionMetadataReques
 import org.wfanet.measurement.edpaggregator.v1alpha.entityKey
 import org.wfanet.measurement.edpaggregator.v1alpha.listImpressionMetadataRequest
 import org.wfanet.measurement.storage.BlobUri
+import org.wfanet.measurement.storage.ConditionalOperationStorageClient
 import org.wfanet.measurement.storage.SelectedStorageClient
 import org.wfanet.measurement.storage.StorageClient
 
@@ -79,6 +85,8 @@ data class ModelLineDataSource(
  *   giving up. Transient gRPC failures (`UNAVAILABLE` / `DEADLINE_EXCEEDED`, e.g. a server-side
  *   rate limit or an overloaded metadata service) are retried so they do not fail the whole report.
  * @param listRetryBackoff exponential backoff applied between transient list retries.
+ * @param metadataStorageClientFactory builds a bucket-scoped client for metadata reads.
+ * @param metadataReadConcurrency maximum simultaneous metadata reads on this provider.
  */
 class ImpressionDataSourceProvider(
   private val impressionMetadataStub: ImpressionMetadataServiceCoroutineStub,
@@ -95,7 +103,22 @@ class ImpressionDataSourceProvider(
   },
   private val listMaxAttempts: Int = DEFAULT_LIST_MAX_ATTEMPTS,
   private val listRetryBackoff: ExponentialBackoff = ExponentialBackoff(),
+  private val metadataStorageClientFactory: (BlobUri) -> ConditionalOperationStorageClient =
+    { uri ->
+      SelectedStorageClient(
+          uri,
+          impressionsMetadataStorageConfig.rootDirectory,
+          impressionsMetadataStorageConfig.projectId,
+        )
+        .underlyingClient
+    },
+  private val metadataReadConcurrency: Int = 16,
 ) {
+  init {
+    require(metadataReadConcurrency > 0) { "Metadata read concurrency must be positive" }
+  }
+
+  private val metadataReadPermits = Semaphore(metadataReadConcurrency)
 
   /** Lists impression data sources for [eventGroups], batching selectors by interval. */
   suspend fun listImpressionDataSources(
@@ -158,18 +181,50 @@ class ImpressionDataSourceProvider(
       }
     }
 
-    return metadata
-      .distinctBy { Triple(it.blobUri, it.metadataBlobGeneration, it.impressionsBlobGeneration) }
-      .map { metadata ->
-        logger.info("Processing impression metadata: $metadata")
-        val blobDetails = readBlobDetails(metadata.blobUri, metadata.metadataBlobGeneration)
-        ImpressionDataSource(
-          modelLine = modelLine,
-          interval = metadata.interval,
-          blobDetails = blobDetails,
-          blobGeneration = metadata.impressionsBlobGeneration,
-        )
+    val uniqueMetadata =
+      metadata.distinctBy {
+        Triple(it.blobUri, it.metadataBlobGeneration, it.impressionsBlobGeneration)
       }
+    logger.info(
+      "Reading ${uniqueMetadata.size} impression metadata objects with concurrency $metadataReadConcurrency"
+    )
+    // A campaign-day inventory can contain thousands of small metadata objects. Share the
+    // bucket clients for this lookup, but read each object's contents and generation afresh.
+    val storageClients =
+      uniqueMetadata
+        .map { SelectedStorageClient.parseBlobUri(it.blobUri) }
+        .distinctBy { it.scheme to it.bucket }
+        .associate { uri -> (uri.scheme to uri.bucket) to metadataStorageClientFactory(uri) }
+    // Cancellation waits for already-started blocking GCS calls to return. Transport timeouts
+    // and retry budgets limit ordinary stalls; they are not a strict whole-operation deadline.
+    val dataSources = coroutineScope {
+      uniqueMetadata
+        .asFlow()
+        .mapConcurrently(this, metadataReadConcurrency) { metadata ->
+          // mapConcurrently preserves input order but buffers additional tasks. The shared
+          // permits bound actual reads, including concurrent lookups on this provider.
+          metadataReadPermits.withPermit {
+            val uri = SelectedStorageClient.parseBlobUri(metadata.blobUri)
+            // Per-object details can overwhelm the container log stream on large inventories.
+            logger.fine { "Processing impression metadata: $metadata" }
+            val blobDetails =
+              readBlobDetails(
+                metadata.blobUri,
+                metadata.metadataBlobGeneration,
+                storageClients.getValue(uri.scheme to uri.bucket),
+              )
+            ImpressionDataSource(
+              modelLine = modelLine,
+              interval = metadata.interval,
+              blobDetails = blobDetails,
+              blobGeneration = metadata.impressionsBlobGeneration,
+            )
+          }
+        }
+        .toList()
+    }
+    logger.info("Read ${dataSources.size} impression metadata objects")
+    return dataSources
       .groupBy { it.blobDetails.blobUri }
       .values
       .flatMap { aliases ->
@@ -281,15 +336,13 @@ class ImpressionDataSourceProvider(
    * @throws com.google.protobuf.InvalidProtocolBufferException if parsing fails due to invalid
    *   metadata contents.
    */
-  private suspend fun readBlobDetails(metadataPath: String, generation: Long): BlobDetails {
+  private suspend fun readBlobDetails(
+    metadataPath: String,
+    generation: Long,
+    storageClient: ConditionalOperationStorageClient,
+  ): BlobDetails {
     val storageClientUri = SelectedStorageClient.parseBlobUri(metadataPath)
-    val storageClient =
-      SelectedStorageClient(
-        storageClientUri,
-        impressionsMetadataStorageConfig.rootDirectory,
-        impressionsMetadataStorageConfig.projectId,
-      )
-    logger.info("Reading impression metadata from $metadataPath")
+    logger.fine("Reading impression metadata from $metadataPath")
     val blob =
       GenerationMatchedStorageClient(storageClient, generation).getBlob(storageClientUri.key)
         ?: throw ImpressionReadException(

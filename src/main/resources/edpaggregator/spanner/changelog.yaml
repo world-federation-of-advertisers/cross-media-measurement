@@ -128,6 +128,9 @@ databaseChangeLog:
       file: create-report-routing-decision-schema.sql
       relativeToChangeLogFile: true
   - include:
+      file: add-requisition-metadata-withdrawn-state.sql
+      relativeToChangeLogFile: true
+  - include:
       file: create-impression-scrub-publication.sql
       relativeToChangeLogFile: true
   - include:

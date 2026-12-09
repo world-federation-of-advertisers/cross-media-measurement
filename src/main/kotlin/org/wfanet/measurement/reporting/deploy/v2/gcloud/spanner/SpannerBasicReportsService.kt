@@ -28,8 +28,10 @@ import java.util.logging.Logger
 import kotlin.coroutines.CoroutineContext
 import kotlin.coroutines.EmptyCoroutineContext
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.toList
+import kotlinx.coroutines.withContext
 import org.wfanet.measurement.api.v2alpha.Measurement
 import org.wfanet.measurement.common.IdGenerator
 import org.wfanet.measurement.common.Instrumentation
@@ -1219,7 +1221,7 @@ class SpannerBasicReportsService(
         return emptyList()
       }
 
-      postgresReadContext = postgresClient.singleUse()
+      postgresReadContext = postgresClient.readTransaction()
 
       ReportingSetReader(postgresReadContext)
         .batchGetReportingSets(
@@ -1231,7 +1233,8 @@ class SpannerBasicReportsService(
         .withSerializableErrorRetries()
         .toList()
     } finally {
-      postgresReadContext?.close()
+      // Returning the borrowed connection must finish even when the lookup was cancelled.
+      withContext(NonCancellable) { postgresReadContext?.close() }
     }
   }
 
@@ -1241,7 +1244,7 @@ class SpannerBasicReportsService(
   ): List<ReportingSet> {
     var postgresReadContext: ReadContext? = null
     return try {
-      postgresReadContext = postgresClient.singleUse()
+      postgresReadContext = postgresClient.readTransaction()
 
       ReportingSetReader(postgresReadContext)
         .readReportingSets(
@@ -1257,9 +1260,9 @@ class SpannerBasicReportsService(
         .withSerializableErrorRetries()
         .map { it.reportingSet }
         .toList()
-    } catch (e: Exception) {
-      postgresReadContext?.close()
-      throw e
+    } finally {
+      // Returning the borrowed connection must finish even when the lookup was cancelled.
+      withContext(NonCancellable) { postgresReadContext?.close() }
     }
   }
 
