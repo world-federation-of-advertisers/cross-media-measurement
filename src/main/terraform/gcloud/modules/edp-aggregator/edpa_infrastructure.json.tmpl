@@ -31,13 +31,14 @@
                 "minAlignmentPeriod": "300s",
                 "timeSeriesQuery": {
                   "timeSeriesFilter": {
-                    "filter": "metric.type = \"run.googleapis.com/request_count\" AND resource.labels.project_id = \"${project}\" AND resource.type = \"cloud_run_revision\" AND resource.labels.service_name = one_of(${edpa_services}) AND metric.labels.response_code_class = \"5xx\"",
+                    "filter": "metric.type = \"run.googleapis.com/request_count\" AND resource.labels.project_id = \"${project}\" AND resource.type = \"cloud_run_revision\" AND resource.labels.service_name = one_of(${edpa_services}) AND metric.labels.response_code_class = one_of(\"4xx\", \"5xx\")",
                     "aggregation": {
                       "alignmentPeriod": "300s",
                       "perSeriesAligner": "ALIGN_SUM",
                       "crossSeriesReducer": "REDUCE_SUM",
                       "groupByFields": [
-                        "resource.labels.service_name"
+                        "resource.labels.service_name",
+                        "metric.labels.response_code_class"
                       ]
                     }
                   }
@@ -542,6 +543,40 @@
             ],
             "yAxis": {
               "label": "milliseconds",
+              "scale": "LINEAR"
+            }
+          }
+        }
+      },
+      {
+        "xPos": 0,
+        "yPos": 117,
+        "width": 24,
+        "height": 14,
+        "widget": {
+          "title": "Main subscription backlog depth",
+          "xyChart": {
+            "dataSets": [
+              {
+                "plotType": "LINE",
+                "minAlignmentPeriod": "300s",
+                "timeSeriesQuery": {
+                  "timeSeriesFilter": {
+                    "filter": "metric.type = \"pubsub.googleapis.com/subscription/num_undelivered_messages\" AND resource.labels.project_id = \"${project}\" AND resource.type = \"pubsub_subscription\" AND resource.labels.subscription_id = one_of(${main_subscriptions})",
+                    "aggregation": {
+                      "alignmentPeriod": "300s",
+                      "perSeriesAligner": "ALIGN_MAX",
+                      "crossSeriesReducer": "REDUCE_MAX",
+                      "groupByFields": [
+                        "resource.labels.subscription_id"
+                      ]
+                    }
+                  }
+                }
+              }
+            ],
+            "yAxis": {
+              "label": "messages",
               "scale": "LINEAR"
             }
           }
