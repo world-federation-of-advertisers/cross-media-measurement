@@ -37,7 +37,7 @@ object Errors {
   const val IMPRESSION_DELETION_ATTEMPT_SUPERSEDED = "IMPRESSION_DELETION_ATTEMPT_SUPERSEDED"
 
   fun impressionDeletionAttemptSuperseded(): StatusRuntimeException =
-    Status.ABORTED.withDescription("A different WorkItem attempt owns deletion completion")
+    Status.ABORTED.withDescription("A different WorkItem attempt owns this deletion transition")
       .asRuntimeException(
         errorInfo {
           domain = DOMAIN

@@ -406,7 +406,7 @@ class ImpressionDeletionInProcessTest {
       state: State,
       workItemAttemptNumber: Int?,
     ): ImpressionDeletion {
-      check((workItemAttemptNumber != null) == (state == State.SUCCEEDED))
+      check((workItemAttemptNumber != null) == (state != State.REJECTED))
       check(current == this.current)
       check(state != State.APPLYING || fenced)
       check(state != State.SUCCEEDED || stagingCleaned)
