@@ -91,18 +91,22 @@ not repair an existing WorkItem, and retrying it does not refresh its mappings.
 Deploy Reporting with support for historical grouping fingerprints before
 switching descriptors. Pause Reporting result assembly and post-processing and
 let their active runs finish. Switch the descriptor on all Reporting result
-readers before resuming those jobs. Once results are written with the new
-descriptor, keep readers that can decode them during a rollback. Reverting to
-the previous descriptor alone can make new results unreadable.
+readers and writers before resuming those jobs. During rollback, keep readers
+and writers that support historical grouping fingerprints while the new
+descriptor is active. If you roll back to an older writer, leave result
+assembly paused until a compatible writer and descriptor are in place. Keep
+readers that can decode the keys already stored: reverting to the previous
+descriptor alone can make new results unreadable.
 
-### Optional check for existing completed reports
+### Optional check for reports with stored results
 
 Moving a grouping field's `version_added` forward, or changing its path or enum
 names, can make stored results that used that field unreadable. Check stored
 grouping fingerprints if those reports must remain readable and you are
-unsure whether they exist. You can skip the database export when the changed
-fields were unused, or when any affected reports may be left unreadable and
-rerun if needed.
+unsure whether they exist. This includes completed reports and reports whose
+results are stored but still need post-processing. You can skip the export if
+you know neither group used the changed fields, or if any affected reports may
+be left unreadable and rerun.
 
 To check, keep the current descriptor in place and leave result assembly and
 post-processing paused. From the Reporting results **Spanner** database, export
@@ -112,13 +116,14 @@ the result of this read-only query:
 SELECT DISTINCT Results.GroupingDimensionFingerprint
 FROM ReportingSetResults AS Results
 JOIN BasicReports AS Reports USING (MeasurementConsumerId, ReportResultId)
-WHERE Reports.State = 4  -- SUCCEEDED: post-processing completed
+WHERE Reports.State IN (3, 4)  -- UNPROCESSED_RESULTS_READY or SUCCEEDED
 ```
 
 Save one signed decimal integer per line, without a header, as
 `stored-fingerprints.txt`. Use the Spanner database configured for report results,
 even when the internal Reporting server also uses Postgres. Repeat this check
-for each results database. The export excludes failed and unfinished reports.
+for each results database. The export excludes failed reports and reports
+whose results have not been assembled.
 
 Run the comparison once with the current and proposed descriptor sets and the
 export. Use absolute paths for input files (Bazel runs the tool from a
@@ -138,4 +143,4 @@ checker prints keys and exits with code 1, those stored keys cannot be read
 with their previous meaning. If you need to preserve those reports, keep the
 current descriptor and resume the paused jobs until compatibility is restored.
 Running without the export compares possible keys; it cannot tell you whether
-any completed report is affected.
+any report with stored results is affected.
