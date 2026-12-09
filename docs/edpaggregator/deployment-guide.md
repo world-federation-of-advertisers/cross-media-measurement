@@ -2264,3 +2264,23 @@ The overall view still includes pre-label samples when the provider filter is
 cleared. Observe a recent WorkItem snapshot before treating a zero count as
 healthy. Scheduler failures and Event Group run ratios appear after those
 producers export data.
+
+Before deploying the completed monitoring panels or enabling metric alerts in an
+environment, verify that each producer emits its documented metric and identity
+labels in that project. WorkItem polling also requires a representative query
+cost check and a canary that verifies snapshot freshness.
+
+Set `edpa_scheduled_job_inventory` in the environment's CMMS inputs for each
+enabled schedule or mode. Use the labels emitted by that job, set
+`enabled_since_seconds` to the time it was enabled, and set `max_age_seconds`
+to the schedule interval plus startup and processing grace. For example, a
+six-hour fallback can use seven hours (25200 seconds) if one hour covers the
+normal runtime and metric delay. Omit schedules that are paused or undeployed.
+For an availability monitor reading the bucket root, use an empty string for
+the impression path label. Recovery entries use the CronJob container name
+and the relative impression path; separate jobs may use the same path.
+
+**Missed scheduled runs** reports configured jobs without a recent success
+after their grace expires, including jobs that never emitted. It covers the
+entire configured inventory regardless of the provider filters. An empty chart
+also occurs before an inventory is configured.
