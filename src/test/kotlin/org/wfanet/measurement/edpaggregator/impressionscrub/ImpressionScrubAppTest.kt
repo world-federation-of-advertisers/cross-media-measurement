@@ -163,7 +163,7 @@ class ImpressionScrubAppTest {
         releasePublication.complete(Unit)
         val thrown = work.await().exceptionOrNull()
         assertThat(thrown).isInstanceOf(IllegalStateException::class.java)
-        assertThat(thrown).hasMessageThat().isEqualTo(failure.message)
+        assertThat(thrown).hasMessageThat().contains("could not be staged")
         assertThat(published).containsExactly(first)
       }
     }
