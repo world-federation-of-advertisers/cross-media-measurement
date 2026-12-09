@@ -689,6 +689,10 @@ class DataAvailabilityMonitor(
     status.gapDates?.let {
       DataAvailabilityMonitorMetrics.providerGapDates.set(it.size.toLong(), labels)
     }
+    status.isStale?.let { isStale ->
+      val overdue = isStale && (window == null || window.contains(today))
+      DataAvailabilityMonitorMetrics.providerOverdue.set(if (overdue) 1 else 0, labels)
+    }
     // A closed or future model line cannot be late. When cutover supplies a known first
     // expected date, allow the same delivery grace as the configured stale-days threshold.
     val noCompletedUpload =
