@@ -332,7 +332,10 @@ class VidLabelingMonitorMetrics(meter: Meter = Instrumentation.meter) {
 }
 
 /** Execution signals for the independent scheduled VID tasks. */
-class VidLabelingScheduledRunMetrics(meter: Meter = Instrumentation.meter) {
+class VidLabelingScheduledRunMetrics(
+  meter: Meter = Instrumentation.meter,
+  private val clock: () -> Instant = Instant::now,
+) {
   enum class Task {
     DISPATCH,
     HEALTH,
@@ -367,6 +370,6 @@ class VidLabelingScheduledRunMetrics(meter: Meter = Instrumentation.meter) {
         .put(AttributeKey.stringKey("result"), if (success) "success" else "error")
         .build(),
     )
-    if (success) lastSuccess.set(Instant.now().epochSecond, attrs)
+    if (success) lastSuccess.set(clock().epochSecond, attrs)
   }
 }
