@@ -20,12 +20,14 @@ import com.google.cloud.storage.BlobInfo
 import com.google.cloud.storage.Storage
 import com.google.cloud.storage.StorageException
 import com.google.common.truth.Truth.assertThat
+import io.grpc.Context
 import io.grpc.Status
 import io.grpc.inprocess.InProcessChannelBuilder
 import io.grpc.inprocess.InProcessServerBuilder
 import java.io.PrintWriter
 import java.io.StringWriter
 import java.time.OffsetDateTime
+import java.util.concurrent.TimeUnit
 import org.junit.Assert.assertThrows
 import org.junit.Rule
 import org.junit.Test
@@ -161,6 +163,7 @@ class ImpressionScrubCommandTest {
     val service =
       object : WorkItemsCoroutineImplBase() {
         override suspend fun ensureWorkItem(request: EnsureWorkItemRequest): WorkItem {
+          assertWorkItemDeadline()
           if (saved != null) throw Status.FAILED_PRECONDITION.asException()
           val created =
             request.workItem.toBuilder().setName(name).setState(WorkItem.State.RUNNING).build()
@@ -169,6 +172,7 @@ class ImpressionScrubCommandTest {
         }
 
         override suspend fun getWorkItem(request: GetWorkItemRequest): WorkItem {
+          assertWorkItemDeadline()
           assertThat(request.name).isEqualTo(name)
           return checkNotNull(saved)
         }
@@ -210,6 +214,11 @@ class ImpressionScrubCommandTest {
     } finally {
       server.shutdownNow()
     }
+  }
+
+  private fun assertWorkItemDeadline() {
+    val deadline = checkNotNull(Context.current().deadline) { "Expected a WorkItem RPC deadline" }
+    assertThat(deadline.timeRemaining(TimeUnit.SECONDS)).isAtMost(30L)
   }
 
   private fun input(contents: ByteArray) =

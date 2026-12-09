@@ -132,8 +132,9 @@ ImpressionScrub \
 
 The command prints the submitted WorkItem name and state. Submission does not
 mean the scrub or purge is complete. Track the WorkItem until it succeeds.
-When retrying a submission whose outcome is unknown, keep the request UUID,
-input file, and options unchanged. Use a new UUID when submitting an amended
+The CLI waits at most 30 seconds for each WorkItem RPC. If a submission times
+out or its outcome is unknown, retry with the same request UUID, input file,
+and options. Use a new UUID when submitting an amended
 request. Do not treat a purge still pending under a retention policy as an
 erasure confirmation.
 
