@@ -82,7 +82,7 @@ locals {
     }
     availability_monitor_overdue = {
       name     = "Availability Monitor provider or model line missed a scheduled check"
-      query    = "time() - max by (data_provider_name, edpa_data_availability_monitor_model_line, edpa_data_availability_monitor_edp_impression_path) (max_over_time({\"workload.googleapis.com/edpa.data_availability.monitor_last_success\",project_id=${jsonencode(local.google_project_id)},monitored_resource=\"generic_task\"}[7d])) > 90000"
+      query    = "time() - max by (data_provider_name, edpa_data_availability_monitor_storage_root, edpa_data_availability_monitor_model_line, edpa_data_availability_monitor_edp_impression_path) (max_over_time({\"workload.googleapis.com/edpa.data_availability.monitor_last_success\",project_id=${jsonencode(local.google_project_id)},monitored_resource=\"generic_task\"}[7d])) > 90000"
       duration = "0s"
       action   = "Check the Data availability dashboard, compare the affected provider and model line with its delivery plan, and inspect the relevant function execution logs."
     }
