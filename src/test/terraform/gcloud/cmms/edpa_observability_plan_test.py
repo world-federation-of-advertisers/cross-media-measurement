@@ -144,10 +144,19 @@ def check_worker_policies(plan, project):
         'edpa_system_rpc_errors': ('rpc_service', 'rpc_method', 'edp-aggregator-system-api-server-container'),
         'secure_public_rpc_errors': ('rpc_service', 'rpc_method', 'secure-computation-public-api-server-container'),
         'secure_internal_rpc_errors': ('rpc_service', 'rpc_method', 'secure-computation-internal-api-server-container'),
-        'spanner_high_priority_cpu': ('priority="high"', 'instance_id', '0.65'),
+        'vid_work_item_latency': ('histogram_quantile(0.95', 'edpa_vid_labeler_app_model_line', '> 14400'),
+        'fulfilment_report_latency': ('report_fulfillment_latency_bucket', 'edpa_data_provider_name', '> 10800'),
+        'fulfilment_requisition_latency': ('requisition_fulfillment_latency_bucket', 'edpa_data_provider_name', '> 10800'),
+        'results_fulfiller_empty_metadata_retries': ('sum by (project_id)', 'empty_metadata_retries', '[5m]'),
+        'vid_labeler_app_mark_succeeded_failures': ('sum by (edpa_vid_labeler_app_data_provider)', 'mark_succeeded_failures', '[5m]'),
+        'vid_labeler_app_mark_completed_failures': ('sum by (edpa_vid_labeler_app_data_provider,edpa_vid_labeler_app_model_line)', 'mark_completed_failures', '[5m]'),
+        'spanner_high_priority_cpu': ('sum by (instance_id)', 'priority="high"', 'instance_id', '0.65'),
     }
     expected_periods = {
         'fulfilment_mig_capacity': '1800s',
+        'results_fulfiller_empty_metadata_retries': '3600s',
+        'vid_labeler_app_mark_succeeded_failures': '1800s',
+        'vid_labeler_app_mark_completed_failures': '1800s',
         'spanner_high_priority_cpu': '900s',
     }
     telemetry_dependent = {
@@ -179,8 +188,12 @@ def check_worker_policies(plan, project):
         assert rule["duration"] == expected_periods.get(name, rule["duration"]), name
         if name.startswith("vid_mig_capacity_"):
             assert rule["duration"] == "3600s" and "instance_group_name" in rule["query"], name
+        if "memory/limit_utilization" in rule["query"]:
+            assert "sum by (container_name,pod_name,namespace_name,cluster_name,location)" in rule["query"], name
+            assert rule["duration"] == "900s" and "> 0.9" in rule["query"], name
         found[name] = rule["query"]
     assert expected_terms.keys() <= found.keys(), expected_terms.keys() - found.keys()
+    assert len(found) == 42, "Wrong number of worker alert policies"
     assert len(found) == len(set(found.values())), "Duplicate worker alert queries"
 
 

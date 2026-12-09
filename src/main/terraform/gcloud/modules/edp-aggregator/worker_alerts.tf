@@ -39,10 +39,10 @@ locals {
       action   = "Open EDPA Fulfilment or VID labelling. Confirm queue age, WorkItem state, and worker capacity before retrying work."
     }
     results_fulfiller_empty_metadata_retries = {
-      name     = "Fulfilment missing metadata persists"
-      query    = "increase({\"workload.googleapis.com/edpa.results_fulfiller.empty_metadata_retries\",project_id=${jsonencode(local.google_project_id)},monitored_resource=\"gce_instance\"}[5m]) > 0"
+      name     = "Fulfilment retries for missing metadata persist"
+      query    = "sum by (project_id) (increase({\"workload.googleapis.com/edpa.results_fulfiller.empty_metadata_retries\",project_id=${jsonencode(local.google_project_id)},monitored_resource=\"gce_instance\"}[5m])) > 0"
       duration = "3600s"
-      action   = "Open EDPA Fulfilment or VID labelling. Confirm queue age, WorkItem state, and worker capacity before retrying work."
+      action   = "Check the Fetcher and Fulfilment dashboards for recurring missing metadata across groups. Use the exhausted-delivery alert for a single WorkItem that runs out of retries."
     }
     subpool_assigner_events_unrouted = {
       name     = "VID Phase 0 events cannot be routed"
@@ -70,13 +70,13 @@ locals {
     }
     vid_labeler_app_mark_succeeded_failures = {
       name     = "VID Phase 2 marking WorkItems succeeded fails repeatedly"
-      query    = "increase({\"workload.googleapis.com/edpa.vid_labeler_app.mark_succeeded_failures\",project_id=${jsonencode(local.google_project_id)},monitored_resource=\"gce_instance\"}[5m]) > 0"
+      query    = "sum by (edpa_vid_labeler_app_data_provider) (increase({\"workload.googleapis.com/edpa.vid_labeler_app.mark_succeeded_failures\",project_id=${jsonencode(local.google_project_id)},monitored_resource=\"gce_instance\"}[5m])) > 0"
       duration = "1800s"
       action   = "Open EDPA Fulfilment or VID labelling. Confirm queue age, WorkItem state, and worker capacity before retrying work."
     }
     vid_labeler_app_mark_completed_failures = {
       name     = "VID Phase 2 marking uploads complete fails repeatedly"
-      query    = "increase({\"workload.googleapis.com/edpa.vid_labeler_app.mark_completed_failures\",project_id=${jsonencode(local.google_project_id)},monitored_resource=\"gce_instance\"}[5m]) > 0"
+      query    = "sum by (edpa_vid_labeler_app_data_provider,edpa_vid_labeler_app_model_line) (increase({\"workload.googleapis.com/edpa.vid_labeler_app.mark_completed_failures\",project_id=${jsonencode(local.google_project_id)},monitored_resource=\"gce_instance\"}[5m])) > 0"
       duration = "1800s"
       action   = "Open EDPA Fulfilment or VID labelling. Confirm queue age, WorkItem state, and worker capacity before retrying work."
     }
