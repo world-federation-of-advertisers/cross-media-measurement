@@ -336,12 +336,13 @@ The watched-path types per EDP:
    supplies the exact source identity and recovery authorization. The source is application-owned
    so approved historical recovery can reuse its original generation.
 
-Before introducing a queued route, first run Update CMMS from an approved
-current ref that keeps the deployed DataWatcher config path and file contents.
+Before introducing a queued route, run Update CMMS with `apply: false` from an
+approved current ref that keeps the deployed DataWatcher config path and contents.
 Use a published compatible image tag and set only the approved
 [operator route](#operator-alert-notifications) in the environment's tfvars.
 Review the Terraform plan before applying: it must provision the dispatch queue
 and both dispatch policies without uploading a changed DataWatcher config.
+After review, stage using the same ref and image tag with `apply: true`.
 Verify receipt of a test notification before following the
 [VID dispatch migration guide](../operations/migrating-vid-labeling-dispatch.md)
 to switch DataWatcher. Choose a window with no raw `done` notifications in flight
