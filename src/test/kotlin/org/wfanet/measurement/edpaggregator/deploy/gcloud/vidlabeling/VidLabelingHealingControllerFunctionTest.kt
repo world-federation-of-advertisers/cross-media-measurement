@@ -32,6 +32,10 @@ import com.google.type.date
 import io.grpc.ManagedChannel
 import io.grpc.Status
 import io.grpc.netty.NettyServerBuilder
+import io.opentelemetry.api.common.AttributeKey
+import io.opentelemetry.sdk.metrics.SdkMeterProvider
+import io.opentelemetry.sdk.testing.exporter.InMemoryMetricReader
+import java.io.IOException
 import java.nio.file.Paths
 import java.time.Instant
 import java.time.LocalDate
@@ -107,6 +111,7 @@ import org.wfanet.measurement.edpaggregator.v1alpha.vidLabelingDispatcherParams
 import org.wfanet.measurement.edpaggregator.vidlabeler.LabeledImpressionsBlobKeys
 import org.wfanet.measurement.edpaggregator.vidlabeling.DataAvailabilitySyncWorkItems
 import org.wfanet.measurement.edpaggregator.vidlabeling.RawImpressionUploadManifestClassifier
+import org.wfanet.measurement.edpaggregator.vidlabeling.VidLabelingScheduledRunMetrics
 import org.wfanet.measurement.edpaggregator.vidlabeling.healing.DoneBlobReplayer
 import org.wfanet.measurement.securecomputation.controlplane.v1alpha.CreateWorkItemRequest
 import org.wfanet.measurement.securecomputation.controlplane.v1alpha.EnsureWorkItemRequest
@@ -122,6 +127,34 @@ import org.wfanet.measurement.securecomputation.datawatcher.WatchedBlobs
 
 @RunWith(JUnit4::class)
 class VidLabelingHealingControllerFunctionTest {
+
+  @Test
+  fun `scheduled healing records no-op success and propagated failure separately`() {
+    val reader = InMemoryMetricReader.create()
+    SdkMeterProvider.builder().registerMetricReader(reader).build().use { provider ->
+      val metrics = VidLabelingScheduledRunMetrics(provider.get("vid-healing-test"))
+      val successResponse = mock<com.google.cloud.functions.HttpResponse>()
+      val failedResponse = mock<com.google.cloud.functions.HttpResponse>()
+      VidLabelingHealingControllerFunction(metrics) {}.service(httpRequest(), successResponse)
+      verify(successResponse).setStatusCode(204)
+      val failure = IOException("controller failed")
+      val function = VidLabelingHealingControllerFunction(metrics) { throw failure }
+      assertThat(assertFailsWith<IOException> { function.service(httpRequest(), failedResponse) })
+        .isSameInstanceAs(failure)
+      verify(failedResponse, never()).setStatusCode(204)
+      val samples = reader.collectAllMetrics().associateBy { it.name }
+      val result = AttributeKey.stringKey("result")
+      assertThat(
+          samples.getValue("edpa.vid_labeling.scheduled_runs").longSumData.points.map {
+            it.attributes.get(result) to it.value
+          }
+        )
+        .containsExactly("success" to 1L, "error" to 1L)
+      assertThat(samples.getValue("edpa.vid_labeling.scheduled_last_success").longGaugeData.points)
+        .hasSize(1)
+    }
+  }
+
   @Test
   fun `service runs controller and returns no content`() {
     val invoked = CompletableDeferred<Unit>()

@@ -17,9 +17,11 @@
 package org.wfanet.measurement.edpaggregator.vidlabeling
 
 import io.opentelemetry.api.common.AttributeKey
+import io.opentelemetry.api.common.Attributes
 import io.opentelemetry.api.metrics.LongCounter
 import io.opentelemetry.api.metrics.LongGauge
 import io.opentelemetry.api.metrics.Meter
+import java.time.Instant
 import org.wfanet.measurement.common.Instrumentation
 
 /**
@@ -326,5 +328,45 @@ class VidLabelingMonitorMetrics(meter: Meter = Instrumentation.meter) {
     /** Attribute key for the Monitor recovery sub-step (`get_original`, `publish`). */
     val RECOVERY_STEP_ATTR: AttributeKey<String> =
       AttributeKey.stringKey("edpa.vid_labeling_monitor.recovery_step")
+  }
+}
+
+/** Execution signals for the independent scheduled VID tasks. */
+class VidLabelingScheduledRunMetrics(meter: Meter = Instrumentation.meter) {
+  enum class Task {
+    DISPATCH,
+    HEALTH,
+    HEALING,
+  }
+
+  private val runs =
+    meter
+      .counterBuilder("edpa.vid_labeling.scheduled_runs")
+      .setDescription("Scheduled VID labeling executions by task and result")
+      .build()
+  private val lastSuccess =
+    meter
+      .gaugeBuilder("edpa.vid_labeling.scheduled_last_success")
+      .setDescription("Unix time of the latest successful scheduled VID labeling execution")
+      .setUnit("s")
+      .ofLongs()
+      .build()
+
+  fun record(task: Task, provider: String?, success: Boolean) {
+    val attrs =
+      Attributes.builder()
+        .put(AttributeKey.stringKey("task"), task.name.lowercase())
+        .apply {
+          if (!provider.isNullOrBlank()) put(AttributeKey.stringKey("data_provider_name"), provider)
+        }
+        .build()
+    runs.add(
+      1,
+      attrs
+        .toBuilder()
+        .put(AttributeKey.stringKey("result"), if (success) "success" else "error")
+        .build(),
+    )
+    if (success) lastSuccess.set(Instant.now().epochSecond, attrs)
   }
 }
