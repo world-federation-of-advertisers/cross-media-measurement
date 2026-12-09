@@ -60,7 +60,7 @@ locals {
     var.cloud_function_configs[key].function_name
   ]
   # Match the explicit limits in the function module calls. The finalized DataWatcher
-  # leaves its limit unset; there is no configured cap to compare for that function.
+  # leaves its limit unset. Also skip optional caps set to the platform default.
   edpa_function_instance_caps = {
     (var.cloud_function_configs.data_watcher_delete.function_name)             = var.data_watcher_delete_max_instances
     (var.cloud_function_configs.requisition_fetcher.function_name)             = 1
@@ -80,7 +80,7 @@ locals {
       jsonencode(service),
       jsonencode("active"),
       cap,
-    )
+    ) if cap != null
   ])
 }
 
