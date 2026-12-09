@@ -113,6 +113,7 @@ import org.wfanet.measurement.edpaggregator.vidlabeling.DataAvailabilitySyncWork
 import org.wfanet.measurement.edpaggregator.vidlabeling.RawImpressionUploadManifestClassifier
 import org.wfanet.measurement.edpaggregator.vidlabeling.VidLabelingScheduledRunMetrics
 import org.wfanet.measurement.edpaggregator.vidlabeling.healing.DoneBlobReplayer
+import org.wfanet.measurement.edpaggregator.vidlabeling.healing.VidLabelingHealingController
 import org.wfanet.measurement.securecomputation.controlplane.v1alpha.CreateWorkItemRequest
 import org.wfanet.measurement.securecomputation.controlplane.v1alpha.EnsureWorkItemRequest
 import org.wfanet.measurement.securecomputation.controlplane.v1alpha.GetWorkItemRequest
@@ -132,11 +133,29 @@ class VidLabelingHealingControllerFunctionTest {
   fun `scheduled healing records no-op success and propagated failure separately`() {
     val reader = InMemoryMetricReader.create()
     SdkMeterProvider.builder().registerMetricReader(reader).build().use { provider ->
-      val metrics = VidLabelingScheduledRunMetrics(provider.get("vid-healing-test"))
+      var now = Instant.parse("2026-12-09T09:00:00Z")
+      val successTime = now.epochSecond
+      val metrics = VidLabelingScheduledRunMetrics(provider.get("vid-healing-test")) { now }
       val successResponse = mock<com.google.cloud.functions.HttpResponse>()
       val failedResponse = mock<com.google.cloud.functions.HttpResponse>()
-      VidLabelingHealingControllerFunction(metrics) {}.service(httpRequest(), successResponse)
+      VidLabelingHealingControllerFunction(metrics) {
+          VidLabelingHealingController.RunResult(
+            processedDataProviders = 0,
+            failedDataProviders = 0,
+          )
+        }
+        .service(httpRequest(), successResponse)
       verify(successResponse).setStatusCode(204)
+      now = now.plusSeconds(60)
+      val partialResponse = mock<com.google.cloud.functions.HttpResponse>()
+      VidLabelingHealingControllerFunction(metrics) {
+          VidLabelingHealingController.RunResult(
+            processedDataProviders = 1,
+            failedDataProviders = 1,
+          )
+        }
+        .service(httpRequest(), partialResponse)
+      verify(partialResponse).setStatusCode(204)
       val failure = IOException("controller failed")
       val function = VidLabelingHealingControllerFunction(metrics) { throw failure }
       assertThat(assertFailsWith<IOException> { function.service(httpRequest(), failedResponse) })
@@ -150,9 +169,16 @@ class VidLabelingHealingControllerFunctionTest {
             it.attributes.get(result) to it.value
           }
         )
-        .containsExactly("success" to 1L, "error" to 1L)
-      assertThat(samples.getValue("edpa.vid_labeling.scheduled_last_success").longGaugeData.points)
-        .hasSize(1)
+        .containsExactly("success" to 1L, "error" to 2L)
+      assertThat(
+          samples
+            .getValue("edpa.vid_labeling.scheduled_last_success")
+            .longGaugeData
+            .points
+            .single()
+            .value
+        )
+        .isEqualTo(successTime)
     }
   }
 
