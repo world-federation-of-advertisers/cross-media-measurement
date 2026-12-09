@@ -2224,9 +2224,12 @@ and worker are ready. The queue accepts
 If upgrading an installation that ran the earlier worker, pause submissions before replacing
 it. With the earlier worker still deployed, verify that every WorkItem on the impression scrub
 queue has completed and that no provider has a pending publication or an outstanding scrub fence.
-Reconcile interrupted publications before cutover, including those whose WorkItems failed. The
-new worker cannot process the old request payload. A first installation has no old requests to
-drain.
+Let any active coordinated deletions finish on the earlier worker too, including deletions with
+batches already staged. The new worker requires a sealed plan with an inventory baseline and
+per-file dates, which the earlier worker did not write. The new worker also cannot process
+the old single-item request payload. Reconcile interrupted publications before cutover,
+including those whose WorkItems failed. Replace the entire worker pool before resuming
+submissions. A first installation has no earlier requests to drain.
 
 Enable Object Versioning on the raw and rank publication destination buckets. Give the worker
 `storage.buckets.get` there so it can verify that the registered generation will remain available
