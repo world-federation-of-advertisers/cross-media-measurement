@@ -769,10 +769,8 @@ variable "edpa_scheduled_job_inventory" {
           vid_dispatch = ["data_provider_name"]
           vid_health   = ["data_provider_name"]
           vid_healing  = []
-          fetcher      = ["edpa_data_provider_name"]
           fetcher_http = ["service_name"]
           compliance   = ["service_name"]
-          activities   = ["container_name"]
           recovery     = ["container_name", "edpa_data_availability_recovery_edp_impression_path"]
         }[item.job])), false) &&
         alltrue([for key, value in item.labels : try(
@@ -806,15 +804,13 @@ locals {
     vid_dispatch = { metric = "workload.googleapis.com/edpa.vid_labeling.scheduled_last_success", resource = "generic_task", labels = { task = "dispatch" }, sample_condition = "" }
     vid_health   = { metric = "workload.googleapis.com/edpa.vid_labeling.scheduled_last_success", resource = "generic_task", labels = { task = "health" }, sample_condition = "" }
     vid_healing  = { metric = "workload.googleapis.com/edpa.vid_labeling.scheduled_last_success", resource = "generic_task", labels = { task = "healing" }, sample_condition = "" }
-    fetcher      = { metric = "workload.googleapis.com/edpa.requisition_fetcher.fetch_latency_count", resource = "generic_task", labels = {}, sample_condition = "> 0" }
     fetcher_http = { metric = "run.googleapis.com/request_count", resource = "cloud_run_revision", labels = { response_code = "200" }, sample_condition = "> 0" }
     compliance   = { metric = "run.googleapis.com/request_count", resource = "cloud_run_revision", labels = { response_code_class = "2xx" }, sample_condition = "> 0" }
-    activities   = { metric = "workload.googleapis.com/edpa.event_group_activity.sync_latency_count", resource = "k8s_container", labels = {}, sample_condition = "> 0" }
     recovery     = { metric = "workload.googleapis.com/edpa.data_availability_recovery.errors", resource = "k8s_container", labels = {}, sample_condition = "== 0" }
   }
 
   edpa_paused_scheduled_jobs = toset(concat(
-    var.requisition_fetcher_scheduler_config.paused ? ["fetcher", "fetcher_http"] : [],
+    var.requisition_fetcher_scheduler_config.paused ? ["fetcher_http"] : [],
     var.vid_labeling_healing_controller_scheduler_config.paused ? ["vid_healing"] : [],
   ))
 
