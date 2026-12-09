@@ -17,7 +17,7 @@
         "widget": {
           "title": "Fulfilment",
           "text": {
-            "content": "Use oldest queue delivery age to spot stalled work. Latencies only include completions. The instance group threshold is its configured maximum. Confidential Space does not expose application restarts; changes in VM count can be autoscaling. Heap is grouped by VM. Current deployment uses a shared telemetry service name, so the heap panel contains both fulfilment and VID workers. Unlabeled older worker samples remain in the overall charts. A missing fresh WorkItem snapshot is unknown; zero means the snapshot included the queue but saw no WorkItems for that state.",
+            "content": "Use oldest queue delivery age to spot stalled work. Latencies only include completions. The instance group threshold is its configured maximum. Confidential Space does not expose application restarts; changes in VM count can be autoscaling. Heap is grouped by VM. Current deployment uses a shared telemetry service name, so the heap panel contains both fulfilment and VID workers. Unlabeled older worker samples remain in the overall charts and can appear as an unattributed group when no provider is selected. A missing fresh WorkItem snapshot is unknown; zero means the snapshot included the queue but saw no WorkItems for that state.",
             "format": "MARKDOWN"
           }
         }
@@ -464,14 +464,14 @@
         "width": 24,
         "height": 14,
         "widget": {
-          "title": "Requisition outcomes for reporting providers",
+          "title": "Requisition outcomes by data provider",
           "xyChart": {
             "dataSets": [
               {
                 "plotType": "LINE",
                 "timeSeriesQuery": {
                   "timeSeriesFilter": {
-                    "filter": "metric.type = \"workload.googleapis.com/edpa.results_fulfiller.requisitions_processed\" AND resource.labels.project_id = \"${project}\" AND resource.type = \"gce_instance\" AND metric.labels.edpa_data_provider_name != \"\"",
+                    "filter": "metric.type = \"workload.googleapis.com/edpa.results_fulfiller.requisitions_processed\" AND resource.labels.project_id = \"${project}\" AND resource.type = \"gce_instance\"",
                     "aggregation": {
                       "alignmentPeriod": "300s",
                       "perSeriesAligner": "ALIGN_DELTA",
@@ -499,14 +499,14 @@
         "width": 24,
         "height": 14,
         "widget": {
-          "title": "Report p95 for reporting providers",
+          "title": "Report p95 by data provider",
           "xyChart": {
             "dataSets": [
               {
                 "plotType": "LINE",
                 "timeSeriesQuery": {
                   "timeSeriesFilter": {
-                    "filter": "metric.type = \"workload.googleapis.com/edpa.results_fulfiller.report_fulfillment_latency\" AND resource.labels.project_id = \"${project}\" AND resource.type = \"gce_instance\" AND metric.labels.edpa_data_provider_name != \"\"",
+                    "filter": "metric.type = \"workload.googleapis.com/edpa.results_fulfiller.report_fulfillment_latency\" AND resource.labels.project_id = \"${project}\" AND resource.type = \"gce_instance\"",
                     "aggregation": {
                       "alignmentPeriod": "300s",
                       "perSeriesAligner": "ALIGN_DELTA",
@@ -533,14 +533,14 @@
         "width": 24,
         "height": 14,
         "widget": {
-          "title": "Requisition p95 for reporting providers",
+          "title": "Requisition p95 by data provider",
           "xyChart": {
             "dataSets": [
               {
                 "plotType": "LINE",
                 "timeSeriesQuery": {
                   "timeSeriesFilter": {
-                    "filter": "metric.type = \"workload.googleapis.com/edpa.results_fulfiller.requisition_fulfillment_latency\" AND resource.labels.project_id = \"${project}\" AND resource.type = \"gce_instance\" AND metric.labels.edpa_data_provider_name != \"\"",
+                    "filter": "metric.type = \"workload.googleapis.com/edpa.results_fulfiller.requisition_fulfillment_latency\" AND resource.labels.project_id = \"${project}\" AND resource.type = \"gce_instance\"",
                     "aggregation": {
                       "alignmentPeriod": "300s",
                       "perSeriesAligner": "ALIGN_DELTA",
@@ -573,7 +573,7 @@
               {
                 "plotType": "LINE",
                 "timeSeriesQuery": {
-                  "prometheusQuery": "max by (edpa_secure_computation_queue) ({\"workload.googleapis.com/edpa.secure_computation.oldest_active_work_item_age\",project_id=\"${project}\",monitored_resource=\"k8s_container\"} and on (edpa_secure_computation_queue, project_id, cluster_name, namespace_name, pod_name) (({\"workload.googleapis.com/edpa.secure_computation.work_item_snapshot_time\",project_id=\"${project}\",monitored_resource=\"k8s_container\"} == on (edpa_secure_computation_queue) group_left max by (edpa_secure_computation_queue) ({\"workload.googleapis.com/edpa.secure_computation.work_item_snapshot_time\",project_id=\"${project}\",monitored_resource=\"k8s_container\"})) > time() - 120))"
+                  "prometheusQuery": "max by (edpa_secure_computation_queue) ({\"workload.googleapis.com/edpa.secure_computation.oldest_active_work_item_age\",project_id=\"${project}\",monitored_resource=\"k8s_container\",container_name=\"secure-computation-internal-api-server-container\"} and on (edpa_secure_computation_queue, project_id, location, cluster_name, namespace_name, pod_name, container_name) topk by (edpa_secure_computation_queue) (1, {\"workload.googleapis.com/edpa.secure_computation.work_item_snapshot_time\",project_id=\"${project}\",monitored_resource=\"k8s_container\",container_name=\"secure-computation-internal-api-server-container\"} > (time() * 1000 - 120000)))"
                 },
                 "minAlignmentPeriod": "300s"
               }
@@ -597,7 +597,7 @@
               {
                 "plotType": "LINE",
                 "timeSeriesQuery": {
-                  "prometheusQuery": "max by (edpa_secure_computation_queue, edpa_secure_computation_work_item_state) ({\"workload.googleapis.com/edpa.secure_computation.work_items_by_state\",project_id=\"${project}\",monitored_resource=\"k8s_container\"} and on (edpa_secure_computation_queue, project_id, cluster_name, namespace_name, pod_name) (({\"workload.googleapis.com/edpa.secure_computation.work_item_snapshot_time\",project_id=\"${project}\",monitored_resource=\"k8s_container\"} == on (edpa_secure_computation_queue) group_left max by (edpa_secure_computation_queue) ({\"workload.googleapis.com/edpa.secure_computation.work_item_snapshot_time\",project_id=\"${project}\",monitored_resource=\"k8s_container\"})) > time() - 120))"
+                  "prometheusQuery": "max by (edpa_secure_computation_queue, edpa_secure_computation_work_item_state) ({\"workload.googleapis.com/edpa.secure_computation.work_items_by_state\",project_id=\"${project}\",monitored_resource=\"k8s_container\",container_name=\"secure-computation-internal-api-server-container\"} and on (edpa_secure_computation_queue, project_id, location, cluster_name, namespace_name, pod_name, container_name) topk by (edpa_secure_computation_queue) (1, {\"workload.googleapis.com/edpa.secure_computation.work_item_snapshot_time\",project_id=\"${project}\",monitored_resource=\"k8s_container\",container_name=\"secure-computation-internal-api-server-container\"} > (time() * 1000 - 120000)))"
                 },
                 "minAlignmentPeriod": "300s"
               }
