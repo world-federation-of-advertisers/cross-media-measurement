@@ -19,6 +19,11 @@ variable "edpa_function_metric_policies_enabled" {
 }
 
 locals {
+  edpa_paused_function_policies = {
+    fetcher_recent_provider_missing = var.requisition_fetcher_scheduler_config.paused
+    vid_missing_healing             = var.vid_labeling_healing_controller_scheduler_config.paused
+  }
+
   edpa_function_telemetry_dependent = toset([
     "activities_missing", "availability_monitor_overdue", "availability_monitor_run_errors",
     "event_group_run_failures", "fetcher_recent_provider_missing", "monitor_gap_dates",
@@ -121,19 +126,19 @@ locals {
     }
     fetcher_report_failures = {
       name     = "Requisition Fetcher persistent reporting failures"
-      query    = "increase({\"workload.googleapis.com/edpa.requisition_fetcher.report_failures\",project_id=${jsonencode(local.google_project_id)},monitored_resource=\"generic_task\"}[5m]) > 0"
+      query    = "sum by (edpa_data_provider_name) (increase({\"workload.googleapis.com/edpa.requisition_fetcher.report_failures\",project_id=${jsonencode(local.google_project_id)},monitored_resource=\"generic_task\"}[5m])) > 0"
       duration = "1800s"
       action   = "Check the EDPA Overview or Event Groups dashboard and look up the affected provider in the function execution logs."
     }
     fetcher_report_refusals = {
       name     = "Requisition Fetcher report refusals"
-      query    = "increase({\"workload.googleapis.com/edpa.requisition_fetcher.report_refusals\",project_id=${jsonencode(local.google_project_id)},monitored_resource=\"generic_task\"}[5m]) > 0"
+      query    = "sum by (edpa_data_provider_name) (increase({\"workload.googleapis.com/edpa.requisition_fetcher.report_refusals\",project_id=${jsonencode(local.google_project_id)},monitored_resource=\"generic_task\"}[5m])) > 0"
       duration = "0s"
       action   = "Check the EDPA Overview or Event Groups dashboard and look up the affected provider in the function execution logs."
     }
     fetcher_page_reductions = {
       name     = "Requisition Fetcher persistent page reductions"
-      query    = "increase({\"workload.googleapis.com/edpa.requisition_fetcher.page_size_reductions\",project_id=${jsonencode(local.google_project_id)},monitored_resource=\"generic_task\"}[5m]) > 0"
+      query    = "sum by (edpa_data_provider_name) (increase({\"workload.googleapis.com/edpa.requisition_fetcher.page_size_reductions\",project_id=${jsonencode(local.google_project_id)},monitored_resource=\"generic_task\"}[5m])) > 0"
       duration = "1800s"
       action   = "Check the EDPA Overview or Event Groups dashboard and look up the affected provider in the function execution logs."
     }
@@ -210,7 +215,7 @@ resource "google_monitoring_alert_policy" "edpa_function_and_job" {
   project      = local.google_project_id
   display_name = "EDPA: ${each.value.name}"
   combiner     = "OR"
-  enabled = var.operator_alert_notification_channels != null && (
+  enabled = var.operator_alert_notification_channels != null && !lookup(local.edpa_paused_function_policies, each.key, false) && (
     var.edpa_function_metric_policies_enabled || !contains(local.edpa_function_telemetry_dependent, each.key)
   )
   notification_channels = coalesce(var.operator_alert_notification_channels, [])
