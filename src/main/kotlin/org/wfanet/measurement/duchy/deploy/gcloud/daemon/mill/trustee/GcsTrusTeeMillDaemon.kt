@@ -21,6 +21,7 @@ import com.google.protobuf.ByteString
 import java.io.File
 import java.nio.file.Files
 import java.nio.file.StandardOpenOption
+import kotlinx.coroutines.Dispatchers
 import org.wfanet.measurement.common.commandLineMain
 import org.wfanet.measurement.common.telemetry.OpenTelemetrySdkManager
 import org.wfanet.measurement.duchy.deploy.common.daemon.mill.trustee.TrusTeeMillDaemon
@@ -29,13 +30,15 @@ import org.wfanet.measurement.gcloud.gcs.GcsStorageClient
 import org.wfanet.measurement.gcloud.kms.ConfidentialSpaceToAwsKmsClientFactory
 import org.wfanet.measurement.gcloud.kms.GCloudKmsClientFactory
 import org.wfanet.measurement.gcloud.kms.GCloudToAwsKmsClientFactory
+import org.wfanet.measurement.gcloud.pubsub.DefaultGooglePubSubClient
+import org.wfanet.measurement.gcloud.pubsub.Subscriber
 import picocli.CommandLine
 
 private const val SECRET_VERSION = "latest"
 
 @CommandLine.Command(
   name = "GcsTrusTeeMillDaemon",
-  description = ["Honest Majority Share Shuffle Mill daemon."],
+  description = ["TrusTEE mill daemon."],
   mixinStandardHelpOptions = true,
   showDefaultValues = true,
 )
@@ -83,7 +86,30 @@ class GcsTrusTeeMillDaemon : TrusTeeMillDaemon() {
   )
   private lateinit var csPrivateKeySecretId: String
 
+  @CommandLine.ArgGroup(exclusive = false, multiplicity = "0..1")
+  private var workItemTlsSecrets: WorkItemTlsSecrets? = null
+
+  private class WorkItemTlsSecrets {
+    @CommandLine.Option(names = ["--trustee-work-item-tls-cert-secret-id"], required = true)
+    lateinit var certificate: String
+
+    @CommandLine.Option(names = ["--trustee-work-item-tls-key-secret-id"], required = true)
+    lateinit var privateKey: String
+
+    @CommandLine.Option(names = ["--trustee-work-item-cert-collection-secret-id"], required = true)
+    lateinit var trustRoots: String
+  }
+
   override fun run() {
+    require((flags.workItems == null) == (workItemTlsSecrets == null)) {
+      "WorkItem mode and its TLS Secret Manager IDs must be configured together"
+    }
+    workItemTlsSecrets?.let {
+      require(listOf(it.certificate, it.privateKey, it.trustRoots).all { id -> id.isNotBlank() }) {
+        "WorkItem TLS Secret Manager IDs must not be blank"
+      }
+    }
+    flags.workItems?.validate(flags.workLockDuration)
     OpenTelemetrySdkManager.ensureInitialized()
     saveCerts()
 
@@ -93,6 +119,17 @@ class GcsTrusTeeMillDaemon : TrusTeeMillDaemon() {
       GCloudKmsClientFactory(),
       GCloudToAwsKmsClientFactory(),
       ConfidentialSpaceToAwsKmsClientFactory(),
+      createQueueSubscriber = {
+        Subscriber(
+          projectId = gcpProjectId,
+          googlePubSubClient = DefaultGooglePubSubClient(),
+          maxMessages = 1,
+          pullIntervalMillis = 100,
+          ackDeadlineExtensionIntervalSeconds = 25,
+          ackDeadlineExtensionSeconds = 600,
+          blockingContext = Dispatchers.IO,
+        )
+      },
     )
   }
 
@@ -115,6 +152,18 @@ class GcsTrusTeeMillDaemon : TrusTeeMillDaemon() {
 
     val csPrivateKey = accessSecret(gcpProjectId, csPrivateKeySecretId, SECRET_VERSION)
     saveByteStringToFile(csPrivateKey, flags.csPrivateKeyDerFile.path)
+
+    flags.workItems?.let { queue ->
+      val secrets = checkNotNull(workItemTlsSecrets)
+      for ((id, file) in
+        listOf(
+          secrets.certificate to queue.certFile,
+          secrets.privateKey to queue.keyFile,
+          secrets.trustRoots to queue.certCollectionFile,
+        )) {
+        saveByteStringToFile(accessSecret(gcpProjectId, id, SECRET_VERSION), file.path)
+      }
+    }
   }
 
   private fun saveByteStringToFile(bytes: ByteString, path: String) {
