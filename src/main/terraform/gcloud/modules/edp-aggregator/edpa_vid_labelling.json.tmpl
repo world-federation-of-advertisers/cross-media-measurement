@@ -313,7 +313,8 @@
             }
           }
         }
-      },
+      }
+%{ if vid_subscriptions != "" ~},
       {
         "xPos": 0,
         "yPos": 61,
@@ -347,7 +348,9 @@
             }
           }
         }
-      },
+      }
+%{ endif ~}
+%{ if vid_subscriptions != "" ~},
       {
         "xPos": 24,
         "yPos": 61,
@@ -381,7 +384,9 @@
             }
           }
         }
-      },
+      }
+%{ endif ~}
+%{ if vid_dlq_subscriptions != "" ~},
       {
         "xPos": 0,
         "yPos": 75,
@@ -415,7 +420,8 @@
             }
           }
         }
-      },
+      }
+%{ endif ~},
       {
         "xPos": 24,
         "yPos": 75,
@@ -1116,7 +1122,8 @@
             }
           }
         }
-      },
+      }
+%{ if vid_subscriptions != "" ~},
       {
         "xPos": 24,
         "yPos": 215,
@@ -1150,7 +1157,8 @@
             }
           }
         }
-      },
+      }
+%{ endif ~},
       {
         "xPos": 0,
         "yPos": 229,
