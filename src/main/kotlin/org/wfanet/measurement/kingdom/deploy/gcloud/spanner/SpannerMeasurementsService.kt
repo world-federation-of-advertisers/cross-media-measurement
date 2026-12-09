@@ -160,6 +160,11 @@ class SpannerMeasurementsService(
         Status.Code.FAILED_PRECONDITION,
         "Aggregator's Certificate not found.",
       )
+    } catch (e: MeasurementStateIllegalException) {
+      throw e.asStatusRuntimeException(
+        Status.Code.FAILED_PRECONDITION,
+        "Measurement state illegal.",
+      )
     } catch (e: KingdomInternalException) {
       throw e.asStatusRuntimeException(Status.Code.INTERNAL, "Unexpected internal error.")
     }
