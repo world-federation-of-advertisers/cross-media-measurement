@@ -71,7 +71,9 @@ values for a historical population.
 
 The new workers reject raw event mappings to any field annotated as a population
 attribute, including fields outside the model line's selected template version.
-Before upgrading the workers:
+If neither the current configs nor queued or in-flight WorkItems contain those
+mappings, no config change or drain is needed. Otherwise, before upgrading
+the workers:
 
 1. Remove all population fields from `event_template_field_mapping` in both the
    dispatcher and monitor configs. Keep declared demographic inputs required by
