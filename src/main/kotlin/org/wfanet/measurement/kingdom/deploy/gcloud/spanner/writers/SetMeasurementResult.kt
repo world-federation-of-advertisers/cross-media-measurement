@@ -33,17 +33,19 @@ import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.common.DuchyNotFound
 import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.common.ETags
 import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.common.KingdomInternalException
 import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.common.MeasurementNotFoundByComputationException
+import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.common.MeasurementStateIllegalException
 import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.readers.CertificateReader
 import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.readers.MeasurementReader
 
 private val NEXT_MEASUREMENT_STATE = Measurement.State.SUCCEEDED
 
 /**
- * Sets participant details for a computationParticipant in the database.
+ * Stores a computation result and marks its measurement as succeeded.
  *
  * Throws a subclass of [KingdomInternalException] on [execute].
  *
  * @throws [MeasurementNotFoundByComputationException] Measurement not found
+ * @throws [MeasurementStateIllegalException] TrusTEE v1 measurement is not ready for a result
  * @throws [DuchyNotFoundException] Duchy not found
  * @throws [DuchyCertificateNotFoundException] Duchy's Certificate not found
  */
@@ -59,6 +61,18 @@ class SetMeasurementResult(private val request: SetMeasurementResultRequest) :
         ) {
           "Measurement for external computation ID ${request.externalComputationId} not found"
         }
+    if (
+      measurement.details.protocolConfig.hasTrusTee() &&
+        measurement.state != Measurement.State.PENDING_COMPUTATION
+    ) {
+      throw MeasurementStateIllegalException(
+        ExternalId(measurement.externalMeasurementConsumerId),
+        ExternalId(measurement.externalMeasurementId),
+        measurement.state,
+      ) {
+        "TrusTEE measurement must be in PENDING_COMPUTATION to accept a result"
+      }
+    }
     val aggregatorDuchyId =
       DuchyIds.getInternalId(request.externalAggregatorDuchyId)
         ?: throw DuchyNotFoundException(request.externalAggregatorDuchyId) {

@@ -14,6 +14,7 @@
 
 package org.wfanet.measurement.kingdom.service.system.v1alpha
 
+import com.google.rpc.errorInfo
 import io.grpc.Status
 import io.grpc.StatusException
 import io.opentelemetry.api.common.Attributes
@@ -34,6 +35,8 @@ import kotlinx.coroutines.isActive
 import org.wfanet.measurement.api.v2alpha.DuchyCertificateKey
 import org.wfanet.measurement.common.base64UrlDecode
 import org.wfanet.measurement.common.base64UrlEncode
+import org.wfanet.measurement.common.grpc.asRuntimeException
+import org.wfanet.measurement.common.grpc.errorInfo
 import org.wfanet.measurement.common.grpc.grpcRequire
 import org.wfanet.measurement.common.grpc.grpcRequireNotNull
 import org.wfanet.measurement.common.identity.DuchyIdentity
@@ -41,6 +44,7 @@ import org.wfanet.measurement.common.identity.apiIdToExternalId
 import org.wfanet.measurement.common.identity.duchyIdentityFromContext
 import org.wfanet.measurement.common.telemetry.ReportTraceAttributes
 import org.wfanet.measurement.common.telemetry.ReportTracing
+import org.wfanet.measurement.internal.kingdom.ErrorCode
 import org.wfanet.measurement.internal.kingdom.GetMeasurementByComputationIdRequest
 import org.wfanet.measurement.internal.kingdom.Measurement
 import org.wfanet.measurement.internal.kingdom.MeasurementsGrpcKt.MeasurementsCoroutineStub
@@ -180,6 +184,24 @@ class ComputationsService(
           throw when (e.status.code) {
               Status.Code.DEADLINE_EXCEEDED -> Status.DEADLINE_EXCEEDED
               Status.Code.CANCELLED -> Status.CANCELLED
+              Status.Code.FAILED_PRECONDITION -> {
+                val info = e.errorInfo
+                if (
+                  info?.domain == ErrorCode.getDescriptor().fullName &&
+                    info.reason == ErrorCode.MEASUREMENT_STATE_ILLEGAL.name
+                ) {
+                  throw Status.FAILED_PRECONDITION.withDescription(
+                      "Computation is not pending computation."
+                    )
+                    .asRuntimeException(
+                      errorInfo {
+                        reason = ErrorCode.MEASUREMENT_STATE_ILLEGAL.name
+                        domain = "halo-system.wfanet.org"
+                      }
+                    )
+                }
+                Status.UNKNOWN
+              }
               else -> Status.UNKNOWN
             }
             .withCause(e)
