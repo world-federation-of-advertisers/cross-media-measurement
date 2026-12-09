@@ -228,7 +228,7 @@ class ParquetReferenceBucketScrubberTest {
 
   @Test
   fun `rank cleanup hashes integer keys as the same decimal strings as pool assignment`() =
-    runBlocking {
+    runBlocking<Unit> {
       val inputSchema =
         MessageTypeParser.parseMessageType(
           "message input { required binary bucket (STRING); required int64 signed_key; " +
