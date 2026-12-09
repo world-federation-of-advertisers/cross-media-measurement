@@ -676,3 +676,10 @@ variable "data_availability_publication_status_storage_roots" {
     error_message = "Each bucket needs at least one bucket-relative prefix; use an empty prefix for the bucket root."
   }
 }
+
+variable "trustee_work_item_queue_provisioned" {
+  description = "Whether to provision the dedicated TrusTEE v1 WorkItem queue and dead-letter queue."
+  type        = bool
+  default     = false
+  nullable    = false
+}

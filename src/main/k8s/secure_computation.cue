@@ -16,6 +16,7 @@ package k8s
 
 #SecureComputation: {
 	_vidLabelingDispatchQueueEnabled: bool | *false
+	_trusteeWorkItemQueueProvisioned: bool | *false
 
 	_verboseGrpcServerLogging:    bool | *false
 	_verboseGrpcClientLogging:    bool | *false
@@ -99,6 +100,9 @@ package k8s
 					"--dead-letter-subscription-id=vid-labeling-dispatch-queue-dlq-sub"
 				},
 				"--dead-letter-subscription-id=results-fulfiller-queue-dlq-sub",
+				if _trusteeWorkItemQueueProvisioned && _deadLetterProcessingEnabled == "true" {
+					"--dead-letter-subscription-id=trus-tee-v1-queue-dlq-sub"
+				},
 			] + _spannerConfig.flags
 
 			_updateSchemaContainer: Container=#Container & {

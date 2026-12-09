@@ -31,6 +31,13 @@ variable "enable_message_ordering" {
   nullable    = false
 }
 
+variable "subscription_never_expires" {
+  description = "Whether the pull and dead-letter subscriptions remain after periods of inactivity."
+  type        = bool
+  default     = false
+  nullable    = false
+}
+
 variable "subscription_queue_retention_period" {
   description = "The duration (in seconds) for which the subscription queue retains unacknowledged messages."
   type        = string

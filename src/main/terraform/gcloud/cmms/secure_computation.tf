@@ -18,3 +18,32 @@ module "secure_computation" {
 
   spanner_instance = google_spanner_instance.spanner_instance
 }
+
+module "trustee_work_item_queue" {
+  count  = var.trustee_work_item_queue_provisioned ? 1 : 0
+  source = "../modules/pubsub"
+
+  topic_name                 = "trus-tee-v1-queue"
+  subscription_name          = "trus-tee-v1-queue-sub"
+  ack_deadline_seconds       = 60
+  subscription_never_expires = true
+  max_delivery_attempts      = 100
+  minimum_backoff            = "10s"
+  maximum_backoff            = "60s"
+}
+
+resource "google_pubsub_topic_iam_member" "trustee_work_item_publisher" {
+  count = var.trustee_work_item_queue_provisioned ? 1 : 0
+
+  topic  = module.trustee_work_item_queue[count.index].pubsub_topic.name
+  role   = "roles/pubsub.publisher"
+  member = module.secure_computation.secure_computation_internal_iam_service_account_member
+}
+
+resource "google_pubsub_subscription_iam_member" "trustee_work_item_dead_letter_reader" {
+  count = var.trustee_work_item_queue_provisioned ? 1 : 0
+
+  subscription = module.trustee_work_item_queue[count.index].dead_letter_subscription.name
+  role         = "roles/pubsub.subscriber"
+  member       = module.secure_computation.secure_computation_internal_iam_service_account_member
+}
