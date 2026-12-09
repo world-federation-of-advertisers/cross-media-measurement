@@ -128,6 +128,7 @@ def check_function_policies(plan, project):
         "weekly_recovery_overdue": "7200s",
     }
     expected_periods = {
+        'queue_function_http_errors': '120s',
         'function_memory': '900s',
         'function_capacity': '1800s',
         'availability_rpc_transient': '1800s',
