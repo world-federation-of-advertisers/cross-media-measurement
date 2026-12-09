@@ -203,7 +203,7 @@ run "reject_invalid_name" {
     target = [google_monitoring_alert_policy.dashboard_compliance_failures]
   }
   variables {
-    edpa_operator_alert_route = { owner = "Fixture Operator", channels = ["projects/halo cmm dev/notificationChannels/1234"] }
+    edpa_operator_alert_route = { owner = "Fixture Operator", channels = ["projects/halo-cmm-dev/notificationChannels/not-numeric"] }
   }
   expect_failures = [var.edpa_operator_alert_route]
 }
