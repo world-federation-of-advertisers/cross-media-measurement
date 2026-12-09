@@ -38,7 +38,7 @@
         "widget": {
           "title": "Overview",
           "text": {
-            "content": "Start with delivery age, new dead letters and function 5xx responses. A drained DLQ can still have recent dead letters. A blank heartbeat or chart is not evidence of success. See the component dashboards before replaying work. For Fetcher, the latency sample is a proxy for activity. Use the Fetcher provider menu for Fetcher metrics and the scheduled provider menu for availability and VID series. Availability also supports impression path and model line. Schedule success panels show known success. Blank means there is no sample in the displayed history. Fetcher activity uses the last positive latency count, which can be re-exported without a new run, and Dashboard Compliance completion comes from its 2xx response. The compliance result is shown separately. The Fetcher function returns HTTP 200 only after every configured provider completes, including when there is no work.",
+            "content": "Start with delivery age, new dead letters and function 5xx responses. A drained DLQ can still have recent dead letters. A blank heartbeat or chart is not evidence of success. See the component dashboards before replaying work. For Fetcher, the latency sample is a proxy for activity. Use the Fetcher provider menu for Fetcher metrics and the scheduled provider menu for availability and VID series. Availability also supports impression path and model line. The missed scheduled runs panel lists configured jobs after their grace period, including jobs that never reported. It covers all configured jobs, regardless of the provider filters. The success panels below show known success; blank means no sample in the displayed history. Fetcher activity uses the last positive latency count, which can be re-exported without a new run, and Dashboard Compliance completion comes from its 2xx response. The compliance result is shown separately. The Fetcher function returns HTTP 200 only after every configured provider completes, including when there is no work.",
             "format": "MARKDOWN"
           }
         }
@@ -547,6 +547,30 @@
             ],
             "yAxis": {
               "label": "minutes",
+              "scale": "LINEAR"
+            }
+          }
+        }
+      },
+      {
+        "xPos": 24,
+        "yPos": 117,
+        "width": 24,
+        "height": 14,
+        "widget": {
+          "title": "Missed scheduled runs (hours since enabled)",
+          "xyChart": {
+            "dataSets": [
+              {
+                "plotType": "LINE",
+                "timeSeriesQuery": {
+                  "prometheusQuery": ${scheduled_job_overdue}
+                },
+                "minAlignmentPeriod": "300s"
+              }
+            ],
+            "yAxis": {
+              "label": "hours since enabled",
               "scale": "LINEAR"
             }
           }
