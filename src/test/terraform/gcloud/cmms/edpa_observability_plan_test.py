@@ -91,6 +91,7 @@ def check_function_policies(plan, project):
     """Check planned function alerts, including route gate, source identity, and P1 policy shape."""
     inputs = {name: entry["value"] for name, entry in plan["variables"].items()}
     route = inputs.get("edpa_operator_alert_route")
+    telemetry_enabled = inputs.get("edpa_function_metric_policies_enabled", False)
     prefix = EDPA + 'google_monitoring_alert_policy.edpa_function_and_job['
     expected_terms = {
         'queue_function_http_errors': ('30m', 'response_code_class', '0.05'),
@@ -148,7 +149,11 @@ def check_function_policies(plan, project):
         condition, = alert["conditions"]
         rule, = condition["condition_prometheus_query_language"]
         name = rule["alert_rule"]
-        assert alert["enabled"] is (route is not None and name not in telemetry_dependent), name
+        paused = (
+            (name == "vid_missing_healing" and inputs.get("vid_labeling_healing_controller_scheduler_paused", False))
+            or (name == "fetcher_recent_provider_missing" and inputs.get("requisition_fetcher_scheduler_paused", False))
+        )
+        assert alert["enabled"] is (route is not None and not paused and (telemetry_enabled or name not in telemetry_dependent)), name
         assert resource["address"] == prefix + json.dumps(name) + "]", name
         assert "project_id=" + json.dumps(project) in rule["query"], name
         assert all(term in rule["query"] for term in expected_terms.get(name, ())), name
