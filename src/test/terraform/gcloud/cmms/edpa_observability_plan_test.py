@@ -40,7 +40,7 @@ def check_worker_policies(plan, project):
         'fulfilment_mig_capacity': ('compute.googleapis.com/instance_group/size', 'instance_group_name'),
         'vid_rank_capacity': ('entry_count', 'ranked_size', 'pool_offset', '0.9'),
         'work_item_abandoned_replacement': ('work_item_attempts_replaced', 'edpa_secure_computation_queue', '[1h]', '>= 3'),
-        'oldest_active_fulfilment': ('topk by', 'oldest_active_work_item_age', 'time() * 1000 - 120000', 'pod_name', '10800'),
+        'oldest_active_fulfilment': ('topk by', 'oldest_active_work_item_age', 'time() * 1000 - 600000', 'work_item_snapshot_valid', 'pod_name', '10800'),
         'oldest_active_vid': ('topk by', 'edpa_secure_computation_queue=', '14400'),
         'oldest_active_cleanup': ('topk by', 'edpa_secure_computation_queue='),
         'oldest_active_other': ('topk by', 'edpa_secure_computation_queue=', '3600'),
