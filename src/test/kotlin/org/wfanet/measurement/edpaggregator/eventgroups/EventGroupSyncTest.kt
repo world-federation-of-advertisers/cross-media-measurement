@@ -2040,6 +2040,8 @@ class EventGroupSyncTest {
       eventGroupSync.sync().collect()
 
       val metrics = getMetrics()
+      assertThat(metrics.map { it.name }).doesNotContain("edpa.event_group.sync_run_failure_ratio")
+
       val syncAttemptsMetric = metrics.find { it.name == "edpa.event_group.sync_attempts" }
       val syncSuccessMetric = metrics.find { it.name == "edpa.event_group.sync_success" }
       val invalidEventGroupFailureMetric =
@@ -3851,6 +3853,17 @@ class EventGroupSyncTest {
       )
 
     val results = runBlocking { eventGroupSync.sync().toList() }
+    val ratio =
+      getMetrics()
+        .single { it.name == "edpa.event_group.sync_run_failure_ratio" }
+        .histogramData
+        .points
+        .single()
+    assertThat(ratio.count).isEqualTo(1)
+    assertThat(ratio.sum).isEqualTo(1.0)
+    assertThat(ratio.boundaries).contains(0.05)
+    assertThat(ratio.attributes.get(AttributeKey.stringKey("data_provider_name")))
+      .isEqualTo("edp-name")
 
     assertThat(results).isEmpty()
 
