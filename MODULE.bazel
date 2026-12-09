@@ -42,7 +42,6 @@ bazel_dep(
     version = "0.162.0",
     repo_name = "wfa_common_jvm",
 )
-
 bazel_dep(
     name = "common-cpp",
     version = "0.14.0",
@@ -480,4 +479,11 @@ http_archive(
 single_version_override(
     module_name = "boringssl",
     version = BORINGSSL_VERSION,
+)
+
+# CI-only: validate the storage reader changes before a common-jvm release.
+git_override(
+    module_name = "common-jvm",
+    commit = "788488737714e092a00e05926be8c37cf676fa2f",
+    remote = "https://github.com/world-federation-of-advertisers/common-jvm.git",
 )
