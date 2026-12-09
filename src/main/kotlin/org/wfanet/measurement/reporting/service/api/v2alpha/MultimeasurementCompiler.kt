@@ -316,6 +316,8 @@ class MultimeasurementCompiler(
       val term: EventTemplateField? = filter.termsList.singleOrNull()
       // A disjunction, a non-enum value, or a second filter on the same attribute has no
       // `VidFilter.attributes` form, so the DataProvider applies it as an event filter instead.
+      // TODO(world-federation-of-advertisers/cross-media-measurement#5245): Send multi-value
+      // demographic filters as `VidFilter.attributes` once it holds a set of values per field.
       if (
         term != null &&
           term.value.selectorCase == EventTemplateField.FieldValue.SelectorCase.ENUM_VALUE &&
