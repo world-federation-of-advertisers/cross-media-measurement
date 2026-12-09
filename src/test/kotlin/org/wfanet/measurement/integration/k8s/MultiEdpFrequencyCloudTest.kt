@@ -16,15 +16,7 @@
 
 package org.wfanet.measurement.integration.k8s
 
-import kotlinx.coroutines.runBlocking
-import org.junit.Test
-import org.wfanet.measurement.integration.testing.EntityKeyReportTest
+import org.wfanet.measurement.api.v2alpha.ProtocolConfig.Protocol.ProtocolCase
 
-/** Weekly and total R&F across six demographic cells, under AMI and MRC. */
-class MultiEdpFrequencyCloudTest {
-  @Test
-  fun `weekly and total frequency across age and gender succeeds`(): Unit = runBlocking {
-    EntityKeyReportTest(loadMultiEdpEntityKeyReportScenario(), includeFrequencyBreakdowns = true)
-      .run()
-  }
-}
+/** TrusTEE implementation of [AbstractMultiEdpFrequencyCloudTest]. */
+class MultiEdpFrequencyCloudTest : AbstractMultiEdpFrequencyCloudTest(ProtocolCase.TRUS_TEE)

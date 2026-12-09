@@ -23,7 +23,7 @@ on:
         type: string
         required: true
       test-suite:
-        description: "Cloud report suite to run; all runs all four suites; shared-fixture suites run in one lane"
+        description: "Cloud report suite to run; all runs the four default suites in parallel; HMSS is opt-in"
         type: string
         default: all
   workflow_dispatch:
@@ -46,22 +46,119 @@ on:
           - entity-keys
           - multi-edp-entity-keys
           - multi-edp-frequency
+          - multi-edp-hmss-frequency
 
 permissions:
   contents: read
 
+# Prevent an opt-in HMSS capability override from overlapping another reporting run.
+concurrency:
+  group: edpa-reporting-${{ inputs.environment }}
+  queue: max
+
 jobs:
+  prepare-fixture:
+    if: inputs.test-suite == 'all' || startsWith(inputs.test-suite, 'multi-edp-')
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      id-token: write
+    environment: ${{ inputs.environment }}
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+
+      - name: Load CMMS environment configuration
+        id: cmms-config
+        uses: ./.github/actions/load-cmms-environment
+        with:
+          environment: ${{ inputs.environment }}
+
+      - name: Set up Bazel
+        uses: world-federation-of-advertisers/actions/setup-bazel@390a9ea948eef416333f8c257ef6116552a42d23 # v2.6.0
+
+      - name: Authenticate to Google Cloud
+        id: auth
+        uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3.0.0
+        with:
+          workload_identity_provider: ${{ fromJSON(steps.cmms-config.outputs.config).WORKLOAD_IDENTITY_PROVIDER }}
+          service_account: ${{ fromJSON(steps.cmms-config.outputs.config).TF_SERVICE_ACCOUNT }}
+
+      - name: Write auth.bazelrc
+        env:
+          BUILDBUDDY_API_KEY: ${{ secrets.BUILDBUDDY_API_KEY }}
+        run: |
+          cat << EOF > auth.bazelrc
+          build --remote_header=x-buildbuddy-api-key=$BUILDBUDDY_API_KEY
+          EOF
+
+      - name: Write ~/.bazelrc
+        env:
+          MC_API_KEY: ${{ secrets.MC_API_KEY }}
+          STORAGE_BUCKET: secure-computation-storage-${{ inputs.environment }}-bucket
+        run: |
+          cat << EOF > ~/.bazelrc
+          common --config=ci
+          build --define kingdom_public_api_target=$KINGDOM_PUBLIC_API_TARGET
+          build --define mc_name=$MC_NAME
+          build --define mc_api_key=$MC_API_KEY
+          build --define storage_bucket=$STORAGE_BUCKET
+          build --define reporting_service_endpoint=$REPORTING_SERVICE_ENDPOINT
+          build --define reporting_token_audience=$REPORTING_TOKEN_AUDIENCE
+          build --define reporting_public_api_target=$REPORTING_PUBLIC_API_TARGET
+          build --define access_public_api_target=$ACCESS_PUBLIC_API_TARGET
+          build --define high_overlap_model_line=$HIGH_OVERLAP_MODEL_LINE
+          test --test_output=streamed
+          test --test_timeout=6000
+          EOF
+
+      - name: Wait for Kingdom public API
+        uses: ./.github/actions/wait-for-kingdom
+        with:
+          kingdom-public-api-target: ${{ fromJSON(steps.cmms-config.outputs.config).KINGDOM_PUBLIC_API_TARGET }}
+          kingdom-public-api-cert-host: localhost
+          model-line-name: ${{ fromJSON(steps.cmms-config.outputs.config).HIGH_OVERLAP_MODEL_LINE }}
+
+      # Reduce chance of disconnection from the Build Event Service.
+      - name: Set TCP keepalive
+        run: sudo sysctl -w net.ipv4.tcp_keepalive_time=60
+
+      - name: Prepare shared fixture
+        id: run-tests
+        env:
+          MULTI_EDP_ENTITY_KEY_REPORT_ENVIRONMENT: ${{ inputs.environment }}
+          EDPA_PUBLIC_API_TARGET: ${{ fromJSON(steps.cmms-config.outputs.config).METADATA_STORAGE_PUBLIC_API_TARGET }}
+          ENTITY_KEY_REPORT_KEK_URI: ${{ fromJSON(steps.cmms-config.outputs.config).EDP7_KEK_URI }}
+        run: |
+          tools/bazel-with-results bazel test \
+            --test_env=GOOGLE_APPLICATION_CREDENTIALS \
+            --test_env=GOOGLE_CLOUD_PROJECT \
+            --test_env=EDPA_PUBLIC_API_TARGET \
+            --test_env=MULTI_EDP_ENTITY_KEY_REPORT_ENVIRONMENT \
+            --test_timeout=10800 \
+            //src/test/kotlin/org/wfanet/measurement/integration/k8s:SeedMultiEdpEntityKeyReportCloudTest
+
+      - name: Locate Bazel testlogs
+        id: testlogs
+        continue-on-error: true
+        if: ${{ !cancelled() && (steps.run-tests.outcome == 'success' || steps.run-tests.outcome == 'failure') }}
+        run: echo "path=$(bazel info bazel-testlogs)" >> "$GITHUB_OUTPUT"
+
+      - name: Upload Bazel testlogs
+        continue-on-error: true
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        if: ${{ !cancelled() && (steps.run-tests.outcome == 'success' || steps.run-tests.outcome == 'failure') }}
+        with:
+          name: bazel-testlogs-shared-fixture
+          path: ${{ steps.testlogs.outputs.path }}
+
   run-tests:
+    needs: prepare-fixture
+    if: ${{ !cancelled() && (needs.prepare-fixture.result == 'success' || needs.prepare-fixture.result == 'skipped') }}
     name: ${{ matrix.suite }}
     strategy:
       fail-fast: false
       matrix:
         suite: ${{ inputs.test-suite == 'all' && fromJSON('["high-overlap", "entity-keys", "multi-edp-entity-keys", "multi-edp-frequency"]') || fromJSON(format('["{0}"]', inputs.test-suite)) }}
-    concurrency:
-      # Both three-EDP suites reuse one fixture; serialize them to avoid concurrent seeding.
-      group: edpa-reporting-${{ startsWith(matrix.suite, 'multi-edp-') && 'multi-edp-entity-keys' || matrix.suite }}-${{ inputs.environment }}
-      # Retain both pending suites when another shared-fixture run is active.
-      queue: max
     runs-on: ubuntu-24.04
     permissions:
       contents: read
@@ -129,6 +226,7 @@ jobs:
         id: run-tests
         env:
           TEST_SUITE: ${{ matrix.suite }}
+          ENTITY_KEY_REPORT_FIXTURE_MODE: ${{ startsWith(matrix.suite, 'multi-edp-') && 'verify' || 'seed' }}
           MULTI_EDP_ENTITY_KEY_REPORT_ENVIRONMENT: ${{ inputs.environment }}
           EDPA_PUBLIC_API_TARGET: ${{ fromJSON(steps.cmms-config.outputs.config).METADATA_STORAGE_PUBLIC_API_TARGET }}
           ENTITY_KEY_REPORT_KEK_URI: ${{ fromJSON(steps.cmms-config.outputs.config).EDP7_KEK_URI }}
@@ -151,6 +249,10 @@ jobs:
               target=//src/test/kotlin/org/wfanet/measurement/integration/k8s:MultiEdpFrequencyCloudTest
               test_args=(--test_timeout=10800)
               ;;
+            multi-edp-hmss-frequency)
+              target=//src/test/kotlin/org/wfanet/measurement/integration/k8s:MultiEdpHmssFrequencyCloudTest
+              test_args=(--test_timeout=10800)
+              ;;
             *) exit 2 ;;
           esac
           tools/bazel-with-results bazel test \
@@ -160,6 +262,7 @@ jobs:
           --test_env=ENTITY_KEY_REPORT_DATA_PROVIDER \
           --test_env=ENTITY_KEY_REPORT_KEK_URI \
           --test_env=MULTI_EDP_ENTITY_KEY_REPORT_ENVIRONMENT \
+          --test_env=ENTITY_KEY_REPORT_FIXTURE_MODE \
           "${test_args[@]}" \
           "$target"
 
