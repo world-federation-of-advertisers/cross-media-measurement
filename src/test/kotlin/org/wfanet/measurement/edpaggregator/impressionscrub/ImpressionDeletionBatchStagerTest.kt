@@ -250,7 +250,11 @@ class ImpressionDeletionBatchStagerTest {
         HttpResponseException.Builder(code, status, HttpHeaders())
           .setContent("""{"error":{"code":$code,"status":"$status","message":"$message"}}""")
           .build()
-      val failure = GeneralSecurityException("Tink decrypt failure", response)
+      val failure =
+        GeneralSecurityException(
+          "Tink decrypt failure",
+          IllegalStateException("HTTP client error", response),
+        )
       val kms: KmsClient = mock()
       val aead: Aead = mock()
       val key = "gcp-kms://test-key"

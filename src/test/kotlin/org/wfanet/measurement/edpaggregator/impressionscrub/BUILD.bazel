@@ -332,6 +332,7 @@ kt_jvm_test(
     srcs = ["ImpressionDeletionBatchStagerTest.kt"],
     test_class = "org.wfanet.measurement.edpaggregator.impressionscrub.ImpressionDeletionBatchStagerTest",
     deps = [
+        "//imports/java/com/google/api/client/http",
         "//src/main/kotlin/org/wfanet/measurement/edpaggregator/impressionscrub:gcs_impression_scrub_files",
         "//src/main/kotlin/org/wfanet/measurement/edpaggregator/impressionscrub:gcs_impression_scrub_inventory",
         "//src/main/kotlin/org/wfanet/measurement/edpaggregator/impressionscrub:impression_deletion_batch_stager",
@@ -344,7 +345,6 @@ kt_jvm_test(
         "//src/main/proto/wfa/measurement/edpaggregator/v1alpha:rank_index_blob_service_kt_jvm_grpc_proto",
         "//src/main/proto/wfa/measurement/edpaggregator/v1alpha:raw_impression_upload_file_service_kt_jvm_grpc_proto",
         "//src/main/proto/wfa/measurement/edpaggregator/v1alpha:raw_impression_upload_service_kt_jvm_grpc_proto",
-        "@maven//:com_google_http_client_google_http_client",
         "@wfa_common_jvm//imports/java/com/google/cloud:core",
         "@wfa_common_jvm//imports/java/com/google/cloud/storage",
         "@wfa_common_jvm//imports/java/com/google/common/truth",
