@@ -194,7 +194,7 @@ def check_worker_policies(plan, project):
             assert rule["duration"] == "900s" and "> 0.9" in rule["query"], name
         found[name] = rule["query"]
     assert expected_terms.keys() <= found.keys(), expected_terms.keys() - found.keys()
-    assert len(found) == 42, "Wrong number of worker alert policies"
+    assert len(found) == (42 if inputs.get("tee_consumers_enabled", True) else 39), "Wrong number of worker alert policies"
     assert len(found) == len(set(found.values())), "Duplicate worker alert queries"
 
 
