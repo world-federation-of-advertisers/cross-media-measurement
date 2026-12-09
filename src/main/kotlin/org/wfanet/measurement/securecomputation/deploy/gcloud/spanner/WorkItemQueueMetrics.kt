@@ -33,18 +33,19 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withTimeout
 import org.wfanet.measurement.common.Instrumentation
 import org.wfanet.measurement.internal.securecomputation.controlplane.WorkItem
+import org.wfanet.measurement.securecomputation.deploy.gcloud.spanner.db.QueueWorkItemSnapshot
 import org.wfanet.measurement.securecomputation.deploy.gcloud.spanner.db.QueueWorkItemState
 import org.wfanet.measurement.securecomputation.service.internal.QueueMapping
 
 /** Keeps a bounded, best-effort snapshot independent of requests and work publication. */
 internal class WorkItemQueueMetrics(
   private val queues: List<QueueMapping.Queue>,
-  private val read: suspend () -> List<QueueWorkItemState>,
+  private val read: suspend () -> QueueWorkItemSnapshot,
   private val clock: Clock = Clock.systemUTC(),
   meter: Meter = Instrumentation.meter,
-  private val awaitNextPoll: suspend () -> Unit = { delay(Random.nextLong(45_000, 75_001)) },
+  private val awaitNextPoll: suspend () -> Unit = { delay(Random.nextLong(270_000, 330_001)) },
 ) : AutoCloseable {
-  private data class Snapshot(val sampledAt: Instant, val rows: List<QueueWorkItemState>)
+  private data class Snapshot(val sampledAt: Instant, val rows: List<QueueWorkItemState>?)
 
   @Volatile private var snapshot: Snapshot? = null
 
@@ -67,50 +68,57 @@ internal class WorkItemQueueMetrics(
   private val sampledAt =
     meter
       .gaugeBuilder("edpa.secure_computation.work_item_snapshot_time")
-      .setDescription("Unix time of the work item snapshot; select the newest reporting replica")
+      .setDescription(
+        "Unix time of the Spanner read or start of a failed poll; select the newest observation"
+      )
       .setUnit("ms")
+      .ofLongs()
+      .buildObserver()
+
+  private val snapshotValid =
+    meter
+      .gaugeBuilder("edpa.secure_computation.work_item_snapshot_valid")
+      .setDescription("Whether the latest queue observation contains a current Spanner snapshot")
       .ofLongs()
       .buildObserver()
 
   private val callback =
     meter.batchCallback(
       {
-        val current = snapshot
-        if (
-          current != null &&
+        val current = snapshot ?: return@batchCallback
+        val rowsByQueue = current.rows?.groupBy { it.queueId }
+        val valid =
+          rowsByQueue != null &&
             Duration.between(current.sampledAt, clock.instant()) <= MAX_SNAPSHOT_AGE
-        ) {
-          val byQueue = current.rows.groupBy { it.queueId }
-          for (queue in queues) {
-            val rows = byQueue[queue.queueId].orEmpty()
-            val queueLabels = Attributes.of(QUEUE, queue.queueResourceId)
-            sampledAt.record(current.sampledAt.toEpochMilli(), queueLabels)
-            for (state in STATES) {
-              counts.record(
-                rows.firstOrNull { it.state == state }?.count ?: 0L,
-                queueLabels.toBuilder().put(STATE, state.name.lowercase()).build(),
-              )
-            }
-            val oldestCreateTime =
-              rows.filter { it.state != WorkItem.State.FAILED }.minOfOrNull { it.oldestCreateTime }
-            // An explicit empty reading supersedes the previous point from this replica.
-            oldestAge.record(
-              oldestCreateTime?.let {
-                Duration.between(it, current.sampledAt).seconds.coerceAtLeast(0)
-              } ?: 0L,
-              queueLabels,
+        for (queue in queues) {
+          val queueLabels = Attributes.of(QUEUE, queue.queueResourceId)
+          sampledAt.record(current.sampledAt.toEpochMilli(), queueLabels)
+          snapshotValid.record(if (valid) 1L else 0L, queueLabels)
+          if (!valid || rowsByQueue == null) continue
+
+          val rows = rowsByQueue[queue.queueId].orEmpty()
+          for (state in STATES) {
+            counts.record(
+              rows.firstOrNull { it.state == state }?.count ?: 0L,
+              queueLabels.toBuilder().put(STATE, state.name.lowercase()).build(),
             )
           }
-        } else {
-          // Publish invalidation so a backend lookback cannot treat the last read as current.
-          for (queue in queues) {
-            sampledAt.record(0L, Attributes.of(QUEUE, queue.queueResourceId))
-          }
+          val oldestCreateTime =
+            rows
+              .filter { it.state == WorkItem.State.QUEUED || it.state == WorkItem.State.RUNNING }
+              .minOfOrNull { it.oldestCreateTime }
+          oldestAge.record(
+            oldestCreateTime?.let {
+              Duration.between(it, current.sampledAt).seconds.coerceAtLeast(0)
+            } ?: 0L,
+            queueLabels,
+          )
         }
       },
       counts,
       oldestAge,
       sampledAt,
+      snapshotValid,
     )
 
   suspend fun run() {
@@ -118,20 +126,21 @@ internal class WorkItemQueueMetrics(
       awaitNextPoll()
       val startedAt = clock.instant()
       try {
-        snapshot = Snapshot(startedAt, withTimeout(5_000) { read() })
+        val readSnapshot = withTimeout(5_000) { read() }
+        snapshot = Snapshot(readSnapshot.readTime, readSnapshot.rows)
       } catch (e: TimeoutCancellationException) {
         currentCoroutineContext().ensureActive()
-        pollFailed(e)
+        pollFailed(startedAt, e)
       } catch (e: CancellationException) {
         throw e
       } catch (e: Exception) {
-        pollFailed(e)
+        pollFailed(startedAt, e)
       }
     }
   }
 
-  private fun pollFailed(e: Exception) {
-    snapshot = null
+  private fun pollFailed(startedAt: Instant, e: Exception) {
+    snapshot = Snapshot(startedAt, null)
     logger.log(Level.WARNING, "Could not read WorkItem metrics snapshot", e)
   }
 
@@ -141,8 +150,13 @@ internal class WorkItemQueueMetrics(
     private val logger = Logger.getLogger(WorkItemQueueMetrics::class.java.name)
     private val QUEUE = AttributeKey.stringKey("edpa.secure_computation.queue")
     private val STATE = AttributeKey.stringKey("edpa.secure_computation.work_item_state")
-    private val MAX_SNAPSHOT_AGE = Duration.ofMinutes(2)
+    private val MAX_SNAPSHOT_AGE = Duration.ofMinutes(10)
     private val STATES =
-      listOf(WorkItem.State.QUEUED, WorkItem.State.RUNNING, WorkItem.State.FAILED)
+      listOf(
+        WorkItem.State.QUEUED,
+        WorkItem.State.RUNNING,
+        WorkItem.State.FAILED,
+        WorkItem.State.SUCCEEDED,
+      )
   }
 }
