@@ -369,6 +369,7 @@ objects: [ for objectSet in objectSets for object in objectSet {object}]
 		type?:           "ClusterIP" | "LoadBalancer"
 		loadBalancerIP?: string | null
 		loadBalancerSourceRanges?: [...string]
+		externalTrafficPolicy?: "Cluster" | "Local"
 	}
 }
 
