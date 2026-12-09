@@ -293,13 +293,18 @@ jobs:
         reporting_spanner_instance      = "${SPANNER_INSTANCE}"
         EOF
 
-    - name: Validate TrusTEE provisioning setting
+    - name: Validate TrusTEE settings
       env:
         TRUSTEE_WORK_ITEM_QUEUE_PROVISIONED: ${{ fromJSON(steps.cmms-config.outputs.config).TRUSTEE_WORK_ITEM_QUEUE_PROVISIONED || 'false' }}
+        TRUSTEE_WORK_ITEM_INVOCATION_ENABLED: ${{ fromJSON(steps.cmms-config.outputs.config).TRUSTEE_WORK_ITEM_INVOCATION_ENABLED || 'false' }}
       run: |
         case "$TRUSTEE_WORK_ITEM_QUEUE_PROVISIONED" in
           true|false) ;;
           *) echo 'TRUSTEE_WORK_ITEM_QUEUE_PROVISIONED must be true or false' >&2; exit 1 ;;
+        esac
+        case "$TRUSTEE_WORK_ITEM_INVOCATION_ENABLED" in
+          true|false) ;;
+          *) echo 'TRUSTEE_WORK_ITEM_INVOCATION_ENABLED must be true or false' >&2; exit 1 ;;
         esac
 
     - name: terraform plan
@@ -322,6 +327,7 @@ jobs:
         DUCHY_AGGREGATOR_TARGET: ${{ fromJSON(steps.cmms-config.outputs.config).AGGREGATOR_PUBLIC_API_TARGET }}
         TRUSTED_IMAGE_SIGNING_FINGERPRINT: ${{ steps.get-public-key-fingerprint.outputs.fingerprint }}
         TF_VAR_trustee_work_item_queue_provisioned: ${{ fromJSON(steps.cmms-config.outputs.config).TRUSTEE_WORK_ITEM_QUEUE_PROVISIONED || 'false' }}
+        TF_VAR_trustee_work_item_invocation_enabled: ${{ fromJSON(steps.cmms-config.outputs.config).TRUSTEE_WORK_ITEM_INVOCATION_ENABLED || 'false' }}
       working-directory: ${{ env.GCLOUD_MODULE_PATH }}
       run: >
         terraform plan

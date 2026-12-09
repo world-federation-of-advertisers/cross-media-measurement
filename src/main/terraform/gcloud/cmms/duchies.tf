@@ -49,6 +49,15 @@ locals {
     managed_instance_group_name = "trustee-mill-mig"
     mig_service_account_name    = "trustee-mill-mig-sa"
     replicas                    = var.duchy_aggregator_trustee_replicas
+    # Drain the MIG while the queue exists, including when rolling back to polling.
+    enabled = !var.trustee_work_item_queue_provisioned || var.tee_consumers_enabled
+    work_item_queue = var.trustee_work_item_invocation_enabled ? {
+      subscription_id   = module.trustee_work_item_queue[0].pubsub_subscription.name
+      api_target        = var.secure_computation_public_api_target
+      tls_cert_secret   = "trustee-work-item-client-tls-pem"
+      tls_key_secret    = "trustee-work-item-client-tls-key"
+      trust_root_secret = local.secure_computation_root_ca.secret_id
+    } : null
     # Using n2d for better Confidential VM availability.
     # Production deployments may prefer c4d-standard-2 with
     # hyperdisk-balanced disk (provisioned_iops=5000,

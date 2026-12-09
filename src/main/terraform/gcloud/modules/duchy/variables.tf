@@ -63,7 +63,7 @@ variable "dashboard_json_files" {
   description = "List of filenames of dashboard json templates"
   type        = list(string)
   nullable    = true
-  default     = [
+  default = [
     "duchy_dashboard_1.json.tmpl",
     "duchy_dashboard_2.json.tmpl",
   ]
@@ -84,11 +84,19 @@ variable "trustee_mill_subnetwork_cidr_range" {
 variable "trustee_config" {
   description = "Config for TrusTEE MIG mill"
   type = object({
-    instance_template_name        = string
-    base_instance_name            = string
-    managed_instance_group_name   = string
-    mig_service_account_name      = string
-    replicas                      = number
+    instance_template_name      = string
+    base_instance_name          = string
+    managed_instance_group_name = string
+    mig_service_account_name    = string
+    replicas                    = number
+    enabled                     = optional(bool, true)
+    work_item_queue = optional(object({
+      subscription_id   = string
+      api_target        = string
+      tls_cert_secret   = string
+      tls_key_secret    = string
+      trust_root_secret = string
+    }))
     machine_type                  = string
     docker_image                  = string
     signed_image_repo             = string
@@ -96,33 +104,33 @@ variable "trustee_config" {
     terraform_service_account     = string
     disk_image_family             = string
 
-    aggregator_tls_cert           = object({
-                                      secret_id         = string
-                                      secret_local_path = string
-                                      is_binary_format  = bool
-                                    })
-    aggregator_tls_key            = object({
-                                      secret_id         = string
-                                      secret_local_path = string
-                                      is_binary_format  = bool
-                                    })
-    aggregator_cert_collection    = object({
-                                      secret_id         = string
-                                      secret_local_path = string
-                                      is_binary_format  = bool
-                                    })
-    aggregator_cs_cert            = object({
-                                      secret_id         = string
-                                      secret_local_path = string
-                                      is_binary_format  = bool
-                                    })
-    aggregator_cs_private         = object({
-                                      secret_id         = string
-                                      secret_local_path = string
-                                      is_binary_format  = bool
-                                    })
+    aggregator_tls_cert = object({
+      secret_id         = string
+      secret_local_path = string
+      is_binary_format  = bool
+    })
+    aggregator_tls_key = object({
+      secret_id         = string
+      secret_local_path = string
+      is_binary_format  = bool
+    })
+    aggregator_cert_collection = object({
+      secret_id         = string
+      secret_local_path = string
+      is_binary_format  = bool
+    })
+    aggregator_cs_cert = object({
+      secret_id         = string
+      secret_local_path = string
+      is_binary_format  = bool
+    })
+    aggregator_cs_private = object({
+      secret_id         = string
+      secret_local_path = string
+      is_binary_format  = bool
+    })
 
-    app_flags                     = list(string)
+    app_flags = list(string)
   })
   default = null
 }
