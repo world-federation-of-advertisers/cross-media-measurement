@@ -183,9 +183,7 @@ class VidLabelingDispatcher(
       listModelLines = ::listModelLines,
       listSnapshots = ::historicalSnapshots,
       hasActiveSnapshot = ::hasActiveSnapshot,
-      getHealingOperation = { name ->
-        rpcThrottlers.metadataRead.onReady { getHealingOperation(name) }
-      },
+      getHealingOperation = getHealingOperation,
     )
 
   init {
@@ -1513,8 +1511,7 @@ class VidLabelingDispatcher(
     val sourceName = recoverySourceUpload ?: return null
     val operationId = checkNotNull(recoveryOperationId)
     val operationName = "$dataProviderName/uploadHealingOperations/$operationId"
-    val operation =
-      rpcThrottlers.metadataRead.onReady { getHealingOperation(operationName) } ?: return null
+    val operation = getHealingOperation(operationName) ?: return null
     require(operation.name == operationName) { "Recovery operation identity does not match" }
     val kind =
       when (operation.state) {
@@ -1966,7 +1963,7 @@ class VidLabelingDispatcher(
       }
     val revisions = listUploadsByDoneBlob(predecessor.doneBlobUri)
     val operationName = "$dataProviderName/uploadHealingOperations/" + row.evictionOperationId
-    val operation = rpcThrottlers.metadataRead.onReady { getHealingOperation(operationName) }
+    val operation = getHealingOperation(operationName)
     if (operation != null) {
       check(operation.name == operationName) { "Recovery operation identity does not match" }
     }

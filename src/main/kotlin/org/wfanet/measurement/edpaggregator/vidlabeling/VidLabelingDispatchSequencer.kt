@@ -63,6 +63,7 @@ import org.wfanet.measurement.edpaggregator.v1alpha.RawImpressionUploadServiceGr
 import org.wfanet.measurement.edpaggregator.v1alpha.SubpoolAssignerParams
 import org.wfanet.measurement.edpaggregator.v1alpha.UploadHealingOperation
 import org.wfanet.measurement.edpaggregator.v1alpha.UploadHealingOperationServiceGrpcKt
+import org.wfanet.measurement.edpaggregator.v1alpha.UploadHealingOperationView
 import org.wfanet.measurement.edpaggregator.v1alpha.UploadHealingStep
 import org.wfanet.measurement.edpaggregator.v1alpha.VidLabelerParams
 import org.wfanet.measurement.edpaggregator.v1alpha.VidLabelerParamsKt
@@ -75,7 +76,6 @@ import org.wfanet.measurement.edpaggregator.v1alpha.createPoolAssignmentJobReque
 import org.wfanet.measurement.edpaggregator.v1alpha.createVidLabelingJobRequest
 import org.wfanet.measurement.edpaggregator.v1alpha.getRawImpressionUploadModelLineRequest
 import org.wfanet.measurement.edpaggregator.v1alpha.getRawImpressionUploadRequest
-import org.wfanet.measurement.edpaggregator.v1alpha.getUploadHealingOperationRequest
 import org.wfanet.measurement.edpaggregator.v1alpha.listRawImpressionUploadFilesRequest
 import org.wfanet.measurement.edpaggregator.v1alpha.listRawImpressionUploadsRequest
 import org.wfanet.measurement.edpaggregator.v1alpha.listUploadHealingOperationsRequest
@@ -373,11 +373,11 @@ class VidLabelingDispatchSequencer(
         return it
       }
       val operation =
-        rpcThrottlers.metadataRead.onReady {
-          uploadHealingOperationStub.getUploadHealingOperation(
-            getUploadHealingOperationRequest { this.name = name }
-          )
-        }
+        VidLabelingMetadataReader.getHealingOperationWithSteps(
+          uploadHealingOperationStub,
+          name,
+          rpcThrottlers.metadataRead,
+        )
       check(operation.name == name) {
         "UploadHealingOperation lookup for $name returned ${operation.name}"
       }
@@ -1055,6 +1055,7 @@ class VidLabelingDispatchSequencer(
           uploadHealingOperationStub.listUploadHealingOperations(
             listUploadHealingOperationsRequest {
               parent = dataProviderName
+              view = UploadHealingOperationView.BASIC
               filter =
                 ListUploadHealingOperationsRequestKt.filter {
                   stateIn += UploadHealingOperation.State.AVAILABILITY_HANDOFF_PENDING
