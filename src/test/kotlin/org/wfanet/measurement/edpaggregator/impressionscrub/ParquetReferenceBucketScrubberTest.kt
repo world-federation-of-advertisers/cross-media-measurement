@@ -33,6 +33,7 @@ import org.apache.parquet.hadoop.ParquetReader
 import org.apache.parquet.hadoop.example.ExampleParquetWriter
 import org.apache.parquet.hadoop.example.GroupReadSupport
 import org.apache.parquet.hadoop.util.HadoopInputFile
+import org.apache.parquet.io.api.Binary
 import org.apache.parquet.schema.MessageTypeParser
 import org.apache.parquet.schema.Type
 import org.junit.Assert.assertThrows
@@ -196,6 +197,25 @@ class ParquetReferenceBucketScrubberTest {
     assertThat(scrubber.stage(source, output, "bucket", setOf("5"))).isFalse()
     assertThat(Files.exists(temp.root.toPath().resolve("output.pq"))).isFalse()
   }
+
+  @Test
+  fun `rejects binary reference buckets without a string annotation`() =
+    runBlocking<Unit> {
+      val input = path("binary-bucket.pq")
+      val schema = MessageTypeParser.parseMessageType("message input { required binary bucket; }")
+      val row = SimpleGroupFactory(schema).newGroup().append("bucket", Binary.fromString("123"))
+      ExampleParquetWriter.builder(input).withConf(conf).withType(schema).build().use {
+        it.write(row)
+      }
+
+      val output = path("binary-output.pq")
+      val error =
+        assertFailsWith<IllegalArgumentException> {
+          scrubber.stage(input, output, "bucket", setOf("123"))
+        }
+      assertThat(error).hasMessageThat().contains("annotated as a UTF-8 string")
+      assertThat(Files.exists(temp.root.toPath().resolve("binary-output.pq"))).isFalse()
+    }
 
   @Test
   fun `rejects missing columns and invalid typed inputs before writing`() {

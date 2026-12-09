@@ -215,8 +215,8 @@ class ParquetReferenceBucketScrubber(
         match
       }
       PrimitiveTypeName.BINARY -> {
-        require(annotation == null || annotation is StringLogicalTypeAnnotation) {
-          "Reference bucket column must contain integers or UTF-8 strings"
+        require(annotation is StringLogicalTypeAnnotation) {
+          "A binary reference bucket column must be annotated as a UTF-8 string"
         }
         val ids = values.mapTo(mutableSetOf()) { Binary.fromString(it) }
         val match: BucketMatcher = { row, index -> row.getBinary(index, 0) in ids }
