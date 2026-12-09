@@ -34,3 +34,13 @@ py_test(
     srcs = ["kingdom_node_capacity_test.py"],
     deps = ["//src/main/python/wfa/measurement/tools:kingdom_node_capacity"],
 )
+
+py_test(
+    name = "kingdom_rollout_test",
+    size = "small",
+    srcs = ["kingdom_rollout_test.py"],
+    data = [
+        "//:kingdom_rollout_test_files",
+        "//src/main/k8s/dev:kingdom_gke_rollout_test",
+    ],
+)
