@@ -499,6 +499,12 @@ variable "data_availability_cleanup_max_instances" {
   }
 }
 
+variable "operator_alert_notification_channels" {
+  description = "Approved operator notification channels for EDPA policies. Null preserves existing per-policy channels; an explicit empty list creates incidents without notifications."
+  type        = list(string)
+  default     = null
+}
+
 variable "data_availability_cleanup_alert_notification_channels" {
   description = "Monitoring channels for delayed or failed cleanup WorkItems."
   type        = list(string)
