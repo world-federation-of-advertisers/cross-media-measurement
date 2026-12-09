@@ -36,6 +36,8 @@ import kotlin.random.Random
 import kotlin.time.TimeSource
 import kotlin.time.toJavaDuration
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
@@ -272,8 +274,59 @@ abstract class MillBase(
       processComputationInTrace(token)
     }
 
-  private suspend fun processComputationInTrace(token: ComputationToken) {
+  /** Kingdom already terminated the computation; normal mill failure handling must not run. */
+  protected class QueuedComputationTerminatedException(message: String) :
+    IllegalStateException(message)
+
+  /** Runs the mill's normal attempt policy with a stricter queue ownership check. */
+  protected suspend fun processQueuedComputation(
+    token: ComputationToken,
+    allowNewVersion: Boolean = false,
+    work: suspend () -> Unit,
+  ) {
+    ReportTracing.traceSuspending("duchy.mill.process_computation", token.reportTraceAttributes()) {
+      val current = requireCurrentQueueClaim(token, allowNewVersion)
+      processComputationInTrace(current, work)
+    }
+  }
+
+  /** Returns the latest token if the original queue claim still owns the stage. */
+  protected suspend fun requireCurrentQueueClaim(
+    token: ComputationToken,
+    allowNewVersion: Boolean = false,
+  ): ComputationToken {
+    currentCoroutineContext().ensureActive()
+    val latest = getLatestComputationToken(token.globalComputationId)
+    if (!isCurrentQueueClaim(token, latest, allowNewVersion)) {
+      throw ComputationDataClients.TransientErrorException(
+        "TrusTEE stage claim is no longer current"
+      )
+    }
+    return latest
+  }
+
+  private fun isCurrentQueueClaim(
+    token: ComputationToken,
+    latest: ComputationToken,
+    allowNewVersion: Boolean = false,
+  ): Boolean {
+    return latest.localComputationId == token.localComputationId &&
+      latest.computationStage == token.computationStage &&
+      (allowNewVersion || latest.version == token.version) &&
+      latest.attempt == token.attempt &&
+      holdsLock(latest, clock.instant())
+  }
+
+  private suspend fun processComputationInTrace(
+    token: ComputationToken,
+    queueWork: (suspend () -> Unit)? = null,
+  ) {
     token.logReportTraceLifecycle(outcome = "started", errorType = null, errorCode = null)
+    if (queueWork == null && token.attempt > 1 && recoverAcceptedResult(token)) {
+      Span.current().setAttribute(ReportTraceAttributes.OUTCOME, "succeeded")
+      token.logReportTraceLifecycle(outcome = "succeeded", errorType = null, errorCode = null)
+      return
+    }
     if (token.attempt > maximumAttempts) {
       val message = "Failing computation due to too many failed ComputationStageAttempts."
       Span.current()
@@ -287,7 +340,7 @@ abstract class MillBase(
         errorCode = null,
         errorRetryable = false,
       )
-      failComputation(token, message)
+      failComputation(token, message, queued = queueWork != null)
       return
     }
 
@@ -302,10 +355,12 @@ abstract class MillBase(
     logger.info("$globalId@$millId: Processing computation, stage $stage")
 
     try {
-      processComputationImpl(token)
+      if (queueWork == null) processComputationImpl(token) else queueWork()
       Span.current().setAttribute(ReportTraceAttributes.OUTCOME, "succeeded")
       token.logReportTraceLifecycle(outcome = "succeeded", errorType = null, errorCode = null)
     } catch (e: CancellationException) {
+      throw e
+    } catch (e: QueuedComputationTerminatedException) {
       throw e
     } catch (e: Exception) {
       val errorType = ReportTraceAttributes.errorType(e)
@@ -325,7 +380,7 @@ abstract class MillBase(
         errorType = errorType,
         errorCode = errorCode,
       )
-      handleExceptions(token, e)
+      handleExceptions(token, e, queued = queueWork != null)
     }
     logger.info("$globalId@$millId: Processed computation ")
 
@@ -402,7 +457,7 @@ abstract class MillBase(
     )
   }
 
-  private suspend fun handleExceptions(token: ComputationToken, e: Exception) {
+  private suspend fun handleExceptions(token: ComputationToken, e: Exception, queued: Boolean) {
     val globalId = token.globalComputationId
     val latestToken =
       try {
@@ -428,6 +483,10 @@ abstract class MillBase(
       logger.log(Level.WARNING, e) {
         "$globalId@$millId: Skip exception handling as computation has been terminated."
       }
+      return
+    }
+
+    if (queued && !isCurrentQueueClaim(token, latestToken)) {
       return
     }
 
@@ -462,6 +521,7 @@ abstract class MillBase(
           ),
         )
         // Enqueue the computation again for future retry
+        if (queued) requireCurrentQueueClaim(latestToken)
         enqueueComputation(latestToken)
       }
       is StatusException -> {
@@ -479,7 +539,7 @@ abstract class MillBase(
           error = e,
           retryable = false,
         )
-        failComputation(latestToken, cause = e)
+        failComputation(latestToken, cause = e, queued = queued)
       }
     }
   }
@@ -579,7 +639,11 @@ abstract class MillBase(
   /**
    * Sends request to the kingdom's system ComputationParticipantsService to fail the computation.
    */
-  private suspend fun failComputationAtKingdom(token: ComputationToken, errorMessage: String) {
+  private suspend fun failComputationAtKingdom(
+    token: ComputationToken,
+    errorMessage: String,
+    queued: Boolean,
+  ): Boolean {
     val timestamp = clock.protoTimestamp()
     val failure =
       ComputationParticipantKt.failure {
@@ -594,6 +658,7 @@ abstract class MillBase(
         }
       }
 
+    var failureRejected = false
     updateComputationParticipant(token) { participant ->
       if (participant.state == ComputationParticipant.State.FAILED) {
         return@updateComputationParticipant
@@ -609,24 +674,23 @@ abstract class MillBase(
       } catch (e: StatusException) {
         when (e.status.code) {
           Status.Code.FAILED_PRECONDITION -> {
-            // Assume that the Computation is already failed, so just log an continue.
-            // TODO(@SanjayVas): Use error details once they are plumbed instead.
+            // A queued result from a prior attempt may have committed after our latest read.
+            if (queued) throw e
+            failureRejected = true
             logger.log(Level.WARNING, e) { "Error failing computation at Kingdom" }
           }
           else -> throw e // Let retry logic handle this.
         }
       }
     }
-  }
-
-  private suspend fun failComputation(token: ComputationToken, cause: Exception) {
-    failComputation(token, message = cause.message.orEmpty(), cause = cause)
+    return failureRejected
   }
 
   private suspend fun failComputation(
     token: ComputationToken,
     message: String? = null,
     cause: Throwable? = null,
+    queued: Boolean = false,
   ) {
     val errorMessage: String = message ?: cause?.message.orEmpty()
     val logMessageSupplier = {
@@ -637,9 +701,15 @@ abstract class MillBase(
     } else {
       logger.log(Level.SEVERE, cause, logMessageSupplier)
     }
-    failComputationAtKingdom(token, errorMessage)
+    if (queued) requireCurrentQueueClaim(token)
+    val failureRejected = failComputationAtKingdom(token, errorMessage, queued)
+    if (failureRejected && recoverAcceptedResult(token)) return
+    if (queued) requireCurrentQueueClaim(token)
     completeComputation(token, CompletedReason.FAILED)
   }
+
+  /** Reconciles a previously accepted result before retrying a polling attempt. */
+  protected open suspend fun recoverAcceptedResult(token: ComputationToken): Boolean = false
 
   /** Actual implementation of processComputation(). */
   protected abstract suspend fun processComputationImpl(token: ComputationToken)

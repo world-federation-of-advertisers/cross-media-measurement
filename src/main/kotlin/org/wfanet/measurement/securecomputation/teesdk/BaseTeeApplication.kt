@@ -296,9 +296,9 @@ abstract class BaseTeeApplication(
               ?.get(Errors.Metadata.WORK_ITEM_ATTEMPT_STATE.key) ==
               WorkItemAttempt.State.SUCCEEDED.name
         ) {
-          logger.info("WorkItemAttempt already succeeded. Acking message ${queueMessage.ackId}")
           Span.current().setAttribute(XmmTraceAttributes.OUTCOME, "succeeded")
           queueMessage.ack()
+          logAcknowledged(workItemAttempt)
           return
         }
         recordCurrentSpanError(completionError)
@@ -308,9 +308,9 @@ abstract class BaseTeeApplication(
         queueMessage.nack()
         return
       }
-      logger.info("Successfully completed processing. Acking message ${queueMessage.ackId}")
       Span.current().setAttribute(XmmTraceAttributes.OUTCOME, "succeeded")
       queueMessage.ack()
+      logAcknowledged(workItemAttempt)
     } catch (e: InvalidProtocolBufferException) {
       if (!guard.finish()) return
       recordCurrentSpanError(e)
@@ -462,6 +462,9 @@ abstract class BaseTeeApplication(
               "Non-retriable error. createWorkItemAttempt failure: reason=$diagnosticReason"
             }
             queueMessage.ack()
+            if (invalidTerminalState && workItemState == WorkItem.State.SUCCEEDED.name) {
+              logger.info("Succeeded WorkItem $workItemName was acknowledged after redelivery.")
+            }
             return null
           }
         }
@@ -603,7 +606,7 @@ abstract class BaseTeeApplication(
   private suspend fun runWorkWithLeaseRenewal(workItemAttempt: WorkItemAttempt, message: Any) =
     coroutineScope {
       if (!workItemAttempt.hasLeaseExpirationTime()) {
-        runWork(message)
+        runWork(message, workItemAttempt.name)
         return@coroutineScope
       }
       // Renew on a separate context so a runWork that blocks or busy-waits its thread cannot delay
@@ -616,7 +619,7 @@ abstract class BaseTeeApplication(
           }
         }
       try {
-        runWork(message)
+        runWork(message, workItemAttempt.name)
       } finally {
         renewalJob.cancelAndJoin()
       }
@@ -677,7 +680,18 @@ abstract class BaseTeeApplication(
     }
   }
 
+  private fun logAcknowledged(workItemAttempt: WorkItemAttempt) {
+    logger.info {
+      "WorkItemAttempt ${workItemAttempt.name} succeeded and message was acknowledged."
+    }
+  }
+
   abstract suspend fun runWork(message: Any)
+
+  /** Processes work with its control-plane attempt identity when needed for correlation. */
+  protected open suspend fun runWork(message: Any, workItemAttemptName: String) {
+    runWork(message)
+  }
 
   private suspend fun <T> callControlPlane(block: suspend () -> T): T {
     return controlPlaneThrottler?.onReady(block) ?: block()

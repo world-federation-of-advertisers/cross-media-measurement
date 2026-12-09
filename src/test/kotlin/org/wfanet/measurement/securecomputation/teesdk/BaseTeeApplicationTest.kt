@@ -100,6 +100,7 @@ class BaseTeeApplicationImpl(
   activeAttemptRetryDelay: suspend () -> Unit = {},
   private val failure: Exception? = null,
   workItemConsumptionEnabled: Boolean = true,
+  private val observeAttemptName: (String) -> Unit = {},
 ) :
   BaseTeeApplication(
     subscriptionId = subscriptionId,
@@ -113,6 +114,11 @@ class BaseTeeApplicationImpl(
     workItemConsumptionEnabled = workItemConsumptionEnabled,
   ) {
   val messageProcessed = CompletableDeferred<TestWork>()
+
+  override suspend fun runWork(message: Any, workItemAttemptName: String) {
+    observeAttemptName(workItemAttemptName)
+    super.runWork(message, workItemAttemptName)
+  }
 
   override suspend fun runWork(message: Any) {
     val testWork = message.unpack(TestWork::class.java)
@@ -490,6 +496,7 @@ class BaseTeeApplicationTest {
       onBlocking { createWorkItemAttempt(any()) } doReturn testWorkItemAttempt
       onBlocking { completeWorkItemAttempt(any()) } doReturn testWorkItemAttempt
     }
+    val attemptName = CompletableDeferred<String>()
     val fakeSubscriber = FakeQueueSubscriber()
     val app =
       BaseTeeApplicationImpl(
@@ -498,6 +505,7 @@ class BaseTeeApplicationTest {
         parser = WorkItem.parser(),
         WorkItemsCoroutineStub(grpcTestServer.channel),
         WorkItemAttemptsCoroutineStub(grpcTestServer.channel),
+        observeAttemptName = { attemptName.complete(it) },
       )
     val job = launch { app.run() }
     val consumer = TestMessageConsumer()
@@ -517,6 +525,11 @@ class BaseTeeApplicationTest {
     }
     assertThat(requestCaptor.firstValue.expectedWorkItemGeneration).isEqualTo(1L)
     assertThat(app.messageProcessed.isCompleted).isTrue()
+    assertThat(attemptName.await()).isEqualTo(testWorkItemAttempt.name)
+    assertThat(diagnosticOutput.joinToString("\n"))
+      .contains(
+        "WorkItemAttempt ${testWorkItemAttempt.name} succeeded and message was acknowledged."
+      )
     assertThat(consumer.ackCount).isEqualTo(1)
     assertThat(consumer.nackCount).isEqualTo(0)
     job.cancelAndJoin()
@@ -1254,6 +1267,8 @@ class BaseTeeApplicationTest {
     val span = spanExporter.finishedSpanItems.single()
     assertThat(span.attributes.get(ReportTraceAttributes.OUTCOME)).isEqualTo("already_completed")
     assertThat(span.attributes.get(ReportTraceAttributes.ERROR_TYPE)).isNull()
+    assertThat(diagnosticOutput.joinToString("\n"))
+      .contains("Succeeded WorkItem ${workItem.name} was acknowledged after redelivery.")
   }
 
   @Test
