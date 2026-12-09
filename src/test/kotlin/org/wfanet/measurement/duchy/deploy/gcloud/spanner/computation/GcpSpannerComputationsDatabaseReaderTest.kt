@@ -14,15 +14,34 @@
 
 package org.wfanet.measurement.duchy.deploy.gcloud.spanner.computation
 
+import com.google.cloud.spanner.DatabaseId
+import com.google.cloud.spanner.connection.SpannerPool
 import com.google.common.truth.Truth.assertThat
 import com.google.common.truth.extensions.proto.ProtoTruth.assertThat
+import com.google.devtools.build.runfiles.Runfiles
 import com.google.protobuf.kotlin.toByteStringUtf8
+import io.grpc.netty.NettyServerBuilder
+import java.io.File
+import java.nio.file.Paths
+import java.sql.DriverManager
 import java.time.Instant
+import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import org.junit.Before
+import org.junit.Rule
 import org.junit.Test
+import org.junit.rules.TemporaryFolder
 import org.junit.runner.RunWith
 import org.junit.runners.JUnit4
+import org.wfanet.measurement.common.crypto.SigningCerts
+import org.wfanet.measurement.common.crypto.testing.TestData
+import org.wfanet.measurement.common.db.liquibase.Liquibase
+import org.wfanet.measurement.common.getRuntimePath
+import org.wfanet.measurement.common.grpc.toServerTlsContext
 import org.wfanet.measurement.duchy.db.computation.ComputationProtocolStageDetails
 import org.wfanet.measurement.duchy.db.computation.ComputationProtocolStages
 import org.wfanet.measurement.duchy.db.computation.ComputationTypes
@@ -32,6 +51,9 @@ import org.wfanet.measurement.duchy.service.internal.computations.newInputBlobMe
 import org.wfanet.measurement.duchy.service.internal.computations.newOutputBlobMetadata
 import org.wfanet.measurement.duchy.toProtocolStage
 import org.wfanet.measurement.gcloud.common.toGcloudTimestamp
+import org.wfanet.measurement.gcloud.spanner.buildSpanner
+import org.wfanet.measurement.gcloud.spanner.getAsyncDatabaseClient
+import org.wfanet.measurement.gcloud.spanner.testing.SpannerEmulator
 import org.wfanet.measurement.gcloud.spanner.testing.UsingSpannerEmulator
 import org.wfanet.measurement.internal.duchy.ComputationBlobDependency
 import org.wfanet.measurement.internal.duchy.ComputationDetails
@@ -39,9 +61,17 @@ import org.wfanet.measurement.internal.duchy.ComputationStage
 import org.wfanet.measurement.internal.duchy.ComputationToken
 import org.wfanet.measurement.internal.duchy.ComputationTypeEnum.ComputationType
 import org.wfanet.measurement.internal.duchy.RequisitionDetails
+import org.wfanet.measurement.internal.duchy.TrusTeeStageWorkItemParams
+import org.wfanet.measurement.internal.duchy.TrusTeeStageWorkItemParams.Stage as WorkStage
+import org.wfanet.measurement.internal.duchy.computationDetails
 import org.wfanet.measurement.internal.duchy.config.RoleInComputation
 import org.wfanet.measurement.internal.duchy.externalRequisitionKey
 import org.wfanet.measurement.internal.duchy.protocol.LiquidLegionsSketchAggregationV2.Stage
+import org.wfanet.measurement.internal.duchy.protocol.TrusTee.Stage as TrusTeeStage
+import org.wfanet.measurement.internal.duchy.protocol.TrusTeeKt
+import org.wfanet.measurement.securecomputation.controlplane.v1alpha.EnsureWorkItemRequest
+import org.wfanet.measurement.securecomputation.controlplane.v1alpha.WorkItem
+import org.wfanet.measurement.securecomputation.controlplane.v1alpha.WorkItemsGrpcKt.WorkItemsCoroutineImplBase
 
 @RunWith(JUnit4::class)
 class GcpSpannerComputationsDatabaseReaderTest :
@@ -65,6 +95,8 @@ class GcpSpannerComputationsDatabaseReaderTest :
         .build()
   }
 
+  @get:Rule val temporaryFolder = TemporaryFolder()
+
   private val computationMutations =
     ComputationMutations(
       ComputationTypes,
@@ -79,6 +111,251 @@ class GcpSpannerComputationsDatabaseReaderTest :
   fun initDatabase() {
     liquidLegionsSketchAggregationSpannerReader =
       GcpSpannerComputationsDatabaseReader(databaseClient, ComputationProtocolStages)
+  }
+
+  @Test
+  fun `ready TrusTEE pages include only runnable rows and advance across ties`() = runBlocking {
+    val cutoff = Instant.parse("2026-01-01T00:00:00Z")
+    val readyTime = cutoff.minusSeconds(1)
+    databaseClient.write(
+      listOf(
+        trusteeRow(3, TrusTeeStage.COMPUTING.toProtocolStage(), cutoff, readyTime),
+        trusteeRow(2, TrusTeeStage.INITIALIZED.toProtocolStage(), cutoff, readyTime),
+        trusteeRow(1, TrusTeeStage.COMPUTING.toProtocolStage(), cutoff, readyTime),
+        trusteeRow(4, TrusTeeStage.INITIALIZED.toProtocolStage(), cutoff, cutoff),
+        trusteeRow(5, TrusTeeStage.COMPUTING.toProtocolStage(), readyTime, readyTime),
+        trusteeRow(
+          6,
+          TrusTeeStage.INITIALIZED.toProtocolStage(),
+          cutoff.plusSeconds(10),
+          readyTime,
+        ),
+        trusteeRow(
+          7,
+          TrusTeeStage.COMPUTING.toProtocolStage(),
+          cutoff.plusSeconds(1),
+          readyTime,
+          "worker",
+        ),
+        trusteeRow(8, TrusTeeStage.WAIT_TO_START.toProtocolStage(), cutoff, readyTime),
+        trusteeRow(9, TrusTeeStage.COMPLETE.toProtocolStage(), null, readyTime),
+        trusteeRow(11, TrusTeeStage.COMPLETE.toProtocolStage(), cutoff, readyTime),
+        trusteeRow(
+          10,
+          Stage.INITIALIZATION_PHASE.toProtocolStage(),
+          cutoff,
+          readyTime,
+          protocol = ComputationType.LIQUID_LEGIONS_SKETCH_AGGREGATION_V2,
+        ),
+      )
+    )
+    val reader = liquidLegionsSketchAggregationSpannerReader
+
+    for (limit in listOf(0, 1_001)) {
+      kotlin.test.assertFailsWith<IllegalArgumentException> {
+        reader.readReadyTrusTeeStages(cutoff, after = null, limit = limit)
+      }
+    }
+    val earliest = reader.readReadyTrusTeeStages(cutoff, after = null, limit = 1).single()
+    assertThat(earliest.computationId).isEqualTo(5L)
+    assertThat(
+        reader.readReadyTrusTeeStages(cutoff, after = earliest, limit = 1).single().computationId
+      )
+      .isEqualTo(1L)
+    val first = reader.readReadyTrusTeeStages(cutoff, after = null, limit = 2)
+    val second = reader.readReadyTrusTeeStages(cutoff, after = first.last(), limit = 2)
+    val third = reader.readReadyTrusTeeStages(cutoff, after = second.last(), limit = 2)
+
+    assertThat((first + second + third).map { it.computationId })
+      .containsExactly(5L, 1L, 2L, 3L, 4L)
+      .inOrder()
+    assertThat(reader.readRunnableTrusTeeStage("2")).isEqualTo(WorkStage.INITIALIZED)
+    assertThat(reader.readRunnableTrusTeeStage("1")).isEqualTo(WorkStage.COMPUTING)
+    assertThat(reader.readRunnableTrusTeeStage("8")).isNull()
+    assertThat(reader.readRunnableTrusTeeStage("9")).isNull()
+    assertThat(reader.readRunnableTrusTeeStage("10")).isNull()
+    assertThat(reader.readRunnableTrusTeeStage("missing")).isNull()
+  }
+
+  private fun trusteeRow(
+    id: Long,
+    stage: ComputationStage,
+    expiration: Instant?,
+    updated: Instant,
+    owner: String = WRITE_NULL_STRING,
+    protocol: ComputationType = ComputationType.TRUS_TEE,
+  ) =
+    computationMutations.insertComputation(
+      localId = id,
+      creationTime = updated.toGcloudTimestamp(),
+      updateTime = updated.toGcloudTimestamp(),
+      globalId = id.toString(),
+      protocol = protocol,
+      stage = stage,
+      lockOwner = owner,
+      lockExpirationTime = expiration?.toGcloudTimestamp() ?: WRITE_NULL_TIMESTAMP,
+      details =
+        if (protocol == ComputationType.TRUS_TEE) {
+          computationDetails {
+            trusTee = TrusTeeKt.computationDetails { role = RoleInComputation.AGGREGATOR }
+          }
+        } else DETAILS_WHEN_AGGREGATOR,
+    )
+
+  @Test
+  fun `real server publishes existing ready work only when opted in`() = runBlocking {
+    val queue = "trus-tee-v1-queue"
+    val cert = TestData.FIXED_SERVER_CERT_PEM_FILE
+    val key = TestData.FIXED_SERVER_KEY_FILE
+    val roots = TestData.FIXED_CA_CERT_PEM_FILE
+    val submitted = CompletableDeferred<EnsureWorkItemRequest>()
+    val peer =
+      NettyServerBuilder.forPort(0)
+        .sslContext(SigningCerts.fromPemFiles(cert, key, roots).toServerTlsContext())
+        .addService(
+          object : WorkItemsCoroutineImplBase() {
+            override suspend fun ensureWorkItem(request: EnsureWorkItemRequest): WorkItem {
+              submitted.complete(request)
+              return request.workItem
+                .toBuilder()
+                .setName("workItems/${request.workItemId}")
+                .setState(WorkItem.State.QUEUED)
+                .build()
+            }
+          }
+        )
+        .build()
+        .start()
+    try {
+      SpannerEmulator().use { emulator ->
+        val host = emulator.start()
+        val project = "test-project"
+        val instance = "test-instance"
+        val database = "trustee-cli"
+        val jdbc = SpannerEmulator.buildJdbcConnectionString(host, project, instance, database)
+        try {
+          DriverManager.getConnection(jdbc).use {
+            Liquibase.update(it, Schemata.DUCHY_CHANGELOG_PATH)
+          }
+        } finally {
+          SpannerPool.closeSpannerPool()
+        }
+        buildSpanner(project, host).use { spanner ->
+          val db = spanner.getAsyncDatabaseClient(DatabaseId.of(project, instance, database))
+          val mutations =
+            ComputationMutations(
+              ComputationTypes,
+              ComputationProtocolStages,
+              ComputationProtocolStageDetails,
+            )
+          val time = Instant.now().minusSeconds(1).toGcloudTimestamp()
+          db.write(
+            listOf(
+              mutations.insertComputation(
+                localId = 1L,
+                creationTime = time,
+                updateTime = time,
+                globalId = "seeded-backlog",
+                protocol = ComputationType.TRUS_TEE,
+                stage = TrusTeeStage.INITIALIZED.toProtocolStage(),
+                lockExpirationTime = time,
+                details =
+                  computationDetails {
+                    trusTee = TrusTeeKt.computationDetails { role = RoleInComputation.AGGREGATOR }
+                  },
+              )
+            )
+          )
+        }
+        val legacyFlags =
+          arrayOf(
+            "--duchy-name=aggregator",
+            "--tls-cert-file=$cert",
+            "--tls-key-file=$key",
+            "--cert-collection-file=$roots",
+            "--kingdom-system-api-target=localhost:1",
+            "--port=0",
+            "--health-port=0",
+            "--spanner-project=$project",
+            "--spanner-instance=$instance",
+            "--spanner-database=$database",
+            "--spanner-emulator-host=$host",
+            "--google-cloud-storage-project=$project",
+            "--google-cloud-storage-bucket=unused-by-this-test",
+          )
+        val dummyAdc =
+          temporaryFolder.newFile().apply {
+            // GCS is constructed on startup but this test never makes a GCS RPC.
+            writeText(
+              """{"type":"authorized_user","client_id":"test","client_secret":"test","refresh_token":"test"}"""
+            )
+          }
+        withRunningCli("polling", dummyAdc, legacyFlags) {
+          assertThat(withTimeoutOrNull(1_000) { submitted.await() }).isNull()
+        }
+        val config = temporaryFolder.newFile().apply { writeText("trus_tee { role: AGGREGATOR }") }
+        val publisherFlags =
+          arrayOf(
+            "--trustee-work-item-queue=$queue",
+            "--trustee-work-item-api-target=localhost:${peer.port}",
+            "--trustee-work-item-api-cert-host=localhost",
+            "--trustee-work-item-tls-cert-file=$cert",
+            "--trustee-work-item-tls-key-file=$key",
+            "--trustee-work-item-cert-collection-file=$roots",
+            "--protocols-setup-config=$config",
+          )
+        withRunningCli("queued", dummyAdc, legacyFlags + publisherFlags) {
+          val request = withTimeout(15_000) { submitted.await() }
+          assertThat(request.workItem.queue).isEqualTo(queue)
+          assertThat(request.workItemId).matches("trustee-[0-9a-f]{48}")
+          val route =
+            request.workItem.workItemParams
+              .unpack(WorkItem.WorkItemParams::class.java)
+              .appParams
+              .unpack(TrusTeeStageWorkItemParams::class.java)
+          assertThat(route.globalComputationId).isEqualTo("seeded-backlog")
+          assertThat(route.stage).isEqualTo(WorkStage.INITIALIZED)
+        }
+      }
+    } finally {
+      peer.shutdownNow()
+      peer.awaitTermination(5, TimeUnit.SECONDS)
+    }
+    Unit
+  }
+
+  private suspend fun withRunningCli(
+    mode: String,
+    adc: File,
+    args: Array<String>,
+    checkRunning: suspend () -> Unit,
+  ) {
+    val path =
+      "src/main/kotlin/org/wfanet/measurement/duchy/deploy/gcloud/server/GcsSpannerComputationServer"
+    val cli = checkNotNull(Runfiles.preload().unmapped().getRuntimePath(Paths.get("_main", path)))
+    val log = temporaryFolder.newFile("$mode.log")
+    val process =
+      ProcessBuilder(cli.toString(), *args)
+        .redirectErrorStream(true)
+        .redirectOutput(log)
+        .apply { environment()["GOOGLE_APPLICATION_CREDENTIALS"] = adc.absolutePath }
+        .start()
+    try {
+      withTimeout(30_000) {
+        while (!log.readText().contains("GcsSpannerComputationsServer started, listening on")) {
+          check(process.isAlive) { log.readText() }
+          delay(100)
+        }
+      }
+      checkRunning()
+    } catch (e: Exception) {
+      throw AssertionError("TrusTEE $mode server: ${log.readText()}", e)
+    } finally {
+      process.destroy()
+      if (!process.waitFor(10, TimeUnit.SECONDS)) {
+        process.destroyForcibly().waitFor(5, TimeUnit.SECONDS)
+      }
+    }
   }
 
   @Test
