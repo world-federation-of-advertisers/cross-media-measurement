@@ -40,7 +40,6 @@ import org.wfanet.measurement.config.edpaggregator.TransportLayerSecurityParams
 import org.wfanet.measurement.edpaggregator.ModelLineCutover
 import org.wfanet.measurement.edpaggregator.ModelLineCutoverValidator
 import org.wfanet.measurement.edpaggregator.dataavailability.DataAvailabilityMonitor
-import org.wfanet.measurement.edpaggregator.dataavailability.DataAvailabilityMonitorMetrics
 import org.wfanet.measurement.edpaggregator.telemetry.EdpaTelemetry
 import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionMetadataServiceGrpcKt.ImpressionMetadataServiceCoroutineStub
 import org.wfanet.measurement.gcloud.gcs.GcsStorageClient
@@ -122,24 +121,7 @@ internal constructor(
       // HttpFunction.service is synchronous; runBlocking bridges to suspend functions.
       val hasAnyIssues = runBlocking {
         monitorConfigs.configsList
-          .map { config ->
-            var checkCompleted = false
-            try {
-              checkAndLogConfigIssues(config, monitoringWindows).also { checkCompleted = true }
-            } finally {
-              config.modelLineConfigsList
-                .map { it.modelLine }
-                .toSet()
-                .forEach { modelLine ->
-                  DataAvailabilityMonitorMetrics.recordCheck(
-                    config.edpImpressionPath,
-                    config.dataProviderName.ifBlank { null },
-                    modelLine,
-                    checkCompleted,
-                  )
-                }
-            }
-          }
+          .map { config -> checkAndLogConfigIssues(config, monitoringWindows) }
           .any { it }
       }
 
@@ -221,6 +203,8 @@ internal constructor(
         monitoringWindows = monitoringWindows,
         impressionMetadataStub = impressionMetadataStub,
         dataProviderName = config.dataProviderName.ifEmpty { null },
+        storageRoot =
+          if (fileSystemPath.isNullOrEmpty()) "gs://${config.storage.gcs.bucketName}" else null,
       )
 
     val unprocessedDoneThreshold: Duration =
@@ -378,6 +362,8 @@ internal constructor(
     }
 
     private fun loadMonitorConfigs(): DataAvailabilityMonitorConfigs = runBlocking {
+      // Preserve validation at framework startup, even with the optional RPC check disabled.
+      check(impressionMetadataTarget.isNotEmpty())
       val configBlobKey =
         requireNotNull(System.getenv("CONFIG_BLOB_KEY")) {
           "CONFIG_BLOB_KEY environment variable must be set"
