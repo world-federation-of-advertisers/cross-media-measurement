@@ -65,6 +65,7 @@ import org.wfanet.measurement.edpaggregator.v1alpha.RawImpressionUploadModelLine
 import org.wfanet.measurement.edpaggregator.v1alpha.RawImpressionUploadServiceGrpcKt.RawImpressionUploadServiceCoroutineStub
 import org.wfanet.measurement.edpaggregator.v1alpha.UploadHealingOperation
 import org.wfanet.measurement.edpaggregator.v1alpha.UploadHealingOperationServiceGrpcKt.UploadHealingOperationServiceCoroutineStub
+import org.wfanet.measurement.edpaggregator.v1alpha.UploadHealingOperationView
 import org.wfanet.measurement.edpaggregator.v1alpha.VidLabelerParams
 import org.wfanet.measurement.edpaggregator.v1alpha.VidLabelingJob
 import org.wfanet.measurement.edpaggregator.v1alpha.VidLabelingJobServiceGrpcKt.VidLabelingJobServiceCoroutineStub
@@ -1124,7 +1125,10 @@ class VidLabelerApp(
     val operation =
       rpcThrottlers.metadataRead.onReady {
         uploadHealingOperationsStub.getUploadHealingOperation(
-          getUploadHealingOperationRequest { name = operationName }
+          getUploadHealingOperationRequest {
+            name = operationName
+            view = UploadHealingOperationView.BASIC
+          }
         )
       }
     return operation.state != UploadHealingOperation.State.COMPLETE

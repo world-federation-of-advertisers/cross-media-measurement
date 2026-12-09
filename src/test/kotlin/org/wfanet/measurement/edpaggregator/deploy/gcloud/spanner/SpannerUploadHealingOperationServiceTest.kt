@@ -51,8 +51,10 @@ import org.wfanet.measurement.internal.edpaggregator.approveUploadHealingOperati
 import org.wfanet.measurement.internal.edpaggregator.copy
 import org.wfanet.measurement.internal.edpaggregator.finalizeUploadHealingOperationRequest
 import org.wfanet.measurement.internal.edpaggregator.getUploadHealingOperationRequest
+import org.wfanet.measurement.internal.edpaggregator.getUploadHealingStepRequest
 import org.wfanet.measurement.internal.edpaggregator.labeledOutputManifest
 import org.wfanet.measurement.internal.edpaggregator.listUploadHealingOperationsRequest
+import org.wfanet.measurement.internal.edpaggregator.listUploadHealingStepsRequest
 import org.wfanet.measurement.internal.edpaggregator.reconcileUploadHealingOperationRequest
 import org.wfanet.measurement.internal.edpaggregator.retryUploadHealingOperationRequest
 import org.wfanet.measurement.internal.edpaggregator.uploadHealingOperation
@@ -784,6 +786,146 @@ class SpannerUploadHealingOperationServiceTest {
     assertThat(readCorrectionCandidate(CANDIDATE_IDS[1]).state)
       .isEqualTo(RawImpressionUploadCorrectionCandidate.State.STATE_ASSIGNED)
   }
+
+  @Test
+  fun `step pages follow recovery order and reject a changed plan`() =
+    runBlocking<Unit> {
+      insertCorrectionCandidate(CANDIDATE_IDS[0])
+      val service = SpannerUploadHealingOperationService(spannerDatabase.databaseClient)
+      val draft =
+        draftRequest(
+          listOf(CANDIDATE_IDS[0]),
+          listOf(planStep(2L, REPLACEMENT_UPLOAD_ID), planStep(1L, SOURCE_UPLOAD_ID)),
+        )
+      val plan = service.reconcileUploadHealingOperation(draft)
+      val request = listUploadHealingStepsRequest {
+        dataProviderResourceId = DATA_PROVIDER_ID
+        uploadHealingOperationId = OPERATION_ID
+        pageSize = 1
+      }
+
+      val first = service.listUploadHealingSteps(request)
+      assertThat(first.uploadHealingStepsList.map { it.uploadHealingStepId }).containsExactly(1L)
+      assertThat(first.hasNextPageToken()).isTrue()
+      val step =
+        service.getUploadHealingStep(
+          getUploadHealingStepRequest {
+            dataProviderResourceId = DATA_PROVIDER_ID
+            uploadHealingOperationId = OPERATION_ID
+            uploadHealingStepId = 1L
+          }
+        )
+      assertThat(step).isEqualTo(first.uploadHealingStepsList.single())
+      val nextRequest = request.copy { pageToken = first.nextPageToken }
+      val last = service.listUploadHealingSteps(nextRequest)
+      assertThat(last.uploadHealingStepsList.map { it.uploadHealingStepId }).containsExactly(2L)
+      assertThat(last.hasNextPageToken()).isFalse()
+      val summary =
+        service.getUploadHealingOperation(
+          getUploadHealingOperationRequest {
+            dataProviderResourceId = DATA_PROVIDER_ID
+            uploadHealingOperationId = OPERATION_ID
+            excludeSteps = true
+          }
+        )
+      assertThat(summary.stepsList).isEmpty()
+      assertThat(summary.etag).isEqualTo(plan.etag)
+      service.reconcileUploadHealingOperation(
+        draft.copy {
+          requestId = UUID.randomUUID().toString()
+          etag = plan.etag
+          uploadHealingOperation = uploadHealingOperation.copy { reason = "updated diagnosis" }
+        }
+      )
+      val error =
+        assertFailsWith<StatusRuntimeException> { service.listUploadHealingSteps(nextRequest) }
+      assertThat(error.status.code).isEqualTo(Status.Code.ABORTED)
+    }
+
+  @Test
+  fun `step pages split by bytes and allow a large single manifest`() =
+    runBlocking<Unit> {
+      insertCorrectionCandidate(CANDIDATE_IDS[0])
+      val service = SpannerUploadHealingOperationService(spannerDatabase.databaseClient)
+      fun largeStep(id: Long, uploadId: String, blobCount: Int) =
+        planStep(id, uploadId).copy {
+          labeledOutputManifest = labeledOutputManifest {
+            for (index in 0 until blobCount) {
+              blobs +=
+                LabeledOutputManifestKt.blobVersion {
+                  blobUri = "gs://output/$uploadId/${"a".repeat(900)}/$index"
+                  generation = 100L + index
+                }
+            }
+          }
+        }
+      val smallerStep = largeStep(1L, SOURCE_UPLOAD_ID, 700)
+      val largeStep = largeStep(2L, REPLACEMENT_UPLOAD_ID, 1400)
+      val plan =
+        service.reconcileUploadHealingOperation(
+          draftRequest(listOf(CANDIDATE_IDS[0]), listOf(smallerStep, largeStep))
+        )
+      assertThat(plan.serializedSize).isLessThan(4 * 1024 * 1024)
+
+      val request = listUploadHealingStepsRequest {
+        dataProviderResourceId = DATA_PROVIDER_ID
+        uploadHealingOperationId = OPERATION_ID
+        pageSize = 50
+      }
+      val first = service.listUploadHealingSteps(request)
+      assertThat(first.uploadHealingStepsList).containsExactly(plan.stepsList[0])
+      assertThat(first.hasNextPageToken()).isTrue()
+      val second = service.listUploadHealingSteps(request.copy { pageToken = first.nextPageToken })
+      assertThat(second.uploadHealingStepsList).containsExactly(plan.stepsList[1])
+      assertThat(second.serializedSize).isGreaterThan(1024 * 1024)
+      assertThat(second.hasNextPageToken()).isFalse()
+      assertThat(
+          service.getUploadHealingStep(
+            getUploadHealingStepRequest {
+              dataProviderResourceId = DATA_PROVIDER_ID
+              uploadHealingOperationId = OPERATION_ID
+              uploadHealingStepId = 2L
+            }
+          )
+        )
+        .isEqualTo(plan.stepsList[1])
+    }
+
+  @Test
+  fun `basic operation pages split by bytes`() =
+    runBlocking<Unit> {
+      val service = SpannerUploadHealingOperationService(spannerDatabase.databaseClient)
+      val plans =
+        CANDIDATE_IDS.take(2).mapIndexed { index, id ->
+          insertCorrectionCandidate(id)
+          val request =
+            draftRequest(
+              listOf(id),
+              listOf(planStep(1L, SOURCE_UPLOAD_ID, candidateId = id)),
+              OPERATION_IDS[index],
+              CREATE_REQUEST_IDS[index],
+            )
+          service.reconcileUploadHealingOperation(
+            request.copy {
+              uploadHealingOperation =
+                uploadHealingOperation.copy { reason = "a".repeat(600 * 1024) }
+            }
+          )
+        }
+      val request = listUploadHealingOperationsRequest {
+        dataProviderResourceId = DATA_PROVIDER_ID
+        excludeSteps = true
+        pageSize = 50
+      }
+      val first = service.listUploadHealingOperations(request)
+      assertThat(first.uploadHealingOperationsList).containsExactly(plans[0].copy { steps.clear() })
+      assertThat(first.hasNextPageToken()).isTrue()
+      val second =
+        service.listUploadHealingOperations(request.copy { pageToken = first.nextPageToken })
+      assertThat(second.uploadHealingOperationsList)
+        .containsExactly(plans[1].copy { steps.clear() })
+      assertThat(second.hasNextPageToken()).isFalse()
+    }
 
   @Test
   fun `list paginates and filters plans`(): Unit = runBlocking {

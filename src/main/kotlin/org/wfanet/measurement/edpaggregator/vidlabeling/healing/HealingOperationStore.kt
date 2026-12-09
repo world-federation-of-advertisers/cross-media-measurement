@@ -26,11 +26,14 @@ import org.wfanet.measurement.edpaggregator.v1alpha.ListUploadHealingOperationsR
 import org.wfanet.measurement.edpaggregator.v1alpha.ReconcileUploadHealingOperationRequestKt
 import org.wfanet.measurement.edpaggregator.v1alpha.UploadHealingOperation
 import org.wfanet.measurement.edpaggregator.v1alpha.UploadHealingOperationServiceGrpcKt.UploadHealingOperationServiceCoroutineStub
+import org.wfanet.measurement.edpaggregator.v1alpha.UploadHealingOperationView
 import org.wfanet.measurement.edpaggregator.v1alpha.UploadHealingStep
 import org.wfanet.measurement.edpaggregator.v1alpha.advanceUploadHealingOperationRequest
 import org.wfanet.measurement.edpaggregator.v1alpha.advanceUploadHealingStepRequest
+import org.wfanet.measurement.edpaggregator.v1alpha.copy
 import org.wfanet.measurement.edpaggregator.v1alpha.finalizeUploadHealingOperationRequest
 import org.wfanet.measurement.edpaggregator.v1alpha.reconcileUploadHealingOperationRequest
+import org.wfanet.measurement.edpaggregator.vidlabeling.VidLabelingMetadataReader
 
 data class ReconcileUploadHealingOperationCommand(
   val parent: String,
@@ -150,12 +153,28 @@ class GrpcHealingOperationStore(
   override suspend fun getUploadHealingOperation(
     request: GetUploadHealingOperationRequest
   ): UploadHealingOperation =
-    rpcThrottlers.metadataRead.onReady { stub.getUploadHealingOperation(request) }
+    VidLabelingMetadataReader.getHealingOperationWithSteps(
+      stub,
+      request.name,
+      rpcThrottlers.metadataRead,
+    )
 
   override suspend fun listUploadHealingOperations(
     request: ListUploadHealingOperationsRequest
-  ): ListUploadHealingOperationsResponse =
-    rpcThrottlers.metadataRead.onReady { stub.listUploadHealingOperations(request) }
+  ): ListUploadHealingOperationsResponse {
+    val response =
+      rpcThrottlers.metadataRead.onReady {
+        stub.listUploadHealingOperations(request.copy { view = UploadHealingOperationView.BASIC })
+      }
+    val operations =
+      response.uploadHealingOperationsList.map {
+        VidLabelingMetadataReader.withHealingSteps(stub, it, rpcThrottlers.metadataRead)
+      }
+    return response.copy {
+      uploadHealingOperations.clear()
+      uploadHealingOperations += operations
+    }
+  }
 
   override suspend fun advanceUploadHealingOperation(
     request: AdvanceUploadHealingOperationCommand
