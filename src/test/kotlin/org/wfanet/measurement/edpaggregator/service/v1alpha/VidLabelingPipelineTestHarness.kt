@@ -286,6 +286,9 @@ data class PipelineHarnessConfig(
   val populationSpec: PopulationSpec? = null,
   val eventTemplateFieldMapping: Map<String, String> = emptyMap(),
   val fixedDoubleColumns: Map<String, Double> = emptyMap(),
+  val fixedStringColumns: Map<String, String> = emptyMap(),
+  val additionalEntityKeyColumns: Map<String, String> = emptyMap(),
+  val getModelLine: (suspend (GetModelLineRequest) -> ModelLine)? = null,
   val extraModelLines: List<ModelLineFixture> = emptyList(),
   val includeDefaultModelLines: Boolean = true,
   val externalModelLines: Set<String> = emptySet(),
@@ -314,6 +317,7 @@ data class ModelLineFixture(
   val memoized: Boolean,
   val activeStart: Instant,
   val activeEnd: Instant? = null,
+  val populationSpec: PopulationSpec? = null,
 )
 
 data class RawEventFixture(
@@ -399,7 +403,8 @@ abstract class VidLabelingPipelineTestHarness(
       }
 
       override suspend fun getModelLine(request: GetModelLineRequest): ModelLine =
-        modelLines.single { it.name == request.name }
+        pipelineConfig.getModelLine?.invoke(request)
+          ?: modelLines.single { it.name == request.name }
     }
   protected val modelRolloutsService =
     object : ModelRolloutsGrpcKt.ModelRolloutsCoroutineImplBase() {
@@ -645,7 +650,18 @@ abstract class VidLabelingPipelineTestHarness(
     workItemAttemptsStub =
       WorkItemAttemptsGrpcKt.WorkItemAttemptsCoroutineStub(workItemPublicServer.channel)
 
-    val modelLineConfig = modelLineConfig()
+    val configsByModelLine =
+      modelLineFixtures.associate { fixture ->
+        fixture.name to
+          modelLineConfig()
+            .toBuilder()
+            .apply {
+              if (fixture.populationSpec != null) {
+                populationSpecBlobUri = populationSpecUri(fixture)
+              }
+            }
+            .build()
+      }
     dispatchSequencer =
       VidLabelingDispatchSequencer(
         rawImpressionUploadStub = uploadsStub,
@@ -667,7 +683,7 @@ abstract class VidLabelingPipelineTestHarness(
         queueName = VID_LABELER_QUEUE,
         poolAssignerQueueName = POOL_ASSIGNER_QUEUE,
         numberOfShards = pipelineConfig.numberOfShards,
-        modelLineConfigs = modelLineFixtures.associate { it.name to modelLineConfig },
+        modelLineConfigs = configsByModelLine,
         validateEventTemplateVersion = { _, version ->
           EventTemplates.getPopulationFields(pipelineConfig.eventDescriptor, version)
         },
@@ -694,7 +710,7 @@ abstract class VidLabelingPipelineTestHarness(
         overrideModelLines = overrides,
         recoverySourceUpload = source,
         recoveryOperationId = operation,
-        modelLineConfigs = modelLineFixtures.associate { it.name to modelLineConfig },
+        modelLineConfigs = configsByModelLine,
         readEventDate = { uri -> readEventDate(uri) },
         readBlobMetadata = { key -> blobMetadata(key) },
         readBlobVersionMetadata = { key, generation -> blobVersionMetadata(key, generation) },
@@ -1495,6 +1511,9 @@ abstract class VidLabelingPipelineTestHarness(
       .isEqualTo(UploadHealingOperation.State.COMPLETE)
   }
 
+  private fun populationSpecUri(fixture: ModelLineFixture): String =
+    "file:///population-spec/" + fixture.name
+
   protected fun startApplications() {
     val rawParquetClient = { storageConfig: StorageConfig, kms: KmsClient ->
       parquetClient(
@@ -1597,10 +1616,18 @@ abstract class VidLabelingPipelineTestHarness(
           loadAssigner = { _, uri ->
             VirtualPeopleVidAssigner.fromCompiledNodeBlob(modelBytes(uri))
           },
-          buildImpressionConverter = { _, _ ->
+          buildImpressionConverter = { _, config ->
+            val population =
+              modelLineFixtures
+                .firstOrNull { populationSpecUri(it) == config.populationSpecBlobUri }
+                ?.populationSpec ?: comparisonPopulationSpec
             ParquetImpressionConverter(
               pipelineConfig.eventDescriptor,
-              PopulationAttributeWriter(pipelineConfig.eventDescriptor, comparisonPopulationSpec),
+              PopulationAttributeWriter(
+                pipelineConfig.eventDescriptor,
+                population,
+                config.eventTemplateVersion,
+              ),
             )
           },
           rpcThrottlers = throttlers,
@@ -1685,6 +1712,9 @@ abstract class VidLabelingPipelineTestHarness(
                   columns[PERSON_ID_COLUMN] = parquetValue { stringValue = event.personId }
                   columns[GENDER_COLUMN] = parquetValue { stringValue = event.gender }
                   columns[AGE_GROUP_COLUMN] = parquetValue { stringValue = event.ageGroup }
+                  for ((column, value) in pipelineConfig.fixedStringColumns) {
+                    columns[column] = parquetValue { stringValue = value }
+                  }
                   for ((column, value) in pipelineConfig.fixedDoubleColumns) {
                     columns[column] = parquetValue { doubleValue = value }
                   }
@@ -2377,6 +2407,7 @@ abstract class VidLabelingPipelineTestHarness(
         }
       }
       optionalEntityKeyFieldMapping["person"] = PERSON_ID_COLUMN
+      optionalEntityKeyFieldMapping.putAll(pipelineConfig.additionalEntityKeyColumns)
       populationSpecBlobUri = "file:///unused/population-spec"
       eventTemplateDescriptorBlobUri = "file:///unused/event-template-descriptor"
       eventTemplateType = pipelineConfig.eventDescriptor.fullName
