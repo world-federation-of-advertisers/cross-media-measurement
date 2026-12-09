@@ -177,7 +177,7 @@ locals {
       action   = "Compare fetch volume, backing RPCs, and instance pressure in EDPA Overview."
     }
     fetcher_recent_invocation_missing = {
-      name     = "Requisition Fetcher missed a successful scheduled invocation"
+      name     = "Requisition Fetcher has no recent successful invocation"
       query    = local.edpa_schedule_alert_queries.fetcher_recent_invocation_missing
       duration = "0s"
       action   = "Check Scheduler and the Fetcher logs; one provider failure can fail the invocation. Verify that normal runtime fits the configured grace."
