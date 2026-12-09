@@ -47,43 +47,51 @@ data class QueueWorkItemState(
 )
 
 /** Reads only aggregate metadata for the configured queues, never the serialized WorkItem. */
-suspend fun AsyncDatabaseClient.ReadContext.readQueueWorkItemStates(
+data class QueueWorkItemSnapshot(val readTime: Instant, val rows: List<QueueWorkItemState>)
+
+suspend fun AsyncDatabaseClient.readQueueWorkItemStates(
   queueIds: List<Long>
-): List<QueueWorkItemState> {
-  if (queueIds.isEmpty()) return emptyList()
-  return executeQuery(
-      statement(
-        """
+): QueueWorkItemSnapshot {
+  require(queueIds.isNotEmpty())
+  return singleUseReadOnlyTransaction().use { transaction ->
+    val rows =
+      transaction
+        .executeQuery(
+          statement(
+            """
         SELECT QueueId, State, COUNT(*) AS ItemCount, MIN(CreateTime) AS OldestCreateTime
         FROM WorkItems
         WHERE QueueId IN UNNEST(@queueIds) AND State IN UNNEST(@states)
         GROUP BY QueueId, State
         """
-          .trimIndent()
-      ) {
-        bind("queueIds").toInt64Array(queueIds)
-        bind("states")
-          .toInt64Array(
-            listOf(
-                WorkItem.State.QUEUED_VALUE,
-                WorkItem.State.RUNNING_VALUE,
-                WorkItem.State.FAILED_VALUE,
+              .trimIndent()
+          ) {
+            bind("queueIds").toInt64Array(queueIds)
+            bind("states")
+              .toInt64Array(
+                listOf(
+                    WorkItem.State.QUEUED_VALUE,
+                    WorkItem.State.RUNNING_VALUE,
+                    WorkItem.State.FAILED_VALUE,
+                    WorkItem.State.SUCCEEDED_VALUE,
+                  )
+                  .map(Int::toLong)
               )
-              .map(Int::toLong)
+          },
+          Options.tag("action=readQueueWorkItemStates"),
+          Options.priority(Options.RpcPriority.LOW),
+        )
+        .map { row ->
+          QueueWorkItemState(
+            row.getLong("QueueId"),
+            checkNotNull(WorkItem.State.forNumber(row.getLong("State").toInt())),
+            row.getLong("ItemCount"),
+            row.getTimestamp("OldestCreateTime").toInstant(),
           )
-      },
-      Options.tag("action=readQueueWorkItemStates"),
-      Options.priority(Options.RpcPriority.LOW),
-    )
-    .map { row ->
-      QueueWorkItemState(
-        row.getLong("QueueId"),
-        checkNotNull(WorkItem.State.forNumber(row.getLong("State").toInt())),
-        row.getLong("ItemCount"),
-        row.getTimestamp("OldestCreateTime").toInstant(),
-      )
-    }
-    .toList()
+        }
+        .toList()
+    QueueWorkItemSnapshot(transaction.readTimestamp.toInstant(), rows)
+  }
 }
 
 data class WorkItemResult(
