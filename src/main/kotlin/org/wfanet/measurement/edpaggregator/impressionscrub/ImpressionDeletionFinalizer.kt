@@ -187,8 +187,7 @@ class ImpressionDeletionFinalizer(
               receipt?.replacements?.containsKey(version) == true ||
               receipt?.unavailableArchives?.contains(version) == true
           ) {
-            if (softDeleted) unreadable()
-            emit(RawFingerprintSource(version, archived))
+            emit(RawFingerprintSource(version, archived, isSoftDeleted = softDeleted))
           }
         }
         family.live?.let { emitCandidate(it.number, archived = false) }
@@ -196,10 +195,7 @@ class ImpressionDeletionFinalizer(
           emitCandidate(version.number, archived = true, softDeleted = version.isSoftDeleted)
         }
       }
-    context.savedRawFingerprintSources.collect { source ->
-      if (source.isSoftDeleted) unreadable()
-      emit(source)
-    }
+    context.savedRawFingerprintSources.collect { source -> emit(source) }
   }
 
   /**

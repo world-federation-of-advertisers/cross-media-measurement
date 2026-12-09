@@ -489,12 +489,12 @@ class ImpressionDeletionManifests(
               chunk.clear()
             }
             sources.collect { source ->
-              check(!source.isSoftDeleted) { "Cannot read a soft-deleted rank source" }
               chunk.addSources(
                 ImpressionDeletionRankSourceChunk.Source.newBuilder()
                   .setUri(source.version.uri)
                   .setGeneration(source.version.generation)
                   .setArchived(source.archived)
+                  .setSoftDeleted(source.isSoftDeleted)
               )
               if (chunk.sourcesCount == INVENTORY_CHUNK_SIZE) flush()
             }
@@ -521,7 +521,11 @@ class ImpressionDeletionManifests(
         }
         for (source in chunk.sourcesList) {
           emit(
-            RawFingerprintSource(ScrubObjectVersion(source.uri, source.generation), source.archived)
+            RawFingerprintSource(
+              ScrubObjectVersion(source.uri, source.generation),
+              source.archived,
+              isSoftDeleted = source.softDeleted,
+            )
           )
         }
       }
