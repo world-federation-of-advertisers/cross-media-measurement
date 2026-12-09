@@ -2251,9 +2251,9 @@ a missing sample also occurs when an optional workload is disabled.
 Oldest unacknowledged delivery is the initial stuck-work signal. End-to-end
 fulfilment latency only measures completed work. Confidential Space and Cloud Run
 do not expose a comparable application restart counter; the Infrastructure view
-shows actual Kubernetes container restarts. Overview shows the age of the latest positive Fetcher sample and the
-latest successful Dashboard Compliance response. The provider filter applies
-to the native Fetcher charts.
+shows actual Kubernetes container restarts. Overview shows how long it has been
+since a successful Fetcher invocation and Dashboard Compliance response. Use the
+Fetcher provider filter for latency, volume, and errors.
 
 Fulfilment and VID labelling show the same per-VM heap chart because the
 deployed worker templates share a telemetry service name.
@@ -2271,7 +2271,7 @@ labels in that project. WorkItem polling also requires a representative query
 cost check and a canary that verifies snapshot freshness.
 
 Set `edpa_scheduled_job_inventory` in the environment's CMMS inputs for each
-enabled schedule or mode. Use the labels emitted by that job, set
+supported, enabled schedule or mode. Use the labels emitted by that job, set
 `enabled_since_seconds` to the time it was enabled, and set `max_age_seconds`
 to the schedule interval plus startup and processing grace. For example, a
 six-hour fallback can use seven hours (25200 seconds) if one hour covers the
@@ -2279,6 +2279,11 @@ normal runtime and metric delay. Omit schedules that are paused or undeployed.
 For an availability monitor reading the bucket root, use an empty string for
 the impression path label. Recovery entries use the CronJob container name
 and the relative impression path; separate jobs may use the same path.
+
+The Fetcher inventory uses the Cloud Run service name. The 200 response means
+every configured provider completed the invocation. Last-success per provider
+and for Event Group Activities need separate metrics; latency samples do not
+establish those completions.
 
 **Missed scheduled runs** reports configured jobs without a recent success
 after their grace expires, including jobs that never emitted. It covers the
