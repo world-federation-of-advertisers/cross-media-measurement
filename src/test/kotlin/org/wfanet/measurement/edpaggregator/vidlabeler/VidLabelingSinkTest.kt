@@ -843,7 +843,7 @@ class VidLabelingSinkTest {
         }
       val reader = ParquetStorageClient(conf, Path(tempFolder.root.toURI()))
       val blob = checkNotNull(reader.getBlob(file.name))
-      val footer = blob.readFooter()
+      val footer = reader.readFooter(file.name)
       val rows = blob.readRows().toList().map { DigestedEvent(row = it, digest = null) }
       val sink =
         sink(

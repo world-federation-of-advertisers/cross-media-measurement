@@ -355,11 +355,12 @@ class RawImpressionSource<E : ParquetRawEvent>(
     val blobUri = blob.blobUri
     val startTime: TimeSource.Monotonic.ValueTimeMark = TimeSource.Monotonic.markNow()
     logger.fine { "Reading raw-impression file $blobUri" }
+    val generationMatchedBlobUri = blob.generationMatchedBlobUri
     val parquetBlob =
-      parquetStorageClient.getBlob(blob.generationMatchedBlobUri)
+      parquetStorageClient.getBlob(generationMatchedBlobUri)
         ?: error("Raw-impression blob not found: $blobUri")
     // The labeler uses the event date and the declared nullability of its identity columns.
-    val sink = openSink(blobUri, parquetBlob.readFooter())
+    val sink = openSink(blobUri, parquetStorageClient.readFooter(generationMatchedBlobUri))
     var primary: Throwable? = null
     try {
       // The per-file scope owns this file's batch jobs; it returns the reader's
