@@ -13,7 +13,7 @@
 # limitations under the License.
 
 
-"""Check EDPA notification routing in the JSON output of terraform show."""
+"""Check EDPA alerts in Terraform saved plans and the plan-only routing fixture."""
 
 import argparse
 import json
@@ -85,11 +85,51 @@ def check_route(plan, require_dispatch=False, require_compliance=False, expected
                 raise AssertionError(f"{address}: channels differ from the effective operator route")
 
 
+
+def check_routing_fixture(path):
+    """Verify every routed policy in the three valid runs of the CMMS Terraform test."""
+    fixture_channels = {
+        "data_availability_cleanup_alert_notification_channels": ["projects/halo-cmm-dev/notificationChannels/2345"],
+        "vid_labeling_healing_alert_notification_channels": ["projects/halo-cmm-dev/notificationChannels/3456"],
+        "dashboard_alert_notification_channels": ["projects/halo-cmm-dev/notificationChannels/4567"],
+    }
+    fixture_channel = ["projects/halo-cmm-dev/notificationChannels/1234"]
+    routes = {"legacy": None, "routed": {"channels": fixture_channel}, "opt_out": {"channels": []}}
+    seen = set()
+    with path.open() as stream:
+        for record in map(json.loads, stream):
+            name = record.get("@testrun")
+            if record["type"] != "test_plan" or name not in routes:
+                continue
+            changes = record["test_plan"]["resource_changes"]
+            alerts = [
+                {"address": row["address"], "type": row["type"], "values": row["change"]["after"]}
+                for row in changes
+                if row["type"] == "google_monitoring_alert_policy" and row["change"]["after"] is not None
+            ]
+            # Terraform test reports planned resources as a flat list of changes.
+            inputs = dict(fixture_channels, edpa_operator_alert_route=routes[name])
+            plan = {
+                "variables": {key: {"value": value} for key, value in inputs.items()},
+                "planned_values": {"root_module": {"resources": alerts}},
+                "resource_changes": changes,
+            }
+            check_route(plan, require_dispatch=True, require_compliance=True,
+                        expected_channels=fixture_channel if name == "routed" else None)
+            seen.add(name)
+    if seen != routes.keys():
+        raise AssertionError(f"Missing Terraform fixture plans: {routes.keys() - seen}")
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("plan_json", type=Path)
+    parser.add_argument("--routing-fixture", action="store_true", help="Read terraform test -json -verbose output")
     parser.add_argument("--require-dispatch", action="store_true")
     parser.add_argument("--require-compliance", action="store_true")
     parser.add_argument("--expect-channel", action="append")
     args = parser.parse_args()
-    check_route(json.loads(args.plan_json.read_text()), args.require_dispatch, args.require_compliance, args.expect_channel)
+    if args.routing_fixture:
+        check_routing_fixture(args.plan_json)
+    else:
+        check_route(json.loads(args.plan_json.read_text()), args.require_dispatch, args.require_compliance, args.expect_channel)
