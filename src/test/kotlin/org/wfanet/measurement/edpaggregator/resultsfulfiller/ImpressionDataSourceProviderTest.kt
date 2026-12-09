@@ -16,6 +16,7 @@
 
 package org.wfanet.measurement.edpaggregator.resultsfulfiller
 
+import com.google.cloud.storage.Storage
 import com.google.common.truth.Truth.assertThat
 import com.google.protobuf.ByteString
 import com.google.protobuf.timestamp
@@ -27,9 +28,26 @@ import java.io.File
 import java.time.Duration
 import java.time.LocalDate
 import java.time.ZoneId
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.test.assertFailsWith
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.job
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.yield
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
@@ -37,6 +55,7 @@ import org.junit.runner.RunWith
 import org.junit.runners.JUnit4
 import org.mockito.kotlin.any
 import org.mockito.kotlin.argumentCaptor
+import org.mockito.kotlin.mock
 import org.mockito.kotlin.times
 import org.mockito.kotlin.verify
 import org.mockito.kotlin.whenever
@@ -57,12 +76,15 @@ import org.wfanet.measurement.edpaggregator.v1alpha.blobDetails
 import org.wfanet.measurement.edpaggregator.v1alpha.entityKeyGroup
 import org.wfanet.measurement.edpaggregator.v1alpha.impressionMetadata
 import org.wfanet.measurement.edpaggregator.v1alpha.listImpressionMetadataResponse
+import org.wfanet.measurement.gcloud.gcs.GcsStorageClient
 import org.wfanet.measurement.storage.BlobUri
+import org.wfanet.measurement.storage.ConditionalOperationStorageClient
 import org.wfanet.measurement.storage.SelectedStorageClient
 import org.wfanet.measurement.storage.StorageClient
 import org.wfanet.measurement.storage.filesystem.FileSystemStorageClient
 import org.wfanet.measurement.storage.testing.InMemoryStorageClient
 
+@OptIn(ExperimentalCoroutinesApi::class)
 @RunWith(JUnit4::class)
 class ImpressionDataSourceProviderTest {
 
@@ -87,6 +109,8 @@ class ImpressionDataSourceProviderTest {
   private fun createService(
     modelLineDataSources: Map<String, ModelLineDataSource> = emptyMap(),
     modelLineStorageClient: StorageClient? = null,
+    metadataStorageClientFactory: ((BlobUri) -> ConditionalOperationStorageClient)? = null,
+    metadataReadConcurrency: Int = 16,
   ): ImpressionDataSourceProvider {
     val storageClientFactory: (BlobUri) -> StorageClient =
       modelLineStorageClient?.let { storageClient -> { _: BlobUri -> storageClient } }
@@ -99,7 +123,328 @@ class ImpressionDataSourceProviderTest {
       impressionsMetadataStorageConfig = StorageConfig(rootDirectory = tmp.root),
       modelLineDataSources = modelLineDataSources,
       modelLineStorageClientFactory = storageClientFactory,
+      metadataStorageClientFactory =
+        metadataStorageClientFactory
+          ?: { uri ->
+            SelectedStorageClient(uri, tmp.root).underlyingClient
+          },
+      metadataReadConcurrency = metadataReadConcurrency,
     )
+  }
+
+  @Test
+  fun `listImpressionDataSources shares clients within each bucket and keeps blob contents`() =
+    runTest {
+      val period = interval {
+        startTime = timestamp { seconds = 1 }
+        endTime = timestamp { seconds = 2 }
+      }
+      val firstStorage = InMemoryStorageClient()
+      val secondStorage = InMemoryStorageClient()
+      val metadata =
+        writeMetadataFixture(firstStorage, listOf("first", "second"), period, "first-bucket") +
+          writeMetadataFixture(secondStorage, listOf("third"), period, "second-bucket")
+      whenever(impressionMetadataServiceMock.listImpressionMetadata(any()))
+        .thenReturn(listImpressionMetadataResponse { impressionMetadata += metadata })
+      val clientCreations = mutableMapOf<String, Int>()
+      val service =
+        createService(
+          metadataStorageClientFactory = { uri ->
+            clientCreations[uri.bucket] = clientCreations.getOrDefault(uri.bucket, 0) + 1
+            when (uri.bucket) {
+              "first-bucket" -> firstStorage
+              "second-bucket" -> secondStorage
+              else -> error("Unexpected bucket")
+            }
+          }
+        )
+
+      val result =
+        service.listImpressionDataSources(
+          fullModelLine,
+          listOf(referenceEventGroup("fixture", period)),
+        )
+
+      assertThat(result.map { it.blobDetails.blobUri })
+        .containsExactly(
+          "file:///impressions/first",
+          "file:///impressions/second",
+          "file:///impressions/third",
+        )
+        .inOrder()
+      assertThat(clientCreations).containsExactly("first-bucket", 1, "second-bucket", 1)
+    }
+
+  @Test
+  fun `listImpressionDataSources bounds simultaneous reads and preserves input order`() = runTest {
+    val period = interval {
+      startTime = timestamp { seconds = 1 }
+      endTime = timestamp { seconds = 2 }
+    }
+    val storage = InMemoryStorageClient()
+    val keys = listOf("first", "second", "third")
+    val metadata = writeMetadataFixture(storage, keys, period)
+    whenever(impressionMetadataServiceMock.listImpressionMetadata(any()))
+      .thenReturn(listImpressionMetadataResponse { impressionMetadata += metadata })
+    val gates = keys.associateWith { CompletableDeferred<Unit>() }
+    val controlled = ControlledMetadataStorageClient(storage, gates)
+    val service =
+      createService(metadataStorageClientFactory = { controlled }, metadataReadConcurrency = 2)
+    val result = async {
+      service.listImpressionDataSources(
+        fullModelLine,
+        listOf(referenceEventGroup("fixture", period)),
+      )
+    }
+    try {
+      assertThat(controlled.started.receive()).isEqualTo("first")
+      runCurrent()
+      assertThat(controlled.active.get()).isEqualTo(2)
+      assertThat(controlled.started.receive()).isEqualTo("second")
+
+      gates.getValue("second").complete(Unit)
+      runCurrent()
+      assertThat(controlled.started.receive()).isEqualTo("third")
+      assertThat(controlled.active.get()).isEqualTo(2)
+      gates.getValue("third").complete(Unit)
+      runCurrent()
+      assertThat(result.isCompleted).isFalse()
+      gates.getValue("first").complete(Unit)
+
+      assertThat(result.await().map { it.blobDetails.blobUri })
+        .containsExactly(
+          "file:///impressions/first",
+          "file:///impressions/second",
+          "file:///impressions/third",
+        )
+        .inOrder()
+      assertThat(controlled.peak.get()).isEqualTo(2)
+      assertThat(controlled.active.get()).isEqualTo(0)
+    } finally {
+      result.cancelAndJoin()
+    }
+  }
+
+  @Test
+  fun `listImpressionDataSources cancels outstanding reads when caller is cancelled`() = runTest {
+    val period = interval {
+      startTime = timestamp { seconds = 1 }
+      endTime = timestamp { seconds = 2 }
+    }
+    val storage = InMemoryStorageClient()
+    val keys = listOf("first", "second", "third")
+    val metadata = writeMetadataFixture(storage, keys, period)
+    whenever(impressionMetadataServiceMock.listImpressionMetadata(any()))
+      .thenReturn(listImpressionMetadataResponse { impressionMetadata += metadata })
+    val controlled =
+      ControlledMetadataStorageClient(storage, keys.associateWith { CompletableDeferred() })
+    val service =
+      createService(metadataStorageClientFactory = { controlled }, metadataReadConcurrency = 2)
+    val result = async {
+      service.listImpressionDataSources(
+        fullModelLine,
+        listOf(referenceEventGroup("fixture", period)),
+      )
+    }
+    controlled.started.receive()
+    runCurrent()
+    assertThat(controlled.active.get()).isEqualTo(2)
+
+    result.cancelAndJoin()
+
+    assertFailsWith<CancellationException> { result.await() }
+    assertThat(controlled.active.get()).isEqualTo(0)
+    assertThat(controlled.cancelled.get()).isEqualTo(2)
+  }
+
+  @Test
+  fun `listImpressionDataSources propagates read failure and cancels siblings`() = runTest {
+    val period = interval {
+      startTime = timestamp { seconds = 1 }
+      endTime = timestamp { seconds = 2 }
+    }
+    val storage = InMemoryStorageClient()
+    val keys = listOf("first", "second")
+    val metadata = writeMetadataFixture(storage, keys, period)
+    whenever(impressionMetadataServiceMock.listImpressionMetadata(any()))
+      .thenReturn(listImpressionMetadataResponse { impressionMetadata += metadata })
+    val controlled =
+      ControlledMetadataStorageClient(
+        storage,
+        keys.associateWith { CompletableDeferred() },
+        failureKey = "second",
+      )
+    val service =
+      createService(metadataStorageClientFactory = { controlled }, metadataReadConcurrency = 2)
+
+    val exception =
+      assertFailsWith<ImpressionReadException> {
+        service.listImpressionDataSources(
+          fullModelLine,
+          listOf(referenceEventGroup("fixture", period)),
+        )
+      }
+
+    assertThat(exception.code).isEqualTo(ImpressionReadException.Code.BLOB_NOT_FOUND)
+    assertThat(controlled.active.get()).isEqualTo(0)
+    assertThat(controlled.cancelled.get()).isGreaterThan(0)
+  }
+
+  @Test
+  fun `listImpressionDataSources shares the read limit across concurrent lookups`() = runTest {
+    val period = interval {
+      startTime = timestamp { seconds = 1 }
+      endTime = timestamp { seconds = 2 }
+    }
+    val storage = InMemoryStorageClient()
+    val keys = listOf("first", "second")
+    val metadata = writeMetadataFixture(storage, keys, period)
+    whenever(impressionMetadataServiceMock.listImpressionMetadata(any()))
+      .thenReturn(listImpressionMetadataResponse { impressionMetadata += metadata })
+    val gates = keys.associateWith { CompletableDeferred<Unit>() }
+    val controlled = ControlledMetadataStorageClient(storage, gates)
+    val lookupsStarted = Channel<Unit>(Channel.UNLIMITED)
+    val service =
+      createService(
+        metadataStorageClientFactory = {
+          lookupsStarted.trySend(Unit)
+          controlled
+        },
+        metadataReadConcurrency = 2,
+      )
+    val results =
+      List(2) {
+        async {
+          service.listImpressionDataSources(
+            fullModelLine,
+            listOf(referenceEventGroup("fixture", period)),
+          )
+        }
+      }
+    try {
+      repeat(2) { lookupsStarted.receive() }
+      runCurrent()
+      assertThat(controlled.active.get()).isEqualTo(2)
+      gates.values.forEach { it.complete(Unit) }
+
+      assertThat(results.awaitAll().map { it.size }).containsExactly(2, 2)
+      assertThat(controlled.peak.get()).isEqualTo(2)
+      assertThat(controlled.active.get()).isEqualTo(0)
+    } finally {
+      results.forEach { it.cancelAndJoin() }
+    }
+  }
+
+  @Test
+  fun `failed metadata read waits for an already started blocking GCS call to return`() =
+    runBlocking {
+      val period = interval {
+        startTime = timestamp { seconds = 1 }
+        endTime = timestamp { seconds = 2 }
+      }
+      val metadata =
+        writeMetadataFixture(InMemoryStorageClient(), listOf("first", "second"), period).map {
+          it
+            .toBuilder()
+            .setBlobUri(it.blobUri.replace("file:///metadata/", "gs://metadata/"))
+            .build()
+        }
+      whenever(impressionMetadataServiceMock.listImpressionMetadata(any()))
+        .thenReturn(listImpressionMetadataResponse { impressionMetadata += metadata })
+      val secondStarted = CountDownLatch(1)
+      val release = CountDownLatch(1)
+      val secondJob = CompletableDeferred<Job>()
+      val storage = mock<Storage>()
+      whenever(storage.get("metadata", "first")).thenAnswer {
+        check(secondStarted.await(5, TimeUnit.SECONDS)) { "Second GCS GET never started" }
+        null
+      }
+      whenever(storage.get("metadata", "second")).thenAnswer {
+        secondStarted.countDown()
+        check(release.await(10, TimeUnit.SECONDS)) { "Blocking GCS GET was not released" }
+        null
+      }
+      val gcs = GcsStorageClient(storage, "metadata")
+      val client =
+        object : ConditionalOperationStorageClient by gcs {
+          override suspend fun getBlob(blobKey: String): StorageClient.Blob? {
+            if (blobKey == "second") secondJob.complete(currentCoroutineContext().job)
+            return gcs.getBlob(blobKey)
+          }
+        }
+      val service =
+        createService(metadataStorageClientFactory = { client }, metadataReadConcurrency = 2)
+      val lookup =
+        async(Dispatchers.Default) {
+          runCatching {
+            service.listImpressionDataSources(
+              fullModelLine,
+              listOf(referenceEventGroup("fixture", period)),
+            )
+          }
+        }
+      try {
+        withTimeout(5_000) {
+          val job = secondJob.await()
+          while (!job.isCancelled) yield()
+        }
+        // Cancelling the child does not interrupt Storage.get, so the read permit is still held.
+        assertThat(lookup.isCompleted).isFalse()
+        release.countDown()
+        val failure = lookup.await().exceptionOrNull()
+        assertThat(failure).isInstanceOf(ImpressionReadException::class.java)
+        assertThat((failure as ImpressionReadException).code)
+          .isEqualTo(ImpressionReadException.Code.BLOB_NOT_FOUND)
+        assertThat(failure.blobKey).isEqualTo("gs://metadata/first")
+      } finally {
+        release.countDown()
+        lookup.cancelAndJoin()
+      }
+    }
+
+  private suspend fun writeMetadataFixture(
+    storage: InMemoryStorageClient,
+    keys: List<String>,
+    period: Interval,
+    bucket: String = "metadata",
+  ): List<ImpressionMetadata> =
+    keys.map { key ->
+      storage.writeBlob(key, blobDetails { blobUri = "file:///impressions/$key" }.toByteString())
+      impressionMetadata {
+        name = "dataProviders/123/impressionMetadatas/$key"
+        modelLine = fullModelLine
+        blobUri = "file:///$bucket/$key"
+        interval = period
+      }
+    }
+
+  private class ControlledMetadataStorageClient(
+    private val delegate: ConditionalOperationStorageClient,
+    private val gates: Map<String, CompletableDeferred<Unit>>,
+    private val failureKey: String? = null,
+  ) : ConditionalOperationStorageClient by delegate {
+    val started = Channel<String>(Channel.UNLIMITED)
+    val active = AtomicInteger()
+    val peak = AtomicInteger()
+    val cancelled = AtomicInteger()
+
+    override suspend fun getBlob(blobKey: String): StorageClient.Blob? {
+      val now = active.incrementAndGet()
+      peak.updateAndGet { maxOf(it, now) }
+      try {
+        started.send(blobKey)
+        if (blobKey == failureKey) {
+          throw ImpressionReadException(blobKey, ImpressionReadException.Code.BLOB_NOT_FOUND)
+        }
+        gates.getValue(blobKey).await()
+        return delegate.getBlob(blobKey)
+      } catch (e: CancellationException) {
+        cancelled.incrementAndGet()
+        throw e
+      } finally {
+        active.decrementAndGet()
+      }
+    }
   }
 
   private suspend fun writeDoneMarker(
