@@ -275,6 +275,64 @@ class ParquetReferenceBucketScrubberTest {
     }
 
   @Test
+  fun `writes NULL for matching string and integer buckets in required and nullable columns`() =
+    runBlocking<Unit> {
+      for (stringId in listOf(true, false)) {
+        for (nullable in listOf(true, false)) {
+          val type = if (stringId) "binary bucket (STRING)" else "int64 bucket"
+          val repetition = if (nullable) "optional" else "required"
+          val schema =
+            MessageTypeParser.parseMessageType(
+              "message input { $repetition $type; required int32 event; }"
+            )
+          val groups = SimpleGroupFactory(schema)
+          val input = path("bucket-$stringId-$nullable.pq")
+          ExampleParquetWriter.builder(input).withConf(conf).withType(schema).build().use {
+            val match = groups.newGroup().append("event", 1)
+            val alreadyBlank = groups.newGroup().append("event", 2)
+            val existingId = groups.newGroup().append("event", 3)
+            val zero = groups.newGroup().append("event", 4)
+            if (stringId) {
+              match.append("bucket", "123")
+              if (!nullable) alreadyBlank.append("bucket", "")
+              existingId.append("bucket", "00123")
+              zero.append("bucket", "0")
+            } else {
+              match.append("bucket", 123L)
+              if (!nullable) alreadyBlank.append("bucket", -1L)
+              existingId.append("bucket", -1L)
+              zero.append("bucket", 0L)
+            }
+            for (row in listOf(match, alreadyBlank, existingId, zero)) it.write(row)
+          }
+
+          val output = path("clean-$stringId-$nullable.pq")
+          assertThat(scrubber.stage(input, output, "bucket", setOf("123"))).isTrue()
+          val rows = read(output, encryptedConf)
+          val writtenBucket = rows.first().type.getType("bucket").asPrimitiveType()
+          val originalBucket = schema.getType("bucket").asPrimitiveType()
+          assertThat(writtenBucket.repetition).isEqualTo(Type.Repetition.OPTIONAL)
+          assertThat(writtenBucket.primitiveTypeName).isEqualTo(originalBucket.primitiveTypeName)
+          assertThat(writtenBucket.logicalTypeAnnotation)
+            .isEqualTo(originalBucket.logicalTypeAnnotation)
+          assertThat(rows.map { it.getInteger("event", 0) }).containsExactly(1, 2, 3, 4).inOrder()
+          assertThat(rows.map { it.getFieldRepetitionCount("bucket") })
+            .containsExactly(0, if (nullable) 0 else 1, 1, 1)
+            .inOrder()
+          if (stringId) {
+            if (!nullable) assertThat(rows[1].getString("bucket", 0)).isEmpty()
+            assertThat(rows[2].getString("bucket", 0)).isEqualTo("00123")
+            assertThat(rows[3].getString("bucket", 0)).isEqualTo("0")
+          } else {
+            if (!nullable) assertThat(rows[1].getLong("bucket", 0)).isEqualTo(-1L)
+            assertThat(rows[2].getLong("bucket", 0)).isEqualTo(-1L)
+            assertThat(rows[3].getLong("bucket", 0)).isEqualTo(0L)
+          }
+        }
+      }
+    }
+
+  @Test
   fun `makes no replacement for an unmatched Parquet file`() = runBlocking {
     val source = source(conf)
     val output = path("output.pq")
