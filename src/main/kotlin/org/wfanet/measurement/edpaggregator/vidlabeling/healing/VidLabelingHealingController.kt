@@ -193,17 +193,24 @@ class VidLabelingHealingController(
   }
 
   /** Result of one controller invocation. */
-  data class RunResult(val processedDataProviders: Int, val failedDataProviders: Int)
+  data class RunResult(
+    val processedDataProviders: Int,
+    val failedDataProviders: Int,
+    /** Whether recovery finished without handled backend or planning failures. */
+    val recoveryChecksCompleted: Boolean = true,
+  )
 
   /** Reconciles draft plans and advances active operations. */
   suspend fun run(): RunResult {
     var processed = 0
     var failed = 0
+    var recoveryChecksCompleted = true
     for (config in dataProviderConfigs.values.sortedBy { it.name }) {
       try {
-        reconcileDraft(config)
-        advanceUntilBlocked(config)
+        val reconciled = reconcileDraft(config)
+        val advanced = advanceUntilBlocked(config)
         candidateCleaner.purge(config.name)
+        if (!reconciled || !advanced) recoveryChecksCompleted = false
         processed++
       } catch (e: Exception) {
         if (e is CancellationException) throw e
@@ -225,14 +232,15 @@ class VidLabelingHealingController(
         logger.log(Level.WARNING, "Healing controller could not process ${config.name}", e)
       }
     }
-    return RunResult(processed, failed)
+    return RunResult(processed, failed, recoveryChecksCompleted)
   }
 
-  private suspend fun advanceUntilBlocked(config: DataProviderConfig) {
+  private suspend fun advanceUntilBlocked(config: DataProviderConfig): Boolean {
+    var completed = true
     repeat(MAX_TRANSITIONS_PER_RUN) {
-      val before = listOperations(config.name, ACTIVE_STATES).singleOrNull() ?: return
-      advanceActiveOperation(config, before)
-      val after = listOperations(config.name, ACTIVE_STATES).singleOrNull() ?: return
+      val before = listOperations(config.name, ACTIVE_STATES).singleOrNull() ?: return completed
+      if (!advanceActiveOperation(config, before)) completed = false
+      val after = listOperations(config.name, ACTIVE_STATES).singleOrNull() ?: return completed
       if (after.etag == before.etag) {
         if (
           after.hasUpdateTime() &&
@@ -246,12 +254,13 @@ class VidLabelingHealingController(
             )
           )
         }
-        return
+        return completed
       }
     }
+    return completed
   }
 
-  private suspend fun reconcileDraft(config: DataProviderConfig) {
+  private suspend fun reconcileDraft(config: DataProviderConfig): Boolean {
     val operations = listOperations(config.name, NONTERMINAL_STATES)
     val blocking = mutableListOf<UploadHealingOperation>()
     blocking += operations.filter { it.state in ACTIVE_STATES }
@@ -268,13 +277,13 @@ class VidLabelingHealingController(
             setOf(UploadHealingOperation.State.APPROVED, UploadHealingOperation.State.DRAINING)
         ) {
           advanceOperation(operation, UploadHealingOperation.State.APPROVAL_REQUIRED)
-          return
+          return true
         }
       }
       blocking += operation
     }
     check(blocking.size <= 1) { "${config.name} has multiple active healing operations" }
-    if (blocking.isNotEmpty()) return
+    if (blocking.isNotEmpty()) return true
 
     val drafts =
       operations.filter {
@@ -297,7 +306,7 @@ class VidLabelingHealingController(
           it.state == RawImpressionUploadCorrectionCandidate.State.PENDING ||
             it.uploadHealingOperation == draft?.name
         }
-    if (summaries.isEmpty()) return
+    if (summaries.isEmpty()) return true
 
     val operationId =
       draft?.name?.let {
@@ -383,6 +392,7 @@ class VidLabelingHealingController(
         reconciled.name,
       )
     )
+    return !planningFailed
   }
 
   private suspend fun currentOwnerNames(
@@ -442,7 +452,7 @@ class VidLabelingHealingController(
   private suspend fun advanceActiveOperation(
     config: DataProviderConfig,
     active: UploadHealingOperation,
-  ) {
+  ): Boolean {
     try {
       val hasSupersededCandidate =
         active.rawImpressionUploadCorrectionCandidatesList
@@ -454,7 +464,7 @@ class VidLabelingHealingController(
             setOf(UploadHealingOperation.State.APPROVED, UploadHealingOperation.State.DRAINING)
       ) {
         advanceOperation(active, UploadHealingOperation.State.APPROVAL_REQUIRED)
-        return
+        return true
       }
       when (active.state) {
         UploadHealingOperation.State.APPROVED -> claim(active)
@@ -470,12 +480,13 @@ class VidLabelingHealingController(
         UploadHealingOperation.State.COMPLETE,
         UploadHealingOperation.State.UNRECOGNIZED -> error("invalid active state ${active.state}")
       }
+      return true
     } catch (e: Exception) {
       if (e is CancellationException) throw e
       if (e is InterruptedException) throw e
-      if (e.isDrainInProgress()) return
-      if (e.isTransient()) return
-      moveToNeedsAttention(active.name, e)
+      if (e.isDrainInProgress()) return true
+      if (!e.isTransient()) moveToNeedsAttention(active.name, e)
+      return false
     }
   }
 
