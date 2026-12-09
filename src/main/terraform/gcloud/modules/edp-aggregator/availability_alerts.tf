@@ -82,7 +82,7 @@ locals {
     }
     availability_monitor_overdue = {
       name     = "Availability Monitor provider or model line missed a scheduled check"
-      query    = "time() - max by (data_provider_name, edpa_data_availability_monitor_storage_root, edpa_data_availability_monitor_model_line, edpa_data_availability_monitor_edp_impression_path) (max_over_time({\"workload.googleapis.com/edpa.data_availability.monitor_last_success\",project_id=${jsonencode(local.google_project_id)},monitored_resource=\"generic_task\"}[7d])) > 90000"
+      query    = local.edpa_schedule_alert_queries.availability_monitor_overdue
       duration = "0s"
       action   = "Check the Data availability dashboard, compare the affected provider and model line with its delivery plan, and inspect the relevant function execution logs."
     }
@@ -117,10 +117,10 @@ locals {
       action   = "Check the weekly metadata recovery Job and the Data availability dashboard; resolve the cause before retrying."
     }
     weekly_recovery_overdue = {
-      name     = "Previously reporting weekly recovery missed its run"
-      query    = "max by (edpa_data_availability_recovery_edp_impression_path) (present_over_time({\"workload.googleapis.com/edpa.data_availability_recovery.errors\",project_id=${jsonencode(local.google_project_id)},monitored_resource=\"k8s_container\"}[28d])) unless on (edpa_data_availability_recovery_edp_impression_path) max by (edpa_data_availability_recovery_edp_impression_path) (present_over_time({\"workload.googleapis.com/edpa.data_availability_recovery.errors\",project_id=${jsonencode(local.google_project_id)},monitored_resource=\"k8s_container\"}[8d]))"
+      name     = "Weekly metadata recovery missed its scheduled run"
+      query    = local.edpa_schedule_alert_queries.weekly_recovery_overdue
       duration = "0s"
-      action   = "Check the CronJob and configured impression path. Requires an earlier sample from the same path."
+      action   = "Check the CronJob and configured impression path."
     }
   }
 }
