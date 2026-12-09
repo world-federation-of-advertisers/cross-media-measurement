@@ -49,6 +49,7 @@ import org.wfanet.measurement.queue.QueueSubscriber
 import org.wfanet.measurement.securecomputation.controlplane.v1alpha.WorkItem
 import org.wfanet.measurement.securecomputation.deploy.gcloud.deadletter.DeadLetterQueueListener
 import org.wfanet.measurement.securecomputation.deploy.gcloud.publisher.GoogleWorkItemPublisher
+import org.wfanet.measurement.securecomputation.deploy.gcloud.spanner.db.readQueueWorkItemStates
 import org.wfanet.measurement.securecomputation.service.internal.QueueMapping
 import picocli.CommandLine
 
@@ -132,6 +133,13 @@ class InternalApiServer : Runnable {
     defaultValue = "true",
   )
   private var workItemPublicationEnabled: Boolean = true
+
+  @CommandLine.Option(
+    names = ["--work-item-metrics-enabled"],
+    description = ["Whether to poll Secure Computation WorkItem state for operator metrics."],
+    defaultValue = "false",
+  )
+  private var workItemMetricsEnabled = false
 
   @CommandLine.Option(
     names = ["--channel-shutdown-timeout"],
@@ -218,13 +226,29 @@ class InternalApiServer : Runnable {
               }
             }
 
-          runInternalApiServerJobs(
-            blockingServer = { server.start().blockUntilShutdown() },
-            shutdownServer = { server.shutdown() },
-            backgroundJobs =
-              listOf<suspend () -> Unit> { internalApiServices.workItemPublicationRunner.run() } +
-                deadLetterListenerJobs,
-          )
+          val queueMetrics =
+            if (!workItemMetricsEnabled) null
+            else
+              WorkItemQueueMetrics(
+                queueMapping.queues,
+                {
+                  databaseClient.singleUse().use {
+                    it.readQueueWorkItemStates(queueMapping.queues.map { queue -> queue.queueId })
+                  }
+                },
+              )
+          queueMetrics.use {
+            runInternalApiServerJobs(
+              blockingServer = { server.start().blockUntilShutdown() },
+              shutdownServer = { server.shutdown() },
+              backgroundJobs =
+                buildList {
+                  add { internalApiServices.workItemPublicationRunner.run() }
+                  addAll(deadLetterListenerJobs)
+                  if (queueMetrics != null) add { queueMetrics.run() }
+                },
+            )
+          }
         } finally {
           inProcessChannel.shutdown()
           inProcessServer.shutdown()
