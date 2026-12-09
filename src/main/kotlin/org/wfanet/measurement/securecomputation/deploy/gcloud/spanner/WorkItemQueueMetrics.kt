@@ -71,7 +71,7 @@ internal class WorkItemQueueMetrics(
       .setDescription(
         "Unix time of the Spanner read or start of a failed poll; select the newest observation"
       )
-      .setUnit("ms")
+      .setUnit("us")
       .ofLongs()
       .buildObserver()
 
@@ -92,9 +92,12 @@ internal class WorkItemQueueMetrics(
             Duration.between(current.sampledAt, clock.instant()) <= MAX_SNAPSHOT_AGE
         for (queue in queues) {
           val queueLabels = Attributes.of(QUEUE, queue.queueResourceId)
-          sampledAt.record(current.sampledAt.toEpochMilli(), queueLabels)
+          sampledAt.record(
+            current.sampledAt.epochSecond * 1_000_000 + current.sampledAt.nano / 1_000L,
+            queueLabels,
+          )
           snapshotValid.record(if (valid) 1L else 0L, queueLabels)
-          if (!valid || rowsByQueue == null) continue
+          if (!valid) continue
 
           val rows = rowsByQueue[queue.queueId].orEmpty()
           for (state in STATES) {
