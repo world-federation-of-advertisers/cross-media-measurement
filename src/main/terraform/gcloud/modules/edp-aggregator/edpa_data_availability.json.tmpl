@@ -791,6 +791,30 @@
             }
           }
         }
+      },
+      {
+        "xPos": 0,
+        "yPos": 159,
+        "width": 24,
+        "height": 14,
+        "widget": {
+          "title": "Availability check outcomes by provider and path",
+          "xyChart": {
+            "dataSets": [
+              {
+                "plotType": "LINE",
+                "timeSeriesQuery": {
+                  "prometheusQuery": "sum by (data_provider_name, edpa_data_availability_monitor_edp_impression_path, result) (increase({\"workload.googleapis.com/edpa.data_availability.monitor_runs\",project_id=\"${project}\",monitored_resource=\"generic_task\"}[5m]))"
+                },
+                "minAlignmentPeriod": "300s"
+              }
+            ],
+            "yAxis": {
+              "label": "runs / 5 min",
+              "scale": "LINEAR"
+            }
+          }
+        }
       }
     ]
   }
