@@ -160,7 +160,7 @@ class ImpressionDeletionCoordinator(
     var confirmedUnderFence = false
     batches.apply(deletion, plan, attemptNumber) {
       if (current.state == State.PREPARING) {
-        current = requests.advance(current, State.APPLYING)
+        current = requests.advance(current, State.APPLYING, attemptNumber)
       }
       confirmedUnderFence = true
     }
