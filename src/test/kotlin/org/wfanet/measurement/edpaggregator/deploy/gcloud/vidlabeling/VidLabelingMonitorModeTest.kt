@@ -56,7 +56,7 @@ class VidLabelingMonitorModeTest {
   }
 
   @Test
-  fun `scheduled modes report independent results and continue after a provider fails`() =
+  fun `scheduled modes report independent results and continue after a provider fails`(): Unit =
     runBlocking {
       val reader = InMemoryMetricReader.create()
       SdkMeterProvider.builder().registerMetricReader(reader).build().use { meterProvider ->

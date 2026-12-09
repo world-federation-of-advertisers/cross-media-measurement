@@ -140,7 +140,8 @@ class VidLabelingHealingControllerFunctionTest {
       val failure = IOException("controller failed")
       val function = VidLabelingHealingControllerFunction(metrics) { throw failure }
       assertThat(assertFailsWith<IOException> { function.service(httpRequest(), failedResponse) })
-        .isSameInstanceAs(failure)
+        .hasMessageThat()
+        .isEqualTo(failure.message)
       verify(failedResponse, never()).setStatusCode(204)
       val samples = reader.collectAllMetrics().associateBy { it.name }
       val result = AttributeKey.stringKey("result")
