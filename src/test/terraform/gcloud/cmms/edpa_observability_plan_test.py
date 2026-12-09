@@ -29,6 +29,87 @@ def resources(module):
         yield from resources(child)
 
 
+def check_worker_policies(plan, project):
+    """Check planned worker alerts, including route gate, source identity, and P1 policy shape."""
+    inputs = {name: entry["value"] for name, entry in plan["variables"].items()}
+    route = inputs.get("edpa_operator_alert_route")
+    telemetry_enabled = inputs.get("edpa_worker_metric_policies_enabled", False)
+    prefix = EDPA + 'google_monitoring_alert_policy.edpa_worker_and_infrastructure['
+    expected_terms = {
+        'fulfilment_failure_ratio': ('edpa_data_provider_name!=""', '0.05', '[1h]', 'offset 5m', 'offset 10m', 'or on (edpa_data_provider_name)'),
+        'fulfilment_mig_capacity': ('compute.googleapis.com/instance_group/size', 'instance_group_name'),
+        'vid_rank_capacity': ('entry_count', 'ranked_size', 'pool_offset', '0.9'),
+        'work_item_abandoned_replacement': ('work_item_attempts_replaced', 'edpa_secure_computation_queue', '[1h]', '>= 3'),
+        'oldest_active_fulfilment': ('topk by', 'oldest_active_work_item_age', 'time() * 1000 - 120000', 'pod_name', '10800'),
+        'oldest_active_vid': ('topk by', 'edpa_secure_computation_queue=', '14400'),
+        'oldest_active_cleanup': ('topk by', 'edpa_secure_computation_queue='),
+        'oldest_active_other': ('topk by', 'edpa_secure_computation_queue=', '3600'),
+        'edpa_internal_rpc_p95': ('histogram_quantile(0.95', ') > 2000', 'rpc_method'),
+        'edpa_system_rpc_p95': ('histogram_quantile(0.95', ') > 2000', 'rpc_method'),
+        'secure_public_rpc_p95': ('histogram_quantile(0.95', ') > 2000', 'rpc_method'),
+        'secure_internal_rpc_p95': ('histogram_quantile(0.95', ') > 2000', 'rpc_method'),
+        'edpa_internal_rpc_errors': ('rpc_service', 'rpc_method', 'edp-aggregator-internal-api-server-container'),
+        'edpa_system_rpc_errors': ('rpc_service', 'rpc_method', 'edp-aggregator-system-api-server-container'),
+        'secure_public_rpc_errors': ('rpc_service', 'rpc_method', 'secure-computation-public-api-server-container'),
+        'secure_internal_rpc_errors': ('rpc_service', 'rpc_method', 'secure-computation-internal-api-server-container'),
+        'vid_work_item_latency': ('histogram_quantile(0.95', 'edpa_vid_labeler_app_model_line', '> 14400'),
+        'fulfilment_report_latency': ('report_fulfillment_latency_bucket', 'edpa_data_provider_name', '> 10800'),
+        'fulfilment_requisition_latency': ('requisition_fulfillment_latency_bucket', 'edpa_data_provider_name', '> 10800'),
+        'results_fulfiller_empty_metadata_retries': ('sum by (project_id)', 'empty_metadata_retries', '[5m]'),
+        'vid_labeler_app_mark_succeeded_failures': ('sum by (edpa_vid_labeler_app_data_provider)', 'mark_succeeded_failures', '[5m]'),
+        'vid_labeler_app_mark_completed_failures': ('sum by (edpa_vid_labeler_app_data_provider,edpa_vid_labeler_app_model_line)', 'mark_completed_failures', '[5m]'),
+        'spanner_high_priority_cpu': ('sum by (instance_id)', 'priority="high"', 'instance_id', '0.65'),
+    }
+    expected_periods = {
+        'fulfilment_failure_ratio': '120s',
+        'subpool_assigner_drop_ratio': '120s',
+        'vid_labeler_drop_ratio': '120s',
+        'vid_rank_capacity': '120s',
+        'fulfilment_mig_capacity': '1800s',
+        'results_fulfiller_empty_metadata_retries': '3600s',
+        'vid_labeler_app_mark_succeeded_failures': '1800s',
+        'vid_labeler_app_mark_completed_failures': '1800s',
+        'spanner_high_priority_cpu': '900s',
+    }
+    telemetry_dependent = {
+        'fulfilment_failure_ratio',
+        'fulfilment_report_latency',
+        'fulfilment_requisition_latency',
+        'oldest_active_cleanup',
+        'oldest_active_fulfilment',
+        'oldest_active_other',
+        'oldest_active_vid',
+        'vid_work_item_latency',
+        'work_item_abandoned_replacement',
+    }
+    found = {}
+    for resource in resources(plan["planned_values"]["root_module"]):
+        if not resource["address"].startswith(prefix):
+            continue
+        alert = resource["values"]
+        assert alert["project"] == project and alert["severity"] == "ERROR", resource["address"]
+        assert set(alert["notification_channels"] or []) == set((route or {}).get("channels", [])), resource["address"]
+        condition, = alert["conditions"]
+        rule, = condition["condition_prometheus_query_language"]
+        name = rule["alert_rule"]
+        assert alert["enabled"] is (route is not None and (telemetry_enabled or name not in telemetry_dependent)), name
+        assert resource["address"] == prefix + json.dumps(name) + "]", name
+        assert "project_id=" + json.dumps(project) in rule["query"], name
+        assert all(term in rule["query"] for term in expected_terms.get(name, ())), name
+        assert rule["duration"] == expected_periods.get(name, rule["duration"]), name
+        if name.startswith("vid_mig_capacity_"):
+            assert rule["duration"] == "3600s" and "instance_group_name" in rule["query"], name
+        if "memory/limit_utilization" in rule["query"]:
+            assert "sum by (container_name,pod_name,namespace_name,cluster_name,location)" in rule["query"], name
+            assert rule["duration"] == "900s" and "> 0.9" in rule["query"], name
+        found[name] = rule["query"]
+    assert expected_terms.keys() <= found.keys(), expected_terms.keys() - found.keys()
+    assert len(found) == (41 if inputs.get("tee_consumers_enabled", True) else 38), "Wrong number of worker alert policies"
+    assert 'fulfilment_consecutive_failures' not in found
+    assert len(found) == len(set(found.values())), "Duplicate worker alert queries"
+
+
+
 def check_route(plan, require_dispatch=False, require_compliance=False, expected_channels=None):
     inputs = {name: entry["value"] for name, entry in plan["variables"].items()}
     route = inputs.get("edpa_operator_alert_route")
@@ -121,95 +202,14 @@ def check_routing_fixture(path):
         raise AssertionError(f"Missing Terraform fixture plans: {routes.keys() - seen}")
 
 
-
-def check_worker_policies(plan, project):
-    """Check planned worker alerts, including route gate, source identity, and P1 policy shape."""
-    inputs = {name: entry["value"] for name, entry in plan["variables"].items()}
-    route = inputs.get("edpa_operator_alert_route")
-    telemetry_enabled = inputs.get("edpa_worker_metric_policies_enabled", False)
-    prefix = EDPA + 'google_monitoring_alert_policy.edpa_worker_and_infrastructure['
-    expected_terms = {
-        'fulfilment_failure_ratio': ('edpa_data_provider_name!=""', '0.05', '[1h]', 'offset 5m', 'offset 10m', 'or on (edpa_data_provider_name)'),
-        'fulfilment_mig_capacity': ('compute.googleapis.com/instance_group/size', 'instance_group_name'),
-        'vid_rank_capacity': ('entry_count', 'ranked_size', 'pool_offset', '0.9'),
-        'work_item_abandoned_replacement': ('work_item_attempts_replaced', 'edpa_secure_computation_queue', '[1h]', '>= 3'),
-        'oldest_active_fulfilment': ('topk by', 'oldest_active_work_item_age', 'time() * 1000 - 120000', 'pod_name', '10800'),
-        'oldest_active_vid': ('topk by', 'edpa_secure_computation_queue=', '14400'),
-        'oldest_active_cleanup': ('topk by', 'edpa_secure_computation_queue='),
-        'oldest_active_other': ('topk by', 'edpa_secure_computation_queue=', '3600'),
-        'edpa_internal_rpc_p95': ('histogram_quantile(0.95', ') > 2000', 'rpc_method'),
-        'edpa_system_rpc_p95': ('histogram_quantile(0.95', ') > 2000', 'rpc_method'),
-        'secure_public_rpc_p95': ('histogram_quantile(0.95', ') > 2000', 'rpc_method'),
-        'secure_internal_rpc_p95': ('histogram_quantile(0.95', ') > 2000', 'rpc_method'),
-        'edpa_internal_rpc_errors': ('rpc_service', 'rpc_method', 'edp-aggregator-internal-api-server-container'),
-        'edpa_system_rpc_errors': ('rpc_service', 'rpc_method', 'edp-aggregator-system-api-server-container'),
-        'secure_public_rpc_errors': ('rpc_service', 'rpc_method', 'secure-computation-public-api-server-container'),
-        'secure_internal_rpc_errors': ('rpc_service', 'rpc_method', 'secure-computation-internal-api-server-container'),
-        'vid_work_item_latency': ('histogram_quantile(0.95', 'edpa_vid_labeler_app_model_line', '> 14400'),
-        'fulfilment_report_latency': ('report_fulfillment_latency_bucket', 'edpa_data_provider_name', '> 10800'),
-        'fulfilment_requisition_latency': ('requisition_fulfillment_latency_bucket', 'edpa_data_provider_name', '> 10800'),
-        'results_fulfiller_empty_metadata_retries': ('sum by (project_id)', 'empty_metadata_retries', '[5m]'),
-        'vid_labeler_app_mark_succeeded_failures': ('sum by (edpa_vid_labeler_app_data_provider)', 'mark_succeeded_failures', '[5m]'),
-        'vid_labeler_app_mark_completed_failures': ('sum by (edpa_vid_labeler_app_data_provider,edpa_vid_labeler_app_model_line)', 'mark_completed_failures', '[5m]'),
-        'spanner_high_priority_cpu': ('sum by (instance_id)', 'priority="high"', 'instance_id', '0.65'),
-    }
-    expected_periods = {
-        'fulfilment_failure_ratio': '120s',
-        'subpool_assigner_drop_ratio': '120s',
-        'vid_labeler_drop_ratio': '120s',
-        'vid_rank_capacity': '120s',
-        'fulfilment_mig_capacity': '1800s',
-        'results_fulfiller_empty_metadata_retries': '3600s',
-        'vid_labeler_app_mark_succeeded_failures': '1800s',
-        'vid_labeler_app_mark_completed_failures': '1800s',
-        'spanner_high_priority_cpu': '900s',
-    }
-    telemetry_dependent = {
-        'fulfilment_failure_ratio',
-        'fulfilment_report_latency',
-        'fulfilment_requisition_latency',
-        'oldest_active_cleanup',
-        'oldest_active_fulfilment',
-        'oldest_active_other',
-        'oldest_active_vid',
-        'vid_work_item_latency',
-        'work_item_abandoned_replacement',
-    }
-    found = {}
-    for resource in resources(plan["planned_values"]["root_module"]):
-        if not resource["address"].startswith(prefix):
-            continue
-        alert = resource["values"]
-        assert alert["project"] == project and alert["severity"] == "ERROR", resource["address"]
-        assert set(alert["notification_channels"] or []) == set((route or {}).get("channels", [])), resource["address"]
-        condition, = alert["conditions"]
-        rule, = condition["condition_prometheus_query_language"]
-        name = rule["alert_rule"]
-        assert alert["enabled"] is (route is not None and (telemetry_enabled or name not in telemetry_dependent)), name
-        assert resource["address"] == prefix + json.dumps(name) + "]", name
-        assert "project_id=" + json.dumps(project) in rule["query"], name
-        assert all(term in rule["query"] for term in expected_terms.get(name, ())), name
-        assert rule["duration"] == expected_periods.get(name, rule["duration"]), name
-        if name.startswith("vid_mig_capacity_"):
-            assert rule["duration"] == "3600s" and "instance_group_name" in rule["query"], name
-        if "memory/limit_utilization" in rule["query"]:
-            assert "sum by (container_name,pod_name,namespace_name,cluster_name,location)" in rule["query"], name
-            assert rule["duration"] == "900s" and "> 0.9" in rule["query"], name
-        found[name] = rule["query"]
-    assert expected_terms.keys() <= found.keys(), expected_terms.keys() - found.keys()
-    assert len(found) == (41 if inputs.get("tee_consumers_enabled", True) else 38), "Wrong number of worker alert policies"
-    assert 'fulfilment_consecutive_failures' not in found
-    assert len(found) == len(set(found.values())), "Duplicate worker alert queries"
-
-
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--require-worker-policies", metavar="PROJECT", help="Check the worker catalog in a saved plan")
     parser.add_argument("plan_json", type=Path)
     parser.add_argument("--routing-fixture", action="store_true", help="Read terraform test -json -verbose output")
     parser.add_argument("--require-dispatch", action="store_true")
     parser.add_argument("--require-compliance", action="store_true")
     parser.add_argument("--expect-channel", action="append")
-    parser.add_argument("--require-worker-policies", metavar="PROJECT", help="Check the worker catalog in a saved plan")
     args = parser.parse_args()
     plan = None
     if not args.routing_fixture:
@@ -218,8 +218,5 @@ if __name__ == "__main__":
 
     if args.routing_fixture:
         check_routing_fixture(args.plan_json)
-    else:
-        plan = json.loads(args.plan_json.read_text())
-        check_route(plan, args.require_dispatch, args.require_compliance, args.expect_channel)
-        if args.require_worker_policies:
-            check_worker_policies(plan, args.require_worker_policies)
+    if args.require_worker_policies and plan is not None:
+        check_worker_policies(plan, args.require_worker_policies)
