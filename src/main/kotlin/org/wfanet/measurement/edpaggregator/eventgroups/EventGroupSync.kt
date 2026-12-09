@@ -359,6 +359,8 @@ class EventGroupSync(
       emitUnchangedMappings = true,
     )
 
+  private class RunItemCounts(var attempts: Long = 0, var failures: Long = 0)
+
   private fun syncEventGroups(
     onEventGroupsFetched: (List<CmmsEventGroup>) -> Unit,
     onEventGroupDeleted: (CmmsEventGroup) -> Unit,
@@ -403,6 +405,7 @@ class EventGroupSync(
 
       // Collect the EDP EventGroups as a stream rather than materializing the full decoded list.
       var observedEventGroupCount = 0
+      val itemCounts = RunItemCounts()
       eventGroups.collect { sourceEventGroup ->
         val eventGroup: EventGroup =
           try {
@@ -444,8 +447,8 @@ class EventGroupSync(
                     it.request.eventGroup.measurementConsumer == measurementConsumer
                 }
             if (targetsBufferedWrite) {
-              flushCreates(pendingCreates)
-              flushUpdates(pendingUpdates)
+              flushCreates(pendingCreates, itemCounts)
+              flushUpdates(pendingUpdates, itemCounts)
             }
           }
           try {
@@ -537,6 +540,7 @@ class EventGroupSync(
               pendingCreates,
               pendingUpdates,
               emitUnchangedMappings,
+              itemCounts,
             )
           } catch (e: Exception) {
             if (e is BatchSyncException) throw e
@@ -549,20 +553,27 @@ class EventGroupSync(
                 else "") +
                 ": Failed to process for measurement consumer"
             }
+            itemCounts.failures++
             metrics.syncFailure.add(1, metricAttributes())
           }
         }
       }
 
       // Flush any remaining buffered writes after the input stream is exhausted.
-      flushCreates(pendingCreates)
-      flushUpdates(pendingUpdates)
+      flushCreates(pendingCreates, itemCounts)
+      flushUpdates(pendingUpdates, itemCounts)
 
       // Reconcile the full set of unlinked client accounts for this DataProvider. Passed the
       // observed EventGroup count so a run that streamed zero EventGroups skips the reconcile
       // instead of wiping the stored set; a run that did observe EventGroups still reconciles
       // (even with zero entries) so accounts that became linked since the previous run are dropped.
       reconcileUnlinkedClientAccounts(observedEventGroupCount)
+      if (itemCounts.attempts > 0) {
+        metrics.runFailureRatio.record(
+          itemCounts.failures.toDouble() / itemCounts.attempts,
+          metricAttributes(),
+        )
+      }
     }
   }
 
@@ -580,6 +591,7 @@ class EventGroupSync(
     pendingCreates: MutableList<PendingWrite<CreateEventGroupRequest>>,
     pendingUpdates: MutableList<PendingWrite<UpdateEventGroupRequest>>,
     emitUnchangedMappings: Boolean,
+    itemCounts: RunItemCounts,
   ) {
     val referenceId = eventGroup.eventGroupReferenceId
     val entityType = eventGroup.entityKey.entityType
@@ -603,6 +615,7 @@ class EventGroupSync(
         ),
         errorMessage = "Event Group sync failed",
       ) { _ ->
+        itemCounts.attempts++
         metrics.syncAttempts.add(1, metricAttributes())
         val existingEventGroup: CmmsEventGroup? =
           findExistingEventGroup(eventGroup, existingByKey, existingByEntityKey)
@@ -672,19 +685,19 @@ class EventGroupSync(
           PendingWrite(referenceId, entityType, entityId, itemStartTime, action.request)
         )
         if (pendingCreates.size >= MAX_BATCH_SIZE) {
-          flushCreates(pendingCreates)
+          flushCreates(pendingCreates, itemCounts)
         }
       }
       is WriteAction.Update -> {
         // Likewise avoid two updates to the same EventGroup resource within one batch.
         if (pendingUpdates.any { it.request.eventGroup.name == action.request.eventGroup.name }) {
-          flushUpdates(pendingUpdates)
+          flushUpdates(pendingUpdates, itemCounts)
         }
         pendingUpdates.add(
           PendingWrite(referenceId, entityType, entityId, itemStartTime, action.request)
         )
         if (pendingUpdates.size >= MAX_BATCH_SIZE) {
-          flushUpdates(pendingUpdates)
+          flushUpdates(pendingUpdates, itemCounts)
         }
       }
       WriteAction.None -> {}
@@ -695,7 +708,8 @@ class EventGroupSync(
    * Flushes buffered creates as one [batchCreateEventGroups] RPC and emits the resulting mappings.
    */
   private suspend fun FlowCollector<MappedEventGroup>.flushCreates(
-    pendingCreates: MutableList<PendingWrite<CreateEventGroupRequest>>
+    pendingCreates: MutableList<PendingWrite<CreateEventGroupRequest>>,
+    itemCounts: RunItemCounts,
   ) {
     if (pendingCreates.isEmpty()) {
       return
@@ -727,7 +741,7 @@ class EventGroupSync(
         if (isPerRequestFailure(e)) {
           // A single bad sub-request poisoned the atomic batch. Fall back to per-item creates so
           // one bad EventGroup doesn't block the rest, matching the pre-batching resilience.
-          flushCreatesIndividually(pendingCreates, e)
+          flushCreatesIndividually(pendingCreates, e, itemCounts)
         } else {
           // This failure cannot be attributed to one sub-request. Fail the run without publishing
           // a partial mapping; the caller decides whether the status is retryable.
@@ -778,6 +792,7 @@ class EventGroupSync(
   private suspend fun FlowCollector<MappedEventGroup>.flushCreatesIndividually(
     pending: List<PendingWrite<CreateEventGroupRequest>>,
     batchError: Exception,
+    itemCounts: RunItemCounts,
   ) {
     logger.log(Level.WARNING, batchError) {
       "Batch create of ${pending.size} Event Groups failed; retrying individually"
@@ -793,6 +808,7 @@ class EventGroupSync(
         emit(buildMappedEventGroup(item, syncedEventGroup.name))
       } catch (e: Exception) {
         if (e is CancellationException) throw e
+        itemCounts.failures++
         recordItemFailure(e, item)
       }
     }
@@ -802,7 +818,8 @@ class EventGroupSync(
    * Flushes buffered updates as one [batchUpdateEventGroups] RPC and emits the resulting mappings.
    */
   private suspend fun FlowCollector<MappedEventGroup>.flushUpdates(
-    pendingUpdates: MutableList<PendingWrite<UpdateEventGroupRequest>>
+    pendingUpdates: MutableList<PendingWrite<UpdateEventGroupRequest>>,
+    itemCounts: RunItemCounts,
   ) {
     if (pendingUpdates.isEmpty()) {
       return
@@ -834,7 +851,7 @@ class EventGroupSync(
         if (isPerRequestFailure(e)) {
           // A single bad sub-request poisoned the atomic batch. Fall back to per-item updates so
           // one bad EventGroup doesn't block the rest, matching the pre-batching resilience.
-          flushUpdatesIndividually(pendingUpdates, e)
+          flushUpdatesIndividually(pendingUpdates, e, itemCounts)
         } else {
           // This failure cannot be attributed to one sub-request. Fail the run without publishing
           // a partial mapping; the caller decides whether the status is retryable.
@@ -876,6 +893,7 @@ class EventGroupSync(
   private suspend fun FlowCollector<MappedEventGroup>.flushUpdatesIndividually(
     pending: List<PendingWrite<UpdateEventGroupRequest>>,
     batchError: Exception,
+    itemCounts: RunItemCounts,
   ) {
     logger.log(Level.WARNING, batchError) {
       "Batch update of ${pending.size} Event Groups failed; retrying individually"
@@ -891,6 +909,7 @@ class EventGroupSync(
         emit(buildMappedEventGroup(item, syncedEventGroup.name))
       } catch (e: Exception) {
         if (e is CancellationException) throw e
+        itemCounts.failures++
         recordItemFailure(e, item)
       }
     }
