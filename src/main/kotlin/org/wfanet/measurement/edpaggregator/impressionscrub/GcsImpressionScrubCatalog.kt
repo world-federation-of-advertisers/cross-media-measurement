@@ -189,6 +189,19 @@ class GcsImpressionScrubCatalog(
       do {
         var reconciled = false
         scope.pendingPublications().collect { publication ->
+          val raw =
+            publication.relocatedRaw || publication.destinationUri == publication.original.uri
+          if (raw) {
+            // The journal pins an exact private staging object; a current plan cannot re-certify
+            // an object prepared by an earlier worker.
+            check(
+              publication.staged.uri
+                .substringAfterLast('/')
+                .startsWith(ImpressionScrubAttempt.RAW_REPLACEMENT_NAME_PREFIX)
+            ) {
+              "Pending raw replacement was staged without clearing all configured identities"
+            }
+          }
           publishAndCommit(publication, reconcile = true)
           reconciled = true
         }

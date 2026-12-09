@@ -164,6 +164,7 @@ class GcsImpressionScrubFiles(
       stagingObject(
         attempt.rawStagingPath.fold(provider.privateStagingPrefix, ObjectPrefix::child),
         "parquet",
+        ImpressionScrubAttempt.RAW_REPLACEMENT_NAME_PREFIX,
       )
     val uri = uri(staged)
     val pinnedPath = Path(generationMatchedBlobUri(original.uri, original.generation))
@@ -198,6 +199,7 @@ class GcsImpressionScrubFiles(
       stagingObject(
         attempt.rawStagingPath.fold(provider.privateStagingPrefix, ObjectPrefix::child),
         "parquet",
+        ImpressionScrubAttempt.RAW_REPLACEMENT_NAME_PREFIX,
       )
     val generation = original.generation
     val source = BlobId.of(id.bucket, id.name, generation)
@@ -396,8 +398,12 @@ class GcsImpressionScrubFiles(
       ScrubObjectVersion(uri(id), blob.generation)
     }
 
-  private fun stagingObject(prefix: ObjectPrefix, extension: String): BlobId =
-    BlobId.of(prefix.bucket, prefix.key + "/" + UUID.randomUUID() + "." + extension)
+  private fun stagingObject(
+    prefix: ObjectPrefix,
+    extension: String,
+    namePrefix: String = "",
+  ): BlobId =
+    BlobId.of(prefix.bucket, prefix.key + "/" + namePrefix + UUID.randomUUID() + "." + extension)
 
   private fun objectId(version: ScrubObjectVersion): BlobId = objectId(version.uri)
 

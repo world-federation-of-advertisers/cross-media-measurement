@@ -15,6 +15,7 @@
 package org.wfanet.measurement.edpaggregator.impressionscrub
 
 import com.google.common.truth.Truth.assertThat
+import kotlin.test.assertFailsWith
 import kotlinx.coroutines.flow.asFlow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.single
@@ -27,6 +28,7 @@ import org.mockito.kotlin.isNull
 import org.mockito.kotlin.mock
 import org.mockito.kotlin.never
 import org.mockito.kotlin.verifyBlocking
+import org.mockito.kotlin.verifyNoInteractions
 import org.mockito.kotlin.whenever
 import org.wfanet.measurement.edpaggregator.impressionscrub.ImpressionScrubPublicationStore.Publication
 import org.wfanet.measurement.edpaggregator.impressionscrub.ImpressionScrubPublicationStore.RankArchiveFamily
@@ -41,7 +43,8 @@ class GcsImpressionScrubCatalogTest {
   fun `reconciles a prepared publication before a retry scans or purges the scope`() =
     runBlocking<Unit> {
       val old = ScrubObjectVersion("gs://test/raw/object", 11L)
-      val staged = ScrubObjectVersion("gs://staging/scrubbed", 21L)
+      val staged =
+        ScrubObjectVersion("gs://staging/private-stage/all-identities-v1-scrubbed.parquet", 21L)
       val installed = old.copy(generation = 16L)
       val unchanged = ScrubObjectVersion("gs://test/raw/unchanged", 10L)
       val retiredOnly = "gs://test/raw/retired-only"
@@ -102,6 +105,72 @@ class GcsImpressionScrubCatalogTest {
     }
 
   @Test
+  fun `a current deletion plan cannot resume an older prepared raw replacement`() =
+    runBlocking<Unit> {
+      val original = ScrubObjectVersion("gs://test/raw/object", 11L)
+      val staged = ScrubObjectVersion("gs://staging/private-stage/legacy.parquet", 21L)
+      val request =
+        ImpressionScrubRequest(
+          ImpressionScrubScope.ReferenceBuckets(
+            "dataProviders/edp",
+            "bucket",
+            false,
+            ArchivedFilesAction.DELETE_ARCHIVED_FILES,
+          ),
+          ScrubObjectVersion("gs://staging/edp/input", 24L),
+          InputFormat.PLAINTEXT,
+        )
+      val versions: GcsImpressionScrubVersions = mock()
+      val manifests = ImpressionDeletionManifests(MemoryImpressionDeletionManifestObjects())
+      val plan = manifests.seal(1, ImpressionDeletionBatchConfiguration(), flowOf())
+      val store = Store(original, original, "gs://test/raw/retired")
+      val catalog =
+        GcsImpressionScrubCatalog(store, versions, stagingPrefixFor = { "gs://staging" })
+      val files: ImpressionScrubFiles = mock()
+      val finalizer =
+        ImpressionDeletionFinalizer(
+          catalog,
+          files,
+          ImpressionDeletionLivePublisher(files, 1),
+          emptyMap(),
+          1,
+        )
+      val context =
+        ImpressionDeletionBatchStager.Context(
+          manifests = manifests,
+          inventory = flowOf(),
+          eligibleColumns = setOf("bucket"),
+          protectedEventIdColumns = setOf("event_id"),
+          canPreserveArchives = false,
+          canPurgeRankMaps = false,
+          cleanupStaging = { error("Must not clean up an unfinished request") },
+        )
+
+      for (pending in
+        listOf(
+          Publication(original, staged),
+          Publication(
+            original,
+            staged,
+            destinationUri = "gs://test/managed/file",
+            relocatedRaw = true,
+          ),
+        )) {
+        store.prepared = pending
+        val refusal =
+          assertFailsWith<IllegalStateException> {
+            finalizer.apply(request, plan, context, ImpressionScrubAttempt(request, 2)) {
+              error("Must not start applying a deletion while an old replacement is pending")
+            }
+          }
+        assertThat(refusal).hasMessageThat().contains("without clearing all configured identities")
+        assertThat(store.prepared).isEqualTo(pending)
+        assertThat(store.active).isEqualTo(original)
+      }
+      verifyNoInteractions(versions)
+    }
+
+  @Test
   fun `a saved archive uses the model line from its original rank registration`() =
     runBlocking<Unit> {
       val request =
@@ -154,14 +223,7 @@ class GcsImpressionScrubCatalogTest {
       whenever(versions.hasRetiredRankVersions(expiredUri, null)).thenReturn(false)
       for (uri in listOf(originalUri, retiredUri, expiredUri)) {
         whenever(
-            versions.transformRetired(
-              eq(uri),
-              isNull(),
-              eq(emptySet()),
-              eq(true),
-              isNull(),
-              any(),
-            ),
+            versions.transformRetired(eq(uri), isNull(), eq(emptySet()), eq(true), isNull(), any())
           )
           .thenReturn(0L)
       }
