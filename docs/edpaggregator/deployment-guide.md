@@ -2944,3 +2944,18 @@ mode, match rate, and rank-map inventory in the load test. Include retained
 day-only maps, live cumulative snapshots, and archived rank-map generations
 covered by the selected archive action. Confirm the combined time fits
 within 48 hours before setting that expectation for production.
+
+### Respond to a function or scheduled job alert
+
+Inspect the affected function or CronJob and its latest logs before replaying
+work. A successful scheduled check can still report late or missing data. A
+provider series that has never reported does not satisfy history based checks;
+verify the enabled provider and job inventory independently before activation.
+Confirm the fallback VID schedule and observe distinct dispatch, health and
+healing series before changing the route. Use the saved plan checker with
+`--require-function-policies PROJECT` to inspect the policy catalog.
+
+Keep the legacy cleanup and availability alerts enabled while comparing the new
+policies against live series for the same failures. Retire the old cleanup log
+alert only after the equivalent policy has fired and an operator has confirmed
+receipt in [issue #4912](https://github.com/world-federation-of-advertisers/cross-media-measurement/issues/4912).
