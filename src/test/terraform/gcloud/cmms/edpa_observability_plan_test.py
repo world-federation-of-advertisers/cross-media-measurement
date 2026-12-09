@@ -123,11 +123,10 @@ def check_function_policies(plan, project):
         'availability_rpc_persistent': '0s',
     }
     telemetry_dependent = {
-        'activities_missing',
         'availability_monitor_overdue',
         'availability_monitor_run_errors',
         'event_group_run_failures',
-        'fetcher_recent_provider_missing',
+        'fetcher_recent_invocation_missing',
         'monitor_gap_dates',
         'no_completed_upload',
         'upload_overdue',
@@ -137,9 +136,8 @@ def check_function_policies(plan, project):
         'weekly_recovery_overdue',
     }
     scheduled_jobs = {
-        "activities_missing": "activities",
         "availability_monitor_overdue": "availability",
-        "fetcher_recent_provider_missing": "fetcher",
+        "fetcher_recent_invocation_missing": "fetcher_http",
         "vid_missing_dispatch": "vid_dispatch",
         "vid_missing_health": "vid_health",
         "vid_missing_healing": "vid_healing",
@@ -160,7 +158,7 @@ def check_function_policies(plan, project):
         jobs = {key: row for key, row in inventory.items() if row["job"] == kind}
         if (
             (kind == "vid_healing" and not inputs.get("tee_consumers_enabled", True))
-            or (kind == "fetcher" and not inputs.get("requisition_fetcher_enabled", True))
+            or (kind == "fetcher_http" and not inputs.get("requisition_fetcher_enabled", True))
         ):
             jobs = {}
         eligible = kind is None or bool(jobs)
@@ -182,7 +180,7 @@ def check_function_policies(plan, project):
         assert rule["duration"] == expected_periods.get(name, rule["duration"]), name
         found[name] = rule["query"]
     assert expected_terms.keys() <= found.keys(), expected_terms.keys() - found.keys()
-    assert len(found) == 60, "Wrong number of function alert policies"
+    assert len(found) == 59, "Wrong number of function alert policies"
     assert scheduled_jobs.keys() <= found.keys(), scheduled_jobs.keys() - found.keys()
     real_queries = [q for q in found.values() if q != "vector(0) > 0"]
     assert len(real_queries) == len(set(real_queries)), "Duplicate function alert queries"
