@@ -2068,7 +2068,7 @@ class DataAvailabilityMonitorTest {
   fun `checks separate a never delivered model line from days since its latest completed upload`() =
     runBlocking {
       val storageClient = createStorageClient()
-      val date = TODAY.minusDays(1).toString()
+      val date = TODAY.minusDays(3).toString()
       ensureDirectories(MODEL_LINE_B.modelLineId, date)
       createDataFile(storageClient, MODEL_LINE_B.modelLineId, date)
       createDoneBlob(storageClient, MODEL_LINE_B.modelLineId, date)
@@ -2106,8 +2106,35 @@ class DataAvailabilityMonitorTest {
           .longGaugeData
           .points
           .single()
-      assertThat(stale.value).isEqualTo(1L)
+      assertThat(stale.value).isEqualTo(3L)
       assertThat(stale.attributes.get(DataAvailabilityMonitorMetrics.MODEL_LINE_ATTR))
+        .isEqualTo(MODEL_LINE_B.toName())
+
+      val overdue =
+        metrics
+          .single { it.name == "edpa.data_availability.upload_overdue" }
+          .longGaugeData
+          .points
+          .single()
+      assertThat(overdue.value).isEqualTo(0L)
+      assertThat(overdue.attributes.get(DataAvailabilityMonitorMetrics.MODEL_LINE_ATTR))
+        .isEqualTo(MODEL_LINE_B.toName())
+
+      monitor.checkFullStatus(
+        maxStaleDays = 3,
+        timeZone = TIME_ZONE,
+        clock = { TODAY.plusDays(1) },
+        unprocessedDoneThreshold = Duration.ofHours(24),
+        spuriousDeletionLookbackDays = null,
+      )
+      val newlyOverdue =
+        collectMetrics()
+          .single { it.name == "edpa.data_availability.upload_overdue" }
+          .longGaugeData
+          .points
+          .single()
+      assertThat(newlyOverdue.value).isEqualTo(1L)
+      assertThat(newlyOverdue.attributes.get(DataAvailabilityMonitorMetrics.MODEL_LINE_ATTR))
         .isEqualTo(MODEL_LINE_B.toName())
     }
 }
