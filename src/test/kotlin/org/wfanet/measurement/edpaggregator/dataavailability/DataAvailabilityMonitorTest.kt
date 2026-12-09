@@ -2008,7 +2008,7 @@ class DataAvailabilityMonitorTest {
               DataAvailabilityMonitor.MonitoringWindow(startDate = LocalDate.of(2026, 3, 13))
           ),
         impressionMetadataStub = null,
-        dataProviderName = null,
+        dataProviderName = DATA_PROVIDER_NAME,
       )
 
     val status =
@@ -2025,6 +2025,14 @@ class DataAvailabilityMonitorTest {
 
     assertThat(status.gapDates).containsExactly(LocalDate.of(2026, 3, 13))
     assertThat(status.earliestDate).isEqualTo(LocalDate.of(2026, 3, 14))
+    val metric = collectMetrics().single { it.name == "edpa.data_availability.monitor_gap_dates" }
+    val gapPoint = metric.longGaugeData.points.single()
+    assertThat(gapPoint.value).isEqualTo(1L)
+    assertThat(gapPoint.attributes.get(AttributeKey.stringKey("data_provider_name")))
+      .isEqualTo(DATA_PROVIDER_NAME)
+    assertThat(gapPoint.attributes.get(MODEL_LINE_ATTR)).isEqualTo(MODEL_LINE_A.toName())
+    assertThat(gapPoint.attributes.get(DataAvailabilityMonitorMetrics.EDP_IMPRESSION_PATH_ATTR))
+      .isEqualTo(EDP_IMPRESSION_PATH)
   }
 
   @Test
@@ -2064,7 +2072,55 @@ class DataAvailabilityMonitorTest {
     assertThat(status.isStale).isFalse()
     assertThat(status.gapDates).isEmpty()
     assertThat(status.latestDate).isEqualTo(LocalDate.of(2026, 3, 14))
+    val overdue = collectMetrics().single { it.name == "edpa.data_availability.upload_overdue" }
+    assertThat(overdue.longGaugeData.points.single().value).isEqualTo(0L)
   }
+
+  @Test
+  fun `flags a never delivered replacement only after its cutover delivery grace`(): Unit =
+    runBlocking {
+      val replacement = MODEL_LINE_A
+      val closed = MODEL_LINE_B
+      val scheduled = ModelLineKey("provider1", "suite1", "modelLineC")
+      val monitor =
+        DataAvailabilityMonitor(
+          storageClient = createStorageClient(),
+          edpImpressionPath = EDP_IMPRESSION_PATH,
+          activeModelLines = setOf(replacement, closed, scheduled),
+          monitoringWindows =
+            mapOf(
+              replacement.toName() to
+                DataAvailabilityMonitor.MonitoringWindow(startDate = TODAY.minusDays(3)),
+              closed.toName() to
+                DataAvailabilityMonitor.MonitoringWindow(endDateInclusive = TODAY.minusDays(1)),
+              scheduled.toName() to
+                DataAvailabilityMonitor.MonitoringWindow(startDate = TODAY.plusDays(4)),
+            ),
+          impressionMetadataStub = null,
+          dataProviderName = DATA_PROVIDER_NAME,
+        )
+
+      suspend fun checkCounts(date: LocalDate): Map<String?, Long> {
+        monitor.checkFullStatus(
+          maxStaleDays = 3,
+          timeZone = TIME_ZONE,
+          clock = { date },
+          unprocessedDoneThreshold = Duration.ofHours(24),
+          spuriousDeletionLookbackDays = null,
+        )
+        return collectMetrics()
+          .single { it.name == "edpa.data_availability.no_completed_upload" }
+          .longGaugeData
+          .points
+          .associate { it.attributes.get(MODEL_LINE_ATTR) to it.value }
+      }
+
+      assertThat(checkCounts(TODAY))
+        .containsExactly(replacement.toName(), 0L, closed.toName(), 0L, scheduled.toName(), 0L)
+      metricExporter.reset()
+      assertThat(checkCounts(TODAY.plusDays(1)))
+        .containsExactly(replacement.toName(), 1L, closed.toName(), 0L, scheduled.toName(), 0L)
+    }
 
   @Test
   fun `checks separate a never delivered model line from days since its latest completed upload`() =
