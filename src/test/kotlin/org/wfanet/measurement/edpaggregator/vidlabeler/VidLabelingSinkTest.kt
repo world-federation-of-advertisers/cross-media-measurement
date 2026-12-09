@@ -133,7 +133,7 @@ class VidLabelingSinkTest {
     encryptionKeySemaphore: Semaphore =
       Semaphore(BaseVidLabelingSink.DEFAULT_ENCRYPTION_KEY_PARALLELISM),
     publicationObserver: (LabeledOutputPublication) -> Unit = {},
-    nullableColumns: Set<String> = emptySet(),
+    nullableColumns: Set<String> = fileMetadata.nullableColumns,
   ) =
     MemoizedVidLabelingSink(
       inputBlobUri = "file:///raw/file-1.parquet",
@@ -806,6 +806,7 @@ class VidLabelingSinkTest {
               "timestamp_usec" to EVENT_TIME_COLUMN,
               "profile_info.email_user_info.user_id" to "required_email",
               "profile_info.logged_in_id_user_info.user_id" to "nullable_id",
+              "profile_info.phone_user_info.user_id_fingerprint" to "nullable_phone",
             )
           for ((path, name) in sources) {
             labelerInputFieldMapping += labelerInputFieldMapping {
@@ -817,36 +818,73 @@ class VidLabelingSinkTest {
       val context =
         context(ActiveWindow(startMicros = 0L, endMicros = 10_000L), assigner = assigner)
           .copy(config = config)
-      val row =
-        DigestedEvent(
-          row =
-            mapOf(
-              "event_id" to stringValue("event-1"),
-              EVENT_TIME_COLUMN to ParquetValue.newBuilder().setInt64Value(1_000L).build(),
-              "campaign" to stringValue("campaign-1"),
-              "required_email" to stringValue(""),
-              "nullable_id" to ParquetValue.getDefaultInstance(),
-            ),
-          digest = null,
+      val conf = Configuration()
+      val file = tempFolder.root.resolve("identity-nullability.parquet")
+      val schema =
+        MessageTypeParser.parseMessageType(
+          """
+          message impression {
+            required binary event_id (STRING);
+            required int64 $EVENT_TIME_COLUMN;
+            required binary campaign (STRING);
+            required binary required_email (STRING);
+            optional binary nullable_id (STRING);
+            optional int64 nullable_phone (UINT_64);
+          }
+          """
+            .trimIndent()
         )
+      val groups = SimpleGroupFactory(schema)
+      fun impression(event: String, micros: Long) =
+        groups
+          .newGroup()
+          .append("event_id", event)
+          .append(EVENT_TIME_COLUMN, micros)
+          .append("campaign", "campaign-1")
+          .append("required_email", "")
+      ExampleParquetWriter.builder(Path(file.toURI()))
+        .withConf(conf)
+        .withType(schema)
+        .withExtraMetaData(mapOf(RawImpressionFileMetadata.EVENT_DATE_KEY to "2026-06-30"))
+        .build()
+        .use {
+          it.write(impression("all-blank", 1_000L))
+          it.write(impression("zero-is-present", 2_000L).append("nullable_phone", 0L))
+        }
+      val reader = ParquetStorageClient(conf, Path(tempFolder.root.toURI()))
+      val blob = checkNotNull(reader.getBlob(file.name))
+      val footer = blob.readFooter()
+      val rows = blob.readRows().toList().map { DigestedEvent(row = it, digest = null) }
       val sink =
         sink(
           listOf(context),
           converter =
             ParquetImpressionConverter(TestEvent.getDescriptor(), POPULATION_ATTRIBUTE_WRITER),
-          nullableColumns = setOf("nullable_id"),
+          fileMetadata =
+            RawImpressionFileMetadata.fromFooterMetadata(
+              footer.keyValueMetadata,
+              footer.nullableColumns,
+            ),
         )
       try {
-        sink.processBatch(listOf(row))
+        sink.processBatch(rows)
         sink.commit()
       } finally {
         sink.close()
       }
 
-      val input = assigner.inputs.single()
-      assertThat(input.profileInfo.emailUserInfo.userId).isEmpty()
-      assertThat(Base64.getUrlDecoder().decode(input.profileInfo.loggedInIdUserInfo.userId))
-        .hasLength(16)
+      val inputs = assigner.inputs.associateBy { it.eventId.id }
+      val blank = inputs.getValue("all-blank").profileInfo
+      assertThat(blank.emailUserInfo.userId).isEmpty()
+      assertThat(Base64.getUrlDecoder().decode(blank.loggedInIdUserInfo.userId)).hasLength(16)
+      assertThat(blank.phoneUserInfo.hasUserIdFingerprint()).isTrue()
+      assertThat(blank.phoneUserInfo.userIdFingerprint).isNotEqualTo(0L)
+      val populated = inputs.getValue("zero-is-present").profileInfo
+      assertThat(populated.emailUserInfo.userId).isEmpty()
+      assertThat(populated.loggedInIdUserInfo.userId).isEmpty()
+      assertThat(populated.phoneUserInfo.hasUserIdFingerprint()).isTrue()
+      assertThat(populated.phoneUserInfo.userIdFingerprint).isEqualTo(0L)
+      assertThat(readImpressions(readSoleBlobDetails())).hasSize(2)
       assertThat(
           counterValue(
             "edpa.vid_labeler.impressions_labeled_with_random_reference_id",

@@ -125,6 +125,7 @@ kt_jvm_test(
         "@wfa_common_jvm//imports/java/io/opentelemetry/sdk/testing",
         "@wfa_common_jvm//imports/java/org/apache/hadoop:hadoop_client_api",
         "@wfa_common_jvm//imports/java/org/apache/parquet:parquet_column",
+        "@wfa_common_jvm//imports/java/org/apache/parquet:parquet_common",
         "@wfa_common_jvm//imports/java/org/apache/parquet:parquet_hadoop",
         "@wfa_common_jvm//imports/java/org/junit",
         "@wfa_common_jvm//imports/kotlin/kotlin/test",
