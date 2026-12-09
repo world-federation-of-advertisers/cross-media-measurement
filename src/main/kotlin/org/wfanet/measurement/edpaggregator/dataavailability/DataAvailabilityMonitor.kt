@@ -241,7 +241,7 @@ class DataAvailabilityMonitor(
             modelLine,
             storageRoot,
             completed,
-            clock(),
+            this.clock(),
           )
         }
       }
