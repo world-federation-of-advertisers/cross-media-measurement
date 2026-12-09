@@ -39,6 +39,53 @@ import org.wfanet.measurement.securecomputation.service.internal.QueueMapping
 import org.wfanet.measurement.securecomputation.service.internal.QueueNotFoundForWorkItem
 import org.wfanet.measurement.securecomputation.service.internal.WorkItemNotFoundException
 
+data class QueueWorkItemState(
+  val queueId: Long,
+  val state: WorkItem.State,
+  val count: Long,
+  val oldestCreateTime: Instant,
+)
+
+/** Reads only aggregate metadata for the configured queues, never the serialized WorkItem. */
+suspend fun AsyncDatabaseClient.ReadContext.readQueueWorkItemStates(
+  queueIds: List<Long>
+): List<QueueWorkItemState> {
+  if (queueIds.isEmpty()) return emptyList()
+  return executeQuery(
+      statement(
+        """
+        SELECT QueueId, State, COUNT(*) AS ItemCount, MIN(CreateTime) AS OldestCreateTime
+        FROM WorkItems
+        WHERE QueueId IN UNNEST(@queueIds) AND State IN UNNEST(@states)
+        GROUP BY QueueId, State
+        """
+          .trimIndent()
+      ) {
+        bind("queueIds").toInt64Array(queueIds)
+        bind("states")
+          .toInt64Array(
+            listOf(
+                WorkItem.State.QUEUED_VALUE,
+                WorkItem.State.RUNNING_VALUE,
+                WorkItem.State.FAILED_VALUE,
+              )
+              .map(Int::toLong)
+          )
+      },
+      Options.tag("action=readQueueWorkItemStates"),
+      Options.priority(Options.RpcPriority.LOW),
+    )
+    .map { row ->
+      QueueWorkItemState(
+        row.getLong("QueueId"),
+        checkNotNull(WorkItem.State.forNumber(row.getLong("State").toInt())),
+        row.getLong("ItemCount"),
+        row.getTimestamp("OldestCreateTime").toInstant(),
+      )
+    }
+    .toList()
+}
+
 data class WorkItemResult(
   val workItemId: Long,
   val workItem: WorkItem,
