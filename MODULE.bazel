@@ -43,11 +43,11 @@ bazel_dep(
     repo_name = "wfa_common_jvm",
 )
 
-# Remove this backport once the pinned release includes common-jvm#429.
-single_version_override(
+# Remove this override once the pinned release includes common-jvm#429.
+git_override(
     module_name = "common-jvm",
-    patch_strip = 1,
-    patches = ["//build/common-jvm/patches:parquet_footer_nullability.patch"],
+    commit = "81ddbfdd2be10f63099eb09b6dc537d42eaeb325",
+    remote = "https://github.com/world-federation-of-advertisers/common-jvm.git",
 )
 
 bazel_dep(
