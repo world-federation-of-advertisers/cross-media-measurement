@@ -78,6 +78,30 @@ cue_dump(
     ],
 )
 
+cue_export(
+    name = "kingdom_gke_rollout_test",
+    testonly = True,
+    srcs = ["kingdom_gke.cue"],
+    cue_tags = {
+        "secret_name": SECRET_NAME,
+        "container_registry": "ghcr.io",
+        "image_repo_prefix": "test",
+        "image_tag": "test",
+        "google_cloud_project": "test",
+        "spanner_instance": "test",
+        "public_api_address_name": "kingdom-v2alpha",
+        "system_api_address_name": "kingdom-system-v1alpha",
+    },
+    expression = "listObject",
+    filetype = "json",
+    visibility = ["//src/test/python/wfa/measurement/tools:__pkg__"],
+    deps = [
+        ":base_gke",
+        ":config_gke",
+        "//src/main/k8s:kingdom",
+    ],
+)
+
 kustomization_dir(
     name = "kingdom_secret",
     srcs = ["kingdom_secret_kustomization.yaml"],
