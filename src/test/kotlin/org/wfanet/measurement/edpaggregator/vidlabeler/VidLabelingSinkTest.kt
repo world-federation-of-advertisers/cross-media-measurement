@@ -818,7 +818,7 @@ class VidLabelingSinkTest {
             required int64 $EVENT_TIME_COLUMN;
             required binary campaign (STRING);
             required binary required_email (STRING);
-            optional binary nullable_id (STRING);
+            optional int32 nullable_id;
             optional int64 nullable_phone (UINT_64);
           }
           """
@@ -840,6 +840,7 @@ class VidLabelingSinkTest {
         .use {
           it.write(impression("all-blank", 1_000L))
           it.write(impression("zero-is-present", 2_000L).append("nullable_phone", 0L))
+          it.write(impression("integer-is-present", 3_000L).append("nullable_id", 123))
         }
       val reader = ParquetStorageClient(conf, Path(tempFolder.root.toURI()))
       val blob = checkNotNull(reader.getBlob(file.name))
@@ -874,7 +875,11 @@ class VidLabelingSinkTest {
       assertThat(populated.loggedInIdUserInfo.userId).isEmpty()
       assertThat(populated.phoneUserInfo.hasUserIdFingerprint()).isTrue()
       assertThat(populated.phoneUserInfo.userIdFingerprint).isEqualTo(0L)
-      assertThat(readImpressions(readSoleBlobDetails())).hasSize(2)
+      val integerId = inputs.getValue("integer-is-present").profileInfo
+      assertThat(integerId.loggedInIdUserInfo.userId).isEqualTo("123")
+      assertThat(integerId.phoneUserInfo.hasUserIdFingerprint()).isFalse()
+      assertThat(integerId.emailUserInfo.userId).isEmpty()
+      assertThat(readImpressions(readSoleBlobDetails())).hasSize(3)
       assertThat(
           counterValue(
             "edpa.vid_labeler.impressions_labeled_with_random_reference_id",
