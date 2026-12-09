@@ -222,7 +222,9 @@ class DataAvailabilityMonitor(
         val dateInfo =
           getDateInfoForModelLine(modelLineKey, spuriousDeletionInterval, unprocessedDoneThreshold)
             .within(window)
-        buildFullStatus(modelLineKey, dateInfo, today, maxStaleDays, window)
+        val status = buildFullStatus(modelLineKey, dateInfo, today, maxStaleDays, window)
+        recordProviderMetrics(status, window, today, maxStaleDays)
+        status
       }
     statuses.forEach { recordMetrics(it) }
     return MonitorResult(statuses = statuses)
@@ -667,6 +669,33 @@ class DataAvailabilityMonitor(
     }
     val dateFolder = blobKey.removePrefix(modelLinePrefix).substringBefore(StorageClient.DELIMITER)
     return runCatching { LocalDate.parse(dateFolder) }.getOrNull()
+  }
+
+  private fun recordProviderMetrics(
+    status: ModelLineStatus,
+    window: MonitoringWindow?,
+    today: LocalDate,
+    maxStaleDays: Int,
+  ) {
+    val labels =
+      DataAvailabilityMonitorMetrics.attributes(
+        edpImpressionPath,
+        dataProviderName,
+        status.modelLineKey.toName(),
+      )
+    status.staleDays?.let {
+      DataAvailabilityMonitorMetrics.providerStaleDays.set(it.toLong(), labels)
+    }
+    status.gapDates?.let {
+      DataAvailabilityMonitorMetrics.providerGapDates.set(it.size.toLong(), labels)
+    }
+    // A closed or future model line cannot be late. When cutover supplies a known first
+    // expected date, allow the same delivery grace as the configured stale-days threshold.
+    val noCompletedUpload =
+      status.staleDays == null &&
+        (window == null || window.contains(today)) &&
+        (window?.startDate?.let { today.isAfter(it.plusDays(maxStaleDays.toLong())) } ?: true)
+    DataAvailabilityMonitorMetrics.noCompletedUpload.set(if (noCompletedUpload) 1 else 0, labels)
   }
 
   private fun recordMetrics(status: ModelLineStatus) {
