@@ -92,6 +92,7 @@ import org.wfanet.measurement.internal.reporting.v2.setExternalReportIdRequest
 import org.wfanet.measurement.internal.reporting.v2.streamReportingSetsRequest
 import org.wfanet.measurement.reporting.service.api.ArgumentChangedInRequestForNextPageException
 import org.wfanet.measurement.reporting.service.api.BasicReportAlreadyExistsException
+import org.wfanet.measurement.reporting.service.api.BasicReportModelLineMismatchException
 import org.wfanet.measurement.reporting.service.api.BasicReportNotFoundException
 import org.wfanet.measurement.reporting.service.api.CampaignGroupInvalidException
 import org.wfanet.measurement.reporting.service.api.DataProviderNotFoundForCampaignGroupException
@@ -339,30 +340,14 @@ class BasicReportsService(
         request.basicReport.reportingInterval.reportStart
       }
 
-    val effectiveModelLine: ModelLine =
-      try {
-        getEffectiveModelLine(
-          request.basicReport.modelLine,
-          request.basicReport.reportingInterval,
-          effectiveReportStart,
-          campaignGroupResolution.dataProviderNames,
-          parentKey,
-        )
-      } catch (e: ModelLineNotActiveException) {
-        throw e.asStatusRuntimeException(Status.Code.FAILED_PRECONDITION)
-      } catch (e: NoActiveModelLineException) {
-        throw e.asStatusRuntimeException(Status.Code.FAILED_PRECONDITION)
-      }
-
-    val requiredPermissionIds = buildSet {
-      add(Permission.CREATE)
-
-      if (effectiveModelLine.type == ModelLine.Type.DEV) {
-        add(Permission.CREATE_WITH_DEV_MODEL_LINE)
-      }
-    }
-
-    authorization.check(request.parent, requiredPermissionIds)
+    val effectiveModelLine =
+      getAuthorizedModelLine(
+        request.basicReport.modelLine,
+        request.basicReport.reportingInterval,
+        effectiveReportStart,
+        campaignGroupResolution.dataProviderNames,
+        parentKey,
+      )
 
     // Creates ReportingSets, so it must not run until the request is known to be valid and
     // authorized.
@@ -598,6 +583,30 @@ class BasicReportsService(
           .asRuntimeException()
     }
 
+    // A retry must use the ModelLine already saved on the BasicReport, even if the current default
+    // has changed. Legacy rows without a saved ModelLine still use the current selection.
+    val savedModelLineName =
+      createdInternalBasicReport.effectiveModelLineName ?: effectiveModelLine.name
+    if (savedModelLineName != effectiveModelLine.name) {
+      if (
+        !createdInternalBasicReport.modelLineSystemSpecified ||
+          request.basicReport.modelLine.isNotEmpty()
+      ) {
+        throw InvalidFieldValueException("request_id") { fieldPath ->
+            "$fieldPath was already used with a different ModelLine"
+          }
+          .asStatusRuntimeException(Status.Code.INVALID_ARGUMENT)
+      }
+      // The current default being eligible and authorized does not imply that the saved line is.
+      getAuthorizedModelLine(
+        savedModelLineName,
+        request.basicReport.reportingInterval,
+        effectiveReportStart,
+        campaignGroupResolution.dataProviderNames,
+        parentKey,
+      )
+    }
+
     val basicReportName =
       BasicReportKey(parentKey.measurementConsumerId, request.basicReportId).toName()
     val report: Report =
@@ -608,7 +617,7 @@ class BasicReportsService(
           campaignGroupResolution.campaignGroupKey,
           reportingSetMaps.nameByReportingSetComposite,
           reportingSetsMetricCalculationSpecDetailsMap,
-          effectiveModelLine.name,
+          savedModelLineName,
           effectiveReportStart,
         )
       } catch (e: ReportingSetNotFoundException) {
@@ -628,6 +637,9 @@ class BasicReportsService(
       try {
         reportsStub.withForwardedTrustedCredentials().createReport(createReportRequest)
       } catch (e: StatusException) {
+        if (BasicReportModelLineMismatchException.matches(e)) {
+          throw e.status.asRuntimeException(e.trailers)
+        }
         throw Status.INTERNAL.withCause(e).asRuntimeException()
       }
     val createdReportKey = checkNotNull(ReportKey.fromName(createdReport.name))
@@ -711,6 +723,37 @@ class BasicReportsService(
         null -> Exception("Error retrieving internal ImpressionQualificationFilter", e)
       }
     }
+  }
+
+  private suspend fun getAuthorizedModelLine(
+    modelLineName: String,
+    reportingInterval: ReportingInterval,
+    effectiveReportStart: DateTime,
+    dataProviderNames: Iterable<String>,
+    parentKey: MeasurementConsumerKey,
+  ): ModelLine {
+    val modelLine =
+      try {
+        getEffectiveModelLine(
+          modelLineName,
+          reportingInterval,
+          effectiveReportStart,
+          dataProviderNames,
+          parentKey,
+        )
+      } catch (e: ModelLineNotActiveException) {
+        throw e.asStatusRuntimeException(Status.Code.FAILED_PRECONDITION)
+      } catch (e: NoActiveModelLineException) {
+        throw e.asStatusRuntimeException(Status.Code.FAILED_PRECONDITION)
+      }
+    val requiredPermissionIds = buildSet {
+      add(Permission.CREATE)
+      if (modelLine.type == ModelLine.Type.DEV) {
+        add(Permission.CREATE_WITH_DEV_MODEL_LINE)
+      }
+    }
+    authorization.check(parentKey.toName(), requiredPermissionIds)
+    return modelLine
   }
 
   /**
