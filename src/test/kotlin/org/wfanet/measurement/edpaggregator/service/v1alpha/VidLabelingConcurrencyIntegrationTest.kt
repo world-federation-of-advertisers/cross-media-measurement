@@ -431,9 +431,8 @@ internal class VidLabelingZeroMembershipConcurrencyIntegrationTest :
         gate.requests.first()
           as org.wfanet.measurement.edpaggregator.v1alpha.MarkPoolAssignmentJobSucceededRequest
       val replay = stub.markPoolAssignmentJobSucceeded(request)
-      assertThat(replay.hasLastShardResult()).isTrue()
-      assertThat(replay.lastShardResult.poolOffsetsList).isEmpty()
-      assertThat(replay.lastShardResult.hasMaxEventDate()).isFalse()
+      assertThat(replay.lastShard).isTrue()
+      assertThat(replay.hasLastShardResult()).isFalse()
       assertThat(replay.poolAssignmentJob.hasEncryptedDek()).isFalse()
       assertThat(rankBuilderWorkItems()).isEmpty()
       assertThat(listRankIndexBlobs(upload.name)).isEmpty()
