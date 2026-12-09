@@ -16,6 +16,7 @@
 
 package org.wfanet.measurement.securecomputation.deploy.gcloud.spanner
 
+import com.google.cloud.Timestamp
 import com.google.cloud.spanner.Value
 import com.google.common.truth.Truth.assertThat
 import com.google.protobuf.Any
@@ -57,8 +58,10 @@ import org.wfanet.measurement.internal.securecomputation.controlplane.workItemAt
 import org.wfanet.measurement.securecomputation.controlplane.v1alpha.WorkItem as PublicWorkItem
 import org.wfanet.measurement.securecomputation.controlplane.v1alpha.WorkItemKt.WorkItemParamsKt.dataPathParams
 import org.wfanet.measurement.securecomputation.controlplane.v1alpha.WorkItemKt.workItemParams
+import org.wfanet.measurement.securecomputation.deploy.gcloud.spanner.db.QueueWorkItemState
 import org.wfanet.measurement.securecomputation.deploy.gcloud.spanner.db.getWorkItemByResourceId
 import org.wfanet.measurement.securecomputation.deploy.gcloud.spanner.db.insertWorkItemPublication
+import org.wfanet.measurement.securecomputation.deploy.gcloud.spanner.db.readQueueWorkItemStates
 import org.wfanet.measurement.securecomputation.deploy.gcloud.spanner.db.workItemPublicationExists
 import org.wfanet.measurement.securecomputation.deploy.gcloud.spanner.testing.Schemata
 import org.wfanet.measurement.securecomputation.service.internal.QueueMapping
@@ -95,6 +98,45 @@ class SpannerWorkItemsServiceTest : WorkItemsServiceTest() {
       ),
     )
   }
+
+  @Test
+  fun `snapshot returns only requested queues and active or failed states with oldest creation`() =
+    runBlocking {
+      val older = Instant.parse("2026-01-01T01:00:00Z")
+      val newer = older.plusSeconds(30)
+      data class Fixture(val queue: Long, val state: WorkItem.State, val createTime: Instant)
+      val rows =
+        listOf(
+          Fixture(11, WorkItem.State.QUEUED, newer),
+          Fixture(11, WorkItem.State.QUEUED, older),
+          Fixture(11, WorkItem.State.RUNNING, newer),
+          Fixture(12, WorkItem.State.FAILED, older),
+          Fixture(12, WorkItem.State.SUCCEEDED, older.minusSeconds(30)),
+          Fixture(14, WorkItem.State.QUEUED, older),
+        )
+      spannerDatabase.databaseClient.readWriteTransaction().run { txn ->
+        rows.forEachIndexed { index, row ->
+          txn.bufferInsertMutation("WorkItems") {
+            set("WorkItemId").to(index.toLong() + 1)
+            set("WorkItemResourceId").to("snapshot-test-$index")
+            set("QueueId").to(row.queue)
+            set("State").to(row.state)
+            set("CreateTime").to(Timestamp.ofTimeSecondsAndNanos(row.createTime.epochSecond, 0))
+            set("UpdateTime").to(Value.COMMIT_TIMESTAMP)
+          }
+        }
+      }
+      val snapshot =
+        spannerDatabase.databaseClient.singleUse().use {
+          it.readQueueWorkItemStates(listOf(11, 12, 13))
+        }
+      assertThat(snapshot)
+        .containsExactly(
+          QueueWorkItemState(11, WorkItem.State.QUEUED, 2, older),
+          QueueWorkItemState(11, WorkItem.State.RUNNING, 1, newer),
+          QueueWorkItemState(12, WorkItem.State.FAILED, 1, older),
+        )
+    }
 
   @Test
   fun `later-version-first creation supersedes delayed older version`() =
