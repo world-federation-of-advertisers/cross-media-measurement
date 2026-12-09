@@ -129,14 +129,14 @@ def check_worker_policies(plan, project):
     telemetry_enabled = inputs.get("edpa_worker_metric_policies_enabled", False)
     prefix = EDPA + 'google_monitoring_alert_policy.edpa_worker_and_infrastructure['
     expected_terms = {
-        'fulfilment_failure_ratio': ('edpa_data_provider_name!=""', '0.05', '[1h]'),
+        'fulfilment_failure_ratio': ('edpa_data_provider_name!=""', '0.05', '[1h]', 'offset 5m', 'offset 10m', 'or on (edpa_data_provider_name)'),
         'fulfilment_mig_capacity': ('compute.googleapis.com/instance_group/size', 'instance_group_name'),
         'vid_rank_capacity': ('entry_count', 'ranked_size', 'pool_offset', '0.9'),
         'work_item_abandoned_replacement': ('work_item_attempts_replaced', 'edpa_secure_computation_queue', '[1h]', '>= 3'),
         'oldest_active_fulfilment': ('topk by', 'oldest_active_work_item_age', 'time() * 1000 - 120000', 'pod_name', '10800'),
-        'oldest_active_vid': ('topk by', 'vid-rank-builder-queue', '14400'),
-        'oldest_active_cleanup': ('topk by', 'data-availability-cleanup-queue'),
-        'oldest_active_other': ('topk by', 'data-availability-sync-queue', '3600'),
+        'oldest_active_vid': ('topk by', 'edpa_secure_computation_queue=', '14400'),
+        'oldest_active_cleanup': ('topk by', 'edpa_secure_computation_queue='),
+        'oldest_active_other': ('topk by', 'edpa_secure_computation_queue=', '3600'),
         'edpa_internal_rpc_p95': ('histogram_quantile(0.95', ') > 2000', 'rpc_method'),
         'edpa_system_rpc_p95': ('histogram_quantile(0.95', ') > 2000', 'rpc_method'),
         'secure_public_rpc_p95': ('histogram_quantile(0.95', ') > 2000', 'rpc_method'),
@@ -154,6 +154,10 @@ def check_worker_policies(plan, project):
         'spanner_high_priority_cpu': ('sum by (instance_id)', 'priority="high"', 'instance_id', '0.65'),
     }
     expected_periods = {
+        'fulfilment_failure_ratio': '120s',
+        'subpool_assigner_drop_ratio': '120s',
+        'vid_labeler_drop_ratio': '120s',
+        'vid_rank_capacity': '120s',
         'fulfilment_mig_capacity': '1800s',
         'results_fulfiller_empty_metadata_retries': '3600s',
         'vid_labeler_app_mark_succeeded_failures': '1800s',
@@ -161,7 +165,6 @@ def check_worker_policies(plan, project):
         'spanner_high_priority_cpu': '900s',
     }
     telemetry_dependent = {
-        'fulfilment_consecutive_failures',
         'fulfilment_failure_ratio',
         'fulfilment_report_latency',
         'fulfilment_requisition_latency',
@@ -194,7 +197,8 @@ def check_worker_policies(plan, project):
             assert rule["duration"] == "900s" and "> 0.9" in rule["query"], name
         found[name] = rule["query"]
     assert expected_terms.keys() <= found.keys(), expected_terms.keys() - found.keys()
-    assert len(found) == (42 if inputs.get("tee_consumers_enabled", True) else 39), "Wrong number of worker alert policies"
+    assert len(found) == (41 if inputs.get("tee_consumers_enabled", True) else 38), "Wrong number of worker alert policies"
+    assert 'fulfilment_consecutive_failures' not in found
     assert len(found) == len(set(found.values())), "Duplicate worker alert queries"
 
 
