@@ -77,17 +77,20 @@ import org.wfanet.measurement.securecomputation.datawatcher.WatchedBlobs
 /** Scheduled Cloud Function for automatic VID-labeling correction progression. */
 class VidLabelingHealingControllerFunction(
   private val scheduledMetrics: VidLabelingScheduledRunMetrics = VidLabelingScheduledRunMetrics(),
-  private val runController: suspend () -> Unit = { controller.run() },
+  private val runController: suspend () -> VidLabelingHealingController.RunResult = {
+    controller.run()
+  },
 ) : HttpFunction {
   override fun service(request: HttpRequest, response: HttpResponse) {
     var completed = false
     try {
-      Tracing.withW3CTraceContext(request) {
-        runBlocking {
-          Tracing.traceSuspending("VidLabelingHealingControllerFunction") { runController() }
+      val result =
+        Tracing.withW3CTraceContext(request) {
+          runBlocking {
+            Tracing.traceSuspending("VidLabelingHealingControllerFunction") { runController() }
+          }
         }
-      }
-      completed = true
+      completed = result.failedDataProviders == 0
       response.setStatusCode(204)
     } finally {
       scheduledMetrics.record(VidLabelingScheduledRunMetrics.Task.HEALING, null, completed)
