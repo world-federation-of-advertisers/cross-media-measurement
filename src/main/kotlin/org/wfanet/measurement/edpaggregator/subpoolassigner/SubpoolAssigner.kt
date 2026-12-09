@@ -307,7 +307,8 @@ class SubpoolAssigner(
       }
 
     // 4. Last-shard-out: dispatch ranking for discovered pools, or file labeling for empty work.
-    val lastShardOut = markResponse.hasLastShardResult()
+    // Older metadata servers report ranked completion through the result alone.
+    val lastShardOut = markResponse.lastShard || markResponse.hasLastShardResult()
     if (lastShardOut) {
       val parent =
         requireNotNull(getParent()) {
