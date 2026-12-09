@@ -51,6 +51,7 @@ import org.wfanet.measurement.api.v2alpha.enumerateValidModelLinesRequest
 import org.wfanet.measurement.api.withAuthenticationKey
 import org.wfanet.measurement.common.api.ResourceKey
 import org.wfanet.measurement.common.api.grpc.AdaptiveRequestSize
+import org.wfanet.measurement.common.api.grpc.BatchSizeErrors
 import org.wfanet.measurement.common.base64UrlDecode
 import org.wfanet.measurement.common.base64UrlEncode
 import org.wfanet.measurement.common.cel.CelPredicates
@@ -875,7 +876,7 @@ class BasicReportsService(
         AdaptiveRequestSize.call(
             startingSize = internalRequest.pageSize,
             minimumSize = 1,
-            shouldReduceSize = { it.status.code == Status.Code.RESOURCE_EXHAUSTED },
+            shouldReduceSize = BatchSizeErrors::isMessageSizeError,
             onSizeReduced = { oldSize, newSize ->
               logger.info("Reducing BasicReport list page size from $oldSize to $newSize")
             },

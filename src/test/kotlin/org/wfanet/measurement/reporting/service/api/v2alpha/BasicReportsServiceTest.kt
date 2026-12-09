@@ -11798,7 +11798,9 @@ class BasicReportsServiceTest {
         this.unreachable += unreachable
       }
       doThrow(
-          Status.RESOURCE_EXHAUSTED.withDescription("oversized internal response")
+          Status.RESOURCE_EXHAUSTED.withDescription(
+              "gRPC message exceeds maximum size 4194304: 6000000"
+            )
             .asRuntimeException()
         )
         .doReturn(response)
@@ -11845,7 +11847,10 @@ class BasicReportsServiceTest {
   @Test
   fun `listBasicReports stops at one report and sanitizes the size error`(): Unit = runBlocking {
     doThrow(
-        Status.RESOURCE_EXHAUSTED.withDescription("private oversized response").asRuntimeException()
+        Status.RESOURCE_EXHAUSTED.withDescription(
+            "Decompressed gRPC message exceeds maximum size 4194304"
+          )
+          .asRuntimeException()
       )
       .whenever(internalBasicReportsServiceImpl)
       .listBasicReports(any())
@@ -11878,6 +11883,27 @@ class BasicReportsServiceTest {
   @Test
   fun `listBasicReports does not halve on an unrelated internal error`(): Unit = runBlocking {
     doThrow(Status.INTERNAL.withDescription("private backend failure").asRuntimeException())
+      .whenever(internalBasicReportsServiceImpl)
+      .listBasicReports(any())
+    val request = listBasicReportsRequest {
+      parent = MeasurementConsumerKey(CMMS_MEASUREMENT_CONSUMER_ID).toName()
+      pageSize = MAX_PAGE_SIZE
+      excludeDeprecatedEventGroupSummaries = true
+    }
+
+    val exception =
+      assertFailsWith<StatusRuntimeException> {
+        withPrincipalAndScopes(PRINCIPAL, SCOPES) { service.listBasicReports(request) }
+      }
+
+    assertThat(exception).status().code().isEqualTo(Status.Code.INTERNAL)
+    assertThat(exception.status.description).isNull()
+    verify(internalBasicReportsServiceImpl, times(1)).listBasicReports(any())
+  }
+
+  @Test
+  fun `listBasicReports does not retry quota exhaustion`(): Unit = runBlocking {
+    doThrow(Status.RESOURCE_EXHAUSTED.withDescription("private quota failure").asRuntimeException())
       .whenever(internalBasicReportsServiceImpl)
       .listBasicReports(any())
     val request = listBasicReportsRequest {
