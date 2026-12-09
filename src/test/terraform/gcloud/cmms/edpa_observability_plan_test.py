@@ -121,6 +121,62 @@ def check_routing_fixture(path):
         raise AssertionError(f"Missing Terraform fixture plans: {routes.keys() - seen}")
 
 
+def check_queues(plan, require_dispatch=False):
+    """Check the queue inventory and filters in a managed CMMS plan."""
+    alerts = {
+        resource["address"]: resource["values"]
+        for resource in resources(plan["planned_values"]["root_module"])
+        if resource["type"] == "google_monitoring_alert_policy"
+    }
+    prefix = EDPA + "google_monitoring_alert_policy.edpa_work_queue"
+    queues = {
+        "results_fulfiller": ("results-fulfiller", 10800),
+        "availability_sync": ("data-availability-sync", 3600),
+        "event_group_sync": ("event-group-sync", 3600),
+        "vid_labeling_subpool_assigner": ("subpool-assigner", 14400),
+        "vid_labeling_vid_rank_builder": ("vid-rank-builder", 14400),
+        "vid_labeling_vid_labeler": ("vid-labeler", 14400),
+    }
+    if require_dispatch:
+        queues["vid_dispatch"] = ("vid-labeling-dispatch", 3600)
+    expected = {f"{prefix}[{json.dumps(key)}]" for key in queues}
+    found = {address for address in alerts if address.startswith(prefix + "[")}
+    assert found == expected, f"Unexpected work queue policy addresses: {found ^ expected}"
+    route = plan["variables"].get("edpa_operator_alert_route", {}).get("value")
+    for key, (queue, target_age) in queues.items():
+        address = f"{prefix}[{json.dumps(key)}]"
+        policy = alerts[address]
+        assert policy["combiner"] == "OR", address
+        assert set(policy.get("notification_channels") or []) == set((route or {}).get("channels", [])), address
+        wanted = {
+            "oldest_unacked_message_age": (f"{queue}-subscription", target_age, "300s", "60s", "ALIGN_MAX"),
+            "num_undelivered_messages": (f"{queue}-queue-dlq-sub", 0, "1800s", "60s", "ALIGN_MAX"),
+        }
+        if key != "vid_dispatch":
+            wanted["dead_letter_message_count"] = (f"{queue}-subscription", 0, "0s", "300s", "ALIGN_SUM")
+        assert len(policy["conditions"]) == len(wanted), address
+        for condition in policy["conditions"]:
+            threshold, = condition["condition_threshold"]
+            selectors = set(threshold["filter"].split(" AND "))
+            metric, = [
+                name for name in wanted
+                if f'metric.type = "pubsub.googleapis.com/subscription/{name}"' in selectors
+            ]
+            subscription, value, duration, period, aligner = wanted.pop(metric)
+            assert selectors == {
+                'resource.type = "pubsub_subscription"',
+                f'resource.labels.project_id = {json.dumps(policy["project"])}',
+                f'metric.type = "pubsub.googleapis.com/subscription/{metric}"',
+                f'resource.labels.subscription_id = {json.dumps(subscription)}',
+                *(['metric.labels.response_code = "success"'] if metric == "dead_letter_message_count" else []),
+            }, address
+            assert threshold["comparison"] == "COMPARISON_GT", address
+            assert threshold["threshold_value"] == value and threshold["duration"] == duration, address
+            aggregation, = threshold["aggregations"]
+            assert aggregation["alignment_period"] == period and aggregation["per_series_aligner"] == aligner, address
+        assert not wanted, address
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("plan_json", type=Path)
@@ -128,6 +184,7 @@ if __name__ == "__main__":
     parser.add_argument("--require-dispatch", action="store_true")
     parser.add_argument("--require-compliance", action="store_true")
     parser.add_argument("--expect-channel", action="append")
+    parser.add_argument("--require-queues", action="store_true")
     args = parser.parse_args()
     plan = None
     if not args.routing_fixture:
@@ -136,3 +193,8 @@ if __name__ == "__main__":
 
     if args.routing_fixture:
         check_routing_fixture(args.plan_json)
+    else:
+        plan = json.loads(args.plan_json.read_text())
+        check_route(plan, args.require_dispatch, args.require_compliance, args.expect_channel)
+        if args.require_queues:
+            check_queues(plan, args.require_dispatch)
