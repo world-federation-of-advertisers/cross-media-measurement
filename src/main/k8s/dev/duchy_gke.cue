@@ -43,13 +43,13 @@ _duchy_cert_name: "duchies/\(_duchy_name)/certificates/\(_certificateId)"
 #HeraldResourceRequirements: ResourceRequirements=#ResourceRequirements & {
 	requests: {
 		cpu:    "25m"
-		memory: "512Mi"
+		memory: "1Gi"
 	}
 	limits: {
 		memory: ResourceRequirements.requests.memory
 	}
 }
-#HeraldMaxHeapSize:            "400M"
+#HeraldMaxHeapSize:            "512M"
 #Llv2MillResourceRequirements: ResourceRequirements=#ResourceRequirements & {
 	requests: {
 		cpu:    "3"
@@ -144,7 +144,11 @@ duchy: #SpannerDuchy & {
 		}
 		"herald-daemon-deployment": {
 			_container: {
-				_javaOptions: maxHeapSize: #HeraldMaxHeapSize
+				// Large requisition streams need room for direct buffers and tracing as well as heap.
+				_javaOptions: {
+					maxHeapSize:         #HeraldMaxHeapSize
+					maxDirectMemorySize: "256M"
+				}
 				resources: #HeraldResourceRequirements
 			}
 			spec: template: spec: #ServiceAccountPodSpec & #SpotVmPodSpec & {
@@ -189,6 +193,8 @@ duchy: #SpannerDuchy & {
 			if _trusteeMillSubnetworkCidrRange != _|_ {
 				spec: {
 					type: "LoadBalancer"
+					// Preserve worker IPs for the subnet ingress allowlists.
+					externalTrafficPolicy: "Local"
 					loadBalancerSourceRanges: [
 						_trusteeMillSubnetworkCidrRange,
 					]

@@ -369,6 +369,7 @@ objects: [ for objectSet in objectSets for object in objectSet {object}]
 		type?:           "ClusterIP" | "LoadBalancer"
 		loadBalancerIP?: string | null
 		loadBalancerSourceRanges?: [...string]
+		externalTrafficPolicy?: "Cluster" | "Local"
 	}
 }
 
@@ -601,8 +602,9 @@ objects: [ for objectSet in objectSets for object in objectSet {object}]
 		annotations: system: _system
 	}
 	spec: {
-		replicas?: int32
-		selector:  #LabelSelector & {
+		replicas?:                int32
+		progressDeadlineSeconds?: int32 & >0
+		selector:                 #LabelSelector & {
 			matchLabels: app: _name + "-app"
 		}
 		template: #PodTemplateSpec & {
