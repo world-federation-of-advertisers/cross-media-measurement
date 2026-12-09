@@ -82,10 +82,7 @@ class EventMessageFlags {
 
     private val EXTENSION_REGISTRY =
       ExtensionRegistry.newInstance()
-        .apply {
-          add(EventAnnotationsProto.eventTemplate)
-          add(EventAnnotationsProto.templateField)
-        }
+        .also { EventAnnotationsProto.registerAllExtensions(it) }
         .unmodifiable
   }
 }
