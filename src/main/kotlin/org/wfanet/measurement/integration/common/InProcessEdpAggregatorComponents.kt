@@ -21,7 +21,10 @@ import com.google.crypto.tink.aead.AeadConfig
 import com.google.crypto.tink.streamingaead.StreamingAeadConfig
 import com.google.protobuf.Any
 import com.google.protobuf.ByteString
+import com.google.protobuf.Message
+import com.google.protobuf.Parser
 import com.google.protobuf.Struct
+import com.google.protobuf.UnknownFieldSet
 import com.google.protobuf.timestamp
 import com.google.protobuf.util.JsonFormat
 import com.google.type.Interval
@@ -39,11 +42,14 @@ import java.time.ZoneId
 import java.util.UUID
 import java.util.logging.Level
 import java.util.logging.Logger
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineName
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.channels.Channel as CoroutineChannel
+import kotlinx.coroutines.channels.ReceiveChannel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.asFlow
@@ -53,6 +59,7 @@ import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
 import org.junit.rules.TestRule
 import org.junit.runner.Description
 import org.junit.runners.model.Statement
@@ -82,6 +89,9 @@ import org.wfanet.measurement.common.testing.chainRulesSequentially
 import org.wfanet.measurement.common.throttler.MinimumIntervalThrottler
 import org.wfanet.measurement.common.throttler.testing.FakeThrottler
 import org.wfanet.measurement.common.toProtoTime
+import org.wfanet.measurement.config.securecomputation.QueuesConfig.QueueInfo
+import org.wfanet.measurement.config.securecomputation.copy
+import org.wfanet.measurement.duchy.mill.trustee.TrusTeeStageWorkItems
 import org.wfanet.measurement.edpaggregator.EventGroupReferenceIdEntityKeyMapping
 import org.wfanet.measurement.edpaggregator.StorageConfig
 import org.wfanet.measurement.edpaggregator.client.LabeledImpressionWriter
@@ -134,9 +144,15 @@ import org.wfanet.measurement.loadtest.dataprovider.SyntheticDataGeneration
 import org.wfanet.measurement.loadtest.edpaggregator.testing.ImpressionsWriter
 import org.wfanet.measurement.loadtest.measurementconsumer.MeasurementConsumerData
 import org.wfanet.measurement.loadtest.resourcesetup.Resources.Resource
+import org.wfanet.measurement.queue.MessageConsumer
+import org.wfanet.measurement.queue.QueueSubscriber
 import org.wfanet.measurement.securecomputation.controlplane.v1alpha.WorkItem
+import org.wfanet.measurement.securecomputation.controlplane.v1alpha.WorkItemAttempt
 import org.wfanet.measurement.securecomputation.controlplane.v1alpha.WorkItemAttemptsGrpcKt.WorkItemAttemptsCoroutineStub
 import org.wfanet.measurement.securecomputation.controlplane.v1alpha.WorkItemsGrpcKt.WorkItemsCoroutineStub
+import org.wfanet.measurement.securecomputation.controlplane.v1alpha.listWorkItemAttemptsRequest
+import org.wfanet.measurement.securecomputation.controlplane.v1alpha.listWorkItemsRequest
+import org.wfanet.measurement.securecomputation.controlplane.v1alpha.workItem
 import org.wfanet.measurement.securecomputation.deploy.gcloud.publisher.GoogleWorkItemPublisher
 import org.wfanet.measurement.securecomputation.deploy.gcloud.spanner.InternalApiServices as InternalSecureComputationApiServices
 import org.wfanet.measurement.securecomputation.service.internal.QueueMapping
@@ -156,6 +172,7 @@ class InProcessEdpAggregatorComponents(
   private val eventGroupReferenceIdEntityKeyMappingsByEdp:
     Map<String, ResultsFulfillerParams.EventGroupReferenceIdEntityKeyMapping>,
   private val wholeBlobEntityTypes: Set<String>,
+  private val useTrusTeeWorkItems: Boolean = false,
 ) : TestRule {
   private val modelLineName: String by lazy { requireSingleModelLineName(modelLineInfoMap.keys) }
 
@@ -171,7 +188,24 @@ class InProcessEdpAggregatorComponents(
     ProviderRule<InternalSecureComputationApiServices> =
     SecureComputationServicesProviderRule(
       workItemPublisher = GoogleWorkItemPublisher(PROJECT_ID, pubSubClient),
-      queueMapping = QueueMapping(QUEUES_CONFIG),
+      queueMapping =
+        QueueMapping(
+          if (useTrusTeeWorkItems) {
+            QUEUES_CONFIG.copy {
+              if (QUEUES_CONFIG.queueInfosList.none { it.queueResourceId == TRUS_TEE_TOPIC }) {
+                queueInfos +=
+                  QueueInfo.newBuilder()
+                    .setQueueResourceId(TRUS_TEE_TOPIC)
+                    .setAppParamsTypeUrl(
+                      "type.googleapis.com/" + WorkItem.WorkItemParams.getDescriptor().fullName
+                    )
+                    .build()
+              }
+            }
+          } else {
+            QUEUES_CONFIG
+          }
+        ),
       emulatorDatabaseAdmin = secureComputationDatabaseAdmin,
     )
 
@@ -183,6 +217,138 @@ class InProcessEdpAggregatorComponents(
       internalServicesProvider = { internalSecureComputationServices }
     )
   }
+
+  private val trusTeeLastEdpMayFetch = CompletableDeferred<Unit>()
+  private val trusTeeAcks = CoroutineChannel<WorkItem>(CoroutineChannel.UNLIMITED)
+
+  private val trusTeeAttemptsClient by lazy {
+    WorkItemAttemptsCoroutineStub(secureComputationPublicApi.publicApiChannel)
+  }
+
+  fun trusTeeQueue() =
+    InProcessDuchy.TrusTeeQueue(
+      topic = TRUS_TEE_TOPIC,
+      subscription = TRUS_TEE_SUBSCRIPTION,
+      subscriber = observingTrusTeeSubscriber(),
+      workItems = workItemsClient,
+      attempts = trusTeeAttemptsClient,
+    )
+
+  private fun observingTrusTeeSubscriber(): QueueSubscriber {
+    val delegate = Subscriber(PROJECT_ID, pubSubClient, maxMessages = 1, pullIntervalMillis = 100)
+    return object : QueueSubscriber by delegate {
+      private var forwarder: Job? = null
+
+      override fun close() {
+        forwarder?.cancel()
+        delegate.close()
+      }
+
+      override fun <T : Message> subscribe(
+        subscriptionId: String,
+        parser: Parser<T>,
+      ): ReceiveChannel<QueueSubscriber.QueueMessage<T>> {
+        val received = delegate.subscribe(subscriptionId, parser)
+        val observed = CoroutineChannel<QueueSubscriber.QueueMessage<T>>()
+        forwarder =
+          backgroundScope.launch {
+            try {
+              for (message in received) {
+                observed.send(
+                  message.copy(
+                    consumer =
+                      object : MessageConsumer {
+                        override fun ack() {
+                          message.ack()
+                          trusTeeAcks.trySend(message.body as WorkItem)
+                        }
+
+                        override fun nack() {
+                          message.nack()
+                        }
+                      }
+                  )
+                )
+              }
+            } finally {
+              received.cancel()
+              observed.close()
+            }
+          }
+        return observed
+      }
+    }
+  }
+
+  suspend fun assertTrusTeeRedelivery() {
+    val items = listTrusTeeStageWork()
+    check(items.size == 2 && items.all { it.state == WorkItem.State.SUCCEEDED })
+    suspend fun awaitAcks(count: Int): List<WorkItem> =
+      withTimeout(30_000) { List(count) { trusTeeAcks.receive() } }
+    check(awaitAcks(2).map { it.name }.toSet() == items.map { it.name }.toSet())
+    val item =
+      items.single { TrusTeeStageWorkItems.unpack(it.workItemParams).stage.name == "COMPUTING" }
+    val request = listWorkItemAttemptsRequest { parent = item.name }
+    val previousAttempts = trusTeeAttemptsClient.listWorkItemAttempts(request)
+    // An unknown field identifies the injected delivery without changing its execution identity.
+    val redelivery =
+      workItem {
+          name = item.name
+          generation = item.generation
+          workItemParams = item.workItemParams
+        }
+        .toBuilder()
+        .setUnknownFields(
+          UnknownFieldSet.newBuilder()
+            .addField(65_535, UnknownFieldSet.Field.newBuilder().addVarint(1).build())
+            .build()
+        )
+        .build()
+    GoogleWorkItemPublisher(PROJECT_ID, pubSubClient).publishMessage(TRUS_TEE_TOPIC, redelivery)
+    check(awaitAcks(1).single() == redelivery)
+    check(trusTeeAttemptsClient.listWorkItemAttempts(request) == previousAttempts)
+    check(listTrusTeeStageWork().toSet() == items.toSet())
+  }
+
+  fun allowTrusTeeLastEdpToFetch() {
+    trusTeeLastEdpMayFetch.complete(Unit)
+  }
+
+  suspend fun awaitTrusTeeInitialization() =
+    withTimeout(30_000) {
+      var initialized = listTrusTeeStageWork().singleOrNull()
+      while (initialized?.state != WorkItem.State.SUCCEEDED) {
+        delay(100)
+        initialized = listTrusTeeStageWork().singleOrNull()
+      }
+      TrusTeeStageWorkItems.unpack(checkNotNull(initialized).workItemParams).globalComputationId
+    }
+
+  suspend fun listTrusTeeStageWork(): List<WorkItem> = buildList {
+    var token = ""
+    do {
+      val page = workItemsClient.listWorkItems(listWorkItemsRequest { pageToken = token })
+      addAll(page.workItemsList.filter { it.queue == TRUS_TEE_TOPIC })
+      token = page.nextPageToken
+    } while (token.isNotEmpty())
+  }
+
+  suspend fun awaitTrusTeeStageWork() =
+    withTimeout(30_000) {
+      var items = listTrusTeeStageWork()
+      while (items.size < 2 || items.any { it.state != WorkItem.State.SUCCEEDED }) {
+        delay(100)
+        items = listTrusTeeStageWork()
+      }
+      items.map { item ->
+        val stage = TrusTeeStageWorkItems.unpack(item.workItemParams)
+        val attempts =
+          trusTeeAttemptsClient.listWorkItemAttempts(
+            listWorkItemAttemptsRequest { parent = item.name }
+          )
+        stage to attempts.workItemAttemptsList.count { it.state == WorkItemAttempt.State.SUCCEEDED }
+      }
+    }
 
   private val workItemsClient: WorkItemsCoroutineStub by lazy {
     WorkItemsCoroutineStub(secureComputationPublicApi.publicApiChannel)
@@ -396,6 +562,9 @@ class InProcessEdpAggregatorComponents(
           responsePageSize = 50,
         )
       backgroundScope.launch {
+        if (useTrusTeeWorkItems && edpAggregatorShortName == "edp3") {
+          trusTeeLastEdpMayFetch.await()
+        }
         while (true) {
           delay(1000)
           requisitionFetcher.fetchAndStoreRequisitions()
@@ -1237,6 +1406,9 @@ class InProcessEdpAggregatorComponents(
   }
 
   companion object {
+    const val TRUS_TEE_TOPIC = "trus-tee-v1-queue"
+    const val TRUS_TEE_SUBSCRIPTION = "trus-tee-v1-queue-sub"
+
     internal fun requireSingleModelLineName(modelLineNames: Set<String>): String {
       require(modelLineNames.size == 1) {
         "InProcessEdpAggregatorComponents supports exactly one model line, found: " +

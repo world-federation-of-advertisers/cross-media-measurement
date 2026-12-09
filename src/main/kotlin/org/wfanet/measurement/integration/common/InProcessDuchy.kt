@@ -19,13 +19,20 @@ import com.google.crypto.tink.KeyTemplates
 import com.google.crypto.tink.KeysetHandle
 import com.google.crypto.tink.KmsClient
 import com.google.protobuf.ByteString
+import io.grpc.CallOptions
 import io.grpc.Channel
+import io.grpc.ClientInterceptor
+import io.grpc.MethodDescriptor
+import io.grpc.Status
+import io.grpc.StatusException
 import io.grpc.inprocess.InProcessChannelBuilder
 import io.grpc.testing.GrpcCleanupRule
 import java.nio.file.Paths
 import java.security.cert.X509Certificate
 import java.time.Clock
 import java.time.Duration
+import java.time.Instant
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.logging.Level
 import java.util.logging.Logger
 import kotlin.coroutines.CoroutineContext
@@ -35,7 +42,10 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.channels.Channel as CoroutineChannel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeout
 import org.junit.rules.TestRule
 import org.junit.runner.Description
 import org.junit.runners.model.Statement
@@ -61,6 +71,8 @@ import org.wfanet.measurement.common.testing.chainRulesSequentially
 import org.wfanet.measurement.common.throttler.MinimumIntervalThrottler
 import org.wfanet.measurement.duchy.db.computation.ComputationDataClients
 import org.wfanet.measurement.duchy.deploy.common.service.DuchyDataServices
+import org.wfanet.measurement.duchy.deploy.gcloud.server.TrusTeeStageWorkItemPublisher
+import org.wfanet.measurement.duchy.deploy.gcloud.spanner.computation.GcpSpannerComputationsDatabaseReader.ReadyTrusTeeStage
 import org.wfanet.measurement.duchy.herald.ContinuationTokenManager
 import org.wfanet.measurement.duchy.herald.Herald
 import org.wfanet.measurement.duchy.mill.Certificate
@@ -71,6 +83,7 @@ import org.wfanet.measurement.duchy.mill.liquidlegionsv2.crypto.JniReachOnlyLiqu
 import org.wfanet.measurement.duchy.mill.shareshuffle.HonestMajorityShareShuffleMill
 import org.wfanet.measurement.duchy.mill.shareshuffle.crypto.JniHonestMajorityShareShuffleCryptor
 import org.wfanet.measurement.duchy.mill.trustee.TrusTeeMill
+import org.wfanet.measurement.duchy.mill.trustee.TrusTeeWorkItemApplication
 import org.wfanet.measurement.duchy.mill.trustee.processor.TrusTeeProcessorImpl
 import org.wfanet.measurement.duchy.service.api.v2alpha.RequisitionFulfillmentService
 import org.wfanet.measurement.duchy.service.internal.computationcontrol.AsyncComputationControlService
@@ -79,8 +92,18 @@ import org.wfanet.measurement.duchy.storage.RequisitionStore
 import org.wfanet.measurement.duchy.storage.TinkKeyStore
 import org.wfanet.measurement.internal.duchy.AsyncComputationControlGrpcKt.AsyncComputationControlCoroutineStub
 import org.wfanet.measurement.internal.duchy.ComputationStatsGrpcKt.ComputationStatsCoroutineStub
+import org.wfanet.measurement.internal.duchy.ComputationToken
+import org.wfanet.measurement.internal.duchy.ComputationsGrpc
 import org.wfanet.measurement.internal.duchy.ComputationsGrpcKt.ComputationsCoroutineStub
 import org.wfanet.measurement.internal.duchy.ContinuationTokensGrpcKt.ContinuationTokensCoroutineStub
+import org.wfanet.measurement.internal.duchy.TrusTeeStageWorkItemParams.Stage as WorkStage
+import org.wfanet.measurement.internal.duchy.computationStage
+import org.wfanet.measurement.internal.duchy.getComputationIdsRequest
+import org.wfanet.measurement.internal.duchy.getComputationTokenRequest
+import org.wfanet.measurement.internal.duchy.protocol.TrusTee
+import org.wfanet.measurement.queue.QueueSubscriber
+import org.wfanet.measurement.securecomputation.controlplane.v1alpha.WorkItemAttemptsGrpcKt.WorkItemAttemptsCoroutineStub
+import org.wfanet.measurement.securecomputation.controlplane.v1alpha.WorkItemsGrpcKt.WorkItemsCoroutineStub
 import org.wfanet.measurement.storage.StorageClient
 import org.wfanet.measurement.storage.testing.InMemoryStorageClient
 import org.wfanet.measurement.system.v1alpha.ComputationControlGrpcKt.ComputationControlCoroutineStub as SystemComputationControlCoroutineStub
@@ -107,6 +130,7 @@ class InProcessDuchy(
   private val trusTeeKmsClient: KmsClient,
   val verboseGrpcLogging: Boolean = true,
   daemonContext: CoroutineContext = Dispatchers.Default,
+  private val trusTeeQueue: (() -> TrusTeeQueue)? = null,
 ) : TestRule {
   data class DuchyDependencies(
     val duchyDataServices: DuchyDataServices,
@@ -212,6 +236,29 @@ class InProcessDuchy(
       ComputationsCoroutineStub(computationsServer.channel),
       duchyDependencies.storageClient,
     )
+  }
+
+  private val observedTrusTeePolls = AtomicInteger()
+  val trusTeePollingClaims: Int
+    get() = observedTrusTeePolls.get()
+
+  private val trusTeeComputationDataClients by lazy {
+    val claimed =
+      computationsClient.withInterceptors(
+        object : ClientInterceptor {
+          override fun <RequestT, ResponseT> interceptCall(
+            method: MethodDescriptor<RequestT, ResponseT>,
+            callOptions: CallOptions,
+            next: Channel,
+          ): io.grpc.ClientCall<RequestT, ResponseT> {
+            if (method.fullMethodName == ComputationsGrpc.getClaimWorkMethod().fullMethodName) {
+              observedTrusTeePolls.incrementAndGet()
+            }
+            return next.newCall(method, callOptions)
+          }
+        }
+      )
+    ComputationDataClients(claimed, duchyDependencies.storageClient)
   }
 
   fun startHerald() {
@@ -352,7 +399,8 @@ class InProcessDuchy(
             signingKey = signingKey,
             consentSignalCert =
               Certificate(duchyCertMap.getValue(externalDuchyId), consentSignal509Cert),
-            dataClients = computationDataClients,
+            dataClients =
+              if (trusTeeQueue == null) computationDataClients else trusTeeComputationDataClients,
             systemComputationParticipantsClient = systemComputationParticipantsClient,
             systemComputationsClient = systemComputationsClient,
             systemComputationLogEntriesClient = systemComputationLogEntriesClient,
@@ -364,15 +412,131 @@ class InProcessDuchy(
             confidentialSpaceToAwsKmsClientFactory = confidentialSpaceToAwsKmsClientFactory,
             attestationTokenPath = Paths.get("/dev/null"),
           )
+        val queue = trusTeeQueue?.invoke()
+        if (queue != null) {
+          launch {
+            val publisher =
+              TrusTeeStageWorkItemPublisher(
+                readReadyPage = ::readyTrusTeeStages,
+                readRunnableStage = { id -> readTrusTeeToken(id)?.let(::workStage) },
+                workItems = queue.workItems,
+                duchyId = externalDuchyId,
+                queue = queue.topic,
+              )
+            while (true) {
+              publisher.reconcilePage()
+              trusTeePublisherTicks.trySend(Unit)
+              delay(1_000)
+            }
+          }
+          launch {
+            TrusTeeWorkItemApplication(
+                subscriptionId = queue.subscription,
+                queueSubscriber = queue.subscriber,
+                workItems = queue.workItems,
+                workItemAttempts = queue.attempts,
+                mill = trusTeeMill,
+                lockDuration = Duration.ofMinutes(10),
+                maxAttemptRuntime = Duration.ofMinutes(3),
+                attemptStopGracePeriod = Duration.ofSeconds(15),
+              )
+              .use { it.run() }
+          }
+        }
         val throttler = MinimumIntervalThrottler(Clock.systemUTC(), Duration.ofSeconds(1))
         throttler.loopOnReady {
           reachFrequencyLiquidLegionsV2Mill.claimAndProcessWork()
           reachOnlyLiquidLegionsV2Mill.claimAndProcessWork()
           honestMajorityShareShuffleMill.claimAndProcessWork()
-          trusTeeMill.claimAndProcessWork()
+          if (queue == null) trusTeeMill.claimAndProcessWork()
         }
       }
   }
+
+  // The integration fixture reuses GetComputationIds. The production index and cursor are tested
+  // directly by GcpSpannerComputationsDatabaseReaderTest.
+  private suspend fun readyTrusTeeStages(
+    cutoff: Instant,
+    after: ReadyTrusTeeStage?,
+    limit: Int,
+  ): List<ReadyTrusTeeStage> {
+    val ids =
+      computationsClient
+        .getComputationIds(
+          getComputationIdsRequest {
+            stages += computationStage { trusTee = TrusTee.Stage.INITIALIZED }
+            stages += computationStage { trusTee = TrusTee.Stage.COMPUTING }
+          }
+        )
+        .globalIdsList
+    return ids
+      .filter { after == null || it > after.globalComputationId }
+      .sorted()
+      .mapNotNull { id ->
+        val token = readTrusTeeToken(id) ?: return@mapNotNull null
+        val workStage = workStage(token) ?: return@mapNotNull null
+        val lock = token.lockExpirationTime
+        if (
+          !token.hasLockExpirationTime() ||
+            Instant.ofEpochSecond(lock.seconds, lock.nanos.toLong()) > cutoff
+        ) {
+          return@mapNotNull null
+        }
+        // This fixture's order is by global ID; equal timestamp keys keep its cursor consistent.
+        ReadyTrusTeeStage(id, workStage, Instant.EPOCH, Instant.EPOCH, token.localComputationId)
+      }
+      .take(limit)
+  }
+
+  private val trusTeePublisherTicks = CoroutineChannel<Unit>(CoroutineChannel.CONFLATED)
+
+  suspend fun awaitTrusTeeReconciliation() {
+    withTimeout(30_000) {
+      trusTeePublisherTicks.tryReceive()
+      repeat(2) { trusTeePublisherTicks.receive() }
+    }
+  }
+
+  suspend fun awaitPartialTrusTeeFulfillment(id: String) =
+    withTimeout(30_000) {
+      fun hasPartialFulfillment(token: ComputationToken?): Boolean =
+        token != null &&
+          token.computationStage.trusTee == TrusTee.Stage.WAIT_TO_START &&
+          token.requisitionsList.any { it.path.isNotEmpty() } &&
+          token.requisitionsList.count { it.path.isEmpty() } == 1
+
+      var token = readTrusTeeToken(id)
+      while (!hasPartialFulfillment(token)) {
+        delay(100)
+        token = readTrusTeeToken(id)
+      }
+    }
+
+  private suspend fun readTrusTeeToken(id: String): ComputationToken? {
+    return try {
+      computationsClient
+        .getComputationToken(getComputationTokenRequest { globalComputationId = id })
+        .token
+    } catch (e: StatusException) {
+      if (e.status.code != Status.Code.NOT_FOUND) throw e
+      null
+    }
+  }
+
+  private fun workStage(token: ComputationToken): WorkStage? =
+    when (token.computationStage.trusTee) {
+      TrusTee.Stage.INITIALIZED -> WorkStage.INITIALIZED
+      TrusTee.Stage.COMPUTING -> WorkStage.COMPUTING
+      else -> null
+    }
+
+  data class TrusTeeQueue(
+    val topic: String,
+    val subscription: String,
+    val subscriber: QueueSubscriber,
+    val workItems: WorkItemsCoroutineStub,
+    val attempts: WorkItemAttemptsCoroutineStub,
+  )
 
   suspend fun stopMill() {
     if (this::millJob.isInitialized) {
