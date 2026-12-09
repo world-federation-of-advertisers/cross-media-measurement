@@ -450,16 +450,22 @@ private constructor(
 
     /**
      * Whether [candidate] should win over the [current] chosen SNAPSHOT for a subpool: the greatest
-     * `create_time`, breaking ties by the (unique) resource [RankIndexBlob.name] so two SNAPSHOTs
-     * written at the same instant pick a deterministic winner rather than a listing-order-dependent
-     * one.
+     * snapshot time, breaking ties by the original resource name. Replacing a SNAPSHOT does not
+     * change its order relative to another SNAPSHOT written at the same instant.
      */
     private fun isNewerSnapshot(candidate: RankIndexBlob, current: RankIndexBlob): Boolean {
       val candidateTime =
         if (candidate.hasSnapshotTime()) candidate.snapshotTime else candidate.createTime
       val currentTime = if (current.hasSnapshotTime()) current.snapshotTime else current.createTime
       val comparison = Timestamps.compare(candidateTime, currentTime)
-      return comparison > 0 || (comparison == 0 && candidate.name > current.name)
+      return comparison > 0 ||
+        (comparison == 0 && candidate.originalSnapshotName() > current.originalSnapshotName())
+    }
+
+    private fun RankIndexBlob.originalSnapshotName(): String {
+      if (snapshotOrderKey.isEmpty()) return name
+      // Replacements stay under the same upload and retain the original blob's resource ID.
+      return name.replaceRange(name.lastIndexOf('/') + 1, name.length, snapshotOrderKey)
     }
 
     /** A subpool's in-memory rank map plus its configured `ranked_size`, captured at load. */
