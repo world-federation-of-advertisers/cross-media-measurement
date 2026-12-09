@@ -121,7 +121,7 @@ def check_routing_fixture(path):
         raise AssertionError(f"Missing Terraform fixture plans: {routes.keys() - seen}")
 
 
-def check_queues(plan, require_dispatch=False):
+def check_queues(plan, expected_project, require_dispatch=False):
     """Check the queue inventory and filters in a managed CMMS plan."""
     alerts = {
         resource["address"]: resource["values"]
@@ -146,7 +146,9 @@ def check_queues(plan, require_dispatch=False):
     for key, (queue, target_age) in queues.items():
         address = f"{prefix}[{json.dumps(key)}]"
         policy = alerts[address]
+        assert policy["project"] == expected_project, address
         assert policy["combiner"] == "OR", address
+        assert policy["enabled"] == (route is not None), address
         assert set(policy.get("notification_channels") or []) == set((route or {}).get("channels", [])), address
         wanted = {
             "oldest_unacked_message_age": (f"{queue}-subscription", target_age, "300s", "60s", "ALIGN_MAX"),
@@ -165,11 +167,13 @@ def check_queues(plan, require_dispatch=False):
             subscription, value, duration, period, aligner = wanted.pop(metric)
             assert selectors == {
                 'resource.type = "pubsub_subscription"',
-                f'resource.labels.project_id = {json.dumps(policy["project"])}',
+                f'resource.labels.project_id = {json.dumps(expected_project)}',
                 f'metric.type = "pubsub.googleapis.com/subscription/{metric}"',
                 f'resource.labels.subscription_id = {json.dumps(subscription)}',
                 *(['metric.labels.response_code = "success"'] if metric == "dead_letter_message_count" else []),
             }, address
+            if duration != "0s":
+                assert threshold["evaluation_missing_data"] == "EVALUATION_MISSING_DATA_INACTIVE", address
             assert threshold["comparison"] == "COMPARISON_GT", address
             assert threshold["threshold_value"] == value and threshold["duration"] == duration, address
             aggregation, = threshold["aggregations"]
@@ -185,16 +189,14 @@ if __name__ == "__main__":
     parser.add_argument("--require-compliance", action="store_true")
     parser.add_argument("--expect-channel", action="append")
     parser.add_argument("--require-queues", action="store_true")
+    parser.add_argument("--expect-project", help="Source project required by --require-queues")
     args = parser.parse_args()
-    plan = None
-    if not args.routing_fixture:
-        plan = json.loads(args.plan_json.read_text())
-        check_route(plan, args.require_dispatch, args.require_compliance, args.expect_channel)
-
+    if args.require_queues and (not args.expect_project or args.routing_fixture):
+        parser.error("--require-queues needs a saved plan and --expect-project")
     if args.routing_fixture:
         check_routing_fixture(args.plan_json)
     else:
         plan = json.loads(args.plan_json.read_text())
         check_route(plan, args.require_dispatch, args.require_compliance, args.expect_channel)
         if args.require_queues:
-            check_queues(plan, args.require_dispatch)
+            check_queues(plan, args.expect_project, args.require_dispatch)

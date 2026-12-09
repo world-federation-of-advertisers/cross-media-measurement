@@ -71,13 +71,18 @@ locals {
   }
 }
 
-# Cleanup has its own queue policy. Queued VID dispatch keeps its existing
-# retry-exhaustion policy rather than creating a second alert for the same event.
+# Cleanup already has its own queue policy. For queued VID dispatch, use the
+# existing retry-exhausted policy to alert on failed WorkItems. An obsolete
+# delivery may be forwarded and drained without needing operator action.
+# The Overview dashboard shows broker arrivals separately from WorkItem failure.
 resource "google_monitoring_alert_policy" "edpa_work_queue" {
-  for_each              = local.edpa_monitored_queues
-  project               = local.google_project_id
-  display_name          = "EDPA work queue: ${each.value.queue.pubsub_subscription.name}"
-  combiner              = "OR"
+  for_each     = local.edpa_monitored_queues
+  project      = local.google_project_id
+  display_name = "EDPA work queue: ${each.value.queue.pubsub_subscription.name}"
+  combiner     = "OR"
+  # A missing operator route keeps new policies inactive. An explicit opt-out
+  # is represented by an empty list and is distinct from a missing route.
+  enabled               = var.operator_alert_notification_channels != null
   notification_channels = coalesce(var.operator_alert_notification_channels, [])
 
   dynamic "conditions" {
@@ -92,9 +97,10 @@ resource "google_monitoring_alert_policy" "edpa_work_queue" {
           "metric.type = \"pubsub.googleapis.com/subscription/${conditions.value.metric}\"",
           "resource.labels.subscription_id = ${jsonencode(conditions.value.on_dlq ? each.value.queue.dead_letter_subscription.name : each.value.queue.pubsub_subscription.name)}",
         ], conditions.key == "arrivals" ? ["metric.labels.response_code = \"success\""] : []))
-        comparison      = "COMPARISON_GT"
-        threshold_value = conditions.key == "backlog" ? each.value.max_age : 0
-        duration        = conditions.value.duration
+        comparison              = "COMPARISON_GT"
+        threshold_value         = conditions.key == "backlog" ? each.value.max_age : 0
+        duration                = conditions.value.duration
+        evaluation_missing_data = conditions.value.duration == "0s" ? null : "EVALUATION_MISSING_DATA_INACTIVE"
         aggregations {
           alignment_period   = conditions.value.alignment
           per_series_aligner = conditions.value.aligner
