@@ -7,11 +7,13 @@
     },
     {
       "filterType": "METRIC_LABEL",
-      "labelKey": "edpa_data_availability_monitor_edp_impression_path"
+      "labelKey": "edpa_data_availability_monitor_edp_impression_path",
+      "templateVariable": "impression_path"
     },
     {
       "filterType": "METRIC_LABEL",
-      "labelKey": "edpa_data_availability_monitor_model_line"
+      "labelKey": "edpa_data_availability_monitor_model_line",
+      "templateVariable": "availability_model_line"
     },
     {
       "filterType": "METRIC_LABEL",
@@ -23,7 +25,8 @@
     },
     {
       "filterType": "METRIC_LABEL",
-      "labelKey": "data_provider_name"
+      "labelKey": "data_provider_name",
+      "templateVariable": "scheduled_provider"
     }
   ],
   "mosaicLayout": {
@@ -193,7 +196,7 @@
                 "minAlignmentPeriod": "300s",
                 "timeSeriesQuery": {
                   "timeSeriesFilter": {
-                    "filter": "metric.type = \"workload.googleapis.com/edpa.data_availability.date_count\" AND resource.labels.project_id = \"${project}\" AND metric.labels.edpa_data_availability_monitor_source = \"sync\"",
+                    "filter": "metric.type = \"workload.googleapis.com/edpa.data_availability.date_count\" AND resource.labels.project_id = \"${project}\" AND metric.labels.edpa_data_availability_monitor_source = \"sync\" $${impression_path} $${availability_model_line}",
                     "aggregation": {
                       "alignmentPeriod": "300s",
                       "perSeriesAligner": "ALIGN_DELTA",
@@ -229,7 +232,7 @@
                 "minAlignmentPeriod": "300s",
                 "timeSeriesQuery": {
                   "timeSeriesFilter": {
-                    "filter": "metric.type = \"workload.googleapis.com/edpa.data_availability.date_count\" AND resource.labels.project_id = \"${project}\" AND metric.labels.edpa_data_availability_monitor_source = \"monitor\"",
+                    "filter": "metric.type = \"workload.googleapis.com/edpa.data_availability.date_count\" AND resource.labels.project_id = \"${project}\" AND metric.labels.edpa_data_availability_monitor_source = \"monitor\" $${impression_path} $${availability_model_line}",
                     "aggregation": {
                       "alignmentPeriod": "300s",
                       "perSeriesAligner": "ALIGN_DELTA",
@@ -265,7 +268,7 @@
                 "minAlignmentPeriod": "300s",
                 "timeSeriesQuery": {
                   "timeSeriesFilter": {
-                    "filter": "metric.type = \"workload.googleapis.com/edpa.data_availability.stale_days\" AND resource.labels.project_id = \"${project}\"",
+                    "filter": "metric.type = \"workload.googleapis.com/edpa.data_availability.stale_days\" AND resource.labels.project_id = \"${project}\" $${impression_path} $${availability_model_line}",
                     "aggregation": {
                       "alignmentPeriod": "300s",
                       "perSeriesAligner": "ALIGN_MAX",
@@ -300,7 +303,7 @@
                 "minAlignmentPeriod": "300s",
                 "timeSeriesQuery": {
                   "timeSeriesFilter": {
-                    "filter": "metric.type = \"workload.googleapis.com/edpa.data_availability.date_count\" AND resource.labels.project_id = \"${project}\" AND metric.labels.edpa_data_availability_monitor_source = \"monitor\" AND metric.labels.edpa_data_availability_monitor_date_status = \"gap\"",
+                    "filter": "metric.type = \"workload.googleapis.com/edpa.data_availability.date_count\" AND resource.labels.project_id = \"${project}\" AND metric.labels.edpa_data_availability_monitor_source = \"monitor\" AND metric.labels.edpa_data_availability_monitor_date_status = \"gap\" $${impression_path} $${availability_model_line}",
                     "aggregation": {
                       "alignmentPeriod": "300s",
                       "perSeriesAligner": "ALIGN_DELTA",
@@ -636,7 +639,7 @@
               {
                 "plotType": "LINE",
                 "timeSeriesQuery": {
-                  "prometheusQuery": "(time() - max by (data_provider_name, edpa_data_availability_monitor_model_line, edpa_data_availability_monitor_edp_impression_path) (max_over_time({\"workload.googleapis.com/edpa.data_availability.monitor_last_success\",project_id=\"${project}\",monitored_resource=\"generic_task\"}[7d]))) / 3600"
+                  "prometheusQuery": "(time() - max by (data_provider_name, edpa_data_availability_monitor_model_line, edpa_data_availability_monitor_edp_impression_path) (max_over_time({\"workload.googleapis.com/edpa.data_availability.monitor_last_success\",project_id=\"${project}\",monitored_resource=\"generic_task\", $${scheduled_provider}, $${impression_path}, $${availability_model_line}}[7d]))) / 3600"
                 },
                 "minAlignmentPeriod": "300s"
               }
@@ -661,7 +664,7 @@
                 "plotType": "LINE",
                 "timeSeriesQuery": {
                   "timeSeriesFilter": {
-                    "filter": "metric.type = \"workload.googleapis.com/edpa.data_availability.latest_completed_upload_stale_days\" AND resource.labels.project_id = \"${project}\" AND resource.type = \"generic_task\"",
+                    "filter": "metric.type = \"workload.googleapis.com/edpa.data_availability.latest_completed_upload_stale_days\" AND resource.labels.project_id = \"${project}\" AND resource.type = \"generic_task\" $${scheduled_provider} $${impression_path} $${availability_model_line}",
                     "aggregation": {
                       "alignmentPeriod": "300s",
                       "perSeriesAligner": "ALIGN_MAX",
@@ -697,7 +700,7 @@
                 "plotType": "LINE",
                 "timeSeriesQuery": {
                   "timeSeriesFilter": {
-                    "filter": "metric.type = \"workload.googleapis.com/edpa.data_availability.upload_overdue\" AND resource.labels.project_id = \"${project}\" AND resource.type = \"generic_task\"",
+                    "filter": "metric.type = \"workload.googleapis.com/edpa.data_availability.upload_overdue\" AND resource.labels.project_id = \"${project}\" AND resource.type = \"generic_task\" $${scheduled_provider} $${impression_path} $${availability_model_line}",
                     "aggregation": {
                       "alignmentPeriod": "300s",
                       "perSeriesAligner": "ALIGN_MAX",
@@ -733,7 +736,7 @@
                 "plotType": "LINE",
                 "timeSeriesQuery": {
                   "timeSeriesFilter": {
-                    "filter": "metric.type = \"workload.googleapis.com/edpa.data_availability.no_completed_upload\" AND resource.labels.project_id = \"${project}\" AND resource.type = \"generic_task\"",
+                    "filter": "metric.type = \"workload.googleapis.com/edpa.data_availability.no_completed_upload\" AND resource.labels.project_id = \"${project}\" AND resource.type = \"generic_task\" $${scheduled_provider} $${impression_path} $${availability_model_line}",
                     "aggregation": {
                       "alignmentPeriod": "300s",
                       "perSeriesAligner": "ALIGN_MAX",
@@ -769,7 +772,7 @@
                 "plotType": "LINE",
                 "timeSeriesQuery": {
                   "timeSeriesFilter": {
-                    "filter": "metric.type = \"workload.googleapis.com/edpa.data_availability.monitor_gap_dates\" AND resource.labels.project_id = \"${project}\" AND resource.type = \"generic_task\"",
+                    "filter": "metric.type = \"workload.googleapis.com/edpa.data_availability.monitor_gap_dates\" AND resource.labels.project_id = \"${project}\" AND resource.type = \"generic_task\" $${scheduled_provider} $${impression_path} $${availability_model_line}",
                     "aggregation": {
                       "alignmentPeriod": "300s",
                       "perSeriesAligner": "ALIGN_MAX",
@@ -804,7 +807,7 @@
               {
                 "plotType": "LINE",
                 "timeSeriesQuery": {
-                  "prometheusQuery": "sum by (data_provider_name, edpa_data_availability_monitor_edp_impression_path, edpa_data_availability_monitor_model_line, outcome) (increase({\"workload.googleapis.com/edpa.data_availability.monitor_runs\",project_id=\"${project}\",monitored_resource=\"generic_task\"}[5m]))"
+                  "prometheusQuery": "sum by (data_provider_name, edpa_data_availability_monitor_edp_impression_path, edpa_data_availability_monitor_model_line, outcome) (increase({\"workload.googleapis.com/edpa.data_availability.monitor_runs\",project_id=\"${project}\",monitored_resource=\"generic_task\", $${scheduled_provider}, $${impression_path}, $${availability_model_line}}[5m]))"
                 },
                 "minAlignmentPeriod": "300s"
               }
