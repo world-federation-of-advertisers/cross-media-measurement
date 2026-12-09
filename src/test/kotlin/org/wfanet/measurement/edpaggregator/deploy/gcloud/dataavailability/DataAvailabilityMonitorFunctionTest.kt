@@ -28,8 +28,8 @@ import io.opentelemetry.api.common.AttributeKey
 import io.opentelemetry.sdk.OpenTelemetrySdk
 import io.opentelemetry.sdk.metrics.SdkMeterProvider
 import io.opentelemetry.sdk.testing.exporter.InMemoryMetricReader
+import java.io.BufferedWriter
 import java.io.File
-import java.io.PrintWriter
 import java.io.StringWriter
 import java.net.URI
 import java.net.http.HttpClient
@@ -374,7 +374,7 @@ class DataAvailabilityMonitorFunctionTest {
       File(tempFolder.root, first.edpImpressionPath).mkdirs()
       val config = dataAvailabilityMonitorConfigs { configs += listOf(first, second) }
       val response = mock<FunctionResponse>()
-      whenever(response.writer).thenReturn(PrintWriter(StringWriter()))
+      whenever(response.writer).thenReturn(BufferedWriter(StringWriter()))
       val function = DataAvailabilityMonitorFunction(config, tempFolder.root.path) {}
       function.service(mock<FunctionRequest>(), response)
       verify(response).setStatusCode(500)
