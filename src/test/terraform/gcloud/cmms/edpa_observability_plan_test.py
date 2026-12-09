@@ -181,6 +181,7 @@ def check_queues(plan, expected_project, require_dispatch=False):
         assert not wanted, address
 
 
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("plan_json", type=Path)
@@ -193,10 +194,12 @@ if __name__ == "__main__":
     args = parser.parse_args()
     if args.require_queues and (not args.expect_project or args.routing_fixture):
         parser.error("--require-queues needs a saved plan and --expect-project")
-    if args.routing_fixture:
-        check_routing_fixture(args.plan_json)
-    else:
+    plan = None
+    if not args.routing_fixture:
         plan = json.loads(args.plan_json.read_text())
         check_route(plan, args.require_dispatch, args.require_compliance, args.expect_channel)
         if args.require_queues:
             check_queues(plan, args.expect_project, args.require_dispatch)
+
+    if args.routing_fixture:
+        check_routing_fixture(args.plan_json)
