@@ -19,6 +19,13 @@ variable "log_measurement_values" {
   nullable    = false
 }
 
+variable "edpa_operator_dashboards_enabled" {
+  description = "Deploy the six EDPA operator dashboards after verifying their metric producers and configured scheduled jobs."
+  type        = bool
+  default     = false
+  nullable    = false
+}
+
 variable "cluster_location" {
   description = "Location of Kubernetes clusters. Defaults to provider zone."
   type        = string
