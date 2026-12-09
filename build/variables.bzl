@@ -196,3 +196,39 @@ TEST_EDPA_SETTINGS = struct(
     storage_bucket = "$(storage_bucket)",
     model_line = "$(model_line)",
 )
+
+TRUSTEE_WORK_ITEM_QUEUE_PROVISIONED = "trustee_work_item_queue_provisioned"
+
+def secure_computation_cue_tags(secret_name):
+    """Returns selected CUE tags for Secure Computation, including the default polling-only deployment."""
+    tags = {
+        "container_registry": IMAGE_REPOSITORY_SETTINGS.container_registry,
+        "google_cloud_project": GCLOUD_SETTINGS.project,
+        "image_repo_prefix": IMAGE_REPOSITORY_SETTINGS.repository_prefix,
+        "image_tag": IMAGE_REPOSITORY_SETTINGS.image_tag,
+        "secret_name": secret_name,
+        "spanner_instance": GCLOUD_SETTINGS.spanner_instance,
+    }
+    configs = {}
+    for provisioned in [False, True]:
+        for dead_letter_disabled in [False, True]:
+            for publication_disabled in [False, True]:
+                defines = {}
+                if provisioned:
+                    defines[TRUSTEE_WORK_ITEM_QUEUE_PROVISIONED] = "true"
+                if dead_letter_disabled:
+                    defines["dead_letter_processing_enabled"] = "false"
+                if publication_disabled:
+                    defines["work_item_publication_enabled"] = "false"
+                config_tags = dict(tags, **{
+                    TRUSTEE_WORK_ITEM_QUEUE_PROVISIONED: "true" if provisioned else "false",
+                    "dead_letter_processing_enabled": "false" if dead_letter_disabled else "true",
+                    "work_item_publication_enabled": "false" if publication_disabled else "true",
+                })
+                if defines:
+                    config = "secure_computation_" + "_".join(defines.keys())
+                    native.config_setting(name = config, define_values = defines)
+                    configs[":" + config] = config_tags
+                else:
+                    configs["//conditions:default"] = config_tags
+    return select(configs)

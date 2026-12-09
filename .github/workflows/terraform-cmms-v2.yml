@@ -293,11 +293,24 @@ jobs:
         reporting_spanner_instance      = "${SPANNER_INSTANCE}"
         EOF
 
+    - name: Validate TrusTEE provisioning setting
+      env:
+        TRUSTEE_WORK_ITEM_QUEUE_PROVISIONED: ${{ fromJSON(steps.cmms-config.outputs.config).TRUSTEE_WORK_ITEM_QUEUE_PROVISIONED || 'false' }}
+      run: |
+        case "$TRUSTEE_WORK_ITEM_QUEUE_PROVISIONED" in
+          true|false) ;;
+          *) echo 'TRUSTEE_WORK_ITEM_QUEUE_PROVISIONED must be true or false' >&2; exit 1 ;;
+        esac
+
     - name: terraform plan
       env:
         TF_CLI_ARGS_plan: >-
           ${{ inputs.kingdom-prerequisites-only
           && '-target=module.kingdom_default_node_pool -target=module.kingdom.google_spanner_database_iam_member.kingdom_schema_reader'
+          || '' }}
+          ${{ inputs.kingdom-prerequisites-only
+          && fromJSON(steps.cmms-config.outputs.config).TRUSTEE_WORK_ITEM_QUEUE_PROVISIONED == 'true'
+          && '-target=module.trustee_work_item_queue -target=google_pubsub_topic_iam_member.trustee_work_item_publisher -target=google_pubsub_subscription_iam_member.trustee_work_item_dead_letter_reader'
           || '' }}
         TERRAFORM_SERVICE_ACCOUNT: ${{ fromJSON(steps.cmms-config.outputs.config).TF_SERVICE_ACCOUNT }}
         KINGDOM_SCHEMA_READER_SERVICE_ACCOUNT: ${{ fromJSON(steps.cmms-config.outputs.config).GKE_CONFIG_SERVICE_ACCOUNT }}
@@ -308,6 +321,7 @@ jobs:
         DUCHY_WORKER2_TARGET: ${{ fromJSON(steps.cmms-config.outputs.config).WORKER2_PUBLIC_API_TARGET }}
         DUCHY_AGGREGATOR_TARGET: ${{ fromJSON(steps.cmms-config.outputs.config).AGGREGATOR_PUBLIC_API_TARGET }}
         TRUSTED_IMAGE_SIGNING_FINGERPRINT: ${{ steps.get-public-key-fingerprint.outputs.fingerprint }}
+        TF_VAR_trustee_work_item_queue_provisioned: ${{ fromJSON(steps.cmms-config.outputs.config).TRUSTEE_WORK_ITEM_QUEUE_PROVISIONED || 'false' }}
       working-directory: ${{ env.GCLOUD_MODULE_PATH }}
       run: >
         terraform plan
