@@ -2651,14 +2651,14 @@ class VidLabelingDispatchSequencerTest {
 
   @Test
   fun `dispatchNext rejects conflicting types for the memoized rank key column`() = runBlocking {
+    // A Boolean and a user ID cannot be read from the same Parquet column. A timestamp
+    // mapping can share an integer column with a user ID, so it is not a type conflict.
     val mappings =
-      MODEL_LINE_CONFIGS.getValue(MODEL_LINE).labelerInputFieldMappingList.map {
-        if (it.fieldPath == "timestamp_usec") {
-          it.toBuilder().setScalar(ScalarColumn.newBuilder().setColumn("phone_id")).build()
-        } else {
-          it
-        }
-      }
+      MODEL_LINE_CONFIGS.getValue(MODEL_LINE).labelerInputFieldMappingList +
+        LabelerInputFieldMapping.newBuilder()
+          .setFieldPath("enable_debug_trace")
+          .setScalar(ScalarColumn.newBuilder().setColumn("phone_id"))
+          .build()
     assertDispatchSkipsInvalidMemoizedLine(mappings, RawImpressionUploadModelLine.State.CREATED)
   }
 
