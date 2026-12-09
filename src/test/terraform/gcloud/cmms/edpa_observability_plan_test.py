@@ -86,6 +86,55 @@ def check_route(plan, require_dispatch=False, require_compliance=False, expected
 
 
 
+
+def check_function_policies(plan, project):
+    """Check planned function alerts, including route gate, source identity, and P1 policy shape."""
+    inputs = {name: entry["value"] for name, entry in plan["variables"].items()}
+    route = inputs.get("edpa_operator_alert_route")
+    prefix = EDPA + 'google_monitoring_alert_policy.edpa_function_and_job['
+    expected_terms = {
+        'queue_function_http_errors': ('30m', 'response_code_class', '0.05'),
+        'function_memory': ('container/memory/utilizations_bucket', '0.99', '0.85'),
+        'function_capacity': ('container/instance_count', 'service_name'),
+        'event_group_run_failures': ('le="+Inf"', 'le="0.05"', 'data_provider_name'),
+        'availability_monitor_overdue': ('monitor_last_success', 'data_provider_name', '90000'),
+        'upload_overdue': ('data_availability.upload_overdue',),
+        'no_completed_upload': ('data_availability.no_completed_upload',),
+        'availability_cleanup_retry': ('data_availability.cleanup_work_item_failures',),
+        'vid_missing_dispatch': ('task="dispatch"', 'scheduled_last_success'),
+        'vid_missing_health': ('task="health"', 'scheduled_last_success'),
+        'vid_missing_healing': ('task="healing"', 'scheduled_last_success'),
+        'vid_recovery_twice': ('edpa_vid_labeling_monitor_data_provider', 'offset 1d'),
+        'weekly_recovery_overdue': ('[8d]', 'edpa_data_availability_recovery_edp_impression_path'),
+        'activities_missing': ('[25h]', 'container_name'),
+    }
+    expected_periods = {
+        'function_memory': '900s',
+        'function_capacity': '1800s',
+        'availability_rpc_errors': '1800s',
+    }
+    found = {}
+    for resource in resources(plan["planned_values"]["root_module"]):
+        if not resource["address"].startswith(prefix):
+            continue
+        alert = resource["values"]
+        assert alert["project"] == project and alert["severity"] == "ERROR", resource["address"]
+        assert alert["enabled"] is (route is not None), resource["address"]
+        assert set(alert["notification_channels"] or []) == set((route or {}).get("channels", [])), resource["address"]
+        condition, = alert["conditions"]
+        rule, = condition["condition_prometheus_query_language"]
+        name = rule["alert_rule"]
+        assert resource["address"] == prefix + json.dumps(name) + "]", name
+        assert "project_id=" + json.dumps(project) in rule["query"], name
+        assert all(term in rule["query"] for term in expected_terms.get(name, ())), name
+        assert rule["duration"] == expected_periods.get(name, rule["duration"]), name
+        if name.startswith("vid_mig_capacity_"):
+            assert rule["duration"] == "3600s" and "instance_group_name" in rule["query"], name
+        found[name] = rule["query"]
+    assert expected_terms.keys() <= found.keys(), expected_terms.keys() - found.keys()
+    assert len(found) == len(set(found.values())), "Duplicate function alert queries"
+
+
 def check_routing_fixture(path):
     """Verify every routed policy in the three valid runs of the CMMS Terraform test."""
     fixture_channels = {
@@ -125,6 +174,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("plan_json", type=Path)
     parser.add_argument("--routing-fixture", action="store_true", help="Read terraform test -json -verbose output")
+    parser.add_argument("--require-function-policies", metavar="PROJECT", help="Check the function catalog in a saved plan")
     parser.add_argument("--require-dispatch", action="store_true")
     parser.add_argument("--require-compliance", action="store_true")
     parser.add_argument("--expect-channel", action="append")
@@ -136,3 +186,8 @@ if __name__ == "__main__":
 
     if args.routing_fixture:
         check_routing_fixture(args.plan_json)
+    else:
+        plan = json.loads(args.plan_json.read_text())
+        check_route(plan, args.require_dispatch, args.require_compliance, args.expect_channel)
+        if args.require_function_policies:
+            check_function_policies(plan, args.require_function_policies)
