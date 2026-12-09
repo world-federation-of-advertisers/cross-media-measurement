@@ -46,6 +46,8 @@ resource "google_monitoring_dashboard" "edpa" {
     vid_subscriptions            = replace(join(", ", [for queue in module.vid_labeling_queue : jsonencode(queue.pubsub_subscription.name)]), "\"", "\\\"")
     vid_dlq_subscriptions        = replace(join(", ", [for queue in module.vid_labeling_queue : jsonencode(queue.dead_letter_subscription.name)]), "\"", "\\\"")
     fulfiller_subscription       = module.result_fulfiller_queue.pubsub_subscription.name
+    fulfiller_queue              = var.requisition_fulfiller_config.queue.topic_name
+    fetcher_service              = var.cloud_function_configs.requisition_fetcher.function_name
     fulfiller_dlq_subscription   = module.result_fulfiller_queue.dead_letter_subscription.name
     event_group_subscription     = module.event_group_sync_work_item_queue.pubsub_subscription.name
     event_group_dlq_subscription = module.event_group_sync_work_item_queue.dead_letter_subscription.name
