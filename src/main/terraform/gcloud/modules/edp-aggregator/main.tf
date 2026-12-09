@@ -234,6 +234,11 @@ module "vid_models_bucket" {
 }
 
 resource "google_storage_bucket_object" "upload_data_watcher_config" {
+  # Queued routes need the dispatcher, queue, push IAM and publisher grant first.
+  depends_on = [
+    module.vid_labeling_dispatch_work_item_queue,
+    google_pubsub_topic_iam_member.vid_dispatch_publisher,
+  ]
   name           = var.data_watcher_config.destination
   bucket         = module.config_files_bucket.storage_bucket.name
   source         = var.data_watcher_config.local_path
@@ -358,6 +363,7 @@ module "data_watcher_delete_cloud_function" {
 
 module "requisition_fetcher_cloud_function" {
   source = "../http-cloud-function"
+  memory = "4GiB"
 
   depends_on = [
     module.secrets,
@@ -374,24 +380,24 @@ module "requisition_fetcher_cloud_function" {
   secrets_to_access                        = [for key in local.requisition_fetcher_secrets_access : local.all_secrets[key].secret_id]
   config_path                              = var.requisition_fetcher_config.local_path
 
-  # Keep FLUSH_INTERVAL < timeout_seconds < the scheduler interval. Below FLUSH_INTERVAL the
-  # function dies before the drain ticker fires and a long run dispatches nothing; above the
-  # scheduler interval a run is still going when the next fires, leaving overlap protection to
-  # max_instances = 1 (the Cloud Scheduler -> Cloud Function path has no built-in overlap guard,
-  # unlike a K8s CronJob concurrencyPolicy).
-  #
-  # A production data provider with a large UNFULFILLED backlog may need substantially longer to
-  # drain — raise timeout_seconds toward 3600s (the gen2 HTTP-trigger maximum, 60m), and widen the
-  # scheduler interval past it rather than firing rejected requests mid-drain.
-  timeout_seconds = 240
+  # A large report can require thousands of resized Kingdom pages across providers.
+  # Keep this below the scheduler's attempt deadline so one scheduled invocation can
+  # finish instead of timing out and leaving work running while another scan starts.
+  # Cloud Run's HTTP timeout ends the response; it does not terminate application work.
+  # Admission concurrency limits active HTTP requests; timed-out handlers can outlive them.
+  timeout_seconds = 1740
   max_instances   = 1
+  concurrency     = 1
 }
 
 module "requisition_fetcher_cloud_scheduler" {
   source                    = "../cloud-scheduler"
   terraform_service_account = var.terraform_service_account
-  scheduler_config          = var.requisition_fetcher_scheduler_config
-  depends_on                = [module.requisition_fetcher_cloud_function]
+  # Scheduler serializes this job and delays its next tick while the active scan runs.
+  scheduler_config = merge(var.requisition_fetcher_scheduler_config, {
+    attempt_deadline = "1800s"
+  })
+  depends_on = [module.requisition_fetcher_cloud_function]
 }
 
 module "event_group_sync_cloud_function" {
@@ -1521,4 +1527,70 @@ module "vid_labeling_availability_monitoring" {
 
   publication_status_storage_roots = var.data_availability_publication_status_storage_roots
   publication_status_writer_member = "serviceAccount:${module.data_availability_sync_cloud_function.cloud_function_service_account.email}"
+}
+
+locals {
+  vid_dispatch_queues   = var.vid_labeling_dispatch_work_item_queue == null ? {} : { dispatch = var.vid_labeling_dispatch_work_item_queue }
+  vid_dispatch_endpoint = "https://${data.google_client_config.default.region}-${local.google_project_id}.cloudfunctions.net/${var.cloud_function_configs.vid_labeling_dispatcher.function_name}"
+}
+
+module "vid_labeling_dispatch_work_item_queue" {
+  source                     = "../pubsub"
+  for_each                   = local.vid_dispatch_queues
+  depends_on                 = [google_service_account_iam_member.vid_dispatch_token_creator, google_cloud_run_service_iam_member.vid_dispatch_work_item_invoker]
+  topic_name                 = each.value.topic_name
+  subscription_name          = each.value.subscription_name
+  ack_deadline_seconds       = each.value.ack_deadline_seconds
+  max_delivery_attempts      = each.value.max_delivery_attempts
+  minimum_backoff            = each.value.minimum_backoff
+  maximum_backoff            = each.value.maximum_backoff
+  push_endpoint              = local.vid_dispatch_endpoint
+  push_audience              = local.vid_dispatch_endpoint
+  push_service_account_email = module.vid_labeling_dispatcher_cloud_function.cloud_function_service_account.email
+}
+
+resource "google_service_account_iam_member" "vid_dispatch_token_creator" {
+  for_each           = local.vid_dispatch_queues
+  service_account_id = module.vid_labeling_dispatcher_cloud_function.cloud_function_service_account.name
+  role               = "roles/iam.serviceAccountTokenCreator"
+  member             = "serviceAccount:service-${data.google_project.project.number}@gcp-sa-pubsub.iam.gserviceaccount.com"
+}
+
+resource "google_cloud_run_service_iam_member" "vid_dispatch_work_item_invoker" {
+  for_each   = local.vid_dispatch_queues
+  depends_on = [module.vid_labeling_dispatcher_cloud_function]
+  service    = var.cloud_function_configs.vid_labeling_dispatcher.function_name
+  role       = "roles/run.invoker"
+  member     = "serviceAccount:${module.vid_labeling_dispatcher_cloud_function.cloud_function_service_account.email}"
+}
+
+resource "google_pubsub_topic_iam_member" "vid_dispatch_publisher" {
+  for_each = module.vid_labeling_dispatch_work_item_queue
+  topic    = each.value.pubsub_topic.id
+  role     = "roles/pubsub.publisher"
+  member   = var.pubsub_iam_service_account_member
+}
+
+resource "google_pubsub_topic_iam_member" "vid_dispatch_dlq_publisher" {
+  for_each = module.vid_labeling_dispatch_work_item_queue
+  topic    = each.value.dead_letter_topic.id
+  role     = "roles/pubsub.publisher"
+  member   = var.pubsub_iam_service_account_member
+}
+
+resource "google_pubsub_subscription_iam_member" "vid_dispatch_dlq_subscriber" {
+  for_each     = module.vid_labeling_dispatch_work_item_queue
+  subscription = each.value.dead_letter_subscription.name
+  role         = "roles/pubsub.subscriber"
+  member       = var.pubsub_iam_service_account_member
+}
+
+# TODO(world-federation-of-advertisers/cross-media-measurement#4912):
+# Configure approved notification channels and verify receipt.
+module "vid_labeling_dispatch_monitoring" {
+  source                      = "../edp-aggregator-dispatch-monitoring"
+  for_each                    = module.vid_labeling_dispatch_work_item_queue
+  project_id                  = local.google_project_id
+  dead_letter_subscription_id = each.value.dead_letter_subscription.name
+  notification_channels       = var.vid_labeling_healing_alert_notification_channels
 }
