@@ -20,13 +20,12 @@ locals {
   }
 
   edpa_schedule_alert_jobs = {
-    activities_missing              = "activities"
-    availability_monitor_overdue    = "availability"
-    fetcher_recent_provider_missing = "fetcher"
-    vid_missing_dispatch            = "vid_dispatch"
-    vid_missing_health              = "vid_health"
-    vid_missing_healing             = "vid_healing"
-    weekly_recovery_overdue         = "recovery"
+    availability_monitor_overdue      = "availability"
+    fetcher_recent_invocation_missing = "fetcher_http"
+    vid_missing_dispatch              = "vid_dispatch"
+    vid_missing_health                = "vid_health"
+    vid_missing_healing               = "vid_healing"
+    weekly_recovery_overdue           = "recovery"
   }
   edpa_schedule_alert_identities = {
     for rule, kind in local.edpa_schedule_alert_jobs : rule => [
@@ -48,8 +47,8 @@ locals {
   }
 
   edpa_function_telemetry_dependent = toset([
-    "activities_missing", "availability_monitor_overdue", "availability_monitor_run_errors",
-    "event_group_run_failures", "fetcher_recent_provider_missing", "monitor_gap_dates",
+    "availability_monitor_overdue", "availability_monitor_run_errors",
+    "event_group_run_failures", "fetcher_recent_invocation_missing", "monitor_gap_dates",
     "no_completed_upload", "upload_overdue", "vid_missing_dispatch", "vid_missing_health",
     "vid_missing_healing", "weekly_recovery_overdue",
   ])
@@ -177,11 +176,11 @@ locals {
       duration = "0s"
       action   = "Compare fetch volume, backing RPCs, and instance pressure in EDPA Overview."
     }
-    fetcher_recent_provider_missing = {
-      name     = "Requisition Fetcher provider missed its scheduled run"
-      query    = local.edpa_schedule_alert_queries.fetcher_recent_provider_missing
+    fetcher_recent_invocation_missing = {
+      name     = "Requisition Fetcher missed a successful scheduled invocation"
+      query    = local.edpa_schedule_alert_queries.fetcher_recent_invocation_missing
       duration = "0s"
-      action   = "Check the configured provider, Scheduler, and the Fetcher logs. Verify that normal runtime fits the configured grace."
+      action   = "Check Scheduler and the Fetcher logs; one provider failure can fail the invocation. Verify that normal runtime fits the configured grace."
     }
     requisition_fetcher_http_failures = {
       name     = "Requisition fetcher: all recent requests fail"
@@ -218,12 +217,6 @@ locals {
       query    = "increase({\"workload.googleapis.com/edpa.event_group_activity.event_groups_processed\",project_id=${jsonencode(local.google_project_id)},monitored_resource=\"k8s_container\",outcome=\"failed\",container_name=~\"sync-event-group-activities.*\"}[5m]) > 0"
       duration = "0s"
       action   = "Check the daily CronJob, its latest Job logs, and the Event Groups dashboard."
-    }
-    activities_missing = {
-      name     = "Event Group Activities missed its scheduled run"
-      query    = local.edpa_schedule_alert_queries.activities_missing
-      duration = "0s"
-      action   = "Check the last started Job and its configuration."
     }
   }
 }
