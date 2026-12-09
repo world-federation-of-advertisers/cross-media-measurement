@@ -29,8 +29,29 @@ py_test(
 )
 
 py_test(
+    name = "duchy_gke_routing_test",
+    size = "small",
+    srcs = ["duchy_gke_routing_test.py"],
+    data = [
+        "//src/main/k8s/dev:aggregator_duchy_gke_routing_test",
+        "//src/main/k8s/dev:worker1_duchy_gke_routing_test",
+        "//src/main/k8s/dev:worker2_duchy_gke_routing_test",
+    ],
+)
+
+py_test(
     name = "kingdom_node_capacity_test",
     size = "small",
     srcs = ["kingdom_node_capacity_test.py"],
     deps = ["//src/main/python/wfa/measurement/tools:kingdom_node_capacity"],
+)
+
+py_test(
+    name = "kingdom_rollout_test",
+    size = "small",
+    srcs = ["kingdom_rollout_test.py"],
+    data = [
+        "//:kingdom_rollout_test_files",
+        "//src/main/k8s/dev:kingdom_gke_rollout_test",
+    ],
 )

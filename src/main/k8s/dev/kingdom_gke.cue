@@ -134,7 +134,9 @@ kingdom: #Kingdom & {
 			}
 			_updateSchemaContainer: resources: #SchemaUpdateResourceRequirements
 			spec: {
-				replicas: 2
+				// Outlast Configure Kingdom's 30-minute wait for startup migrations.
+				progressDeadlineSeconds: 35 * 60
+				replicas:                2
 				template: spec: #ServiceAccountPodSpec & {
 					serviceAccountName: #InternalServerServiceAccount
 					// Prefer separate nodes for availability during drains without blocking
@@ -232,7 +234,11 @@ kingdom: #Kingdom & {
 	}
 
 	services: {
-		"system-api-server": _ipAddressName:         _systemApiAddressName
-		"v2alpha-public-api-server": _ipAddressName: _publicApiAddressName
+		"system-api-server": _ipAddressName: _systemApiAddressName
+		"v2alpha-public-api-server": {
+			_ipAddressName: _publicApiAddressName
+			// Avoid forwarding public RPCs through nodes without an API pod.
+			spec: externalTrafficPolicy: "Local"
+		}
 	}
 }
