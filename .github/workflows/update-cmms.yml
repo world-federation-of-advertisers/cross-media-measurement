@@ -18,7 +18,7 @@ run-name: >-
   Update CMMS [${{ inputs.environment }}] |
   apply=${{ inputs.apply }},
   test=${{ inputs.run-tests }},
-  hmss=${{ inputs.run-hmss }},
+  hmss=${{ inputs.run-hmss == true }},
   drain-workers=${{ inputs.drain-workers }},
   image-tag=${{ inputs.existing-image-tag }}
 
@@ -778,8 +778,19 @@ jobs:
             --dashboard-config="$DASHBOARD_CONFIG_FILE"
 
   # The HMSS test temporarily changes EDP capabilities. Keep it separate from standard tests.
+  # Check the required jobs explicitly so a skipped optional rollout job does not skip HMSS.
   run-edpa-hmss-cloud-test:
-    if: ${{ github.event_name == 'workflow_dispatch' && inputs.environment == 'dev' && inputs.run-tests && inputs.run-hmss }}
+    if: >-
+      ${{ !cancelled()
+      && github.event_name == 'workflow_dispatch'
+      && inputs.environment == 'dev'
+      && inputs.run-tests
+      && inputs.run-hmss
+      && needs.run-tests.result == 'success'
+      && needs.run-edpa-cloud-test.result == 'success'
+      && needs.run-edpa-reporting-integration-test.result == 'success'
+      && needs.run-dashboard-isolation-test.result == 'success'
+      && needs.run-dashboard-compliance-check.result == 'success' }}
     needs: [
       run-tests,
       run-edpa-cloud-test,
