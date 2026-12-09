@@ -195,7 +195,7 @@ class QueryEvaluatorTest {
       .isEqualTo(
         DeterministicTruncatedLaplaceResultNoiser.fingerprint(
           intArrayOf(1, 1, 4, 2, 3, 0),
-          contributionCount = 3,
+          contributionCount = 2,
         )
       )
   }
@@ -216,14 +216,14 @@ class QueryEvaluatorTest {
       .isEqualTo(
         DeterministicTruncatedLaplaceResultNoiser.fingerprint(
           intArrayOf(1, 0, 4, 0, 3, 0),
-          contributionCount = 3,
+          contributionCount = 2,
         )
       )
     assertThat(cells.getValue(listOf(OLD)).fingerprint)
       .isEqualTo(
         DeterministicTruncatedLaplaceResultNoiser.fingerprint(
           intArrayOf(0, 1, 0, 2, 0, 0),
-          contributionCount = 3,
+          contributionCount = 2,
         )
       )
   }
@@ -243,6 +243,27 @@ class QueryEvaluatorTest {
       .isEqualTo(fingerprint)
     assertThat(evaluateCells(VECTORS, query.copy { maxFrequency = 1 }).single().fingerprint)
       .isEqualTo(fingerprint)
+  }
+
+  @Test
+  fun `fingerprint is the same for a total summed from one vector or from several`() {
+    // Vector 3 is DATA_PROVIDER_A's campaign vector, the sum of its weekly vectors 0 and 1.
+    val vectors: List<ByteArray> = VECTORS + byteArrayOf(1, 1, 3, 0, 3, 0)
+    val evaluator =
+      QueryEvaluator(
+        listOf(
+          testQuery(summands = listOf(0, 1), maxFrequency = 3).copy { id = "weekly" },
+          testQuery(summands = listOf(3), maxFrequency = 3).copy { id = "campaign" },
+        ),
+        DATA_PROVIDERS + DATA_PROVIDER_A,
+        ParitySubpopulationIndex,
+      )
+    evaluator.add(QueryEvaluator.VectorChunk(0, vectors))
+
+    val cells: Map<String, QueryEvaluator.Cell> = evaluator.cells().associateBy { it.queryId }
+
+    assertThat(cells.getValue("campaign").fingerprint)
+      .isEqualTo(cells.getValue("weekly").fingerprint)
   }
 
   @Test
@@ -324,7 +345,7 @@ class QueryEvaluatorTest {
       .isEqualTo(
         DeterministicTruncatedLaplaceResultNoiser.fingerprint(
           intArrayOf(1, 1, 3, 0, 3, 0),
-          contributionCount = 2,
+          contributionCount = 1,
         )
       )
   }
