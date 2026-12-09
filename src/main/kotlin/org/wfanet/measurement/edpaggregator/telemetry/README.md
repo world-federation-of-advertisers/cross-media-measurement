@@ -246,3 +246,6 @@ assertThat(metrics[0].name).isEqualTo("edpa.component.latency")
 ## Reference
 
 - OpenTelemetry: https://opentelemetry.io/docs/instrumentation/java/
+
+For operator dashboard coverage and supported filter labels, see the
+[EDP Aggregator deployment guide](../../../../../../../../docs/edpaggregator/deployment-guide.md#operator-monitoring-dashboards).
