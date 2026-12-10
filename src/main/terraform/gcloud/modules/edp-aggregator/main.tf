@@ -1272,11 +1272,21 @@ resource "google_storage_bucket_iam_member" "vid_labeling_model_storage_viewer" 
 }
 
 # ---- VidLabelingDispatcher (HTTP Cloud Function, invoked by the DataWatcher) ----
-resource "google_storage_bucket_object" "upload_vid_labeling_dispatcher_config" {
-  name           = var.vid_labeling_dispatcher_config.destination
-  bucket         = module.config_files_bucket.storage_bucket.name
-  source         = var.vid_labeling_dispatcher_config.local_path
-  source_md5hash = filemd5(var.vid_labeling_dispatcher_config.local_path)
+# Preserve the previous config for function revisions that still point to it.
+removed {
+  from = google_storage_bucket_object.upload_vid_labeling_dispatcher_config
+
+  lifecycle {
+    destroy = false
+  }
+}
+
+resource "google_storage_bucket_object" "upload_vid_labeling_dispatcher_config_version" {
+  name            = var.vid_labeling_dispatcher_config.destination
+  bucket          = module.config_files_bucket.storage_bucket.name
+  source          = var.vid_labeling_dispatcher_config.local_path
+  source_md5hash  = filemd5(var.vid_labeling_dispatcher_config.local_path)
+  deletion_policy = "ABANDON"
 }
 
 module "vid_labeling_dispatcher_cloud_function" {
@@ -1285,7 +1295,7 @@ module "vid_labeling_dispatcher_cloud_function" {
 
   depends_on = [
     module.secrets,
-    google_storage_bucket_object.upload_vid_labeling_dispatcher_config,
+    google_storage_bucket_object.upload_vid_labeling_dispatcher_config_version,
   ]
 
   http_cloud_function_service_account_name = var.vid_labeling_dispatcher_service_account_name
@@ -1328,11 +1338,21 @@ resource "google_storage_bucket_iam_member" "vid_labeling_dispatcher_config_stor
 }
 
 # ---- VidLabelingMonitor (HTTP Cloud Function, triggered by Cloud Scheduler) ----
-resource "google_storage_bucket_object" "upload_vid_labeling_monitor_config" {
-  name           = var.vid_labeling_monitor_config.destination
-  bucket         = module.config_files_bucket.storage_bucket.name
-  source         = var.vid_labeling_monitor_config.local_path
-  source_md5hash = filemd5(var.vid_labeling_monitor_config.local_path)
+# Preserve the previous config for function revisions that still point to it.
+removed {
+  from = google_storage_bucket_object.upload_vid_labeling_monitor_config
+
+  lifecycle {
+    destroy = false
+  }
+}
+
+resource "google_storage_bucket_object" "upload_vid_labeling_monitor_config_version" {
+  name            = var.vid_labeling_monitor_config.destination
+  bucket          = module.config_files_bucket.storage_bucket.name
+  source          = var.vid_labeling_monitor_config.local_path
+  source_md5hash  = filemd5(var.vid_labeling_monitor_config.local_path)
+  deletion_policy = "ABANDON"
 }
 
 module "vid_labeling_monitor_cloud_function" {
@@ -1340,7 +1360,7 @@ module "vid_labeling_monitor_cloud_function" {
 
   depends_on = [
     module.secrets,
-    google_storage_bucket_object.upload_vid_labeling_monitor_config,
+    google_storage_bucket_object.upload_vid_labeling_monitor_config_version,
   ]
 
   http_cloud_function_service_account_name = var.vid_labeling_monitor_service_account_name
@@ -1399,7 +1419,7 @@ module "vid_labeling_healing_controller_cloud_function" {
 
   depends_on = [
     module.secrets,
-    google_storage_bucket_object.upload_vid_labeling_dispatcher_config,
+    google_storage_bucket_object.upload_vid_labeling_dispatcher_config_version,
     google_storage_bucket_object.upload_data_watcher_config,
   ]
 

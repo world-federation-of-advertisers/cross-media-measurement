@@ -29,6 +29,7 @@ import kotlin.test.assertFailsWith
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.runBlocking
+import org.apache.parquet.schema.MessageTypeParser
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.junit.runners.JUnit4
@@ -158,7 +159,24 @@ class SubpoolAssignerAppTest {
           onBlocking { readKeyValueMetadata() } doReturn emptyMap()
         }
       val parquet =
-        mock<ParquetStorageClient> { onBlocking { getBlob(any()) } doReturn parquetBlob }
+        mock<ParquetStorageClient> {
+          onBlocking { getBlob(any()) } doReturn parquetBlob
+          onBlocking { readFooter(any()) } doReturn
+            ParquetStorageClient.ParquetFooter(
+              keyValueMetadata = emptyMap(),
+              schema =
+                MessageTypeParser.parseMessageType(
+                  """
+                  message impressions {
+                    required binary raw_event_id (STRING);
+                    required binary raw_person_id (STRING);
+                    required int64 raw_time;
+                  }
+                  """
+                    .trimIndent()
+                ),
+            )
+        }
       val files =
         mock<RawImpressionUploadFileServiceCoroutineStub> {
           onBlocking { listRawImpressionUploadFiles(any(), any()) } doReturn
@@ -369,7 +387,13 @@ class SubpoolAssignerAppTest {
 
   @Test
   fun `maps the static pass-through fields including the queued event template version`() {
-    val queuedParams = validParams().copy { eventTemplateVersion = 3 }.toByteArray()
+    val queuedParams =
+      validParams()
+        .copy {
+          eventTemplateVersion = 3
+          referenceBucketColumns.addAll(listOf("bucket_a", "bucket_b"))
+        }
+        .toByteArray()
     val template =
       SubpoolAssignerApp.buildVidRankBuilderParamsTemplate(
         SubpoolAssignerParams.parseFrom(queuedParams)
@@ -391,6 +415,7 @@ class SubpoolAssignerAppTest {
       .isEqualTo("wfa.measurement.api.v2alpha.event_templates.testing.TestEvent")
     assertThat(template.populationSpecBlobUri).isEqualTo("gs://configs/population-spec.textproto")
     assertThat(template.eventTemplateVersion).isEqualTo(3)
+    assertThat(template.referenceBucketColumnsList).containsExactly("bucket_a", "bucket_b")
     // Per-impression entity-key columns forwarded for the Phase-2 fan-out.
     assertThat(template.requiredEntityKeyFieldMappingMap).containsExactly("household", "hh_col")
     assertThat(template.optionalEntityKeyFieldMappingMap).containsExactly("creative", "cr_col")
