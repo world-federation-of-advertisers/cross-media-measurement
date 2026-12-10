@@ -113,6 +113,11 @@ message RankIndexBlob {
   google.protobuf.Timestamp create_time = 9
       [(google.api.field_behavior) = OUTPUT_ONLY];
 
+  // The timestamp when this blob was soft-deleted.
+  // Only populated if the blob has been deleted.
+  google.protobuf.Timestamp delete_time = 10
+      [(google.api.field_behavior) = OUTPUT_ONLY];
+
   // For a replacement SNAPSHOT, the creation time of the original ranking
   // snapshot. This stays stable across replacements. If absent, use
   // create_time to order the snapshot.
@@ -122,9 +127,4 @@ message RankIndexBlob {
   // Stable tie-break key for a replacement SNAPSHOT with the same ranking time
   // as another snapshot. If empty, use this blob's resource ID.
   string snapshot_order_key = 12 [(google.api.field_behavior) = OUTPUT_ONLY];
-
-  // The timestamp when this blob was soft-deleted.
-  // Only populated if the blob has been deleted.
-  google.protobuf.Timestamp delete_time = 10
-      [(google.api.field_behavior) = OUTPUT_ONLY];
 }
