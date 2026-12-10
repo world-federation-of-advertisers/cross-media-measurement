@@ -262,6 +262,61 @@ internal class VidLabelingZeroMembershipIntegrationTest :
     }
 
   @Test
+  fun `zero mode bypasses a previous ranked index cached in the same app`() =
+    runBlocking<Unit> {
+      installMixedModel()
+      setVisibleModelLines(MEMOIZED_MODEL_LINE)
+      writeRawEvents(
+        "cached-ranked",
+        "input.parquet",
+        listOf(RawEventFixture("ranked-event", "ranked", activeDate)),
+      )
+      finalizeRawUpload("cached-ranked")
+      awaitPipelineIdle()
+      val ranked = listUploads().single()
+      assertThat(listRankIndexBlobs(ranked.name)).isNotEmpty()
+      withholdNextVidLabelerPublications()
+      writeRawFile("after-cache", "input.parquet", listOf("ordinary"), activeDate.plusDays(1))
+      finalizeRawUpload("after-cache")
+      awaitPipelineIdle()
+      val pendingZero = listUploads().single { it.name != ranked.name }
+      assertThat(listModelLines(pendingZero.name).single().state)
+        .isEqualTo(RawImpressionUploadModelLine.State.LABELING)
+      edpaBeforeCallFaults.arm(
+        "wfa.measurement.edpaggregator.v1alpha.RankIndexBlobService/ListRankIndexBlobs",
+        count = 100,
+      )
+      try {
+        republishQueuedVidLabelers()
+        awaitPipelineIdle()
+      } finally {
+        edpaBeforeCallFaults.clear()
+      }
+      val zero = listUploads().single { it.name != ranked.name }
+      assertZeroCompleted(zero)
+      assertThat(readLabeledPeople(MEMOIZED_MODEL_LINE).single { it.personId == "ordinary" }.vid)
+        .isIn(10100L..10199L)
+      val initialVid = readLabeledPeople(MEMOIZED_MODEL_LINE).single { it.personId == "ranked" }.vid
+      val followingDate = activeDate.plusDays(2)
+      writeRawEvents(
+        "ranked-after-zero",
+        "input.parquet",
+        listOf(RawEventFixture("ranked-event", "ranked", followingDate)),
+      )
+      finalizeRawUpload("ranked-after-zero")
+      awaitPipelineIdle()
+      val following = listUploads().single { it.name != ranked.name && it.name != zero.name }
+      assertThat(following.state).isEqualTo(RawImpressionUpload.State.COMPLETED)
+      assertThat(listRankIndexBlobs(following.name)).isNotEmpty()
+      assertThat(
+          readLabeledPeople(MEMOIZED_MODEL_LINE)
+            .single { it.personId == "ranked" && it.eventDate == followingDate }
+            .vid
+        )
+        .isEqualTo(initialVid)
+    }
+
+  @Test
   fun `one labeler switches from zero to forward and saved backfill ranks and back to zero`() =
     runBlocking<Unit> {
       installMixedModel()

@@ -25,11 +25,15 @@ import io.opentelemetry.sdk.testing.exporter.InMemorySpanExporter
 import io.opentelemetry.sdk.trace.SdkTracerProvider
 import io.opentelemetry.sdk.trace.export.SimpleSpanProcessor
 import java.time.LocalDate
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicReference
 import java.util.logging.Handler
 import java.util.logging.LogRecord
 import java.util.logging.Logger
 import kotlin.test.assertFailsWith
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Before
@@ -42,6 +46,7 @@ import org.mockito.kotlin.doReturn
 import org.mockito.kotlin.doReturnConsecutively
 import org.mockito.kotlin.mock
 import org.mockito.kotlin.never
+import org.mockito.kotlin.stub
 import org.mockito.kotlin.times
 import org.mockito.kotlin.verifyBlocking
 import org.wfanet.measurement.common.Instrumentation
@@ -54,6 +59,7 @@ import org.wfanet.measurement.edpaggregator.v1alpha.BatchCreateVidLabelingJobsRe
 import org.wfanet.measurement.edpaggregator.v1alpha.ListRankIndexBlobsRequest
 import org.wfanet.measurement.edpaggregator.v1alpha.ListRankerJobsRequest
 import org.wfanet.measurement.edpaggregator.v1alpha.ListRawImpressionUploadModelLinesRequest
+import org.wfanet.measurement.edpaggregator.v1alpha.MarkRawImpressionUploadModelLineLabelingRequest
 import org.wfanet.measurement.edpaggregator.v1alpha.RankIndexBlob
 import org.wfanet.measurement.edpaggregator.v1alpha.RankIndexBlobServiceGrpcKt.RankIndexBlobServiceCoroutineStub
 import org.wfanet.measurement.edpaggregator.v1alpha.RankerJob
@@ -85,6 +91,7 @@ import org.wfanet.measurement.securecomputation.controlplane.v1alpha.CreateWorkI
 import org.wfanet.measurement.securecomputation.controlplane.v1alpha.WorkItem.WorkItemParams
 import org.wfanet.measurement.securecomputation.controlplane.v1alpha.WorkItemsGrpcKt.WorkItemsCoroutineStub
 import org.wfanet.measurement.securecomputation.controlplane.v1alpha.workItem
+import org.wfanet.measurement.storage.BlobChangedException
 
 private const val UPLOAD = "dataProviders/dp/rawImpressionUploads/up1"
 private const val MODEL_LINE = "modelProviders/mp/modelSuites/ms/modelLines/ml1"
@@ -330,6 +337,63 @@ class VidRankBuilderTest {
       rpcThrottlers = rpcThrottlers,
       traceContextProvider = traceContextProvider,
     )
+
+  @Test
+  fun `rank storage conflict exits cleanly after the winning job completed`() =
+    runBlocking<Unit> {
+      val failure = BlobChangedException("another rank writer")
+      val ranker =
+        mock<SubpoolRanker> { onBlocking { rank(any(), any(), any()) } doAnswer { throw failure } }
+      var reads = 0
+      val jobs =
+        mock<RankerJobServiceCoroutineStub> {
+          onBlocking { getRankerJob(any(), any()) } doAnswer
+            {
+              rankerJob {
+                name = RANKER_JOB
+                etag = "etag"
+                state = if (reads++ == 0) RankerJob.State.CREATED else RankerJob.State.SUCCEEDED
+              }
+            }
+        }
+      var parentReads = 0
+      val lines =
+        mock<RawImpressionUploadModelLineServiceCoroutineStub> {
+          onBlocking { listRawImpressionUploadModelLines(any(), any()) } doAnswer
+            {
+              listRawImpressionUploadModelLinesResponse {
+                rawImpressionUploadModelLines += rawImpressionUploadModelLine {
+                  name = PARENT_NAME
+                  cmmsModelLine = MODEL_LINE
+                  state =
+                    if (parentReads++ == 0) RawImpressionUploadModelLine.State.RANKING
+                    else RawImpressionUploadModelLine.State.LABELING
+                }
+              }
+            }
+          onBlocking { markRawImpressionUploadModelLineLabeling(any(), any()) } doAnswer
+            {
+              throw Status.FAILED_PRECONDITION.asException()
+            }
+        }
+      val result = builder(ranker, jobs, lines).run()
+      assertThat(result.outcome).isEqualTo("already_completed")
+      verifyBlocking(jobs, never()) { markRankerJobSucceeded(any(), any()) }
+      verifyBlocking(lines) { markRawImpressionUploadModelLineLabeling(any(), any()) }
+    }
+
+  @Test
+  fun `rank storage conflict remains retryable when the job is unfinished`() =
+    runBlocking<Unit> {
+      val failure = BlobChangedException("unfinished rank output")
+      val ranker =
+        mock<SubpoolRanker> { onBlocking { rank(any(), any(), any()) } doAnswer { throw failure } }
+      val jobs = rankerJobsMock()
+      assertThat(assertFailsWith<BlobChangedException> { builder(ranker, jobs).run() })
+        .hasMessageThat()
+        .contains("unfinished")
+      verifyBlocking(jobs, never()) { markRankerJobSucceeded(any(), any()) }
+    }
 
   @Test
   fun `separate subpool workers sweep paginated aged owners only at the labeling handoff`() =
@@ -1157,6 +1221,189 @@ class VidRankBuilderTest {
   }
 
   @Test
+  fun `competing final rankers use separate handoff IDs and only the winner sweeps`() =
+    runBlocking {
+      val bothAttempts = CountDownLatch(2)
+      val winner = AtomicReference<String>()
+      val ranking = rawImpressionUploadModelLine {
+        name = PARENT_NAME
+        cmmsModelLine = MODEL_LINE
+        state = RawImpressionUploadModelLine.State.RANKING
+        etag = "ranking"
+      }
+      val labeling =
+        ranking.copy {
+          state = RawImpressionUploadModelLine.State.LABELING
+          etag = "labeling"
+        }
+      val modelLines =
+        mock<RawImpressionUploadModelLineServiceCoroutineStub> {
+          onBlocking { listRawImpressionUploadModelLines(any(), any()) } doAnswer
+            {
+              listRawImpressionUploadModelLinesResponse {
+                rawImpressionUploadModelLines += if (winner.get() == null) ranking else labeling
+              }
+            }
+          onBlocking { markRawImpressionUploadModelLineLabeling(any(), any()) } doAnswer
+            { call ->
+              val request = call.getArgument<MarkRawImpressionUploadModelLineLabelingRequest>(0)
+              bothAttempts.countDown()
+              check(bothAttempts.await(10, TimeUnit.SECONDS))
+              // Spanner returns the stored result for a duplicate ID before checking the etag.
+              if (
+                (request.etag == ranking.etag && winner.compareAndSet(null, request.requestId)) ||
+                  winner.get() == request.requestId
+              )
+                labeling
+              else throw StatusException(Status.ABORTED)
+            }
+        }
+      val retention = mock<SubpoolRetention>()
+      val jobs = rankerJobsMock(state = RankerJob.State.SUCCEEDED)
+      val a =
+        async(Dispatchers.Default) {
+          builder(rankerMock(), jobs, modelLines, retention = retention, rankerJobName = RANKER_JOB)
+            .run()
+        }
+      val b =
+        async(Dispatchers.Default) {
+          builder(
+              rankerMock(),
+              jobs,
+              modelLines,
+              retention = retention,
+              rankerJobName = "$UPLOAD/rankerJobs/rj8",
+            )
+            .run()
+        }
+      assertThat(listOf(a.await().outcome, b.await().outcome))
+        .containsExactly("recovered", "already_completed")
+      verifyBlocking(retention, times(1)) { deleteAgedBlobs() }
+    }
+
+  @Test
+  fun `an explicit restart of a failed parent can hand off the same ranker again`() = runBlocking {
+    val requests = mutableListOf<MarkRawImpressionUploadModelLineLabelingRequest>()
+    val ranking = rawImpressionUploadModelLine {
+      name = PARENT_NAME
+      cmmsModelLine = MODEL_LINE
+      state = RawImpressionUploadModelLine.State.RANKING
+      etag = "original-ranking"
+    }
+    var parent = ranking
+    var lastHandoffId: String? = null
+    val reopened =
+      ranking.copy {
+        etag = "reopened-ranking"
+        failureAttemptId = "explicit-retry"
+      }
+    var reopenBeforeMark = false
+    val modelLines =
+      mock<RawImpressionUploadModelLineServiceCoroutineStub> {
+        onBlocking { listRawImpressionUploadModelLines(any(), any()) } doAnswer
+          {
+            listRawImpressionUploadModelLinesResponse { rawImpressionUploadModelLines += parent }
+          }
+        onBlocking { markRawImpressionUploadModelLineLabeling(any(), any()) } doAnswer
+          { call ->
+            val request = call.getArgument<MarkRawImpressionUploadModelLineLabelingRequest>(0)
+            requests += request
+            if (reopenBeforeMark) parent = reopened
+            // A replay returns the current row, even after an explicit restart reopens it.
+            if (lastHandoffId != request.requestId) {
+              check(parent.state == RawImpressionUploadModelLine.State.RANKING)
+              check(parent.etag == request.etag)
+              lastHandoffId = request.requestId
+              parent =
+                parent.copy {
+                  state = RawImpressionUploadModelLine.State.LABELING
+                  etag = "labeling"
+                }
+            }
+            parent
+          }
+      }
+    val jobs = rankerJobsMock(state = RankerJob.State.SUCCEEDED)
+    val ranker = rankerMock()
+    val labelingJobs =
+      recordingVidLabelingJobs(
+        mutableListOf(),
+        listOf(vidLabelingJob { name = "$UPLOAD/vidLabelingJobs/job0" }),
+      )
+    val published = mutableListOf<CreateWorkItemRequest>()
+    val retention = mock<SubpoolRetention>()
+    val worker =
+      builder(
+        ranker,
+        jobs,
+        modelLines,
+        labelingJobs,
+        workItemsStub = recordingWorkItems(published),
+        retention = retention,
+      )
+
+    worker.run()
+    assertThat(parent.state).isEqualTo(RawImpressionUploadModelLine.State.LABELING)
+
+    // The retry tool can reopen a FAILED parent using the existing RankerJob and a new failure ID.
+    parent = ranking
+    reopenBeforeMark = true
+    assertThat(worker.run().outcome).isEqualTo("stale_parent")
+    assertThat(parent).isEqualTo(reopened)
+    reopenBeforeMark = false
+    verifyBlocking(retention, times(1)) { deleteAgedBlobs() }
+
+    worker.run()
+    assertThat(parent.state).isEqualTo(RawImpressionUploadModelLine.State.LABELING)
+    worker.run()
+    assertThat(requests).hasSize(4)
+    assertThat(requests[1].requestId).isEqualTo(requests[0].requestId)
+    assertThat(requests[2].requestId).isNotEqualTo(requests[0].requestId)
+    assertThat(requests[3].requestId).isEqualTo(requests[2].requestId)
+    verifyBlocking(ranker, never()) { rank(any(), any(), any()) }
+  }
+
+  @Test
+  fun `redelivery completes a replayed handoff with no labeling jobs`() = runBlocking {
+    val modelLines =
+      mock<RawImpressionUploadModelLineServiceCoroutineStub> {
+        val labeling = rawImpressionUploadModelLine {
+          name = PARENT_NAME
+          cmmsModelLine = MODEL_LINE
+          state = RawImpressionUploadModelLine.State.LABELING
+          etag = "labeling"
+        }
+        onBlocking { listRawImpressionUploadModelLines(any(), any()) } doReturn
+          listRawImpressionUploadModelLinesResponse { rawImpressionUploadModelLines += labeling }
+        onBlocking { markRawImpressionUploadModelLineLabeling(any(), any()) } doReturn labeling
+        onBlocking { markRawImpressionUploadModelLineCompleted(any(), any()) } doReturn
+          labeling.copy { state = RawImpressionUploadModelLine.State.COMPLETED }
+      }
+    val labelingJobs = recordingVidLabelingJobs(mutableListOf())
+    val ranker = rankerMock()
+    val retention = mock<SubpoolRetention>()
+    val published = mutableListOf<CreateWorkItemRequest>()
+
+    val result =
+      builder(
+          ranker,
+          rankerJobsMock(state = RankerJob.State.SUCCEEDED),
+          modelLines,
+          labelingJobs,
+          workItemsStub = recordingWorkItems(published),
+          retention = retention,
+        )
+        .run()
+
+    assertThat(result.outcome).isEqualTo("no_work")
+    verifyBlocking(modelLines) { markRawImpressionUploadModelLineCompleted(any(), any()) }
+    verifyBlocking(retention) { deleteAgedBlobs() }
+    verifyBlocking(ranker, never()) { rank(any(), any(), any()) }
+    verifyBlocking(labelingJobs, never()) { batchCreateVidLabelingJobs(any(), any()) }
+    assertThat(published).isEmpty()
+  }
+
+  @Test
   fun `last job out tolerates a benign race flipping the parent to LABELING`() = runBlocking {
     // Another runner (or the Monitor) already advanced the parent: the flip comes back ABORTED.
     // The last-job-out must treat it as done, not fail.
@@ -1280,12 +1527,18 @@ class VidRankBuilderTest {
   }
 
   @Test
-  fun `redelivery recovery is a no-op once the parent has advanced past RANKING`() = runBlocking {
+  fun `redelivery of a nonowner does not recover an advanced handoff`() = runBlocking {
     val ranker = rankerMock()
     val rankerJobs = rankerJobsMock(state = RankerJob.State.SUCCEEDED)
     // Parent already LABELING: the original last-job-out completed; nothing left to recover.
     val vidLabelingJobs = vidLabelingJobsMock()
     val modelLines = modelLinesMock(RawImpressionUploadModelLine.State.LABELING)
+    modelLines.stub {
+      onBlocking { markRawImpressionUploadModelLineLabeling(any(), any()) } doAnswer
+        {
+          throw StatusException(Status.FAILED_PRECONDITION)
+        }
+    }
     val published = mutableListOf<CreateWorkItemRequest>()
 
     val result =
@@ -1302,7 +1555,7 @@ class VidRankBuilderTest {
     verifyBlocking(ranker, never()) { rank(any(), any(), any()) }
     verifyBlocking(vidLabelingJobs, never()) { listVidLabelingJobs(any(), any()) }
     assertThat(published).isEmpty()
-    verifyBlocking(modelLines, never()) { markRawImpressionUploadModelLineLabeling(any(), any()) }
+    verifyBlocking(modelLines) { markRawImpressionUploadModelLineLabeling(any(), any()) }
   }
 
   @Test
