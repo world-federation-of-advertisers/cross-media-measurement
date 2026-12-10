@@ -114,9 +114,10 @@ existing labeled files.
 
 To also remove matching assignments from the DataProvider’s registered rank index maps across
 model lines and dates, add `--purge-rank-maps` after meeting the rank cleanup rollout
-prerequisite below. The worker uses each model line's configured account ID to find the
-assignments for matching rows in current and retained raw files. It completes rank cleanup before
-clearing the raw values, so include the flag on the first request. If older raw copies are soft-deleted,
+prerequisite below. The selected reference bucket column finds matching impressions in
+current and retained raw files. The worker then uses each memoized model line's configured
+user ID to find its saved rank, which can come from a different column. The worker checks
+ranks before it clears raw identifiers, so include the flag on the first request. If older raw copies are soft-deleted,
 the worker cannot read them to find fingerprints and stops before changing any files.
 
 GCS Object Versioning can retain previous generations, including the files just replaced.
