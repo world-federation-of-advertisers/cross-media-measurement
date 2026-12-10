@@ -23,11 +23,15 @@ class MemoryImpressionDeletionManifestObjects : ImpressionDeletionManifests.Obje
   private val content = mutableMapOf<String, ByteArray>()
   private val writers = mutableMapOf<String, StagingState>()
 
+  val readKeys = mutableListOf<String>()
   var expectNoPayloadReads = false
 
   override suspend fun read(key: String): ByteArray? {
     check(!expectNoPayloadReads) { "Unexpected payload read for $key" }
-    return synchronized(content) { content[key] }
+    return synchronized(content) {
+      readKeys += key
+      content[key]
+    }
   }
 
   override suspend fun exists(key: String): Boolean = synchronized(content) { key in content }
