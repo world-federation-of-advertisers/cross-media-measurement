@@ -1,14 +1,18 @@
 load("@wfa_common_jvm//build:defs.bzl", "test_target")
 load("@wfa_rules_kotlin_jvm//kotlin:defs.bzl", "kt_jvm_library")
 
-package(
-    default_visibility = [
-        "//src/main/kotlin/org/wfanet/measurement/edpaggregator/deploy:__subpackages__",
-        "//src/main/kotlin/org/wfanet/measurement/integration/common:__subpackages__",
-        "//src/test/kotlin/org/wfanet/measurement/edpaggregator/vidlabeling:__pkg__",
-        test_target(":__pkg__"),
-    ],
-)
+_DEFAULT_VISIBILITY = [
+    "//src/main/kotlin/org/wfanet/measurement/edpaggregator/deploy:__subpackages__",
+    "//src/main/kotlin/org/wfanet/measurement/integration/common:__subpackages__",
+    "//src/test/kotlin/org/wfanet/measurement/edpaggregator/vidlabeling:__pkg__",
+    test_target(":__pkg__"),
+]
+
+package(default_visibility = _DEFAULT_VISIBILITY)
+
+_SPANNER_TEST_VISIBILITY = _DEFAULT_VISIBILITY + [
+    "//src/test/kotlin/org/wfanet/measurement/edpaggregator/deploy/gcloud/spanner:__pkg__",
+]
 
 kt_jvm_library(
     name = "data_availability_sync_lease_service",
@@ -87,6 +91,7 @@ kt_jvm_library(
 kt_jvm_library(
     name = "raw_impression_upload_correction_candidate_service",
     srcs = ["RawImpressionUploadCorrectionCandidateService.kt"],
+    visibility = _SPANNER_TEST_VISIBILITY,
     deps = [
         ":raw_impression_upload_service",
         "//src/main/kotlin/org/wfanet/measurement/api/v2alpha:resource_key",
@@ -108,6 +113,7 @@ kt_jvm_library(
     srcs = [
         "RawImpressionUploadFileService.kt",
     ],
+    visibility = _SPANNER_TEST_VISIBILITY,
     deps = [
         "//src/main/kotlin/org/wfanet/measurement/edpaggregator/service:errors",
         "//src/main/kotlin/org/wfanet/measurement/edpaggregator/service:resource_key",
