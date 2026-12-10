@@ -40,10 +40,6 @@ import org.wfanet.measurement.edpaggregator.runBlockingWithTelemetry
 import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionMetadataServiceGrpcKt.ImpressionMetadataServiceCoroutineStub
 import org.wfanet.measurement.edpaggregator.v1alpha.RequisitionMetadataServiceGrpcKt.RequisitionMetadataServiceCoroutineStub
 import org.wfanet.measurement.edpaggregator.v1alpha.ResultsFulfillerParams.StorageParams
-import org.wfanet.measurement.edpaggregator.validation.DataProviderValidationConfigsLoader
-import org.wfanet.measurement.edpaggregator.validation.EdpValidationMetrics
-import org.wfanet.measurement.edpaggregator.validation.EdpValidationPostProcessor
-import org.wfanet.measurement.edpaggregator.validation.ValidationCloudFunctionClient
 import org.wfanet.measurement.eventdataprovider.requisition.v2alpha.common.ParallelInMemoryVidIndexMap
 import org.wfanet.measurement.eventdataprovider.requisition.v2alpha.common.VidIndexMap
 import org.wfanet.measurement.gcloud.pubsub.DefaultGooglePubSubClient
@@ -76,19 +72,6 @@ class ResultsFulfillerAppRunner : BaseTeeAppRunner() {
     description = ["Include measurement values in diagnostic logs. Disabled by default."],
   )
   private var logMeasurementValues: Boolean = false
-
-  @CommandLine.Option(
-    names = ["--impression-validation-config-blob-uri"],
-    description =
-      [
-        "Blob URI of a text-format DataProviderValidationConfigs. When set, each fulfilled " +
-          "impression requisition's count is compared with its DataProvider's impression-query " +
-          "function. Validation only records metrics and logs. Unset disables validation. The " +
-          "app fails to start if the config cannot be read or is invalid."
-      ],
-    required = false,
-  )
-  private var impressionValidationConfigBlobUri: String? = null
 
   @CommandLine.ArgGroup(exclusive = false, multiplicity = "1..*", heading = "Duchy info\n")
   lateinit var duchyInfos: List<DuchyFlags>
@@ -301,11 +284,6 @@ class ResultsFulfillerAppRunner : BaseTeeAppRunner() {
         )
     }
 
-    val impressionValidator: RequisitionImpressionValidator? =
-      impressionValidationConfigBlobUri?.let { blobUri ->
-        runBlockingWithTelemetry { buildImpressionValidator(blobUri) }
-      }
-
     val cpuCount = Runtime.getRuntime().availableProcessors()
     val pipelineConfiguration =
       PipelineConfiguration(
@@ -340,36 +318,9 @@ class ResultsFulfillerAppRunner : BaseTeeAppRunner() {
           MaximumRateThrottler(1_000_000_000.0 / kingdomRequisitionsMinInterval.toNanos()),
         metrics = metrics,
         logMeasurementValues = logMeasurementValues,
-        impressionValidator = impressionValidator,
       )
 
     runBlockingWithTelemetry { resultsFulfillerApp.run() }
-  }
-
-  /**
-   * Builds a [RequisitionImpressionValidator] from the `DataProviderValidationConfigs` at
-   * [configBlobUri]. Calls to each `DataProvider`'s function authenticate with this workload's
-   * identity.
-   */
-  private suspend fun buildImpressionValidator(
-    configBlobUri: String
-  ): RequisitionImpressionValidator {
-    val configContent = getResultsFulfillerConfigAsByteArray(googleProjectId, configBlobUri)
-    val configs =
-      configContent.inputStream().reader(Charsets.UTF_8).use { reader ->
-        DataProviderValidationConfigsLoader.load(reader)
-      }
-    val validationMetrics = EdpValidationMetrics()
-    return RequisitionImpressionValidator(
-      postProcessor =
-        EdpValidationPostProcessor(
-          configs = configs,
-          client = ValidationCloudFunctionClient(),
-          logMeasurementValues = logMeasurementValues,
-          metrics = validationMetrics,
-        ),
-      metrics = validationMetrics,
-    )
   }
 
   /** Builds the per-EDP KMS-client and TrusTee-config maps in a single pass. */
