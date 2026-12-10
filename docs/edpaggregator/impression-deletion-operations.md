@@ -82,7 +82,15 @@ time recorded for every file. Registrations with missing, conflicting, or
 unverified times can still succeed, but their uploads wait for deletion to
 finish before starting new labeling work.
 
-For coordinated deletion, set `_impressionDeletionSubmitterCertFile` in the
+Keep coordinated deletion disabled while provisioning the queue and worker.
+When upgrading a preview installation, pause submissions and finish or reconcile
+legacy WorkItems, pending publications, and provider fences. The preview worker
+uses a different publication operation ID and cannot publish for a coordinated
+deletion. The schema and Metadata Storage servers can be installed while
+coordination is off.
+
+Once the compatible worker is ready on the queue and the operator has the
+matching CLI, set `_impressionDeletionSubmitterCertFile` in the
 Metadata Storage deployment overlay to the operator certificate filename in the
 configuration ConfigMap. With direct server flags, set
 `--enable-impression-deletion-api` on both servers and
@@ -150,6 +158,7 @@ providers=example-edp
 vid-labeling-config=gs://example-edpa-config/vid-labeling-dispatcher-config.textproto
 input-prefix=gs://example-scrub-input/requests
 max-files-in-parallel=10
+metadata-inventory-requests-per-second=10
 example-edp.private-stage=gs://example-scrub-output/encrypted-staging
 example-edp.raw-prefix=gs://example-impressions/raw
 example-edp.managed-raw-prefix=gs://example-impressions/managed-raw
@@ -163,6 +172,11 @@ Set `max-files-in-parallel` to cap how many files a worker can scan, rewrite,
 or verify at once. The same limit applies to rank key lookups and staging of
 live rank-map replacements. The default is 10. Use 1 to process files
 serially. The worker publishes one verified replacement at a time.
+
+Set `metadata-inventory-requests-per-second` to a positive integer to cap the
+Metadata Storage requests that list raw uploads and files, including continuation
+pages. The default is 10 per second per worker process, shared across providers.
+When sizing the deployment, account for the total rate across worker processes.
 
 Set `vid-labeling-config` to the same trusted configuration used by the VID
 Labeling Dispatcher. The worker reads it at startup. If the mapping changes,
