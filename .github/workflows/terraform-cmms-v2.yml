@@ -333,6 +333,7 @@ jobs:
         -var="vid_labeling_healing_controller_uber_jar_path=${{ steps.download-uber-jars.outputs.vid_labeling_healing_controller_source_path }}"
         -var="dashboard_compliance_uber_jar_path=${{ steps.download-uber-jars.outputs.dashboard_compliance_check_source_path }}"
         -var="image_tag=$IMAGE_TAG"
+        -var="impression_scrub_dev_fixture_enabled=$IMPRESSION_SCRUB_DEV_FIXTURE_ENABLED"
         -var="tee_consumers_enabled=${{ inputs.tee-consumers-enabled }}"
         -var="requisition_fetcher_enabled=${{ inputs.requisition-fetcher-enabled }}"
         -var="requisition_fetcher_scheduler_job_name=$REQUISITION_FETCHER_SCHEDULER_JOB_NAME"
