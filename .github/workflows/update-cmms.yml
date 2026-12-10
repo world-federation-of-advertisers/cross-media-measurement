@@ -110,6 +110,17 @@ jobs:
       existing-image-tag: ${{ inputs.existing-image-tag }}
       use-release-key: ${{ inputs.environment == 'qa' && github.actor == 'github-actions[bot]' }}
 
+  prepare-terraform-inputs:
+    uses: ./.github/workflows/prepare-terraform-cmms-inputs.yml
+    needs: [publish-images]
+    secrets: inherit
+    permissions:
+      contents: read
+      packages: read
+    with:
+      environment: ${{ inputs.environment }}
+      image-tag: ${{ needs.publish-images.outputs.image-tag }}
+
   scan-images:
     uses: ./.github/workflows/scan-images.yml
     needs: [publish-images]
@@ -261,15 +272,17 @@ jobs:
   terraform-quiesced:
     if: inputs.apply && inputs.drain-workers
     uses: ./.github/workflows/terraform-cmms-v2.yml
-    needs: [publish-images, update-secure-computation-dlq-paused]
+    needs: [publish-images, prepare-terraform-inputs, update-secure-computation-dlq-paused]
     secrets: inherit
     permissions:
       contents: read
       id-token: write
+      packages: read
     with:
       environment: ${{ inputs.environment }}
       apply: ${{ inputs.apply }}
       image-tag: ${{ needs.publish-images.outputs.image-tag }}
+      prepared-input-artifact: ${{ needs.prepare-terraform-inputs.outputs.input-artifact }}
       tee-consumers-enabled: false
       requisition-fetcher-enabled: false
 
@@ -463,15 +476,17 @@ jobs:
       && needs.update-secure-computation.result == 'success'
       && needs.update-edp-aggregator-service.result == 'success' }}
     uses: ./.github/workflows/terraform-cmms-v2.yml
-    needs: [publish-images, update-secure-computation, update-edp-aggregator-service]
+    needs: [publish-images, prepare-terraform-inputs, update-secure-computation, update-edp-aggregator-service]
     secrets: inherit
     permissions:
       contents: read
       id-token: write
+      packages: read
     with:
       environment: ${{ inputs.environment }}
       apply: ${{ inputs.apply }}
       image-tag: ${{ needs.publish-images.outputs.image-tag }}
+      prepared-input-artifact: ${{ needs.prepare-terraform-inputs.outputs.input-artifact }}
       tee-consumers-enabled: true
       requisition-fetcher-enabled: true
 
