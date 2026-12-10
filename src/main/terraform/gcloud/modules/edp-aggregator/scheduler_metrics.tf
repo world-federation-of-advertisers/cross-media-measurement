@@ -30,7 +30,7 @@ locals {
 resource "google_logging_metric" "edpa_scheduler_failed_attempts" {
   project     = local.google_project_id
   name        = "edpa_scheduler_failed_attempts"
-  description = "Failed execution attempts of EDPA Cloud Scheduler jobs"
+  description = "Failed attempts observed by Cloud Scheduler for EDPA jobs, including target errors, invocation failures, and each failed retry."
   filter = join(" AND ", [
     "resource.type = \"cloud_scheduler_job\"",
     format("resource.labels.project_id = %s", jsonencode(local.google_project_id)),
