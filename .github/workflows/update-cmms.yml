@@ -792,9 +792,10 @@ jobs:
             --dashboard-config="$DASHBOARD_CONFIG_FILE"
 
   # Calls the deployed Meta impression-query function. A plan-only run leaves the function unchanged,
-  # so it only runs after an apply. The workflow skips itself when cmms.json pins no version.
+  # so it only runs after an apply. The workflow skips itself when cmms.json pins no version. Check
+  # Terraform's result explicitly so skipped optional rollout jobs upstream do not skip this test.
   run-meta-impression-query-test:
-    if: inputs.run-tests && inputs.apply
+    if: ${{ !cancelled() && inputs.run-tests && inputs.apply && needs.terraform.result == 'success' }}
     needs: [terraform]
     uses: ./.github/workflows/meta-impression-query-test.yml
     secrets: inherit
