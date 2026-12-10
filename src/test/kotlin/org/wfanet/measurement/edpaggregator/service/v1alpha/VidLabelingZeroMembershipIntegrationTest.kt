@@ -26,6 +26,7 @@ import java.time.Clock
 import java.time.DateTimeException
 import java.time.Duration
 import java.time.Instant
+import java.time.LocalDate
 import java.time.ZoneOffset
 import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.atomic.AtomicInteger
@@ -57,6 +58,7 @@ import org.wfanet.measurement.edpaggregator.v1alpha.ListRawImpressionUploadFiles
 import org.wfanet.measurement.edpaggregator.v1alpha.ListRawImpressionUploadModelLinesRequest
 import org.wfanet.measurement.edpaggregator.v1alpha.MarkRawImpressionUploadModelLineLabelingRequest
 import org.wfanet.measurement.edpaggregator.v1alpha.PoolAssignmentJobServiceGrpcKt.PoolAssignmentJobServiceCoroutineStub
+import org.wfanet.measurement.edpaggregator.v1alpha.RankIndexBlob
 import org.wfanet.measurement.edpaggregator.v1alpha.RankerJobServiceGrpcKt.RankerJobServiceCoroutineStub
 import org.wfanet.measurement.edpaggregator.v1alpha.RawImpressionUpload
 import org.wfanet.measurement.edpaggregator.v1alpha.RawImpressionUploadCorrectionCandidate
@@ -312,6 +314,97 @@ internal class VidLabelingZeroMembershipIntegrationTest :
             .vid
         )
         .isEqualTo(initialVid)
+    }
+
+  @Test
+  fun `one labeler switches from zero to forward and saved backfill ranks and back to zero`() =
+    runBlocking<Unit> {
+      installMixedModel()
+      setVisibleModelLines(MEMOIZED_MODEL_LINE)
+      val firstRankedDate = activeDate.plusDays(1)
+
+      suspend fun upload(folder: String, events: List<RawEventFixture>): RawImpressionUpload {
+        writeRawEvents(folder, "input.parquet", events)
+        val generation = finalizeRawUpload(folder)
+        awaitPipelineIdle()
+        return listUploads().single { it.doneBlobGeneration == generation }
+      }
+
+      suspend fun labelRanked(folder: String, date: LocalDate): RawImpressionUpload =
+        upload(folder, listOf(RawEventFixture("ranked-event", "ranked", date)))
+
+      suspend fun rankedVid(date: LocalDate): Long =
+        readLabeledPeople(MEMOIZED_MODEL_LINE)
+          .single { it.personId == "ranked" && it.eventDate == date }
+          .vid
+
+      setToday(activeDate)
+      val firstZero =
+        upload(
+          "before-cache",
+          listOf(RawEventFixture("ordinary-event", "ordinary-first", activeDate)),
+        )
+      assertZeroCompleted(firstZero)
+
+      setToday(firstRankedDate)
+      val first = labelRanked("first-ranked", firstRankedDate)
+      val historicalVid = rankedVid(firstRankedDate)
+      assertThat(historicalVid).isIn(10000L..10089L)
+      assertThat(listRankIndexBlobs(first.name).map { it.blobType })
+        .contains(RankIndexBlob.BlobType.DAY_ONLY)
+
+      val renewalDate = firstRankedDate.plusDays(1)
+      setToday(renewalDate)
+      labelRanked("renew-rank", renewalDate)
+      assertThat(rankedVid(renewalDate)).isEqualTo(historicalVid)
+
+      setToday(renewalDate.plusDays(31))
+      val reuseDate = firstRankedDate.plusDays(3)
+      upload(
+        "reclaim-rank",
+        (0 until 80).map { RawEventFixture("ranked-event", "reuser-$it", reuseDate) },
+      )
+
+      setToday(renewalDate.plusDays(32))
+      val currentDate = firstRankedDate.plusDays(4)
+      labelRanked("current-ranked", currentDate)
+      val currentVid = rankedVid(currentDate)
+      assertThat(currentVid).isIn(10000L..10089L)
+      assertThat(currentVid).isNotEqualTo(historicalVid)
+
+      val backfillDate = firstRankedDate.plusDays(2)
+      val backfill = labelRanked("historical-ranked", backfillDate)
+      assertThat(backfill.state).isEqualTo(RawImpressionUpload.State.COMPLETED)
+      assertThat(rankedVid(backfillDate)).isEqualTo(historicalVid)
+
+      val nextDate = firstRankedDate.plusDays(5)
+      labelRanked("forward-after-backfill", nextDate)
+      assertThat(rankedVid(nextDate)).isEqualTo(currentVid)
+
+      withholdNextVidLabelerPublications()
+      val lastZeroDate = firstRankedDate.plusDays(6)
+      val pendingZero =
+        upload(
+          "after-cache",
+          listOf(RawEventFixture("ordinary-event", "ordinary-last", lastZeroDate)),
+        )
+      assertThat(listModelLines(pendingZero.name).single().state)
+        .isEqualTo(RawImpressionUploadModelLine.State.LABELING)
+      edpaBeforeCallFaults.arm(
+        "wfa.measurement.edpaggregator.v1alpha.RankIndexBlobService/ListRankIndexBlobs",
+        count = 100,
+      )
+      try {
+        republishQueuedVidLabelers()
+        awaitPipelineIdle()
+      } finally {
+        edpaBeforeCallFaults.clear()
+      }
+      assertZeroCompleted(listUploads().single { it.name == pendingZero.name })
+      assertThat(
+          readLabeledPeople(MEMOIZED_MODEL_LINE).single { it.personId == "ordinary-last" }.vid
+        )
+        .isIn(10100L..10199L)
     }
 
   @Test
