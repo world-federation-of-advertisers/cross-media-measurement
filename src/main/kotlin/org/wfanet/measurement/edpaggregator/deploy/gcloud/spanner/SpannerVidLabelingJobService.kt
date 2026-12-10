@@ -32,6 +32,7 @@ import org.wfanet.measurement.common.api.ETags
 import org.wfanet.measurement.common.generateNewId
 import org.wfanet.measurement.common.toInstant
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.VidLabelingJobResult
+import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.cacheVidLabelingJobMarkResult
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.countOtherNonSucceededVidLabelingJobsForModelLine
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.findVidLabelingJobByCreateRequestId
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.findVidLabelingJobsByCreateRequestIds
@@ -68,6 +69,7 @@ import org.wfanet.measurement.internal.edpaggregator.copy
 import org.wfanet.measurement.internal.edpaggregator.listVidLabelingJobsPageToken
 import org.wfanet.measurement.internal.edpaggregator.listVidLabelingJobsResponse
 import org.wfanet.measurement.internal.edpaggregator.markVidLabelingJobSucceededResponse
+import org.wfanet.measurement.internal.edpaggregator.vidLabelingJob
 
 /**
  * Cloud Spanner implementation of the internal [VidLabelingJob] service.
@@ -106,6 +108,7 @@ class SpannerVidLabelingJobService(
               request.requestId,
             )
           if (existing != null) {
+            validateIdempotentCreate(existing.vidLabelingJob, job)
             return@run existing.vidLabelingJob
           }
 
@@ -151,16 +154,18 @@ class SpannerVidLabelingJobService(
         throw e
       }
 
-    return if (createdJob.hasCreateTime()) {
-      createdJob
-    } else {
-      val commitTimestamp: Timestamp = transactionRunner.getCommitTimestamp().toProto()
-      createdJob.copy {
-        createTime = commitTimestamp
-        updateTime = commitTimestamp
-        etag = ETags.computeETag(commitTimestamp.toInstant())
+    val response =
+      if (createdJob.hasCreateTime()) {
+        createdJob
+      } else {
+        val commitTimestamp: Timestamp = transactionRunner.getCommitTimestamp().toProto()
+        createdJob.copy {
+          createTime = commitTimestamp
+          updateTime = commitTimestamp
+          etag = ETags.computeETag(commitTimestamp.toInstant())
+        }
       }
-    }
+    return originalCreateResponse(response)
   }
 
   override suspend fun batchCreateVidLabelingJobs(
@@ -244,6 +249,7 @@ class SpannerVidLabelingJobService(
           request.requestsList.map { subRequest ->
             val existing = existingByRequestId[subRequest.requestId]
             if (existing != null) {
+              validateIdempotentCreate(existing.vidLabelingJob, subRequest.vidLabelingJob)
               existing.vidLabelingJob
             } else {
               val vidLabelingJobId =
@@ -291,15 +297,17 @@ class SpannerVidLabelingJobService(
     return batchCreateVidLabelingJobsResponse {
       vidLabelingJobs +=
         results.map { result ->
-          if (result.hasCreateTime()) {
-            result
-          } else {
-            result.copy {
-              createTime = commitTimestamp
-              updateTime = commitTimestamp
-              etag = ETags.computeETag(commitTimestamp.toInstant())
+          val response =
+            if (result.hasCreateTime()) {
+              result
+            } else {
+              result.copy {
+                createTime = commitTimestamp
+                updateTime = commitTimestamp
+                etag = ETags.computeETag(commitTimestamp.toInstant())
+              }
             }
-          }
+          originalCreateResponse(response)
         }
     }
   }
@@ -422,25 +430,33 @@ class SpannerVidLabelingJobService(
 
         val currentJob = result.vidLabelingJob
 
-        // Idempotency: if already succeeded by this same request_id, return the original response,
-        // recomputing the completed model lines so the replay matches the first response (AIP-155).
+        // Retain the decision made by the original successful transaction, including an empty
+        // result. Legacy rows predate this cache; terminal timestamps and membership are immutable.
         if (
           currentJob.state == State.VID_LABELING_STATE_SUCCEEDED &&
             result.markSucceededRequestId == request.requestId
         ) {
-          return@run TransactionResult(
-            currentJob,
-            completedModelLines =
-              currentJob.cmmsModelLinesList.filter { modelLine ->
-                txn.countOtherNonSucceededVidLabelingJobsForModelLine(
-                  request.dataProviderResourceId,
-                  result.rawImpressionUploadId,
-                  modelLine,
-                  result.vidLabelingJobId,
-                ) == 0L
-              },
-            isReplay = true,
-          )
+          val originalCompletedModelLines =
+            result.markSucceededCompletedModelLines
+              ?: currentJob.cmmsModelLinesList
+                .filter { modelLine ->
+                  txn.countOtherNonSucceededVidLabelingJobsForModelLine(
+                    request.dataProviderResourceId,
+                    result.rawImpressionUploadId,
+                    modelLine,
+                    result.vidLabelingJobId,
+                    asOf = currentJob.updateTime,
+                  ) == 0L
+                }
+                .also { original ->
+                  txn.cacheVidLabelingJobMarkResult(
+                    request.dataProviderResourceId,
+                    result.rawImpressionUploadId,
+                    result.vidLabelingJobId,
+                    original,
+                  )
+                }
+          return@run TransactionResult(currentJob, originalCompletedModelLines, isReplay = true)
         }
 
         checkMarkPrecondition(
@@ -450,20 +466,8 @@ class SpannerVidLabelingJobService(
           currentJob = currentJob,
         )
 
-        txn.updateVidLabelingJobState(
-          dataProviderResourceId = request.dataProviderResourceId,
-          rawImpressionUploadId = result.rawImpressionUploadId,
-          vidLabelingJobId = result.vidLabelingJobId,
-          state = State.VID_LABELING_STATE_SUCCEEDED,
-        ) {
-          set("MarkSucceededRequestId").to(request.requestId)
-          // Clear any error message from a prior FAILED attempt; it is only set while FAILED.
-          set("ErrorMessage").to(null as String?)
-        }
-
         // A model line is complete when none of its sibling jobs (covering that model line) remain
-        // non-SUCCEEDED. The buffered update above is not visible in this read, so the current job
-        // is excluded by ID rather than relying on its persisted state.
+        // non-SUCCEEDED. Exclude this job because its success is written below.
         val completedModelLines: List<String> =
           currentJob.cmmsModelLinesList.filter { modelLine ->
             txn.countOtherNonSucceededVidLabelingJobsForModelLine(
@@ -473,6 +477,18 @@ class SpannerVidLabelingJobService(
               result.vidLabelingJobId,
             ) == 0L
           }
+
+        txn.updateVidLabelingJobState(
+          dataProviderResourceId = request.dataProviderResourceId,
+          rawImpressionUploadId = result.rawImpressionUploadId,
+          vidLabelingJobId = result.vidLabelingJobId,
+          state = State.VID_LABELING_STATE_SUCCEEDED,
+        ) {
+          set("MarkSucceededRequestId").to(request.requestId)
+          set("MarkSucceededCompletedModelLines").toStringArray(completedModelLines)
+          // Clear any error message from a prior FAILED attempt; it is only set while FAILED.
+          set("ErrorMessage").to(null as String?)
+        }
 
         TransactionResult(
           updatedJob =
@@ -653,6 +669,34 @@ class SpannerVidLabelingJobService(
     }
   }
 
+  /** Reconstructs the committed Create response; lifecycle changes are exposed by Get. */
+  private fun originalCreateResponse(job: VidLabelingJob): VidLabelingJob = vidLabelingJob {
+    dataProviderResourceId = job.dataProviderResourceId
+    rawImpressionUploadResourceId = job.rawImpressionUploadResourceId
+    vidLabelingJobResourceId = job.vidLabelingJobResourceId
+    cmmsModelLines += job.cmmsModelLinesList
+    rawImpressionUploadFiles += job.rawImpressionUploadFilesList
+    state = State.VID_LABELING_STATE_CREATED
+    createTime = job.createTime
+    updateTime = job.createTime
+    etag = ETags.computeETag(job.createTime.toInstant())
+  }
+
+  /** Original file/model-line membership is immutable; ordering alone is insignificant. */
+  private fun validateIdempotentCreate(existing: VidLabelingJob, requested: VidLabelingJob) {
+    if (
+      existing.cmmsModelLinesList.sorted() != requested.cmmsModelLinesList.sorted() ||
+        existing.rawImpressionUploadFilesList.sorted() !=
+          requested.rawImpressionUploadFilesList.sorted()
+    ) {
+      throw VidLabelingJobAlreadyExistsException(
+          existing.dataProviderResourceId,
+          existing.rawImpressionUploadResourceId,
+        )
+        .asStatusRuntimeException(Status.Code.ALREADY_EXISTS)
+    }
+  }
+
   private fun validateCreateRequest(request: CreateVidLabelingJobRequest) {
     if (!request.hasVidLabelingJob()) {
       throw RequiredFieldNotSetException("vid_labeling_job")
@@ -680,6 +724,7 @@ class SpannerVidLabelingJobService(
   }
 
   companion object {
+
     private const val VID_LABELING_JOB_RESOURCE_ID_PREFIX = "vidLabelingJob"
     private const val MAX_PAGE_SIZE = 100
     private const val MAX_BATCH_SIZE = 50

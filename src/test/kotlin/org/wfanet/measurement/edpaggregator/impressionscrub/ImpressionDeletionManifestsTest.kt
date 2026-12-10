@@ -26,6 +26,7 @@ import kotlinx.coroutines.runBlocking
 import org.junit.Test
 import org.wfanet.measurement.edpaggregator.impressionscrub.ImpressionDeletionManifests.StagedReplacement
 import org.wfanet.measurement.edpaggregator.impressionscrub.ImpressionScrubFileFamily.Generation
+import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionDeletionBatchReceipt
 
 class ImpressionDeletionManifestsTest {
   @Test
@@ -98,15 +99,53 @@ class ImpressionDeletionManifestsTest {
       assertFailsWith<IllegalStateException> {
         manifests.recordReceipt(plan, tail, listOf(replacement, replacement))
       }
-      storage.expectNoPayloadReads = true
       manifests.recordReceipt(plan, tail, listOf(replacement))
       assertThat(manifests.recordReceipt(plan, tail, emptyList())).containsExactly(replacement)
       // The highest-index receipt is present, but the other lane is still unfinished.
       assertThat(manifests.allStaged(plan)).isFalse()
 
       manifests.recordReceipt(plan, second, emptyList())
+      storage.readKeys.clear()
       assertThat(manifests.allStaged(plan)).isTrue()
+      assertThat(storage.readKeys.filter { "/receipts/" in it })
+        .containsExactly("attempt-1/receipts/1.pb", "attempt-1/receipts/2.pb")
     }
+
+  @Test
+  fun `rejects a receipt for a batch that differs from the sealed inventory`() =
+    runBlocking<Unit> {
+      val manifests = ImpressionDeletionManifests(MemoryObjects())
+      val plan = manifests.seal(1, configuration(lanes = 1), flowOf(family(1)))
+      val batch = manifests.loadBatch(plan, 0)
+      val failure =
+        assertFailsWith<IllegalStateException> {
+          manifests.recordReceipt(plan, batch.copy(families = emptyList()), emptyList())
+        }
+      assertThat(failure).hasMessageThat().contains("does not match the sealed batch")
+      assertThat(manifests.loadReceipt(plan, batch)).isNull()
+      assertThat(manifests.allStaged(plan)).isFalse()
+    }
+
+  @Test
+  fun `rejects a tail receipt for a different batch`() =
+    runBlocking<Unit> {
+      val storage = MemoryObjects()
+      val manifests = ImpressionDeletionManifests(storage)
+      val plan = manifests.seal(1, configuration(lanes = 1), flowOf(family(1)))
+      storage.create(
+        "attempt-1/receipts/0.pb",
+        ImpressionDeletionBatchReceipt.newBuilder().setIndex(7).build().toByteArray(),
+      )
+      assertFailsWith<IllegalStateException> { manifests.allStaged(plan) }
+    }
+
+  @Test
+  fun `rejects a different generation at the same source URI as staging`() {
+    val source = ScrubObjectVersion(family(1).uri, 1L)
+    assertFailsWith<IllegalArgumentException> {
+      StagedReplacement(source, source.copy(generation = 2L))
+    }
+  }
 
   @Test
   fun `reads deployment limits for files bytes and workers`() {
@@ -127,14 +166,12 @@ class ImpressionDeletionManifestsTest {
   private class MemoryObjects : ImpressionDeletionManifests.Objects {
     private val objects = mutableMapOf<String, ByteArray>()
 
-    var expectNoPayloadReads = false
+    val readKeys = mutableListOf<String>()
 
     override suspend fun read(key: String): ByteArray? {
-      check(!expectNoPayloadReads) { "Unexpected payload read for $key" }
+      readKeys.add(key)
       return objects[key]
     }
-
-    override suspend fun exists(key: String): Boolean = key in objects
 
     override suspend fun create(key: String, value: ByteArray): ByteArray =
       objects.getOrPut(key) { value }

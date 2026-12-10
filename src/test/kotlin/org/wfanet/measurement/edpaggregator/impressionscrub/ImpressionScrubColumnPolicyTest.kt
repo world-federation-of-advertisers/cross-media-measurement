@@ -14,13 +14,46 @@
 
 package org.wfanet.measurement.edpaggregator.impressionscrub
 
+import com.google.cloud.storage.Storage
 import com.google.common.truth.Truth.assertThat
 import com.google.protobuf.TextFormat
+import kotlin.test.assertFailsWith
 import org.junit.Assert.assertThrows
+import org.junit.Rule
 import org.junit.Test
+import org.junit.rules.TemporaryFolder
+import org.mockito.kotlin.mock
 import org.wfanet.measurement.config.edpaggregator.VidLabelingConfigs
 
 class ImpressionScrubColumnPolicyTest {
+  @get:Rule val temp = TemporaryFolder()
+
+  @Test
+  fun `file parallelism defaults to ten and accepts a positive override`() {
+    assertThat(loadConfig().maxFilesInParallel).isEqualTo(10)
+    assertThat(loadConfig("20").maxFilesInParallel).isEqualTo(20)
+  }
+
+  @Test
+  fun `file parallelism rejects invalid overrides`() {
+    for (value in listOf("0", "-10", "twenty")) {
+      val failure = assertFailsWith<IllegalArgumentException> { loadConfig(value) }
+      assertThat(failure).hasMessageThat().contains("max-files-in-parallel")
+    }
+  }
+
+  private fun loadConfig(parallelism: String? = null): ImpressionScrubConfiguration {
+    val labelerConfig = temp.newFile()
+    labelerConfig.writeText(provider("first", model("ml")))
+    val config = temp.newFile()
+    config.writeText(
+      "providers=first\nfirst.event-id-columns=event_id\n" +
+        "vid-labeling-config=${labelerConfig.path}\n" +
+        (parallelism?.let { "max-files-in-parallel=$it\n" } ?: "")
+    )
+    return ImpressionScrubConfiguration.load(mock<Storage>(), config.path)
+  }
+
   @Test
   fun `permits scalar user ID columns and all valid fallback sources for the same EDP`() {
     val config =
