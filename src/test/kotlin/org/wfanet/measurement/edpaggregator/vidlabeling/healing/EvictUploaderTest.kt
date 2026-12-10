@@ -349,6 +349,39 @@ class EvictUploaderTest {
         assertThat(failure).hasMessageThat().contains("no positive generation")
       }
 
+      val removal =
+        plan.copy(
+          cascade =
+            listOf(
+              entry.copy(
+                recoveryAction =
+                  RawImpressionUploadModelLine.RecoveryAction.RECOVERY_ACTION_NO_REPLACEMENT
+              )
+            )
+        )
+      for (invalidGeneration in listOf(0L, -1L)) {
+        blobGenerations[data] = invalidGeneration
+        assertFailsWith<IllegalStateException> { evictUploader.finalizeOutputManifests(removal) }
+      }
+
+      blobGenerations[data] = null
+      val finalizedRemoval = evictUploader.finalizeOutputManifests(removal)
+      assertThat(finalizedRemoval.cascade.single().labeledOutputManifest.blobsList)
+        .containsExactly(
+          LabeledOutputManifestKt.blobVersion {
+            blobUri = metadata
+            generation = 42L
+          },
+          LabeledOutputManifestKt.blobVersion { blobUri = data },
+        )
+        .inOrder()
+
+      blobGenerations[data] = 85L
+      val reappeared =
+        assertFailsWith<IllegalStateException> { evictUploader.evict(finalizedRemoval, REASON) {} }
+      assertThat(reappeared).hasMessageThat().contains("changed after plan approval")
+      assertThat(reappeared).hasMessageThat().contains(data)
+
       sidecarDetails[metadata] = blobDetails { blobUri = "gs://foreign/other" }
       assertFailsWith<IllegalArgumentException> { evictUploader.finalizeOutputManifests(plan) }
       assertThat(deletedBlobUris).isEmpty()

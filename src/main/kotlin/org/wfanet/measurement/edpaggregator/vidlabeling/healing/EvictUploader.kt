@@ -748,13 +748,20 @@ class EvictUploader(
                 if (details.blobUri == legacyData.blobUri) legacyData
                 else {
                   val selectedGeneration = getBlobGeneration(details.blobUri)
-                  check(selectedGeneration != null && selectedGeneration > 0L) {
+                  val approvedRemoval =
+                    entry.recoveryAction ==
+                      RawImpressionUploadModelLine.RecoveryAction.RECOVERY_ACTION_NO_REPLACEMENT
+                  // An approved removal can delete the exact captured sidecar even when its
+                  // selected data is already gone. Keep the URI so a reappearance is detected.
+                  check(
+                    if (selectedGeneration == null) approvedRemoval else selectedGeneration > 0L
+                  ) {
                     "Labeled-output sidecar ${metadata.blobUri} selects ${details.blobUri}, " +
                       "which has no positive generation (observed: $selectedGeneration)"
                   }
                   LabeledOutputManifestKt.blobVersion {
                     blobUri = details.blobUri
-                    generation = selectedGeneration
+                    if (selectedGeneration != null) generation = selectedGeneration
                   }
                 }
               listOf(metadata, data)
