@@ -25,10 +25,10 @@ import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionScrubRequestParams
 import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionScrubRequestParams.ArchivedFilesAction.PURGE_ARCHIVED_FILES
 import org.wfanet.measurement.queue.QueueSubscriber
 import org.wfanet.measurement.securecomputation.controlplane.v1alpha.WorkItem
-import org.wfanet.measurement.securecomputation.controlplane.v1alpha.WorkItemAttempt
 import org.wfanet.measurement.securecomputation.controlplane.v1alpha.WorkItemAttemptsGrpcKt.WorkItemAttemptsCoroutineStub
 import org.wfanet.measurement.securecomputation.controlplane.v1alpha.WorkItemsGrpcKt.WorkItemsCoroutineStub
 import org.wfanet.measurement.securecomputation.teesdk.BaseTeeApplication
+import org.wfanet.measurement.securecomputation.teesdk.BaseTeeApplication.WorkItemExecutionContext
 
 data class RawFingerprintSource(val version: ScrubObjectVersion, val archived: Boolean)
 
@@ -169,15 +169,14 @@ class ImpressionScrubApp(
   override suspend fun runWork(message: Any): Unit =
     error("Impression deletion requires a reserved WorkItem")
 
-  public override suspend fun runWorkItem(workItem: WorkItem, attempt: WorkItemAttempt) {
-    val message = workItem.workItemParams
+  public override suspend fun runWorkForAttempt(message: Any, context: WorkItemExecutionContext) {
     val request = ImpressionScrubWorkItems.parse(message)
     val scope = request.scope
     require(referenceBucketColumnsByProvider[scope.dataProvider]?.contains(scope.column) == true) {
       "The requested column is not configured as a VID labeler identity column for the DataProvider"
     }
-    checkSubmission(workItem.name, request, message)
-    val deletionAttempt = ImpressionScrubAttempt(request, attempt.attemptNumber)
+    checkSubmission(context.workItemName, request, message)
+    val deletionAttempt = ImpressionScrubAttempt(request, context.attemptNumber)
     val buckets = ImpressionScrubIdList.read(files.readIdFile(request), "reference_bucket")
     catalog.withScope(request, deletionAttempt) { session ->
       require(scope.column !in session.eventIdColumns) {
