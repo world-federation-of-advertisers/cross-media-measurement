@@ -57,5 +57,3 @@ vid_labeling_healing_labeled_output_object_prefixes = [
 ]
 
 data_watcher_delete_work_item_config_file_path = "envs/dev/data-watcher-delete-work-items-config.textproto"
-
-impression_scrub_dev_fixture_enabled = true
