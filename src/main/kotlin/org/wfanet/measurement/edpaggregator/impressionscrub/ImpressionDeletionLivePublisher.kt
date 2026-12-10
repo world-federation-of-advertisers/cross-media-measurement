@@ -47,7 +47,9 @@ class ImpressionDeletionLivePublisher(
     session: ImpressionScrubCatalog.Session,
   ) {
     val buckets by lazy { BucketList() }
-    unstagedImpressionGenerations(manifests.baseline(plan), currentInventory)
+    manifests
+      .baseline(plan)
+      .unstagedImpressionGenerations(currentInventory)
       .filter { !it.archived }
       .flatMapMerge(concurrency = maxFilesInParallel) { (original, _, _) ->
         flow {
