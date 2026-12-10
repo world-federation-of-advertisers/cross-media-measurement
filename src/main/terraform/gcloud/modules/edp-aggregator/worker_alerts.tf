@@ -30,7 +30,7 @@ locals {
       "{\"workload.googleapis.com/edpa.secure_computation.oldest_active_work_item_age\",project_id=${jsonencode(local.google_project_id)},monitored_resource=\"k8s_container\",container_name=\"secure-computation-internal-api-server-container\",edpa_secure_computation_queue=${jsonencode(queue)}}"
     ])
   }
-  edpa_fulfilment_outcomes = "\"workload.googleapis.com/edpa.results_fulfiller.requisitions_processed\",project_id=${jsonencode(local.google_project_id)},monitored_resource=\"gce_instance\",edpa_data_provider_name!=\"\""
+  edpa_fulfilment_outcomes = "\"workload.googleapis.com/edpa.results_fulfiller.requisitions_processed_by_provider\",project_id=${jsonencode(local.google_project_id)},monitored_resource=\"gce_instance\",edpa_data_provider_name!=\"\""
   edpa_fulfilment_failures = "${local.edpa_fulfilment_outcomes},edpa_results_fulfiller_status=\"failure\""
   # All three consecutive, nonoverlapping five-minute windows must have a failure.
   edpa_fulfilment_persistent_failure = join(" and on (edpa_data_provider_name) ", [
@@ -47,13 +47,13 @@ locals {
     }
     fulfilment_report_latency = {
       name     = "Fulfilment report p95 above three hours"
-      query    = "histogram_quantile(0.95, sum by (le,edpa_data_provider_name) (rate({\"workload.googleapis.com/edpa.results_fulfiller.report_fulfillment_latency_bucket\",project_id=${jsonencode(local.google_project_id)},monitored_resource=\"gce_instance\",edpa_data_provider_name!=\"\"}[1h]))) > 10800"
+      query    = "histogram_quantile(0.95, sum by (le,edpa_data_provider_name) (rate({\"workload.googleapis.com/edpa.results_fulfiller.report_fulfillment_latency_by_provider_bucket\",project_id=${jsonencode(local.google_project_id)},monitored_resource=\"gce_instance\",edpa_data_provider_name!=\"\"}[1h]))) > 10800"
       duration = "0s"
       action   = "Open EDPA Fulfilment or VID labelling. Confirm queue age, WorkItem state, and worker capacity before retrying work."
     }
     fulfilment_requisition_latency = {
       name     = "Fulfilment requisition p95 above three hours"
-      query    = "histogram_quantile(0.95, sum by (le,edpa_data_provider_name) (rate({\"workload.googleapis.com/edpa.results_fulfiller.requisition_fulfillment_latency_bucket\",project_id=${jsonencode(local.google_project_id)},monitored_resource=\"gce_instance\",edpa_data_provider_name!=\"\"}[1h]))) > 10800"
+      query    = "histogram_quantile(0.95, sum by (le,edpa_data_provider_name) (rate({\"workload.googleapis.com/edpa.results_fulfiller.requisition_fulfillment_latency_by_provider_bucket\",project_id=${jsonencode(local.google_project_id)},monitored_resource=\"gce_instance\",edpa_data_provider_name!=\"\"}[1h]))) > 10800"
       duration = "0s"
       action   = "Open EDPA Fulfilment or VID labelling. Confirm queue age, WorkItem state, and worker capacity before retrying work."
     }
