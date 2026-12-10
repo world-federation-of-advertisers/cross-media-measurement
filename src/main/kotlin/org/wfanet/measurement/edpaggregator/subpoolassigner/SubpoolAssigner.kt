@@ -375,12 +375,12 @@ class SubpoolAssigner(
    *   last-shard-out fully finished (the state flip is its last step), so there is nothing to
    *   recover,
    * - parent state `FAILED` -> this is a stale delivery for an upload that must remain terminal,
-   * - otherwise -> a crash interrupted the last-shard-out; re-run it. The merge, RankerJob
-   *   creation, and WorkItem publish are all idempotent, so re-running is safe.
+   * - otherwise -> a crash interrupted the last-shard-out; adopt any complete merged subpools,
+   *   publish the missing ones, and retry RankerJob creation and WorkItem publication.
    *
    * The merge reuses the persisted `encrypted_merged_dek` (not a freshly generated DEK): the merged
    * blobs and every published `VidRankBuilderParams.encrypted_subpool_maps_dek` must agree on the
-   * DEK across re-runs, so the re-merge must re-encrypt with the exact DEK the first run used.
+   * DEK across retries, including when a retry creates one subpool and adopts another.
    */
   private suspend fun recoverIfLastShardOut(): Result {
     val parent = getParent()
@@ -458,8 +458,8 @@ class SubpoolAssigner(
   }
 
   /**
-   * Merges every shard's per-subpool blobs into one blob per subpool (encrypted with [mergedDek],
-   * the durable merged DEK), deletes the temp per-shard blobs, then fans out Phase 1.
+   * Publishes a complete blob for each subpool with the durable [mergedDek], or adopts an already
+   * published blob. Fans out Phase 1 before deleting the temporary shard blobs.
    */
   private suspend fun runLastShardOut(
     parent: RawImpressionUploadModelLine,
@@ -580,13 +580,8 @@ class SubpoolAssigner(
     if (current.state in NOOP_FANOUT_STATES) return false
     val transitioned = fanOutRanking(current, poolOffsets, maxEventDate, mergedDek)
 
-    // Clean up the temp per-shard blobs only AFTER fanOutRanking flips the parent to RANKING.
-    // recovery re-runs the last-shard-out only while the parent is still POOL_ASSIGNING (pre-flip),
-    // so deferring the delete to here guarantees a recovery re-merge still finds its inputs; once
-    // the flip lands, recovery short-circuits on the completed state and never re-merges. A crash
-    // in
-    // the narrow post-flip/pre-delete window leaks the temp blobs (no corruption) — they are
-    // reclaimed by the monitor (#3958) or the bucket lifecycle policy.
+    // After the RANKING transition all rank work points to complete, create-only objects. A
+    // recovery before the transition can still read the shard inputs for objects not yet published.
     for (shard in 0 until totalShards) {
       val shardDek = shardDeks[shard] ?: continue
       for (poolOffset in poolOffsets) {

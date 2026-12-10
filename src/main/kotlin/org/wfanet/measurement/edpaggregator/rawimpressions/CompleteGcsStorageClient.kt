@@ -20,8 +20,10 @@ import com.google.cloud.storage.BlobInfo
 import com.google.cloud.storage.Storage
 import com.google.cloud.storage.StorageException as GcsStorageException
 import com.google.protobuf.ByteString
+import kotlin.time.Duration.Companion.milliseconds
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.withContext
@@ -97,10 +99,35 @@ private constructor(
         currentCoroutineContext().ensureActive()
         // Do not put this in finally/use: close commits even after an input exception.
         channel.close()
-        checkNotNull(delegate.getBlob(blobKey)) { "Blob $blobKey vanished after publication" }
+        getPublishedBlob(blobKey)
       } catch (e: GcsStorageException) {
         if (e.code == 412) throw BlobChangedException("Generation conflict for $blobKey", e)
         throw StorageException("Error publishing subpool blob $blobKey", e)
       }
     }
+
+  private suspend fun getPublishedBlob(blobKey: String): StorageClient.Blob {
+    // The upload has committed. Retry only the read; resending the write can fail its precondition.
+    var retryDelay = 100.milliseconds
+    while (true) {
+      try {
+        return checkNotNull(delegate.getBlob(blobKey)) {
+          "Blob $blobKey vanished after publication"
+        }
+      } catch (e: StorageException) {
+        val cause =
+          generateSequence<Throwable>(e) { it.cause }
+            .filterIsInstance<GcsStorageException>()
+            .firstOrNull()
+        val retryable = cause != null && (cause.isRetryable || cause.code in RETRYABLE_LOOKUP_CODES)
+        if (retryDelay > 200.milliseconds || !retryable) throw e
+        delay(retryDelay)
+        retryDelay *= 2
+      }
+    }
+  }
+
+  companion object {
+    private val RETRYABLE_LOOKUP_CODES = setOf(408, 429, 500, 502, 503, 504)
+  }
 }

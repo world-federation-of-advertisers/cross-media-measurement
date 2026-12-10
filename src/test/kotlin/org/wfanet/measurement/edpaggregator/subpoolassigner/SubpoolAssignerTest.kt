@@ -1882,18 +1882,22 @@ class SubpoolAssignerTest {
         )
         .isNotNull()
       assigner(store, paj, ruml, ranker, workItems, totalShards = 2).assign()
-      assertThat(backing.getFreshnessToken(mergedKey(7L))).isNotEqualTo(firstGeneration)
+      assertThat(backing.getFreshnessToken(mergedKey(7L))).isEqualTo(firstGeneration)
       assertThat(backing.getBlob(orphanKey)).isNotNull()
       val publications = argumentCaptor<CreateWorkItemRequest>()
       verifyBlocking(workItems, times(2)) { createWorkItem(publications.capture(), any()) }
-      for (publication in publications.allValues) {
-        val params =
-          publication.workItem.workItemParams
-            .unpack(WorkItem.WorkItemParams::class.java)
-            .appParams
-            .unpack(VidRankBuilderParams::class.java)
-        assertThat(params.encryptedSubpoolMapsDek).isEqualTo(mergedDek)
-      }
+      val publishedInputs =
+        publications.allValues.flatMap { publication ->
+          val params =
+            publication.workItem.workItemParams
+              .unpack(WorkItem.WorkItemParams::class.java)
+              .appParams
+              .unpack(VidRankBuilderParams::class.java)
+          assertThat(params.encryptedSubpoolMapsDek).isEqualTo(mergedDek)
+          params.subpoolMapBlobUrisMap.entries
+        }
+      assertThat(publishedInputs.map { it.key to it.value })
+        .containsExactly(7L to mergedKey(7L), 8L to mergedKey(8L))
 
       // Each merged subpool blob is the disjoint union of its shards, order-independent.
       assertThat(fingerprintSet(store, mergedKey(7L), mergedDek))

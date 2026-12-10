@@ -37,12 +37,15 @@ import org.junit.runners.JUnit4
 import org.mockito.kotlin.any
 import org.mockito.kotlin.argumentCaptor
 import org.mockito.kotlin.doAnswer
+import org.mockito.kotlin.inOrder
 import org.mockito.kotlin.mock
 import org.mockito.kotlin.never
+import org.mockito.kotlin.times
 import org.mockito.kotlin.verify
 import org.mockito.kotlin.whenever
 import org.wfanet.measurement.gcloud.gcs.GcsStorageClient
 import org.wfanet.measurement.storage.BlobChangedException
+import org.wfanet.measurement.storage.StorageException
 
 @RunWith(JUnit4::class)
 class CompleteGcsStorageClientTest {
@@ -124,6 +127,38 @@ class CompleteGcsStorageClientTest {
       verify(storage).writer(any<BlobInfo>(), options.capture())
       assertThat(options.firstValue).isEqualTo(Storage.BlobWriteOption.generationMatch(0L))
       verify(channel).close()
+    }
+
+  @Test
+  fun `transient metadata failure after commit retries only the read`() =
+    runBlocking<Unit> {
+      whenever(storage.get("bucket", "merged"))
+        .thenThrow(GcsStorageException(503, "metadata temporarily unavailable"))
+        .thenReturn(blob)
+
+      val result = client.writeBlobIfNotFound("merged", flowOf(ByteString.copyFromUtf8("complete")))
+
+      assertThat(result.blobKey).isEqualTo("merged")
+      inOrder(storage, channel) {
+        verify(storage).writer(any<BlobInfo>(), any<Storage.BlobWriteOption>())
+        verify(channel).close()
+        verify(storage, times(2)).get("bucket", "merged")
+      }
+    }
+
+  @Test
+  fun `nonretryable metadata failure is surfaced without starting another upload`() =
+    runBlocking<Unit> {
+      whenever(storage.get("bucket", "merged"))
+        .thenThrow(GcsStorageException(403, "metadata access denied"))
+
+      assertFailsWith<StorageException> {
+        client.writeBlobIfNotFound("merged", flowOf(ByteString.copyFromUtf8("complete")))
+      }
+
+      verify(storage).writer(any<BlobInfo>(), any<Storage.BlobWriteOption>())
+      verify(channel).close()
+      verify(storage).get("bucket", "merged")
     }
 
   @Test

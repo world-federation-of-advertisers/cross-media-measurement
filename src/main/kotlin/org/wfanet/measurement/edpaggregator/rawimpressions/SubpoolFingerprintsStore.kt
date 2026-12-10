@@ -109,15 +109,12 @@ class SubpoolFingerprintsStore(
    * re-encrypted with [outputEncryptedDek]. The [inputs] shard blobs are read CONCURRENTLY (via
    * [channelFlow]) into the one output write stream, with the TOTAL number of in-flight shard reads
    * bounded by the shared [readSemaphore] so the caller can cap merge memory across all concurrent
-   * subpool merges. Because shards partition the fingerprint space, the inputs are disjoint and
-   * merging is a pure concatenation (no dedup), so interleaving records across shards is safe
-   * (order-independent — Phase-1 reads the merged blob into a dedup set). Missing inputs (a shard
-   * with no blob for this subpool) are skipped. Memory stays bounded — records stream straight
-   * through and [channelFlow]'s bounded buffer applies backpressure; the single [writeBlob] is the
-   * only writer. While the parent remains POOL_ASSIGNING, replace existing output against its
-   * observed generation by rerunning the merge. Parsing a truncated RecordIO prefix cannot prove
-   * completeness. After the parent advances, only exact-key existence is checked. Production
-   * storage must not finalize a failed input stream.
+   * subpools. Because shards partition the fingerprint space, interleaving records is safe.
+   *
+   * The final key is create-only and is published only after the entire input succeeds. A retry can
+   * adopt an existing final object even before ranking starts, and a late finalizer cannot replace
+   * the object sent to rankers. The caller must use a new key distinct from legacy merged outputs,
+   * which could contain a valid but incomplete prefix.
    */
   suspend fun mergeSubpool(
     inputs: List<SubpoolBlob>,
@@ -127,46 +124,43 @@ class SubpoolFingerprintsStore(
     isPoolAssigning: suspend () -> Boolean = { true },
   ) {
     val outputClient = encryptedClient(outputEncryptedDek)
-    while (true) {
-      val observed = outputClient.getBlob(outputKey)
-      if (!isPoolAssigning()) {
-        checkNotNull(observed) { "Completed pool assignment has no merged blob at $outputKey" }
-        return
-      }
-      val content = channelFlow {
-        for (input in inputs) {
-          launch {
-            readSemaphore.withPermit {
-              val client = encryptedClient(input.encryptedDek)
-              val legacyKey = input.blobKey.substringBeforeLast("/attempt/", input.blobKey)
-              val blob =
-                client.getBlob(input.blobKey)
-                  ?: if (legacyKey != input.blobKey) client.getBlob(legacyKey) else null
-              blob?.read()?.collect { record -> send(record) }
-            }
+    if (outputClient.getBlob(outputKey) != null) return
+    suspend fun checkPublished() {
+      checkNotNull(outputClient.getBlob(outputKey)) { "No completed merged blob at $outputKey" }
+    }
+
+    if (!isPoolAssigning()) {
+      // A concurrent finalizer may have published between the lookup and this phase check.
+      checkPublished()
+      return
+    }
+    val content = channelFlow {
+      for (input in inputs) {
+        launch {
+          readSemaphore.withPermit {
+            val client = encryptedClient(input.encryptedDek)
+            val legacyKey = input.blobKey.substringBeforeLast("/attempt/", input.blobKey)
+            val blob =
+              client.getBlob(input.blobKey)
+                ?: if (legacyKey != input.blobKey) client.getBlob(legacyKey) else null
+            blob?.read()?.collect { record -> send(record) }
           }
         }
       }
-      try {
-        // Another finalizer may advance the parent and clean up inputs during this stream.
-        val guardedContent = flow {
+    }
+    try {
+      outputClient.writeBlobIfNotFound(
+        outputKey,
+        flow {
           content.collect { emit(it) }
+          // Another finalizer may advance the parent and delete the inputs during this stream.
           if (!isPoolAssigning()) throw PoolAssignmentAdvancedException()
-        }
-        if (observed == null) {
-          outputClient.writeBlobIfNotFound(outputKey, guardedContent)
-        } else {
-          outputClient.writeBlobIfUnchanged(observed, guardedContent)
-        }
-        return
-      } catch (e: BlobChangedException) {
-        // The observed generation lost. Recheck phase and metadata, never the merged payload.
-      } catch (e: PoolAssignmentAdvancedException) {
-        checkNotNull(outputClient.getBlob(outputKey)) {
-          "Completed pool assignment has no merged blob at $outputKey"
-        }
-        return
-      }
+        },
+      )
+    } catch (e: BlobChangedException) {
+      if (outputClient.getBlob(outputKey) == null) throw e
+    } catch (e: PoolAssignmentAdvancedException) {
+      checkPublished()
     }
   }
 
@@ -206,17 +200,24 @@ class SubpoolFingerprintsStore(
     }
 
     /**
-     * Storage key for the merged (un-sharded) `SubpoolFingerprints` blob of [poolOffset]. Written
-     * by the Phase-0 last-shard-out and read by Phase-1; both must use this function so the layout
-     * has a single source of truth.
+     * Create-only key for the complete merged subpool. Its path is distinct from legacy merged
+     * objects so their existence cannot be mistaken for a complete publication.
      */
     fun mergedSubpoolKey(
       blobPrefix: String,
       rawImpressionUpload: String,
       modelLine: String,
       poolOffset: Long,
-    ): String =
-      "${runPrefix(blobPrefix, rawImpressionUpload, modelLine)}/merged/subpoolOffset/$poolOffset"
+    ): String {
+      // Leaf IDs are scoped to their parents. Only the same upload and model line may adopt
+      // the same completed merge. A NUL separates the two resource names before hashing.
+      val runDigest =
+        MessageDigest.getInstance("SHA-256")
+          .digest("$rawImpressionUpload\u0000$modelLine".toByteArray(Charsets.UTF_8))
+          .joinToString("") { "%02x".format(it) }
+      val prefix = runPrefix(blobPrefix, rawImpressionUpload, modelLine)
+      return "$prefix/merged-complete/$runDigest/subpoolOffset/$poolOffset"
+    }
 
     /**
      * Per-run key prefix scoping blobs by (upload, model line), so concurrent model-line runs and
