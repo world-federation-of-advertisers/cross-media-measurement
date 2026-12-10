@@ -19,6 +19,7 @@ package org.wfanet.measurement.edpaggregator.deploy.gcloud.dashboard
 import com.google.cloud.spanner.Struct
 import com.google.common.truth.Truth.assertThat
 import com.google.protobuf.util.JsonFormat
+import com.google.type.DayOfWeek
 import com.google.type.date
 import com.google.type.dateTime
 import com.google.type.timeZone
@@ -32,7 +33,9 @@ import org.wfanet.measurement.gcloud.spanner.statement
 import org.wfanet.measurement.gcloud.spanner.testing.UsingSpannerEmulator
 import org.wfanet.measurement.internal.reporting.v2.BasicReportDetails
 import org.wfanet.measurement.internal.reporting.v2.basicReportDetails
+import org.wfanet.measurement.internal.reporting.v2.metricFrequencySpec
 import org.wfanet.measurement.internal.reporting.v2.reportingInterval
+import org.wfanet.measurement.internal.reporting.v2.resultGroupSpec
 import org.wfanet.measurement.reporting.deploy.v2.gcloud.spanner.testing.Schemata
 
 /**
@@ -45,7 +48,7 @@ import org.wfanet.measurement.reporting.deploy.v2.gcloud.spanner.testing.Schemat
  * query runs as deployed.
  */
 @RunWith(JUnit4::class)
-class RequisitionOverviewReportPeriodTest :
+class RequisitionOverviewBasicReportQueryTest :
   UsingSpannerEmulator(Schemata.REPORTING_CHANGELOG_PATH) {
 
   /** The measurement-period date parts of one output row. */
@@ -60,9 +63,9 @@ class RequisitionOverviewReportPeriodTest :
 
   @Test
   fun `start date is read from either report start field`() {
-    val periods: Map<String, Period> = runPushedDownQuery()
+    val rows: Map<String, Struct> = runPushedDownQuery(PERIOD_FIXTURES)
 
-    assertThat(periods)
+    assertThat(rows.mapValues { (_, row) -> row.period() })
       .containsExactly(
         REPORT_START_DATE_TIME,
         Period("2026", "3", "1", "2026", "4", "1"),
@@ -75,25 +78,41 @@ class RequisitionOverviewReportPeriodTest :
       )
   }
 
-  /** Runs the pushed-down query over [FIXTURES] and returns each report's measurement period. */
-  private fun runPushedDownQuery(): Map<String, Period> = runBlocking {
-    val rows: List<Struct> =
-      spannerDatabase.databaseClient
-        .singleUse()
-        .executeQuery(statement(withFixtures(PUSHED_DOWN_QUERY)))
-        .toList()
-    rows.associate { row ->
-      row.getString("ExternalReportId") to
-        Period(
-          row.stringOrNull("ReportStartYear"),
-          row.stringOrNull("ReportStartMonth"),
-          row.stringOrNull("ReportStartDay"),
-          row.stringOrNull("ReportEndYear"),
-          row.stringOrNull("ReportEndMonth"),
-          row.stringOrNull("ReportEndDay"),
-        )
-    }
+  @Test
+  fun `metric frequencies list the frequency of each result group in order`() {
+    val rows: Map<String, Struct> = runPushedDownQuery(METRIC_FREQUENCY_FIXTURES)
+
+    assertThat(rows.mapValues { (_, row) -> row.stringOrNull("ResultGroupMetricFrequencies") })
+      .containsExactly(
+        WEEKLY_THEN_TOTAL,
+        "weekly,total",
+        TOTAL_THEN_WEEKLY,
+        "total,weekly",
+        NO_RESULT_GROUPS,
+        null,
+      )
   }
+
+  /** Runs the pushed-down query over [fixtures] and returns each output row by report ID. */
+  private fun runPushedDownQuery(fixtures: Map<String, BasicReportDetails>): Map<String, Struct> =
+    runBlocking {
+      val rows: List<Struct> =
+        spannerDatabase.databaseClient
+          .singleUse()
+          .executeQuery(statement(withFixtures(PUSHED_DOWN_QUERY, fixtures)))
+          .toList()
+      rows.associateBy { it.getString("ExternalReportId") }
+    }
+
+  private fun Struct.period() =
+    Period(
+      stringOrNull("ReportStartYear"),
+      stringOrNull("ReportStartMonth"),
+      stringOrNull("ReportStartDay"),
+      stringOrNull("ReportEndYear"),
+      stringOrNull("ReportEndMonth"),
+      stringOrNull("ReportEndDay"),
+    )
 
   private fun Struct.stringOrNull(column: String): String? =
     if (isNull(column)) null else getString(column)
@@ -103,14 +122,21 @@ class RequisitionOverviewReportPeriodTest :
     private const val REPORT_START_DATE = "report-start-date"
     private const val NO_REPORT_START = "no-report-start"
 
+    private const val WEEKLY_THEN_TOTAL = "weekly-then-total"
+    private const val TOTAL_THEN_WEEKLY = "total-then-weekly"
+    private const val NO_RESULT_GROUPS = "no-result-groups"
+
     private const val TABLE = "FROM BasicReports br"
     private const val DETAILS_JSON = "TO_JSON(br.BasicReportDetails)"
 
+    private val WEEKLY = metricFrequencySpec { weekly = DayOfWeek.WEDNESDAY }
+    private val TOTAL = metricFrequencySpec { total = true }
+
     /**
-     * The details of each fixture BasicReport, keyed by report ID. One sets each member of the
-     * `report_start_time` oneof and one sets neither.
+     * BasicReport details keyed by report ID. One sets each member of the `report_start_time` oneof
+     * and one sets neither.
      */
-    private val FIXTURES: Map<String, BasicReportDetails> =
+    private val PERIOD_FIXTURES: Map<String, BasicReportDetails> =
       mapOf(
         REPORT_START_DATE_TIME to
           basicReportDetails {
@@ -157,6 +183,37 @@ class RequisitionOverviewReportPeriodTest :
       )
 
     /**
+     * BasicReport details keyed by report ID, with result groups using each member of the
+     * `MetricFrequencySpec.selector` oneof in both orders, and none at all.
+     */
+    private val METRIC_FREQUENCY_FIXTURES: Map<String, BasicReportDetails> =
+      mapOf(
+        WEEKLY_THEN_TOTAL to
+          basicReportDetails {
+            resultGroupSpecs += resultGroupSpec {
+              title = "weekly"
+              metricFrequency = WEEKLY
+            }
+            resultGroupSpecs += resultGroupSpec {
+              title = "total"
+              metricFrequency = TOTAL
+            }
+          },
+        TOTAL_THEN_WEEKLY to
+          basicReportDetails {
+            resultGroupSpecs += resultGroupSpec {
+              title = "total"
+              metricFrequency = TOTAL
+            }
+            resultGroupSpecs += resultGroupSpec {
+              title = "weekly"
+              metricFrequency = WEEKLY
+            }
+          },
+        NO_RESULT_GROUPS to basicReportDetails { title = "no result groups" },
+      )
+
+    /**
      * The BasicReport query `requisition_overview.sql` pushes to reporting Spanner, lifted verbatim
      * from the Terraform template so the test exercises production SQL rather than a copy.
      */
@@ -172,15 +229,15 @@ class RequisitionOverviewReportPeriodTest :
     }
 
     /**
-     * Returns [query] reading [FIXTURES] instead of the `BasicReports` table, with each fixture's
+     * Returns [query] reading [fixtures] instead of the `BasicReports` table, with each fixture's
      * details as a JSON value where the query converts the proto column.
      */
-    private fun withFixtures(query: String): String {
+    private fun withFixtures(query: String, fixtures: Map<String, BasicReportDetails>): String {
       check(query.contains(TABLE)) { "Expected the query to read $TABLE" }
       check(query.contains(DETAILS_JSON)) { "Expected the query to read $DETAILS_JSON" }
       val printer = JsonFormat.printer().omittingInsignificantWhitespace()
       val rows =
-        FIXTURES.entries.withIndex().joinToString("\n  UNION ALL\n  ") { (index, entry) ->
+        fixtures.entries.withIndex().joinToString("\n  UNION ALL\n  ") { (index, entry) ->
           val json = printer.print(entry.value).replace("'", "\\'")
           "SELECT ${index + 1} AS BasicReportId, 4 AS State, '${entry.key}' AS ExternalReportId, " +
             "JSON '$json' AS BasicReportDetails"
