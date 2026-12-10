@@ -27,8 +27,10 @@ import org.wfanet.measurement.common.api.grpc.listResources
 import org.wfanet.measurement.edpaggregator.VidLabelingRpcThrottlers
 import org.wfanet.measurement.edpaggregator.rawimpressions.RankIndexStore
 import org.wfanet.measurement.edpaggregator.service.RankIndexBlobKey
+import org.wfanet.measurement.edpaggregator.service.RawImpressionUploadModelLineKey
 import org.wfanet.measurement.edpaggregator.v1alpha.ListRankIndexBlobsRequestKt
 import org.wfanet.measurement.edpaggregator.v1alpha.ListRawImpressionUploadModelLinesRequestKt
+import org.wfanet.measurement.edpaggregator.v1alpha.ListRawImpressionUploadModelLinesResponse
 import org.wfanet.measurement.edpaggregator.v1alpha.RankIndexBlob
 import org.wfanet.measurement.edpaggregator.v1alpha.RankIndexBlobServiceGrpcKt.RankIndexBlobServiceCoroutineStub
 import org.wfanet.measurement.edpaggregator.v1alpha.RawImpressionUploadModelLine
@@ -71,26 +73,34 @@ class SubpoolRetention(
   private val rpcThrottlers: VidLabelingRpcThrottlers,
   private val rawImpressionUploadModelLinesStub: RawImpressionUploadModelLineServiceCoroutineStub,
 ) {
-  /** Sweeps aged files across all subpools, resolving each candidate upload's owner once. */
+  private val uploadWildcardParent = "$dataProvider/rawImpressionUploads/${ResourceKey.WILDCARD_ID}"
+
+  /** Sweeps aged files across all subpools after validating owners in one paginated scan. */
   suspend fun deleteAgedBlobs() {
     val cutoff = today.minusDays(retentionDays.toLong() + 1L) // strictly older than RETENTION_DAYS
-    // The list is ordered by create time, so one upload may have candidates on several pages.
-    // Retain one decision per affected upload; keep only one page of blob metadata at a time.
-    val deletionAllowedByUpload = mutableMapOf<String, Boolean>()
+    // Stream the candidates twice so we only retain one owner decision per affected upload
+    // rather than keeping all candidate blobs or the provider's entire upload history in memory.
+    val candidateUploads = mutableSetOf<String>()
     listDeletionCandidates(cutoff).collect { page ->
-      for ((upload, candidates) in page.groupBy(::candidateUpload)) {
-        val allowed =
-          deletionAllowedByUpload[upload]
-            ?: ownerAllowsDeletion(upload).also { deletionAllowedByUpload[upload] = it }
-        if (!allowed) continue
-        for (candidate in candidates) {
-          // Keep the row discoverable until its bytes are gone so deletion can be retried.
-          rankIndexStore.delete(candidate.blobUri)
-          rpcThrottlers.metadataWrite.onReady {
-            rankIndexBlobsStub.deleteRankIndexBlob(
-              deleteRankIndexBlobRequest { name = candidate.name }
-            )
-          }
+      for (candidate in page) {
+        candidateUploads += candidateUpload(candidate)
+      }
+    }
+    if (candidateUploads.isEmpty()) return
+
+    val deletionAllowedByUpload = loadDeletionDecisions(candidateUploads)
+    if (deletionAllowedByUpload.values.none { it }) return
+
+    listDeletionCandidates(cutoff).collect { page ->
+      for (candidate in page) {
+        // A new upload can appear after the first scan. Leave its files for the next sweep.
+        if (deletionAllowedByUpload[candidateUpload(candidate)] != true) continue
+        // Keep the row discoverable until its bytes are gone so deletion can be retried.
+        rankIndexStore.delete(candidate.blobUri)
+        rpcThrottlers.metadataWrite.onReady {
+          rankIndexBlobsStub.deleteRankIndexBlob(
+            deleteRankIndexBlobRequest { name = candidate.name }
+          )
         }
       }
     }
@@ -113,43 +123,89 @@ class SubpoolRetention(
     return key.parentKey.toName()
   }
 
-  /** Completed executions and nonretryable evictions no longer need their labeling inputs. */
-  private suspend fun ownerAllowsDeletion(upload: String): Boolean {
-    val owners = mutableListOf<RawImpressionUploadModelLine>()
-    rawImpressionUploadModelLinesStub
-      .listResources { pageToken: String ->
-        val response =
-          try {
-            rpcThrottlers.metadataRead.onReady {
-              rawImpressionUploadModelLinesStub.listRawImpressionUploadModelLines(
-                listRawImpressionUploadModelLinesRequest {
-                  parent = upload
-                  filter =
-                    ListRawImpressionUploadModelLinesRequestKt.filter { cmmsModelLine = modelLine }
-                  this.pageToken = pageToken
-                }
-              )
-            }
-          } catch (e: StatusException) {
-            throw IllegalStateException("Unable to read the rank-index owner $upload", e)
+  private suspend fun loadDeletionDecisions(candidateUploads: Set<String>): Map<String, Boolean> {
+    val decisions = mutableMapOf<String, Boolean>()
+    val boundaryOwners = mutableMapOf<String, String>()
+    var pageToken = ""
+    do {
+      val page = listOwners(uploadWildcardParent, pageToken)
+      val owners = page.rawImpressionUploadModelLinesList
+      pageToken = page.nextPageToken
+      for ((index, owner) in owners.withIndex()) {
+        val key =
+          checkNotNull(RawImpressionUploadModelLineKey.fromName(owner.name)) {
+            "Malformed rank-index owner: ${owner.name}"
           }
-        ResourceList(response.rawImpressionUploadModelLinesList, response.nextPageToken)
+        check(
+          dataProvider == "dataProviders/${key.dataProviderId}" && owner.cmmsModelLine == modelLine
+        ) {
+          "Unexpected rank-index owner: ${owner.name}"
+        }
+        val upload = key.parentKey.toName()
+        if (upload !in candidateUploads) continue
+        val allowed = owner.allowsDeletion()
+        check(decisions.put(upload, allowed) == null) {
+          "Ambiguous model-line owner for $upload under $modelLine"
+        }
+        if (allowed && pageToken.isNotEmpty() && index == owners.lastIndex) {
+          boundaryOwners[upload] = owner.name
+        }
       }
-      .collect { page -> owners.addAll(page) }
-    val owner =
-      checkNotNull(owners.singleOrNull()) {
-        "Missing or ambiguous model-line owner for $upload under $modelLine"
+    } while (pageToken.isNotEmpty())
+
+    val missingUpload = candidateUploads.firstOrNull { it !in decisions }
+    check(missingUpload == null) { "Missing model-line owner for $missingUpload under $modelLine" }
+
+    // The List cursor lacks a unique owner ID, so it can skip rows tied with a page's last
+    // owner on creation time, model line, and upload. Check only that upload before deleting.
+    for ((upload, expectedName) in boundaryOwners) {
+      val response = listOwners(upload, pageSize = 2)
+      val owner =
+        checkNotNull(response.rawImpressionUploadModelLinesList.singleOrNull()) {
+          "Missing or ambiguous model-line owner for $upload under $modelLine"
+        }
+      check(
+        response.nextPageToken.isEmpty() &&
+          owner.name == expectedName &&
+          owner.cmmsModelLine == modelLine
+      ) {
+        "Unexpected rank-index owner for $upload: ${owner.name}"
       }
-    check(
-      owner.cmmsModelLine == modelLine &&
-        owner.name.startsWith("$upload/rawImpressionUploadModelLines/")
-    ) {
-      "Unexpected rank-index owner"
+      decisions[upload] = owner.allowsDeletion()
     }
-    return when (owner.state) {
+    return decisions
+  }
+
+  private suspend fun listOwners(
+    parent: String,
+    pageToken: String = "",
+    pageSize: Int = 0,
+  ): ListRawImpressionUploadModelLinesResponse {
+    try {
+      return rpcThrottlers.metadataRead.onReady {
+        rawImpressionUploadModelLinesStub.listRawImpressionUploadModelLines(
+          listRawImpressionUploadModelLinesRequest {
+            this.parent = parent
+            filter = ListRawImpressionUploadModelLinesRequestKt.filter { cmmsModelLine = modelLine }
+            this.pageToken = pageToken
+            this.pageSize = pageSize
+          }
+        )
+      }
+    } catch (e: StatusException) {
+      throw IllegalStateException(
+        "Unable to read rank-index owners for $parent under $modelLine",
+        e,
+      )
+    }
+  }
+
+  /** Completed executions and nonretryable evictions no longer need their labeling inputs. */
+  private fun RawImpressionUploadModelLine.allowsDeletion(): Boolean =
+    when (state) {
       RawImpressionUploadModelLine.State.COMPLETED -> true
       RawImpressionUploadModelLine.State.FAILED ->
-        owner.failureReason == RawImpressionUploadModelLine.FailureReason.EVICTED_OUTPUT
+        failureReason == RawImpressionUploadModelLine.FailureReason.EVICTED_OUTPUT
       RawImpressionUploadModelLine.State.STATE_UNSPECIFIED,
       RawImpressionUploadModelLine.State.CREATED,
       RawImpressionUploadModelLine.State.POOL_ASSIGNING,
@@ -158,7 +214,6 @@ class SubpoolRetention(
       RawImpressionUploadModelLine.State.AVAILABILITY_SYNCING,
       RawImpressionUploadModelLine.State.UNRECOGNIZED -> false
     }
-  }
 
   private fun listDeletionCandidates(cutoff: LocalDate) =
     rankIndexBlobsStub.listResources { pageToken: String ->
@@ -166,7 +221,7 @@ class SubpoolRetention(
         rpcThrottlers.metadataRead.onReady {
           rankIndexBlobsStub.listRankIndexBlobs(
             listRankIndexBlobsRequest {
-              parent = "$dataProvider/rawImpressionUploads/${ResourceKey.WILDCARD_ID}"
+              parent = uploadWildcardParent
               filter =
                 ListRankIndexBlobsRequestKt.filter {
                   blobType = RankIndexBlob.BlobType.DAY_ONLY

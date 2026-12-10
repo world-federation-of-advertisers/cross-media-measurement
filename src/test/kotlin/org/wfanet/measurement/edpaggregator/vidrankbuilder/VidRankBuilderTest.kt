@@ -429,18 +429,37 @@ class VidRankBuilderTest {
                 }
               }
           }
-        val lookups = mutableListOf<String>()
+        val ownerPages = (uploads + "dataProviders/dp/rawImpressionUploads/unrelated").chunked(10)
+        val ownerPageTokens = mutableListOf<String>()
+        val boundaryChecks = mutableListOf<String>()
         val owners =
           mock<RawImpressionUploadModelLineServiceCoroutineStub> {
             onBlocking { listRawImpressionUploadModelLines(any(), any()) } doAnswer
               { invocation ->
                 val request = invocation.getArgument<ListRawImpressionUploadModelLinesRequest>(0)
-                lookups += request.parent
+                assertThat(request.filter.cmmsModelLine).isEqualTo(MODEL_LINE)
+                val pageUploads =
+                  if (request.parent == "dataProviders/dp/rawImpressionUploads/-") {
+                    ownerPageTokens += request.pageToken
+                    val index = request.pageToken.toIntOrNull() ?: 0
+                    ownerPages[index]
+                  } else {
+                    assertThat(request.pageSize).isEqualTo(2)
+                    assertThat(request.pageToken).isEmpty()
+                    boundaryChecks += request.parent
+                    listOf(uploads.single { it == request.parent })
+                  }
                 listRawImpressionUploadModelLinesResponse {
-                  rawImpressionUploadModelLines += rawImpressionUploadModelLine {
-                    name = "${request.parent}/rawImpressionUploadModelLines/owner"
-                    cmmsModelLine = MODEL_LINE
-                    state = RawImpressionUploadModelLine.State.COMPLETED
+                  for (upload in pageUploads) {
+                    rawImpressionUploadModelLines += rawImpressionUploadModelLine {
+                      name = "$upload/rawImpressionUploadModelLines/owner"
+                      cmmsModelLine = MODEL_LINE
+                      state = RawImpressionUploadModelLine.State.COMPLETED
+                    }
+                  }
+                  if (request.parent == "dataProviders/dp/rawImpressionUploads/-") {
+                    val nextIndex = (request.pageToken.toIntOrNull() ?: 0) + 1
+                    if (nextIndex < ownerPages.size) nextPageToken = nextIndex.toString()
                   }
                 }
               }
@@ -470,10 +489,16 @@ class VidRankBuilderTest {
               )
               .run()
           assertThat(result.lastJobOut).isEqualTo(last)
-          if (!last) assertThat(lookups).isEmpty()
+          if (!last) {
+            assertThat(ownerPageTokens).isEmpty()
+            assertThat(boundaryChecks).isEmpty()
+          }
         }
-        assertThat(lookups).containsExactlyElementsIn(uploads)
-        verifyBlocking(rankIndexBlobs, times(pages.size)) { listRankIndexBlobs(any(), any()) }
+        val expectedOwnerPageTokens = ownerPages.indices.map { if (it == 0) "" else it.toString() }
+        assertThat(ownerPageTokens).containsExactlyElementsIn(expectedOwnerPageTokens).inOrder()
+        assertThat(boundaryChecks)
+          .containsExactlyElementsIn(ownerPages.dropLast(1).map { it.last() })
+        verifyBlocking(rankIndexBlobs, times(2 * pages.size)) { listRankIndexBlobs(any(), any()) }
         verifyBlocking(rankIndexBlobs, times(candidates.size)) { deleteRankIndexBlob(any(), any()) }
       }
     }
