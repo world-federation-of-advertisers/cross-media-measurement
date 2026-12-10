@@ -30,42 +30,37 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.collect
 import org.wfanet.measurement.common.api.grpc.ResourceList
 import org.wfanet.measurement.common.api.grpc.listResources
-import org.wfanet.measurement.common.pack
 import org.wfanet.measurement.common.telemetry.W3CTraceContext
 import org.wfanet.measurement.common.telemetry.XmmTraceAttributes
 import org.wfanet.measurement.edpaggregator.VidLabelingRpcThrottlers
-import org.wfanet.measurement.edpaggregator.rawimpressions.RawImpressionFileBinPacker
 import org.wfanet.measurement.edpaggregator.telemetry.Tracing
 import org.wfanet.measurement.edpaggregator.telemetry.VidLabelingTraceAttributes
 import org.wfanet.measurement.edpaggregator.telemetry.VidLabelingTraceLogging
 import org.wfanet.measurement.edpaggregator.v1alpha.ListRankerJobsRequestKt
 import org.wfanet.measurement.edpaggregator.v1alpha.ListRawImpressionUploadModelLinesRequestKt
+import org.wfanet.measurement.edpaggregator.v1alpha.ListVidLabelingJobsRequestKt
 import org.wfanet.measurement.edpaggregator.v1alpha.RankerJob
 import org.wfanet.measurement.edpaggregator.v1alpha.RankerJobServiceGrpcKt.RankerJobServiceCoroutineStub
 import org.wfanet.measurement.edpaggregator.v1alpha.RawImpressionUploadFile
 import org.wfanet.measurement.edpaggregator.v1alpha.RawImpressionUploadFileServiceGrpcKt.RawImpressionUploadFileServiceCoroutineStub
 import org.wfanet.measurement.edpaggregator.v1alpha.RawImpressionUploadModelLine
 import org.wfanet.measurement.edpaggregator.v1alpha.RawImpressionUploadModelLineServiceGrpcKt.RawImpressionUploadModelLineServiceCoroutineStub
+import org.wfanet.measurement.edpaggregator.v1alpha.RawImpressionUploadServiceGrpcKt.RawImpressionUploadServiceCoroutineStub
 import org.wfanet.measurement.edpaggregator.v1alpha.VidLabelerParams
 import org.wfanet.measurement.edpaggregator.v1alpha.VidLabelingJob
 import org.wfanet.measurement.edpaggregator.v1alpha.VidLabelingJobServiceGrpcKt.VidLabelingJobServiceCoroutineStub
-import org.wfanet.measurement.edpaggregator.v1alpha.batchCreateVidLabelingJobsRequest
-import org.wfanet.measurement.edpaggregator.v1alpha.copy
-import org.wfanet.measurement.edpaggregator.v1alpha.createVidLabelingJobRequest
 import org.wfanet.measurement.edpaggregator.v1alpha.getRankerJobRequest
 import org.wfanet.measurement.edpaggregator.v1alpha.listRankerJobsRequest
-import org.wfanet.measurement.edpaggregator.v1alpha.listRawImpressionUploadFilesRequest
 import org.wfanet.measurement.edpaggregator.v1alpha.listRawImpressionUploadModelLinesRequest
+import org.wfanet.measurement.edpaggregator.v1alpha.listVidLabelingJobsRequest
 import org.wfanet.measurement.edpaggregator.v1alpha.markRankerJobSucceededRequest
 import org.wfanet.measurement.edpaggregator.v1alpha.markRawImpressionUploadModelLineCompletedRequest
 import org.wfanet.measurement.edpaggregator.v1alpha.markRawImpressionUploadModelLineLabelingRequest
-import org.wfanet.measurement.edpaggregator.v1alpha.vidLabelingJob
+import org.wfanet.measurement.edpaggregator.vidlabeling.MemoizedVidLabelingJobDispatcher
 import org.wfanet.measurement.edpaggregator.vidlabeling.RequestIds
 import org.wfanet.measurement.edpaggregator.vidlabeling.WorkItemIds
-import org.wfanet.measurement.securecomputation.controlplane.v1alpha.WorkItemKt.workItemParams
 import org.wfanet.measurement.securecomputation.controlplane.v1alpha.WorkItemsGrpcKt.WorkItemsCoroutineStub
-import org.wfanet.measurement.securecomputation.controlplane.v1alpha.createWorkItemRequest
-import org.wfanet.measurement.securecomputation.controlplane.v1alpha.workItem
+import org.wfanet.measurement.storage.BlobChangedException
 
 /**
  * Phase-1 per-WorkItem logic for the memoized VID assignment pipeline (analog of
@@ -120,9 +115,11 @@ import org.wfanet.measurement.securecomputation.controlplane.v1alpha.workItem
  */
 class VidRankBuilder(
   private val subpoolRanker: SubpoolRanker,
+  private val deleteAgedDailyRanks: suspend () -> Unit,
   private val rankerJobsStub: RankerJobServiceCoroutineStub,
   private val rawImpressionUploadModelLinesStub: RawImpressionUploadModelLineServiceCoroutineStub,
   private val vidLabelingJobsStub: VidLabelingJobServiceCoroutineStub,
+  private val rawImpressionUploadsStub: RawImpressionUploadServiceCoroutineStub,
   private val rawImpressionUploadFilesStub: RawImpressionUploadFileServiceCoroutineStub,
   private val workItemsStub: WorkItemsCoroutineStub,
   private val rawImpressionUpload: String,
@@ -230,6 +227,13 @@ class VidRankBuilder(
           subpoolRanker.rank(poolOffset, blobUri, rankedSize)
         } catch (e: CancellationException) {
           throw e
+        } catch (e: BlobChangedException) {
+          val current =
+            rpcThrottlers.metadataRead.onReady {
+              rankerJobsStub.getRankerJob(getRankerJobRequest { name = rankerJob })
+            }
+          if (current.state != RankerJob.State.SUCCEEDED) throw e
+          return recoverIfLastJobOut()
         } catch (e: Exception) {
           logRankLifecycle(
             Level.WARNING,
@@ -323,7 +327,8 @@ class VidRankBuilder(
    * Recovers the last-job-out on redelivery of an already-`SUCCEEDED` job. With no per-job
    * persisted "last out" marker, this re-derives the condition the way the Monitor does: every
    * `RankerJob` for the (upload, model line) is `SUCCEEDED` and the parent is still `RANKING`. The
-   * fan-out is idempotent, so re-running is safe.
+   * fan-out is idempotent, so re-running is safe. If the parent has already advanced, only the
+   * worker that owns the committed handoff can recover the remaining cleanup.
    */
   private suspend fun recoverIfLastJobOut(): Result {
     val parent =
@@ -342,8 +347,7 @@ class VidRankBuilder(
       return Result(0, lastJobOut = false, outcome = "stale_parent")
     }
     if (parent.state != RawImpressionUploadModelLine.State.RANKING) {
-      logger.info("RankerJob $rankerJob already SUCCEEDED; nothing to recover (parent advanced)")
-      return Result(0, lastJobOut = false, outcome = "already_completed")
+      return recoverLabelingHandoff(parent)
     }
     if (!allRankerJobsSucceeded()) {
       logger.info("RankerJob $rankerJob already SUCCEEDED; other jobs still pending")
@@ -358,6 +362,60 @@ class VidRankBuilder(
     )
   }
 
+  private suspend fun recoverLabelingHandoff(parent: RawImpressionUploadModelLine): Result {
+    val alreadyCompleted = Result(0, lastJobOut = false, outcome = "already_completed")
+    if (!parent.state.isLabelingOrLater()) return alreadyCompleted
+
+    // An advanced parent cannot make a fresh transition with its observed etag. The RPC can
+    // succeed only by replaying this job's stored request ID, even if the parent advanced again.
+    val replay =
+      try {
+        sendParentLabelingRequest(parent)
+      } catch (e: StatusException) {
+        if (
+          e.status.code == Status.Code.ABORTED || e.status.code == Status.Code.FAILED_PRECONDITION
+        ) {
+          return alreadyCompleted
+        }
+        throw e
+      }
+    if (
+      replay.failureAttemptId != parent.failureAttemptId ||
+        replay.state == RawImpressionUploadModelLine.State.FAILED
+    ) {
+      return Result(0, lastJobOut = false, outcome = "stale_parent")
+    }
+    if (!replay.state.isLabelingOrLater()) return alreadyCompleted
+
+    // The original attempt published before the transition, so recovery does not fan out again.
+    sweepAgedDailyRanks()
+    val outcome =
+      if (replay.state == RawImpressionUploadModelLine.State.LABELING && !hasLabelingJobs()) {
+        completeEmptyHandoff(parent.failureAttemptId)
+      } else {
+        "recovered"
+      }
+    return Result(0, lastJobOut = true, outcome = outcome)
+  }
+
+  private fun RawImpressionUploadModelLine.State.isLabelingOrLater(): Boolean =
+    this == RawImpressionUploadModelLine.State.LABELING ||
+      this == RawImpressionUploadModelLine.State.AVAILABILITY_SYNCING ||
+      this == RawImpressionUploadModelLine.State.COMPLETED
+
+  private suspend fun hasLabelingJobs(): Boolean =
+    rpcThrottlers.metadataRead.onReady {
+      vidLabelingJobsStub
+        .listVidLabelingJobs(
+          listVidLabelingJobsRequest {
+            parent = rawImpressionUpload
+            filter = ListVidLabelingJobsRequestKt.filter { cmmsModelLine = modelLine }
+            pageSize = 1
+          }
+        )
+        .vidLabelingJobsCount > 0
+    }
+
   /**
    * Fans out Phase 2 for the (upload, model line) then flips the parent
    * `RawImpressionUploadModelLine` `RANKING` -> `LABELING`. The flip is last so `LABELING` is the
@@ -366,14 +424,10 @@ class VidRankBuilder(
    * Runs [fanOutLabeling] on BOTH first delivery and recovery (a redelivered already-`SUCCEEDED`
    * job whose parent is still `RANKING`). Re-running is safe — and, crucially, re-CREATES any
    * `VidLabelingJob` batches a crashed prior last-job-out never got to — because of the
-   * **file-list-frozen-after-CREATED** invariant: a `RawImpressionUploadFile` list is written once
-   * by the dispatcher at upload registration and never mutated once the upload is past `CREATED`,
-   * so re-listing yields the same files, [RawImpressionFileBinPacker.pack] is deterministic over
-   * them, and the batch-index-keyed `request_id` (see [createVidLabelingJobs]) makes
-   * `BatchCreateVidLabelingJobs` an AIP-155 replay for rows already created while still creating
-   * any missed. (A prior recovery-only re-publish of existing rows silently lost batches when the
-   * original crashed mid-`createVidLabelingJobs`.) If a future change could mutate the file list
-   * post-`CREATED`, recovery would need a different strategy.
+   * registration-complete immutable-manifest invariant: the shared dispatcher checks the upload
+   * before listing files, and metadata services prohibit later manifest mutation. Identical files
+   * and packing limits yield identical batch slots; create replay validates file/model-line
+   * membership and rejects a changed slot rather than adopting its old job.
    */
   private suspend fun runLastJobOut(parent: RawImpressionUploadModelLine): String =
     Tracing.traceSuspending(
@@ -422,55 +476,8 @@ class VidRankBuilder(
       VidLabelingTraceAttributes.RAW_IMPRESSION_UPLOAD_MODEL_LINE_NAME_STRING to parent.name,
     )
     if (transitionOutcome == ParentTransitionOutcome.STALE_PARENT) return "stale_parent"
-    if (published == 0) {
-      // No `VidLabelingJob` exists for this (upload, model line) — an empty upload with no
-      // `RawImpressionUploadFile`s to bin-pack — so no Phase-2 last-job-out will ever mark the
-      // parent `COMPLETED`. Complete it here (there is nothing to label) instead of stranding it in
-      // `LABELING`. Re-read for the post-`LABELING` etag; `markParentCompleted` swallows the benign
-      // already-advanced races, so a redelivery is a no-op.
-      val labeled =
-        requireNotNull(getParent()) {
-          "RawImpressionUploadModelLine not found for $modelLine under $rawImpressionUpload"
-        }
-      val completionOutcome =
-        when (labeled.state) {
-          RawImpressionUploadModelLine.State.FAILED -> ParentTransitionOutcome.STALE_PARENT
-          RawImpressionUploadModelLine.State.COMPLETED -> ParentTransitionOutcome.ALREADY_COMPLETED
-          else -> markParentCompleted(labeled)
-        }
-      Span.current()
-        .addEvent(
-          "edpa.vid_labeling.rank.parent_transition",
-          Attributes.builder()
-            .put(VidLabelingTraceAttributes.RAW_IMPRESSION_UPLOAD_MODEL_LINE_NAME, labeled.name)
-            .put(XmmTraceAttributes.OUTCOME, completionOutcome.telemetryValue)
-            .build(),
-        )
-      logRankLifecycle(
-        Level.INFO,
-        "edpa.vid_labeling.rank.parent_transition",
-        "rank_finalize",
-        completionOutcome.telemetryValue,
-        VidLabelingTraceAttributes.RAW_IMPRESSION_UPLOAD_MODEL_LINE_NAME_STRING to labeled.name,
-      )
-      logger.info(
-        when (completionOutcome) {
-          ParentTransitionOutcome.COMPLETED ->
-            "Last-job-out for $modelLine: no files to label; parent -> COMPLETED"
-          ParentTransitionOutcome.ALREADY_COMPLETED ->
-            "Last-job-out for $modelLine: no files to label; parent already COMPLETED"
-          ParentTransitionOutcome.STALE_PARENT ->
-            "Last-job-out for $modelLine: no files to label; parent became FAILED"
-          ParentTransitionOutcome.LABELING -> error("Unexpected LABELING completion outcome")
-        }
-      )
-      return when (completionOutcome) {
-        ParentTransitionOutcome.COMPLETED -> "no_work"
-        ParentTransitionOutcome.STALE_PARENT -> "stale_parent"
-        ParentTransitionOutcome.ALREADY_COMPLETED -> "already_completed"
-        ParentTransitionOutcome.LABELING -> error("Unexpected LABELING completion outcome")
-      }
-    }
+    if (transitionOutcome == ParentTransitionOutcome.LABELING) sweepAgedDailyRanks()
+    if (published == 0) return completeEmptyHandoff(parent.failureAttemptId)
     logger.info(
       when (transitionOutcome) {
         ParentTransitionOutcome.LABELING ->
@@ -481,7 +488,7 @@ class VidRankBuilder(
             "already advanced"
         ParentTransitionOutcome.STALE_PARENT ->
           "Last-job-out for $modelLine: published $published VidLabelingJob WorkItem(s); parent " +
-            "became FAILED"
+            "no longer belongs to this attempt"
         ParentTransitionOutcome.COMPLETED -> error("Unexpected COMPLETED labeling outcome")
       }
     )
@@ -493,132 +500,127 @@ class VidRankBuilder(
     }
   }
 
-  /**
-   * Creates the Phase-2 `VidLabelingJob`s for the (upload, model line) — one per bin-packed group
-   * of the upload's `RawImpressionUploadFile`s — and publishes a memoized-`VidLabelerParams`
-   * WorkItem for each. Returns the number of WorkItems published.
-   */
+  private suspend fun completeEmptyHandoff(failureAttemptId: String): String {
+    // No `VidLabelingJob` exists for this (upload, model line) — an empty upload with no
+    // `RawImpressionUploadFile`s to bin-pack — so no Phase-2 last-job-out will ever mark the
+    // parent `COMPLETED`. Complete it here (there is nothing to label) instead of stranding it in
+    // `LABELING`. Re-read for the post-`LABELING` etag; `markParentCompleted` swallows the benign
+    // already-advanced races, so a redelivery is a no-op.
+    val labeled =
+      requireNotNull(getParent()) {
+        "RawImpressionUploadModelLine not found for $modelLine under $rawImpressionUpload"
+      }
+    val completionOutcome =
+      when {
+        labeled.failureAttemptId != failureAttemptId ||
+          labeled.state == RawImpressionUploadModelLine.State.FAILED ->
+          ParentTransitionOutcome.STALE_PARENT
+        labeled.state == RawImpressionUploadModelLine.State.COMPLETED ->
+          ParentTransitionOutcome.ALREADY_COMPLETED
+        else -> markParentCompleted(labeled)
+      }
+    Span.current()
+      .addEvent(
+        "edpa.vid_labeling.rank.parent_transition",
+        Attributes.builder()
+          .put(VidLabelingTraceAttributes.RAW_IMPRESSION_UPLOAD_MODEL_LINE_NAME, labeled.name)
+          .put(XmmTraceAttributes.OUTCOME, completionOutcome.telemetryValue)
+          .build(),
+      )
+    logRankLifecycle(
+      Level.INFO,
+      "edpa.vid_labeling.rank.parent_transition",
+      "rank_finalize",
+      completionOutcome.telemetryValue,
+      VidLabelingTraceAttributes.RAW_IMPRESSION_UPLOAD_MODEL_LINE_NAME_STRING to labeled.name,
+    )
+    logger.info(
+      when (completionOutcome) {
+        ParentTransitionOutcome.COMPLETED ->
+          "Last-job-out for $modelLine: no files to label; parent -> COMPLETED"
+        ParentTransitionOutcome.ALREADY_COMPLETED ->
+          "Last-job-out for $modelLine: no files to label; parent already COMPLETED"
+        ParentTransitionOutcome.STALE_PARENT ->
+          "Last-job-out for $modelLine: no files to label; parent no longer belongs to this attempt"
+        ParentTransitionOutcome.LABELING -> error("Unexpected LABELING completion outcome")
+      }
+    )
+    return when (completionOutcome) {
+      ParentTransitionOutcome.COMPLETED -> "no_work"
+      ParentTransitionOutcome.STALE_PARENT -> "stale_parent"
+      ParentTransitionOutcome.ALREADY_COMPLETED -> "already_completed"
+      ParentTransitionOutcome.LABELING -> error("Unexpected LABELING completion outcome")
+    }
+  }
+
+  private suspend fun sweepAgedDailyRanks() {
+    try {
+      deleteAgedDailyRanks()
+    } catch (e: CancellationException) {
+      throw e
+    } catch (e: Exception) {
+      // The handoff is already durable. Leave failed deletions discoverable for the next sweep.
+      logRankLifecycle(
+        Level.WARNING,
+        "edpa.vid_labeling.rank.retention_failed",
+        "rank_finalize",
+        "failed",
+        XmmTraceAttributes.ERROR_TYPE_STRING to XmmTraceAttributes.errorType(e),
+        XmmTraceAttributes.ERROR_CODE_STRING to XmmTraceAttributes.errorCode(e),
+      )
+    }
+  }
+
+  /** Creates and publishes the complete registered file batches for Phase 2. */
   private suspend fun fanOutLabeling(): Int {
-    val files = listUploadFiles()
-    if (files.isEmpty()) {
+    val published =
+      MemoizedVidLabelingJobDispatcher(
+          rawImpressionUploadsStub = rawImpressionUploadsStub,
+          rawImpressionUploadFilesStub = rawImpressionUploadFilesStub,
+          vidLabelingJobsStub = vidLabelingJobsStub,
+          workItemsStub = workItemsStub,
+          rawImpressionUpload = rawImpressionUpload,
+          modelLine = modelLine,
+          vidLabelerParamsTemplate = vidLabelerParamsTemplate,
+          vidLabelerQueue = vidLabelerQueue,
+          maxFileBatchSizeBytes = maxFileBatchSizeBytes,
+          rpcThrottlers = rpcThrottlers,
+          traceContextProvider = traceContextProvider,
+          maxJobsPerBatchCreate = maxJobsPerBatchCreate,
+          onJobResolved = ::recordLabelingJob,
+          onWorkItemPublished = ::recordLabelingWorkItem,
+        )
+        .dispatch()
+    if (published == 0) {
       logger.warning(
         "Last-job-out for $modelLine: no RawImpressionUploadFiles under $rawImpressionUpload; " +
           "nothing to label"
       )
-      return 0
     }
-
-    val batches: List<List<String>> = RawImpressionFileBinPacker.pack(files, maxFileBatchSizeBytes)
-    val labelingJobs = createVidLabelingJobs(batches)
-    labelingJobs.forEach { job -> publishVidLabelerWorkItem(job) }
-    return labelingJobs.size
+    return published
   }
 
-  /** Lists every (non-deleted) `RawImpressionUploadFile` under this upload. */
-  private suspend fun listUploadFiles(): List<RawImpressionUploadFile> {
-    val files = mutableListOf<RawImpressionUploadFile>()
-    rawImpressionUploadFilesStub
-      .listResources { pageToken: String ->
-        val response =
-          rpcThrottlers.metadataRead.onReady {
-            rawImpressionUploadFilesStub.listRawImpressionUploadFiles(
-              listRawImpressionUploadFilesRequest {
-                parent = rawImpressionUpload
-                this.pageToken = pageToken
-              }
-            )
-          }
-        ResourceList(response.rawImpressionUploadFilesList, response.nextPageToken)
-      }
-      .collect { page -> files.addAll(page) }
-    return files
+  private fun recordLabelingJob(job: VidLabelingJob) {
+    Span.current()
+      .addEvent(
+        "edpa.vid_labeling.rank.vid_labeling_job",
+        Attributes.builder()
+          .put(VidLabelingTraceAttributes.VID_LABELING_JOB_NAME, job.name)
+          .put(XmmTraceAttributes.OUTCOME, "resolved")
+          .build(),
+      )
+    logRankLifecycle(
+      Level.INFO,
+      "edpa.vid_labeling.rank.vid_labeling_job",
+      "rank_finalize",
+      "resolved",
+      VidLabelingTraceAttributes.VID_LABELING_JOB_NAME_STRING to job.name,
+    )
   }
 
-  /**
-   * Creates a `VidLabelingJob` per [batches] entry via `BatchCreateVidLabelingJobs` (chunked to
-   * [maxJobsPerBatchCreate]). Each request carries a deterministic `request_id` keyed by the
-   * batch's **index** (stable across redeliveries even if the upload's file list changed), so a
-   * redelivered last-job-out reuses the existing rows. Each chunk is checked to return exactly as
-   * many jobs as requested so a partial response can't silently drop a batch. Returns each created
-   * job.
-   */
-  private suspend fun createVidLabelingJobs(batches: List<List<String>>): List<VidLabelingJob> {
-    val created = mutableListOf<VidLabelingJob>()
-    for (group in batches.withIndex().chunked(maxJobsPerBatchCreate)) {
-      val response =
-        rpcThrottlers.metadataWrite.onReady {
-          vidLabelingJobsStub.batchCreateVidLabelingJobs(
-            batchCreateVidLabelingJobsRequest {
-              parent = rawImpressionUpload
-              for ((batchIndex, batch) in group) {
-                requests += createVidLabelingJobRequest {
-                  parent = rawImpressionUpload
-                  vidLabelingJob = vidLabelingJob {
-                    cmmsModelLines += modelLine
-                    rawImpressionUploadFiles += batch
-                  }
-                  requestId = labelingJobRequestId(batchIndex)
-                }
-              }
-            }
-          )
-        }
-      check(response.vidLabelingJobsList.size == group.size) {
-        "BatchCreateVidLabelingJobs returned ${response.vidLabelingJobsList.size} jobs for " +
-          "${group.size} requests"
-      }
-      created.addAll(response.vidLabelingJobsList)
-      for (job in response.vidLabelingJobsList) {
-        Span.current()
-          .addEvent(
-            "edpa.vid_labeling.rank.vid_labeling_job",
-            Attributes.builder()
-              .put(VidLabelingTraceAttributes.VID_LABELING_JOB_NAME, job.name)
-              .put(XmmTraceAttributes.OUTCOME, "resolved")
-              .build(),
-          )
-        logRankLifecycle(
-          Level.INFO,
-          "edpa.vid_labeling.rank.vid_labeling_job",
-          "rank_finalize",
-          "resolved",
-          VidLabelingTraceAttributes.VID_LABELING_JOB_NAME_STRING to job.name,
-        )
-      }
-    }
-    return created
-  }
-
-  /**
-   * Publishes one Phase-2 WorkItem for [job], copying [vidLabelerParamsTemplate] with the job's
-   * name. The TEE resolves the job's `raw_impression_upload_files` by getting the `VidLabelingJob`,
-   * so they are not duplicated onto the WorkItem params. Tolerates `ALREADY_EXISTS` so a
-   * redelivered last-job-out is a no-op.
-   */
-  private suspend fun publishVidLabelerWorkItem(job: VidLabelingJob) {
-    val params = vidLabelerParamsTemplate.copy { vidLabelingJob = job.name }
+  private fun recordLabelingWorkItem(job: VidLabelingJob, outcome: String) {
     val workItemId = WorkItemIds.forVidLabeler(job.name)
-    var outcome = "created"
-    try {
-      rpcThrottlers.controlPlane.onReady {
-        workItemsStub.createWorkItem(
-          createWorkItemRequest {
-            this.workItemId = workItemId
-            workItem = workItem {
-              queue = vidLabelerQueue
-              workItemParams =
-                workItemParams {
-                    appParams = params.pack()
-                    traceContext.putAll(traceContextProvider())
-                  }
-                  .pack()
-            }
-          }
-        )
-      }
-    } catch (e: StatusException) {
-      if (e.status.code != Status.Code.ALREADY_EXISTS) throw e
-      outcome = "already_exists"
+    if (outcome == "already_exists") {
       logger.warning(
         "WorkItem " +
           workItemId +
@@ -646,28 +648,31 @@ class VidRankBuilder(
     )
   }
 
-  /**
-   * Deterministic `VidLabelingJob` `request_id` for the batch at [batchIndex], keyed by (upload,
-   * model line, batch index). Keying by index (rather than a filename) keeps batch slot N stable
-   * across redeliveries even if a `RawImpressionUploadFile` was added/removed in between, so the
-   * create reuses the existing row instead of duplicating it.
-   */
-  private fun labelingJobRequestId(batchIndex: Int): String =
-    deterministicUuid("$rawImpressionUpload|$modelLine|labelingJob|$batchIndex")
+  private suspend fun sendParentLabelingRequest(
+    parent: RawImpressionUploadModelLine
+  ): RawImpressionUploadModelLine =
+    rpcThrottlers.metadataWrite.onReady {
+      rawImpressionUploadModelLinesStub.markRawImpressionUploadModelLineLabeling(
+        markRawImpressionUploadModelLineLabelingRequest {
+          name = parent.name
+          etag = parent.etag
+          requestId =
+            RequestIds.forRankerJobLabelingHandoff(parent.name, rankerJob, parent.failureAttemptId)
+        }
+      )
+    }
 
   /** Flips the parent `RANKING` -> `LABELING`, swallowing the benign "already advanced" races. */
   private suspend fun markParentLabeling(
     parent: RawImpressionUploadModelLine
   ): ParentTransitionOutcome {
     try {
-      rpcThrottlers.metadataWrite.onReady {
-        rawImpressionUploadModelLinesStub.markRawImpressionUploadModelLineLabeling(
-          markRawImpressionUploadModelLineLabelingRequest {
-            name = parent.name
-            etag = parent.etag
-            requestId = RequestIds.forMarkRawImpressionUploadModelLineLabeling(parent.name)
-          }
-        )
+      val result = sendParentLabelingRequest(parent)
+      if (
+        result.failureAttemptId != parent.failureAttemptId ||
+          result.state == RawImpressionUploadModelLine.State.FAILED
+      ) {
+        return ParentTransitionOutcome.STALE_PARENT
       }
       return ParentTransitionOutcome.LABELING
     } catch (e: StatusException) {
@@ -687,6 +692,7 @@ class VidRankBuilder(
             ParentTransitionOutcome.STALE_PARENT
           }
           RawImpressionUploadModelLine.State.LABELING,
+          RawImpressionUploadModelLine.State.AVAILABILITY_SYNCING,
           RawImpressionUploadModelLine.State.COMPLETED -> {
             logger.info(
               "markRawImpressionUploadModelLineLabeling(${parent.name}) conflicted because the " +
