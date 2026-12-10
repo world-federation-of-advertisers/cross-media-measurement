@@ -18,6 +18,7 @@ package org.wfanet.measurement.edpaggregator.rawimpressions
 
 import com.google.crypto.tink.KmsClient
 import com.google.protobuf.ByteString
+import java.security.MessageDigest
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.channelFlow
 import kotlinx.coroutines.flow.flow
@@ -28,6 +29,7 @@ import kotlinx.coroutines.sync.withPermit
 import org.wfanet.measurement.edpaggregator.v1alpha.EncryptedDek
 import org.wfanet.measurement.edpaggregator.v1alpha.SubpoolFingerprints
 import org.wfanet.measurement.edpaggregator.v1alpha.subpoolFingerprints
+import org.wfanet.measurement.storage.BlobChangedException
 import org.wfanet.measurement.storage.ConditionalOperationStorageClient
 
 /**
@@ -67,20 +69,6 @@ class SubpoolFingerprintsStore(
    * Writes [fingerprintChunks] for [poolOffset] to [blobKey], one RecordIO `SubpoolFingerprints`
    * record per emitted chunk (each chunk a multiple of 12 packed bytes), envelope-encrypted with
    * [encryptedDek]. The chunk stream is consumed lazily, so memory stays bounded.
-   *
-   * NOTE(world-federation-of-advertisers/cross-media-measurement#3999): this write is intentionally
-   * unconditional. common-jvm#389's write-if-absent primitive (`writeBlobIfNotFound`) IS available
-   * now, but adopting it on this deterministic key would be UNSAFE for these blobs: each is
-   * envelope-encrypted with a per-attempt random DEK (+ AES-GCM random IV), so no retry ever
-   * reproduces the bytes. A writer that crashes after this write but before
-   * `MarkPoolAssignmentJobSucceeded` is auto-recovered today (the retry re-writes, then marks);
-   * with write-if-absent the orphan ciphertext would fail every retry with a 412 and, since the job
-   * never reaches SUCCEEDED, strand the shard permanently (DLQ -> FAILED). The clobber it would
-   * prevent — a `WorkItem` delivered to two live VMs whose distinct DEKs desync from the
-   * mark-winner's row DEK — is real but narrow. A fix that avoids BOTH needs a retry to recover the
-   * winner's DEK: row-first DEK persistence, or per-attempt-UUID keys (as [RankIndexStore] uses)
-   * with the winning key stored on the `PoolAssignmentJob` row — i.e. an API change. Left
-   * unconditional deliberately.
    */
   suspend fun writeBlob(
     blobKey: String,
@@ -89,7 +77,7 @@ class SubpoolFingerprintsStore(
     fingerprintChunks: Flow<ByteString>,
   ) {
     encryptedClient(encryptedDek)
-      .writeBlob(
+      .writeBlobIfNotFound(
         blobKey,
         fingerprintChunks.map { chunk ->
           subpoolFingerprints {
@@ -121,45 +109,70 @@ class SubpoolFingerprintsStore(
    * re-encrypted with [outputEncryptedDek]. The [inputs] shard blobs are read CONCURRENTLY (via
    * [channelFlow]) into the one output write stream, with the TOTAL number of in-flight shard reads
    * bounded by the shared [readSemaphore] so the caller can cap merge memory across all concurrent
-   * subpool merges. Because shards partition the fingerprint space, the inputs are disjoint and
-   * merging is a pure concatenation (no dedup), so interleaving records across shards is safe
-   * (order-independent — Phase-1 reads the merged blob into a dedup set). Missing inputs (a shard
-   * with no blob for this subpool) are skipped. Memory stays bounded — records stream straight
-   * through and [channelFlow]'s bounded buffer applies backpressure; the single [writeBlob] is the
-   * only writer.
+   * subpools. Because shards partition the fingerprint space, interleaving records is safe.
    *
-   * NOTE(world-federation-of-advertisers/cross-media-measurement#3999): also written
-   * unconditionally, for the same reason as [writeBlob]. The merge is deliberately idempotent —
-   * [SubpoolAssigner]'s last-shard-out recovery re-runs it on redelivery, and re-writing the merged
-   * blob is how that recovery works — so a write-if-absent precondition here would break the very
-   * recovery it is meant to support.
+   * The final key is create-only and is published only after the entire input succeeds. A retry can
+   * adopt an existing final object even before ranking starts, and a late finalizer cannot replace
+   * the object sent to rankers. The caller must use a new key distinct from legacy merged outputs,
+   * which could contain a valid but incomplete prefix.
    */
   suspend fun mergeSubpool(
     inputs: List<SubpoolBlob>,
     outputKey: String,
     outputEncryptedDek: EncryptedDek,
     readSemaphore: Semaphore,
+    isPoolAssigning: suspend () -> Boolean = { true },
   ) {
-    encryptedClient(outputEncryptedDek)
-      .writeBlob(
-        outputKey,
-        channelFlow {
-          for (input in inputs) {
-            launch {
-              readSemaphore.withPermit {
-                val blob =
-                  encryptedClient(input.encryptedDek).getBlob(input.blobKey) ?: return@withPermit
-                blob.read().collect { record -> send(record) }
-              }
-            }
+    val outputClient = encryptedClient(outputEncryptedDek)
+    if (outputClient.getBlob(outputKey) != null) return
+    suspend fun checkPublished() {
+      checkNotNull(outputClient.getBlob(outputKey)) { "No completed merged blob at $outputKey" }
+    }
+
+    if (!isPoolAssigning()) {
+      // A concurrent finalizer may have published between the lookup and this phase check.
+      checkPublished()
+      return
+    }
+    val content = channelFlow {
+      for (input in inputs) {
+        launch {
+          readSemaphore.withPermit {
+            val client = encryptedClient(input.encryptedDek)
+            val legacyKey = input.blobKey.substringBeforeLast("/attempt/", input.blobKey)
+            val blob =
+              client.getBlob(input.blobKey)
+                ?: if (legacyKey != input.blobKey) client.getBlob(legacyKey) else null
+            blob?.read()?.collect { record -> send(record) }
           }
+        }
+      }
+    }
+    try {
+      outputClient.writeBlobIfNotFound(
+        outputKey,
+        flow {
+          content.collect { emit(it) }
+          // Another finalizer may advance the parent and delete the inputs during this stream.
+          if (!isPoolAssigning()) throw PoolAssignmentAdvancedException()
         },
       )
+    } catch (e: BlobChangedException) {
+      if (outputClient.getBlob(outputKey) == null) throw e
+    } catch (e: PoolAssignmentAdvancedException) {
+      checkPublished()
+    }
   }
+
+  private class PoolAssignmentAdvancedException : Exception()
 
   /** Deletes [blobKey] if present (used to clean up temp per-shard blobs after a merge). */
   suspend fun delete(blobKey: String) {
-    storageClient.getBlob(blobKey)?.delete()
+    val legacyKey = blobKey.substringBeforeLast("/attempt/", blobKey)
+    val blob =
+      storageClient.getBlob(blobKey)
+        ?: if (legacyKey != blobKey) storageClient.getBlob(legacyKey) else null
+    blob?.delete()
   }
 
   companion object {
@@ -173,22 +186,38 @@ class SubpoolFingerprintsStore(
       modelLine: String,
       shardIndex: Int,
       poolOffset: Long,
-    ): String =
-      "${runPrefix(blobPrefix, rawImpressionUpload, modelLine)}/shard/$shardIndex" +
-        "/subpoolOffset/$poolOffset"
+      encryptedDek: EncryptedDek? = null,
+    ): String {
+      val key =
+        "${runPrefix(blobPrefix, rawImpressionUpload, modelLine)}/shard/$shardIndex" +
+          "/subpoolOffset/$poolOffset"
+      if (encryptedDek == null) return key
+      val attempt =
+        MessageDigest.getInstance("SHA-256")
+          .digest(encryptedDek.ciphertext.toByteArray())
+          .joinToString("") { "%02x".format(it) }
+      return "$key/attempt/$attempt"
+    }
 
     /**
-     * Storage key for the merged (un-sharded) `SubpoolFingerprints` blob of [poolOffset]. Written
-     * by the Phase-0 last-shard-out and read by Phase-1; both must use this function so the layout
-     * has a single source of truth.
+     * Create-only key for the complete merged subpool. Its path is distinct from legacy merged
+     * objects so their existence cannot be mistaken for a complete publication.
      */
     fun mergedSubpoolKey(
       blobPrefix: String,
       rawImpressionUpload: String,
       modelLine: String,
       poolOffset: Long,
-    ): String =
-      "${runPrefix(blobPrefix, rawImpressionUpload, modelLine)}/merged/subpoolOffset/$poolOffset"
+    ): String {
+      // Leaf IDs are scoped to their parents. Only the same upload and model line may adopt
+      // the same completed merge. A NUL separates the two resource names before hashing.
+      val runDigest =
+        MessageDigest.getInstance("SHA-256")
+          .digest("$rawImpressionUpload\u0000$modelLine".toByteArray(Charsets.UTF_8))
+          .joinToString("") { "%02x".format(it) }
+      val prefix = runPrefix(blobPrefix, rawImpressionUpload, modelLine)
+      return "$prefix/merged-complete/$runDigest/subpoolOffset/$poolOffset"
+    }
 
     /**
      * Per-run key prefix scoping blobs by (upload, model line), so concurrent model-line runs and

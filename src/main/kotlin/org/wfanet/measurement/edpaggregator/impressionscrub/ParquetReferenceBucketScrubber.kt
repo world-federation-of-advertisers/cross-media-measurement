@@ -323,20 +323,18 @@ class ParquetReferenceBucketScrubber(
     val annotation = type.logicalTypeAnnotation
     return when (type.primitiveTypeName) {
       PrimitiveTypeName.INT32 -> {
-        require(annotation == null || annotation is IntLogicalTypeAnnotation) {
-          "Reference bucket column must contain integers or UTF-8 strings"
+        require(
+          annotation is IntLogicalTypeAnnotation &&
+            !annotation.isSigned &&
+            annotation.bitWidth == 32
+        ) {
+          "Reference bucket column must use a UTF-8 string, unsigned 32-bit integer, or 64-bit integer"
         }
-        val signed = annotation !is IntLogicalTypeAnnotation || annotation.isSigned
-        val bits = (annotation as? IntLogicalTypeAnnotation)?.bitWidth ?: 32
-        val minimum = if (signed) -(1L shl (bits - 1)) else 0L
-        val maximum = if (signed) (1L shl (bits - 1)) - 1 else (1L shl bits) - 1
         val ids =
           values.mapTo(mutableSetOf()) {
-            val id = it.toLongOrNull()
-            require(id != null && id in minimum..maximum) {
-              "Reference bucket is outside the Parquet integer column range"
-            }
-            id.toInt()
+            val id = it.toUIntOrNull()
+            requireNotNull(id) { "Reference bucket is outside the Parquet integer column range" }
+              .toInt()
           }
         val match: BucketMatcher = { row, index -> row.getInteger(index, 0) in ids }
         match
@@ -355,8 +353,8 @@ class ParquetReferenceBucketScrubber(
         match
       }
       PrimitiveTypeName.BINARY -> {
-        require(annotation == null || annotation is StringLogicalTypeAnnotation) {
-          "Reference bucket column must contain integers or UTF-8 strings"
+        require(annotation is StringLogicalTypeAnnotation) {
+          "A binary reference bucket column must be annotated as a UTF-8 string"
         }
         val ids = values.mapTo(mutableSetOf()) { Binary.fromString(it) }
         val match: BucketMatcher = { row, index -> row.getBinary(index, 0) in ids }
