@@ -131,6 +131,7 @@ kt_jvm_library(
     deps = [
         ":gcs_impression_scrub_catalog",
         ":gcs_impression_scrub_files",
+        ":gcs_impression_scrub_versions",
         ":grpc_impression_scrub_publication_store",
         ":impression_scrub_app",
         "//src/main/kotlin/org/wfanet/measurement/edpaggregator/service:resource_key",
