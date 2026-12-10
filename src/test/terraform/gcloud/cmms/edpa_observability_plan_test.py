@@ -36,7 +36,7 @@ def check_worker_policies(plan, project):
     telemetry_enabled = inputs.get("edpa_worker_metric_policies_enabled", False)
     prefix = EDPA + 'google_monitoring_alert_policy.edpa_worker_and_infrastructure['
     expected_terms = {
-        'fulfilment_failure_ratio': ('edpa_data_provider_name!=""', '0.05', '[1h]', 'offset 5m', 'offset 10m', 'or on (edpa_data_provider_name)'),
+        'fulfilment_failure_ratio': ('workload.googleapis.com/edpa.results_fulfiller.requisitions_processed_by_provider"', 'edpa_data_provider_name!=""', '0.05', '[1h]', 'offset 5m', 'offset 10m', 'or on (edpa_data_provider_name)'),
         'fulfilment_mig_capacity': ('compute.googleapis.com/instance_group/size', 'instance_group_name'),
         'vid_rank_capacity': ('entry_count', 'ranked_size', 'pool_offset', '0.9'),
         'work_item_abandoned_replacement': ('work_item_attempts_replaced', 'edpa_secure_computation_queue', '[1h]', '>= 3'),
@@ -53,8 +53,8 @@ def check_worker_policies(plan, project):
         'secure_public_rpc_errors': ('rpc_service', 'rpc_method', 'secure-computation-public-api-server-container'),
         'secure_internal_rpc_errors': ('rpc_service', 'rpc_method', 'secure-computation-internal-api-server-container'),
         'vid_work_item_latency': ('histogram_quantile(0.95', 'edpa_vid_labeler_app_model_line', '> 14400'),
-        'fulfilment_report_latency': ('report_fulfillment_latency_bucket', 'edpa_data_provider_name', '> 10800'),
-        'fulfilment_requisition_latency': ('requisition_fulfillment_latency_bucket', 'edpa_data_provider_name', '> 10800'),
+        'fulfilment_report_latency': ('workload.googleapis.com/edpa.results_fulfiller.report_fulfillment_latency_by_provider_bucket"', 'edpa_data_provider_name', '> 10800'),
+        'fulfilment_requisition_latency': ('workload.googleapis.com/edpa.results_fulfiller.requisition_fulfillment_latency_by_provider_bucket"', 'edpa_data_provider_name', '> 10800'),
         'results_fulfiller_empty_metadata_retries': ('sum by (project_id)', 'empty_metadata_retries', '[5m]'),
         'vid_labeler_app_mark_succeeded_failures': ('sum by (edpa_vid_labeler_app_data_provider)', 'mark_succeeded_failures', '[5m]'),
         'vid_labeler_app_mark_completed_failures': ('sum by (edpa_vid_labeler_app_data_provider,edpa_vid_labeler_app_model_line)', 'mark_completed_failures', '[5m]'),
