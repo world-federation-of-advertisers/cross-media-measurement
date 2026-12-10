@@ -47,6 +47,11 @@ must keep its original bytes and generations.
 
 ### Running the synthetic dev lane
 
+The fixture is disabled in the committed dev configuration until the worker
+uses the standard EDPA identity. Ordinary dev deployments do not need the
+fixture certificate. Run acceptance from a revision that enables the fixture
+in the committed dev configuration.
+
 The dev stack provisions a Pub/Sub queue, a Confidential Space worker that scales
 to zero, and a dedicated versioned bucket and Cloud KMS key. Its only provider is
 `dataProviders/edpa-scrub-cloud-fixture`. The worker connects to the public Metadata
@@ -58,7 +63,8 @@ to the control objects or shared impression and rank buckets. The fixture key
 is available to the worker and to the deployment service account that runs the
 acceptance job. Ordinary providers keep their existing EDP key authentication.
 
-Once per dev installation, an authorized dev operator runs
+For an isolated preview configured to use the temporary certificate, an
+authorized dev operator runs
 `tools/edpa-impression-scrub-dev bootstrap-tls`. The public certificate is mounted
 by the deployment job. The private key is stored in Secret Manager and is
 available to the scrub TEE. Check the expiry before rolling out. If the key is
