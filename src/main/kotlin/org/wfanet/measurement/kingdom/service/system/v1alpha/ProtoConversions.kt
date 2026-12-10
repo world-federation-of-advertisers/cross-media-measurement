@@ -16,7 +16,10 @@ package org.wfanet.measurement.kingdom.service.system.v1alpha
 
 import org.wfanet.measurement.api.Version
 import org.wfanet.measurement.api.v2alpha.DuchyCertificateKey
+import org.wfanet.measurement.api.v2alpha.Measurement.Result.MultimeasurementResult
 import org.wfanet.measurement.api.v2alpha.MeasurementKey
+import org.wfanet.measurement.api.v2alpha.PopulationAttributeValue as PublicPopulationAttributeValue
+import org.wfanet.measurement.api.v2alpha.ProtocolConfig.NoiseMechanism as PublicNoiseMechanism
 import org.wfanet.measurement.common.crypto.Hashing
 import org.wfanet.measurement.common.identity.externalIdToApiId
 import org.wfanet.measurement.internal.kingdom.ComputationParticipant as InternalComputationParticipant
@@ -27,11 +30,18 @@ import org.wfanet.measurement.internal.kingdom.DuchyMeasurementLogEntryStageAtte
 import org.wfanet.measurement.internal.kingdom.DuchyProtocolConfig as InternalDuchyProtocolConfig
 import org.wfanet.measurement.internal.kingdom.Measurement as InternalMeasurement
 import org.wfanet.measurement.internal.kingdom.MeasurementLogEntryError
+import org.wfanet.measurement.internal.kingdom.MultimeasurementResult as InternalMultimeasurementResult
+import org.wfanet.measurement.internal.kingdom.MultimeasurementResultKt as InternalMultimeasurementResultKt
+import org.wfanet.measurement.internal.kingdom.PopulationAttributeValue as InternalPopulationAttributeValue
 import org.wfanet.measurement.internal.kingdom.PopulationDetails
 import org.wfanet.measurement.internal.kingdom.ProtocolConfig as InternalProtocolConfig
 import org.wfanet.measurement.internal.kingdom.ProtocolConfig.NoiseMechanism as InternalNoiseMechanism
+import org.wfanet.measurement.internal.kingdom.Query as InternalQuery
 import org.wfanet.measurement.internal.kingdom.Requisition as InternalRequisition
+import org.wfanet.measurement.internal.kingdom.VectorSet as InternalVectorSet
 import org.wfanet.measurement.internal.kingdom.measurementLogEntryError
+import org.wfanet.measurement.internal.kingdom.multimeasurementResult as internalMultimeasurementResult
+import org.wfanet.measurement.internal.kingdom.populationAttributeValue as internalPopulationAttributeValue
 import org.wfanet.measurement.system.v1alpha.Computation
 import org.wfanet.measurement.system.v1alpha.Computation.MpcProtocolConfig.NoiseMechanism
 import org.wfanet.measurement.system.v1alpha.ComputationKey
@@ -50,6 +60,7 @@ import org.wfanet.measurement.system.v1alpha.ComputationParticipant
 import org.wfanet.measurement.system.v1alpha.ComputationParticipantKey
 import org.wfanet.measurement.system.v1alpha.ComputationParticipantKt
 import org.wfanet.measurement.system.v1alpha.DifferentialPrivacyParams
+import org.wfanet.measurement.system.v1alpha.PopulationAttributeValue
 import org.wfanet.measurement.system.v1alpha.PopulationSpec
 import org.wfanet.measurement.system.v1alpha.PopulationSpecKt
 import org.wfanet.measurement.system.v1alpha.Query
@@ -57,10 +68,16 @@ import org.wfanet.measurement.system.v1alpha.Requisition
 import org.wfanet.measurement.system.v1alpha.RequisitionKey
 import org.wfanet.measurement.system.v1alpha.RequisitionKt
 import org.wfanet.measurement.system.v1alpha.StageAttempt
+import org.wfanet.measurement.system.v1alpha.VectorSet
+import org.wfanet.measurement.system.v1alpha.VidFilterKt
 import org.wfanet.measurement.system.v1alpha.computation
 import org.wfanet.measurement.system.v1alpha.computationParticipant
+import org.wfanet.measurement.system.v1alpha.populationAttributeValue
 import org.wfanet.measurement.system.v1alpha.populationSpec
+import org.wfanet.measurement.system.v1alpha.query
 import org.wfanet.measurement.system.v1alpha.requisition
+import org.wfanet.measurement.system.v1alpha.vectorSet
+import org.wfanet.measurement.system.v1alpha.vidFilter
 
 /** Converts a kingdom internal Requisition to system Api Requisition. */
 fun InternalRequisition.toSystemRequisition(): Requisition {
@@ -255,11 +272,11 @@ fun InternalMeasurement.toSystemComputation(): Computation {
     measurementSpec = details.measurementSpec
     state = source.state.toSystemComputationState()
     val resultsList = source.resultsList
-    // A TrusTEE v2 plaintext `result` has no aggregator certificate and no `Computation` field.
+    // A TrusTEE v2 `multimeasurement_result` has no aggregator certificate.
     if (
       resultsList.isNotEmpty() &&
         resultsList[0].externalAggregatorDuchyId.isNotBlank() &&
-        resultsList[0].result.isEmpty
+        !resultsList[0].hasMultimeasurementResult()
     ) {
       aggregatorCertificate =
         when (apiVersion) {
@@ -288,9 +305,7 @@ fun InternalMeasurement.toSystemComputation(): Computation {
 private fun InternalMeasurement.toSystemMultimeasurement(): Computation.Multimeasurement {
   val source = this
   return ComputationKt.multimeasurement {
-    // The system `Query` is wire-compatible with the public API `Query` that
-    // `MeasurementDetails.queries` holds.
-    queries += source.details.queriesList.map { Query.parseFrom(it) }
+    queries += source.details.queriesList.map { it.toSystemQuery() }
   }
 }
 
@@ -527,5 +542,117 @@ fun InternalNoiseMechanism.toSystemNoiseMechanism(): NoiseMechanism {
     InternalNoiseMechanism.CONTINUOUS_LAPLACE,
     InternalNoiseMechanism.NOISE_MECHANISM_UNSPECIFIED,
     InternalNoiseMechanism.UNRECOGNIZED -> error("invalid internal noise mechanism.")
+  }
+}
+
+/** Converts this [InternalQuery] to a system [Query]. */
+private fun InternalQuery.toSystemQuery(): Query {
+  val source = this
+  return query {
+    id = source.id
+    summands = source.summands.toSystemVectorSet()
+    if (source.hasVidFilter()) {
+      vidFilter = vidFilter {
+        reachClauses +=
+          source.vidFilter.reachClausesList.map { clause ->
+            VidFilterKt.reachClause {
+              reachedSets += clause.reachedSetsList.map { it.toSystemVectorSet() }
+              if (clause.hasUnreachedSet()) {
+                unreachedSet = clause.unreachedSet.toSystemVectorSet()
+              }
+            }
+          }
+        attributes.putAll(
+          source.vidFilter.attributesMap.mapValues { it.value.toSystemPopulationAttributeValue() }
+        )
+      }
+    }
+    groupingPaths += source.groupingPathsList
+    maxFrequency = source.maxFrequency
+  }
+}
+
+private fun InternalVectorSet.toSystemVectorSet(): VectorSet {
+  val source = this
+  return vectorSet { baseVectors += source.baseVectorsList }
+}
+
+private fun InternalPopulationAttributeValue.toSystemPopulationAttributeValue():
+  PopulationAttributeValue {
+  val source = this
+  @Suppress("WHEN_ENUM_CAN_BE_NULL_IN_JAVA") // Protobuf oneof case fields cannot be null.
+  return when (source.selectorCase) {
+    InternalPopulationAttributeValue.SelectorCase.ENUM_VALUE ->
+      populationAttributeValue { enumValue = source.enumValue }
+    InternalPopulationAttributeValue.SelectorCase.SELECTOR_NOT_SET ->
+      PopulationAttributeValue.getDefaultInstance()
+  }
+}
+
+/**
+ * Converts this public [MultimeasurementResult] to an [InternalMultimeasurementResult].
+ *
+ * @throws IllegalArgumentException if a noise mechanism is unspecified or unrecognized
+ */
+fun MultimeasurementResult.toInternal(): InternalMultimeasurementResult {
+  val source = this
+  return internalMultimeasurementResult {
+    queryResults +=
+      source.queryResultsList.map { queryResult ->
+        InternalMultimeasurementResultKt.queryResult {
+          queryId = queryResult.queryId
+          groupingPaths += queryResult.groupingPathsList
+          maxFrequency = queryResult.maxFrequency
+          cells += queryResult.cellsList.map { it.toInternal() }
+          reachNoiseMechanism = queryResult.reachNoiseMechanism.toInternal()
+          frequencyNoiseMechanism = queryResult.frequencyNoiseMechanism.toInternal()
+          impressionNoiseMechanism = queryResult.impressionNoiseMechanism.toInternal()
+        }
+      }
+  }
+}
+
+private fun MultimeasurementResult.QueryResult.Cell.toInternal():
+  InternalMultimeasurementResult.QueryResult.Cell {
+  val source = this
+  return InternalMultimeasurementResultKt.QueryResultKt.cell {
+    attributeValues += source.attributeValuesList.map { it.toInternal() }
+    reach = source.reach
+    if (source.hasReachVariance()) {
+      reachVariance = source.reachVariance
+    }
+    impressions = source.impressions
+    if (source.hasImpressionVariance()) {
+      impressionVariance = source.impressionVariance
+    }
+    frequencyBins += source.frequencyBinsList
+    frequencyBinVariance += source.frequencyBinVarianceList
+    suppressed = source.suppressed
+  }
+}
+
+private fun PublicPopulationAttributeValue.toInternal(): InternalPopulationAttributeValue {
+  val source = this
+  @Suppress("WHEN_ENUM_CAN_BE_NULL_IN_JAVA") // Protobuf oneof case fields cannot be null.
+  return when (source.selectorCase) {
+    PublicPopulationAttributeValue.SelectorCase.ENUM_VALUE ->
+      internalPopulationAttributeValue { enumValue = source.enumValue }
+    PublicPopulationAttributeValue.SelectorCase.SELECTOR_NOT_SET ->
+      InternalPopulationAttributeValue.getDefaultInstance()
+  }
+}
+
+private fun PublicNoiseMechanism.toInternal(): InternalNoiseMechanism {
+  return when (this) {
+    PublicNoiseMechanism.NONE -> InternalNoiseMechanism.NONE
+    PublicNoiseMechanism.GEOMETRIC -> InternalNoiseMechanism.GEOMETRIC
+    PublicNoiseMechanism.DISCRETE_GAUSSIAN -> InternalNoiseMechanism.DISCRETE_GAUSSIAN
+    PublicNoiseMechanism.CONTINUOUS_LAPLACE -> InternalNoiseMechanism.CONTINUOUS_LAPLACE
+    PublicNoiseMechanism.CONTINUOUS_GAUSSIAN -> InternalNoiseMechanism.CONTINUOUS_GAUSSIAN
+    PublicNoiseMechanism.DETERMINISTIC_TRUNCATED_LAPLACE ->
+      InternalNoiseMechanism.DETERMINISTIC_TRUNCATED_LAPLACE
+    PublicNoiseMechanism.NOISE_MECHANISM_UNSPECIFIED,
+    PublicNoiseMechanism.UNRECOGNIZED ->
+      throw IllegalArgumentException("Noise mechanism unspecified or unrecognized")
   }
 }

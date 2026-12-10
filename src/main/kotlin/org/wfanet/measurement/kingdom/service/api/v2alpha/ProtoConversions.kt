@@ -41,8 +41,12 @@ import org.wfanet.measurement.api.v2alpha.Measurement.Failure
 import org.wfanet.measurement.api.v2alpha.Measurement.State
 import org.wfanet.measurement.api.v2alpha.MeasurementConsumerCertificateKey
 import org.wfanet.measurement.api.v2alpha.MeasurementKey
+import org.wfanet.measurement.api.v2alpha.MeasurementKt
 import org.wfanet.measurement.api.v2alpha.MeasurementKt.DataProviderEntryKt
 import org.wfanet.measurement.api.v2alpha.MeasurementKt.MultimeasurementKt
+import org.wfanet.measurement.api.v2alpha.MeasurementKt.ResultKt.MultimeasurementResultKt
+import org.wfanet.measurement.api.v2alpha.MeasurementKt.ResultKt.MultimeasurementResultKt.QueryResultKt
+import org.wfanet.measurement.api.v2alpha.MeasurementKt.ResultKt.multimeasurementResult
 import org.wfanet.measurement.api.v2alpha.MeasurementKt.dataProviderEntry
 import org.wfanet.measurement.api.v2alpha.MeasurementKt.failure
 import org.wfanet.measurement.api.v2alpha.MeasurementKt.multimeasurement
@@ -66,6 +70,7 @@ import org.wfanet.measurement.api.v2alpha.ModelShardKt.modelBlob
 import org.wfanet.measurement.api.v2alpha.ModelSuite
 import org.wfanet.measurement.api.v2alpha.ModelSuiteKey
 import org.wfanet.measurement.api.v2alpha.Population
+import org.wfanet.measurement.api.v2alpha.PopulationAttributeValue
 import org.wfanet.measurement.api.v2alpha.PopulationKey
 import org.wfanet.measurement.api.v2alpha.PopulationKt.populationBlob
 import org.wfanet.measurement.api.v2alpha.PopulationSpec
@@ -83,6 +88,9 @@ import org.wfanet.measurement.api.v2alpha.Query
 import org.wfanet.measurement.api.v2alpha.Requisition
 import org.wfanet.measurement.api.v2alpha.RequisitionSpec
 import org.wfanet.measurement.api.v2alpha.SignedMessage
+import org.wfanet.measurement.api.v2alpha.VectorSet
+import org.wfanet.measurement.api.v2alpha.VidFilter
+import org.wfanet.measurement.api.v2alpha.VidFilterKt
 import org.wfanet.measurement.api.v2alpha.dateInterval
 import org.wfanet.measurement.api.v2alpha.differentialPrivacyParams
 import org.wfanet.measurement.api.v2alpha.encryptedMessage
@@ -99,12 +107,16 @@ import org.wfanet.measurement.api.v2alpha.modelRollout
 import org.wfanet.measurement.api.v2alpha.modelShard
 import org.wfanet.measurement.api.v2alpha.modelSuite
 import org.wfanet.measurement.api.v2alpha.population
+import org.wfanet.measurement.api.v2alpha.populationAttributeValue
 import org.wfanet.measurement.api.v2alpha.populationSpec
 import org.wfanet.measurement.api.v2alpha.protocolConfig
+import org.wfanet.measurement.api.v2alpha.query
 import org.wfanet.measurement.api.v2alpha.reachOnlyLiquidLegionsSketchParams
 import org.wfanet.measurement.api.v2alpha.setMessage
 import org.wfanet.measurement.api.v2alpha.signedMessage
 import org.wfanet.measurement.api.v2alpha.unpack
+import org.wfanet.measurement.api.v2alpha.vectorSet
+import org.wfanet.measurement.api.v2alpha.vidFilter
 import org.wfanet.measurement.common.ProtoReflection
 import org.wfanet.measurement.common.identity.ExternalId
 import org.wfanet.measurement.common.identity.apiIdToExternalId
@@ -134,13 +146,19 @@ import org.wfanet.measurement.internal.kingdom.ModelRelease as InternalModelRele
 import org.wfanet.measurement.internal.kingdom.ModelRollout as InternalModelRollout
 import org.wfanet.measurement.internal.kingdom.ModelShard as InternalModelShard
 import org.wfanet.measurement.internal.kingdom.ModelSuite as InternalModelSuite
+import org.wfanet.measurement.internal.kingdom.MultimeasurementResult as InternalMultimeasurementResult
 import org.wfanet.measurement.internal.kingdom.Population as InternalPopulation
+import org.wfanet.measurement.internal.kingdom.PopulationAttributeValue as InternalPopulationAttributeValue
 import org.wfanet.measurement.internal.kingdom.PopulationDetails
 import org.wfanet.measurement.internal.kingdom.PopulationDetailsKt
 import org.wfanet.measurement.internal.kingdom.PopulationKt as InternalPopulationKt
 import org.wfanet.measurement.internal.kingdom.ProtocolConfig as InternalProtocolConfig
 import org.wfanet.measurement.internal.kingdom.ProtocolConfig.NoiseMechanism as InternalNoiseMechanism
+import org.wfanet.measurement.internal.kingdom.Query as InternalQuery
 import org.wfanet.measurement.internal.kingdom.Requisition as InternalRequisition
+import org.wfanet.measurement.internal.kingdom.VectorSet as InternalVectorSet
+import org.wfanet.measurement.internal.kingdom.VidFilter as InternalVidFilter
+import org.wfanet.measurement.internal.kingdom.VidFilterKt as InternalVidFilterKt
 import org.wfanet.measurement.internal.kingdom.duchyProtocolConfig
 import org.wfanet.measurement.internal.kingdom.exchangeWorkflow
 import org.wfanet.measurement.internal.kingdom.measurement as internalMeasurement
@@ -153,7 +171,11 @@ import org.wfanet.measurement.internal.kingdom.modelRollout as internalModelRoll
 import org.wfanet.measurement.internal.kingdom.modelShard as internalModelShard
 import org.wfanet.measurement.internal.kingdom.modelSuite as internalModelSuite
 import org.wfanet.measurement.internal.kingdom.population as internalPopulation
+import org.wfanet.measurement.internal.kingdom.populationAttributeValue as internalPopulationAttributeValue
 import org.wfanet.measurement.internal.kingdom.populationDetails
+import org.wfanet.measurement.internal.kingdom.query as internalQuery
+import org.wfanet.measurement.internal.kingdom.vectorSet as internalVectorSet
+import org.wfanet.measurement.internal.kingdom.vidFilter as internalVidFilter
 import org.wfanet.measurement.kingdom.deploy.common.Llv2ProtocolConfig
 import org.wfanet.measurement.kingdom.deploy.common.RoLlv2ProtocolConfig
 
@@ -1055,12 +1077,12 @@ fun InternalMeasurement.toMeasurement(): Measurement {
     results +=
       source.resultsList.map {
         val resultApiVersion = Version.fromString(it.apiVersion)
-        if (!it.result.isEmpty) {
+        if (it.hasMultimeasurementResult()) {
           // A multimeasurement `Result` is neither signed nor encrypted, so it has no certificate.
           return@map resultOutput {
             result =
-              when (resultApiVersion) {
-                Version.V2_ALPHA -> Measurement.Result.parseFrom(it.result)
+              MeasurementKt.result {
+                multimeasurementResult = it.multimeasurementResult.toMultimeasurementResult()
               }
           }
         }
@@ -1123,7 +1145,7 @@ private fun InternalMeasurement.toMultimeasurement(): Measurement.Multimeasureme
           }
         }
     }
-    queries += source.details.queriesList.map { Query.parseFrom(it) }
+    queries += source.details.queriesList.map { it.toQuery() }
   }
 }
 
@@ -1151,7 +1173,7 @@ fun Measurement.toInternalMultimeasurement(
       apiVersion = Version.V2_ALPHA.string
       measurementSpec = source.unsignedMeasurementSpec.toByteString()
       protocolConfig = internalProtocolConfig
-      queries += source.multimeasurement.queriesList.map { it.toByteString() }
+      queries += source.multimeasurement.queriesList.map { it.toInternal() }
       modelLine = internalModelLineKey {
         externalModelProviderId = apiIdToExternalId(modelLineKey.modelProviderId)
         externalModelSuiteId = apiIdToExternalId(modelLineKey.modelSuiteId)
@@ -1490,3 +1512,135 @@ fun InternalCertificate.RevocationState.toRevocationState(): Certificate.Revocat
     InternalCertificate.RevocationState.REVOCATION_STATE_UNSPECIFIED ->
       Certificate.RevocationState.REVOCATION_STATE_UNSPECIFIED
   }
+
+/** Converts this public [Query] to an [InternalQuery]. */
+fun Query.toInternal(): InternalQuery {
+  val source = this
+  return internalQuery {
+    id = source.id
+    summands = source.summands.toInternal()
+    if (source.hasVidFilter()) {
+      vidFilter = source.vidFilter.toInternal()
+    }
+    groupingPaths += source.groupingPathsList
+    maxFrequency = source.maxFrequency
+  }
+}
+
+private fun VectorSet.toInternal(): InternalVectorSet {
+  val source = this
+  return internalVectorSet { baseVectors += source.baseVectorsList }
+}
+
+private fun VidFilter.toInternal(): InternalVidFilter {
+  val source = this
+  return internalVidFilter {
+    reachClauses +=
+      source.reachClausesList.map { clause ->
+        InternalVidFilterKt.reachClause {
+          reachedSets += clause.reachedSetsList.map { it.toInternal() }
+          if (clause.hasUnreachedSet()) {
+            unreachedSet = clause.unreachedSet.toInternal()
+          }
+        }
+      }
+    attributes.putAll(source.attributesMap.mapValues { it.value.toInternal() })
+  }
+}
+
+private fun PopulationAttributeValue.toInternal(): InternalPopulationAttributeValue {
+  val source = this
+  @Suppress("WHEN_ENUM_CAN_BE_NULL_IN_JAVA") // Protobuf oneof case fields cannot be null.
+  return when (source.selectorCase) {
+    PopulationAttributeValue.SelectorCase.ENUM_VALUE ->
+      internalPopulationAttributeValue { enumValue = source.enumValue }
+    PopulationAttributeValue.SelectorCase.SELECTOR_NOT_SET ->
+      InternalPopulationAttributeValue.getDefaultInstance()
+  }
+}
+
+/** Converts this [InternalQuery] to a public [Query]. */
+fun InternalQuery.toQuery(): Query {
+  val source = this
+  return query {
+    id = source.id
+    summands = source.summands.toVectorSet()
+    if (source.hasVidFilter()) {
+      vidFilter = source.vidFilter.toVidFilter()
+    }
+    groupingPaths += source.groupingPathsList
+    maxFrequency = source.maxFrequency
+  }
+}
+
+private fun InternalVectorSet.toVectorSet(): VectorSet {
+  val source = this
+  return vectorSet { baseVectors += source.baseVectorsList }
+}
+
+private fun InternalVidFilter.toVidFilter(): VidFilter {
+  val source = this
+  return vidFilter {
+    reachClauses +=
+      source.reachClausesList.map { clause ->
+        VidFilterKt.reachClause {
+          reachedSets += clause.reachedSetsList.map { it.toVectorSet() }
+          if (clause.hasUnreachedSet()) {
+            unreachedSet = clause.unreachedSet.toVectorSet()
+          }
+        }
+      }
+    attributes.putAll(source.attributesMap.mapValues { it.value.toPopulationAttributeValue() })
+  }
+}
+
+private fun InternalPopulationAttributeValue.toPopulationAttributeValue():
+  PopulationAttributeValue {
+  val source = this
+  @Suppress("WHEN_ENUM_CAN_BE_NULL_IN_JAVA") // Protobuf oneof case fields cannot be null.
+  return when (source.selectorCase) {
+    InternalPopulationAttributeValue.SelectorCase.ENUM_VALUE ->
+      populationAttributeValue { enumValue = source.enumValue }
+    InternalPopulationAttributeValue.SelectorCase.SELECTOR_NOT_SET ->
+      PopulationAttributeValue.getDefaultInstance()
+  }
+}
+
+/** Converts this [InternalMultimeasurementResult] to a public `MultimeasurementResult`. */
+fun InternalMultimeasurementResult.toMultimeasurementResult():
+  Measurement.Result.MultimeasurementResult {
+  val source = this
+  return multimeasurementResult {
+    queryResults +=
+      source.queryResultsList.map { queryResult ->
+        MultimeasurementResultKt.queryResult {
+          queryId = queryResult.queryId
+          groupingPaths += queryResult.groupingPathsList
+          maxFrequency = queryResult.maxFrequency
+          cells += queryResult.cellsList.map { it.toCell() }
+          reachNoiseMechanism = queryResult.reachNoiseMechanism.toNoiseMechanism()
+          frequencyNoiseMechanism = queryResult.frequencyNoiseMechanism.toNoiseMechanism()
+          impressionNoiseMechanism = queryResult.impressionNoiseMechanism.toNoiseMechanism()
+        }
+      }
+  }
+}
+
+private fun InternalMultimeasurementResult.QueryResult.Cell.toCell():
+  Measurement.Result.MultimeasurementResult.QueryResult.Cell {
+  val source = this
+  return QueryResultKt.cell {
+    attributeValues += source.attributeValuesList.map { it.toPopulationAttributeValue() }
+    reach = source.reach
+    if (source.hasReachVariance()) {
+      reachVariance = source.reachVariance
+    }
+    impressions = source.impressions
+    if (source.hasImpressionVariance()) {
+      impressionVariance = source.impressionVariance
+    }
+    frequencyBins += source.frequencyBinsList
+    frequencyBinVariance += source.frequencyBinVarianceList
+    suppressed = source.suppressed
+  }
+}

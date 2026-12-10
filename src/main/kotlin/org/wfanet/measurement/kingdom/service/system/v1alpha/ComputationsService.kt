@@ -217,7 +217,12 @@ class ComputationsService(
     return setMeasurementResultRequest {
       this.externalComputationId = externalComputationId
       externalAggregatorDuchyId = authenticatedDuchy.id
-      this.result = request.result
+      multimeasurementResult =
+        try {
+          parsedResult.multimeasurementResult.toInternal()
+        } catch (e: IllegalArgumentException) {
+          throw Status.INVALID_ARGUMENT.withCause(e).withDescription(e.message).asRuntimeException()
+        }
       publicApiVersion = request.publicApiVersion
     }
   }

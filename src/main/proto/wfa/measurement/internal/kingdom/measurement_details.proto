@@ -21,6 +21,7 @@ import "wfa/measurement/internal/kingdom/measurement_failure.proto";
 import "wfa/measurement/internal/kingdom/model_line_key.proto";
 import "wfa/measurement/internal/kingdom/population_key.proto";
 import "wfa/measurement/internal/kingdom/protocol_config.proto";
+import "wfa/measurement/internal/kingdom/query.proto";
 
 option java_package = "org.wfanet.measurement.internal.kingdom";
 option java_multiple_files = true;
@@ -41,9 +42,8 @@ message MeasurementDetails {
   // Set when the state is set to FAILED.
   MeasurementFailure failure = 8;
 
-  // Serialized `Query` messages from the public API
-  // `Measurement.Multimeasurement.queries`. Set only for a multimeasurement.
-  repeated bytes queries = 10;
+  // Queries of a multimeasurement. Set only for a multimeasurement.
+  repeated Query queries = 10;
 
   // The `ModelLine` of a multimeasurement, from its `MeasurementSpec`.
   ModelLineKey model_line = 11;

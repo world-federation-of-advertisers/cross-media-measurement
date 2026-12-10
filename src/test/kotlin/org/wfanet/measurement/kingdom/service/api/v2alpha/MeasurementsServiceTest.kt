@@ -63,6 +63,7 @@ import org.wfanet.measurement.api.v2alpha.MeasurementConsumerKey
 import org.wfanet.measurement.api.v2alpha.MeasurementKey
 import org.wfanet.measurement.api.v2alpha.MeasurementKt.DataProviderEntryKt.value
 import org.wfanet.measurement.api.v2alpha.MeasurementKt.MultimeasurementKt
+import org.wfanet.measurement.api.v2alpha.MeasurementKt.ResultKt.MultimeasurementResultKt.QueryResultKt.cell
 import org.wfanet.measurement.api.v2alpha.MeasurementKt.ResultKt.MultimeasurementResultKt.queryResult
 import org.wfanet.measurement.api.v2alpha.MeasurementKt.ResultKt.multimeasurementResult
 import org.wfanet.measurement.api.v2alpha.MeasurementKt.dataProviderEntry
@@ -139,6 +140,7 @@ import org.wfanet.measurement.internal.kingdom.MeasurementFailure as InternalMea
 import org.wfanet.measurement.internal.kingdom.MeasurementKt as InternalMeasurementKt
 import org.wfanet.measurement.internal.kingdom.MeasurementKt.resultInfo
 import org.wfanet.measurement.internal.kingdom.MeasurementsGrpcKt
+import org.wfanet.measurement.internal.kingdom.MultimeasurementResultKt as InternalMultimeasurementResultKt
 import org.wfanet.measurement.internal.kingdom.ProtocolConfig as InternalProtocolConfig
 import org.wfanet.measurement.internal.kingdom.ProtocolConfig.NoiseMechanism as InternalNoiseMechanism
 import org.wfanet.measurement.internal.kingdom.ProtocolConfigKt as InternalProtocolConfigKt
@@ -164,8 +166,11 @@ import org.wfanet.measurement.internal.kingdom.measurementDetails
 import org.wfanet.measurement.internal.kingdom.measurementFailure as internalMeasurementFailure
 import org.wfanet.measurement.internal.kingdom.measurementKey
 import org.wfanet.measurement.internal.kingdom.modelLineKey as internalModelLineKey
+import org.wfanet.measurement.internal.kingdom.multimeasurementResult as internalMultimeasurementResult
 import org.wfanet.measurement.internal.kingdom.protocolConfig as internalProtocolConfig
+import org.wfanet.measurement.internal.kingdom.query as internalQuery
 import org.wfanet.measurement.internal.kingdom.streamMeasurementsRequest
+import org.wfanet.measurement.internal.kingdom.vectorSet as internalVectorSet
 import org.wfanet.measurement.kingdom.deploy.common.HmssProtocolConfig
 import org.wfanet.measurement.kingdom.deploy.common.Llv2ProtocolConfig
 import org.wfanet.measurement.kingdom.deploy.common.RoLlv2ProtocolConfig
@@ -1369,8 +1374,34 @@ class MeasurementsServiceTest {
         queryResults += queryResult {
           queryId = QUERY.id
           maxFrequency = QUERY.maxFrequency
+          cells += cell {
+            reach = 100
+            reachVariance = 4.0
+            impressions = 250
+            frequencyBins += listOf(60L, 25L, 10L, 5L, 0L)
+          }
+          reachNoiseMechanism = ProtocolConfig.NoiseMechanism.CONTINUOUS_GAUSSIAN
+          frequencyNoiseMechanism = ProtocolConfig.NoiseMechanism.CONTINUOUS_GAUSSIAN
+          impressionNoiseMechanism = ProtocolConfig.NoiseMechanism.CONTINUOUS_GAUSSIAN
         }
       }
+    }
+    val internalResult = internalMultimeasurementResult {
+      queryResults +=
+        InternalMultimeasurementResultKt.queryResult {
+          queryId = QUERY.id
+          maxFrequency = QUERY.maxFrequency
+          cells +=
+            InternalMultimeasurementResultKt.QueryResultKt.cell {
+              reach = 100
+              reachVariance = 4.0
+              impressions = 250
+              frequencyBins += listOf(60L, 25L, 10L, 5L, 0L)
+            }
+          reachNoiseMechanism = InternalNoiseMechanism.CONTINUOUS_GAUSSIAN
+          frequencyNoiseMechanism = InternalNoiseMechanism.CONTINUOUS_GAUSSIAN
+          impressionNoiseMechanism = InternalNoiseMechanism.CONTINUOUS_GAUSSIAN
+        }
     }
     internalMeasurementsMock.stub {
       onBlocking { getMeasurement(any()) }
@@ -1379,7 +1410,7 @@ class MeasurementsServiceTest {
             state = InternalState.SUCCEEDED
             results += resultInfo {
               externalAggregatorDuchyId = "aggregator"
-              this.result = result.toByteString()
+              multimeasurementResult = internalResult
               apiVersion = API_VERSION.string
             }
           }
@@ -4156,6 +4187,12 @@ class MeasurementsServiceTest {
       maxFrequency = 5
     }
 
+    private val INTERNAL_QUERY = internalQuery {
+      id = QUERY.id
+      summands = internalVectorSet { baseVectors += QUERY.summands.baseVectorsList }
+      maxFrequency = QUERY.maxFrequency
+    }
+
     /** A multimeasurement with vectors 0 and 2 on one DataProvider and vector 1 on another. */
     private val MULTIMEASUREMENT = measurement {
       measurementConsumerCertificate = MEASUREMENT_CONSUMER_CERTIFICATE_NAME
@@ -4212,7 +4249,7 @@ class MeasurementsServiceTest {
         protocolConfig = internalProtocolConfig {
           trusTeeV2 = InternalProtocolConfig.TrusTeeV2.getDefaultInstance()
         }
-        queries += QUERY.toByteString()
+        queries += INTERNAL_QUERY
         modelLine =
           ModelLineKey.fromName(MODEL_LINE_NAME)!!.let {
             internalModelLineKey {
