@@ -184,11 +184,7 @@ class GcsImpressionScrubVersions(
     } catch (e: StorageException) {
       // GCS returns 400 if there is no soft delete policy. Disabling a formerly active
       // policy does not immediately erase objects already in soft delete.
-      if (
-        e.code != 400 ||
-          id.bucket !in verifiedNoSoftDeletedCopies ||
-          storage.get(id.bucket)?.softDeletePolicy?.retentionDuration != Duration.ZERO
-      )
+      if (e.code != 400 || !storage.canSkipSoftDeletedList(id.bucket, verifiedNoSoftDeletedCopies))
         throw e
       emptySet()
     }
@@ -226,4 +222,18 @@ class GcsImpressionScrubVersions(
 
   private val ScrubObjectVersion.versionId: BlobId
     get() = objectId.let { BlobId.of(it.bucket, it.name, generation) }
+}
+
+/**
+ * Checks whether a bucket with independently verified history currently has soft delete disabled.
+ * Turning off the policy does not remove any copies that were already soft-deleted.
+ */
+fun Storage.canSkipSoftDeletedList(
+  bucketName: String,
+  verifiedNoSoftDeletedCopies: Set<String>,
+): Boolean {
+  if (bucketName !in verifiedNoSoftDeletedCopies) return false
+  val bucket = get(bucketName) ?: return false
+  val policy = bucket.softDeletePolicy ?: return true
+  return policy.retentionDuration == Duration.ZERO
 }
