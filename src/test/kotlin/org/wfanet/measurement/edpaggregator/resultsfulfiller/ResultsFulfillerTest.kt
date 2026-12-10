@@ -5346,9 +5346,109 @@ class ResultsFulfillerTest {
       )
 
     assertThat(run.sentRequest).isNull()
+    assertThat(run.reportResult()).isEqualTo("SKIPPED")
     assertThat(run.skipReasons())
       .containsExactly(RequisitionImpressionValidator.SKIP_REASON_MISSING_ENTITY_KEY)
     verifyBlocking(requisitionsServiceMock, times(1)) { fulfillDirectRequisition(any()) }
+  }
+
+  @Test
+  fun `impression validation does not scale the uncapped count by the VID sampling width`() =
+    runBlocking {
+      val sampledRequisition =
+        DIRECT_IMPRESSION_REQUISITION.copy {
+          measurementSpec =
+            signMeasurementSpec(
+              IMPRESSION_MEASUREMENT_SPEC.copy {
+                vidSamplingInterval = vidSamplingInterval {
+                  start = 0.0f
+                  width = 0.5f
+                }
+              },
+              MC_SIGNING_KEY,
+            )
+        }
+
+      val run =
+        fulfillWithImpressionValidation(
+          mapOf(
+            FakeImpressionQueryFunction.IMPRESSION_COUNT_ENV to
+              VALIDATION_IMPRESSION_COUNT.toString()
+          ),
+          requisition = sampledRequisition,
+        )
+
+      assertThat(run.reportResult()).isEqualTo("PASSED")
+    }
+
+  @Test
+  fun `impression validation omits the EventGroup for an entity key from a reference-ID mapping`() =
+    runBlocking {
+      val run =
+        fulfillWithImpressionValidation(
+          mapOf(
+            FakeImpressionQueryFunction.IMPRESSION_COUNT_ENV to
+              VALIDATION_IMPRESSION_COUNT.toString()
+          ),
+          selector = eventGroupDetails { eventGroupReferenceId = VALIDATION_ENTITY_ID },
+          entityKeyMapping =
+            EventGroupReferenceIdEntityKeyMapping(
+              entityType = VALIDATION_ENTITY_TYPE,
+              eventGroupReferenceIdPrefix = "",
+              entityIdPrefix = "",
+            ),
+        )
+
+      val sentEntity = checkNotNull(run.sentRequest).query.entitiesList.single()
+      assertThat(sentEntity.entityKey.entityType).isEqualTo(VALIDATION_ENTITY_TYPE)
+      assertThat(sentEntity.entityKey.entityId).isEqualTo(VALIDATION_ENTITY_ID)
+      assertThat(sentEntity.eventGroup).isEmpty()
+    }
+
+  @Test
+  fun `impression validation does not query for a non-impression requisition`() = runBlocking {
+    val run =
+      fulfillWithImpressionValidation(
+        mapOf(
+          FakeImpressionQueryFunction.IMPRESSION_COUNT_ENV to VALIDATION_IMPRESSION_COUNT.toString()
+        ),
+        requisition = DIRECT_RNF_REQUISITION,
+      )
+
+    assertThat(run.sentRequest).isNull()
+    assertThat(run.reportResults()).isEmpty()
+  }
+
+  @Test
+  fun `impression validation does not query for a DataProvider without a config`() = runBlocking {
+    val run =
+      fulfillWithImpressionValidation(
+        mapOf(
+          FakeImpressionQueryFunction.IMPRESSION_COUNT_ENV to VALIDATION_IMPRESSION_COUNT.toString()
+        ),
+        configuredDataProvider = "dataProviders/unconfigured",
+      )
+
+    assertThat(run.sentRequest).isNull()
+    assertThat(run.reportResults()).isEmpty()
+    verifyBlocking(requisitionsServiceMock, times(1)) { fulfillDirectRequisition(any()) }
+  }
+
+  @Test
+  fun `impression validation errors are recorded and do not affect fulfillment`() = runBlocking {
+    val run =
+      fulfillWithImpressionValidation(
+        mapOf(
+          FakeImpressionQueryFunction.IMPRESSION_COUNT_ENV to VALIDATION_IMPRESSION_COUNT.toString()
+        ),
+        idTokenProvider = FailingIdTokenProvider(),
+      )
+
+    assertThat(run.sentRequest).isNull()
+    assertThat(run.skipReasons())
+      .containsExactly(RequisitionImpressionValidator.SKIP_REASON_VALIDATION_ERROR)
+    verifyBlocking(requisitionsServiceMock, times(1)) { fulfillDirectRequisition(any()) }
+    verifyBlocking(requisitionMetadataServiceMock, times(1)) { fulfillRequisitionMetadata(any()) }
   }
 
   /** Outcome of fulfilling a direct impression requisition with impression validation enabled. */
@@ -5364,17 +5464,24 @@ class ResultsFulfillerTest {
         .flatMap { it.longSumData.points }
         .mapNotNull { it.attributes.get(AttributeKey.stringKey(attributeKey)) }
 
-    fun reportResult(): String =
-      counterAttributeValues("edp_validation.report_results", "edp_validation.result").single()
+    fun reportResults(): List<String> =
+      counterAttributeValues("edp_validation.report_results", "edp_validation.result")
+
+    fun reportResult(): String = reportResults().single()
 
     fun skipReasons(): List<String> =
       counterAttributeValues("edp_validation.skipped_queries", "edp_validation.skip_reason")
   }
 
   /**
-   * Fulfills [DIRECT_IMPRESSION_REQUISITION] over [VALIDATION_IMPRESSION_COUNT] impressions of one
-   * campaign, validating its count against a [FakeImpressionQueryFunction] process configured by
+   * Fulfills [requisition] over [VALIDATION_IMPRESSION_COUNT] impressions of one campaign,
+   * validating its count against a [FakeImpressionQueryFunction] process configured by
    * [functionEnv].
+   *
+   * @param selector how the requisition's EventGroup selects impressions
+   * @param entityKeyMapping reference-ID mapping for [selector], if any
+   * @param configuredDataProvider the DataProvider the validation config is for
+   * @param idTokenProvider ID tokens for calls to the function
    */
   private suspend fun fulfillWithImpressionValidation(
     functionEnv: Map<String, String>,
@@ -5385,6 +5492,10 @@ class ResultsFulfillerTest {
           entityId = VALIDATION_ENTITY_ID
         }
     },
+    requisition: Requisition = DIRECT_IMPRESSION_REQUISITION,
+    entityKeyMapping: EventGroupReferenceIdEntityKeyMapping? = null,
+    configuredDataProvider: String = EDP_NAME,
+    idTokenProvider: IdTokenProvider = FakeIdTokenProvider(),
   ): ImpressionValidationRun {
     val impressionsTmpPath = Files.createTempDirectory(null).toFile()
     val metadataTmpPath = Files.createTempDirectory(null).toFile()
@@ -5457,7 +5568,7 @@ class ResultsFulfillerTest {
             }
           }
       }
-      requisitions += requisitionEntry { requisition = Any.pack(DIRECT_IMPRESSION_REQUISITION) }
+      requisitions += requisitionEntry { this.requisition = Any.pack(requisition) }
     }
 
     val fulfillerSelector =
@@ -5509,7 +5620,7 @@ class ResultsFulfillerTest {
                   DataProviderValidationConfigsLoader.validated(
                     dataProviderValidationConfigs {
                       configs += dataProviderValidationConfig {
-                        dataProvider = EDP_NAME
+                        dataProvider = configuredDataProvider
                         endpoint = httpEndpointSink { endpointUri = "http://localhost:$port" }
                         tolerance = toleranceConfig {
                           warning = toleranceBand {
@@ -5525,7 +5636,7 @@ class ResultsFulfillerTest {
                       }
                     }
                   ),
-                client = ValidationCloudFunctionClient(idTokenProvider = FakeIdTokenProvider()),
+                client = ValidationCloudFunctionClient(idTokenProvider = idTokenProvider),
                 logMeasurementValues = false,
                 metrics = validationMetrics,
               ),
@@ -5552,6 +5663,7 @@ class ResultsFulfillerTest {
             kmsClient = kmsClient,
             fulfillerSelector = fulfillerSelector,
             wholeBlobEntityTypes = setOf(VALIDATION_ENTITY_TYPE),
+            eventGroupReferenceIdEntityKeyMapping = entityKeyMapping,
             metrics = metrics,
             impressionValidator = validator,
           )
@@ -5565,6 +5677,14 @@ class ResultsFulfillerTest {
         null
       }
     return ImpressionValidationRun(validationMetricReader, sentRequest)
+  }
+
+  /** [IdTokenProvider] that fails, standing in for an unavailable metadata server. */
+  private class FailingIdTokenProvider : IdTokenProvider {
+    override fun idTokenWithAudience(
+      targetAudience: String,
+      options: MutableList<IdTokenProvider.Option>?,
+    ): IdToken = throw IOException("Metadata server unavailable")
   }
 
   /** [IdTokenProvider] that returns a fixed sample token without contacting Google. */

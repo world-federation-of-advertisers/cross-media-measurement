@@ -83,7 +83,8 @@ class ResultsFulfillerAppRunner : BaseTeeAppRunner() {
       [
         "Blob URI of a text-format DataProviderValidationConfigs. When set, each fulfilled " +
           "impression requisition's count is compared with its DataProvider's impression-query " +
-          "function. Validation only records metrics and logs. Unset disables validation."
+          "function. Validation only records metrics and logs. Unset disables validation. The " +
+          "app fails to start if the config cannot be read or is invalid."
       ],
     required = false,
   )

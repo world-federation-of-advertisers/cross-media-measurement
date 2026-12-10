@@ -710,18 +710,19 @@ class ResultsFulfiller(
             .build(),
         )
 
+        recordRequisitionCompletion(
+          span = span,
+          requisitionProcessingTimer = requisitionProcessingTimer,
+          requisitionMetadata = requisitionMetadata,
+        )
+
+        // After completion is recorded, so the publisher call is not counted as fulfillment time.
         validateImpressions(
           requisition = requisition,
           measurementSpec = measurementSpec,
           requisitionSpec = requisitionSpec,
           resolvedEventGroups = resolvedEventGroups,
           frequencyVector = frequencyVector,
-        )
-
-        recordRequisitionCompletion(
-          span = span,
-          requisitionProcessingTimer = requisitionProcessingTimer,
-          requisitionMetadata = requisitionMetadata,
         )
         true
       } catch (e: RequisitionRefusalException) {

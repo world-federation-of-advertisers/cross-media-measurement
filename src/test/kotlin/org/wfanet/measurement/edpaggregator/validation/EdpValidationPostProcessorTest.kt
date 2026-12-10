@@ -84,7 +84,7 @@ class EdpValidationPostProcessorTest {
       assertThat(result).isEqualTo(EdpValidationPostProcessor.ReportValidationResult.FAILED)
     }
 
-    assertThat(logs).contains("Validation FAILED for $DATA_PROVIDER entity campaign-1")
+    assertThat(logs).contains("Validation FAILED for $DATA_PROVIDER entities campaign-1")
     assertThat(logs).doesNotContain("10000000")
     assertThat(logs).doesNotContain("8500000")
     assertThat(logs).doesNotContain("reported=")
@@ -216,7 +216,7 @@ class EdpValidationPostProcessorTest {
     val input =
       row(reportedImpressions = 10_000_000L)
         .copy(
-          entities = listOf(EdpValidationPostProcessor.Entity("ad_set", "ad-set-7")),
+          entities = listOf(EdpValidationPostProcessor.Entity("ad_set", "ad-set-7", "")),
           startTimeSeconds = 1_700_000_123L,
           endTimeSeconds = 1_700_086_456L,
         )
@@ -303,8 +303,8 @@ class EdpValidationPostProcessorTest {
         .copy(
           entities =
             listOf(
-              EdpValidationPostProcessor.Entity("campaign", "campaign-2"),
-              EdpValidationPostProcessor.Entity("campaign", "campaign-1"),
+              EdpValidationPostProcessor.Entity("campaign", "campaign-2", ""),
+              EdpValidationPostProcessor.Entity("campaign", "campaign-1", ""),
             ),
           filterExpression = "person.gender == 1",
         )
@@ -656,11 +656,12 @@ class EdpValidationPostProcessorTest {
   ): EdpValidationPostProcessor.ImpressionDataRow =
     EdpValidationPostProcessor.ImpressionDataRow(
       dataProviderName = dataProviderName,
-      entities = listOf(EdpValidationPostProcessor.Entity("campaign", "campaign-1")),
+      entities = listOf(EdpValidationPostProcessor.Entity("campaign", "campaign-1", "")),
       startTimeSeconds = 1_700_000_000L,
       endTimeSeconds = 1_700_086_400L,
       reportedImpressions = reportedImpressions,
       vidSamplingWidth = vidSamplingWidth,
+      filterExpression = "",
     )
 
   private fun resultResponse(value: Long): ByteArray =

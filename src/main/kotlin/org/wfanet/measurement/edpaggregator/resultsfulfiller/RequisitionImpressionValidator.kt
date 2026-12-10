@@ -17,6 +17,7 @@
 package org.wfanet.measurement.edpaggregator.resultsfulfiller
 
 import io.opentelemetry.api.common.Attributes
+import kotlinx.coroutines.CancellationException
 import org.wfanet.measurement.api.v2alpha.EventGroupKey
 import org.wfanet.measurement.api.v2alpha.MeasurementSpec
 import org.wfanet.measurement.api.v2alpha.RequisitionSpec
@@ -44,14 +45,19 @@ class RequisitionImpressionValidator(
    * the requisition's filtered impressions before any per-user cap, VID sampling, or noise, which
    * matches the uncapped count a publisher reports for the same entities, interval, and filter.
    *
+   * Validation is skipped, with a skip reason in [EdpValidationMetrics], when an `EventGroup` of
+   * the requisition has no entity key or its collection interval has sub-second precision, which
+   * the query cannot express.
+   *
    * @param dataProvider resource name of the `DataProvider` fulfilling the requisition.
    * @param measurementSpec the requisition's `MeasurementSpec`.
    * @param requisitionSpec the requisition's decrypted `RequisitionSpec`. The Results Fulfiller
    *   requires all of its `EventGroup`s to share one collection interval and filter.
    * @param resolvedEventGroups entity keys of the `EventGroup`s the requisition reads.
    * @param totalUncappedImpressions impressions counted for the requisition, before capping.
-   * @return the validation result, or `null` if [dataProvider] has no validation config or the
-   *   requisition is not an impression measurement.
+   * @return the validation result, or `null` if [dataProvider] has no validation config, the
+   *   requisition is not an impression measurement, or it has no `EventGroup`s.
+   * @throws Exception if validation fails unexpectedly; it is recorded as a `validation_error` skip
    */
   fun validate(
     dataProvider: String,
@@ -70,35 +76,57 @@ class RequisitionImpressionValidator(
 
     val entities =
       eventGroups.map { entry ->
+        val resolved =
+          EventGroupKey.fromName(entry.key)?.let { resolvedEventGroups.eventGroupsByKey[it] }
         val entityKey =
-          EventGroupKey.fromName(entry.key)
-            ?.let { resolvedEventGroups.eventGroupsByKey[it]?.entityKey }
-            ?.takeIf { it.entityType.isNotBlank() && it.entityId.isNotBlank() }
-        if (entityKey == null) {
+          resolved?.entityKey?.takeIf { it.entityType.isNotEmpty() && it.entityId.isNotEmpty() }
+        if (resolved == null || entityKey == null) {
           // The publisher query needs an entity key, which an EventGroup selected only by its
           // reference ID lacks unless a reference-ID mapping supplies one.
-          recordSkip(dataProvider, SKIP_REASON_MISSING_ENTITY_KEY)
-          return EdpValidationPostProcessor.ReportValidationResult.SKIPPED
+          return skip(dataProvider, SKIP_REASON_MISSING_ENTITY_KEY)
         }
-        EdpValidationPostProcessor.Entity(entityKey.entityType, entityKey.entityId, entry.key)
+        EdpValidationPostProcessor.Entity(
+          entityType = entityKey.entityType,
+          entityId = entityKey.entityId,
+          // The query requires a named EventGroup to have this entity key, which only holds when
+          // the key came from the EventGroup rather than from a reference-ID mapping.
+          eventGroup = if (resolved.entityKeyFromEventGroup) entry.key else "",
+        )
       }
 
     val eventGroupEntry = eventGroups.first().value
+    val interval = eventGroupEntry.collectionInterval
+    if (interval.startTime.nanos != 0 || interval.endTime.nanos != 0) {
+      return skip(dataProvider, SKIP_REASON_SUBSECOND_INTERVAL)
+    }
     val row =
       EdpValidationPostProcessor.ImpressionDataRow(
         dataProviderName = dataProvider,
         entities = entities,
-        startTimeSeconds = eventGroupEntry.collectionInterval.startTime.seconds,
-        endTimeSeconds = eventGroupEntry.collectionInterval.endTime.seconds,
+        startTimeSeconds = interval.startTime.seconds,
+        endTimeSeconds = interval.endTime.seconds,
         reportedImpressions = totalUncappedImpressions,
         // The uncapped total covers the whole population, before VID sampling.
         vidSamplingWidth = 1.0,
         filterExpression = eventGroupEntry.filter.expression,
       )
-    return postProcessor.validate(listOf(row))
+    return try {
+      postProcessor.validate(listOf(row))
+    } catch (e: CancellationException) {
+      throw e
+    } catch (e: Exception) {
+      skip(dataProvider, SKIP_REASON_VALIDATION_ERROR)
+      throw e
+    }
   }
 
-  private fun recordSkip(dataProvider: String, reason: String) {
+  /**
+   * Records a skip for [reason] and returns [EdpValidationPostProcessor.ReportValidationResult].
+   */
+  private fun skip(
+    dataProvider: String,
+    reason: String,
+  ): EdpValidationPostProcessor.ReportValidationResult {
     metrics.skippedQueriesCounter.add(
       1,
       Attributes.of(
@@ -108,10 +136,19 @@ class RequisitionImpressionValidator(
         reason,
       ),
     )
+    val result = EdpValidationPostProcessor.ReportValidationResult.SKIPPED
+    metrics.reportResultsCounter.add(1, Attributes.of(EdpValidationMetrics.RESULT_KEY, result.name))
+    return result
   }
 
   companion object {
     /** Skip reason when an `EventGroup` of the requisition has no entity key. */
     const val SKIP_REASON_MISSING_ENTITY_KEY = "missing_entity_key"
+
+    /** Skip reason when the collection interval has sub-second precision. */
+    const val SKIP_REASON_SUBSECOND_INTERVAL = "subsecond_interval"
+
+    /** Skip reason when validation fails unexpectedly. */
+    const val SKIP_REASON_VALIDATION_ERROR = "validation_error"
   }
 }

@@ -37,8 +37,8 @@ import org.wfanet.measurement.config.edpaggregator.DataProviderValidationConfigs
  *
  * For each opted-in DataProvider, builds a validation request from the report's per-EDP impression
  * data, calls the DataProvider's cloud function via [ValidationCloudFunctionClient], evaluates the
- * response using [ToleranceEvaluator], and fails the report when a deviation exceeds the configured
- * failure threshold.
+ * response using [ToleranceEvaluator], and reports a [ReportValidationResult.FAILED] result when a
+ * deviation exceeds the configured failure threshold. Callers decide what a failed result does.
  *
  * @param configs per-DataProvider validation configurations.
  * @param client HTTP client for calling cloud functions.
@@ -56,10 +56,10 @@ class EdpValidationPostProcessor(
    * An entity in the `DataProvider`'s system whose impressions a query counts.
    *
    * @param entityType type of entity (e.g. "campaign").
-   * @param entityId identifier of the entity (e.g. event_group_reference_id).
-   * @param eventGroup resource name of the `EventGroup` for this entity, or empty if unknown.
+   * @param entityId identifier of the entity in the `DataProvider`'s system (e.g. a campaign ID).
+   * @param eventGroup resource name of an `EventGroup` whose entity key is this entity, or empty.
    */
-  data class Entity(val entityType: String, val entityId: String, val eventGroup: String = "")
+  data class Entity(val entityType: String, val entityId: String, val eventGroup: String)
 
   /**
    * Per-DataProvider impression data extracted from a report for validation.
@@ -80,7 +80,7 @@ class EdpValidationPostProcessor(
     val endTimeSeconds: Long,
     val reportedImpressions: Long,
     val vidSamplingWidth: Double,
-    val filterExpression: String = "",
+    val filterExpression: String,
   ) {
     init {
       require(entities.isNotEmpty()) { "A validation row must have at least one entity" }
@@ -281,10 +281,10 @@ class EdpValidationPostProcessor(
             // Publisher count is below the configured floor; skip validation without comparing.
             logger.info(
               if (logMeasurementValues) {
-                "Validation SKIPPED for $dataProviderName entity ${row.entityIds}: publisher count " +
+                "Validation SKIPPED for $dataProviderName entities ${row.entityIds}: publisher count " +
                   "$publisherCount below minimum $minimumImpressionCount"
               } else {
-                "Validation SKIPPED for $dataProviderName entity ${row.entityIds}: below minimum count"
+                "Validation SKIPPED for $dataProviderName entities ${row.entityIds}: below minimum count"
               }
             )
             metrics.skippedQueriesCounter.add(
@@ -311,7 +311,7 @@ class EdpValidationPostProcessor(
                 // No expected impressions to compare against (e.g. the sampling width rounds the
                 // expected count to zero); count it as a skip and emit no deviation or verdict.
                 logger.info(
-                  "Validation SKIPPED for $dataProviderName entity ${row.entityIds}: " +
+                  "Validation SKIPPED for $dataProviderName entities ${row.entityIds}: " +
                     "no expected impressions"
                 )
                 metrics.skippedQueriesCounter.add(
@@ -350,12 +350,12 @@ class EdpValidationPostProcessor(
                     logger.log(
                       Level.SEVERE,
                       if (logMeasurementValues) {
-                        "Validation FAILED for $dataProviderName entity ${row.entityIds}: " +
+                        "Validation FAILED for $dataProviderName entities ${row.entityIds}: " +
                           "reported=${evaluation.reportedCount}, publisher=$publisherCount, " +
                           "expected=${evaluation.expectedCount}, deviation=${evaluation.deviationFraction}, " +
                           "tolerance=${evaluation.effectiveTolerance}"
                       } else {
-                        "Validation FAILED for $dataProviderName entity ${row.entityIds}"
+                        "Validation FAILED for $dataProviderName entities ${row.entityIds}"
                       },
                     )
                     anyFailed = true
@@ -364,15 +364,15 @@ class EdpValidationPostProcessor(
                     logger.log(
                       Level.WARNING,
                       if (logMeasurementValues) {
-                        "Validation WARNING for $dataProviderName entity ${row.entityIds}: " +
+                        "Validation WARNING for $dataProviderName entities ${row.entityIds}: " +
                           "reported=${evaluation.reportedCount}, publisher=$publisherCount, " +
                           "expected=${evaluation.expectedCount}, deviation=${evaluation.deviationFraction}"
                       } else {
-                        "Validation WARNING for $dataProviderName entity ${row.entityIds}"
+                        "Validation WARNING for $dataProviderName entities ${row.entityIds}"
                       },
                     )
                   ToleranceEvaluator.Verdict.PASS ->
-                    logger.fine("Validation PASSED for $dataProviderName entity ${row.entityIds}")
+                    logger.fine("Validation PASSED for $dataProviderName entities ${row.entityIds}")
                   ToleranceEvaluator.Verdict.SKIPPED -> error("SKIPPED handled in the outer branch")
                 }
               }

@@ -41,7 +41,10 @@ import org.wfanet.measurement.api.v2alpha.dataProviderImpressionQueryResponse
 class FakeImpressionQueryFunction : HttpFunction {
   override fun service(request: HttpRequest, response: HttpResponse) {
     val requestBytes = request.inputStream.use { it.readBytes() }
-    System.getenv(REQUEST_FILE_ENV)?.let { Files.write(Paths.get(it), requestBytes) }
+    val requestFile: String? = System.getenv(REQUEST_FILE_ENV)
+    if (requestFile != null) {
+      Files.write(Paths.get(requestFile), requestBytes)
+    }
 
     val httpStatus = System.getenv(HTTP_STATUS_ENV)
     if (httpStatus != null) {
@@ -58,7 +61,9 @@ class FakeImpressionQueryFunction : HttpFunction {
           reason = DataProviderImpressionQueryResponse.SkipDetail.SkipReason.valueOf(skipReason)
         }
       } else {
-        result = impressionCount { value = System.getenv(IMPRESSION_COUNT_ENV).toLong() }
+        val count =
+          checkNotNull(System.getenv(IMPRESSION_COUNT_ENV)) { "$IMPRESSION_COUNT_ENV is not set" }
+        result = impressionCount { value = count.toLong() }
       }
     }
     response.setContentType(CONTENT_TYPE_PROTOBUF)
