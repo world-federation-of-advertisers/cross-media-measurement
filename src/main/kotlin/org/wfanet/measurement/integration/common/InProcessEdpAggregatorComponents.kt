@@ -104,6 +104,7 @@ import org.wfanet.measurement.edpaggregator.requisitionfetcher.RequisitionGroupe
 import org.wfanet.measurement.edpaggregator.requisitionfetcher.RequisitionsValidator
 import org.wfanet.measurement.edpaggregator.requisitionfetcher.SecureComputationRequisitionWorkItemDispatcher
 import org.wfanet.measurement.edpaggregator.resultsfulfiller.ModelLineInfo
+import org.wfanet.measurement.edpaggregator.resultsfulfiller.RequisitionImpressionValidator
 import org.wfanet.measurement.edpaggregator.resultsfulfiller.ResultsFulfillerApp
 import org.wfanet.measurement.edpaggregator.resultsfulfiller.ResultsFulfillerMetrics
 import org.wfanet.measurement.edpaggregator.resultsfulfiller.TrusTeeConfig
@@ -156,6 +157,15 @@ class InProcessEdpAggregatorComponents(
   private val eventGroupReferenceIdEntityKeyMappingsByEdp:
     Map<String, ResultsFulfillerParams.EventGroupReferenceIdEntityKeyMapping>,
   private val wholeBlobEntityTypes: Set<String>,
+  /**
+   * Creates the Results Fulfiller's impression validator, if any, from the `DataProvider` resource
+   * name of each EDP by display name. Called once the `DataProvider`s exist.
+   */
+  private val impressionValidatorFactory:
+    (dataProviderNamesByEdp: Map<String, String>) -> RequisitionImpressionValidator? =
+    {
+      null
+    },
 ) : TestRule {
   private val modelLineName: String by lazy { requireSingleModelLineName(modelLineInfoMap.keys) }
 
@@ -255,6 +265,7 @@ class InProcessEdpAggregatorComponents(
       requisitionsThrottler = FakeThrottler(),
       kingdomThrottler = FakeThrottler(),
       logMeasurementValues = true,
+      impressionValidator = impressionValidatorFactory(edpResourceNameMap),
     )
   }
 

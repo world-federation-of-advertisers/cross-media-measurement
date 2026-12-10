@@ -6,6 +6,16 @@ package(
     default_visibility = [
         "//src/main/kotlin/org/wfanet/measurement/edpaggregator:__subpackages__",
         "//src/test/kotlin/org/wfanet/measurement/edpaggregator:__subpackages__",
+        "//src/test/kotlin/org/wfanet/measurement/integration/common/reporting/v2:__pkg__",
+    ],
+)
+
+kt_jvm_library(
+    name = "fake_impression_query_server",
+    srcs = ["FakeImpressionQueryServer.kt"],
+    deps = [
+        "//imports/java/com/google/auth:oauth_http2",
+        "//src/main/proto/wfa/measurement/api/v2alpha:data_provider_impression_query_kt_jvm_proto",
     ],
 )
 

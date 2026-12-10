@@ -418,6 +418,7 @@ kt_jvm_library(
         "//src/main/kotlin/org/wfanet/measurement/edpaggregator/requisitionfetcher:requisition_fetcher",
         "//src/main/kotlin/org/wfanet/measurement/edpaggregator/requisitionfetcher:requisition_grouper_by_report_id",
         "//src/main/kotlin/org/wfanet/measurement/edpaggregator/requisitionfetcher:requisition_work_item_dispatcher",
+        "//src/main/kotlin/org/wfanet/measurement/edpaggregator/resultsfulfiller:requisition_impression_validator",
         "//src/main/kotlin/org/wfanet/measurement/edpaggregator/resultsfulfiller:results_fulfiller_app",
         "//src/main/kotlin/org/wfanet/measurement/edpaggregator/resultsfulfiller/testing:test_requisition_stub_factory",
         "//src/main/kotlin/org/wfanet/measurement/integration/deploy/gcloud:secure_computation_services_provider_rule",
