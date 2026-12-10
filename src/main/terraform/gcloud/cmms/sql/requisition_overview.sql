@@ -82,9 +82,20 @@ LEFT JOIN (
       br.BasicReportId,
       CAST(br.State AS INT64) AS State,
       br.ExternalReportId,
-      CAST(JSON_VALUE(TO_JSON(br.BasicReportDetails), '$.reportingInterval.reportStart.year') AS STRING) AS ReportStartYear,
-      CAST(JSON_VALUE(TO_JSON(br.BasicReportDetails), '$.reportingInterval.reportStart.month') AS STRING) AS ReportStartMonth,
-      CAST(JSON_VALUE(TO_JSON(br.BasicReportDetails), '$.reportingInterval.reportStart.day') AS STRING) AS ReportStartDay,
+      -- report_start_time is a oneof: reportStart (DateTime) or reportStartDate (Date).
+      -- Both are the start of the measurement period, so read whichever is set.
+      CAST(COALESCE(
+        JSON_VALUE(TO_JSON(br.BasicReportDetails), '$.reportingInterval.reportStart.year'),
+        JSON_VALUE(TO_JSON(br.BasicReportDetails), '$.reportingInterval.reportStartDate.year')
+      ) AS STRING) AS ReportStartYear,
+      CAST(COALESCE(
+        JSON_VALUE(TO_JSON(br.BasicReportDetails), '$.reportingInterval.reportStart.month'),
+        JSON_VALUE(TO_JSON(br.BasicReportDetails), '$.reportingInterval.reportStartDate.month')
+      ) AS STRING) AS ReportStartMonth,
+      CAST(COALESCE(
+        JSON_VALUE(TO_JSON(br.BasicReportDetails), '$.reportingInterval.reportStart.day'),
+        JSON_VALUE(TO_JSON(br.BasicReportDetails), '$.reportingInterval.reportStartDate.day')
+      ) AS STRING) AS ReportStartDay,
       CAST(JSON_VALUE(TO_JSON(br.BasicReportDetails), '$.reportingInterval.reportEnd.year') AS STRING) AS ReportEndYear,
       CAST(JSON_VALUE(TO_JSON(br.BasicReportDetails), '$.reportingInterval.reportEnd.month') AS STRING) AS ReportEndMonth,
       CAST(JSON_VALUE(TO_JSON(br.BasicReportDetails), '$.reportingInterval.reportEnd.day') AS STRING) AS ReportEndDay,
