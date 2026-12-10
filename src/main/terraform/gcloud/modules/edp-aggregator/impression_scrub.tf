@@ -182,6 +182,17 @@ resource "google_storage_bucket_iam_member" "impression_scrub_fixture_access" {
   bucket = google_storage_bucket.impression_scrub_fixture[each.key].name
   role   = "roles/storage.objectUser"
   member = module.impression_scrub_tee[each.key].mig_service_account.member
+
+  condition {
+    title = "Use only the impression scrub fixture paths"
+    # Cloud Storage authorizes object listing on the bucket, not on a prefix.
+    expression = join(" || ", concat(
+      ["resource.name == 'projects/_/buckets/${local.impression_scrub_fixture_bucket}'"],
+      [for prefix in ["requests", "private-stage", "raw"] :
+        "resource.name.startsWith('projects/_/buckets/${local.impression_scrub_fixture_bucket}/objects/${prefix}/')"
+      ],
+    ))
+  }
 }
 
 resource "google_storage_bucket_iam_member" "impression_scrub_fixture_metadata" {
@@ -213,7 +224,8 @@ resource "google_kms_crypto_key_iam_member" "impression_scrub_fixture_access" {
   member        = module.impression_scrub_tee[each.key].mig_service_account.member
 }
 
-# A KMS administrator can manage keys but cannot encrypt or decrypt fixture payloads.
+# The dev acceptance job runs as the Terraform service account. It encrypts the
+# synthetic inputs and decrypts the rewritten files using this fixture key.
 resource "google_kms_crypto_key_iam_member" "impression_scrub_fixture_test_access" {
   for_each = local.impression_scrub_fixture_enabled
 

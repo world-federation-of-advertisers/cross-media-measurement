@@ -32,7 +32,7 @@ setup and retain the last RPC failure and pipeline state. Each RPC has a
 ## Impression scrub acceptance test
 
 The worker needs the public Metadata Storage publication API and the scrub queue from the
-[EDPA deployment guide](../../../../../../../../docs/edpaggregator/deployment-guide.md).
+[EDPA deployment guide](/docs/edpaggregator/deployment-guide.md).
 
 The acceptance test seeds its own data in the provisioned synthetic dev
 deployment. It can delete every archive under the fixture's EDP. The test
@@ -40,19 +40,23 @@ pins the EDP, API addresses, bucket, and KMS key, and checks the deployed
 worker's storage configuration before seeding. The launcher supplies only
 TLS credential file paths.
 
-The test submits through the CLI, waits for each WorkItem, checks both rewrite
-results, the EDPA catalog references, and archived generations. It also checks that an unrelated object keeps its original generations.
+The test submits through the CLI and waits for each WorkItem. After both rewrites
+it checks the removed identifiers, the preserved fields, the exact catalog
+generations, and the removal of old generations. An unrelated control object
+must keep its original bytes and generations.
 
 ### Running the synthetic dev lane
 
 The dev stack provisions a Pub/Sub queue, a Confidential Space worker that scales
 to zero, and a dedicated versioned bucket and Cloud KMS key. Its only provider is
-`dataProviders/edpa-scrub-cloud-fixture`. The worker connects to the existing system
-API over mutual TLS. That server checks the worker's exact certificate and provider
-on every scrub call, then forwards eight scrub methods over its private connection
-to the internal catalog. The worker identity has no access to the shared impression
-or rank buckets. The fixture key uses the worker's Google Cloud service account;
-ordinary providers keep their existing EDP key authentication.
+`dataProviders/edpa-scrub-cloud-fixture`. The worker connects to the public Metadata
+Storage API over a private network using mutual TLS. The worker's Metadata
+Storage certificate grants eight inventory, fence, and publication calls for
+the fixture provider. The worker can list the dedicated bucket and access
+objects under the request, raw, and private staging prefixes. It has no access
+to the control objects or shared impression and rank buckets. The fixture key
+is available to the worker and to the deployment service account that runs the
+acceptance job. Ordinary providers keep their existing EDP key authentication.
 
 Once per dev installation, an authorized dev operator runs
 `tools/edpa-impression-scrub-dev bootstrap-tls`. The public certificate is mounted
@@ -78,8 +82,9 @@ It stops if it finds a raw file or incomplete upload it cannot attribute.
 
 The test generates fresh synthetic identifiers, writes two days of encrypted
 impression files and their archived generations, and registers them through
-EDPA. It submits plaintext and EDP KMS encrypted reference-bucket CSV files,
-then verifies the raw data and catalog registrations. It also checks that the
+EDPA. It submits plaintext and EDP KMS encrypted reference-bucket CSV files.
+Both use the fixed CSV header `reference_bucket`; the CLI selects the Parquet
+column separately. The test then verifies the raw data and catalog registrations. It also checks that the
 unrelated object is unchanged. Runs reuse the dedicated synthetic EDP, so a
 later run can remove archived generations from earlier runs even when they do
 not match its deletion request. Use the test output for debugging; earlier

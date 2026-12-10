@@ -23,7 +23,6 @@ import com.google.common.truth.Truth.assertThat
 import com.google.crypto.tink.aead.AeadConfig
 import com.google.crypto.tink.integration.gcpkms.GcpKmsClient
 import java.io.File
-import java.time.Duration
 import java.util.Properties
 import java.util.UUID
 import java.util.logging.Logger
@@ -38,6 +37,7 @@ import org.apache.parquet.crypto.ParquetCryptoRuntimeException
 import org.apache.parquet.example.data.Group
 import org.apache.parquet.hadoop.ParquetReader
 import org.apache.parquet.hadoop.example.GroupReadSupport
+import org.apache.parquet.schema.PrimitiveType.PrimitiveTypeName
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
@@ -125,11 +125,22 @@ class ImpressionScrubCloudTest {
       val eventIdColumn = setting("event-id-column")
       val priorRaw =
         rawObjects.associateWith { id -> rawRows(storage, id, rawConfig, column, eventIdColumn) }
-      check(priorRaw.values.all { rows -> rows.any { it.second == selectedBucket } }) {
+      check(priorRaw.values.all { rows -> rows.any { it.referenceBucket == selectedBucket } }) {
         "Both synthetic Parquet inputs must contain a matching row"
       }
-      check(priorRaw.values.all { rows -> rows.any { it.second == encryptedBucket } }) {
+      check(priorRaw.values.all { rows -> rows.any { it.referenceBucket == encryptedBucket } }) {
         "Both synthetic Parquet inputs must contain a separate match for the encrypted request"
+      }
+      check(
+        priorRaw.values.all { rows ->
+          rows.any {
+            it.referenceBucket != null &&
+              it.referenceBucket != selectedBucket &&
+              it.referenceBucket != encryptedBucket
+          }
+        }
+      ) {
+        "Both synthetic Parquet inputs must contain a reference bucket that neither request removes"
       }
 
       val apiTarget = setting("secure-computation-target")
@@ -170,6 +181,7 @@ class ImpressionScrubCloudTest {
       try {
         // Validate the synthetic fixture's own registrations before dispatching destructive work.
         checkRawCatalog()
+        // The CSV header is fixed. The CLI option separately selects the Parquet column.
         fun csvFor(bucket: String): ByteArray {
           val quoted = "\"" + bucket.replace("\"", "\"\"") + "\""
           return ("reference_bucket\n" + quoted + "\n").encodeToByteArray()
@@ -180,10 +192,7 @@ class ImpressionScrubCloudTest {
         checkRawCatalog()
 
         for (id in rawObjects) {
-          val expected =
-            priorRaw.getValue(id).map { (eventId, bucket) ->
-              eventId to bucket.takeUnless { it == selectedBucket }
-            }
+          val expected = priorRaw.getValue(id).map { it.withoutBuckets(setOf(selectedBucket)) }
           assertThat(rawRows(storage, id, rawConfig, column, eventIdColumn)).isEqualTo(expected)
           assertOnlyLive(storage, id, generations.getValue(id), provisionedBucket)
           assertParquetRequiresKeys(storage, live(storage, id))
@@ -203,9 +212,7 @@ class ImpressionScrubCloudTest {
         checkRawCatalog()
         for (id in rawObjects) {
           val expected =
-            priorRaw.getValue(id).map { (eventId, bucket) ->
-              eventId to bucket.takeUnless { it == selectedBucket || it == encryptedBucket }
-            }
+            priorRaw.getValue(id).map { it.withoutBuckets(setOf(selectedBucket, encryptedBucket)) }
           assertThat(rawRows(storage, id, rawConfig, column, eventIdColumn)).isEqualTo(expected)
           assertOnlyLive(storage, id, rawGenerations.getValue(id), provisionedBucket)
           assertParquetRequiresKeys(storage, live(storage, id))
@@ -246,7 +253,7 @@ class ImpressionScrubCloudTest {
       while (true) {
         when (val state = workItems.getWorkItem(getWorkItemRequest { this.name = name }).state) {
           WorkItem.State.SUCCEEDED -> {
-            logger.info { "$name SUCCEEDED" }
+            logger.info("$name SUCCEEDED")
             return@withTimeout
           }
           WorkItem.State.FAILED -> error("Synthetic scrub WorkItem failed: " + name)
@@ -278,9 +285,8 @@ class ImpressionScrubCloudTest {
   }
 
   private fun checkNoSoftDeletePolicy(storage: Storage, bucket: String) {
-    check(storage.get(bucket)?.softDeletePolicy?.retentionDuration == Duration.ZERO) {
-      "Create the synthetic impression bucket with a zero soft delete retention duration"
-    }
+    val metadata = checkNotNull(storage.get(bucket)) { "The synthetic fixture bucket is missing" }
+    ImpressionScrubCloudFixtureBinding.requireSoftDeleteDisabled(metadata)
   }
 
   private fun versions(storage: Storage, id: BlobId, option: Storage.BlobListOption): Set<Long> =
@@ -315,16 +321,48 @@ class ImpressionScrubCloudTest {
     conf: Configuration,
     bucket: String,
     eventId: String,
-  ): List<Pair<String, String?>> {
+  ): List<RawRow> {
     val path = downloadParquet(storage, live(storage, id))
     return ParquetReader.builder(GroupReadSupport(), path).withConf(conf).build().use { reader ->
       generateSequence { reader.read() }
         .map { row ->
-          row.getValueToString(row.type.getFieldIndex(eventId), 0) to row.valueOrNull(bucket)
+          check(row.type.containsField(eventId) && row.getFieldRepetitionCount(eventId) == 1) {
+            "Each fixture row must contain an event ID"
+          }
+          RawRow(row.valueOrNull(bucket), row.fieldValues(except = bucket))
         }
         .toList()
     }
   }
+
+  private data class RawRow(
+    val referenceBucket: String?,
+    val preservedFields: Map<String, List<Any>>,
+  ) {
+    fun withoutBuckets(buckets: Set<String>): RawRow =
+      if (referenceBucket != null && referenceBucket in buckets) copy(referenceBucket = null)
+      else this
+  }
+
+  private fun Group.fieldValues(except: String? = null): Map<String, List<Any>> =
+    type.fields
+      .withIndex()
+      .filter { it.value.name != except }
+      .associate { (index, field) ->
+        field.name to
+          List(getFieldRepetitionCount(index)) { occurrence ->
+            if (field.isPrimitive) {
+              when (field.asPrimitiveType().primitiveTypeName) {
+                PrimitiveTypeName.BINARY,
+                PrimitiveTypeName.FIXED_LEN_BYTE_ARRAY -> getBinary(index, occurrence)
+                PrimitiveTypeName.INT96 -> getInt96(index, occurrence)
+                else -> getValueToString(index, occurrence)
+              }
+            } else {
+              getGroup(index, occurrence).fieldValues()
+            }
+          }
+      }
 
   private fun Group.valueOrNull(column: String): String? =
     if (getFieldRepetitionCount(column) == 0) null
