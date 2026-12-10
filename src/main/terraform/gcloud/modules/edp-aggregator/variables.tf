@@ -735,6 +735,13 @@ variable "data_availability_publication_status_storage_roots" {
   }
 }
 
+variable "meta_impression_query_uber_jar_path" {
+  description = "Path to the Meta impression-query Cloud Function uber jar published by edp-components. When null, the function is not deployed."
+  type        = string
+  nullable    = true
+  default     = null
+}
+
 variable "vid_labeling_dispatch_work_item_queue" {
   description = "Optional Pub/Sub queue for durable VID dispatch. The DataWatcher configuration upload waits for it."
   type = object({
