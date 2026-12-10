@@ -987,16 +987,27 @@ class VidLabelerAppTest {
       }
       val row = parquetRow {
         columns["event_id_column"] = parquetValue { stringValue = "ordinary" }
+        columns["person_id_column"] = parquetValue { stringValue = "ordinary" }
       }
       val blob =
         mock<ParquetStorageClient.ParquetBlob> {
           onBlocking { readSchema() } doReturn
-            mapOf("event_id_column" to ParquetValue.KindCase.STRING_VALUE)
+            mapOf(
+              "event_id_column" to ParquetValue.KindCase.STRING_VALUE,
+              "person_id_column" to ParquetValue.KindCase.STRING_VALUE,
+            )
           onBlocking { readRows() } doReturn flowOf(row.columnsMap)
-          onBlocking { readKeyValueMetadata() } doReturn
-            mapOf(RawImpressionFileMetadata.EVENT_DATE_KEY to "2026-06-30")
         }
-      mockParquetStorageClient.stub { onBlocking { getBlob(any()) } doReturn blob }
+      val footer =
+        mock<ParquetStorageClient.ParquetFooter> {
+          on { keyValueMetadata } doReturn
+            mapOf(RawImpressionFileMetadata.EVENT_DATE_KEY to "2026-06-30")
+          on { nullableColumns } doReturn emptySet()
+        }
+      mockParquetStorageClient.stub {
+        onBlocking { getBlob(any()) } doReturn blob
+        onBlocking { readFooter(any()) } doReturn footer
+      }
       val attributes =
         PopulationAttributeWriter(
           TestEvent.getDescriptor(),
