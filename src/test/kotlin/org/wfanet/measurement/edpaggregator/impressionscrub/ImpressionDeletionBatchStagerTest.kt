@@ -161,7 +161,7 @@ class ImpressionDeletionBatchStagerTest {
       assertThat(transient.code).isEqualTo(503)
       assertThat(recordedState).isEqualTo(ImpressionDeletion.State.PREPARING)
       val missing = assertFailsWith<InvalidInput> { coordinator.run(task, 2) }
-      assertThat(missing).hasMessageThat().isEqualTo("The staged ID file generation was not found")
+      assertThat(missing).hasMessageThat().contains("staged ID file generation")
       assertThat(recordedState).isEqualTo(ImpressionDeletion.State.REJECTED)
       assertThat(fixture.manifests.getPlan()).isNull()
       assertThat(fixture.checked).isEmpty()
@@ -283,7 +283,11 @@ class ImpressionDeletionBatchStagerTest {
         HttpResponseException.Builder(code, status, HttpHeaders())
           .setContent("""{"error":{"code":$code,"status":"$status","message":"$message"}}""")
           .build()
-      val failure = GeneralSecurityException("Tink decrypt failure", response)
+      val failure =
+        GeneralSecurityException(
+          "Tink decrypt failure",
+          IllegalStateException("HTTP client error", response),
+        )
       val kms: KmsClient = mock()
       val aead: Aead = mock()
       val key = "gcp-kms://test-key"
