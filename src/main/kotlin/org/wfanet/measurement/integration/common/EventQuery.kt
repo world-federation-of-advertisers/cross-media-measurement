@@ -16,6 +16,7 @@
 
 package org.wfanet.measurement.integration.common
 
+import com.google.protobuf.Descriptors
 import java.time.ZoneOffset
 import org.wfanet.measurement.api.v2alpha.DataProviderKey
 import org.wfanet.measurement.api.v2alpha.EventGroup
@@ -28,13 +29,13 @@ import org.wfanet.measurement.loadtest.dataprovider.SyntheticGeneratorEventQuery
 /**
  * [SyntheticGeneratorEventQuery] for a test environment with EDP simulators.
  *
- * Always uses [TestEvent] as the event message type; integration tests today only exercise
- * `TestEvent`-based EDP simulators.
+ * Uses [TestEvent] by default.
  */
 class EventQuery(
   populationSpec: PopulationSpec,
   val eventGroupSpecByDataProvider: Map<DataProviderKey, SyntheticEventGroupSpec>,
-) : SyntheticGeneratorEventQuery(populationSpec, TestEvent.getDescriptor(), ZoneOffset.UTC) {
+  eventMessageDescriptor: Descriptors.Descriptor = TestEvent.getDescriptor(),
+) : SyntheticGeneratorEventQuery(populationSpec, eventMessageDescriptor, ZoneOffset.UTC) {
   /**
    * @param populationSpec v2alpha [PopulationSpec] used by the EDP simulators.
    * @param syntheticEventGroupSpecs Synthetic event group specs used by the EDP simulators, in
@@ -45,9 +46,11 @@ class EventQuery(
     populationSpec: PopulationSpec,
     syntheticEventGroupSpecs: List<SyntheticEventGroupSpec>,
     dataProviderNames: Iterable<String>,
+    eventMessageDescriptor: Descriptors.Descriptor = TestEvent.getDescriptor(),
   ) : this(
     populationSpec,
     buildEventGroupSpecsByDataProvider(syntheticEventGroupSpecs, dataProviderNames),
+    eventMessageDescriptor,
   )
 
   override fun getSyntheticDataSpec(eventGroup: EventGroup): SyntheticEventGroupSpec {
