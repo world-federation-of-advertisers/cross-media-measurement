@@ -38,10 +38,13 @@ import org.wfanet.measurement.edpaggregator.v1alpha.AdvanceUploadHealingStepRequ
 import org.wfanet.measurement.edpaggregator.v1alpha.ApproveUploadHealingOperationRequest
 import org.wfanet.measurement.edpaggregator.v1alpha.FinalizeUploadHealingOperationRequest
 import org.wfanet.measurement.edpaggregator.v1alpha.GetUploadHealingOperationRequest
+import org.wfanet.measurement.edpaggregator.v1alpha.GetUploadHealingStepRequest
 import org.wfanet.measurement.edpaggregator.v1alpha.LabeledOutputManifest
 import org.wfanet.measurement.edpaggregator.v1alpha.LabeledOutputManifestKt
 import org.wfanet.measurement.edpaggregator.v1alpha.ListUploadHealingOperationsRequest
 import org.wfanet.measurement.edpaggregator.v1alpha.ListUploadHealingOperationsResponse
+import org.wfanet.measurement.edpaggregator.v1alpha.ListUploadHealingStepsRequest
+import org.wfanet.measurement.edpaggregator.v1alpha.ListUploadHealingStepsResponse
 import org.wfanet.measurement.edpaggregator.v1alpha.RawImpressionUploadCorrectionCandidate
 import org.wfanet.measurement.edpaggregator.v1alpha.RawImpressionUploadModelLine
 import org.wfanet.measurement.edpaggregator.v1alpha.ReconcileUploadHealingOperationRequest
@@ -52,6 +55,7 @@ import org.wfanet.measurement.edpaggregator.v1alpha.UploadHealingOperationServic
 import org.wfanet.measurement.edpaggregator.v1alpha.UploadHealingStep
 import org.wfanet.measurement.edpaggregator.v1alpha.labeledOutputManifest
 import org.wfanet.measurement.edpaggregator.v1alpha.listUploadHealingOperationsResponse
+import org.wfanet.measurement.edpaggregator.v1alpha.listUploadHealingStepsResponse
 import org.wfanet.measurement.edpaggregator.v1alpha.reconcileUploadHealingOperationResponse
 import org.wfanet.measurement.edpaggregator.v1alpha.uploadHealingOperation
 import org.wfanet.measurement.edpaggregator.v1alpha.uploadHealingStep
@@ -61,6 +65,7 @@ import org.wfanet.measurement.internal.edpaggregator.LabeledOutputManifest as In
 import org.wfanet.measurement.internal.edpaggregator.LabeledOutputManifestKt as InternalManifestKt
 import org.wfanet.measurement.internal.edpaggregator.ListUploadHealingOperationsPageToken as InternalListOperationsPageToken
 import org.wfanet.measurement.internal.edpaggregator.ListUploadHealingOperationsRequestKt as InternalListOperationsRequestKt
+import org.wfanet.measurement.internal.edpaggregator.ListUploadHealingStepsPageToken as InternalListStepsPageToken
 import org.wfanet.measurement.internal.edpaggregator.RawImpressionUploadCorrectionCandidate as InternalCandidate
 import org.wfanet.measurement.internal.edpaggregator.RawImpressionUploadModelLineRecoveryAction as InternalRecoveryAction
 import org.wfanet.measurement.internal.edpaggregator.UploadHealingOperation as InternalOperation
@@ -71,8 +76,10 @@ import org.wfanet.measurement.internal.edpaggregator.advanceUploadHealingStepReq
 import org.wfanet.measurement.internal.edpaggregator.approveUploadHealingOperationRequest as internalApproveOperationRequest
 import org.wfanet.measurement.internal.edpaggregator.finalizeUploadHealingOperationRequest as internalFinalizeRequest
 import org.wfanet.measurement.internal.edpaggregator.getUploadHealingOperationRequest as internalGetOperationRequest
+import org.wfanet.measurement.internal.edpaggregator.getUploadHealingStepRequest as internalGetStepRequest
 import org.wfanet.measurement.internal.edpaggregator.labeledOutputManifest as internalManifest
 import org.wfanet.measurement.internal.edpaggregator.listUploadHealingOperationsRequest as internalListOperationsRequest
+import org.wfanet.measurement.internal.edpaggregator.listUploadHealingStepsRequest as internalListStepsRequest
 import org.wfanet.measurement.internal.edpaggregator.reconcileUploadHealingOperationRequest as internalReconcileRequest
 import org.wfanet.measurement.internal.edpaggregator.retryUploadHealingOperationRequest as internalRetryOperationRequest
 import org.wfanet.measurement.internal.edpaggregator.uploadHealingOperation as internalOperation
@@ -107,7 +114,10 @@ class UploadHealingOperationService(
           )
           .toPublic()
       } catch (e: StatusException) {
-        throw translateInternalError(e, "UploadHealingOperation could not be reconciled")
+        throw translateInternalError(
+          e,
+          e.invalidArgumentDescriptionOr("UploadHealingOperation could not be reconciled"),
+        )
       }
     return reconcileUploadHealingOperationResponse { uploadHealingOperation = operation }
   }
@@ -184,7 +194,9 @@ class UploadHealingOperationService(
     } catch (e: StatusException) {
       throw translateInternalError(
         e,
-        "UploadHealingOperation ${request.name} could not be finalized",
+        e.invalidArgumentDescriptionOr(
+          "UploadHealingOperation ${request.name} could not be finalized"
+        ),
       )
     }
   }
@@ -430,7 +442,7 @@ class UploadHealingOperationService(
             uploadHealingOperationId = key.uploadHealingOperationId
           }
         )
-        .toPublic()
+        .toPublic(includeSteps = false)
     } catch (e: StatusException) {
       throw translateInternalError(e, "UploadHealingOperation ${request.name} was not found")
     }
@@ -465,14 +477,12 @@ class UploadHealingOperationService(
         internalOperationStub.listUploadHealingOperations(
           internalListOperationsRequest {
             dataProviderResourceId = dataProviderKey.dataProviderId
-            pageSize =
-              if (request.pageSize == 0) DEFAULT_PAGE_SIZE
-              else request.pageSize.coerceAtMost(MAX_PAGE_SIZE)
+            pageSize = request.pageSize
             if (internalPageToken != null) pageToken = internalPageToken
             if (request.hasFilter()) {
               filter =
                 InternalListOperationsRequestKt.filter {
-                  stateIn += request.filter.stateInList.map { it.toInternal() }
+                  stateIn += request.filter.stateInList.distinct().map { it.toInternal() }
                 }
             }
           }
@@ -481,7 +491,78 @@ class UploadHealingOperationService(
         throw translateInternalError(e, "UploadHealingOperations could not be listed")
       }
     return listUploadHealingOperationsResponse {
-      uploadHealingOperations += response.uploadHealingOperationsList.map { it.toPublic() }
+      uploadHealingOperations +=
+        response.uploadHealingOperationsList.map { it.toPublic(includeSteps = false) }
+      if (response.hasNextPageToken()) {
+        nextPageToken = response.nextPageToken.toByteArray().base64UrlEncode()
+      }
+    }
+  }
+
+  override suspend fun getUploadHealingStep(
+    request: GetUploadHealingStepRequest
+  ): UploadHealingStep {
+    if (request.name.isEmpty()) required("name")
+    val key = UploadHealingStepKey.fromName(request.name) ?: invalid("name")
+    val id = key.uploadHealingStepId.toLongOrNull()?.takeIf { it > 0 } ?: invalid("name")
+    return try {
+      internalOperationStub
+        .getUploadHealingStep(
+          internalGetStepRequest {
+            dataProviderResourceId = key.dataProviderId
+            uploadHealingOperationId = key.uploadHealingOperationId
+            uploadHealingStepId = id
+          }
+        )
+        .toPublic(key.parentKey)
+    } catch (e: StatusException) {
+      throw translateInternalError(e, "UploadHealingStep ${request.name} could not be read")
+    }
+  }
+
+  override suspend fun listUploadHealingSteps(
+    request: ListUploadHealingStepsRequest
+  ): ListUploadHealingStepsResponse {
+    if (request.parent.isEmpty()) required("parent")
+    val parent = UploadHealingOperationKey.fromName(request.parent) ?: invalid("parent")
+    if (request.pageSize < 0) invalid("page_size")
+    val token =
+      if (request.pageToken.isEmpty()) null
+      else {
+        try {
+          InternalListStepsPageToken.parseFrom(request.pageToken.base64UrlDecode())
+        } catch (_: java.io.IOException) {
+          invalid("page_token")
+        } catch (_: IllegalArgumentException) {
+          invalid("page_token")
+        }
+      }
+    if (
+      token != null &&
+        (token.dataProviderResourceId != parent.dataProviderId ||
+          token.uploadHealingOperationId != parent.uploadHealingOperationId ||
+          token.operationEtag.isEmpty() ||
+          token.uploadHealingStepId <= 0 ||
+          token.sequenceNumber < 0)
+    ) {
+      invalid("page_token")
+    }
+    val response =
+      try {
+        internalOperationStub.listUploadHealingSteps(
+          internalListStepsRequest {
+            dataProviderResourceId = parent.dataProviderId
+            uploadHealingOperationId = parent.uploadHealingOperationId
+            pageSize = request.pageSize
+            if (token != null) pageToken = token
+          }
+        )
+      } catch (e: StatusException) {
+        if (e.status.code == Status.Code.UNIMPLEMENTED) throw e.status.asRuntimeException()
+        throw translateInternalError(e, "UploadHealingSteps could not be listed")
+      }
+    return listUploadHealingStepsResponse {
+      uploadHealingSteps += response.uploadHealingStepsList.map { it.toPublic(parent) }
       if (response.hasNextPageToken()) {
         nextPageToken = response.nextPageToken.toByteArray().base64UrlEncode()
       }
@@ -567,7 +648,7 @@ class UploadHealingOperationService(
     }
   }
 
-  private fun InternalOperation.toPublic(): UploadHealingOperation {
+  private fun InternalOperation.toPublic(includeSteps: Boolean = true): UploadHealingOperation {
     val operationKey = UploadHealingOperationKey(dataProviderResourceId, uploadHealingOperationId)
     return uploadHealingOperation {
       name = operationKey.toName()
@@ -589,7 +670,7 @@ class UploadHealingOperationService(
         rawImpressionUploadCorrectionCandidateIdsList.map {
           RawImpressionUploadCorrectionCandidateKey(dataProviderResourceId, it).toName()
         }
-      steps += this@toPublic.stepsList.map { it.toPublic(operationKey) }
+      if (includeSteps) steps += this@toPublic.stepsList.map { it.toPublic(operationKey) }
       createTime = this@toPublic.createTime
       updateTime = this@toPublic.updateTime
       etag = this@toPublic.etag
@@ -691,6 +772,9 @@ class UploadHealingOperationService(
   private fun invalid(field: String): Nothing =
     throw InvalidFieldValueException(field).asStatusRuntimeException(Status.Code.INVALID_ARGUMENT)
 
+  private fun StatusException.invalidArgumentDescriptionOr(fallback: String): String =
+    status.description?.takeIf { status.code == Status.Code.INVALID_ARGUMENT } ?: fallback
+
   private fun translateInternalError(
     exception: StatusException,
     publicDescription: String,
@@ -711,11 +795,6 @@ class UploadHealingOperationService(
       .withDescription(publicDescription)
       .withCause(exception)
       .asRuntimeException()
-  }
-
-  companion object {
-    private const val DEFAULT_PAGE_SIZE = 50
-    private const val MAX_PAGE_SIZE = 100
   }
 }
 

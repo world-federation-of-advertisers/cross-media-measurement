@@ -49,6 +49,7 @@ import org.wfanet.measurement.internal.edpaggregator.UploadHealingOperationServi
 import org.wfanet.measurement.internal.edpaggregator.UploadHealingStep
 import org.wfanet.measurement.internal.edpaggregator.getUploadHealingOperationRequest
 import org.wfanet.measurement.internal.edpaggregator.labeledOutputManifest
+import org.wfanet.measurement.internal.edpaggregator.listUploadHealingStepsRequest
 
 class UploadHealingOperationMigrationTest {
   @get:Rule val temporaryFolder = TemporaryFolder()
@@ -65,14 +66,14 @@ class UploadHealingOperationMigrationTest {
 
         for (provider in listOf("dp-one", "dp-two")) {
           assertThat(requestId(fixture.client, provider, OPERATION_ID)).isEqualTo(REQUEST_ID)
+          val service = reader(fixture.client)
           val operation =
-            reader(fixture.client)
-              .getUploadHealingOperation(
-                getUploadHealingOperationRequest {
-                  dataProviderResourceId = provider
-                  uploadHealingOperationId = OPERATION_ID
-                }
-              )
+            service.getUploadHealingOperation(
+              getUploadHealingOperationRequest {
+                dataProviderResourceId = provider
+                uploadHealingOperationId = OPERATION_ID
+              }
+            )
           assertThat(operation.planFormatVersion).isEqualTo(1)
           assertThat(operation.state)
             .isEqualTo(UploadHealingOperation.State.UPLOAD_HEALING_OPERATION_STATE_COMPLETE)
@@ -84,7 +85,8 @@ class UploadHealingOperationMigrationTest {
           assertThat(operation.reason).isEqualTo("legacy correction")
           assertThat(operation.labeledImpressionsBlobPrefix).isEqualTo(OUTPUT_PREFIX)
           assertThat(operation.rawImpressionUploadCorrectionCandidateIdsList).isEmpty()
-          val step = operation.stepsList.single()
+          assertThat(operation.stepsList).isEmpty()
+          val step = readSingleStep(service, provider)
           assertThat(step.sourceRawImpressionUploadResourceId).isEqualTo("bad-upload")
           assertThat(step.rawImpressionUploadModelLineResourceId).isEqualTo("model-line-row")
           assertThat(step.sequenceNumber).isEqualTo(1L)
@@ -136,22 +138,23 @@ class UploadHealingOperationMigrationTest {
       withDatabase { fixture ->
         seedOperation(fixture.client, "dp-one", OPERATION_ID, REQUEST_ID, 6L, 2L)
         fixture.upgrade()
+        val service = reader(fixture.client)
         val operation =
-          reader(fixture.client)
-            .getUploadHealingOperation(
-              getUploadHealingOperationRequest {
-                dataProviderResourceId = "dp-one"
-                uploadHealingOperationId = OPERATION_ID
-              }
-            )
+          service.getUploadHealingOperation(
+            getUploadHealingOperationRequest {
+              dataProviderResourceId = "dp-one"
+              uploadHealingOperationId = OPERATION_ID
+            }
+          )
         assertThat(operation.state)
           .isEqualTo(UploadHealingOperation.State.UPLOAD_HEALING_OPERATION_STATE_EVICTING)
         assertThat(operation.planFormatVersion).isEqualTo(2)
         assertThat(operation.rawImpressionUploadCorrectionCandidateIdsList)
           .containsExactly(CANDIDATE_ID)
-        assertThat(operation.stepsList.single().rawImpressionUploadCorrectionCandidateId)
-          .isEqualTo(CANDIDATE_ID)
-        assertThat(operation.stepsList.single().labeledOutputManifest).isEqualTo(MANIFEST)
+        assertThat(operation.stepsList).isEmpty()
+        val step = readSingleStep(service, "dp-one")
+        assertThat(step.rawImpressionUploadCorrectionCandidateId).isEqualTo(CANDIDATE_ID)
+        assertThat(step.labeledOutputManifest).isEqualTo(MANIFEST)
         assertThat(requestId(fixture.client, "dp-one", OPERATION_ID)).isEqualTo(REQUEST_ID)
         assertMigratedSchema(fixture.client)
       }
@@ -358,6 +361,21 @@ class UploadHealingOperationMigrationTest {
         .to(Value.COMMIT_TIMESTAMP)
         .build()
     client.write(operation, step)
+  }
+
+  private suspend fun readSingleStep(
+    service: UploadHealingOperationServiceCoroutineStub,
+    provider: String,
+  ): UploadHealingStep {
+    val page =
+      service.listUploadHealingSteps(
+        listUploadHealingStepsRequest {
+          dataProviderResourceId = provider
+          uploadHealingOperationId = OPERATION_ID
+        }
+      )
+    assertThat(page.hasNextPageToken()).isFalse()
+    return page.uploadHealingStepsList.single()
   }
 
   private fun reader(client: AsyncDatabaseClient): UploadHealingOperationServiceCoroutineStub {

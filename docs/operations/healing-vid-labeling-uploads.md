@@ -51,6 +51,62 @@ becomes its `ReconcileRequestId`.
 
 ## Inspect a correction
 
+Operation Get and List now return metadata without steps. Read ordered steps
+with `ListUploadHealingSteps`, passing the operation's name as the parent, or
+read a named step with `GetUploadHealingStep`. Operation pages contain at most
+10 items and step pages at most 3. A step page token pins an operation version.
+Restart from the first page on `ABORTED`; when combining metadata and steps,
+recheck the operation etag after listing.
+
+### Upgrade to metadata-only operation reads
+
+This changes the previously released response. Before promoting the first
+release containing this change, hold [Deploy Nightly](../../.github/workflows/deploy-nightly.yml)
+for affected environments and schedule a manual cutover. The normal automated
+rollout can deploy public and internal services together.
+
+Stop creating plans and resolve provisional plans with the previous release
+before pausing healing. Quiesce old clients, run the preflight below, and apply
+the Spanner migration. Wait for the migration to succeed before upgrading the internal persistence service and then
+the public API. Upgrade the controller, VID labeling consumers, and operator
+tooling. Verify operation reads return no steps and a step list returns a
+working continuation token, then resume clients and re-enable Deploy Nightly.
+Restart listings that were already in progress.
+
+If rolling back, quiesce clients again and restore the previous public API
+before the previous persistence service; resume with matching clients only
+after all components are restored. The added database constraints remain in
+effect unless removed separately.
+
+Before upgrading, check for rows that would fail the new Spanner constraints
+and for provisional plans:
+
+```sql
+SELECT DataProviderResourceId, UploadHealingOperationId
+FROM UploadHealingOperation
+WHERE BYTE_LENGTH(Reason) > 8192
+   OR BYTE_LENGTH(LabeledImpressionsBlobPrefix) > 2048
+   OR ARRAY_LENGTH(RawImpressionUploadCorrectionCandidateIds) > 512;
+
+SELECT DataProviderResourceId, UploadHealingOperationId, UploadHealingStepId
+FROM UploadHealingStep
+WHERE BYTE_LENGTH(LabeledOutputManifest) > 1048576
+   OR BYTE_LENGTH(CmmsModelLine) > 1024;
+
+-- OutputManifestState 1 is PROVISIONAL.
+SELECT DataProviderResourceId, UploadHealingOperationId
+FROM UploadHealingOperation
+WHERE OutputManifestState = 1;
+```
+
+The migration rejects out-of-bounds rows; it does not truncate or delete
+recovery data. Resolve any rows returned by the first two queries before
+proceeding. Resolve all active plans returned by the third query with the
+previous release: a provisional manifest can meet the stored byte limit but
+fail the new entry, URI, or finalization headroom limits. A new step can have up
+to 4096 manifest entries, 2048 UTF-8 bytes per URI, and a 1 MiB manifest
+including space for the eventual generation fields. URI and entry limits are also checked at finalization.
+
 Alerts identify the affected DataProvider and plan. List the plans requiring a decision or manual
 attention:
 

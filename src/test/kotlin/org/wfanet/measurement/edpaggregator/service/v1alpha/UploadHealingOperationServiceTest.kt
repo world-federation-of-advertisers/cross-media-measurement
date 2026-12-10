@@ -24,6 +24,8 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.junit.runners.JUnit4
+import org.mockito.kotlin.any
+import org.mockito.kotlin.whenever
 import org.wfanet.measurement.common.grpc.testing.GrpcTestServerRule
 import org.wfanet.measurement.common.grpc.testing.mockService
 import org.wfanet.measurement.edpaggregator.v1alpha.ListUploadHealingOperationsRequestKt
@@ -31,15 +33,24 @@ import org.wfanet.measurement.edpaggregator.v1alpha.RawImpressionUploadCorrectio
 import org.wfanet.measurement.edpaggregator.v1alpha.UploadHealingOperation
 import org.wfanet.measurement.edpaggregator.v1alpha.approveUploadHealingOperationRequest
 import org.wfanet.measurement.edpaggregator.v1alpha.getUploadHealingOperationRequest
+import org.wfanet.measurement.edpaggregator.v1alpha.getUploadHealingStepRequest
 import org.wfanet.measurement.edpaggregator.v1alpha.listUploadHealingOperationsRequest
+import org.wfanet.measurement.edpaggregator.v1alpha.listUploadHealingStepsRequest
 import org.wfanet.measurement.edpaggregator.v1alpha.retryUploadHealingOperationRequest
 import org.wfanet.measurement.internal.edpaggregator.ApproveUploadHealingOperationRequest as InternalApproveRequest
+import org.wfanet.measurement.internal.edpaggregator.GetUploadHealingStepRequest as InternalGetStepRequest
+import org.wfanet.measurement.internal.edpaggregator.LabeledOutputManifestKt as InternalManifestKt
+import org.wfanet.measurement.internal.edpaggregator.ListUploadHealingStepsRequest as InternalListStepsRequest
 import org.wfanet.measurement.internal.edpaggregator.RawImpressionUploadModelLineRecoveryAction as InternalRecoveryAction
 import org.wfanet.measurement.internal.edpaggregator.RetryUploadHealingOperationRequest as InternalRetryRequest
 import org.wfanet.measurement.internal.edpaggregator.UploadHealingOperation as InternalOperation
 import org.wfanet.measurement.internal.edpaggregator.UploadHealingOperationServiceGrpcKt as InternalServiceGrpcKt
 import org.wfanet.measurement.internal.edpaggregator.UploadHealingStep as InternalStep
 import org.wfanet.measurement.internal.edpaggregator.copy
+import org.wfanet.measurement.internal.edpaggregator.labeledOutputManifest as internalManifest
+import org.wfanet.measurement.internal.edpaggregator.listUploadHealingOperationsResponse as internalOperationsResponse
+import org.wfanet.measurement.internal.edpaggregator.listUploadHealingStepsPageToken as internalStepsPageToken
+import org.wfanet.measurement.internal.edpaggregator.listUploadHealingStepsResponse as internalStepsResponse
 import org.wfanet.measurement.internal.edpaggregator.uploadHealingOperation as internalOperation
 import org.wfanet.measurement.internal.edpaggregator.uploadHealingStep as internalStep
 
@@ -111,6 +122,148 @@ class UploadHealingOperationServiceTest {
       }
     }
   }
+
+  @Test
+  fun `get and list return metadata even if the backend includes steps`() =
+    runBlocking<Unit> {
+      whenever(internalService.getUploadHealingOperation(any())).thenReturn(INTERNAL_OPERATION)
+      whenever(internalService.listUploadHealingOperations(any()))
+        .thenReturn(internalOperationsResponse { uploadHealingOperations += INTERNAL_OPERATION })
+      val service = newService()
+      val name = "$DATA_PROVIDER/uploadHealingOperations/$OPERATION_ID"
+
+      val summary =
+        service.getUploadHealingOperation(getUploadHealingOperationRequest { this.name = name })
+      assertThat(summary.stepsList).isEmpty()
+      assertThat(summary.etag).isEqualTo(INTERNAL_OPERATION.etag)
+      assertThat(summary.serializedSize).isLessThan(1024)
+      val listed =
+        service.listUploadHealingOperations(
+          listUploadHealingOperationsRequest { parent = DATA_PROVIDER }
+        )
+      assertThat(listed.uploadHealingOperationsList).containsExactly(summary)
+      assertThat(listed.serializedSize).isLessThan(2048)
+    }
+
+  @Test
+  fun `full step page fits after public resource names are added`() =
+    runBlocking<Unit> {
+      val manifest = internalManifest {
+        repeat(1000) { index ->
+          blobs +=
+            InternalManifestKt.blobVersion {
+              blobUri = "gs://output/vid-labels/${"a".repeat(1000)}/$index"
+              generation = Long.MAX_VALUE
+            }
+        }
+      }
+      val name = "$DATA_PROVIDER/uploadHealingOperations/$OPERATION_ID"
+      whenever(internalService.listUploadHealingSteps(any()))
+        .thenReturn(
+          internalStepsResponse {
+            (1L..3L).forEach { id ->
+              uploadHealingSteps +=
+                INTERNAL_OPERATION.stepsList.single().copy {
+                  uploadHealingStepId = id
+                  labeledOutputManifest = manifest
+                }
+            }
+            nextPageToken = internalStepsPageToken {
+              dataProviderResourceId = "dp"
+              uploadHealingOperationId = OPERATION_ID
+              operationEtag = INTERNAL_OPERATION.etag
+              uploadHealingStepId = 3L
+            }
+          }
+        )
+      val response =
+        newService()
+          .listUploadHealingSteps(
+            listUploadHealingStepsRequest {
+              parent = name
+              pageSize = 100
+            }
+          )
+      assertThat(response.uploadHealingStepsList.map { it.name })
+        .containsExactlyElementsIn((1..3).map { "$name/uploadHealingSteps/$it" })
+        .inOrder()
+      assertThat(response.nextPageToken).isNotEmpty()
+      assertThat(response.serializedSize).isGreaterThan(3_000_000)
+      assertThat(response.serializedSize).isLessThan(4 * 1024 * 1024)
+      org.mockito.kotlin.verify(internalService).listUploadHealingSteps(any())
+    }
+
+  @Test
+  fun `step get and list return the same named resource and list preserves the cursor`() =
+    runBlocking<Unit> {
+      val token = internalStepsPageToken {
+        dataProviderResourceId = "dp"
+        uploadHealingOperationId = OPERATION_ID
+        operationEtag = INTERNAL_OPERATION.etag
+        uploadHealingStepId = 1L
+      }
+      whenever(internalService.listUploadHealingSteps(any())).thenAnswer { invocation ->
+        val request = invocation.getArgument<InternalListStepsRequest>(0)
+        assertThat(request.dataProviderResourceId).isEqualTo("dp")
+        assertThat(request.uploadHealingOperationId).isEqualTo(OPERATION_ID)
+        internalStepsResponse {
+          if (!request.hasPageToken()) {
+            uploadHealingSteps += INTERNAL_OPERATION.stepsList.single()
+            nextPageToken = token
+          } else {
+            assertThat(request.pageToken).isEqualTo(token)
+          }
+        }
+      }
+      whenever(internalService.getUploadHealingStep(any())).thenAnswer { invocation ->
+        val request = invocation.getArgument<InternalGetStepRequest>(0)
+        assertThat(request.dataProviderResourceId).isEqualTo("dp")
+        assertThat(request.uploadHealingOperationId).isEqualTo(OPERATION_ID)
+        assertThat(request.uploadHealingStepId).isEqualTo(1L)
+        INTERNAL_OPERATION.stepsList.single()
+      }
+      val service = newService()
+      val name = "$DATA_PROVIDER/uploadHealingOperations/$OPERATION_ID"
+      val first =
+        service.listUploadHealingSteps(
+          listUploadHealingStepsRequest {
+            parent = name
+            pageSize = 1
+          }
+        )
+      assertThat(first.uploadHealingStepsList.single().name).isEqualTo("$name/uploadHealingSteps/1")
+      assertThat(first.nextPageToken).isNotEmpty()
+      val step =
+        service.getUploadHealingStep(
+          getUploadHealingStepRequest { this.name = "$name/uploadHealingSteps/1" }
+        )
+      assertThat(step).isEqualTo(first.uploadHealingStepsList.single())
+      val last =
+        service.listUploadHealingSteps(
+          listUploadHealingStepsRequest {
+            parent = name
+            pageToken = first.nextPageToken
+          }
+        )
+      assertThat(last.uploadHealingStepsList).isEmpty()
+      assertThat(last.nextPageToken).isEmpty()
+      for (otherParent in
+        listOf(
+          "dataProviders/other/uploadHealingOperations/$OPERATION_ID",
+          "$DATA_PROVIDER/uploadHealingOperations/another-operation",
+        )) {
+        val error =
+          assertFailsWith<StatusRuntimeException> {
+            service.listUploadHealingSteps(
+              listUploadHealingStepsRequest {
+                parent = otherParent
+                pageToken = first.nextPageToken
+              }
+            )
+          }
+        assertThat(error.status.code).isEqualTo(Status.Code.INVALID_ARGUMENT)
+      }
+    }
 
   @Test
   fun `list forwards filters and page tokens`() = runBlocking {

@@ -53,10 +53,10 @@ import org.wfanet.measurement.edpaggregator.v1alpha.RawImpressionUploadServiceGr
 import org.wfanet.measurement.edpaggregator.v1alpha.UploadHealingOperationServiceGrpcKt
 import org.wfanet.measurement.edpaggregator.v1alpha.VidLabelingJobServiceGrpcKt
 import org.wfanet.measurement.edpaggregator.v1alpha.getRawImpressionUploadCorrectionCandidateRequest
-import org.wfanet.measurement.edpaggregator.v1alpha.getUploadHealingOperationRequest
 import org.wfanet.measurement.edpaggregator.vidlabeling.RawImpressionBlobMetadata
 import org.wfanet.measurement.edpaggregator.vidlabeling.VidLabelingDispatchSequencer
 import org.wfanet.measurement.edpaggregator.vidlabeling.VidLabelingDispatcher
+import org.wfanet.measurement.edpaggregator.vidlabeling.VidLabelingMetadataReader
 import org.wfanet.measurement.gcloud.gcs.GcsStorageClient
 import org.wfanet.measurement.securecomputation.controlplane.v1alpha.WorkItemAttemptsGrpcKt
 import org.wfanet.measurement.securecomputation.controlplane.v1alpha.WorkItemsGrpcKt
@@ -255,8 +255,10 @@ internal class VidLabelingDispatcherRuntime {
         rpcThrottlers = rpcThrottlers,
         getHealingOperation = { name ->
           try {
-            uploadHealingOperationStub.getUploadHealingOperation(
-              getUploadHealingOperationRequest { this.name = name }
+            VidLabelingMetadataReader.getHealingOperationWithSteps(
+              uploadHealingOperationStub,
+              name,
+              rpcThrottlers.metadataRead,
             )
           } catch (e: StatusException) {
             if (e.status.code == Status.Code.NOT_FOUND) null else throw e

@@ -45,13 +45,22 @@ service UploadHealingOperationService {
   rpc AdvanceUploadHealingStep(AdvanceUploadHealingStepRequest)
       returns (UploadHealingStep) {}
 
-  // Retrieves a healing operation and its ordered steps.
+  // Retrieves a healing operation without steps. Read steps with
+  // ListUploadHealingSteps.
   rpc GetUploadHealingOperation(GetUploadHealingOperationRequest)
       returns (UploadHealingOperation) {}
 
-  // Lists healing operations.
+  // Lists healing operations without steps.
   rpc ListUploadHealingOperations(ListUploadHealingOperationsRequest)
       returns (ListUploadHealingOperationsResponse) {}
+
+  // Retrieves one healing step.
+  rpc GetUploadHealingStep(GetUploadHealingStepRequest)
+      returns (UploadHealingStep) {}
+
+  // Lists the ordered steps of one healing operation.
+  rpc ListUploadHealingSteps(ListUploadHealingStepsRequest)
+      returns (ListUploadHealingStepsResponse) {}
 
   // Approves a correction plan with the operator's decision.
   rpc ApproveUploadHealingOperation(ApproveUploadHealingOperationRequest)
@@ -86,7 +95,8 @@ message ListUploadHealingOperationsRequest {
     }
   ];
 
-  // Maximum number of results to return.
+  // Maximum number of operations to return. Defaults to 10. Values above 10
+  // are coerced to 10.
   int32 page_size = 2 [(google.api.field_behavior) = OPTIONAL];
 
   // Page token received from a previous list request.
@@ -113,6 +123,44 @@ message ListUploadHealingOperationsRequest {
 message ListUploadHealingOperationsResponse {
   // Matching healing operations.
   repeated UploadHealingOperation upload_healing_operations = 1;
+
+  // Token for retrieving the next page.
+  string next_page_token = 2;
+}
+
+// Request message for `GetUploadHealingStep`.
+message GetUploadHealingStepRequest {
+  // The resource name of the step.
+  string name = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (google.api.resource_reference) = {
+      type: "edpaggregator.halo-cmm.org/UploadHealingStep"
+    }
+  ];
+}
+
+// Request message for `ListUploadHealingSteps`.
+message ListUploadHealingStepsRequest {
+  // The operation whose steps to list.
+  string parent = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (google.api.resource_reference) = {
+      type: "edpaggregator.halo-cmm.org/UploadHealingOperation"
+    }
+  ];
+
+  // Maximum number of steps to return. Defaults to 3. Values above 3 are
+  // coerced to 3.
+  int32 page_size = 2 [(google.api.field_behavior) = OPTIONAL];
+
+  // A token from the previous page. Restart the listing if the plan changed.
+  string page_token = 3 [(google.api.field_behavior) = OPTIONAL];
+}
+
+// Response message for `ListUploadHealingSteps`.
+message ListUploadHealingStepsResponse {
+  // Steps ordered by sequence number, then step ID.
+  repeated UploadHealingStep upload_healing_steps = 1;
 
   // Token for retrieving the next page.
   string next_page_token = 2;
