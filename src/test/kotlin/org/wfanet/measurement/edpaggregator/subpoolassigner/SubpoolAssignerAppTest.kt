@@ -29,6 +29,7 @@ import kotlin.test.assertFailsWith
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.runBlocking
+import org.apache.parquet.schema.MessageTypeParser
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.junit.runners.JUnit4
@@ -158,7 +159,24 @@ class SubpoolAssignerAppTest {
           onBlocking { readKeyValueMetadata() } doReturn emptyMap()
         }
       val parquet =
-        mock<ParquetStorageClient> { onBlocking { getBlob(any()) } doReturn parquetBlob }
+        mock<ParquetStorageClient> {
+          onBlocking { getBlob(any()) } doReturn parquetBlob
+          onBlocking { readFooter(any()) } doReturn
+            ParquetStorageClient.ParquetFooter(
+              keyValueMetadata = emptyMap(),
+              schema =
+                MessageTypeParser.parseMessageType(
+                  """
+                  message impressions {
+                    required binary raw_event_id (STRING);
+                    required binary raw_person_id (STRING);
+                    required int64 raw_time;
+                  }
+                  """
+                    .trimIndent()
+                ),
+            )
+        }
       val files =
         mock<RawImpressionUploadFileServiceCoroutineStub> {
           onBlocking { listRawImpressionUploadFiles(any(), any()) } doReturn

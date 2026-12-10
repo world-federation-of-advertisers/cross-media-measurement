@@ -64,6 +64,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import org.apache.hadoop.conf.Configuration
 import org.apache.hadoop.fs.Path
+import org.apache.parquet.schema.MessageTypeParser
 import org.junit.After
 import org.junit.Before
 import org.junit.Rule
@@ -846,6 +847,21 @@ class VidLabelerAppTest {
     scalar = scalarColumn { column = "input" }
   }
 
+  private fun stringInputFooter() =
+    ParquetStorageClient.ParquetFooter(
+      keyValueMetadata = mapOf(RawImpressionFileMetadata.EVENT_DATE_KEY to "2026-06-30"),
+      schema =
+        MessageTypeParser.parseMessageType(
+          """
+          message impressions {
+            required binary event_id_column (STRING);
+            required binary person_id_column (STRING);
+          }
+          """
+            .trimIndent()
+        ),
+    )
+
   private fun stubCollisionParquetInput() {
     val columns =
       mapOf(
@@ -857,15 +873,9 @@ class VidLabelerAppTest {
         on { readRows() } doReturn flowOf(columns)
         onBlocking { readSchema() } doReturn columns.mapValues { it.value.kindCase }
       }
-    val footer =
-      mock<ParquetStorageClient.ParquetFooter> {
-        on { keyValueMetadata } doReturn
-          mapOf(RawImpressionFileMetadata.EVENT_DATE_KEY to "2026-06-30")
-        on { nullableColumns } doReturn emptySet()
-      }
     mockParquetStorageClient.stub {
       onBlocking { getBlob(any()) } doReturn blob
-      onBlocking { readFooter(any()) } doReturn footer
+      onBlocking { readFooter(any()) } doReturn stringInputFooter()
     }
   }
 
@@ -1252,15 +1262,9 @@ class VidLabelerAppTest {
             )
           onBlocking { readRows() } doReturn flowOf(row.columnsMap)
         }
-      val footer =
-        mock<ParquetStorageClient.ParquetFooter> {
-          on { keyValueMetadata } doReturn
-            mapOf(RawImpressionFileMetadata.EVENT_DATE_KEY to "2026-06-30")
-          on { nullableColumns } doReturn emptySet()
-        }
       mockParquetStorageClient.stub {
         onBlocking { getBlob(any()) } doReturn blob
-        onBlocking { readFooter(any()) } doReturn footer
+        onBlocking { readFooter(any()) } doReturn stringInputFooter()
       }
       val attributes =
         PopulationAttributeWriter(
