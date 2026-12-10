@@ -1,0 +1,193 @@
+/*
+ * Copyright 2026 The Cross-Media Measurement Authors
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+package org.wfanet.measurement.edpaggregator.deploy.gcloud.dashboard
+
+import com.google.cloud.spanner.Struct
+import com.google.common.truth.Truth.assertThat
+import com.google.protobuf.util.JsonFormat
+import com.google.type.date
+import com.google.type.dateTime
+import com.google.type.timeZone
+import kotlinx.coroutines.flow.toList
+import kotlinx.coroutines.runBlocking
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.junit.runners.JUnit4
+import org.wfanet.measurement.edpaggregator.deploy.gcloud.dashboard.testing.DashboardSqlTemplates.readSqlFile
+import org.wfanet.measurement.gcloud.spanner.statement
+import org.wfanet.measurement.gcloud.spanner.testing.UsingSpannerEmulator
+import org.wfanet.measurement.internal.reporting.v2.BasicReportDetails
+import org.wfanet.measurement.internal.reporting.v2.basicReportDetails
+import org.wfanet.measurement.internal.reporting.v2.reportingInterval
+import org.wfanet.measurement.reporting.deploy.v2.gcloud.spanner.testing.Schemata
+
+/**
+ * Executes the BasicReport query that `requisition_overview.sql` pushes down to the reporting
+ * Spanner database, with the `BasicReports` table replaced by fixture rows.
+ *
+ * The Spanner emulator does not support `TO_JSON` on proto columns, so each fixture carries the
+ * proto3 JSON of a real [BasicReportDetails] in place of `TO_JSON(br.BasicReportDetails)`.
+ * Spanner's `TO_JSON` of `BasicReportDetails` produces that same mapping. Everything else in the
+ * query runs as deployed.
+ */
+@RunWith(JUnit4::class)
+class RequisitionOverviewReportPeriodTest :
+  UsingSpannerEmulator(Schemata.REPORTING_CHANGELOG_PATH) {
+
+  /** The measurement-period date parts of one output row. */
+  private data class Period(
+    val startYear: String?,
+    val startMonth: String?,
+    val startDay: String?,
+    val endYear: String?,
+    val endMonth: String?,
+    val endDay: String?,
+  )
+
+  @Test
+  fun `start date is read from either report start field`() {
+    val periods: Map<String, Period> = runPushedDownQuery()
+
+    assertThat(periods)
+      .containsExactly(
+        REPORT_START_DATE_TIME,
+        Period("2026", "3", "1", "2026", "4", "1"),
+        REPORT_START_DATE,
+        Period("2026", "5", "2", "2026", "6", "2"),
+        // The BasicReport's CreateTime is a column, not part of BasicReportDetails, so it cannot
+        // fill in for a missing measurement start.
+        NO_REPORT_START,
+        Period(null, null, null, "2026", "8", "3"),
+      )
+  }
+
+  /** Runs the pushed-down query over [FIXTURES] and returns each report's measurement period. */
+  private fun runPushedDownQuery(): Map<String, Period> = runBlocking {
+    val rows: List<Struct> =
+      spannerDatabase.databaseClient
+        .singleUse()
+        .executeQuery(statement(withFixtures(PUSHED_DOWN_QUERY)))
+        .toList()
+    rows.associate { row ->
+      row.getString("ExternalReportId") to
+        Period(
+          row.stringOrNull("ReportStartYear"),
+          row.stringOrNull("ReportStartMonth"),
+          row.stringOrNull("ReportStartDay"),
+          row.stringOrNull("ReportEndYear"),
+          row.stringOrNull("ReportEndMonth"),
+          row.stringOrNull("ReportEndDay"),
+        )
+    }
+  }
+
+  private fun Struct.stringOrNull(column: String): String? =
+    if (isNull(column)) null else getString(column)
+
+  companion object {
+    private const val REPORT_START_DATE_TIME = "report-start-date-time"
+    private const val REPORT_START_DATE = "report-start-date"
+    private const val NO_REPORT_START = "no-report-start"
+
+    private const val TABLE = "FROM BasicReports br"
+    private const val DETAILS_JSON = "TO_JSON(br.BasicReportDetails)"
+
+    /**
+     * The details of each fixture BasicReport, keyed by report ID. One sets each member of the
+     * `report_start_time` oneof and one sets neither.
+     */
+    private val FIXTURES: Map<String, BasicReportDetails> =
+      mapOf(
+        REPORT_START_DATE_TIME to
+          basicReportDetails {
+            reportingInterval = reportingInterval {
+              reportStart = dateTime {
+                year = 2026
+                month = 3
+                day = 1
+                hours = 5
+                timeZone = timeZone { id = "America/New_York" }
+              }
+              reportEnd = date {
+                year = 2026
+                month = 4
+                day = 1
+              }
+            }
+          },
+        REPORT_START_DATE to
+          basicReportDetails {
+            reportingInterval = reportingInterval {
+              reportStartDate = date {
+                year = 2026
+                month = 5
+                day = 2
+              }
+              reportEnd = date {
+                year = 2026
+                month = 6
+                day = 2
+              }
+            }
+          },
+        NO_REPORT_START to
+          basicReportDetails {
+            reportingInterval = reportingInterval {
+              reportEnd = date {
+                year = 2026
+                month = 8
+                day = 3
+              }
+            }
+          },
+      )
+
+    /**
+     * The BasicReport query `requisition_overview.sql` pushes to reporting Spanner, lifted verbatim
+     * from the Terraform template so the test exercises production SQL rather than a copy.
+     */
+    private val PUSHED_DOWN_QUERY: String by lazy {
+      val template = readSqlFile("requisition_overview.sql")
+      val connectionIndex = template.indexOf("reporting-conn")
+      check(connectionIndex >= 0) { "reporting-conn not found in requisition_overview.sql" }
+      val start = template.indexOf("'''", connectionIndex)
+      check(start >= 0) { "pushed-down query not found after the connection reference" }
+      val end = template.indexOf("'''", start + 3)
+      check(end >= 0) { "pushed-down query is not terminated" }
+      template.substring(start + 3, end)
+    }
+
+    /**
+     * Returns [query] reading [FIXTURES] instead of the `BasicReports` table, with each fixture's
+     * details as a JSON value where the query converts the proto column.
+     */
+    private fun withFixtures(query: String): String {
+      check(query.contains(TABLE)) { "Expected the query to read $TABLE" }
+      check(query.contains(DETAILS_JSON)) { "Expected the query to read $DETAILS_JSON" }
+      val printer = JsonFormat.printer().omittingInsignificantWhitespace()
+      val rows =
+        FIXTURES.entries.withIndex().joinToString("\n  UNION ALL\n  ") { (index, entry) ->
+          val json = printer.print(entry.value).replace("'", "\\'")
+          "SELECT ${index + 1} AS BasicReportId, 4 AS State, '${entry.key}' AS ExternalReportId, " +
+            "JSON '$json' AS BasicReportDetails"
+        }
+      return query
+        .replace(DETAILS_JSON, "br.BasicReportDetails")
+        .replace(TABLE, "FROM (\n  $rows\n) br")
+    }
+  }
+}
