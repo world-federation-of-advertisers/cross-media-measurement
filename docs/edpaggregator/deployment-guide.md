@@ -2496,14 +2496,19 @@ batches at once, each bounded by `max-files-in-parallel`. Set
 it seals the plan; sealed plans keep that value. The request's admission time
 is the cutoff for raw versions.
 New labeling work is held if any input was uploaded at or before the cutoff
-or its upload time is unknown. Work already claimed can finish, and work using
-only newer, clean versions can start during staging. At cutover the provider
-fence drains active work, then the worker verifies and publishes replacements
-for in-scope versions and completes archive cleanup. When preserving archives, the
-worker reuses the batch results for unchanged raw generations. Optional
-rank cleanup also reuses the no-match results for versions already checked
-by the batches. The finalizer still checks matched files, previously retained
-private archives, and any versions that were not scanned by the batches.
+or its upload time is unknown. Work already claimed can finish. When the
+request only covers raw storage, uploads with verified newer versions can
+continue labeling throughout staging, publication, and archive cleanup.
+Publication waits for older work already running; queued older work resumes
+after deletion completes. During publication, Metadata Storage asks callers
+to retry registrations of older or unverified versions after the deletion.
+A request with rank cleanup uses the provider fence to drain labeling before
+replacing rank maps. The worker verifies and publishes replacements for
+in-scope versions before completing archive cleanup. When preserving archives,
+it reuses the batch results for unchanged raw generations. Optional rank
+cleanup also reuses the no-match results for versions already checked by the
+batches. The finalizer checks matched files, previously retained private
+archives, and any versions that the batches did not scan.
 
 Before upgrading to a worker that reuses archive receipts, pause new submissions
 and let active coordinated deletions finish on the old version. Replace the

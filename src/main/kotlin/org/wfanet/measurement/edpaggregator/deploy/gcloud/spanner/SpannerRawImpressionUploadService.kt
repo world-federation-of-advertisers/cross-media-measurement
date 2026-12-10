@@ -48,6 +48,7 @@ import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.getActiveIm
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.getImpressionDeletionCutoff
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.getImpressionScrubFenceAttempt
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.getRawImpressionUploadByResourceId
+import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.getRawOnlyDeletionFenceCutoff
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.getVidLabelingEvictionFence
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.hasActiveDataAvailabilitySyncLease
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.hasActiveImpressionDeletion
@@ -302,7 +303,10 @@ class SpannerRawImpressionUploadService(
               }
               availabilityHandoffGateActive
             } else if (request.evictionOperationId.isEmpty()) {
-              true
+              txn.getRawOnlyDeletionFenceCutoff(
+                request.dataProviderResourceId,
+                activeEvictionFence.evictionOperationId,
+              ) == null
             } else {
               if (request.evictionOperationId != activeEvictionFence.evictionOperationId) {
                 throw Status.FAILED_PRECONDITION.withDescription(
@@ -573,15 +577,12 @@ class SpannerRawImpressionUploadService(
             requestedState ==
               VidLabelingEvictionFenceState.VID_LABELING_EVICTION_FENCE_STATE_EVICTING
           ) {
-            requireDrained(txn, request.dataProviderResourceId)
+            requireDrained(txn, provider, operation)
           }
-          txn.readDispatchableRawImpressionUploadIds(request.dataProviderResourceId).collect {
-            rawImpressionUploadId ->
-            txn.updateRawImpressionUploadProcessingDeferred(
-              request.dataProviderResourceId,
-              rawImpressionUploadId,
-              true,
-            )
+          if (txn.getRawOnlyDeletionFenceCutoff(provider, operation) == null) {
+            txn.readDispatchableRawImpressionUploadIds(provider).collect { rawImpressionUploadId ->
+              txn.updateRawImpressionUploadProcessingDeferred(provider, rawImpressionUploadId, true)
+            }
           }
           if (attempt != null) txn.recordImpressionScrubFenceAttempt(provider, operation, attempt)
           txn.insertVidLabelingEvictionFence(
@@ -696,7 +697,7 @@ class SpannerRawImpressionUploadService(
             request.state ==
               VidLabelingEvictionFenceState.VID_LABELING_EVICTION_FENCE_STATE_EVICTING
           ) {
-            requireDrained(txn, request.dataProviderResourceId)
+            requireDrained(txn, request.dataProviderResourceId, request.evictionOperationId)
           }
           txn.updateVidLabelingEvictionFenceState(
             request.dataProviderResourceId,
@@ -891,10 +892,12 @@ class SpannerRawImpressionUploadService(
   private suspend fun requireDrained(
     txn: AsyncDatabaseClient.TransactionContext,
     dataProviderResourceId: String,
+    operationId: String,
   ) {
+    val cutoff = txn.getRawOnlyDeletionFenceCutoff(dataProviderResourceId, operationId)
     if (
-      txn.hasIncompleteRawImpressionUploadRegistration(dataProviderResourceId) ||
-        txn.hasActiveRawImpressionUploadModelLine(dataProviderResourceId) ||
+      txn.hasIncompleteRawImpressionUploadRegistration(dataProviderResourceId, cutoff) ||
+        txn.hasActiveRawImpressionUploadModelLine(dataProviderResourceId, cutoff) ||
         txn.hasActiveDataAvailabilitySyncLease(dataProviderResourceId, clock.instant())
     ) {
       throw Status.FAILED_PRECONDITION.withDescription(

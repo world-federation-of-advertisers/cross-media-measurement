@@ -46,6 +46,7 @@ import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.getRawImpre
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.getRawImpressionUploadId
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.getRawImpressionUploadModelLineByResourceIds
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.getRawImpressionUploadState
+import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.getRawOnlyDeletionFenceCutoff
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.getVidLabelingEvictionFence
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.getVidLabelingEvictionOperationId
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.hasPendingVidLabelingCorrection
@@ -1270,7 +1271,12 @@ class SpannerRawImpressionUploadModelLineService(
     val upload =
       getRawImpressionUploadByResourceId(dataProviderResourceId, rawImpressionUploadResourceId)
         .rawImpressionUpload
-    if (upload.processingDeferred || upload.evictionOperationId == operationId) return
+    if (
+      upload.processingDeferred ||
+        upload.evictionOperationId == operationId ||
+        getRawOnlyDeletionFenceCutoff(dataProviderResourceId, operationId) != null
+    )
+      return
     throw Status.FAILED_PRECONDITION.withDescription(
         "VID-labeling eviction $operationId is in progress for DataProvider " +
           dataProviderResourceId
@@ -1314,6 +1320,15 @@ class SpannerRawImpressionUploadModelLineService(
           false,
         )
       }
+      return ""
+    }
+    val rawOnlyCutoff =
+      getRawOnlyDeletionFenceCutoff(dataProviderResourceId, fence.evictionOperationId)
+    if (
+      rawOnlyCutoff != null &&
+        upload.registrationComplete &&
+        !result.isHeldForImpressionDeletion(rawOnlyCutoff)
+    ) {
       return ""
     }
     if (upload.evictionOperationId == fence.evictionOperationId) {
