@@ -216,12 +216,11 @@ data class UnstagedImpressionGeneration(
  * sanitized replacement.
  */
 @OptIn(ExperimentalCoroutinesApi::class)
-fun unstagedImpressionGenerations(
-  baseline: Flow<ImpressionScrubFileFamily>,
-  current: Flow<ImpressionScrubFileFamily>,
+fun Flow<ImpressionScrubFileFamily>.unstagedImpressionGenerations(
+  current: Flow<ImpressionScrubFileFamily>
 ): Flow<UnstagedImpressionGeneration> = flow {
   coroutineScope {
-    val prior = baseline.cursor(this)
+    val prior = this@unstagedImpressionGenerations.cursor(this)
     val fresh = current.cursor(this)
     var before = prior.next()
     var now = fresh.next()

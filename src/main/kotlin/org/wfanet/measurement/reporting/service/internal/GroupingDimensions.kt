@@ -25,12 +25,15 @@ import org.wfanet.measurement.internal.reporting.v2.ReportingSetResultKt
 private typealias EnumTuple = List<Descriptors.EnumValueDescriptor>
 
 class GroupingDimensions(eventMessageDescriptor: Descriptors.Descriptor) {
+  private val maxVersion: Int =
+    EventTemplates.getEventDescriptor(eventMessageDescriptor).currentVersion
+  private val fieldsByPath: Map<String, EventTemplates.TemplateField> =
+    EventTemplates.getGroupableFields(eventMessageDescriptor).associateBy { it.path }
+
   val groupingByFingerprint: Map<Long, ReportingSetResult.Dimension.Grouping>
 
   init {
-    val maxVersion: Int = EventTemplates.getEventDescriptor(eventMessageDescriptor).currentVersion
-    val allGroupableFields: List<EventTemplates.TemplateField> =
-      EventTemplates.getGroupableFields(eventMessageDescriptor)
+    val allGroupableFields = fieldsByPath.values
     val valuesByFieldPath: Map<String, List<Descriptors.EnumValueDescriptor>> =
       allGroupableFields.associateBy(EventTemplates.TemplateField::path) { field ->
         // For now, all groupable fields must be enums.
@@ -72,6 +75,32 @@ class GroupingDimensions(eventMessageDescriptor: Descriptors.Descriptor) {
         }
       }
     }
+  }
+
+  /**
+   * Returns a fingerprint that can be decoded under this descriptor.
+   *
+   * Use the latest version containing every field in the grouping. This preserves fingerprints for
+   * current groupings while allowing reports on older model lines to use retired fields.
+   *
+   * @throws IllegalArgumentException if no version supports the grouping
+   */
+  fun getFingerprint(grouping: ReportingSetResult.Dimension.Grouping): Long {
+    var version = maxVersion
+    for (path in grouping.valueByPathMap.keys) {
+      val field = requireNotNull(fieldsByPath[path]) { "Unknown groupable field: $path" }
+      val versionRemoved = field.cmmsDescriptor.versionRemoved
+      if (versionRemoved > 0) {
+        version = minOf(version, versionRemoved - 1)
+      }
+    }
+
+    require(version > 0) { "Grouping is not supported by any event template version" }
+    val fingerprint = Normalization.computeFingerprint(version, grouping)
+    require(groupingByFingerprint[fingerprint] == grouping) {
+      "Grouping is not supported by any event template version"
+    }
+    return fingerprint
   }
 
   /** Generates the Cartesian product of [sets] as a sequence of tuples. */
