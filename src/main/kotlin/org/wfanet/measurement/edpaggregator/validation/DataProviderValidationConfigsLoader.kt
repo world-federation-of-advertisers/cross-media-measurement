@@ -25,6 +25,7 @@ import org.wfanet.measurement.common.parseTextProto
 import org.wfanet.measurement.config.edpaggregator.DataProviderValidationConfig
 import org.wfanet.measurement.config.edpaggregator.DataProviderValidationConfigs
 import org.wfanet.measurement.config.edpaggregator.ToleranceBand
+import org.wfanet.measurement.config.edpaggregator.copy
 
 /**
  * Loads [DataProviderValidationConfigs], enforcing the invariants that the config proto documents
@@ -43,6 +44,8 @@ object DataProviderValidationConfigsLoader {
    * Parses [reader] as a text-format [DataProviderValidationConfigs] and returns it validated, with
    * defaults applied.
    *
+   * @throws com.google.protobuf.TextFormat.ParseException if [reader] is not a text-format
+   *   [DataProviderValidationConfigs]
    * @throws IllegalArgumentException if the configuration violates an invariant
    */
   fun load(reader: Reader): DataProviderValidationConfigs =
@@ -70,22 +73,25 @@ object DataProviderValidationConfigsLoader {
         "Duplicate validation config for ${config.dataProvider}"
       }
     }
-    return configs
-      .toBuilder()
-      .apply {
-        for (builder in configsBuilderList) {
-          val tolerance = builder.toleranceBuilder
-          if (!tolerance.hasMinimumImpressionCount()) {
-            tolerance.minimumImpressionCount = DEFAULT_MINIMUM_IMPRESSION_COUNT
+    val configsWithDefaults =
+      configs.configsList.map { config ->
+        if (config.tolerance.hasMinimumImpressionCount()) {
+          config
+        } else {
+          config.copy {
+            tolerance = tolerance.copy { minimumImpressionCount = DEFAULT_MINIMUM_IMPRESSION_COUNT }
           }
         }
       }
-      .build()
+    return configs.copy {
+      this.configs.clear()
+      this.configs += configsWithDefaults
+    }
   }
 
   private fun validate(config: DataProviderValidationConfig) {
     val dataProvider = config.dataProvider
-    require(DataProviderKey.fromName(dataProvider) != null) {
+    requireNotNull(DataProviderKey.fromName(dataProvider)) {
       "data_provider must be a DataProvider resource name, got \"$dataProvider\""
     }
     require(config.hasEndpoint()) { "Missing endpoint for $dataProvider" }
@@ -127,15 +133,23 @@ object DataProviderValidationConfigsLoader {
       try {
         URI(endpointUri)
       } catch (e: URISyntaxException) {
-        throw IllegalArgumentException("Invalid endpoint.endpoint_uri for $dataProvider", e)
+        // The exception message repeats the whole URI, so report only why it is invalid.
+        throw IllegalArgumentException(
+          "Invalid endpoint.endpoint_uri for $dataProvider: ${e.reason} at index ${e.index}"
+        )
       }
-    val host = uri.host
+    val host = uri.host?.lowercase()
     require(uri.isAbsolute && !host.isNullOrEmpty()) {
       "endpoint.endpoint_uri must be an absolute URI with a host for $dataProvider"
     }
+    require(uri.rawUserInfo == null) {
+      "endpoint.endpoint_uri must not contain user info for $dataProvider"
+    }
     // The client sends an ID token with every request, so only allow plain HTTP for local tests.
-    require(uri.scheme == "https" || (uri.scheme == "http" && host in LOOPBACK_HOSTS)) {
-      "endpoint.endpoint_uri must use HTTPS for $dataProvider"
+    val scheme = uri.scheme.lowercase()
+    require(scheme == "https" || (scheme == "http" && host in LOOPBACK_HOSTS)) {
+      "endpoint.endpoint_uri must use HTTPS for $dataProvider, got scheme \"$scheme\" and host " +
+        "\"$host\""
     }
   }
 
