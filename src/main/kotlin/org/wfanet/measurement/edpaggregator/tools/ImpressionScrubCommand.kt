@@ -174,23 +174,29 @@ private fun buildSubmissionChannel(
   return buildMutualTlsChannel(apiTarget, signingCerts, certHost)
 }
 
+private const val WORK_ITEM_RPC_TIMEOUT_SECONDS = 30L
+
 internal suspend fun ensureImpressionScrubWorkItem(
   workItems: WorkItemsCoroutineStub,
   submission: CreateWorkItemRequest,
 ): WorkItem {
   try {
-    return workItems.ensureWorkItem(
-      ensureWorkItemRequest {
-        workItemId = submission.workItemId
-        workItem = submission.workItem
-      }
-    )
+    return workItems
+      .withDeadlineAfter(WORK_ITEM_RPC_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+      .ensureWorkItem(
+        ensureWorkItemRequest {
+          workItemId = submission.workItemId
+          workItem = submission.workItem
+        }
+      )
   } catch (e: StatusException) {
     if (e.status.code != Status.Code.FAILED_PRECONDITION) throw e
     // Ensure rejects terminal WorkItems, including a successful submission whose response was lost.
     val existing =
       try {
-        workItems.getWorkItem(getWorkItemRequest { name = "workItems/" + submission.workItemId })
+        workItems
+          .withDeadlineAfter(WORK_ITEM_RPC_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+          .getWorkItem(getWorkItemRequest { name = "workItems/" + submission.workItemId })
       } catch (_: StatusException) {
         throw e
       }

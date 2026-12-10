@@ -18,6 +18,7 @@ run-name: >-
   Update CMMS [${{ inputs.environment }}] |
   apply=${{ inputs.apply }},
   test=${{ inputs.run-tests }},
+  hmss=${{ inputs.run-hmss == true }},
   drain-workers=${{ inputs.drain-workers }},
   image-tag=${{ inputs.existing-image-tag }}
 
@@ -61,6 +62,10 @@ on:
         description: "Run tests"
         type: boolean
         default: true
+      run-hmss:
+        description: "Run the HMSS frequency suite (dev only; requires Run tests)"
+        type: boolean
+        default: false
       drain-workers:
         description: "Pause fetcher and stop WorkItem TEE workers for a coordinated upgrade"
         type: boolean
@@ -85,6 +90,17 @@ jobs:
     name: Validate deployment revision
     runs-on: ubuntu-24.04
     steps:
+    - name: Validate HMSS inputs
+      env:
+        RUN_HMSS: ${{ inputs.run-hmss == true }}
+        RUN_TESTS: ${{ inputs.run-tests }}
+        TARGET_ENVIRONMENT: ${{ inputs.environment }}
+      run: |
+        if [[ "$RUN_HMSS" == true && ( "$TARGET_ENVIRONMENT" != dev || "$RUN_TESTS" != true ) ]]; then
+          echo "::error::run-hmss=true requires environment=dev and run-tests=true."
+          exit 1
+        fi
+
     - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
 
     - name: Check deployment revision
@@ -810,6 +826,36 @@ jobs:
             --impersonate-service-account="dashboard-compliance@$GOOGLE_CLOUD_PROJECT.iam.gserviceaccount.com" \
             --project="$GOOGLE_CLOUD_PROJECT" \
             --dashboard-config="$DASHBOARD_CONFIG_FILE"
+
+  # The HMSS test temporarily changes EDP capabilities. Keep it separate from standard tests.
+  # Check the required jobs explicitly so a skipped optional rollout job does not skip HMSS.
+  run-edpa-hmss-cloud-test:
+    if: >-
+      ${{ !cancelled()
+      && github.event_name == 'workflow_dispatch'
+      && inputs.environment == 'dev'
+      && inputs.run-tests
+      && inputs.run-hmss
+      && needs.run-tests.result == 'success'
+      && needs.run-edpa-cloud-test.result == 'success'
+      && needs.run-edpa-reporting-integration-test.result == 'success'
+      && needs.run-dashboard-isolation-test.result == 'success'
+      && needs.run-dashboard-compliance-check.result == 'success' }}
+    needs: [
+      run-tests,
+      run-edpa-cloud-test,
+      run-edpa-reporting-integration-test,
+      run-dashboard-isolation-test,
+      run-dashboard-compliance-check
+    ]
+    uses: ./.github/workflows/edpa-reporting-integration-test.yml
+    secrets: inherit
+    permissions:
+      contents: read
+      id-token: write
+    with:
+      environment: ${{ inputs.environment }}
+      test-suite: multi-edp-hmss-frequency
 
   send-slack-notification:
     uses: ./.github/workflows/slack-nightly-build-notification.yml

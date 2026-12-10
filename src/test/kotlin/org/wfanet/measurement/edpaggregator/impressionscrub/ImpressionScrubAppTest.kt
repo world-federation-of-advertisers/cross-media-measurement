@@ -22,6 +22,7 @@ import io.grpc.CallOptions
 import io.grpc.Channel
 import io.grpc.ClientCall
 import io.grpc.MethodDescriptor
+import kotlin.test.assertFailsWith
 import kotlinx.coroutines.channels.ReceiveChannel
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.asFlow
@@ -63,7 +64,9 @@ class ImpressionScrubAppTest {
     val fake = FakeStorage()
     fake.csv = "reference_bucket\n001\n"
     assertThrows(IllegalArgumentException::class.java) {
-      runBlocking { app(fake).runWorkItem(request("event_id", InputFormat.PLAINTEXT), TEST_ATTEMPT) }
+      runBlocking {
+        app(fake).runWorkItem(request("event_id", InputFormat.PLAINTEXT), TEST_ATTEMPT)
+      }
     }
     assertThat(fake.catalogOperations).containsExactly("open")
     assertThat(fake.parquet).isEmpty()
@@ -76,7 +79,9 @@ class ImpressionScrubAppTest {
       fake.csv = "reference_bucket\n" + value
       val error =
         assertThrows(IllegalArgumentException::class.java) {
-          runBlocking { app(fake).runWorkItem(request("bucket", InputFormat.PLAINTEXT), TEST_ATTEMPT) }
+          runBlocking {
+            app(fake).runWorkItem(request("bucket", InputFormat.PLAINTEXT), TEST_ATTEMPT)
+          }
         }
       assertThat(error.message).doesNotContain(value)
       assertThat(fake.catalogOperations).isEmpty()
@@ -90,7 +95,9 @@ class ImpressionScrubAppTest {
     fake.recoverable = 1L
     val error =
       assertThrows(IllegalStateException::class.java) {
-        runBlocking { app(fake).runWorkItem(request("bucket", InputFormat.PLAINTEXT), TEST_ATTEMPT) }
+        runBlocking {
+          app(fake).runWorkItem(request("bucket", InputFormat.PLAINTEXT), TEST_ATTEMPT)
+        }
       }
     assertThat(error).hasMessageThat().contains("Purge pending")
     assertThat(fake.catalogOperations).containsExactly("open", "list", "publish", "purge").inOrder()
