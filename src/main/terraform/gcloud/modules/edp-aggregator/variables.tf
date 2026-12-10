@@ -814,13 +814,14 @@ variable "edpa_scheduled_job_inventory" {
       for id, item in var.edpa_scheduled_job_inventory :
       try(trimspace(id) != "" &&
         try(jsonencode(keys(item.labels)) == jsonencode(sort({
-          availability = ["data_provider_name", "edpa_data_availability_monitor_storage_root", "edpa_data_availability_monitor_model_line", "edpa_data_availability_monitor_edp_impression_path"]
-          vid_dispatch = ["data_provider_name"]
-          vid_health   = ["data_provider_name"]
-          vid_healing  = []
-          fetcher_http = ["service_name"]
-          compliance   = ["service_name"]
-          recovery     = ["container_name", "edpa_data_availability_recovery_edp_impression_path"]
+          availability           = ["data_provider_name", "edpa_data_availability_monitor_storage_root", "edpa_data_availability_monitor_model_line", "edpa_data_availability_monitor_edp_impression_path"]
+          vid_dispatch           = ["data_provider_name"]
+          vid_health             = ["data_provider_name"]
+          vid_healing            = []
+          fetcher_http           = ["service_name"]
+          compliance             = ["service_name"]
+          recovery               = ["container_name", "edpa_data_availability_recovery_edp_impression_path"]
+          event_group_activities = ["container_name", "data_provider_name"]
         }[item.job])), false) &&
         alltrue([for key, value in item.labels : try(
           trimspace(value) != "" || (
@@ -836,11 +837,45 @@ variable "edpa_scheduled_job_inventory" {
   }
 
   validation {
+    condition = alltrue([
+      for item in values(var.edpa_scheduled_job_inventory) :
+      item.job != "event_group_activities" || item.max_age_seconds == 90000
+    ])
+    error_message = "Event Group Activities sync must use a max age of 90000 seconds (25 hours)."
+  }
+
+  validation {
     condition = length(distinct([
       for item in values(var.edpa_scheduled_job_inventory) :
       try(jsonencode([item.job, item.labels]), null)
     ])) == length(var.edpa_scheduled_job_inventory)
     error_message = "Each scheduled job and label set can be configured only once."
+  }
+}
+
+# Cloud Monitoring returns no alert result when a referenced metric does not
+# exist. Register the existing histogram before the first CronJob run so the
+# missed-run query can report an enabled job that has never completed.
+resource "google_monitoring_metric_descriptor" "event_group_activity_sync_latency" {
+  project      = local.google_project_id
+  type         = "workload.googleapis.com/edpa.event_group_activity.sync_latency"
+  metric_kind  = "CUMULATIVE"
+  value_type   = "DISTRIBUTION"
+  unit         = "s"
+  display_name = "edpa.event_group_activity.sync_latency"
+  description  = "Time to complete the EventGroup activity sync operation"
+
+  labels { key = "data_provider_name" }
+  labels { key = "instrumentation_source" }
+  labels { key = "service_instance_id" }
+  labels { key = "service_name" }
+  labels { key = "service_namespace" }
+
+  # Cloud Monitoring can add labels when exporters add attributes. Keep
+  # that history, including when the last CronJob is suspended or removed.
+  lifecycle {
+    ignore_changes  = [labels]
+    prevent_destroy = true
   }
 }
 
@@ -856,6 +891,9 @@ locals {
     fetcher_http = { metric = "run.googleapis.com/request_count", resource = "cloud_run_revision", labels = { response_code = "200" }, sample_condition = "> 0" }
     compliance   = { metric = "run.googleapis.com/request_count", resource = "cloud_run_revision", labels = { response_code_class = "2xx" }, sample_condition = "> 0" }
     recovery     = { metric = "workload.googleapis.com/edpa.data_availability_recovery.errors", resource = "k8s_container", labels = {}, sample_condition = "== 0" }
+    # The duration histogram gets one observation when the sync reaches the end,
+    # even if individual Event Groups failed or elapsed time rounded to zero.
+    event_group_activities = { metric = "${google_monitoring_metric_descriptor.event_group_activity_sync_latency.type}_count", resource = "k8s_container", labels = {}, sample_condition = "> 0" }
   }
 
   edpa_paused_scheduled_jobs = toset(concat(
