@@ -32,7 +32,7 @@ setup and retain the last RPC failure and pipeline state. Each RPC has a
 ## Impression scrub acceptance test
 
 The worker needs the public Metadata Storage publication API and the scrub queue from the
-[EDPA deployment guide](../../../../../../../../docs/edpaggregator/deployment-guide.md).
+[EDPA deployment guide](/docs/edpaggregator/deployment-guide.md).
 
 The acceptance test is limited to the provisioned synthetic dev deployment.
 Wait for the dev worker, queue, and fixture bucket to be deployed before running
@@ -71,5 +71,8 @@ cert-collection-file=/path/to/roots.pem
 
 Pass the environment variable through Bazel's `--test_env` and run the
 `//src/test/kotlin/org/wfanet/measurement/edpaggregator/impressionscrub:ImpressionScrubCloudTest` target explicitly.
-The test submits through the CLI, waits for each WorkItem, checks both rewrite
-results, the EDPA catalog references, and archived generations. It also checks that an unrelated object keeps its original generations.
+Both requests use the CSV header `reference_bucket`; the
+`reference-bucket-column` setting selects the Parquet column independently.
+For both rewrites, the test checks the rows and preserved fields, the EDPA catalog
+references, and archived generations. It also checks that an unrelated object keeps
+its original generations.
