@@ -93,6 +93,8 @@ def check_function_policies(plan, project):
     telemetry_enabled = inputs.get("edpa_function_metric_policies_enabled", False)
     prefix = EDPA + 'google_monitoring_alert_policy.edpa_function_and_job['
     expected_terms = {
+        'activities_errors': ('event_group_activity.event_groups_processed', 'outcome="failed"'),
+        'activities_sync_overdue': ('event_group_activity.sync_latency_count', 'monitored_resource="k8s_container"'),
         'queue_function_http_errors': ('30m', 'response_code_class', '0.05'),
         'function_memory': ('container/memory/utilizations_bucket', '0.99', '0.85'),
         'function_capacity': ('container/instance_count', 'service_name'),
@@ -123,6 +125,7 @@ def check_function_policies(plan, project):
         'availability_rpc_persistent': '0s',
     }
     telemetry_dependent = {
+        'activities_sync_overdue',
         'availability_monitor_overdue',
         'availability_monitor_run_errors',
         'event_group_run_failures',
@@ -136,6 +139,7 @@ def check_function_policies(plan, project):
         'weekly_recovery_overdue',
     }
     scheduled_jobs = {
+        "activities_sync_overdue": "event_group_activities",
         "availability_monitor_overdue": "availability",
         "fetcher_recent_invocation_missing": "fetcher_http",
         "vid_missing_dispatch": "vid_dispatch",
@@ -180,6 +184,10 @@ def check_function_policies(plan, project):
                         'service_name=' + json.dumps(job["labels"]["service_name"]),
                     )
                 ), name
+            if kind == "event_group_activities":
+                assert job["max_age_seconds"] == 90000, job_id
+                for label in ("container_name", "data_provider_name"):
+                    assert f'{label}={json.dumps(job["labels"][label])}' in rule["query"], job_id
             age = job["max_age_seconds"]
             assert '"edpa_scheduled_job_id",' in rule["query"], name
             assert json.dumps(job_id.replace("$", "$$")) in rule["query"], name
@@ -190,7 +198,7 @@ def check_function_policies(plan, project):
         assert rule["duration"] == expected_periods.get(name, rule["duration"]), name
         found[name] = rule["query"]
     assert expected_terms.keys() <= found.keys(), expected_terms.keys() - found.keys()
-    assert len(found) == 59, "Wrong number of function alert policies"
+    assert len(found) == 60, "Wrong number of function alert policies"
     assert scheduled_jobs.keys() <= found.keys(), scheduled_jobs.keys() - found.keys()
     real_queries = [q for q in found.values() if q != "vector(0) > 0"]
     assert len(real_queries) == len(set(real_queries)), "Duplicate function alert queries"
