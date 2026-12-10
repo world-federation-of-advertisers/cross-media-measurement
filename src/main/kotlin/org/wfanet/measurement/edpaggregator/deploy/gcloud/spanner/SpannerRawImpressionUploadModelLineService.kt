@@ -1028,6 +1028,7 @@ class SpannerRawImpressionUploadModelLineService(
               rawImpressionUploadResourceId,
               currentState,
               nextState,
+              hasRanked = result.markRankingRequestId.isNotEmpty(),
             )
           } else {
             ""
@@ -1211,6 +1212,7 @@ class SpannerRawImpressionUploadModelLineService(
     rawImpressionUploadResourceId: String,
     currentState: State,
     nextState: State,
+    hasRanked: Boolean,
   ): String {
     val fence = getVidLabelingEvictionFence(dataProviderResourceId)
     val result =
@@ -1224,17 +1226,17 @@ class SpannerRawImpressionUploadModelLineService(
         .asRuntimeException()
     }
     val policy =
-      if (fence != null) {
-        getImpressionDeletionFencePolicy(dataProviderResourceId, fence.evictionOperationId)
-      } else if (deletionCutoff != null && nextState in RANK_WRITING_STATES) {
-        getApplyingImpressionDeletionFencePolicy(dataProviderResourceId)
-      } else {
-        null
+      fence?.let {
+        getImpressionDeletionFencePolicy(dataProviderResourceId, it.evictionOperationId)
       }
+    val startsRankWork =
+      currentState !in RANK_WRITING_STATES &&
+        (nextState in RANK_WRITING_STATES ||
+          (nextState == State.RAW_IMPRESSION_UPLOAD_MODEL_LINE_STATE_LABELING && hasRanked))
     if (
-      policy?.holdsRankWriters == true &&
-        nextState in RANK_WRITING_STATES &&
-        currentState !in RANK_WRITING_STATES
+      startsRankWork &&
+        (policy ?: getApplyingImpressionDeletionFencePolicy(dataProviderResourceId))
+          ?.holdsRankWork == true
     ) {
       throw Status.FAILED_PRECONDITION.withDescription(
           "Wait for impression deletion to finish rank cleanup before starting memoized labeling"

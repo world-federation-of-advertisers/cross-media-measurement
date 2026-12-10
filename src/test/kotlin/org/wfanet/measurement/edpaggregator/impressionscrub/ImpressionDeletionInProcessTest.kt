@@ -377,6 +377,7 @@ class ImpressionDeletionInProcessTest {
       val lookups = fixture.rankLookups.toList()
       assertThat(lookups).contains(RawFingerprintSource(ScrubObjectVersion(A, 10), archived = true))
 
+      fixture.failRankCompleteMarkerLookup = true
       fixture.archived.clear()
       fixture.archivesRecoverable = false
       fixture.coordinator.run(apply, 2)
@@ -502,6 +503,7 @@ class ImpressionDeletionInProcessTest {
     val softDeletedArchives = mutableSetOf<ScrubObjectVersion>()
     val unavailableRankArchives = mutableSetOf<ScrubObjectVersion>()
     var failUnreadableMarker = false
+    var failRankCompleteMarkerLookup = false
 
     private val inventory = flow {
       if (fenced && movingArchive) {
@@ -563,6 +565,13 @@ class ImpressionDeletionInProcessTest {
     private val manifests =
       ImpressionDeletionManifests(
         object : ImpressionDeletionManifests.Objects by manifestObjects {
+          override suspend fun exists(key: String): Boolean {
+            check(!failRankCompleteMarkerLookup || key != "rank-cleanup-complete.pb") {
+              "A durable rank checkpoint should not need the storage marker"
+            }
+            return manifestObjects.exists(key)
+          }
+
           override suspend fun create(key: String, value: ByteArray): ByteArray {
             check(!failUnreadableMarker || key != "unreadable-rank-source.pb") {
               "Cannot record unreadable rank source"

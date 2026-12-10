@@ -46,9 +46,12 @@ suspend fun AsyncDatabaseClient.ReadContext.hasActiveImpressionDeletion(
   }
 }
 
-data class ImpressionDeletionFencePolicy(val cutoff: Timestamp, val holdsRankWriters: Boolean)
+data class ImpressionDeletionFencePolicy(val cutoff: Timestamp, val holdsRankWork: Boolean)
 
-/** Old uploads stay paused; a rank cleanup also pauses writers until rank verification. */
+/**
+ * Old uploads stay paused; a rank cleanup also pauses workers that use rank maps until
+ * verification.
+ */
 suspend fun AsyncDatabaseClient.ReadContext.getImpressionDeletionFencePolicy(
   provider: String,
   operation: String,
@@ -79,7 +82,7 @@ private fun Struct.toFencePolicy(): ImpressionDeletionFencePolicy? {
   val details = ImpressionDeletionDetails.parseFrom(getBytes("Details").toByteArray())
   return ImpressionDeletionFencePolicy(
     getTimestamp("CreateTime"),
-    holdsRankWriters = details.purgeRankMaps && state != State.RANKS_CLEANED,
+    holdsRankWork = details.purgeRankMaps && state != State.RANKS_CLEANED,
   )
 }
 
