@@ -55,6 +55,7 @@ import org.wfanet.measurement.edpaggregator.v1alpha.RankerJobServiceGrpcKt.Ranke
 import org.wfanet.measurement.edpaggregator.v1alpha.RawImpressionUploadFileServiceGrpcKt.RawImpressionUploadFileServiceCoroutineStub
 import org.wfanet.measurement.edpaggregator.v1alpha.RawImpressionUploadModelLine
 import org.wfanet.measurement.edpaggregator.v1alpha.RawImpressionUploadModelLineServiceGrpcKt.RawImpressionUploadModelLineServiceCoroutineStub
+import org.wfanet.measurement.edpaggregator.v1alpha.RawImpressionUploadServiceGrpcKt.RawImpressionUploadServiceCoroutineStub
 import org.wfanet.measurement.edpaggregator.v1alpha.VidLabelerParams
 import org.wfanet.measurement.edpaggregator.v1alpha.VidLabelerParamsKt
 import org.wfanet.measurement.edpaggregator.v1alpha.VidLabelingJob
@@ -67,6 +68,7 @@ import org.wfanet.measurement.edpaggregator.v1alpha.listRawImpressionUploadModel
 import org.wfanet.measurement.edpaggregator.v1alpha.listVidLabelingJobsResponse
 import org.wfanet.measurement.edpaggregator.v1alpha.markRankerJobSucceededResponse
 import org.wfanet.measurement.edpaggregator.v1alpha.rankerJob
+import org.wfanet.measurement.edpaggregator.v1alpha.rawImpressionUpload
 import org.wfanet.measurement.edpaggregator.v1alpha.rawImpressionUploadFile
 import org.wfanet.measurement.edpaggregator.v1alpha.rawImpressionUploadModelLine
 import org.wfanet.measurement.edpaggregator.v1alpha.vidLabelerParams
@@ -75,6 +77,7 @@ import org.wfanet.measurement.securecomputation.controlplane.v1alpha.CreateWorkI
 import org.wfanet.measurement.securecomputation.controlplane.v1alpha.WorkItem.WorkItemParams
 import org.wfanet.measurement.securecomputation.controlplane.v1alpha.WorkItemsGrpcKt.WorkItemsCoroutineStub
 import org.wfanet.measurement.securecomputation.controlplane.v1alpha.workItem
+import org.wfanet.measurement.storage.BlobChangedException
 
 private const val UPLOAD = "dataProviders/dp/rawImpressionUploads/up1"
 private const val MODEL_LINE = "modelProviders/mp/modelSuites/ms/modelLines/ml1"
@@ -298,6 +301,11 @@ class VidRankBuilderTest {
       rankerJobsStub = rankerJobsStub,
       rawImpressionUploadModelLinesStub = modelLinesStub,
       vidLabelingJobsStub = vidLabelingJobsStub,
+      rawImpressionUploadsStub =
+        mock<RawImpressionUploadServiceCoroutineStub> {
+          onBlocking { getRawImpressionUpload(any(), any()) } doReturn
+            rawImpressionUpload { registrationComplete = true }
+        },
       rawImpressionUploadFilesStub = filesStub,
       workItemsStub = workItemsStub,
       rawImpressionUpload = UPLOAD,
@@ -311,6 +319,59 @@ class VidRankBuilderTest {
       rpcThrottlers = rpcThrottlers,
       traceContextProvider = traceContextProvider,
     )
+
+  @Test
+  fun `rank storage conflict exits cleanly after the winning job completed`() =
+    runBlocking<Unit> {
+      val failure = BlobChangedException("another rank writer")
+      val ranker =
+        mock<SubpoolRanker> { onBlocking { rank(any(), any(), any()) } doAnswer { throw failure } }
+      var reads = 0
+      val jobs =
+        mock<RankerJobServiceCoroutineStub> {
+          onBlocking { getRankerJob(any(), any()) } doAnswer
+            {
+              rankerJob {
+                name = RANKER_JOB
+                etag = "etag"
+                state = if (reads++ == 0) RankerJob.State.CREATED else RankerJob.State.SUCCEEDED
+              }
+            }
+        }
+      var parentReads = 0
+      val lines =
+        mock<RawImpressionUploadModelLineServiceCoroutineStub> {
+          onBlocking { listRawImpressionUploadModelLines(any(), any()) } doAnswer
+            {
+              listRawImpressionUploadModelLinesResponse {
+                rawImpressionUploadModelLines += rawImpressionUploadModelLine {
+                  name = PARENT_NAME
+                  cmmsModelLine = MODEL_LINE
+                  state =
+                    if (parentReads++ == 0) RawImpressionUploadModelLine.State.RANKING
+                    else RawImpressionUploadModelLine.State.LABELING
+                }
+              }
+            }
+        }
+      val result = builder(ranker, jobs, lines).run()
+      assertThat(result.outcome).isEqualTo("already_completed")
+      verifyBlocking(jobs, never()) { markRankerJobSucceeded(any(), any()) }
+      verifyBlocking(lines, never()) { markRawImpressionUploadModelLineLabeling(any(), any()) }
+    }
+
+  @Test
+  fun `rank storage conflict remains retryable when the job is unfinished`() =
+    runBlocking<Unit> {
+      val failure = BlobChangedException("unfinished rank output")
+      val ranker =
+        mock<SubpoolRanker> { onBlocking { rank(any(), any(), any()) } doAnswer { throw failure } }
+      val jobs = rankerJobsMock()
+      assertThat(assertFailsWith<BlobChangedException> { builder(ranker, jobs).run() })
+        .hasMessageThat()
+        .contains("unfinished")
+      verifyBlocking(jobs, never()) { markRankerJobSucceeded(any(), any()) }
+    }
 
   @Test
   fun `non-last job ranks its subpools and marks succeeded without fan-out`() = runBlocking {
@@ -402,7 +463,8 @@ class VidRankBuilderTest {
       assertThat(params.modelBlobPathsMap.getValue(MODEL_LINE)).isEqualTo("model/blob")
       verifyBlocking(modelLines) { markRawImpressionUploadModelLineLabeling(any(), any()) }
       assertThat(recordingThrottlers.kingdom.invocationCount).isEqualTo(0)
-      assertThat(recordingThrottlers.metadataRead.invocationCount).isEqualTo(4)
+      // Registration is checked before listing the sealed upload's files.
+      assertThat(recordingThrottlers.metadataRead.invocationCount).isEqualTo(5)
       assertThat(recordingThrottlers.metadataWrite.invocationCount).isEqualTo(3)
       assertThat(recordingThrottlers.controlPlane.invocationCount).isEqualTo(1)
       val rankSpan = spanExporter.finishedSpanItems.single { it.name == "edpa.vid_labeling.rank" }
@@ -944,6 +1006,11 @@ class VidRankBuilderTest {
         rankerJobsStub = rankerJobs,
         rawImpressionUploadModelLinesStub = modelLinesMock(),
         vidLabelingJobsStub = vidLabelingJobsMock(),
+        rawImpressionUploadsStub =
+          mock<RawImpressionUploadServiceCoroutineStub> {
+            onBlocking { getRawImpressionUpload(any(), any()) } doReturn
+              rawImpressionUpload { registrationComplete = true }
+          },
         rawImpressionUploadFilesStub = filesMock(),
         workItemsStub = mock(),
         rawImpressionUpload = UPLOAD,
@@ -1109,6 +1176,11 @@ class VidRankBuilderTest {
         rankerJobsStub = rankerJobs,
         rawImpressionUploadModelLinesStub = modelLinesMock(),
         vidLabelingJobsStub = vidLabelingJobs,
+        rawImpressionUploadsStub =
+          mock<RawImpressionUploadServiceCoroutineStub> {
+            onBlocking { getRawImpressionUpload(any(), any()) } doReturn
+              rawImpressionUpload { registrationComplete = true }
+          },
         rawImpressionUploadFilesStub = filesMock(),
         workItemsStub = mock(),
         rawImpressionUpload = UPLOAD,

@@ -46,15 +46,22 @@ object ProtoRowProjector {
   /** A resolved field path bound to the [column] it reads from. */
   class Binding(val path: List<FieldDescriptor>, val column: String)
 
+  /** Parquet kinds for signed and unsigned integers, excluding logical timestamps. */
+  val INTEGER_KINDS =
+    setOf(KindCase.INT32_VALUE, KindCase.INT64_VALUE, KindCase.UINT32_VALUE, KindCase.UINT64_VALUE)
+
   /** Parquet kinds coercible by [asLong] (integral / timestamp leaves). */
-  val INTEGRAL_KINDS =
-    setOf(
-      KindCase.INT32_VALUE,
-      KindCase.INT64_VALUE,
-      KindCase.UINT32_VALUE,
-      KindCase.UINT64_VALUE,
-      KindCase.TIMESTAMP_VALUE,
-    )
+  val INTEGRAL_KINDS = INTEGER_KINDS + KindCase.TIMESTAMP_VALUE
+
+  /** The decimal representation of an integer user ID, preserving its Parquet signedness. */
+  fun decimalIntegerOrNull(value: ParquetValue): String? =
+    when (value.kindCase) {
+      KindCase.INT32_VALUE -> value.int32Value.toString()
+      KindCase.INT64_VALUE -> value.int64Value.toString()
+      KindCase.UINT32_VALUE -> value.uint32Value.toUInt().toString()
+      KindCase.UINT64_VALUE -> value.uint64Value.toULong().toString()
+      else -> null
+    }
 
   /** Parquet kinds coercible by [asDouble] (floating leaves). */
   val FLOATING_KINDS =
