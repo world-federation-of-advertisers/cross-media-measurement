@@ -40,6 +40,7 @@ import org.wfanet.measurement.edpaggregator.v1alpha.RawImpressionUploadServiceGr
 import org.wfanet.measurement.edpaggregator.v1alpha.ScalarColumn
 import org.wfanet.measurement.edpaggregator.v1alpha.SubpoolAssignerParams
 import org.wfanet.measurement.edpaggregator.v1alpha.SubpoolAssignerParamsKt
+import org.wfanet.measurement.edpaggregator.v1alpha.VidLabelingJobServiceGrpcKt.VidLabelingJobServiceCoroutineStub
 import org.wfanet.measurement.edpaggregator.v1alpha.copy
 import org.wfanet.measurement.edpaggregator.v1alpha.subpoolAssignerParams
 import org.wfanet.measurement.queue.QueueSubscriber
@@ -144,9 +145,22 @@ class SubpoolAssignerAppTest {
       verifyNoInteractions(filesStub, parquetStorageClient)
     }
 
+  @Test
+  fun `rejects an empty labeling queue before starting work`() {
+    val filesStub = mock<RawImpressionUploadFileServiceCoroutineStub>()
+    val parquetStorageClient = mock<ParquetStorageClient>()
+    assertFailsWith<IllegalArgumentException> {
+      buildApp(filesStub, parquetStorageClient, vidLabelerQueue = "") {
+        error("Model loader must not run")
+      }
+    }
+    verifyNoInteractions(filesStub, parquetStorageClient)
+  }
+
   private fun buildApp(
     filesStub: RawImpressionUploadFileServiceCoroutineStub,
     parquetStorageClient: ParquetStorageClient,
+    vidLabelerQueue: String = "queues/vid-labeler",
     loadPoolEmitLabeler: () -> PoolEmitLabeler,
   ) =
     SubpoolAssignerApp(
@@ -156,6 +170,7 @@ class SubpoolAssignerAppTest {
       workItemsClient = mock<WorkItemsCoroutineStub>(),
       workItemAttemptsClient = mock<WorkItemAttemptsCoroutineStub>(),
       vidRankBuilderQueue = "queues/vid-rank-builder",
+      vidLabelerQueue = vidLabelerQueue,
       kmsClients = mapOf(DATA_PROVIDER to mock<KmsClient>()),
       getSubpoolMapStorageConfig = { StorageConfig(blobPrefix = it.blobPrefix) },
       getRawImpressionsStorageConfig = { StorageConfig(blobPrefix = it.blobPrefix) },
@@ -163,6 +178,7 @@ class SubpoolAssignerAppTest {
       rawImpressionUploadsStub = mock<RawImpressionUploadServiceCoroutineStub>(),
       rawImpressionUploadModelLinesStub = mock<RawImpressionUploadModelLineServiceCoroutineStub>(),
       rankerJobsStub = mock<RankerJobServiceCoroutineStub>(),
+      vidLabelingJobsStub = mock<VidLabelingJobServiceCoroutineStub>(),
       poolAssignmentJobsStub = mock<PoolAssignmentJobServiceCoroutineStub>(),
       rawImpressionUploadFilesStub = filesStub,
       buildParquetStorageClient = { _, _ -> parquetStorageClient },
