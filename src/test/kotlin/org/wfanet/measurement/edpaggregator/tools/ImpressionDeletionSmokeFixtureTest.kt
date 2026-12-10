@@ -20,6 +20,7 @@ import org.apache.hadoop.fs.Path as HadoopPath
 import org.apache.parquet.hadoop.ParquetReader
 import org.apache.parquet.hadoop.example.ExampleParquetWriter
 import org.apache.parquet.hadoop.example.GroupReadSupport
+import org.apache.parquet.schema.MessageType
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
@@ -71,7 +72,7 @@ class ImpressionDeletionSmokeFixtureTest {
         .use { reader ->
           val first = checkNotNull(reader.read())
           ExampleParquetWriter.builder(HadoopPath(plain.toUri()))
-            .withType(first.type)
+            .withType(first.type as MessageType)
             .withExtraMetaData(mapOf("event_date" to date.toString()))
             .build()
             .use { writer ->
@@ -115,7 +116,7 @@ class ImpressionDeletionSmokeFixtureTest {
           val first = checkNotNull(reader.read())
           ExampleParquetWriter.builder(HadoopPath(mixed.toUri()))
             .withConf(mixedConfig)
-            .withType(first.type)
+            .withType(first.type as MessageType)
             .withExtraMetaData(mapOf("event_date" to date.toString()))
             .build()
             .use { writer ->
