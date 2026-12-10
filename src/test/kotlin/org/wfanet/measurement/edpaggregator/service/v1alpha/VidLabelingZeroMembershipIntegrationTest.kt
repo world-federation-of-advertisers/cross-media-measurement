@@ -491,7 +491,6 @@ internal class VidLabelingZeroMembershipIntegrationTest :
       assertZeroCompleted(listUploads().single())
       val generations = outputGenerations(MEMOIZED_MODEL_LINE)
       assertThat(monitor.runHealth().recoveredTransitions).isEqualTo(0)
-      assertThat(monitor.runHealth().recoveredTransitions).isEqualTo(0)
       originals.forEach { workItemTransport.redeliverWorkItem(it.name) }
       awaitPipelineIdle()
       assertThat(outputGenerations(MEMOIZED_MODEL_LINE)).isEqualTo(generations)

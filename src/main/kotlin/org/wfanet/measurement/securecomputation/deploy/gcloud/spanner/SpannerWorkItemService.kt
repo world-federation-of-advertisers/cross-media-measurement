@@ -310,6 +310,7 @@ class SpannerWorkItemsService(
       ListWorkItemsRequestKt.filter {
         queueResourceIds += request.filter.queueResourceIdsList.distinct().sorted()
         states += request.filter.statesList.distinct().sortedBy { it.number }
+        excludeTerminal = request.filter.excludeTerminal
       }
     // A page token continues only the listing that issued it.
     if (request.hasPageToken() && request.pageToken.filter != filter) {
@@ -325,10 +326,18 @@ class SpannerWorkItemsService(
       } catch (e: QueueNotFoundException) {
         throw e.asStatusRuntimeException(Status.Code.FAILED_PRECONDITION)
       }
-    val states = filter.statesList
     return databaseClient.singleUse().use { txn ->
       val workItems: Flow<WorkItem> =
-        txn.readWorkItems(queueMapping, pageSize + 1, after, queueIds, states).map { it.workItem }
+        txn
+          .readWorkItems(
+            queueMapping,
+            pageSize + 1,
+            after,
+            queueIds,
+            filter.statesList,
+            filter.excludeTerminal,
+          )
+          .map { it.workItem }
       listWorkItemsResponse {
         workItems.collectIndexed { index, workItem ->
           if (index == pageSize) {

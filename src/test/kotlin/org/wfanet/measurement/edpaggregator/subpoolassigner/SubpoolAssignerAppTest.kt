@@ -207,8 +207,12 @@ class SubpoolAssignerAppTest {
   }
 
   @Test
-  fun `maps the static pass-through fields`() {
-    val template = SubpoolAssignerApp.buildVidRankBuilderParamsTemplate(validParams())
+  fun `maps the static pass-through fields including the queued event template version`() {
+    val queuedParams = validParams().copy { eventTemplateVersion = 3 }.toByteArray()
+    val template =
+      SubpoolAssignerApp.buildVidRankBuilderParamsTemplate(
+        SubpoolAssignerParams.parseFrom(queuedParams)
+      )
 
     assertThat(template.dataProvider).isEqualTo(DATA_PROVIDER)
     assertThat(template.rawImpressionUpload).isEqualTo(UPLOAD)
@@ -225,7 +229,7 @@ class SubpoolAssignerAppTest {
     assertThat(template.eventTemplateType)
       .isEqualTo("wfa.measurement.api.v2alpha.event_templates.testing.TestEvent")
     assertThat(template.populationSpecBlobUri).isEqualTo("gs://configs/population-spec.textproto")
-    assertThat(template.eventTemplateVersion).isEqualTo(1)
+    assertThat(template.eventTemplateVersion).isEqualTo(3)
     // Per-impression entity-key columns forwarded for the Phase-2 fan-out.
     assertThat(template.requiredEntityKeyFieldMappingMap).containsExactly("household", "hh_col")
     assertThat(template.optionalEntityKeyFieldMappingMap).containsExactly("creative", "cr_col")

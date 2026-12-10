@@ -27,6 +27,7 @@ import kotlinx.coroutines.runBlocking
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.junit.runners.JUnit4
+import org.wfanet.measurement.edpaggregator.rawimpressions.UserIdDigest
 import org.wfanet.measurement.edpaggregator.vidlabeler.utils.Bytes12IntMap
 
 @RunWith(JUnit4::class)
@@ -126,20 +127,8 @@ class MemoizedRankIndexCacheTest {
     val current =
       cache.getOrBuild(key("same-uri").copy(rawImpressionUpload = "current")) { index(42) }
     assertThat(current).isNotSameInstanceAs(historical)
-    assertThat(
-        historical
-          .lookup(org.wfanet.measurement.edpaggregator.rawimpressions.EventIdDigest(1L, 1))
-          .single()
-          .localRank
-      )
-      .isEqualTo(7L)
-    assertThat(
-        current
-          .lookup(org.wfanet.measurement.edpaggregator.rawimpressions.EventIdDigest(1L, 1))
-          .single()
-          .localRank
-      )
-      .isEqualTo(42L)
+    assertThat(historical.lookup(UserIdDigest(1L, 1)).single().localRank).isEqualTo(7L)
+    assertThat(current.lookup(UserIdDigest(1L, 1)).single().localRank).isEqualTo(42L)
   }
 
   @Test
@@ -147,12 +136,6 @@ class MemoizedRankIndexCacheTest {
     val cache = MemoizedRankIndexCache()
     assertFailsWith<IllegalStateException> { cache.getOrBuild(key("a")) { error("failed build") } }
     val rebuilt = cache.getOrBuild(key("a")) { index(7) }
-    assertThat(
-        rebuilt
-          .lookup(org.wfanet.measurement.edpaggregator.rawimpressions.EventIdDigest(1L, 1))
-          .single()
-          .localRank
-      )
-      .isEqualTo(7L)
+    assertThat(rebuilt.lookup(UserIdDigest(1L, 1)).single().localRank).isEqualTo(7L)
   }
 }

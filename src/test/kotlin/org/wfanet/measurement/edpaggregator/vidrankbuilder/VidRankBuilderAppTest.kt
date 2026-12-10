@@ -372,11 +372,12 @@ class VidRankBuilderAppTest {
   }
 
   @Test
-  fun `runWork carries pass-through fields into the memoized VidLabelerParams template`() =
+  fun `runWork carries the queued version and other pass-through fields into VidLabelerParams`() =
     runBlocking<Unit> {
       val published = mutableListOf<CreateWorkItemRequest>()
+      val queuedParams = buildMessage(validParams().copy { eventTemplateVersion = 3 })
 
-      createApp(workItemsStub = recordingWorkItems(published)).runWork(buildMessage(validParams()))
+      createApp(workItemsStub = recordingWorkItems(published)).runWork(queuedParams)
 
       val labelerParams = publishedParams(published.single())
       assertThat(labelerParams.dataProvider).isEqualTo(DATA_PROVIDER)
@@ -403,7 +404,7 @@ class VidRankBuilderAppTest {
       // Phase-2 rejects a WorkItem whose ModelLineConfig omits this, so the memoized fan-out has
       // to carry it the same way it carries the descriptor and the active window.
       assertThat(modelLineConfig.populationSpecBlobUri).isEqualTo(POPULATION_SPEC_BLOB_URI)
-      assertThat(modelLineConfig.eventTemplateVersion).isEqualTo(1)
+      assertThat(modelLineConfig.eventTemplateVersion).isEqualTo(3)
     }
 
   @Test

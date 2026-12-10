@@ -24,7 +24,7 @@ import java.time.Duration
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.test.assertFailsWith
-import kotlinx.coroutines.delay
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.runBlocking
 import org.junit.Rule
 import org.junit.Test
@@ -108,6 +108,7 @@ class VidLabelingRolloutCheckTest {
   private var ranked = false
   private var modelState = RawImpressionUploadModelLine.State.COMPLETED
   private var ignoreWorkItemFilter = false
+  private var filteredWorkItemPageError: Status? = null
   @get:Rule
   val server = GrpcTestServerRule {
     fun register(service: BindableService) {
@@ -121,7 +122,7 @@ class VidLabelingRolloutCheckTest {
             uploadReads++
             if (stallQuery) {
               try {
-                delay(30_000)
+                awaitCancellation()
               } finally {
                 queryCancelled.set(true)
               }
@@ -145,6 +146,9 @@ class VidLabelingRolloutCheckTest {
         override suspend fun listWorkItems(request: ListWorkItemsRequest) = listWorkItemsResponse {
           workItemReads++
           workItemRequests += request
+          if (request.filter.excludeTerminal && request.pageToken.isNotEmpty()) {
+            filteredWorkItemPageError?.let { throw it.asException() }
+          }
           // The real service accepts Queue resource names; WorkItem.queue is the bare ID.
           val queues = request.filter.queueInList.map { it.removePrefix("queues/") }
           val states = request.filter.stateInList
@@ -152,12 +156,17 @@ class VidLabelingRolloutCheckTest {
             if (ignoreWorkItemFilter) items
             else
               items.filter {
-                (queues.isEmpty() || it.queue in queues) && (states.isEmpty() || it.state in states)
+                (queues.isEmpty() || it.queue in queues) &&
+                  (states.isEmpty() || it.state in states) &&
+                  (!request.filter.excludeTerminal ||
+                    filteredWorkItemPageError != null ||
+                    (it.state != WorkItem.State.SUCCEEDED && it.state != WorkItem.State.FAILED))
               }
           val offset = request.pageToken.toIntOrNull() ?: 0
-          workItems += matching.drop(offset).take(request.pageSize)
-          if (offset + request.pageSize < matching.size) {
-            nextPageToken = (offset + request.pageSize).toString()
+          val pageSize = if (filteredWorkItemPageError == null) request.pageSize else 1
+          workItems += matching.drop(offset).take(pageSize)
+          if (offset + pageSize < matching.size) {
+            nextPageToken = (offset + pageSize).toString()
           }
         }
       }
@@ -331,8 +340,8 @@ class VidLabelingRolloutCheckTest {
       assertThat(healingReads).isEqualTo(1)
       val workItemFilter = workItemRequests.single().filter
       assertThat(workItemFilter.queueInList).containsExactly(QUEUE)
-      assertThat(workItemFilter.stateInList)
-        .containsExactly(WorkItem.State.QUEUED, WorkItem.State.RUNNING)
+      assertThat(workItemFilter.stateInList).isEmpty()
+      assertThat(workItemFilter.excludeTerminal).isTrue()
       assertThat(uploadRequests.single().filter.stateInList)
         .containsExactly(
           RawImpressionUpload.State.CREATED,
@@ -432,8 +441,7 @@ class VidLabelingRolloutCheckTest {
   @Test
   fun `unknown queue state blocks rollout`() =
     runBlocking<Unit> {
-      // A newer server can return a state this client does not know.
-      ignoreWorkItemFilter = true
+      // A newer server honoring the filter can return a state this client does not know.
       items =
         listOf(
           WorkItem.newBuilder()
@@ -443,6 +451,65 @@ class VidLabelingRolloutCheckTest {
             .build()
         )
       assertFailsWith<IllegalStateException> { drained() }
+    }
+
+  @Test
+  fun `rejected filtered cursor restarts a complete scoped scan`() =
+    runBlocking<Unit> {
+      filteredWorkItemPageError = Status.INVALID_ARGUMENT
+      items =
+        listOf(
+          workItem {
+            name = "workItems/done-1"
+            queue = QUEUE_ID
+            state = WorkItem.State.SUCCEEDED
+          },
+          workItem {
+            name = "workItems/done-2"
+            queue = QUEUE_ID
+            state = WorkItem.State.FAILED
+          },
+        )
+
+      drained()
+      assertThat(workItemRequests.map { it.pageToken }).containsExactly("", "1", "", "1").inOrder()
+      assertThat(workItemRequests.map { it.filter.excludeTerminal })
+        .containsExactly(true, true, false, false)
+        .inOrder()
+      assertThat(workItemRequests.map { it.filter.queueInList }.distinct())
+        .containsExactly(listOf(QUEUE))
+
+      items =
+        items +
+          WorkItem.newBuilder()
+            .setName("workItems/unknown")
+            .setQueue(QUEUE_ID)
+            .setStateValue(999)
+            .build()
+      val error = assertFailsWith<IllegalStateException> { drained() }
+      assertThat(error).hasMessageThat().contains("Unknown WorkItem state: workItems/unknown")
+    }
+
+  @Test
+  fun `unavailable filtered page fails without restarting`() =
+    runBlocking<Unit> {
+      filteredWorkItemPageError = Status.UNAVAILABLE
+      items =
+        listOf(
+          workItem {
+            name = "workItems/done"
+            queue = QUEUE_ID
+            state = WorkItem.State.SUCCEEDED
+          },
+          workItem {
+            name = "workItems/active"
+            queue = QUEUE_ID
+            state = WorkItem.State.RUNNING
+          },
+        )
+      val error = assertFailsWith<StatusException> { drained() }
+      assertThat(error.status.code).isEqualTo(Status.Code.UNAVAILABLE)
+      assertThat(workItemRequests.map { it.filter.excludeTerminal }).containsExactly(true, true)
     }
 
   @Test

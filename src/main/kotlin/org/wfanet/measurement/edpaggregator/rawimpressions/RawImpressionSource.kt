@@ -39,6 +39,7 @@ import org.wfanet.measurement.edpaggregator.v1alpha.RawImpressionUploadFileServi
 import org.wfanet.measurement.edpaggregator.v1alpha.getRawImpressionUploadFileRequest
 import org.wfanet.measurement.edpaggregator.v1alpha.listRawImpressionUploadFilesRequest
 import org.wfanet.measurement.storage.ParquetStorageClient
+import org.wfanet.measurement.storage.ParquetStorageClient.ParquetFooter
 import org.wfanet.measurement.storage.ParquetValue
 
 /**
@@ -279,18 +280,18 @@ class RawImpressionSource<E : ParquetRawEvent>(
    * [UserIdDigest]) are responsible for de-duplicating in their [BlobSink].
    *
    * @param openSink mints a fresh [BlobSink] for one input file, given its `blobUri` and the file's
-   *   plaintext Parquet footer key-value metadata (read once per file). Called once per file. The
-   *   returned sink's [BlobSink.processBatch] is invoked concurrently (see [BlobSink]); any state
-   *   shared across files captured by this lambda must be concurrency-safe.
+   *   plaintext Parquet footer (read once per file). Called once per file. The returned sink's
+   *   [BlobSink.processBatch] is invoked concurrently (see [BlobSink]); any state shared across
+   *   files captured by this lambda must be concurrency-safe.
    */
   /**
    * Reads the schema of the upload's first input file and fails if any column the mapping needs is
    * absent or has an incompatible type, so a renamed/dropped/retyped raw-impression column fails
    * loud at startup rather than silently leaving the target
    * [org.wfanet.virtualpeople.common.LabelerInput] field unset (or throwing) on every row
-   * (schema-drift detection, cross-media-measurement#3993). The schema is derived from the first
-   * row, so an **empty (zero-row)** first file fails loud immediately (there is also nothing to
-   * process). No-op if [columnKinds] is empty or the upload has no files.
+   * (schema-drift detection, cross-media-measurement#3993). The schema comes from the footer, so a
+   * NULL in the first row does not affect validation. No-op if [columnKinds] is empty or the upload
+   * has no files.
    *
    * @param columnKinds column -> the [ParquetValue.KindCase]s the mapper accepts for it (see
    *   [org.wfanet.measurement.edpaggregator.rawimpressions.LabelerInputMapper.referencedColumnKinds]).
@@ -314,7 +315,7 @@ class RawImpressionSource<E : ParquetRawEvent>(
   }
 
   suspend fun streamBlobs(
-    openSink: suspend (blobUri: String, footerMetadata: Map<String, String>) -> BlobSink<E>
+    openSink: suspend (blobUri: String, footer: ParquetFooter) -> BlobSink<E>
   ) {
     val blobs = discoverBlobs()
     logger.info(
@@ -346,7 +347,7 @@ class RawImpressionSource<E : ParquetRawEvent>(
    */
   private suspend fun processBlob(
     blob: RawImpressionBlob,
-    openSink: suspend (blobUri: String, footerMetadata: Map<String, String>) -> BlobSink<E>,
+    openSink: suspend (blobUri: String, footer: ParquetFooter) -> BlobSink<E>,
     cpuDispatcher: CoroutineDispatcher,
     inFlight: Semaphore,
     progress: ProgressTracker,
@@ -354,12 +355,12 @@ class RawImpressionSource<E : ParquetRawEvent>(
     val blobUri = blob.blobUri
     val startTime: TimeSource.Monotonic.ValueTimeMark = TimeSource.Monotonic.markNow()
     logger.fine { "Reading raw-impression file $blobUri" }
+    val generationMatchedBlobUri = blob.generationMatchedBlobUri
     val parquetBlob =
-      parquetStorageClient.getBlob(blob.generationMatchedBlobUri)
+      parquetStorageClient.getBlob(generationMatchedBlobUri)
         ?: error("Raw-impression blob not found: $blobUri")
-    // Read the file's plaintext footer key-value metadata once and hand it to the sink factory; the
-    // Phase-2 sink derives its entity keys from it ("Option Y"). Phase-0/1 sinks ignore it.
-    val sink = openSink(blobUri, parquetBlob.readKeyValueMetadata())
+    // The labeler uses the event date and the declared nullability of its identity columns.
+    val sink = openSink(blobUri, parquetStorageClient.readFooter(generationMatchedBlobUri))
     var primary: Throwable? = null
     try {
       // The per-file scope owns this file's batch jobs; it returns the reader's

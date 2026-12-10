@@ -61,6 +61,7 @@ import org.wfanet.measurement.internal.securecomputation.controlplane.listWorkIt
 import org.wfanet.measurement.internal.securecomputation.controlplane.retryWorkItemRequest as internalRetryWorkItemRequest
 import org.wfanet.measurement.internal.securecomputation.controlplane.workItem as internalWorkItem
 import org.wfanet.measurement.securecomputation.service.Errors
+import org.wfanet.measurement.securecomputation.service.internal.InvalidFieldValueException as InternalInvalidFieldValueException
 import org.wfanet.measurement.securecomputation.service.internal.QueueNotFoundException as InternalQueueNotFoundException
 import org.wfanet.measurement.securecomputation.service.internal.RequiredFieldNotSetException as InternalRequiredFieldNotSetException
 import org.wfanet.measurement.securecomputation.service.internal.WorkItemAlreadyExistsException
@@ -793,6 +794,7 @@ class WorkItemServiceTest {
             queueIn += "queues/vid-labeler-queue"
             stateIn += WorkItem.State.RUNNING
             stateIn += WorkItem.State.QUEUED
+            excludeTerminal = true
           }
       }
     )
@@ -810,6 +812,7 @@ class WorkItemServiceTest {
               queueResourceIds += "vid-rank-builder-queue"
               states += InternalWorkItem.State.QUEUED
               states += InternalWorkItem.State.RUNNING
+              excludeTerminal = true
             }
         }
       )
@@ -857,6 +860,11 @@ class WorkItemServiceTest {
           queueIn += "queues/vid-labeler-queue"
           stateIn += WorkItem.State.RUNNING
         },
+        ListWorkItemsRequestKt.filter {
+          queueIn += "queues/vid-labeler-queue"
+          stateIn += WorkItem.State.QUEUED
+          excludeTerminal = true
+        },
         ListWorkItemsRequest.Filter.getDefaultInstance(),
       )) {
       val exception =
@@ -874,6 +882,24 @@ class WorkItemServiceTest {
         .isEqualTo("page_token")
     }
     verifyBlocking(internalServiceMock, never()) { listWorkItems(any()) }
+  }
+
+  @Test
+  fun `listWorkItems reports a backend cursor rejection as invalid page token`() = runBlocking {
+    internalServiceMock.stub {
+      onBlocking { listWorkItems(any()) } doThrow
+        InternalInvalidFieldValueException("page_token")
+          .asStatusRuntimeException(Status.Code.INVALID_ARGUMENT)
+    }
+    val error =
+      assertFailsWith<StatusRuntimeException> {
+        service.listWorkItems(
+          listWorkItemsRequest { filter = ListWorkItemsRequestKt.filter { excludeTerminal = true } }
+        )
+      }
+    assertThat(error.status.code).isEqualTo(Status.Code.INVALID_ARGUMENT)
+    assertThat(error.errorInfo?.metadataMap?.get(Errors.Metadata.FIELD_NAME.key))
+      .isEqualTo("page_token")
   }
 
   @Test

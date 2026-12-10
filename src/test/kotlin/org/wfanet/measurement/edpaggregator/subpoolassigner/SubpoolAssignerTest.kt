@@ -291,9 +291,7 @@ class SubpoolAssignerTest {
     onBlocking { markPoolAssignmentJobSucceeded(any(), any()) } doAnswer
       {
         order.add("succeeded")
-        markPoolAssignmentJobSucceededResponse {
-          lastShardResult = MarkPoolAssignmentJobSucceededResponseKt.lastShardResult {}
-        }
+        markPoolAssignmentJobSucceededResponse { lastShard = true }
       }
     onBlocking { listPoolAssignmentJobs(any(), any()) } doReturn
       listPoolAssignmentJobsResponse { poolAssignmentJobs += shards }
@@ -783,6 +781,11 @@ class SubpoolAssignerTest {
     val store = storeMock()
     val ranker = rankerStubMock()
     val workItems = workItemsStubMock()
+    val rankedDate = date {
+      year = 2026
+      month = 6
+      day = 16
+    }
     val paj =
       mock<PoolAssignmentJobServiceCoroutineStub> {
         onBlocking { getPoolAssignmentJob(any(), any()) } doReturn
@@ -791,7 +794,10 @@ class SubpoolAssignerTest {
           markPoolAssignmentJobSucceededResponse {
             poolAssignmentJob = poolAssignmentJob { encryptedDek = DEK_MERGED }
             lastShardResult =
-              MarkPoolAssignmentJobSucceededResponseKt.lastShardResult { poolOffsets += 7L }
+              MarkPoolAssignmentJobSucceededResponseKt.lastShardResult {
+                poolOffsets += 7L
+                maxEventDate = rankedDate
+              }
           }
         onBlocking { listPoolAssignmentJobs(any(), any()) } doReturn
           listPoolAssignmentJobsResponse {
@@ -839,6 +845,14 @@ class SubpoolAssignerTest {
     val dekCaptor = argumentCaptor<EncryptedDek>()
     verifyBlocking(store) { mergeSubpool(any(), any(), dekCaptor.capture(), any()) }
     assertThat(dekCaptor.firstValue).isEqualTo(DEK_MERGED)
+    val published = argumentCaptor<CreateWorkItemRequest>()
+    verifyBlocking(workItems) { createWorkItem(published.capture(), any()) }
+    val params =
+      published.firstValue.workItem.workItemParams
+        .unpack(WorkItem.WorkItemParams::class.java)
+        .appParams
+        .unpack(VidRankBuilderParams::class.java)
+    assertThat(params.maxEventDate).isEqualTo(rankedDate)
     assertThat(recordingThrottlers.kingdom.invocationCount).isEqualTo(0)
     assertThat(recordingThrottlers.metadataRead.invocationCount).isEqualTo(3)
     assertThat(recordingThrottlers.metadataWrite.invocationCount).isEqualTo(3)

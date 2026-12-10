@@ -261,6 +261,7 @@ class WorkItemsService(
         queueResourceIds += queueIds.distinct().sorted()
         states +=
           request.filter.stateInList.map { it.toInternalState() }.distinct().sortedBy { it.number }
+        excludeTerminal = request.filter.excludeTerminal
       }
     // A page token continues only the listing that issued it.
     if (internalPageToken != null && internalPageToken.filter != internalFilter) {
@@ -292,12 +293,20 @@ class WorkItemsService(
             QueueNotFoundException(QueueKey(queueId).toName(), e)
               .asStatusRuntimeException(Status.Code.INVALID_ARGUMENT)
           }
+          InternalErrors.Reason.INVALID_FIELD_VALUE -> {
+            val fieldName = e.errorInfo?.metadataMap?.get(InternalErrors.Metadata.FIELD_NAME.key)
+            if (fieldName == "page_token" && e.status.code == Status.Code.INVALID_ARGUMENT) {
+              InvalidFieldValueException("page_token", e) { "$it does not match filter" }
+                .asStatusRuntimeException(Status.Code.INVALID_ARGUMENT)
+            } else {
+              backendError(e)
+            }
+          }
           InternalErrors.Reason.REQUIRED_FIELD_NOT_SET,
           InternalErrors.Reason.QUEUE_NOT_FOUND_FOR_WORK_ITEM,
           InternalErrors.Reason.INVALID_WORK_ITEM_STATE,
           InternalErrors.Reason.WORK_ITEM_NOT_FOUND,
           InternalErrors.Reason.WORK_ITEM_ATTEMPT_NOT_FOUND,
-          InternalErrors.Reason.INVALID_FIELD_VALUE,
           InternalErrors.Reason.INVALID_WORK_ITEM_ATTEMPT_STATE,
           InternalErrors.Reason.WORK_ITEM_ALREADY_EXISTS,
           InternalErrors.Reason.WORK_ITEM_ATTEMPT_ALREADY_EXISTS,

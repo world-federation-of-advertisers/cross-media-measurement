@@ -25,16 +25,9 @@ Cleanup removes object bytes before soft-deleting metadata so a failed deletion 
 
 A redelivered, already-SUCCEEDED labeling job skips index reads and resumes its existing completion or availability finalization, even if its daily files have since aged out.
 
-## Upgrade and rollback
+## First production rollout
 
-1. Check pending and retryable uploads have readable DAY_ONLY pointers for their expected subpools.
-2. Hold affected backfill work and drain old Phase-2 executions.
-3. Upgrade all VidRankBuilder workers to lifecycle-aware retention before upgrading VidLabeler.
-4. Replace and drain old labeler workers before resuming backfills.
-
-The API, rank-file format, and configuration remain compatible. Old and new labelers can emit different VIDs for a backfill, so do not mix them while processing that upload.
-
-Keep retention protection during rollback. Reverting the reader restores the historical-labeling bug; hold backfills until the corrected reader is restored.
+Deploy VidRankBuilder and VidLabeler through the normal deployment workflow before enabling the first memoized model line. There are no active memoized model lines to migrate in this initial rollout.
 
 Already-completed output is not automatically relabeled. Replaying a SUCCEEDED job preserves its existing output. Use the approved eviction, replacement-upload, and healing workflow to repair identified affected outputs after checking their raw inputs and historical state.
 

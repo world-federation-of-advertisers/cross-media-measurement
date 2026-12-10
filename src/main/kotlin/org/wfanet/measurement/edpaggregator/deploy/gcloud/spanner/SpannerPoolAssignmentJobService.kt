@@ -574,6 +574,13 @@ class SpannerPoolAssignmentJobService(
           )
         }
 
+        if ((request.poolOffsetsCount > 0) != request.hasMaxEventDate()) {
+          throw InvalidFieldValueException("max_event_date") { field ->
+              "$field must be present exactly when pool_offsets is nonempty"
+            }
+            .asStatusRuntimeException(Status.Code.INVALID_ARGUMENT)
+        }
+
         val validPreviousStates =
           setOf(State.POOL_ASSIGNMENT_STATE_CREATED, State.POOL_ASSIGNMENT_STATE_FAILED)
         if (currentJob.state !in validPreviousStates) {
@@ -612,6 +619,9 @@ class SpannerPoolAssignmentJobService(
             mergeState.maxEventDate,
             if (request.hasMaxEventDate()) request.maxEventDate else null,
           )
+        check(mergedOffsets.isNotEmpty() == (mergedMaxEventDate != null)) {
+          "Merged pool offsets and ranked event date must be present together"
+        }
         // This job is still non-succeeded; it is the final shard iff it is the only
         // remaining non-succeeded row for the (upload, model line).
         val isLastShard =

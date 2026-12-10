@@ -360,11 +360,6 @@ class MemoizedVidLabelingJobDispatcherTest {
       for (response in createResponses) {
         assertThat(response.toByteArray().size).isAtMost(3 * 1024 * 1024)
       }
-      println(
-        "Worst-case serialized bytes: job=${jobsByRequest.values.maxOf { it.toByteArray().size }}, " +
-          "request=${createRequests.maxOf { it.toByteArray().size }}, " +
-          "response=${createResponses.maxOf { it.toByteArray().size }}"
-      )
     }
 
   @Test
