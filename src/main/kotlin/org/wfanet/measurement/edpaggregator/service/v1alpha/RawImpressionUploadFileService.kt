@@ -23,6 +23,7 @@ import kotlin.coroutines.EmptyCoroutineContext
 import org.wfanet.measurement.common.api.ResourceKey
 import org.wfanet.measurement.common.base64UrlDecode
 import org.wfanet.measurement.common.base64UrlEncode
+import org.wfanet.measurement.edpaggregator.service.Errors
 import org.wfanet.measurement.edpaggregator.service.InvalidFieldValueException
 import org.wfanet.measurement.edpaggregator.service.RawImpressionUploadFileKey
 import org.wfanet.measurement.edpaggregator.service.RawImpressionUploadFileNotFoundException
@@ -137,6 +138,7 @@ class RawImpressionUploadFileService(
           }
         )
       } catch (e: StatusException) {
+        Errors.translateImpressionDeletionInProgress(e)?.let { throw it }
         throw when (InternalErrors.getReason(e)) {
           InternalErrors.Reason.RAW_IMPRESSION_UPLOAD_NOT_FOUND ->
             RawImpressionUploadNotFoundException(request.parent, e)
@@ -295,6 +297,7 @@ class RawImpressionUploadFileService(
           }
         )
       } catch (e: StatusException) {
+        Errors.translateImpressionDeletionInProgress(e)?.let { throw it }
         throw when (InternalErrors.getReason(e)) {
           InternalErrors.Reason.RAW_IMPRESSION_UPLOAD_NOT_FOUND ->
             RawImpressionUploadNotFoundException(request.parent, e)

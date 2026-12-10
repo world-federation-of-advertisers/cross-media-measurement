@@ -382,3 +382,17 @@ kt_jvm_test(
         "@wfa_common_jvm//src/main/kotlin/org/wfanet/measurement/storage:parquet_storage_client",
     ],
 )
+
+kt_jvm_test(
+    name = "ImpressionDeletionSmokeTestCommandTest",
+    srcs = ["ImpressionDeletionSmokeTestCommandTest.kt"],
+    test_class = "org.wfanet.measurement.edpaggregator.tools.ImpressionDeletionSmokeTestCommandTest",
+    deps = [
+        "//src/main/kotlin/org/wfanet/measurement/edpaggregator/tools:impression_deletion_smoke_test_command",
+        "@wfa_common_jvm//imports/java/com/google/api/gax",
+        "@wfa_common_jvm//imports/java/com/google/cloud/storage",
+        "@wfa_common_jvm//imports/java/org/junit",
+        "@wfa_common_jvm//imports/kotlin/kotlin/test",
+        "@wfa_common_jvm//imports/kotlin/org/mockito/kotlin",
+    ],
+)

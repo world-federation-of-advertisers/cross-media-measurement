@@ -98,7 +98,22 @@ class ImpressionDeletionSmokeFixture(runId: UUID) {
         HadoopReadOptions.builder(conf, hadoopPath).build(),
       )
       .use { reader ->
-        val metadata = reader.footer.fileMetaData
+        val footer = reader.footer
+        val metadata = footer.fileMetaData
+        val decryptor = metadata.fileDecryptor?.takeUnless { it.plaintextFile() }
+        check(
+          footer.blocks.isNotEmpty() &&
+            footer.blocks.all { block ->
+              block.columns.size == metadata.schema.columns.size &&
+                block.columns.all { chunk ->
+                  // Chunk metadata detects column-key encryption. The footer-key flag lives in
+                  // the reader's decryption setup even when the chunk's metadata is already clear.
+                  chunk.isEncrypted || decryptor?.getColumnSetup(chunk.path)?.isEncrypted == true
+                }
+            }
+        ) {
+          "Every synthetic Parquet column chunk must be encrypted"
+        }
         check(metadata.keyValueMetaData["event_date"] == date.toString()) {
           "The rewritten fixture has a different event date"
         }

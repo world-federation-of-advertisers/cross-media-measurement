@@ -74,7 +74,9 @@ private const val PAGE_SIZE = 25
   description = ["Tests a market's deployed deletion lane with an isolated synthetic EDP."],
   mixinStandardHelpOptions = true,
 )
-private class ImpressionDeletionSmokeTestCommand : Callable<Int> {
+internal class ImpressionDeletionSmokeTestCommand(
+  private val storageClient: () -> Storage = { StorageOptions.getDefaultInstance().service }
+) : Callable<Int> {
   @Mixin private lateinit var tls: TlsFlags
   @Spec private lateinit var spec: CommandSpec
   @Option(names = ["--metadata-storage-public-api-target"], required = true)
@@ -92,10 +94,18 @@ private class ImpressionDeletionSmokeTestCommand : Callable<Int> {
   @Option(names = ["--first-event-date"], required = true) private lateinit var firstDate: LocalDate
   @Option(names = ["--artifacts-directory"], required = true) private lateinit var artifacts: Path
   @Option(names = ["--purge-rank-maps"]) private var purgeRanks = false
+
+  @Option(
+    names = ["--operation-timeout"],
+    description =
+      ["Maximum wait for both uploads, and separately for deletion (ISO-8601, default: PT30M)."],
+  )
+  private var operationTimeout: Duration = Duration.ofMinutes(30)
   @ArgGroup(exclusive = true, multiplicity = "1")
   private lateinit var archive: ImpressionScrubCommand.ArchiveOptions
 
   override fun call(): Int {
+    require(archive.purge != archive.delete) { "Choose exactly one archive option" }
     val providerId = provider.removePrefix("dataProviders/")
     require(
       provider == "dataProviders/$providerId" && providerId.matches(Regex("[A-Za-z0-9_-]{1,63}"))
@@ -109,7 +119,10 @@ private class ImpressionDeletionSmokeTestCommand : Callable<Int> {
       "Both synthetic event dates must be today or earlier (UTC)"
     }
     require(Files.isDirectory(artifacts)) { "Create a private artifacts directory first" }
-    val storage = StorageOptions.getDefaultInstance().service
+    require(operationTimeout.toMillis() > 0L) {
+      "--operation-timeout must be at least one millisecond"
+    }
+    val storage = storageClient()
     val config = ImpressionScrubConfiguration.load(storage, configUri)
     val paths = FixturePaths.load(storage, config, providerId, purgeRanks)
     val ranksByLine = config.rankUserIdColumns[provider].orEmpty()
@@ -141,7 +154,7 @@ private class ImpressionDeletionSmokeTestCommand : Callable<Int> {
         )
         val files = days.map { smoke.upload(runId, it, kekUri) }
         val uploads =
-          withTimeout(Duration.ofMinutes(30).toMillis()) {
+          withTimeout(operationTimeout.toMillis()) {
             files.map { smoke.waitForUpload(provider, it) }
           }
         val beforeRanks = if (purgeRanks) smoke.readRanks(uploads.map { it.upload }) else emptyMap()
@@ -187,11 +200,12 @@ private class ImpressionDeletionSmokeTestCommand : Callable<Int> {
         check(submit.execute(*args.toTypedArray()) == 0) {
           "Submission did not finish. Retry with the same request UUID, file, and options."
         }
-        withTimeout(Duration.ofMinutes(30).toMillis()) { smoke.waitForDeletion(name) }
+        withTimeout(operationTimeout.toMillis()) { smoke.waitForDeletion(name) }
         for ((file, registration) in files.zip(uploads)) {
           smoke.verifyRaw(file, registration.file, archive.purge)
         }
         if (purgeRanks) smoke.verifyRanks(uploads.map { it.upload }, beforeRanks, archive.purge)
+        if (!archive.purge) smoke.verifyWholeArchiveDeletion(purgeRanks)
         smoke.verifyStoragePolicy()
         smoke.verifyPrivateStaging()
         output.println(
@@ -237,8 +251,12 @@ private data class FixturePaths(
   val stage: Location,
   val archives: Location,
   val ranks: Location?,
+  val verifiedNoSoftDeleteBuckets: Set<String>,
 ) {
   fun checkBucket(storage: Storage) {
+    require(raw.bucket in verifiedNoSoftDeleteBuckets) {
+      "Add the independently verified fixture bucket to the worker's verified-no-soft-delete-buckets"
+    }
     val bucket = requireNotNull(storage.get(raw.bucket)) { "Synthetic bucket not found" }
     val binding =
       HexFormat.of()
@@ -293,6 +311,11 @@ private data class FixturePaths(
           required("$id.private-stage"),
           required("$id.archive-prefix"),
           config.properties.getProperty("$id.rank-prefix")?.let { Location.parse(it) },
+          config.properties
+            .getProperty("verified-no-soft-delete-buckets", "")
+            .split(Regex("[,\\s]+"))
+            .filter { it.isNotBlank() }
+            .toSet(),
         )
       require(!ranks || paths.ranks != null) { "Configure rank-prefix before testing rank cleanup" }
       val fixtureScopes =
@@ -342,7 +365,14 @@ private data class RankSlot(
   val type: RankIndexBlob.BlobType,
 )
 
-private data class RankContents(val version: Blob, val entries: Map<UserIdDigest, Int>)
+private data class RankEntry(val rank: Int, val lastSeenEpochDay: Int?)
+
+private data class RankAssignments(val rankedSize: Int, val entries: Map<UserIdDigest, RankEntry>)
+
+private data class RankContents(val version: Blob, val assignments: RankAssignments) {
+  val entries
+    get() = assignments.entries
+}
 
 private class MarketSmoke(
   private val storage: Storage,
@@ -554,8 +584,13 @@ private class MarketSmoke(
           val blob = checkNotNull(storage.get(id)) { "Registered rank map is missing" }
           val slot = RankSlot(parent, row.cmmsModelLine, row.poolOffset, row.blobType)
           check(
-            put(slot, RankContents(blob, rankEntries(blob, row.encryptedDek, row.blobChecksum))) ==
-              null
+            put(
+              slot,
+              RankContents(
+                blob,
+                readRankAssignments(blob, row.encryptedDek, row.blobChecksum, row.poolOffset),
+              ),
+            ) == null
           ) {
             "More than one active synthetic rank registration in a slot"
           }
@@ -574,10 +609,17 @@ private class MarketSmoke(
     check(after.keys == before.keys) { "The registered rank map slots changed" }
     for ((slot, old) in before) {
       val replacement = after.getValue(slot)
-      check(replacement.entries == old.entries - target) {
-        "The target rank is still present or an unaffected rank changed"
+      check(replacement.assignments == old.assignments.copy(entries = old.entries - target)) {
+        "The target rank is still present, or a retained rank, last-seen date or rank bound changed"
       }
-      if (target !in old.entries) continue
+      if (target !in old.entries) {
+        if (!preserve) {
+          check(retainedArchive("ranks", old.version, "rank") == null) {
+            "Found an archive for an unmatched rank map after whole-file deletion"
+          }
+        }
+        continue
+      }
       check(replacement.version.name != old.version.name && versions(old.version).isEmpty()) {
         "The original rank map is still readable or recoverable"
       }
@@ -594,31 +636,55 @@ private class MarketSmoke(
         )
       val checksum =
         ByteString.copyFrom(Base64.getDecoder().decode(metadata.getValue("edpa-archive-checksum")))
-      check(rankEntries(copy, dek, checksum) == replacement.entries) {
+      check(readRankAssignments(copy, dek, checksum, slot.poolOffset) == replacement.assignments) {
         "The retained rank archive does not match the cleaned rank map"
       }
     }
   }
 
-  private suspend fun rankEntries(
+  private suspend fun readRankAssignments(
     blob: Blob,
     dek: EncryptedDek,
     checksum: ByteString,
-  ): Map<UserIdDigest, Int> {
+    expectedPoolOffset: Long,
+  ): RankAssignments {
     check(blob.size in 1..FILE_SIZE_LIMIT) { "Unexpected synthetic rank map size" }
     val store = RankIndexStore(GcsStorageClient(storage, blob.bucket), kms)
-    val entries = mutableMapOf<UserIdDigest, Int>()
+    val entries = mutableMapOf<UserIdDigest, RankEntry>()
+    var rankedSize: Int? = null
     store.readBlob(blob.name, dek, checksum).collect { record ->
+      check(record.poolOffset == expectedPoolOffset && record.rankedSize >= 0) {
+        "Unexpected synthetic rank map pool or rank bound"
+      }
+      check(rankedSize == null || rankedSize == record.rankedSize) {
+        "Rank bound differs between records for the same pool"
+      }
+      rankedSize = record.rankedSize
       check(record.fingerprints.size().toLong() == record.ranksCount * 12L) {
         "Invalid synthetic rank record"
       }
+      check(
+        record.lastSeenDays.isEmpty || record.lastSeenDays.size().toLong() == record.ranksCount * 2L
+      ) {
+        "Invalid synthetic rank retention dates"
+      }
       val bytes = record.fingerprints.asReadOnlyByteBuffer()
-      for (rank in record.ranksList) entries[UserIdDigest(bytes.long, bytes.int)] = rank
+      val days = record.lastSeenDays.takeUnless { it.isEmpty }?.asReadOnlyByteBuffer()
+      for (rank in record.ranksList) {
+        check(rank in 0 until record.rankedSize) { "Synthetic rank is outside the ranked range" }
+        val fingerprint = UserIdDigest(bytes.long, bytes.int)
+        check(entries.put(fingerprint, RankEntry(rank, days?.short?.toUShort()?.toInt())) == null) {
+          "Duplicate fingerprint in a synthetic rank map"
+        }
+      }
     }
     check(storage.get(BlobId.of(blob.bucket, blob.name))?.generation == blob.generation) {
       "The synthetic rank map changed while it was being verified"
     }
-    return entries
+    return RankAssignments(
+      checkNotNull(rankedSize) { "Missing synthetic rank map records" },
+      entries,
+    )
   }
 
   private fun retainedArchive(kind: String, original: Blob, extension: String): Blob? {
@@ -645,6 +711,9 @@ private class MarketSmoke(
 
   private fun versions(blob: Blob) = versions(blob.blobId)
 
+  fun verifyWholeArchiveDeletion(includeRanks: Boolean) =
+    verifyEmptyPrivateArchives(storage, paths.archives.uri, includeRanks, ::verifyStoragePolicy)
+
   private fun versions(id: BlobId): List<Blob> {
     val prefix = Storage.BlobListOption.prefix(id.name)
     val regular =
@@ -652,17 +721,11 @@ private class MarketSmoke(
         it.name == id.name
       }
     val softDeleted =
-      try {
+      withSoftDeleteInventory(emptyList<Blob>(), ::verifyStoragePolicy) {
         storage
           .list(id.bucket, prefix, Storage.BlobListOption.softDeleted(true))
           .iterateAll()
           .filter { it.name == id.name }
-      } catch (e: StorageException) {
-        if (e.code != 400) throw e
-        // GCS may not support listing soft-deleted objects while the policy is disabled.
-        // Only check objects seeded in this run, with the policy disabled before and after.
-        verifyStoragePolicy()
-        emptyList()
       }
     return regular + softDeleted
   }
@@ -670,20 +733,18 @@ private class MarketSmoke(
   fun verifyPrivateStaging() {
     val path = paths.stage
     fun hasPayload(option: Storage.BlobListOption): Boolean =
-      storage
-        .list(path.bucket, Storage.BlobListOption.prefix(path.key + "/"), option)
-        .iterateAll()
-        .any { !path.child("deletion-manifests").contains(it.blobId) }
+      hasVersionInPrefix(storage, path, option) {
+        !path.child("deletion-manifests").contains(it.blobId)
+      }
     check(!hasPayload(Storage.BlobListOption.versions(true))) {
       "A fixture temporary payload is still present"
     }
-    try {
-      check(!hasPayload(Storage.BlobListOption.softDeleted(true))) {
-        "A fixture temporary payload is still recoverable"
+    check(
+      !withSoftDeleteInventory(false, ::verifyStoragePolicy) {
+        hasPayload(Storage.BlobListOption.softDeleted(true))
       }
-    } catch (e: StorageException) {
-      if (e.code != 400) throw e
-      verifyStoragePolicy()
+    ) {
+      "A fixture temporary payload is still recoverable"
     }
   }
 
@@ -692,6 +753,68 @@ private class MarketSmoke(
   private fun uri(blob: Blob) = "gs://${blob.bucket}/${blob.name}"
 }
 
-fun main(args: Array<String>) {
-  exitProcess(CommandLine(ImpressionDeletionSmokeTestCommand()).execute(*args))
+internal fun verifyEmptyPrivateArchives(
+  storage: Storage,
+  archiveUri: String,
+  includeRanks: Boolean,
+  verifyStoragePolicy: () -> Unit,
+) {
+  val archive = Location.parse(archiveUri)
+  val kinds = if (includeRanks) listOf("raw", "ranks") else listOf("raw")
+  for (kind in kinds) {
+    val path = archive.child(kind)
+    check(!hasVersionInPrefix(storage, path, Storage.BlobListOption.versions(true))) {
+      "A private $kind archive is still present under ${path.uri}"
+    }
+    check(
+      !withSoftDeleteInventory(false, verifyStoragePolicy) {
+        hasVersionInPrefix(storage, path, Storage.BlobListOption.softDeleted(true))
+      }
+    ) {
+      "A private $kind archive is still recoverable under ${path.uri}"
+    }
+  }
 }
+
+private fun hasVersionInPrefix(
+  storage: Storage,
+  path: Location,
+  option: Storage.BlobListOption,
+  include: (Blob) -> Boolean = { true },
+): Boolean =
+  storage
+    .list(path.bucket, Storage.BlobListOption.prefix(path.key + "/"), option)
+    .iterateAll()
+    .any(include)
+
+private inline fun <T> withSoftDeleteInventory(
+  verifiedEmpty: T,
+  verifyStoragePolicy: () -> Unit,
+  list: () -> T,
+): T =
+  try {
+    list()
+  } catch (e: StorageException) {
+    if (e.code != 400) throw e
+    // The worker uses this same allowlist only after independent verification.
+    verifyStoragePolicy()
+    verifiedEmpty
+  }
+
+fun main(args: Array<String>) {
+  val status = main(args, ImpressionDeletionSmokeTestCommand())
+  if (status != 0) exitProcess(status)
+}
+
+internal fun main(
+  args: Array<String>,
+  command: ImpressionDeletionSmokeTestCommand,
+  out: PrintWriter? = null,
+  err: PrintWriter? = null,
+): Int =
+  CommandLine(command)
+    .apply {
+      if (out != null) this.out = out
+      if (err != null) this.err = err
+    }
+    .execute(*args)

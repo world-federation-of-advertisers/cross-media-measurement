@@ -44,6 +44,7 @@ import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.rawImpressi
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.readRawImpressionUploadFiles
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.softDeleteRawImpressionUploadFile
 import org.wfanet.measurement.edpaggregator.service.internal.DataProviderMismatchException
+import org.wfanet.measurement.edpaggregator.service.internal.Errors
 import org.wfanet.measurement.edpaggregator.service.internal.InvalidFieldValueException
 import org.wfanet.measurement.edpaggregator.service.internal.RawImpressionUploadFileAlreadyExistsException
 import org.wfanet.measurement.edpaggregator.service.internal.RawImpressionUploadFileNotFoundException
@@ -737,17 +738,14 @@ class SpannerRawImpressionUploadFileService(
       if (fence?.state == VID_LABELING_EVICTION_FENCE_STATE_EVICTING) {
         getImpressionDeletionFencePolicy(provider, fence.evictionOperationId)
       } else {
-        getApplyingImpressionDeletionFencePolicy(provider)
+        null
       }
-    return policy?.cutoff?.toProto()
+    return (policy ?: getApplyingImpressionDeletionFencePolicy(provider))?.cutoff?.toProto()
   }
 
   private fun requireSourceAfterRawDeletionCutoff(source: Timestamp?, cutoff: Timestamp?) {
     if (cutoff != null && (source == null || Timestamps.compare(source, cutoff) <= 0)) {
-      throw Status.FAILED_PRECONDITION.withDescription(
-          "Wait for impression deletion to finish before registering an older or unverified file"
-        )
-        .asRuntimeException()
+      throw Errors.impressionDeletionInProgress(Status.FAILED_PRECONDITION)
     }
   }
 

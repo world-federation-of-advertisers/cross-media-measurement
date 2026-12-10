@@ -6,11 +6,13 @@ package org.wfanet.measurement.edpaggregator.tools
 import com.google.crypto.tink.Aead
 import com.google.crypto.tink.KeyTemplates
 import com.google.crypto.tink.KeysetHandle
+import com.google.crypto.tink.KmsClient
 import com.google.crypto.tink.RegistryConfiguration
 import com.google.crypto.tink.aead.AeadConfig
 import java.nio.file.Path
 import java.time.LocalDate
 import java.util.UUID
+import kotlin.test.assertContains
 import kotlin.test.assertFailsWith
 import kotlinx.coroutines.runBlocking
 import org.apache.hadoop.conf.Configuration
@@ -78,6 +80,55 @@ class ImpressionDeletionSmokeFixtureTest {
             }
         }
       assertFailsWith<IllegalStateException> { fixture.verify(plain, date, kms) }
+    }
+
+  @Test
+  fun `correct rows with only the campaign column encrypted are rejected`() =
+    runBlocking<Unit> {
+      val input = temp.root.toPath().resolve("input.parquet")
+      val output = temp.root.toPath().resolve("output.parquet")
+      val mixed = temp.root.toPath().resolve("mixed.parquet")
+      fixture.write(input, date, key, kms)
+      rewrite(input, output, setOf("reference_bucket", "secondary_user_id"))
+
+      // Parquet separates the column key alias from its column names with a colon.
+      val alias = "campaign-key"
+      val kmsWithAlias =
+        object : KmsClient by kms {
+          override fun doesSupport(keyUri: String?): Boolean =
+            keyUri == alias || kms.doesSupport(keyUri)
+
+          override fun getAead(keyUri: String?): Aead =
+            kms.getAead(if (keyUri == alias) key else keyUri)
+        }
+      val mixedConfig =
+        Configuration().apply {
+          ParquetKmsClient.register(this, ParquetEncryptionConfig(kmsProvider = { kmsWithAlias }))
+          set("parquet.encryption.footer.key", key)
+          set("parquet.encryption.column.keys", "$alias:campaign_id")
+          setBoolean("parquet.encryption.plaintext.footer", true)
+        }
+      ParquetReader.builder(GroupReadSupport(), HadoopPath(output.toUri()))
+        .withConf(encryptionConfiguration())
+        .build()
+        .use { reader ->
+          val first = checkNotNull(reader.read())
+          ExampleParquetWriter.builder(HadoopPath(mixed.toUri()))
+            .withConf(mixedConfig)
+            .withType(first.type)
+            .withExtraMetaData(mapOf("event_date" to date.toString()))
+            .build()
+            .use { writer ->
+              writer.write(first)
+              generateSequence { reader.read() }.forEach(writer::write)
+            }
+        }
+      val failure =
+        assertFailsWith<IllegalStateException> { fixture.verify(mixed, date, kmsWithAlias) }
+      assertContains(
+        checkNotNull(failure.message),
+        "Every synthetic Parquet column chunk must be encrypted",
+      )
     }
 
   private suspend fun rewrite(input: Path, output: Path, identities: Set<String>) {

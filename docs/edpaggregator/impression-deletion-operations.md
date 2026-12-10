@@ -325,7 +325,12 @@ DataProvider and give it its own Cloud KMS test key and GCS bucket. On the
 fixture bucket, enable Object Versioning and disable retention, object holds,
 and soft delete. Do not use this DataProvider or bucket for real impressions:
 the archive policy can affect all of its archives. Run only one smoke test
-for this provider at a time.
+for this provider at a time. Use a new bucket or independently verify that it
+has no recoverable soft-deleted objects before adding its name to the worker's
+`verified-no-soft-delete-buckets`. Disabling soft delete does not remove
+objects already under soft-delete retention. The smoke command checks that
+the deployed configuration lists the bucket and that the live policy is
+disabled before writing any fixtures.
 
 Set the bucket label `edpa-deletion-fixture` to the first 32 lowercase hex
 characters of the SHA-256 of the full, case-sensitive DataProvider resource
@@ -401,7 +406,9 @@ To test deletion of whole archives, run again with fresh dates and
 `--delete-archived-files` instead. Add `--purge-rank-maps` to test rank cleanup
 with the memoized fixture. If either endpoint requires an explicit certificate
 host, add `--metadata-storage-public-api-cert-host` or
-`--secure-computation-public-api-cert-host`.
+`--secure-computation-public-api-cert-host`. The default wait is 30 minutes
+for both uploads and another 30 minutes for deletion. To allow more time
+for each stage, pass a duration such as `--operation-timeout=PT1H`.
 
 ### 5. Follow the upload, deletion, and verification
 
@@ -427,11 +434,14 @@ host, add `--metadata-storage-public-api-cert-host` or
 4. **Reopen and check the files.** The command downloads the exact new
    generations registered in Metadata Storage and decrypts them. On the
    matching rows, both identity columns must be NULL. The control rows,
-   event data, and campaign data must be unchanged. It also checks that
-   the rewritten files cannot be read without KMS, the original generations
-   are no longer recoverable, and the selected archive policy was applied.
-   For rank cleanup, it checks that the matching assignments disappeared and
-   other assignments stayed intact. The command prints `PASS` only after
+   event data, and campaign data must be unchanged. It checks encryption
+   metadata on every Parquet column chunk, verifies that the file cannot be
+   read without KMS, and checks that the original generations are no longer
+   recoverable. In whole-file deletion mode, it also checks the synthetic
+   provider's entire private raw archive prefix and, with `--purge-rank-maps`,
+   the private rank archive prefix. For rank cleanup, it checks that the
+   matching assignments disappeared and that retained ranks, last-seen dates,
+   and rank bounds stayed intact. The command prints `PASS` only after
    these checks. A request showing `SUCCEEDED` without `PASS` is not a
    completed smoke test.
 
@@ -443,12 +453,44 @@ host, add `--metadata-storage-public-api-cert-host` or
   Check that the upload watcher saw both `done` markers and that labeling
   completed for both uploads.
 * **A deletion was submitted, but the request did not reach `SUCCEEDED`:**
-  Keep the deletion resource name, request UUID, and encrypted CSV. Follow
-  [Monitor and retry a deletion](#monitor-and-retry-a-deletion) with the same
-  request UUID, file, and options.
+  Keep the deletion resource name, request UUID, and encrypted CSV from the
+  `Submitting` line. Check the request and its WorkItems before retrying.
+  If submission needs to be retried, run `ImpressionScrub` with the original
+  request UUID and encrypted CSV. Do not rerun the smoke command or upload
+  new fixtures.
 * **The request reached `SUCCEEDED` but there was no `PASS`:** Keep the
   failure details and inspect the registered files and archives. The CLI
   leaves the synthetic objects in place. Use fresh dates for a new smoke test.
+
+To retry the original submission, build or run the same release's
+`ImpressionScrub` command. Use the original smoke test's TLS flags, API
+targets, and certificate host overrides. Replace
+`DEPLOYED_INPUT_PREFIX` with the `input-prefix` value in the deletion
+worker's storage configuration. The example uses
+`--purge-archived-files`; substitute `--delete-archived-files` if that
+was the original choice. Include `--purge-rank-maps` only if it was used
+on the original request.
+
+```shell
+bazel run //src/main/kotlin/org/wfanet/measurement/edpaggregator/tools:ImpressionScrub -- \
+  --metadata-storage-public-api-target=METADATA_STORAGE_API_TARGET \
+  --secure-computation-public-api-target=SECURE_COMPUTATION_API_TARGET \
+  --tls-cert-file=DELETION_SUBMITTER_CERT_PEM \
+  --tls-key-file=DELETION_SUBMITTER_KEY_PEM \
+  --cert-collection-file=TRUSTED_ROOTS_PEM \
+  --data-provider=dataProviders/SYNTHETIC_PROVIDER_ID \
+  --scrub-storage-config=gs://EDPA_CONFIG_BUCKET/impression-scrub.properties \
+  --staging-prefix=DEPLOYED_INPUT_PREFIX \
+  --request-id=ORIGINAL_REQUEST_UUID \
+  --reference-bucket-column=reference_bucket \
+  --input-format=edp-kms \
+  --input-file=./deletion-smoke-artifacts/ORIGINAL_REQUEST_UUID.csv.enc \
+  --purge-archived-files
+```
+
+This resumes submission of the same deletion. It does not rerun the final
+verification. Use the original fixture's registered generations and the
+checks above to investigate the result.
 
 ## Submit a deletion
 
@@ -506,9 +548,9 @@ continue labeling throughout staging, publication, and archive cleanup.
 Publication waits for older work already running; queued older work resumes
 after deletion completes. During publication, Metadata Storage asks callers
 to retry registrations of older or unverified versions after the deletion.
-If the request includes rank cleanup, the finalizer first waits for ongoing
-memoized rank work. It holds new memoized work that could copy old rank entries;
-clean uploads that do not need new ranks can keep labeling. Once the finalizer
+If the request includes rank cleanup, the finalizer first waits for work that
+is writing rank maps or labeling with them. It holds new work that uses rank
+maps; verified clean uploads that label directly can keep labeling. Once the finalizer
 verifies rank cleanup, Metadata Storage reports `RANKS_CLEANED` and clean uploads
 can start memoized rank work again. The deletion remains active until the worker
 publishes raw replacements and verifies archive cleanup. When preserving archives,

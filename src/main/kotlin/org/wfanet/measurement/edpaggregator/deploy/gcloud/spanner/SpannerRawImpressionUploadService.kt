@@ -900,7 +900,7 @@ class SpannerRawImpressionUploadService(
         txn.hasActiveRawImpressionUploadModelLine(
           dataProviderResourceId,
           policy?.cutoff,
-          drainRankWriters = policy?.holdsRankWriters == true,
+          drainRankWork = policy?.holdsRankWork == true,
         ) ||
         txn.hasActiveDataAvailabilitySyncLease(dataProviderResourceId, clock.instant())
     ) {
