@@ -17,9 +17,12 @@ package org.wfanet.measurement.edpaggregator.service.v1alpha
 import com.google.rpc.ErrorInfo
 import io.grpc.Status
 import io.grpc.StatusException
+import io.grpc.StatusRuntimeException
 import java.util.UUID
 import kotlin.coroutines.CoroutineContext
 import kotlin.coroutines.EmptyCoroutineContext
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withTimeoutOrNull
 import org.wfanet.measurement.api.v2alpha.DataProviderKey
 import org.wfanet.measurement.common.grpc.asRuntimeException
 import org.wfanet.measurement.common.grpc.errorInfo
@@ -174,12 +177,17 @@ class ImpressionScrubPublicationService(
   }
 
   private fun validateGcsObjectUri(uri: String, fieldName: String) {
-    if (
-      uri.encodeToByteArray().size > MAX_URI_BYTES ||
-        !uri.startsWith("gs://") ||
-        uri.indexOf('/', startIndex = 5) !in 6 until uri.lastIndex
-    )
+    if (uri.encodeToByteArray().size > MAX_URI_BYTES || !uri.startsWith(GCS_URI_PREFIX)) {
       invalidField(fieldName)
+    }
+    val objectSeparator = uri.indexOf('/', startIndex = GCS_URI_PREFIX.length)
+    if (objectSeparator == -1 || objectSeparator == uri.lastIndex) {
+      invalidField(fieldName)
+    }
+    val bucket = uri.substring(GCS_URI_PREFIX.length, objectSeparator)
+    if (!GCS_BUCKET_NAME.matches(bucket) || bucket.split('.').any { it.length > 63 }) {
+      invalidField(fieldName)
+    }
   }
 
   private fun InternalPublication.toPrepared(token: String): PreparedImpressionScrubPublication {
@@ -210,43 +218,68 @@ class ImpressionScrubPublicationService(
     throw InvalidFieldValueException(fieldName)
       .asStatusRuntimeException(Status.Code.INVALID_ARGUMENT)
 
-  private suspend fun <T> backend(block: suspend () -> T): T {
-    try {
-      return block()
-    } catch (e: StatusException) {
-      val detail = e.errorInfo
-      val reason = detail?.reason
-      val recognized = PUBLIC_ERRORS[reason]
-      if (detail?.domain == ERROR_DOMAIN && recognized?.first?.code == e.status.code) {
-        val (status, description) = checkNotNull(recognized)
-        throw status
-          .withDescription(description)
-          .asRuntimeException(
-            ErrorInfo.newBuilder().setDomain(ERROR_DOMAIN).setReason(reason).build()
-          )
+  /** Lookup is read-only; Prepare and Commit can replay the same input under the same fence. */
+  private suspend fun <T : Any> backend(block: suspend () -> T): T {
+    suspend fun call(): T? =
+      try {
+        block()
+      } catch (e: StatusException) {
+        if (e.status.code == Status.Code.UNAVAILABLE) null else throw e.toPublicException()
       }
-      val status =
-        when (e.status.code) {
-          Status.Code.INVALID_ARGUMENT ->
-            Status.INVALID_ARGUMENT.withDescription("Invalid impression publication")
-          Status.Code.FAILED_PRECONDITION ->
-            Status.FAILED_PRECONDITION.withDescription(
-              "The fence or registered publication has changed"
-            )
-          Status.Code.ABORTED ->
-            Status.ABORTED.withDescription("The publication changed concurrently")
-          Status.Code.DEADLINE_EXCEEDED -> Status.DEADLINE_EXCEEDED
-          Status.Code.RESOURCE_EXHAUSTED -> Status.RESOURCE_EXHAUSTED
-          Status.Code.UNAVAILABLE -> Status.UNAVAILABLE
-          Status.Code.CANCELLED -> Status.CANCELLED
-          else -> Status.INTERNAL.withDescription("Unable to access impression publications")
-        }
-      throw status.asRuntimeException()
+
+    call()?.let {
+      return it
     }
+    // The incoming RPC can still cancel these calls before this retry window expires.
+    val response =
+      withTimeoutOrNull(BACKEND_RETRY_BUDGET_MILLIS) {
+        for (backoffMillis in BACKEND_RETRY_BACKOFFS_MILLIS) {
+          delay(backoffMillis)
+          call()?.let {
+            return@withTimeoutOrNull it
+          }
+        }
+        null
+      }
+    return response ?: throw BACKEND_INTERNAL.asRuntimeException()
+  }
+
+  private fun StatusException.toPublicException(): StatusRuntimeException {
+    val detail = errorInfo
+    val reason = detail?.reason
+    val recognized = PUBLIC_ERRORS[reason]
+    if (detail?.domain == ERROR_DOMAIN && recognized?.first?.code == status.code) {
+      val (publicStatus, description) = checkNotNull(recognized)
+      return publicStatus
+        .withDescription(description)
+        .asRuntimeException(
+          ErrorInfo.newBuilder().setDomain(ERROR_DOMAIN).setReason(reason).build()
+        )
+    }
+    val publicStatus =
+      when (status.code) {
+        Status.Code.INVALID_ARGUMENT ->
+          Status.INVALID_ARGUMENT.withDescription("Invalid impression publication")
+        Status.Code.FAILED_PRECONDITION ->
+          Status.FAILED_PRECONDITION.withDescription(
+            "The fence or registered publication has changed"
+          )
+        Status.Code.ABORTED ->
+          Status.ABORTED.withDescription("The publication changed concurrently")
+        Status.Code.DEADLINE_EXCEEDED -> Status.DEADLINE_EXCEEDED
+        Status.Code.RESOURCE_EXHAUSTED -> Status.RESOURCE_EXHAUSTED
+        Status.Code.CANCELLED -> Status.CANCELLED
+        else -> BACKEND_INTERNAL
+      }
+    return publicStatus.asRuntimeException()
   }
 
   companion object {
     private const val ERROR_DOMAIN = "edpaggregator.halo-cmm.org"
+    private val BACKEND_INTERNAL =
+      Status.INTERNAL.withDescription("Unable to access impression publications")
+    private const val BACKEND_RETRY_BUDGET_MILLIS = 500L
+    private val BACKEND_RETRY_BACKOFFS_MILLIS = longArrayOf(50L, 100L)
     private val PUBLICATION_TOKEN = Regex("[A-Za-z0-9_-]{43}")
     private val PUBLIC_ERRORS =
       mapOf(
@@ -263,6 +296,8 @@ class ImpressionScrubPublicationService(
         "PUBLICATION_REPLAY_UNAVAILABLE" to
           (Status.FAILED_PRECONDITION to "The stored publication cannot verify the replay"),
       )
+    private const val GCS_URI_PREFIX = "gs://"
+    private val GCS_BUCKET_NAME = Regex("[a-z0-9][a-z0-9._-]{1,220}[a-z0-9]")
     private const val MAX_URI_BYTES = 2_048
     private const val SHA256_BYTES = 32
   }
