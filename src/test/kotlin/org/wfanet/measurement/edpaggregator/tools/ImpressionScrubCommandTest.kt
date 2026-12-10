@@ -21,12 +21,15 @@ import com.google.cloud.storage.Storage
 import com.google.cloud.storage.StorageException
 import com.google.common.truth.Truth.assertThat
 import com.google.common.truth.Truth.assertWithMessage
+import io.grpc.Context
 import io.grpc.Status
 import io.grpc.StatusException
 import io.grpc.inprocess.InProcessChannelBuilder
 import io.grpc.inprocess.InProcessServerBuilder
 import java.io.PrintWriter
 import java.io.StringWriter
+import java.util.concurrent.TimeUnit
+import kotlin.test.assertFailsWith
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertThrows
 import org.junit.Rule
@@ -55,7 +58,7 @@ import org.wfanet.measurement.edpaggregator.v1alpha.impressionScrubParams
 import org.wfanet.measurement.securecomputation.controlplane.v1alpha.EnsureWorkItemRequest
 import org.wfanet.measurement.securecomputation.controlplane.v1alpha.WorkItem
 import org.wfanet.measurement.securecomputation.controlplane.v1alpha.WorkItemsGrpcKt.WorkItemsCoroutineImplBase
-import picocli.CommandLine
+import picocli.CommandLine.ExitCode
 
 class ImpressionScrubCommandTest {
   @get:Rule val temporaryFolder = TemporaryFolder()
@@ -91,7 +94,7 @@ class ImpressionScrubCommandTest {
 
     assertThat(stageImpressionScrubFile(storage, id, file, InputFormat.PLAINTEXT))
       .isSameInstanceAs(current)
-    assertThrows(IllegalArgumentException::class.java) {
+    assertFailsWith<IllegalArgumentException> {
       stageImpressionScrubFile(storage, id, file, InputFormat.EDP_KMS)
     }
     val contents = argumentCaptor<ByteArray>()
@@ -114,7 +117,7 @@ class ImpressionScrubCommandTest {
 
     assertThat(stageImpressionScrubFile(storage, id, input(plaintext), InputFormat.PLAINTEXT))
       .isSameInstanceAs(current)
-    assertThrows(IllegalArgumentException::class.java) {
+    assertFailsWith<IllegalArgumentException> {
       stageImpressionScrubFile(
         storage,
         id,
@@ -153,6 +156,21 @@ class ImpressionScrubCommandTest {
     }
     val removedModelFlag = "--model-line=modelProviders/mp/modelSuites/ms/modelLines/ml"
 
+    fun usageError(args: Array<String>): String {
+      val output = StringWriter()
+      val errors = StringWriter()
+      val command =
+        ImpressionScrubCommand(
+          storageProvider = { error("Invalid CLI arguments must not access storage") },
+          channelFactory = { _, _, _ ->
+            error("Invalid CLI arguments must not open an API connection")
+          },
+        )
+      assertThat(main(args, command, PrintWriter(output), PrintWriter(errors)))
+        .isEqualTo(ExitCode.USAGE)
+      assertThat(output.toString()).isEmpty()
+      return errors.toString().lineSequence().first()
+    }
     val purgeArchives = "--purge-archived-files"
     val deleteArchives = "--delete-archived-files"
     assertThrows(CommandLine.MissingParameterException::class.java) {
@@ -173,6 +191,9 @@ class ImpressionScrubCommandTest {
     assertThrows(CommandLine.ParameterException::class.java) {
       CommandLine(ImpressionScrubCommand()).parseArgs(*options, deleteArchives)
     }
+    assertThat(usageError(options)).contains("--reference-bucket-column")
+    assertThat(usageError(options + arrayOf(column, purgeArchives, removedModelFlag)))
+      .contains("--model-line")
   }
 
   @Test
@@ -221,6 +242,7 @@ class ImpressionScrubCommandTest {
     val workItemService =
       object : WorkItemsCoroutineImplBase() {
         override suspend fun ensureWorkItem(request: EnsureWorkItemRequest): WorkItem {
+          assertWorkItemDeadline()
           assertThat(saved).isNotNull()
           plannerRequests += request.workItem
           if (!failedFirstEnqueue) {
@@ -309,6 +331,11 @@ class ImpressionScrubCommandTest {
     } finally {
       server.shutdownNow()
     }
+  }
+
+  private fun assertWorkItemDeadline() {
+    val deadline = checkNotNull(Context.current().deadline) { "Expected a WorkItem RPC deadline" }
+    assertThat(deadline.timeRemaining(TimeUnit.SECONDS)).isAtMost(30L)
   }
 
   @Test
