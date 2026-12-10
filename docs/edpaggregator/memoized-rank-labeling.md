@@ -34,5 +34,3 @@ Already-completed output is not automatically relabeled. Replaying a SUCCEEDED j
 ## Scope
 
 This change does not add anchored snapshots, daily replay, or arbitrary out-of-window historical reconstruction. Existing retention-window rejection and historical-rank collision handling remain unchanged.
-
-Issue: [#4011](https://github.com/world-federation-of-advertisers/cross-media-measurement/issues/4011).
