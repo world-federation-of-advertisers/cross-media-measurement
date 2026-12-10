@@ -33,6 +33,7 @@ import io.grpc.Status
 import io.grpc.StatusException
 import io.opentelemetry.api.GlobalOpenTelemetry
 import io.opentelemetry.api.common.AttributeKey
+import io.opentelemetry.api.common.Attributes
 import io.opentelemetry.api.trace.StatusCode
 import io.opentelemetry.sdk.OpenTelemetrySdk
 import io.opentelemetry.sdk.metrics.SdkMeterProvider
@@ -687,18 +688,28 @@ class ResultsFulfillerTest {
           .map { it.attributes.get(ReportTraceAttributes.OUTCOME) }
       )
       .doesNotContain("failed")
+    val metricsByName = collectMetrics().associateBy { it.name }
     val failurePoint =
-      collectMetrics()
-        .single { it.name == "edpa.results_fulfiller.requisitions_processed" }
+      metricsByName
+        .getValue("edpa.results_fulfiller.requisitions_processed")
         .longSumData
         .points
         .single()
     assertThat(failurePoint.value).isEqualTo(1)
-    assertThat(failurePoint.attributes.get(AttributeKey.stringKey("edpa.results_fulfiller.status")))
-      .isEqualTo("failure")
-    assertThat(failurePoint.attributes.get(AttributeKey.stringKey("edpa.data_provider_name")))
-      .isEqualTo(otherProvider)
-    assertThat(collectMetrics().map { it.name }).containsNoneIn(FULFILMENT_OUTCOME_METRICS.drop(1))
+    val statusKey = AttributeKey.stringKey("edpa.results_fulfiller.status")
+    val providerKey = AttributeKey.stringKey("edpa.data_provider_name")
+    assertThat(failurePoint.attributes).isEqualTo(Attributes.of(statusKey, "failure"))
+
+    val providerFailurePoint =
+      metricsByName
+        .getValue("edpa.results_fulfiller.requisitions_processed_by_provider")
+        .longSumData
+        .points
+        .single()
+    assertThat(providerFailurePoint.value).isEqualTo(1)
+    assertThat(providerFailurePoint.attributes)
+      .isEqualTo(Attributes.of(statusKey, "failure", providerKey, otherProvider))
+    assertThat(metricsByName.keys).containsNoneIn(FULFILMENT_LATENCY_METRICS)
   }
 
   /**
@@ -4201,39 +4212,50 @@ class ResultsFulfillerTest {
 
     val metricsByName = collectMetrics().associateBy { it.name }
 
-    val statusKey = AttributeKey.stringKey("edpa.results_fulfiller.status")
-    val processedMetrics =
-      metricsByName.getValue("edpa.results_fulfiller.requisitions_processed").longSumData.points
-    assertThat(processedMetrics).hasSize(1)
-    val processedPoint = processedMetrics.single()
-    assertThat(processedPoint.value).isEqualTo(1)
-    assertThat(processedPoint.attributes.get(statusKey)).isEqualTo("success")
     val providerKey = AttributeKey.stringKey("edpa.data_provider_name")
-    assertThat(processedPoint.attributes.get(providerKey)).isEqualTo(EDP_NAME)
-
-    val requisitionLatency =
+    val processedPoint =
       metricsByName
-        .getValue("edpa.results_fulfiller.requisition_fulfillment_latency")
-        .histogramData
+        .getValue("edpa.results_fulfiller.requisitions_processed")
+        .longSumData
         .points
-    assertThat(requisitionLatency).isNotEmpty()
-    assertThat(requisitionLatency.single().count).isAtLeast(1)
-    assertThat(requisitionLatency.single().boundaries).contains(10800.0)
-    // The 3-hour threshold needs a finite bucket above it for histogram_quantile.
-    assertThat(requisitionLatency.single().boundaries.last()).isGreaterThan(10800.0)
-    assertThat(requisitionLatency.single().attributes.get(providerKey)).isEqualTo(EDP_NAME)
+        .single()
+    assertThat(processedPoint.value).isEqualTo(1)
+    val statusKey = AttributeKey.stringKey("edpa.results_fulfiller.status")
+    assertThat(processedPoint.attributes).isEqualTo(Attributes.of(statusKey, "success"))
 
-    val reportLatency =
+    val providerProcessedPoint =
       metricsByName
-        .getValue("edpa.results_fulfiller.report_fulfillment_latency")
-        .histogramData
+        .getValue("edpa.results_fulfiller.requisitions_processed_by_provider")
+        .longSumData
         .points
-    assertThat(reportLatency).isNotEmpty()
-    assertThat(reportLatency.single().count).isAtLeast(1)
-    assertThat(reportLatency.single().boundaries).contains(10800.0)
-    // The 3-hour threshold needs a finite bucket above it for histogram_quantile.
-    assertThat(reportLatency.single().boundaries.last()).isGreaterThan(10800.0)
-    assertThat(reportLatency.single().attributes.get(providerKey)).isEqualTo(EDP_NAME)
+        .single()
+    assertThat(providerProcessedPoint.value).isEqualTo(processedPoint.value)
+    assertThat(providerProcessedPoint.attributes)
+      .isEqualTo(Attributes.of(statusKey, "success", providerKey, EDP_NAME))
+
+    val legacyBounds =
+      listOf(0, 5, 10, 25, 50, 75, 100, 250, 500, 750, 1_000, 2_500, 5_000, 7_500, 10_000)
+        .map(Int::toDouble)
+    for (metric in listOf("requisition_fulfillment_latency", "report_fulfillment_latency")) {
+      val legacyPoint =
+        metricsByName.getValue("edpa.results_fulfiller.$metric").histogramData.points.single()
+      val providerPoint =
+        metricsByName
+          .getValue("edpa.results_fulfiller.${metric}_by_provider")
+          .histogramData
+          .points
+          .single()
+
+      assertThat(legacyPoint.count).isEqualTo(1)
+      assertThat(legacyPoint.attributes).isEqualTo(Attributes.empty())
+      assertThat(legacyPoint.boundaries).containsExactlyElementsIn(legacyBounds).inOrder()
+      assertThat(providerPoint.count).isEqualTo(legacyPoint.count)
+      assertThat(providerPoint.sum).isEqualTo(legacyPoint.sum)
+      assertThat(providerPoint.attributes).isEqualTo(Attributes.of(providerKey, EDP_NAME))
+      // The 3-hour threshold needs a finite bucket above it for histogram_quantile.
+      assertThat(providerPoint.boundaries).contains(10_800.0)
+      assertThat(providerPoint.boundaries.last()).isGreaterThan(10_800.0)
+    }
 
     val frequencyVector =
       metricsByName
@@ -6129,12 +6151,20 @@ class ResultsFulfillerTest {
   }
 
   companion object {
-    private val FULFILMENT_OUTCOME_METRICS =
+    private val FULFILMENT_LATENCY_METRICS =
       listOf(
-        "edpa.results_fulfiller.requisitions_processed",
         "edpa.results_fulfiller.requisition_fulfillment_latency",
         "edpa.results_fulfiller.report_fulfillment_latency",
+        "edpa.results_fulfiller.requisition_fulfillment_latency_by_provider",
+        "edpa.results_fulfiller.report_fulfillment_latency_by_provider",
       )
+
+    private val FULFILMENT_OUTCOME_METRICS =
+      FULFILMENT_LATENCY_METRICS +
+        listOf(
+          "edpa.results_fulfiller.requisitions_processed",
+          "edpa.results_fulfiller.requisitions_processed_by_provider",
+        )
 
     private val logger: Logger = Logger.getLogger(this::class.java.name)
     private val LAST_EVENT_DATE = LocalDate.now(ZoneId.of("America/New_York")).minusDays(1)

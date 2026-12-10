@@ -27,14 +27,9 @@ import org.wfanet.measurement.common.Instrumentation
 /**
  * OpenTelemetry metrics for the Results Fulfiller pipeline.
  *
- * The requisition outcome counter and both end-to-end latency histograms record the WorkItem's
- * provider on each point as `edpa.data_provider_name`. The outcome counter additionally records
- * `edpa.results_fulfiller.status`.
- *
- * Before expanding the existing Cloud Monitoring descriptors, verify compatibility with old writers
- * or drain the worker group via Update CMMS before enabling the new image. The rollback image must
- * also supply the provider label unless legacy writes have been verified. Preserve the descriptors
- * to retain earlier observations.
+ * The worker-wide outcomes and latencies also have separate instruments split by the WorkItem's
+ * provider (`edpa.data_provider_name`). Only the per-provider histograms use extended latency
+ * buckets, so the existing worker-wide time series keep their original definitions.
  *
  * @param meter The OpenTelemetry meter to use for creating metrics instruments.
  */
@@ -44,7 +39,14 @@ class ResultsFulfillerMetrics(meter: Meter) {
       .histogramBuilder("edpa.results_fulfiller.requisition_fulfillment_latency")
       .setDescription("End-to-end latency per requisition (s)")
       .setUnit("s")
-      .setExplicitBucketBoundariesAdvice(FULFILLMENT_LATENCY_SECONDS)
+      .build()
+
+  val requisitionFulfillmentLatencyByProvider: DoubleHistogram =
+    meter
+      .histogramBuilder("edpa.results_fulfiller.requisition_fulfillment_latency_by_provider")
+      .setDescription("End-to-end latency per requisition by data provider (s)")
+      .setUnit("s")
+      .setExplicitBucketBoundariesAdvice(FULFILLMENT_LATENCY_BY_PROVIDER_SECONDS)
       .build()
 
   val reportFulfillmentLatency: DoubleHistogram =
@@ -52,7 +54,14 @@ class ResultsFulfillerMetrics(meter: Meter) {
       .histogramBuilder("edpa.results_fulfiller.report_fulfillment_latency")
       .setDescription("End-to-end latency per report (s)")
       .setUnit("s")
-      .setExplicitBucketBoundariesAdvice(FULFILLMENT_LATENCY_SECONDS)
+      .build()
+
+  val reportFulfillmentLatencyByProvider: DoubleHistogram =
+    meter
+      .histogramBuilder("edpa.results_fulfiller.report_fulfillment_latency_by_provider")
+      .setDescription("End-to-end latency per report by data provider (s)")
+      .setUnit("s")
+      .setExplicitBucketBoundariesAdvice(FULFILLMENT_LATENCY_BY_PROVIDER_SECONDS)
       .build()
 
   val reportProcessingDuration: DoubleHistogram =
@@ -66,6 +75,12 @@ class ResultsFulfillerMetrics(meter: Meter) {
     meter
       .counterBuilder("edpa.results_fulfiller.requisitions_processed")
       .setDescription("Count of requisitions processed by status")
+      .build()
+
+  val requisitionsProcessedByProvider: LongCounter =
+    meter
+      .counterBuilder("edpa.results_fulfiller.requisitions_processed_by_provider")
+      .setDescription("Count of requisitions processed by status and data provider")
       .build()
 
   val requisitionProcessingDuration: DoubleHistogram =
@@ -114,7 +129,7 @@ class ResultsFulfillerMetrics(meter: Meter) {
 
   companion object {
     // Keep the existing bounds and make the three-hour paging threshold measurable.
-    private val FULFILLMENT_LATENCY_SECONDS =
+    private val FULFILLMENT_LATENCY_BY_PROVIDER_SECONDS =
       listOf(
         0.0,
         5.0,

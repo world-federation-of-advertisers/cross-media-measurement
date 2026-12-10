@@ -146,9 +146,9 @@ class ResultsFulfiller(
 
   private val providerMetricAttributes =
     Attributes.of(ResultsFulfillerMetrics.dataProviderKey, dataProvider)
-  private val requisitionSuccessAttributes =
+  private val requisitionSuccessAttributesByProvider =
     ResultsFulfillerMetrics.statusSuccess.toBuilder().putAll(providerMetricAttributes).build()
-  private val requisitionFailureAttributes =
+  private val requisitionFailureAttributesByProvider =
     ResultsFulfillerMetrics.statusFailure.toBuilder().putAll(providerMetricAttributes).build()
 
   private val selectedModelLine =
@@ -957,7 +957,11 @@ class ResultsFulfiller(
     val reportLatencySeconds =
       Duration.between(earliestCreateTime, reportCompletionTime).toNanos().toDouble() /
         NANOS_TO_SECONDS
-    metrics.reportFulfillmentLatency.record(reportLatencySeconds, providerMetricAttributes)
+    metrics.reportFulfillmentLatency.record(reportLatencySeconds)
+    metrics.reportFulfillmentLatencyByProvider.record(
+      reportLatencySeconds,
+      providerMetricAttributes,
+    )
     span.addEvent(
       EVENT_REPORT_PROCESSING_FINISHED,
       Attributes.builder()
@@ -978,13 +982,17 @@ class ResultsFulfiller(
     val requisitionProcessingDurationSeconds =
       requisitionProcessingTimer.elapsedNow().inWholeNanoseconds / NANOS_TO_SECONDS
     metrics.requisitionProcessingDuration.record(requisitionProcessingDurationSeconds)
-    val requisitionLatency =
+    val requisitionLatencySeconds =
       Duration.between(requisitionMetadata.cmmsCreateTime.toInstant(), Instant.now())
-    metrics.requisitionFulfillmentLatency.record(
-      requisitionLatency.toNanos().toDouble() / NANOS_TO_SECONDS,
+        .toNanos()
+        .toDouble() / NANOS_TO_SECONDS
+    metrics.requisitionFulfillmentLatency.record(requisitionLatencySeconds)
+    metrics.requisitionFulfillmentLatencyByProvider.record(
+      requisitionLatencySeconds,
       providerMetricAttributes,
     )
-    metrics.requisitionsProcessed.add(1, requisitionSuccessAttributes)
+    metrics.requisitionsProcessed.add(1, ResultsFulfillerMetrics.statusSuccess)
+    metrics.requisitionsProcessedByProvider.add(1, requisitionSuccessAttributesByProvider)
     span.addEvent(
       EVENT_REQUISITION_PROCESSING_FINISHED,
       Attributes.builder()
@@ -1049,7 +1057,8 @@ class ResultsFulfiller(
         }
         .build(),
     )
-    metrics.requisitionsProcessed.add(1, requisitionFailureAttributes)
+    metrics.requisitionsProcessed.add(1, ResultsFulfillerMetrics.statusFailure)
+    metrics.requisitionsProcessedByProvider.add(1, requisitionFailureAttributesByProvider)
   }
 
   private fun publicRefusalDescription(error: RequisitionRefusalException): String =
