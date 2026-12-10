@@ -68,6 +68,7 @@ import org.wfanet.measurement.common.toJson
 import org.wfanet.measurement.common.toProtoTime
 import org.wfanet.measurement.config.edpaggregator.StorageParamsKt.gcsStorage
 import org.wfanet.measurement.config.edpaggregator.VidLabelingConfigKt.modelLineConfig
+import org.wfanet.measurement.config.edpaggregator.VidLabelingConfigKt.referenceBuckets
 import org.wfanet.measurement.config.edpaggregator.storageParams
 import org.wfanet.measurement.config.edpaggregator.transportLayerSecurityParams
 import org.wfanet.measurement.config.edpaggregator.vidLabelingConfig
@@ -881,6 +882,7 @@ class VidLabelingDispatcherFunctionTest {
   }
 
   private fun fileSystemVidLabelingConfig() = vidLabelingConfig {
+    referenceBuckets = referenceBuckets {}
     dataProvider = DATA_PROVIDER
     rawImpressionsBlobPrefix = "edp/edp_name"
     edpImpressionPath = "edp7"
@@ -933,7 +935,6 @@ class VidLabelingDispatcherFunctionTest {
       eventTemplateType = "wfa.measurement.api.v2alpha.event_templates.testing.TestEvent"
       requiredEntityKeyFieldMapping["person"] = "person_col"
       populationSpecBlobUri = "gs://configs/population-spec.textproto"
-      eventTemplateVersion = 1
     }
     modelSuite = MODEL_SUITE
     numberOfShards = 2
