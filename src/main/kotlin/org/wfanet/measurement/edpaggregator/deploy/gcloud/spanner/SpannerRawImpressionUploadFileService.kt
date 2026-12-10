@@ -33,6 +33,7 @@ import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.RawImpressi
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.findExistingUploadFilesByRequestIds
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.findProviderUploadFilePageEnd
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.findRetainedReplacementFiles
+import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.getApplyingImpressionDeletionRegistrationCutoff
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.getRawImpressionUploadByResourceId
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.getRawImpressionUploadFileByResourceId
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.getRawOnlyDeletionFenceCutoff
@@ -43,6 +44,7 @@ import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.rawImpressi
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.readRawImpressionUploadFiles
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.softDeleteRawImpressionUploadFile
 import org.wfanet.measurement.edpaggregator.service.internal.DataProviderMismatchException
+import org.wfanet.measurement.edpaggregator.service.internal.Errors
 import org.wfanet.measurement.edpaggregator.service.internal.InvalidFieldValueException
 import org.wfanet.measurement.edpaggregator.service.internal.RawImpressionUploadFileAlreadyExistsException
 import org.wfanet.measurement.edpaggregator.service.internal.RawImpressionUploadFileNotFoundException
@@ -731,17 +733,19 @@ class SpannerRawImpressionUploadFileService(
   private suspend fun AsyncDatabaseClient.ReadContext.getRawDeletionRegistrationCutoff(
     provider: String
   ): Timestamp? {
-    val fence = getVidLabelingEvictionFence(provider) ?: return null
-    if (fence.state != VID_LABELING_EVICTION_FENCE_STATE_EVICTING) return null
-    return getRawOnlyDeletionFenceCutoff(provider, fence.evictionOperationId)?.toProto()
+    val fence = getVidLabelingEvictionFence(provider)
+    val fenceCutoff =
+      if (fence?.state == VID_LABELING_EVICTION_FENCE_STATE_EVICTING) {
+        getRawOnlyDeletionFenceCutoff(provider, fence.evictionOperationId)
+      } else {
+        null
+      }
+    return (fenceCutoff ?: getApplyingImpressionDeletionRegistrationCutoff(provider))?.toProto()
   }
 
   private fun requireSourceAfterRawDeletionCutoff(source: Timestamp?, cutoff: Timestamp?) {
     if (cutoff != null && (source == null || Timestamps.compare(source, cutoff) <= 0)) {
-      throw Status.FAILED_PRECONDITION.withDescription(
-          "Wait for impression deletion to finish before registering an older or unverified file"
-        )
-        .asRuntimeException()
+      throw Errors.impressionDeletionInProgress(Status.FAILED_PRECONDITION)
     }
   }
 

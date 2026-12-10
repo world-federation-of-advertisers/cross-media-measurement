@@ -20,6 +20,7 @@ import com.google.type.date
 import io.grpc.Channel
 import io.grpc.Status
 import io.grpc.StatusException
+import io.grpc.StatusRuntimeException
 import io.grpc.inprocess.InProcessChannelBuilder
 import io.grpc.inprocess.InProcessServerBuilder
 import io.grpc.testing.GrpcCleanupRule
@@ -48,6 +49,7 @@ import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.updateRawIm
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.testing.Schemata
 import org.wfanet.measurement.edpaggregator.service.v1alpha.ImpressionDeletionService
 import org.wfanet.measurement.edpaggregator.service.v1alpha.RawImpressionUploadCorrectionCandidateService
+import org.wfanet.measurement.edpaggregator.service.v1alpha.RawImpressionUploadFileService
 import org.wfanet.measurement.edpaggregator.v1alpha.AdvanceImpressionDeletionRequest
 import org.wfanet.measurement.edpaggregator.v1alpha.CreateImpressionDeletionRequest
 import org.wfanet.measurement.edpaggregator.v1alpha.GetImpressionDeletionRequest
@@ -57,7 +59,10 @@ import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionDeletionServiceGrp
 import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionScrubParams.InputFormat
 import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionScrubRequestParams.ArchivedFilesAction
 import org.wfanet.measurement.edpaggregator.v1alpha.RawImpressionUploadCorrectionCandidateServiceGrpcKt.RawImpressionUploadCorrectionCandidateServiceCoroutineStub
+import org.wfanet.measurement.edpaggregator.v1alpha.batchCreateRawImpressionUploadFilesRequest as publicBatchCreateFilesRequest
+import org.wfanet.measurement.edpaggregator.v1alpha.createRawImpressionUploadFileRequest as publicCreateFileRequest
 import org.wfanet.measurement.edpaggregator.v1alpha.quarantineRawImpressionUploadRequest
+import org.wfanet.measurement.edpaggregator.v1alpha.rawImpressionUploadFile as publicFile
 import org.wfanet.measurement.gcloud.spanner.testing.SpannerEmulatorDatabaseRule
 import org.wfanet.measurement.gcloud.spanner.testing.SpannerEmulatorRule
 import org.wfanet.measurement.internal.edpaggregator.ImpressionDeletionServiceGrpcKt.ImpressionDeletionServiceCoroutineStub as InternalDeletionStub
@@ -645,7 +650,31 @@ class ImpressionDeletionServiceTest {
       assertThat(unverifiedRegistration.status.code).isEqualTo(Status.Code.FAILED_PRECONDITION)
 
       release(applying, fence)
+      assertThat(
+          register("clean-after-release", listOf(cleanTime), usePublicFileApi = true)
+            .rawImpressionUploadResourceId
+        )
+        .isNotEmpty()
+      for (batch in listOf(false, true)) {
+        val denied =
+          assertFailsWith<StatusRuntimeException> {
+            register(
+              "old-after-release-$batch",
+              if (batch) listOf(cleanTime, null) else listOf(deletion.createTime),
+              batch = batch,
+              usePublicFileApi = true,
+            )
+          }
+        assertThat(denied.status.code).isEqualTo(Status.Code.FAILED_PRECONDITION)
+        assertThat(denied.errorInfo?.reason).isEqualTo("IMPRESSION_DELETION_IN_PROGRESS")
+        assertThat(denied.errorInfo?.domain).isEqualTo("edpaggregator.halo-cmm.org")
+      }
       advance(applying, State.SUCCEEDED, 1)
+      assertThat(
+          register("after-success", listOf(deletion.createTime, null), batch = true)
+            .rawImpressionUploadResourceId
+        )
+        .isNotEmpty()
       assertThat(start(queued).state)
         .isEqualTo(
           RawImpressionUploadModelLineState.RAW_IMPRESSION_UPLOAD_MODEL_LINE_STATE_POOL_ASSIGNING
@@ -708,6 +737,7 @@ class ImpressionDeletionServiceTest {
     sourceTimes: List<Timestamp?>,
     reportedTimes: List<Timestamp?> = sourceTimes,
     batch: Boolean = false,
+    usePublicFileApi: Boolean = false,
   ): RawImpressionUploadModelLine {
     val upload =
       uploads.createRawImpressionUpload(
@@ -741,7 +771,39 @@ class ImpressionDeletionServiceTest {
           }
         }
       }
-    if (batch) {
+    if (usePublicFileApi) {
+      val publicService = RawImpressionUploadFileService(files)
+      val parentName = "$PROVIDER/rawImpressionUploads/${upload.rawImpressionUploadResourceId}"
+      val publicRegistrations =
+        registrations.map { registration ->
+          val file = registration.rawImpressionUploadFile
+          publicCreateFileRequest {
+            parent = parentName
+            requestId = registration.requestId
+            rawImpressionUploadFile = publicFile {
+              blobUri = file.blobUri
+              blobGeneration = file.blobGeneration
+              sizeBytes = file.sizeBytes
+              eventDate = file.eventDate
+              if (file.hasSourceBlobCreateTime()) {
+                sourceBlobCreateTime = file.sourceBlobCreateTime
+              }
+            }
+          }
+        }
+      if (batch) {
+        publicService.batchCreateRawImpressionUploadFiles(
+          publicBatchCreateFilesRequest {
+            parent = parentName
+            requests += publicRegistrations
+          }
+        )
+      } else {
+        for (registration in publicRegistrations) {
+          publicService.createRawImpressionUploadFile(registration)
+        }
+      }
+    } else if (batch) {
       files.batchCreateRawImpressionUploadFiles(
         batchCreateRawImpressionUploadFilesRequest {
           dataProviderResourceId = PROVIDER_ID

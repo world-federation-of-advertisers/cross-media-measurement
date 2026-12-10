@@ -59,6 +59,19 @@ suspend fun AsyncDatabaseClient.ReadContext.getRawOnlyDeletionFenceCutoff(
   return if (details.purgeRankMaps) null else row.getTimestamp("CreateTime")
 }
 
+/** Returns the durable registration cutoff after publication has started. */
+suspend fun AsyncDatabaseClient.ReadContext.getApplyingImpressionDeletionRegistrationCutoff(
+  provider: String
+): Timestamp? {
+  val id = getActiveImpressionDeletionId(provider) ?: return null
+  val row =
+    readRow("ImpressionDeletions", Key.of(provider, id), listOf("State", "CreateTime"))
+      ?: return null
+  return row.getTimestamp("CreateTime").takeIf {
+    row.getLong("State") == State.APPLYING.number.toLong()
+  }
+}
+
 private suspend fun AsyncDatabaseClient.ReadContext.getFenceDeletion(
   provider: String,
   operation: String,
