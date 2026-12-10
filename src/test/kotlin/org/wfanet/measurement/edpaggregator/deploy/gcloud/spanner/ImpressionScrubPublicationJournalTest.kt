@@ -32,6 +32,7 @@ import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.ImpressionS
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.ImpressionScrubPublicationJournal.Publication
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.ImpressionScrubPublicationJournal.PublicationFailure
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.ImpressionScrubPublicationJournal.Raw
+import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.getVidLabelingEvictionFence
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.testing.Schemata
 import org.wfanet.measurement.gcloud.spanner.insertMutation
 import org.wfanet.measurement.gcloud.spanner.testing.SpannerEmulatorDatabaseRule
@@ -212,24 +213,29 @@ class ImpressionScrubPublicationJournalTest {
       assertThat(single.fileResourceId).isEqualTo("file-4")
       assertThat(single.blobGeneration).isEqualTo(14L)
       assertThat(single.sizeBytes).isEqualTo(67L)
-      val batch = creates.batchCreateRawImpressionUploadFiles(
-        batchCreateRawImpressionUploadFilesRequest {
-          dataProviderResourceId = PROVIDER
-          rawImpressionUploadResourceId = "upload"
-          requests += originalRequest
-        }
-      )
+      val batch =
+        creates.batchCreateRawImpressionUploadFiles(
+          batchCreateRawImpressionUploadFilesRequest {
+            dataProviderResourceId = PROVIDER
+            rawImpressionUploadResourceId = "upload"
+            requests += originalRequest
+          }
+        )
       assertThat(batch.rawImpressionUploadFilesList).containsExactly(single)
-      val changedRequest = originalRequest.copy {
-        rawImpressionUploadFile = rawImpressionUploadFile.copy {
-          blobGeneration = 14L
-          sizeBytes = 67L
+      val changedRequest =
+        originalRequest.copy {
+          rawImpressionUploadFile =
+            rawImpressionUploadFile.copy {
+              blobGeneration = 14L
+              sizeBytes = 67L
+            }
         }
-      }
       assertThat(
           assertFailsWith<StatusRuntimeException> {
-            creates.createRawImpressionUploadFile(changedRequest)
-          }.status.code
+              creates.createRawImpressionUploadFile(changedRequest)
+            }
+            .status
+            .code
         )
         .isEqualTo(Status.Code.ALREADY_EXISTS)
 
@@ -272,8 +278,7 @@ class ImpressionScrubPublicationJournalTest {
       set("RawImpressionUploadResourceId").to("upload")
       set("DoneBlobUri").to("gs://data/raw/done")
       set("RegistrationComplete").to(true)
-      set("State")
-        .to(Value.protoEnum(RawImpressionUploadState.RAW_IMPRESSION_UPLOAD_STATE_ACTIVE))
+      set("State").to(Value.protoEnum(RawImpressionUploadState.RAW_IMPRESSION_UPLOAD_STATE_ACTIVE))
       set("CreateTime").to(Value.COMMIT_TIMESTAMP)
       set("UpdateTime").to(Value.COMMIT_TIMESTAMP)
     }
