@@ -119,6 +119,9 @@ import org.wfanet.measurement.edpaggregator.v1alpha.startProcessingRequisitionMe
  *   rate limit or an overloaded metadata service) are retried so they do not fail the whole report.
  * @param listRetryBackoff exponential backoff applied between transient list retries.
  * @param metrics Metrics recorder for telemetry.
+ * @param impressionValidator compares each fulfilled impression requisition's count with the
+ *   `DataProvider`'s own count. Null disables validation. Validation runs after fulfillment and
+ *   never changes its outcome.
  */
 class ResultsFulfiller(
   private val dataProvider: String,
@@ -142,6 +145,7 @@ class ResultsFulfiller(
   private val listMaxAttempts: Int = DEFAULT_LIST_MAX_ATTEMPTS,
   private val listRetryBackoff: ExponentialBackoff = ExponentialBackoff(),
   private val metrics: ResultsFulfillerMetrics,
+  private val impressionValidator: RequisitionImpressionValidator? = null,
 ) {
 
   private val selectedModelLine =
@@ -475,6 +479,7 @@ class ResultsFulfiller(
                         populationSpec = populationSpec,
                         requisitionsMetadata = requisitionMetadataByName,
                         kekUri = kekUri,
+                        resolvedEventGroups = resolvedEventGroups,
                       )
                     val span = Span.current()
                     span.setAttribute(
@@ -592,6 +597,7 @@ class ResultsFulfiller(
    * @param frequencyVectorResult Pre-computed per-VID frequency vector or filter validation
    *   failure.
    * @param populationSpec Population specification associated with the model line.
+   * @param resolvedEventGroups entity keys of the event groups the requisitions read.
    * @throws Exception If the requisition spec cannot be decrypted or fulfillment fails.
    */
   private suspend fun fulfillSingleRequisition(
@@ -600,6 +606,7 @@ class ResultsFulfiller(
     populationSpec: PopulationSpec,
     requisitionsMetadata: Map<String, RequisitionMetadata>,
     kekUri: String?,
+    resolvedEventGroups: ResolvedEventGroups,
   ): Boolean {
 
     val requisitionProcessingTimer = TimeSource.Monotonic.markNow()
@@ -703,6 +710,14 @@ class ResultsFulfiller(
             .build(),
         )
 
+        validateImpressions(
+          requisition = requisition,
+          measurementSpec = measurementSpec,
+          requisitionSpec = requisitionSpec,
+          resolvedEventGroups = resolvedEventGroups,
+          frequencyVector = frequencyVector,
+        )
+
         recordRequisitionCompletion(
           span = span,
           requisitionProcessingTimer = requisitionProcessingTimer,
@@ -743,6 +758,39 @@ class ResultsFulfiller(
           outcome = "failed",
         )
         throw t
+      }
+    }
+  }
+
+  /**
+   * Validates the impression count of a fulfilled requisition with [impressionValidator], if set.
+   *
+   * Validation is advisory, so a failure here is logged and never changes the requisition's
+   * outcome.
+   */
+  private suspend fun validateImpressions(
+    requisition: Requisition,
+    measurementSpec: MeasurementSpec,
+    requisitionSpec: RequisitionSpec,
+    resolvedEventGroups: ResolvedEventGroups,
+    frequencyVector: StripedByteFrequencyVector,
+  ) {
+    val validator = impressionValidator ?: return
+    try {
+      withContext(Dispatchers.IO) {
+        validator.validate(
+          dataProvider = dataProvider,
+          measurementSpec = measurementSpec,
+          requisitionSpec = requisitionSpec,
+          resolvedEventGroups = resolvedEventGroups,
+          totalUncappedImpressions = frequencyVector.getTotalUncappedImpressions(),
+        )
+      }
+    } catch (e: CancellationException) {
+      throw e
+    } catch (e: Exception) {
+      logger.log(Level.WARNING, e) {
+        "Impression validation failed for requisition ${requisition.name}"
       }
     }
   }

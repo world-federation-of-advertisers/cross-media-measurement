@@ -1,0 +1,34 @@
+load("@rules_java//java:defs.bzl", "java_binary")
+load("@wfa_rules_kotlin_jvm//kotlin:defs.bzl", "kt_jvm_library")
+
+package(
+    default_testonly = True,
+    default_visibility = [
+        "//src/main/kotlin/org/wfanet/measurement/edpaggregator:__subpackages__",
+        "//src/test/kotlin/org/wfanet/measurement/edpaggregator:__subpackages__",
+    ],
+)
+
+kt_jvm_library(
+    name = "fake_impression_query_function",
+    srcs = ["FakeImpressionQueryFunction.kt"],
+    deps = [
+        "//src/main/proto/wfa/measurement/api/v2alpha:data_provider_impression_query_kt_jvm_proto",
+        "@wfa_common_jvm//imports/java/com/google/cloud/functions:functions_framework_api",
+    ],
+)
+
+java_binary(
+    name = "FakeImpressionQueryFunction",
+    main_class = "org.wfanet.measurement.edpaggregator.validation.testing.FakeImpressionQueryFunction",
+    runtime_deps = [":fake_impression_query_function"],
+)
+
+java_binary(
+    name = "InvokeFakeImpressionQueryFunction",
+    main_class = "com.google.cloud.functions.invoker.runner.Invoker",
+    runtime_deps = [
+        ":FakeImpressionQueryFunction_deploy.jar",
+        "//imports/java/com/google/cloud/functions/invoker:java_function_invoker",
+    ],
+)

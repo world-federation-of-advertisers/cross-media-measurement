@@ -24,6 +24,7 @@ import java.util.logging.Logger
 import kotlin.time.TimeSource
 import org.wfanet.measurement.api.v2alpha.DataProviderImpressionQueryResponse
 import org.wfanet.measurement.api.v2alpha.EventGroupKt.entityKey
+import org.wfanet.measurement.api.v2alpha.ImpressionQueryKt
 import org.wfanet.measurement.api.v2alpha.ImpressionQueryKt.entity
 import org.wfanet.measurement.api.v2alpha.dataProviderImpressionQueryRequest
 import org.wfanet.measurement.api.v2alpha.impressionQuery
@@ -52,25 +53,49 @@ class EdpValidationPostProcessor(
 ) {
 
   /**
+   * An entity in the `DataProvider`'s system whose impressions a query counts.
+   *
+   * @param entityType type of entity (e.g. "campaign").
+   * @param entityId identifier of the entity (e.g. event_group_reference_id).
+   * @param eventGroup resource name of the `EventGroup` for this entity, or empty if unknown.
+   */
+  data class Entity(val entityType: String, val entityId: String, val eventGroup: String = "")
+
+  /**
    * Per-DataProvider impression data extracted from a report for validation.
    *
    * @param dataProviderName resource name of the `DataProvider`.
-   * @param entityType type of entity (e.g. "campaign").
-   * @param entityId identifier of the entity (e.g. event_group_reference_id).
+   * @param entities entities whose impressions [reportedImpressions] counts. The query counts
+   *   impressions across all of them combined.
    * @param startTimeSeconds start of the measurement period (epoch seconds, UTC).
    * @param endTimeSeconds end of the measurement period (epoch seconds, UTC).
    * @param reportedImpressions impression count from the EDPA report.
    * @param vidSamplingWidth VID sampling fraction applied by the EDPA.
+   * @param filterExpression CEL event filter applied to [reportedImpressions], or empty if none.
    */
   data class ImpressionDataRow(
     val dataProviderName: String,
-    val entityType: String,
-    val entityId: String,
+    val entities: List<Entity>,
     val startTimeSeconds: Long,
     val endTimeSeconds: Long,
     val reportedImpressions: Long,
     val vidSamplingWidth: Double,
-  )
+    val filterExpression: String = "",
+  ) {
+    init {
+      require(entities.isNotEmpty()) { "A validation row must have at least one entity" }
+    }
+
+    /** Entity IDs for diagnostic logs. */
+    val entityIds: String
+      get() = entities.joinToString(",") { it.entityId }
+  }
+
+  private val configuredDataProviders: Set<String> =
+    configs.configsList.mapTo(mutableSetOf()) { it.dataProvider }
+
+  /** Whether [dataProviderName] has a validation configuration. */
+  fun isConfigured(dataProviderName: String): Boolean = dataProviderName in configuredDataProviders
 
   /** Aggregate validation result for a report. */
   enum class ReportValidationResult {
@@ -127,8 +152,8 @@ class EdpValidationPostProcessor(
    * Deterministic request ID for a query, so retries of the same logical query are not seen as new
    * requests by the publisher cloud function (idempotency) and can be correlated across logs.
    *
-   * Derived as a name-based UUID over the fields that define the query — data provider, entity, and
-   * time interval — so the same query always yields the same ID. The
+   * Derived as a name-based UUID over the fields that define the query — data provider, entities,
+   * time interval, and filter — so the same query always yields the same ID. The
    * `DataProviderImpressionQueryRequest.request_id` field is annotated `format = UUID4`; a
    * name-based UUID satisfies the UUID shape while remaining stable.
    *
@@ -137,9 +162,12 @@ class EdpValidationPostProcessor(
    * @return the deterministic request ID
    */
   private fun stableRequestId(dataProviderName: String, row: ImpressionDataRow): String {
-    val key =
-      "$dataProviderName|${row.entityType}|${row.entityId}|${row.startTimeSeconds}|" +
-        "${row.endTimeSeconds}"
+    val entities =
+      row.entities.sortedWith(compareBy({ it.entityType }, { it.entityId })).joinToString(";") {
+        "${it.entityType}|${it.entityId}"
+      }
+    val filter = if (row.filterExpression.isEmpty()) "" else "|filter=${row.filterExpression}"
+    val key = "$dataProviderName|$entities|${row.startTimeSeconds}|${row.endTimeSeconds}$filter"
     return UUID.nameUUIDFromBytes(key.toByteArray(Charsets.UTF_8)).toString()
   }
 
@@ -157,11 +185,17 @@ class EdpValidationPostProcessor(
         requestId = stableRequestId(dataProviderName, row)
         this.dataProvider = dataProviderName
         query = impressionQuery {
-          entities += entity {
-            entityKey = entityKey {
-              entityType = row.entityType
-              entityId = row.entityId
+          for (rowEntity in row.entities) {
+            entities += entity {
+              entityKey = entityKey {
+                entityType = rowEntity.entityType
+                entityId = rowEntity.entityId
+              }
+              eventGroup = rowEntity.eventGroup
             }
+          }
+          if (row.filterExpression.isNotEmpty()) {
+            filter = ImpressionQueryKt.eventFilter { expression = row.filterExpression }
           }
           timeInterval =
             com.google.type.interval {
@@ -247,10 +281,10 @@ class EdpValidationPostProcessor(
             // Publisher count is below the configured floor; skip validation without comparing.
             logger.info(
               if (logMeasurementValues) {
-                "Validation SKIPPED for $dataProviderName entity ${row.entityId}: publisher count " +
+                "Validation SKIPPED for $dataProviderName entity ${row.entityIds}: publisher count " +
                   "$publisherCount below minimum $minimumImpressionCount"
               } else {
-                "Validation SKIPPED for $dataProviderName entity ${row.entityId}: below minimum count"
+                "Validation SKIPPED for $dataProviderName entity ${row.entityIds}: below minimum count"
               }
             )
             metrics.skippedQueriesCounter.add(
@@ -277,7 +311,7 @@ class EdpValidationPostProcessor(
                 // No expected impressions to compare against (e.g. the sampling width rounds the
                 // expected count to zero); count it as a skip and emit no deviation or verdict.
                 logger.info(
-                  "Validation SKIPPED for $dataProviderName entity ${row.entityId}: " +
+                  "Validation SKIPPED for $dataProviderName entity ${row.entityIds}: " +
                     "no expected impressions"
                 )
                 metrics.skippedQueriesCounter.add(
@@ -316,12 +350,12 @@ class EdpValidationPostProcessor(
                     logger.log(
                       Level.SEVERE,
                       if (logMeasurementValues) {
-                        "Validation FAILED for $dataProviderName entity ${row.entityId}: " +
+                        "Validation FAILED for $dataProviderName entity ${row.entityIds}: " +
                           "reported=${evaluation.reportedCount}, publisher=$publisherCount, " +
                           "expected=${evaluation.expectedCount}, deviation=${evaluation.deviationFraction}, " +
                           "tolerance=${evaluation.effectiveTolerance}"
                       } else {
-                        "Validation FAILED for $dataProviderName entity ${row.entityId}"
+                        "Validation FAILED for $dataProviderName entity ${row.entityIds}"
                       },
                     )
                     anyFailed = true
@@ -330,15 +364,15 @@ class EdpValidationPostProcessor(
                     logger.log(
                       Level.WARNING,
                       if (logMeasurementValues) {
-                        "Validation WARNING for $dataProviderName entity ${row.entityId}: " +
+                        "Validation WARNING for $dataProviderName entity ${row.entityIds}: " +
                           "reported=${evaluation.reportedCount}, publisher=$publisherCount, " +
                           "expected=${evaluation.expectedCount}, deviation=${evaluation.deviationFraction}"
                       } else {
-                        "Validation WARNING for $dataProviderName entity ${row.entityId}"
+                        "Validation WARNING for $dataProviderName entity ${row.entityIds}"
                       },
                     )
                   ToleranceEvaluator.Verdict.PASS ->
-                    logger.fine("Validation PASSED for $dataProviderName entity ${row.entityId}")
+                    logger.fine("Validation PASSED for $dataProviderName entity ${row.entityIds}")
                   ToleranceEvaluator.Verdict.SKIPPED -> error("SKIPPED handled in the outer branch")
                 }
               }

@@ -216,8 +216,7 @@ class EdpValidationPostProcessorTest {
     val input =
       row(reportedImpressions = 10_000_000L)
         .copy(
-          entityType = "ad_set",
-          entityId = "ad-set-7",
+          entities = listOf(EdpValidationPostProcessor.Entity("ad_set", "ad-set-7")),
           startTimeSeconds = 1_700_000_123L,
           endTimeSeconds = 1_700_086_456L,
         )
@@ -232,9 +231,10 @@ class EdpValidationPostProcessorTest {
     assertThat(sentRequest.query.entitiesList).hasSize(1)
     val sentEntity = sentRequest.query.entitiesList.single()
     assertThat(sentEntity.hasEntityKey()).isTrue()
-    assertThat(sentEntity.entityKey.entityType).isEqualTo(input.entityType)
-    assertThat(sentEntity.entityKey.entityId).isEqualTo(input.entityId)
+    assertThat(sentEntity.entityKey.entityType).isEqualTo("ad_set")
+    assertThat(sentEntity.entityKey.entityId).isEqualTo("ad-set-7")
     assertThat(sentEntity.eventGroup).isEmpty()
+    assertThat(sentRequest.query.hasFilter()).isFalse()
     assertThat(sentRequest.query.timeInterval.startTime.seconds).isEqualTo(input.startTimeSeconds)
     assertThat(sentRequest.query.timeInterval.startTime.nanos).isEqualTo(0)
     assertThat(sentRequest.query.timeInterval.endTime.seconds).isEqualTo(input.endTimeSeconds)
@@ -254,6 +254,70 @@ class EdpValidationPostProcessorTest {
     val expectedRequestId =
       UUID.nameUUIDFromBytes(expectedKey.toByteArray(Charsets.UTF_8)).toString()
     assertThat(sentRequest.requestId).isEqualTo(expectedRequestId)
+  }
+
+  @Test
+  fun `validate sends every entity with its EventGroup and the filter in one query`() {
+    fakeCloudFunction.responseBody = resultResponse(10_000_000L)
+    val input =
+      row(reportedImpressions = 10_000_000L)
+        .copy(
+          entities =
+            listOf(
+              EdpValidationPostProcessor.Entity(
+                "campaign",
+                "campaign-1",
+                "dataProviders/edp-1/eventGroups/eg-1",
+              ),
+              EdpValidationPostProcessor.Entity(
+                "campaign",
+                "campaign-2",
+                "dataProviders/edp-1/eventGroups/eg-2",
+              ),
+            ),
+          filterExpression = "person.gender == 1",
+        )
+
+    postProcessor(logMeasurementValues = false).validate(listOf(input))
+
+    assertThat(fakeCloudFunction.requestCount).isEqualTo(1)
+    val sentQuery =
+      DataProviderImpressionQueryRequest.parseFrom(fakeCloudFunction.lastRequestBody).query
+    assertThat(sentQuery.entitiesList.map { it.entityKey.entityId })
+      .containsExactly("campaign-1", "campaign-2")
+      .inOrder()
+    assertThat(sentQuery.entitiesList.map { it.eventGroup })
+      .containsExactly(
+        "dataProviders/edp-1/eventGroups/eg-1",
+        "dataProviders/edp-1/eventGroups/eg-2",
+      )
+      .inOrder()
+    assertThat(sentQuery.filter.expression).isEqualTo("person.gender == 1")
+  }
+
+  @Test
+  fun `validate derives the request id from every entity and the filter`() {
+    fakeCloudFunction.responseBody = resultResponse(10_000_000L)
+    val input =
+      row(reportedImpressions = 10_000_000L)
+        .copy(
+          entities =
+            listOf(
+              EdpValidationPostProcessor.Entity("campaign", "campaign-2"),
+              EdpValidationPostProcessor.Entity("campaign", "campaign-1"),
+            ),
+          filterExpression = "person.gender == 1",
+        )
+
+    postProcessor(logMeasurementValues = false).validate(listOf(input))
+
+    val sentRequest =
+      DataProviderImpressionQueryRequest.parseFrom(fakeCloudFunction.lastRequestBody)
+    val expectedKey =
+      "$DATA_PROVIDER|campaign|campaign-1;campaign|campaign-2|1700000000|1700086400" +
+        "|filter=person.gender == 1"
+    assertThat(sentRequest.requestId)
+      .isEqualTo(UUID.nameUUIDFromBytes(expectedKey.toByteArray(Charsets.UTF_8)).toString())
   }
 
   @Test
@@ -592,8 +656,7 @@ class EdpValidationPostProcessorTest {
   ): EdpValidationPostProcessor.ImpressionDataRow =
     EdpValidationPostProcessor.ImpressionDataRow(
       dataProviderName = dataProviderName,
-      entityType = "campaign",
-      entityId = "campaign-1",
+      entities = listOf(EdpValidationPostProcessor.Entity("campaign", "campaign-1")),
       startTimeSeconds = 1_700_000_000L,
       endTimeSeconds = 1_700_086_400L,
       reportedImpressions = reportedImpressions,

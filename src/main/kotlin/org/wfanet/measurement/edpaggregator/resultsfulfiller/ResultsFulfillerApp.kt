@@ -82,6 +82,8 @@ import org.wfanet.measurement.storage.SelectedStorageClient
  *   methods without a dedicated per-method limit (`GetRequisition` and `ListRequisitions` each have
  *   their own).
  * @param metrics Metrics recorder for telemetry.
+ * @param impressionValidator compares fulfilled impression counts with each `DataProvider`'s own
+ *   count. Null disables validation.
  * @constructor Initializes the application with all required dependencies for result fulfillment.
  */
 class ResultsFulfillerApp(
@@ -104,6 +106,7 @@ class ResultsFulfillerApp(
   private val kingdomThrottler: Throttler,
   private val metrics: ResultsFulfillerMetrics,
   private val logMeasurementValues: Boolean,
+  private val impressionValidator: RequisitionImpressionValidator? = null,
 ) :
   BaseTeeApplication(
     subscriptionId = subscriptionId,
@@ -289,6 +292,7 @@ class ResultsFulfillerApp(
         wholeBlobEntityTypes = fulfillerParams.wholeBlobEntityTypesList.toSet(),
         eventGroupReferenceIdEntityKeyMapping = eventGroupReferenceIdEntityKeyMapping,
         metrics = metrics,
+        impressionValidator = impressionValidator,
       )
       .fulfillRequisitions()
   }
