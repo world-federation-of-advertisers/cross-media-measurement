@@ -159,9 +159,16 @@ Ordinary Campaign Group references are migrated even when every component ID
 is populated. A report is already valid only when its Campaign Group is valid
 and its component identities need no repair.
 
-Before changing the Campaign Group, the stored result-group count must match the
-request, and every requested group must contain at least one result. Missing,
-extra, or empty groups block the whole report before either database is changed.
+Before changing the Campaign Group, the stored result-group count must match any
+stored request, and every group must contain at least one result. Missing, extra,
+or empty groups block the whole report before either database is changed.
+
+Legacy reports with no stored result-group specs can migrate using their recorded
+DataProvider component identities and EventGroups. They must contain at least one
+result group, and every result must have non-empty component summaries with
+populated DataProvider IDs. The component membership, metric identity, Campaign
+Group universe, and linked-result checks still apply. The tool does not infer
+custom component identities or reconstruct request specs from results.
 
 Every result must contain the same number of custom component summaries as
 ReportingSets in its stored request. For DataProvider components, each result

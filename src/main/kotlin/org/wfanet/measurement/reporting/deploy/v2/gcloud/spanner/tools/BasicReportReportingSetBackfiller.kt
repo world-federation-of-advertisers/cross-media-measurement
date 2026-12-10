@@ -393,15 +393,26 @@ class BasicReportReportingSetBackfiller(
       }
 
     val campaignGroupChanged = campaignGroupSource.reportingSetResult != null
+    val hasStoredResultGroupSpecs = basicReport.details.resultGroupSpecsCount > 0
     if (
       campaignGroupChanged &&
-        (basicReport.details.resultGroupSpecsCount != basicReport.resultDetails.resultGroupsCount ||
-          basicReport.resultDetails.resultGroupsList.any { it.resultsCount == 0 })
+        ((hasStoredResultGroupSpecs &&
+          basicReport.details.resultGroupSpecsCount !=
+            basicReport.resultDetails.resultGroupsCount) ||
+          basicReport.resultDetails.resultGroupsCount == 0 ||
+          basicReport.resultDetails.resultGroupsList.any { group ->
+            group.resultsCount == 0 ||
+              (!hasStoredResultGroupSpecs &&
+                group.resultsList.any {
+                  it.metadata.reportingUnitSummary.reportingUnitComponentSummaryCount == 0
+                })
+          })
     ) {
       unresolvedComponents++
       skipped++
       logger.warning {
-        "BasicReport $externalBasicReportId has missing or empty requested result groups. " +
+        "BasicReport $externalBasicReportId has missing or empty result groups or component " +
+          "summaries. " +
           "Not updating its Campaign Group."
       }
       return
