@@ -140,7 +140,7 @@ class InProcessReportingServer(
   val internalMetricCalculationSpecsClient by lazy {
     InternalMetricCalculationSpecsCoroutineStub(internalApiChannel)
   }
-  private val internalMetricsClient by lazy { InternalMetricsCoroutineStub(internalApiChannel) }
+  val internalMetricsClient by lazy { InternalMetricsCoroutineStub(internalApiChannel) }
   private val internalReportingSetsClient by lazy {
     InternalReportingSetsCoroutineStub(internalApiChannel)
   }

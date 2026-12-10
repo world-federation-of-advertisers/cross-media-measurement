@@ -46,6 +46,11 @@ proto_and_kt_jvm_proto_library(
     name = "noise_mechanism",
 )
 
+py_proto_library(
+    name = "noise_mechanism_py_pb2",
+    deps = [":noise_mechanism_proto"],
+)
+
 proto_and_kt_jvm_proto_library(
     name = "direct_computation",
 )
@@ -337,6 +342,7 @@ proto_library(
         ":event_filter_proto",
         ":event_template_field_proto",
         ":metric_frequency_spec_proto",
+        ":noise_mechanism_proto",
         ":result_group_proto",
         "@com_google_googleapis//google/type:date_proto",
         "@com_google_googleapis//google/type:datetime_proto",

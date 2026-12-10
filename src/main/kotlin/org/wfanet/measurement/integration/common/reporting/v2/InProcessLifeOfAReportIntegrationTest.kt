@@ -647,6 +647,7 @@ abstract class InProcessLifeOfAReportIntegrationTest(
         reportingServer.internalBasicReportsClient,
         publicReportsClient,
         reportingServer.internalMetricCalculationSpecsClient,
+        reportingServer.internalMetricsClient,
         reportingServer.internalReportResultsClient,
         EventMessageDescriptor(TestEvent.getDescriptor()),
         Clock.systemUTC(),

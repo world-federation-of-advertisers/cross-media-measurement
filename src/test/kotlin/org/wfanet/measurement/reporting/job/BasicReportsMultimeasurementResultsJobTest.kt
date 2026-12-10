@@ -45,6 +45,7 @@ import org.wfanet.measurement.api.v2alpha.MeasurementKt.ResultKt.Multimeasuremen
 import org.wfanet.measurement.api.v2alpha.MeasurementKt.ResultKt.multimeasurementResult
 import org.wfanet.measurement.api.v2alpha.MeasurementsGrpcKt.MeasurementsCoroutineImplBase
 import org.wfanet.measurement.api.v2alpha.MeasurementsGrpcKt.MeasurementsCoroutineStub
+import org.wfanet.measurement.api.v2alpha.ProtocolConfig
 import org.wfanet.measurement.api.v2alpha.measurement
 import org.wfanet.measurement.api.v2alpha.populationAttributeValue
 import org.wfanet.measurement.common.grpc.testing.GrpcTestServerRule
@@ -63,6 +64,7 @@ import org.wfanet.measurement.internal.reporting.v2.EventTemplateFieldKt
 import org.wfanet.measurement.internal.reporting.v2.ListBasicReportsRequest
 import org.wfanet.measurement.internal.reporting.v2.ListBasicReportsResponse
 import org.wfanet.measurement.internal.reporting.v2.MetricFrequencySpec
+import org.wfanet.measurement.internal.reporting.v2.NoiseMechanism
 import org.wfanet.measurement.internal.reporting.v2.ReportComputation
 import org.wfanet.measurement.internal.reporting.v2.ReportResultsGrpcKt.ReportResultsCoroutineImplBase
 import org.wfanet.measurement.internal.reporting.v2.ReportResultsGrpcKt.ReportResultsCoroutineStub
@@ -185,6 +187,9 @@ class BasicReportsMultimeasurementResultsJobTest {
         queryResult {
           queryId = REPORTING_UNIT_QUERY_ID
           maxFrequency = 2
+          reachNoiseMechanism = ProtocolConfig.NoiseMechanism.DETERMINISTIC_TRUNCATED_LAPLACE
+          frequencyNoiseMechanism = ProtocolConfig.NoiseMechanism.DETERMINISTIC_TRUNCATED_LAPLACE
+          // A total can mix impression mechanisms, so the query leaves that tag unset.
           cells +=
             QueryResultKt.cell {
               reach = 100
@@ -231,6 +236,7 @@ class BasicReportsMultimeasurementResultsJobTest {
                         ReportingSetResultKt.ReportingWindowResultKt.noisyReportResultValues {
                           cumulativeResults =
                             NoisyReportResultValuesKt.noisyMetricSet {
+                              noiseMechanisms += NoiseMechanism.DETERMINISTIC_TRUNCATED_LAPLACE
                               reach =
                                 NoisyMetricSetKt.reachResult {
                                   value = 100

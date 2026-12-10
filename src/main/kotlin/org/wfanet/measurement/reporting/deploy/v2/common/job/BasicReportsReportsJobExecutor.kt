@@ -217,6 +217,7 @@ private fun run(
       InternalBasicReportsCoroutineStub(channel),
       ReportsCoroutineStub(inProcessReportsChannel),
       InternalMetricCalculationSpecsCoroutineStub(channel),
+      InternalMetricsCoroutineStub(channel),
       ReportResultsCoroutineStub(channel),
       eventMessageFlags.eventDescriptor,
       Clock.systemUTC(),

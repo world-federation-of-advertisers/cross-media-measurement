@@ -23,9 +23,14 @@ package k8s
 	_reportResultProcessorCronSchedule: string | *"*/5 * * * *" // Every 5 minutes.
 	// Allows aggregate report-result values to be written to application logs.
 	// Enable only where log access and retention policy permit it.
-	_logNoiseCorrectionValues:      bool | *false
-	_reportResultValidationEnabled: bool | *true
-	_reportResultCorrectionEnabled: bool | *true
+	_logNoiseCorrectionValues:                     bool | *false
+	_reportResultValidationEnabled:                bool | *true
+	_reportResultCorrectionEnabled:                bool | *null
+	_reportResultSkipCorrectionForNoiseMechanisms: [...string] | *[]
+	if len(_reportResultSkipCorrectionForNoiseMechanisms) > 0 {
+		_reportResultCorrectionEnabled: null
+	}
+
 	// These values are conservative upper bounds across all policies that could have produced a
 	// pending result, not necessarily the thresholds currently used by any one EDP. An empty EDP
 	// list and zero threshold settings disable potential Direct threshold correction.
@@ -395,12 +400,19 @@ package k8s
 					"--cert-collection-file=/var/run/secrets/files/reporting_root.pem",
 					"--log-noise-correction-values=\(_logNoiseCorrectionValues)",
 					"--enable-validation=\(_reportResultValidationEnabled)",
-					"--enable-correction=\(_reportResultCorrectionEnabled)",
 					"--potential-direct-result-min-users=\(_potentialDirectResultMinUsers)",
 					"--potential-direct-result-min-impressions=\(_potentialDirectResultMinImpressions)",
-				] + [ for edp in _potentialDirectThresholdingEdps {
-					"--potential-direct-thresholding-edp=\(edp)"
-				}] + _tlsArgs + _internalApiTarget.args
+				] + [
+					if _reportResultCorrectionEnabled != null {
+						"--enable-correction=\(_reportResultCorrectionEnabled)"
+					},
+					for mechanism in _reportResultSkipCorrectionForNoiseMechanisms {
+						"--skip-correction-for-noise-mechanism=\(mechanism)"
+					},
+					for edp in _potentialDirectThresholdingEdps {
+						"--potential-direct-thresholding-edp=\(edp)"
+					},
+				] + _tlsArgs + _internalApiTarget.args
 			}
 			spec: {
 				schedule: _reportResultProcessorCronSchedule

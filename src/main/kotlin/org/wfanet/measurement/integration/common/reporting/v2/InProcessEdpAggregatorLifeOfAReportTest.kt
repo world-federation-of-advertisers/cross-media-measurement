@@ -1377,6 +1377,7 @@ abstract class InProcessEdpAggregatorLifeOfAReportTest(
         reportingServer.internalBasicReportsClient,
         reportingReportsClient,
         reportingServer.internalMetricCalculationSpecsClient,
+        reportingServer.internalMetricsClient,
         reportingServer.internalReportResultsClient,
         EventMessageDescriptor(TestEvent.getDescriptor()),
         Clock.systemUTC(),

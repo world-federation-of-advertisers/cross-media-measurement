@@ -7,6 +7,7 @@ py_test(
     name = "post_process_report_result_job_executor_test",
     srcs = ["post_process_report_result_job_executor_test.py"],
     deps = [
+        "//src/main/proto/wfa/measurement/internal/reporting/v2:noise_mechanism_py_pb2",
         requirement("absl-py"),
         requirement("protobuf"),
         "//src/main/python/wfa/measurement/reporting/deploy/v2/common/job:post_process_report_result_job_executor",

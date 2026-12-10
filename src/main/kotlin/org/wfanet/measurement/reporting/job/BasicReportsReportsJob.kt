@@ -55,12 +55,15 @@ import org.wfanet.measurement.internal.reporting.v2.ListBasicReportsRequestKt
 import org.wfanet.measurement.internal.reporting.v2.MetricCalculationSpec
 import org.wfanet.measurement.internal.reporting.v2.MetricCalculationSpecsGrpcKt.MetricCalculationSpecsCoroutineStub as InternalMetricCalculationSpecsCoroutineStub
 import org.wfanet.measurement.internal.reporting.v2.MetricFrequencySpec
+import org.wfanet.measurement.internal.reporting.v2.MetricsGrpcKt.MetricsCoroutineStub as InternalMetricsCoroutineStub
+import org.wfanet.measurement.internal.reporting.v2.NoiseMechanism
 import org.wfanet.measurement.internal.reporting.v2.ReportResult
 import org.wfanet.measurement.internal.reporting.v2.ReportResultsGrpcKt.ReportResultsCoroutineStub
 import org.wfanet.measurement.internal.reporting.v2.ReportingSetResult.Dimension.VennDiagramRegionType
 import org.wfanet.measurement.internal.reporting.v2.ReportingSetResult.ReportingWindowResult.NoisyReportResultValues.NoisyMetricSet
 import org.wfanet.measurement.internal.reporting.v2.ReportingSetResultKt
 import org.wfanet.measurement.internal.reporting.v2.batchGetMetricCalculationSpecsRequest
+import org.wfanet.measurement.internal.reporting.v2.batchGetMetricsRequest
 import org.wfanet.measurement.internal.reporting.v2.cleanupReportResultAssembliesRequest
 import org.wfanet.measurement.internal.reporting.v2.createReportingSetResultRequest
 import org.wfanet.measurement.internal.reporting.v2.eventTemplateField
@@ -71,6 +74,7 @@ import org.wfanet.measurement.internal.reporting.v2.reportResult
 import org.wfanet.measurement.internal.reporting.v2.reportingSetResult
 import org.wfanet.measurement.reporting.service.api.v2alpha.BasicReportKey
 import org.wfanet.measurement.reporting.service.api.v2alpha.MetricCalculationSpecKey
+import org.wfanet.measurement.reporting.service.api.v2alpha.MetricKey
 import org.wfanet.measurement.reporting.service.api.v2alpha.ReportKey
 import org.wfanet.measurement.reporting.service.api.v2alpha.ReportingSetKey
 import org.wfanet.measurement.reporting.service.api.v2alpha.buildCelExpression
@@ -91,6 +95,7 @@ class BasicReportsReportsJob(
   private val internalBasicReportsStub: InternalBasicReportsCoroutineStub,
   private val reportsStub: ReportsCoroutineStub,
   private val internalMetricCalculationSpecsStub: InternalMetricCalculationSpecsCoroutineStub,
+  private val internalMetricsStub: InternalMetricsCoroutineStub,
   private val reportResultsStub: ReportResultsCoroutineStub,
   private val eventMessageDescriptor: EventMessageDescriptor?,
   private val clock: Clock,
@@ -503,6 +508,7 @@ class BasicReportsReportsJob(
                           this.cumulativeResults =
                             ReportingSetResultKt.ReportingWindowResultKt.NoisyReportResultValuesKt
                               .noisyMetricSet {
+                                noiseMechanisms += cumulativeResults.noiseMechanisms
                                 val reach: MetricResult.ReachResult? = cumulativeResults.reach
                                 if (reach != null) {
                                   this.reach = reach.toNoisyMetricSetReachResult()
@@ -527,6 +533,7 @@ class BasicReportsReportsJob(
                           this.nonCumulativeResults =
                             ReportingSetResultKt.ReportingWindowResultKt.NoisyReportResultValuesKt
                               .noisyMetricSet {
+                                noiseMechanisms += nonCumulativeResults.noiseMechanisms
                                 val reach: MetricResult.ReachResult? = nonCumulativeResults.reach
                                 if (reach != null) {
                                   this.reach = reach.toNoisyMetricSetReachResult()
@@ -572,6 +579,8 @@ class BasicReportsReportsJob(
         cmmsMeasurementConsumerId = cmmsMeasurementConsumerId,
       )
 
+    val noiseMechanismsByMetricName =
+      readNoiseMechanismsByMetricName(report, cmmsMeasurementConsumerId)
     val populationCountByPopulationResultKey: MutableMap<PopulationResultKey, Long> = mutableMapOf()
     val reportingSetResultInfoByReportingSetResultInfoKey:
       Map<ReportingSetResultInfoKey, ReportingSetResultInfo> =
@@ -644,37 +653,36 @@ class BasicReportsReportsJob(
                 reportingWindowResultInfo.startDate = startDate
               }
 
-              val metricResults =
+              val metricResults: MetricResults =
                 if (metricCalculationSpecInfo.hasTrailingWindow) {
-                  if (reportingWindowResultInfo.nonCumulativeResults == null) {
-                    reportingWindowResultInfo.nonCumulativeResults = MetricResults()
-                    reportingWindowResultInfo.nonCumulativeResults
-                  } else {
-                    reportingWindowResultInfo.nonCumulativeResults
-                  }
+                  reportingWindowResultInfo.nonCumulativeResults
+                    ?: MetricResults(noiseMechanisms = mutableSetOf()).also {
+                      reportingWindowResultInfo.nonCumulativeResults = it
+                    }
                 } else {
-                  if (reportingWindowResultInfo.cumulativeResults == null) {
-                    reportingWindowResultInfo.cumulativeResults = MetricResults()
-                    reportingWindowResultInfo.cumulativeResults
-                  } else {
-                    reportingWindowResultInfo.cumulativeResults
-                  }
+                  reportingWindowResultInfo.cumulativeResults
+                    ?: MetricResults(noiseMechanisms = mutableSetOf()).also {
+                      reportingWindowResultInfo.cumulativeResults = it
+                    }
                 }
+
+              metricResults.noiseMechanisms +=
+                noiseMechanismsByMetricName[resultAttribute.metric].orEmpty()
 
               @Suppress("WHEN_ENUM_CAN_BE_NULL_IN_JAVA") // Protobuf oneof cannot be null.
               when (resultAttribute.metricSpec.typeCase) {
                 MetricSpec.TypeCase.REACH -> {
-                  metricResults!!.reach = resultAttribute.metricResult.reach
+                  metricResults.reach = resultAttribute.metricResult.reach
                 }
 
                 MetricSpec.TypeCase.REACH_AND_FREQUENCY -> {
-                  metricResults!!.reach = resultAttribute.metricResult.reachAndFrequency.reach
+                  metricResults.reach = resultAttribute.metricResult.reachAndFrequency.reach
                   metricResults.frequencyHistogram =
                     resultAttribute.metricResult.reachAndFrequency.frequencyHistogram
                 }
 
                 MetricSpec.TypeCase.IMPRESSION_COUNT -> {
-                  metricResults!!.impressionCount = resultAttribute.metricResult.impressionCount
+                  metricResults.impressionCount = resultAttribute.metricResult.impressionCount
                 }
 
                 MetricSpec.TypeCase.WATCH_DURATION -> {
@@ -703,6 +711,64 @@ class BasicReportsReportsJob(
       populationCountByPopulationResultKey,
       reportingSetResultInfoByReportingSetResultInfoKey,
     )
+  }
+
+  private suspend fun readNoiseMechanismsByMetricName(
+    report: Report,
+    cmmsMeasurementConsumerId: String,
+  ): Map<String, Set<NoiseMechanism>> {
+    val metricIds =
+      report.metricCalculationResultsList
+        .asSequence()
+        .flatMap { it.resultAttributesList.asSequence() }
+        .filter {
+          it.metricSpec.hasReach() ||
+            it.metricSpec.hasReachAndFrequency() ||
+            it.metricSpec.hasImpressionCount()
+        }
+        .mapNotNull { MetricKey.fromName(it.metric) }
+        .onEach {
+          require(it.cmmsMeasurementConsumerId == cmmsMeasurementConsumerId) {
+            "Metric belongs to a different MeasurementConsumer"
+          }
+        }
+        .map { it.metricId }
+        .distinct()
+
+    return buildMap {
+      for (batch in metricIds.chunked(METRIC_BATCH_SIZE)) {
+        val response =
+          internalMetricsStub.batchGetMetrics(
+            batchGetMetricsRequest {
+              this.cmmsMeasurementConsumerId = cmmsMeasurementConsumerId
+              externalMetricIds += batch
+            }
+          )
+        for (metric in response.metricsList) {
+          val mechanisms = buildSet {
+            for (weightedMeasurement in metric.weightedMeasurementsList) {
+              if (weightedMeasurement.weight == 0) {
+                continue
+              }
+              for (result in weightedMeasurement.measurement.details.resultsList) {
+                if (result.hasReach()) {
+                  add(result.reach.noiseMechanism)
+                }
+                if (result.hasFrequency()) {
+                  add(result.frequency.noiseMechanism)
+                }
+                if (result.hasImpression()) {
+                  add(result.impression.noiseMechanism)
+                }
+              }
+            }
+            remove(NoiseMechanism.NOISE_MECHANISM_UNSPECIFIED)
+            remove(NoiseMechanism.UNRECOGNIZED)
+          }
+          put(MetricKey(cmmsMeasurementConsumerId, metric.externalMetricId).toName(), mechanisms)
+        }
+      }
+    }
   }
 
   /** Builds the calculation specification lookup for the results in [report]. */
@@ -1002,6 +1068,7 @@ class BasicReportsReportsJob(
   )
 
   private data class MetricResults(
+    val noiseMechanisms: MutableSet<NoiseMechanism>,
     var reach: MetricResult.ReachResult? = null,
     var frequencyHistogram: MetricResult.HistogramResult? = null,
     var impressionCount: MetricResult.ImpressionCountResult? = null,
@@ -1017,6 +1084,7 @@ class BasicReportsReportsJob(
   companion object {
     private val logger: Logger = Logger.getLogger(BasicReportsReportsJob::class.java.name)
     private const val BATCH_SIZE = 10
+    private const val METRIC_BATCH_SIZE = 1000
     private const val METRIC_CALCULATION_SPEC_BATCH_SIZE = 1000
   }
 }

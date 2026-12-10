@@ -24,6 +24,7 @@ from job import post_process_report_result_job
 from tools.potential_direct_result_minimum_thresholds import (
     PotentialDirectResultMinimumThresholds,
 )
+from wfa.measurement.internal.reporting.v2 import noise_mechanism_pb2
 
 _INTERNAL_API_TARGET = flags.DEFINE_string(
     "internal_api_target",
@@ -78,10 +79,36 @@ _ENABLE_VALIDATION = flags.DEFINE_boolean(
 flags.DEFINE_alias("enable-validation", "enable_validation")
 _ENABLE_CORRECTION = flags.DEFINE_boolean(
     "enable_correction",
-    True,
-    "Correct report measurements. When disabled, assemble the uncorrected values.",
+    None,
+    "Correct report measurements (default: true). When disabled, assemble "
+    "the uncorrected values.",
 )
 flags.DEFINE_alias("enable-correction", "enable_correction")
+_SKIP_CORRECTION_FOR_NOISE_MECHANISM = flags.DEFINE_multi_enum(
+    "skip_correction_for_noise_mechanism",
+    None,
+    [
+        name for name in noise_mechanism_pb2.NoiseMechanism.keys()
+        if name != "NOISE_MECHANISM_UNSPECIFIED"
+    ],
+    "Skip correction for the entire report if a source result uses this noise "
+    "mechanism. May be repeated. Mutually exclusive with --enable-correction.",
+)
+flags.DEFINE_alias(
+    "skip-correction-for-noise-mechanism",
+    "skip_correction_for_noise_mechanism",
+)
+flags.register_multi_flags_validator(
+    ["enable_correction", "skip_correction_for_noise_mechanism"],
+    lambda values: (
+        values["enable_correction"] is None
+        or values["skip_correction_for_noise_mechanism"] is None
+    ),
+    message=(
+        "--enable-correction and --skip-correction-for-noise-mechanism "
+        "are mutually exclusive"
+    ),
+)
 _AMI_MRC_EXEMPTED_EDPS = flags.DEFINE_list(
     "ami_mrc_exempted_edps",
     [],
@@ -261,7 +288,11 @@ def main(argv):
                     _LOG_NOISE_CORRECTION_VALUES.value
                 ),
                 enable_validation=_ENABLE_VALIDATION.value,
-                enable_correction=_ENABLE_CORRECTION.value,
+                enable_correction=_ENABLE_CORRECTION.value is not False,
+                skip_correction_for_noise_mechanisms=frozenset(
+                    noise_mechanism_pb2.NoiseMechanism.Value(name)
+                    for name in _SKIP_CORRECTION_FOR_NOISE_MECHANISM.value or ()
+                ),
                 ami_mrc_exempted_edps=_AMI_MRC_EXEMPTED_EDPS.value,
                 potential_direct_result_minimum_thresholds=(
                     potential_direct_result_minimum_thresholds

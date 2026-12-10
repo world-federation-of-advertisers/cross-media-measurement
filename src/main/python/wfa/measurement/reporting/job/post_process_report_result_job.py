@@ -203,6 +203,7 @@ class PostProcessReportResultJob:
         *,
         enable_validation: bool,
         enable_correction: bool,
+        skip_correction_for_noise_mechanisms: Iterable[int],
     ):
         """Initializes the job with the necessary gRPC stubs.
 
@@ -213,6 +214,7 @@ class PostProcessReportResultJob:
                 pre-correction report-result values and corrected values.
             enable_validation: Whether to run report quality and large-correction checks.
             enable_correction: Whether to correct measurements before assembling results.
+            skip_correction_for_noise_mechanisms: Mechanisms that skip correction for a report.
             ami_mrc_exempted_edps: The list of EDPs resource name for which the
                 AMI >= MRC consistency checks are disabled.
             potential_direct_result_minimum_thresholds: Conservative upper
@@ -242,6 +244,7 @@ class PostProcessReportResultJob:
                 self._reporting_sets_stub,
                 enable_validation=enable_validation,
                 enable_correction=enable_correction,
+                skip_correction_for_noise_mechanisms=skip_correction_for_noise_mechanisms,
                 potential_direct_result_minimum_thresholds=(
                     potential_direct_result_minimum_thresholds
                 ),

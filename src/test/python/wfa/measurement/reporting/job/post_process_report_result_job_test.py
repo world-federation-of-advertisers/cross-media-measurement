@@ -18,6 +18,9 @@ import unittest
 from unittest import mock
 import grpc
 
+from wfa.measurement.internal.reporting.v2.noise_mechanism_pb2 import (
+    DETERMINISTIC_TRUNCATED_LAPLACE,
+)
 from wfa.measurement.internal.reporting.v2 import basic_report_pb2
 from wfa.measurement.internal.reporting.v2 import basic_reports_service_pb2
 from wfa.measurement.internal.reporting.v2 import report_results_service_pb2
@@ -50,6 +53,7 @@ class PostProcessReportResultJobTest(unittest.TestCase):
                     log_noise_correction_values=enabled,
                     enable_validation=True,
                     enable_correction=True,
+                    skip_correction_for_noise_mechanisms=(),
                 )
                 basic_report = BasicReport(
                     cmms_measurement_consumer_id="mc_id_1",
@@ -97,6 +101,7 @@ class PostProcessReportResultJobTest(unittest.TestCase):
             log_noise_correction_values=enabled,
             enable_validation=True,
             enable_correction=True,
+            skip_correction_for_noise_mechanisms=(),
         )
         basic_report = BasicReport(
             cmms_measurement_consumer_id="mc_id_1",
@@ -138,6 +143,7 @@ class PostProcessReportResultJobTest(unittest.TestCase):
             log_noise_correction_values=False,
             enable_validation=False,
             enable_correction=False,
+            skip_correction_for_noise_mechanisms=(),
         )
         request = report_results_service_pb2.AddProcessedResultValuesRequest(
             cmms_measurement_consumer_id="mc_id_1",
@@ -264,6 +270,7 @@ class PostProcessReportResultJobTest(unittest.TestCase):
             log_noise_correction_values=False,
             enable_validation=True,
             enable_correction=True,
+            skip_correction_for_noise_mechanisms=(),
         )
 
     def tearDown(self):
@@ -278,6 +285,7 @@ class PostProcessReportResultJobTest(unittest.TestCase):
             log_noise_correction_values=True,
             enable_validation=True,
             enable_correction=True,
+            skip_correction_for_noise_mechanisms=(),
         )
         basic_report = BasicReport(
             cmms_measurement_consumer_id="mc_id_1",
@@ -351,6 +359,7 @@ class PostProcessReportResultJobTest(unittest.TestCase):
                 ],
                 enable_validation=True,
                 enable_correction=True,
+                skip_correction_for_noise_mechanisms=(),
             )
         )
         mock_report = BasicReport(
@@ -393,6 +402,7 @@ class PostProcessReportResultJobTest(unittest.TestCase):
             potential_direct_thresholding_edps=["dataProviders/edp1"],
             enable_validation=True,
             enable_correction=True,
+            skip_correction_for_noise_mechanisms=(DETERMINISTIC_TRUNCATED_LAPLACE,),
         )
 
         self.mock_post_processor_class.assert_called_with(
@@ -400,6 +410,7 @@ class PostProcessReportResultJobTest(unittest.TestCase):
             self.mock_reporting_sets_stub,
             enable_validation=True,
             enable_correction=True,
+            skip_correction_for_noise_mechanisms=(DETERMINISTIC_TRUNCATED_LAPLACE,),
             potential_direct_result_minimum_thresholds=thresholds,
             potential_direct_thresholding_edps=["dataProviders/edp1"],
         )
@@ -688,6 +699,7 @@ class PostProcessReportResultJobTest(unittest.TestCase):
             log_noise_correction_values=True,
             enable_validation=True,
             enable_correction=True,
+            skip_correction_for_noise_mechanisms=(),
         )
         basic_report = BasicReport(
             external_basic_report_id="basic_report_1",

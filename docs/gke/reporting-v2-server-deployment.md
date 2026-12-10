@@ -142,6 +142,23 @@ The `report-result-post-processor` supports `--enable-validation` and
 configuration, set `_reportResultValidationEnabled` and
 `_reportResultCorrectionEnabled` respectively before generating the Kustomization.
 
+To skip correction for an entire report when any contributing result used a
+specific noise mechanism, pass `--skip-correction-for-noise-mechanism` once per
+mechanism. For example, pass
+`--skip-correction-for-noise-mechanism=DETERMINISTIC_TRUNCATED_LAPLACE` to keep
+the original measurements for a report containing deterministic
+truncated-Laplace noise, including any other measurements in that report.
+Use this option or `--enable-correction`. Passing both is an error.
+
+In the Reporting CUE configuration, set
+`_reportResultSkipCorrectionForNoiseMechanisms` to the list of enum names and
+leave `_reportResultCorrectionEnabled` unset. Results without noise mechanism
+metadata do not match a selector. For deployments that use Reporting Spanner,
+apply the `store-report-result-noise-mechanisms.sql` migration before deploying
+the updated result collection jobs. Deploy the collectors and postprocessor
+before enabling the selector, so newly assembled reports carry the mechanism.
+Existing assembled results are not backfilled.
+
 Validation runs report quality checks and, when correction is enabled,
 large-correction checks. Disabling validation skips these checks; correction
 still enforces the solver's mathematical constraints and requires a solution.

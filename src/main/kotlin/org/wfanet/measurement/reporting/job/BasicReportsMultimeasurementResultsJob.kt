@@ -25,12 +25,14 @@ import org.wfanet.measurement.api.v2alpha.Measurement
 import org.wfanet.measurement.api.v2alpha.MeasurementKey
 import org.wfanet.measurement.api.v2alpha.MeasurementsGrpcKt.MeasurementsCoroutineStub as CmmsMeasurementsCoroutineStub
 import org.wfanet.measurement.api.v2alpha.PopulationAttributeValue
+import org.wfanet.measurement.api.v2alpha.ProtocolConfig
 import org.wfanet.measurement.api.v2alpha.getMeasurementRequest
 import org.wfanet.measurement.api.withAuthenticationKey
 import org.wfanet.measurement.config.reporting.MeasurementConsumerConfigs
 import org.wfanet.measurement.internal.reporting.v2.BasicReport
 import org.wfanet.measurement.internal.reporting.v2.BasicReportsGrpcKt.BasicReportsCoroutineStub as InternalBasicReportsCoroutineStub
 import org.wfanet.measurement.internal.reporting.v2.EventTemplateFieldKt
+import org.wfanet.measurement.internal.reporting.v2.NoiseMechanism
 import org.wfanet.measurement.internal.reporting.v2.ReportComputation
 import org.wfanet.measurement.internal.reporting.v2.ReportResultsGrpcKt.ReportResultsCoroutineStub
 import org.wfanet.measurement.internal.reporting.v2.ReportingSetResult
@@ -42,6 +44,7 @@ import org.wfanet.measurement.internal.reporting.v2.createReportingSetResultRequ
 import org.wfanet.measurement.internal.reporting.v2.listReportComputationsRequest
 import org.wfanet.measurement.internal.reporting.v2.reportResult
 import org.wfanet.measurement.internal.reporting.v2.reportingSetResult
+import org.wfanet.measurement.reporting.service.api.v2alpha.toInternal
 import org.wfanet.measurement.reporting.service.internal.Normalization
 
 /**
@@ -187,6 +190,17 @@ class BasicReportsMultimeasurementResultsJob(
               "Measurement ${measurement.name} has no result for query ${mapping.queryId}"
             )
 
+        val sourceNoiseMechanisms =
+          setOf(
+              queryResult.reachNoiseMechanism,
+              queryResult.frequencyNoiseMechanism,
+              queryResult.impressionNoiseMechanism,
+            )
+            .filter {
+              it != ProtocolConfig.NoiseMechanism.NOISE_MECHANISM_UNSPECIFIED &&
+                it != ProtocolConfig.NoiseMechanism.UNRECOGNIZED
+            }
+            .map { it.toInternal() }
         for (cell in queryResult.cellsList) {
           if (cell.suppressed) {
             continue
@@ -214,12 +228,12 @@ class BasicReportsMultimeasurementResultsJob(
           // ResultGroupSpecs that share a dimension produce the same cells, so the first is kept.
           if (mapping.cumulative) {
             if (window.cumulativeResults == null) {
-              window.cumulativeResults = cell.toNoisyMetricSet()
+              window.cumulativeResults = cell.toNoisyMetricSet(sourceNoiseMechanisms)
             }
           } else {
             window.nonCumulativeStart = mapping.windowStart
             if (window.nonCumulativeResults == null) {
-              window.nonCumulativeResults = cell.toNoisyMetricSet()
+              window.nonCumulativeResults = cell.toNoisyMetricSet(sourceNoiseMechanisms)
             }
           }
         }
@@ -318,10 +332,12 @@ class BasicReportsMultimeasurementResultsJob(
       }
     }
 
-    private fun Measurement.Result.MultimeasurementResult.QueryResult.Cell.toNoisyMetricSet():
-      NoisyMetricSet {
+    private fun Measurement.Result.MultimeasurementResult.QueryResult.Cell.toNoisyMetricSet(
+      sourceNoiseMechanisms: List<NoiseMechanism>
+    ): NoisyMetricSet {
       val source = this
       return ReportingSetResultKt.ReportingWindowResultKt.NoisyReportResultValuesKt.noisyMetricSet {
+        noiseMechanisms += sourceNoiseMechanisms
         reach =
           ReportingSetResultKt.ReportingWindowResultKt.NoisyReportResultValuesKt.NoisyMetricSetKt
             .reachResult {
