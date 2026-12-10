@@ -12,7 +12,7 @@
         "widget": {
           "title": "Infrastructure",
           "text": {
-            "content": "Use Cloud Run request errors and latency, Pub/Sub age, API pod restarts and Spanner performance to isolate platform failures. Cloud Run instance changes reflect scaling and do not identify application restarts. A Scheduler failure counts one completed scheduler attempt reporting ERROR for an EDPA job.",
+            "content": "Use Cloud Run request errors and latency, Pub/Sub age, API pod restarts and Spanner performance to isolate platform failures. Cloud Run instance changes reflect scaling and do not identify application restarts. The failed-attempt chart counts both errors returned by the target and failures to invoke it. Each failed retry counts separately. If the chart spikes, open the affected Cloud Scheduler attempt's debugInfo and check the matching Cloud Run request logs, if present.",
             "format": "MARKDOWN"
           }
         }
@@ -588,7 +588,7 @@
         "width": 24,
         "height": 14,
         "widget": {
-          "title": "Failed Cloud Scheduler executions by job",
+          "title": "Failed attempts observed by Cloud Scheduler",
           "xyChart": {
             "dataSets": [
               {
@@ -610,7 +610,7 @@
               }
             ],
             "yAxis": {
-              "label": "failed executions / 5 min",
+              "label": "failed attempts / 5 min",
               "scale": "LINEAR"
             }
           }
