@@ -363,7 +363,7 @@ reuse a report or SA across EDPs.
 | `ReportState` | STRING | Overall report state; one of CREATED, REPORT_CREATED, UNPROCESSED_RESULTS_READY, SUCCEEDED, FAILED, INVALID, UNSPECIFIED |
 | `ReportStartDate` | DATE | Report period start |
 | `ReportEndDate` | DATE | Report period end |
-| `ImpressionQualificationFilters` | STRING | Impression qualification criteria (JSON) |
+| `ImpressionQualificationFilters` | STRING | Impression qualification filters applied to the report, including defaults (JSON) |
 | `ReportTitle` | STRING | Human-readable report title |
 | `ResultGroupTitles` | STRING | Comma-separated result group titles |
 | `ResultGroupMetricFrequencies` | STRING | Comma-separated metric frequencies (weekly/total) |
