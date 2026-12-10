@@ -48,6 +48,7 @@ kt_jvm_library(
     name = "edp_validation_post_processor",
     srcs = ["EdpValidationPostProcessor.kt"],
     deps = [
+        ":data_provider_validation_configs_loader",
         ":edp_validation_metrics",
         ":tolerance_evaluator",
         ":validation_cloud_function_client",

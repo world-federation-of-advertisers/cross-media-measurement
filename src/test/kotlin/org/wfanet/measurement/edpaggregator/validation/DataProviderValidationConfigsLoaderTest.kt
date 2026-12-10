@@ -18,6 +18,7 @@ package org.wfanet.measurement.edpaggregator.validation
 
 import com.google.common.truth.Truth.assertThat
 import com.google.common.truth.extensions.proto.ProtoTruth.assertThat
+import com.google.protobuf.TextFormat
 import com.google.protobuf.duration
 import java.io.StringReader
 import kotlin.test.assertFailsWith
@@ -90,6 +91,159 @@ class DataProviderValidationConfigsLoaderTest {
   }
 
   @Test
+  fun `validated accepts plain HTTP on IPv4 and IPv6 loopback hosts`() {
+    for (endpointUri in listOf("http://127.0.0.1:8080/", "http://[::1]:8080/")) {
+      val config =
+        VALID_CONFIG.copy { endpoint = httpEndpointSink { this.endpointUri = endpointUri } }
+
+      DataProviderValidationConfigsLoader.validated(configsOf(config))
+    }
+  }
+
+  @Test
+  fun `validated accepts an uppercase scheme and host`() {
+    val config =
+      VALID_CONFIG.copy {
+        endpoint = httpEndpointSink { endpointUri = "HTTPS://Impression-Query.Example.com/" }
+      }
+
+    DataProviderValidationConfigsLoader.validated(configsOf(config))
+  }
+
+  @Test
+  fun `validated accepts a failure band equal to the warning band`() {
+    val config = VALID_CONFIG.copy { tolerance = tolerance.copy { failure = warning } }
+
+    val result = DataProviderValidationConfigsLoader.validated(configsOf(config))
+
+    assertThat(result.configsList.single().tolerance.failure)
+      .isEqualTo(result.configsList.single().tolerance.warning)
+  }
+
+  @Test
+  fun `validated applies the default to every config without a minimum impression count`() {
+    val second =
+      VALID_CONFIG.copy {
+        dataProvider = "dataProviders/AAAAAAAAAMs"
+        tolerance = tolerance.copy { minimumImpressionCount = 500 }
+      }
+
+    val result = DataProviderValidationConfigsLoader.validated(configsOf(VALID_CONFIG, second))
+
+    assertThat(result.configsList.map { it.tolerance.minimumImpressionCount })
+      .containsExactly(DataProviderValidationConfigsLoader.DEFAULT_MINIMUM_IMPRESSION_COUNT, 500L)
+      .inOrder()
+  }
+
+  @Test
+  fun `validated rejects a blank data_provider`() {
+    assertInvalid(VALID_CONFIG.copy { dataProvider = "" }, "data_provider")
+  }
+
+  @Test
+  fun `validated rejects a data_provider of another resource type`() {
+    assertInvalid(
+      VALID_CONFIG.copy { dataProvider = "measurementConsumers/AAAAAAAAAHs" },
+      "data_provider",
+    )
+  }
+
+  @Test
+  fun `validated rejects a malformed endpoint URI without repeating it`() {
+    val exception =
+      assertFailsWith<IllegalArgumentException> {
+        DataProviderValidationConfigsLoader.validated(
+          configsOf(
+            VALID_CONFIG.copy {
+              endpoint = httpEndpointSink { endpointUri = "https://exa mple.com/secret" }
+            }
+          )
+        )
+      }
+
+    assertThat(exception).hasMessageThat().contains("Invalid endpoint.endpoint_uri")
+    assertThat(exception).hasMessageThat().doesNotContain("secret")
+  }
+
+  @Test
+  fun `validated rejects an empty endpoint URI`() {
+    assertInvalid(
+      VALID_CONFIG.copy { endpoint = httpEndpointSink { endpointUri = "" } },
+      "absolute",
+    )
+  }
+
+  @Test
+  fun `validated rejects an endpoint URI without a host`() {
+    assertInvalid(
+      VALID_CONFIG.copy { endpoint = httpEndpointSink { endpointUri = "https:///impressions" } },
+      "with a host",
+    )
+  }
+
+  @Test
+  fun `validated rejects an endpoint URI with user info`() {
+    assertInvalid(
+      VALID_CONFIG.copy {
+        endpoint = httpEndpointSink { endpointUri = "https://user:password@example.com/" }
+      },
+      "user info",
+    )
+  }
+
+  @Test
+  fun `validated rejects a non-HTTP scheme`() {
+    assertInvalid(
+      VALID_CONFIG.copy { endpoint = httpEndpointSink { endpointUri = "ftp://example.com/" } },
+      "HTTPS",
+    )
+  }
+
+  @Test
+  fun `validated rejects an infinite failure threshold fraction`() {
+    assertInvalid(
+      VALID_CONFIG.copy {
+        tolerance =
+          tolerance.copy { failure = failure.copy { thresholdFraction = Double.POSITIVE_INFINITY } }
+      },
+      "failure.threshold_fraction",
+    )
+  }
+
+  @Test
+  fun `validated rejects an invalid request timeout override`() {
+    assertInvalid(
+      VALID_CONFIG.copy {
+        requestTimeoutOverride = duration {
+          seconds = 1
+          nanos = 1_000_000_000
+        }
+      },
+      "request_timeout_override",
+    )
+  }
+
+  @Test
+  fun `load rejects malformed text`() {
+    assertFailsWith<TextFormat.ParseException> {
+      DataProviderValidationConfigsLoader.load(StringReader("configs { data_provider: "))
+    }
+  }
+
+  @Test
+  fun `load rejects an invalid configuration`() {
+    val text =
+      """
+      configs { data_provider: "meta" }
+      """
+        .trimIndent()
+
+    assertFailsWith<IllegalArgumentException> {
+      DataProviderValidationConfigsLoader.load(StringReader(text))
+    }
+  }
+
+  @Test
   fun `validated rejects duplicate DataProviders`() {
     val exception =
       assertFailsWith<IllegalArgumentException> {
@@ -106,7 +260,7 @@ class DataProviderValidationConfigsLoaderTest {
 
   @Test
   fun `validated rejects a missing endpoint`() {
-    assertInvalid(VALID_CONFIG.copy { clearEndpoint() }, "endpoint")
+    assertInvalid(VALID_CONFIG.copy { clearEndpoint() }, "Missing endpoint")
   }
 
   @Test
@@ -127,7 +281,7 @@ class DataProviderValidationConfigsLoaderTest {
 
   @Test
   fun `validated rejects a missing tolerance`() {
-    assertInvalid(VALID_CONFIG.copy { clearTolerance() }, "tolerance")
+    assertInvalid(VALID_CONFIG.copy { clearTolerance() }, "Missing tolerance for")
   }
 
   @Test
