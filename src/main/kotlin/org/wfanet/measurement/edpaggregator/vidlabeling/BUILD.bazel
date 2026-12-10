@@ -271,6 +271,8 @@ kt_jvm_library(
         "//src/main/kotlin/org/wfanet/measurement/edpaggregator/deploy/gcloud/vidlabeling:__pkg__",
         "//src/main/kotlin/org/wfanet/measurement/edpaggregator/tools:__pkg__",
         "//src/main/kotlin/org/wfanet/measurement/edpaggregator/vidlabeling:__subpackages__",
+        "//src/test/kotlin/org/wfanet/measurement/edpaggregator/deploy/gcloud/spanner:__pkg__",
+        "//src/test/kotlin/org/wfanet/measurement/edpaggregator/service/v1alpha:__pkg__",
         "//src/test/kotlin/org/wfanet/measurement/edpaggregator/vidlabeling:__subpackages__",
     ],
     deps = [
