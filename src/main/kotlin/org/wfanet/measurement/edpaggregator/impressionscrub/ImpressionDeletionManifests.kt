@@ -237,7 +237,7 @@ class ImpressionDeletionManifests(
 
   data class StagedReplacement(val original: ScrubObjectVersion, val staged: ScrubObjectVersion) {
     init {
-      require(original != staged) { "A staged replacement must be different from its source" }
+      require(original.uri != staged.uri) { "A staged replacement must use a separate object" }
     }
   }
 
@@ -366,7 +366,9 @@ class ImpressionDeletionManifests(
     replacements: List<StagedReplacement>,
     unavailableArchives: Set<ScrubObjectVersion> = emptySet(),
   ): List<StagedReplacement> {
-    assertPredecessorStaged(plan, Math.toIntExact(batch.index))
+    val index = Math.toIntExact(batch.index)
+    check(loadBatch(plan, index) == batch) { "Receipt does not match the sealed batch" }
+    assertPredecessorStaged(plan, index)
     validateReceipt(batch, replacements, unavailableArchives)
     val receipt =
       ImpressionDeletionBatchReceipt.newBuilder()
@@ -413,8 +415,11 @@ class ImpressionDeletionManifests(
     return true
   }
 
-  private suspend fun hasReceipt(plan: SealedPlan, index: Int): Boolean =
-    storage.exists(receiptKey(plan.attempt, index.toLong()))
+  private suspend fun hasReceipt(plan: SealedPlan, index: Int): Boolean {
+    val receipt = storage.read(receiptKey(plan.attempt, index.toLong())) ?: return false
+    receipt.toReplacements(loadBatch(plan, index))
+    return true
+  }
 
   private fun ByteArray.toBatchResult(batch: ImpressionScrubBatch): BatchResult {
     val receipt = ImpressionDeletionBatchReceipt.parseFrom(this)

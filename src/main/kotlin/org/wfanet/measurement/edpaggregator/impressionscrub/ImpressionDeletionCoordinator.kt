@@ -18,7 +18,6 @@ import com.google.protobuf.Any
 import io.grpc.Status
 import io.grpc.StatusException
 import java.security.MessageDigest
-import java.util.HexFormat
 import java.util.concurrent.TimeUnit
 import java.util.logging.Logger
 import org.wfanet.measurement.edpaggregator.v1alpha.AdvanceImpressionDeletionRequest
@@ -218,7 +217,7 @@ object ImpressionDeletionTasks {
   fun id(task: ImpressionDeletionTask): String {
     require(DELETION_NAME.matches(task.deletion)) { "An impression deletion resource is required" }
     val hash = MessageDigest.getInstance("SHA-256").digest(task.deletion.encodeToByteArray())
-    val key = HexFormat.of().formatHex(hash, 0, 16)
+    val key = hash.toHexString(startIndex = 0, endIndex = 16)
     val suffix =
       when (task.assignmentCase) {
         ImpressionDeletionTask.AssignmentCase.PLAN -> "plan"

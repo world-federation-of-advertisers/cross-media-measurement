@@ -28,6 +28,8 @@ import java.time.Duration
 import java.util.Base64
 import java.util.Properties
 import java.util.UUID
+import java.util.logging.Logger
+import kotlin.test.assertFailsWith
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.runBlocking
@@ -38,7 +40,6 @@ import org.apache.parquet.crypto.ParquetCryptoRuntimeException
 import org.apache.parquet.example.data.Group
 import org.apache.parquet.hadoop.ParquetReader
 import org.apache.parquet.hadoop.example.GroupReadSupport
-import org.junit.Assert.assertThrows
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
@@ -72,6 +73,7 @@ import picocli.CommandLine
  * must have no retention or soft-delete holds.
  */
 class ImpressionScrubCloudTest {
+  private val logger = Logger.getLogger(javaClass.name)
   @get:Rule val temp = TemporaryFolder()
 
   @Test
@@ -282,7 +284,7 @@ class ImpressionScrubCloudTest {
             readRankMap(row, id)
           }
         val rawCsv = temp.newFile().apply { writeText(csv(rawOnlyBucket)) }
-        val target = "--reference-bucket-column=" + column
+        val target = column
         submitAndWait(listOf("--purge-archived-files"), rawCsv, target, "plaintext")
         checkPrivateStagingCleared()
         checkRawCatalog()
@@ -451,11 +453,21 @@ class ImpressionScrubCloudTest {
 
   private fun csv(value: String) = "reference_bucket\n\"" + value.replace("\"", "\"\"") + "\"\n"
 
-  private fun submit(options: List<String>, file: File, target: String, encoding: String): String {
+  private fun submit(
+    options: List<String>,
+    file: File,
+    referenceBucketColumn: String,
+    encoding: String,
+  ): String {
     val id = UUID.randomUUID()
     val args =
       options +
-        listOf("--request-id=" + id, "--input-file=" + file, "--input-format=" + encoding, target)
+        listOf(
+          "--request-id=" + id,
+          "--input-file=" + file,
+          "--input-format=" + encoding,
+          "--reference-bucket-column=" + referenceBucketColumn,
+        )
     assertThat(CommandLine(ImpressionScrubCommand()).execute(*args.toTypedArray())).isEqualTo(0)
     return "impression-scrub-" + id
   }
@@ -464,7 +476,7 @@ class ImpressionScrubCloudTest {
     deletions: ImpressionDeletionServiceCoroutineStub,
     name: String,
   ) {
-    withTimeout(720_000L) {
+    withTimeout(CLOUD_WORKER_TIMEOUT.toMillis()) {
       while (true) {
         val state =
           deletions
@@ -485,11 +497,11 @@ class ImpressionScrubCloudTest {
 
   private suspend fun awaitSuccess(workItems: WorkItemsCoroutineStub, name: String) {
     // A worker scaled to zero waits for the Pub/Sub backlog metric before booting.
-    withTimeout(720_000L) {
+    withTimeout(CLOUD_WORKER_TIMEOUT.toMillis()) {
       while (true) {
         when (val state = workItems.getWorkItem(getWorkItemRequest { this.name = name }).state) {
           WorkItem.State.SUCCEEDED -> {
-            println("$name SUCCEEDED")
+            logger.info { "$name SUCCEEDED" }
             return@withTimeout
           }
           WorkItem.State.FAILED -> error("Synthetic scrub WorkItem failed: " + name)
@@ -536,7 +548,7 @@ class ImpressionScrubCloudTest {
 
   private fun assertParquetRequiresKeys(storage: Storage, objectVersion: Blob) {
     val path = downloadParquet(storage, objectVersion)
-    assertThrows(ParquetCryptoRuntimeException::class.java) {
+    assertFailsWith<ParquetCryptoRuntimeException> {
       ParquetReader.builder(GroupReadSupport(), path).withConf(Configuration(false)).build().use {
         it.read()
       }
@@ -583,6 +595,7 @@ class ImpressionScrubCloudTest {
   }
 
   companion object {
+    private val CLOUD_WORKER_TIMEOUT = Duration.ofMinutes(12)
     private const val ARCHIVE_ORIGIN = "edpa-archive-origin"
   }
 }

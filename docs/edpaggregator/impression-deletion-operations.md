@@ -612,6 +612,8 @@ available, recovery stops rather than approving an unverified file.
 
 ## Monitor and retry a deletion
 
+The CLI waits at most 30 seconds for each request to Metadata Storage or Secure Computation.
+
 The operator who submits the request is responsible for monitoring it through
 completion. Keep the original `--request-id`, input file, and options. The CLI
 prints the deletion resource name and state. A successful CLI exit means the
