@@ -66,6 +66,7 @@ import org.wfanet.measurement.edpaggregator.v1alpha.finalizeUploadHealingOperati
 import org.wfanet.measurement.edpaggregator.v1alpha.getRawImpressionUploadCorrectionCandidateRequest
 import org.wfanet.measurement.edpaggregator.v1alpha.getUploadHealingOperationRequest
 import org.wfanet.measurement.edpaggregator.v1alpha.labeledOutputManifest as publicManifest
+import org.wfanet.measurement.edpaggregator.v1alpha.listUploadHealingStepsRequest
 import org.wfanet.measurement.edpaggregator.v1alpha.purgeRawImpressionUploadCorrectionCandidatesRequest
 import org.wfanet.measurement.edpaggregator.v1alpha.quarantineRawImpressionUploadRequest
 import org.wfanet.measurement.edpaggregator.v1alpha.reconcileUploadHealingOperationRequest
@@ -97,6 +98,7 @@ import org.wfanet.measurement.internal.edpaggregator.copy
 import org.wfanet.measurement.internal.edpaggregator.createQuarantinedRawImpressionUploadRequest
 import org.wfanet.measurement.internal.edpaggregator.finalizeUploadHealingOperationRequest as internalFinalize
 import org.wfanet.measurement.internal.edpaggregator.labeledOutputManifest as internalManifest
+import org.wfanet.measurement.internal.edpaggregator.listUploadHealingStepsResponse as internalStepsResponse
 import org.wfanet.measurement.internal.edpaggregator.purgeExpiredRawImpressionUploadCorrectionCandidatesResponse
 import org.wfanet.measurement.internal.edpaggregator.rawImpressionUpload
 import org.wfanet.measurement.internal.edpaggregator.rawImpressionUploadCorrectionCandidate
@@ -150,6 +152,8 @@ class VidLabelingPublicApiTest {
       whenever(operations.finalizeUploadHealingOperation(any())).thenReturn(OPERATION)
       whenever(operations.advanceUploadHealingStep(any())).thenReturn(STEP)
       whenever(operations.getUploadHealingOperation(any())).thenReturn(OPERATION)
+      whenever(operations.listUploadHealingSteps(any()))
+        .thenReturn(internalStepsResponse { uploadHealingSteps += STEP })
       server =
         CommonServer.fromParameters(
             nameForLogging = "VidLabelingPublicApiTest",
@@ -507,11 +511,18 @@ class VidLabelingPublicApiTest {
             .name
         )
         .isEqualTo(CANDIDATE_NAME)
-      assertPublicOperation(
+      val operation =
         operationStub.getUploadHealingOperation(
           getUploadHealingOperationRequest { name = OPERATION_NAME }
         )
-      )
+      assertPublicOperationMetadata(operation)
+      assertThat(operation.stepsList).isEmpty()
+      val page =
+        operationStub.listUploadHealingSteps(
+          listUploadHealingStepsRequest { parent = operation.name }
+        )
+      assertThat(page.nextPageToken).isEmpty()
+      assertPublicStep(page.uploadHealingStepsList.single())
     }
 
   @Test
@@ -1005,10 +1016,17 @@ class VidLabelingPublicApiTest {
   }
 
   private fun assertPublicOperation(result: UploadHealingOperation) {
+    assertPublicOperationMetadata(result)
+    assertPublicStep(result.stepsList.single())
+  }
+
+  private fun assertPublicOperationMetadata(result: UploadHealingOperation) {
     assertThat(result.name).isEqualTo(OPERATION_NAME)
     assertThat(result.state).isEqualTo(UploadHealingOperation.State.EVICTING)
     assertThat(result.etag).isEqualTo("operation-etag")
-    val step = result.stepsList.single()
+  }
+
+  private fun assertPublicStep(step: UploadHealingStep) {
     assertThat(step.name).isEqualTo(STEP_NAME)
     assertThat(step.sourceRawImpressionUpload).isEqualTo("$PARENT/rawImpressionUploads/old")
     assertThat(step.rawImpressionUploadModelLine)

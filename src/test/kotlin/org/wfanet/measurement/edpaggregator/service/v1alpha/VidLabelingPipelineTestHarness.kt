@@ -224,6 +224,7 @@ import org.wfanet.measurement.edpaggregator.vidlabeling.RawImpressionUploadManif
 import org.wfanet.measurement.edpaggregator.vidlabeling.RequestIds
 import org.wfanet.measurement.edpaggregator.vidlabeling.VidLabelingDispatchSequencer
 import org.wfanet.measurement.edpaggregator.vidlabeling.VidLabelingDispatcher
+import org.wfanet.measurement.edpaggregator.vidlabeling.VidLabelingMetadataReader
 import org.wfanet.measurement.edpaggregator.vidlabeling.VidLabelingMonitor
 import org.wfanet.measurement.edpaggregator.vidlabeling.VidLabelingMonitorMetrics
 import org.wfanet.measurement.edpaggregator.vidlabeling.WorkItemIds
@@ -1541,10 +1542,22 @@ abstract class VidLabelingPipelineTestHarness(
 
   protected suspend fun listHealingOperations(
     dataProviderName: String = providerName
-  ): List<UploadHealingOperation> =
-    operationsStub
-      .listUploadHealingOperations(listUploadHealingOperationsRequest { parent = dataProviderName })
-      .uploadHealingOperationsList
+  ): List<UploadHealingOperation> = buildList {
+    var pageToken = ""
+    do {
+      val page =
+        operationsStub.listUploadHealingOperations(
+          listUploadHealingOperationsRequest {
+            parent = dataProviderName
+            this.pageToken = pageToken
+          }
+        )
+      for (operation in page.uploadHealingOperationsList) {
+        add(VidLabelingMetadataReader.withHealingSteps(operationsStub, operation))
+      }
+      pageToken = page.nextPageToken
+    } while (pageToken.isNotEmpty())
+  }
 
   protected suspend fun listCorrectionCandidates(
     dataProviderName: String = providerName
@@ -2072,11 +2085,7 @@ abstract class VidLabelingPipelineTestHarness(
 
   private suspend fun readHealingOperation(name: String): UploadHealingOperation? {
     return try {
-      operationsStub.getUploadHealingOperation(
-        org.wfanet.measurement.edpaggregator.v1alpha.getUploadHealingOperationRequest {
-          this.name = name
-        }
-      )
+      VidLabelingMetadataReader.getHealingOperationWithSteps(operationsStub, name)
     } catch (e: io.grpc.StatusException) {
       if (e.status.code == io.grpc.Status.Code.NOT_FOUND) null else throw e
     }

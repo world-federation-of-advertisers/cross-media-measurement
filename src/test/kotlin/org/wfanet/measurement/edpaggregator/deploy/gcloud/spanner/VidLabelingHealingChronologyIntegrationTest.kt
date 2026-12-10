@@ -106,6 +106,7 @@ import org.wfanet.measurement.edpaggregator.vidlabeling.RawImpressionBlobMetadat
 import org.wfanet.measurement.edpaggregator.vidlabeling.RawImpressionUploadManifestClassifier
 import org.wfanet.measurement.edpaggregator.vidlabeling.VidLabelingDispatchSequencer
 import org.wfanet.measurement.edpaggregator.vidlabeling.VidLabelingDispatcher
+import org.wfanet.measurement.edpaggregator.vidlabeling.VidLabelingMetadataReader
 import org.wfanet.measurement.edpaggregator.vidlabeling.healing.AdvanceUploadHealingOperationCommand
 import org.wfanet.measurement.edpaggregator.vidlabeling.healing.AdvanceUploadHealingStepCommand
 import org.wfanet.measurement.edpaggregator.vidlabeling.healing.CorrectionCandidateCleaner
@@ -782,11 +783,7 @@ class VidLabelingHealingChronologyIntegrationTest {
   }
 
   private suspend fun getOperation(name: String): UploadHealingOperation =
-    operationsStub.getUploadHealingOperation(
-      org.wfanet.measurement.edpaggregator.v1alpha.getUploadHealingOperationRequest {
-        this.name = name
-      }
-    )
+    VidLabelingMetadataReader.getHealingOperationWithSteps(operationsStub, name)
 
   private suspend fun beginCorrection(operationName: String, source: UploadFixture) {
     val generation =

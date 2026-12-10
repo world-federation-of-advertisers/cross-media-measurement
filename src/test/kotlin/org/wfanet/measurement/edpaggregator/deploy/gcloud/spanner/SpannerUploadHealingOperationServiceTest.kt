@@ -2133,13 +2133,14 @@ class SpannerUploadHealingOperationServiceTest {
       .containsExactly(finalizedManifest, finalizedManifest)
     assertThat(replayed).isEqualTo(finalized)
     val persisted =
-      service.getUploadHealingOperation(
-        getUploadHealingOperationRequest {
+      service.listUploadHealingSteps(
+        listUploadHealingStepsRequest {
           dataProviderResourceId = DATA_PROVIDER_ID
           uploadHealingOperationId = OPERATION_ID
         }
       )
-    assertThat(persisted.stepsList.map { it.labeledOutputManifest })
+    assertThat(persisted.hasNextPageToken()).isFalse()
+    assertThat(persisted.uploadHealingStepsList.map { it.labeledOutputManifest })
       .containsExactly(finalizedManifest, finalizedManifest)
   }
 
