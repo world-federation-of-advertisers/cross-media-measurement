@@ -845,11 +845,7 @@ class VidLabelingDispatchSequencer(
             requireNotNull(modelLineConfigs[modelLineName]) {
               "No ModelLineConfig found for model line: $modelLineName"
             }
-          val version =
-            ModelLineEventTemplateVersions.resolve(
-              resolved,
-              config.eventTemplateVersion.takeUnless { it == 0 },
-            )
+          val version = ModelLineEventTemplateVersions.resolve(resolved)
           validateEventTemplateVersion(config, version)
           resolved
         }
@@ -1045,11 +1041,7 @@ class VidLabelingDispatchSequencer(
     // The active window is read from the ModelLine so the TEE can drop out-of-window
     // impressions.
     val resolvedModelLine: ModelLine = getModelLine(modelLine.cmmsModelLine)
-    val version =
-      ModelLineEventTemplateVersions.resolve(
-        resolvedModelLine,
-        modelLineConfig.eventTemplateVersion.takeUnless { it == 0 },
-      )
+    val version = ModelLineEventTemplateVersions.resolve(resolvedModelLine)
     validateEventTemplateVersion(modelLineConfig, version)
 
     val mappings = modelLineConfig.labelerInputFieldMappingList
@@ -1320,13 +1312,8 @@ class VidLabelingDispatchSequencer(
           // a WorkItem without it. Like the fields above, it is dropped unless copied
           // explicitly.
           populationSpecBlobUri = modelLineConfig.populationSpecBlobUri
-          eventTemplateVersion =
-            ModelLineEventTemplateVersions.resolve(
-              resolvedModelLine,
-              modelLineConfig.eventTemplateVersion.takeUnless { it == 0 },
-            )
-          // The active window lets the TEE drop out-of-window impressions before
-          // labeling.
+          eventTemplateVersion = ModelLineEventTemplateVersions.resolve(resolvedModelLine)
+          // The active window lets the TEE drop out-of-window impressions before labeling.
           activeStartTime = resolvedModelLine.activeStartTime
           if (resolvedModelLine.hasActiveEndTime()) {
             activeEndTime = resolvedModelLine.activeEndTime
@@ -1646,13 +1633,8 @@ class VidLabelingDispatchSequencer(
         // Pass-through for the same reason: Phase-2 resolves each assigned VID's population
         // attributes from this spec and rejects a WorkItem without it.
         populationSpecBlobUri = modelLineConfig.populationSpecBlobUri
-        eventTemplateVersion =
-          ModelLineEventTemplateVersions.resolve(
-            resolvedModelLine,
-            modelLineConfig.eventTemplateVersion.takeUnless { it == 0 },
-        )
-      // Pass-through so the Phase-1 last-out can stamp the per-impression entity-key columns
-      // on
+        eventTemplateVersion = ModelLineEventTemplateVersions.resolve(resolvedModelLine)
+        // Pass-through so the Phase-1 last-out can stamp the per-impression entity-key columns on
         // the memoized VidLabeler ModelLineConfig.
         requiredEntityKeyFieldMapping.putAll(modelLineConfig.requiredEntityKeyFieldMappingMap)
         optionalEntityKeyFieldMapping.putAll(modelLineConfig.optionalEntityKeyFieldMappingMap)

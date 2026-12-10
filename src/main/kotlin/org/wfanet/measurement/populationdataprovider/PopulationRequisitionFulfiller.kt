@@ -90,7 +90,6 @@ class PopulationRequisitionFulfiller(
   /** Protobuf descriptor of the event message for the CMMS instance. */
   private val eventMessageDescriptor: Descriptors.Descriptor,
   private val modelLinesStub: ModelLinesGrpcKt.ModelLinesCoroutineStub,
-  private val modelLineEventTemplateVersions: Map<String, Int>,
   private val kingdomRpcThrottler: Throttler,
   logMeasurementValues: Boolean,
 ) :
@@ -197,10 +196,7 @@ class PopulationRequisitionFulfiller(
       }
     val version =
       try {
-        ModelLineEventTemplateVersions.resolve(
-          modelLine,
-          modelLineEventTemplateVersions[measurementSpec.modelLine],
-        )
+        ModelLineEventTemplateVersions.resolve(modelLine)
       } catch (e: IllegalArgumentException) {
         throw UnfulfillableRequisitionException("ModelLine event-template version is invalid", e)
       }
