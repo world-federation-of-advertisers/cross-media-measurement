@@ -846,6 +846,29 @@ class VidLabelerAppTest {
     scalar = scalarColumn { column = "input" }
   }
 
+  private fun stubCollisionParquetInput() {
+    val columns =
+      mapOf(
+        "event_id_column" to parquetValue { stringValue = "event" },
+        "person_id_column" to parquetValue { stringValue = "person" },
+      )
+    val blob =
+      mock<ParquetStorageClient.ParquetBlob> {
+        on { readRows() } doReturn flowOf(columns)
+        onBlocking { readSchema() } doReturn columns.mapValues { it.value.kindCase }
+      }
+    val footer =
+      mock<ParquetStorageClient.ParquetFooter> {
+        on { keyValueMetadata } doReturn
+          mapOf(RawImpressionFileMetadata.EVENT_DATE_KEY to "2026-06-30")
+        on { nullableColumns } doReturn emptySet()
+      }
+    mockParquetStorageClient.stub {
+      onBlocking { getBlob(any()) } doReturn blob
+      onBlocking { readFooter(any()) } doReturn footer
+    }
+  }
+
   @Test
   fun `sidecar collisions replay Mark without sibling scans while partial jobs finish`() =
     runBlocking<Unit> {
@@ -861,15 +884,7 @@ class VidLabelerAppTest {
             month = 6
             day = 30
           }
-        val parquetBlob =
-          mock<ParquetStorageClient.ParquetBlob> {
-            on { readRows() } doReturn
-              flowOf(mapOf("event_id_column" to parquetValue { stringValue = "event" }))
-            onBlocking { readSchema() } doReturn
-              mapOf("event_id_column" to ParquetValue.KindCase.STRING_VALUE)
-            onBlocking { readKeyValueMetadata() } doReturn mapOf("event_date" to "2026-06-30")
-          }
-        mockParquetStorageClient.stub { onBlocking { getBlob(any()) } doReturn parquetBlob }
+        stubCollisionParquetInput()
         rawImpressionUploadFilesService.stub {
           onBlocking { getRawImpressionUploadFile(any()) } doReturn
             rawImpressionUploadFile {
@@ -3112,15 +3127,7 @@ class VidLabelerAppTest {
             }
           }
       }
-      val blob =
-        mock<ParquetStorageClient.ParquetBlob> {
-          on { readRows() } doReturn
-            flowOf(mapOf("event_id_column" to parquetValue { stringValue = "event" }))
-          onBlocking { readSchema() } doReturn
-            mapOf("event_id_column" to ParquetValue.KindCase.STRING_VALUE)
-          onBlocking { readKeyValueMetadata() } doReturn mapOf("event_date" to "2026-06-30")
-        }
-      mockParquetStorageClient.stub { onBlocking { getBlob(any()) } doReturn blob }
+      stubCollisionParquetInput()
       rawImpressionUploadFilesService.stub {
         onBlocking { getRawImpressionUploadFile(any()) } doReturn
           rawImpressionUploadFile {
