@@ -21,8 +21,8 @@ import io.grpc.Status
 import io.grpc.StatusException
 import io.grpc.inprocess.InProcessChannelBuilder
 import io.grpc.inprocess.InProcessServerBuilder
+import kotlin.test.assertFailsWith
 import kotlinx.coroutines.runBlocking
-import org.junit.Assert.assertThrows
 import org.junit.Test
 import org.wfanet.measurement.common.grpc.errorInfo
 import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionScrubPublicationServiceGrpcKt.ImpressionScrubPublicationServiceCoroutineStub
@@ -40,7 +40,7 @@ class ImpressionScrubPublicationServiceTest {
     val client = ImpressionScrubPublicationServiceCoroutineStub(channel)
     try {
       val invalidId =
-        assertThrows(StatusException::class.java) {
+        assertFailsWith<StatusException> {
           runBlocking {
             client.lookupPendingImpressionScrubPublication(
               lookupPendingImpressionScrubPublicationRequest {
@@ -52,7 +52,7 @@ class ImpressionScrubPublicationServiceTest {
           }
         }
       val invalidToken =
-        assertThrows(StatusException::class.java) {
+        assertFailsWith<StatusException> {
           runBlocking {
             client.finalizeImpressionScrubPublication(
               finalizeImpressionScrubPublicationRequest {
