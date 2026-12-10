@@ -34,6 +34,7 @@ import org.wfanet.measurement.gcloud.spanner.testing.UsingSpannerEmulator
 import org.wfanet.measurement.internal.reporting.v2.BasicReportDetails
 import org.wfanet.measurement.internal.reporting.v2.basicReportDetails
 import org.wfanet.measurement.internal.reporting.v2.metricFrequencySpec
+import org.wfanet.measurement.internal.reporting.v2.reportingImpressionQualificationFilter
 import org.wfanet.measurement.internal.reporting.v2.reportingInterval
 import org.wfanet.measurement.internal.reporting.v2.resultGroupSpec
 import org.wfanet.measurement.reporting.deploy.v2.gcloud.spanner.testing.Schemata
@@ -93,6 +94,26 @@ class RequisitionOverviewBasicReportQueryTest :
       )
   }
 
+  @Test
+  fun `impression qualification filters prefer the effective filters`() {
+    val rows: Map<String, Struct> = runPushedDownQuery(FILTER_FIXTURES)
+
+    assertThat(rows.mapValues { (_, row) -> row.stringOrNull("ImpressionQualificationFilters") })
+      .containsExactly(
+        // The client relied on the default filters, so only the effective filters are set.
+        DEFAULT_FILTERS,
+        """[{"externalImpressionQualificationFilterId":"ami"},""" +
+          """{"externalImpressionQualificationFilterId":"mrc"}]""",
+        EXPLICIT_AND_EFFECTIVE_FILTERS,
+        """[{"externalImpressionQualificationFilterId":"mrc"}]""",
+        // BasicReports created before effective filters existed fall back to the supplied filters.
+        EXPLICIT_FILTERS_ONLY,
+        """[{"externalImpressionQualificationFilterId":"ami"}]""",
+        NO_FILTERS,
+        null,
+      )
+  }
+
   /** Runs the pushed-down query over [fixtures] and returns each output row by report ID. */
   private fun runPushedDownQuery(fixtures: Map<String, BasicReportDetails>): Map<String, Struct> =
     runBlocking {
@@ -126,11 +147,23 @@ class RequisitionOverviewBasicReportQueryTest :
     private const val TOTAL_THEN_WEEKLY = "total-then-weekly"
     private const val NO_RESULT_GROUPS = "no-result-groups"
 
+    private const val DEFAULT_FILTERS = "default-filters"
+    private const val EXPLICIT_AND_EFFECTIVE_FILTERS = "explicit-and-effective-filters"
+    private const val EXPLICIT_FILTERS_ONLY = "explicit-filters-only"
+    private const val NO_FILTERS = "no-filters"
+
     private const val TABLE = "FROM BasicReports br"
     private const val DETAILS_JSON = "TO_JSON(br.BasicReportDetails)"
 
     private val WEEKLY = metricFrequencySpec { weekly = DayOfWeek.WEDNESDAY }
     private val TOTAL = metricFrequencySpec { total = true }
+
+    private val AMI = reportingImpressionQualificationFilter {
+      externalImpressionQualificationFilterId = "ami"
+    }
+    private val MRC = reportingImpressionQualificationFilter {
+      externalImpressionQualificationFilterId = "mrc"
+    }
 
     /**
      * BasicReport details keyed by report ID. One sets each member of the `report_start_time` oneof
@@ -211,6 +244,26 @@ class RequisitionOverviewBasicReportQueryTest :
             }
           },
         NO_RESULT_GROUPS to basicReportDetails { title = "no result groups" },
+      )
+
+    /**
+     * BasicReport details keyed by report ID, covering each combination of supplied and effective
+     * impression qualification filters.
+     */
+    private val FILTER_FIXTURES: Map<String, BasicReportDetails> =
+      mapOf(
+        DEFAULT_FILTERS to
+          basicReportDetails {
+            effectiveImpressionQualificationFilters += AMI
+            effectiveImpressionQualificationFilters += MRC
+          },
+        EXPLICIT_AND_EFFECTIVE_FILTERS to
+          basicReportDetails {
+            impressionQualificationFilters += MRC
+            effectiveImpressionQualificationFilters += MRC
+          },
+        EXPLICIT_FILTERS_ONLY to basicReportDetails { impressionQualificationFilters += AMI },
+        NO_FILTERS to basicReportDetails { title = "no filters" },
       )
 
     /**
