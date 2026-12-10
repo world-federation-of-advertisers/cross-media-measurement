@@ -146,12 +146,12 @@ import org.wfanet.measurement.edpaggregator.deploy.gcloud.dataavailability.valid
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.InternalApiServices as EdpaInternalApiServices
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.testing.Schemata as EdpaSchemata
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.vidlabeling.testing.VidLabelingDispatchWorkItemTestRunner
-import org.wfanet.measurement.edpaggregator.rawimpressions.EventIdDigest
-import org.wfanet.measurement.edpaggregator.rawimpressions.EventIdDigestExtractor
 import org.wfanet.measurement.edpaggregator.rawimpressions.GENERATION_PATH_PREFIX
 import org.wfanet.measurement.edpaggregator.rawimpressions.RankIndexStore
 import org.wfanet.measurement.edpaggregator.rawimpressions.RawImpressionFileMetadata
 import org.wfanet.measurement.edpaggregator.rawimpressions.SubpoolFingerprintsStore
+import org.wfanet.measurement.edpaggregator.rawimpressions.UserIdDigest
+import org.wfanet.measurement.edpaggregator.rawimpressions.UserIdDigestExtractor
 import org.wfanet.measurement.edpaggregator.rawimpressions.readEventDateFromFooter
 import org.wfanet.measurement.edpaggregator.resultsfulfiller.StorageEventReader
 import org.wfanet.measurement.edpaggregator.service.UploadHealingOperationKey
@@ -232,10 +232,10 @@ import org.wfanet.measurement.edpaggregator.vidlabeling.healing.GrpcHealingOpera
 import org.wfanet.measurement.edpaggregator.vidlabeling.healing.RawImpressionUploadCorrectionPlanner
 import org.wfanet.measurement.edpaggregator.vidlabeling.healing.RecoverUploader
 import org.wfanet.measurement.edpaggregator.vidlabeling.healing.VidLabelingHealingController
-import org.wfanet.measurement.edpaggregator.vidrankbuilder.EventIdDigestBytes
 import org.wfanet.measurement.edpaggregator.vidrankbuilder.LastSeenDayBytes
 import org.wfanet.measurement.edpaggregator.vidrankbuilder.SubpoolRanker
 import org.wfanet.measurement.edpaggregator.vidrankbuilder.SubpoolRetention
+import org.wfanet.measurement.edpaggregator.vidrankbuilder.UserIdDigestBytes
 import org.wfanet.measurement.edpaggregator.vidrankbuilder.VidRankBuilder
 import org.wfanet.measurement.edpaggregator.vidrankbuilder.VidRankBuilderApp
 import org.wfanet.measurement.gcloud.spanner.testing.SpannerEmulatorDatabaseRule
@@ -286,6 +286,9 @@ data class PipelineHarnessConfig(
   val populationSpec: PopulationSpec? = null,
   val eventTemplateFieldMapping: Map<String, String> = emptyMap(),
   val fixedDoubleColumns: Map<String, Double> = emptyMap(),
+  val fixedStringColumns: Map<String, String> = emptyMap(),
+  val additionalEntityKeyColumns: Map<String, String> = emptyMap(),
+  val getModelLine: (suspend (GetModelLineRequest) -> ModelLine)? = null,
   val extraModelLines: List<ModelLineFixture> = emptyList(),
   val includeDefaultModelLines: Boolean = true,
   val externalModelLines: Set<String> = emptySet(),
@@ -314,6 +317,7 @@ data class ModelLineFixture(
   val memoized: Boolean,
   val activeStart: Instant,
   val activeEnd: Instant? = null,
+  val populationSpec: PopulationSpec? = null,
 )
 
 data class RawEventFixture(
@@ -326,7 +330,7 @@ data class RawEventFixture(
 )
 
 data class RankEntryFixture(
-  val digest: EventIdDigest,
+  val digest: UserIdDigest,
   val poolOffset: Long,
   val rank: Int,
   val lastSeen: LocalDate,
@@ -399,7 +403,8 @@ abstract class VidLabelingPipelineTestHarness(
       }
 
       override suspend fun getModelLine(request: GetModelLineRequest): ModelLine =
-        modelLines.single { it.name == request.name }
+        pipelineConfig.getModelLine?.invoke(request)
+          ?: modelLines.single { it.name == request.name }
     }
   protected val modelRolloutsService =
     object : ModelRolloutsGrpcKt.ModelRolloutsCoroutineImplBase() {
@@ -645,7 +650,18 @@ abstract class VidLabelingPipelineTestHarness(
     workItemAttemptsStub =
       WorkItemAttemptsGrpcKt.WorkItemAttemptsCoroutineStub(workItemPublicServer.channel)
 
-    val modelLineConfig = modelLineConfig()
+    val configsByModelLine =
+      modelLineFixtures.associate { fixture ->
+        fixture.name to
+          modelLineConfig()
+            .toBuilder()
+            .apply {
+              if (fixture.populationSpec != null) {
+                populationSpecBlobUri = populationSpecUri(fixture)
+              }
+            }
+            .build()
+      }
     dispatchSequencer =
       VidLabelingDispatchSequencer(
         rawImpressionUploadStub = uploadsStub,
@@ -667,7 +683,7 @@ abstract class VidLabelingPipelineTestHarness(
         queueName = VID_LABELER_QUEUE,
         poolAssignerQueueName = POOL_ASSIGNER_QUEUE,
         numberOfShards = pipelineConfig.numberOfShards,
-        modelLineConfigs = modelLineFixtures.associate { it.name to modelLineConfig },
+        modelLineConfigs = configsByModelLine,
         validateEventTemplateVersion = { _, version ->
           EventTemplates.getPopulationFields(pipelineConfig.eventDescriptor, version)
         },
@@ -694,7 +710,7 @@ abstract class VidLabelingPipelineTestHarness(
         overrideModelLines = overrides,
         recoverySourceUpload = source,
         recoveryOperationId = operation,
-        modelLineConfigs = modelLineFixtures.associate { it.name to modelLineConfig },
+        modelLineConfigs = configsByModelLine,
         readEventDate = { uri -> readEventDate(uri) },
         readBlobMetadata = { key -> blobMetadata(key) },
         readBlobVersionMetadata = { key, generation -> blobVersionMetadata(key, generation) },
@@ -1495,6 +1511,9 @@ abstract class VidLabelingPipelineTestHarness(
       .isEqualTo(UploadHealingOperation.State.COMPLETE)
   }
 
+  private fun populationSpecUri(fixture: ModelLineFixture): String =
+    "file:///population-spec/" + fixture.name
+
   protected fun startApplications() {
     val rawParquetClient = { storageConfig: StorageConfig, kms: KmsClient ->
       parquetClient(
@@ -1597,10 +1616,18 @@ abstract class VidLabelingPipelineTestHarness(
           loadAssigner = { _, uri ->
             VirtualPeopleVidAssigner.fromCompiledNodeBlob(modelBytes(uri))
           },
-          buildImpressionConverter = { _, _ ->
+          buildImpressionConverter = { _, config ->
+            val population =
+              modelLineFixtures
+                .firstOrNull { populationSpecUri(it) == config.populationSpecBlobUri }
+                ?.populationSpec ?: comparisonPopulationSpec
             ParquetImpressionConverter(
               pipelineConfig.eventDescriptor,
-              PopulationAttributeWriter(pipelineConfig.eventDescriptor, comparisonPopulationSpec),
+              PopulationAttributeWriter(
+                pipelineConfig.eventDescriptor,
+                population,
+                config.eventTemplateVersion,
+              ),
             )
           },
           rpcThrottlers = throttlers,
@@ -1654,7 +1681,8 @@ abstract class VidLabelingPipelineTestHarness(
       folder,
       fileName,
       personIds.mapIndexed { index, personId ->
-        RawEventFixture("$personId-$index", personId, eventDate, gender, ageGroup)
+        // Event IDs are unique across files so a person's ranks cannot be reused by event ID.
+        RawEventFixture("$folder/$fileName/$personId-$index", personId, eventDate, gender, ageGroup)
       },
     )
 
@@ -1684,6 +1712,9 @@ abstract class VidLabelingPipelineTestHarness(
                   columns[PERSON_ID_COLUMN] = parquetValue { stringValue = event.personId }
                   columns[GENDER_COLUMN] = parquetValue { stringValue = event.gender }
                   columns[AGE_GROUP_COLUMN] = parquetValue { stringValue = event.ageGroup }
+                  for ((column, value) in pipelineConfig.fixedStringColumns) {
+                    columns[column] = parquetValue { stringValue = value }
+                  }
                   for ((column, value) in pipelineConfig.fixedDoubleColumns) {
                     columns[column] = parquetValue { doubleValue = value }
                   }
@@ -1949,12 +1980,12 @@ abstract class VidLabelingPipelineTestHarness(
       for (blob in listRankIndexBlobs(upload.name).filter { it.blobType == blobType }) {
         store.readBlob(blob.blobUri, blob.encryptedDek, blob.blobChecksum).collect { record ->
           repeat(record.ranksCount) { index ->
-            val digestOffset = index * EventIdDigestBytes.WIDTH
+            val digestOffset = index * UserIdDigestBytes.WIDTH
             add(
               RankEntryFixture(
-                EventIdDigest(
-                  EventIdDigestBytes.readHi(record.fingerprints, digestOffset),
-                  EventIdDigestBytes.readLo(record.fingerprints, digestOffset + 8),
+                UserIdDigest(
+                  UserIdDigestBytes.readHi(record.fingerprints, digestOffset),
+                  UserIdDigestBytes.readLo(record.fingerprints, digestOffset + 8),
                 ),
                 record.poolOffset,
                 record.getRanks(index),
@@ -1970,8 +2001,9 @@ abstract class VidLabelingPipelineTestHarness(
     }
   }
 
-  protected fun digest(eventId: String): EventIdDigest =
-    EventIdDigestExtractor().extract(ByteString.copyFromUtf8(eventId))
+  /** The memoized rank key of [personId]: the digest of the mapped user ID. */
+  protected fun digest(personId: String): UserIdDigest =
+    UserIdDigestExtractor().extract(ByteString.copyFromUtf8(personId))
 
   protected suspend fun assertSnapshotsEvicted(upload: String, originals: List<RankIndexBlob>) {
     val afterEviction = listRankIndexBlobs(upload, showDeleted = true).associateBy { it.name }
@@ -2375,6 +2407,7 @@ abstract class VidLabelingPipelineTestHarness(
         }
       }
       optionalEntityKeyFieldMapping["person"] = PERSON_ID_COLUMN
+      optionalEntityKeyFieldMapping.putAll(pipelineConfig.additionalEntityKeyColumns)
       populationSpecBlobUri = "file:///unused/population-spec"
       eventTemplateDescriptorBlobUri = "file:///unused/event-template-descriptor"
       eventTemplateType = pipelineConfig.eventDescriptor.fullName
