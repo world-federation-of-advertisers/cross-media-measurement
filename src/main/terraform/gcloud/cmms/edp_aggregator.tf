@@ -492,14 +492,16 @@ locals {
     }
   }
 
+  # Pin each function revision to its own config so older instances can still
+  # start during rollout and rollback.
   vid_labeling_dispatcher_config = {
     local_path  = var.vid_labeling_dispatcher_config_file_path
-    destination = "vid-labeling-dispatcher-config.textproto"
+    destination = "vid-labeling-dispatcher-config-${filesha256(var.vid_labeling_dispatcher_config_file_path)}.textproto"
   }
 
   vid_labeling_monitor_config = {
     local_path  = var.vid_labeling_monitor_config_file_path
-    destination = "vid-labeling-monitor-config.textproto"
+    destination = "vid-labeling-monitor-config-${filesha256(var.vid_labeling_monitor_config_file_path)}.textproto"
   }
 
   # Daily health checks select VidLabelingMonitor.runHealth with ?mode=health.
@@ -590,6 +592,7 @@ locals {
         app_flags = concat(local.vid_labeling_common_app_flags, [
           "--subscription-id", "subpool-assigner-subscription",
           "--vid-rank-builder-queue", "vid-rank-builder-queue",
+          "--vid-labeler-queue", "vid-labeler-queue",
         ])
       }
     }
