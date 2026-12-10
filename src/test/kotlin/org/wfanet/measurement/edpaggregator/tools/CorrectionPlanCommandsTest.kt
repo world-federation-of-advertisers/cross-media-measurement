@@ -18,7 +18,6 @@ package org.wfanet.measurement.edpaggregator.tools
 
 import com.google.common.truth.Truth.assertThat
 import com.google.devtools.build.runfiles.Runfiles
-import io.grpc.Status
 import io.grpc.netty.NettyServerBuilder
 import java.nio.file.Paths
 import java.util.concurrent.TimeUnit
@@ -41,7 +40,6 @@ import org.wfanet.measurement.edpaggregator.v1alpha.ListUploadHealingStepsReques
 import org.wfanet.measurement.edpaggregator.v1alpha.RawImpressionUploadCorrectionCandidate
 import org.wfanet.measurement.edpaggregator.v1alpha.UploadHealingOperation
 import org.wfanet.measurement.edpaggregator.v1alpha.UploadHealingOperationServiceGrpcKt
-import org.wfanet.measurement.edpaggregator.v1alpha.UploadHealingOperationView
 import org.wfanet.measurement.edpaggregator.v1alpha.copy
 import org.wfanet.measurement.edpaggregator.v1alpha.listUploadHealingOperationsResponse
 import org.wfanet.measurement.edpaggregator.v1alpha.listUploadHealingStepsResponse
@@ -93,8 +91,6 @@ class CorrectionPlanCommandsTest {
         )
         .inOrder()
       assertThat(requests.secondValue.pageToken).isEqualTo("next")
-      assertThat(requests.allValues.map { it.view })
-        .containsExactlyElementsIn(List(2) { UploadHealingOperationView.BASIC })
       val stepsRequests = argumentCaptor<ListUploadHealingStepsRequest>()
       verify(service, times(2)).listUploadHealingSteps(stepsRequests.capture())
       assertThat(stepsRequests.allValues.map { it.parent })
@@ -193,44 +189,15 @@ class CorrectionPlanCommandsTest {
     }
 
   @Test
-  fun `get falls back to full on an older step service`() =
+  fun `get can still show steps from a server that embeds them`() =
     runBlocking<Unit> {
       val legacy = PLAN.copy { steps += step(PLAN.name, 1) }
-      whenever(service.getUploadHealingOperation(any())).thenReturn(PLAN, legacy)
-      whenever(service.listUploadHealingSteps(any()))
-        .thenThrow(Status.UNIMPLEMENTED.asRuntimeException())
+      whenever(service.getUploadHealingOperation(any())).thenReturn(legacy)
 
       val output = runCommand("get-correction-plan", PLAN.name)
       assertThat(output).contains("${PLAN.name}/uploadHealingSteps/1")
-      val requests =
-        argumentCaptor<
-          org.wfanet.measurement.edpaggregator.v1alpha.GetUploadHealingOperationRequest
-        >()
-      verify(service, times(2)).getUploadHealingOperation(requests.capture())
-      assertThat(requests.allValues.map { it.view })
-        .containsExactly(
-          UploadHealingOperationView.BASIC,
-          UploadHealingOperationView.UPLOAD_HEALING_OPERATION_VIEW_UNSPECIFIED,
-        )
-        .inOrder()
-    }
-
-  @Test
-  fun `get refuses a changed legacy plan`() =
-    runBlocking<Unit> {
-      val legacy =
-        PLAN.copy {
-          etag = "new-version"
-          steps += step(PLAN.name, 1)
-        }
-      whenever(service.getUploadHealingOperation(any())).thenReturn(PLAN, legacy)
-      whenever(service.listUploadHealingSteps(any()))
-        .thenThrow(Status.UNIMPLEMENTED.asRuntimeException())
-
-      val captured = captureCommand("get-correction-plan", PLAN.name)
-      assertThat(captured.status).isNotEqualTo(0)
-      assertThat(captured.out).doesNotContain("${PLAN.name}/uploadHealingSteps/1")
-      assertThat(captured.err).contains("ABORTED")
+      verify(service).getUploadHealingOperation(any())
+      verify(service, times(0)).listUploadHealingSteps(any())
     }
 
   private fun runCommand(vararg args: String): String {

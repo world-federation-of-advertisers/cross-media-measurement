@@ -45,11 +45,12 @@ service UploadHealingOperationService {
   rpc AdvanceUploadHealingStep(AdvanceUploadHealingStepRequest)
       returns (UploadHealingStep) {}
 
-  // Retrieves a healing operation. Use BASIC to read metadata without steps.
+  // Retrieves a healing operation without steps. Read steps with
+  // ListUploadHealingSteps.
   rpc GetUploadHealingOperation(GetUploadHealingOperationRequest)
       returns (UploadHealingOperation) {}
 
-  // Lists healing operations.
+  // Lists healing operations without steps.
   rpc ListUploadHealingOperations(ListUploadHealingOperationsRequest)
       returns (ListUploadHealingOperationsResponse) {}
 
@@ -79,9 +80,6 @@ message GetUploadHealingOperationRequest {
       type: "edpaggregator.halo-cmm.org/UploadHealingOperation"
     }
   ];
-
-  // Which fields to return. Defaults to FULL for compatibility.
-  UploadHealingOperationView view = 2 [(google.api.field_behavior) = OPTIONAL];
 }
 
 // Request message for `ListUploadHealingOperations`.
@@ -97,7 +95,8 @@ message ListUploadHealingOperationsRequest {
     }
   ];
 
-  // Maximum number of results to return.
+  // Maximum number of operations to return. Defaults to 10. Values above 10
+  // are coerced to 10.
   int32 page_size = 2 [(google.api.field_behavior) = OPTIONAL];
 
   // Page token received from a previous list request.
@@ -118,9 +117,6 @@ message ListUploadHealingOperationsRequest {
 
   // Structured filter applied to the operation collection. Supports `state_in`.
   Filter filter = 4 [(google.api.field_behavior) = OPTIONAL];
-
-  // Which fields to return. Defaults to FULL for compatibility.
-  UploadHealingOperationView view = 5 [(google.api.field_behavior) = OPTIONAL];
 }
 
 // Response message for `ListUploadHealingOperations`.
@@ -153,8 +149,8 @@ message ListUploadHealingStepsRequest {
     }
   ];
 
-  // Maximum number of steps. Defaults to 50; values above 100 are capped.
-  // A response can contain fewer steps to stay within the message size limit.
+  // Maximum number of steps to return. Defaults to 3. Values above 3 are
+  // coerced to 3.
   int32 page_size = 2 [(google.api.field_behavior) = OPTIONAL];
 
   // A token from the previous page. Restart the listing if the plan changed.
@@ -438,17 +434,4 @@ message AdvanceUploadHealingStepRequest {
 message ReconcileUploadHealingOperationResponse {
   // Persisted operation and ordered steps.
   UploadHealingOperation upload_healing_operation = 1;
-}
-
-// Controls whether operation reads include the legacy embedded steps.
-enum UploadHealingOperationView {
-  // Defaults to FULL for both Get and List for compatibility.
-  UPLOAD_HEALING_OPERATION_VIEW_UNSPECIFIED = 0;
-
-  // Returns the operation metadata. Read steps with ListUploadHealingSteps.
-  BASIC = 1;
-
-  // Returns the operation metadata and all steps. This view is for legacy
-  // clients.
-  FULL = 2;
 }

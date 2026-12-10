@@ -63,7 +63,6 @@ import org.wfanet.measurement.edpaggregator.v1alpha.RawImpressionUploadServiceGr
 import org.wfanet.measurement.edpaggregator.v1alpha.SubpoolAssignerParams
 import org.wfanet.measurement.edpaggregator.v1alpha.UploadHealingOperation
 import org.wfanet.measurement.edpaggregator.v1alpha.UploadHealingOperationServiceGrpcKt
-import org.wfanet.measurement.edpaggregator.v1alpha.UploadHealingOperationView
 import org.wfanet.measurement.edpaggregator.v1alpha.UploadHealingStep
 import org.wfanet.measurement.edpaggregator.v1alpha.VidLabelerParams
 import org.wfanet.measurement.edpaggregator.v1alpha.VidLabelerParamsKt
@@ -1055,7 +1054,6 @@ class VidLabelingDispatchSequencer(
           uploadHealingOperationStub.listUploadHealingOperations(
             listUploadHealingOperationsRequest {
               parent = dataProviderName
-              view = UploadHealingOperationView.BASIC
               filter =
                 ListUploadHealingOperationsRequestKt.filter {
                   stateIn += UploadHealingOperation.State.AVAILABILITY_HANDOFF_PENDING

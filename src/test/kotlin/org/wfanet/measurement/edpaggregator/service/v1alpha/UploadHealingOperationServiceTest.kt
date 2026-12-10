@@ -31,7 +31,6 @@ import org.wfanet.measurement.common.grpc.testing.mockService
 import org.wfanet.measurement.edpaggregator.v1alpha.ListUploadHealingOperationsRequestKt
 import org.wfanet.measurement.edpaggregator.v1alpha.RawImpressionUploadCorrectionCandidate
 import org.wfanet.measurement.edpaggregator.v1alpha.UploadHealingOperation
-import org.wfanet.measurement.edpaggregator.v1alpha.UploadHealingOperationView
 import org.wfanet.measurement.edpaggregator.v1alpha.approveUploadHealingOperationRequest
 import org.wfanet.measurement.edpaggregator.v1alpha.getUploadHealingOperationRequest
 import org.wfanet.measurement.edpaggregator.v1alpha.getUploadHealingStepRequest
@@ -125,83 +124,73 @@ class UploadHealingOperationServiceTest {
   }
 
   @Test
-  fun `basic get and list omit multi-megabyte embedded manifests`() =
+  fun `get and list return metadata even if the backend includes steps`() =
     runBlocking<Unit> {
-      val full =
-        INTERNAL_OPERATION.copy {
-          steps.clear()
-          for (upload in 1..500) {
-            steps +=
-              INTERNAL_OPERATION.stepsList.single().copy {
-                uploadHealingStepId = upload.toLong()
-                sequenceNumber = (upload - 1).toLong()
-                labeledOutputManifest = internalManifest {
-                  for (part in 1..100) {
-                    blobs +=
-                      InternalManifestKt.blobVersion {
-                        blobUri =
-                          "gs://edpa-vid-labeled-output-us-east1/dataProviders/dp/2026/01/" +
-                            "modelProviders/mp/modelSuites/suite/modelLines/production/uploads/$upload/part-$part.parquet"
-                        generation = 1760000000000000L + part
-                      }
-                  }
-                }
-              }
-          }
-        }
-      assertThat(full.serializedSize).isGreaterThan(4 * 1024 * 1024)
-      val metadata = full.copy { steps.clear() }
-      val getProjections = mutableListOf<Boolean>()
-      val listProjections = mutableListOf<Boolean>()
-      whenever(internalService.getUploadHealingOperation(any())).thenAnswer { invocation ->
-        val request =
-          invocation.getArgument<
-            org.wfanet.measurement.internal.edpaggregator.GetUploadHealingOperationRequest
-          >(
-            0
-          )
-        getProjections += request.excludeSteps
-        if (request.excludeSteps) metadata else INTERNAL_OPERATION
-      }
-      whenever(internalService.listUploadHealingOperations(any())).thenAnswer { invocation ->
-        val request =
-          invocation.getArgument<
-            org.wfanet.measurement.internal.edpaggregator.ListUploadHealingOperationsRequest
-          >(
-            0
-          )
-        listProjections += request.excludeSteps
-        internalOperationsResponse {
-          uploadHealingOperations += if (request.excludeSteps) metadata else INTERNAL_OPERATION
-        }
-      }
+      whenever(internalService.getUploadHealingOperation(any())).thenReturn(INTERNAL_OPERATION)
+      whenever(internalService.listUploadHealingOperations(any()))
+        .thenReturn(internalOperationsResponse { uploadHealingOperations += INTERNAL_OPERATION })
       val service = newService()
       val name = "$DATA_PROVIDER/uploadHealingOperations/$OPERATION_ID"
 
-      val basic =
-        service.getUploadHealingOperation(
-          getUploadHealingOperationRequest {
-            this.name = name
-            view = UploadHealingOperationView.BASIC
-          }
-        )
-      assertThat(basic.stepsList).isEmpty()
-      assertThat(basic.etag).isEqualTo(INTERNAL_OPERATION.etag)
-      assertThat(basic.serializedSize).isLessThan(1024)
+      val summary =
+        service.getUploadHealingOperation(getUploadHealingOperationRequest { this.name = name })
+      assertThat(summary.stepsList).isEmpty()
+      assertThat(summary.etag).isEqualTo(INTERNAL_OPERATION.etag)
+      assertThat(summary.serializedSize).isLessThan(1024)
       val listed =
         service.listUploadHealingOperations(
-          listUploadHealingOperationsRequest {
-            parent = DATA_PROVIDER
-            view = UploadHealingOperationView.BASIC
+          listUploadHealingOperationsRequest { parent = DATA_PROVIDER }
+        )
+      assertThat(listed.uploadHealingOperationsList).containsExactly(summary)
+      assertThat(listed.serializedSize).isLessThan(2048)
+    }
+
+  @Test
+  fun `full step page fits after public resource names are added`() =
+    runBlocking<Unit> {
+      val manifest = internalManifest {
+        repeat(1000) { index ->
+          blobs +=
+            InternalManifestKt.blobVersion {
+              blobUri = "gs://output/vid-labels/${"a".repeat(1000)}/$index"
+              generation = Long.MAX_VALUE
+            }
+        }
+      }
+      val name = "$DATA_PROVIDER/uploadHealingOperations/$OPERATION_ID"
+      whenever(internalService.listUploadHealingSteps(any()))
+        .thenReturn(
+          internalStepsResponse {
+            (1L..3L).forEach { id ->
+              uploadHealingSteps +=
+                INTERNAL_OPERATION.stepsList.single().copy {
+                  uploadHealingStepId = id
+                  labeledOutputManifest = manifest
+                }
+            }
+            nextPageToken = internalStepsPageToken {
+              dataProviderResourceId = "dp"
+              uploadHealingOperationId = OPERATION_ID
+              operationEtag = INTERNAL_OPERATION.etag
+              uploadHealingStepId = 3L
+            }
           }
         )
-      assertThat(listed.uploadHealingOperationsList).containsExactly(basic)
-      assertThat(listed.serializedSize).isLessThan(2048)
-      val legacy =
-        service.getUploadHealingOperation(getUploadHealingOperationRequest { this.name = name })
-      assertThat(legacy.stepsCount).isEqualTo(1)
-      assertThat(getProjections).containsExactly(true, false).inOrder()
-      assertThat(listProjections).containsExactly(true)
+      val response =
+        newService()
+          .listUploadHealingSteps(
+            listUploadHealingStepsRequest {
+              parent = name
+              pageSize = 100
+            }
+          )
+      assertThat(response.uploadHealingStepsList.map { it.name })
+        .containsExactlyElementsIn((1..3).map { "$name/uploadHealingSteps/$it" })
+        .inOrder()
+      assertThat(response.nextPageToken).isNotEmpty()
+      assertThat(response.serializedSize).isGreaterThan(3_000_000)
+      assertThat(response.serializedSize).isLessThan(4 * 1024 * 1024)
+      org.mockito.kotlin.verify(internalService).listUploadHealingSteps(any())
     }
 
   @Test

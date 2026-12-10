@@ -45,7 +45,6 @@ import org.wfanet.measurement.edpaggregator.v1alpha.RawImpressionUploadModelLine
 import org.wfanet.measurement.edpaggregator.v1alpha.ReconcileUploadHealingOperationRequest
 import org.wfanet.measurement.edpaggregator.v1alpha.UploadHealingOperation
 import org.wfanet.measurement.edpaggregator.v1alpha.UploadHealingOperationServiceGrpcKt
-import org.wfanet.measurement.edpaggregator.v1alpha.UploadHealingOperationView
 import org.wfanet.measurement.edpaggregator.v1alpha.copy
 import org.wfanet.measurement.edpaggregator.v1alpha.getUploadHealingOperationRequest
 import org.wfanet.measurement.edpaggregator.v1alpha.labeledOutputManifest
@@ -269,12 +268,7 @@ class HealingOperationStoreTest {
         store.getUploadHealingOperation(getUploadHealingOperationRequest { name = OPERATION })
       assertThat(operation.stepsList).containsExactly(STEP_RESOURCE, predecessor).inOrder()
       verify(service, org.mockito.kotlin.times(2))
-        .getUploadHealingOperation(
-          getUploadHealingOperationRequest {
-            name = OPERATION
-            view = UploadHealingOperationView.BASIC
-          }
-        )
+        .getUploadHealingOperation(getUploadHealingOperationRequest { name = OPERATION })
       val requests = argumentCaptor<ListUploadHealingStepsRequest>()
       verify(service, org.mockito.kotlin.times(2)).listUploadHealingSteps(requests.capture())
       assertThat(requests.allValues.map { it.parent }).containsExactly(OPERATION, OPERATION)
