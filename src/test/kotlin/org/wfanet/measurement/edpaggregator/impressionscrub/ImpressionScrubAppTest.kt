@@ -22,6 +22,7 @@ import io.grpc.CallOptions
 import io.grpc.Channel
 import io.grpc.ClientCall
 import io.grpc.MethodDescriptor
+import kotlin.test.assertFailsWith
 import kotlinx.coroutines.channels.ReceiveChannel
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.asFlow
@@ -31,15 +32,17 @@ import org.junit.Test
 import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionScrubParams.InputFormat
 import org.wfanet.measurement.edpaggregator.v1alpha.impressionScrubParams
 import org.wfanet.measurement.queue.QueueSubscriber
+import org.wfanet.measurement.securecomputation.controlplane.v1alpha.WorkItem
 import org.wfanet.measurement.securecomputation.controlplane.v1alpha.WorkItemAttemptsGrpcKt.WorkItemAttemptsCoroutineStub
 import org.wfanet.measurement.securecomputation.controlplane.v1alpha.WorkItemsGrpcKt.WorkItemsCoroutineStub
+import org.wfanet.measurement.securecomputation.teesdk.BaseTeeApplication.WorkItemExecutionContext
 
 class ImpressionScrubAppTest {
   @Test
   fun `bucket work reads the staged generation and only stages Parquet`() = runBlocking {
     val fake = FakeStorage()
     fake.csv = "reference_bucket\r\n001\r\n\"a,b\"\r\n001\r\n"
-    app(fake).runWork(request("bucket", InputFormat.PLAINTEXT).workItemParams)
+    app(fake).execute(request("bucket", InputFormat.PLAINTEXT), attemptNumber = 2)
 
     assertThat(fake.reads.single().idFile).isEqualTo(idFile)
     assertThat(fake.reads.single().inputFormat).isEqualTo(InputFormat.PLAINTEXT)
@@ -52,7 +55,7 @@ class ImpressionScrubAppTest {
     val fake = FakeStorage()
     fake.csv = "reference_bucket\n3\n"
     fake.replacement = null
-    app(fake).runWork(request("bucket", InputFormat.PLAINTEXT).workItemParams)
+    app(fake).execute(request("bucket", InputFormat.PLAINTEXT), attemptNumber = 2)
 
     assertThat(fake.catalogOperations).containsExactly("open", "list", "purge").inOrder()
   }
@@ -62,7 +65,9 @@ class ImpressionScrubAppTest {
     val fake = FakeStorage()
     fake.csv = "reference_bucket\n001\n"
     assertThrows(IllegalArgumentException::class.java) {
-      runBlocking { app(fake).runWork(request("event_id", InputFormat.PLAINTEXT).workItemParams) }
+      runBlocking {
+        app(fake).execute(request("event_id", InputFormat.PLAINTEXT), attemptNumber = 2)
+      }
     }
     assertThat(fake.catalogOperations).containsExactly("open")
     assertThat(fake.parquet).isEmpty()
@@ -75,7 +80,9 @@ class ImpressionScrubAppTest {
       fake.csv = "reference_bucket\n" + value
       val error =
         assertThrows(IllegalArgumentException::class.java) {
-          runBlocking { app(fake).runWork(request("bucket", InputFormat.PLAINTEXT).workItemParams) }
+          runBlocking {
+            app(fake).execute(request("bucket", InputFormat.PLAINTEXT), attemptNumber = 2)
+          }
         }
       assertThat(error.message).doesNotContain(value)
       assertThat(fake.catalogOperations).isEmpty()
@@ -89,7 +96,9 @@ class ImpressionScrubAppTest {
     fake.recoverable = 1L
     val error =
       assertThrows(IllegalStateException::class.java) {
-        runBlocking { app(fake).runWork(request("bucket", InputFormat.PLAINTEXT).workItemParams) }
+        runBlocking {
+          app(fake).execute(request("bucket", InputFormat.PLAINTEXT), attemptNumber = 2)
+        }
       }
     assertThat(error).hasMessageThat().contains("Purge pending")
     assertThat(fake.catalogOperations).containsExactly("open", "list", "publish", "purge").inOrder()
@@ -101,9 +110,19 @@ class ImpressionScrubAppTest {
     fake.csv = "reference_bucket\n3\n"
     fake.failPublish = true
     assertThrows(IllegalStateException::class.java) {
-      runBlocking { app(fake).runWork(request("bucket", InputFormat.PLAINTEXT).workItemParams) }
+      runBlocking { app(fake).execute(request("bucket", InputFormat.PLAINTEXT), attemptNumber = 2) }
     }
     assertThat(fake.catalogOperations).containsExactly("open", "list", "publish").inOrder()
+  }
+
+  @Test
+  fun `work item parameters alone cannot start deletion`() = runBlocking {
+    val fake = FakeStorage()
+    assertFailsWith<IllegalStateException> {
+      app(fake).runWork(request("bucket", InputFormat.PLAINTEXT).workItemParams)
+    }
+    assertThat(fake.reads).isEmpty()
+    assertThat(fake.catalogOperations).isEmpty()
   }
 
   private class FakeStorage :
@@ -119,6 +138,7 @@ class ImpressionScrubAppTest {
 
     override suspend fun withScope(
       request: ImpressionScrubRequest,
+      attempt: ImpressionScrubAttempt,
       block: suspend (ImpressionScrubCatalog.Session) -> Unit,
     ) {
       catalogOperations += "open"
@@ -206,3 +226,9 @@ class ImpressionScrubAppTest {
       )
   }
 }
+
+private suspend fun ImpressionScrubApp.execute(item: WorkItem, attemptNumber: Int = 1) =
+  runWorkForAttempt(
+    item.workItemParams,
+    WorkItemExecutionContext(item.name, item.queue, attemptNumber),
+  )

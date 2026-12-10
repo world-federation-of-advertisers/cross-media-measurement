@@ -21,11 +21,16 @@ import org.wfanet.measurement.securecomputation.controlplane.v1alpha.WorkItem
 import org.wfanet.measurement.securecomputation.controlplane.v1alpha.WorkItemAttemptsGrpcKt.WorkItemAttemptsCoroutineStub
 import org.wfanet.measurement.securecomputation.controlplane.v1alpha.WorkItemsGrpcKt.WorkItemsCoroutineStub
 import org.wfanet.measurement.securecomputation.teesdk.BaseTeeApplication
+import org.wfanet.measurement.securecomputation.teesdk.BaseTeeApplication.WorkItemExecutionContext
 
 /** The authoritative catalog and fencing boundary for a scrub scope. */
 interface ImpressionScrubCatalog {
   /** Holds the scope fence until [block] returns or throws. */
-  suspend fun withScope(request: ImpressionScrubRequest, block: suspend (Session) -> Unit)
+  suspend fun withScope(
+    request: ImpressionScrubRequest,
+    attempt: ImpressionScrubAttempt,
+    block: suspend (Session) -> Unit,
+  )
 
   interface Session {
     /** All raw columns whose original value is needed for event-ID fingerprinting. */
@@ -75,11 +80,16 @@ class ImpressionScrubApp(
   ) {
 
   override suspend fun runWork(message: Any) {
+    error("Impression deletion requires an active WorkItemAttempt")
+  }
+
+  public override suspend fun runWorkForAttempt(message: Any, context: WorkItemExecutionContext) {
     val request = ImpressionScrubWorkItems.parse(message)
+    val scrubAttempt = ImpressionScrubAttempt(request, context.attemptNumber)
     val idFile = files.readIdFile(request)
     val scope = request.scope
     val buckets = ImpressionScrubIdList.read(idFile, "reference_bucket")
-    execute(request) { session ->
+    execute(request, scrubAttempt) { session ->
       require(scope.column !in session.eventIdColumns) {
         "Cannot scrub a column mapped to event_id.id"
       }
@@ -89,9 +99,10 @@ class ImpressionScrubApp(
 
   private suspend fun execute(
     request: ImpressionScrubRequest,
+    attempt: ImpressionScrubAttempt,
     scrub: suspend (ImpressionScrubCatalog.Session) -> Unit,
   ) {
-    catalog.withScope(request) { session ->
+    catalog.withScope(request, attempt) { session ->
       scrub(session)
       check(session.purgeRetiredVersions() == 0L) {
         "Purge pending: older versions remain recoverable"
