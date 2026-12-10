@@ -239,6 +239,9 @@ reference bucket column selected for deletion. Before enabling `--purge-rank-map
 the retained rank maps, including recoverable archived versions, were built with the configured
 user ID mapping for their model lines. This is the expected key from the first production rollout.
 Rebuild or retire any pre-release maps keyed by event ID before enabling the flag.
+If the model line uses integer user IDs, deploy a deletion worker with integer rank key
+support before enabling the flag. Labeling and deletion use the same decimal text for an
+integer ID, so the integer `123` and the string `"123"` identify the same saved rank.
 
 Keep the user ID mapping fixed for each provider and model line as long as any of its rank maps
 are retained. Keep mappings for retired model lines and retain their original registrations for
