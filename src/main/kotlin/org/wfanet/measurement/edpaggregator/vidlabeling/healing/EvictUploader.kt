@@ -743,9 +743,14 @@ class EvictUploader(
               val data =
                 if (details.blobUri == legacyData.blobUri) legacyData
                 else {
+                  val selectedGeneration = getBlobGeneration(details.blobUri)
+                  check(selectedGeneration != null && selectedGeneration > 0L) {
+                    "Labeled-output sidecar ${metadata.blobUri} selects ${details.blobUri}, " +
+                      "which has no positive generation (observed: $selectedGeneration)"
+                  }
                   LabeledOutputManifestKt.blobVersion {
                     blobUri = details.blobUri
-                    getBlobGeneration(blobUri)?.let { generation = it }
+                    generation = selectedGeneration
                   }
                 }
               listOf(metadata, data)

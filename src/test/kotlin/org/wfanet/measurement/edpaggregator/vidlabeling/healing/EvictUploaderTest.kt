@@ -335,6 +335,15 @@ class EvictUploaderTest {
         )
         .inOrder()
       assertThat(evictUploader.finalizeOutputManifests(finalized)).isEqualTo(finalized)
+
+      for (invalidGeneration in listOf(null, 0L, -1L)) {
+        blobGenerations[data] = invalidGeneration
+        val failure =
+          assertFailsWith<IllegalStateException> { evictUploader.finalizeOutputManifests(plan) }
+        assertThat(failure).hasMessageThat().contains(data)
+        assertThat(failure).hasMessageThat().contains("no positive generation")
+      }
+
       sidecarDetails[metadata] = blobDetails { blobUri = "gs://foreign/other" }
       assertFailsWith<IllegalArgumentException> { evictUploader.finalizeOutputManifests(plan) }
       assertThat(deletedBlobUris).isEmpty()
