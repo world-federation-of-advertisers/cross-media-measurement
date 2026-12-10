@@ -19,16 +19,20 @@ import com.google.cloud.storage.Blob
 import com.google.cloud.storage.BlobId
 import com.google.cloud.storage.Storage
 import com.google.common.truth.Truth.assertThat
+import java.util.concurrent.CopyOnWriteArrayList
+import kotlin.test.assertFailsWith
+import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.runBlocking
-import org.junit.Assert.assertThrows
 import org.junit.Rule
 import org.junit.Test
 import org.mockito.kotlin.mock
 import org.mockito.kotlin.whenever
 import org.wfanet.measurement.common.grpc.testing.GrpcTestServerRule
+import org.wfanet.measurement.common.throttler.Throttler
 import org.wfanet.measurement.edpaggregator.impressionscrub.GcsImpressionScrubFiles.ObjectPrefix
 import org.wfanet.measurement.edpaggregator.v1alpha.ListRawImpressionUploadFilesRequest
 import org.wfanet.measurement.edpaggregator.v1alpha.ListRawImpressionUploadsRequest
+import org.wfanet.measurement.edpaggregator.v1alpha.RankIndexBlobServiceGrpcKt.RankIndexBlobServiceCoroutineStub
 import org.wfanet.measurement.edpaggregator.v1alpha.RawImpressionUploadFileServiceGrpcKt.RawImpressionUploadFileServiceCoroutineImplBase
 import org.wfanet.measurement.edpaggregator.v1alpha.RawImpressionUploadFileServiceGrpcKt.RawImpressionUploadFileServiceCoroutineStub
 import org.wfanet.measurement.edpaggregator.v1alpha.RawImpressionUploadServiceGrpcKt.RawImpressionUploadServiceCoroutineImplBase
@@ -41,6 +45,14 @@ import org.wfanet.measurement.edpaggregator.v1alpha.rawImpressionUploadFile
 class GcsImpressionScrubInventoryTest {
   private val storage: Storage = mock()
   private var complete = true
+  private val metadataCalls = CopyOnWriteArrayList<String>()
+  private val metadataReadThrottler =
+    object : Throttler {
+      override suspend fun <T> onReady(block: suspend () -> T): T {
+        metadataCalls += "permit"
+        return block()
+      }
+    }
 
   @get:Rule
   val metadata =
@@ -49,9 +61,13 @@ class GcsImpressionScrubInventoryTest {
         object : RawImpressionUploadServiceCoroutineImplBase() {
           override suspend fun listRawImpressionUploads(request: ListRawImpressionUploadsRequest) =
             listRawImpressionUploadsResponse {
-              rawImpressionUploads += rawImpressionUpload {
-                name = "$PROVIDER/rawImpressionUploads/upload"
-                registrationComplete = complete
+              metadataCalls += "uploads:${request.pageToken}"
+              if (request.pageToken.isEmpty()) {
+                rawImpressionUploads += rawImpressionUpload {
+                  name = "$PROVIDER/rawImpressionUploads/upload"
+                  registrationComplete = complete
+                }
+                nextPageToken = "next-upload"
               }
             }
         }
@@ -61,11 +77,17 @@ class GcsImpressionScrubInventoryTest {
           override suspend fun listRawImpressionUploadFiles(
             request: ListRawImpressionUploadFilesRequest
           ) = listRawImpressionUploadFilesResponse {
-            for (generation in listOf(5L, 9L)) {
-              rawImpressionUploadFiles += rawImpressionUploadFile {
-                blobUri = "gs://fixture/raw/file.parquet"
-                blobGeneration = generation
+            metadataCalls += "files:${request.pageToken}"
+            if (request.pageToken.isEmpty()) {
+              if (!request.parent.endsWith("/-")) {
+                for (generation in listOf(5L, 9L)) {
+                  rawImpressionUploadFiles += rawImpressionUploadFile {
+                    blobUri = "gs://fixture/raw/file.parquet"
+                    blobGeneration = generation
+                  }
+                }
               }
+              nextPageToken = "next-file"
             }
           }
         }
@@ -88,10 +110,23 @@ class GcsImpressionScrubInventoryTest {
     val inventory = inventory()
 
     val failure =
-      assertThrows(IllegalStateException::class.java) { runBlocking { inventory.plannedFiles() } }
+      assertFailsWith<IllegalStateException> { runBlocking { inventory.plannedFiles() } }
     assertThat(failure)
       .hasMessageThat()
       .isEqualTo("A registered archived impression generation is missing or unreadable")
+
+    assertThat(metadataCalls)
+      .containsExactly(
+        "permit",
+        "uploads:",
+        "permit",
+        "files:",
+        "permit",
+        "files:next-file",
+        "permit",
+        "uploads:next-upload",
+      )
+      .inOrder()
 
     val archived = blob(5L)
     whenever(storage.get(BlobId.of("fixture", "raw/file.parquet", 5L))).thenReturn(archived)
@@ -103,22 +138,43 @@ class GcsImpressionScrubInventoryTest {
     complete = false
     val inventory = inventory()
     val failure =
-      assertThrows(IllegalStateException::class.java) { runBlocking { inventory.plannedFiles() } }
+      assertFailsWith<IllegalStateException> { runBlocking { inventory.plannedFiles() } }
     assertThat(failure)
       .hasMessageThat()
       .isEqualTo("A raw impression upload is still registering files")
   }
 
+  @Test
+  fun `streaming inventory waits for a permit for every metadata page`() = runBlocking {
+    val empty: Page<Blob> = mock()
+    whenever(empty.iterateAll()).thenReturn(emptyList())
+    val prefix = Storage.BlobListOption.prefix("raw/")
+    whenever(storage.list("fixture", prefix)).thenReturn(empty)
+    whenever(storage.list("fixture", prefix, Storage.BlobListOption.versions(true)))
+      .thenReturn(empty)
+    whenever(storage.list("fixture", prefix, Storage.BlobListOption.softDeleted(true)))
+      .thenReturn(empty)
+
+    assertThat(inventory().streamRawFileFamilies().toList()).isEmpty()
+
+    assertThat(metadataCalls)
+      .containsExactly("permit", "files:", "permit", "files:next-file")
+      .inOrder()
+  }
+
   private fun inventory() =
     GcsImpressionScrubInventory(
-      ImpressionScrubScope.ReferenceBuckets(PROVIDER, "bucket"),
-      ObjectPrefix("fixture", "raw"),
-      ObjectPrefix("fixture", "stage"),
-      storage,
-      RawImpressionUploadServiceCoroutineStub(metadata.channel),
-      RawImpressionUploadFileServiceCoroutineStub(metadata.channel),
-      emptySet(),
-      emptySet(),
+      scope = ImpressionScrubScope.ReferenceBuckets(PROVIDER, "bucket"),
+      source = ObjectPrefix("fixture", "raw"),
+      staging = ObjectPrefix("fixture", "stage"),
+      storage = storage,
+      uploads = RawImpressionUploadServiceCoroutineStub(metadata.channel),
+      files = RawImpressionUploadFileServiceCoroutineStub(metadata.channel),
+      ranks = RankIndexBlobServiceCoroutineStub(metadata.channel),
+      rankSource = null,
+      eventIdColumns = emptySet(),
+      verifiedNoSoftDeletedCopies = emptySet(),
+      metadataReadThrottler = metadataReadThrottler,
     )
 
   private fun blob(generation: Long): Blob {
