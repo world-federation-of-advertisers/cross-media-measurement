@@ -32,7 +32,7 @@ import org.junit.ClassRule
 import org.junit.Rule
 import org.junit.Test
 import org.wfanet.measurement.common.grpc.errorInfo
-import org.wfanet.measurement.edpaggregator.deletionPublicationOperationId
+import org.wfanet.measurement.edpaggregator.ImpressionDeletionIdentity.deletionPublicationOperationId
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.ImpressionScrubPublicationJournal
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.ImpressionScrubPublicationJournal.Failure
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.ImpressionScrubPublicationJournal.ObjectVersion

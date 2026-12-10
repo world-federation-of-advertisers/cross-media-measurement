@@ -29,6 +29,7 @@ import javax.crypto.AEADBadTagException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
+import org.wfanet.measurement.common.KmsHttpErrors
 import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionScrubParams.InputFormat
 import org.wfanet.measurement.storage.SelectedStorageClient
 
@@ -82,7 +83,7 @@ class StagedImpressionScrubIdFile(
           } catch (e: GeneralSecurityException) {
             // Tink wraps Cloud KMS HTTP failures in GeneralSecurityException. Only bad input can
             // release the EDP's active request; outages, quotas and key configuration must retry.
-            val kmsError = e.cause as? HttpResponseException
+            val kmsError = KmsHttpErrors.findHttpResponse(e)
             if (e is AEADBadTagException || kmsError?.isInvalidCiphertext() == true) {
               throw IllegalArgumentException("Could not decrypt the ID file using the EDP key")
             }

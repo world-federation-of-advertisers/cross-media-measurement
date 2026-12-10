@@ -35,6 +35,7 @@ import org.wfanet.measurement.config.edpaggregator.DataAvailabilitySyncConfig
 import org.wfanet.measurement.config.edpaggregator.DataAvailabilitySyncConfigs
 import org.wfanet.measurement.config.edpaggregator.StorageParamsKt.fileSystemStorage
 import org.wfanet.measurement.config.edpaggregator.StorageParamsKt.gcsStorage
+import org.wfanet.measurement.config.edpaggregator.VidLabelingConfigKt.referenceBuckets
 import org.wfanet.measurement.config.edpaggregator.VidLabelingConfigs
 import org.wfanet.measurement.config.edpaggregator.copy
 import org.wfanet.measurement.config.edpaggregator.dataAvailabilityMonitorConfig
@@ -1308,6 +1309,7 @@ class VidLabelingStorageConfigValidatorTest {
 
   private fun vidConfigs(path: String, rawPrefix: String = RAW_INPUT_PATH) = vidLabelingConfigs {
     configs += vidLabelingConfig {
+      referenceBuckets = referenceBuckets {}
       dataProvider = DATA_PROVIDER
       edpImpressionPath = path
       rawImpressionsBlobPrefix = rawPrefix
