@@ -76,6 +76,23 @@ class MemoizedRankIndexTest {
   private lateinit var rankStore: RankIndexStore
   private lateinit var dek: EncryptedDek
 
+  @Test
+  fun `empty preserves the output KEK and appends no rank assignments`() {
+    val index = MemoizedRankIndex.empty("fake-kms://output")
+    val builder = LabelerInput.newBuilder()
+    assertThat(index.kekUri).isEqualTo("fake-kms://output")
+    assertThat(index.subpoolCount).isEqualTo(0)
+    assertThat(index.lookup(UserIdDigest(1L, 2))).isEmpty()
+    assertThat(index.appendRankAssignments(UserIdDigest(1L, 2), builder)).isEqualTo(0)
+    assertThat(builder.rankAssignmentsCount).isEqualTo(0)
+  }
+
+  @Test
+  fun `empty rejects a missing output KEK`() {
+    val error = assertFailsWith<IllegalArgumentException> { MemoizedRankIndex.empty("") }
+    assertThat(error).hasMessageThat().contains("KEK URI")
+  }
+
   @Before
   fun setUp() {
     AeadConfig.register()
@@ -333,6 +350,47 @@ class MemoizedRankIndexTest {
       assertThat(index.lookup(digestOf(fp(0x22))).map { it.poolOffset to it.localRank })
         .containsExactly(10L to 9L)
       assertThat(index.lookup(digestOf(fp(0x11)))).isEmpty()
+    }
+  }
+
+  @Test
+  fun `replacing a snapshot preserves the winner of a timestamp tie`() {
+    val uploadA = "$DP/rawImpressionUploads/upload-a/rankIndexBlobs"
+    val uploadB = "$DP/rawImpressionUploads/upload-b/rankIndexBlobs"
+    val earlierUpload =
+      seedSnapshot("ranks/pool10/a9", poolOffset = 10L, fp(0x11), rank = 5, createTimeSeconds = 1L)
+        .copy { name = "$uploadA/blob-9" }
+    val otherSnapshot =
+      seedSnapshot("ranks/pool10/b1", poolOffset = 10L, fp(0x22), rank = 9, createTimeSeconds = 1L)
+        .copy { name = "$uploadB/blob-1" }
+    val original =
+      seedSnapshot("ranks/pool10/b2", poolOffset = 10L, fp(0x33), rank = 11, createTimeSeconds = 1L)
+        .copy { name = "$uploadB/blob-2" }
+    val replacement =
+      seedSnapshot("ranks/pool10/b0", poolOffset = 10L, fp(0x33), rank = 11, createTimeSeconds = 2L)
+        .copy {
+          name = "$uploadB/blob-0"
+          snapshotTime = original.createTime
+          snapshotOrderKey = "blob-2"
+        }
+
+    for (candidate in listOf(original, replacement)) {
+      val snapshots = listOf(earlierUpload, otherSnapshot, candidate)
+      for (ordering in listOf(snapshots, snapshots.reversed())) {
+        val index = runBlocking {
+          MemoizedRankIndex.load(
+            stubReturning(ordering),
+            rankStore,
+            DP,
+            MODEL_LINE,
+            metadataReadThrottler,
+          )
+        }
+        assertThat(index.lookup(digestOf(fp(0x33))).map { it.poolOffset to it.localRank })
+          .containsExactly(10L to 11L)
+        assertThat(index.lookup(digestOf(fp(0x11)))).isEmpty()
+        assertThat(index.lookup(digestOf(fp(0x22)))).isEmpty()
+      }
     }
   }
 
