@@ -297,24 +297,29 @@ class ImpressionScrubPublicationJournalTest {
       assertThat(single.fileResourceId).isEqualTo("file-4")
       assertThat(single.blobGeneration).isEqualTo(14L)
       assertThat(single.sizeBytes).isEqualTo(67L)
-      val batch = creates.batchCreateRawImpressionUploadFiles(
-        batchCreateRawImpressionUploadFilesRequest {
-          dataProviderResourceId = PROVIDER
-          rawImpressionUploadResourceId = "upload"
-          requests += originalRequest
-        }
-      )
+      val batch =
+        creates.batchCreateRawImpressionUploadFiles(
+          batchCreateRawImpressionUploadFilesRequest {
+            dataProviderResourceId = PROVIDER
+            rawImpressionUploadResourceId = "upload"
+            requests += originalRequest
+          }
+        )
       assertThat(batch.rawImpressionUploadFilesList).containsExactly(single)
-      val changedRequest = originalRequest.copy {
-        rawImpressionUploadFile = rawImpressionUploadFile.copy {
-          blobGeneration = 14L
-          sizeBytes = 67L
+      val changedRequest =
+        originalRequest.copy {
+          rawImpressionUploadFile =
+            rawImpressionUploadFile.copy {
+              blobGeneration = 14L
+              sizeBytes = 67L
+            }
         }
-      }
       assertThat(
           assertFailsWith<StatusRuntimeException> {
-            creates.createRawImpressionUploadFile(changedRequest)
-          }.status.code
+              creates.createRawImpressionUploadFile(changedRequest)
+            }
+            .status
+            .code
         )
         .isEqualTo(Status.Code.ALREADY_EXISTS)
 
