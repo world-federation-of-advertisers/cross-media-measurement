@@ -184,3 +184,60 @@ jobs:
           if grep -q "<skipped" "$test_xml"; then
             fail "DeployedFunctionTest skipped test cases instead of running them"
           fi
+
+      # Checks that the requests the test just made reached Cloud Monitoring with the labels the EDP
+      # Component Functions dashboard filters and groups by, and that the dashboard's account table
+      # query runs and shows the access the test observed. The DataProvider comes from the same
+      # dashboard-config.json that Terraform reads to set the function's DATA_PROVIDER_NAME.
+      - name: Check exported metrics and the dashboard query
+        if: steps.target.outputs.skip == 'false'
+        env:
+          ENVIRONMENT: ${{ inputs.environment }}
+          GCLOUD_PROJECT: ${{ fromJSON(steps.cmms-config.outputs.config).GCLOUD_PROJECT }}
+        run: |
+          set -euo pipefail
+          fail() { echo "::error::$1"; exit 1; }
+          config="src/main/terraform/gcloud/cmms/envs/${ENVIRONMENT}/dashboard-config.json"
+          resource_id="$(jq -r '.edps[] | select(.name == "meta") | .resource_id' "$config")"
+          [[ -n "$resource_id" ]] || fail "$config has no meta DataProvider"
+          data_provider_name="dataProviders/${resource_id}"
+          dashboard="src/main/terraform/gcloud/modules/edp-aggregator/edp_component_functions_dashboard.json"
+          account_table_query="$(jq -r '.. | .prometheusQuery? // empty' "$dashboard")"
+          [[ "$(wc -l <<<"$account_table_query")" == 1 && -n "$account_table_query" ]] \
+            || fail "$dashboard must have exactly one PromQL query, the account table"
+          selector="monitored_resource=\"generic_task\",data_provider_name=\"${data_provider_name}\",component=\"meta\",function=\"impression_query\",status=\"success\",outcome=\"success\""
+          # Counters are cumulative, so a series updated in the window is one the function exported
+          # since its last request.
+          requests_query="max(max_over_time(workload_googleapis_com:edp_component_requests{${selector}}[15m]))"
+          duration_query="max(max_over_time(workload_googleapis_com:edp_component_request_duration_count{${selector}}[15m]))"
+          query_url="https://monitoring.googleapis.com/v1/projects/${GCLOUD_PROJECT}/location/global/prometheus/api/v1/query"
+          # Prints the query's result vector, failing the step if Cloud Monitoring rejects the query.
+          # Results are never printed to the log: the account table names real ad accounts.
+          run_query() {
+            local response
+            response="$(curl -sS -X POST -H "Authorization: Bearer $(gcloud auth print-access-token)" \
+              --data-urlencode "query=$1" "$query_url")"
+            # stderr, since stdout is captured; the failed substitution then stops the step.
+            jq -e '.status == "success"' <<<"$response" > /dev/null || {
+              echo "::error::Cloud Monitoring rejected the query $1: $(jq -r '.error // "no status"' <<<"$response")" >&2
+              return 1
+            }
+            jq -c '.data.result' <<<"$response"
+          }
+          # Metrics are exported every minute and take a few more to be queryable.
+          for attempt in $(seq 1 20); do
+            requests="$(run_query "$requests_query")"
+            durations="$(run_query "$duration_query")"
+            accounts="$(run_query "$account_table_query")"
+            if jq -e 'any((.value[1] | tonumber) > 0)' <<<"$requests" > /dev/null \
+              && jq -e 'any((.value[1] | tonumber) > 0)' <<<"$durations" > /dev/null \
+              && jq -e --arg dp "$data_provider_name" \
+                'any(.metric.data_provider_name == $dp and .metric.component == "meta"
+                  and .metric.function == "impression_query" and (.value[1] | tonumber) < 0.5)' \
+                <<<"$accounts" > /dev/null; then
+              echo "The shared metrics are exported with their labels, and the dashboard's account table shows the test's access"
+              exit 0
+            fi
+            sleep 30
+          done
+          fail "The test's requests or account access did not reach Cloud Monitoring and the dashboard query within 10 minutes"
