@@ -295,10 +295,11 @@ internal class VidLabelingZeroMembershipIntegrationTest :
       assertThat(readLabeledPeople(MEMOIZED_MODEL_LINE).single { it.personId == "ordinary" }.vid)
         .isIn(10100L..10199L)
       val initialVid = readLabeledPeople(MEMOIZED_MODEL_LINE).single { it.personId == "ranked" }.vid
+      val followingDate = activeDate.plusDays(2)
       writeRawEvents(
         "ranked-after-zero",
         "input.parquet",
-        listOf(RawEventFixture("ranked-event", "ranked-again", activeDate.plusDays(2))),
+        listOf(RawEventFixture("ranked-event", "ranked", followingDate)),
       )
       finalizeRawUpload("ranked-after-zero")
       awaitPipelineIdle()
@@ -306,7 +307,9 @@ internal class VidLabelingZeroMembershipIntegrationTest :
       assertThat(following.state).isEqualTo(RawImpressionUpload.State.COMPLETED)
       assertThat(listRankIndexBlobs(following.name)).isNotEmpty()
       assertThat(
-          readLabeledPeople(MEMOIZED_MODEL_LINE).single { it.personId == "ranked-again" }.vid
+          readLabeledPeople(MEMOIZED_MODEL_LINE)
+            .single { it.personId == "ranked" && it.eventDate == followingDate }
+            .vid
         )
         .isEqualTo(initialVid)
     }
