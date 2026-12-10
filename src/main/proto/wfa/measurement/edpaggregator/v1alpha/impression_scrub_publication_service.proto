@@ -1,0 +1,199 @@
+// Copyright 2026 The Cross-Media Measurement Authors
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+syntax = "proto3";
+
+package wfa.measurement.edpaggregator.v1alpha;
+
+import "google/api/field_behavior.proto";
+import "google/api/field_info.proto";
+import "google/api/client.proto";
+import "google/api/resource.proto";
+
+option java_package = "org.wfanet.measurement.edpaggregator.v1alpha";
+option java_multiple_files = true;
+option java_outer_classname = "ImpressionScrubPublicationServiceProto";
+
+// Metadata Storage API for an authorized worker to publish a verified
+// impression deletion replacement under its data provider's drained fence.
+// All methods reject a stale fence etag with ABORTED (FENCE_ETAG_MISMATCH).
+// Metadata Storage briefly retries an unavailable journal. If it remains
+// unavailable, the RPC fails with INTERNAL; replay with the same input and
+// current fence etag is safe within the same attempt.
+service ImpressionScrubPublicationService {
+  // Records the verified replacement before the worker publishes it in storage.
+  // Replaying the same prepared replacement returns the same token while the
+  // operation owns the fence. FENCE_NOT_READY, HEALING_PINS_PRESENT, and
+  // PUBLICATION_PENDING are FAILED_PRECONDITION errors. REGISTRATION_CHANGED
+  // is ABORTED; a conflicting replay is ALREADY_EXISTS
+  // (PUBLICATION_REPLAY_MISMATCH).
+  rpc PrepareImpressionScrubPublication(
+      PrepareImpressionScrubPublicationRequest)
+      returns (PrepareImpressionScrubPublicationResponse) {
+    option (google.api.method_signature) =
+        "parent,eviction_operation_id,etag,publication";
+  }
+
+  // Finds the single pending publication to reconcile. Call again after
+  // reconciling it; only an empty response permits processing more files.
+  // FENCE_NOT_READY and HEALING_PINS_PRESENT are FAILED_PRECONDITION errors.
+  rpc LookupPendingImpressionScrubPublication(
+      LookupPendingImpressionScrubPublicationRequest)
+      returns (LookupPendingImpressionScrubPublicationResponse) {
+    option (google.api.method_signature) = "parent,eviction_operation_id,etag";
+  }
+
+  // Advances the registered metadata after the worker publishes the verified
+  // replacement. Replaying the same generation and size is safe while the
+  // operation owns the fence. A conflicting replay is ALREADY_EXISTS
+  // (PUBLICATION_REPLAY_MISMATCH). A missing token is NOT_FOUND
+  // (PUBLICATION_NOT_PREPARED). REGISTRATION_CHANGED is ABORTED. The error
+  // domain for all three methods is edpaggregator.halo-cmm.org.
+  rpc FinalizeImpressionScrubPublication(
+      FinalizeImpressionScrubPublicationRequest)
+      returns (FinalizeImpressionScrubPublicationResponse);
+}
+
+// The exact storage generations associated with one publication.
+message ImpressionScrubPublication {
+  // A generation-pinned Google Cloud Storage object.
+  message ObjectVersion {
+    // The object location in gs://bucket/object format.
+    string uri = 1 [(google.api.field_behavior) = REQUIRED];
+
+    // The positive object generation.
+    int64 generation = 2 [(google.api.field_behavior) = REQUIRED];
+  }
+
+  // Selects the raw impression registrations for the original object.
+  message Raw {}
+
+  // The generation currently registered in Metadata Storage.
+  ObjectVersion original = 1 [(google.api.field_behavior) = REQUIRED];
+
+  // The verified replacement to copy over the original.
+  ObjectVersion staged = 2 [(google.api.field_behavior) = REQUIRED];
+
+  // Exactly one registration target is required.
+  oneof target {
+    // A raw impression file.
+    Raw raw = 3;
+  }
+}
+
+// Request message for `PrepareImpressionScrubPublication`.
+message PrepareImpressionScrubPublicationRequest {
+  // The data provider resource name.
+  string parent = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (google.api.resource_reference).type = "halo.wfanet.org/DataProvider"
+  ];
+
+  // The UUID4 of the operation that owns the data provider fence.
+  string eviction_operation_id = 2 [
+    (google.api.field_behavior) = REQUIRED,
+    (google.api.field_info).format = UUID4
+  ];
+
+  // The replacement verified by the worker.
+  ImpressionScrubPublication publication = 3
+      [(google.api.field_behavior) = REQUIRED];
+
+  // The current etag of the data provider's deletion fence.
+  string etag = 4 [(google.api.field_behavior) = REQUIRED];
+}
+
+// Response message for `PrepareImpressionScrubPublication`.
+message PrepareImpressionScrubPublicationResponse {
+  // Opaque token for this preparation, scoped to the parent and fence.
+  string publication_token = 1;
+}
+
+// Request message for `LookupPendingImpressionScrubPublication`.
+message LookupPendingImpressionScrubPublicationRequest {
+  // The data provider resource name.
+  string parent = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (google.api.resource_reference).type = "halo.wfanet.org/DataProvider"
+  ];
+
+  // The UUID4 of the operation that owns the data provider fence.
+  string eviction_operation_id = 2 [
+    (google.api.field_behavior) = REQUIRED,
+    (google.api.field_info).format = UUID4
+  ];
+
+  // The current etag of the data provider's deletion fence.
+  string etag = 3 [(google.api.field_behavior) = REQUIRED];
+}
+
+// Response message for `LookupPendingImpressionScrubPublication`.
+message LookupPendingImpressionScrubPublicationResponse {
+  // The pending publication. Absent when there is nothing to reconcile.
+  PreparedImpressionScrubPublication publication = 1;
+}
+
+// The information needed to recover a prepared publication.
+message PreparedImpressionScrubPublication {
+  // The kind of registration to update.
+  enum Target {
+    // The default, unused value.
+    TARGET_UNSPECIFIED = 0;
+
+    // A raw impression file.
+    RAW_IMPRESSION_FILE = 1;
+  }
+
+  // Opaque token returned by the original preparation.
+  string publication_token = 1;
+
+  // The generation that was registered when the publication was prepared.
+  ImpressionScrubPublication.ObjectVersion original = 2;
+
+  // The verified replacement to copy over the original.
+  ImpressionScrubPublication.ObjectVersion staged = 3;
+
+  // The kind of registration to update.
+  Target target = 4;
+}
+
+// Request message for `FinalizeImpressionScrubPublication`.
+message FinalizeImpressionScrubPublicationRequest {
+  // The data provider resource name.
+  string parent = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (google.api.resource_reference).type = "halo.wfanet.org/DataProvider"
+  ];
+
+  // The UUID4 of the operation that owns the data provider fence.
+  string eviction_operation_id = 2 [
+    (google.api.field_behavior) = REQUIRED,
+    (google.api.field_info).format = UUID4
+  ];
+
+  // The token returned by Prepare or LookupPending for this operation.
+  string publication_token = 6 [(google.api.field_behavior) = REQUIRED];
+
+  // The positive object generation assigned to the published replacement.
+  int64 published_generation = 4 [(google.api.field_behavior) = REQUIRED];
+
+  // The positive byte size of the published replacement.
+  int64 published_size_bytes = 5 [(google.api.field_behavior) = REQUIRED];
+
+  // The current etag of the data provider's deletion fence.
+  string etag = 7 [(google.api.field_behavior) = REQUIRED];
+}
+
+// Response message for `FinalizeImpressionScrubPublication`.
+message FinalizeImpressionScrubPublicationResponse {}

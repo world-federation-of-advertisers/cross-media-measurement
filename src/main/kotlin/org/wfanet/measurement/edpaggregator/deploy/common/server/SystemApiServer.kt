@@ -16,6 +16,7 @@
 
 package org.wfanet.measurement.edpaggregator.deploy.common.server
 
+import io.grpc.ServerInterceptors
 import io.grpc.ServerServiceDefinition
 import java.io.File
 import java.time.Duration
@@ -36,7 +37,9 @@ import org.wfanet.measurement.common.parseTextProto
 import org.wfanet.measurement.config.RateLimitConfig
 import org.wfanet.measurement.config.RateLimitConfigKt
 import org.wfanet.measurement.config.rateLimitConfig
+import org.wfanet.measurement.edpaggregator.service.v1alpha.ImpressionScrubPublicationService
 import org.wfanet.measurement.edpaggregator.service.v1alpha.Services
+import org.wfanet.measurement.internal.edpaggregator.ImpressionScrubPublicationServiceGrpcKt.ImpressionScrubPublicationServiceCoroutineStub
 import picocli.CommandLine
 
 private const val SERVER_NAME = "EdpAggregatorApiServer"
@@ -91,6 +94,12 @@ class SystemApiServer : Runnable {
   )
   private var rateLimitConfigFile: File? = null
 
+  @CommandLine.Option(
+    names = ["--impression-scrub-worker-allowlist"],
+    description = ["TLS leaf fingerprints and DataProvider IDs for the public publication API."],
+  )
+  private var impressionScrubWorkerAllowlist: File? = null
+
   private val rateLimitConfig: RateLimitConfig by lazy {
     val configFile = rateLimitConfigFile
     if (configFile == null) {
@@ -117,10 +126,31 @@ class SystemApiServer : Runnable {
     // protection, not per-client fairness.
     val rateLimitingInterceptor =
       RateLimitingServerInterceptor(RateLimiterProvider(rateLimitConfig) { null }::getRateLimiter)
-    val services: List<ServerServiceDefinition> =
-      Services.build(internalApiChannel, serviceDispatcher).toList().map {
-        it.withInterceptor(rateLimitingInterceptor)
+    val scrubPeer = impressionScrubWorkerAllowlist?.let(ScrubPublicationPeerInterceptor::fromFile)
+    val workerRestriction = scrubPeer?.restrictWorkerPeers()
+    val services: List<ServerServiceDefinition> = buildList {
+      addAll(
+        Services.build(internalApiChannel, serviceDispatcher).toList().map { service ->
+          val limited = service.withInterceptor(rateLimitingInterceptor)
+          if (workerRestriction == null) limited
+          else ServerInterceptors.intercept(limited, workerRestriction)
+        }
+      )
+      if (scrubPeer != null) {
+        val publicationService =
+          ImpressionScrubPublicationService(
+            ImpressionScrubPublicationServiceCoroutineStub(internalApiChannel),
+            ScrubPublicationPeerInterceptor::requireProvider,
+            serviceDispatcher,
+          )
+        add(
+          ServerInterceptors.intercept(
+            publicationService.withInterceptor(rateLimitingInterceptor),
+            scrubPeer,
+          )
+        )
       }
+    }
 
     val server: CommonServer = CommonServer.fromFlags(serverFlags, SERVER_NAME, services)
     server.start().blockUntilShutdown()
