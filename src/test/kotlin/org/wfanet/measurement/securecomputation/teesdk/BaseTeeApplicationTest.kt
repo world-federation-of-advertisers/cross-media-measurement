@@ -89,6 +89,7 @@ import org.wfanet.measurement.securecomputation.controlplane.v1alpha.WorkItemsGr
 import org.wfanet.measurement.securecomputation.controlplane.v1alpha.workItem
 import org.wfanet.measurement.securecomputation.controlplane.v1alpha.workItemAttempt
 import org.wfanet.measurement.securecomputation.service.Errors
+import org.wfanet.measurement.securecomputation.teesdk.BaseTeeApplication.WorkItemExecutionContext
 
 class BaseTeeApplicationImpl(
   subscriptionId: String,
@@ -430,6 +431,7 @@ class BaseTeeApplicationTest {
 
     val testWorkItemAttempt = workItemAttempt {
       name = "workItems/workItem/workItemAttempts/workItemAttempt"
+      attemptNumber = 3
     }
     val testWorkItem = workItem { name = "workItems/workItem" }
     workItemAttemptsServiceMock.stub {
@@ -520,6 +522,85 @@ class BaseTeeApplicationTest {
     assertThat(consumer.ackCount).isEqualTo(1)
     assertThat(consumer.nackCount).isEqualTo(0)
     job.cancelAndJoin()
+  }
+
+  @Test
+  fun `passes the claimed attempt to the app with a lease`() =
+    assertAttemptCallbackReceivesPayloadAndContext(hasLease = true)
+
+  @Test
+  fun `passes the claimed attempt to the app without a lease`() =
+    assertAttemptCallbackReceivesPayloadAndContext(hasLease = false)
+
+  @Test
+  fun `passes the full WorkItem name for a bare delivery ID`() =
+    assertAttemptCallbackReceivesPayloadAndContext(hasLease = true, deliveryName = "workItem")
+
+  private fun assertAttemptCallbackReceivesPayloadAndContext(
+    hasLease: Boolean,
+    deliveryName: String = "workItems/workItem",
+  ) = runBlocking {
+    val testWorkItemAttempt = workItemAttempt {
+      name = "workItems/workItem/workItemAttempts/opaque-attempt-id"
+      attemptNumber = 4
+      if (hasLease) {
+        leaseExpirationTime = timestamp { seconds = 2_000_000_000L }
+      }
+    }
+    workItemAttemptsServiceMock.stub {
+      onBlocking { createWorkItemAttempt(any()) } doReturn testWorkItemAttempt
+      onBlocking { renewWorkItemAttempt(any()) } doReturn testWorkItemAttempt
+      onBlocking { completeWorkItemAttempt(any()) } doReturn testWorkItemAttempt
+    }
+    val fakeSubscriber = FakeQueueSubscriber()
+    val received = mutableListOf<Pair<Any, WorkItemExecutionContext>>()
+    val app =
+      object :
+        BaseTeeApplication(
+          subscriptionId = SUBSCRIPTION_ID,
+          queueSubscriber = fakeSubscriber,
+          parser = WorkItem.parser(),
+          workItemsStub = WorkItemsCoroutineStub(grpcTestServer.channel),
+          workItemAttemptsStub = WorkItemAttemptsCoroutineStub(grpcTestServer.channel),
+          attemptUpdateRetryDelay = {},
+        ) {
+        override suspend fun runWork(message: Any) {
+          error("The legacy callback should not run when the attempt callback is overridden")
+        }
+
+        override suspend fun runWorkForAttempt(message: Any, context: WorkItemExecutionContext) {
+          received += message to context
+        }
+      }
+    val job = launch { app.run() }
+    try {
+      val consumer = TestMessageConsumer()
+      val workItem =
+        createWorkItem(createTestWork(), generation = 7L)
+          .toBuilder()
+          .setName(deliveryName)
+          .setQueue("test-queue")
+          .build()
+      fakeSubscriber.send(
+        QueueSubscriber.QueueMessage(body = workItem, consumer = consumer, ackId = "attempt-ack-id")
+      )
+      withTimeout(5_000) { consumer.disposition.await() }
+
+      val requestCaptor = argumentCaptor<CreateWorkItemAttemptRequest>()
+      verifyBlocking(workItemAttemptsServiceMock, times(1)) {
+        createWorkItemAttempt(requestCaptor.capture())
+      }
+      val claimedWorkItemName = requestCaptor.firstValue.parent
+      assertThat(claimedWorkItemName).isEqualTo("workItems/workItem")
+      assertThat(received)
+        .containsExactly(
+          workItem.workItemParams to WorkItemExecutionContext(claimedWorkItemName, "test-queue", 4)
+        )
+      assertThat(consumer.ackCount).isEqualTo(1)
+      assertThat(consumer.nackCount).isEqualTo(0)
+    } finally {
+      job.cancelAndJoin()
+    }
   }
 
   @Test
