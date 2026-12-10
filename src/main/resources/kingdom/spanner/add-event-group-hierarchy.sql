@@ -29,8 +29,6 @@ ALTER PROTO BUNDLE INSERT (
 
 -- An ordered nesting of entity types for a DataProvider's EventGroups. Supplied
 -- by operator configuration.
--- TODO(world-federation-of-advertisers/cross-media-measurement#4546): Implement
--- EventGroupHierarchyActivationJob to apply the configuration.
 CREATE TABLE EventGroupHierarchies (
   DataProviderId INT64 NOT NULL,
   EventGroupHierarchyId INT64 NOT NULL,
