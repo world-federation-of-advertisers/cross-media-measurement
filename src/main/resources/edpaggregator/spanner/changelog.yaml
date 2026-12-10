@@ -133,3 +133,6 @@ databaseChangeLog:
   - include:
       file: add-pool-assignment-completion.sql
       relativeToChangeLogFile: true
+  - include:
+      file: bound-upload-healing-read-payloads.sql
+      relativeToChangeLogFile: true

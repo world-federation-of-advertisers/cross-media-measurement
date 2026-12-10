@@ -52,7 +52,6 @@ import org.wfanet.measurement.edpaggregator.v1alpha.ReconcileUploadHealingOperat
 import org.wfanet.measurement.edpaggregator.v1alpha.RetryUploadHealingOperationRequest
 import org.wfanet.measurement.edpaggregator.v1alpha.UploadHealingOperation
 import org.wfanet.measurement.edpaggregator.v1alpha.UploadHealingOperationServiceGrpcKt.UploadHealingOperationServiceCoroutineImplBase
-import org.wfanet.measurement.edpaggregator.v1alpha.UploadHealingOperationView
 import org.wfanet.measurement.edpaggregator.v1alpha.UploadHealingStep
 import org.wfanet.measurement.edpaggregator.v1alpha.labeledOutputManifest
 import org.wfanet.measurement.edpaggregator.v1alpha.listUploadHealingOperationsResponse
@@ -115,7 +114,10 @@ class UploadHealingOperationService(
           )
           .toPublic()
       } catch (e: StatusException) {
-        throw translateInternalError(e, "UploadHealingOperation could not be reconciled")
+        throw translateInternalError(
+          e,
+          e.invalidArgumentDescriptionOr("UploadHealingOperation could not be reconciled"),
+        )
       }
     return reconcileUploadHealingOperationResponse { uploadHealingOperation = operation }
   }
@@ -192,7 +194,9 @@ class UploadHealingOperationService(
     } catch (e: StatusException) {
       throw translateInternalError(
         e,
-        "UploadHealingOperation ${request.name} could not be finalized",
+        e.invalidArgumentDescriptionOr(
+          "UploadHealingOperation ${request.name} could not be finalized"
+        ),
       )
     }
   }
@@ -430,18 +434,15 @@ class UploadHealingOperationService(
   ): UploadHealingOperation {
     if (request.name.isBlank()) required("name")
     val key = UploadHealingOperationKey.fromName(request.name) ?: invalid("name")
-    val basic = request.view.isBasic()
     return try {
       internalOperationStub
         .getUploadHealingOperation(
           internalGetOperationRequest {
             dataProviderResourceId = key.dataProviderId
             uploadHealingOperationId = key.uploadHealingOperationId
-            excludeSteps = basic
           }
         )
-        .toPublic(includeSteps = !basic)
-        .also { if (basic && it.serializedSize > MAX_GRPC_MESSAGE_BYTES) oversizedRead() }
+        .toPublic(includeSteps = false)
     } catch (e: StatusException) {
       throw translateInternalError(e, "UploadHealingOperation ${request.name} was not found")
     }
@@ -471,38 +472,30 @@ class UploadHealingOperationService(
             .asStatusRuntimeException(Status.Code.INVALID_ARGUMENT)
         }
       }
-    val basic = request.view.isBasic()
-    var size = effectivePageSize(request.pageSize)
-    while (true) {
-      val response =
-        try {
-          internalOperationStub.listUploadHealingOperations(
-            internalListOperationsRequest {
-              dataProviderResourceId = dataProviderKey.dataProviderId
-              pageSize = size
-              excludeSteps = basic
-              if (internalPageToken != null) pageToken = internalPageToken
-              if (request.hasFilter()) {
-                filter =
-                  InternalListOperationsRequestKt.filter {
-                    stateIn += request.filter.stateInList.map { it.toInternal() }
-                  }
-              }
+    val response =
+      try {
+        internalOperationStub.listUploadHealingOperations(
+          internalListOperationsRequest {
+            dataProviderResourceId = dataProviderKey.dataProviderId
+            pageSize = request.pageSize
+            if (internalPageToken != null) pageToken = internalPageToken
+            if (request.hasFilter()) {
+              filter =
+                InternalListOperationsRequestKt.filter {
+                  stateIn += request.filter.stateInList.distinct().map { it.toInternal() }
+                }
             }
-          )
-        } catch (e: StatusException) {
-          throw translateInternalError(e, "UploadHealingOperations could not be listed")
-        }
-      val result = listUploadHealingOperationsResponse {
-        uploadHealingOperations +=
-          response.uploadHealingOperationsList.map { it.toPublic(includeSteps = !basic) }
-        if (response.hasNextPageToken()) {
-          nextPageToken = response.nextPageToken.toByteArray().base64UrlEncode()
-        }
+          }
+        )
+      } catch (e: StatusException) {
+        throw translateInternalError(e, "UploadHealingOperations could not be listed")
       }
-      if (!basic || result.serializedSize <= MAX_GRPC_MESSAGE_BYTES) return result
-      if (size == 1) oversizedRead()
-      size = maxOf(1, size / 2)
+    return listUploadHealingOperationsResponse {
+      uploadHealingOperations +=
+        response.uploadHealingOperationsList.map { it.toPublic(includeSteps = false) }
+      if (response.hasNextPageToken()) {
+        nextPageToken = response.nextPageToken.toByteArray().base64UrlEncode()
+      }
     }
   }
 
@@ -522,7 +515,6 @@ class UploadHealingOperationService(
           }
         )
         .toPublic(key.parentKey)
-        .also { if (it.serializedSize > MAX_GRPC_MESSAGE_BYTES) oversizedRead() }
     } catch (e: StatusException) {
       throw translateInternalError(e, "UploadHealingStep ${request.name} could not be read")
     }
@@ -555,33 +547,25 @@ class UploadHealingOperationService(
     ) {
       invalid("page_token")
     }
-    var size = effectivePageSize(request.pageSize)
-    while (true) {
-      val response =
-        try {
-          internalOperationStub.listUploadHealingSteps(
-            internalListStepsRequest {
-              dataProviderResourceId = parent.dataProviderId
-              uploadHealingOperationId = parent.uploadHealingOperationId
-              pageSize = size
-              if (token != null) pageToken = token
-            }
-          )
-        } catch (e: StatusException) {
-          if (e.status.code == Status.Code.UNIMPLEMENTED) {
-            throw e.status.asRuntimeException()
+    val response =
+      try {
+        internalOperationStub.listUploadHealingSteps(
+          internalListStepsRequest {
+            dataProviderResourceId = parent.dataProviderId
+            uploadHealingOperationId = parent.uploadHealingOperationId
+            pageSize = request.pageSize
+            if (token != null) pageToken = token
           }
-          throw translateInternalError(e, "UploadHealingSteps could not be listed")
-        }
-      val result = listUploadHealingStepsResponse {
-        uploadHealingSteps += response.uploadHealingStepsList.map { it.toPublic(parent) }
-        if (response.hasNextPageToken()) {
-          nextPageToken = response.nextPageToken.toByteArray().base64UrlEncode()
-        }
+        )
+      } catch (e: StatusException) {
+        if (e.status.code == Status.Code.UNIMPLEMENTED) throw e.status.asRuntimeException()
+        throw translateInternalError(e, "UploadHealingSteps could not be listed")
       }
-      if (result.serializedSize <= MAX_GRPC_MESSAGE_BYTES) return result
-      if (size == 1) oversizedRead()
-      size = maxOf(1, size / 2)
+    return listUploadHealingStepsResponse {
+      uploadHealingSteps += response.uploadHealingStepsList.map { it.toPublic(parent) }
+      if (response.hasNextPageToken()) {
+        nextPageToken = response.nextPageToken.toByteArray().base64UrlEncode()
+      }
     }
   }
 
@@ -788,22 +772,8 @@ class UploadHealingOperationService(
   private fun invalid(field: String): Nothing =
     throw InvalidFieldValueException(field).asStatusRuntimeException(Status.Code.INVALID_ARGUMENT)
 
-  private fun UploadHealingOperationView.isBasic(): Boolean =
-    when (this) {
-      UploadHealingOperationView.BASIC -> true
-      UploadHealingOperationView.FULL,
-      UploadHealingOperationView.UPLOAD_HEALING_OPERATION_VIEW_UNSPECIFIED -> false
-      UploadHealingOperationView.UNRECOGNIZED -> invalid("view")
-    }
-
-  private fun effectivePageSize(requested: Int): Int =
-    if (requested == 0) DEFAULT_PAGE_SIZE else requested.coerceAtMost(MAX_PAGE_SIZE)
-
-  private fun oversizedRead(): Nothing =
-    throw Status.RESOURCE_EXHAUSTED.withDescription(
-        "A single result exceeds the healing response size limit"
-      )
-      .asRuntimeException()
+  private fun StatusException.invalidArgumentDescriptionOr(fallback: String): String =
+    status.description?.takeIf { status.code == Status.Code.INVALID_ARGUMENT } ?: fallback
 
   private fun translateInternalError(
     exception: StatusException,
@@ -825,12 +795,6 @@ class UploadHealingOperationService(
       .withDescription(publicDescription)
       .withCause(exception)
       .asRuntimeException()
-  }
-
-  companion object {
-    private const val DEFAULT_PAGE_SIZE = 50
-    private const val MAX_PAGE_SIZE = 100
-    private const val MAX_GRPC_MESSAGE_BYTES = 4 * 1024 * 1024
   }
 }
 
