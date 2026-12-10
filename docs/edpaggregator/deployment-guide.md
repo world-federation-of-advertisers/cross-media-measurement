@@ -952,8 +952,10 @@ entries only once your market has adopted VID labeling.
 
 In both the dispatcher and monitor configs, each `VidLabelingConfig` must declare
 `reference_buckets`. List each reference bucket Parquet column by name. Every
-listed column must map to a labeler user ID or fingerprint. A provider with
-no reference buckets must set `reference_buckets {}`.
+listed column must supply only a labeler user ID or fingerprint. Do not use it
+for other labeler inputs, event template fields, or entity keys on any of the
+provider's model lines. A provider with no reference buckets must set
+`reference_buckets {}`.
 
 For example:
 

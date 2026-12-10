@@ -29,7 +29,9 @@ import org.wfanet.measurement.config.edpaggregator.VidLabelingConfig
 import org.wfanet.measurement.config.edpaggregator.VidLabelingConfigKt
 import org.wfanet.measurement.config.edpaggregator.VidLabelingConfigs
 import org.wfanet.measurement.config.edpaggregator.vidLabelingConfig
+import org.wfanet.measurement.edpaggregator.v1alpha.AgeRange
 import org.wfanet.measurement.edpaggregator.v1alpha.LabelerInputFieldMapping
+import org.wfanet.measurement.edpaggregator.v1alpha.MinMaxColumns
 import org.wfanet.measurement.edpaggregator.v1alpha.ScalarColumn
 
 @RunWith(JUnit4::class)
@@ -109,6 +111,72 @@ class VidLabelingConfigValidationTest {
     val repeatedFailure =
       assertFailsWith<IllegalArgumentException> { requireValidModelLineConfigs(repeated) }
     assertThat(repeatedFailure).hasMessageThat().contains("distinct nonblank column names")
+  }
+
+  @Test
+  fun `rejects reference buckets used as required or optional entity keys`() {
+    val config = referenceBucketConfig(listOf("bucket_a", "bucket_b"))
+    val model = config.getModelLineConfigsOrThrow(MODEL_LINE)
+    val protectedModels =
+      listOf(
+        model.toBuilder().putRequiredEntityKeyFieldMapping("entity", "bucket_a").build() to
+          "bucket_a",
+        model.toBuilder().putOptionalEntityKeyFieldMapping("entity", "bucket_b").build() to
+          "bucket_b",
+      )
+    for ((protectedModel, column) in protectedModels) {
+      val invalid = config.toBuilder().putModelLineConfigs(MODEL_LINE, protectedModel).build()
+      val failure =
+        assertFailsWith<IllegalArgumentException> { requireValidModelLineConfigs(invalid) }
+      assertThat(failure).hasMessageThat().contains("entity key")
+      assertThat(failure).hasMessageThat().contains(column)
+    }
+  }
+
+  @Test
+  fun `rejects a reference bucket used in another model line's event template`() {
+    val otherModel = "modelProviders/mp1/modelSuites/ms1/modelLines/ml2"
+    val config =
+      referenceBucketConfig(listOf("bucket_a"))
+        .toBuilder()
+        .putModelLineConfigs(
+          otherModel,
+          validModelLineConfig()
+            .toBuilder()
+            .putEventTemplateFieldMapping("banner_ad.viewable", "bucket_a")
+            .build(),
+        )
+        .build()
+
+    val failure = assertFailsWith<IllegalArgumentException> { requireValidModelLineConfigs(config) }
+    assertThat(failure).hasMessageThat().contains(otherModel)
+    assertThat(failure).hasMessageThat().contains("bucket_a")
+  }
+
+  @Test
+  fun `rejects a reference bucket used as a non-identity labeler input`() {
+    val config = referenceBucketConfig(listOf("bucket_a"))
+    val model =
+      config
+        .getModelLineConfigsOrThrow(MODEL_LINE)
+        .toBuilder()
+        .addLabelerInputFieldMapping(
+          LabelerInputFieldMapping.newBuilder()
+            .setFieldPath("profile_info.logged_in_id_user_info.demo.demo_bucket.age")
+            .setAgeRange(
+              AgeRange.newBuilder()
+                .setMinMaxColumns(
+                  MinMaxColumns.newBuilder().setMinAgeColumn("min_age").setMaxAgeColumn("bucket_a")
+                )
+            )
+        )
+        .build()
+    val invalid = config.toBuilder().putModelLineConfigs(MODEL_LINE, model).build()
+
+    val failure =
+      assertFailsWith<IllegalArgumentException> { requireValidModelLineConfigs(invalid) }
+    assertThat(failure).hasMessageThat().contains("non-identity input")
+    assertThat(failure).hasMessageThat().contains("bucket_a")
   }
 
   @Test

@@ -91,6 +91,19 @@ private fun requireValidReferenceBuckets(config: VidLabelingConfig) {
     "reference_buckets columns must be mapped to labeler user identities for " +
       "${config.dataProvider}: $unmappedColumns"
   }
+  for ((modelLine, model) in config.modelLineConfigsMap) {
+    val protectedColumns =
+      LabelerInputMapper.nonIdentitySourceColumns(model.labelerInputFieldMappingList) +
+        model.eventTemplateFieldMappingMap.values +
+        model.requiredEntityKeyFieldMappingMap.values +
+        model.optionalEntityKeyFieldMappingMap.values
+    val protectedBuckets = columns.intersect(protectedColumns)
+    require(protectedBuckets.isEmpty()) {
+      "reference_buckets columns must be used only for user identities. " +
+        "These columns also feed a non-identity input, event template, or entity key on " +
+        "$modelLine for ${config.dataProvider}: $protectedBuckets"
+    }
+  }
 }
 
 /**

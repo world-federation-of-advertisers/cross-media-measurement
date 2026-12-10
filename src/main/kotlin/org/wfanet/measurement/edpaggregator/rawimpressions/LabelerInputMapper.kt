@@ -156,6 +156,24 @@ class LabelerInputMapper(mappings: List<LabelerInputFieldMapping>) {
         }
         .toSet()
 
+    /** Parquet columns used for labeler fields other than user IDs and fingerprints. */
+    fun nonIdentitySourceColumns(mappings: Iterable<LabelerInputFieldMapping>): Set<String> =
+      mappings
+        .asSequence()
+        .filter { it.fieldPath !in identityFieldPaths }
+        .flatMap {
+          when (it.sourceCase) {
+            LabelerInputFieldMapping.SourceCase.SCALAR -> sequenceOf(it.scalar.column)
+            LabelerInputFieldMapping.SourceCase.ENUM_LOOKUP -> sequenceOf(it.enumLookup.column)
+            LabelerInputFieldMapping.SourceCase.AGE_RANGE ->
+              ageRangeColumns(it.ageRange, it.fieldPath).asSequence()
+            LabelerInputFieldMapping.SourceCase.COMPOSITE_IDENTITY ->
+              it.compositeIdentity.columnsList.asSequence()
+            LabelerInputFieldMapping.SourceCase.SOURCE_NOT_SET -> emptySequence()
+          }
+        }
+        .toSet()
+
     private fun buildApplier(
       mapping: LabelerInputFieldMapping,
       columnKinds: MutableMap<String, Set<KindCase>>,
