@@ -20,6 +20,7 @@ import com.google.crypto.tink.KeyTemplates
 import com.google.crypto.tink.KeysetHandle
 import com.google.crypto.tink.RegistryConfiguration
 import com.google.crypto.tink.aead.AeadConfig
+import java.nio.ByteBuffer
 import java.nio.file.Files
 import kotlin.test.assertFailsWith
 import kotlinx.coroutines.runBlocking
@@ -33,6 +34,7 @@ import org.apache.parquet.hadoop.ParquetReader
 import org.apache.parquet.hadoop.example.ExampleParquetWriter
 import org.apache.parquet.hadoop.example.GroupReadSupport
 import org.apache.parquet.hadoop.util.HadoopInputFile
+import org.apache.parquet.io.api.Binary
 import org.apache.parquet.schema.MessageTypeParser
 import org.apache.parquet.schema.Type
 import org.junit.Assert.assertThrows
@@ -40,6 +42,8 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import org.wfanet.measurement.common.crypto.tink.testing.FakeKmsClient
+import org.wfanet.measurement.edpaggregator.rawimpressions.UserIdDigest
+import org.wfanet.measurement.edpaggregator.rawimpressions.UserIdDigestExtractor
 import org.wfanet.measurement.storage.ParquetEncryptionConfig
 import org.wfanet.measurement.storage.ParquetKmsClient
 
@@ -407,6 +411,79 @@ class ParquetReferenceBucketScrubberTest {
         .inOrder()
       assertThat(rows[1].getLong("bucket", 0)).isEqualTo(11L)
     }
+
+  @Test
+  fun `collects labeling rank keys from signed and unsigned IDs on matching rows`() =
+    runBlocking<Unit> {
+      val schema =
+        MessageTypeParser.parseMessageType(
+          "message input { required binary bucket (STRING); " +
+            "optional int32 signed32; optional int32 unsigned32 (UINT_32); " +
+            "optional int64 signed64; optional int64 unsigned64 (UINT_64); " +
+            "optional binary text (STRING); optional binary empty_id (STRING); " +
+            "optional binary legacy; optional int64 missing_id; }"
+        )
+      val rows = SimpleGroupFactory(schema)
+      val input = path("rank-keys.pq")
+      val legacyId = byteArrayOf(-1, 0)
+      ExampleParquetWriter.builder(input).withConf(conf).withType(schema).build().use {
+        it.write(
+          rows
+            .newGroup()
+            .append("bucket", "match")
+            .append("signed32", -24)
+            .append("unsigned32", UInt.MAX_VALUE.toInt())
+            .append("signed64", 0L)
+            .append("unsigned64", ULong.MAX_VALUE.toLong())
+            .append("text", "4294967295")
+            .append("empty_id", "")
+            .append("legacy", Binary.fromConstantByteArray(legacyId))
+        )
+        it.write(rows.newGroup().append("bucket", "keep").append("unsigned32", 55))
+      }
+      val found = mutableListOf<Pair<String, UserIdDigest>>()
+      val userIdColumns = schema.fields.map { it.name }.filter { it != "bucket" }.toSet()
+
+      scrubber.collectRankFingerprints(input, "bucket", setOf("match"), userIdColumns) { key, digest
+        ->
+        found += key to digest
+      }
+
+      val extractor = UserIdDigestExtractor()
+      fun digest(id: String) = extractor.extract(ByteBuffer.wrap(id.encodeToByteArray()))
+      assertThat(found)
+        .containsExactly(
+          "signed32" to digest("-24"),
+          "unsigned32" to digest("4294967295"),
+          "signed64" to digest("0"),
+          "unsigned64" to digest("18446744073709551615"),
+          "text" to digest("4294967295"),
+          "legacy" to extractor.extract(ByteBuffer.wrap(legacyId)),
+        )
+    }
+
+  @Test
+  fun `rejects decimal rank keys even when physically stored as integers`() = runBlocking {
+    val schema =
+      MessageTypeParser.parseMessageType(
+        "message input { required binary bucket (STRING); optional int32 rank_key (DECIMAL(9,2)); }"
+      )
+    val input = path("decimal-rank-key.pq")
+    ExampleParquetWriter.builder(input).withConf(conf).withType(schema).build().use {
+      it.write(
+        SimpleGroupFactory(schema).newGroup().append("bucket", "match").append("rank_key", 42)
+      )
+    }
+
+    val failure =
+      assertFailsWith<IllegalArgumentException> {
+        scrubber.collectRankFingerprints(input, "bucket", setOf("match"), setOf("rank_key")) { _, _
+          ->
+          throw AssertionError("Invalid schema must not emit a rank key")
+        }
+      }
+    assertThat(failure).hasMessageThat().contains("Rank user ID column 'rank_key'")
+  }
 
   private fun encryptedConfiguration(): Configuration {
     AeadConfig.register()
