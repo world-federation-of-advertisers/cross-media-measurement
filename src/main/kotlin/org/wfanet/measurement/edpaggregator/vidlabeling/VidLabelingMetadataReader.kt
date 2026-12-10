@@ -16,7 +16,6 @@ package org.wfanet.measurement.edpaggregator.vidlabeling
 
 import com.google.protobuf.Message
 import io.grpc.Status
-import io.grpc.StatusException
 import org.wfanet.measurement.common.api.grpc.ResourceList
 import org.wfanet.measurement.common.throttler.Throttler
 import org.wfanet.measurement.edpaggregator.v1alpha.ListRankIndexBlobsRequestKt.filter as rankIndexFilter
@@ -29,7 +28,6 @@ import org.wfanet.measurement.edpaggregator.v1alpha.RawImpressionUploadModelLine
 import org.wfanet.measurement.edpaggregator.v1alpha.RawImpressionUploadServiceGrpcKt.RawImpressionUploadServiceCoroutineStub
 import org.wfanet.measurement.edpaggregator.v1alpha.UploadHealingOperation
 import org.wfanet.measurement.edpaggregator.v1alpha.UploadHealingOperationServiceGrpcKt.UploadHealingOperationServiceCoroutineStub
-import org.wfanet.measurement.edpaggregator.v1alpha.UploadHealingOperationView
 import org.wfanet.measurement.edpaggregator.v1alpha.UploadHealingStep
 import org.wfanet.measurement.edpaggregator.v1alpha.copy
 import org.wfanet.measurement.edpaggregator.v1alpha.getUploadHealingOperationRequest
@@ -48,12 +46,7 @@ object VidLabelingMetadataReader {
   ): UploadHealingOperation {
     val operation =
       read(throttler) {
-        stub.getUploadHealingOperation(
-          getUploadHealingOperationRequest {
-            this.name = name
-            view = UploadHealingOperationView.BASIC
-          }
-        )
+        stub.getUploadHealingOperation(getUploadHealingOperationRequest { this.name = name })
       }
     // Leave an unexpected identity for the caller's existing validation.
     if (operation.name != name) return operation
@@ -71,42 +64,22 @@ object VidLabelingMetadataReader {
 
     val steps = mutableListOf<UploadHealingStep>()
     var token = ""
-    try {
-      do {
-        val page =
-          read(throttler) {
-            stub.listUploadHealingSteps(
-              listUploadHealingStepsRequest {
-                parent = operation.name
-                pageToken = token
-              }
-            )
-          }
-        steps += page.uploadHealingStepsList
-        token = page.nextPageToken
-      } while (token.isNotEmpty())
-    } catch (e: StatusException) {
-      if (e.status.code != Status.Code.UNIMPLEMENTED || token.isNotEmpty()) throw e
-      // A newer public adapter can sit in front of an older persistence server. Refetch
-      // the legacy view, but never combine a new plan with the old summary.
-      val legacy =
+    do {
+      val page =
         read(throttler) {
-          stub.getUploadHealingOperation(getUploadHealingOperationRequest { name = operation.name })
+          stub.listUploadHealingSteps(
+            listUploadHealingStepsRequest {
+              parent = operation.name
+              pageToken = token
+            }
+          )
         }
-      if (legacy.name != operation.name || legacy.etag != operation.etag) {
-        throw Status.ABORTED.withDescription("Healing operation changed; retry the read")
-          .asException()
-      }
-      return legacy
-    }
+      steps += page.uploadHealingStepsList
+      token = page.nextPageToken
+    } while (token.isNotEmpty())
     val current =
       read(throttler) {
-        stub.getUploadHealingOperation(
-          getUploadHealingOperationRequest {
-            name = operation.name
-            view = UploadHealingOperationView.BASIC
-          }
-        )
+        stub.getUploadHealingOperation(getUploadHealingOperationRequest { name = operation.name })
       }
     // The List cursor pins its own version. Compare the operation again to
     // confirm that the metadata and step pages describe the same version.

@@ -24,7 +24,6 @@ import org.wfanet.measurement.edpaggregator.v1alpha.ListUploadHealingOperationsR
 import org.wfanet.measurement.edpaggregator.v1alpha.RawImpressionUploadCorrectionCandidate
 import org.wfanet.measurement.edpaggregator.v1alpha.UploadHealingOperation
 import org.wfanet.measurement.edpaggregator.v1alpha.UploadHealingOperationServiceGrpcKt.UploadHealingOperationServiceCoroutineStub
-import org.wfanet.measurement.edpaggregator.v1alpha.UploadHealingOperationView
 import org.wfanet.measurement.edpaggregator.v1alpha.approveUploadHealingOperationRequest
 import org.wfanet.measurement.edpaggregator.v1alpha.listUploadHealingOperationsRequest
 import org.wfanet.measurement.edpaggregator.v1alpha.retryUploadHealingOperationRequest
@@ -201,7 +200,6 @@ class CorrectionPlanClient(private val stub: UploadHealingOperationServiceCorout
           listUploadHealingOperationsRequest {
             this.parent = parent
             pageSize = PAGE_SIZE
-            view = UploadHealingOperationView.BASIC
             if (pageToken.isNotEmpty()) this.pageToken = pageToken
             if (states.isNotEmpty()) {
               filter = ListUploadHealingOperationsRequestKt.filter { stateIn += states }

@@ -259,7 +259,6 @@ fun AsyncDatabaseClient.ReadContext.readUploadHealingOperations(
   filter: ListUploadHealingOperationsRequest.Filter,
   limit: Int,
   after: ListUploadHealingOperationsPageToken.After? = null,
-  excludeSteps: Boolean = false,
 ): Flow<UploadHealingOperationResult> {
   val sql = buildString {
     appendLine(
@@ -310,13 +309,7 @@ fun AsyncDatabaseClient.ReadContext.readUploadHealingOperations(
       }
     }
   return executeQuery(query, Options.tag("action=readUploadHealingOperations")).map { row ->
-    buildUploadHealingOperationResult(
-      row,
-      if (excludeSteps) emptyList()
-      else
-        readUploadHealingStepRows(dataProviderResourceId, row.getString("UploadHealingOperationId"))
-          .toList(),
-    )
+    buildUploadHealingOperationResult(row, emptyList())
   }
 }
 

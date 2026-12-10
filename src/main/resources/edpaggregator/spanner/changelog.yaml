@@ -172,3 +172,6 @@ databaseChangeLog:
   - include:
       file: add-impression-scrub-raw-relocation.sql
       relativeToChangeLogFile: true
+  - include:
+      file: bound-upload-healing-read-payloads.sql
+      relativeToChangeLogFile: true

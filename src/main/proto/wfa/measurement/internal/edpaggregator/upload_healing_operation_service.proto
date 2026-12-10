@@ -58,7 +58,6 @@ message ReconcileUploadHealingOperationRequest {
 message GetUploadHealingOperationRequest {
   string data_provider_resource_id = 1;
   string upload_healing_operation_id = 2;
-  bool exclude_steps = 3;
 }
 
 message ListUploadHealingOperationsRequest {
@@ -70,7 +69,6 @@ message ListUploadHealingOperationsRequest {
     repeated UploadHealingOperation.State state_in = 1;
   }
   Filter filter = 4;
-  bool exclude_steps = 5;
 }
 
 message ListUploadHealingOperationsResponse {
@@ -87,7 +85,6 @@ message ListUploadHealingOperationsPageToken {
     string upload_healing_operation_id = 2;
   }
   After after = 3;
-  bool exclude_steps = 4;
 }
 
 message GetUploadHealingStepRequest {

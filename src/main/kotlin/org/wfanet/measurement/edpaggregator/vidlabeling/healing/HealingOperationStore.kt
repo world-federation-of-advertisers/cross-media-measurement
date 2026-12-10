@@ -26,7 +26,6 @@ import org.wfanet.measurement.edpaggregator.v1alpha.ListUploadHealingOperationsR
 import org.wfanet.measurement.edpaggregator.v1alpha.ReconcileUploadHealingOperationRequestKt
 import org.wfanet.measurement.edpaggregator.v1alpha.UploadHealingOperation
 import org.wfanet.measurement.edpaggregator.v1alpha.UploadHealingOperationServiceGrpcKt.UploadHealingOperationServiceCoroutineStub
-import org.wfanet.measurement.edpaggregator.v1alpha.UploadHealingOperationView
 import org.wfanet.measurement.edpaggregator.v1alpha.UploadHealingStep
 import org.wfanet.measurement.edpaggregator.v1alpha.advanceUploadHealingOperationRequest
 import org.wfanet.measurement.edpaggregator.v1alpha.advanceUploadHealingStepRequest
@@ -162,10 +161,7 @@ class GrpcHealingOperationStore(
   override suspend fun listUploadHealingOperations(
     request: ListUploadHealingOperationsRequest
   ): ListUploadHealingOperationsResponse {
-    val response =
-      rpcThrottlers.metadataRead.onReady {
-        stub.listUploadHealingOperations(request.copy { view = UploadHealingOperationView.BASIC })
-      }
+    val response = rpcThrottlers.metadataRead.onReady { stub.listUploadHealingOperations(request) }
     val operations =
       response.uploadHealingOperationsList.map {
         VidLabelingMetadataReader.withHealingSteps(stub, it, rpcThrottlers.metadataRead)
