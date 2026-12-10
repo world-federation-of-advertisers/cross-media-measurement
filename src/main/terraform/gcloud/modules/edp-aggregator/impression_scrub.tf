@@ -87,7 +87,7 @@ resource "google_storage_bucket" "impression_scrub_fixture" {
 resource "google_kms_key_ring" "impression_scrub_fixture" {
   for_each = local.impression_scrub_fixture_enabled
 
-  name     = "edpa-scrub-fixture"
+  name     = "edpa-impression-deletion-fixture"
   location = "global"
 }
 
