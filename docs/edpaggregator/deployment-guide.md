@@ -181,6 +181,7 @@ it references.
 
 The command prints the submitted WorkItem name and state. Submission does not
 mean the scrub or purge is complete. Track the WorkItem until it succeeds.
+The CLI waits at most 30 seconds for each WorkItem RPC.
 Only one deletion request for an EDP can be active. Submit the next request
 after the previous WorkItem reaches `SUCCEEDED`. Retrying an interrupted submission
 means keeping the same request UUID, input file, and options. If the WorkItem
@@ -898,6 +899,86 @@ DataWatcher / DataWatcherDelete invoke over HTTP (used to grant `run.invoker`):
 
 ### Optional: VID Labeling pipeline
 
+Use one normal **Update CMMS** deployment for this stack. It applies the EDPA
+schema through the internal server's schema-updater init container, rolls metadata
+services, and uses Terraform to roll compatible workers and flags. Do not sequence
+individual services or edit Terraform-owned MIGs, schedulers, or flags by hand.
+
+#### Maintenance procedure for the VID labeling upgrade
+
+Use a coordinated maintenance window for the first upgrade to the new
+completion, batching, and output contracts. Deploy the metadata services that
+report final-shard completion before enabling workers that use it for direct
+labeling. Existing uploads have
+no persisted batching version, and older readers do not follow the immutable
+data URI selected by the new labeled-output sidecar. The output change applies
+to both memoized and non-memoized jobs that use the shared VidLabeler.
+
+1. Confirm a quiet intake window with the affected EDPs, or verify that their
+   new VID notifications can be held and replayed. Raw `done` markers are owned
+   by the publishers. Stopping workers or observing an empty queue does not
+   prevent new intake. Defer new healing and let active healing finish. Keep
+   workers running while existing VID work drains.
+2. Run `VidLabelingRolloutCheck --mode=MAINTENANCE` for all affected providers
+   and VID queues, including dispatch, SubpoolAssigner, VidRankBuilder,
+   VidLabeler, and DataAvailabilitySync. It checks the queues, uploads, model
+   lines, and healing operations, waits one maximum synchronization-lease
+   lifetime plus margin, then checks again. Keep new intake held throughout.
+   `DRAINED` is a point-in-time diagnostic.
+3. In WFA environments, run **Update CMMS** with `apply=true` and
+   `drain-workers=true`. Confirm the EDPA schema updater and metadata services
+   succeed. The final Terraform apply verifies the expected reader releases
+   are serving on their latest ready revisions before enabling VidLabeler.
+   With a separate pipeline, stop the drained workers, apply the EDPA schema
+   migrations in changelog order, deploy the upgraded metadata services and
+   readers, verify that the reader revisions are serving, then enable the new
+   writers. If the deployment reuses the EDPA Terraform module, it enforces
+   the reader check during activation.
+4. Verify a zero-membership upload from the test publisher with
+   `VidLabelingRolloutCheck --mode=ZERO_MEMBERSHIP`. Also run
+   `VidLabelingPublicationSmoke` on a fresh GCS prefix. It uses synthetic
+   impressions and a local test key to verify that two concurrent writers
+   produce one winning sidecar and that its selected output is decryptable.
+   Release production intake and resume healing after both checks pass.
+
+If no affected EDP uses the shared VidLabeler during the upgrade and no VID
+or healing work is outstanding, there is no intake to pause. The schema and
+reader-before-writer order still applies. After any new-format output has been
+published, keep sidecar-aware readers and compatible writers during recovery
+or rollback. Leave intake held if readiness or smoke verification fails.
+
+Example maintenance preflight (repeat `--data-provider` for every affected EDP
+and use the queue names from the deployment registry):
+
+```shell
+bazel run //src/main/kotlin/org/wfanet/measurement/edpaggregator/tools:VidLabelingRolloutCheck -- \
+  --mode=MAINTENANCE --data-provider=dataProviders/edp7 \
+  --queue=queues/vid-labeling-dispatch-queue --queue=queues/subpool-assigner-queue \
+  --queue=queues/vid-rank-builder-queue --queue=queues/vid-labeler-queue \
+  --queue=queues/data-availability-sync-queue \
+  --edpa-public-api-target=EDPA_TARGET --control-plane-target=CONTROL_PLANE_TARGET \
+  --tls-cert-file=edpa-client.crt --tls-key-file=edpa-client.key \
+  --cert-collection-file=edpa-roots.pem \
+  --control-plane-tls-cert-file=control-client.crt \
+  --control-plane-tls-key-file=control-client.key \
+  --control-plane-cert-collection-file=control-roots.pem
+```
+
+For zero-membership verification, use the same targets and TLS flags with one
+EDP, plus `--done-blob-uri`, `--done-blob-generation`, `--model-line` and
+`--expected-shards`. Rerun the verifier within the window while asynchronous
+work finishes.
+
+Configure the deployment environment's `VID_LABELING_PUBLICATION_SMOKE_TEST_PREFIX` with a
+reserved test prefix, such as `gs://TEST_BUCKET/rollout`. Use credentials scoped to that test
+area. The command rejects requests outside the configured bucket and prefix before accessing
+storage. With that setting in place, run the smoke under a fresh child prefix:
+
+```shell
+bazel run //src/main/kotlin/org/wfanet/measurement/edpaggregator/tools:VidLabelingPublicationSmoke -- \
+  --project=PROJECT_ID --blob-prefix=gs://TEST_BUCKET/rollout/SMOKE_RUN
+```
+
 The module can additionally deploy the memoized VID Labeling pipeline (Phase 0
 SubpoolAssigner, Phase 1 VidRankBuilder, Phase 2 VidLabeler) as Confidential Space
 TEE apps, plus a VidLabelingDispatcher, VidLabelingMonitor, and
@@ -921,6 +1002,74 @@ supply:
 
 Leave `vid_labeling_workers = {}` to skip the phase workers/queues; provide worker
 entries only once your market has adopted VID labeling.
+
+In both the dispatcher and monitor configs, each `VidLabelingConfig` must declare
+`reference_buckets`. List each reference bucket Parquet column by name. Every
+listed column must supply only a labeler user ID or fingerprint. Do not use it
+for other labeler inputs, event template fields, or entity keys on any of the
+provider's model lines. A provider with no reference buckets must set
+`reference_buckets {}`.
+
+For example:
+
+```textproto
+reference_buckets {
+  columns: "bucket_a"
+  columns: "bucket_b"
+}
+```
+
+Pool assignment and VID labeling check every declared reference bucket column
+in each input file's schema. Use UTF-8 strings, unsigned 32-bit integers, or
+64-bit integers for these columns. Signed 32-bit values remain supported for
+other user IDs. Before upgrading, update both config source files and verify
+the schemas of retained reference bucket columns. Keep the same column list for
+each provider in both files.
+
+The supplied CMMS Terraform deployment puts each config at a Cloud Storage
+object name based on its contents. New function versions read the new objects,
+while old versions can still start with the previous objects. Terraform keeps
+the previous objects for rollback.
+
+If you deploy these functions with a custom configuration, publish the
+updated files under new object names first. Set `CONFIG_BLOB_KEY` to the
+matching name when deploying each function: use the dispatcher file for the
+dispatcher and the VID labeling healing controller, and the monitor file
+for the monitor. Keep the old objects so a rollback can restore the old
+functions with their config. Older functions reject files containing
+`reference_buckets`, and the new dispatcher and monitor require it.
+
+Wait for the updated pool assignment and VID labeling workers to be ready
+before accepting uploads that use integer user IDs.
+
+The SubpoolAssigner runner requires `--vid-labeler-queue` in addition to
+`--vid-rank-builder-queue`. Set both to their configured Secure Computation queue names. When
+all fingerprint shards have succeeded, the worker chooses ranking for nonempty ranked-pool
+membership, or normal file-batched VID labeling for empty membership. Ordinary population
+routing and uploads with no rows inside the model-line active window can both take the empty
+route. The worker publishes every labeling WorkItem before requesting the parent state change.
+Its metadata mTLS identity must be permitted to create labeling jobs, and its control-plane
+identity must be permitted to publish to the labeling queue.
+
+For releases introducing this route, deploy the metadata services first, then VidLabeler and
+VidRankBuilder, and finally SubpoolAssigner with the new queue option. Since stock Terraform
+workers share `image_tag`, use prerequisite releases or hold Phase-0 consumption until the
+metadata and labeling consumers are ready. Verify ordinary-only and no-active-row uploads
+complete their dated availability handoffs, then verify a ranked upload on the same model line.
+For rollback, roll back SubpoolAssigner first and remove the new option when invoking an older
+binary. Keep the metadata services and VidLabeler until all no-snapshot labeling jobs drain.
+
+The VID-labeling monitor automatically replays a succeeded Phase-0 shard for a stalled
+`POOL_ASSIGNING` parent, including a completed upload with no ranked memberships. Recovery
+checks explicit Phase-0 completion and every expected shard, then resumes deterministic
+labeling-job creation and publication. The monitor retains its three-recovery-attempt limit.
+If an upload already exhausted those attempts, inspect the parent and all shard jobs and,
+under explicit operator authorization, resubmit the original SubpoolAssigner parameters in a
+new WorkItem with a fresh identity on the Phase-0 queue. Queue selection remains automatic;
+there is no per-upload recovery queue flag. Preserve the original files, jobs, and WorkItems.
+A parent already in `LABELING`, `AVAILABILITY_SYNCING`, `COMPLETED`, or `FAILED` is not reopened
+by a late Phase-0 delivery. The healing controller continues to use the same dispatcher and
+workers; its approval and fence requirements still apply.
 
 Each `VidLabelingConfig` must set `raw_impressions_blob_prefix` to that DataProvider's dedicated,
 bucket-relative raw-only root, without leading or trailing `/` characters. Keep labeled output,
@@ -1711,6 +1860,11 @@ the buckets, secrets, all Cloud Functions and their IAM, the ResultsFulfiller qu
 MIG, the schedulers, networking, the Spanner database, and the Metadata Storage API
 service account, and uploads every config file to `EDPA_CONFIG_BUCKET`.
 
+When VID dispatch metrics are created or changed, Terraform uses `gcloud` to
+check that the metrics are visible in Cloud Monitoring before creating or updating
+the alerts. On the Terraform runner, authenticate `gcloud` as the deployment
+identity and ensure it has `monitoring.metricDescriptors.get` on the project.
+
 ```bash
 terraform init
 terraform plan
@@ -2183,6 +2337,21 @@ If a previous recovery already exists, it must be older than the configured
 `staleness_threshold` before another is created. A missing/future creation time or
 failed lookup defers recovery. This prevents repeated health requests or a lost
 HTTP response from consuming all three attempts while recovery is still in progress.
+
+Memoized Phase-2 dispatch requires a registration-complete upload before listing its
+immutable files. Keep the packing limits identical across retries: raw-byte limit,
+1,000 files per job, 512 KiB serialized job metadata, and 3 MiB/50 jobs per create RPC.
+Deploy matching metadata-service replay validation before updated producers.
+A reused labeling-job request ID with changed file or model-line membership returns
+ALREADY_EXISTS; retrying unchanged input preserves its existing job. Changing packing
+limits for an in-progress upload requires explicit reconciliation rather than treating
+changed batch-slot membership as replay.
+
+Labeling-job Create and BatchCreate retries return the original committed creation
+response: CREATED, update_time equal to create_time, the creation-time etag and no
+error_message. Identity and immutable membership are retained. GetVidLabelingJob
+exposes current lifecycle metadata and full stored diagnostics. Original creation
+responses prevent later failure text from inflating creation replay batches.
 
 ### Deploying the impression scrub worker
 

@@ -181,6 +181,22 @@ class ImpressionScrubAppTest {
   }
 
   @Test
+  fun `malformed reference bucket CSV do not reach catalog or error messages`() {
+    for (value in listOf("private,value", "\"unclosed-private-value", "private\"value")) {
+      val fake = FakeStorage()
+      fake.csv = "reference_bucket\n" + value
+      val error =
+        assertThrows(IllegalArgumentException::class.java) {
+          runBlocking {
+            app(fake).runWorkItem(request("bucket", InputFormat.PLAINTEXT), TEST_ATTEMPT)
+          }
+        }
+      assertThat(error.message).doesNotContain(value)
+      assertThat(fake.catalogOperations).isEmpty()
+    }
+  }
+
+  @Test
   fun `VID files are rejected without opening the catalog`() {
     val fake = FakeStorage()
     fake.csv = "vid\n42\n"

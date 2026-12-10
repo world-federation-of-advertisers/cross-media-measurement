@@ -529,15 +529,8 @@ fun InternalBasicReport.toBasicReport(
         InternalBasicReport.State.UNRECOGNIZED -> BasicReport.State.UNRECOGNIZED
       }
 
-    if (modelLineKey.cmmsModelProviderId.isNotEmpty()) {
-      val modelLineName =
-        ModelLineKey(
-            modelLineKey.cmmsModelProviderId,
-            modelLineKey.cmmsModelSuiteId,
-            modelLineKey.cmmsModelLineId,
-          )
-          .toName()
-
+    val modelLineName = source.effectiveModelLineName
+    if (modelLineName != null) {
       effectiveModelLine = modelLineName
       if (!modelLineSystemSpecified) {
         modelLine = modelLineName
@@ -545,6 +538,16 @@ fun InternalBasicReport.toBasicReport(
     }
   }
 }
+
+val InternalBasicReport.effectiveModelLineName: String?
+  get() =
+    with(modelLineKey) {
+      if (cmmsModelProviderId.isEmpty()) {
+        null
+      } else {
+        ModelLineKey(cmmsModelProviderId, cmmsModelSuiteId, cmmsModelLineId).toName()
+      }
+    }
 
 /** Converts the internal [InternalResultGroupSpec] to the public [ResultGroupSpec]. */
 fun InternalResultGroupSpec.toResultGroupSpec(): ResultGroupSpec {
