@@ -1,6 +1,6 @@
 -- liquibase formatted sql
 
--- changeset spanner:create-impression-deletion-schema dbms:cloudspanner
+-- changeset stevenwarejones:17 dbms:cloudspanner
 START BATCH DDL;
 
 CREATE TABLE ImpressionDeletions (

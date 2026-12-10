@@ -2374,7 +2374,16 @@ trusted configuration and Cloud Storage and KMS permissions govern which EDPs
 it can process. EDP client certificates and the shared worker certificate cannot
 create deletions.
 
-For coordinated deletion, set `_impressionDeletionSubmitterCertFile` in the
+Keep coordinated deletion disabled until the compatible worker and operator CLI
+are available. The worker must use the deletion name admitted by Metadata Storage
+and prove it owns the current finalizer attempt before completing the deletion.
+The earlier worker uses a different publication operation ID and cannot publish
+through the coordinated API. Pause legacy submissions and finish or reconcile
+their WorkItems, pending publications, and fences before switching. The schema
+and servers can be installed with coordinated deletion disabled.
+
+When the compatible worker is ready on the queue and the earlier work is drained,
+set `_impressionDeletionSubmitterCertFile` in the
 Metadata Storage deployment overlay to the operator certificate filename in the
 configuration ConfigMap. With direct server flags, set
 `--enable-impression-deletion-api` on both servers and
