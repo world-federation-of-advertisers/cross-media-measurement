@@ -42,9 +42,11 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.asFlow
 import kotlinx.coroutines.flow.filter
+import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.flow.flatMapMerge
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.take
 import kotlinx.coroutines.flow.toList
 import org.wfanet.measurement.api.v2alpha.DataProviderKt.dataAvailabilityMapEntry
 import org.wfanet.measurement.api.v2alpha.DataProvidersGrpcKt
@@ -1919,36 +1921,76 @@ class DataAvailabilitySync(
   private fun discoverVidLabelerMetadataBlobs(
     discoveryMode: DiscoveryMode.VidLabelerOutputs,
     doneBlobUri: BlobUri,
-  ): Flow<MetadataBlobCandidate> =
-    discoveryMode.rawImpressionBlobUris.distinct().asFlow().flatMapMerge(
-      MAX_CONCURRENT_OUTPUT_DISCOVERY
-    ) { rawImpressionBlobUri ->
-      flow {
-        val outputBlobKey =
-          if (edpImpressionPath.isEmpty()) {
+  ): Flow<MetadataBlobCandidate> = flow {
+    val missingOutputKeys = mutableSetOf<String>()
+    discoveryMode.rawImpressionBlobUris
+      .distinct()
+      .asFlow()
+      .flatMapMerge(MAX_CONCURRENT_OUTPUT_DISCOVERY) { rawImpressionBlobUri ->
+        flow<Pair<String, MetadataBlobCandidate?>> {
+          val relativeOutputKey =
             LabeledImpressionsBlobKeys.forInput(
               rawImpressionBlobUri,
               discoveryMode.modelLine,
               discoveryMode.eventDate,
             )
+          val outputBlobKey =
+            if (edpImpressionPath.isEmpty()) relativeOutputKey
+            else "$edpImpressionPath/$relativeOutputKey"
+          val metadataBlob = storageClient.getBlob(outputBlobKey + VID_LABELER_METADATA_SUFFIX)
+          if (metadataBlob != null) {
+            emit(
+              outputBlobKey to
+                MetadataBlobCandidate(metadataBlob, absoluteBlobUri(doneBlobUri, outputBlobKey))
+            )
           } else {
-            "$edpImpressionPath/" +
-              LabeledImpressionsBlobKeys.forInput(
-                rawImpressionBlobUri,
-                discoveryMode.modelLine,
-                discoveryMode.eventDate,
-              )
+            check(storageClient.getBlob(outputBlobKey) == null) {
+              "VID Labeler output exists without its metadata sidecar: $outputBlobKey"
+            }
+            emit(outputBlobKey to null)
           }
-        val metadataBlobKey = outputBlobKey + VID_LABELER_METADATA_SUFFIX
-        val metadataBlob = storageClient.getBlob(metadataBlobKey)
-        if (metadataBlob != null) {
-          emit(MetadataBlobCandidate(metadataBlob, absoluteBlobUri(doneBlobUri, outputBlobKey)))
-        } else if (storageClient.getBlob(outputBlobKey) != null) {
-          throw IllegalStateException(
-            "VID Labeler output exists without its metadata sidecar: $outputBlobKey"
-          )
         }
       }
+      .collect { (outputBlobKey, candidate) ->
+        if (candidate == null) missingOutputKeys.add(outputBlobKey) else emit(candidate)
+      }
+
+    val orphan = findOrphanedAttempt(missingOutputKeys)
+    check(orphan == null) {
+      "VID Labeler output exists without its metadata sidecar: ${orphan?.blobKey}"
+    }
+  }
+
+  @OptIn(ExperimentalCoroutinesApi::class)
+  private suspend fun findOrphanedAttempt(missingOutputKeys: Set<String>): StorageClient.Blob? {
+    val first = missingOutputKeys.firstOrNull() ?: return null
+    if (missingOutputKeys.size == 1) return findAttemptOutput(first)
+
+    // Every input in this discovery belongs to one model line and event date. Probe the shared
+    // directory once without letting a busy directory force an unbounded scan of unrelated data.
+    val directory = first.substringBeforeLast('/') + "/"
+    var scanned = 0
+    val orphan =
+      storageClient.listBlobs(directory).take(MAX_SHARED_ATTEMPT_SCAN_OBJECTS + 1).firstOrNull {
+        blob ->
+        scanned++
+        val canonicalKey = blob.blobKey.substringBeforeLast(".attempt-", missingDelimiterValue = "")
+        canonicalKey in missingOutputKeys &&
+          LabeledImpressionsBlobKeys.matchesInputUri(blob.blobKey, canonicalKey)
+      }
+    if (orphan != null || scanned <= MAX_SHARED_ATTEMPT_SCAN_OBJECTS) return orphan
+
+    return missingOutputKeys
+      .asFlow()
+      .flatMapMerge(MAX_CONCURRENT_OUTPUT_DISCOVERY) { key ->
+        flow { findAttemptOutput(key)?.let { emit(it) } }
+      }
+      .firstOrNull()
+  }
+
+  private suspend fun findAttemptOutput(outputKey: String): StorageClient.Blob? =
+    storageClient.listBlobs(LabeledImpressionsBlobKeys.attemptPrefix(outputKey)).firstOrNull {
+      LabeledImpressionsBlobKeys.matchesInputUri(it.blobKey, outputKey)
     }
 
   private fun absoluteBlobUri(doneBlobUri: BlobUri, blobKey: String): String =
@@ -2275,6 +2317,7 @@ class DataAvailabilitySync(
     private const val JSON_FILE_SUFFIX = ".json"
     private const val VID_LABELER_METADATA_SUFFIX = ".metadata.binpb"
     private const val MAX_CONCURRENT_OUTPUT_DISCOVERY = 32
+    private const val MAX_SHARED_ATTEMPT_SCAN_OBJECTS = 1000
     private const val BLOB_TYPE_URL =
       "type.googleapis.com/wfa.measurement.securecomputation.impressions.BlobDetails"
   }

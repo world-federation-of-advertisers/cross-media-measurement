@@ -155,6 +155,11 @@ class EvictUploaderTest {
       readBlobDetails = { uri, _ ->
         sidecarDetails[uri] ?: blobDetails { blobUri = uri.removeSuffix(".metadata.binpb") }
       },
+      listBlobGenerations = { prefix ->
+        blobGenerations
+          .filter { (uri, generation) -> uri.startsWith(prefix) && generation != null }
+          .mapValues { checkNotNull(it.value) }
+      },
       rpcThrottlers = recordingThrottlers.throttlers,
     )
   }
@@ -343,6 +348,39 @@ class EvictUploaderTest {
         assertThat(failure).hasMessageThat().contains(data)
         assertThat(failure).hasMessageThat().contains("no positive generation")
       }
+
+      val removal =
+        plan.copy(
+          cascade =
+            listOf(
+              entry.copy(
+                recoveryAction =
+                  RawImpressionUploadModelLine.RecoveryAction.RECOVERY_ACTION_NO_REPLACEMENT
+              )
+            )
+        )
+      for (invalidGeneration in listOf(0L, -1L)) {
+        blobGenerations[data] = invalidGeneration
+        assertFailsWith<IllegalStateException> { evictUploader.finalizeOutputManifests(removal) }
+      }
+
+      blobGenerations[data] = null
+      val finalizedRemoval = evictUploader.finalizeOutputManifests(removal)
+      assertThat(finalizedRemoval.cascade.single().labeledOutputManifest.blobsList)
+        .containsExactly(
+          LabeledOutputManifestKt.blobVersion {
+            blobUri = metadata
+            generation = 42L
+          },
+          LabeledOutputManifestKt.blobVersion { blobUri = data },
+        )
+        .inOrder()
+
+      blobGenerations[data] = 85L
+      val reappeared =
+        assertFailsWith<IllegalStateException> { evictUploader.evict(finalizedRemoval, REASON) {} }
+      assertThat(reappeared).hasMessageThat().contains("changed after plan approval")
+      assertThat(reappeared).hasMessageThat().contains(data)
 
       sidecarDetails[metadata] = blobDetails { blobUri = "gs://foreign/other" }
       assertFailsWith<IllegalArgumentException> { evictUploader.finalizeOutputManifests(plan) }
