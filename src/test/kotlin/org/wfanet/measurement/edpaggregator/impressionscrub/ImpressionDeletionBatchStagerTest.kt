@@ -189,6 +189,16 @@ class ImpressionDeletionBatchStagerTest {
     }
 
   @Test
+  fun `a match column cannot indirectly clear a protected identity column`() =
+    runBlocking<Unit> {
+      val fixture = Fixture(DELETE_ARCHIVED_FILES)
+      fixture.protectedIdentityColumns = setOf("email_used_by_event_template")
+      val error = assertFailsWith<InvalidInput> { fixture.stager.plan(fixture.deletion, 1) }
+      assertThat(error).hasMessageThat().contains("also used for protected impression data")
+      assertThat(fixture.manifests.getPlan()).isNull()
+    }
+
+  @Test
   fun `rank cleanup without provider rank storage is rejected before staging`() =
     runBlocking<Unit> {
       val fixture = Fixture(DELETE_ARCHIVED_FILES, useInventoryWithoutRankStorage = true)
@@ -296,6 +306,7 @@ class ImpressionDeletionBatchStagerTest {
       inputReader = StagedImpressionScrubIdFile(storage, "input", "requests", kms, key)::read
     }
 
+    var protectedIdentityColumns: Set<String> = emptySet()
     var throwOnArchive = false
     val archiveStorage: Storage = mock()
     private val gcsFiles =
@@ -309,6 +320,7 @@ class ImpressionDeletionBatchStagerTest {
               raw = null,
               ranks = null,
               managedRaw = ObjectPrefix("data", "raw"),
+              identityColumns = setOf("bucket"),
             )
         ),
       )
@@ -382,6 +394,7 @@ class ImpressionDeletionBatchStagerTest {
             inventory = inventory,
             eligibleColumns = setOf("bucket"),
             protectedEventIdColumns = setOf("event_id"),
+            protectedIdentityColumns = protectedIdentityColumns,
             canPreserveArchives = true,
             canPurgeRankMaps = false,
             cleanupStaging = { error("Staging should not clean up") },

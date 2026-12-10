@@ -43,7 +43,8 @@ class ImpressionDeletionFinalizer(
       require(
         scope.column in context.eligibleColumns &&
           scope.column !in context.protectedEventIdColumns &&
-          scope.column !in session.eventIdColumns
+          scope.column !in session.eventIdColumns &&
+          context.protectedIdentityColumns.isEmpty()
       ) {
         "The selected Parquet column is no longer eligible for deletion"
       }

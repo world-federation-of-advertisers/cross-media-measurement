@@ -309,6 +309,7 @@ class ImpressionDeletionManifests(
         .setBatchCount(batchCount)
         .setMaxConcurrentBatches(config.maxConcurrentBatches)
         .setInventoryChunkCount(chunkCount)
+        .setClearsAllIdentities(true)
         .build()
     return storage.create(PLAN, plan.toByteArray()).toPlan()
   }
@@ -369,7 +370,10 @@ class ImpressionDeletionManifests(
     check(loadBatch(plan, index) == batch) { "Receipt does not match the sealed batch" }
     assertPredecessorStaged(plan, index)
     validateReceipt(batch, replacements, unavailableArchives)
-    val receipt = ImpressionDeletionBatchReceipt.newBuilder().setIndex(Math.toIntExact(batch.index))
+    val receipt =
+      ImpressionDeletionBatchReceipt.newBuilder()
+        .setIndex(Math.toIntExact(batch.index))
+        .setClearsAllIdentities(true)
     for ((original, staged) in replacements) {
       receipt.addReplacements(
         ImpressionDeletionBatchReceipt.StagedReplacement.newBuilder()
@@ -420,6 +424,9 @@ class ImpressionDeletionManifests(
   private fun ByteArray.toBatchResult(batch: ImpressionScrubBatch): BatchResult {
     val receipt = ImpressionDeletionBatchReceipt.parseFrom(this)
     check(receipt.index.toLong() == batch.index)
+    check(receipt.clearsAllIdentities) {
+      "Deletion batch receipt was written without clearing all configured identities"
+    }
     val replacements =
       receipt.replacementsList.map {
         StagedReplacement(
@@ -543,6 +550,9 @@ class ImpressionDeletionManifests(
 
   private fun ByteArray.toPlan(): SealedPlan {
     val plan = ImpressionDeletionPlanManifest.parseFrom(this)
+    check(plan.clearsAllIdentities) {
+      "Deletion plan was written without support for clearing all configured identities"
+    }
     return SealedPlan(
       plan.plannerAttempt,
       ImpressionDeletionCoordinator.Plan(plan.batchCount, plan.maxConcurrentBatches),

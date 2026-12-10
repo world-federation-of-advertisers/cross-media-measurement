@@ -209,6 +209,11 @@ class ImpressionScrubAttempt(
   init {
     require(number > 0) { "Impression deletion requires a real WorkItem attempt" }
   }
+
+  companion object {
+    /** A name reserved for raw replacements staged under the all-identity policy. */
+    const val RAW_REPLACEMENT_NAME_PREFIX = "all-identities-v1-"
+  }
 }
 
 /** Stable across all WorkItem attempts; also namespaces the temporary files. */

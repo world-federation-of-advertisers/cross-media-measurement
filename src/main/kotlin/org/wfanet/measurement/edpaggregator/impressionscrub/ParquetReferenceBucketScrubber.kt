@@ -15,6 +15,7 @@
 package org.wfanet.measurement.edpaggregator.impressionscrub
 
 import java.nio.ByteBuffer
+import java.security.MessageDigest
 import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
@@ -70,6 +71,7 @@ class ParquetReferenceBucketScrubber(
     archived: Boolean = false,
     stagingUploads: ImpressionScrubAttempt.StagingUploads? = null,
     recoverableOutput: OutputFile? = null,
+    identityColumns: Set<String> = setOf(column),
   ): Boolean =
     withContext(stagingDispatcher) {
       require(source != destination) { "Scrub output must be staged separately" }
@@ -95,24 +97,36 @@ class ParquetReferenceBucketScrubber(
       val index = schema.getFieldIndex(column)
       val field = schema.getType(index)
       val matcher = matcher(field.asPrimitiveType(), index, values)
+      val omitted =
+        (identityColumns + column).filter(schema::containsField).map(schema::getFieldIndex).toSet()
+      require(
+        omitted.all {
+          schema.getType(it).isPrimitive &&
+            !schema.getType(it).isRepetition(Type.Repetition.REPEATED)
+        }
+      ) {
+        "Configured identity columns must contain single scalar values"
+      }
       val outputSchema =
-        if (field.isRepetition(Type.Repetition.REQUIRED)) {
-          val primitive = field.asPrimitiveType()
-          val outputField =
+        MessageType(
+          schema.name,
+          schema.fields.mapIndexed { i, type ->
+            if (i !in omitted || !type.isRepetition(Type.Repetition.REQUIRED))
+              return@mapIndexed type
+            val primitive = type.asPrimitiveType()
             Types.optional(primitive.primitiveTypeName)
               .columnOrder(primitive.columnOrder())
               .apply {
+                if (primitive.primitiveTypeName == PrimitiveTypeName.FIXED_LEN_BYTE_ARRAY) {
+                  length(primitive.typeLength)
+                }
                 primitive.logicalTypeAnnotation?.let { this.`as`(it) }
                 primitive.id?.let { id(it.intValue()) }
               }
               .named(primitive.name)
-          MessageType(
-            schema.name,
-            schema.fields.mapIndexed { i, type -> if (i == index) outputField else type },
-          )
-        } else {
-          schema
-        }
+          },
+        )
+      val expectedNulls = MessageDigest.getInstance("SHA-256")
       // Parquet permits plaintext when its factory or key is absent. Resolve the keys before
       // opening the staging output and pass the resulting encryption properties explicitly.
       val encryption =
@@ -158,14 +172,17 @@ class ParquetReferenceBucketScrubber(
             while (true) {
               ensureActive()
               val row = reader.read() ?: break
+              val matched = matcher(row)
+              expectedNulls.recordIdentityPresence(row, omitted, clearIdentities = matched)
               val replacement = groupFactory.newGroup()
-              copy(row, replacement, if (matcher(row)) index else -1)
+              copy(row, replacement, if (matched) omitted else emptySet())
               writer.write(replacement)
             }
           }
         }
 
       var verifiedCount = 0L
+      val actualNulls = MessageDigest.getInstance("SHA-256")
       // The ordinary Parquet crypto factory allows plaintext. The replacement must decrypt.
       val replacementInput = HadoopInputFile.fromPath(destination, writeConfig)
       read(replacementInput, writeConfig, decryption).use { reader ->
@@ -173,10 +190,14 @@ class ParquetReferenceBucketScrubber(
           ensureActive()
           val row = reader.read() ?: break
           check(!matcher(row)) { "A staged Parquet replacement still contains a matching value" }
+          actualNulls.recordIdentityPresence(row, omitted, clearIdentities = false)
           verifiedCount++
         }
       }
       check(verifiedCount == rowCount) { "Staged Parquet row count differs from source" }
+      check(actualNulls.digest().contentEquals(expectedNulls.digest())) {
+        "A staged Parquet replacement has unexpected identity values"
+      }
       true
     }
 
@@ -398,12 +419,28 @@ class ParquetReferenceBucketScrubber(
     }
   }
 
-  private fun copy(source: Group, destination: Group, omit: Int) {
+  // Verify that the same identity fields are absent on the same rows without buffering rows.
+  private fun MessageDigest.recordIdentityPresence(
+    row: Group,
+    identityColumns: Set<Int>,
+    clearIdentities: Boolean,
+  ) {
+    for (index in identityColumns) {
+      val present = !clearIdentities && row.getFieldRepetitionCount(index) != 0
+      update(if (present) 1.toByte() else 0.toByte())
+    }
+  }
+
+  private fun copy(source: Group, destination: Group, omit: Set<Int>) {
     for ((fieldIndex, field) in source.type.fields.withIndex()) {
-      if (fieldIndex == omit) continue
+      if (fieldIndex in omit) continue
       repeat(source.getFieldRepetitionCount(fieldIndex)) { valueIndex ->
         if (!field.isPrimitive) {
-          copy(source.getGroup(fieldIndex, valueIndex), destination.addGroup(fieldIndex), -1)
+          copy(
+            source.getGroup(fieldIndex, valueIndex),
+            destination.addGroup(fieldIndex),
+            emptySet(),
+          )
         } else {
           when (field.asPrimitiveType().primitiveTypeName) {
             PrimitiveTypeName.INT32 ->

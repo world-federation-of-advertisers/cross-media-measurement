@@ -107,8 +107,10 @@ retention and soft delete for the impression object prefixes according to the
 market's erasure obligations. A version held by these policies may remain
 recoverable even after Cloud Storage accepts a delete.
 
-Submit the **reference buckets** to delete from raw Parquet. The request applies to the
-specified top-level column and preserves impression rows, their event IDs, and labeled files.
+Submit the **reference buckets** to find in stored raw Parquet. The selected column
+identifies matching impressions. On a matching row, the worker clears every configured
+labeler user ID and fingerprint. It preserves the impression row, its event data, and
+existing labeled files.
 
 To also remove matching assignments from the DataProvider’s registered rank index maps across
 model lines and dates, add `--purge-rank-maps` after meeting the rank cleanup rollout
@@ -121,10 +123,11 @@ the worker cannot read them to find fingerprints and stops before changing any f
 GCS Object Versioning can retain previous generations, including the files just replaced.
 Every request must choose exactly one way to handle archived copies:
 
-*   `--purge-archived-files` clears only the requested identifiers from archived raw files. GCS
-    generations are immutable, so the worker saves and verifies a replacement in the EDP's
-    configured private archive prefix before removing the original generation. Versions with
-    no matches remain in their original location. Later requests also inspect the private copies.
+*   `--purge-archived-files` clears the configured identity columns on matching rows in
+    archived raw files. GCS generations are immutable, so the worker saves and verifies a
+    replacement in the EDP's configured private archive prefix before removing the original
+    generation. Versions with no matches stay where they are. Later requests also inspect
+    the private copies.
 *   `--delete-archived-files` deletes all archived raw files in scope, including versions with
     no matches and any copies already in the EDP's private archive prefix.
 
@@ -2550,13 +2553,21 @@ reconfigure a shared environment.
 Set `vid-labeling-config` to the same trusted configuration used by the VID
 Labeling Dispatcher. The worker reads it at startup. If the mapping changes,
 finish any active deletion requests, restart the worker with the updated mapping,
-and then resume submissions. A deletable column must feed `user_id` or
-`user_id_fingerprint` for the EDP. This includes email, phone, logged-in and
-logged-out IDs, and all ten proprietary ID spaces. If a column also feeds a
-nonidentity labeler field, an event template, or an entity key, it is protected.
-Event IDs and event ID fingerprints are protected, including explicitly configured
-event ID columns. For a Parquet
-column annotated as an unsigned integer, use unsigned decimal values in the CSV.
+and then resume submissions. The matching column must feed `user_id` or
+`user_id_fingerprint` for the EDP. On each matching row, deletion clears all
+columns mapped to these fields across the provider's model lines. This includes
+email, phone, logged-in and logged-out IDs, and configured proprietary ID spaces.
+If any of these columns also feeds a nonidentity labeler field, an event
+template, an entity key, an event ID, or an event ID fingerprint, the request
+is rejected. For a matching column annotated as an unsigned integer, use
+unsigned decimal values in the CSV.
+
+Before upgrading a preview worker that cleared only the matching column, pause
+new deletions and let active requests, including pending publications, finish
+with their original worker pool. Replace all workers before resuming submissions.
+The new worker refuses older plans, batch receipts, and pending raw replacements
+because they may leave other identity fields intact. Use the same drain before
+rolling back.
 
 Use exclusive provider prefixes. Raw file names end in `.parquet`. Configure a
 separate `managed-raw-prefix` for the provider and set the same location in
