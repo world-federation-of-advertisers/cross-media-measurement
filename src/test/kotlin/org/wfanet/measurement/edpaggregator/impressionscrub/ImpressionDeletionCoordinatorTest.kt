@@ -33,6 +33,22 @@ import org.wfanet.measurement.securecomputation.controlplane.v1alpha.WorkItemsGr
 
 class ImpressionDeletionCoordinatorTest {
   @Test
+  fun `rejects a deletion task delivered under a different WorkItem name or queue`() {
+    val task = Fixture().planTask
+    val work = ImpressionDeletionTasks.toWorkItem(task)
+    val workItemName = "workItems/" + ImpressionDeletionTasks.id(task)
+
+    assertThat(ImpressionDeletionTasks.parse(work.workItemParams, workItemName, work.queue))
+      .isEqualTo(task)
+    assertFailsWith<IllegalStateException> {
+      ImpressionDeletionTasks.parse(work.workItemParams, "workItems/other-job", work.queue)
+    }
+    assertFailsWith<IllegalStateException> {
+      ImpressionDeletionTasks.parse(work.workItemParams, workItemName, "other-queue")
+    }
+  }
+
+  @Test
   fun `completed batches dispatch their successors and finish only after cleanup`() =
     runBlocking<Unit> {
       val fixture = Fixture()
