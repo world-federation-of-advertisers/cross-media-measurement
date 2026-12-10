@@ -14,21 +14,6 @@ kt_jvm_test(
 )
 
 kt_jvm_test(
-    name = "DataProviderValidationConfigsLoaderTest",
-    srcs = ["DataProviderValidationConfigsLoaderTest.kt"],
-    test_class = "org.wfanet.measurement.edpaggregator.validation.DataProviderValidationConfigsLoaderTest",
-    deps = [
-        "//src/main/kotlin/org/wfanet/measurement/edpaggregator/validation:data_provider_validation_configs_loader",
-        "//src/main/proto/wfa/measurement/config/edpaggregator:data_provider_validation_config_kt_jvm_proto",
-        "@wfa_common_jvm//imports/java/com/google/common/truth",
-        "@wfa_common_jvm//imports/java/com/google/common/truth/extensions/proto",
-        "@wfa_common_jvm//imports/java/com/google/protobuf",
-        "@wfa_common_jvm//imports/java/org/junit",
-        "@wfa_common_jvm//imports/kotlin/kotlin/test",
-    ],
-)
-
-kt_jvm_test(
     name = "ValidationCloudFunctionClientTest",
     srcs = ["ValidationCloudFunctionClientTest.kt"],
     test_class = "org.wfanet.measurement.edpaggregator.validation.ValidationCloudFunctionClientTest",

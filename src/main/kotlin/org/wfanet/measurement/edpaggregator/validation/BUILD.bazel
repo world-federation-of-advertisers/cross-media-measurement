@@ -14,17 +14,6 @@ kt_jvm_library(
 )
 
 kt_jvm_library(
-    name = "data_provider_validation_configs_loader",
-    srcs = ["DataProviderValidationConfigsLoader.kt"],
-    deps = [
-        "//src/main/kotlin/org/wfanet/measurement/api/v2alpha:resource_key",
-        "//src/main/proto/wfa/measurement/config/edpaggregator:data_provider_validation_config_kt_jvm_proto",
-        "@wfa_common_jvm//imports/java/com/google/protobuf/util",
-        "@wfa_common_jvm//src/main/kotlin/org/wfanet/measurement/common",
-    ],
-)
-
-kt_jvm_library(
     name = "validation_cloud_function_client",
     srcs = ["ValidationCloudFunctionClient.kt"],
     deps = [
@@ -48,7 +37,6 @@ kt_jvm_library(
     name = "edp_validation_post_processor",
     srcs = ["EdpValidationPostProcessor.kt"],
     deps = [
-        ":data_provider_validation_configs_loader",
         ":edp_validation_metrics",
         ":tolerance_evaluator",
         ":validation_cloud_function_client",
