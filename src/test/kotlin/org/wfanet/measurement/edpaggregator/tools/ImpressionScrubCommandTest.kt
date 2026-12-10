@@ -1,0 +1,236 @@
+// Copyright 2026 The Cross-Media Measurement Authors
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     https://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+package org.wfanet.measurement.edpaggregator.tools
+
+import com.google.cloud.storage.Blob
+import com.google.cloud.storage.BlobId
+import com.google.cloud.storage.BlobInfo
+import com.google.cloud.storage.Storage
+import com.google.cloud.storage.StorageException
+import com.google.common.truth.Truth.assertThat
+import io.grpc.Context
+import io.grpc.Status
+import io.grpc.inprocess.InProcessChannelBuilder
+import io.grpc.inprocess.InProcessServerBuilder
+import java.io.PrintWriter
+import java.io.StringWriter
+import java.time.OffsetDateTime
+import java.util.concurrent.TimeUnit
+import kotlin.test.assertFailsWith
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+import org.mockito.kotlin.any
+import org.mockito.kotlin.argumentCaptor
+import org.mockito.kotlin.eq
+import org.mockito.kotlin.mock
+import org.mockito.kotlin.times
+import org.mockito.kotlin.verify
+import org.mockito.kotlin.whenever
+import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionScrubParams.InputFormat
+import org.wfanet.measurement.securecomputation.controlplane.v1alpha.EnsureWorkItemRequest
+import org.wfanet.measurement.securecomputation.controlplane.v1alpha.GetWorkItemRequest
+import org.wfanet.measurement.securecomputation.controlplane.v1alpha.WorkItem
+import org.wfanet.measurement.securecomputation.controlplane.v1alpha.WorkItemsGrpcKt.WorkItemsCoroutineImplBase
+import picocli.CommandLine.ExitCode
+
+class ImpressionScrubCommandTest {
+  @get:Rule val temporaryFolder = TemporaryFolder()
+  private val storage: Storage = mock()
+  private val id = BlobId.of("test-staging", "test-prefix/edp/request")
+  private val current: Blob = mock()
+
+  @Test
+  fun `stages plaintext and ciphertext byte for byte`() {
+    whenever(storage.create(any<BlobInfo>(), any<ByteArray>(), any<Storage.BlobTargetOption>()))
+      .thenReturn(current)
+    val plaintext = "reference_bucket\n12345\n".encodeToByteArray()
+    val ciphertext = byteArrayOf(0, -1, 24, 32, 0, 4)
+
+    assertThat(stageImpressionScrubFile(storage, id, input(plaintext), InputFormat.PLAINTEXT))
+      .isSameInstanceAs(current)
+    assertThat(stageImpressionScrubFile(storage, id, input(ciphertext), InputFormat.EDP_KMS))
+      .isSameInstanceAs(current)
+
+    val contents = argumentCaptor<ByteArray>()
+    verify(storage, times(2))
+      .create(any<BlobInfo>(), contents.capture(), eq(Storage.BlobTargetOption.doesNotExist()))
+    assertThat(contents.firstValue).isEqualTo(plaintext)
+    assertThat(contents.secondValue).isEqualTo(ciphertext)
+  }
+
+  @Test
+  fun `stages plaintext beyond the sizing guidance but still bounds encrypted input`() {
+    val csv = ("reference_bucket\n" + "4000000000\n".repeat(1_600_000)).encodeToByteArray()
+    val file = input(csv)
+    whenever(storage.create(any<BlobInfo>(), any<ByteArray>(), any<Storage.BlobTargetOption>()))
+      .thenReturn(current)
+
+    assertThat(stageImpressionScrubFile(storage, id, file, InputFormat.PLAINTEXT))
+      .isSameInstanceAs(current)
+    assertFailsWith<IllegalArgumentException> {
+      stageImpressionScrubFile(storage, id, file, InputFormat.EDP_KMS)
+    }
+    val contents = argumentCaptor<ByteArray>()
+    verify(storage)
+      .create(any<BlobInfo>(), contents.capture(), eq(Storage.BlobTargetOption.doesNotExist()))
+    assertThat(contents.firstValue).isEqualTo(csv)
+  }
+
+  @Test
+  fun `only identical staged bytes may reuse a request ID`() {
+    val existingId = BlobId.of(id.bucket, id.name, 17L)
+    val plaintext = "reference_bucket\n12345\n".encodeToByteArray()
+    whenever(storage.create(any<BlobInfo>(), any<ByteArray>(), any<Storage.BlobTargetOption>()))
+      .thenThrow(StorageException(412, "Object exists"))
+    whenever(storage.get(id)).thenReturn(current)
+    whenever(current.size).thenReturn(plaintext.size.toLong())
+    whenever(current.blobId).thenReturn(existingId)
+    whenever(storage.readAllBytes(existingId, Storage.BlobSourceOption.generationMatch()))
+      .thenReturn(plaintext)
+
+    assertThat(stageImpressionScrubFile(storage, id, input(plaintext), InputFormat.PLAINTEXT))
+      .isSameInstanceAs(current)
+    assertFailsWith<IllegalArgumentException> {
+      stageImpressionScrubFile(
+        storage,
+        id,
+        input("reference_bucket\n98765\n".encodeToByteArray()),
+        InputFormat.PLAINTEXT,
+      )
+    }
+  }
+
+  @Test
+  fun `requires the reference bucket column`() {
+    val options =
+      arrayOf(
+        "--tls-cert-file=cert.pem",
+        "--tls-key-file=key.pem",
+        "--cert-collection-file=roots.pem",
+        "--secure-computation-public-api-target=localhost:8443",
+        "--data-provider=dataProviders/edp1",
+        "--input-file=ids.csv",
+        "--input-format=plaintext",
+        "--staging-prefix=gs://sample/staging",
+        "--request-id=2dad4cd7-007b-4e64-a59b-e3b2ecad109e",
+      )
+    val column = "--reference-bucket-column=reference_bucket"
+    val model = "--model-line=modelProviders/mp/modelSuites/ms/modelLines/ml"
+
+    fun usageError(args: Array<String>): String {
+      val output = StringWriter()
+      val errors = StringWriter()
+      val command =
+        ImpressionScrubCommand(
+          storageProvider = { error("Invalid CLI arguments must not access storage") },
+          channelFactory = { _, _, _ ->
+            error("Invalid CLI arguments must not open an API connection")
+          },
+        )
+      assertThat(main(args, command, PrintWriter(output), PrintWriter(errors)))
+        .isEqualTo(ExitCode.USAGE)
+      assertThat(output.toString()).isEmpty()
+      return errors.toString().lineSequence().first()
+    }
+    assertThat(usageError(options)).contains("--reference-bucket-column")
+    assertThat(usageError(options + arrayOf(column, model))).contains("--model-line")
+  }
+
+  @Test
+  fun `launcher reuses a successful WorkItem only for the original options`() {
+    val requestId = "2dad4cd7-007b-4e64-a59b-e3b2ecad109e"
+    val name = "workItems/impression-scrub-" + requestId
+    val input = input("reference_bucket\n42\n".encodeToByteArray()).toFile()
+    val stagedId = BlobId.of("test-staging", "test-prefix/edp/impression-scrub-" + requestId, 17L)
+    whenever(storage.create(any<BlobInfo>(), any<ByteArray>(), any<Storage.BlobTargetOption>()))
+      .thenReturn(current)
+      .thenThrow(StorageException(412, "Object exists"))
+    whenever(storage.get(BlobId.of(stagedId.bucket, stagedId.name))).thenReturn(current)
+    whenever(current.bucket).thenReturn(stagedId.bucket)
+    whenever(current.name).thenReturn(stagedId.name)
+    whenever(current.generation).thenReturn(stagedId.generation)
+    whenever(current.blobId).thenReturn(stagedId)
+    whenever(current.size).thenReturn(input.length())
+    whenever(current.createTimeOffsetDateTime)
+      .thenReturn(OffsetDateTime.parse("2026-11-30T12:00:00Z"))
+    whenever(storage.readAllBytes(stagedId, Storage.BlobSourceOption.generationMatch()))
+      .thenReturn(input.readBytes())
+
+    var saved: WorkItem? = null
+    val service =
+      object : WorkItemsCoroutineImplBase() {
+        override suspend fun ensureWorkItem(request: EnsureWorkItemRequest): WorkItem {
+          assertWorkItemDeadline()
+          if (saved != null) throw Status.FAILED_PRECONDITION.asException()
+          val created =
+            request.workItem.toBuilder().setName(name).setState(WorkItem.State.RUNNING).build()
+          saved = created.toBuilder().setState(WorkItem.State.SUCCEEDED).build()
+          return created
+        }
+
+        override suspend fun getWorkItem(request: GetWorkItemRequest): WorkItem {
+          assertWorkItemDeadline()
+          assertThat(request.name).isEqualTo(name)
+          return checkNotNull(saved)
+        }
+      }
+    val serverName = InProcessServerBuilder.generateName()
+    val server = InProcessServerBuilder.forName(serverName).addService(service).build().start()
+    val options =
+      arrayOf(
+        "--tls-cert-file=cert.pem",
+        "--tls-key-file=key.pem",
+        "--cert-collection-file=roots.pem",
+        "--secure-computation-public-api-target=localhost",
+        "--data-provider=dataProviders/edp",
+        "--input-file=" + input.absolutePath,
+        "--input-format=plaintext",
+        "--staging-prefix=gs://test-staging/test-prefix",
+        "--request-id=" + requestId,
+      )
+    fun submit(column: String): Pair<Int, String> {
+      val output = StringWriter()
+      val exit =
+        main(
+          options + ("--reference-bucket-column=" + column),
+          ImpressionScrubCommand({ storage }) { _, _, _ ->
+            InProcessChannelBuilder.forName(serverName).build()
+          },
+          PrintWriter(output),
+          PrintWriter(StringWriter()),
+        )
+      return exit to output.toString().trim()
+    }
+    try {
+      assertThat(submit("bucket")).isEqualTo(0 to (name + " RUNNING"))
+      assertThat(submit("bucket")).isEqualTo(0 to (name + " SUCCEEDED"))
+      val (exit, output) = submit("different_bucket")
+      assertThat(exit).isNotEqualTo(0)
+      assertThat(output).isEmpty()
+      verify(storage, times(2)).readAllBytes(stagedId, Storage.BlobSourceOption.generationMatch())
+    } finally {
+      server.shutdownNow()
+    }
+  }
+
+  private fun assertWorkItemDeadline() {
+    val deadline = checkNotNull(Context.current().deadline) { "Expected a WorkItem RPC deadline" }
+    assertThat(deadline.timeRemaining(TimeUnit.SECONDS)).isAtMost(30L)
+  }
+
+  private fun input(contents: ByteArray) =
+    temporaryFolder.newFile().apply { writeBytes(contents) }.toPath()
+}

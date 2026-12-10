@@ -130,3 +130,12 @@ databaseChangeLog:
   - include:
       file: add-requisition-metadata-withdrawn-state.sql
       relativeToChangeLogFile: true
+  - include:
+      file: add-pool-assignment-completion.sql
+      relativeToChangeLogFile: true
+  - include:
+      file: add-active-rank-index-uniqueness.sql
+      relativeToChangeLogFile: true
+  - include:
+      file: add-vid-labeling-job-mark-result.sql
+      relativeToChangeLogFile: true

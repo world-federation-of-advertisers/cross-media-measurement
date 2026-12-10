@@ -20,9 +20,8 @@ import io.grpc.StatusException
 import kotlin.coroutines.coroutineContext
 import kotlinx.coroutines.ensureActive
 
-/** Shared retry loop for adaptive List pages and batches. */
-@PublishedApi
-internal object AdaptiveRequestSize {
+/** Calls an RPC with progressively smaller requests on classified size errors. */
+object AdaptiveRequestSize {
   data class Result<T>(val response: T, val requestSize: Int)
 
   suspend fun <T> call(
@@ -32,6 +31,8 @@ internal object AdaptiveRequestSize {
     onSizeReduced: (oldSize: Int, newSize: Int) -> Unit,
     callRpc: suspend (size: Int) -> T,
   ): Result<T> {
+    require(minimumSize >= 1) { "minimumSize must be at least 1" }
+    require(startingSize >= minimumSize) { "startingSize must be >= minimumSize" }
     var size = startingSize
     while (true) {
       coroutineContext.ensureActive()

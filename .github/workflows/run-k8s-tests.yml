@@ -50,18 +50,6 @@ jobs:
       with:
         environment: ${{ inputs.environment }}
 
-    - name: Authenticate to Google Cloud
-      uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3.0.0
-      with:
-        workload_identity_provider: ${{ fromJSON(steps.cmms-config.outputs.config).WORKLOAD_IDENTITY_PROVIDER }}
-        service_account: ${{ fromJSON(steps.cmms-config.outputs.config).GKE_CONFIG_SERVICE_ACCOUNT }}
-
-    - name: Get GKE cluster credentials
-      uses: google-github-actions/get-gke-credentials@3da1e46a907576cefaa90c484278bb5b259dd395 # v3.0.0
-      with:
-        cluster_name: reporting-v2
-        location: ${{ fromJSON(steps.cmms-config.outputs.config).GCLOUD_ZONE }}
-
     - name: Write auth.bazelrc
       env:
         BUILDBUDDY_API_KEY: ${{ secrets.BUILDBUDDY_API_KEY }}
@@ -116,9 +104,26 @@ jobs:
         tools/bazel-with-results bazelisk test \
           //src/test/kotlin/org/wfanet/measurement/integration/k8s:SyntheticGeneratorCorrectnessTest
 
+    # The kubeconfig embeds an access token. Fetch it after the long-running tests.
+    - name: Authenticate to Google Cloud
+      id: mcp-google-auth
+      if: ${{ !cancelled() && (steps.run-correctness-test.outcome == 'success' || steps.run-correctness-test.outcome == 'failure') }}
+      uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3.0.0
+      with:
+        workload_identity_provider: ${{ fromJSON(steps.cmms-config.outputs.config).WORKLOAD_IDENTITY_PROVIDER }}
+        service_account: ${{ fromJSON(steps.cmms-config.outputs.config).GKE_CONFIG_SERVICE_ACCOUNT }}
+
+    - name: Get GKE cluster credentials
+      id: mcp-gke-credentials
+      if: ${{ !cancelled() && steps.mcp-google-auth.outcome == 'success' }}
+      uses: google-github-actions/get-gke-credentials@3da1e46a907576cefaa90c484278bb5b259dd395 # v3.0.0
+      with:
+        cluster_name: reporting-v2
+        location: ${{ fromJSON(steps.cmms-config.outputs.config).GCLOUD_ZONE }}
+
     - name: Run reporting MCP smoke test through the in-cluster Service
       id: run-mcp-smoke-test
-      if: ${{ !cancelled() && steps.run-correctness-test.outcome != 'skipped' }}
+      if: ${{ !cancelled() && steps.mcp-gke-credentials.outcome == 'success' }}
       env:
         MCP_ENDPOINT: http://127.0.0.1:18080
         MCP_PROXY_POD: reporting-mcp-smoke-${{ github.run_id }}-${{ github.run_attempt }}
