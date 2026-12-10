@@ -314,7 +314,9 @@ class InProcessImpressionScrubTest {
           val first = it.read()
           assertThat(first.getFieldRepetitionCount("bucket")).isEqualTo(0)
           assertThat(first.getString("event_id", 0)).isEqualTo("a")
-          assertThat(it.read().getLong("bucket", 0)).isEqualTo(19L)
+          val second = it.read()
+          assertThat(second.getLong("bucket", 0)).isEqualTo(19L)
+          assertThat(second.getString("event_id", 0)).isEqualTo("b")
           assertThat(it.read()).isNull()
         }
         if (remainingVersions != 0L) return@runBlocking

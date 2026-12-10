@@ -31,7 +31,7 @@ setup and retain the last RPC failure and pipeline state. Each RPC has a
 
 ## Impression scrub acceptance test
 
-The worker needs the private Metadata Storage publication API and the scrub queue from the
+The worker needs the public Metadata Storage publication API and the scrub queue from the
 [EDPA deployment guide](../../../../../../../../docs/edpaggregator/deployment-guide.md).
 
 The acceptance test seeds its own data in the provisioned synthetic dev
@@ -83,6 +83,6 @@ impression files and their archived generations, and registers them through
 EDPA. The plaintext and EDP KMS encrypted requests each clear a different
 reference bucket. The test checks that the first request preserves the rank
 maps, the second removes only matching rank assignments, and a final request
-deletes the remaining archives. It verifies that the unrelated object and its
-archived generations are unchanged. The test retains its synthetic fixtures
-for debugging.
+deletes the remaining archives. It verifies that the unrelated object and its archived generations
+are unchanged. Runs reuse the synthetic EDP, so later requests may delete private
+archives from earlier runs. Use the test output for debugging.
