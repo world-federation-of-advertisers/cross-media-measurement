@@ -20,6 +20,7 @@ locals {
   }
 
   edpa_schedule_alert_jobs = {
+    activities_sync_overdue           = "event_group_activities"
     availability_monitor_overdue      = "availability"
     fetcher_recent_invocation_missing = "fetcher_http"
     vid_missing_dispatch              = "vid_dispatch"
@@ -47,7 +48,7 @@ locals {
   }
 
   edpa_function_telemetry_dependent = toset([
-    "availability_monitor_overdue", "availability_monitor_run_errors",
+    "activities_sync_overdue", "availability_monitor_overdue", "availability_monitor_run_errors",
     "event_group_run_failures", "fetcher_recent_invocation_missing", "monitor_gap_dates",
     "no_completed_upload", "upload_overdue", "vid_missing_dispatch", "vid_missing_health",
     "vid_missing_healing", "weekly_recovery_overdue",
@@ -211,6 +212,12 @@ locals {
       query    = "sum by (service_name) (increase({\"run.googleapis.com/request_count\",project_id=${jsonencode(local.google_project_id)},monitored_resource=\"cloud_run_revision\",service_name=${jsonencode(var.cloud_function_configs.vid_labeling_monitor.function_name)},response_code_class=\"5xx\"}[5m])) > 0"
       duration = "0s"
       action   = "Open the EDPA Infrastructure dashboard, then inspect Cloud Run revision request and error logs for this service."
+    }
+    activities_sync_overdue = {
+      name     = "Event Group Activities sync has not completed in 25 hours"
+      query    = local.edpa_schedule_alert_queries.activities_sync_overdue
+      duration = "0s"
+      action   = "Find the CronJob in EDPA Overview and inspect the status and logs of its latest Kubernetes Job."
     }
     activities_errors = {
       name     = "Event Group Activities sync failed items"
