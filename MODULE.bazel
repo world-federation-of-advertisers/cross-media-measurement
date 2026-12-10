@@ -39,7 +39,7 @@ bazel_dep(
 )
 bazel_dep(
     name = "common-jvm",
-    version = "0.162.0",
+    version = "0.164.0",
     repo_name = "wfa_common_jvm",
 )
 

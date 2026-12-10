@@ -18,6 +18,8 @@ package org.wfanet.measurement.edpaggregator.vidrankbuilder
 
 import com.google.type.Date
 import com.google.type.date
+import io.grpc.Status
+import io.grpc.StatusException
 import java.nio.ByteBuffer
 import java.security.MessageDigest
 import java.time.LocalDate
@@ -234,7 +236,11 @@ class SubpoolRanker(
     // re-rank.
     val currentSnapshot = findUploadBlob(poolOffset, RankIndexBlob.BlobType.SNAPSHOT)
     if (currentSnapshot != null) {
-      val currentDayOnly = findUploadBlob(poolOffset, RankIndexBlob.BlobType.DAY_ONLY)
+      val currentDayOnly =
+        checkNotNull(findUploadBlob(poolOffset, RankIndexBlob.BlobType.DAY_ONLY)) {
+          "Committed snapshot has no DAY_ONLY pair for $rawImpressionUpload subpool $poolOffset"
+        }
+      validateCommittedPair(poolOffset, currentSnapshot, currentDayOnly)
       logger.info(
         "Subpool $poolOffset for $modelLine already ranked for $rawImpressionUpload; skipping"
       )
@@ -247,7 +253,7 @@ class SubpoolRanker(
         0,
         skipped = true,
         snapshotRankIndexBlobName = currentSnapshot.name,
-        dayOnlyRankIndexBlobName = currentDayOnly?.name,
+        dayOnlyRankIndexBlobName = currentDayOnly.name,
       )
     }
 
@@ -299,14 +305,14 @@ class SubpoolRanker(
     // Pre-size the striped maps so the parallel fill / warm load does not resize under each
     // stripe's monitor (a resize holds the monitor across an O(n) rehash, which serializes the
     // workers and transiently doubles the heap). Counts are estimated from blob byte sizes: each
-    // today fingerprint is [EventIdDigestBytes.WIDTH] bytes and shards partition the space
+    // today fingerprint is [UserIdDigestBytes.WIDTH] bytes and shards partition the space
     // (duplicate-free merged blob), and each prior-snapshot entry is
     // [RankIndexStore.ON_DISK_BYTES_PER_ENTRY] bytes. The cumulative map holds prior + today (a
     // safe over-estimate), fixing the warm-dispatch resize-during-load caveat
     // (world-federation-of-advertisers/cross-media-measurement#4015).
     val todayEntries =
       subpoolFingerprintsStore.blobSize(subpoolBlobUri, encryptedSubpoolMapsDek) /
-        EventIdDigestBytes.WIDTH
+        UserIdDigestBytes.WIDTH
     val priorEntries =
       if (priorSnapshot != null) {
         rankIndexStore.blobSize(priorSnapshot.blobUri, priorSnapshot.encryptedDek) /
@@ -343,7 +349,7 @@ class SubpoolRanker(
           launch(cpuDispatcher) {
             try {
               val fps = record.fingerprints
-              val count = fps.size() / EventIdDigestBytes.WIDTH
+              val count = fps.size() / UserIdDigestBytes.WIDTH
               // Two-pass fill is worth it at ~1M fps/record (DEFAULT_CHUNK_ENTRIES): exact-sized
               // primitive buffers beat an ArrayList grow. If the chunk size ever drops below ~1K
               // fps, revisit — a single-pass per-fingerprint addToday may become cheaper.
@@ -351,8 +357,8 @@ class SubpoolRanker(
               val counts = IntArray(stripes)
               var off = 0
               repeat(count) {
-                counts[allocator.stripeOf(EventIdDigestBytes.readHi(fps, off))]++
-                off += EventIdDigestBytes.WIDTH
+                counts[allocator.stripeOf(UserIdDigestBytes.readHi(fps, off))]++
+                off += UserIdDigestBytes.WIDTH
               }
               // Pass 2: fill exact-size per-stripe primitive buffers.
               val bufHi = Array(stripes) { LongArray(counts[it]) }
@@ -360,14 +366,14 @@ class SubpoolRanker(
               val filled = IntArray(stripes)
               off = 0
               repeat(count) {
-                val hi = EventIdDigestBytes.readHi(fps, off)
-                val lo = EventIdDigestBytes.readLo(fps, off + 8)
+                val hi = UserIdDigestBytes.readHi(fps, off)
+                val lo = UserIdDigestBytes.readLo(fps, off + 8)
                 val s = allocator.stripeOf(hi)
                 val j = filled[s]
                 bufHi[s][j] = hi
                 bufLo[s][j] = lo
                 filled[s] = j + 1
-                off += EventIdDigestBytes.WIDTH
+                off += UserIdDigestBytes.WIDTH
               }
               for (s in 0 until stripes) {
                 if (counts[s] > 0) allocator.addTodayBulk(s, bufHi[s], bufLo[s], counts[s])
@@ -457,15 +463,11 @@ class SubpoolRanker(
     val todayFps = Bytes12IntMap()
     subpoolFingerprintsStore.readBlob(subpoolBlobUri, encryptedSubpoolMapsDek).collect { record ->
       val fps = record.fingerprints
-      val count = fps.size() / EventIdDigestBytes.WIDTH
+      val count = fps.size() / UserIdDigestBytes.WIDTH
       var off = 0
       repeat(count) {
-        todayFps.put(
-          EventIdDigestBytes.readHi(fps, off),
-          EventIdDigestBytes.readLo(fps, off + 8),
-          1,
-        )
-        off += EventIdDigestBytes.WIDTH
+        todayFps.put(UserIdDigestBytes.readHi(fps, off), UserIdDigestBytes.readLo(fps, off + 8), 1)
+        off += UserIdDigestBytes.WIDTH
       }
     }
 
@@ -599,15 +601,71 @@ class SubpoolRanker(
       )
     val snapshotChecksum = rankIndexStore.writeBlob(snapshotKey, dek, cumulativeChunks)
     val dayOnlyChecksum = rankIndexStore.writeBlob(dayOnlyKey, dek, dayOnlyChunks)
-    return insertBlobRows(
-      poolOffset,
-      snapshotKey,
-      snapshotChecksum,
-      dayOnlyKey,
-      dayOnlyChecksum,
-      dek,
-      snapshotMaxEventDate,
-    )
+    return try {
+      insertBlobRows(
+        poolOffset,
+        snapshotKey,
+        snapshotChecksum,
+        dayOnlyKey,
+        dayOnlyChecksum,
+        dek,
+        snapshotMaxEventDate,
+      )
+    } catch (e: StatusException) {
+      if (e.status.code != Status.Code.ALREADY_EXISTS) throw e
+      val snapshot = findUploadBlob(poolOffset, RankIndexBlob.BlobType.SNAPSHOT) ?: throw e
+      val dayOnly = findUploadBlob(poolOffset, RankIndexBlob.BlobType.DAY_ONLY) ?: throw e
+      validateCommittedPair(poolOffset, snapshot, dayOnly)
+      val winnerUris = setOf(snapshot.blobUri, dayOnly.blobUri)
+      for (attemptKey in listOf(snapshotKey, dayOnlyKey)) {
+        if (attemptKey !in winnerUris) rankIndexStore.deleteBlob(attemptKey)
+      }
+      OutputRankIndexBlobs(snapshot, dayOnly)
+    }
+  }
+
+  /** Verifies that both durable records belong to one complete committed output attempt. */
+  private suspend fun validateCommittedPair(
+    poolOffset: Long,
+    snapshot: RankIndexBlob,
+    dayOnly: RankIndexBlob,
+  ) {
+    for ((blob, type) in
+      listOf(
+        snapshot to RankIndexBlob.BlobType.SNAPSHOT,
+        dayOnly to RankIndexBlob.BlobType.DAY_ONLY,
+      )) {
+      check(
+        blob.name.startsWith("$rawImpressionUpload/rankIndexBlobs/") &&
+          blob.cmmsModelLine == modelLine &&
+          blob.blobType == type &&
+          blob.hasPoolOffset() &&
+          blob.poolOffset == poolOffset &&
+          blob.blobUri.isNotBlank() &&
+          blob.blobChecksum.size() == 32 &&
+          blob.hasEncryptedDek() &&
+          blob.hasMaxEventDate() &&
+          blob.hasCreateTime()
+      ) {
+        "Invalid committed $type for $rawImpressionUpload subpool $poolOffset"
+      }
+      // Constructing the encrypted client validates/unwraps the stored key; getBlob does not scan
+      // the payload. Registered metadata is published only after both attempt writes succeed.
+      check(rankIndexStore.blobSize(blob.blobUri, blob.encryptedDek) > 0L) {
+        "Committed $type data is missing for $rawImpressionUpload subpool $poolOffset"
+      }
+    }
+    check(
+      snapshot.encryptedDek == dayOnly.encryptedDek && snapshot.createTime == dayOnly.createTime
+    ) {
+      "Committed snapshot and DAY_ONLY do not belong to the same output attempt"
+    }
+    check(
+      dayOnly.maxEventDate == maxEventDate &&
+        epochDayOf(snapshot.maxEventDate) >= epochDayOf(maxEventDate)
+    ) {
+      "Committed rank pair does not match the dispatch date"
+    }
   }
 
   private data class OutputRankIndexBlobs(val snapshot: RankIndexBlob, val dayOnly: RankIndexBlob)
@@ -840,12 +898,12 @@ class SubpoolRanker(
         val count = record.ranksCount
         var off = 0
         for (i in 0 until count) {
-          val keyHi = EventIdDigestBytes.readHi(fps, off)
-          val keyLo = EventIdDigestBytes.readLo(fps, off + 8)
+          val keyHi = UserIdDigestBytes.readHi(fps, off)
+          val keyLo = UserIdDigestBytes.readLo(fps, off + 8)
           if (todayFps.containsKey(keyHi, keyLo)) {
             ranks.put(keyHi, keyLo, record.getRanks(i))
           }
-          off += EventIdDigestBytes.WIDTH
+          off += UserIdDigestBytes.WIDTH
         }
         totalEntries += count
       }

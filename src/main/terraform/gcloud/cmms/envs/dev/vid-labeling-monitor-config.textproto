@@ -67,6 +67,10 @@ configs {
           }
         }
       }
+      event_template_field_mapping {
+        key: "video.completed_fraction"
+        value: "video_completed_fraction"
+      }
       event_template_descriptor_blob_uri: "gs://edpa-configs-storage-dev-bucket/results_fulfiller_event_proto_descriptor.pb"
       event_template_type: "wfa.measurement.api.v2alpha.event_templates.testing.v1.TestEvent"
       population_spec_blob_uri: "gs://edpa-configs-storage-dev-bucket/vid-labeler-population-spec.textproto"
@@ -161,6 +165,10 @@ configs {
           }
         }
       }
+      event_template_field_mapping {
+        key: "video.completed_fraction"
+        value: "video_completed_fraction"
+      }
       event_template_descriptor_blob_uri: "gs://edpa-configs-storage-dev-bucket/results_fulfiller_event_proto_descriptor.pb"
       event_template_type: "wfa.measurement.api.v2alpha.event_templates.testing.v1.TestEvent"
       population_spec_blob_uri: "gs://edpa-configs-storage-dev-bucket/vid-labeler-population-spec.textproto"
@@ -254,6 +262,10 @@ configs {
             }
           }
         }
+      }
+      event_template_field_mapping {
+        key: "video.completed_fraction"
+        value: "video_completed_fraction"
       }
       event_template_descriptor_blob_uri: "gs://edpa-configs-storage-dev-bucket/results_fulfiller_event_proto_descriptor.pb"
       event_template_type: "wfa.measurement.api.v2alpha.event_templates.testing.v1.TestEvent"

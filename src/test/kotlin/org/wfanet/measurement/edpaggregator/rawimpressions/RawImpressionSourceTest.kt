@@ -44,6 +44,7 @@ import org.wfanet.measurement.edpaggregator.v1alpha.listRawImpressionUploadFiles
 import org.wfanet.measurement.edpaggregator.v1alpha.rawImpressionUploadFile
 import org.wfanet.measurement.storage.ParquetRow
 import org.wfanet.measurement.storage.ParquetStorageClient
+import org.wfanet.measurement.storage.ParquetStorageClient.ParquetFooter
 import org.wfanet.measurement.storage.ParquetValue
 import org.wfanet.measurement.storage.parquetRow
 import org.wfanet.measurement.storage.parquetValue
@@ -132,7 +133,7 @@ class RawImpressionSourceTest {
     client: ParquetStorageClient,
     shardIndex: Int = 0,
     totalShards: Int = 1,
-    extractor: EventIdDigestExtractor = EventIdDigestExtractor(),
+    extractor: UserIdDigestExtractor = UserIdDigestExtractor(),
   ): RawImpressionSource<ParquetRawEvent> =
     RawImpressionSource(
       parquetStorageClient = client,
@@ -142,7 +143,7 @@ class RawImpressionSourceTest {
       userIdColumn = "event_id",
       shardIndex = shardIndex,
       totalShards = totalShards,
-      eventIdDigestExtractor = extractor,
+      userIdDigestExtractor = extractor,
       metrics = testMetrics,
       toEvent = { row, d -> if (d != null) DigestedEvent(row, d) else UndigestedEvent(row) },
     )
@@ -166,7 +167,7 @@ class RawImpressionSourceTest {
     opened: ConcurrentLinkedQueue<String>? = null,
     committed: ConcurrentLinkedQueue<String>? = null,
     closed: ConcurrentLinkedQueue<String>? = null,
-  ): suspend (String, Map<String, String>) -> RawImpressionSource.BlobSink<ParquetRawEvent> =
+  ): suspend (String, ParquetFooter) -> RawImpressionSource.BlobSink<ParquetRawEvent> =
     { blobUri, _ ->
       opened?.add(blobUri)
       object : RawImpressionSource.BlobSink<ParquetRawEvent> {
@@ -220,7 +221,7 @@ class RawImpressionSourceTest {
         metadataReadThrottler = metadataReadThrottler,
         rawImpressionUpload = UPLOAD,
         userIdColumn = "event_id",
-        eventIdDigestExtractor = EventIdDigestExtractor(),
+        userIdDigestExtractor = UserIdDigestExtractor(),
         metrics = testMetrics,
         inputFiles = listOf("$UPLOAD/files/x", "$UPLOAD/files/y"),
         toEvent = { row, d -> if (d != null) DigestedEvent(row, d) else UndigestedEvent(row) },
@@ -323,7 +324,7 @@ class RawImpressionSourceTest {
     val ids = (1..40).map { "event-$it" }
     writeFile(client, "s/a.parquet", ids.map { row(it) })
 
-    val extractor = EventIdDigestExtractor()
+    val extractor = UserIdDigestExtractor()
     val totalShards = 4
     val shardIndex = 1
     val expected =
@@ -353,7 +354,7 @@ class RawImpressionSourceTest {
           rawImpressionUploadFilesStub = filesStub,
           metadataReadThrottler = metadataReadThrottler,
           rawImpressionUpload = UPLOAD,
-          eventIdDigestExtractor = EventIdDigestExtractor(),
+          userIdDigestExtractor = UserIdDigestExtractor(),
           metrics = testMetrics,
           needsDigest = false,
           toEvent = { row, d -> if (d != null) DigestedEvent(row, d) else UndigestedEvent(row) },
@@ -452,7 +453,7 @@ class RawImpressionSourceTest {
         "event_id",
         0,
         0,
-        EventIdDigestExtractor(),
+        UserIdDigestExtractor(),
         toEvent = { row, d -> if (d != null) DigestedEvent(row, d) else UndigestedEvent(row) },
       )
     }
@@ -466,7 +467,7 @@ class RawImpressionSourceTest {
         "event_id",
         5,
         2,
-        EventIdDigestExtractor(),
+        UserIdDigestExtractor(),
         toEvent = { row, d -> if (d != null) DigestedEvent(row, d) else UndigestedEvent(row) },
       )
     }
@@ -480,7 +481,7 @@ class RawImpressionSourceTest {
         "event_id",
         0,
         1,
-        EventIdDigestExtractor(),
+        UserIdDigestExtractor(),
         toEvent = { row, d -> if (d != null) DigestedEvent(row, d) else UndigestedEvent(row) },
         maxOpenFiles = 0,
       )
@@ -495,7 +496,7 @@ class RawImpressionSourceTest {
         "event_id",
         0,
         1,
-        EventIdDigestExtractor(),
+        UserIdDigestExtractor(),
         toEvent = { row, d -> if (d != null) DigestedEvent(row, d) else UndigestedEvent(row) },
       )
     }
@@ -509,7 +510,7 @@ class RawImpressionSourceTest {
         "  ",
         0,
         1,
-        EventIdDigestExtractor(),
+        UserIdDigestExtractor(),
         toEvent = { row, d -> if (d != null) DigestedEvent(row, d) else UndigestedEvent(row) },
       )
     }
@@ -521,7 +522,7 @@ class RawImpressionSourceTest {
         metadataReadThrottler,
         UPLOAD,
         totalShards = 2,
-        eventIdDigestExtractor = EventIdDigestExtractor(),
+        userIdDigestExtractor = UserIdDigestExtractor(),
         needsDigest = false,
         toEvent = { row, _ -> UndigestedEvent(row) },
       )

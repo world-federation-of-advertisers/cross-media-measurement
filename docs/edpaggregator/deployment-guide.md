@@ -81,6 +81,63 @@ for the values controlled by each flag. Full gRPC request/response debug logging
 has its own setting; markets that disable value logging should review that
 setting as well.
 
+## Scrubbing retained impression identifiers
+
+The impression scrub worker and its queue must be deployed before submitting
+requests. Give operators access to a private staging prefix dedicated to scrub
+requests. Grant operators both storage.objects.create and storage.objects.get
+on that prefix: the CLI reads the existing generation to verify a retry. Do
+not grant public access or configure upload notifications on this prefix. Use a lifecycle policy to expire request files after the allowed retry
+window; a retry needs the original object generation. Configure bucket
+retention and soft delete for the impression object prefixes according to the
+market's erasure obligations. A version held by these policies may remain
+recoverable even after Cloud Storage accepts a delete.
+
+Submit the **reference buckets** to delete from raw Parquet. The request applies
+to the specified top-level column and preserves impression rows and their event IDs.
+Coordinate replays, corrections, and backfills with the operator responsible
+for the upstream data; scrub requests do not filter future uploads.
+
+Create a one-column UTF-8 CSV file with a header of `reference_bucket` and one bucket per row.
+Use `--input-format plaintext` for an unencrypted file; the CLI
+uploads it unchanged. Use `--input-format edp-kms` for a file encrypted
+directly with the DataProvider's Cloud KMS key and no additional authenticated
+data. The CLI uploads that ciphertext unchanged; only the worker decrypts it.
+Direct Cloud KMS encryption limits the original CSV to 64 KiB.
+
+Plan for up to about one million users per plaintext request when each user has one reference ID.
+The reference IDs are numbers up to about four billion. Written as decimal digits in the CSV,
+one million IDs take about 10.5 MiB with one ID per line and LF line endings. This should cover
+most deletion requests. Use caution with files larger than 16 MiB or one million data rows:
+the workers load the list into memory. Check memory and runtime at the planned worker
+concurrency before submitting a larger request.
+
+For example, build `//src/main/kotlin/org/wfanet/measurement/edpaggregator/tools:ImpressionScrub`
+and invoke its launcher:
+
+```shell
+ImpressionScrub \
+  --secure-computation-public-api-target=SECURE_COMPUTATION_API_TARGET \
+  --secure-computation-public-api-cert-host=SECURE_COMPUTATION_CERT_HOST \
+  --tls-cert-file=CLIENT_CERT_PEM \
+  --tls-key-file=CLIENT_KEY_PEM \
+  --cert-collection-file=TRUSTED_ROOTS_PEM \
+  --data-provider=dataProviders/DATA_PROVIDER_ID \
+  --staging-prefix=gs://PRIVATE_STAGING_BUCKET/scrub-requests \
+  --request-id=REQUEST_UUID \
+  --reference-bucket-column=publisher_reference_bucket \
+  --input-format=plaintext \
+  --input-file=REFERENCE_BUCKETS_CSV
+```
+
+The command prints the submitted WorkItem name and state. Submission does not
+mean the scrub or purge is complete. Track the WorkItem until it succeeds.
+The CLI waits at most 30 seconds for each WorkItem RPC. If a submission times
+out or its outcome is unknown, retry with the same request UUID, input file,
+and options. Use a new UUID when submitting an amended
+request. Do not treat a purge still pending under a retention policy as an
+erasure confirmation.
+
 ## Architecture
 
 The EDP Aggregator is a distributed system spanning the following Google Cloud
@@ -270,11 +327,18 @@ deterministic WorkItem before creating it. If ResultsFulfiller exhausts its queu
 control plane leaves the WorkItem `FAILED` for operator investigation; scheduled fetches do not
 restart its dead-letter cycle. Rows already in `PROCESSING` remain discoverable for that recovery.
 
-The function runs with `max_instances = 1` and a `timeout_seconds` that exceeds the
-internal drain ticker interval (default `600` / 10 min in test environments; raise
-toward the gen2 HTTP maximum of `3600` for large backlogs). Widen the scheduler
-interval past the expected drain time so successive invocations never overlap. See
-the [Metadata Operator Guide](metadata-operator-guide.md) for sizing.
+The function runs with `max_instances = 1` and `concurrency = 1`. Halo-managed
+environments allow 1,740 seconds for the HTTP request and 1,800 seconds for the
+Scheduler attempt. [Cloud Scheduler serializes executions of one job](https://cloud.google.com/scheduler/docs/reference/rest/v1/projects.locations.jobs#Job):
+if a scan is still running, the next scheduled start is delayed. The five-minute
+schedule therefore keeps small workloads responsive without issuing overlapping
+scheduled requests during a longer scan.
+
+Keep the Scheduler attempt deadline above the HTTP timeout. An HTTP timeout ends
+the response but does not terminate application work; retries, duplicate deliveries,
+and independent test triggers still need idempotent handling. Instance concurrency
+alone is not a durable lock. See the [Metadata Operator Guide](metadata-operator-guide.md)
+for sizing.
 
 Config: [`RequisitionFetcherConfig`](#requisitionfetcher-config-requisitionfetcherconfig).
 
@@ -782,6 +846,86 @@ DataWatcher / DataWatcherDelete invoke over HTTP (used to grant `run.invoker`):
 
 ### Optional: VID Labeling pipeline
 
+Use one normal **Update CMMS** deployment for this stack. It applies the EDPA
+schema through the internal server's schema-updater init container, rolls metadata
+services, and uses Terraform to roll compatible workers and flags. Do not sequence
+individual services or edit Terraform-owned MIGs, schedulers, or flags by hand.
+
+#### Maintenance procedure for the VID labeling upgrade
+
+Use a coordinated maintenance window for the first upgrade to the new
+completion, batching, and output contracts. Deploy the metadata services that
+report final-shard completion before enabling workers that use it for direct
+labeling. Existing uploads have
+no persisted batching version, and older readers do not follow the immutable
+data URI selected by the new labeled-output sidecar. The output change applies
+to both memoized and non-memoized jobs that use the shared VidLabeler.
+
+1. Confirm a quiet intake window with the affected EDPs, or verify that their
+   new VID notifications can be held and replayed. Raw `done` markers are owned
+   by the publishers. Stopping workers or observing an empty queue does not
+   prevent new intake. Defer new healing and let active healing finish. Keep
+   workers running while existing VID work drains.
+2. Run `VidLabelingRolloutCheck --mode=MAINTENANCE` for all affected providers
+   and VID queues, including dispatch, SubpoolAssigner, VidRankBuilder,
+   VidLabeler, and DataAvailabilitySync. It checks the queues, uploads, model
+   lines, and healing operations, waits one maximum synchronization-lease
+   lifetime plus margin, then checks again. Keep new intake held throughout.
+   `DRAINED` is a point-in-time diagnostic.
+3. In WFA environments, run **Update CMMS** with `apply=true` and
+   `drain-workers=true`. Confirm the EDPA schema updater and metadata services
+   succeed. The final Terraform apply verifies the expected reader releases
+   are serving on their latest ready revisions before enabling VidLabeler.
+   With a separate pipeline, stop the drained workers, apply the EDPA schema
+   migrations in changelog order, deploy the upgraded metadata services and
+   readers, verify that the reader revisions are serving, then enable the new
+   writers. If the deployment reuses the EDPA Terraform module, it enforces
+   the reader check during activation.
+4. Verify a zero-membership upload from the test publisher with
+   `VidLabelingRolloutCheck --mode=ZERO_MEMBERSHIP`. Also run
+   `VidLabelingPublicationSmoke` on a fresh GCS prefix. It uses synthetic
+   impressions and a local test key to verify that two concurrent writers
+   produce one winning sidecar and that its selected output is decryptable.
+   Release production intake and resume healing after both checks pass.
+
+If no affected EDP uses the shared VidLabeler during the upgrade and no VID
+or healing work is outstanding, there is no intake to pause. The schema and
+reader-before-writer order still applies. After any new-format output has been
+published, keep sidecar-aware readers and compatible writers during recovery
+or rollback. Leave intake held if readiness or smoke verification fails.
+
+Example maintenance preflight (repeat `--data-provider` for every affected EDP
+and use the queue names from the deployment registry):
+
+```shell
+bazel run //src/main/kotlin/org/wfanet/measurement/edpaggregator/tools:VidLabelingRolloutCheck -- \
+  --mode=MAINTENANCE --data-provider=dataProviders/edp7 \
+  --queue=queues/vid-labeling-dispatch-queue --queue=queues/subpool-assigner-queue \
+  --queue=queues/vid-rank-builder-queue --queue=queues/vid-labeler-queue \
+  --queue=queues/data-availability-sync-queue \
+  --edpa-public-api-target=EDPA_TARGET --control-plane-target=CONTROL_PLANE_TARGET \
+  --tls-cert-file=edpa-client.crt --tls-key-file=edpa-client.key \
+  --cert-collection-file=edpa-roots.pem \
+  --control-plane-tls-cert-file=control-client.crt \
+  --control-plane-tls-key-file=control-client.key \
+  --control-plane-cert-collection-file=control-roots.pem
+```
+
+For zero-membership verification, use the same targets and TLS flags with one
+EDP, plus `--done-blob-uri`, `--done-blob-generation`, `--model-line` and
+`--expected-shards`. Rerun the verifier within the window while asynchronous
+work finishes.
+
+Configure the deployment environment's `VID_LABELING_PUBLICATION_SMOKE_TEST_PREFIX` with a
+reserved test prefix, such as `gs://TEST_BUCKET/rollout`. Use credentials scoped to that test
+area. The command rejects requests outside the configured bucket and prefix before accessing
+storage. With that setting in place, run the smoke under a fresh child prefix:
+
+```shell
+bazel run //src/main/kotlin/org/wfanet/measurement/edpaggregator/tools:VidLabelingPublicationSmoke -- \
+  --project=PROJECT_ID --blob-prefix=gs://TEST_BUCKET/rollout/SMOKE_RUN
+```
+
 The module can additionally deploy the memoized VID Labeling pipeline (Phase 0
 SubpoolAssigner, Phase 1 VidRankBuilder, Phase 2 VidLabeler) as Confidential Space
 TEE apps, plus a VidLabelingDispatcher, VidLabelingMonitor, and
@@ -805,6 +949,35 @@ supply:
 
 Leave `vid_labeling_workers = {}` to skip the phase workers/queues; provide worker
 entries only once your market has adopted VID labeling.
+
+The SubpoolAssigner runner requires `--vid-labeler-queue` in addition to
+`--vid-rank-builder-queue`. Set both to their configured Secure Computation queue names. When
+all fingerprint shards have succeeded, the worker chooses ranking for nonempty ranked-pool
+membership, or normal file-batched VID labeling for empty membership. Ordinary population
+routing and uploads with no rows inside the model-line active window can both take the empty
+route. The worker publishes every labeling WorkItem before requesting the parent state change.
+Its metadata mTLS identity must be permitted to create labeling jobs, and its control-plane
+identity must be permitted to publish to the labeling queue.
+
+For releases introducing this route, deploy the metadata services first, then VidLabeler and
+VidRankBuilder, and finally SubpoolAssigner with the new queue option. Since stock Terraform
+workers share `image_tag`, use prerequisite releases or hold Phase-0 consumption until the
+metadata and labeling consumers are ready. Verify ordinary-only and no-active-row uploads
+complete their dated availability handoffs, then verify a ranked upload on the same model line.
+For rollback, roll back SubpoolAssigner first and remove the new option when invoking an older
+binary. Keep the metadata services and VidLabeler until all no-snapshot labeling jobs drain.
+
+The VID-labeling monitor automatically replays a succeeded Phase-0 shard for a stalled
+`POOL_ASSIGNING` parent, including a completed upload with no ranked memberships. Recovery
+checks explicit Phase-0 completion and every expected shard, then resumes deterministic
+labeling-job creation and publication. The monitor retains its three-recovery-attempt limit.
+If an upload already exhausted those attempts, inspect the parent and all shard jobs and,
+under explicit operator authorization, resubmit the original SubpoolAssigner parameters in a
+new WorkItem with a fresh identity on the Phase-0 queue. Queue selection remains automatic;
+there is no per-upload recovery queue flag. Preserve the original files, jobs, and WorkItems.
+A parent already in `LABELING`, `AVAILABILITY_SYNCING`, `COMPLETED`, or `FAILED` is not reopened
+by a late Phase-0 delivery. The healing controller continues to use the same dispatcher and
+workers; its approval and fence requirements still apply.
 
 Each `VidLabelingConfig` must set `raw_impressions_blob_prefix` to that DataProvider's dedicated,
 bucket-relative raw-only root, without leading or trailing `/` characters. Keep labeled output,
@@ -1595,6 +1768,11 @@ the buckets, secrets, all Cloud Functions and their IAM, the ResultsFulfiller qu
 MIG, the schedulers, networking, the Spanner database, and the Metadata Storage API
 service account, and uploads every config file to `EDPA_CONFIG_BUCKET`.
 
+When VID dispatch metrics are created or changed, Terraform uses `gcloud` to
+check that the metrics are visible in Cloud Monitoring before creating or updating
+the alerts. On the Terraform runner, authenticate `gcloud` as the deployment
+identity and ensure it has `monitoring.metricDescriptors.get` on the project.
+
 ```bash
 terraform init
 terraform plan
@@ -1669,18 +1847,30 @@ already deployed (see [`docs/gke/kingdom-deployment.md`](../gke/kingdom-deployme
 
 #### Rolling out durable WorkItem publication
 
-The repository's top-level **Update CMMS** workflow is the supported upgrade path. Do not invoke its
-child deployment workflows independently; doing so bypasses the worker-quiescence barrier.
+The repository's top-level **Update CMMS** workflow is the supported upgrade path. Ordinary
+compatible upgrades use rolling updates with `drain-workers=false` (the default). They leave the
+fetcher scheduled and keep WorkItem publication and consumers enabled. Before Kingdom's rollout,
+a targeted Terraform apply prepares its node pool and schema-read permission, with their
+infrastructure dependencies, so incoming CPU requests fit and the index readiness check is authorized.
+The full Terraform apply remains after the API rollouts, before updating workers. Ordinary upgrades do not wait for
+the thirty-minute maintenance window.
 
-Configure the deployment, then run **Update CMMS** once. Before changing a deployment, the workflow
-validates the RequisitionFetcher and DataWatcher configuration, including direct-dispatch namespace
-exclusion and required control-plane settings. An environment-scoped concurrency lock prevents
-two runs from interleaving the worker-quiescence and API-rollout phases. The workflow
-performs the required order:
+Before changing a deployment, both modes validate the RequisitionFetcher and DataWatcher
+configuration, including direct-dispatch namespace exclusion and required control-plane settings.
+Kingdom index readiness is checked after the data server's startup migrator applies numbered
+schema changes and its rollout completes, before downstream deployments proceed. Configure Kingdom
+allows up to thirty minutes for the data-server rollout, with a thirty-five-minute Kubernetes
+progress deadline; other API rollout waits remain five minutes. These are maximum allowances, not
+fixed waits, and do not enable maintenance draining. An environment-scoped concurrency lock prevents
+two Update CMMS runs from interleaving.
+
+For an incompatible upgrade requiring coordinated shutdown, select `drain-workers=true` in
+**Update CMMS**. Do not invoke child deployment workflows independently; doing so bypasses its
+worker-quiescence barrier. This opt-in maintenance mode performs the following order:
 
 1. Pause the RequisitionFetcher scheduler after image publication and configuration validation.
    Record the confirmed pause time; control-plane and Terraform preparation count toward the
-   existing ten-minute drain window.
+   full thirty-minute Scheduler attempt window.
 2. Roll `secure-computation-internal-api-server` and
    `secure-computation-public-api-server` with WorkItem publication, legacy reconciliation, and
    dead-letter consumption paused. The APIs remain available to producers and existing workers;
@@ -1690,7 +1880,7 @@ performs the required order:
    the replacement instance template so a surge instance cannot pull work while quiescing.
 4. Wait for ResultsFulfiller, SubpoolAssigner, VidRankBuilder, and VidLabeler MIGs to become stable,
    then verify that each has target size zero and no remaining instances. Wait only the remaining
-   part of the RequisitionFetcher drain window before rolling Kingdom. For an initial deployment,
+   part of the RequisitionFetcher maintenance window before rolling Kingdom. For an initial deployment,
    Terraform creates the scheduler paused and the full window starts after that apply.
 5. Roll Kingdom, then roll the Secure Computation APIs again with WorkItem publication,
    reconciliation, and dead-letter consumption enabled. The DLQ listener defers a delivery while a
@@ -1703,14 +1893,21 @@ performs the required order:
 8. Continue the remaining deployment and tests normally.
 
 If the workflow fails after pausing RequisitionFetcher but before the final Terraform apply, leave
-RequisitionFetcher and any quiesced TEE consumers paused and rerun the complete **Update CMMS** workflow. Do not enable a TEE MIG
+RequisitionFetcher and any quiesced TEE consumers paused and rerun the complete **Update CMMS**
+workflow with `drain-workers=true`. Do not enable a TEE MIG
 independently. Do not manually scale the API deployments to zero: their manifests do not
 explicitly restore replica counts, so manual scaling can leave them stopped.
 
-DataWatcher and Pub/Sub remain running during this process. The workflow pauses the RequisitionFetcher
-Cloud Scheduler job early and Terraform keeps it paused during preparation. The existing ten-minute
-wait is measured from the confirmed pause, with preparation time deducted; it does not shorten the
-drain window or treat a Cloud Run request timeout as proof that application work has stopped. Unclaimed messages remain queued and must not be drained. Old
+DataWatcher and Pub/Sub remain running during maintenance. The workflow pauses the RequisitionFetcher
+Cloud Scheduler job early and Terraform keeps it paused during preparation. The thirty-minute
+allowance is measured from the confirmed pause, with preparation time deducted. It does not prove
+that every fetcher handler has stopped: HTTP timeouts do not terminate application work, and direct
+triggers bypass Scheduler. Avoid direct triggers during maintenance. An incompatible upgrade also
+requires confirming active fetches have ended; the timer alone cannot establish that. Automated
+admission blocking and active-handler verification are tracked in
+[#5210](https://github.com/world-federation-of-advertisers/cross-media-measurement/issues/5210).
+
+Unclaimed messages remain queued and must not be drained. Old
 and new API replicas may overlap in the first Kubernetes rolling update while old TEE workers are
 still running. Publication and legacy reconciliation are disabled on every new internal API replica
 during that rollout, preventing a new replica from introducing duplicate legacy deliveries. After
@@ -2033,3 +2230,18 @@ If a previous recovery already exists, it must be older than the configured
 `staleness_threshold` before another is created. A missing/future creation time or
 failed lookup defers recovery. This prevents repeated health requests or a lost
 HTTP response from consuming all three attempts while recovery is still in progress.
+
+Memoized Phase-2 dispatch requires a registration-complete upload before listing its
+immutable files. Keep the packing limits identical across retries: raw-byte limit,
+1,000 files per job, 512 KiB serialized job metadata, and 3 MiB/50 jobs per create RPC.
+Deploy matching metadata-service replay validation before updated producers.
+A reused labeling-job request ID with changed file or model-line membership returns
+ALREADY_EXISTS; retrying unchanged input preserves its existing job. Changing packing
+limits for an in-progress upload requires explicit reconciliation rather than treating
+changed batch-slot membership as replay.
+
+Labeling-job Create and BatchCreate retries return the original committed creation
+response: CREATED, update_time equal to create_time, the creation-time etag and no
+error_message. Identity and immutable membership are retained. GetVidLabelingJob
+exposes current lifecycle metadata and full stored diagnostics. Original creation
+responses prevent later failure text from inflating creation replay batches.
