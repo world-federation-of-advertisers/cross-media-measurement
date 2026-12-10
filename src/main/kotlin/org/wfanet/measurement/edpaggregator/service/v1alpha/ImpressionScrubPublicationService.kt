@@ -143,12 +143,17 @@ class ImpressionScrubPublicationService(
     fieldName: String
   ): InternalPublication.ObjectVersion {
     if (generation <= 0) invalidField("$fieldName.generation")
-    if (
-      uri.encodeToByteArray().size > MAX_URI_BYTES ||
-        !uri.startsWith("gs://") ||
-        uri.indexOf('/', startIndex = 5) !in 6 until uri.lastIndex
-    )
+    if (uri.encodeToByteArray().size > MAX_URI_BYTES || !uri.startsWith(GCS_URI_PREFIX)) {
       invalidField("$fieldName.uri")
+    }
+    val objectSeparator = uri.indexOf('/', startIndex = GCS_URI_PREFIX.length)
+    if (objectSeparator == -1 || objectSeparator == uri.lastIndex) {
+      invalidField("$fieldName.uri")
+    }
+    val bucket = uri.substring(GCS_URI_PREFIX.length, objectSeparator)
+    if (!GCS_BUCKET_NAME.matches(bucket) || bucket.split('.').any { it.length > 63 }) {
+      invalidField("$fieldName.uri")
+    }
     return InternalPublication.ObjectVersion.newBuilder()
       .setUri(uri)
       .setGeneration(generation)
@@ -234,6 +239,8 @@ class ImpressionScrubPublicationService(
         "PUBLICATION_REPLAY_UNAVAILABLE" to
           (Status.FAILED_PRECONDITION to "The stored publication cannot verify the replay"),
       )
+    private const val GCS_URI_PREFIX = "gs://"
+    private val GCS_BUCKET_NAME = Regex("[a-z0-9][a-z0-9._-]{1,220}[a-z0-9]")
     private const val MAX_URI_BYTES = 2_048
   }
 }
