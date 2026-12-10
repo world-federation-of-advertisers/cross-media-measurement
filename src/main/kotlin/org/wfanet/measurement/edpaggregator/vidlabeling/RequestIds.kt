@@ -143,6 +143,17 @@ object RequestIds {
   fun forMarkRawImpressionUploadModelLineLabeling(modelLineName: String): String =
     fromKey("markRawImpressionUploadModelLineLabeling:$modelLineName")
 
+  /**
+   * Key for a RankerJob's handoff on a model line. An explicit retry can reopen a failed model line
+   * using the same RankerJob; its durable failure ID distinguishes the new handoff from the earlier
+   * one and remains unchanged on broker redelivery.
+   */
+  fun forRankerJobLabelingHandoff(
+    modelLineName: String,
+    rankerJobName: String,
+    failureAttemptId: String,
+  ): String = fromKey("rankerJobLabelingHandoff:$modelLineName:$rankerJobName:$failureAttemptId")
+
   fun forMarkRawImpressionUploadModelLineAvailabilitySyncing(modelLineName: String): String =
     fromKey("markRawImpressionUploadModelLineAvailabilitySyncing:$modelLineName")
 
