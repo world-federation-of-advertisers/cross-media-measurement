@@ -2741,6 +2741,7 @@ abstract class EventGroupsServiceTest<T : EventGroupsCoroutineImplBase> {
       val created: EventGroup = eventGroupsService.createEventGroup(request)
       assertThat(created.entityKey).isEqualTo(ENTITY_KEY)
       assertThat(created.entityMetadata).isEqualTo(ENTITY_METADATA)
+      assertThat(created.effectiveEntityMetadata).isEqualTo(ENTITY_METADATA)
 
       val fetched: EventGroup =
         eventGroupsService.getEventGroup(
@@ -2751,6 +2752,55 @@ abstract class EventGroupsServiceTest<T : EventGroupsCoroutineImplBase> {
         )
       assertThat(fetched.entityKey).isEqualTo(ENTITY_KEY)
       assertThat(fetched.entityMetadata).isEqualTo(ENTITY_METADATA)
+      assertThat(fetched.effectiveEntityMetadata).isEqualTo(ENTITY_METADATA)
+    }
+
+  @Test
+  fun `flat EventGroup preserves effective metadata presence across mutations`() =
+    runBlocking<Unit> {
+      val measurementConsumer =
+        population.createMeasurementConsumer(measurementConsumersService, accountsService)
+      val dataProvider = population.createDataProvider(dataProvidersService)
+      val emptyMetadata = Struct.getDefaultInstance()
+      val created =
+        eventGroupsService.createEventGroup(
+          createEventGroupRequest {
+            eventGroup = eventGroup {
+              externalDataProviderId = dataProvider.externalDataProviderId
+              externalMeasurementConsumerId = measurementConsumer.externalMeasurementConsumerId
+              entityMetadata = emptyMetadata
+            }
+          }
+        )
+      for (result in listOf(created, fetchEventGroup(created))) {
+        assertThat(result.hasEffectiveEntityMetadata()).isTrue()
+        assertThat(result.effectiveEntityMetadata).isEqualTo(emptyMetadata)
+      }
+
+      val cleared =
+        eventGroupsService.updateEventGroup(
+          updateEventGroupRequest { eventGroup = created.copy { clearEntityMetadata() } }
+        )
+      for (result in listOf(cleared, fetchEventGroup(cleared))) {
+        assertThat(result.hasEffectiveEntityMetadata()).isFalse()
+      }
+
+      val updated =
+        eventGroupsService.updateEventGroup(
+          updateEventGroupRequest {
+            eventGroup = cleared.copy { entityMetadata = ENTITY_METADATA }
+          }
+        )
+      val deleted =
+        eventGroupsService.deleteEventGroup(
+          deleteEventGroupRequest {
+            externalDataProviderId = updated.externalDataProviderId
+            externalEventGroupId = updated.externalEventGroupId
+          }
+        )
+      for (result in listOf(updated, deleted, fetchEventGroup(deleted))) {
+        assertThat(result.effectiveEntityMetadata).isEqualTo(ENTITY_METADATA)
+      }
     }
 
   @Test
@@ -3101,7 +3151,7 @@ abstract class EventGroupsServiceTest<T : EventGroupsCoroutineImplBase> {
     }
 
   @Test
-  fun `getEventGroup preserves absence of metadata on a live owner`() =
+  fun `getEventGroup falls back to local metadata when a live owner omits a key`() =
     runBlocking<Unit> {
       val request = newHierarchicalCreateRequest()
       val (root, parent) = request.hierarchyParents()
@@ -3119,8 +3169,7 @@ abstract class EventGroupsServiceTest<T : EventGroupsCoroutineImplBase> {
       val fetched = fetchEventGroup(child)
 
       assertThat(fetched.entityMetadata).isEqualTo(request.eventGroup.entityMetadata)
-      assertThat(fetched.effectiveEntityMetadata)
-        .isEqualTo(fetched.entityMetadata.copy { fields.remove("campaign_name") })
+      assertThat(fetched.effectiveEntityMetadata).isEqualTo(fetched.entityMetadata)
     }
 
   @Test
@@ -3590,7 +3639,7 @@ abstract class EventGroupsServiceTest<T : EventGroupsCoroutineImplBase> {
 
       val beforeActivation = fetchEventGroup(valid)
       assertThat(beforeActivation.entityPathList).isEmpty()
-      assertThat(beforeActivation.hasEffectiveEntityMetadata()).isFalse()
+      assertThat(beforeActivation.effectiveEntityMetadata).isEqualTo(valid.entityMetadata)
       activateHierarchy(valid.externalDataProviderId)
 
       val loaded =
@@ -3612,7 +3661,7 @@ abstract class EventGroupsServiceTest<T : EventGroupsCoroutineImplBase> {
       for (result in
         listOf(fetchEventGroup(invalid), loaded.getValue(invalid.externalEventGroupId))) {
         assertThat(result.entityPathList).isEmpty()
-        assertThat(result.hasEffectiveEntityMetadata()).isFalse()
+        assertThat(result.effectiveEntityMetadata).isEqualTo(invalid.entityMetadata)
       }
     }
 

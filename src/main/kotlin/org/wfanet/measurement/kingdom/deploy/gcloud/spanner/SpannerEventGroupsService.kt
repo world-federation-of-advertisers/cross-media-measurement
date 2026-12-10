@@ -340,6 +340,8 @@ class SpannerEventGroupsService(
           if (committed.hasEffectiveEntityMetadata()) {
             effectiveEntityMetadata = committed.effectiveEntityMetadata
           }
+        } else if (eventGroup.hasEntityMetadata()) {
+          effectiveEntityMetadata = entityMetadata
         }
       }
     }
@@ -386,7 +388,12 @@ class SpannerEventGroupsService(
     grpcRequire(request.externalEventGroupId > 0L) { "external_event_group_id unspecified" }
 
     try {
-      return DeleteEventGroup(request).execute(client, idGenerator)
+      val deleted = DeleteEventGroup(request).execute(client, idGenerator)
+      return if (deleted.hasEntityMetadata()) {
+        deleted.copy { effectiveEntityMetadata = entityMetadata }
+      } else {
+        deleted
+      }
     } catch (e: EventGroupHierarchyConflictException) {
       throw e.asStatusRuntimeException(Status.Code.FAILED_PRECONDITION)
     } catch (e: EventGroupNotFoundException) {

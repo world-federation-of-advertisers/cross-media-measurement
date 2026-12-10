@@ -107,7 +107,14 @@ class EventGroupHierarchyReader(
     val parentsWithChildren = findParentsWithChildren(projections)
 
     return projections.map { projection ->
-      if (projection.hierarchyLevels == null) return@map projection.group
+      if (projection.hierarchyLevels == null) {
+        val group = projection.group
+        return@map if (group.hasEntityMetadata()) {
+          group.copy { effectiveEntityMetadata = entityMetadata }
+        } else {
+          group
+        }
+      }
 
       val path = projection.group.entityPathList
       val ancestors = ancestorsByProvider[projection.dataProviderId].orEmpty()
@@ -123,22 +130,21 @@ class EventGroupHierarchyReader(
         }
         hasChildren =
           projection.childScope?.let { path in parentsWithChildren[it].orEmpty() } == true
-        effectiveEntityMetadata =
+        val resolvedMetadata =
           entityMetadata.copy {
             for ((index, level) in projection.ancestorLevels.withIndex()) {
               val ancestor = ancestors[projection.ancestorKey(index)] ?: continue
               if (ancestor.entityPathList != path.take(index + 1)) continue
 
               for (key in level.entityMetadataKeysList) {
-                val ownerValue = ancestor.entityMetadata.fieldsMap[key]
-                if (ownerValue != null) {
-                  fields[key] = ownerValue
-                } else {
-                  fields.remove(key)
-                }
+                val ownerValue = ancestor.entityMetadata.fieldsMap[key] ?: continue
+                fields[key] = ownerValue
               }
             }
           }
+        if (projection.group.hasEntityMetadata() || resolvedMetadata.fieldsCount > 0) {
+          effectiveEntityMetadata = resolvedMetadata
+        }
       }
     }
   }

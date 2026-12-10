@@ -2879,4 +2879,26 @@ class EventGroupsServiceTest {
     assertThat(response.eventGroupMetadata.selectorCase)
       .isEqualTo(EventGroupMetadata.SelectorCase.SELECTOR_NOT_SET)
   }
+
+  @Test
+  fun `getEventGroup preserves explicitly empty effective metadata`() {
+    val internalEventGroup =
+      INTERNAL_EVENT_GROUP.copy {
+        details = details.copy { clearMetadata() }
+        entityMetadata = struct {}
+        effectiveEntityMetadata = struct {}
+      }
+    internalEventGroupsMock.stub {
+      onBlocking { getEventGroup(any()) }.thenReturn(internalEventGroup)
+    }
+
+    val response =
+      withDataProviderPrincipal(DATA_PROVIDER_NAME) {
+        runBlocking { service.getEventGroup(getEventGroupRequest { name = EVENT_GROUP_NAME }) }
+      }
+
+    assertThat(response.eventGroupMetadata.hasEntityMetadata()).isTrue()
+    assertThat(response.eventGroupMetadata.hasEffectiveEntityMetadata()).isTrue()
+    assertThat(response.eventGroupMetadata.effectiveEntityMetadata.fieldsCount).isEqualTo(0)
+  }
 }
