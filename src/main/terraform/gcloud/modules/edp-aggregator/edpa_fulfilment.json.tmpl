@@ -17,7 +17,7 @@
         "widget": {
           "title": "Fulfilment",
           "text": {
-            "content": "Use oldest queue delivery age to spot stalled work. Latencies only include completions. The instance group threshold is its configured maximum. Confidential Space does not expose application restarts; changes in VM count can be autoscaling. Heap is grouped by VM. Current deployment uses a shared telemetry service name, so the heap panel contains both fulfilment and VID workers. Unlabeled older worker samples remain in the overall charts and can appear as an unattributed group when no provider is selected. A missing fresh WorkItem snapshot is unknown; zero means the snapshot included the queue but saw no WorkItems for that state. The age chart is blank for an empty queue; a real WorkItem can have an age of zero seconds.",
+            "content": "Use oldest queue delivery age to spot stalled work. Latencies only include completions. The instance group threshold is its configured maximum. Confidential Space does not expose application restarts; changes in VM count can be autoscaling. Heap is grouped by VM. Current deployment uses a shared telemetry service name, so the heap panel contains both fulfilment and VID workers. The overall charts use the existing worker-wide metrics. The per-provider charts show data once workers export the separate provider metrics. A missing fresh WorkItem snapshot is unknown; zero means the snapshot included the queue but saw no WorkItems for that state. The age chart is blank for an empty queue; a real WorkItem can have an age of zero seconds.",
             "format": "MARKDOWN"
           }
         }
@@ -471,7 +471,7 @@
                 "plotType": "LINE",
                 "timeSeriesQuery": {
                   "timeSeriesFilter": {
-                    "filter": "metric.type = \"workload.googleapis.com/edpa.results_fulfiller.requisitions_processed\" AND resource.labels.project_id = \"${project}\" AND resource.type = \"gce_instance\"",
+                    "filter": "metric.type = \"workload.googleapis.com/edpa.results_fulfiller.requisitions_processed_by_provider\" AND resource.labels.project_id = \"${project}\" AND resource.type = \"gce_instance\"",
                     "aggregation": {
                       "alignmentPeriod": "300s",
                       "perSeriesAligner": "ALIGN_DELTA",
@@ -506,7 +506,7 @@
                 "plotType": "LINE",
                 "timeSeriesQuery": {
                   "timeSeriesFilter": {
-                    "filter": "metric.type = \"workload.googleapis.com/edpa.results_fulfiller.report_fulfillment_latency\" AND resource.labels.project_id = \"${project}\" AND resource.type = \"gce_instance\"",
+                    "filter": "metric.type = \"workload.googleapis.com/edpa.results_fulfiller.report_fulfillment_latency_by_provider\" AND resource.labels.project_id = \"${project}\" AND resource.type = \"gce_instance\"",
                     "aggregation": {
                       "alignmentPeriod": "300s",
                       "perSeriesAligner": "ALIGN_DELTA",
@@ -540,7 +540,7 @@
                 "plotType": "LINE",
                 "timeSeriesQuery": {
                   "timeSeriesFilter": {
-                    "filter": "metric.type = \"workload.googleapis.com/edpa.results_fulfiller.requisition_fulfillment_latency\" AND resource.labels.project_id = \"${project}\" AND resource.type = \"gce_instance\"",
+                    "filter": "metric.type = \"workload.googleapis.com/edpa.results_fulfiller.requisition_fulfillment_latency_by_provider\" AND resource.labels.project_id = \"${project}\" AND resource.type = \"gce_instance\"",
                     "aggregation": {
                       "alignmentPeriod": "300s",
                       "perSeriesAligner": "ALIGN_DELTA",
