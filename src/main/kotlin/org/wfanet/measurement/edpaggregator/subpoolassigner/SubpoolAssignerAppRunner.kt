@@ -21,6 +21,7 @@ import com.google.protobuf.Parser
 import org.wfanet.measurement.common.commandLineMain
 import org.wfanet.measurement.edpaggregator.BaseVidLabelingTeeAppRunner
 import org.wfanet.measurement.edpaggregator.StorageConfig
+import org.wfanet.measurement.edpaggregator.rawimpressions.CompleteGcsStorageClient
 import org.wfanet.measurement.edpaggregator.rawimpressions.gcsHadoopConfiguration
 import org.wfanet.measurement.edpaggregator.runBlockingWithTelemetry
 import org.wfanet.measurement.edpaggregator.v1alpha.PoolAssignmentJobServiceGrpcKt.PoolAssignmentJobServiceCoroutineStub
@@ -29,10 +30,13 @@ import org.wfanet.measurement.edpaggregator.v1alpha.RawImpressionUploadFileServi
 import org.wfanet.measurement.edpaggregator.v1alpha.RawImpressionUploadModelLineServiceGrpcKt.RawImpressionUploadModelLineServiceCoroutineStub
 import org.wfanet.measurement.edpaggregator.v1alpha.RawImpressionUploadServiceGrpcKt.RawImpressionUploadServiceCoroutineStub
 import org.wfanet.measurement.edpaggregator.v1alpha.SubpoolAssignerParams.StorageParams
+import org.wfanet.measurement.edpaggregator.v1alpha.VidLabelingJobServiceGrpcKt.VidLabelingJobServiceCoroutineStub
+import org.wfanet.measurement.gcloud.gcs.GcsStorageRetryConfig
 import org.wfanet.measurement.gcloud.pubsub.DefaultGooglePubSubClient
 import org.wfanet.measurement.securecomputation.controlplane.v1alpha.WorkItem
 import org.wfanet.measurement.securecomputation.controlplane.v1alpha.WorkItemAttemptsGrpcKt
 import org.wfanet.measurement.securecomputation.controlplane.v1alpha.WorkItemsGrpcKt
+import org.wfanet.measurement.storage.SelectedStorageClient
 import picocli.CommandLine
 
 /**
@@ -43,9 +47,9 @@ import picocli.CommandLine
  * mutual-TLS channel to the Secure Computation control plane for `WorkItem` / `WorkItemAttempt`
  * writes and a mutual-TLS channel to the EDP Aggregator metadata-storage public API for the
  * `RawImpressionUpload`, `RawImpressionUploadFile`, `RawImpressionUploadModelLine`, `RankerJob`,
- * and `PoolAssignmentJob` services, subscribes to the Phase-0 Pub/Sub topic, wires the production
- * storage / Parquet / pool-emit-model / per-EDP KEK seams (via [BaseVidLabelingTeeAppRunner]), and
- * hands everything to [SubpoolAssignerApp.run].
+ * `VidLabelingJob`, and `PoolAssignmentJob` services, subscribes to the Phase-0 Pub/Sub topic,
+ * wires the production storage / Parquet / pool-emit-model / per-EDP KEK seams (via
+ * [BaseVidLabelingTeeAppRunner]), and hands everything to [SubpoolAssignerApp.run].
  */
 @CommandLine.Command(name = "subpool_assigner_app_runner")
 class SubpoolAssignerAppRunner :
@@ -60,6 +64,13 @@ class SubpoolAssignerAppRunner :
     required = true,
   )
   private lateinit var vidRankBuilderQueue: String
+
+  @CommandLine.Option(
+    names = ["--vid-labeler-queue"],
+    description = ["Resource name of the queue for Phase-2 VID labeling after empty Phase 0."],
+    required = true,
+  )
+  private lateinit var vidLabelerQueue: String
 
   private val getStorageConfig: (StorageParams) -> StorageConfig = { storageParams ->
     // Carry blob_prefix so buildStorageClient can root the multi-key subpool-map store at its
@@ -97,6 +108,7 @@ class SubpoolAssignerAppRunner :
         workItemsClient = workItemsClient,
         workItemAttemptsClient = workItemAttemptsClient,
         vidRankBuilderQueue = vidRankBuilderQueue,
+        vidLabelerQueue = vidLabelerQueue,
         kmsClients = kmsClientsMap,
         getSubpoolMapStorageConfig = getStorageConfig,
         getRawImpressionsStorageConfig = getStorageConfig,
@@ -104,10 +116,21 @@ class SubpoolAssignerAppRunner :
         rawImpressionUploadsStub = rawImpressionUploadsClient,
         rawImpressionUploadModelLinesStub = rawImpressionUploadModelLinesClient,
         rankerJobsStub = rankerJobsClient,
+        vidLabelingJobsStub = VidLabelingJobServiceCoroutineStub(metadataStorageChannel),
         poolAssignmentJobsStub = poolAssignmentJobsClient,
         rawImpressionUploadFilesStub = rawImpressionUploadFilesClient,
         buildParquetStorageClient = { cfg, kms -> buildParquetStorageClient(cfg, kms) },
-        buildSubpoolMapStorageClient = { cfg -> buildStorageClient(cfg) },
+        buildSubpoolMapStorageClient = { cfg ->
+          val uri = SelectedStorageClient.parseBlobUri(requireNotNull(cfg.blobPrefix))
+          if (uri.scheme == "gs") {
+            CompleteGcsStorageClient(
+              GcsStorageRetryConfig.DEFAULT.buildStorageOptions(projectId = cfg.projectId).service,
+              uri.bucket,
+            )
+          } else {
+            buildStorageClient(cfg)
+          }
+        },
         loadPoolEmitLabeler = { modelStorageConfig, modelBlobPath ->
           VirtualPeoplePoolEmitLabeler.fromCompiledNodeBlob(
             readCompiledModelBlob(modelStorageConfig, modelBlobPath)

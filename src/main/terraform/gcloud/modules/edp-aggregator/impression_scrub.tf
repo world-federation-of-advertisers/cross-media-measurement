@@ -19,7 +19,7 @@ variable "impression_scrub_dev_fixture" {
 }
 
 locals {
-  impression_scrub_fixture_enabled  = var.impression_scrub_dev_fixture == null ? toset([]) : toset(["fixture"])
+  impression_scrub_fixture_enabled  = var.impression_scrub_dev_fixture == null ? {} : { fixture = var.impression_scrub_dev_fixture }
   impression_scrub_fixture_provider = "edpa-scrub-cloud-fixture"
   impression_scrub_fixture_bucket   = "${data.google_project.project.project_id}-edpa-scrub-fixture"
   impression_scrub_image            = "ghcr.io/world-federation-of-advertisers/edp-aggregator/impression_scrub"
@@ -210,8 +210,8 @@ module "impression_scrub_tee" {
     "--secure-computation-cert-collection-file-path", "/tmp/edpa_certs/secure-computation.pem",
     "--metadata-storage-cert-collection-secret-id", "edpaggregator-root-ca",
     "--metadata-storage-cert-collection-file-path", "/tmp/edpa_certs/edpa-root.pem",
-    "--secure-computation-public-api-target", var.impression_scrub_dev_fixture.secure_computation_target,
-    "--metadata-storage-public-api-target", var.impression_scrub_dev_fixture.metadata_target,
+    "--secure-computation-public-api-target", each.value.secure_computation_target,
+    "--metadata-storage-public-api-target", each.value.metadata_target,
     "--subscription-id", module.impression_scrub_queue[each.key].pubsub_subscription.name,
     "--google-project-id", data.google_project.project.project_id,
     "--scrub-storage-config", "gs://${google_storage_bucket_object.impression_scrub_config[each.key].bucket}/${google_storage_bucket_object.impression_scrub_config[each.key].name}",
