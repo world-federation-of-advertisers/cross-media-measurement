@@ -5204,6 +5204,8 @@ class BasicReportsServiceTest {
       defaultReportStartHour = defaultReportStartHour,
       baseExternalImpressionQualificationFilterIds = baseExternalImpressionQualificationFilterIds,
       enableReportingSetReportingUnitComponents = true,
+      multimeasurementBasicReportsEnabled = false,
+      multimeasurementBasicReportsMeasurementConsumers = emptySet(),
     )
   }
 
