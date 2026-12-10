@@ -173,11 +173,6 @@ import org.wfanet.measurement.common.throttler.testing.FakeThrottler
 import org.wfanet.measurement.common.toProtoTime
 import org.wfanet.measurement.computation.DifferentialPrivacyParams
 import org.wfanet.measurement.computation.ResultMinimumThresholds
-import org.wfanet.measurement.config.edpaggregator.dataProviderValidationConfig
-import org.wfanet.measurement.config.edpaggregator.dataProviderValidationConfigs
-import org.wfanet.measurement.config.edpaggregator.httpEndpointSink
-import org.wfanet.measurement.config.edpaggregator.toleranceBand
-import org.wfanet.measurement.config.edpaggregator.toleranceConfig
 import org.wfanet.measurement.consent.client.common.toEncryptionPublicKey
 import org.wfanet.measurement.consent.client.measurementconsumer.*
 import org.wfanet.measurement.consent.client.measurementconsumer.signEncryptionPublicKey
@@ -215,6 +210,8 @@ import org.wfanet.measurement.edpaggregator.v1alpha.RequisitionMetadataServiceGr
 import org.wfanet.measurement.edpaggregator.v1alpha.RequisitionMetadataServiceGrpcKt.RequisitionMetadataServiceCoroutineStub
 import org.wfanet.measurement.edpaggregator.v1alpha.ResultsFulfillerParams.ImpressionCapMode
 import org.wfanet.measurement.edpaggregator.v1alpha.ResultsFulfillerParams.TrusTeeV2Config.ImpressionCountMode
+import org.wfanet.measurement.edpaggregator.v1alpha.ResultsFulfillerParamsKt.ImpressionValidationParamsKt.toleranceBand
+import org.wfanet.measurement.edpaggregator.v1alpha.ResultsFulfillerParamsKt.impressionValidationParams
 import org.wfanet.measurement.edpaggregator.v1alpha.StartProcessingRequisitionMetadataRequest
 import org.wfanet.measurement.edpaggregator.v1alpha.copy
 import org.wfanet.measurement.edpaggregator.v1alpha.encryptedDek
@@ -224,9 +221,8 @@ import org.wfanet.measurement.edpaggregator.v1alpha.impressionMetadata
 import org.wfanet.measurement.edpaggregator.v1alpha.listImpressionMetadataResponse
 import org.wfanet.measurement.edpaggregator.v1alpha.listRequisitionMetadataResponse
 import org.wfanet.measurement.edpaggregator.v1alpha.requisitionMetadata
-import org.wfanet.measurement.edpaggregator.validation.DataProviderValidationConfigsLoader
+import org.wfanet.measurement.edpaggregator.v1alpha.resultsFulfillerParams
 import org.wfanet.measurement.edpaggregator.validation.EdpValidationMetrics
-import org.wfanet.measurement.edpaggregator.validation.EdpValidationPostProcessor
 import org.wfanet.measurement.edpaggregator.validation.ValidationCloudFunctionClient
 import org.wfanet.measurement.edpaggregator.validation.testing.FakeImpressionQueryFunction
 import org.wfanet.measurement.eventdataprovider.requisition.v2alpha.common.InMemoryVidIndexMap
@@ -5292,7 +5288,7 @@ class ResultsFulfillerTest {
     }
 
   @Test
-  fun `impression validation fails on a deviation but the requisition is still fulfilled`() =
+  fun `impression validation refuses the requisition before fulfillment on a deviation`() =
     runBlocking {
       val run =
         fulfillWithImpressionValidation(
@@ -5303,8 +5299,32 @@ class ResultsFulfillerTest {
         )
 
       assertThat(run.reportResult()).isEqualTo("FAILED")
+      verifyBlocking(requisitionsServiceMock, never()) { fulfillDirectRequisition(any()) }
+      verifyBlocking(requisitionMetadataServiceMock, never()) { fulfillRequisitionMetadata(any()) }
+      val refusal =
+        argumentCaptor<RefuseRequisitionRequest> {
+            verifyBlocking(requisitionsServiceMock, times(1)) { refuseRequisition(capture()) }
+          }
+          .firstValue
+      assertThat(refusal.refusal.justification)
+        .isEqualTo(Requisition.Refusal.Justification.UNFULFILLABLE)
+      verifyBlocking(requisitionMetadataServiceMock, times(1)) { refuseRequisitionMetadata(any()) }
+    }
+
+  @Test
+  fun `impression validation fulfills a requisition whose deviation is within the warning band`() =
+    runBlocking {
+      val run =
+        fulfillWithImpressionValidation(
+          mapOf(
+            FakeImpressionQueryFunction.IMPRESSION_COUNT_ENV to
+              (VALIDATION_IMPRESSION_COUNT * 105 / 100).toString()
+          )
+        )
+
+      assertThat(run.reportResult()).isEqualTo("PASSED")
       verifyBlocking(requisitionsServiceMock, times(1)) { fulfillDirectRequisition(any()) }
-      verifyBlocking(requisitionMetadataServiceMock, times(1)) { fulfillRequisitionMetadata(any()) }
+      verifyBlocking(requisitionsServiceMock, never()) { refuseRequisition(any()) }
     }
 
   @Test
@@ -5331,6 +5351,7 @@ class ResultsFulfillerTest {
         )
         .containsExactly("http_500")
       verifyBlocking(requisitionsServiceMock, times(1)) { fulfillDirectRequisition(any()) }
+      verifyBlocking(requisitionsServiceMock, never()) { refuseRequisition(any()) }
     }
 
   @Test
@@ -5529,6 +5550,10 @@ class ResultsFulfillerTest {
       )
     whenever(requisitionsServiceMock.getRequisition(any()))
       .thenReturn(requisition { state = Requisition.State.UNFULFILLED })
+    whenever(requisitionsServiceMock.refuseRequisition(any()))
+      .thenReturn(requisition { state = Requisition.State.REFUSED })
+    whenever(requisitionMetadataServiceMock.refuseRequisitionMetadata(any()))
+      .thenReturn(requisitionMetadata { state = RequisitionMetadata.State.REFUSED })
 
     val kmsClient = FakeKmsClient()
     val kekUri = FakeKmsClient.KEY_URI_PREFIX + "validation-kek"
@@ -5612,35 +5637,31 @@ class ResultsFulfillerTest {
           functionProcess.start(
             functionEnv + (FakeImpressionQueryFunction.REQUEST_FILE_ENV to requestFile.toString())
           )
+        val params = resultsFulfillerParams {
+          dataProvider = configuredDataProvider
+          impressionValidation = impressionValidationParams {
+            endpointUri = "http://localhost:$port"
+            warning = toleranceBand {
+              thresholdFraction = 0.02
+              minimumAbsoluteDeviation = 1
+            }
+            failure = toleranceBand {
+              thresholdFraction = 0.10
+              minimumAbsoluteDeviation = 1
+            }
+            minimumImpressionCount = 0
+          }
+        }
         val validator =
-          RequisitionImpressionValidator(
-            postProcessor =
-              EdpValidationPostProcessor(
-                configs =
-                  DataProviderValidationConfigsLoader.validated(
-                    dataProviderValidationConfigs {
-                      configs += dataProviderValidationConfig {
-                        dataProvider = configuredDataProvider
-                        endpoint = httpEndpointSink { endpointUri = "http://localhost:$port" }
-                        tolerance = toleranceConfig {
-                          warning = toleranceBand {
-                            thresholdFraction = 0.02
-                            minimumAbsoluteDeviation = 1
-                          }
-                          failure = toleranceBand {
-                            thresholdFraction = 0.10
-                            minimumAbsoluteDeviation = 1
-                          }
-                          minimumImpressionCount = 0
-                        }
-                      }
-                    }
-                  ),
-                client = ValidationCloudFunctionClient(idTokenProvider = idTokenProvider),
-                logMeasurementValues = false,
-                metrics = validationMetrics,
+          RequisitionImpressionValidator.fromParams(
+            dataProvider = params.dataProvider,
+            impressionValidation =
+              checkNotNull(
+                ResultsFulfillerParamsValidator.impressionValidationWithDefaults(params)
               ),
+            client = ValidationCloudFunctionClient(idTokenProvider = idTokenProvider),
             metrics = validationMetrics,
+            logMeasurementValues = false,
           )
 
         ResultsFulfiller(

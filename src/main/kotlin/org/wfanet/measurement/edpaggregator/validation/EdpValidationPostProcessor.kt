@@ -276,7 +276,7 @@ class EdpValidationPostProcessor(
           val minimumImpressionCount =
             if (config.tolerance.hasMinimumImpressionCount())
               config.tolerance.minimumImpressionCount
-            else DataProviderValidationConfigsLoader.DEFAULT_MINIMUM_IMPRESSION_COUNT
+            else DEFAULT_MIN_IMPRESSION_COUNT
           if (publisherCount < minimumImpressionCount) {
             // Publisher count is below the configured floor; skip validation without comparing.
             logger.info(
@@ -396,5 +396,8 @@ class EdpValidationPostProcessor(
   companion object {
     private val logger: Logger = Logger.getLogger(EdpValidationPostProcessor::class.java.name)
     private val DEFAULT_TIMEOUT: Duration = Duration.ofSeconds(30)
+    // Default impression-count floor applied when `ToleranceConfig.minimum_impression_count` is
+    // unset, per its proto contract. An explicit 0 disables the floor (always validate).
+    private const val DEFAULT_MIN_IMPRESSION_COUNT = 1000L
   }
 }

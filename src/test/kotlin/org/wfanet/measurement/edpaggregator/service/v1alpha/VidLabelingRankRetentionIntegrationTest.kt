@@ -18,7 +18,10 @@ package org.wfanet.measurement.edpaggregator.service.v1alpha
 
 import com.google.common.truth.Truth.assertThat
 import com.google.protobuf.ByteString
+import io.grpc.Status
+import io.grpc.StatusException
 import java.io.IOException
+import java.util.UUID
 import kotlin.test.assertFailsWith
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.runBlocking
@@ -28,8 +31,12 @@ import org.wfanet.measurement.edpaggregator.rawimpressions.RankIndexStore
 import org.wfanet.measurement.edpaggregator.service.v1alpha.VidLabelingPipelineTestHarness.Companion.EVENT_DATE
 import org.wfanet.measurement.edpaggregator.service.v1alpha.VidLabelingPipelineTestHarness.Companion.MEMOIZED_MODEL_LINE
 import org.wfanet.measurement.edpaggregator.testing.VidLabelingRpcThrottlersTestHelper
+import org.wfanet.measurement.edpaggregator.v1alpha.MarkRawImpressionUploadModelLineLabelingRequest
 import org.wfanet.measurement.edpaggregator.v1alpha.RankIndexBlob
 import org.wfanet.measurement.edpaggregator.v1alpha.RawImpressionUpload
+import org.wfanet.measurement.edpaggregator.v1alpha.RawImpressionUploadModelLine
+import org.wfanet.measurement.edpaggregator.v1alpha.markRawImpressionUploadModelLineFailedRequest
+import org.wfanet.measurement.edpaggregator.v1alpha.markRawImpressionUploadModelLineLabelingRequest
 import org.wfanet.measurement.edpaggregator.v1alpha.rankIndexMap
 import org.wfanet.measurement.edpaggregator.vidrankbuilder.SubpoolRetention
 import org.wfanet.measurement.securecomputation.controlplane.v1alpha.WorkItem
@@ -38,6 +45,60 @@ internal class VidLabelingRankRetentionIntegrationTest :
   VidLabelingPipelineTestHarness(
     PipelineHarnessConfig(initiallyVisibleModelLines = setOf(MEMOIZED_MODEL_LINE))
   ) {
+  @Test
+  fun `backfill labels with its saved historical rank and preserves the current assignment`() =
+    runBlocking {
+      setToday(EVENT_DATE)
+      val first = processSingleEventUpload("saved-rank-first", EVENT_DATE, "alice-event", "alice")
+      val historicalRank = rankFor(first, "alice", RankIndexBlob.BlobType.SNAPSHOT)
+      val historicalVid = vidFor(EVENT_DATE, "alice")
+
+      setToday(EVENT_DATE.plusDays(1))
+      processSingleEventUpload("saved-rank-renewal", EVENT_DATE.plusDays(1), "alice-event", "alice")
+
+      setToday(EVENT_DATE.plusDays(32))
+      val reuseDate = EVENT_DATE.plusDays(3)
+      val candidates =
+        (0 until 80).map { index ->
+          RawEventFixture("saved-rank-reuser-$index", "reuser-$index", reuseDate)
+        }
+      val reused = processUpload("saved-rank-reused", candidates)
+      assertThat(
+          rankEntries(reused, RankIndexBlob.BlobType.SNAPSHOT).any {
+            it.poolOffset == historicalRank.poolOffset &&
+              it.rank == historicalRank.rank &&
+              it.digest != historicalRank.digest
+          }
+        )
+        .isTrue()
+
+      setToday(EVENT_DATE.plusDays(33))
+      val currentDate = EVENT_DATE.plusDays(4)
+      val current =
+        processSingleEventUpload("saved-rank-current", currentDate, "alice-event", "alice")
+      val currentRank = rankFor(current, "alice", RankIndexBlob.BlobType.SNAPSHOT)
+      val currentVid = vidFor(currentDate, "alice")
+      assertThat(currentRank.rank).isNotEqualTo(historicalRank.rank)
+      assertThat(currentVid).isNotEqualTo(historicalVid)
+
+      val backfillDate = EVENT_DATE.plusDays(2)
+      val backfill =
+        processSingleEventUpload("saved-rank-backfill", backfillDate, "alice-event", "alice")
+      val savedRank = rankFor(backfill, "alice", RankIndexBlob.BlobType.DAY_ONLY)
+      val cumulativeRank = rankFor(backfill, "alice", RankIndexBlob.BlobType.SNAPSHOT)
+      assertThat(savedRank.rank).isEqualTo(historicalRank.rank)
+      assertThat(cumulativeRank.rank).isEqualTo(currentRank.rank)
+      assertThat(cumulativeRank.lastSeen).isEqualTo(currentRank.lastSeen)
+      assertThat(snapshotFor(backfill).maxEventDate).isEqualTo(snapshotFor(current).maxEventDate)
+      assertThat(vidFor(backfillDate, "alice")).isEqualTo(historicalVid)
+
+      val nextDate = EVENT_DATE.plusDays(5)
+      val next = processSingleEventUpload("saved-rank-next", nextDate, "alice-event", "alice")
+      assertThat(rankFor(next, "alice", RankIndexBlob.BlobType.SNAPSHOT).rank)
+        .isEqualTo(currentRank.rank)
+      assertThat(vidFor(nextDate, "alice")).isEqualTo(currentVid)
+    }
+
   @Test
   fun `historical backfill keeps the live snapshot date`() = runBlocking {
     setToday(EVENT_DATE)
@@ -162,6 +223,119 @@ internal class VidLabelingRankRetentionIntegrationTest :
   }
 
   @Test
+  fun `ranker redelivery after a committed handoff resumes aged cleanup`() = runBlocking {
+    setToday(EVENT_DATE)
+    val prior = processSingleEventUpload("prior-to-handoff", EVENT_DATE, "prior-event", "prior")
+    val candidate =
+      listRankIndexBlobs(prior.name).single { it.blobType == RankIndexBlob.BlobType.DAY_ONLY }
+    assertThat(fileStorage.getBlob(candidate.blobUri)).isNotNull()
+    val existingRankers = rankBuilderWorkItems().map { it.name }.toSet()
+    val existingLabelers = vidLabelerWorkItems().map { it.name }.toSet()
+
+    setToday(EVENT_DATE.plusDays(pipelineConfig.retentionDays.toLong() + 1L))
+    // Advance the cleanup clock, while keeping the new impression in the model's active window.
+    val nextDate = EVENT_DATE.plusDays(3)
+    withholdNextVidLabelerPublications()
+    val labelingJobCreates =
+      edpaBeforeCallFaults
+        .holdNextCall(
+          "wfa.measurement.edpaggregator.v1alpha.VidLabelingJobService/BatchCreateVidLabelingJobs"
+        )
+        .also { it.release() }
+    edpaBeforeCallFaults.armAfterCommit(
+      "wfa.measurement.edpaggregator.v1alpha.RawImpressionUploadModelLineService/MarkRawImpressionUploadModelLineLabeling"
+    )
+    val next =
+      try {
+        processSingleEventUpload("lost-handoff", nextDate, "next-event", "next")
+      } finally {
+        edpaBeforeCallFaults.clear()
+      }
+
+    val ranker = rankBuilderWorkItems().single { it.name !in existingRankers }
+    assertThat(workItemTransport.deliveryCount(ranker.name)).isGreaterThan(1)
+    assertThat(ranker.state).isEqualTo(WorkItem.State.SUCCEEDED)
+    assertThat(listModelLines(next.name).single().state)
+      .isEqualTo(RawImpressionUploadModelLine.State.LABELING)
+    val aged =
+      listRankIndexBlobs(prior.name, showDeleted = true).single { it.name == candidate.name }
+    assertThat(aged.hasDeleteTime()).isTrue()
+    assertThat(fileStorage.getBlob(candidate.blobUri)).isNull()
+    assertThat(labelingJobCreates.requests).hasSize(1)
+    val labeler = vidLabelerWorkItems().single { it.name !in existingLabelers }
+
+    republishQueuedVidLabelers()
+    awaitPipelineIdle()
+
+    val completedLabeler = vidLabelerWorkItems().single { it.name !in existingLabelers }
+    assertThat(completedLabeler.name).isEqualTo(labeler.name)
+    assertThat(completedLabeler.workItemParams).isEqualTo(labeler.workItemParams)
+    assertThat(completedLabeler.state).isEqualTo(WorkItem.State.SUCCEEDED)
+    assertThat(listUploads().single { it.name == next.name }.state)
+      .isEqualTo(RawImpressionUpload.State.COMPLETED)
+  }
+
+  @Test
+  fun `operator ranking restart reuses the ranker job but makes a new handoff`() = runBlocking {
+    setToday(EVENT_DATE)
+    withholdNextVidLabelerPublications()
+    val markMethod =
+      "wfa.measurement.edpaggregator.v1alpha.RawImpressionUploadModelLineService/" +
+        "MarkRawImpressionUploadModelLineLabeling"
+    val marks = edpaBeforeCallFaults.holdNextCall(markMethod).also { it.release() }
+    val upload = processSingleEventUpload("ranker-restart", EVENT_DATE, "ranked-event", "ranked")
+    val originalRanker = rankBuilderWorkItems().single()
+    val originalBlobs = listRankIndexBlobs(upload.name)
+    val labeling = listModelLines(upload.name).single()
+    assertThat(labeling.state).isEqualTo(RawImpressionUploadModelLine.State.LABELING)
+    assertThat(marks.requests).hasSize(1)
+
+    val failureId = UUID.randomUUID().toString()
+    modelLineRowsStub.markRawImpressionUploadModelLineFailed(
+      markRawImpressionUploadModelLineFailedRequest {
+        name = labeling.name
+        etag = labeling.etag
+        requestId = failureId
+        failureReason = RawImpressionUploadModelLine.FailureReason.PROCESSING_FAILURE
+      }
+    )
+    edpaBeforeCallFaults.armAfterCommit(markMethod)
+    try {
+      val retry =
+        buildFailedDispatchRetrier()
+          .retryFailed(
+            upload.name,
+            MEMOIZED_MODEL_LINE,
+            fromPhase = RawImpressionUploadModelLine.State.RANKING,
+          )
+      assertThat(retry.newState).isEqualTo(RawImpressionUploadModelLine.State.RANKING)
+      assertThat(retry.workItemsRepublished).isEqualTo(1)
+      awaitPipelineIdle()
+    } finally {
+      edpaBeforeCallFaults.clear()
+    }
+
+    val restarted = rankBuilderWorkItems().single { it.name != originalRanker.name }
+    assertThat(restarted.workItemParams).isEqualTo(originalRanker.workItemParams)
+    assertThat(restarted.state).isEqualTo(WorkItem.State.SUCCEEDED)
+    assertThat(workItemTransport.deliveryCount(restarted.name)).isGreaterThan(1)
+    val handedOff = listModelLines(upload.name).single()
+    assertThat(handedOff.state).isEqualTo(RawImpressionUploadModelLine.State.LABELING)
+    assertThat(handedOff.failureAttemptId).isEqualTo(failureId)
+    assertThat(listRankIndexBlobs(upload.name)).containsExactlyElementsIn(originalBlobs)
+    val handoffIds =
+      marks.requests.map { (it as MarkRawImpressionUploadModelLineLabelingRequest).requestId }
+    assertThat(handoffIds).hasSize(3)
+    assertThat(handoffIds[1]).isNotEqualTo(handoffIds[0])
+    assertThat(handoffIds[2]).isEqualTo(handoffIds[1])
+
+    republishQueuedVidLabelers()
+    awaitPipelineIdle()
+    assertThat(listUploads().single { it.name == upload.name }.state)
+      .isEqualTo(RawImpressionUpload.State.COMPLETED)
+  }
+
+  @Test
   fun `retention retries object deletion before soft deleting metadata`() = runBlocking {
     setToday(EVENT_DATE)
     val upload =
@@ -179,17 +353,18 @@ internal class VidLabelingRankRetentionIntegrationTest :
         pipelineConfig.retentionDays,
         retentionDate,
         VidLabelingRpcThrottlersTestHelper.alwaysReady(),
+        rawImpressionUploadModelLinesStub = modelLineRowsStub,
       )
     fileStorage.failNextDelete(candidateKey)
 
-    assertFailsWith<IOException> { retention.deleteAgedBlobs(candidate.poolOffset) }
+    assertFailsWith<IOException> { retention.deleteAgedBlobs() }
 
     val afterFailure =
       listRankIndexBlobs(upload.name, showDeleted = true).single { it.name == candidate.name }
     assertThat(afterFailure.hasDeleteTime()).isFalse()
     assertThat(fileStorage.getBlob(candidateKey)).isNotNull()
 
-    retention.deleteAgedBlobs(candidate.poolOffset)
+    retention.deleteAgedBlobs()
 
     val afterRetry =
       listRankIndexBlobs(upload.name, showDeleted = true).single { it.name == candidate.name }
@@ -210,6 +385,146 @@ internal class VidLabelingRankRetentionIntegrationTest :
   @Test
   fun `checksum invalid cumulative snapshot fails without publishing a successor`() = runBlocking {
     assertBrokenPriorSnapshot(Breakage.CHECKSUM_MISMATCH)
+  }
+
+  @Test
+  fun `empty saved daily indexes label overflow impressions in the unranked range`() = runBlocking {
+    val events =
+      (0 until 601).map { index ->
+        RawEventFixture("empty-index-event-$index", "empty-index-person-$index", EVENT_DATE)
+      }
+    val full = processUpload("empty-index-full", events)
+    val ranked = rankEntries(full, RankIndexBlob.BlobType.SNAPSHOT).map { it.digest }.toSet()
+    val overflow = events.first { digest(it.personId) !in ranked }
+    val nextDate = EVENT_DATE.plusDays(1)
+    setToday(nextDate)
+    val upload = processUpload("empty-index-next", listOf(overflow.copy(eventDate = nextDate)))
+    assertThat(rankEntries(upload, RankIndexBlob.BlobType.DAY_ONLY)).isEmpty()
+    assertThat(rankEntries(upload, RankIndexBlob.BlobType.SNAPSHOT)).isNotEmpty()
+    assertThat(Math.floorMod(vidFor(nextDate, overflow.personId), 100L)).isAtLeast(90L)
+    assertThat(listModelLines(upload.name).single().state)
+      .isEqualTo(RawImpressionUploadModelLine.State.COMPLETED)
+  }
+
+  @Test
+  fun `retention preserves daily indexes through labeling failure and recovery`() = runBlocking {
+    withholdNextVidLabelerPublications()
+    writeRawEvents(
+      "protected-daily",
+      "input.parquet",
+      listOf(RawEventFixture("protected-event", "protected", EVENT_DATE)),
+    )
+    val generation = finalizeRawUpload("protected-daily")
+    workItemTransport.awaitIdle()
+    val upload = listUploads().single { it.doneBlobGeneration == generation }
+    val candidate =
+      listRankIndexBlobs(upload.name).single { it.blobType == RankIndexBlob.BlobType.DAY_ONLY }
+    val retention =
+      SubpoolRetention(
+        rankIndexBlobsStub,
+        RankIndexStore(mapStorage, kmsClient),
+        "dataProviders/dp1",
+        MEMOIZED_MODEL_LINE,
+        pipelineConfig.retentionDays,
+        EVENT_DATE.plusDays(pipelineConfig.retentionDays.toLong() + 1L),
+        VidLabelingRpcThrottlersTestHelper.alwaysReady(),
+        modelLineRowsStub,
+      )
+    val owner = listModelLines(upload.name).single()
+    assertThat(owner.state).isEqualTo(RawImpressionUploadModelLine.State.LABELING)
+    retention.deleteAgedBlobs()
+    assertThat(mapStorage.getBlob(candidate.blobUri)).isNotNull()
+
+    val failed =
+      modelLineRowsStub.markRawImpressionUploadModelLineFailed(
+        markRawImpressionUploadModelLineFailedRequest {
+          name = owner.name
+          etag = owner.etag
+          requestId = UUID.randomUUID().toString()
+          failureReason = RawImpressionUploadModelLine.FailureReason.PROCESSING_FAILURE
+        }
+      )
+    retention.deleteAgedBlobs()
+    assertThat(mapStorage.getBlob(candidate.blobUri)).isNotNull()
+
+    modelLineRowsStub.markRawImpressionUploadModelLineLabeling(
+      markRawImpressionUploadModelLineLabelingRequest {
+        name = failed.name
+        etag = failed.etag
+        requestId = UUID.randomUUID().toString()
+      }
+    )
+    republishQueuedVidLabelers()
+    awaitPipelineIdle()
+    assertThat(listModelLines(upload.name).single().state)
+      .isEqualTo(RawImpressionUploadModelLine.State.COMPLETED)
+    retention.deleteAgedBlobs()
+    assertThat(mapStorage.getBlob(candidate.blobUri)).isNull()
+    assertThat(listRankIndexBlobs(upload.name).single().blobType)
+      .isEqualTo(RankIndexBlob.BlobType.SNAPSHOT)
+    assertThat(readLabeledPeople(MEMOIZED_MODEL_LINE).single().personId).isEqualTo("protected")
+    val completed = listModelLines(upload.name).single()
+    val processingFailure =
+      assertFailsWith<StatusException> {
+        modelLineRowsStub.markRawImpressionUploadModelLineFailed(
+          markRawImpressionUploadModelLineFailedRequest {
+            name = completed.name
+            etag = completed.etag
+            requestId = UUID.randomUUID().toString()
+            failureReason = RawImpressionUploadModelLine.FailureReason.PROCESSING_FAILURE
+          }
+        )
+      }
+    assertThat(processingFailure.status.code).isEqualTo(Status.Code.FAILED_PRECONDITION)
+    val evicted =
+      modelLineRowsStub.markRawImpressionUploadModelLineFailed(
+        markRawImpressionUploadModelLineFailedRequest {
+          name = completed.name
+          etag = completed.etag
+          requestId = UUID.randomUUID().toString()
+          failureReason = RawImpressionUploadModelLine.FailureReason.EVICTED_OUTPUT
+          evictionOperationId = UUID.randomUUID().toString()
+          recoveryAction =
+            RawImpressionUploadModelLine.RecoveryAction.RECOVERY_ACTION_NO_REPLACEMENT
+        }
+      )
+    val retry =
+      assertFailsWith<StatusException> {
+        modelLineRowsStub.markRawImpressionUploadModelLineLabeling(
+          markRawImpressionUploadModelLineLabelingRequest {
+            name = evicted.name
+            etag = evicted.etag
+            requestId = UUID.randomUUID().toString()
+          }
+        )
+      }
+    assertThat(retry.status.code).isEqualTo(Status.Code.FAILED_PRECONDITION)
+  }
+
+  @Test
+  fun `missing daily bytes fail labeling even with a live cumulative snapshot`() = runBlocking {
+    withholdNextVidLabelerPublications()
+    writeRawEvents(
+      "missing-daily",
+      "input.parquet",
+      listOf(RawEventFixture("missing-event", "missing", EVENT_DATE)),
+    )
+    val generation = finalizeRawUpload("missing-daily")
+    workItemTransport.awaitIdle()
+    val upload = listUploads().single { it.doneBlobGeneration == generation }
+    val candidate =
+      listRankIndexBlobs(upload.name).single { it.blobType == RankIndexBlob.BlobType.DAY_ONLY }
+    mapStorage.getBlob(candidate.blobUri)!!.delete()
+    assertThat(
+        listRankIndexBlobs(upload.name).any { it.blobType == RankIndexBlob.BlobType.SNAPSHOT }
+      )
+      .isTrue()
+    republishQueuedVidLabelers()
+    workItemTransport.awaitIdle(allowFailures = true)
+    assertThat(vidLabelerWorkItems().single().state).isEqualTo(WorkItem.State.FAILED)
+    assertThat(readLabeledPeople(MEMOIZED_MODEL_LINE)).isEmpty()
+    assertThat(listMetadata()).isEmpty()
+    assertThat(listAvailabilityTasks(upload.name)).isEmpty()
   }
 
   private suspend fun processSingleEventUpload(

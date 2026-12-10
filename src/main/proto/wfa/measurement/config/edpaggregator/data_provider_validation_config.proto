@@ -67,9 +67,8 @@ message ToleranceConfig {
   ToleranceBand warning = 1 [(google.api.field_behavior) = REQUIRED];
 
   // Tolerance band that triggers report failure. If unset, the report is never
-  // failed; use `hasFailure()` to check. When set, its `threshold_fraction` and
-  // `minimum_absolute_deviation` must each be >= the corresponding `warning`
-  // value; the loader enforces this.
+  // failed; use `hasFailure()` to check. When set, its `threshold_fraction`
+  // must be >= `warning.threshold_fraction`; the loader enforces this.
   ToleranceBand failure = 2;
 
   // Minimum publisher impression count below which the cloud-function API call
