@@ -14,27 +14,21 @@
 
 package org.wfanet.measurement.edpaggregator.impressionscrub
 
+import com.google.common.truth.Truth.assertThat
 import java.util.Properties
-import org.junit.Assert.assertEquals
-import org.junit.Assert.assertThrows
+import kotlin.test.assertFailsWith
 import org.junit.Test
 
 class ImpressionScrubCloudFixtureBindingTest {
   @Test
   fun `credentials only can target the provisioned dev deployment`() {
     val settings = ImpressionScrubCloudFixtureBinding.seedSettings(credentials())
-    assertEquals(
-      "system.edp-aggregator.dev.halo-cmm.org:8443",
-      settings.getProperty("metadata-target"),
-    )
-    assertEquals(
-      "v1alpha.secure-computation.dev.halo-cmm.org:8443",
-      settings.getProperty("secure-computation-target"),
-    )
-    assertEquals(
-      "gs://edpa-configs-storage-dev-bucket/impression-scrub-fixture.properties",
-      settings.getProperty("scrub-storage-config"),
-    )
+    assertThat(settings.getProperty("metadata-target"))
+      .isEqualTo("system.edp-aggregator.dev.halo-cmm.org:8443")
+    assertThat(settings.getProperty("secure-computation-target"))
+      .isEqualTo("v1alpha.secure-computation.dev.halo-cmm.org:8443")
+    assertThat(settings.getProperty("scrub-storage-config"))
+      .isEqualTo("gs://edpa-configs-storage-dev-bucket/impression-scrub-fixture.properties")
   }
 
   @Test
@@ -52,7 +46,7 @@ class ImpressionScrubCloudFixtureBindingTest {
         "metadata-cert-host",
       )
     for (name in overrides) {
-      assertThrows(name, IllegalArgumentException::class.java) {
+      assertFailsWith<IllegalArgumentException>(name) {
         ImpressionScrubCloudFixtureBinding.seedSettings(
           credentials().apply { setProperty(name, "override") }
         )
@@ -89,7 +83,7 @@ class ImpressionScrubCloudFixtureBindingTest {
       }
     ImpressionScrubCloudFixtureBinding.verifyWorkerStorageBinding(provisioned)
     for (name in provisioned.stringPropertyNames()) {
-      assertThrows(name, IllegalStateException::class.java) {
+      assertFailsWith<IllegalStateException>(name) {
         ImpressionScrubCloudFixtureBinding.verifyWorkerStorageBinding(
           Properties().apply {
             putAll(provisioned)
