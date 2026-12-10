@@ -264,7 +264,7 @@ class ImpressionDeletionInventoryTest {
           unchanged,
         )
 
-      assertThat(unstagedImpressionGenerations(baseline, latest).toList())
+      assertThat(baseline.unstagedImpressionGenerations(latest).toList())
         .containsExactly(
           UnstagedImpressionGeneration(ScrubObjectVersion(A, 3), false, false),
           UnstagedImpressionGeneration(ScrubObjectVersion(A, 6), true, true),

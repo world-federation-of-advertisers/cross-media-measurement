@@ -17,10 +17,10 @@ package org.wfanet.measurement.edpaggregator.impressionscrub
 import com.google.common.truth.Truth.assertThat
 import java.time.LocalDate
 import java.util.Properties
+import kotlin.test.assertFailsWith
 import kotlinx.coroutines.flow.asFlow
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.runBlocking
-import org.junit.Assert.assertThrows
 import org.junit.Test
 
 class ImpressionScrubBatchPlannerTest {
@@ -109,6 +109,20 @@ class ImpressionScrubBatchPlannerTest {
     }
 
   @Test
+  fun `flushes the oldest date when the open batch limit is reached`() =
+    runBlocking<Unit> {
+      val families = (0L..32L).map { family("file-$it", FIRST_DATE.plusDays(it)) }
+      val repeated = family("another-first-date-file", FIRST_DATE)
+      val planner = ImpressionScrubBatchPlanner(ImpressionScrubBatchLimits())
+
+      val batches = planner.plan((families + repeated).asFlow()).toList()
+
+      assertThat(batches.map { it.families })
+        .containsExactlyElementsIn((families + repeated).map { listOf(it) })
+        .inOrder()
+    }
+
+  @Test
   fun `uses the configured budgets and rejects invalid settings`() {
     val properties =
       Properties().apply {
@@ -122,7 +136,7 @@ class ImpressionScrubBatchPlannerTest {
       .isEqualTo(ImpressionScrubBatchLimits(500, 64L * 1024 * 1024 * 1024))
 
     properties.setProperty("max-files-per-batch", "0")
-    assertThrows(IllegalArgumentException::class.java) {
+    assertFailsWith<IllegalArgumentException> {
       ImpressionScrubBatchLimits.fromProperties(properties)
     }
   }
