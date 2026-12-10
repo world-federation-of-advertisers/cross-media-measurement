@@ -2624,11 +2624,11 @@ Fulfilment and VID labelling show the same per-VM heap chart because the
 deployed worker templates share a telemetry service name.
 
 The scheduled availability and VID panels report measured execution success.
-The Fulfilment provider panels appear when a worker exports that provider label.
-The overall view still includes pre-label samples when the provider filter is
-cleared. Observe a recent WorkItem snapshot before treating a zero count as
-healthy. Scheduler failures and Event Group run ratios appear after those
-producers export data.
+The Fulfilment provider panels show data once workers export the dedicated
+per-provider metrics. Clear the provider filter to view the overall charts, which
+use the existing worker-wide metrics. Observe a recent WorkItem snapshot before
+treating a zero count as healthy. Scheduler failures and Event Group run ratios
+appear after those producers export data.
 
 Before deploying the completed monitoring panels or enabling metric alerts in an
 environment, verify the metrics and identity labels in that project. For Event
