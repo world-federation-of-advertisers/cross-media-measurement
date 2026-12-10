@@ -28,7 +28,6 @@ import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionDeletionServiceGrp
 import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionDeletionTask
 import org.wfanet.measurement.queue.QueueSubscriber
 import org.wfanet.measurement.securecomputation.controlplane.v1alpha.WorkItem
-import org.wfanet.measurement.securecomputation.controlplane.v1alpha.WorkItemAttempt
 import org.wfanet.measurement.securecomputation.controlplane.v1alpha.WorkItemAttemptsGrpcKt.WorkItemAttemptsCoroutineStub
 import org.wfanet.measurement.securecomputation.controlplane.v1alpha.WorkItemKt.workItemParams
 import org.wfanet.measurement.securecomputation.controlplane.v1alpha.WorkItemsGrpcKt.WorkItemsCoroutineStub
@@ -36,6 +35,7 @@ import org.wfanet.measurement.securecomputation.controlplane.v1alpha.ensureWorkI
 import org.wfanet.measurement.securecomputation.controlplane.v1alpha.getWorkItemRequest
 import org.wfanet.measurement.securecomputation.controlplane.v1alpha.workItem
 import org.wfanet.measurement.securecomputation.teesdk.BaseTeeApplication
+import org.wfanet.measurement.securecomputation.teesdk.BaseTeeApplication.WorkItemExecutionContext
 
 /** Dispatches a bounded number of independent batches for one durable EDPA deletion. */
 class ImpressionDeletionCoordinator(
@@ -207,10 +207,10 @@ object ImpressionDeletionTasks {
     workItemParams = Any.pack(workItemParams { appParams = Any.pack(task) })
   }
 
-  fun parse(workItem: WorkItem): ImpressionDeletionTask {
-    val params = workItem.workItemParams.unpack(WorkItem.WorkItemParams::class.java)
+  fun parse(message: Any, workItemName: String, queue: String): ImpressionDeletionTask {
+    val params = message.unpack(WorkItem.WorkItemParams::class.java)
     val task = params.appParams.unpack(ImpressionDeletionTask::class.java)
-    check(workItem.name == "workItems/" + id(task) && workItem.queue == QUEUE) {
+    check(workItemName == "workItems/" + id(task) && queue == QUEUE) {
       "WorkItem does not match its deletion task"
     }
     return task
@@ -300,7 +300,10 @@ class ImpressionDeletionBatchApp(
   override suspend fun runWork(message: Any): Unit =
     error("An impression deletion task requires a WorkItem")
 
-  public override suspend fun runWorkItem(workItem: WorkItem, attempt: WorkItemAttempt) {
-    coordinator.run(ImpressionDeletionTasks.parse(workItem), attempt.attemptNumber)
+  public override suspend fun runWorkForAttempt(message: Any, context: WorkItemExecutionContext) {
+    coordinator.run(
+      ImpressionDeletionTasks.parse(message, context.workItemName, context.queue),
+      context.attemptNumber,
+    )
   }
 }

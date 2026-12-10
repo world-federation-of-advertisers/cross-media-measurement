@@ -44,9 +44,9 @@ import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionScrubRequestParams
 import org.wfanet.measurement.edpaggregator.v1alpha.impressionScrubParams
 import org.wfanet.measurement.queue.QueueSubscriber
 import org.wfanet.measurement.securecomputation.controlplane.v1alpha.WorkItem
-import org.wfanet.measurement.securecomputation.controlplane.v1alpha.WorkItemAttempt
 import org.wfanet.measurement.securecomputation.controlplane.v1alpha.WorkItemAttemptsGrpcKt.WorkItemAttemptsCoroutineStub
 import org.wfanet.measurement.securecomputation.controlplane.v1alpha.WorkItemsGrpcKt.WorkItemsCoroutineStub
+import org.wfanet.measurement.securecomputation.teesdk.BaseTeeApplication.WorkItemExecutionContext
 
 class ImpressionScrubAppTest {
   @Test
@@ -421,7 +421,7 @@ class ImpressionScrubAppTest {
       val error =
         assertThrows(IllegalArgumentException::class.java) {
           runBlocking {
-            app(fake).runWorkItem(request("bucket", InputFormat.PLAINTEXT), TEST_ATTEMPT)
+            app(fake).execute(request("bucket", InputFormat.PLAINTEXT), attemptNumber = 2)
           }
         }
       assertThat(error.message).doesNotContain(value)
@@ -685,8 +685,11 @@ class ImpressionScrubAppTest {
     assertThat(fake.catalogOperations).isEmpty()
   }
 
-  private suspend fun ImpressionScrubApp.execute(item: WorkItem) =
-    runWorkItem(item, WorkItemAttempt.newBuilder().setAttemptNumber(1).build())
+  private suspend fun ImpressionScrubApp.execute(item: WorkItem, attemptNumber: Int = 1) =
+    runWorkForAttempt(
+      item.workItemParams,
+      WorkItemExecutionContext(item.name, item.queue, attemptNumber),
+    )
 
   private open class FakeStorage(
     private val ranks: List<ScrubRankMap> = listOf(rank),
