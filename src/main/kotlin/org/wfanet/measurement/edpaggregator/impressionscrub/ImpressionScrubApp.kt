@@ -18,10 +18,10 @@ import com.google.protobuf.Any
 import kotlinx.coroutines.flow.Flow
 import org.wfanet.measurement.queue.QueueSubscriber
 import org.wfanet.measurement.securecomputation.controlplane.v1alpha.WorkItem
-import org.wfanet.measurement.securecomputation.controlplane.v1alpha.WorkItemAttempt
 import org.wfanet.measurement.securecomputation.controlplane.v1alpha.WorkItemAttemptsGrpcKt.WorkItemAttemptsCoroutineStub
 import org.wfanet.measurement.securecomputation.controlplane.v1alpha.WorkItemsGrpcKt.WorkItemsCoroutineStub
 import org.wfanet.measurement.securecomputation.teesdk.BaseTeeApplication
+import org.wfanet.measurement.securecomputation.teesdk.BaseTeeApplication.WorkItemExecutionContext
 
 /** The authoritative catalog and fencing boundary for a scrub scope. */
 interface ImpressionScrubCatalog {
@@ -83,9 +83,9 @@ class ImpressionScrubApp(
     error("Impression deletion requires an active WorkItemAttempt")
   }
 
-  public override suspend fun runWorkItem(workItem: WorkItem, attempt: WorkItemAttempt) {
-    val request = ImpressionScrubWorkItems.parse(workItem.workItemParams)
-    val scrubAttempt = ImpressionScrubAttempt(request, attempt.attemptNumber)
+  public override suspend fun runWorkForAttempt(message: Any, context: WorkItemExecutionContext) {
+    val request = ImpressionScrubWorkItems.parse(message)
+    val scrubAttempt = ImpressionScrubAttempt(request, context.attemptNumber)
     val idFile = files.readIdFile(request)
     val scope = request.scope
     val buckets = ImpressionScrubIdList.read(idFile, "reference_bucket")
