@@ -45,6 +45,31 @@ class GcsImpressionScrubVersionsTest {
   private val prefix = Storage.BlobListOption.prefix(activeId.name)
 
   @Test
+  fun `only the registered rank version does not count as an archive`() = runBlocking {
+    val listing = page(blob(active.generation))
+    val none = page()
+    whenever(storage.list(activeId.bucket, prefix, Storage.BlobListOption.versions(true)))
+      .thenReturn(listing)
+    whenever(storage.list(activeId.bucket, prefix, Storage.BlobListOption.softDeleted(true)))
+      .thenReturn(none)
+
+    assertThat(versions.hasRetiredRankVersions(active.uri, active.generation)).isFalse()
+    assertThat(versions.hasRetiredRankVersions(active.uri, null)).isTrue()
+  }
+
+  @Test
+  fun `finds both noncurrent and soft-deleted rank generations`() = runBlocking {
+    val live = blob(active.generation)
+    whenever(storage.list(activeId.bucket, prefix, Storage.BlobListOption.versions(true)))
+      .thenReturn(page(live, blob(60L)), page(live))
+    whenever(storage.list(activeId.bucket, prefix, Storage.BlobListOption.softDeleted(true)))
+      .thenReturn(page(blob(50L)))
+
+    assertThat(versions.hasRetiredRankVersions(active.uri, active.generation)).isTrue()
+    assertThat(versions.hasRetiredRankVersions(active.uri, active.generation)).isTrue()
+  }
+
+  @Test
   fun `does not overwrite when the destination bucket is unversioned`() {
     val bucket: Bucket = mock()
     whenever(storage.get(activeId.bucket)).thenReturn(bucket)

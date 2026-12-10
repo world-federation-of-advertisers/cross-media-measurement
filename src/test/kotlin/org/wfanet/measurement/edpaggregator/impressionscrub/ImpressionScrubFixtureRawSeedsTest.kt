@@ -19,8 +19,8 @@ import com.google.cloud.storage.Blob
 import com.google.cloud.storage.BlobId
 import com.google.cloud.storage.BlobInfo
 import com.google.cloud.storage.Storage
-import org.junit.Assert.assertEquals
-import org.junit.Assert.assertThrows
+import com.google.common.truth.Truth.assertThat
+import kotlin.test.assertFailsWith
 import org.junit.Test
 import org.mockito.kotlin.any
 import org.mockito.kotlin.mock
@@ -47,10 +47,10 @@ class ImpressionScrubFixtureRawSeedsTest {
     whenever(storage.create(info, byteArrayOf(), Storage.BlobTargetOption.doesNotExist()))
       .thenReturn(created)
     val plan = recovery.begin(rawName)
-    assertEquals(marker, plan.marker)
-    assertEquals(rawName, plan.rawName)
-    assertEquals(doneName, plan.doneName)
-    assertEquals(ownership, plan.ownershipMetadata)
+    assertThat(plan.marker).isEqualTo(marker)
+    assertThat(plan.rawName).isEqualTo(rawName)
+    assertThat(plan.doneName).isEqualTo(doneName)
+    assertThat(plan.ownershipMetadata).isEqualTo(ownership)
   }
 
   @Test
@@ -96,7 +96,7 @@ class ImpressionScrubFixtureRawSeedsTest {
         )
       )
       .thenReturn(versions)
-    assertThrows(IllegalStateException::class.java) {
+    assertFailsWith<IllegalStateException> {
       recovery.apply(recovery.inspect(listOf(plan), emptyMap()))
     }
     verify(storage, never()).delete(any<BlobId>(), any<Storage.BlobSourceOption>())
@@ -106,10 +106,10 @@ class ImpressionScrubFixtureRawSeedsTest {
   fun `stops on an unrecorded raw file or a mismatch with the registered generation`() {
     val plan = plan()
     setLive(blob(live, ownership))
-    assertThrows(IllegalStateException::class.java) {
+    assertFailsWith<IllegalStateException> {
       recovery.apply(recovery.inspect(emptyList(), emptyMap()))
     }
-    assertThrows(IllegalStateException::class.java) {
+    assertFailsWith<IllegalStateException> {
       recovery.apply(recovery.inspect(listOf(plan), mapOf(plan.rawUri to setOf(20L))))
     }
     verify(storage, never()).delete(any<BlobId>(), any<Storage.BlobSourceOption>())
@@ -123,7 +123,7 @@ class ImpressionScrubFixtureRawSeedsTest {
     val unknown = blob(done)
     whenever(storage.get(done)).thenReturn(owned, unknown)
     recovery.requireOwnedDone(plan, 22L)
-    assertThrows(IllegalStateException::class.java) { recovery.requireOwnedDone(plan, 22L) }
+    assertFailsWith<IllegalStateException> { recovery.requireOwnedDone(plan, 22L) }
   }
 
   @Test
@@ -140,7 +140,7 @@ class ImpressionScrubFixtureRawSeedsTest {
         )
       )
       .thenReturn(listing)
-    assertThrows(IllegalStateException::class.java) {
+    assertFailsWith<IllegalStateException> {
       recovery.apply(recovery.inspect(listOf(plan), emptyMap()))
     }
     verify(storage, never()).delete(marker, Storage.BlobSourceOption.generationMatch(10L))

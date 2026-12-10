@@ -295,6 +295,77 @@ cue_dump(
     ],
 )
 
+_DUCHY_GKE_ROUTING_TEST_TAGS = {
+    "aggregator_system_api_target": "aggregator.example.test:8443",
+    "certificate_id": "test-certificate",
+    "cloud_storage_bucket": "test-bucket",
+    "container_registry": "ghcr.io",
+    "duchy_key_encryption_key_file": "test_kek.tink",
+    "duchy_protocols_setup_config": "test_protocols_setup_config.textproto",
+    "google_cloud_project": "test",
+    "image_repo_prefix": "test",
+    "image_tag": "test",
+    "internal_api_address_name": "test-internal",
+    "kingdom_public_api_target": "kingdom-public.example.test:8443",
+    "kingdom_system_api_target": "kingdom-system.example.test:8443",
+    "public_api_address_name": "test-public",
+    "secret_name": SECRET_NAME,
+    "spanner_instance": "test",
+    "system_api_address_name": "test-system",
+    "worker1_system_api_target": "worker1.example.test:8443",
+    "worker2_system_api_target": "worker2.example.test:8443",
+}
+
+_DUCHY_GKE_ROUTING_TEST_DEPS = [
+    ":base_gke",
+    ":config_gke",
+    "//src/main/k8s:base",
+    "//src/main/k8s:spanner_duchy",
+]
+
+cue_export(
+    name = "aggregator_duchy_gke_routing_test",
+    testonly = True,
+    srcs = ["duchy_gke.cue"],
+    cue_tags = dict(
+        _DUCHY_GKE_ROUTING_TEST_TAGS,
+        duchy_name = "aggregator",
+        trustee_mill_subnetwork_cidr_range = "192.0.2.0/24",
+    ),
+    expression = "listObject",
+    filetype = "json",
+    visibility = ["//src/test/python/wfa/measurement/tools:__pkg__"],
+    deps = _DUCHY_GKE_ROUTING_TEST_DEPS,
+)
+
+cue_export(
+    name = "worker1_duchy_gke_routing_test",
+    testonly = True,
+    srcs = ["duchy_gke.cue"],
+    cue_tags = dict(
+        _DUCHY_GKE_ROUTING_TEST_TAGS,
+        duchy_name = "worker1",
+    ),
+    expression = "listObject",
+    filetype = "json",
+    visibility = ["//src/test/python/wfa/measurement/tools:__pkg__"],
+    deps = _DUCHY_GKE_ROUTING_TEST_DEPS,
+)
+
+cue_export(
+    name = "worker2_duchy_gke_routing_test",
+    testonly = True,
+    srcs = ["duchy_gke.cue"],
+    cue_tags = dict(
+        _DUCHY_GKE_ROUTING_TEST_TAGS,
+        duchy_name = "worker2",
+    ),
+    expression = "listObject",
+    filetype = "json",
+    visibility = ["//src/test/python/wfa/measurement/tools:__pkg__"],
+    deps = _DUCHY_GKE_ROUTING_TEST_DEPS,
+)
+
 cue_dump(
     name = "worker2_duchy_eks",
     srcs = ["duchy_eks.cue"],
