@@ -676,3 +676,10 @@ variable "data_availability_publication_status_storage_roots" {
     error_message = "Each bucket needs at least one bucket-relative prefix; use an empty prefix for the bucket root."
   }
 }
+
+variable "direct_aws_image_signer_ids" {
+  description = "Map of direct AWS IAM role ARNs to the signer IDs requested by EDPA and TrusTEE."
+  type        = map(list(string))
+  default     = {}
+  nullable    = false
+}

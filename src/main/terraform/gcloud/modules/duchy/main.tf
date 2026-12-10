@@ -201,9 +201,10 @@ module "trustee_mill" {
   terraform_service_account     = var.trustee_config.terraform_service_account
   disk_image_family             = var.trustee_config.disk_image_family
   tee_cmd                       = var.trustee_config.app_flags
+  direct_aws_image_signer_ids   = var.direct_aws_image_signer_ids
   secrets_to_access             = local.trustee_secrets_to_access
   subnetwork_name               = google_compute_subnetwork.trustee_mill_subnetwork[0].name
-  extra_metadata                = {
+  extra_metadata = {
     "tee-env-OTEL_SERVICE_NAME"                     = "duchy.${var.name}.trustee-mill"
     "tee-env-OTEL_METRICS_EXPORTER"                 = "google_cloud_monitoring"
     "tee-env-OTEL_TRACES_EXPORTER"                  = "google_cloud_trace"

@@ -175,7 +175,8 @@ module "aggregator_duchy" {
   storage_bucket   = module.storage.storage_bucket
 
   # TrusTEE MIG configurations
-  trustee_config = local.aggregator_trustee_config
+  trustee_config              = local.aggregator_trustee_config
+  direct_aws_image_signer_ids = var.direct_aws_image_signer_ids
 }
 
 module "worker1_duchy" {

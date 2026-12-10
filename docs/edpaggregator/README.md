@@ -326,11 +326,7 @@ operator-provided signing key IDs, and approved operator projects:
           "confidentialcomputing.googleapis.com:aud": "<AUDIENCE>",
           "aws:RequestTag/swname": "CONFIDENTIAL_SPACE",
           "aws:RequestTag/confidential_space.support_attributes": "LATEST=STABLE=USABLE",
-          "aws:RequestTag/container.signatures.key_ids": [
-            "<SIGNING_KEY_ID_1>",
-            "<SIGNING_KEY_ID_2>",
-            "<SIGNING_KEY_ID_1>=<SIGNING_KEY_ID_2>"
-          ],
+          "aws:RequestTag/container.signatures.key_ids": "<SIGNING_KEY_ID>",
           "aws:RequestTag/gce.project_id": ["<OPERATOR_PROJECT_1>", "<OPERATOR_PROJECT_2>"]
         }
       }
@@ -339,10 +335,15 @@ operator-provided signing key IDs, and approved operator projects:
 }
 ```
 
-If an image can carry multiple approved signatures, Confidential Space supplies
-one alphabetically sorted `=`-joined tag. Enumerate each combination that the
-operator can deploy. Do not use `ForAnyValue` or `ForAllValues` with
-`aws:RequestTag/tag-key`; AWS defines it as a single-valued context key.
+Match the signer IDs the operator requests for this role. Confidential Space
+includes only requested IDs for signatures it verifies. It sorts the IDs and
+joins them with `=` into one tag value. `StringEquals` compares that whole
+value: `["A", "B"]` allows either signer alone; the value `"A=B"` requires both.
+Use an array under `StringEquals` when the role should accept several complete
+tag values. Do not use `ForAnyValue` or `ForAllValues`; AWS defines
+`aws:RequestTag/tag-key` as single-valued.
+See [Rotate the direct AWS trust policy](#rotate-the-direct-aws-trust-policy)
+for deployments that share images during a key rollover.
 
 Grant the role the KMS actions from the permissions table. For example, the
 Parquet path uses:
@@ -379,6 +380,9 @@ event_data_provider_config {
 }
 ```
 
+If you need EDPA to request a specific set of signer IDs, see
+[Set the direct AWS signer IDs](#set-the-direct-aws-signer-ids).
+
 #### 5. Verify direct AWS access
 
 Run an onboarding test that exercises the chosen path. Confirm in AWS CloudTrail
@@ -386,6 +390,196 @@ that `AssumeRoleWithWebIdentity` succeeds and that only the expected KMS actions
 occur. CloudTrail includes the session tags on successful calls but redacts them
 on `AccessDenied`; compare a denial with a successful call when diagnosing a
 claim mismatch.
+
+#### Set the direct AWS signer IDs
+
+1. **Find the role.** For each EDPA data provider with
+   `kms_type: AWS_CONFIDENTIAL_SPACE`, copy `kms_config.aws_role_arn` from its
+   `event_data_provider_config`. Use the full IAM role ARN, including any path.
+2. **Find the current signer IDs.** Ask the AWS role owner for the exact
+   `aws:RequestTag/container.signatures.key_ids` value under `StringEquals`
+   that the current deployment uses. If the policy accepts several values,
+   [look up the successful request in CloudTrail](#look-up-the-current-signer-tag-in-cloudtrail).
+   Use the exact tag from that request, not the union of the policy alternatives.
+3. **Split that value on `=`.** Each part is one lowercase, 64-character
+   SHA-256 fingerprint. For example, an AWS policy value of
+   `<RELEASE_FINGERPRINT>=<TEST_FINGERPRINT>` becomes a list with two
+   fingerprints.
+
+In a CMMS deployment, put the mapping in your Terraform `.tfvars` file. Replace
+the example role ARN and placeholders with the values from the steps above.
+
+```hcl
+direct_aws_image_signer_ids = {
+  "arn:aws:iam::123456789012:role/edpa" = ["<RELEASE_FINGERPRINT>", "<TEST_FINGERPRINT>"]
+}
+```
+
+Terraform passes the map to the EDPA TEE workers and the TrusTEE mill. For a
+custom deployment, append these two entries to the workload's existing
+`tee-cmd` array. The entire JSON map is the value of one flag.
+
+```json
+[
+  "--direct-aws-image-signer-ids",
+  "{\"arn:aws:iam::123456789012:role/edpa\":[\"<RELEASE_FINGERPRINT>\",\"<TEST_FINGERPRINT>\"]}"
+]
+```
+
+When you supply a map, include every direct AWS role the workload uses, with
+one to three distinct fingerprints per role. Four 64-character fingerprints
+and their three `=` separators take 259 characters, which exceeds the
+[AWS 256-character session tag limit][aws-session-tag-limit].
+
+With an explicit list, Confidential Space includes only requested IDs with
+verified signatures. Adding an extra signature to the image won't change the
+tag for that role. If the image lacks a valid signature from a required key,
+the role can reject the next credentials request even while already-issued
+credentials still work. Omitting the map leaves automatic signer discovery on;
+an added signature can then change the whole tag and break an exact match.
+
+##### Keep signer IDs stable across releases
+
+The signer ID is a fingerprint of the public key. It stays the same across
+image releases, workload restarts, and fresh AWS sessions as long as the
+public key stays the same. Using a new KMS key version with a different
+public key changes the fingerprint.
+
+Use CloudTrail once to confirm an existing deployment's signer list, then
+record the list in its deployment configuration. The Halo release owner
+should publish the fingerprints for the KMS key versions used to sign
+releases and announce changes before switching keys.
+
+Prefer a single production release signer when the EDP's trust policy
+allows it. A role that requires both a release signer and a test signer
+depends on both keys; rotating either requires coordinating the change.
+Keep all currently required signatures available until the role switches
+to an approved new set.
+
+For a new signer, get the published fingerprint or ask the Halo release owner
+for the public key of the exact KMS key version used to sign the image. If
+you have the public key as a PEM file, use the [Confidential Space fingerprint
+command][image-signature-claims]:
+
+```sh
+openssl pkey -pubin -in public_key.pem -outform DER | openssl sha256
+```
+
+Use only the 64-character hex digest from the output.
+
+##### Look up the current signer tag in CloudTrail
+
+Run this from a shell with AWS CLI v2 and `jq`, using credentials for the AWS
+account that owns the role and allows `cloudtrail:LookupEvents`. If the Halo
+operator lacks access, the AWS role owner can run it and share the output.
+
+Set the role ARN, session name, and STS region from
+`kms_config.aws_role_arn`, `kms_config.aws_role_session_name`, and
+`kms_config.aws_region`. Use the Google Cloud project that runs the EDPA
+workload. Set the start time in UTC just before a known EDPA run on the image
+you want to match. If there is no recent successful request, record the time
+(for example, with `date -u +%Y-%m-%dT%H:%M:%SZ`), then run the
+[direct AWS access check](#5-verify-direct-aws-access) on that image with a
+fresh EDPA process so it requests new AWS credentials.
+
+```bash
+EDPA_AWS_ROLE='arn:aws:iam::123456789012:role/edpa'
+EDPA_AWS_SESSION='<aws_role_session_name>'
+EDPA_STS_REGION='<aws_region>'
+EDPA_TEE_PROJECT='<edpa-workload-google-cloud-project-id>'
+EDPA_START_TIME='<UTC time, e.g. 2026-12-07T15:00:00Z>'
+
+(
+  set -o pipefail
+  aws cloudtrail lookup-events \
+    --region "$EDPA_STS_REGION" \
+    --lookup-attributes AttributeKey=EventName,AttributeValue=AssumeRoleWithWebIdentity \
+    --start-time "$EDPA_START_TIME" \
+    --query 'Events[].CloudTrailEvent' --output json --no-cli-pager |
+  jq -e --arg role "$EDPA_AWS_ROLE" --arg session "$EDPA_AWS_SESSION" \
+    --arg project "$EDPA_TEE_PROJECT" '
+      [ .[] | fromjson
+        | select(.errorCode == null)
+        | .requestParameters
+        | select(.roleArn == $role and .roleSessionName == $session)
+        | .principalTags
+        | select(.["gce.project_id"] == $project)
+        | .["container.signatures.key_ids"] | strings | select(length > 0)
+      ] | unique
+      | if length == 1 then {signer_tag: .[0], signer_ids: (.[0] | split("="))}
+        elif length == 0 then error("No matching successful signer tag in CloudTrail")
+        else error("More than one signer tag matched; narrow the time window")
+        end'
+)
+```
+
+Copy `signer_ids` into that role's list. If no event matches, check the account,
+region, role, session name, and project, and allow time for CloudTrail to
+record the request. If several signer tags match, use a shorter window around
+a known run (add `--end-time` to the AWS command if needed). Do not combine the
+sets or guess which one belongs to the current image. See the
+[AWS example of a successful web identity event][sts-cloudtrail-example] for
+the event format.
+
+To see the role's allowed values separately, run this with `iam:GetRole`
+permission. Inspect `aws:RequestTag/container.signatures.key_ids` under
+`StringEquals` in the statement for Confidential Space:
+
+```sh
+aws iam get-role --role-name "${EDPA_AWS_ROLE##*/}" \
+  --query 'Role.AssumeRolePolicyDocument' --output json --no-cli-pager
+```
+
+[aws-session-tag-limit]: https://docs.aws.amazon.com/STS/latest/APIReference/API_Tag.html
+[sts-cloudtrail-example]: https://docs.aws.amazon.com/IAM/latest/UserGuide/cloudtrail-integration.html#stscloudtrailexample_web-identity
+[image-signature-claims]: https://docs.cloud.google.com/confidential-computing/confidential-space/docs/reference/token-claims#container-image-signature-claims
+
+#### Rotate the direct AWS trust policy
+
+This applies to `kms_type: AWS_CONFIDENTIAL_SPACE`. The EDP changes its AWS IAM
+role trust policy; the Halo operator controls which verified signer IDs the
+workload requests for that role. The AWS KMS key, its permissions, stored
+encrypted blobs, and wrapped data keys stay the same. If EDPs share an AWS
+role, coordinate the change before removing the old trust.
+
+1. **Halo operator: prepare before dual signing.** [Set the direct AWS signer
+   IDs](#set-the-direct-aws-signer-ids) to match the currently accepted
+   fingerprints. Deploy the setting on the current image before moving to a
+   dual-signed image.
+
+   Verify that each role can get fresh credentials and unwrap an existing
+   data key. Publish a fresh digest with both signatures and test that same
+   digest against an old-only and a new-only canary role. Keep workloads that
+   do not yet have the setting on their existing old-only digest: automatic
+   signer discovery can send both IDs and fail an old-only policy.
+2. **EDP: accept the new signer set alongside the current one.** In the role
+   trust policy's existing `StringEquals` block, add a separate value for the
+   new set. Keep all other conditions and current accepted values. Use the
+   RSA-PSS fingerprint by itself if it is the only required signer. If the
+   new set still requires other signatures, sort all its fingerprints and
+   join them with `=`. For example, with a single new signer:
+
+   ```json
+   "aws:RequestTag/container.signatures.key_ids": [
+     "<CURRENT_EXACT_TAG_VALUE>",
+     "<RSA_PSS_SIGNER_FINGERPRINT>"
+   ]
+   ```
+
+   Keep each complete signer set as its own alternative. Joining the old
+   and new release fingerprints into one value would require both signatures.
+3. **Halo operator: switch this role to RSA-PSS.** Change only this role's list
+   to the new set, such as `["<RSA_PSS_SIGNER_FINGERPRINT>"]`, and roll the
+   applicable workers. Using fresh STS sessions, verify that the dual-signed
+   digest unwraps an existing data key for the role. Exercise EDPA encrypted
+   inputs and TrusTEE v2 encrypted requisitions where deployed. Keep a known-good
+   rollback digest that works with the new set. Roles that have not opted in
+   continue to request the old signer IDs.
+4. **EDP: remove the old trust.** After every workload using the role has
+   switched, remove each allowed value that contains the old fingerprint. With fresh
+   sessions, confirm that the dual-signed digest still works and an old-only
+   image cannot assume the role. Halo can keep publishing both signatures
+   while other EDPs finish their own cutovers.
 
 #### Alternative: AWS through an EDP-owned Google Cloud project
 

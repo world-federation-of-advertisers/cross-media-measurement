@@ -537,8 +537,9 @@ module "result_fulfiller_tee_app" {
   config_storage_bucket         = module.config_files_bucket.storage_bucket.name
   subnetwork_name               = google_compute_subnetwork.private_subnetwork.name
   # TODO(world-federation-of-advertisers/cross-media-measurement#2924): Rename `results_fulfiller` into `results-fulfiller`
-  tee_signed_image_repo = "ghcr.io/world-federation-of-advertisers/edp-aggregator/results_fulfiller"
-  extra_metadata        = local.otel_metadata
+  tee_signed_image_repo       = "ghcr.io/world-federation-of-advertisers/edp-aggregator/results_fulfiller"
+  extra_metadata              = local.otel_metadata
+  direct_aws_image_signer_ids = var.direct_aws_image_signer_ids
 }
 
 resource "google_storage_bucket_iam_member" "result_fulfiller_storage_viewer" {
@@ -1154,6 +1155,7 @@ module "vid_labeling_tee_app" {
   subnetwork_name               = google_compute_subnetwork.private_subnetwork.name
   tee_signed_image_repo         = each.value.worker.tee_signed_image_repo
   extra_metadata                = local.otel_metadata
+  direct_aws_image_signer_ids   = var.direct_aws_image_signer_ids
 }
 
 # The VID Labeling TEE apps read raw impressions and read/write/delete their own pipeline outputs
