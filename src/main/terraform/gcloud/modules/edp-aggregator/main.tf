@@ -1190,8 +1190,14 @@ data "google_cloud_run_v2_service" "vid_labeling_reader" {
         one(self.terminal_condition).state == "CONDITION_SUCCEEDED" &&
         self.latest_ready_revision != "" &&
         self.latest_ready_revision == self.latest_created_revision &&
-        one(self.traffic_statuses).percent == 100 &&
-        basename(one(self.traffic_statuses).revision) == basename(self.latest_ready_revision) &&
+        sum([for status in self.traffic_statuses : coalesce(status.percent, 0)]) == 100 &&
+        alltrue([
+          for status in self.traffic_statuses :
+          coalesce(status.percent, 0) == 0 || try(
+            basename(status.revision) == basename(self.latest_ready_revision),
+            false,
+          )
+        ]) &&
         one([
           for env in one(one(self.template).containers).env :
           env.value if env.name == "VID_LABELING_READER_RELEASE"

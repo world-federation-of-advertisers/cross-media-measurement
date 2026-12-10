@@ -916,7 +916,10 @@ EDP, plus `--done-blob-uri`, `--done-blob-generation`, `--model-line` and
 `--expected-shards`. Rerun the verifier within the window while asynchronous
 work finishes.
 
-Run the concurrent publication smoke with a prefix reserved for deployment tests:
+Configure the deployment environment's `VID_LABELING_PUBLICATION_SMOKE_TEST_PREFIX` with a
+reserved test prefix, such as `gs://TEST_BUCKET/rollout`. Use credentials scoped to that test
+area. The command rejects requests outside the configured bucket and prefix before accessing
+storage. With that setting in place, run the smoke under a fresh child prefix:
 
 ```shell
 bazel run //src/main/kotlin/org/wfanet/measurement/edpaggregator/tools:VidLabelingPublicationSmoke -- \
