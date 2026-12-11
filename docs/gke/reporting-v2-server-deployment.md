@@ -142,7 +142,7 @@ The `report-result-post-processor` supports `--enable-validation` and
 configuration, set `_reportResultValidationEnabled` and
 `_reportResultCorrectionEnabled` respectively before generating the Kustomization.
 
-To skip correction for an entire report when any contributing result used a
+To skip correction for an entire report when any metric explicitly reports a
 specific noise mechanism, pass `--skip-correction-for-noise-mechanism` once per
 mechanism. For example, pass
 `--skip-correction-for-noise-mechanism=DETERMINISTIC_TRUNCATED_LAPLACE` to keep
@@ -152,9 +152,12 @@ Use this option or `--enable-correction`. Passing both is an error.
 
 In the Reporting CUE configuration, set
 `_reportResultSkipCorrectionForNoiseMechanisms` to the list of enum names and
-leave `_reportResultCorrectionEnabled` unset. Results without noise mechanism
-metadata do not match a selector. For deployments that use Reporting Spanner,
-apply the `store-report-result-noise-mechanisms.sql` migration before deploying
+leave `_reportResultCorrectionEnabled` unset. A missing tag does not match. In
+TrusTEE v2, reach and frequency report their mechanisms. A mixed impression
+total has no single tag and does not match on its own.
+
+For deployments that use Reporting Spanner, apply the
+`store-report-result-noise-mechanisms.sql` migration before deploying
 the updated result collection jobs. Deploy the collectors and postprocessor
 before enabling the selector, so newly assembled reports carry the mechanism.
 Existing assembled results are not backfilled.

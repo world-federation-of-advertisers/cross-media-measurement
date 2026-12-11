@@ -187,9 +187,8 @@ class BasicReportsMultimeasurementResultsJobTest {
         queryResult {
           queryId = REPORTING_UNIT_QUERY_ID
           maxFrequency = 2
+          // Reach alone supplies the tag, even when frequency and impressions have none.
           reachNoiseMechanism = ProtocolConfig.NoiseMechanism.DETERMINISTIC_TRUNCATED_LAPLACE
-          frequencyNoiseMechanism = ProtocolConfig.NoiseMechanism.DETERMINISTIC_TRUNCATED_LAPLACE
-          // A total can mix impression mechanisms, so the query leaves that tag unset.
           cells +=
             QueryResultKt.cell {
               reach = 100

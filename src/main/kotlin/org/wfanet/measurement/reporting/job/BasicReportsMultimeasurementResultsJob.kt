@@ -191,12 +191,9 @@ class BasicReportsMultimeasurementResultsJob(
               "Measurement ${measurement.name} has no result for query ${mapping.queryId}"
             )
 
+        // TrusTEE v2 impression totals can mix mechanisms and have no explicit mechanism tag.
         val sourceNoiseMechanisms =
-          setOf(
-              queryResult.reachNoiseMechanism,
-              queryResult.frequencyNoiseMechanism,
-              queryResult.impressionNoiseMechanism,
-            )
+          setOf(queryResult.reachNoiseMechanism, queryResult.frequencyNoiseMechanism)
             .filter {
               it != ProtocolConfig.NoiseMechanism.NOISE_MECHANISM_UNSPECIFIED &&
                 it != ProtocolConfig.NoiseMechanism.UNRECOGNIZED
