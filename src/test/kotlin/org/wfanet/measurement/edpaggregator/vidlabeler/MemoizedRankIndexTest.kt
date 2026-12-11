@@ -116,7 +116,7 @@ class MemoizedRankIndexTest {
   }
 
   /**
-   * Writes a SNAPSHOT blob holding one `(fingerprint, rank)` and returns its `RankIndexBlob` row.
+   * Writes a DAY_ONLY blob holding one `(fingerprint, rank)` and returns its `RankIndexBlob` row.
    */
   private fun seedDayOnly(
     blobKey: String,
@@ -340,6 +340,39 @@ class MemoizedRankIndexTest {
 
     assertThat(exception).hasMessageThat().contains("Missing DAY_ONLY rank-index blobs")
   }
+
+  @Test
+  fun `warm cache reloads a replaced rank blob for the same upload and pool`() =
+    runBlocking<Unit> {
+      val removed = fp(0x11)
+      val retained = fp(0x22)
+      val original = seedDayOnly("ranks/original", 10L, removed, 5, createTimeSeconds = 1L)
+      val replacement = seedDayOnly("ranks/replacement", 10L, retained, 7, createTimeSeconds = 2L)
+      val cache = MemoizedRankIndexCache()
+
+      suspend fun index(row: RankIndexBlob): MemoizedRankIndex {
+        val resolved =
+          MemoizedRankIndex.resolveUploadBlobs(
+            stubReturning(listOf(row)),
+            DP,
+            MODEL_LINE,
+            metadataReadThrottler,
+            UPLOAD,
+            setOf(10L),
+          )
+        return cache.getOrBuild(resolved.key) {
+          MemoizedRankIndex.buildFrom(rankStore, DP, MODEL_LINE, resolved.blobs)
+        }
+      }
+
+      val warm = index(original)
+      assertThat(index(original)).isSameInstanceAs(warm)
+      assertThat(warm.lookup(digestOf(removed)).single().localRank).isEqualTo(5L)
+
+      val after = index(replacement)
+      assertThat(after.lookup(digestOf(removed))).isEmpty()
+      assertThat(after.lookup(digestOf(retained)).single().localRank).isEqualTo(7L)
+    }
 
   @Test
   fun `load rejects duplicate subpool assignments`() = runBlocking {

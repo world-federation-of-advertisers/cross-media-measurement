@@ -14,6 +14,7 @@
 
 package org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner
 
+import com.google.cloud.Timestamp
 import com.google.cloud.spanner.Mutation
 import com.google.cloud.spanner.Value
 import com.google.common.truth.Truth.assertThat
@@ -957,6 +958,17 @@ class SpannerRawImpressionUploadModelLineServiceTest : RawImpressionUploadModelL
     }
 
   @Test
+  fun `memoized healing uses the original time of a replaced owner snapshot`(): Unit = runBlocking {
+    verifyHistoricalAvailabilityAdmission(
+      sourceSnapshot = true,
+      newer = true,
+      overlap = false,
+      expected = true,
+      historySnapshotTime = Timestamp.parseTimestamp("2026-01-01T00:00:00Z"),
+    )
+  }
+
+  @Test
   fun `memoized healing still rejects historical overlapping output`(): Unit = runBlocking {
     verifyHistoricalAvailabilityAdmission(
       sourceSnapshot = true,
@@ -1100,6 +1112,7 @@ class SpannerRawImpressionUploadModelLineServiceTest : RawImpressionUploadModelL
     priorHealing: Boolean = false,
     priorState: UploadHealingOperation.State? = null,
     returnedPriorId: String = "prior",
+    historySnapshotTime: Timestamp? = null,
   ) {
     val source: RawImpressionUploadModelLine
     if (sourceSnapshot || newer) {
@@ -1109,7 +1122,11 @@ class SpannerRawImpressionUploadModelLineServiceTest : RawImpressionUploadModelL
       source = rawImpressionUploadModelLine {}
     }
     val history = registeredModel("history", "gs://input/history")
-    addHistoricalCheckpoint("history", poolOffset = if (missingSourcePool) 1L else 0L)
+    addHistoricalCheckpoint(
+      "history",
+      poolOffset = if (missingSourcePool) 1L else 0L,
+      snapshotTime = historySnapshotTime,
+    )
     syncing(labeling(history))
     if (priorHealing) {
       spannerDatabase.databaseClient.write(
@@ -1231,6 +1248,7 @@ class SpannerRawImpressionUploadModelLineServiceTest : RawImpressionUploadModelL
     upload: String,
     deleted: Boolean = false,
     poolOffset: Long = 0L,
+    snapshotTime: Timestamp? = null,
   ) {
     spannerDatabase.databaseClient.write(
       listOf(
@@ -1246,6 +1264,7 @@ class SpannerRawImpressionUploadModelLineServiceTest : RawImpressionUploadModelL
           set("EncryptedDek").to(Value.protoMessage(EncryptedDek.getDefaultInstance()))
           set("MaxEventDate").to(com.google.cloud.Date.fromYearMonthDay(2026, 1, 5))
           set("BlobChecksum").to(com.google.cloud.ByteArray.copyFrom(ByteArray(32)))
+          if (snapshotTime != null) set("SnapshotTime").to(snapshotTime)
           set("CreateTime").to(Value.COMMIT_TIMESTAMP)
           set("UpdateTime").to(Value.COMMIT_TIMESTAMP)
           if (deleted) set("DeleteTime").to(Value.COMMIT_TIMESTAMP)
@@ -1298,6 +1317,18 @@ class SpannerRawImpressionUploadModelLineServiceTest : RawImpressionUploadModelL
   }
 
   @Test
+  fun `ordinary partial retry ignores an older basis replaced after its checkpoint`(): Unit =
+    runBlocking {
+      val failed = failedRanking(withSnapshot = true)
+      historicalSnapshotOwner(
+        RawImpressionUploadModelLineState.RAW_IMPRESSION_UPLOAD_MODEL_LINE_STATE_COMPLETED,
+        snapshotTime = Timestamp.parseTimestamp("2026-01-01T00:00:00Z"),
+      )
+      assertThat(retryRanking(failed).state)
+        .isEqualTo(RawImpressionUploadModelLineState.RAW_IMPRESSION_UPLOAD_MODEL_LINE_STATE_RANKING)
+    }
+
+  @Test
   fun `ordinary partial retry ignores deleted newer basis`(): Unit = runBlocking {
     val failed = failedRanking(withSnapshot = true)
     historicalSnapshotOwner(
@@ -1338,6 +1369,7 @@ class SpannerRawImpressionUploadModelLineServiceTest : RawImpressionUploadModelL
     state: RawImpressionUploadModelLineState,
     poolOffset: Long = 0L,
     deleted: Boolean = false,
+    snapshotTime: Timestamp? = null,
   ) {
     val owner = registeredModel("newer", "gs://input/newer", eventDay = 6)
     setParentUploadState(
@@ -1375,6 +1407,7 @@ class SpannerRawImpressionUploadModelLineServiceTest : RawImpressionUploadModelL
           set("EncryptedDek").to(Value.protoMessage(EncryptedDek.getDefaultInstance()))
           set("MaxEventDate").to(com.google.cloud.Date.fromYearMonthDay(2026, 1, 6))
           set("BlobChecksum").to(com.google.cloud.ByteArray.copyFrom(ByteArray(32)))
+          if (snapshotTime != null) set("SnapshotTime").to(snapshotTime)
           set("CreateTime").to(Value.COMMIT_TIMESTAMP)
           set("UpdateTime").to(Value.COMMIT_TIMESTAMP)
           if (deleted) set("DeleteTime").to(Value.COMMIT_TIMESTAMP)

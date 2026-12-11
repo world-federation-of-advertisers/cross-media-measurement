@@ -2474,6 +2474,19 @@ prefix on the internal Metadata Storage server using
 This is a server setting; a request cannot choose the bucket for a relative registration.
 List the raw event ID columns used by ranking in the configuration. With the flag enabled,
 the worker requires access to current and older copies of raw Parquet and registered rank maps.
+
+When a registered rank map changes, the worker writes it at a new object name. Metadata Storage
+then switches the registration in one transaction and retains the snapshot's original computation
+time. The worker applies the selected archive option to the retired map, including its formerly current
+object version, before the deletion request can succeed. Raw Parquet still uses the same object
+name for the replacement generation.
+
+Before enabling `--purge-rank-maps` on an existing deployment, finish any pending rank map
+publications from workers that replace maps in place. Apply the Metadata Storage database migration
+and deploy the internal and public Metadata Storage services. Deploy a VID Rank Builder that
+orders snapshots by their original computation time. VID Labeling loads the rank map registered
+for the current upload, so a replacement uses the new object name. Run the updated deletion worker
+with rank map deletion enabled only after these changes are in place.
 Configure `archive-prefix` for providers that support `--purge-archived-files`. Give the worker
 read, list, create, and delete access there. Keep the prefix separate from other providers,
 staging, and the upload or labeling pipeline. Only the worker may write this prefix. Unlike the
