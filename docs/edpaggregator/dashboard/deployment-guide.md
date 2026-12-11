@@ -387,6 +387,32 @@ terraform apply -var-file=envs/dev.tfvars \
   -var="dashboard_compliance_uber_jar_path=/abs/path/to/DashboardComplianceCheckFunction_deploy.jar"
 ```
 
+#### Manage the Cloud Function through the Terraform Google provider
+
+In the CMMS Terraform configuration, set
+`dashboard_compliance_function_source_bucket` to the name of a Cloud Storage
+bucket for function source archives. Give the Terraform deployment identity
+permission to create and read objects in the bucket and give the Cloud Build
+service account permission to read the archives. Apply saved plans from
+the working directory used to create them so the local source archive remains
+available.
+
+For an existing `dashboard-compliance-check` function:
+
+1.  Set `import_dashboard_compliance_function = true` and save a plan. Check
+    that Terraform imports the existing function and leaves its configuration
+    and source unchanged. The legacy deployment marker can be replaced as the
+    script is disabled. Apply the saved plan once those checks pass.
+2.  Clear `import_dashboard_compliance_function` for the next deployment.
+    Terraform uploads the JAR to the configured bucket and updates the same
+    function. Confirm the plan updates the function in place before applying.
+3.  Trigger the existing Cloud Scheduler job and check the function log for a
+    successful compliance run. To roll back the code, apply with the previous
+    JAR while keeping the source bucket configured.
+
+For a new deployment, set the source bucket and pass the JAR path. Leave
+`import_dashboard_compliance_function` at its default.
+
 ## Troubleshooting
 
 ### Tables are empty after deployment

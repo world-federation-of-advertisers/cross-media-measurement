@@ -584,6 +584,28 @@ variable "dashboard_compliance_uber_jar_path" {
   default     = null
 }
 
+variable "dashboard_compliance_function_source_bucket" {
+  description = "Bucket for versioned Dashboard Compliance Check source archives. When set, Terraform manages the function through the Google provider."
+  type        = string
+  default     = null
+
+  validation {
+    condition     = var.dashboard_compliance_function_source_bucket == null || can(regex("^[a-z0-9][a-z0-9._-]+$", var.dashboard_compliance_function_source_bucket))
+    error_message = "Specify a bucket name without a URI scheme or path."
+  }
+}
+
+variable "import_dashboard_compliance_function" {
+  description = "Adopt the existing Dashboard Compliance Check Cloud Function with its current source. Set this only for the import plan and apply."
+  type        = bool
+  default     = false
+
+  validation {
+    condition     = !var.import_dashboard_compliance_function || var.dashboard_compliance_function_source_bucket != null
+    error_message = "Set dashboard_compliance_function_source_bucket before importing the existing function."
+  }
+}
+
 variable "data_watcher_delete_work_item_config_file_path" {
   description = "Deletion watcher configuration for WorkItem routing."
   type        = string
