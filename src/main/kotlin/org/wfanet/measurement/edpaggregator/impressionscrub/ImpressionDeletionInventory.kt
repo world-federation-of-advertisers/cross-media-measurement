@@ -18,10 +18,16 @@ import io.opentelemetry.api.metrics.Meter
 import java.time.LocalDate
 import java.util.Arrays
 import java.util.logging.Logger
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.channels.ReceiveChannel
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.buffer
 import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.produceIn
 import org.wfanet.measurement.common.Instrumentation
 import org.wfanet.measurement.edpaggregator.impressionscrub.ImpressionScrubFileFamily.Generation
 
@@ -89,6 +95,7 @@ class ImpressionDeletionInventory(
 
     suspend fun flush() {
       val dates = mutableMapOf<String, LocalDate>()
+      val pins = mutableMapOf<String, MutableSet<Long>>()
       val families = pending.associateBy { it.uri }
       // An older registered generation still counts as a registration for this name.
       val unregisteredUris = families.keys.toMutableSet()
@@ -107,6 +114,8 @@ class ImpressionDeletionInventory(
           check(previous == null || previous == entry.eventDate) {
             "Registrations for the same generation disagree on the event date"
           }
+        } else {
+          pins.getOrPut(entry.uri) { mutableSetOf() }.add(entry.generation)
         }
         matched++
       }
@@ -138,7 +147,9 @@ class ImpressionDeletionInventory(
         check(family.live == null || eventDate != null) {
           "A live impression is not registered at its current generation"
         }
-        emit(family.copy(eventDate = eventDate))
+        emit(
+          family.copy(eventDate = eventDate, pinnedArchivedGenerations = pins[family.uri].orEmpty())
+        )
       }
       pending.clear()
     }
@@ -246,8 +257,84 @@ class ImpressionDeletionInventory(
     private fun ListedGeneration.toGeneration(isSoftDeleted: Boolean = false) =
       Generation(generation, sizeBytes, isSoftDeleted)
 
-    private fun compareUri(left: String, right: String): Int =
+    internal fun compareUri(left: String, right: String): Int =
       if (left === right) 0
       else Arrays.compareUnsigned(left.encodeToByteArray(), right.encodeToByteArray())
+  }
+}
+
+/** A generation added or promoted to live after the plan was staged. */
+data class UnstagedImpressionGeneration(
+  val original: ScrubObjectVersion,
+  val archived: Boolean,
+  val softDeleted: Boolean,
+)
+
+/**
+ * Compares two ordered inventories in bounded memory. Entries that disappeared are not emitted;
+ * publishing an earlier staged replacement still needs an exact destination-generation check.
+ *
+ * A previously archived generation promoted to live must be validated under the stricter live
+ * Parquet schema. A previously live generation that later became noncurrent can use the same
+ * sanitized replacement.
+ */
+@OptIn(ExperimentalCoroutinesApi::class)
+fun Flow<ImpressionScrubFileFamily>.unstagedImpressionGenerations(
+  current: Flow<ImpressionScrubFileFamily>
+): Flow<UnstagedImpressionGeneration> = flow {
+  coroutineScope {
+    val prior = this@unstagedImpressionGenerations.cursor(this)
+    val fresh = current.cursor(this)
+    var before = prior.next()
+    var now = fresh.next()
+    while (now != null) {
+      while (before != null && ImpressionDeletionInventory.compareUri(before.uri, now.uri) < 0) {
+        before = prior.next()
+      }
+      val matched = if (before?.uri == now.uri) before else null
+      val live = now.live
+      val stagedLive = matched?.live
+      // A sealed inventory may omit the sizes used for planning.
+      if (live != null && live.number != stagedLive?.number) {
+        emit(UnstagedImpressionGeneration(ScrubObjectVersion(now.uri, live.number), false, false))
+      }
+      val stagedArchives = matched?.archived.orEmpty().associateBy { it.number }
+      for (archived in now.archived) {
+        val staged =
+          stagedArchives[archived.number] ?: stagedLive?.takeIf { it.number == archived.number }
+        if (staged?.isSoftDeleted != archived.isSoftDeleted) {
+          emit(
+            UnstagedImpressionGeneration(
+              ScrubObjectVersion(now.uri, archived.number),
+              true,
+              archived.isSoftDeleted,
+            )
+          )
+        }
+      }
+      now = fresh.next()
+    }
+    // Read both to completion, including validation at the end of either stream.
+    while (before != null) before = prior.next()
+  }
+}
+
+@OptIn(ExperimentalCoroutinesApi::class)
+private fun Flow<ImpressionScrubFileFamily>.cursor(scope: CoroutineScope): FileFamilyCursor =
+  FileFamilyCursor(buffer(0).produceIn(scope))
+
+private class FileFamilyCursor(private val channel: ReceiveChannel<ImpressionScrubFileFamily>) {
+  private var last: String? = null
+
+  suspend fun next(): ImpressionScrubFileFamily? {
+    val received = channel.receiveCatching()
+    received.exceptionOrNull()?.let { throw it }
+    val entry = received.getOrNull() ?: return null
+    val previous = last
+    check(previous == null || ImpressionDeletionInventory.compareUri(previous, entry.uri) < 0) {
+      "The deletion inventory must be strictly ordered by object name"
+    }
+    last = entry.uri
+    return entry
   }
 }

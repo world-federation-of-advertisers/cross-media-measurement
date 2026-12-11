@@ -17,8 +17,12 @@ package org.wfanet.measurement.edpaggregator.impressionscrub
 import com.google.protobuf.ByteString
 import java.security.MessageDigest
 import java.util.Base64
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.firstOrNull
+import kotlinx.coroutines.flow.flatMapMerge
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.fold
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.toList
 import org.wfanet.measurement.edpaggregator.v1alpha.EncryptedDek
@@ -82,6 +86,9 @@ interface ImpressionScrubPublicationStore {
     /** Durably reserves the old and verified staged generations before any physical overwrite. */
     suspend fun prepare(publication: Publication)
 
+    /** Reserves an exact raw publication using the server's generation and fence validation. */
+    suspend fun prepareRaw(publication: Publication) = prepare(publication)
+
     /**
      * Atomically moves authoritative references to [published] and completes this journal entry.
      * Must compare the original generations and fence owner in the same transaction.
@@ -102,7 +109,17 @@ class GcsImpressionScrubCatalog(
   private val versions: GcsImpressionScrubVersions,
   private val stagingPrefixFor: (String) -> String,
   private val archivePrefixFor: (String) -> String? = { null },
+  private val maxFilesInParallel: Int = 1,
 ) : ImpressionScrubCatalog {
+  init {
+    require(maxFilesInParallel > 0)
+  }
+
+  @OptIn(ExperimentalCoroutinesApi::class)
+  private suspend fun <T> Flow<T>.countRecoverable(process: suspend (T) -> Long): Long =
+    flatMapMerge(concurrency = maxFilesInParallel) { item -> flow { emit(process(item)) } }
+      .fold(0L, Math::addExact)
+
   override suspend fun withScope(
     request: ImpressionScrubRequest,
     attempt: ImpressionScrubAttempt,
@@ -241,12 +258,17 @@ class GcsImpressionScrubCatalog(
 
           override suspend fun clearArchivedRawFiles(
             stage: suspend (ScrubObjectVersion) -> ScrubObjectVersion?
+          ): Long = clearArchivedRawFilesFrom(legacyRawArchiveFamilies(), stage)
+
+          override suspend fun clearArchivedRawFilesFrom(
+            families: Flow<RawScrubArchiveFamily>,
+            stage: suspend (ScrubObjectVersion) -> ScrubObjectVersion?,
           ): Long {
             check(scope.pendingPublications().firstOrNull() == null) {
               "Deletion pending: a staged publication needs reconciliation"
             }
             val prefix = "${checkNotNull(archivePrefix)}/raw"
-            var recoverable =
+            val recoverable =
               clearSavedArchives(prefix) { archive ->
                 stage(archive.version)?.let { Replacement(it) }
               }
@@ -256,18 +278,10 @@ class GcsImpressionScrubCatalog(
                   stage(original)?.let { Replacement(it) }
                 }
               }
-            scope.retainedFiles().collect { file ->
-              recoverable +=
-                clearFamily(
-                  file.active.uri,
-                  file.active.generation,
-                  file.separatelyPinnedGenerations,
-                )
-            }
-            scope.retiredOnlyFiles().collect { file ->
-              recoverable += clearFamily(file.uri, null, file.separatelyPinnedGenerations)
-            }
-            return recoverable
+            return recoverable +
+              families.countRecoverable { family ->
+                clearFamily(family.uri, family.live?.generation, family.pinnedGenerations)
+              }
           }
 
           override suspend fun publish(
@@ -277,8 +291,23 @@ class GcsImpressionScrubCatalog(
             publish(ImpressionScrubPublicationStore.Publication(original, replacement))
           }
 
-          private suspend fun publish(publication: ImpressionScrubPublicationStore.Publication) {
-            scope.prepare(publication)
+          override suspend fun publishIfCurrent(
+            original: ScrubObjectVersion,
+            replacement: ScrubObjectVersion,
+          ): Boolean {
+            if (!versions.isCurrent(original)) return false
+            publish(
+              ImpressionScrubPublicationStore.Publication(original, replacement),
+              exactRaw = true,
+            )
+            return true
+          }
+
+          private suspend fun publish(
+            publication: ImpressionScrubPublicationStore.Publication,
+            exactRaw: Boolean = false,
+          ) {
+            if (exactRaw) scope.prepareRaw(publication) else scope.prepare(publication)
             val published =
               if (publication.destinationUri == publication.original.uri) {
                 versions.publish(publication.original, publication.staged)
@@ -292,18 +321,37 @@ class GcsImpressionScrubCatalog(
             scope.commit(publication, published)
           }
 
-          override suspend fun purgeRetiredVersions(): Long {
+          private fun legacyRawArchiveFamilies(): Flow<RawScrubArchiveFamily> = flow {
+            scope.retainedFiles().collect { file ->
+              emit(
+                RawScrubArchiveFamily(
+                  file.active.uri,
+                  file.active,
+                  file.separatelyPinnedGenerations,
+                )
+              )
+            }
+            scope.retiredOnlyFiles().collect { file ->
+              emit(RawScrubArchiveFamily(file.uri, null, file.separatelyPinnedGenerations))
+            }
+          }
+
+          override suspend fun purgeRetiredVersions(): Long =
+            purgeRetiredVersionsFrom(legacyRawArchiveFamilies())
+
+          override suspend fun purgeRetiredVersionsFrom(
+            families: Flow<RawScrubArchiveFamily>
+          ): Long {
             check(scope.pendingPublications().firstOrNull() == null) {
               "Deletion pending: a staged publication needs reconciliation"
             }
-            var recoverable = deleteSavedArchives(archivePrefix?.let { "$it/raw" })
-            scope.retainedFiles().collect { file ->
-              recoverable += versions.purgeRetired(file.active, file.separatelyPinnedGenerations)
-            }
-            scope.retiredOnlyFiles().collect { file ->
-              recoverable += versions.purgeRetiredOnly(file.uri, file.separatelyPinnedGenerations)
-            }
-            return recoverable
+            val recoverable = deleteSavedArchives(archivePrefix?.let { "$it/raw" })
+            return recoverable +
+              families.countRecoverable { family ->
+                val active = family.live
+                if (active == null) versions.purgeRetiredOnly(family.uri, family.pinnedGenerations)
+                else versions.purgeRetired(active, family.pinnedGenerations)
+              }
           }
         }
       )
