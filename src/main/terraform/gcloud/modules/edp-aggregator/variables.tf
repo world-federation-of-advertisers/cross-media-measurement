@@ -879,15 +879,37 @@ resource "google_monitoring_metric_descriptor" "event_group_activity_sync_latenc
   }
 }
 
+# Register the success gauge even if no VID job has written a sample.
+resource "google_monitoring_metric_descriptor" "vid_labeling_scheduled_last_success" {
+  project      = local.google_project_id
+  type         = "workload.googleapis.com/edpa.vid_labeling.scheduled_last_success"
+  metric_kind  = "GAUGE"
+  value_type   = "INT64"
+  unit         = "s"
+  display_name = "edpa.vid_labeling.scheduled_last_success"
+  description  = "Unix time of the latest successful scheduled VID labeling execution"
+
+  labels { key = "task" }
+  labels { key = "data_provider_name" }
+  labels { key = "instrumentation_source" }
+  labels { key = "instrumentation_version" }
+  labels { key = "service_name" }
+
+  lifecycle {
+    ignore_changes  = [labels]
+    prevent_destroy = true
+  }
+}
+
 locals {
   # Use the same expected identities for the alert catalog and Overview. Epoch
   # gauges report the completion time directly. For the other jobs use the
   # presence of a positive completion sample (or a zero-error recovery run).
   edpa_scheduled_job_sources = {
     availability = { metric = "workload.googleapis.com/edpa.data_availability.monitor_last_success", resource = "generic_task", labels = {}, sample_condition = "" }
-    vid_dispatch = { metric = "workload.googleapis.com/edpa.vid_labeling.scheduled_last_success", resource = "generic_task", labels = { task = "dispatch" }, sample_condition = "" }
-    vid_health   = { metric = "workload.googleapis.com/edpa.vid_labeling.scheduled_last_success", resource = "generic_task", labels = { task = "health" }, sample_condition = "" }
-    vid_healing  = { metric = "workload.googleapis.com/edpa.vid_labeling.scheduled_last_success", resource = "generic_task", labels = { task = "healing" }, sample_condition = "" }
+    vid_dispatch = { metric = google_monitoring_metric_descriptor.vid_labeling_scheduled_last_success.type, resource = "generic_task", labels = { task = "dispatch" }, sample_condition = "" }
+    vid_health   = { metric = google_monitoring_metric_descriptor.vid_labeling_scheduled_last_success.type, resource = "generic_task", labels = { task = "health" }, sample_condition = "" }
+    vid_healing  = { metric = google_monitoring_metric_descriptor.vid_labeling_scheduled_last_success.type, resource = "generic_task", labels = { task = "healing" }, sample_condition = "" }
     fetcher_http = { metric = "run.googleapis.com/request_count", resource = "cloud_run_revision", labels = { response_code = "200" }, sample_condition = "> 0" }
     compliance   = { metric = "run.googleapis.com/request_count", resource = "cloud_run_revision", labels = { response_code_class = "2xx" }, sample_condition = "> 0" }
     recovery     = { metric = "workload.googleapis.com/edpa.data_availability_recovery.errors", resource = "k8s_container", labels = {}, sample_condition = "== 0" }
