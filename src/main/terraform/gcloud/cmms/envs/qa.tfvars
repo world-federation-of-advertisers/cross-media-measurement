@@ -61,3 +61,17 @@ vid_labeling_healing_labeled_output_object_prefixes = [
 data_watcher_delete_work_item_config_file_path = "envs/qa/data-watcher-delete-work-items-config.textproto"
 
 meta_impression_query_ad_account_id_metadata_key = "ad_account_id"
+
+# The shared GKE deployment runs this EDP7 sync daily at 06:00 UTC in preview.
+edpa_scheduled_job_inventory = {
+  sync-event-group-activities-edp7-cronjob = {
+    job = "event_group_activities"
+    labels = {
+      container_name     = "sync-event-group-activities-edp7-container"
+      data_provider_name = "dataProviders/MPxlwJmFW7A"
+    }
+    # Creation time of the enabled CronJob in the kingdom cluster.
+    enabled_since_seconds = 1784133724
+    max_age_seconds       = 90000
+  }
+}
