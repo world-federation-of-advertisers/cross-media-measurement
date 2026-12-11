@@ -531,7 +531,7 @@
       {
         "xPos": 24,
         "yPos": 117,
-        "width": 24,
+        "width": 16,
         "height": 14,
         "widget": {
           "title": "Missed scheduled runs (hours since enabled)",
@@ -549,6 +549,19 @@
               "label": "hours since enabled",
               "scale": "LINEAR"
             }
+          }
+        }
+      },
+      {
+        "xPos": 40,
+        "yPos": 117,
+        "width": 8,
+        "height": 14,
+        "widget": {
+          "title": "Schedule inventory",
+          "text": {
+            "content": ${jsonencode(scheduled_job_count == 0 ? "No schedules tracked" : format("Schedules tracked: %d", scheduled_job_count))},
+            "format": "MARKDOWN"
           }
         }
       }
