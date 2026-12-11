@@ -28,7 +28,10 @@ message ImpressionDeletionTask {
   string deletion = 1 [(google.api.resource_reference).type =
                            "edpaggregator.halo-cmm.org/ImpressionDeletion"];
 
+  // Assignment to validate the request and prepare the batch inventory.
   message Plan {}
+
+  // Assignment to publish the replacements and verify cleanup.
   message Apply {}
 
   oneof assignment {
