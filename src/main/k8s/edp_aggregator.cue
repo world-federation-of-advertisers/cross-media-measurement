@@ -57,6 +57,8 @@ let MountRoot = "/etc/\(#AppName)/edp-aggregator"
 	_impressionDeletionSubmitterCertFile?: string
 	_impressionDeletionDataProvider?:      string
 
+	_vidRankLegacyPublicationClosed: bool | *false
+
 	// Enabling coordinated deletion also requires the existing EDPA worker identity and relay.
 	if _impressionDeletionSubmitterCertFile != _|_ {
 		_enableScrubRelay:      true
@@ -118,6 +120,7 @@ let MountRoot = "/etc/\(#AppName)/edp-aggregator"
 	}
 	deployments: {
 		"edp-aggregator-internal-api-server": {
+			_container: _envVars: VID_RANK_LEGACY_PUBLICATION_CLOSED: value: "\(_vidRankLegacyPublicationClosed)"
 			_container: args: [
 						_debugVerboseGrpcServerLoggingFlag,
 						"--cert-collection-file=\(MountRoot)/config/trusted_certs.pem",
