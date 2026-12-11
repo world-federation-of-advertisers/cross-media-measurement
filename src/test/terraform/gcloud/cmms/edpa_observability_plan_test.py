@@ -168,6 +168,12 @@ def check_function_policies(plan, project):
         eligible = kind is None or bool(jobs)
         assert alert["enabled"] is (route is not None and eligible and (telemetry_enabled or name not in telemetry_dependent)), name
         assert resource["address"] == prefix + json.dumps(name) + "]", name
+        if name == "monitor_gap_dates":
+            # The diagnostic gap count can be positive before the delivery deadline.
+            assert rule["query"] == (
+                '{"workload.googleapis.com/edpa.data_availability.monitor_overdue_gap_dates",'
+                f'project_id={json.dumps(project)},monitored_resource="generic_task"}} > 0'
+            ), name
         if eligible:
             assert "project_id=" + json.dumps(project) in rule["query"], name
             assert all(term in rule["query"] for term in expected_terms.get(name, ())), name
