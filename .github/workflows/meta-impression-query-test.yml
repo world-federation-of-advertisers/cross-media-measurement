@@ -207,27 +207,40 @@ jobs:
           TEST_STARTED_AT: ${{ steps.deployed-test.outputs.started_at }}
         run: |
           set -euo pipefail
-          filter="metric.type=\"workload.googleapis.com/edp_component.account_access.last_observed\""
+          metric="workload.googleapis.com/edp_component.account_access.last_observed"
+          filter="metric.type=\"$metric\""
           filter+=" AND metric.labels.account_id=\"$LOOKUP_TEST_AD_ACCOUNT_ID\""
           filter+=" AND metric.labels.result=\"inaccessible\""
           start="$(date -u -d "@$TEST_STARTED_AT" +%Y-%m-%dT%H:%M:%SZ)"
-          # Cloud Monitoring can take a few minutes to make a point queryable.
+          response_file="$(mktemp)"
+          trap 'rm -f "$response_file"' EXIT
+          # A new metric can return 404 until Cloud Monitoring registers it.
+          # Poll within the same window as a registered metric with no fresh point.
           for attempt in $(seq 1 20); do
-            observed="$(curl -sS --fail-with-body -G \
+            http_status="$(curl -sS -G -o "$response_file" -w '%{http_code}' \
               -H "Authorization: Bearer $(gcloud auth print-access-token)" \
               "https://monitoring.googleapis.com/v3/projects/$GCLOUD_PROJECT/timeSeries" \
               --data-urlencode "filter=$filter" \
               --data-urlencode "interval.startTime=$start" \
-              --data-urlencode "interval.endTime=$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
-              | jq '[.timeSeries[]?.points[]?.value.int64Value | tonumber] | max // 0')"
-            if (( observed >= TEST_STARTED_AT )); then
-              echo "The lookup recorded ad account $LOOKUP_TEST_AD_ACCOUNT_ID as inaccessible"
-              exit 0
+              --data-urlencode "interval.endTime=$(date -u +%Y-%m-%dT%H:%M:%SZ)")"
+            if [[ "$http_status" == 200 ]]; then
+              observed="$(jq '[.timeSeries[]?.points[]?.value.int64Value | tonumber] | max // 0' "$response_file")"
+              if (( observed >= TEST_STARTED_AT )); then
+                echo "The lookup recorded ad account $LOOKUP_TEST_AD_ACCOUNT_ID as inaccessible"
+                exit 0
+              fi
+            elif [[ "$http_status" != 404 ]] || ! jq -e --arg metric "$metric" '
+              .error.status == "NOT_FOUND"
+              and ((.error.message // "") | startswith("Cannot find metric(s)") and contains("\"" + $metric + "\""))
+            ' "$response_file" > /dev/null; then
+              echo "::error::Cloud Monitoring lookup failed (HTTP $http_status)"
+              exit 1
             fi
-            sleep 30
+            if (( attempt < 20 )); then
+              sleep 30
+            fi
           done
-          echo "No edp_component.account_access.last_observed point for the lookup-test ad account since" \
-            "the test started: the EventGroup lookup did not resolve it" >&2
+          echo "::error::Cloud Monitoring did not report a fresh EventGroup lookup point in the polling window"
           exit 1
 
       # Checks that the requests the test just made reached Cloud Monitoring with the labels the EDP
