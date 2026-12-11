@@ -45,7 +45,7 @@ message ImpressionDeletionBatchManifest {
   }
 
   int32 index = 1;
-  repeated FileFamily families = 3;
+  repeated FileFamily families = 2;
 }
 
 // A contiguous piece of the raw inventory in GCS name order.
