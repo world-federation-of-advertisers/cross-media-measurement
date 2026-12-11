@@ -238,6 +238,7 @@ jobs:
       contents: read
       id-token: write
     environment: ${{ inputs.environment }}
+    # Share Update CMMS's lock so the smoke cannot overlap a deployment to the same environment.
     concurrency:
       group: update-cmms-${{ inputs.environment }}
       cancel-in-progress: false
