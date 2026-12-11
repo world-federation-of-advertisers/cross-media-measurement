@@ -685,11 +685,11 @@ class PostProcessReportResult:
                     values.non_cumulative_results,
                 ):
                     matches = self._skip_correction_for_noise_mechanisms.intersection(
-                        metric_set.noise_mechanisms
+                        metric_set.thresholded_noise_mechanisms
                     )
                     if matches:
                         logging.info(
-                            "xmm.noise_correction.skip_reason=noise_mechanism "
+                            "xmm.noise_correction.skip_reason=thresholded_noise_mechanism "
                             "xmm.noise_correction.matched_mechanisms=%s",
                             ",".join(
                                 noise_mechanism_pb2.NoiseMechanism.Name(mechanism)

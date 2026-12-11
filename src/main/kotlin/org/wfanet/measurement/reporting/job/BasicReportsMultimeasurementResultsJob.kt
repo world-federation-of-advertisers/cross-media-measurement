@@ -45,7 +45,6 @@ import org.wfanet.measurement.internal.reporting.v2.createReportingSetResultRequ
 import org.wfanet.measurement.internal.reporting.v2.listReportComputationsRequest
 import org.wfanet.measurement.internal.reporting.v2.reportResult
 import org.wfanet.measurement.internal.reporting.v2.reportingSetResult
-import org.wfanet.measurement.reporting.service.api.v2alpha.toInternal
 import org.wfanet.measurement.reporting.service.internal.Normalization
 
 /**
@@ -191,14 +190,18 @@ class BasicReportsMultimeasurementResultsJob(
               "Measurement ${measurement.name} has no result for query ${mapping.queryId}"
             )
 
-        // TrusTEE v2 impression totals can mix mechanisms and have no explicit mechanism tag.
-        val sourceNoiseMechanisms =
-          setOf(queryResult.reachNoiseMechanism, queryResult.frequencyNoiseMechanism)
-            .filter {
-              it != ProtocolConfig.NoiseMechanism.NOISE_MECHANISM_UNSPECIFIED &&
-                it != ProtocolConfig.NoiseMechanism.UNRECOGNIZED
-            }
-            .map { it.toInternal() }
+        // TrusTEE v2 requires minimum-result thresholds when deterministic truncated-Laplace
+        // noise is used. Mixed impression totals do not report a single noise mechanism.
+        val deterministicMechanism = ProtocolConfig.NoiseMechanism.DETERMINISTIC_TRUNCATED_LAPLACE
+        val thresholdedMechanisms =
+          if (
+            queryResult.reachNoiseMechanism == deterministicMechanism ||
+              queryResult.frequencyNoiseMechanism == deterministicMechanism
+          ) {
+            listOf(NoiseMechanism.DETERMINISTIC_TRUNCATED_LAPLACE)
+          } else {
+            emptyList()
+          }
         for (cell in queryResult.cellsList) {
           if (cell.suppressed) {
             continue
@@ -223,17 +226,17 @@ class BasicReportsMultimeasurementResultsJob(
             windowsByDimension
               .getOrPut(dimension) { mutableMapOf() }
               .getOrPut(mapping.windowEnd) { Window() }
-          // Keep the first numeric cell for a shared window, but preserve the tags of every query
-          // mapped to it so the correction policy can see all its source mechanisms.
+          // Keep the first numeric cell for a shared window and collect the qualifying
+          // mechanisms from every query mapped to it.
           if (mapping.cumulative) {
             window.cumulativeResults =
-              window.cumulativeResults?.withAdditionalNoiseMechanisms(sourceNoiseMechanisms)
-                ?: cell.toNoisyMetricSet(sourceNoiseMechanisms)
+              window.cumulativeResults?.withThresholdedMechanisms(thresholdedMechanisms)
+                ?: cell.toNoisyMetricSet(thresholdedMechanisms)
           } else {
             window.nonCumulativeStart = mapping.windowStart
             window.nonCumulativeResults =
-              window.nonCumulativeResults?.withAdditionalNoiseMechanisms(sourceNoiseMechanisms)
-                ?: cell.toNoisyMetricSet(sourceNoiseMechanisms)
+              window.nonCumulativeResults?.withThresholdedMechanisms(thresholdedMechanisms)
+                ?: cell.toNoisyMetricSet(thresholdedMechanisms)
           }
         }
       }
@@ -331,19 +334,20 @@ class BasicReportsMultimeasurementResultsJob(
       }
     }
 
-    private fun NoisyMetricSet.withAdditionalNoiseMechanisms(
-      sourceNoiseMechanisms: List<NoiseMechanism>
+    private fun NoisyMetricSet.withThresholdedMechanisms(
+      thresholdedMechanisms: List<NoiseMechanism>
     ): NoisyMetricSet {
-      val newMechanisms = sourceNoiseMechanisms.filterNot { it in noiseMechanismsList }
-      return if (newMechanisms.isEmpty()) this else copy { noiseMechanisms += newMechanisms }
+      val newMechanisms = thresholdedMechanisms.filterNot { it in thresholdedNoiseMechanismsList }
+      return if (newMechanisms.isEmpty()) this
+      else copy { thresholdedNoiseMechanisms += newMechanisms }
     }
 
     private fun Measurement.Result.MultimeasurementResult.QueryResult.Cell.toNoisyMetricSet(
-      sourceNoiseMechanisms: List<NoiseMechanism>
+      thresholdedMechanisms: List<NoiseMechanism>
     ): NoisyMetricSet {
       val source = this
       return ReportingSetResultKt.ReportingWindowResultKt.NoisyReportResultValuesKt.noisyMetricSet {
-        noiseMechanisms += sourceNoiseMechanisms
+        thresholdedNoiseMechanisms += thresholdedMechanisms
         reach =
           ReportingSetResultKt.ReportingWindowResultKt.NoisyReportResultValuesKt.NoisyMetricSetKt
             .reachResult {

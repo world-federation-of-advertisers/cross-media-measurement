@@ -91,8 +91,9 @@ _SKIP_CORRECTION_FOR_NOISE_MECHANISM = flags.DEFINE_multi_enum(
         name for name in noise_mechanism_pb2.NoiseMechanism.keys()
         if name != "NOISE_MECHANISM_UNSPECIFIED"
     ],
-    "Skip correction for the entire report if any metric reports this noise "
-    "mechanism. May be repeated. Mutually exclusive with --enable-correction.",
+    "Skip correction for the entire report if any metric uses this noise "
+    "mechanism with minimum-result thresholds. May be repeated. "
+    "Mutually exclusive with --enable-correction.",
 )
 flags.DEFINE_alias(
     "skip-correction-for-noise-mechanism",

@@ -27,8 +27,8 @@ package k8s
 	_reportResultValidationEnabled:                bool | *true
 	_reportResultCorrectionEnabled:                bool | *null
 	_reportResultSkipCorrectionForNoiseMechanisms: [...string] | *[]
-	if len(_reportResultSkipCorrectionForNoiseMechanisms) > 0 {
-		_reportResultCorrectionEnabled: null
+	if _reportResultCorrectionEnabled != null {
+		_reportResultSkipCorrectionForNoiseMechanisms: []
 	}
 
 	// These values are conservative upper bounds across all policies that could have produced a

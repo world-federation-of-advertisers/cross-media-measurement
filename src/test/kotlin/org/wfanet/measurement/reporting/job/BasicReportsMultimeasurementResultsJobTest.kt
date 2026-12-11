@@ -235,7 +235,8 @@ class BasicReportsMultimeasurementResultsJobTest {
                         ReportingSetResultKt.ReportingWindowResultKt.noisyReportResultValues {
                           cumulativeResults =
                             NoisyReportResultValuesKt.noisyMetricSet {
-                              noiseMechanisms += NoiseMechanism.DETERMINISTIC_TRUNCATED_LAPLACE
+                              thresholdedNoiseMechanisms +=
+                                NoiseMechanism.DETERMINISTIC_TRUNCATED_LAPLACE
                               reach =
                                 NoisyMetricSetKt.reachResult {
                                   value = 100
@@ -282,7 +283,7 @@ class BasicReportsMultimeasurementResultsJobTest {
   }
 
   @Test
-  fun `execute preserves the noise tags of every query mapped to a shared window`() = runBlocking {
+  fun `execute keeps thresholded noise from a later query in a shared window`() = runBlocking {
     val mapping = resultGroupQueryMapping {
       queryId = REPORTING_UNIT_QUERY_ID
       resultGroupSpecIndex = 0
@@ -342,8 +343,8 @@ class BasicReportsMultimeasurementResultsJobTest {
         .value
         .unprocessedReportResultValues
         .cumulativeResults
-    assertThat(result.noiseMechanismsList)
-      .containsExactly(NoiseMechanism.NONE, NoiseMechanism.DETERMINISTIC_TRUNCATED_LAPLACE)
+    assertThat(result.thresholdedNoiseMechanismsList)
+      .containsExactly(NoiseMechanism.DETERMINISTIC_TRUNCATED_LAPLACE)
   }
 
   @Test

@@ -7558,9 +7558,27 @@ class MetricsServiceTest {
   @Test
   fun `listMetrics returns succeeded reach metric when the measurements use TrusTee protocol`() =
     runBlocking {
+      val thresholdedMeasurement =
+        SUCCEEDED_UNION_ALL_REACH_TRUSTEE_MEASUREMENT.copy {
+          protocolConfig = protocolConfig {
+            measurementType = ProtocolConfig.MeasurementType.REACH
+            protocols +=
+              ProtocolConfigKt.protocol {
+                trusTee =
+                  ProtocolConfigKt.trusTee {
+                    noiseMechanism = ProtocolConfig.NoiseMechanism.CONTINUOUS_GAUSSIAN
+                    resultMinimumThresholds =
+                      ProtocolConfigKt.TrusTeeKt.resultMinimumThresholds {
+                        minImpressions = 10
+                        minUsers = 5
+                      }
+                  }
+              }
+          }
+        }
       val measurementsMap =
         mapOf(
-          PENDING_UNION_ALL_REACH_MEASUREMENT.name to SUCCEEDED_UNION_ALL_REACH_TRUSTEE_MEASUREMENT,
+          PENDING_UNION_ALL_REACH_MEASUREMENT.name to thresholdedMeasurement,
           PENDING_UNION_ALL_BUT_LAST_PUBLISHER_REACH_MEASUREMENT.name to
             SUCCEEDED_UNION_ALL_BUT_LAST_PUBLISHER_REACH_TRUSTEE_MEASUREMENT,
           PENDING_SINGLE_PUBLISHER_IMPRESSION_MEASUREMENT.name to
@@ -7637,7 +7655,9 @@ class MetricsServiceTest {
               cmmsMeasurementId =
                 INTERNAL_SUCCEEDED_UNION_ALL_REACH_TRUSTEE_MEASUREMENT.cmmsMeasurementId
               this.results +=
-                INTERNAL_SUCCEEDED_UNION_ALL_REACH_TRUSTEE_MEASUREMENT.details.resultsList
+                INTERNAL_SUCCEEDED_UNION_ALL_REACH_TRUSTEE_MEASUREMENT.details.resultsList.map {
+                  it.copy { resultThresholdsEnabled = true }
+                }
             }
             measurementResults += measurementResult {
               cmmsMeasurementId =

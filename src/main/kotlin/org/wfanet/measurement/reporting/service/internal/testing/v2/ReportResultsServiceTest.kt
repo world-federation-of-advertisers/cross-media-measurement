@@ -1400,7 +1400,8 @@ abstract class ReportResultsServiceTest {
                     unprocessedReportResultValues =
                       ReportingSetResultKt.ReportingWindowResultKt.noisyReportResultValues {
                         cumulativeResults = noisyMetricSet {
-                          noiseMechanisms += NoiseMechanism.DETERMINISTIC_TRUNCATED_LAPLACE
+                          thresholdedNoiseMechanisms +=
+                            NoiseMechanism.DETERMINISTIC_TRUNCATED_LAPLACE
                           impressionCount = NoisyMetricSetKt.impressionCountResult { value = 1 }
                         }
                       }
@@ -1420,7 +1421,7 @@ abstract class ReportResultsServiceTest {
           .value
           .unprocessedReportResultValues
           .cumulativeResults
-          .noiseMechanismsList
+          .thresholdedNoiseMechanismsList
       )
       .containsExactly(NoiseMechanism.DETERMINISTIC_TRUNCATED_LAPLACE)
 

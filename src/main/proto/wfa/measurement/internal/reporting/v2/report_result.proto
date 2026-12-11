@@ -152,9 +152,9 @@ message ReportingSetResult {
         HistogramResult frequency_histogram = 2;
         ImpressionCountResult impression_count = 3;
 
-        // Known noise mechanisms on the source results contributing to this
-        // set.
-        repeated NoiseMechanism noise_mechanisms = 4;
+        // Known noise mechanisms on source results subject to minimum-result
+        // thresholds, whether or not the thresholds changed those results.
+        repeated NoiseMechanism thresholded_noise_mechanisms = 4;
       }
 
       NoisyMetricSet cumulative_results = 1;

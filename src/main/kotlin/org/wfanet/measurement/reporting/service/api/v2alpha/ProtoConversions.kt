@@ -589,6 +589,10 @@ fun Measurement.Result.toInternal(protocolConfig: ProtocolConfig): InternalMeasu
   val source = this
 
   return InternalMeasurementKt.result {
+    resultThresholdsEnabled =
+      protocolConfig.protocolsList.any {
+        it.hasTrusTee() && it.trusTee.hasResultMinimumThresholds()
+      }
     if (source.hasReach()) {
       reach = source.reach.toInternal(protocolConfig)
     }

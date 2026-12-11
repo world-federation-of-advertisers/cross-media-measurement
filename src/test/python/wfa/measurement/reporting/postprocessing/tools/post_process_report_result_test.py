@@ -131,19 +131,19 @@ class PostProcessReportResultTest(unittest.TestCase):
                             )
 
 
-    def test_one_matching_window_skips_correction_for_the_entire_report(self):
+    def test_thresholded_measurement_skips_correction_for_the_entire_report(self):
         response = self.mock_list_reporing_set_results_response
         first_window = response.reporting_set_results[
             0
         ].reporting_window_results[0].value.unprocessed_report_result_values
-        first_window.cumulative_results.noise_mechanisms.append(
+        first_window.cumulative_results.thresholded_noise_mechanisms.append(
             noise_mechanism_pb2.CONTINUOUS_GAUSSIAN
         )
         # Tag a different set and a non-cumulative result to exercise the full scan.
         matching_window = response.reporting_set_results[
             2
         ].reporting_window_results[0].value.unprocessed_report_result_values
-        matching_window.non_cumulative_results.noise_mechanisms.append(
+        matching_window.non_cumulative_results.thresholded_noise_mechanisms.append(
             noise_mechanism_pb2.DETERMINISTIC_TRUNCATED_LAPLACE
         )
         self.mock_report_results_stub.ListReportingSetResults.return_value = response
@@ -191,10 +191,11 @@ class PostProcessReportResultTest(unittest.TestCase):
                 fixture.read(),
                 report_results_service_pb2.ListReportingSetResultsResponse()
             )
-        # An absent or different mechanism does not disable correction.
-        response.reporting_set_results[0].reporting_window_results[
+        # A different thresholded mechanism does not disable correction.
+        values = response.reporting_set_results[0].reporting_window_results[
             0
-        ].value.unprocessed_report_result_values.cumulative_results.noise_mechanisms.append(
+        ].value.unprocessed_report_result_values
+        values.cumulative_results.thresholded_noise_mechanisms.append(
             noise_mechanism_pb2.CONTINUOUS_GAUSSIAN
         )
         self.mock_report_results_stub.ListReportingSetResults.return_value = response

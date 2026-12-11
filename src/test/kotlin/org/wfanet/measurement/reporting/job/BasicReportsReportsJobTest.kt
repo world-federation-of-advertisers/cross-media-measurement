@@ -1116,11 +1116,11 @@ class BasicReportsReportsJobTest {
           batchGetMetricsResponse {
             metrics += metric {
               externalMetricId = "mixed-reach"
-              for (mechanism in
+              for ((mechanism, thresholdsEnabled) in
                 listOf(
-                  NoiseMechanism.CONTINUOUS_GAUSSIAN,
-                  NoiseMechanism.DETERMINISTIC_TRUNCATED_LAPLACE,
-                  NoiseMechanism.NOISE_MECHANISM_UNSPECIFIED,
+                  NoiseMechanism.DETERMINISTIC_TRUNCATED_LAPLACE to false,
+                  NoiseMechanism.CONTINUOUS_GAUSSIAN to true,
+                  NoiseMechanism.NOISE_MECHANISM_UNSPECIFIED to true,
                 )) {
                 weightedMeasurements +=
                   MetricKt.weightedMeasurement {
@@ -1130,6 +1130,7 @@ class BasicReportsReportsJobTest {
                         MeasurementKt.details {
                           results +=
                             MeasurementKt.result {
+                              resultThresholdsEnabled = thresholdsEnabled
                               reach = MeasurementKt.ResultKt.reach { noiseMechanism = mechanism }
                             }
                         }
@@ -1246,11 +1247,7 @@ class BasicReportsReportsJobTest {
                             nonCumulativeResults =
                               ReportingSetResultKt.ReportingWindowResultKt.NoisyReportResultValuesKt
                                 .noisyMetricSet {
-                                  noiseMechanisms +=
-                                    listOf(
-                                      NoiseMechanism.CONTINUOUS_GAUSSIAN,
-                                      NoiseMechanism.DETERMINISTIC_TRUNCATED_LAPLACE,
-                                    )
+                                  thresholdedNoiseMechanisms += NoiseMechanism.CONTINUOUS_GAUSSIAN
                                   reach =
                                     ReportingSetResultKt.ReportingWindowResultKt
                                       .NoisyReportResultValuesKt

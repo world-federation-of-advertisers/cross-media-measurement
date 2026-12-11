@@ -214,7 +214,7 @@ class PostProcessReportResultJob:
                 pre-correction report-result values and corrected values.
             enable_validation: Whether to run report quality and large-correction checks.
             enable_correction: Whether to correct measurements before assembling results.
-            skip_correction_for_noise_mechanisms: Mechanisms that skip correction for a report.
+            skip_correction_for_noise_mechanisms: Mechanisms that skip correction when used with minimum-result thresholds.
             ami_mrc_exempted_edps: The list of EDPs resource name for which the
                 AMI >= MRC consistency checks are disabled.
             potential_direct_result_minimum_thresholds: Conservative upper

@@ -508,7 +508,8 @@ class BasicReportsReportsJob(
                           this.cumulativeResults =
                             ReportingSetResultKt.ReportingWindowResultKt.NoisyReportResultValuesKt
                               .noisyMetricSet {
-                                noiseMechanisms += cumulativeResults.noiseMechanisms
+                                thresholdedNoiseMechanisms +=
+                                  cumulativeResults.thresholdedNoiseMechanisms
                                 val reach: MetricResult.ReachResult? = cumulativeResults.reach
                                 if (reach != null) {
                                   this.reach = reach.toNoisyMetricSetReachResult()
@@ -533,7 +534,8 @@ class BasicReportsReportsJob(
                           this.nonCumulativeResults =
                             ReportingSetResultKt.ReportingWindowResultKt.NoisyReportResultValuesKt
                               .noisyMetricSet {
-                                noiseMechanisms += nonCumulativeResults.noiseMechanisms
+                                thresholdedNoiseMechanisms +=
+                                  nonCumulativeResults.thresholdedNoiseMechanisms
                                 val reach: MetricResult.ReachResult? = nonCumulativeResults.reach
                                 if (reach != null) {
                                   this.reach = reach.toNoisyMetricSetReachResult()
@@ -579,8 +581,8 @@ class BasicReportsReportsJob(
         cmmsMeasurementConsumerId = cmmsMeasurementConsumerId,
       )
 
-    val noiseMechanismsByMetricName =
-      readNoiseMechanismsByMetricName(report, cmmsMeasurementConsumerId)
+    val thresholdedNoiseMechanismsByMetricName =
+      readThresholdedNoiseMechanismsByMetricName(report, cmmsMeasurementConsumerId)
     val populationCountByPopulationResultKey: MutableMap<PopulationResultKey, Long> = mutableMapOf()
     val reportingSetResultInfoByReportingSetResultInfoKey:
       Map<ReportingSetResultInfoKey, ReportingSetResultInfo> =
@@ -656,18 +658,18 @@ class BasicReportsReportsJob(
               val metricResults: MetricResults =
                 if (metricCalculationSpecInfo.hasTrailingWindow) {
                   reportingWindowResultInfo.nonCumulativeResults
-                    ?: MetricResults(noiseMechanisms = mutableSetOf()).also {
+                    ?: MetricResults(thresholdedNoiseMechanisms = mutableSetOf()).also {
                       reportingWindowResultInfo.nonCumulativeResults = it
                     }
                 } else {
                   reportingWindowResultInfo.cumulativeResults
-                    ?: MetricResults(noiseMechanisms = mutableSetOf()).also {
+                    ?: MetricResults(thresholdedNoiseMechanisms = mutableSetOf()).also {
                       reportingWindowResultInfo.cumulativeResults = it
                     }
                 }
 
-              metricResults.noiseMechanisms +=
-                noiseMechanismsByMetricName[resultAttribute.metric].orEmpty()
+              metricResults.thresholdedNoiseMechanisms +=
+                thresholdedNoiseMechanismsByMetricName[resultAttribute.metric].orEmpty()
 
               @Suppress("WHEN_ENUM_CAN_BE_NULL_IN_JAVA") // Protobuf oneof cannot be null.
               when (resultAttribute.metricSpec.typeCase) {
@@ -713,7 +715,7 @@ class BasicReportsReportsJob(
     )
   }
 
-  private suspend fun readNoiseMechanismsByMetricName(
+  private suspend fun readThresholdedNoiseMechanismsByMetricName(
     report: Report,
     cmmsMeasurementConsumerId: String,
   ): Map<String, Set<NoiseMechanism>> {
@@ -721,11 +723,7 @@ class BasicReportsReportsJob(
       report.metricCalculationResultsList
         .asSequence()
         .flatMap { it.resultAttributesList.asSequence() }
-        .filter {
-          it.metricSpec.hasReach() ||
-            it.metricSpec.hasReachAndFrequency() ||
-            it.metricSpec.hasImpressionCount()
-        }
+        .filter { it.metricSpec.hasReach() || it.metricSpec.hasReachAndFrequency() }
         .mapNotNull { MetricKey.fromName(it.metric) }
         .onEach {
           require(it.cmmsMeasurementConsumerId == cmmsMeasurementConsumerId) {
@@ -751,14 +749,14 @@ class BasicReportsReportsJob(
                 continue
               }
               for (result in weightedMeasurement.measurement.details.resultsList) {
+                if (!result.resultThresholdsEnabled) {
+                  continue
+                }
                 if (result.hasReach()) {
                   add(result.reach.noiseMechanism)
                 }
                 if (result.hasFrequency()) {
                   add(result.frequency.noiseMechanism)
-                }
-                if (result.hasImpression()) {
-                  add(result.impression.noiseMechanism)
                 }
               }
             }
@@ -1068,7 +1066,7 @@ class BasicReportsReportsJob(
   )
 
   private data class MetricResults(
-    val noiseMechanisms: MutableSet<NoiseMechanism>,
+    val thresholdedNoiseMechanisms: MutableSet<NoiseMechanism>,
     var reach: MetricResult.ReachResult? = null,
     var frequencyHistogram: MetricResult.HistogramResult? = null,
     var impressionCount: MetricResult.ImpressionCountResult? = null,
