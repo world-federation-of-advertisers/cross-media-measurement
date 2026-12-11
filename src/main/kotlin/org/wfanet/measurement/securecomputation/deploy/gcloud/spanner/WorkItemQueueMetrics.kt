@@ -27,9 +27,11 @@ import java.util.logging.Logger
 import kotlin.random.Random
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeout
 import org.wfanet.measurement.common.Instrumentation
 import org.wfanet.measurement.internal.securecomputation.controlplane.WorkItem
@@ -40,14 +42,22 @@ import org.wfanet.measurement.securecomputation.service.internal.QueueMapping
 /** Keeps a bounded, best-effort snapshot independent of requests and work publication. */
 internal class WorkItemQueueMetrics(
   private val queues: List<QueueMapping.Queue>,
-  private val read: suspend () -> QueueWorkItemSnapshot,
+  private val readCounts: suspend () -> QueueWorkItemSnapshot<List<QueueWorkItemState>>,
+  private val readAge: suspend () -> QueueWorkItemSnapshot<Map<Long, Instant>>,
   private val clock: Clock = Clock.systemUTC(),
   meter: Meter = Instrumentation.meter,
   private val awaitNextPoll: suspend () -> Unit = { delay(Random.nextLong(270_000, 330_001)) },
 ) : AutoCloseable {
-  private data class Snapshot(val sampledAt: Instant, val rows: List<QueueWorkItemState>?)
+  private data class Snapshot<T>(val sampledAt: Instant, val rows: T?) {
+    val epochMicros: Long
+      get() = sampledAt.epochSecond * 1_000_000 + sampledAt.nano / 1_000L
 
-  @Volatile private var snapshot: Snapshot? = null
+    fun isValid(now: Instant): Boolean =
+      rows != null && Duration.between(sampledAt, now) <= MAX_SNAPSHOT_AGE
+  }
+
+  @Volatile private var countSnapshot: Snapshot<List<QueueWorkItemState>>? = null
+  @Volatile private var ageSnapshot: Snapshot<Map<Long, Instant>>? = null
 
   private val counts =
     meter
@@ -82,69 +92,94 @@ internal class WorkItemQueueMetrics(
       .ofLongs()
       .buildObserver()
 
+  private val ageSampledAt =
+    meter
+      .gaugeBuilder("edpa.secure_computation.work_item_age_snapshot_time")
+      .setDescription("Unix time of the age read or start of a failed age poll")
+      .setUnit("us")
+      .ofLongs()
+      .buildObserver()
+
+  private val ageSnapshotValid =
+    meter
+      .gaugeBuilder("edpa.secure_computation.work_item_age_snapshot_valid")
+      .setDescription("Whether the latest WorkItem age observation is current and successful")
+      .ofLongs()
+      .buildObserver()
+
   private val callback =
     meter.batchCallback(
       {
-        val current = snapshot ?: return@batchCallback
-        val rowsByQueue = current.rows?.groupBy { it.queueId }
-        val valid =
-          rowsByQueue != null &&
-            Duration.between(current.sampledAt, clock.instant()) <= MAX_SNAPSHOT_AGE
+        val now = clock.instant()
+        val currentCounts = countSnapshot
+        val currentAge = ageSnapshot
+        val countsValid = currentCounts?.isValid(now) == true
+        val ageValid = currentAge?.isValid(now) == true
+        val rowsByQueue = if (countsValid) currentCounts?.rows?.groupBy { it.queueId } else null
+
         for (queue in queues) {
           val queueLabels = Attributes.of(QUEUE, queue.queueResourceId)
-          sampledAt.record(
-            current.sampledAt.epochSecond * 1_000_000 + current.sampledAt.nano / 1_000L,
-            queueLabels,
-          )
-          snapshotValid.record(if (valid) 1L else 0L, queueLabels)
-          if (!valid) continue
-
-          val rows = rowsByQueue[queue.queueId].orEmpty()
-          for (state in STATES) {
-            counts.record(
-              rows.firstOrNull { it.state == state }?.count ?: 0L,
-              queueLabels.toBuilder().put(STATE, state.name.lowercase()).build(),
-            )
+          if (currentCounts != null) {
+            sampledAt.record(currentCounts.epochMicros, queueLabels)
+            snapshotValid.record(if (countsValid) 1L else 0L, queueLabels)
+            if (rowsByQueue != null) {
+              val rows = rowsByQueue[queue.queueId].orEmpty()
+              for (state in STATES) {
+                counts.record(
+                  rows.firstOrNull { it.state == state }?.count ?: 0L,
+                  queueLabels.toBuilder().put(STATE, state.name.lowercase()).build(),
+                )
+              }
+            }
           }
-          val oldestCreateTime =
-            rows
-              .filter { it.state == WorkItem.State.QUEUED || it.state == WorkItem.State.RUNNING }
-              .minOfOrNull { it.oldestCreateTime }
-          oldestAge.record(
-            oldestCreateTime?.let {
-              Duration.between(it, current.sampledAt).seconds.coerceAtLeast(0)
-            } ?: 0L,
-            queueLabels,
-          )
+          if (currentAge != null) {
+            ageSampledAt.record(currentAge.epochMicros, queueLabels)
+            ageSnapshotValid.record(if (ageValid) 1L else 0L, queueLabels)
+            if (ageValid) {
+              val created = currentAge.rows?.get(queue.queueId)
+              val age =
+                created?.let { Duration.between(it, currentAge.sampledAt).seconds.coerceAtLeast(0) }
+                  ?: 0L
+              oldestAge.record(age, queueLabels)
+            }
+          }
         }
       },
       counts,
-      oldestAge,
       sampledAt,
       snapshotValid,
+      oldestAge,
+      ageSampledAt,
+      ageSnapshotValid,
     )
 
   suspend fun run() {
     while (true) {
       awaitNextPoll()
-      val startedAt = clock.instant()
-      try {
-        val readSnapshot = withTimeout(5_000) { read() }
-        snapshot = Snapshot(readSnapshot.readTime, readSnapshot.rows)
-      } catch (e: TimeoutCancellationException) {
-        currentCoroutineContext().ensureActive()
-        pollFailed(startedAt, e)
-      } catch (e: CancellationException) {
-        throw e
-      } catch (e: Exception) {
-        pollFailed(startedAt, e)
+      coroutineScope {
+        launch { ageSnapshot = poll("age", readAge) }
+        launch { countSnapshot = poll("count", readCounts) }
       }
     }
   }
 
-  private fun pollFailed(startedAt: Instant, e: Exception) {
-    snapshot = Snapshot(startedAt, null)
-    logger.log(Level.WARNING, "Could not read WorkItem metrics snapshot", e)
+  private suspend fun <T> poll(
+    kind: String,
+    read: suspend () -> QueueWorkItemSnapshot<T>,
+  ): Snapshot<T> {
+    val startedAt = clock.instant()
+    try {
+      val result = withTimeout(5_000) { read() }
+      return Snapshot(result.readTime, result.rows)
+    } catch (e: TimeoutCancellationException) {
+      currentCoroutineContext().ensureActive()
+      logger.log(Level.WARNING, "Timed out reading WorkItem $kind snapshot", e)
+    } catch (e: CancellationException) {
+      throw e
+    } catch (e: Exception) {
+      logger.log(Level.WARNING, "Could not read WorkItem $kind snapshot", e)
+    }
+    return Snapshot(startedAt, null)
   }
 
   override fun close() = callback.close()

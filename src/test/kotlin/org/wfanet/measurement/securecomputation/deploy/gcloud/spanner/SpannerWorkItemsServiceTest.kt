@@ -61,6 +61,7 @@ import org.wfanet.measurement.securecomputation.controlplane.v1alpha.WorkItemKt.
 import org.wfanet.measurement.securecomputation.deploy.gcloud.spanner.db.QueueWorkItemState
 import org.wfanet.measurement.securecomputation.deploy.gcloud.spanner.db.getWorkItemByResourceId
 import org.wfanet.measurement.securecomputation.deploy.gcloud.spanner.db.insertWorkItemPublication
+import org.wfanet.measurement.securecomputation.deploy.gcloud.spanner.db.readQueueOldestActiveWorkItems
 import org.wfanet.measurement.securecomputation.deploy.gcloud.spanner.db.readQueueWorkItemStates
 import org.wfanet.measurement.securecomputation.deploy.gcloud.spanner.db.workItemPublicationExists
 import org.wfanet.measurement.securecomputation.deploy.gcloud.spanner.testing.Schemata
@@ -100,7 +101,7 @@ class SpannerWorkItemsServiceTest : WorkItemsServiceTest() {
   }
 
   @Test
-  fun `snapshot returns requested queues and terminal states with the Spanner read time`(): Unit =
+  fun `independent snapshots return active ages and counts for requested queues`(): Unit =
     runBlocking {
       val older = Instant.parse("2026-01-01T01:00:00Z")
       val newer = older.plusSeconds(30)
@@ -112,7 +113,9 @@ class SpannerWorkItemsServiceTest : WorkItemsServiceTest() {
           Fixture(11, WorkItem.State.RUNNING, newer),
           Fixture(12, WorkItem.State.FAILED, older),
           Fixture(12, WorkItem.State.SUCCEEDED, older.minusSeconds(30)),
+          Fixture(11, WorkItem.State.SUCCEEDED, older.minusSeconds(60)),
           Fixture(14, WorkItem.State.QUEUED, older),
+          Fixture(15, WorkItem.State.RUNNING, newer),
         )
       spannerDatabase.databaseClient.readWriteTransaction().run { txn ->
         rows.forEachIndexed { index, row ->
@@ -126,15 +129,22 @@ class SpannerWorkItemsServiceTest : WorkItemsServiceTest() {
           }
         }
       }
-      val snapshot = spannerDatabase.databaseClient.readQueueWorkItemStates(listOf(11, 12, 13))
-      assertThat(snapshot.readTime).isGreaterThan(newer)
-      assertThat(snapshot.rows)
+      val queueIds = listOf(11L, 12L, 13L, 15L)
+      val counts = spannerDatabase.databaseClient.readQueueWorkItemStates(queueIds)
+      assertThat(counts.readTime).isGreaterThan(newer)
+      assertThat(counts.rows)
         .containsExactly(
-          QueueWorkItemState(11, WorkItem.State.QUEUED, 2, older),
-          QueueWorkItemState(11, WorkItem.State.RUNNING, 1, newer),
-          QueueWorkItemState(12, WorkItem.State.FAILED, 1, older),
-          QueueWorkItemState(12, WorkItem.State.SUCCEEDED, 1, older.minusSeconds(30)),
+          QueueWorkItemState(11, WorkItem.State.QUEUED, 2),
+          QueueWorkItemState(11, WorkItem.State.RUNNING, 1),
+          QueueWorkItemState(11, WorkItem.State.SUCCEEDED, 1),
+          QueueWorkItemState(12, WorkItem.State.FAILED, 1),
+          QueueWorkItemState(12, WorkItem.State.SUCCEEDED, 1),
+          QueueWorkItemState(15, WorkItem.State.RUNNING, 1),
         )
+
+      val ages = spannerDatabase.databaseClient.readQueueOldestActiveWorkItems(queueIds)
+      assertThat(ages.readTime).isGreaterThan(newer)
+      assertThat(ages.rows).containsExactly(11L, older, 15L, newer)
     }
 
   @Test
