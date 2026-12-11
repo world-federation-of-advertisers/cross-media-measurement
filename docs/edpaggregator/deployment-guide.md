@@ -909,10 +909,12 @@ DataWatcher / DataWatcherDelete invoke over HTTP (used to grant `run.invoker`):
 
 ### Optional: VID Labeling pipeline
 
-Use one normal **Update CMMS** deployment for this stack. It applies the EDPA
-schema through the internal server's schema-updater init container, rolls metadata
-services, and uses Terraform to roll compatible workers and flags. Do not sequence
-individual services or edit Terraform-owned MIGs, schedulers, or flags by hand.
+For routine updates that keep the same VID contracts, use your normal
+deployment. If you use the supplied EDP Aggregator Terraform module, it waits
+for the required reader revisions before starting or updating VID labeling
+worker groups. Follow the maintenance procedure below for the first upgrade to
+the new output format. For a network or subnet move, see the
+[VID worker group replacement instructions](../../src/main/terraform/gcloud/modules/mig/vid-labeling/README.md#network-and-group-replacement).
 
 #### Maintenance procedure for the VID labeling upgrade
 
@@ -924,8 +926,9 @@ no persisted batching version, and older readers do not follow the immutable
 data URI selected by the new labeled-output sidecar. The output change applies
 to both memoized and non-memoized jobs that use the shared VidLabeler.
 
-1. Confirm a quiet intake window with the affected EDPs, or verify that their
-   new VID notifications can be held and replayed. Raw `done` markers are owned
+1. Pause scheduled deployments and wait for any in-progress deployment to
+   finish. Confirm a quiet intake window with the affected EDPs, or verify that
+   their new VID notifications can be held and replayed. Raw `done` markers are owned
    by the publishers. Stopping workers or observing an empty queue does not
    prevent new intake. Defer new healing and let active healing finish. Keep
    workers running while existing VID work drains.
@@ -935,16 +938,18 @@ to both memoized and non-memoized jobs that use the shared VidLabeler.
    lines, and healing operations, waits one maximum synchronization-lease
    lifetime plus margin, then checks again. Keep new intake held throughout.
    `DRAINED` is a point-in-time diagnostic.
-3. In WFA environments, run **Update CMMS** with `apply=true` and
-   `drain-workers=true`. Confirm the EDPA schema updater and metadata services
-   succeed. The final Terraform apply verifies the expected reader releases
-   are serving on their latest ready revisions before enabling VidLabeler.
-   With a separate pipeline, stop the drained workers, apply the EDPA schema
-   migrations in changelog order, deploy the upgraded metadata services and
-   readers, verify that the reader revisions are serving, then enable the new
-   writers. If the deployment reuses the EDPA Terraform module, it enforces
-   the reader check during activation.
-4. Verify a zero-membership upload from the test publisher with
+3. Stop the drained workers and confirm no old VID workers are running.
+   Keep intake and healing paused while you deploy and verify the new release.
+4. Apply the EDP Aggregator Spanner migration
+   [`add-vid-labeling-job-mark-result.sql`](../../src/main/resources/edpaggregator/spanner/add-vid-labeling-job-mark-result.sql)
+   in [changelog order](../../src/main/resources/edpaggregator/spanner/changelog.yaml).
+   If your deployment runs the internal EDP Aggregator API server's schema
+   updater, verify that it applied the migration successfully. Then verify the
+   upgraded internal and system EDP Aggregator API servers are ready.
+5. Deploy and verify the upgraded readers. Start the new workers only after
+   every required reader is serving the intended release and configuration.
+   See [Verifying VID reader revisions](#verifying-vid-reader-revisions).
+6. Verify a zero-membership upload from the test publisher with
    `VidLabelingRolloutCheck --mode=ZERO_MEMBERSHIP`. Also run
    `VidLabelingPublicationSmoke` on a fresh GCS prefix. It uses synthetic
    impressions and a local test key to verify that two concurrent writers
@@ -956,6 +961,36 @@ or healing work is outstanding, there is no intake to pause. The schema and
 reader-before-writer order still applies. After any new-format output has been
 published, keep sidecar-aware readers and compatible writers during recovery
 or rollback. Leave intake held if readiness or smoke verification fails.
+
+For the Halo-managed Head environment, wait for any existing deployment to
+finish, then manually dispatch **Deploy nightly build** from `main` with
+`drain-workers=true`. The workflow stops workers, applies the schema and
+updates the servers, then verifies reader revisions during activation. Restore
+the Head nightly schedule only after the coordinated rollout and smoke checks
+pass. Operators with a separate pipeline can use the steps above with their
+own deployment tools.
+
+##### Verifying VID reader revisions
+
+Upgrade these readers together for the deployments that use them:
+
+- DataWatcher and DataWatcherDelete.
+- DataAvailabilitySync, DataAvailabilityCleanup, and DataAvailabilityMonitor.
+- VidLabelingDispatcher, VidLabelingMonitor, and VidLabelingHealingController.
+
+The supplied EDP Aggregator Terraform module checks these revisions when it
+activates VID labeling workers. If you deploy the readers yourself on Google
+Cloud, open each second-generation Cloud Function and its backing Cloud Run
+service. Confirm the function is active, the service's latest created revision
+is ready, and that revision receives 100% of the traffic. Compare the revision's
+artifact and configuration to the ones intended for this upgrade. For builds
+from the supplied module, verify the revision's `VID_LABELING_READER_RELEASE`
+against the release marker computed from the function package and configuration
+files. If you build the readers yourself, verify your equivalent artifact and
+configuration identifiers on the serving revision. A successful deployment
+command alone does not show which revision receives traffic.
+
+##### Running the maintenance checks
 
 Example maintenance preflight (repeat `--data-provider` for every affected EDP
 and use the queue names from the deployment registry):
