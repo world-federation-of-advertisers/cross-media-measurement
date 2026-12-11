@@ -38,6 +38,7 @@ LIBS = [
     "measurement_log_entry_error",
     "measurement_log_entry",
     "measurement_failure",
+    "multimeasurement_result",
     "measurement",
     "media_type",
     "model_line",
@@ -52,6 +53,7 @@ LIBS = [
     "population_key",
     "protocol_config_config",
     "protocol_config",
+    "query",
     "recurring_exchange",
     "requisition_refusal",
     "state_transition_measurement_log_entry",
@@ -554,6 +556,7 @@ proto_library(
         ":model_line_key_proto",
         ":population_key_proto",
         ":protocol_config_proto",
+        ":query_proto",
     ],
 )
 
@@ -566,6 +569,7 @@ proto_library(
         ":computation_participant_proto",
         ":duchy_measurement_log_entry_proto",
         ":measurement_details_proto",
+        ":multimeasurement_result_proto",
         ":participant_requisition_params_proto",
         ":protocol_config_proto",
         ":requisition_details_proto",
@@ -579,6 +583,7 @@ proto_library(
     strip_import_prefix = IMPORT_PREFIX,
     deps = [
         ":measurement_proto",
+        ":multimeasurement_result_proto",
         "@com_google_protobuf//:empty_proto",
         "@com_google_protobuf//:timestamp_proto",
     ],
@@ -934,5 +939,21 @@ proto_descriptor_set(
     ] + [
         ":{name}_details_proto".format(name = name)
         for name in DETAILS_LIBS
+    ],
+)
+
+proto_library(
+    name = "query_proto",
+    srcs = ["query.proto"],
+    strip_import_prefix = IMPORT_PREFIX,
+)
+
+proto_library(
+    name = "multimeasurement_result_proto",
+    srcs = ["multimeasurement_result.proto"],
+    strip_import_prefix = IMPORT_PREFIX,
+    deps = [
+        ":protocol_config_proto",
+        ":query_proto",
     ],
 )

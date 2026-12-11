@@ -66,6 +66,7 @@ import org.wfanet.measurement.internal.kingdom.ModelReleasesGrpcKt.ModelReleases
 import org.wfanet.measurement.internal.kingdom.ModelRollout
 import org.wfanet.measurement.internal.kingdom.ModelRolloutsGrpcKt.ModelRolloutsCoroutineImplBase
 import org.wfanet.measurement.internal.kingdom.ModelSuitesGrpcKt.ModelSuitesCoroutineImplBase
+import org.wfanet.measurement.internal.kingdom.MultimeasurementResultKt
 import org.wfanet.measurement.internal.kingdom.PopulationsGrpcKt.PopulationsCoroutineImplBase
 import org.wfanet.measurement.internal.kingdom.ProtocolConfig
 import org.wfanet.measurement.internal.kingdom.Requisition
@@ -102,8 +103,10 @@ import org.wfanet.measurement.internal.kingdom.measurementLogEntryDetails
 import org.wfanet.measurement.internal.kingdom.measurementLogEntryError
 import org.wfanet.measurement.internal.kingdom.modelLineKey
 import org.wfanet.measurement.internal.kingdom.modelRollout
+import org.wfanet.measurement.internal.kingdom.multimeasurementResult
 import org.wfanet.measurement.internal.kingdom.populationKey
 import org.wfanet.measurement.internal.kingdom.protocolConfig
+import org.wfanet.measurement.internal.kingdom.query
 import org.wfanet.measurement.internal.kingdom.requisition
 import org.wfanet.measurement.internal.kingdom.requisitionDetails
 import org.wfanet.measurement.internal.kingdom.revokeCertificateRequest
@@ -114,6 +117,7 @@ import org.wfanet.measurement.internal.kingdom.streamMeasurementsRequest
 import org.wfanet.measurement.internal.kingdom.streamModelRolloutsRequest
 import org.wfanet.measurement.internal.kingdom.streamRequisitionsRequest
 import org.wfanet.measurement.internal.kingdom.streamStateTransitionMeasurementLogEntriesRequest
+import org.wfanet.measurement.internal.kingdom.vectorSet
 import org.wfanet.measurement.kingdom.deploy.common.DuchyIds
 import org.wfanet.measurement.kingdom.deploy.common.HmssProtocolConfig
 import org.wfanet.measurement.kingdom.deploy.common.Llv2ProtocolConfig
@@ -181,14 +185,37 @@ private val TRUS_TEE_MEASUREMENT = measurement {
   }
 }
 
+private val QUERY = query {
+  id = "query"
+  summands = vectorSet { baseVectors += 0 }
+  maxFrequency = 2
+}
+
 private val TRUS_TEE_V2_MEASUREMENT = measurement {
   providedMeasurementId = PROVIDED_MEASUREMENT_ID
   details = measurementDetails {
     apiVersion = API_VERSION
     measurementSpec = ByteString.copyFromUtf8("MeasurementSpec")
     protocolConfig = protocolConfig { trusTeeV2 = ProtocolConfig.TrusTeeV2.getDefaultInstance() }
-    queries += ByteString.copyFromUtf8("Query")
+    queries += QUERY
   }
+}
+
+private val MULTIMEASUREMENT_RESULT = multimeasurementResult {
+  queryResults +=
+    MultimeasurementResultKt.queryResult {
+      queryId = QUERY.id
+      maxFrequency = QUERY.maxFrequency
+      cells +=
+        MultimeasurementResultKt.QueryResultKt.cell {
+          reach = 100
+          impressions = 250
+          frequencyBins += listOf(60L, 40L)
+          populationSize = 10_000
+        }
+      reachNoiseMechanism = ProtocolConfig.NoiseMechanism.CONTINUOUS_GAUSSIAN
+      frequencyNoiseMechanism = ProtocolConfig.NoiseMechanism.CONTINUOUS_GAUSSIAN
+    }
 }
 
 private const val EXTERNAL_DATA_PROVIDER_ID = 3L
@@ -1791,7 +1818,7 @@ abstract class MeasurementsServiceTest<T : MeasurementsCoroutineImplBase> {
       val request = setMeasurementResultRequest {
         externalComputationId = measurement.externalComputationId
         externalAggregatorDuchyId = aggregatorDuchyId
-        result = ByteString.copyFromUtf8("result")
+        multimeasurementResult = MULTIMEASUREMENT_RESULT
         publicApiVersion = Version.V2_ALPHA.string
       }
 
@@ -1805,7 +1832,7 @@ abstract class MeasurementsServiceTest<T : MeasurementsCoroutineImplBase> {
             state = Measurement.State.SUCCEEDED
             results += resultInfo {
               externalAggregatorDuchyId = aggregatorDuchyId
-              result = request.result
+              multimeasurementResult = request.multimeasurementResult
               apiVersion = request.publicApiVersion
             }
           }
@@ -1843,7 +1870,7 @@ abstract class MeasurementsServiceTest<T : MeasurementsCoroutineImplBase> {
       val request = setMeasurementResultRequest {
         externalComputationId = measurement.externalComputationId
         externalAggregatorDuchyId = Population.AGGREGATOR_DUCHY.externalDuchyId
-        result = ByteString.copyFromUtf8("result")
+        multimeasurementResult = MULTIMEASUREMENT_RESULT
         publicApiVersion = Version.V2_ALPHA.string
       }
       measurementsService.setMeasurementResult(request)
@@ -1851,7 +1878,9 @@ abstract class MeasurementsServiceTest<T : MeasurementsCoroutineImplBase> {
       val exception =
         assertFailsWith<StatusRuntimeException> {
           measurementsService.setMeasurementResult(
-            request.copy { result = ByteString.copyFromUtf8("other result") }
+            request.copy {
+              multimeasurementResult = MULTIMEASUREMENT_RESULT.copy { queryResults.clear() }
+            }
           )
         }
 
@@ -1884,7 +1913,7 @@ abstract class MeasurementsServiceTest<T : MeasurementsCoroutineImplBase> {
             setMeasurementResultRequest {
               externalComputationId = measurement.externalComputationId
               externalAggregatorDuchyId = Population.AGGREGATOR_DUCHY.externalDuchyId
-              result = ByteString.copyFromUtf8("result")
+              multimeasurementResult = MULTIMEASUREMENT_RESULT
               publicApiVersion = Version.V2_ALPHA.string
             }
           )
@@ -1999,7 +2028,7 @@ abstract class MeasurementsServiceTest<T : MeasurementsCoroutineImplBase> {
       val request = setMeasurementResultRequest {
         externalComputationId = measurement.externalComputationId
         externalAggregatorDuchyId = Population.AGGREGATOR_DUCHY.externalDuchyId
-        result = ByteString.copyFromUtf8("result")
+        multimeasurementResult = MULTIMEASUREMENT_RESULT
         publicApiVersion = Version.V2_ALPHA.string
       }
 

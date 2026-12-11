@@ -19,6 +19,7 @@ package wfa.measurement.internal.kingdom;
 import "google/protobuf/empty.proto";
 import "google/protobuf/timestamp.proto";
 import "wfa/measurement/internal/kingdom/measurement.proto";
+import "wfa/measurement/internal/kingdom/multimeasurement_result.proto";
 
 option java_package = "org.wfanet.measurement.internal.kingdom";
 option java_multiple_files = true;
@@ -129,27 +130,26 @@ message SetMeasurementResultRequest {
 
   // External ID of the certificate belonging to the aggregator `Duchy`.
   //
-  // Not set when `result` is set.
+  // Not set when `multimeasurement_result` is set.
   fixed64 external_aggregator_certificate_id = 3;
 
   // Serialized `EncryptionPublicKey` message from the public API.
   //
-  // Not set when `result` is set.
+  // Not set when `multimeasurement_result` is set.
   bytes result_public_key = 4;
 
   // Result of the `Measurement`. Required.
   //
-  // `result` is set if and only if the `Measurement` uses the TrusTEE v2
-  // protocol.
+  // `multimeasurement_result` is set if and only if the `Measurement` uses the
+  // TrusTEE v2 protocol.
   oneof result_payload {
     // Encrypted `SignedData` message from the public API containing a
     // serialized `Result` message from the public API, which can be verified
     // using `aggregator_certificate`.
     bytes encrypted_result = 5;
 
-    // Serialized `Result` message from the public API, neither signed nor
-    // encrypted.
-    bytes result = 7;
+    // Result of a TrusTEE v2 multimeasurement.
+    MultimeasurementResult multimeasurement_result = 7;
   }
 
   // Version of the public API for serialized message definitions.

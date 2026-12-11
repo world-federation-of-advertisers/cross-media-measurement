@@ -111,7 +111,7 @@ class SubpoolFingerprintsStore(
    * Returns the byte size of the merged blob at [blobKey], or 0 if it is absent. The forward rank
    * build uses this to pre-size its striped maps: shards partition the fingerprint space, so the
    * merged blob is duplicate-free and its fingerprint count is approximately `size /
-   * EventIdDigestBytes.WIDTH`.
+   * UserIdDigestBytes.WIDTH`.
    */
   suspend fun blobSize(blobKey: String, encryptedDek: EncryptedDek): Long =
     encryptedClient(encryptedDek).getBlob(blobKey)?.size ?: 0L

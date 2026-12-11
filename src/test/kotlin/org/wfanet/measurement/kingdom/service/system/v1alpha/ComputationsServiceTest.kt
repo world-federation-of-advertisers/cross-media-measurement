@@ -44,10 +44,15 @@ import org.mockito.kotlin.inOrder
 import org.mockito.kotlin.times
 import org.mockito.kotlin.verify
 import org.mockito.kotlin.whenever
+import org.wfanet.measurement.api.v2alpha.MeasurementKt.ResultKt.MultimeasurementResultKt.QueryResultKt.cell
 import org.wfanet.measurement.api.v2alpha.MeasurementKt.ResultKt.MultimeasurementResultKt.queryResult
 import org.wfanet.measurement.api.v2alpha.MeasurementKt.ResultKt.multimeasurementResult
 import org.wfanet.measurement.api.v2alpha.MeasurementKt.result as measurementResult
+import org.wfanet.measurement.api.v2alpha.ProtocolConfig.NoiseMechanism as PublicNoiseMechanism
+import org.wfanet.measurement.api.v2alpha.TrusTeeV2Methodology
+import org.wfanet.measurement.api.v2alpha.copy
 import org.wfanet.measurement.api.v2alpha.measurementSpec
+import org.wfanet.measurement.api.v2alpha.populationAttributeValue as publicPopulationAttributeValue
 import org.wfanet.measurement.common.HexString
 import org.wfanet.measurement.common.Instrumentation
 import org.wfanet.measurement.common.grpc.testing.GrpcTestServerRule
@@ -56,6 +61,7 @@ import org.wfanet.measurement.common.identity.DuchyIdentity
 import org.wfanet.measurement.common.identity.externalIdToApiId
 import org.wfanet.measurement.common.identity.testing.DuchyIdSetter
 import org.wfanet.measurement.common.telemetry.ReportTraceAttributes
+import org.wfanet.measurement.common.testing.captureFirst
 import org.wfanet.measurement.common.testing.verifyProtoArgument
 import org.wfanet.measurement.internal.kingdom.ComputationParticipant as InternalComputationParticipant
 import org.wfanet.measurement.internal.kingdom.DuchyProtocolConfigKt
@@ -65,6 +71,7 @@ import org.wfanet.measurement.internal.kingdom.Measurement as InternalMeasuremen
 import org.wfanet.measurement.internal.kingdom.MeasurementKt.resultInfo
 import org.wfanet.measurement.internal.kingdom.MeasurementsGrpcKt.MeasurementsCoroutineImplBase as InternalMeasurementsCoroutineService
 import org.wfanet.measurement.internal.kingdom.MeasurementsGrpcKt.MeasurementsCoroutineStub as InternalMeasurementsCoroutineStub
+import org.wfanet.measurement.internal.kingdom.MultimeasurementResultKt as InternalMultimeasurementResultKt
 import org.wfanet.measurement.internal.kingdom.PopulationDetailsKt
 import org.wfanet.measurement.internal.kingdom.PopulationDetailsKt.PopulationSpecKt as InternalPopulationSpecKt
 import org.wfanet.measurement.internal.kingdom.PopulationsGrpcKt.PopulationsCoroutineImplBase as InternalPopulationsCoroutineService
@@ -90,13 +97,18 @@ import org.wfanet.measurement.internal.kingdom.liquidLegionsSketchParams
 import org.wfanet.measurement.internal.kingdom.liquidLegionsV2Params
 import org.wfanet.measurement.internal.kingdom.measurement as internalMeasurement
 import org.wfanet.measurement.internal.kingdom.measurementDetails
+import org.wfanet.measurement.internal.kingdom.multimeasurementResult as internalMultimeasurementResult
 import org.wfanet.measurement.internal.kingdom.population as internalPopulation
+import org.wfanet.measurement.internal.kingdom.populationAttributeValue as internalPopulationAttributeValue
 import org.wfanet.measurement.internal.kingdom.populationDetails
 import org.wfanet.measurement.internal.kingdom.populationKey
 import org.wfanet.measurement.internal.kingdom.protocolConfig
+import org.wfanet.measurement.internal.kingdom.query as internalQuery
 import org.wfanet.measurement.internal.kingdom.requisitionDetails
 import org.wfanet.measurement.internal.kingdom.setMeasurementResultRequest
 import org.wfanet.measurement.internal.kingdom.streamMeasurementsRequest
+import org.wfanet.measurement.internal.kingdom.vectorSet as internalVectorSet
+import org.wfanet.measurement.kingdom.service.api.v2alpha.toMultimeasurementResult
 import org.wfanet.measurement.system.v1alpha.Computation
 import org.wfanet.measurement.system.v1alpha.Computation.MpcProtocolConfig.NoiseMechanism
 import org.wfanet.measurement.system.v1alpha.ComputationKey
@@ -166,16 +178,62 @@ private val DUCHY_ELGAMAL_KEY = ByteString.copyFromUtf8("an elgamal key.")
 private val DUCHY_ELGAMAL_KEY_SIGNATURE = ByteString.copyFromUtf8("an elgamal key signature.")
 private val RESULT_PUBLIC_KEY = ByteString.copyFromUtf8("result public key.")
 private val ENCRYPTED_RESULT = ByteString.copyFromUtf8("encrypted result.")
-private val MULTIMEASUREMENT_RESULT =
-  measurementResult {
-      multimeasurementResult = multimeasurementResult {
-        queryResults += queryResult {
-          queryId = "query-1"
-          maxFrequency = 5
-        }
-      }
+private val PUBLIC_MULTIMEASUREMENT_RESULT = multimeasurementResult {
+  queryResults += queryResult {
+    queryId = "query-1"
+    groupingPaths += "person.age_group"
+    maxFrequency = 5
+    cells += cell {
+      attributeValues += publicPopulationAttributeValue { enumValue = "YEARS_18_TO_34" }
+      reach = 100
+      reachVariance = 4.0
+      impressions = 250
+      impressionVariance = 9.0
+      frequencyBins += listOf(60L, 25L, 10L, 5L, 0L)
+      frequencyBinVariance += listOf(1.0, 1.0, 1.0, 1.0, 1.0)
+      populationSize = 10_000
     }
-    .toByteString()
+    cells += cell {
+      attributeValues += publicPopulationAttributeValue { enumValue = "YEARS_35_TO_54" }
+      frequencyBins += listOf(0L, 0L, 0L, 0L, 0L)
+      suppressed = true
+      populationSize = 8_000
+    }
+    reachNoiseMechanism = PublicNoiseMechanism.CONTINUOUS_GAUSSIAN
+    frequencyNoiseMechanism = PublicNoiseMechanism.CONTINUOUS_GAUSSIAN
+    trusTeeV2 = TrusTeeV2Methodology.getDefaultInstance()
+  }
+}
+private val MULTIMEASUREMENT_RESULT =
+  measurementResult { multimeasurementResult = PUBLIC_MULTIMEASUREMENT_RESULT }.toByteString()
+private val INTERNAL_MULTIMEASUREMENT_RESULT = internalMultimeasurementResult {
+  queryResults +=
+    InternalMultimeasurementResultKt.queryResult {
+      queryId = "query-1"
+      groupingPaths += "person.age_group"
+      maxFrequency = 5
+      cells +=
+        InternalMultimeasurementResultKt.QueryResultKt.cell {
+          attributeValues += internalPopulationAttributeValue { enumValue = "YEARS_18_TO_34" }
+          reach = 100
+          reachVariance = 4.0
+          impressions = 250
+          impressionVariance = 9.0
+          frequencyBins += listOf(60L, 25L, 10L, 5L, 0L)
+          frequencyBinVariance += listOf(1.0, 1.0, 1.0, 1.0, 1.0)
+          populationSize = 10_000
+        }
+      cells +=
+        InternalMultimeasurementResultKt.QueryResultKt.cell {
+          attributeValues += internalPopulationAttributeValue { enumValue = "YEARS_35_TO_54" }
+          frequencyBins += listOf(0L, 0L, 0L, 0L, 0L)
+          suppressed = true
+          populationSize = 8_000
+        }
+      reachNoiseMechanism = ProtocolConfig.NoiseMechanism.CONTINUOUS_GAUSSIAN
+      frequencyNoiseMechanism = ProtocolConfig.NoiseMechanism.CONTINUOUS_GAUSSIAN
+    }
+}
 
 private val INTERNAL_REQUISITION =
   InternalRequisition.newBuilder()
@@ -366,6 +424,11 @@ private val QUERY = query {
   summands = vectorSet { baseVectors += 1 }
   maxFrequency = 10
 }
+private val INTERNAL_QUERY = internalQuery {
+  id = QUERY.id
+  summands = internalVectorSet { baseVectors += QUERY.summands.baseVectorsList }
+  maxFrequency = QUERY.maxFrequency
+}
 
 private const val EXTERNAL_MODEL_PROVIDER_ID = 8L
 private const val EXTERNAL_MODEL_SUITE_ID = 9L
@@ -417,7 +480,7 @@ private val INTERNAL_TRUS_TEE_V2_MEASUREMENT =
         protocolConfig = protocolConfig {
           trusTeeV2 = ProtocolConfig.TrusTeeV2.getDefaultInstance()
         }
-        queries += QUERY.toByteString()
+        queries += INTERNAL_QUERY
         population = populationKey {
           externalDataProviderId = EXTERNAL_DATA_PROVIDER_ID
           externalPopulationId = EXTERNAL_POPULATION_ID
@@ -1003,10 +1066,88 @@ class ComputationsServiceTest {
           setMeasurementResultRequest {
             externalComputationId = EXTERNAL_COMPUTATION_ID
             externalAggregatorDuchyId = DUCHY_ID
-            result = MULTIMEASUREMENT_RESULT
+            multimeasurementResult = INTERNAL_MULTIMEASUREMENT_RESULT
             publicApiVersion = PUBLIC_API_VERSION
           }
         )
+    }
+
+  @Test
+  fun `setComputationResult stores a TrusTEE v2 result that GetMeasurement returns unchanged`() =
+    runBlocking {
+      whenever(internalMeasurementsServiceMock.getMeasurementByComputationId(any()))
+        .thenReturn(INTERNAL_TRUS_TEE_V2_MEASUREMENT)
+      whenever(internalMeasurementsServiceMock.setMeasurementResult(any()))
+        .thenReturn(INTERNAL_TRUS_TEE_V2_MEASUREMENT)
+
+      service.setComputationResult(
+        SetComputationResultRequest.newBuilder()
+          .apply {
+            name = SYSTEM_COMPUTATION_NAME
+            result = MULTIMEASUREMENT_RESULT
+            publicApiVersion = PUBLIC_API_VERSION
+          }
+          .build()
+      )
+
+      val stored: SetMeasurementResultRequest = captureFirst {
+        runBlocking { verify(internalMeasurementsServiceMock).setMeasurementResult(capture()) }
+      }
+      assertThat(stored.multimeasurementResult.toMultimeasurementResult())
+        .isEqualTo(PUBLIC_MULTIMEASUREMENT_RESULT)
+    }
+
+  @Test
+  fun `setComputationResult throws INVALID_ARGUMENT when a query result has no methodology`() =
+    runBlocking {
+      val request =
+        SetComputationResultRequest.newBuilder()
+          .apply {
+            name = SYSTEM_COMPUTATION_NAME
+            result =
+              measurementResult {
+                  multimeasurementResult =
+                    PUBLIC_MULTIMEASUREMENT_RESULT.copy {
+                      queryResults[0] = queryResults[0].copy { clearTrusTeeV2() }
+                    }
+                }
+                .toByteString()
+            publicApiVersion = PUBLIC_API_VERSION
+          }
+          .build()
+
+      val exception =
+        assertFailsWith<StatusRuntimeException> { service.setComputationResult(request) }
+
+      assertThat(exception.status.code).isEqualTo(Status.Code.INVALID_ARGUMENT)
+    }
+
+  @Test
+  fun `setComputationResult throws INVALID_ARGUMENT when a noise mechanism is unspecified`() =
+    runBlocking {
+      val request =
+        SetComputationResultRequest.newBuilder()
+          .apply {
+            name = SYSTEM_COMPUTATION_NAME
+            result =
+              measurementResult {
+                  multimeasurementResult =
+                    PUBLIC_MULTIMEASUREMENT_RESULT.copy {
+                      queryResults[0] =
+                        queryResults[0].copy {
+                          reachNoiseMechanism = PublicNoiseMechanism.NOISE_MECHANISM_UNSPECIFIED
+                        }
+                    }
+                }
+                .toByteString()
+            publicApiVersion = PUBLIC_API_VERSION
+          }
+          .build()
+
+      val exception =
+        assertFailsWith<StatusRuntimeException> { service.setComputationResult(request) }
+
+      assertThat(exception.status.code).isEqualTo(Status.Code.INVALID_ARGUMENT)
     }
 
   @Test

@@ -78,10 +78,10 @@ class SetMeasurementResult(private val request: SetMeasurementResultRequest) :
             "encrypted_result must not be set for a TrusTEE v2 Measurement"
           }
         }
-      SetMeasurementResultRequest.ResultPayloadCase.RESULT ->
+      SetMeasurementResultRequest.ResultPayloadCase.MULTIMEASUREMENT_RESULT ->
         if (!trusTeeV2) {
-          throw InvalidFieldValueException("result") {
-            "result must only be set for a TrusTEE v2 Measurement"
+          throw InvalidFieldValueException("multimeasurement_result") {
+            "multimeasurement_result must only be set for a TrusTEE v2 Measurement"
           }
         }
       SetMeasurementResultRequest.ResultPayloadCase.RESULTPAYLOAD_NOT_SET ->
@@ -184,7 +184,7 @@ class SetMeasurementResult(private val request: SetMeasurementResultRequest) :
     }
     val resultInfo: Measurement.ResultInfo = resultInfo {
       externalAggregatorDuchyId = request.externalAggregatorDuchyId
-      result = request.result
+      multimeasurementResult = request.multimeasurementResult
       apiVersion = request.publicApiVersion
     }
     transactionContext.bufferUpdateMutation("Measurements") {

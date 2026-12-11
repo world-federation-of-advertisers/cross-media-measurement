@@ -11,6 +11,7 @@ package(default_visibility = [
     "//src/main/kotlin/org/wfanet/measurement/loadtest/reporting:__pkg__",
     "//src/main/kotlin/org/wfanet/measurement/loadtest/resourcesetup:__pkg__",
     "//src/test/kotlin/org/wfanet/measurement/integration/common:__pkg__",
+    "//src/test/kotlin/org/wfanet/measurement/kingdom/service/system/v1alpha:__pkg__",
 ])
 
 kt_jvm_library(
@@ -594,6 +595,7 @@ kt_jvm_library(
         "//src/main/proto/wfa/measurement/api/v2alpha:model_rollout_kt_jvm_proto",
         "//src/main/proto/wfa/measurement/api/v2alpha:model_shard_kt_jvm_proto",
         "//src/main/proto/wfa/measurement/api/v2alpha:model_suite_kt_jvm_proto",
+        "//src/main/proto/wfa/measurement/api/v2alpha:multi_party_computation_kt_jvm_proto",
         "//src/main/proto/wfa/measurement/api/v2alpha:population_kt_jvm_proto",
         "//src/main/proto/wfa/measurement/api/v2alpha:protocol_config_kt_jvm_proto",
         "//src/main/proto/wfa/measurement/api/v2alpha:query_kt_jvm_proto",
@@ -615,8 +617,10 @@ kt_jvm_library(
         "//src/main/proto/wfa/measurement/internal/kingdom:model_rollout_kt_jvm_proto",
         "//src/main/proto/wfa/measurement/internal/kingdom:model_shard_kt_jvm_proto",
         "//src/main/proto/wfa/measurement/internal/kingdom:model_suite_kt_jvm_proto",
+        "//src/main/proto/wfa/measurement/internal/kingdom:multimeasurement_result_kt_jvm_proto",
         "//src/main/proto/wfa/measurement/internal/kingdom:population_kt_jvm_proto",
         "//src/main/proto/wfa/measurement/internal/kingdom:protocol_config_kt_jvm_proto",
+        "//src/main/proto/wfa/measurement/internal/kingdom:query_kt_jvm_proto",
         "@wfa_common_jvm//src/main/kotlin/org/wfanet/measurement/common/identity",
     ],
 )

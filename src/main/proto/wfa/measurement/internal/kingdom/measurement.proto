@@ -21,6 +21,7 @@ import "wfa/measurement/internal/kingdom/certificate.proto";
 import "wfa/measurement/internal/kingdom/computation_participant.proto";
 import "wfa/measurement/internal/kingdom/duchy_measurement_log_entry.proto";
 import "wfa/measurement/internal/kingdom/measurement_details.proto";
+import "wfa/measurement/internal/kingdom/multimeasurement_result.proto";
 import "wfa/measurement/internal/kingdom/participant_requisition_params.proto";
 import "wfa/measurement/internal/kingdom/protocol_config.proto";
 import "wfa/measurement/internal/kingdom/requisition_details.proto";
@@ -131,14 +132,13 @@ message Measurement {
       string external_aggregator_duchy_id = 1;
       fixed64 external_data_provider_id = 2;
     }
-    // Not set when `result` is set.
+    // Not set when `multimeasurement_result` is set.
     fixed64 external_certificate_id = 3;
     bytes encrypted_result = 4;
 
-    // Serialized `Result` message from the public API, neither signed nor
-    // encrypted. Set in place of `encrypted_result` for a TrusTEE v2
-    // multimeasurement.
-    bytes result = 6;
+    // Result of a TrusTEE v2 multimeasurement, set in place of
+    // `encrypted_result`.
+    MultimeasurementResult multimeasurement_result = 6;
 
     // Version of the public API for serialized message definitions.
     string api_version = 5;

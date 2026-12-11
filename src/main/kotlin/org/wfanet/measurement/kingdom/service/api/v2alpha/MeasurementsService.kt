@@ -850,6 +850,9 @@ class MeasurementsService(
     grpcRequire(measurement.multimeasurement.queriesList.isNotEmpty()) {
       "$measurementFieldPath.multimeasurement.queries is empty"
     }
+    // TODO(world-federation-of-advertisers/cross-media-measurement#5244): Reject queries with VID
+    // filter reach clauses, which the TrusTEE v2 Mill does not support, before creating
+    // Requisitions.
 
     if (!dataProviderCapabilities.all { it.trusTeeV2Supported }) {
       failGrpc(Status.FAILED_PRECONDITION) { "Not every DataProvider supports TrusTEE v2" }
