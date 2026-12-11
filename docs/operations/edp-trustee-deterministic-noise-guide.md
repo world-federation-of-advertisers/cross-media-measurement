@@ -53,18 +53,7 @@ You write no code.
     does not check it, skip this step.
 2.  [Declare the capability](#declare-the-capability).
 
-Nothing else changes. For reference, this is how fulfilling a TrusTEE
-requisition divides between your code and the Halo libraries:
-
-| Step | Who |
-| --- | --- |
-| List your unfulfilled requisitions | You, with the public `Requisitions` API |
-| Decrypt the `RequisitionSpec` | `decryptRequisitionSpec` in `consent-signaling-client` |
-| Select the events the `RequisitionSpec` asks for | You |
-| Map each VID to its index in the frequency vector | [`InMemoryVidIndexMap`](../../src/main/kotlin/org/wfanet/measurement/eventdataprovider/requisition/v2alpha/common/InMemoryVidIndexMap.kt) |
-| Build the frequency vector over the VID sampling interval | [`FrequencyVectorBuilder`](../../src/main/kotlin/org/wfanet/measurement/eventdataprovider/requisition/v2alpha/common/FrequencyVectorBuilder.kt) |
-| Encrypt it to the TEE and build the requests | [`FulfillRequisitionRequestBuilder`](../../src/main/kotlin/org/wfanet/measurement/eventdataprovider/requisition/v2alpha/trustee/FulfillRequisitionRequestBuilder.kt) |
-| Send the requests to the Duchy | You |
+Nothing else changes.
 
 ## Declare the capability
 
