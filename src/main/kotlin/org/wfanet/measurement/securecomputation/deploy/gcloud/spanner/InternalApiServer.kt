@@ -49,6 +49,7 @@ import org.wfanet.measurement.queue.QueueSubscriber
 import org.wfanet.measurement.securecomputation.controlplane.v1alpha.WorkItem
 import org.wfanet.measurement.securecomputation.deploy.gcloud.deadletter.DeadLetterQueueListener
 import org.wfanet.measurement.securecomputation.deploy.gcloud.publisher.GoogleWorkItemPublisher
+import org.wfanet.measurement.securecomputation.deploy.gcloud.spanner.db.readQueueOldestActiveWorkItems
 import org.wfanet.measurement.securecomputation.deploy.gcloud.spanner.db.readQueueWorkItemStates
 import org.wfanet.measurement.securecomputation.service.internal.QueueMapping
 import picocli.CommandLine
@@ -228,11 +229,14 @@ class InternalApiServer : Runnable {
 
           val queueMetrics =
             if (!workItemMetricsEnabled || queueMapping.queues.isEmpty()) null
-            else
+            else {
+              val queueIds = queueMapping.queues.map { it.queueId }
               WorkItemQueueMetrics(
                 queueMapping.queues,
-                { databaseClient.readQueueWorkItemStates(queueMapping.queues.map { it.queueId }) },
+                readCounts = { databaseClient.readQueueWorkItemStates(queueIds) },
+                readAge = { databaseClient.readQueueOldestActiveWorkItems(queueIds) },
               )
+            }
           queueMetrics.use {
             runInternalApiServerJobs(
               blockingServer = { server.start().blockUntilShutdown() },
