@@ -32,6 +32,7 @@ kt_jvm_library(
         ":model_line_info",
         ":noiser_selector",
         ":pipeline_configuration",
+        ":requisition_impression_validator",
         ":resolved_event_group",
         ":storage_event_source",
         ":trus_tee_v2_impression_count",
@@ -137,6 +138,25 @@ kt_jvm_library(
     deps = [
         "//src/main/proto/wfa/measurement/edpaggregator/v1alpha:labeled_impression_kt_jvm_proto",
         "@wfa_common_jvm//imports/java/com/google/protobuf",
+    ],
+)
+
+kt_jvm_library(
+    name = "requisition_impression_validator",
+    srcs = ["RequisitionImpressionValidator.kt"],
+    deps = [
+        ":resolved_event_group",
+        "//src/main/kotlin/org/wfanet/measurement/api/v2alpha:resource_key",
+        "//src/main/kotlin/org/wfanet/measurement/edpaggregator/validation:edp_validation_metrics",
+        "//src/main/kotlin/org/wfanet/measurement/edpaggregator/validation:edp_validation_post_processor",
+        "//src/main/kotlin/org/wfanet/measurement/edpaggregator/validation:validation_cloud_function_client",
+        "//src/main/proto/wfa/measurement/api/v2alpha:measurement_spec_kt_jvm_proto",
+        "//src/main/proto/wfa/measurement/api/v2alpha:requisition_spec_kt_jvm_proto",
+        "//src/main/proto/wfa/measurement/config/edpaggregator:data_provider_validation_config_kt_jvm_proto",
+        "//src/main/proto/wfa/measurement/edpaggregator/v1alpha:labeled_impression_kt_jvm_proto",
+        "//src/main/proto/wfa/measurement/edpaggregator/v1alpha:results_fulfiller_params_kt_jvm_proto",
+        "@wfa_common_jvm//imports/java/io/opentelemetry/api",
+        "@wfa_common_jvm//imports/kotlin/kotlinx/coroutines:core",
     ],
 )
 
@@ -385,6 +405,7 @@ kt_jvm_library(
         ":continuous_gaussian_noiser_selector",
         ":no_noiser_selector",
         ":pipeline_configuration",
+        ":requisition_impression_validator",
         ":requisition_stub_factory",
         ":results_fulfiller",
         ":results_fulfiller_params_validator",
@@ -455,6 +476,7 @@ kt_jvm_library(
     srcs = ["ResultsFulfillerAppRunner.kt"],
     deps = [
         ":model_line_info_map_builder",
+        ":requisition_impression_validator",
         ":requisition_stub_factory_impl",
         ":results_fulfiller_app",
         "//imports/java/com/google/cloud/logging",
