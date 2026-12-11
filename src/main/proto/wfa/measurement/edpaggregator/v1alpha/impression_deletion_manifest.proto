@@ -72,4 +72,32 @@ message ImpressionDeletionBatchReceipt {
 
   // Includes only generations for which a verified replacement was staged.
   repeated StagedReplacement replacements = 2;
+
+  message UnavailableArchive {
+    string uri = 1;
+    int64 generation = 2;
+  }
+
+  // These exact unpinned generations were no longer readable during staging.
+  // This is not evidence that they contained no matches.
+  repeated UnavailableArchive unavailable_archives = 3;
+}
+
+// Private snapshot of exact rank lookup inputs, written before readers start.
+message ImpressionDeletionRankSources {
+  int32 attempt = 1;
+  int32 chunk_count = 2;
+}
+
+// One bounded chunk of the rank source snapshot.
+message ImpressionDeletionRankSourceChunk {
+  message Source {
+    string uri = 1;
+    int64 generation = 2;
+    bool archived = 3;
+    // Retain unreadable versions so expiry cannot hide them from a retry.
+    bool soft_deleted = 4;
+  }
+
+  repeated Source sources = 1;
 }

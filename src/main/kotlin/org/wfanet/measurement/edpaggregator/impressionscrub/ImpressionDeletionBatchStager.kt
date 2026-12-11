@@ -16,6 +16,7 @@ package org.wfanet.measurement.edpaggregator.impressionscrub
 
 import java.nio.charset.CharacterCodingException
 import java.time.Instant
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -121,7 +122,7 @@ class ImpressionDeletionBatchStager(
     if (manifests.loadReceipt(sealed, batch) == null) {
       manifests.assertPredecessorStaged(sealed, index)
       val planId = ImpressionDeletionTasks.id(ImpressionDeletionTasks.plan(deletion.name))
-      val replacements =
+      val results =
         manifests.withStagingAttempt(sealed, index, attemptNumber) { uploads ->
           val attempt =
             ImpressionScrubAttempt(
@@ -132,19 +133,43 @@ class ImpressionDeletionBatchStager(
             )
           var inputIds: Set<String>? = null
           sources(batch, keepArchives = request.scope.archiveAction == PURGE_ARCHIVED_FILES)
-            .flatMapMerge(concurrency = maxFilesInParallel) { (original, archived) ->
+            .flatMapMerge(concurrency = maxFilesInParallel) { source ->
               val buckets = inputIds ?: readIds(request).also { inputIds = it }
-              flow {
+              val original = source.version
+              flow<ArchiveStageResult> {
                 val staged =
-                  if (archived)
-                    files.stageArchivedParquet(original, request.scope, buckets, attempt)
-                  else files.stageParquet(original, request.scope, buckets, attempt)
-                if (staged != null) emit(StagedReplacement(original, staged))
+                  try {
+                    if (source.archived)
+                      files.stageArchivedParquet(original, request.scope, buckets, attempt)
+                    else files.stageParquet(original, request.scope, buckets, attempt)
+                  } catch (e: CancellationException) {
+                    throw e
+                  } catch (e: Exception) {
+                    if (
+                      !source.archived ||
+                        source.pinned ||
+                        !files.isArchivedParquetUnavailable(original, request.scope)
+                    ) {
+                      throw e
+                    }
+                    emit(ArchiveStageResult.Unavailable(original))
+                    return@flow
+                  }
+                if (staged != null) {
+                  emit(ArchiveStageResult.Replaced(StagedReplacement(original, staged)))
+                }
               }
             }
             .toList()
         }
-      manifests.recordReceipt(sealed, batch, replacements)
+      manifests.recordReceipt(
+        sealed,
+        batch,
+        results.filterIsInstance<ArchiveStageResult.Replaced>().map { it.replacement },
+        results.filterIsInstance<ArchiveStageResult.Unavailable>().mapTo(mutableSetOf()) {
+          it.source
+        },
+      )
     }
     return index.toLong() + plan.maxConcurrentBatches >= plan.batchCount &&
       manifests.allStaged(sealed)
@@ -182,13 +207,33 @@ class ImpressionDeletionBatchStager(
     }
   }
 
+  private data class Source(
+    val version: ScrubObjectVersion,
+    val archived: Boolean,
+    val pinned: Boolean = false,
+  )
+
+  private sealed interface ArchiveStageResult {
+    data class Replaced(val replacement: StagedReplacement) : ArchiveStageResult
+
+    data class Unavailable(val source: ScrubObjectVersion) : ArchiveStageResult
+  }
+
   private fun sources(batch: ImpressionScrubBatch, keepArchives: Boolean) = flow {
     for (family in batch.families) {
       val live = family.live
-      if (live != null) emit(ScrubObjectVersion(family.uri, live.number) to false)
+      if (live != null) emit(Source(ScrubObjectVersion(family.uri, live.number), archived = false))
       if (keepArchives) {
         for (archived in family.archived) {
-          if (!archived.isSoftDeleted) emit(ScrubObjectVersion(family.uri, archived.number) to true)
+          if (!archived.isSoftDeleted) {
+            emit(
+              Source(
+                ScrubObjectVersion(family.uri, archived.number),
+                archived = true,
+                pinned = archived.number in family.pinnedArchivedGenerations,
+              )
+            )
+          }
         }
       }
     }

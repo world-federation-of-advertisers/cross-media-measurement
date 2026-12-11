@@ -149,6 +149,38 @@ class ImpressionDeletionInventoryTest {
     }
 
   @Test
+  fun `private archive listing reports a generation as soft deleted when it moves during listing`() =
+    runBlocking<Unit> {
+      var moved = false
+      val archive = ListedGeneration(B, 2, 200)
+      val source =
+        ImpressionDeletionInventory(
+          objects =
+            ImpressionDeletionInventory.Objects { view, _, _ ->
+              when (view) {
+                View.LIVE -> error("Private archives do not use a live listing")
+                View.VERSIONED ->
+                  sequence {
+                      yield(archive)
+                      moved = true
+                    }
+                    .iterator()
+                View.SOFT_DELETED -> listOfNotNull(archive.takeIf { moved }).iterator()
+              }
+            },
+          registrations =
+            object : ImpressionDeletionInventory.Registrations {
+              override fun list(uris: List<String>): Flow<Registration> =
+                error("No private archive registrations")
+            },
+        )
+      assertThat(source.archiveFingerprintSources().toList())
+        .containsExactly(
+          RawFingerprintSource(ScrubObjectVersion(B, 2), archived = true, isSoftDeleted = true)
+        )
+    }
+
+  @Test
   fun `does not count a registration twice when an earlier family moves to a later page`() =
     runBlocking<Unit> {
       val cutoff = Instant.parse("2026-12-03T17:00:00Z")

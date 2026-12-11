@@ -25,6 +25,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.withContext
@@ -82,46 +83,34 @@ class GcsImpressionScrubInventory(
     staging.contains(id(staged.uri)) &&
       (isRaw(id(original.uri)) || (rankPrefix?.contains(id(original.uri)) == true))
 
+  private fun inventory(objects: ImpressionDeletionInventory.Objects) =
+    ImpressionDeletionInventory(
+      objects,
+      object : ImpressionDeletionInventory.Registrations {
+        override fun list(uris: List<String>): Flow<Registration> = rawRegistrations(uris)
+      },
+    )
+
   /** Streams generation families in object order for the deletion batch planner. */
   fun streamRawFileFamilies(
     cutoff: Instant? = null,
     alreadyMatched: (ScrubObjectVersion) -> Boolean = { false },
   ): Flow<ImpressionScrubFileFamily> =
-    ImpressionDeletionInventory(
-        objects = ImpressionDeletionInventory.Objects(::listRaw),
-        registrations =
-          object : ImpressionDeletionInventory.Registrations {
-            override fun list(uris: List<String>): Flow<Registration> = rawRegistrations(uris)
-          },
-      )
+    inventory(ImpressionDeletionInventory.Objects(::listRaw))
       .list(cutoff, alreadyMatched)
       .flowOn(Dispatchers.IO)
 
   /** Private archive copies fall outside the batch planner's raw-file namespace. */
-  fun streamSavedRawFingerprintSources(): Flow<RawFingerprintSource> =
-    flow {
-        val prefix = archives?.child("raw") ?: return@flow
-        check(softDeletedRawGenerations(prefix).none()) {
-          "Cannot identify rank entries while archived Parquet generations are soft-deleted"
+  fun streamSavedRawFingerprintSources(): Flow<RawFingerprintSource> {
+    val prefix = archives?.child("raw") ?: return emptyFlow()
+    return inventory(
+        ImpressionDeletionInventory.Objects { view, start, end ->
+          listRawPrefix(prefix, view, start, end)
         }
-        val versions =
-          storage.list(
-            prefix.bucket,
-            Storage.BlobListOption.prefix(prefix.key + "/"),
-            Storage.BlobListOption.versions(true),
-          )
-        for (blob in versions.iterateAll()) {
-          if (isDataFile(blob.name)) {
-            emit(
-              RawFingerprintSource(
-                ScrubObjectVersion("gs://" + blob.bucket + "/" + blob.name, blob.generation),
-                archived = true,
-              )
-            )
-          }
-        }
-      }
+      )
+      .archiveFingerprintSources()
       .flowOn(Dispatchers.IO)
+  }
 
   private fun listRaw(view: View, startUri: String?, endUri: String?): Iterator<ListedGeneration> =
     rawPrefixes

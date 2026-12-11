@@ -181,8 +181,32 @@ class ImpressionDeletionInventory(
     check(matched == total) { "Some raw impression registrations have no matching storage object" }
   }
 
-  private fun listGenerationFamilies(): Flow<ListedFamily> = flow {
-    val live = Cursor(objects.list(View.LIVE, null, null))
+  /** Lists private archive sources without registration lookups or a live-object listing. */
+  fun archiveFingerprintSources(): Flow<RawFingerprintSource> = flow {
+    listGenerationFamilies(includeLive = false).collect { family ->
+      for (version in family.softDeleted) {
+        emit(
+          RawFingerprintSource(
+            ScrubObjectVersion(version.uri, version.generation),
+            archived = true,
+            isSoftDeleted = true,
+          )
+        )
+      }
+      for (version in family.versioned) {
+        emit(
+          RawFingerprintSource(ScrubObjectVersion(version.uri, version.generation), archived = true)
+        )
+      }
+    }
+  }
+
+  private fun listGenerationFamilies(includeLive: Boolean = true): Flow<ListedFamily> = flow {
+    val live =
+      Cursor(
+        if (includeLive) objects.list(View.LIVE, null, null)
+        else emptyList<ListedGeneration>().iterator()
+      )
     val versioned = Cursor(objects.list(View.VERSIONED, null, null))
     var startUri: String? = null
     do {
@@ -303,6 +327,7 @@ fun unstagedImpressionGenerations(
 fun <T : Any> joinDeletionInventory(
   baseline: Flow<T>,
   current: Flow<ImpressionScrubFileFamily>,
+  onMissing: suspend (T) -> Unit = {},
   uri: (T) -> String,
 ): Flow<Pair<T?, ImpressionScrubFileFamily>> = flow {
   coroutineScope {
@@ -312,14 +337,19 @@ fun <T : Any> joinDeletionInventory(
     var now = fresh.next()
     while (now != null) {
       while (before != null && ImpressionDeletionInventory.compareUri(uri(before), now.uri) < 0) {
+        onMissing(before)
         before = prior.next()
       }
       val matched = if (before != null && uri(before) == now.uri) before else null
       emit(matched to now)
+      if (matched != null) before = prior.next()
       now = fresh.next()
     }
     // Read both to completion, including validation at the end of either stream.
-    while (before != null) before = prior.next()
+    while (before != null) {
+      onMissing(before)
+      before = prior.next()
+    }
   }
 }
 

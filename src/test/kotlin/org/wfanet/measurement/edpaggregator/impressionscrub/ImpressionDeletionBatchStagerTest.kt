@@ -17,6 +17,7 @@ package org.wfanet.measurement.edpaggregator.impressionscrub
 import com.google.api.client.http.HttpHeaders
 import com.google.api.client.http.HttpResponseException
 import com.google.cloud.ReadChannel
+import com.google.cloud.storage.Blob
 import com.google.cloud.storage.BlobId
 import com.google.cloud.storage.Storage
 import com.google.cloud.storage.StorageException
@@ -85,6 +86,34 @@ class ImpressionDeletionBatchStagerTest {
       assertThat(stager.stage(fixture.deletion, plan, 0, 2)).isTrue()
 
       assertThat(fixture.checked).containsExactly(3L to false, 2L to true)
+    }
+
+  @Test
+  fun `a newer live generation does not hide an expired archive in the batch receipt`() =
+    runBlocking<Unit> {
+      val fixture = Fixture(PURGE_ARCHIVED_FILES)
+      val live = BlobId.of("data", "raw/d1.parquet")
+      val archived = BlobId.of(live.bucket, live.name, 2L)
+      val liveBlob: Blob = mock()
+      val archivedBlob: Blob = mock()
+      whenever(liveBlob.generation).thenReturn(3L)
+      whenever(archivedBlob.generation).thenReturn(2L)
+      whenever(fixture.archiveStorage.get(live)).thenReturn(liveBlob)
+      whenever(fixture.archiveStorage.get(archived)).thenReturn(archivedBlob)
+      fixture.throwOnArchive = true
+      val plan = fixture.stager.plan(fixture.deletion, 1)
+      assertFailsWith<StorageException> { fixture.stager.stage(fixture.deletion, plan, 0, 1) }
+      val sealed = checkNotNull(fixture.manifests.getPlan())
+      val batch = fixture.manifests.loadBatch(sealed, 0)
+      assertThat(fixture.manifests.loadBatchResult(sealed, batch)).isNull()
+
+      // The same object name still resolves to generation 3 after generation 2 expires.
+      whenever(fixture.archiveStorage.get(archived)).thenReturn(null)
+      assertThat(fixture.stager.stage(fixture.deletion, plan, 0, 2)).isTrue()
+      val result = checkNotNull(fixture.manifests.loadBatchResult(sealed, batch))
+      assertThat(result.unavailableArchives)
+        .containsExactly(ScrubObjectVersion("gs://data/raw/d1.parquet", 2))
+      assertThat(result.replacements.map { it.original.generation }).containsExactly(3L)
     }
 
   @Test
@@ -267,6 +296,22 @@ class ImpressionDeletionBatchStagerTest {
       inputReader = StagedImpressionScrubIdFile(storage, "input", "requests", kms, key)::read
     }
 
+    var throwOnArchive = false
+    val archiveStorage: Storage = mock()
+    private val gcsFiles =
+      GcsImpressionScrubFiles(
+        archiveStorage,
+        mapOf(
+          "dataProviders/sample" to
+            GcsImpressionScrubFiles.ProviderStorage(
+              inputs = mock(),
+              privateStagingPrefix = ObjectPrefix("private", "staging"),
+              raw = null,
+              ranks = null,
+              managedRaw = ObjectPrefix("data", "raw"),
+            )
+        ),
+      )
     val checked = mutableListOf<Pair<Long, Boolean>>()
     val manifests = ImpressionDeletionManifests(MemoryImpressionDeletionManifestObjects())
     val stager =
@@ -295,8 +340,14 @@ class ImpressionDeletionBatchStagerTest {
               attempt: ImpressionScrubAttempt,
             ): ScrubObjectVersion? {
               checked += original.generation to true
+              if (throwOnArchive) throw StorageException(404, "Archived generation is missing")
               return null
             }
+
+            override suspend fun isArchivedParquetUnavailable(
+              original: ScrubObjectVersion,
+              scope: ImpressionScrubScope.ReferenceBuckets,
+            ): Boolean = gcsFiles.isArchivedParquetUnavailable(original, scope)
           },
         config = ImpressionDeletionBatchConfiguration(),
         maxFilesInParallel = 2,
