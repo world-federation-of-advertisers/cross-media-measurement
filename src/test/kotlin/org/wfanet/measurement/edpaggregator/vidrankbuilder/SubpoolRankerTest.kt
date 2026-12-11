@@ -30,7 +30,11 @@ import io.grpc.Status
 import io.opentelemetry.sdk.metrics.SdkMeterProvider
 import io.opentelemetry.sdk.testing.exporter.InMemoryMetricReader
 import java.security.GeneralSecurityException
+import java.time.Clock
+import java.time.Instant
 import java.time.LocalDate
+import java.time.ZoneOffset
+import java.util.UUID
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import kotlin.test.assertFailsWith
@@ -121,6 +125,7 @@ class SubpoolRankerTest {
     metrics: VidRankBuilderMetrics = VidRankBuilderMetrics(),
     rpcThrottlers: VidLabelingRpcThrottlers = VidLabelingRpcThrottlersTestHelper.alwaysReady(),
     allowedPriorSnapshotRawImpressionUploads: Set<String> = emptySet(),
+    vidRankMapBlobPrefix: String = PREFIX,
   ): SubpoolRanker {
     return SubpoolRanker(
       subpoolFingerprintsStore = subpoolStore,
@@ -131,7 +136,7 @@ class SubpoolRankerTest {
       rawImpressionUpload = upload,
       modelLine = MODEL_LINE,
       allowedPriorSnapshotRawImpressionUploads = allowedPriorSnapshotRawImpressionUploads,
-      vidRankMapBlobPrefix = PREFIX,
+      vidRankMapBlobPrefix = vidRankMapBlobPrefix,
       kekUri = kekUri,
       encryptedSubpoolMapsDek = subpoolDek,
       maxEventDate = maxEventDate,
@@ -139,6 +144,7 @@ class SubpoolRankerTest {
       today = TODAY,
       rpcThrottlers = rpcThrottlers,
       metrics = metrics,
+      clock = Clock.fixed(PUBLICATION_START, ZoneOffset.UTC),
     )
   }
 
@@ -504,11 +510,26 @@ class SubpoolRankerTest {
   fun `idempotency gate skips a subpool already ranked for this upload`() =
     runBlocking<Unit> {
       val key = writePhase0(listOf(1L to 0))
-      ranker().rank(POOL, key, rankedSize = 100)
+      val ranker = ranker(vidRankMapBlobPrefix = "")
+      ranker.rank(POOL, key, rankedSize = 100)
       val before = fake.rows.toList()
-      val result = ranker().rank(POOL, key, rankedSize = 100)
+      assertThat(before).hasSize(2)
+      val snapshot = before.single { it.blobType == RankIndexBlob.BlobType.SNAPSHOT }
+      val dayOnly = before.single { it.blobType == RankIndexBlob.BlobType.DAY_ONLY }
+      val suffix = snapshot.blobUri.substringAfter("/attempt-v2/")
+      val stamp = suffix.substringBefore('-').toLong()
+      val attemptId = suffix.substringAfter('-')
+      val root =
+        "/upload/${UPLOAD.substringAfterLast('/')}/modelLine/${MODEL_LINE.substringAfterLast('/')}"
+      assertThat(stamp).isEqualTo(PUBLICATION_START.epochSecond)
+      assertThat(UUID.fromString(attemptId).toString()).isEqualTo(attemptId)
+      assertThat(snapshot.blobUri)
+        .isEqualTo("$root/snapshot/subpoolOffset/$POOL/attempt-v2/$suffix")
+      assertThat(dayOnly.blobUri).isEqualTo("$root/dayOnly/subpoolOffset/$POOL/attempt-v2/$suffix")
+      val result = ranker.rank(POOL, key, rankedSize = 100)
       assertThat(result.skipped).isTrue()
       assertThat(fake.rows).containsExactlyElementsIn(before)
+      assertThat(readSnapshot().keys).containsExactly(1L to 0)
     }
 
   @Test
@@ -1183,6 +1204,8 @@ class SubpoolRankerTest {
     }
 
   companion object {
+    private val PUBLICATION_START = Instant.parse("2026-06-01T12:34:56Z")
+
     private fun pack(fps: List<Pair<Long, Int>>): ByteString {
       val bytes = ByteArray(fps.size * 12)
       fps.forEachIndexed { i, (hi, lo) ->

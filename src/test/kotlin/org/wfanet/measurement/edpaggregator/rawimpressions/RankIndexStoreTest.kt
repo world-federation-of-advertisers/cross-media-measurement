@@ -22,6 +22,8 @@ import com.google.crypto.tink.KeyTemplates
 import com.google.crypto.tink.KeysetHandle
 import com.google.crypto.tink.aead.AeadConfig
 import com.google.protobuf.ByteString
+import java.time.Instant
+import java.util.UUID
 import kotlin.test.assertFailsWith
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.flowOf
@@ -194,6 +196,26 @@ class RankIndexStoreTest {
         RankIndexStore.dayOnlyKey("maps/", upload, modelLine, poolOffset = 7L, attemptId = "att2")
       )
       .isEqualTo("maps/upload/abc-123/modelLine/ml1/dayOnly/subpoolOffset/7/attempt/att2")
+  }
+
+  @Test
+  fun `legacy rank pointers remain readable alongside a versioned attempt`(): Unit = runBlocking {
+    val store = RankIndexStore(storageClient, kmsClient)
+    val dek = store.generateDek(kekUri)
+    val upload = "dataProviders/edp1/rawImpressionUploads/abc-123"
+    val line = "modelProviders/mp/modelSuites/ms/modelLines/ml1"
+    val attempt = UUID.randomUUID().toString()
+    val legacy = RankIndexStore.snapshotKey("", upload, line, 7, attempt)
+    val fresh = RankIndexStore.snapshotKey("", upload, line, 7, attempt, Instant.ofEpochSecond(100))
+    assertThat(fresh)
+      .isEqualTo("/upload/abc-123/modelLine/ml1/snapshot/subpoolOffset/7/attempt-v2/100-$attempt")
+    val oldRank = record(7, 100, 1)
+    val newRank = record(7, 100, 2)
+    store.writeBlob(legacy, dek, flowOf(oldRank))
+    store.writeBlob(fresh, dek, flowOf(newRank))
+
+    assertThat(store.readBlob(legacy, dek).toList()).containsExactly(oldRank)
+    assertThat(store.readBlob(fresh, dek).toList()).containsExactly(newRank)
   }
 
   @Test
