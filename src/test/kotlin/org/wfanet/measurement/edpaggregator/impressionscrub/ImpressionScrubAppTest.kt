@@ -94,8 +94,8 @@ class ImpressionScrubAppTest {
       assertThat(fake.catalogOperations)
         .containsExactly(
           "open",
-          "fingerprint",
           "rank-list",
+          "fingerprint",
           "rank-publish",
           "rank-purge",
           "list",
@@ -104,6 +104,78 @@ class ImpressionScrubAppTest {
         )
         .inOrder()
     }
+
+  @Test
+  fun `current and archived rank maps only receive matches from their own model line`() =
+    runBlocking {
+      val fake = FakeStorage(listOf(rank, alternateRank))
+      fake.csv = "reference_bucket\n001\n"
+      val columns = mapOf(rank.modelLine to "event_id", alternateRank.modelLine to "event_id_alt")
+
+      app(fake, rankEventIdColumns = columns)
+        .execute(
+          request(
+            "bucket",
+            InputFormat.PLAINTEXT,
+            purgeRanks = true,
+            archive = ArchivedFilesAction.PURGE_ARCHIVED_FILES,
+          )
+        )
+
+      val expected =
+        mapOf(
+          rank.modelLine to setOf(UserIdDigest(8, 0), UserIdDigest(9, 0)),
+          alternateRank.modelLine to setOf(UserIdDigest(9, 0), UserIdDigest(10, 0)),
+        )
+      assertThat(fake.liveRankFingerprints).isEqualTo(expected)
+      assertThat(fake.archivedRankFingerprints).isEqualTo(expected)
+      assertThat(fake.fingerprintScans).isEqualTo(2)
+    }
+
+  @Test
+  fun `archive purge reads event IDs for archive-only maps and skips unused model lines`() =
+    runBlocking {
+      val fake = FakeStorage(listOf(rank), archivedRanks = listOf(alternateRank))
+      fake.csv = "reference_bucket\n001\n"
+      val columns =
+        mapOf(
+          rank.modelLine to "event_id",
+          alternateRank.modelLine to "event_id_alt",
+          "modelProviders/models/modelSuites/suite/modelLines/unused" to "not_in_raw_schema",
+        )
+      app(fake, rankEventIdColumns = columns)
+        .execute(
+          request(
+            "bucket",
+            InputFormat.PLAINTEXT,
+            purgeRanks = true,
+            archive = ArchivedFilesAction.PURGE_ARCHIVED_FILES,
+          )
+        )
+      assertThat(fake.liveRankFingerprints)
+        .containsExactly(rank.modelLine, setOf(UserIdDigest(8, 0), UserIdDigest(9, 0)))
+      assertThat(fake.archivedRankFingerprints)
+        .containsExactly(alternateRank.modelLine, setOf(UserIdDigest(9, 0), UserIdDigest(10, 0)))
+      assertThat(fake.fingerprintScans).isEqualTo(2)
+    }
+
+  @Test
+  fun `an unknown current model line stops the request before changing files`() {
+    val fake = FakeStorage(listOf(rank, alternateRank))
+    fake.csv = "reference_bucket\n001\n"
+
+    val failure =
+      assertThrows(IllegalStateException::class.java) {
+        runBlocking {
+          app(fake).execute(request("bucket", InputFormat.PLAINTEXT, purgeRanks = true))
+        }
+      }
+
+    assertThat(failure).hasMessageThat().contains(alternateRank.modelLine)
+    assertThat(fake.catalogOperations).containsExactly("open", "rank-list").inOrder()
+    assertThat(fake.liveRankFingerprints).isEmpty()
+    assertThat(fake.parquet).isEmpty()
+  }
 
   @Test
   fun `recoverable rank generations prevent clearing bucket values needed for retry`() {
@@ -124,7 +196,7 @@ class ImpressionScrubAppTest {
       }
     }
     assertThat(fake.catalogOperations)
-      .containsExactly("open", "fingerprint", "rank-list", "rank-publish", "rank-purge")
+      .containsExactly("open", "rank-list", "fingerprint", "rank-publish", "rank-purge")
       .inOrder()
     assertThat(fake.parquet).isEmpty()
   }
@@ -264,8 +336,8 @@ class ImpressionScrubAppTest {
       assertThat(fake.catalogOperations)
         .containsExactly(
           "open",
-          "fingerprint",
           "rank-list",
+          "fingerprint",
           "rank-publish",
           "rank-clear-archives",
           "list",
@@ -334,12 +406,17 @@ class ImpressionScrubAppTest {
       WorkItemExecutionContext(item.name, item.queue, attemptNumber),
     )
 
-  private class FakeStorage :
-    ImpressionScrubCatalog, ImpressionScrubCatalog.Session, ImpressionScrubFiles {
+  private class FakeStorage(
+    private val ranks: List<ScrubRankMap> = listOf(rank),
+    private val archivedRanks: List<ScrubRankMap> = ranks,
+  ) : ImpressionScrubCatalog, ImpressionScrubCatalog.Session, ImpressionScrubFiles {
     override val eventIdColumns = setOf("event_id")
     val catalogOperations = mutableListOf<String>()
     val reads = mutableListOf<ImpressionScrubRequest>()
     val parquet = mutableListOf<Set<String>>()
+    val liveRankFingerprints = mutableMapOf<String, Set<UserIdDigest>>()
+    val archivedRankFingerprints = mutableMapOf<String, Set<UserIdDigest>>()
+    var fingerprintScans = 0
     var csv = ""
     var replacement: ScrubObjectVersion? = ScrubObjectVersion("gs://test/staged-impressions", 10)
     var recoverable = 0L
@@ -380,11 +457,14 @@ class ImpressionScrubAppTest {
       return recoverable
     }
 
+    override suspend fun archivedRankModelLines(liveModelLines: Set<String>) =
+      archivedRanks.mapTo(mutableSetOf()) { it.modelLine } - liveModelLines
+
     override suspend fun clearArchivedRankMaps(
       stage: suspend (ScrubRankMap, String) -> StagedRankMap?
     ): Long {
       catalogOperations += "rank-clear-archives"
-      checkNotNull(stage(rank, "gs://test/archive/rank"))
+      for (original in archivedRanks) checkNotNull(stage(original, "gs://test/archive/rank"))
       return rankRecoverable
     }
 
@@ -396,7 +476,8 @@ class ImpressionScrubAppTest {
       attempt: ImpressionScrubAttempt,
     ): StagedRankMap {
       assertThat(destinationUri).isEqualTo("gs://test/archive/rank")
-      return stageRankMap(original, scope, fingerprints, attempt)
+      archivedRankFingerprints[original.modelLine] = fingerprints
+      return stagedRank
     }
 
     override suspend fun readIdFile(request: ImpressionScrubRequest): ByteArray {
@@ -430,16 +511,24 @@ class ImpressionScrubAppTest {
       scope: ImpressionScrubScope.ReferenceBuckets,
       buckets: Set<String>,
       eventIdColumns: Set<String>,
-      emit: (UserIdDigest) -> Unit,
+      emit: (String, UserIdDigest) -> Unit,
     ) {
-      assertThat(eventIdColumns).containsExactly("event_id")
       assertThat(buckets).containsExactly("001")
-      emit(UserIdDigest(original.version.generation, 0))
+      fingerprintScans++
+      for (column in eventIdColumns) {
+        val offset =
+          when (column) {
+            "event_id" -> 0L
+            "event_id_alt" -> 1L
+            else -> error("Unexpected event ID column")
+          }
+        emit(column, UserIdDigest(original.version.generation + offset, 0))
+      }
     }
 
     override fun rankMaps(): Flow<ScrubRankMap> {
       catalogOperations += "rank-list"
-      return listOf(rank).asFlow()
+      return ranks.asFlow()
     }
 
     override suspend fun stageRankMap(
@@ -448,14 +537,13 @@ class ImpressionScrubAppTest {
       fingerprints: Set<UserIdDigest>,
       attempt: ImpressionScrubAttempt,
     ): StagedRankMap {
-      assertThat(original).isEqualTo(rank)
-      assertThat(fingerprints).containsExactly(UserIdDigest(8, 0), UserIdDigest(9, 0))
+      liveRankFingerprints[original.modelLine] = fingerprints
       return stagedRank
     }
 
     override suspend fun publishRankMap(original: ScrubRankMap, replacement: StagedRankMap) {
       catalogOperations += "rank-publish"
-      assertThat(original).isEqualTo(rank)
+      assertThat(original).isIn(ranks)
       assertThat(replacement).isEqualTo(stagedRank)
     }
 
@@ -474,6 +562,12 @@ class ImpressionScrubAppTest {
         ScrubObjectVersion("gs://test/rank", 1),
         ByteString.EMPTY,
         EncryptedDek.getDefaultInstance(),
+        "modelProviders/models/modelSuites/suite/modelLines/first",
+      )
+    private val alternateRank =
+      rank.copy(
+        version = ScrubObjectVersion("gs://test/rank-alt", 2),
+        modelLine = "modelProviders/models/modelSuites/suite/modelLines/second",
       )
     private val stagedRank =
       StagedRankMap(
@@ -526,6 +620,7 @@ class ImpressionScrubAppTest {
     private fun app(
       storage: FakeStorage,
       referenceBucketColumns: Map<String, Set<String>> = mapOf(PROVIDER to setOf("bucket")),
+      rankEventIdColumns: Map<String, String> = mapOf(rank.modelLine to "event_id"),
       checkSubmission: suspend (String, ImpressionScrubRequest, Any) -> Unit = { _, _, _ -> },
     ) =
       ImpressionScrubApp(
@@ -536,6 +631,7 @@ class ImpressionScrubAppTest {
         storage,
         storage,
         referenceBucketColumnsByProvider = referenceBucketColumns,
+        rankEventIdColumnsByProvider = mapOf(PROVIDER to rankEventIdColumns),
         checkSubmission = checkSubmission,
       )
   }

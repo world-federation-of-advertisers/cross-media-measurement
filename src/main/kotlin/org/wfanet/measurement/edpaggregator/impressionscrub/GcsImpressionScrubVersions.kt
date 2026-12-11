@@ -224,6 +224,15 @@ class GcsImpressionScrubVersions(
       }
     }
 
+  /** Whether [uri] has any recoverable generations other than the registered live one. */
+  suspend fun hasRetiredRankVersions(uri: String, active: Long?): Boolean =
+    withContext(Dispatchers.IO) {
+      val id = objectId(uri)
+      listExact(id, Storage.BlobListOption.versions(true)).any {
+        requireNotNull(it.generation) != active
+      } || readSoftDeletedGenerations(id).isNotEmpty()
+    }
+
   /** A soft-deleted rank registration no longer has a live catalog reference. */
   suspend fun purgeRetiredRankMap(uri: String): Long =
     withContext(Dispatchers.IO) {
