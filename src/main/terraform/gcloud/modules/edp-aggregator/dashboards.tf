@@ -50,6 +50,7 @@ resource "google_monitoring_dashboard" "edpa" {
     fulfiller_subscription    = module.result_fulfiller_queue.pubsub_subscription.name
     fulfiller_queue           = var.requisition_fulfiller_config.queue.topic_name
     fetcher_service           = var.cloud_function_configs.requisition_fetcher.function_name
+    scheduled_job_count       = length(local.edpa_scheduled_job_overdue)
     scheduled_job_overdue = jsonencode(
       length(local.edpa_scheduled_job_overdue) == 0
       ? "vector(0) > 0"
