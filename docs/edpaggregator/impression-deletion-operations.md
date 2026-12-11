@@ -118,16 +118,27 @@ private staging, rank-map, and request input bucket. Keep soft delete disabled
 while these buckets are used for deletion. GCS applies this setting to the whole
 bucket; use dedicated buckets if other data requires soft delete.
 
-1. Confirm each bucket reports `softDeletePolicy.retentionDurationSeconds` of
+1. Disable soft delete on each bucket where it is enabled. For Terraform-managed buckets,
+   set `soft_delete_policy { retention_duration_seconds = 0 }` and apply the Terraform
+   configuration. For buckets you manage directly, use the Google Cloud CLI.
+
+   ```sh
+   gcloud storage buckets update --clear-soft-delete gs://BUCKET
+   ```
+
+   Confirm that each bucket reports `softDeletePolicy.retentionDurationSeconds` of
    `0` with `gcloud storage buckets describe gs://BUCKET --raw --format=json`.
-   For buckets managed by Terraform, set
-   `soft_delete_policy { retention_duration_seconds = 0 }` explicitly.
    GCS enables soft delete by default on new buckets.
-2. If soft delete was enabled before, wait for all previously soft-deleted
-   generations to expire before accepting deletion requests. Disabling the policy
-   does not erase them. Use a successful [soft-deleted object inventory](https://cloud.google.com/storage/docs/use-soft-deleted-objects#list-all-soft-deleted-objects)
-   to verify that none remain, or wait out the full prior retention window after
-   disabling the policy. A failed listing does not prove the bucket is clear.
+2. For each bucket that had soft delete enabled, list the objects GCS still retains.
+
+   ```sh
+   gcloud storage ls 'gs://BUCKET/**' --soft-deleted
+   ```
+
+   GCS keeps previously soft-deleted objects until their original retention periods
+   expire. Confirm that the [soft-deleted object listing](https://cloud.google.com/storage/docs/use-soft-deleted-objects#list-all-soft-deleted-objects)
+   shows no objects before accepting deletion requests. Resolve any permission or
+   request errors and run the listing again.
 3. When upgrading a worker that supported soft-deleted files, finish all active
    deletions before switching worker versions.
 
