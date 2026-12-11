@@ -29,8 +29,8 @@ module "impression_scrub_queue" {
   for_each = local.impression_scrub_fixture_enabled
   source   = "../pubsub"
 
-  topic_name                 = "impression-scrub-queue"
-  subscription_name          = "impression-scrub-subscription"
+  topic_name                 = "impression-deletion-queue"
+  subscription_name          = "impression-deletion-subscription"
   subscription_never_expires = true
   ack_deadline_seconds       = 600
   max_delivery_attempts      = 5
