@@ -15,6 +15,7 @@
 package org.wfanet.measurement.edpaggregator.impressionscrub
 
 import com.google.common.truth.Truth.assertThat
+import com.google.protobuf.Any
 import io.grpc.Status
 import io.grpc.inprocess.InProcessChannelBuilder
 import io.grpc.inprocess.InProcessServerBuilder
@@ -45,6 +46,26 @@ class ImpressionDeletionCoordinatorTest {
     }
     assertFailsWith<IllegalStateException> {
       ImpressionDeletionTasks.parse(work.workItemParams, workItemName, "other-queue")
+    }
+  }
+
+  @Test
+  fun `batch zero survives WorkItem serialization and an omitted index is rejected`() {
+    val task = Fixture().batchTask(0)
+    val work = ImpressionDeletionTasks.toWorkItem(task)
+    val name = "workItems/" + ImpressionDeletionTasks.id(task)
+    assertThat(ImpressionDeletionTasks.parse(work.workItemParams, name, work.queue).batch.index)
+      .isEqualTo(0)
+
+    val missingIndex = task.toBuilder().setBatch(ImpressionDeletionTask.Batch.getDefaultInstance())
+    val invalidParams =
+      work.workItemParams
+        .unpack(WorkItem.WorkItemParams::class.java)
+        .toBuilder()
+        .setAppParams(Any.pack(missingIndex.build()))
+        .build()
+    assertFailsWith<IllegalArgumentException> {
+      ImpressionDeletionTasks.parse(Any.pack(invalidParams), name, work.queue)
     }
   }
 
