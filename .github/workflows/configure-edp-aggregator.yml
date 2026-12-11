@@ -74,7 +74,6 @@ jobs:
     - name: Write ~/.bazelrc
       env:
         IMAGE_TAG: ${{ inputs.image-tag }}
-        IMPRESSION_SCRUB_ENABLED: ${{ inputs.environment == 'dev' }}
       run: |
         cat << EOF > ~/.bazelrc
         common --config=ci
@@ -84,7 +83,7 @@ jobs:
         build --define "google_cloud_project=$GCLOUD_PROJECT"
         build --define "spanner_instance=$SPANNER_INSTANCE"
         build --define "kingdom_public_api_target=$KINGDOM_PUBLIC_API_TARGET"
-        build --define "impression_scrub_enabled=$IMPRESSION_SCRUB_ENABLED"
+        build --define "impression_scrub_enabled=$IMPRESSION_SCRUB_DEV_FIXTURE_ENABLED"
         EOF
 
     - name: Set up Bazel
@@ -137,7 +136,7 @@ jobs:
         "$KUSTOMIZATION_PATH/src/main/k8s/dev/edp_aggregator_config/trusted_certs.pem"
 
     - name: Configure the EDPA operator for impression publication
-      if: inputs.environment == 'dev'
+      if: fromJSON(steps.cmms-config.outputs.config).IMPRESSION_SCRUB_DEV_FIXTURE_ENABLED == 'true'
       run: |
         set -euo pipefail
         config="$KUSTOMIZATION_PATH/src/main/k8s/dev/edp_aggregator_config"

@@ -271,7 +271,7 @@ abstract class BaseTeeApplication(
         runWorkGuarded(workItemAttempt, guard) {
           runWorkForAttempt(
             body.workItemParams,
-            WorkItemExecutionContext(body.name, body.queue, workItemAttempt.attemptNumber),
+            WorkItemExecutionContext(workItemName, body.queue, workItemAttempt.attemptNumber),
           )
         }
       if (!completed || !guard.finish()) {
