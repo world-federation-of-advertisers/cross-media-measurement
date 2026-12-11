@@ -429,7 +429,7 @@ class VidLabelerApp(
       )
     } finally {
       // Record wall-clock for every attempt (success or failure) so latency dashboards see retries.
-      metrics.workItemDurationHistogram.record(
+      metrics.recordWorkItemDuration(
         (System.nanoTime() - startNanos) / NANOS_PER_SECOND,
         attributes,
       )
@@ -514,7 +514,7 @@ class VidLabelerApp(
         inputFileCount = job.rawImpressionUploadFilesCount,
       )
     } finally {
-      metrics.workItemDurationHistogram.record(
+      metrics.recordWorkItemDuration(
         (System.nanoTime() - startNanos) / NANOS_PER_SECOND,
         attributes,
       )
