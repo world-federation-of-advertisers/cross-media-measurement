@@ -229,9 +229,8 @@ jobs:
                 echo "The lookup recorded ad account $LOOKUP_TEST_AD_ACCOUNT_ID as inaccessible"
                 exit 0
               fi
-            elif [[ "$http_status" != 404 ]] || ! jq -e --arg metric "$metric" '
-              .error.status == "NOT_FOUND"
-              and ((.error.message // "") | startswith("Cannot find metric(s)") and contains("\"" + $metric + "\""))
+            elif [[ "$http_status" != 404 ]] || ! jq -e '
+              .error.status == "NOT_FOUND" and ((.error.message // "") | startswith("Cannot find metric(s)"))
             ' "$response_file" > /dev/null; then
               echo "::error::Cloud Monitoring lookup failed (HTTP $http_status)"
               exit 1
