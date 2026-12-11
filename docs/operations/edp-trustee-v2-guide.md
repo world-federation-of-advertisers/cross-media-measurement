@@ -1,8 +1,10 @@
 # TrusTEE v2: Guide for EDPs
 
 This guide is for engineers at an Event Data Provider (EDP) that will fulfill
-TrusTEE v2 requisitions. It covers what TrusTEE v2 changes for the EDP and what
-the EDP must set up or build.
+TrusTEE v2 requisitions. It covers only what differs from TrusTEE v1.
+Encryption and noise are the same as for TrusTEE v1 with deterministic noise:
+see [Enabling TrusTEE on EDP](enabling-trustee-on-edp.md) and
+[TrusTEE Deterministic Noise: Guide for EDPs](edp-trustee-deterministic-noise-guide.md).
 
 ## What changes for you
 
@@ -15,26 +17,18 @@ TrusTEE v2 computes multimeasurements: one computation answers many queries.
     `Requisition` per frequency vector the multimeasurement needs, and the TEE
     answers every query from those vectors. One `Requisition` can contribute to
     many released results.
-*   **Deterministic noise mitigates this.** The TEE adds deterministic
-    truncated Laplace noise: the same data, queried again, gets the same noise,
-    so repeated or overlapping queries over the same data do not average the
-    noise away.
+*   **Deterministic noise mitigates this.** As in TrusTEE v1, the same data
+    gets the same noise, so repeated or overlapping queries over it do not
+    average the noise away.
 
 How you account for this in your privacy budget is your decision. This guide
 does not recommend a policy.
-
-You add no noise to what you send. Noise and minimum thresholds are fixed in
-the attested TEE image.
 
 ## If you use the EDP Aggregator
 
 You write no code.
 
-1.  **Encryption.** If you already fulfill TrusTEE requisitions with
-    encryption, nothing changes. Otherwise, set up the KMS key and Workload
-    Identity Federation described in
-    [Enabling TrusTEE on EDP](enabling-trustee-on-edp.md).
-2.  **Impression count (optional).** You can send your impression count over
+1.  **Impression count (optional).** You can send your impression count over
     the whole population alongside the vector. Set
     `trus_tee_v2_config.impression_count_mode` in `ResultsFulfillerParams`:
 
@@ -44,7 +38,7 @@ You write no code.
     | `UNNOISED` | Your exact impression count. |
     | `NOISED` | Your impression count, with deterministic noise you add. Set `max_frequency_per_user` (1 to 127) to cap each VID's contribution, or leave it unset to cap dynamically. |
 
-3.  [Declare the capability](#declare-the-capability).
+2.  [Declare the capability](#declare-the-capability).
 
 ## If you have your own implementation
 
@@ -69,7 +63,7 @@ One frequency vector per `Requisition`:
     rather than reimplementing it.
 *   Counts saturate at 127. Larger values reach the TEE as negative and are
     rejected.
-*   Encrypted to the TEE, as for TrusTEE v1, or in plaintext.
+*   Encrypted to the TEE as for TrusTEE v1.
 
 Optionally, your impression count over the whole population in
 `FulfillmentDetails.impression`, exact (`noise_mechanism` `NONE`) or with
@@ -85,7 +79,7 @@ noise you add. If you send it, count impressions before saturating at 127.
 | Map each VID to its rank-order index | [`InMemoryVidIndexMap`](../../src/main/kotlin/org/wfanet/measurement/eventdataprovider/requisition/v2alpha/common/InMemoryVidIndexMap.kt) or [`ParallelInMemoryVidIndexMap`](../../src/main/kotlin/org/wfanet/measurement/eventdataprovider/requisition/v2alpha/common/ParallelInMemoryVidIndexMap.kt) |
 | Build the vector, saturating at 127 | [`FrequencyVectorBuilder`](../../src/main/kotlin/org/wfanet/measurement/eventdataprovider/requisition/v2alpha/common/FrequencyVectorBuilder.kt) |
 | Build a noised impression count, if you send one | Noise and histogram helpers in [`computation`](../../src/main/kotlin/org/wfanet/measurement/computation); the EDP Aggregator's [`TrusTeeV2ImpressionCount`](../../src/main/kotlin/org/wfanet/measurement/edpaggregator/resultsfulfiller/TrusTeeV2ImpressionCount.kt) is an example |
-| Encrypt the vector and impression count, and build the requests | [`FulfillRequisitionRequestBuilder`](../../src/main/kotlin/org/wfanet/measurement/eventdataprovider/requisition/v2alpha/trustee/FulfillRequisitionRequestBuilder.kt), with the KMS and Workload Identity Federation settings from [Enabling TrusTEE on EDP](enabling-trustee-on-edp.md) |
+| Encrypt the vector and impression count, and build the requests | [`FulfillRequisitionRequestBuilder`](../../src/main/kotlin/org/wfanet/measurement/eventdataprovider/requisition/v2alpha/trustee/FulfillRequisitionRequestBuilder.kt) |
 | Send the requests to the Duchy | You |
 
 If you build the vector without `FrequencyVectorBuilder`, saturate it at 127
