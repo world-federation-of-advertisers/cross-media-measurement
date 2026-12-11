@@ -130,8 +130,7 @@ internal constructor(
 
   @Option(
     names = ["--purge-rank-maps"],
-    description =
-      ["Also remove the matching event fingerprints from all of the provider's rank maps."],
+    description = ["Also remove matching users' entries from the provider's rank maps."],
   )
   private var purgeRanks = false
 
