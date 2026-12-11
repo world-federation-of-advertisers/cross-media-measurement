@@ -131,7 +131,7 @@ message ImpressionDeletion {
     REJECTED = 4;
 
     // Rank maps have been verified. Clean uploads may start rank work while
-    // raw publication and archive cleanup finish.
+    // raw staging, publication, and archive cleanup finish.
     RANKS_CLEANED = 5;
   }
 
@@ -203,9 +203,10 @@ message AdvanceImpressionDeletionRequest {
 
   // The finalizer's WorkItem attempt number used to acquire the provider fence.
   // Required for `APPLYING`, `RANKS_CLEANED` and `SUCCEEDED`; omitted for
-  // `REJECTED`. Entering `APPLYING` or `RANKS_CLEANED` requires the attempt to
-  // own the drained fence. Reporting `SUCCEEDED` requires it to have released
-  // the fence after cleanup.
+  // `REJECTED`. Entering `APPLYING` requires the attempt to own its drained
+  // fence. Reporting `RANKS_CLEANED` requires the rank cleanup attempt to have
+  // released its fence. Reporting `SUCCEEDED` requires the raw finalization
+  // attempt to have released its fence after cleanup.
   optional int32 work_item_attempt_number = 4
       [(google.api.field_behavior) = OPTIONAL];
 }
