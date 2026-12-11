@@ -208,7 +208,13 @@ class ImpressionDeletionInProcessTest {
         }
       )
     private val finalizer =
-      ImpressionDeletionFinalizer(this, this, ImpressionDeletionLivePublisher(this, 2), emptyMap())
+      ImpressionDeletionFinalizer(
+        this,
+        this,
+        ImpressionDeletionLivePublisher(this, 2),
+        emptyMap(),
+        2,
+      )
     private val stager =
       ImpressionDeletionBatchStager(
         this,
