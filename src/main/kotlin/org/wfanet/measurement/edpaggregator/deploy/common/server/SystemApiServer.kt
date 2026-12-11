@@ -25,6 +25,7 @@ import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.asCoroutineDispatcher
 import org.wfanet.measurement.common.commandLineMain
 import org.wfanet.measurement.common.crypto.SigningCerts
+import org.wfanet.measurement.common.crypto.readCertificate
 import org.wfanet.measurement.common.grpc.CommonServer
 import org.wfanet.measurement.common.grpc.RateLimiterProvider
 import org.wfanet.measurement.common.grpc.RateLimitingServerInterceptor
@@ -95,10 +96,11 @@ class SystemApiServer : Runnable {
   private var rateLimitConfigFile: File? = null
 
   @CommandLine.Option(
-    names = ["--impression-scrub-worker-allowlist"],
-    description = ["TLS leaf fingerprints and DataProvider IDs for the public publication API."],
+    names = ["--impression-scrub-publication-client-cert-file"],
+    description =
+      ["PEM file with the existing EDPA operator certificate. Enables publication RPCs."],
   )
-  private var impressionScrubWorkerAllowlist: File? = null
+  private var impressionScrubPublicationClientCertFile: File? = null
 
   private val rateLimitConfig: RateLimitConfig by lazy {
     val configFile = rateLimitConfigFile
@@ -126,27 +128,22 @@ class SystemApiServer : Runnable {
     // protection, not per-client fairness.
     val rateLimitingInterceptor =
       RateLimitingServerInterceptor(RateLimiterProvider(rateLimitConfig) { null }::getRateLimiter)
-    val scrubPeer = impressionScrubWorkerAllowlist?.let(ScrubPublicationPeerInterceptor::fromFile)
-    val workerRestriction = scrubPeer?.restrictWorkerPeers()
     val services: List<ServerServiceDefinition> = buildList {
       addAll(
-        Services.build(internalApiChannel, serviceDispatcher).toList().map { service ->
-          val limited = service.withInterceptor(rateLimitingInterceptor)
-          if (workerRestriction == null) limited
-          else ServerInterceptors.intercept(limited, workerRestriction)
+        Services.build(internalApiChannel, serviceDispatcher).toList().map {
+          it.withInterceptor(rateLimitingInterceptor)
         }
       )
-      if (scrubPeer != null) {
+      impressionScrubPublicationClientCertFile?.let { certFile ->
         val publicationService =
           ImpressionScrubPublicationService(
             ImpressionScrubPublicationServiceCoroutineStub(internalApiChannel),
-            ScrubPublicationPeerInterceptor::requireProvider,
             serviceDispatcher,
           )
         add(
           ServerInterceptors.intercept(
             publicationService.withInterceptor(rateLimitingInterceptor),
-            scrubPeer,
+            ScrubPublicationPeerInterceptor(readCertificate(certFile)),
           )
         )
       }

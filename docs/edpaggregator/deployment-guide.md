@@ -2406,14 +2406,20 @@ If a pre-release worker supported labeled-file deletion, finish any pending
 publications with that worker before applying the Metadata Storage schema.
 The migration stops if a labeled-file publication is still pending.
 
-Scrub is opt-in. Deploy the Metadata Storage schema, internal server, and public
-API server before enabling the worker. Give the worker a dedicated mTLS certificate.
-Set `--impression-scrub-worker-allowlist=FILE` on the public API server. Each line
-contains the lowercase SHA-256 fingerprint of the worker's leaf certificate and
-the resource ID (without `dataProviders/`) of one EDP it may serve. The public API
-server's own leaf certificate and the same EDP IDs go in the internal server's
-allowlist. The worker connects to the public Metadata Storage API over a private
-network. Only the API server connects to the internal publication service.
+The deletion worker is opt-in. Deploy the Metadata Storage schema, internal
+server, and public API server before enabling it. Give the worker the standard
+EDPA operator client certificate and key used by the other EDPA workers for
+Secure Computation and Metadata Storage. One operator certificate works for all
+EDPs configured for the worker. Its trusted configuration and Cloud Storage and
+KMS permissions govern which providers' files it can change.
+
+Enable the publication RPCs by passing
+`--impression-scrub-publication-client-cert-file=FILE` on both Metadata Storage
+servers. On the public server, use the existing EDPA operator client certificate.
+On the internal server, use the public server's client certificate. Both servers
+keep their standard TLS trust roots. The worker uses the public API over a
+private network; the public server relays publication calls to the internal
+journal.
 
 Publish and allowlist the attested `edp-aggregator/impression_scrub` image for the EDPs it will serve.
 Provision `impression-scrub-queue`, `impression-scrub-subscription`, and the dead-letter route as

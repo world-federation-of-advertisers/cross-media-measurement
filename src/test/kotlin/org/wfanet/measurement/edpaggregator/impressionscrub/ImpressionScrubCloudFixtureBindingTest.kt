@@ -72,7 +72,7 @@ class ImpressionScrubCloudFixtureBindingTest {
         )
         setProperty(
           "synthetic-fixture-kms-key",
-          "gcp-kms://projects/halo-cmm-dev/locations/global/keyRings/edpa-scrub-fixture/cryptoKeys/impressions",
+          "gcp-kms://projects/halo-cmm-dev/locations/global/keyRings/edpa-impression-deletion-fixture/cryptoKeys/impressions",
         )
         setProperty(
           "edpa-scrub-cloud-fixture.rank-prefix",
