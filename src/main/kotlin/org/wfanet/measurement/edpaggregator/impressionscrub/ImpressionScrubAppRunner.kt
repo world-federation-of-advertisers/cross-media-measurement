@@ -52,7 +52,7 @@ class ImpressionScrubAppRunner : BaseTeeAppRunner() {
     val config = ImpressionScrubConfiguration.load(storage, configuration)
     val properties = config.properties
     val providers = config.eventIdColumnsByProvider.keys.map { it.substringAfterLast('/') }.toSet()
-    val input = properties.prefix("input-prefix")
+    val input = config.inputPrefix.let { ObjectPrefix(it.bucket, it.key) }
     val verifiedBuckets = properties.tokens("verified-no-soft-delete-buckets")
     saveCommonEdpaCerts()
     val metadataApi = buildMetadataStoragePublicChannel()

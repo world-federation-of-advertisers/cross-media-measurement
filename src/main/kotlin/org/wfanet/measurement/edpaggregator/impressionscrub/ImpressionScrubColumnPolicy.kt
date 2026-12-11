@@ -19,10 +19,12 @@ import com.google.cloud.storage.Storage
 import com.google.protobuf.TextFormat
 import java.io.File
 import java.io.InputStream
+import java.net.URI
 import java.util.Properties
 import org.wfanet.measurement.config.edpaggregator.VidLabelingConfigs
 import org.wfanet.measurement.edpaggregator.rawimpressions.LabelerInputMapper
 import org.wfanet.measurement.edpaggregator.v1alpha.LabelerInputFieldMapping
+import org.wfanet.measurement.storage.BlobUri
 import org.wfanet.measurement.storage.SelectedStorageClient
 
 private val identityFieldPath = Regex("""profile_info\.[^.]+\.(user_id|user_id_fingerprint)""")
@@ -96,6 +98,27 @@ private constructor(
   val maxFilesInParallel: Int,
   val metadataInventoryRequestsPerSecond: Int,
 ) {
+  val inputPrefix: BlobUri
+    get() {
+      val configured = properties.getProperty("input-prefix")?.trim().orEmpty()
+      val uri = URI.create(configured)
+      val bucket = uri.host
+      val key = uri.path.orEmpty().removePrefix("/").trimEnd('/')
+      require(
+        uri.scheme == "gs" &&
+          !bucket.isNullOrBlank() &&
+          key.isNotBlank() &&
+          !key.startsWith('/') &&
+          uri.userInfo == null &&
+          uri.port == -1 &&
+          uri.query == null &&
+          uri.fragment == null
+      ) {
+        "The deletion worker's configured input-prefix must be a GCS bucket and object prefix"
+      }
+      return BlobUri("gs", bucket, key)
+    }
+
   companion object {
     const val DEFAULT_METADATA_INVENTORY_REQUESTS_PER_SECOND = 10
 

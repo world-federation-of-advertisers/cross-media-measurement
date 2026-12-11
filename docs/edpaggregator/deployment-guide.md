@@ -99,14 +99,7 @@ so archive deletion always requires an explicit choice. Give operators access to
 requests. Do not grant public access or configure upload notifications on this
 prefix. Grant operators `storage.objects.create` and `storage.objects.get` on the
 private request prefix so the CLI can verify retries against the staged generation.
-Use the worker's configured `input-prefix` as the CLI's `--staging-prefix`.
-The CLI also reserves the request using a small control object in a sibling
-prefix and checks the previous request with the public `GetWorkItem` method.
-For input `gs://BUCKET/requests`, grant `storage.objects.create`,
-`storage.objects.get`, and `storage.objects.update` on
-`gs://BUCKET/requests-deletion-control/EDP_ID`. The worker needs read access
-there. Keep this prefix outside input lifecycle rules because its reservation
-must survive failed requests and lost submissions.
+The CLI reads the request staging location from the deletion worker's `input-prefix` setting.
 Use a lifecycle policy to expire request files after the allowed retry
 window; a retry needs the original object generation. Configure bucket
 retention and soft delete for the impression object prefixes according to the
@@ -158,14 +151,14 @@ For example, build `//src/main/kotlin/org/wfanet/measurement/edpaggregator/tools
 and invoke its launcher:
 
 ```shell
-ImpressionScrub \
+ImpressionScrub submit \
+  --metadata-storage-public-api-target=METADATA_STORAGE_API_TARGET \
   --secure-computation-public-api-target=SECURE_COMPUTATION_API_TARGET \
   --secure-computation-public-api-cert-host=SECURE_COMPUTATION_CERT_HOST \
   --tls-cert-file=CLIENT_CERT_PEM \
   --tls-key-file=CLIENT_KEY_PEM \
   --cert-collection-file=TRUSTED_ROOTS_PEM \
   --data-provider=dataProviders/DATA_PROVIDER_ID \
-  --staging-prefix=gs://PRIVATE_STAGING_BUCKET/scrub-requests \
   --request-id=REQUEST_UUID \
   --scrub-storage-config=gs://EDPA_CONFIG_BUCKET/impression-scrub.properties \
   --reference-bucket-column=publisher_reference_bucket \
@@ -180,17 +173,40 @@ user ID or user ID fingerprint for the selected EDP. Make sure the submitting
 account can read the storage configuration and the VID labeling configuration
 it references.
 
-The command prints the submitted WorkItem name and state. Submission does not
-mean the scrub or purge is complete. Track the WorkItem until it succeeds.
-The CLI waits at most 30 seconds for each WorkItem RPC.
-Only one deletion request for an EDP can be active. Submit the next request
-after the previous WorkItem reaches `SUCCEEDED`. Retrying an interrupted submission
-means keeping the same request UUID, input file, and options. If the WorkItem
-reaches `FAILED`, resolve the cause and use `RetryWorkItem` on the same WorkItem.
-If submission stops before the WorkItem is created, rerun the original command
-with the same UUID to complete it. Use a new UUID for the next request after
-the previous one succeeds. Do not treat a purge still pending under a retention
-policy as an erasure confirmation.
+### Monitor and retry a deletion
+
+The operator who submits the request is responsible for monitoring it through
+completion. Keep the original `--request-id`, input file, and options. The CLI
+prints the deletion resource name and state. A successful CLI exit means the
+request was submitted; it does not confirm deletion or cleanup. The CLI waits
+at most 30 seconds for each request to Metadata Storage or Secure Computation.
+
+1. If the CLI is interrupted or reports that the planner could not be queued,
+   rerun the original command with the same request ID, unchanged input file,
+   and options, even if the CLI printed no resource name. This resumes the
+   same request and queues the planner if it is missing. An accepted request
+   can block the next deletion for the EDP before its planner is queued.
+2. Use the printed resource name to check the overall request with
+   `ImpressionScrub status`. It uses the same Metadata Storage endpoint and
+   operator certificate as submission.
+
+   ```shell
+   ImpressionScrub status \
+     --metadata-storage-public-api-target=METADATA_STORAGE_API_TARGET \
+     --tls-cert-file=CLIENT_CERT_PEM \
+     --tls-key-file=CLIENT_KEY_PEM \
+     --cert-collection-file=TRUSTED_ROOTS_PEM \
+     --deletion=dataProviders/DATA_PROVIDER_ID/impressionDeletions/DELETION_ID
+   ```
+
+   If a WorkItem reaches `FAILED`, resolve the cause and use Secure Computation's
+   `RetryWorkItem` RPC on that item. Then continue monitoring the overall deletion.
+3. Wait for the deletion resource to reach `SUCCEEDED` before confirming
+   deletion and cleanup. A single WorkItem finishing or a GCS purge still
+   pending under a retention policy is not confirmation. `REJECTED` means
+   preflight failed before any files changed. If you need to submit a new
+   request after either terminal state, correct any preflight issue and use a
+   new request ID.
 
 ## Architecture
 
@@ -2531,6 +2547,36 @@ upload and file inventory requests to Metadata Storage. The default is 10
 requests per second per deletion worker process, shared across providers and
 including continuation pages. When sizing a deployment, account for the total
 rate across all worker processes separately from file processing concurrency.
+
+Apply the Impression Deletion Metadata Storage migration and enable the service
+on both Metadata Storage servers. Provision
+`impression-deletion-queue` and its worker subscription. Drain the prior deletion
+queue and reconcile any outstanding publications before switching a provider to
+the new mode. Deploy the worker and use the same trusted storage config with
+these additional settings:
+
+```properties
+max-files-per-batch=500
+max-bytes-per-batch=68719476736
+max-concurrent-batches=10
+```
+
+The planner keeps all GCS generations of one object together and groups live
+files by impression date. The limits are 500 object families and 64 GiB per
+batch by default; a single larger family gets its own batch. The deployment
+can run up to ten batches of a deletion at once, each bounded by
+`max-files-in-parallel`. Existing plans retain the concurrency limit captured
+at admission. Active labeling can continue during staging. The cutover
+then holds the provider fence, checks for changed generations, publishes the
+verified replacements, and verifies cleanup. Archive preservation and
+optional rank cleanup may add work during the fenced phase. Measure that
+phase on a representative synthetic archive before choosing production limits.
+
+The CLI requires `--metadata-storage-public-api-target` and accepts
+optionally `--metadata-storage-public-api-cert-host`. It prints the overall
+deletion resource and state. Reuse the same `--request-id` and input file to
+retry a submission. Metadata Storage accepts the next deletion for the provider
+only when the current one is complete or it was rejected during preflight.
 
 Set `vid-labeling-config` to the same trusted configuration used by the VID
 Labeling Dispatcher. The worker reads it at startup. If the mapping changes,
