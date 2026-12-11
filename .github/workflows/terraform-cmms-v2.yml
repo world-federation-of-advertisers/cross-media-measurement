@@ -81,6 +81,25 @@ jobs:
       if: ${{ fromJSON(github.run_attempt) > 1 }}
       run: bash .github/workflows/scripts/check-cmms-deployment-revision.sh
 
+    # Dev's dispatcher was deleted by the old Cloud Function lifecycle hook. During this
+    # one recovery, its invoker grants can only be applied once the function is redeployed.
+    - name: Defer absent VID dispatcher grants until Dev activation
+      if: ${{ inputs.environment == 'dev' && !inputs.tee-consumers-enabled }}
+      run: |
+        cat > src/main/terraform/gcloud/modules/edp-aggregator/vid_dispatcher_recovery_override.tf <<'EOF'
+        resource "google_cloud_run_service_iam_member" "vid_labeling_dispatcher_invoker" {
+          count = 0
+        }
+
+        resource "google_cloud_run_service_iam_member" "vid_labeling_healing_controller_dispatcher_invoker" {
+          count = 0
+        }
+
+        resource "google_cloud_run_service_iam_member" "vid_dispatch_work_item_invoker" {
+          for_each = {}
+        }
+        EOF
+
     - name: Load CMMS environment configuration
       id: cmms-config
       uses: ./.github/actions/load-cmms-environment
