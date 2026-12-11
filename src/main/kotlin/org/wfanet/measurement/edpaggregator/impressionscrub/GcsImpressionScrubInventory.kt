@@ -104,6 +104,7 @@ class GcsImpressionScrubInventory(
             Storage.BlobListOption.versions(true),
           )
         for (blob in versions.iterateAll()) {
+          currentCoroutineContext().ensureActive()
           if (isDataFile(blob.name)) {
             emit(
               RawFingerprintSource(
