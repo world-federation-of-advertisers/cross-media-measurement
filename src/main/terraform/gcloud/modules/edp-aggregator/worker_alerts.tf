@@ -105,9 +105,10 @@ locals {
       duration = "0s"
       action   = "Open EDPA Fulfilment or VID labelling. Confirm queue age, WorkItem state, and worker capacity before retrying work."
     }
+    # Enable after the VID workers export the versioned histogram. The legacy buckets are incompatible.
     vid_work_item_latency = {
       name     = "VID Phase 2 WorkItem p95 above four hours"
-      query    = "histogram_quantile(0.95, sum by (le,edpa_vid_labeler_app_data_provider,edpa_vid_labeler_app_model_line) (rate({\"workload.googleapis.com/edpa.vid_labeler_app.work_item_duration_bucket\",project_id=${jsonencode(local.google_project_id)},monitored_resource=\"gce_instance\"}[1h]))) > 14400"
+      query    = "histogram_quantile(0.95, sum by (le,edpa_vid_labeler_app_data_provider,edpa_vid_labeler_app_model_line) (rate({\"workload.googleapis.com/edpa.vid_labeler_app.work_item_duration_v2_bucket\",project_id=${jsonencode(local.google_project_id)},monitored_resource=\"gce_instance\"}[1h]))) > 14400"
       duration = "0s"
       action   = "Open EDPA Fulfilment or VID labelling. Confirm queue age, WorkItem state, and worker capacity before retrying work."
     }
