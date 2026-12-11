@@ -706,8 +706,10 @@ class DataAvailabilityMonitor(
     status.staleDays?.let {
       DataAvailabilityMonitorMetrics.providerStaleDays.set(it.toLong(), labels)
     }
-    status.gapDates?.let {
-      DataAvailabilityMonitorMetrics.providerGapDates.set(it.size.toLong(), labels)
+    status.gapDates?.let { gapDates ->
+      DataAvailabilityMonitorMetrics.providerGapDates.set(gapDates.size.toLong(), labels)
+      val overdueGapCount = gapDates.count { today.isAfter(it.plusDays(maxStaleDays.toLong())) }
+      DataAvailabilityMonitorMetrics.providerOverdueGapDates.set(overdueGapCount.toLong(), labels)
     }
     status.isStale?.let { isStale ->
       val overdue = isStale && (window == null || window.contains(today))

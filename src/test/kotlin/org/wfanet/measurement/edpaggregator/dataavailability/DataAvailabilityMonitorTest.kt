@@ -2142,7 +2142,8 @@ class DataAvailabilityMonitorTest {
           dataProviderName = DATA_PROVIDER_NAME,
         )
 
-      suspend fun checkCounts(date: LocalDate): Map<String?, Long> {
+      suspend fun checkMetrics(date: LocalDate): Collection<MetricData> {
+        metricExporter.reset()
         monitor.checkFullStatus(
           maxStaleDays = 3,
           timeZone = TIME_ZONE,
@@ -2151,17 +2152,39 @@ class DataAvailabilityMonitorTest {
           spuriousDeletionLookbackDays = null,
         )
         return collectMetrics()
-          .single { it.name == "edpa.data_availability.no_completed_upload" }
+      }
+
+      fun countsByModelLine(
+        metrics: Collection<MetricData>,
+        metricName: String,
+      ): Map<String?, Long> =
+        metrics
+          .single { it.name == "edpa.data_availability.$metricName" }
           .longGaugeData
           .points
           .associate { it.attributes.get(MODEL_LINE_ATTR) to it.value }
-      }
 
-      assertThat(checkCounts(TODAY))
+      val dayAfterCutover = checkMetrics(TODAY.minusDays(2))
+      assertThat(countsByModelLine(dayAfterCutover, "monitor_gap_dates"))
+        .containsEntry(replacement.toName(), 1L)
+      assertThat(countsByModelLine(dayAfterCutover, "monitor_overdue_gap_dates"))
+        .containsEntry(replacement.toName(), 0L)
+
+      val atDeadline = checkMetrics(TODAY)
+      assertThat(countsByModelLine(atDeadline, "no_completed_upload"))
         .containsExactly(replacement.toName(), 0L, closed.toName(), 0L, scheduled.toName(), 0L)
-      metricExporter.reset()
-      assertThat(checkCounts(TODAY.plusDays(1)))
+      assertThat(countsByModelLine(atDeadline, "monitor_gap_dates"))
+        .containsEntry(replacement.toName(), 3L)
+      assertThat(countsByModelLine(atDeadline, "monitor_overdue_gap_dates"))
+        .containsEntry(replacement.toName(), 0L)
+
+      val afterDeadline = checkMetrics(TODAY.plusDays(1))
+      assertThat(countsByModelLine(afterDeadline, "no_completed_upload"))
         .containsExactly(replacement.toName(), 1L, closed.toName(), 0L, scheduled.toName(), 0L)
+      assertThat(countsByModelLine(afterDeadline, "monitor_gap_dates"))
+        .containsEntry(replacement.toName(), 4L)
+      assertThat(countsByModelLine(afterDeadline, "monitor_overdue_gap_dates"))
+        .containsEntry(replacement.toName(), 1L)
     }
 
   @Test
