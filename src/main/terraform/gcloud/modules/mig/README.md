@@ -14,24 +14,13 @@ The module provisions:
 - A **regional Managed Instance Group**, using the above instance template.
 - A **Pub/Sub autoscaler** that scales instances based on the number of undelivered messages in a subscription.
 
-## Network configuration and group replacement
+## Network Configuration and MIG Recreation
 
-Routine image and VM configuration changes roll through the existing managed
-instance group. Changing the network or subnetwork requires a new group.
+Google Compute Engine does not allow modifying the network or subnetwork of an existing instance template.
+Any change to the network (for example, assigning a new subnetwork) causes Terraform to fail when updating the MIG in place.
 
-For a network change during a maintenance window, let in-flight work finish.
-Set `subnetwork_name` to the new subnetwork and choose a new
-`managed_instance_group_name`. Review the Terraform plan before applying:
-Terraform removes the old group before creating the replacement, so workers
-will be unavailable until the new group is ready. Resume work once the new
-group can process it.
+To handle this safely:
 
-To keep workers available, keep the original group in the configuration and
-add a second instance of this module on the new subnetwork. Give it distinct
-`managed_instance_group_name`, `instance_template_name`, `base_instance_name`,
-and `mig_service_account_name` values. Configure compatible workers that use the
-same work source, and grant the new worker identity access to that source and
-any other resources the workers need. Verify that the new group can process
-work before removing the original group in a separate apply. If your
-deployment cannot run both groups against the same work source, use a
-maintenance window.
+- The value of `managed_instance_group_name` must change.
+
+This forces Terraform to create a new MIG with a new name, while the The **create_before_destroy** setting ensures no downtime during replacement.

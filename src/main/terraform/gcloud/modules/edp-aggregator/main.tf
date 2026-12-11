@@ -1210,7 +1210,7 @@ data "google_cloud_run_v2_service" "vid_labeling_reader" {
 }
 
 module "vid_labeling_tee_app" {
-  source   = "../mig"
+  source   = "../mig/vid-labeling"
   for_each = var.vid_labeling_workers
 
   depends_on = [module.secrets]

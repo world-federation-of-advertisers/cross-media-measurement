@@ -24,13 +24,6 @@ variable "work_item_consumption_enabled" {
   default     = null
 }
 
-variable "required_reader_revisions" {
-  description = "Ready revisions of services that must be serving before updating the instance group, by service role."
-  type        = map(string)
-  default     = {}
-  nullable    = false
-}
-
 variable "instance_template_name" {
   description = "The name of the instance template."
   type        = string

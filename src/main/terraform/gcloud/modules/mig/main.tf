@@ -155,40 +155,6 @@ resource "google_compute_instance_template" "confidential_vm_template" {
   }
 }
 
-resource "google_compute_region_instance_group_manager" "mig" {
-  name               = var.managed_instance_group_name
-  base_instance_name = var.base_instance_name
-  target_size        = var.enabled ? null : 0
-  version {
-    instance_template = google_compute_instance_template.confidential_vm_template.id
-  }
-  distribution_policy_zones = var.mig_distribution_policy_zones
-  # ANY picks whichever listed zone has capacity (or an unused reservation) at
-  # insert time, instead of trying to keep VM counts even across zones. Matches
-  # the availability-first intent of widening distribution_policy_zones.
-  distribution_policy_target_shape = "ANY"
-  # Keep create-before-destroy on the template. Setting it on the manager
-  # propagates it through reader readiness dependencies and can create an apply cycle.
-  lifecycle {
-    precondition {
-      condition = alltrue([
-        for revision in var.required_reader_revisions : revision != null && revision != ""
-      ])
-      error_message = "All required reader services must have ready revisions before updating the instance group."
-    }
-  }
-  update_policy {
-    type           = "PROACTIVE"
-    minimal_action = "REPLACE"
-    # PROACTIVE rolling updates on a regional MIG require max_surge >= zone count so the
-    # replacement pool can honor distribution_policy_zones during the roll. Trade-off vs
-    # a fixed max_surge=1: rolls now briefly run up to zone-count extra instances instead
-    # of one (extra surge cost and a transient per-zone capacity claim during the roll).
-    max_surge_fixed       = length(var.mig_distribution_policy_zones)
-    max_unavailable_fixed = 0
-  }
-}
-
 resource "google_compute_region_autoscaler" "mig_autoscaler" {
   count = var.enabled ? 1 : 0
 
