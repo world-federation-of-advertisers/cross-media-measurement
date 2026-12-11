@@ -2616,11 +2616,6 @@ not receive the response. The recovery worker cannot verify records written by
 that older protocol. Finish active requests and stop workers that use an earlier
 protocol before enabling the new worker.
 
-Pause new submissions and upgrade the entire deletion worker pool before
-resuming. Older workers cannot read a new-format batch with dated files,
-even if it contains only one file or one date. Before rolling back, let
-deletions whose plans were sealed by the new workers reach a terminal state.
-
 #### Retiring a deletion's planning records
 
 The worker keeps the sealed plan, inventory, batch manifests, and receipts in

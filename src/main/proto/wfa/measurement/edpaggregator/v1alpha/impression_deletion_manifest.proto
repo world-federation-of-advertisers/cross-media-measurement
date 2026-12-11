@@ -44,8 +44,6 @@ message ImpressionDeletionBatchManifest {
     repeated int64 pinned_archived_generations = 5;
   }
 
-  reserved 2;
-
   int32 index = 1;
   repeated FileFamily families = 3;
 }
