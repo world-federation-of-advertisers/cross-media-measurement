@@ -58,22 +58,23 @@ class GcsImpressionScrubVersionsTest {
   }
 
   @Test
-  fun `finds both noncurrent and soft-deleted rank generations`() = runBlocking {
-    val live = blob(active.generation)
-    val withNoncurrent = page(live, blob(60L))
-    val liveOnly = page(live)
-    val softDeleted = page(blob(50L))
-    val softDeletedOption = Storage.BlobListOption.softDeleted(true)
-    whenever(storage.list(activeId.bucket, prefix, Storage.BlobListOption.versions(true)))
-      .thenReturn(withNoncurrent, liveOnly)
-    whenever(storage.list(activeId.bucket, prefix, softDeletedOption)).thenReturn(softDeleted)
+  fun `finds both noncurrent and soft-deleted rank generations`() =
+    runBlocking<Unit> {
+      val live = blob(active.generation)
+      val withNoncurrent = page(live, blob(60L))
+      val liveOnly = page(live)
+      val softDeleted = page(blob(50L))
+      val softDeletedOption = Storage.BlobListOption.softDeleted(true)
+      whenever(storage.list(activeId.bucket, prefix, Storage.BlobListOption.versions(true)))
+        .thenReturn(withNoncurrent, liveOnly)
+      whenever(storage.list(activeId.bucket, prefix, softDeletedOption)).thenReturn(softDeleted)
 
-    assertThat(versions.hasRetiredRankVersions(active.uri, active.generation)).isTrue()
-    verify(storage, never()).list(activeId.bucket, prefix, softDeletedOption)
+      assertThat(versions.hasRetiredRankVersions(active.uri, active.generation)).isTrue()
+      verify(storage, never()).list(activeId.bucket, prefix, softDeletedOption)
 
-    assertThat(versions.hasRetiredRankVersions(active.uri, active.generation)).isTrue()
-    verify(storage).list(activeId.bucket, prefix, softDeletedOption)
-  }
+      assertThat(versions.hasRetiredRankVersions(active.uri, active.generation)).isTrue()
+      verify(storage).list(activeId.bucket, prefix, softDeletedOption)
+    }
 
   @Test
   fun `does not overwrite when the destination bucket is unversioned`() {
