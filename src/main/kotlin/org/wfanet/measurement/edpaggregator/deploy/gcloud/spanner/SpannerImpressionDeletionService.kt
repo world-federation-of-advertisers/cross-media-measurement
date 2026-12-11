@@ -83,7 +83,9 @@ class SpannerImpressionDeletionService(
         }
         CreateResult(replay = null)
       }
-    result.replay?.let { return it }
+    result.replay?.let {
+      return it
+    }
     val commitTime = runner.getCommitTimestamp()
     return deletion(key, request.details, State.PREPARING, commitTime, commitTime)
   }
