@@ -27,6 +27,7 @@ import org.wfanet.measurement.edpaggregator.v1alpha.LabelerInputFieldMapping
 import org.wfanet.measurement.storage.ParquetValue
 import org.wfanet.measurement.storage.ParquetValue.KindCase
 import org.wfanet.virtualpeople.common.LabelerInput
+import org.wfanet.virtualpeople.common.UserInfo
 
 /**
  * Maps a flat parquet row (column name -> [ParquetValue]) into a [LabelerInput] using the per-(EDP,
@@ -58,8 +59,35 @@ class LabelerInputMapper(mappings: List<LabelerInputFieldMapping>) {
     fun apply(row: Map<String, ParquetValue>, builder: LabelerInput.Builder)
   }
 
+  private class ColumnProjection(private val path: List<FieldDescriptor>) {
+    private val leaf = path.last()
+    val isStringUserId =
+      path.size == 3 &&
+        path.first().name == "profile_info" &&
+        leaf.name == "user_id" &&
+        leaf.containingType == UserInfo.getDescriptor()
+    val acceptedKinds =
+      ProtoRowProjector.acceptedKinds(leaf).let { kinds ->
+        if (isStringUserId) kinds + ProtoRowProjector.INTEGER_KINDS else kinds
+      }
+
+    fun apply(builder: LabelerInput.Builder, column: String, value: ParquetValue) {
+      val integerUserId =
+        if (isStringUserId) ProtoRowProjector.decimalIntegerOrNull(value) else null
+      ProtoRowProjector.setLeaf(
+        builder,
+        path,
+        integerUserId ?: ProtoRowProjector.convert(value, leaf, column),
+      )
+    }
+  }
+
   private val appliers: List<Applier>
   private val referencedColumnKinds: Map<String, Set<KindCase>>
+  private val sourceColumnsByFieldPath: Map<String, Set<String>>
+
+  /** Parquet columns supplying [UserInfo.userId], including all composite ID alternatives. */
+  val userIdColumns: Set<String>
 
   init {
     val fieldPaths = mappings.map { it.fieldPath }
@@ -72,8 +100,21 @@ class LabelerInputMapper(mappings: List<LabelerInputFieldMapping>) {
       }
     }
     val columnKinds = LinkedHashMap<String, Set<KindCase>>()
-    appliers = mappings.map { buildApplier(it, columnKinds) }
+    val userIds = LinkedHashSet<String>()
+    val sources = LinkedHashMap<String, Set<String>>()
+    appliers =
+      mappings.map { mapping ->
+        val fieldColumnKinds = LinkedHashMap<String, Set<KindCase>>()
+        val applier = buildApplier(mapping, fieldColumnKinds, userIds)
+        for ((column, kinds) in fieldColumnKinds) {
+          record(columnKinds, column, kinds)
+        }
+        sources[mapping.fieldPath] = fieldColumnKinds.keys
+        applier
+      }
     referencedColumnKinds = columnKinds
+    userIdColumns = userIds.toSet()
+    sourceColumnsByFieldPath = sources
   }
 
   /** Builds a [LabelerInput] from [row], setting only the mapped, non-NULL columns. */
@@ -94,31 +135,76 @@ class LabelerInputMapper(mappings: List<LabelerInputFieldMapping>) {
    */
   fun referencedColumnKinds(): Map<String, Set<KindCase>> = referencedColumnKinds
 
+  /** The validated source columns for each mapped field, including all fallback candidates. */
+  fun sourceColumnsByFieldPath(): Map<String, Set<String>> = sourceColumnsByFieldPath
+
   companion object {
-    // Field paths a model line MUST map. event_id.id feeds EventIdDigestExtractor; without it the
-    // digest is over empty bytes and every row collides into one fingerprint.
+    // Field paths a model line must map to preserve impression identity.
     private val REQUIRED_FIELD_PATHS = listOf("event_id.id")
 
     private val ROOT: Descriptor = LabelerInput.getDescriptor()
+    private val identityFieldPaths =
+      ROOT.findFieldByName("profile_info")
+        .messageType
+        .fields
+        .filter { it.javaType == JavaType.MESSAGE && it.messageType == UserInfo.getDescriptor() }
+        .flatMap { field ->
+          listOf(
+            "profile_info.${field.name}.user_id",
+            "profile_info.${field.name}.user_id_fingerprint",
+          )
+        }
+        .toSet()
+
+    /** Scalar and fallback Parquet columns that supply a user identity. */
+    fun identitySourceColumns(mappings: Iterable<LabelerInputFieldMapping>): Set<String> =
+      mappings
+        .asSequence()
+        .filter { it.fieldPath in identityFieldPaths }
+        .flatMap {
+          when (it.sourceCase) {
+            LabelerInputFieldMapping.SourceCase.SCALAR -> sequenceOf(it.scalar.column)
+            LabelerInputFieldMapping.SourceCase.COMPOSITE_IDENTITY ->
+              it.compositeIdentity.columnsList.asSequence()
+            else -> emptySequence()
+          }
+        }
+        .toSet()
+
+    /** Parquet columns used for labeler fields other than user IDs and fingerprints. */
+    fun nonIdentitySourceColumns(mappings: Iterable<LabelerInputFieldMapping>): Set<String> =
+      mappings
+        .asSequence()
+        .filter { it.fieldPath !in identityFieldPaths }
+        .flatMap {
+          when (it.sourceCase) {
+            LabelerInputFieldMapping.SourceCase.SCALAR -> sequenceOf(it.scalar.column)
+            LabelerInputFieldMapping.SourceCase.ENUM_LOOKUP -> sequenceOf(it.enumLookup.column)
+            LabelerInputFieldMapping.SourceCase.AGE_RANGE ->
+              ageRangeColumns(it.ageRange, it.fieldPath).asSequence()
+            LabelerInputFieldMapping.SourceCase.COMPOSITE_IDENTITY ->
+              it.compositeIdentity.columnsList.asSequence()
+            LabelerInputFieldMapping.SourceCase.SOURCE_NOT_SET -> emptySequence()
+          }
+        }
+        .toSet()
 
     private fun buildApplier(
       mapping: LabelerInputFieldMapping,
       columnKinds: MutableMap<String, Set<KindCase>>,
+      userIds: MutableSet<String>,
     ): Applier {
       val fieldPath = mapping.fieldPath
       require(fieldPath.isNotEmpty()) { "Empty labeler-input field path" }
       return when (mapping.sourceCase) {
         LabelerInputFieldMapping.SourceCase.SCALAR -> {
           val column = mapping.scalar.column
-          val path = ProtoRowProjector.resolvePath(ROOT, fieldPath)
-          record(columnKinds, column, ProtoRowProjector.acceptedKinds(path.last()))
+          val projection = ColumnProjection(ProtoRowProjector.resolvePath(ROOT, fieldPath))
+          record(columnKinds, column, projection.acceptedKinds)
+          if (projection.isStringUserId) userIds.add(column)
           Applier { row, builder ->
             val value = presentValue(row, column) ?: return@Applier
-            ProtoRowProjector.setLeaf(
-              builder,
-              path,
-              ProtoRowProjector.convert(value, path.last(), column),
-            )
+            projection.apply(builder, column, value)
           }
         }
         LabelerInputFieldMapping.SourceCase.ENUM_LOOKUP -> {
@@ -186,18 +272,15 @@ class LabelerInputMapper(mappings: List<LabelerInputFieldMapping>) {
           if (composite.columnsList.isEmpty()) {
             throw ValidationFailure.invalidConfiguration(expected = Type.COMPOSITE_IDENTITY_COLUMNS)
           }
-          val path = ProtoRowProjector.resolvePath(ROOT, fieldPath)
+          val projection = ColumnProjection(ProtoRowProjector.resolvePath(ROOT, fieldPath))
           for (column in composite.columnsList) {
-            record(columnKinds, column, ProtoRowProjector.acceptedKinds(path.last()))
+            record(columnKinds, column, projection.acceptedKinds)
+            if (projection.isStringUserId) userIds.add(column)
           }
           Applier { row, builder ->
             for (column in composite.columnsList) {
               val value = presentValue(row, column) ?: continue
-              ProtoRowProjector.setLeaf(
-                builder,
-                path,
-                ProtoRowProjector.convert(value, path.last(), column),
-              )
+              projection.apply(builder, column, value)
               return@Applier
             }
           }

@@ -38,16 +38,15 @@ import org.wfanet.measurement.api.v2alpha.encryptedMessage
 import org.wfanet.measurement.api.v2alpha.encryptionKey
 import org.wfanet.measurement.api.v2alpha.fulfillRequisitionRequest
 import org.wfanet.measurement.common.ProtoReflection
-import org.wfanet.measurement.common.crypto.Hashing
 import org.wfanet.measurement.common.crypto.tink.StreamingEncryption
 import org.wfanet.measurement.consent.client.dataprovider.computeRequisitionFingerprint
-import org.wfanet.measurement.consent.client.duchy.computeRequisitionFingerprint as computeRequisitionFingerprintFromHash
 
 /**
  * Builds a Sequence of FulfillRequisitionRequests
  *
  * @param requisition The requisition being fulfilled
- * @param requisitionNonce The nonce value from the encrypted_requisition_spec
+ * @param requisitionNonce The nonce value from the encrypted_requisition_spec. Not sent for a
+ *   `TrusTeeV2` requisition.
  * @param frequencyVector The payload for the fulfillment
  * @param encryptionParams The parameters for encryption. If null, the payload will not be
  *   encrypted.
@@ -105,24 +104,6 @@ class FulfillRequisitionRequestBuilder(
 
   /** Whether this fulfills a `TrusTeeV2` [Requisition] rather than a `TrusTee` one. */
   private val isTrusTeeV2: Boolean
-
-  /**
-   * Fingerprint of the [Requisition] the Duchy matches the fulfillment against.
-   *
-   * For a `TrusTeeV2` [Requisition] it is computed over the serialized unsigned `MeasurementSpec`
-   * and the hash of the serialized plaintext `RequisitionSpec`, the same inputs the Duchy receives
-   * from the Kingdom.
-   */
-  private val fingerprint: ByteString by lazy {
-    if (isTrusTeeV2) {
-      computeRequisitionFingerprintFromHash(
-        requisition.unsignedMeasurementSpec.toByteString(),
-        Hashing.hashSha256(requisition.requisitionSpec.toByteString()),
-      )
-    } else {
-      computeRequisitionFingerprint(requisition)
-    }
-  }
 
   init {
     val trusTeeProtocolCount = requisition.protocolConfig.protocolsList.count { it.hasTrusTee() }
@@ -193,8 +174,11 @@ class FulfillRequisitionRequestBuilder(
     return fulfillRequisitionRequest {
       header = header {
         name = requisition.name
-        requisitionFingerprint = fingerprint
-        nonce = requisitionNonce
+        // The Duchy identifies a TrusTEE v2 Requisition by name alone.
+        if (!isTrusTeeV2) {
+          requisitionFingerprint = computeRequisitionFingerprint(requisition)
+          nonce = requisitionNonce
+        }
         protocolConfig = requisition.protocolConfig
         if (isTrusTeeV2) {
           trusTeeV2 = trusTeeV2 {
@@ -261,8 +245,11 @@ class FulfillRequisitionRequestBuilder(
     return fulfillRequisitionRequest {
       header = header {
         name = requisition.name
-        requisitionFingerprint = fingerprint
-        nonce = requisitionNonce
+        // The Duchy identifies a TrusTEE v2 Requisition by name alone.
+        if (!isTrusTeeV2) {
+          requisitionFingerprint = computeRequisitionFingerprint(requisition)
+          nonce = requisitionNonce
+        }
         protocolConfig = requisition.protocolConfig
         if (isTrusTeeV2) {
           trusTeeV2 = trusTeeV2 {

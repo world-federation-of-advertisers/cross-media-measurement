@@ -734,3 +734,65 @@ variable "data_availability_publication_status_storage_roots" {
     error_message = "Each bucket needs at least one bucket-relative prefix; use an empty prefix for the bucket root."
   }
 }
+
+variable "meta_impression_query_uber_jar_path" {
+  description = "Path to the Meta impression-query Cloud Function uber jar published by edp-components. When null, the function is not deployed."
+  type        = string
+  nullable    = true
+  default     = null
+}
+
+variable "meta_impression_query_data_provider_name" {
+  description = "Resource name of Meta's DataProvider, such as dataProviders/123. The Meta impression-query Cloud Function labels its metrics with it as data_provider_name. Required when the function is deployed."
+  type        = string
+  nullable    = true
+  default     = null
+
+  validation {
+    condition = (
+      var.meta_impression_query_uber_jar_path == null ||
+      var.meta_impression_query_uber_jar_path == "" ||
+      can(regex("^dataProviders/[^/]+$", var.meta_impression_query_data_provider_name))
+    )
+    error_message = "meta_impression_query_data_provider_name must be a DataProvider resource name when the Meta impression-query Cloud Function is deployed."
+  }
+}
+
+variable "meta_impression_query_edp_display_name" {
+  description = "Key in edps_certs of Meta's DataProvider, whose TLS certificate the Meta impression-query Cloud Function presents when it looks up EventGroups in the Kingdom."
+  type        = string
+}
+
+variable "meta_impression_query_ad_account_id_metadata_key" {
+  description = "Key in Meta's EventGroup entity_metadata that holds the entity's ad account. The DataProvider defines it; the Meta impression-query Cloud Function reads it to attribute hidden entities. Required when the function is deployed."
+  type        = string
+  nullable    = true
+  default     = null
+
+  validation {
+    condition = (
+      var.meta_impression_query_uber_jar_path == null ||
+      var.meta_impression_query_uber_jar_path == "" ||
+      var.meta_impression_query_ad_account_id_metadata_key != null
+    )
+    error_message = "meta_impression_query_ad_account_id_metadata_key must be set when the Meta impression-query Cloud Function is deployed."
+  }
+}
+
+variable "kingdom_public_api_target" {
+  description = "Target of the Kingdom public API, which the Meta impression-query Cloud Function calls to look up EventGroups."
+  type        = string
+}
+
+variable "vid_labeling_dispatch_work_item_queue" {
+  description = "Optional Pub/Sub queue for durable VID dispatch. The DataWatcher configuration upload waits for it."
+  type = object({
+    topic_name            = string
+    subscription_name     = string
+    ack_deadline_seconds  = number
+    max_delivery_attempts = number
+    minimum_backoff       = string
+    maximum_backoff       = string
+  })
+  default = null
+}

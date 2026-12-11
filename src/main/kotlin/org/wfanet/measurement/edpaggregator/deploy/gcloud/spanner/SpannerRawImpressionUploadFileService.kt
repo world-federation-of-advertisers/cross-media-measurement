@@ -22,13 +22,12 @@ import io.grpc.Status
 import java.util.UUID
 import kotlin.coroutines.CoroutineContext
 import kotlin.coroutines.EmptyCoroutineContext
-import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.collectIndexed
-import kotlinx.coroutines.flow.map
 import org.wfanet.measurement.common.IdGenerator
 import org.wfanet.measurement.common.generateNewId
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.RawImpressionUploadFileResult
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.findExistingUploadFilesByRequestIds
+import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.findProviderUploadFilePageEnd
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.getRawImpressionUploadByResourceId
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.getRawImpressionUploadFileByResourceId
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.getUploadFilesByResourceIds
@@ -133,9 +132,9 @@ class SpannerRawImpressionUploadFileService(
               listOf(requestId),
             )
           if (existingByRequestId.containsKey(requestId)) {
-            val existing = existingByRequestId.getValue(requestId).rawImpressionUploadFile
+            val existing = existingByRequestId.getValue(requestId)
             validateIdempotentCreate(existing, file)
-            return@run existing
+            return@run existing.rawImpressionUploadFile
           }
           requireMutableManifest(uploadResult.rawImpressionUpload)
           val fileId: Long =
@@ -281,10 +280,9 @@ class SpannerRawImpressionUploadFileService(
               subRequest.requestId.isNotEmpty() &&
                 existingByRequestId.containsKey(subRequest.requestId)
             ) {
-              val existing =
-                existingByRequestId.getValue(subRequest.requestId).rawImpressionUploadFile
+              val existing = existingByRequestId.getValue(subRequest.requestId)
               validateIdempotentCreate(existing, subRequest.rawImpressionUploadFile)
-              return@map existing
+              return@map existing.rawImpressionUploadFile
             }
             requireMutableManifest(uploadResult.rawImpressionUpload)
             val blobUri: String = subRequest.rawImpressionUploadFile.blobUri
@@ -347,14 +345,14 @@ class SpannerRawImpressionUploadFileService(
   }
 
   private fun validateIdempotentCreate(
-    existing: RawImpressionUploadFile,
+    existing: RawImpressionUploadFileResult,
     requested: RawImpressionUploadFile,
   ) {
     if (
-      existing.blobUri != requested.blobUri ||
-        existing.blobGeneration != requested.blobGeneration ||
-        existing.sizeBytes != requested.sizeBytes ||
-        existing.eventDate != requested.eventDate
+      existing.rawImpressionUploadFile.blobUri != requested.blobUri ||
+        existing.createBlobGeneration != requested.blobGeneration ||
+        existing.createSizeBytes != requested.sizeBytes ||
+        existing.rawImpressionUploadFile.eventDate != requested.eventDate
     ) {
       throw RawImpressionUploadFileAlreadyExistsException()
         .asStatusRuntimeException(Status.Code.ALREADY_EXISTS)
@@ -412,20 +410,36 @@ class SpannerRawImpressionUploadFileService(
       }
     val after: ListRawImpressionUploadFilesPageToken.After? =
       if (request.hasPageToken()) request.pageToken.after else null
-    databaseClient.singleUse().use { txn ->
-      val fileFlow: Flow<RawImpressionUploadFile> =
-        txn
-          .readRawImpressionUploadFiles(
+    val indexedSweep =
+      request.rawImpressionUploadResourceId.isEmpty() && request.filter.blobUriInCount == 0
+    val readContext =
+      if (indexedSweep) databaseClient.readOnlyTransaction() else databaseClient.singleUse()
+    readContext.use { txn ->
+      val pageEnd =
+        if (indexedSweep) {
+          txn.findProviderUploadFilePageEnd(
             request.dataProviderResourceId,
-            request.rawImpressionUploadResourceId,
             request.filter,
             pageSize + 1,
             request.showDeleted,
             after,
-          )
-          .map { it.rawImpressionUploadFile }
+          ) ?: return ListRawImpressionUploadFilesResponse.getDefaultInstance()
+        } else {
+          null
+        }
+      val fileFlow =
+        txn.readRawImpressionUploadFiles(
+          request.dataProviderResourceId,
+          request.rawImpressionUploadResourceId,
+          request.filter,
+          pageSize + 1,
+          request.showDeleted,
+          after,
+          pageEnd,
+        )
       return listRawImpressionUploadFilesResponse {
-        fileFlow.collectIndexed { index, file ->
+        fileFlow.collectIndexed { index, result ->
+          val file = result.rawImpressionUploadFile
           if (index == pageSize) {
             nextPageToken = listRawImpressionUploadFilesPageToken {
               this.after =

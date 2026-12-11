@@ -15,9 +15,15 @@
 name: Deploy nightly build
 
 on:
-  schedule:
-    - cron: '19 6,21 * * *'  # Every night and 15 hours later in America/Los_Angeles.
+  # The Head VID labeling upgrade requires a coordinated worker drain.
+  # Restore the '19 6,21 * * *' schedule after the manual drain rollout and
+  # smoke checks pass. Keep manual dispatch available during the cutover.
   workflow_dispatch:
+    inputs:
+      drain-workers:
+        description: "Drain workers for a coordinated Head upgrade"
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -67,6 +73,7 @@ jobs:
     - name: create-deploy-dispatch
       uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
       env:
+        DRAIN_WORKERS: ${{ inputs.drain-workers == true }}
         TAG: ${{ steps.compute-next-nightly-tag.outputs.tag }}
       with:
         script: |
@@ -79,5 +86,6 @@ jobs:
             inputs: {
               environment: 'head',
               apply: true,
+              'drain-workers': process.env.DRAIN_WORKERS === 'true',
             },
           });

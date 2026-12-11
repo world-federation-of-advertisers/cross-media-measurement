@@ -1,5 +1,5 @@
 load("@wfa_common_jvm//build:defs.bzl", "expand_template")
-load("@wfa_rules_cue//cue:defs.bzl", "cue_library")
+load("@wfa_rules_cue//cue:defs.bzl", "cue_export", "cue_library")
 load(
     "//build:variables.bzl",
     "AWS_SETTINGS",
@@ -71,6 +71,30 @@ cue_dump(
         "system_api_address_name": KINGDOM_K8S_SETTINGS.system_api_address_name,
     },
     tags = ["manual"],
+    deps = [
+        ":base_gke",
+        ":config_gke",
+        "//src/main/k8s:kingdom",
+    ],
+)
+
+cue_export(
+    name = "kingdom_gke_rollout_test",
+    testonly = True,
+    srcs = ["kingdom_gke.cue"],
+    cue_tags = {
+        "secret_name": SECRET_NAME,
+        "container_registry": "ghcr.io",
+        "image_repo_prefix": "test",
+        "image_tag": "test",
+        "google_cloud_project": "test",
+        "spanner_instance": "test",
+        "public_api_address_name": "kingdom-v2alpha",
+        "system_api_address_name": "kingdom-system-v1alpha",
+    },
+    expression = "listObject",
+    filetype = "json",
+    visibility = ["//src/test/python/wfa/measurement/tools:__pkg__"],
     deps = [
         ":base_gke",
         ":config_gke",
@@ -269,6 +293,77 @@ cue_dump(
         "//src/main/k8s:base",
         "//src/main/k8s:spanner_duchy",
     ],
+)
+
+_DUCHY_GKE_ROUTING_TEST_TAGS = {
+    "aggregator_system_api_target": "aggregator.example.test:8443",
+    "certificate_id": "test-certificate",
+    "cloud_storage_bucket": "test-bucket",
+    "container_registry": "ghcr.io",
+    "duchy_key_encryption_key_file": "test_kek.tink",
+    "duchy_protocols_setup_config": "test_protocols_setup_config.textproto",
+    "google_cloud_project": "test",
+    "image_repo_prefix": "test",
+    "image_tag": "test",
+    "internal_api_address_name": "test-internal",
+    "kingdom_public_api_target": "kingdom-public.example.test:8443",
+    "kingdom_system_api_target": "kingdom-system.example.test:8443",
+    "public_api_address_name": "test-public",
+    "secret_name": SECRET_NAME,
+    "spanner_instance": "test",
+    "system_api_address_name": "test-system",
+    "worker1_system_api_target": "worker1.example.test:8443",
+    "worker2_system_api_target": "worker2.example.test:8443",
+}
+
+_DUCHY_GKE_ROUTING_TEST_DEPS = [
+    ":base_gke",
+    ":config_gke",
+    "//src/main/k8s:base",
+    "//src/main/k8s:spanner_duchy",
+]
+
+cue_export(
+    name = "aggregator_duchy_gke_routing_test",
+    testonly = True,
+    srcs = ["duchy_gke.cue"],
+    cue_tags = dict(
+        _DUCHY_GKE_ROUTING_TEST_TAGS,
+        duchy_name = "aggregator",
+        trustee_mill_subnetwork_cidr_range = "192.0.2.0/24",
+    ),
+    expression = "listObject",
+    filetype = "json",
+    visibility = ["//src/test/python/wfa/measurement/tools:__pkg__"],
+    deps = _DUCHY_GKE_ROUTING_TEST_DEPS,
+)
+
+cue_export(
+    name = "worker1_duchy_gke_routing_test",
+    testonly = True,
+    srcs = ["duchy_gke.cue"],
+    cue_tags = dict(
+        _DUCHY_GKE_ROUTING_TEST_TAGS,
+        duchy_name = "worker1",
+    ),
+    expression = "listObject",
+    filetype = "json",
+    visibility = ["//src/test/python/wfa/measurement/tools:__pkg__"],
+    deps = _DUCHY_GKE_ROUTING_TEST_DEPS,
+)
+
+cue_export(
+    name = "worker2_duchy_gke_routing_test",
+    testonly = True,
+    srcs = ["duchy_gke.cue"],
+    cue_tags = dict(
+        _DUCHY_GKE_ROUTING_TEST_TAGS,
+        duchy_name = "worker2",
+    ),
+    expression = "listObject",
+    filetype = "json",
+    visibility = ["//src/test/python/wfa/measurement/tools:__pkg__"],
+    deps = _DUCHY_GKE_ROUTING_TEST_DEPS,
 )
 
 cue_dump(
@@ -686,17 +781,27 @@ kustomization_dir(
     ],
 )
 
+config_setting(
+    name = "impression_scrub_enabled",
+    define_values = {"impression_scrub_enabled": "true"},
+)
+
+_EDPA_CUE_TAGS = {
+    "container_registry": IMAGE_REPOSITORY_SETTINGS.container_registry,
+    "image_repo_prefix": IMAGE_REPOSITORY_SETTINGS.repository_prefix,
+    "image_tag": IMAGE_REPOSITORY_SETTINGS.image_tag,
+    "google_cloud_project": GCLOUD_SETTINGS.project,
+    "spanner_instance": GCLOUD_SETTINGS.spanner_instance,
+    "kingdom_public_api_target": KINGDOM_K8S_SETTINGS.public_api_target,
+}
+
 cue_dump(
     name = "edp_aggregator_gke",
     srcs = ["edp_aggregator_gke.cue"],
-    cue_tags = {
-        "container_registry": IMAGE_REPOSITORY_SETTINGS.container_registry,
-        "image_repo_prefix": IMAGE_REPOSITORY_SETTINGS.repository_prefix,
-        "image_tag": IMAGE_REPOSITORY_SETTINGS.image_tag,
-        "google_cloud_project": GCLOUD_SETTINGS.project,
-        "spanner_instance": GCLOUD_SETTINGS.spanner_instance,
-        "kingdom_public_api_target": KINGDOM_K8S_SETTINGS.public_api_target,
-    },
+    cue_tags = select({
+        ":impression_scrub_enabled": _EDPA_CUE_TAGS | {"impression_scrub_enabled": "true"},
+        "//conditions:default": _EDPA_CUE_TAGS,
+    }),
     tags = ["manual"],
     deps = [
         ":base_gke",
@@ -751,5 +856,40 @@ kustomization_dir(
         ":edp7_tls",
         ":edp_aggregator_config",
         ":edp_aggregator_tls",
+    ],
+)
+
+# Render the actual deployment defaults for the cleanup-job regression.
+cue_export(
+    name = "reporting_v2_defaults_test",
+    testonly = True,
+    srcs = ["reporting_v2_gke.cue"],
+    cue_tags = {
+        "secret_name": "signing",
+        "mc_config_secret_name": "mc-config",
+        "container_registry": "example.invalid",
+        "image_repo_prefix": "test",
+        "image_tag": "test",
+        "basic_reports_enabled": "true",
+        "reporting_set_reporting_unit_components_enabled": "true",
+        "public_api_address_name": "reporting-public",
+        "event_message_type_url": "type.googleapis.com/wfa.measurement.api.v2alpha.event_templates.testing.TestEvent",
+        "google_cloud_project": "test-project",
+        "spanner_instance": "test-instance",
+        "postgres_instance": "test-postgres",
+        "postgres_region": "us-central1",
+        "kingdom_public_api_target": "kingdom.test:8443",
+        "pdp_name": "dataProviders/test",
+        "mcp_host": "",
+        "oauth_issuer": "",
+        "oauth_protected_resource": "",
+    },
+    expression = "listObject",
+    filetype = "json",
+    visibility = ["//src/test/kotlin/org/wfanet/measurement/reporting/job:__pkg__"],
+    deps = [
+        ":base_gke",
+        ":config_gke",
+        "//src/main/k8s:reporting_v2",
     ],
 )

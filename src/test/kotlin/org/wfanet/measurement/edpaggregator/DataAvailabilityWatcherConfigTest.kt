@@ -29,6 +29,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.junit.runners.JUnit4
 import org.wfanet.measurement.common.edpaggregator.DataWatcherConfigTypes
+import org.wfanet.measurement.common.edpaggregator.VidLabelingDispatchWorkItems
 import org.wfanet.measurement.common.getRuntimePath
 import org.wfanet.measurement.common.parseTextProto
 import org.wfanet.measurement.config.edpaggregator.DataAvailabilityMonitorConfigs
@@ -37,6 +38,7 @@ import org.wfanet.measurement.config.edpaggregator.VidLabelingConfigs
 import org.wfanet.measurement.config.securecomputation.DataWatcherConfig
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.vidlabeling.VidLabelingStorageConfigValidator
 import org.wfanet.measurement.edpaggregator.v1alpha.ExternalDataAvailabilitySyncParams
+import org.wfanet.measurement.edpaggregator.v1alpha.VidLabelingDispatcherParams
 import org.wfanet.measurement.edpaggregator.vidlabeling.DataAvailabilitySyncWorkItems
 
 @RunWith(JUnit4::class)
@@ -73,6 +75,20 @@ class DataAvailabilityWatcherConfigTest {
         runtimeConfigs,
         watcherConfig,
       )
+      val dispatchRoutes =
+        watcherConfig.watchedPathsList.filter { it.identifier == "vid-labeling-dispatch" }
+      assertThat(dispatchRoutes).hasSize(dispatcherConfigs.configsCount)
+      for (config in dispatcherConfigs.configsList) {
+        val example =
+          "gs://${config.rawImpressionsStorageParams.gcs.bucketName}/${config.rawImpressionsBlobPrefix}/2000-01-01/done"
+        val route = dispatchRoutes.single { it.sourcePathRegex.toRegex().matches(example) }
+        assertThat(route.hasControlPlaneQueueSink()).isTrue()
+        assertThat(route.controlPlaneQueueSink.queue).isEqualTo(VidLabelingDispatchWorkItems.QUEUE)
+        assertThat(route.controlPlaneQueueSink.serializationKey).isEmpty()
+        val params =
+          route.controlPlaneQueueSink.appParams.unpack(VidLabelingDispatcherParams::class.java)
+        assertThat(params.dataProvider).isEqualTo(config.dataProvider)
+      }
       val deleteConfig =
         parseTextProto(
           resolveRunfile("$configDirectory/data-watcher-delete-config.textproto").toFile(),
@@ -226,6 +242,37 @@ class DataAvailabilityWatcherConfigTest {
         watcherConfig,
         availabilityMonitorConfigs,
       )
+    }
+  }
+
+  @Test
+  fun `VID labeling dispatcher and monitor retain identical fixture mappings`() {
+    for (environment in ENVIRONMENTS) {
+      val configDirectory = "src/main/terraform/gcloud/cmms/envs/$environment"
+      val dispatcher =
+        parseTextProto(
+          resolveRunfile("$configDirectory/vid-labeling-dispatcher-config.textproto").toFile(),
+          VidLabelingConfigs.getDefaultInstance(),
+        )
+      val monitors =
+        parseTextProto(
+            resolveRunfile("$configDirectory/vid-labeling-monitor-config.textproto").toFile(),
+            VidLabelingConfigs.getDefaultInstance(),
+          )
+          .configsList
+          .associateBy { it.dataProvider }
+      for (config in dispatcher.configsList) {
+        // Either entry point can start labeling. Losing a qualification mapping on the
+        // monitor path silently gives the event its protobuf default and changes filtering.
+        assertWithMessage("$environment model-line mappings for " + config.dataProvider)
+          .that(monitors.getValue(config.dataProvider).modelLineConfigsMap)
+          .isEqualTo(config.modelLineConfigsMap)
+        for ((modelLine, line) in config.modelLineConfigsMap) {
+          assertWithMessage("$environment video qualification mapping for $modelLine")
+            .that(line.eventTemplateFieldMappingMap)
+            .containsEntry("video.completed_fraction", "video_completed_fraction")
+        }
+      }
     }
   }
 

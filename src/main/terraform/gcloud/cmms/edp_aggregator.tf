@@ -366,6 +366,19 @@ locals {
     destination = "vid-labeler-population-spec.textproto"
   }
 
+  # Keep operator-supplied JVM flags, then apply the fetcher's memory ceilings.
+  requisition_fetcher_env_entries = [
+    for entry in split(",", var.requisition_fetcher_env_var) : entry
+    if !startswith(trimspace(entry), "JAVA_TOOL_OPTIONS=")
+  ]
+  requisition_fetcher_java_tool_options = join(" ", compact(concat(
+    [
+      for entry in split(",", var.requisition_fetcher_env_var) : trimprefix(trimspace(entry), "JAVA_TOOL_OPTIONS=")
+      if startswith(trimspace(entry), "JAVA_TOOL_OPTIONS=")
+    ],
+    ["-Xmx2G", "-XX:MaxDirectMemorySize=256M"],
+  )))
+
   cloud_function_configs = {
     data_watcher = {
       function_name   = "data-watcher"
@@ -378,7 +391,8 @@ locals {
       function_name = "requisition-fetcher"
       entry_point   = "org.wfanet.measurement.edpaggregator.deploy.gcloud.requisitionfetcher.RequisitionFetcherFunction"
       extra_env_vars = join(",", compact([
-        var.requisition_fetcher_env_var,
+        join(",", local.requisition_fetcher_env_entries),
+        "JAVA_TOOL_OPTIONS=${local.requisition_fetcher_java_tool_options}",
         "SECURE_COMPUTATION_CONTROL_PLANE_TARGET=${var.secure_computation_public_api_target}",
         # Below the module's timeout_seconds, so the drain ticker fires before the function dies.
         "FLUSH_INTERVAL=1m",
@@ -478,14 +492,16 @@ locals {
     }
   }
 
+  # Pin each function revision to its own config so older instances can still
+  # start during rollout and rollback.
   vid_labeling_dispatcher_config = {
     local_path  = var.vid_labeling_dispatcher_config_file_path
-    destination = "vid-labeling-dispatcher-config.textproto"
+    destination = "vid-labeling-dispatcher-config-${filesha256(var.vid_labeling_dispatcher_config_file_path)}.textproto"
   }
 
   vid_labeling_monitor_config = {
     local_path  = var.vid_labeling_monitor_config_file_path
-    destination = "vid-labeling-monitor-config.textproto"
+    destination = "vid-labeling-monitor-config-${filesha256(var.vid_labeling_monitor_config_file_path)}.textproto"
   }
 
   # Daily health checks select VidLabelingMonitor.runHealth with ?mode=health.
@@ -576,6 +592,7 @@ locals {
         app_flags = concat(local.vid_labeling_common_app_flags, [
           "--subscription-id", "subpool-assigner-subscription",
           "--vid-rank-builder-queue", "vid-rank-builder-queue",
+          "--vid-labeler-queue", "vid-labeler-queue",
         ])
       }
     }
@@ -663,6 +680,15 @@ locals {
     maximum_backoff       = "600s"
   }
 
+  vid_labeling_dispatch_work_item_queue = {
+    topic_name            = "vid-labeling-dispatch-queue"
+    subscription_name     = "vid-labeling-dispatch-subscription"
+    ack_deadline_seconds  = 600
+    max_delivery_attempts = 100
+    minimum_backoff       = "10s"
+    maximum_backoff       = "600s"
+  }
+
 }
 
 # Reuse the dashboard's role-admin bootstrap before creating the Logging role.
@@ -690,10 +716,17 @@ resource "google_project_iam_custom_role" "terraform_logging_notification_rules"
 }
 
 module "edp_aggregator" {
-  event_group_sync_memory = var.event_group_sync_memory
-  source                  = "../modules/edp-aggregator"
+  vid_labeling_dispatch_work_item_queue = local.vid_labeling_dispatch_work_item_queue
+  event_group_sync_memory               = var.event_group_sync_memory
+  source                                = "../modules/edp-aggregator"
 
   depends_on = [google_project_iam_member.terraform_metric_writer]
+
+  impression_scrub_image_tag = var.image_tag
+  impression_scrub_dev_fixture = var.impression_scrub_dev_fixture_enabled ? {
+    metadata_target           = var.metadata_storage_public_api_target
+    secure_computation_target = var.secure_computation_public_api_target
+  } : null
 
   tee_consumers_enabled                                 = var.tee_consumers_enabled
   requisition_fulfiller_config                          = local.requisition_fulfiller_config
@@ -707,6 +740,11 @@ module "edp_aggregator" {
   data_watcher_delete_service_account_name              = "edpa-data-watcher-delete"
   data_watcher_delete_trigger_service_account_name      = "edpa-data-delete-trigger"
   terraform_service_account                             = var.terraform_service_account
+  meta_impression_query_uber_jar_path                   = var.meta_impression_query_uber_jar_path
+  meta_impression_query_data_provider_name              = try("dataProviders/${var.data_provider_resource_ids["meta"]}", null)
+  meta_impression_query_edp_display_name                = "edpa_meta"
+  meta_impression_query_ad_account_id_metadata_key      = var.meta_impression_query_ad_account_id_metadata_key
+  kingdom_public_api_target                             = var.kingdom_public_api_target
   terraform_logging_notification_rules_role             = google_project_iam_custom_role.terraform_logging_notification_rules.id
   requisition_fetcher_service_account_name              = "edpa-requisition-fetcher"
   data_availability_sync_service_account_name           = "edpa-data-availability-sync"

@@ -181,6 +181,7 @@ class RawImpressionUploadService(
           InternalErrors.Reason.POOL_ASSIGNMENT_JOB_NOT_FOUND,
           InternalErrors.Reason.POOL_ASSIGNMENT_JOB_STATE_INVALID,
           InternalErrors.Reason.POOL_ASSIGNMENT_JOB_ALREADY_EXISTS,
+          InternalErrors.Reason.POOL_ASSIGNMENT_NOT_READY,
           null ->
             if (e.status.code == Status.Code.FAILED_PRECONDITION) {
               e.status.withCause(e).asRuntimeException()
@@ -220,6 +221,9 @@ class RawImpressionUploadService(
             evictionOperationId = request.evictionOperationId
             state = request.state.toInternal()
             requestId = request.requestId
+            if (request.hasWorkItemAttemptNumber()) {
+              workItemAttemptNumber = request.workItemAttemptNumber
+            }
           }
         )
       } catch (e: StatusException) {
@@ -429,6 +433,7 @@ class RawImpressionUploadService(
           InternalErrors.Reason.POOL_ASSIGNMENT_JOB_STATE_INVALID,
           InternalErrors.Reason.POOL_ASSIGNMENT_JOB_ALREADY_EXISTS,
           InternalErrors.Reason.RAW_IMPRESSION_UPLOAD_ALREADY_EXISTS,
+          InternalErrors.Reason.POOL_ASSIGNMENT_NOT_READY,
           null -> Status.INTERNAL.withCause(e).asRuntimeException()
         }
       }
@@ -598,6 +603,7 @@ class RawImpressionUploadService(
           InternalErrors.Reason.POOL_ASSIGNMENT_JOB_STATE_INVALID,
           InternalErrors.Reason.POOL_ASSIGNMENT_JOB_ALREADY_EXISTS,
           InternalErrors.Reason.RAW_IMPRESSION_UPLOAD_ALREADY_EXISTS,
+          InternalErrors.Reason.POOL_ASSIGNMENT_NOT_READY,
           null -> Status.INTERNAL.withCause(e).asRuntimeException()
         }
       }

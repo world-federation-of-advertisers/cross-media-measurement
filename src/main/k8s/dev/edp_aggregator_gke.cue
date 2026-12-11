@@ -48,6 +48,8 @@ _systemApiAddressName:   "edp-aggregator-system"
 	}
 }
 
+#ImpressionScrubEnabled: string | *"false" @tag("impression_scrub_enabled")
+
 objectSets: [
 	defaultNetworkPolicies,
 	edpAggregator.serviceAccounts,
@@ -63,6 +65,12 @@ edpAggregator: #EdpAggregator & {
 
 	_edpAggregatorSecretName:  _secretName
 	_verboseGrpcServerLogging: true
+
+	if #ImpressionScrubEnabled == "true" {
+		_enableScrubRelay: true
+		_scrubRankStoragePrefixes: ["edpa-scrub-cloud-fixture=gs://halo-cmm-dev-edpa-scrub-fixture/ranks"]
+		_scrubOperatorCertFile: "edpa_tee_app_tls.pem"
+	}
 
 	_spannerConfig: database: "edp-aggregator"
 
