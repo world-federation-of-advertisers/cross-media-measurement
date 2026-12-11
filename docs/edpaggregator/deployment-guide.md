@@ -1257,7 +1257,9 @@ The ResultsFulfiller calls it to compare its impression count with the count Met
   Packages at the version named by `META_IMPRESSION_QUERY_ARTIFACT_VERSION` in the environment's
   `.github/env-configs/<environment>/cmms.json`, and passes the downloaded path to Terraform. Pin
   an immutable version: a release such as `0.4.0`, or `0.0.0-<12-character commit>`. Clearing the
-  path removes the function.
+  path removes the standard Results Fulfiller invoker grant, the function's service account, and
+  its managed Secret Manager access. The deployed function and its URL remain. To retire it,
+  include the function and any additional invoker grants in your deployment cleanup.
 * **Secrets.** Create `meta-access-token` and `meta-app-secret` in Secret Manager before deploying.
   They are created outside Terraform, so the credentials never pass through Terraform state, and
   the function reads their `latest` versions as the `META_ACCESS_TOKEN` and `META_APP_SECRET`
