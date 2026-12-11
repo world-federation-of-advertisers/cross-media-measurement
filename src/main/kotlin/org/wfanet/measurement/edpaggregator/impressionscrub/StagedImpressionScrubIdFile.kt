@@ -16,8 +16,10 @@ package org.wfanet.measurement.edpaggregator.impressionscrub
 
 import com.google.cloud.storage.BlobId
 import com.google.cloud.storage.Storage
+import com.google.cloud.storage.StorageException
 import com.google.crypto.tink.KmsClient
 import java.io.ByteArrayOutputStream
+import java.io.IOException
 import java.nio.ByteBuffer
 import java.security.GeneralSecurityException
 import kotlinx.coroutines.Dispatchers
@@ -34,6 +36,9 @@ class StagedImpressionScrubIdFile(
   private val kmsClient: KmsClient,
   private val kekUri: String,
 ) {
+  class MissingGeneration(cause: StorageException) :
+    IOException("The staged ID file generation was not found", cause)
+
   suspend fun read(request: ImpressionScrubRequest): ByteArray =
     withContext(Dispatchers.IO) {
       val blobUri = SelectedStorageClient.parseBlobUri(request.idFile.uri)
@@ -45,19 +50,24 @@ class StagedImpressionScrubIdFile(
       val id = BlobId.of(blobUri.bucket, blobUri.key, request.idFile.generation)
       val bytes = ByteArrayOutputStream()
       val buffer = ByteBuffer.allocate(16 * 1024)
-      storage.reader(id, Storage.BlobSourceOption.generationMatch()).use { reader ->
-        while (true) {
-          ensureActive()
-          buffer.clear()
-          val count = reader.read(buffer)
-          if (count < 0) break
-          if (request.inputFormat == InputFormat.EDP_KMS) {
-            require(bytes.size() + count <= MAX_KMS_CIPHERTEXT_BYTES) {
-              "Encrypted ID file exceeds the size limit"
+      try {
+        storage.reader(id, Storage.BlobSourceOption.generationMatch()).use { reader ->
+          while (true) {
+            ensureActive()
+            buffer.clear()
+            val count = reader.read(buffer)
+            if (count < 0) break
+            if (request.inputFormat == InputFormat.EDP_KMS) {
+              require(bytes.size() + count <= MAX_KMS_CIPHERTEXT_BYTES) {
+                "Encrypted ID file exceeds the size limit"
+              }
             }
+            bytes.write(buffer.array(), 0, count)
           }
-          bytes.write(buffer.array(), 0, count)
         }
+      } catch (e: StorageException) {
+        if (e.code == 404) throw MissingGeneration(e)
+        throw e
       }
       return@withContext when (request.inputFormat) {
         InputFormat.PLAINTEXT -> bytes.toByteArray()

@@ -138,8 +138,23 @@ object ImpressionScrubWorkItems {
 }
 
 /** Stable journal identity and the attempt's ordered ownership of that journal. */
-class ImpressionScrubAttempt(request: ImpressionScrubRequest, val number: Int) {
+class ImpressionScrubAttempt(
+  request: ImpressionScrubRequest,
+  val number: Int,
+  val batch: Batch? = null,
+) {
   val operationId = request.operationId()
+
+  data class Batch(val planId: String, val index: Int) {
+    init {
+      require(Regex("del-[a-f0-9]{32}-plan").matches(planId) && index >= 0)
+    }
+  }
+
+  val rawStagingPath: List<String>
+    get() =
+      if (batch == null) listOf(operationId, number.toString())
+      else listOf("batched", batch.planId, batch.index.toString(), number.toString())
 
   init {
     require(number > 0) { "Impression deletion requires a real WorkItem attempt" }

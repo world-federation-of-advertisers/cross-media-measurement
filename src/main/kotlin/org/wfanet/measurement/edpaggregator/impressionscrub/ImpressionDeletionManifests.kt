@@ -84,13 +84,14 @@ class ImpressionDeletionManifests(private val storage: Objects) {
     attempt: Int,
     config: ImpressionDeletionBatchConfiguration,
     inventory: Flow<ImpressionScrubFileFamily>,
+    keepArchives: Boolean = true,
   ): SealedPlan {
     getPlan()?.let {
       return it
     }
     require(attempt > 0)
     var batchCount = 0
-    ImpressionScrubBatchPlanner(config.limits).plan(inventory).collect { batch ->
+    ImpressionScrubBatchPlanner(config.limits, keepArchives).plan(inventory).collect { batch ->
       val encoded = batch.toManifest().toByteArray()
       val recorded = storage.create(batchKey(attempt, Math.toIntExact(batch.index)), encoded)
       check(recorded.contentEquals(encoded)) {
