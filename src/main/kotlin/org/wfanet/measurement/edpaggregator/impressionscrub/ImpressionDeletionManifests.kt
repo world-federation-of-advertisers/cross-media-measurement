@@ -113,7 +113,7 @@ class ImpressionDeletionManifests(private val storage: Objects) {
     require(index in 0 until plan.dispatch.batchCount)
     val manifest =
       ImpressionDeletionBatchManifest.parseFrom(
-        checkNotNull(storage.read(batchKey(plan.attempt, index))) { "A batch manifest is missing" },
+        checkNotNull(storage.read(batchKey(plan.attempt, index))) { "A batch manifest is missing" }
       )
     check(manifest.index == index)
     val date =
@@ -151,7 +151,7 @@ class ImpressionDeletionManifests(private val storage: Objects) {
           .setOriginalUri(original.uri)
           .setOriginalGeneration(original.generation)
           .setStagedUri(staged.uri)
-          .setStagedGeneration(staged.generation),
+          .setStagedGeneration(staged.generation)
       )
     }
     return storage
@@ -214,7 +214,7 @@ class ImpressionDeletionManifests(private val storage: Objects) {
       val family = checkNotNull(families[original.uri]) { "Replacement is outside the batch" }
       check(
         family.live?.number == original.generation ||
-          family.archived.any { it.number == original.generation && !it.isSoftDeleted },
+          family.archived.any { it.number == original.generation && !it.isSoftDeleted }
       ) {
         "Replacement does not match a readable source generation"
       }
