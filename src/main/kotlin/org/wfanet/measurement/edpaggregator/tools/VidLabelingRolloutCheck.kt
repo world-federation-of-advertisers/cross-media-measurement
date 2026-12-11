@@ -262,17 +262,19 @@ class VidLabelingRolloutChecker(
     if (matching.isEmpty()) throw RolloutWorkInProgressException("Smoke upload not registered yet")
     check(matching.size == 1) { "Expected exactly one exact-generation smoke upload" }
     val upload = matching.single()
-    check(
-      upload.state != RawImpressionUpload.State.FAILED &&
-        upload.state != RawImpressionUpload.State.REMOVED_WITHOUT_REPLACEMENT &&
-        upload.state != RawImpressionUpload.State.CORRECTION_REQUIRED
-    ) {
-      "Smoke upload ended in ${upload.state}"
+    when (upload.state) {
+      RawImpressionUpload.State.CREATED,
+      RawImpressionUpload.State.ACTIVE,
+      RawImpressionUpload.State.COMPLETED -> Unit
+      else -> error("Smoke upload ended in ${upload.state}")
     }
     if (!upload.registrationComplete) {
       throw RolloutWorkInProgressException("Smoke upload registration is incomplete")
     }
     check(!upload.processingDeferred) { "Smoke upload processing was deferred" }
+    if (upload.state != RawImpressionUpload.State.COMPLETED) {
+      throw RolloutWorkInProgressException("Smoke upload is ${upload.state}")
+    }
     val rows =
       pages { token ->
           val response =

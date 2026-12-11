@@ -587,6 +587,20 @@ class VidLabelingRolloutCheckTest {
     }
 
   @Test
+  fun `waits for the upload after the target model line completes`() =
+    runBlocking<Unit> {
+      val completedUpload = uploadRows.single()
+      uploadRows = listOf(completedUpload.copy { state = RawImpressionUpload.State.ACTIVE })
+      var sleeps = 0
+      val checker = checker {
+        sleeps++
+        uploadRows = listOf(completedUpload)
+      }
+      checker.awaitZeroMembership("dataProviders/dp", DONE, 12, MODEL, 2)
+      assertThat(sleeps).isEqualTo(1)
+    }
+
+  @Test
   fun `waiting does not retry a completed smoke with unexpected ranking work`() =
     runBlocking<Unit> {
       ranked = true
