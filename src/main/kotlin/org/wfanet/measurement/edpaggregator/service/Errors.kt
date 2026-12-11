@@ -28,7 +28,55 @@ import org.wfanet.measurement.internal.edpaggregator.RequisitionMetadataState as
 object Errors {
   const val DOMAIN = "edpaggregator.halo-cmm.org"
 
+  /** Rebuilds the rank closure error using only the validated public parent name. */
+  fun translateRankAttemptPublicationClosed(
+    exception: StatusException,
+    parent: RawImpressionUploadKey,
+  ): StatusRuntimeException? {
+    val detail = exception.errorInfo ?: return null
+    if (
+      exception.status.code != Status.Code.FAILED_PRECONDITION ||
+        detail.domain != InternalErrors.DOMAIN ||
+        detail.reason != InternalErrors.RANK_ATTEMPT_PUBLICATION_CLOSED
+    ) {
+      return null
+    }
+    return CommonErrors.buildStatusRuntimeException(
+      Status.Code.FAILED_PRECONDITION,
+      "Rank attempt publication window is closed",
+      errorInfo {
+        domain = DOMAIN
+        reason = Reason.RANK_ATTEMPT_PUBLICATION_CLOSED.name
+        metadata[Metadata.PARENT.key] = parent.toName()
+      },
+    )
+  }
+
+  /** Returns a generic create failure without exposing backend details. */
+  fun rankIndexBlobCreationFailed(): StatusRuntimeException =
+    CommonErrors.buildStatusRuntimeException(
+      Status.Code.INTERNAL,
+      "Could not create rank index blobs",
+      errorInfo {
+        domain = DOMAIN
+        reason = Reason.INTERNAL_ERROR.name
+      },
+    )
+
+  /** Returns a generic cleanup-check failure without exposing backend details. */
+  fun rankIndexBlobCleanupCheckFailed(): StatusRuntimeException =
+    CommonErrors.buildStatusRuntimeException(
+      Status.Code.INTERNAL,
+      "Could not check rank index blob cleanup",
+      errorInfo {
+        domain = DOMAIN
+        reason = Reason.INTERNAL_ERROR.name
+      },
+    )
+
   enum class Reason {
+    INTERNAL_ERROR,
+    RANK_ATTEMPT_PUBLICATION_CLOSED,
     IMPRESSION_METADATA_NOT_FOUND,
     IMPRESSION_METADATA_ALREADY_EXISTS,
     RAW_IMPRESSION_UPLOAD_NOT_FOUND,

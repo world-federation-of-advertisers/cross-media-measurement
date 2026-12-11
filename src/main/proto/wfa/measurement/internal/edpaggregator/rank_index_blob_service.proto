@@ -27,6 +27,16 @@ option java_outer_classname = "RankIndexBlobServiceProto";
 
 // Service for managing `RankIndexBlob` resources.
 service RankIndexBlobService {
+  // Checks whether a specific unregistered rank-attempt object can no longer be
+  // published. Does not authorize deletion of other names or replace a storage
+  // generation precondition.
+  rpc CheckRankIndexBlobCleanup(CheckRankIndexBlobCleanupRequest)
+      returns (CheckRankIndexBlobCleanupResponse);
+
+  // Checks exact candidate URIs belonging to one upload and model line.
+  rpc BatchCheckRankIndexBlobCleanup(BatchCheckRankIndexBlobCleanupRequest)
+      returns (BatchCheckRankIndexBlobCleanupResponse);
+
   // Creates a new `RankIndexBlob`.
   rpc CreateRankIndexBlob(CreateRankIndexBlobRequest) returns (RankIndexBlob);
 
@@ -48,6 +58,51 @@ service RankIndexBlobService {
   // Soft-deletes multiple `RankIndexBlob` resources.
   rpc BatchDeleteRankIndexBlobs(BatchDeleteRankIndexBlobsRequest)
       returns (BatchDeleteRankIndexBlobsResponse);
+}
+
+// Exact candidate for rank-attempt cleanup.
+message CheckRankIndexBlobCleanupRequest {
+  // Resource ID of the DataProvider.
+  string data_provider_resource_id = 1;
+
+  // Resource ID of the parent upload.
+  string raw_impression_upload_resource_id = 2;
+
+  // Full CMMS model-line resource name.
+  string cmms_model_line = 3;
+
+  // Fully qualified Cloud Storage URI of the candidate.
+  string blob_uri = 4;
+}
+
+// Result of the rank publication check for this candidate only.
+message CheckRankIndexBlobCleanupResponse {
+  // True only if this attempt is closed and no rank metadata refers to this
+  // name.
+  bool eligible = 1;
+}
+
+// Cleanup candidates for a single owner.
+message BatchCheckRankIndexBlobCleanupRequest {
+  // Resource ID of the DataProvider.
+  string data_provider_resource_id = 1;
+
+  // Resource ID of the parent upload.
+  string raw_impression_upload_resource_id = 2;
+
+  // Full CMMS model-line resource name.
+  string cmms_model_line = 3;
+
+  // Fully qualified Cloud Storage URIs to check. Must contain 1 to 64 URIs.
+  repeated string blob_uris = 4;
+}
+
+// Publication and reference checks for the requested candidates.
+message BatchCheckRankIndexBlobCleanupResponse {
+  // One result per requested URI in request order. True only if this attempt
+  // is closed and no rank metadata refers to the URI. Deleting it still
+  // requires a storage generation precondition.
+  repeated bool eligible = 1;
 }
 
 // Request message for CreateRankIndexBlob.

@@ -159,3 +159,8 @@ kt_jvm_library(
     ],
     deps = ["@wfa_common_jvm//src/main/kotlin/org/wfanet/measurement/common/throttler"],
 )
+
+kt_jvm_library(
+    name = "rank_attempt_object_key",
+    srcs = ["RankAttemptObjectKey.kt"],
+)

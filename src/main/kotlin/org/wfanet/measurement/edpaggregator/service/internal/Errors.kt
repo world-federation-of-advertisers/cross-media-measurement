@@ -21,6 +21,7 @@ import io.grpc.Status
 import io.grpc.StatusException
 import io.grpc.StatusRuntimeException
 import org.wfanet.measurement.common.grpc.Errors as CommonErrors
+import org.wfanet.measurement.common.grpc.asRuntimeException
 import org.wfanet.measurement.common.grpc.errorInfo
 import org.wfanet.measurement.internal.edpaggregator.ImpressionMetadataState
 import org.wfanet.measurement.internal.edpaggregator.PoolAssignmentState
@@ -32,6 +33,17 @@ import org.wfanet.measurement.internal.edpaggregator.VidLabelingState
 
 object Errors {
   const val DOMAIN = "internal.edpaggregator.halo-cmm.org"
+
+  const val RANK_ATTEMPT_PUBLICATION_CLOSED = "RANK_ATTEMPT_PUBLICATION_CLOSED"
+
+  fun rankAttemptPublicationClosed(): StatusRuntimeException =
+    Status.FAILED_PRECONDITION.withDescription("Rank attempt publication window is closed")
+      .asRuntimeException(
+        errorInfo {
+          domain = DOMAIN
+          reason = RANK_ATTEMPT_PUBLICATION_CLOSED
+        }
+      )
 
   enum class Reason {
     DATA_PROVIDER_MISMATCH,

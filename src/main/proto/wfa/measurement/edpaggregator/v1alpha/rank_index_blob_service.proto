@@ -28,6 +28,16 @@ option java_outer_classname = "RankIndexBlobServiceProto";
 
 // Service for managing `RankIndexBlob` resources.
 service RankIndexBlobService {
+  // Checks whether a specific unregistered rank-attempt object can no longer be
+  // published. Does not authorize deletion of other names or replace a storage
+  // generation precondition.
+  rpc CheckRankIndexBlobCleanup(CheckRankIndexBlobCleanupRequest)
+      returns (CheckRankIndexBlobCleanupResponse) {}
+
+  // Checks exact candidate URIs belonging to one upload and model line.
+  rpc BatchCheckRankIndexBlobCleanup(BatchCheckRankIndexBlobCleanupRequest)
+      returns (BatchCheckRankIndexBlobCleanupResponse) {}
+
   // Creates a new `RankIndexBlob`.
   rpc CreateRankIndexBlob(CreateRankIndexBlobRequest) returns (RankIndexBlob) {}
 
@@ -49,6 +59,59 @@ service RankIndexBlobService {
   // Soft-deletes multiple `RankIndexBlob` resources.
   rpc BatchDeleteRankIndexBlobs(BatchDeleteRankIndexBlobsRequest)
       returns (BatchDeleteRankIndexBlobsResponse) {}
+}
+
+// Exact candidate for rank-attempt cleanup.
+message CheckRankIndexBlobCleanupRequest {
+  // Parent upload resource name.
+  string parent = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (google.api.resource_reference).child_type =
+        "edpaggregator.halo-cmm.org/RankIndexBlob"
+  ];
+
+  // Full CMMS model-line resource name.
+  string cmms_model_line = 2 [
+    (google.api.field_behavior) = REQUIRED,
+    (google.api.resource_reference) = { type: "halo.wfanet.org/ModelLine" }
+  ];
+
+  // Fully qualified Cloud Storage URI of the candidate.
+  string blob_uri = 3 [(google.api.field_behavior) = REQUIRED];
+}
+
+// Result of the rank publication check for this candidate only.
+message CheckRankIndexBlobCleanupResponse {
+  // True only if this attempt is closed and no rank metadata refers to this
+  // name.
+  bool eligible = 1;
+}
+
+// Cleanup candidates for a single owner.
+message BatchCheckRankIndexBlobCleanupRequest {
+  // Parent upload resource name.
+  string parent = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (google.api.resource_reference).child_type =
+        "edpaggregator.halo-cmm.org/RankIndexBlob"
+  ];
+
+  // Full CMMS model-line resource name.
+  string cmms_model_line = 2 [
+    (google.api.field_behavior) = REQUIRED,
+    (google.api.resource_reference) = { type: "halo.wfanet.org/ModelLine" }
+  ];
+
+  // Fully qualified Cloud Storage URIs to check. Must contain 1 to 64 URIs.
+  repeated string blob_uris = 3 [(google.api.field_behavior) = REQUIRED];
+}
+
+// Publication and reference checks for the requested candidates.
+message BatchCheckRankIndexBlobCleanupResponse {
+  // One result per requested URI in request order. True only if this attempt
+  // is closed and no rank metadata refers to the URI. Deleting it still
+  // requires a storage generation precondition.
+  repeated bool eligible = 1;
 }
 
 // Request message for the `CreateRankIndexBlob` method.
