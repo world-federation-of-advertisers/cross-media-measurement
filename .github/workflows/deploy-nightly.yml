@@ -15,9 +15,8 @@
 name: Deploy nightly build
 
 on:
-  # The Head VID labeling upgrade requires a coordinated worker drain.
-  # Restore the '19 6,21 * * *' schedule after the manual drain rollout and
-  # smoke checks pass. Keep manual dispatch available during the cutover.
+  schedule:
+    - cron: '19 6,21 * * *'
   workflow_dispatch:
     inputs:
       drain-workers:
