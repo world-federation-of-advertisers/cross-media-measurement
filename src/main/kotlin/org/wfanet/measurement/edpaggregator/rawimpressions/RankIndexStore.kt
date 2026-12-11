@@ -19,10 +19,13 @@ package org.wfanet.measurement.edpaggregator.rawimpressions
 import com.google.crypto.tink.KmsClient
 import com.google.protobuf.ByteString
 import java.security.MessageDigest
+import java.time.Instant
+import java.util.UUID
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.buffer
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
+import org.wfanet.measurement.edpaggregator.RankAttemptObjectKey
 import org.wfanet.measurement.edpaggregator.v1alpha.EncryptedDek
 import org.wfanet.measurement.edpaggregator.v1alpha.RankIndexMap
 import org.wfanet.measurement.storage.ConditionalOperationStorageClient
@@ -226,9 +229,10 @@ class RankIndexStore(storageClient: ConditionalOperationStorageClient, kmsClient
       modelLine: String,
       poolOffset: Long,
       attemptId: String,
+      publicationStart: Instant? = null,
     ): String =
       "${runPrefix(blobPrefix, rawImpressionUpload, modelLine)}/snapshot/subpoolOffset/" +
-        "$poolOffset/attempt/$attemptId"
+        "$poolOffset/${attemptSuffix(attemptId, publicationStart)}"
 
     /**
      * Storage key for a `DAY_ONLY` blob of [poolOffset], scoped to the (upload, model line) run and
@@ -240,9 +244,14 @@ class RankIndexStore(storageClient: ConditionalOperationStorageClient, kmsClient
       modelLine: String,
       poolOffset: Long,
       attemptId: String,
+      publicationStart: Instant? = null,
     ): String =
       "${runPrefix(blobPrefix, rawImpressionUpload, modelLine)}/dayOnly/subpoolOffset/" +
-        "$poolOffset/attempt/$attemptId"
+        "$poolOffset/${attemptSuffix(attemptId, publicationStart)}"
+
+    private fun attemptSuffix(attemptId: String, publicationStart: Instant?): String =
+      if (publicationStart == null) "attempt/$attemptId"
+      else RankAttemptObjectKey.versionedAttemptSuffix(publicationStart, UUID.fromString(attemptId))
 
     /**
      * Per-run key prefix scoping blobs by (upload, model line). Uses the resource id (last path
