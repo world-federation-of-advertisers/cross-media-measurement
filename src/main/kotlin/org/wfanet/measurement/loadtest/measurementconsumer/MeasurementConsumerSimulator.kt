@@ -704,19 +704,13 @@ abstract class MeasurementConsumerSimulator(
     logger.info("Duration result is equal to the expected result")
   }
 
-  /**
-   * A sequence of operations done in the simulator involving a population measurement.
-   *
-   * [configuredEventTemplateVersion] is the PDP's local fallback for this model line, or null when
-   * repository metadata supplies the version.
-   */
+  /** A sequence of operations done in the simulator involving a population measurement. */
   suspend fun testPopulation(
     runId: String,
     populationData: PopulationData,
     modelLineName: String,
     populationFilterExpression: String,
     eventMessageDescriptor: Descriptors.Descriptor,
-    configuredEventTemplateVersion: Int?,
   ) {
     logger.info { "Creating population Measurement..." }
     // Create a new measurement on behalf of the measurement consumer.
@@ -746,8 +740,7 @@ abstract class MeasurementConsumerSimulator(
           .withAuthenticationKey(measurementConsumerData.apiAuthenticationKey)
           .getModelLine(getModelLineRequest { name = measurementInfo.measurementSpec.modelLine })
       }
-    val eventTemplateVersion =
-      ModelLineEventTemplateVersions.resolve(modelLine, configuredEventTemplateVersion)
+    val eventTemplateVersion = ModelLineEventTemplateVersions.resolve(modelLine)
     val expectedResult =
       getExpectedPopulationResult(
         measurementInfo,

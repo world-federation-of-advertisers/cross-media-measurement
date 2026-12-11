@@ -172,6 +172,52 @@ class MultimeasurementCompilerTest {
   }
 
   @Test
+  fun `compile counts an EventGroup shared by two components once`() {
+    val sharedEventGroup = "$DATA_PROVIDER_NAME_1/eventGroups/shared"
+    val overlappingComponents =
+      mapOf(
+        DATA_PROVIDER_NAME_1 to
+          MultimeasurementCompiler.ReportingUnitComponent(
+            REPORTING_SET_ID_1,
+            listOf(EVENT_GROUP_NAME_1, sharedEventGroup),
+          ),
+        DATA_PROVIDER_NAME_2 to
+          MultimeasurementCompiler.ReportingUnitComponent(
+            REPORTING_SET_ID_2,
+            listOf(sharedEventGroup, EVENT_GROUP_NAME_3),
+          ),
+      )
+    val plan: MultimeasurementCompiler.Plan =
+      compiler.plan(
+        buildBasicReport(
+          listOf(AMI_IQF),
+          listOf(buildSpec(BOTH_COMPONENTS, cumulativeReportingUnit())),
+        ),
+        overlappingComponents,
+      )
+
+    val multimeasurement: Measurement.Multimeasurement =
+      Compiled(
+          plan
+            .compile(
+              plan.reportingUnitSpecIndexes.associateWith { REPORTING_UNIT_REPORTING_SET_ID },
+              plan.componentUnions.associateWith { unionReportingSetId(it.componentIndexes) },
+            )
+            .single()
+        )
+        .multimeasurement
+
+    val summands: List<Int> = multimeasurement.queriesList.single().summands.baseVectorsList
+    val summedEventGroups: List<String> =
+      multimeasurement.dataProviderVectorsList
+        .flatMap { it.vectorsList }
+        .filter { it.index in summands }
+        .flatMap { vector -> vector.requisitionSpec.events.eventGroupsList.map { it.key } }
+    assertThat(summedEventGroups)
+      .containsExactly(EVENT_GROUP_NAME_1, sharedEventGroup, EVENT_GROUP_NAME_3)
+  }
+
+  @Test
   fun `compile sets max frequency from k plus reach`() {
     val query: Query =
       compileSingle(
@@ -666,6 +712,30 @@ class MultimeasurementCompilerTest {
       }
 
     assertThat(exception).hasMessageThat().contains("up to 900 bytes")
+  }
+
+  @Test
+  fun `plan throws when k_plus_reach is above 127`() {
+    val basicReport =
+      buildBasicReport(
+        listOf(AMI_IQF),
+        listOf(
+          buildSpec(
+            BOTH_COMPONENTS,
+            resultGroupMetricSpec {
+              reportingUnit =
+                ResultGroupMetricSpecKt.reportingUnitMetricSetSpec {
+                  cumulative = ResultGroupMetricSpecKt.basicMetricSetSpec { kPlusReach = 128 }
+                }
+            },
+          )
+        ),
+      )
+
+    val exception =
+      assertFailsWith<IllegalArgumentException> { compiler.plan(basicReport, COMPONENTS) }
+
+    assertThat(exception).hasMessageThat().contains("k_plus_reach 128")
   }
 
   @Test

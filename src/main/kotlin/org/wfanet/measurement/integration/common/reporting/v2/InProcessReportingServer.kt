@@ -333,6 +333,7 @@ class InProcessReportingServer(
                 baseExternalImpressionQualificationFilterIds = emptyList(),
                 enableReportingSetReportingUnitComponents = true,
                 multimeasurementBasicReportsEnabled = multimeasurementBasicReportsEnabled,
+                multimeasurementBasicReportsMeasurementConsumers = emptySet(),
               )
               .withTrustedPrincipalAuthentication(),
             ImpressionQualificationFiltersService(
