@@ -21,6 +21,7 @@ import kotlin.test.assertFailsWith
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.runBlocking
 import org.junit.Test
 import org.wfanet.measurement.edpaggregator.impressionscrub.ImpressionDeletionManifests.StagedReplacement
@@ -55,6 +56,9 @@ class ImpressionDeletionManifestsTest {
         .containsExactly(family(3).withoutPlanningSizes())
       val retry = manifests.seal(3, configuration(lanes = 4), emptyFlow())
       assertThat(retry).isEqualTo(plan)
+      assertThat(manifests.baseline(plan).toList())
+        .containsExactlyElementsIn(listOf(0, 1).flatMap { manifests.loadBatch(plan, it).families })
+        .inOrder()
     }
 
   @Test

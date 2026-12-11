@@ -30,6 +30,9 @@ message ImpressionDeletionPlanManifest {
 
   // Maximum number of batch lanes this plan can run concurrently.
   int32 max_concurrent_batches = 3;
+
+  // Number of immutable inventory chunks in the sealed plan.
+  int32 inventory_chunk_count = 4;
 }
 
 // Private immutable inventory for one batch, containing no impression values.
@@ -53,6 +56,12 @@ message ImpressionDeletionBatchManifest {
 
     // Noncurrent or soft-deleted generations included in the batch.
     repeated Generation archived = 3;
+
+    // Impression date in days since the Unix epoch, if known.
+    optional int64 event_epoch_day = 4;
+
+    // Archived generations still referenced by a raw-file registration.
+    repeated int64 pinned_archived_generations = 5;
   }
 
   // Zero-based batch index in the sealed plan.
@@ -63,6 +72,15 @@ message ImpressionDeletionBatchManifest {
 
   // Object families assigned to this batch.
   repeated FileFamily families = 3;
+}
+
+// A contiguous piece of the raw inventory in Cloud Storage name order.
+message ImpressionDeletionInventoryChunk {
+  // Zero-based inventory chunk index.
+  int32 index = 1;
+
+  // Object families in this chunk, in inventory order.
+  repeated ImpressionDeletionBatchManifest.FileFamily families = 2;
 }
 
 // Private receipt written after every generation in a batch has been checked.

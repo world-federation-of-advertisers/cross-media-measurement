@@ -195,15 +195,51 @@ class GcsImpressionScrubCatalogTest {
       assertThat(missing).hasMessageThat().contains("original registration")
     }
 
+  @Test
+  fun `a staged receipt can only update its exact live generation`() =
+    runBlocking<Unit> {
+      val original = ScrubObjectVersion("gs://test/raw/file", 11)
+      val stale = original.copy(generation = 9)
+      val staged = ScrubObjectVersion("gs://staging/batched/verified", 20)
+      val installed = original.copy(generation = 12)
+      val request =
+        ImpressionScrubRequest(
+          ImpressionScrubScope.ReferenceBuckets(
+            "dataProviders/edp",
+            "bucket",
+            false,
+            ArchivedFilesAction.DELETE_ARCHIVED_FILES,
+          ),
+          ScrubObjectVersion("gs://staging/edp/input", 21),
+          InputFormat.PLAINTEXT,
+        )
+      val versions: GcsImpressionScrubVersions = mock()
+      whenever(versions.isCurrent(original)).thenReturn(true)
+      whenever(versions.isCurrent(stale)).thenReturn(false)
+      whenever(versions.publish(original, staged)).thenReturn(installed)
+      val store = Store(original, original, "gs://test/raw/old", failFirstCommit = false)
+      val catalog =
+        GcsImpressionScrubCatalog(store, versions, stagingPrefixFor = { "gs://staging" })
+
+      catalog.withScope(request, ImpressionScrubAttempt(request, 1)) { scope ->
+        assertThat(scope.publishIfCurrent(stale, staged)).isFalse()
+        assertThat(store.prepared).isNull()
+        assertThat(scope.publishIfCurrent(original, staged)).isTrue()
+      }
+
+      assertThat(store.active).isEqualTo(installed)
+      verifyBlocking(versions, never()) { publish(stale, staged) }
+    }
+
   private class Store(
     var active: ScrubObjectVersion,
     val unchanged: ScrubObjectVersion,
     val retiredOnly: String,
+    private var failFirstCommit: Boolean = true,
   ) : ImpressionScrubPublicationStore, ImpressionScrubPublicationStore.Scope {
     var prepared: Publication? = null
     var gateBlocked = false
     var archiveFamilies = emptyList<RankArchiveFamily>()
-    private var failFirstCommit = true
     override val eventIdColumns: Set<String> = setOf("event_id")
 
     override suspend fun withFencedScope(
