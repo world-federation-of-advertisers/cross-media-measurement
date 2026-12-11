@@ -245,12 +245,11 @@ class ImpressionDeletionManifests(private val storage: Objects) {
   private fun Generation.toManifest(): ImpressionDeletionBatchManifest.Generation =
     ImpressionDeletionBatchManifest.Generation.newBuilder()
       .setNumber(number)
-      .setSizeBytes(sizeBytes)
       .setSoftDeleted(isSoftDeleted)
       .build()
 
   private fun ImpressionDeletionBatchManifest.Generation.toGeneration() =
-    Generation(number, sizeBytes, softDeleted)
+    Generation(number, sizeBytes = null, isSoftDeleted = softDeleted)
 
   private companion object {
     private const val PLAN = "plan.pb"

@@ -49,8 +49,10 @@ class ImpressionDeletionManifestsTest {
       val plan = manifests.seal(2, config, flowOf(family(2), family(3)))
       assertThat(plan.attempt).isEqualTo(2)
       assertThat(plan.dispatch.maxConcurrentBatches).isEqualTo(3)
-      assertThat(manifests.loadBatch(plan, 0).families).containsExactly(family(2))
-      assertThat(manifests.loadBatch(plan, 1).families).containsExactly(family(3))
+      assertThat(manifests.loadBatch(plan, 0).families)
+        .containsExactly(family(2).withoutPlanningSizes())
+      assertThat(manifests.loadBatch(plan, 1).families)
+        .containsExactly(family(3).withoutPlanningSizes())
       val retry = manifests.seal(3, configuration(lanes = 4), emptyFlow())
       assertThat(retry).isEqualTo(plan)
     }
@@ -68,8 +70,11 @@ class ImpressionDeletionManifestsTest {
 
       val plan = manifests.seal(1, config, flowOf(early, b, c))
 
-      assertThat(manifests.loadBatch(plan, 0).families).containsExactly(b, c).inOrder()
-      assertThat(manifests.loadBatch(plan, 1).families).containsExactly(early)
+      assertThat(manifests.loadBatch(plan, 0).families)
+        .containsExactly(b.withoutPlanningSizes(), c.withoutPlanningSizes())
+        .inOrder()
+      assertThat(manifests.loadBatch(plan, 1).families)
+        .containsExactly(early.withoutPlanningSizes())
     }
 
   @Test
@@ -169,6 +174,26 @@ class ImpressionDeletionManifestsTest {
   }
 
   @Test
+  fun `byte limits apply before saving live and archived generations without sizes`() =
+    runBlocking<Unit> {
+      val manifests = ImpressionDeletionManifests(MemoryObjects())
+      val first =
+        family(1)
+          .copy(archived = listOf(Generation(3, 40), Generation(4, 80, isSoftDeleted = true)))
+      val second = family(2)
+      val config =
+        ImpressionDeletionBatchConfiguration(ImpressionScrubBatchLimits(maxBytesPerBatch = 200))
+
+      val plan = manifests.seal(1, config, flowOf(first, second))
+
+      assertThat(plan.dispatch.batchCount).isEqualTo(2)
+      assertThat(manifests.loadBatch(plan, 0).families)
+        .containsExactly(first.withoutPlanningSizes())
+      assertThat(manifests.loadBatch(plan, 1).families)
+        .containsExactly(second.withoutPlanningSizes())
+    }
+
+  @Test
   fun `reads deployment limits for files bytes and workers`() {
     val properties =
       Properties().apply {
@@ -207,6 +232,12 @@ class ImpressionDeletionManifestsTest {
         LocalDate.of(2026, 12, 2),
         Generation(index, 100),
         emptyList(),
+      )
+
+    fun ImpressionScrubFileFamily.withoutPlanningSizes() =
+      copy(
+        live = live?.copy(sizeBytes = null),
+        archived = archived.map { it.copy(sizeBytes = null) },
       )
 
     fun configuration(lanes: Int) =
