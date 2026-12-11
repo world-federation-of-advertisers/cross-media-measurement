@@ -46,6 +46,7 @@ import org.wfanet.measurement.securecomputation.controlplane.v1alpha.EnsureWorkI
 import org.wfanet.measurement.securecomputation.controlplane.v1alpha.GetWorkItemRequest
 import org.wfanet.measurement.securecomputation.controlplane.v1alpha.WorkItem
 import org.wfanet.measurement.securecomputation.controlplane.v1alpha.WorkItemsGrpcKt.WorkItemsCoroutineImplBase
+import picocli.CommandLine
 import picocli.CommandLine.ExitCode
 
 class ImpressionScrubCommandTest {
@@ -116,7 +117,7 @@ class ImpressionScrubCommandTest {
   }
 
   @Test
-  fun `requires exactly one scrub target`() {
+  fun `requires the reference bucket column and exactly one archive option`() {
     val options =
       arrayOf(
         "--tls-cert-file=cert.pem",
@@ -150,25 +151,18 @@ class ImpressionScrubCommandTest {
     }
     val purgeArchives = "--purge-archived-files"
     val deleteArchives = "--delete-archived-files"
-    assertThrows(CommandLine.MissingParameterException::class.java) {
+    assertFailsWith<CommandLine.MissingParameterException> {
       CommandLine(ImpressionScrubCommand()).parseArgs(*options, column)
     }
     CommandLine(ImpressionScrubCommand())
       .parseArgs(*options, column, "--purge-rank-maps", purgeArchives)
     CommandLine(ImpressionScrubCommand()).parseArgs(*options, column, purgeArchives)
     CommandLine(ImpressionScrubCommand()).parseArgs(*options, column, deleteArchives)
-    assertThrows(CommandLine.MutuallyExclusiveArgsException::class.java) {
+    assertFailsWith<CommandLine.MutuallyExclusiveArgsException> {
       CommandLine(ImpressionScrubCommand())
         .parseArgs(*options, column, purgeArchives, deleteArchives)
     }
-    assertThrows(CommandLine.ParameterException::class.java) {
-      CommandLine(ImpressionScrubCommand())
-        .parseArgs(*options, column, purgeArchives, removedModelFlag)
-    }
-    assertThrows(CommandLine.ParameterException::class.java) {
-      CommandLine(ImpressionScrubCommand()).parseArgs(*options, deleteArchives)
-    }
-    assertThat(usageError(options)).contains("--reference-bucket-column")
+    assertThat(usageError(options + deleteArchives)).contains("--reference-bucket-column")
     assertThat(usageError(options + arrayOf(column, purgeArchives, removedModelFlag)))
       .contains("--model-line")
   }
