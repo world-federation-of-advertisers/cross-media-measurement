@@ -68,6 +68,31 @@ suspend fun AsyncDatabaseClient.ReadContext.getVidLabelingEvictionFence(
   )
 }
 
+/** The last deletion attempt is retained after the active fence is released. */
+suspend fun AsyncDatabaseClient.ReadContext.getImpressionScrubFenceAttempt(
+  provider: String,
+  operation: String,
+): Long? =
+  readRow("ImpressionScrubFenceAttempt", Key.of(provider, operation), listOf("AttemptNumber"))
+    ?.getLong("AttemptNumber")
+
+fun AsyncDatabaseClient.TransactionContext.recordImpressionScrubFenceAttempt(
+  provider: String,
+  operation: String,
+  attempt: Long,
+) {
+  buffer(
+    Mutation.newInsertOrUpdateBuilder("ImpressionScrubFenceAttempt")
+      .set("DataProviderResourceId")
+      .to(provider)
+      .set("OperationId")
+      .to(operation)
+      .set("AttemptNumber")
+      .to(attempt)
+      .build()
+  )
+}
+
 /** Reads a recorded eviction-fence mutation. */
 suspend fun AsyncDatabaseClient.ReadContext.findVidLabelingEvictionFenceMutation(
   dataProviderResourceId: String,

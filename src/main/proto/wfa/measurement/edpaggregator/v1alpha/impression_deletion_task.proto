@@ -1,0 +1,54 @@
+// Copyright 2026 The Cross-Media Measurement Authors
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     https://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+syntax = "proto3";
+
+package wfa.measurement.edpaggregator.v1alpha;
+
+import "google/api/resource.proto";
+
+option java_package = "org.wfanet.measurement.edpaggregator.v1alpha";
+option java_multiple_files = true;
+option java_outer_classname = "ImpressionDeletionTaskProto";
+
+// EDPA application parameters for one WorkItem in an impression deletion.
+message ImpressionDeletionTask {
+  // The admitted Metadata Storage request.
+  string deletion = 1 [(google.api.resource_reference).type =
+                           "edpaggregator.halo-cmm.org/ImpressionDeletion"];
+
+  // Assignment to validate the request and prepare the batch inventory.
+  message Plan {}
+
+  // Assignment to stage replacements for one batch from the sealed inventory.
+  message Batch {
+    // Zero-based index in the sealed plan. Must be present even for batch zero.
+    optional int32 index = 1;
+  }
+
+  // Assignment to publish the replacements and verify cleanup.
+  message Apply {}
+
+  oneof assignment {
+    // Validate the request and seal the inventory before dispatching any
+    // batches.
+    Plan plan = 2;
+
+    // Read and stage one batch from the sealed inventory.
+    Batch batch = 3;
+
+    // Reconcile the staged plan, publish replacements, and finish cleanup.
+    Apply apply = 4;
+  }
+}

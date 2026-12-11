@@ -398,7 +398,7 @@ class EventGroupsServiceTest {
       .thenReturn(
         flowOf(
           INTERNAL_EVENT_GROUP.copy { this.updateTime = updateTime },
-          INTERNAL_EVENT_GROUP.copy {
+          INTERNAL_DELETED_EVENT_GROUP.copy {
             externalEventGroupId = EVENT_GROUP_EXTERNAL_ID_2
             this.updateTime = updateTime
           },
@@ -412,6 +412,12 @@ class EventGroupsServiceTest {
       withMeasurementConsumerPrincipal(MEASUREMENT_CONSUMER_NAME) {
         runBlocking { service.listEventGroups(request) }
       }
+    assertThat(response.eventGroupsList.map { it.updateTime })
+      .containsExactly(updateTime, updateTime)
+      .inOrder()
+    assertThat(response.eventGroupsList.map { it.state })
+      .containsExactly(EventGroup.State.ACTIVE, EventGroup.State.DELETED)
+      .inOrder()
     val token = ListEventGroupsPageToken.parseFrom(response.nextPageToken.base64UrlDecode())
     assertThat(token.updatedAfter).isEqualTo(request.filter.updatedAfter)
     assertThat(token.updatedBefore).isEqualTo(request.filter.updatedBefore)
@@ -484,7 +490,22 @@ class EventGroupsServiceTest {
   }
 
   @Test
+  fun `getEventGroup returns the deletion time for a deleted event group`() {
+    val updateTime = Instant.parse("2026-01-01T00:00:00.123456789Z").toProtoTime()
+    whenever(internalEventGroupsMock.getEventGroup(any()))
+      .thenReturn(INTERNAL_DELETED_EVENT_GROUP.copy { this.updateTime = updateTime })
+    val result =
+      withMeasurementConsumerPrincipal(MEASUREMENT_CONSUMER_NAME) {
+        runBlocking { service.getEventGroup(getEventGroupRequest { name = EVENT_GROUP_NAME }) }
+      }
+    assertThat(result).isEqualTo(DELETED_EVENT_GROUP.copy { this.updateTime = updateTime })
+  }
+
+  @Test
   fun `getEventGroup returns event group when mc caller is found`() {
+    val updateTime = Instant.parse("2026-01-01T00:00:00.123456789Z").toProtoTime()
+    whenever(internalEventGroupsMock.getEventGroup(any()))
+      .thenReturn(INTERNAL_EVENT_GROUP.copy { this.updateTime = updateTime })
     val request = getEventGroupRequest { name = EVENT_GROUP_NAME }
 
     val result =
@@ -492,7 +513,7 @@ class EventGroupsServiceTest {
         runBlocking { service.getEventGroup(request) }
       }
 
-    val expected = EVENT_GROUP
+    val expected = EVENT_GROUP.copy { this.updateTime = updateTime }
 
     verifyProtoArgument(internalEventGroupsMock, EventGroupsCoroutineImplBase::getEventGroup)
       .isEqualTo(
@@ -666,9 +687,12 @@ class EventGroupsServiceTest {
 
   @Test
   fun `createEventGroup returns created event group`() {
+    val updateTime = Instant.parse("2026-01-01T00:00:00.123456789Z").toProtoTime()
+    whenever(internalEventGroupsMock.createEventGroup(any()))
+      .thenReturn(INTERNAL_EVENT_GROUP.copy { this.updateTime = updateTime })
     val request = createEventGroupRequest {
       parent = DATA_PROVIDER_NAME
-      eventGroup = EVENT_GROUP
+      eventGroup = EVENT_GROUP.copy { this.updateTime = timestamp { seconds = 999 } }
       requestId = "foo"
     }
 
@@ -689,7 +713,7 @@ class EventGroupsServiceTest {
           requestId = request.requestId
         }
       )
-    assertThat(response).isEqualTo(EVENT_GROUP)
+    assertThat(response).isEqualTo(EVENT_GROUP.copy { this.updateTime = updateTime })
   }
 
   @Test
@@ -947,6 +971,19 @@ class EventGroupsServiceTest {
 
   @Test
   fun `batchCreateEventGroup returns created event groups`() {
+    val updateTime = Instant.parse("2026-01-01T00:00:00.123456789Z").toProtoTime()
+    whenever(internalEventGroupsMock.batchCreateEventGroups(any()))
+      .thenReturn(
+        internalBatchCreateEventGroupsResponse {
+          eventGroups += INTERNAL_EVENT_GROUP.copy { this.updateTime = updateTime }
+          eventGroups +=
+            INTERNAL_EVENT_GROUP.copy {
+              externalEventGroupId = EVENT_GROUP_EXTERNAL_ID_2
+              externalMeasurementConsumerId = MEASUREMENT_CONSUMER_EXTERNAL_ID_2
+              this.updateTime = updateTime
+            }
+        }
+      )
     val request = batchCreateEventGroupsRequest {
       parent = DATA_PROVIDER_NAME
       requests += createEventGroupRequest {
@@ -998,11 +1035,12 @@ class EventGroupsServiceTest {
     assertThat(response)
       .isEqualTo(
         batchCreateEventGroupsResponse {
-          eventGroups += EVENT_GROUP
+          eventGroups += EVENT_GROUP.copy { this.updateTime = updateTime }
           eventGroups +=
             EVENT_GROUP.copy {
               name = EVENT_GROUP_NAME_2
               measurementConsumer = MEASUREMENT_CONSUMER_NAME_2
+              this.updateTime = updateTime
             }
         }
       )
@@ -1176,14 +1214,19 @@ class EventGroupsServiceTest {
 
   @Test
   fun `updateEventGroup returns event group`() {
-    val request = updateEventGroupRequest { this.eventGroup = EVENT_GROUP }
+    val updateTime = Instant.parse("2026-01-01T00:00:00.123456789Z").toProtoTime()
+    whenever(internalEventGroupsMock.updateEventGroup(any()))
+      .thenReturn(INTERNAL_EVENT_GROUP.copy { this.updateTime = updateTime })
+    val request = updateEventGroupRequest {
+      eventGroup = EVENT_GROUP.copy { this.updateTime = timestamp { seconds = 999 } }
+    }
 
     val result =
       withDataProviderPrincipal(DATA_PROVIDER_NAME) {
         runBlocking { service.updateEventGroup(request) }
       }
 
-    val expected = EVENT_GROUP
+    val expected = EVENT_GROUP.copy { this.updateTime = updateTime }
 
     verifyProtoArgument(internalEventGroupsMock, EventGroupsCoroutineImplBase::updateEventGroup)
       .isEqualTo(
@@ -1408,6 +1451,9 @@ class EventGroupsServiceTest {
 
   @Test
   fun `deleteEventGroup returns event group when edp caller is found`() {
+    val updateTime = Instant.parse("2026-01-01T00:00:00.123456789Z").toProtoTime()
+    whenever(internalEventGroupsMock.deleteEventGroup(any()))
+      .thenReturn(INTERNAL_DELETED_EVENT_GROUP.copy { this.updateTime = updateTime })
     val request = deleteEventGroupRequest { name = EVENT_GROUP_NAME }
 
     val result =
@@ -1415,7 +1461,7 @@ class EventGroupsServiceTest {
         runBlocking { service.deleteEventGroup(request) }
       }
 
-    val expected = DELETED_EVENT_GROUP
+    val expected = DELETED_EVENT_GROUP.copy { this.updateTime = updateTime }
 
     verifyProtoArgument(internalEventGroupsMock, EventGroupsCoroutineImplBase::deleteEventGroup)
       .isEqualTo(
@@ -2280,6 +2326,18 @@ class EventGroupsServiceTest {
 
   @Test
   fun `batchUpdateEventGroup returns event groups`() {
+    val updateTime = Instant.parse("2026-01-01T00:00:00.123456789Z").toProtoTime()
+    whenever(internalEventGroupsMock.batchUpdateEventGroup(any()))
+      .thenReturn(
+        internalBatchUpdateEventGroupsResponse {
+          eventGroups += INTERNAL_EVENT_GROUP.copy { this.updateTime = updateTime }
+          eventGroups +=
+            INTERNAL_EVENT_GROUP.copy {
+              externalEventGroupId = EVENT_GROUP_EXTERNAL_ID_2
+              this.updateTime = updateTime
+            }
+        }
+      )
     val request = batchUpdateEventGroupsRequest {
       parent = DATA_PROVIDER_NAME
       requests += updateEventGroupRequest { eventGroup = EVENT_GROUP }
@@ -2321,8 +2379,12 @@ class EventGroupsServiceTest {
     assertThat(result)
       .isEqualTo(
         batchUpdateEventGroupsResponse {
-          eventGroups += EVENT_GROUP
-          eventGroups += EVENT_GROUP.copy { name = EVENT_GROUP_NAME_2 }
+          eventGroups += EVENT_GROUP.copy { this.updateTime = updateTime }
+          eventGroups +=
+            EVENT_GROUP.copy {
+              name = EVENT_GROUP_NAME_2
+              this.updateTime = updateTime
+            }
         }
       )
   }

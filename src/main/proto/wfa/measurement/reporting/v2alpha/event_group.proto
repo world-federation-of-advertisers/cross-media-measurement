@@ -19,6 +19,7 @@ package wfa.measurement.reporting.v2alpha;
 import "google/api/field_behavior.proto";
 import "google/api/resource.proto";
 import "google/protobuf/any.proto";
+import "google/protobuf/timestamp.proto";
 import "google/protobuf/struct.proto";
 import "google/type/interval.proto";
 import "wfa/measurement/reporting/v2alpha/date_interval.proto";
@@ -163,4 +164,9 @@ message EventGroup {
   }
   // Current state.
   State state = 12 [(google.api.field_behavior) = OUTPUT_ONLY];
+
+  // Time of the latest change to this [EventGroup][].
+  // Set when the EventGroup is created, updated, or deleted.
+  google.protobuf.Timestamp update_time = 13
+      [(google.api.field_behavior) = OUTPUT_ONLY];
 }

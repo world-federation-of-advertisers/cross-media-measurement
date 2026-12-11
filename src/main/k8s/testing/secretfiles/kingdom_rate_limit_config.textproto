@@ -14,6 +14,14 @@ rate_limit {
       average_request_rate: 40
     }
   }
+  # Parallel fixture scans must not consume the shared certificate/setup-call allowance.
+  per_method_rate_limit {
+    key: "wfa.measurement.api.v2alpha.EventGroups/ListEventGroups"
+    value {
+      maximum_request_count: 80
+      average_request_rate: 40
+    }
+  }
   # Protocol verification can read thousands of Measurements in reduced response pages.
   # Keep those fast batched reads independent from the shared setup-call allowance.
   per_method_rate_limit {

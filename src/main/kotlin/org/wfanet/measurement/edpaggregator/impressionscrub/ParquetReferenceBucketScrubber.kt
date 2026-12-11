@@ -1,0 +1,348 @@
+// Copyright 2026 The Cross-Media Measurement Authors
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     https://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+package org.wfanet.measurement.edpaggregator.impressionscrub
+
+import java.util.concurrent.ConcurrentHashMap
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.withContext
+import org.apache.hadoop.conf.Configuration
+import org.apache.hadoop.fs.Path
+import org.apache.parquet.HadoopReadOptions
+import org.apache.parquet.crypto.DecryptionPropertiesFactory
+import org.apache.parquet.crypto.EncryptionPropertiesFactory
+import org.apache.parquet.crypto.FileDecryptionProperties
+import org.apache.parquet.example.data.Group
+import org.apache.parquet.example.data.simple.SimpleGroupFactory
+import org.apache.parquet.hadoop.ParquetFileReader
+import org.apache.parquet.hadoop.ParquetReader
+import org.apache.parquet.hadoop.api.ReadSupport
+import org.apache.parquet.hadoop.example.ExampleParquetWriter
+import org.apache.parquet.hadoop.example.GroupReadSupport
+import org.apache.parquet.hadoop.metadata.ColumnPath
+import org.apache.parquet.hadoop.metadata.CompressionCodecName
+import org.apache.parquet.hadoop.util.HadoopInputFile
+import org.apache.parquet.hadoop.util.HadoopOutputFile
+import org.apache.parquet.io.InputFile
+import org.apache.parquet.io.api.Binary
+import org.apache.parquet.schema.LogicalTypeAnnotation
+import org.apache.parquet.schema.LogicalTypeAnnotation.IntLogicalTypeAnnotation
+import org.apache.parquet.schema.LogicalTypeAnnotation.StringLogicalTypeAnnotation
+import org.apache.parquet.schema.MessageType
+import org.apache.parquet.schema.PrimitiveType
+import org.apache.parquet.schema.PrimitiveType.PrimitiveTypeName
+import org.apache.parquet.schema.Type
+import org.apache.parquet.schema.Types
+import org.wfanet.measurement.edpaggregator.rawimpressions.UserIdDigest
+import org.wfanet.measurement.edpaggregator.rawimpressions.UserIdDigestExtractor
+
+/** Streams an exact Parquet input into an unpublished replacement using the source schema. */
+class ParquetReferenceBucketScrubber(
+  private val readConfig: Configuration,
+  private val writeConfig: Configuration,
+) {
+  /** Returns false without writing [destination] when no value matches. */
+  suspend fun stage(
+    source: Path,
+    destination: Path,
+    column: String,
+    values: Set<String>,
+    archived: Boolean = false,
+  ): Boolean =
+    withContext(Dispatchers.IO) {
+      require(source != destination) { "Scrub output must be staged separately" }
+      val input = HadoopInputFile.fromPath(source, readConfig)
+      val metadata =
+        ParquetFileReader.open(input, HadoopReadOptions.builder(readConfig, source).build()).use {
+          it.footer.fileMetaData
+        }
+      val schema = metadata.schema
+      if (archived && !schema.containsField(column)) return@withContext false
+      require(schema.containsField(column)) { "Reference bucket column is absent" }
+      val index = schema.getFieldIndex(column)
+      val field = schema.getType(index)
+      require(field.isPrimitive && field.repetition != Type.Repetition.REPEATED) {
+        "Reference bucket column must contain a single scalar"
+      }
+      val matcher = matcher(field.asPrimitiveType(), index, values)
+      var found = false
+      var rowCount = 0L
+      read(input, readConfig).use { reader ->
+        while (true) {
+          ensureActive()
+          val row = reader.read() ?: break
+          rowCount++
+          if (matcher(row)) found = true
+        }
+      }
+      if (!found) return@withContext false
+
+      val outputSchema =
+        if (field.isRepetition(Type.Repetition.REQUIRED)) {
+          val primitive = field.asPrimitiveType()
+          val outputField =
+            Types.optional(primitive.primitiveTypeName)
+              .columnOrder(primitive.columnOrder())
+              .apply {
+                primitive.logicalTypeAnnotation?.let { this.`as`(it) }
+                primitive.id?.let { id(it.intValue()) }
+              }
+              .named(primitive.name)
+          MessageType(
+            schema.name,
+            schema.fields.mapIndexed { i, type -> if (i == index) outputField else type },
+          )
+        } else {
+          schema
+        }
+      // Parquet permits plaintext when its factory or key is absent. Resolve the keys before
+      // opening the staging output and pass the resulting encryption properties explicitly.
+      val encryption =
+        checkNotNull(
+          EncryptionPropertiesFactory.loadFactory(writeConfig)
+            ?.getFileEncryptionProperties(writeConfig, destination, null)
+        ) {
+          "Encryption must be configured before writing a Parquet replacement"
+        }
+      check(
+        outputSchema.columns.all {
+          encryption.getColumnProperties(ColumnPath.get(*it.path)).isEncrypted
+        }
+      ) {
+        "Every column of a Parquet replacement must be encrypted"
+      }
+      val replacementKeyRetriever =
+        checkNotNull(
+          DecryptionPropertiesFactory.loadFactory(writeConfig)
+            ?.getFileDecryptionProperties(writeConfig, destination)
+            ?.keyRetriever
+        ) {
+          "A key retriever is required to verify an encrypted Parquet replacement"
+        }
+      val decryption =
+        FileDecryptionProperties.builder().withKeyRetriever(replacementKeyRetriever).build()
+
+      val groupFactory = SimpleGroupFactory(outputSchema)
+      val output = HadoopOutputFile.fromPath(destination, writeConfig)
+      ExampleParquetWriter.builder(output)
+        .withConf(writeConfig)
+        .withEncryption(encryption)
+        .withType(outputSchema)
+        .withCompressionCodec(CompressionCodecName.SNAPPY)
+        .withExtraMetaData(metadata.keyValueMetaData.filterKeys { it != "writer.model.name" })
+        .build()
+        .use { writer ->
+          read(input, readConfig).use { reader ->
+            while (true) {
+              ensureActive()
+              val row = reader.read() ?: break
+              val replacement = groupFactory.newGroup()
+              copy(row, replacement, if (matcher(row)) index else -1)
+              writer.write(replacement)
+            }
+          }
+        }
+
+      var verifiedCount = 0L
+      // The ordinary Parquet crypto factory allows plaintext. The replacement must decrypt.
+      val replacementInput = HadoopInputFile.fromPath(destination, writeConfig)
+      read(replacementInput, writeConfig, decryption).use { reader ->
+        while (true) {
+          ensureActive()
+          val row = reader.read() ?: break
+          check(!matcher(row)) { "A staged Parquet replacement still contains a matching value" }
+          verifiedCount++
+        }
+      }
+      check(verifiedCount == rowCount) { "Staged Parquet row count differs from source" }
+      true
+    }
+
+  /** Reads the same event-ID bytes that the ranker hashes, before the buckets are cleared. */
+  suspend fun collectRankFingerprints(
+    source: Path,
+    column: String,
+    values: Set<String>,
+    eventIdColumns: Set<String>,
+    archived: Boolean = false,
+    emit: (column: String, digest: UserIdDigest) -> Unit,
+  ) =
+    withContext(Dispatchers.IO) {
+      val input = HadoopInputFile.fromPath(source, readConfig)
+      val schema =
+        ParquetFileReader.open(input, HadoopReadOptions.builder(readConfig, source).build()).use {
+          it.footer.fileMetaData.schema
+        }
+      if (archived && !schema.containsField(column)) return@withContext
+      require(schema.containsField(column)) { "Reference bucket column is absent" }
+      val index = schema.getFieldIndex(column)
+      val field = schema.getType(index)
+      require(field.isPrimitive && field.repetition != Type.Repetition.REPEATED) {
+        "Reference bucket column must contain a single scalar"
+      }
+      val matches = matcher(field.asPrimitiveType(), index, values)
+      val eventFields =
+        eventIdColumns.filter(schema::containsField).associateWith(schema::getFieldIndex)
+      for (eventIndex in eventFields.values) {
+        val eventField = schema.getType(eventIndex)
+        require(
+          eventField.isPrimitive &&
+            eventField.asPrimitiveType().primitiveTypeName == PrimitiveTypeName.BINARY &&
+            eventField.repetition != Type.Repetition.REPEATED
+        ) {
+          "Rank event ID columns must contain scalar bytes or text"
+        }
+      }
+      val digests = UserIdDigestExtractor()
+      read(input, readConfig).use { reader ->
+        while (true) {
+          ensureActive()
+          val row = reader.read() ?: break
+          if (!matches(row)) continue
+          var identified = false
+          for ((eventColumn, eventIndex) in eventFields) {
+            if (row.getFieldRepetitionCount(eventIndex) == 0) continue
+            val eventId = row.getBinary(eventIndex, 0)
+            val bytes =
+              if (schema.getType(eventIndex).logicalTypeAnnotation is StringLogicalTypeAnnotation) {
+                java.nio.ByteBuffer.wrap(eventId.toStringUsingUTF8().encodeToByteArray())
+              } else {
+                eventId.toByteBuffer()
+              }
+            emit(eventColumn, digests.extract(bytes))
+            identified = true
+          }
+          check(identified) {
+            "A matching raw impression has no configured event ID for rank purge"
+          }
+        }
+      }
+    }
+
+  private fun read(
+    input: InputFile,
+    conf: Configuration,
+    decryption: FileDecryptionProperties? = null,
+  ): ParquetReader<Group> =
+    GroupReaderBuilder(input)
+      .withConf(conf)
+      .apply { decryption?.let { withDecryption(it) } }
+      .build()
+
+  private class GroupReaderBuilder(input: InputFile) : ParquetReader.Builder<Group>(input) {
+    override fun getReadSupport(): ReadSupport<Group> = GroupReadSupport()
+  }
+
+  private fun matcher(type: PrimitiveType, index: Int, values: Set<String>): (Group) -> Boolean {
+    val compile = { compileMatcher(type, values) }
+    val match = (values as? ReferenceBucketIds)?.matcher(type, compile) ?: compile()
+    return { row -> row.getFieldRepetitionCount(index) != 0 && match(row, index) }
+  }
+
+  private fun compileMatcher(type: PrimitiveType, values: Set<String>): BucketMatcher {
+    val annotation = type.logicalTypeAnnotation
+    return when (type.primitiveTypeName) {
+      PrimitiveTypeName.INT32 -> {
+        require(
+          annotation is IntLogicalTypeAnnotation &&
+            !annotation.isSigned &&
+            annotation.bitWidth == 32
+        ) {
+          "Reference bucket column must use a UTF-8 string, unsigned 32-bit integer, or 64-bit integer"
+        }
+        val ids =
+          values.mapTo(mutableSetOf()) {
+            val id = it.toUIntOrNull()
+            requireNotNull(id) { "Reference bucket is outside the Parquet integer column range" }
+              .toInt()
+          }
+        val match: BucketMatcher = { row, index -> row.getInteger(index, 0) in ids }
+        match
+      }
+      PrimitiveTypeName.INT64 -> {
+        require(annotation == null || annotation is IntLogicalTypeAnnotation) {
+          "Reference bucket column must contain integers or UTF-8 strings"
+        }
+        val signed = annotation !is IntLogicalTypeAnnotation || annotation.isSigned
+        val ids =
+          values.mapTo(mutableSetOf()) {
+            val id = if (signed) it.toLongOrNull() else it.toULongOrNull()?.toLong()
+            requireNotNull(id) { "Reference bucket is outside the Parquet integer column range" }
+          }
+        val match: BucketMatcher = { row, index -> row.getLong(index, 0) in ids }
+        match
+      }
+      PrimitiveTypeName.BINARY -> {
+        require(annotation is StringLogicalTypeAnnotation) {
+          "A binary reference bucket column must be annotated as a UTF-8 string"
+        }
+        val ids = values.mapTo(mutableSetOf()) { Binary.fromString(it) }
+        val match: BucketMatcher = { row, index -> row.getBinary(index, 0) in ids }
+        match
+      }
+      else -> throw IllegalArgumentException("Unsupported reference bucket column type")
+    }
+  }
+
+  private fun copy(source: Group, destination: Group, omit: Int) {
+    for ((fieldIndex, field) in source.type.fields.withIndex()) {
+      if (fieldIndex == omit) continue
+      repeat(source.getFieldRepetitionCount(fieldIndex)) { valueIndex ->
+        if (!field.isPrimitive) {
+          copy(source.getGroup(fieldIndex, valueIndex), destination.addGroup(fieldIndex), -1)
+        } else {
+          when (field.asPrimitiveType().primitiveTypeName) {
+            PrimitiveTypeName.INT32 ->
+              destination.add(fieldIndex, source.getInteger(fieldIndex, valueIndex))
+            PrimitiveTypeName.INT64 ->
+              destination.add(fieldIndex, source.getLong(fieldIndex, valueIndex))
+            PrimitiveTypeName.BOOLEAN ->
+              destination.add(fieldIndex, source.getBoolean(fieldIndex, valueIndex))
+            PrimitiveTypeName.FLOAT ->
+              destination.add(fieldIndex, source.getFloat(fieldIndex, valueIndex))
+            PrimitiveTypeName.DOUBLE ->
+              destination.add(fieldIndex, source.getDouble(fieldIndex, valueIndex))
+            PrimitiveTypeName.INT96 ->
+              destination.add(fieldIndex, source.getInt96(fieldIndex, valueIndex))
+            PrimitiveTypeName.BINARY,
+            PrimitiveTypeName.FIXED_LEN_BYTE_ARRAY ->
+              destination.add(fieldIndex, source.getBinary(fieldIndex, valueIndex))
+          }
+        }
+      }
+    }
+  }
+}
+
+private typealias BucketMatcher = (Group, Int) -> Boolean
+
+/** Reuses the typed lookup for every file with the same column type in this ID list's lifetime. */
+internal class ReferenceBucketIds(private val values: Set<String>) : Set<String> by values {
+  private val lookups = ConcurrentHashMap<ColumnType, BucketMatcher>()
+
+  fun matcher(type: PrimitiveType, compile: () -> BucketMatcher): BucketMatcher =
+    lookups.computeIfAbsent(ColumnType(type.primitiveTypeName, type.logicalTypeAnnotation)) {
+      compile()
+    }
+
+  override fun equals(other: Any?): Boolean = values == other
+
+  override fun hashCode(): Int = values.hashCode()
+
+  private data class ColumnType(
+    val name: PrimitiveTypeName,
+    val annotation: LogicalTypeAnnotation?,
+  )
+}

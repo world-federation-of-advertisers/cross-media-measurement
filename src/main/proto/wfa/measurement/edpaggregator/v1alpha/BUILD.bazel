@@ -714,3 +714,76 @@ kt_jvm_proto_library(
     name = "data_availability_cleanup_params_kt_jvm_proto",
     deps = [":data_availability_cleanup_params_proto"],
 )
+
+proto_library(
+    name = "impression_scrub_params_proto",
+    srcs = ["impression_scrub_params.proto"],
+    strip_import_prefix = _IMPORT_PREFIX,
+    deps = [
+        "@com_google_googleapis//google/api:field_behavior_proto",
+        "@com_google_googleapis//google/api:resource_proto",
+    ],
+)
+
+kt_jvm_proto_library(
+    name = "impression_scrub_params_kt_jvm_proto",
+    deps = [":impression_scrub_params_proto"],
+)
+
+proto_library(
+    name = "impression_scrub_publication_service_proto",
+    srcs = ["impression_scrub_publication_service.proto"],
+    strip_import_prefix = _IMPORT_PREFIX,
+    deps = [
+        "@com_google_googleapis//google/api:client_proto",
+        "@com_google_googleapis//google/api:field_behavior_proto",
+        "@com_google_googleapis//google/api:field_info_proto",
+        "@com_google_googleapis//google/api:resource_proto",
+    ],
+)
+
+kt_jvm_grpc_proto_library(
+    name = "impression_scrub_publication_service_kt_jvm_grpc_proto",
+    deps = [":impression_scrub_publication_service_proto"],
+)
+
+proto_library(
+    name = "impression_deletion_service_proto",
+    srcs = ["impression_deletion_service.proto"],
+    strip_import_prefix = _IMPORT_PREFIX,
+    deps = [
+        ":impression_scrub_params_proto",
+        "@com_google_googleapis//google/api:client_proto",
+        "@com_google_googleapis//google/api:field_behavior_proto",
+        "@com_google_googleapis//google/api:resource_proto",
+        "@com_google_protobuf//:timestamp_proto",
+    ],
+)
+
+kt_jvm_grpc_proto_library(
+    name = "impression_deletion_service_kt_jvm_grpc_proto",
+    deps = [":impression_deletion_service_proto"],
+)
+
+proto_library(
+    name = "impression_deletion_task_proto",
+    srcs = ["impression_deletion_task.proto"],
+    strip_import_prefix = _IMPORT_PREFIX,
+    deps = ["@com_google_googleapis//google/api:resource_proto"],
+)
+
+kt_jvm_proto_library(
+    name = "impression_deletion_task_kt_jvm_proto",
+    deps = [":impression_deletion_task_proto"],
+)
+
+proto_library(
+    name = "impression_deletion_manifest_proto",
+    srcs = ["impression_deletion_manifest.proto"],
+    strip_import_prefix = _IMPORT_PREFIX,
+)
+
+kt_jvm_proto_library(
+    name = "impression_deletion_manifest_kt_jvm_proto",
+    deps = [":impression_deletion_manifest_proto"],
+)
