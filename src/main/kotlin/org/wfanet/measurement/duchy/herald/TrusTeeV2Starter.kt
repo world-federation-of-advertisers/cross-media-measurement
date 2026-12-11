@@ -18,8 +18,8 @@ import org.wfanet.measurement.api.Version
 import org.wfanet.measurement.api.v2alpha.MeasurementSpec
 import org.wfanet.measurement.duchy.toProtocolStage
 import org.wfanet.measurement.duchy.utils.key
+import org.wfanet.measurement.duchy.utils.toDuchyRequisitionDetails
 import org.wfanet.measurement.duchy.utils.toKingdomComputationDetails
-import org.wfanet.measurement.duchy.utils.toRequisitionEntries
 import org.wfanet.measurement.internal.duchy.ComputationToken
 import org.wfanet.measurement.internal.duchy.ComputationTypeEnum
 import org.wfanet.measurement.internal.duchy.ComputationsGrpcKt
@@ -34,11 +34,13 @@ import org.wfanet.measurement.internal.duchy.computationDetails
 import org.wfanet.measurement.internal.duchy.config.RoleInComputation
 import org.wfanet.measurement.internal.duchy.config.TrusTeeSetupConfig
 import org.wfanet.measurement.internal.duchy.createComputationRequest
+import org.wfanet.measurement.internal.duchy.externalRequisitionKey
 import org.wfanet.measurement.internal.duchy.populationAttributeValue
 import org.wfanet.measurement.internal.duchy.populationSpec
 import org.wfanet.measurement.internal.duchy.protocol.TrusTeeV2.Stage
 import org.wfanet.measurement.internal.duchy.protocol.TrusTeeV2Kt
 import org.wfanet.measurement.internal.duchy.query
+import org.wfanet.measurement.internal.duchy.requisitionEntry
 import org.wfanet.measurement.internal.duchy.vectorSet
 import org.wfanet.measurement.internal.duchy.vidFilter
 import org.wfanet.measurement.system.v1alpha.Computation
@@ -101,8 +103,15 @@ object TrusTeeV2Starter {
         }
     }
 
+    // A multimeasurement Requisition is fulfilled without a fingerprint, so it is keyed by ID
+    // alone.
     val requisitions =
-      systemComputation.requisitionsList.toRequisitionEntries(systemComputation.measurementSpec)
+      systemComputation.requisitionsList.map {
+        requisitionEntry {
+          key = externalRequisitionKey { externalRequisitionId = it.key.requisitionId }
+          value = it.toDuchyRequisitionDetails()
+        }
+      }
 
     computationStorageClient.createComputation(
       createComputationRequest {

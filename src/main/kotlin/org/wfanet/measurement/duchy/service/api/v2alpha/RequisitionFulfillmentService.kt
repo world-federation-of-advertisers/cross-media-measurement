@@ -116,7 +116,11 @@ class RequisitionFulfillmentService(
           ) {
             // A multimeasurement fulfillment has no nonce; that is checked against the computation
             // below.
-            if (!header.hasTrusTeeV2()) {
+            if (header.hasTrusTeeV2()) {
+              grpcRequire(header.requisitionFingerprint.isEmpty) {
+                "requisition_fingerprint specified for a TrusTEE v2 fulfillment"
+              }
+            } else {
               grpcRequire(header.nonce != 0L) { "nonce unspecified" }
             }
 
@@ -135,8 +139,7 @@ class RequisitionFulfillmentService(
             }
             val requisitionMetadata =
               if (isTrusTeeV2) {
-                // The plaintext RequisitionSpec of a multimeasurement has no nonce. Its fingerprint
-                // already matched in the computation lookup.
+                // The plaintext RequisitionSpec of a multimeasurement has no nonce.
                 grpcRequire(header.nonce == 0L) { "nonce specified for a TrusTEE v2 fulfillment" }
                 token.requisitionsList.find { it.externalKey == externalRequisitionKey }
                   ?: failGrpc(Status.NOT_FOUND) { "Requisition not found" }
