@@ -42,6 +42,7 @@ class ImpressionDeletionBatchStager(
     val eligibleColumns: Set<String>,
     val protectedEventIdColumns: Set<String>,
     val canPreserveArchives: Boolean,
+    val canPurgeRankMaps: Boolean,
     val cleanupStaging: suspend () -> Unit,
   )
 
@@ -74,6 +75,9 @@ class ImpressionDeletionBatchStager(
     }
     if (scope.archiveAction == PURGE_ARCHIVED_FILES && !context.canPreserveArchives) {
       throw InvalidInput("The DataProvider has no archive storage configured")
+    }
+    if (scope.purgeRankMaps && !context.canPurgeRankMaps) {
+      throw InvalidInput("The DataProvider has no rank map storage configured")
     }
     // A permanent input error may release the reservation only before sealing the plan.
     try {

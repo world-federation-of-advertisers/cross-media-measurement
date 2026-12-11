@@ -62,7 +62,7 @@ class ImpressionDeletionManifestsTest {
     }
 
   @Test
-  fun `batches are stored under their emission order before inventory is indexed`() =
+  fun `inventory retains an early batch index when a later batch fills first`() =
     runBlocking<Unit> {
       val manifests = ImpressionDeletionManifests(MemoryObjects())
       val early = family(1)
@@ -75,10 +75,17 @@ class ImpressionDeletionManifestsTest {
       val plan = manifests.seal(1, config, flowOf(early, b, c))
 
       assertThat(manifests.loadBatch(plan, 0).families)
+        .containsExactly(early.withoutPlanningSizes())
+      assertThat(manifests.loadBatch(plan, 1).families)
         .containsExactly(b.withoutPlanningSizes(), c.withoutPlanningSizes())
         .inOrder()
-      assertThat(manifests.loadBatch(plan, 1).families)
-        .containsExactly(early.withoutPlanningSizes())
+      assertThat(manifests.indexedBaseline(plan).toList())
+        .containsExactly(
+          ImpressionDeletionManifests.IndexedFamily(early.withoutPlanningSizes(), 0),
+          ImpressionDeletionManifests.IndexedFamily(b.withoutPlanningSizes(), 1),
+          ImpressionDeletionManifests.IndexedFamily(c.withoutPlanningSizes(), 1),
+        )
+        .inOrder()
     }
 
   @Test
