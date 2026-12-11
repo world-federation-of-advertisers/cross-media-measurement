@@ -2510,6 +2510,7 @@ providers=example-edp
 vid-labeling-config=gs://example-edpa-config/vid-labeling-dispatcher-config.textproto
 input-prefix=gs://example-scrub-input/requests
 max-files-in-parallel=10
+metadata-inventory-requests-per-second=10
 example-edp.private-stage=gs://example-scrub-output/encrypted-staging
 example-edp.raw-prefix=gs://example-impressions/raw
 example-edp.event-id-columns=event_id
@@ -2521,6 +2522,12 @@ verified-no-soft-delete-buckets=example-impressions
 Set `max-files-in-parallel` to cap how many current raw Parquet files a worker
 can scan, rewrite, and verify at once. The default is 10. Use 1 to process
 files serially. The worker publishes one verified replacement at a time.
+
+Set `metadata-inventory-requests-per-second` to a positive integer to cap raw
+upload and file inventory requests to Metadata Storage. The default is 10
+requests per second per deletion worker process, shared across providers and
+including continuation pages. When sizing a deployment, account for the total
+rate across all worker processes separately from file processing concurrency.
 
 Set `vid-labeling-config` to the same trusted configuration used by the VID
 Labeling Dispatcher. The worker reads it at startup. If the mapping changes,
