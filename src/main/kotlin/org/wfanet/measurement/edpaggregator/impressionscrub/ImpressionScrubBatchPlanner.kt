@@ -57,10 +57,15 @@ data class ImpressionScrubFileFamily(
   val live: Generation?,
   val archived: List<Generation>,
 ) {
-  data class Generation(val number: Long, val sizeBytes: Long, val isSoftDeleted: Boolean = false) {
+  /** [sizeBytes] is supplied by the listing for planning and omitted in sealed plans. */
+  data class Generation(
+    val number: Long,
+    val sizeBytes: Long?,
+    val isSoftDeleted: Boolean = false,
+  ) {
     init {
       require(number > 0) { "An exact object generation is required" }
-      require(sizeBytes >= 0) { "The object size cannot be negative" }
+      require(sizeBytes == null || sizeBytes >= 0) { "The object size cannot be negative" }
     }
   }
 
@@ -75,15 +80,18 @@ data class ImpressionScrubFileFamily(
   }
 
   fun stagingBytes(keepArchives: Boolean): Long {
-    val liveBytes = live?.sizeBytes ?: 0L
+    val liveBytes = live?.let { it.planningSizeBytes() } ?: 0L
     return if (keepArchives) {
       archived.fold(liveBytes) { size, version ->
-        if (version.isSoftDeleted) size else Math.addExact(size, version.sizeBytes)
+        if (version.isSoftDeleted) size else Math.addExact(size, version.planningSizeBytes())
       }
     } else {
       liveBytes
     }
   }
+
+  private fun Generation.planningSizeBytes(): Long =
+    checkNotNull(sizeBytes) { "A file size is required to plan a deletion batch" }
 }
 
 data class ImpressionScrubBatch(
