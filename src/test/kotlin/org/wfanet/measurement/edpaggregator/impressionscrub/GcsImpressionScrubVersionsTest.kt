@@ -362,8 +362,8 @@ class GcsImpressionScrubVersionsTest {
 
     assertThat(versions.reconcileRankReplacement(active, staged, replacementUri))
       .isEqualTo(expected)
-    assertThrows(IllegalStateException::class.java) {
-      runBlocking { versions.reconcileRankReplacement(active, staged, replacementUri) }
+    assertFailsWith<IllegalStateException> {
+      versions.reconcileRankReplacement(active, staged, replacementUri)
     }
     Unit
   }
