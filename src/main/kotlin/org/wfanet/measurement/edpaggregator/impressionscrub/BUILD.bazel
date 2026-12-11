@@ -87,11 +87,11 @@ kt_jvm_library(
     ],
     deps = [
         ":impression_scrub_app",
+        "//imports/java/com/google/auth:credentials",
         "//src/main/kotlin/org/wfanet/measurement/edpaggregator/rawimpressions:gcs_hadoop_configuration",
         "//src/main/kotlin/org/wfanet/measurement/edpaggregator/rawimpressions:raw_impression_blob",
         "//src/main/kotlin/org/wfanet/measurement/edpaggregator/rawimpressions:user_id_digest",
         "//src/main/proto/wfa/measurement/edpaggregator/v1alpha:encrypted_dek_kt_jvm_proto",
-        "@maven//:com_google_auth_google_auth_library_credentials",
         "@wfa_common_jvm//imports/java/com/google/cloud:core",
         "@wfa_common_jvm//imports/java/com/google/cloud/storage",
         "@wfa_common_jvm//imports/java/com/google/crypto/tink",
