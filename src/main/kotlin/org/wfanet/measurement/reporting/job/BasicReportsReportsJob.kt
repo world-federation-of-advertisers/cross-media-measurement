@@ -20,7 +20,9 @@ import com.google.protobuf.Descriptors
 import com.google.protobuf.Timestamp
 import com.google.type.Date
 import com.google.type.date
+import io.grpc.Context
 import io.grpc.StatusException
+import io.grpc.kotlin.GrpcContextElement
 import io.opentelemetry.api.common.Attributes
 import io.opentelemetry.api.trace.Span
 import io.opentelemetry.api.trace.StatusCode
@@ -33,7 +35,8 @@ import java.util.logging.Level
 import java.util.logging.Logger
 import kotlin.math.roundToInt
 import kotlinx.coroutines.CancellationException
-import org.wfanet.measurement.access.client.v1alpha.TrustedPrincipalAuthInterceptor
+import kotlinx.coroutines.withContext
+import org.wfanet.measurement.access.client.v1alpha.withPrincipalAndScopes
 import org.wfanet.measurement.access.v1alpha.principal
 import org.wfanet.measurement.api.v2alpha.EventMessageDescriptor
 import org.wfanet.measurement.api.v2alpha.MeasurementConsumerKey
@@ -55,7 +58,6 @@ import org.wfanet.measurement.internal.reporting.v2.ListBasicReportsRequestKt
 import org.wfanet.measurement.internal.reporting.v2.MetricCalculationSpec
 import org.wfanet.measurement.internal.reporting.v2.MetricCalculationSpecsGrpcKt.MetricCalculationSpecsCoroutineStub as InternalMetricCalculationSpecsCoroutineStub
 import org.wfanet.measurement.internal.reporting.v2.MetricFrequencySpec
-import org.wfanet.measurement.internal.reporting.v2.MetricsGrpcKt.MetricsCoroutineStub as InternalMetricsCoroutineStub
 import org.wfanet.measurement.internal.reporting.v2.NoiseMechanism
 import org.wfanet.measurement.internal.reporting.v2.ReportResult
 import org.wfanet.measurement.internal.reporting.v2.ReportResultsGrpcKt.ReportResultsCoroutineStub
@@ -63,7 +65,6 @@ import org.wfanet.measurement.internal.reporting.v2.ReportingSetResult.Dimension
 import org.wfanet.measurement.internal.reporting.v2.ReportingSetResult.ReportingWindowResult.NoisyReportResultValues.NoisyMetricSet
 import org.wfanet.measurement.internal.reporting.v2.ReportingSetResultKt
 import org.wfanet.measurement.internal.reporting.v2.batchGetMetricCalculationSpecsRequest
-import org.wfanet.measurement.internal.reporting.v2.batchGetMetricsRequest
 import org.wfanet.measurement.internal.reporting.v2.cleanupReportResultAssembliesRequest
 import org.wfanet.measurement.internal.reporting.v2.createReportingSetResultRequest
 import org.wfanet.measurement.internal.reporting.v2.eventTemplateField
@@ -74,28 +75,27 @@ import org.wfanet.measurement.internal.reporting.v2.reportResult
 import org.wfanet.measurement.internal.reporting.v2.reportingSetResult
 import org.wfanet.measurement.reporting.service.api.v2alpha.BasicReportKey
 import org.wfanet.measurement.reporting.service.api.v2alpha.MetricCalculationSpecKey
-import org.wfanet.measurement.reporting.service.api.v2alpha.MetricKey
 import org.wfanet.measurement.reporting.service.api.v2alpha.ReportKey
 import org.wfanet.measurement.reporting.service.api.v2alpha.ReportingSetKey
+import org.wfanet.measurement.reporting.service.api.v2alpha.ReportsService.ReportWithThresholdedNoise
 import org.wfanet.measurement.reporting.service.api.v2alpha.buildCelExpression
 import org.wfanet.measurement.reporting.service.api.v2alpha.buildCelExpressions
 import org.wfanet.measurement.reporting.service.api.v2alpha.toEventFilter
 import org.wfanet.measurement.reporting.service.api.v2alpha.toImpressionQualificationFilterSpec
 import org.wfanet.measurement.reporting.service.internal.InvalidBasicReportException
 import org.wfanet.measurement.reporting.service.internal.Normalization
+import org.wfanet.measurement.reporting.v2alpha.GetReportRequest
 import org.wfanet.measurement.reporting.v2alpha.MetricResult
 import org.wfanet.measurement.reporting.v2alpha.MetricSpec
 import org.wfanet.measurement.reporting.v2alpha.Report
-import org.wfanet.measurement.reporting.v2alpha.ReportsGrpcKt.ReportsCoroutineStub
 import org.wfanet.measurement.reporting.v2alpha.UnivariateStatistics
 import org.wfanet.measurement.reporting.v2alpha.getReportRequest
 
 class BasicReportsReportsJob(
   private val measurementConsumerConfigs: MeasurementConsumerConfigs,
   private val internalBasicReportsStub: InternalBasicReportsCoroutineStub,
-  private val reportsStub: ReportsCoroutineStub,
+  private val loadReport: suspend (GetReportRequest) -> ReportWithThresholdedNoise,
   private val internalMetricCalculationSpecsStub: InternalMetricCalculationSpecsCoroutineStub,
-  private val internalMetricsStub: InternalMetricsCoroutineStub,
   private val reportResultsStub: ReportResultsCoroutineStub,
   private val eventMessageDescriptor: EventMessageDescriptor?,
   private val clock: Clock,
@@ -181,16 +181,17 @@ class BasicReportsReportsJob(
                 "reporting.basic_report.report_fetch_started",
                 Attributes.of(ReportTraceAttributes.REPORT_NAME, reportName),
               )
-              val report =
-                reportsStub
-                  .withCallCredentials(
-                    TrustedPrincipalAuthInterceptor.Credentials(
-                      // TODO(@SanjayVas): Read full Principal from Access.
-                      principal { name = measurementConsumerConfig.offlinePrincipal },
-                      setOf("reporting.reports.get", "reporting.metrics.get"),
-                    )
+              val context =
+                Context.current()
+                  .withPrincipalAndScopes(
+                    // TODO(@SanjayVas): Read full Principal from Access.
+                    principal { name = measurementConsumerConfig.offlinePrincipal },
+                    setOf("reporting.reports.get", "reporting.metrics.get"),
                   )
-                  .getReport(getReportRequest { name = reportName })
+              val (report, thresholdedNoiseByMetricName) =
+                withContext(GrpcContextElement(context)) {
+                  loadReport(getReportRequest { name = reportName })
+                }
 
               span.setAttribute(ReportTraceAttributes.REPORT_STATE, report.state.name)
               span.addEvent(
@@ -210,6 +211,7 @@ class BasicReportsReportsJob(
                             reportResult,
                             basicReport,
                             report,
+                            thresholdedNoiseByMetricName,
                             eventTemplateFieldsByPath,
                             eventTemplateFieldByPredicate,
                           )
@@ -430,6 +432,7 @@ class BasicReportsReportsJob(
     reportResult: ReportResult,
     basicReport: BasicReport,
     report: Report,
+    thresholdedNoiseByMetricName: Map<String, Set<NoiseMechanism>>,
     eventTemplateFieldsByPath: Map<String, EventMessageDescriptor.EventTemplateFieldInfo>,
     eventTemplateFieldByPredicate: Map<String, EventTemplateField>,
   ): List<CreateReportingSetResultRequest> {
@@ -437,7 +440,11 @@ class BasicReportsReportsJob(
       populationCountByPopulationResultKey: Map<PopulationResultKey, Long>,
       reportingSetResultInfoByReportingSetResultInfoKey:
         Map<ReportingSetResultInfoKey, ReportingSetResultInfo>) =
-      buildReportResultInfo(report, basicReport.cmmsMeasurementConsumerId)
+      buildReportResultInfo(
+        report,
+        basicReport.cmmsMeasurementConsumerId,
+        thresholdedNoiseByMetricName,
+      )
     val filterInfoByFilter: Map<String, FilterInfo> =
       buildFilterInfoByFilterString(basicReport, eventTemplateFieldsByPath)
 
@@ -572,6 +579,7 @@ class BasicReportsReportsJob(
   private suspend fun buildReportResultInfo(
     report: Report,
     cmmsMeasurementConsumerId: String,
+    thresholdedNoiseByMetricName: Map<String, Set<NoiseMechanism>>,
   ): ReportResultInfo {
     val reportStart = report.reportingInterval.reportStart
 
@@ -581,8 +589,6 @@ class BasicReportsReportsJob(
         cmmsMeasurementConsumerId = cmmsMeasurementConsumerId,
       )
 
-    val thresholdedNoiseMechanismsByMetricName =
-      readThresholdedNoiseMechanismsByMetricName(report, cmmsMeasurementConsumerId)
     val populationCountByPopulationResultKey: MutableMap<PopulationResultKey, Long> = mutableMapOf()
     val reportingSetResultInfoByReportingSetResultInfoKey:
       Map<ReportingSetResultInfoKey, ReportingSetResultInfo> =
@@ -669,7 +675,7 @@ class BasicReportsReportsJob(
                 }
 
               metricResults.thresholdedNoiseMechanisms +=
-                thresholdedNoiseMechanismsByMetricName[resultAttribute.metric].orEmpty()
+                thresholdedNoiseByMetricName[resultAttribute.metric].orEmpty()
 
               @Suppress("WHEN_ENUM_CAN_BE_NULL_IN_JAVA") // Protobuf oneof cannot be null.
               when (resultAttribute.metricSpec.typeCase) {
@@ -713,60 +719,6 @@ class BasicReportsReportsJob(
       populationCountByPopulationResultKey,
       reportingSetResultInfoByReportingSetResultInfoKey,
     )
-  }
-
-  private suspend fun readThresholdedNoiseMechanismsByMetricName(
-    report: Report,
-    cmmsMeasurementConsumerId: String,
-  ): Map<String, Set<NoiseMechanism>> {
-    val metricIds =
-      report.metricCalculationResultsList
-        .asSequence()
-        .flatMap { it.resultAttributesList.asSequence() }
-        .filter { it.metricSpec.hasReach() || it.metricSpec.hasReachAndFrequency() }
-        .mapNotNull { MetricKey.fromName(it.metric) }
-        .onEach {
-          require(it.cmmsMeasurementConsumerId == cmmsMeasurementConsumerId) {
-            "Metric belongs to a different MeasurementConsumer"
-          }
-        }
-        .map { it.metricId }
-        .distinct()
-
-    return buildMap {
-      for (batch in metricIds.chunked(METRIC_BATCH_SIZE)) {
-        val response =
-          internalMetricsStub.batchGetMetrics(
-            batchGetMetricsRequest {
-              this.cmmsMeasurementConsumerId = cmmsMeasurementConsumerId
-              externalMetricIds += batch
-            }
-          )
-        for (metric in response.metricsList) {
-          val mechanisms = buildSet {
-            for (weightedMeasurement in metric.weightedMeasurementsList) {
-              if (weightedMeasurement.weight == 0) {
-                continue
-              }
-              for (result in weightedMeasurement.measurement.details.resultsList) {
-                if (!result.resultThresholdsEnabled) {
-                  continue
-                }
-                if (result.hasReach()) {
-                  add(result.reach.noiseMechanism)
-                }
-                if (result.hasFrequency()) {
-                  add(result.frequency.noiseMechanism)
-                }
-              }
-            }
-            remove(NoiseMechanism.NOISE_MECHANISM_UNSPECIFIED)
-            remove(NoiseMechanism.UNRECOGNIZED)
-          }
-          put(MetricKey(cmmsMeasurementConsumerId, metric.externalMetricId).toName(), mechanisms)
-        }
-      }
-    }
   }
 
   /** Builds the calculation specification lookup for the results in [report]. */
@@ -1082,7 +1034,6 @@ class BasicReportsReportsJob(
   companion object {
     private val logger: Logger = Logger.getLogger(BasicReportsReportsJob::class.java.name)
     private const val BATCH_SIZE = 10
-    private const val METRIC_BATCH_SIZE = 1000
     private const val METRIC_CALCULATION_SPEC_BATCH_SIZE = 1000
   }
 }

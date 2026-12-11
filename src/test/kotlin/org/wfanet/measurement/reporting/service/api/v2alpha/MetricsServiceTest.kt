@@ -12844,6 +12844,65 @@ class MetricsServiceTest {
     }
 
   @Test
+  fun `report metric read returns thresholded noise without rereading succeeded metrics`() =
+    runBlocking {
+      wheneverBlocking {
+        permissionsServiceMock.checkPermissions(hasPrincipal(PRINCIPAL.name))
+      } doReturn checkPermissionsResponse { permissions += PermissionName.GET }
+
+      val original = INTERNAL_SUCCEEDED_INCREMENTAL_REACH_METRIC
+      val metric =
+        original.copy {
+          weightedMeasurements.clear()
+          weightedMeasurements +=
+            original.weightedMeasurementsList.mapIndexed { index, weighted ->
+              val measurement = weighted.measurement
+              weighted.copy {
+                this.measurement =
+                  measurement.copy {
+                    details =
+                      measurement.details.copy {
+                        results.clear()
+                        results +=
+                          measurement.details.resultsList.map { result ->
+                            result.copy {
+                              resultThresholdsEnabled = index == 0
+                              reach =
+                                result.reach.copy {
+                                  noiseMechanism =
+                                    if (index == 0) {
+                                      NoiseMechanism.CONTINUOUS_GAUSSIAN
+                                    } else {
+                                      NoiseMechanism.DETERMINISTIC_TRUNCATED_LAPLACE
+                                    }
+                                }
+                            }
+                          }
+                      }
+                  }
+              }
+            }
+        }
+      whenever(internalMetricsMock.batchGetMetrics(any()))
+        .thenReturn(internalBatchGetMetricsResponse { metrics += metric })
+      val metricName = SUCCEEDED_INCREMENTAL_REACH_METRIC.name
+      val request = batchGetMetricsRequest {
+        parent = MEASUREMENT_CONSUMERS.values.first().name
+        names += metricName
+      }
+
+      val response =
+        withPrincipalAndScopes(PRINCIPAL, SCOPES) {
+          runBlocking { service.readMetricBatchWithThresholdedNoise(request) }
+        }
+
+      assertThat(response.metrics).containsExactly(SUCCEEDED_INCREMENTAL_REACH_METRIC)
+      assertThat(response.thresholdedNoiseMechanismsByMetricName)
+        .containsExactly(metricName, setOf(NoiseMechanism.CONTINUOUS_GAUSSIAN))
+      verifyBlocking(internalMetricsMock, times(1)) { batchGetMetrics(any()) }
+    }
+
+  @Test
   fun `batchGetMetrics suppresses synchronization logs above INFO`() = runBlocking {
     wheneverBlocking {
       permissionsServiceMock.checkPermissions(hasPrincipal(PRINCIPAL.name))

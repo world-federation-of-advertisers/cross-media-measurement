@@ -645,9 +645,8 @@ abstract class InProcessLifeOfAReportIntegrationTest(
       BasicReportsReportsJob(
         measurementConsumerConfigs { configs[measurementConsumerName] = measurementConsumerConfig },
         reportingServer.internalBasicReportsClient,
-        publicReportsClient,
+        reportingServer.reportsService::getReportWithThresholdedNoise,
         reportingServer.internalMetricCalculationSpecsClient,
-        reportingServer.internalMetricsClient,
         reportingServer.internalReportResultsClient,
         EventMessageDescriptor(TestEvent.getDescriptor()),
         Clock.systemUTC(),

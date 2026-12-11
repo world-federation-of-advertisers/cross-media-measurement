@@ -84,15 +84,11 @@ import org.wfanet.measurement.internal.reporting.v2.ListBasicReportsPageTokenKt
 import org.wfanet.measurement.internal.reporting.v2.ListBasicReportsRequest
 import org.wfanet.measurement.internal.reporting.v2.ListBasicReportsRequestKt
 import org.wfanet.measurement.internal.reporting.v2.ListBasicReportsResponse
-import org.wfanet.measurement.internal.reporting.v2.MeasurementKt
 import org.wfanet.measurement.internal.reporting.v2.MetricCalculationSpec
 import org.wfanet.measurement.internal.reporting.v2.MetricCalculationSpecKt
 import org.wfanet.measurement.internal.reporting.v2.MetricCalculationSpecsGrpcKt.MetricCalculationSpecsCoroutineImplBase
 import org.wfanet.measurement.internal.reporting.v2.MetricCalculationSpecsGrpcKt.MetricCalculationSpecsCoroutineStub
 import org.wfanet.measurement.internal.reporting.v2.MetricFrequencySpec
-import org.wfanet.measurement.internal.reporting.v2.MetricKt
-import org.wfanet.measurement.internal.reporting.v2.MetricsGrpcKt.MetricsCoroutineImplBase
-import org.wfanet.measurement.internal.reporting.v2.MetricsGrpcKt.MetricsCoroutineStub
 import org.wfanet.measurement.internal.reporting.v2.NoiseMechanism
 import org.wfanet.measurement.internal.reporting.v2.ReportResultsGrpcKt.ReportResultsCoroutineImplBase
 import org.wfanet.measurement.internal.reporting.v2.ReportResultsGrpcKt.ReportResultsCoroutineStub
@@ -104,8 +100,6 @@ import org.wfanet.measurement.internal.reporting.v2.basicReportDetails
 import org.wfanet.measurement.internal.reporting.v2.batchCreateReportResultAssemblyRequest
 import org.wfanet.measurement.internal.reporting.v2.batchGetMetricCalculationSpecsRequest
 import org.wfanet.measurement.internal.reporting.v2.batchGetMetricCalculationSpecsResponse
-import org.wfanet.measurement.internal.reporting.v2.batchGetMetricsRequest
-import org.wfanet.measurement.internal.reporting.v2.batchGetMetricsResponse
 import org.wfanet.measurement.internal.reporting.v2.beginReportResultAssemblyRequest
 import org.wfanet.measurement.internal.reporting.v2.cleanupReportResultAssembliesRequest
 import org.wfanet.measurement.internal.reporting.v2.copy
@@ -119,8 +113,6 @@ import org.wfanet.measurement.internal.reporting.v2.impressionQualificationFilte
 import org.wfanet.measurement.internal.reporting.v2.listBasicReportsPageToken
 import org.wfanet.measurement.internal.reporting.v2.listBasicReportsRequest
 import org.wfanet.measurement.internal.reporting.v2.listBasicReportsResponse
-import org.wfanet.measurement.internal.reporting.v2.measurement
-import org.wfanet.measurement.internal.reporting.v2.metric
 import org.wfanet.measurement.internal.reporting.v2.metricCalculationSpec
 import org.wfanet.measurement.internal.reporting.v2.metricFrequencySpec
 import org.wfanet.measurement.internal.reporting.v2.reportResult
@@ -134,12 +126,13 @@ import org.wfanet.measurement.reporting.service.api.v2alpha.MetricCalculationSpe
 import org.wfanet.measurement.reporting.service.api.v2alpha.MetricKey
 import org.wfanet.measurement.reporting.service.api.v2alpha.ReportKey
 import org.wfanet.measurement.reporting.service.api.v2alpha.ReportingSetKey
+import org.wfanet.measurement.reporting.service.api.v2alpha.ReportsService.ReportWithThresholdedNoise
+import org.wfanet.measurement.reporting.v2alpha.GetReportRequest
 import org.wfanet.measurement.reporting.v2alpha.MetricResultKt
 import org.wfanet.measurement.reporting.v2alpha.MetricSpecKt
 import org.wfanet.measurement.reporting.v2alpha.Report
 import org.wfanet.measurement.reporting.v2alpha.ReportKt
 import org.wfanet.measurement.reporting.v2alpha.ReportsGrpcKt.ReportsCoroutineImplBase
-import org.wfanet.measurement.reporting.v2alpha.ReportsGrpcKt.ReportsCoroutineStub
 import org.wfanet.measurement.reporting.v2alpha.copy
 import org.wfanet.measurement.reporting.v2alpha.getReportRequest
 import org.wfanet.measurement.reporting.v2alpha.metricResult
@@ -159,9 +152,11 @@ class BasicReportsReportsJobTest {
     onBlocking { getReport(any()) }.thenReturn(REPORT)
   }
 
-  private val metricsMock: MetricsCoroutineImplBase = mockService {
-    onBlocking { batchGetMetrics(any()) }.thenReturn(batchGetMetricsResponse {})
-  }
+  private var thresholdedNoiseByMetricName = emptyMap<String, Set<NoiseMechanism>>()
+
+  private suspend fun loadReport(request: GetReportRequest): ReportWithThresholdedNoise =
+    ReportWithThresholdedNoise(reportsMock.getReport(request), thresholdedNoiseByMetricName)
+
   private val metricCalculationSpecsMock: MetricCalculationSpecsCoroutineImplBase = mockService {
     onBlocking { batchGetMetricCalculationSpecs(any()) }
       .thenAnswer { invocation ->
@@ -197,9 +192,7 @@ class BasicReportsReportsJobTest {
   @get:Rule
   val grpcTestServerRule = GrpcTestServerRule {
     addService(basicReportsMock)
-    addService(reportsMock)
     addService(metricCalculationSpecsMock)
-    addService(metricsMock)
     addService(reportResultsMock)
   }
 
@@ -239,9 +232,8 @@ class BasicReportsReportsJobTest {
       BasicReportsReportsJob(
         MEASUREMENT_CONSUMER_CONFIGS,
         BasicReportsCoroutineStub(grpcTestServerRule.channel),
-        ReportsCoroutineStub(grpcTestServerRule.channel),
+        ::loadReport,
         MetricCalculationSpecsCoroutineStub(grpcTestServerRule.channel),
-        MetricsCoroutineStub(grpcTestServerRule.channel),
         ReportResultsCoroutineStub(grpcTestServerRule.channel),
         TEST_EVENT_DESCRIPTOR,
         Clock.fixed(NOW, ZoneOffset.UTC),
@@ -1111,45 +1103,13 @@ class BasicReportsReportsJobTest {
 
       stubListBasicReports(listBasicReportsResponse { basicReports += basicReport })
 
-      whenever(metricsMock.batchGetMetrics(any()))
-        .thenReturn(
-          batchGetMetricsResponse {
-            metrics += metric {
-              externalMetricId = "mixed-reach"
-              for ((mechanism, thresholdsEnabled) in
-                listOf(
-                  NoiseMechanism.DETERMINISTIC_TRUNCATED_LAPLACE to false,
-                  NoiseMechanism.CONTINUOUS_GAUSSIAN to true,
-                  NoiseMechanism.NOISE_MECHANISM_UNSPECIFIED to true,
-                )) {
-                weightedMeasurements +=
-                  MetricKt.weightedMeasurement {
-                    weight = 1
-                    measurement = measurement {
-                      details =
-                        MeasurementKt.details {
-                          results +=
-                            MeasurementKt.result {
-                              resultThresholdsEnabled = thresholdsEnabled
-                              reach = MeasurementKt.ResultKt.reach { noiseMechanism = mechanism }
-                            }
-                        }
-                    }
-                  }
-              }
-            }
-          }
+      thresholdedNoiseByMetricName =
+        mapOf(
+          MetricKey(CMMS_MEASUREMENT_CONSUMER_ID, "mixed-reach").toName() to
+            setOf(NoiseMechanism.CONTINUOUS_GAUSSIAN)
         )
 
       job.execute()
-
-      verifyProtoArgument(metricsMock, MetricsCoroutineImplBase::batchGetMetrics)
-        .isEqualTo(
-          batchGetMetricsRequest {
-            cmmsMeasurementConsumerId = CMMS_MEASUREMENT_CONSUMER_ID
-            externalMetricIds += "mixed-reach"
-          }
-        )
 
       assertReportCreatedPageRequested()
 
@@ -3374,9 +3334,8 @@ class BasicReportsReportsJobTest {
       BasicReportsReportsJob(
         measurementConsumerConfigs,
         BasicReportsCoroutineStub(grpcTestServerRule.channel),
-        ReportsCoroutineStub(grpcTestServerRule.channel),
+        ::loadReport,
         MetricCalculationSpecsCoroutineStub(grpcTestServerRule.channel),
-        MetricsCoroutineStub(grpcTestServerRule.channel),
         ReportResultsCoroutineStub(grpcTestServerRule.channel),
         TEST_EVENT_DESCRIPTOR,
         Clock.fixed(NOW, ZoneOffset.UTC),

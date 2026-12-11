@@ -151,6 +151,7 @@ import org.wfanet.measurement.internal.reporting.v2.MetricKt as InternalMetricKt
 import org.wfanet.measurement.internal.reporting.v2.MetricKt.weightedMeasurement
 import org.wfanet.measurement.internal.reporting.v2.MetricSpec as InternalMetricSpec
 import org.wfanet.measurement.internal.reporting.v2.MetricsGrpcKt.MetricsCoroutineStub as InternalMetricsCoroutineStub
+import org.wfanet.measurement.internal.reporting.v2.NoiseMechanism
 import org.wfanet.measurement.internal.reporting.v2.ReportingSet as InternalReportingSet
 import org.wfanet.measurement.internal.reporting.v2.ReportingSetsGrpcKt.ReportingSetsCoroutineStub as InternalReportingSetsCoroutineStub
 import org.wfanet.measurement.internal.reporting.v2.StreamMetricsRequest
@@ -1622,7 +1623,35 @@ class MetricsService(
       .single()
   }
 
-  override suspend fun batchGetMetrics(request: BatchGetMetricsRequest): BatchGetMetricsResponse {
+  override suspend fun batchGetMetrics(request: BatchGetMetricsRequest): BatchGetMetricsResponse =
+    batchGetMetricsResponse {
+      metrics += readMetricBatch(request)
+    }
+
+  data class MetricBatch(
+    val metrics: List<Metric>,
+    val thresholdedNoiseMechanismsByMetricName: Map<String, Set<NoiseMechanism>> = emptyMap(),
+  )
+
+  /** Loads metrics and the result metadata needed by the in-process BasicReport job. */
+  suspend fun readMetricBatchWithThresholdedNoise(request: BatchGetMetricsRequest): MetricBatch {
+    val thresholdedNoiseByMetricName = mutableMapOf<String, Set<NoiseMechanism>>()
+    val metrics =
+      readMetricBatch(request) { metric ->
+        val mechanisms = metric.thresholdedNoiseMechanisms()
+        if (mechanisms.isNotEmpty()) {
+          thresholdedNoiseByMetricName[
+            MetricKey(metric.cmmsMeasurementConsumerId, metric.externalMetricId).toName()] =
+            mechanisms
+        }
+      }
+    return MetricBatch(metrics, thresholdedNoiseByMetricName)
+  }
+
+  private suspend fun readMetricBatch(
+    request: BatchGetMetricsRequest,
+    observeMetric: ((InternalMetric) -> Unit)? = null,
+  ): List<Metric> {
     val parentKey =
       grpcRequireNotNull(MeasurementConsumerKey.fromName(request.parent)) {
         "Parent is either unspecified or invalid."
@@ -1666,12 +1695,36 @@ class MetricsService(
         }
         .groupBy { it.state }
 
-    return batchGetMetricsResponse {
-      metrics +=
-        syncAndConvertInternalMetricsToPublicMetrics(
-          internalMetricsByState,
-          measurementConsumerCreds,
-        )
+    return syncAndConvertInternalMetricsToPublicMetrics(
+      internalMetricsByState,
+      measurementConsumerCreds,
+      observeMetric,
+    )
+  }
+
+  private fun InternalMetric.thresholdedNoiseMechanisms(): Set<NoiseMechanism> {
+    if (state != InternalMetric.State.SUCCEEDED) {
+      return emptySet()
+    }
+    return buildSet {
+      for (weightedMeasurement in weightedMeasurementsList) {
+        if (weightedMeasurement.weight == 0) {
+          continue
+        }
+        for (result in weightedMeasurement.measurement.details.resultsList) {
+          if (!result.resultThresholdsEnabled) {
+            continue
+          }
+          if (result.hasReach()) {
+            add(result.reach.noiseMechanism)
+          }
+          if (result.hasFrequency()) {
+            add(result.frequency.noiseMechanism)
+          }
+        }
+      }
+      remove(NoiseMechanism.NOISE_MECHANISM_UNSPECIFIED)
+      remove(NoiseMechanism.UNRECOGNIZED)
     }
   }
 
@@ -2514,6 +2567,7 @@ class MetricsService(
   private suspend fun syncAndConvertInternalMetricsToPublicMetrics(
     metricsByState: Map<InternalMetric.State, List<InternalMetric>>,
     measurementConsumerCreds: MeasurementConsumerCredentials,
+    observeMetric: ((InternalMetric) -> Unit)? = null,
   ): List<Metric> {
     val internalMetrics = metricsByState.values.flatten()
     val traceAttributes =
@@ -2589,13 +2643,23 @@ class MetricsService(
             measurementConsumerCreds,
           )
 
+        // The observer sees the same metric snapshot used to build the response, including metrics
+        // refreshed after synchronization.
+        fun convertMetric(metric: InternalMetric): Metric {
+          val result = metric.toMetric(variances)
+          if (result.state == Metric.State.SUCCEEDED) {
+            observeMetric?.invoke(metric)
+          }
+          return result
+        }
+
         val publicMetrics = buildList {
           for (state in metricsByState.keys) {
             when (state) {
               InternalMetric.State.SUCCEEDED,
               InternalMetric.State.FAILED,
               InternalMetric.State.INVALID ->
-                addAll(metricsByState.getValue(state).map { it.toMetric(variances) })
+                addAll(metricsByState.getValue(state).map(::convertMetric))
               InternalMetric.State.RUNNING -> {
                 if (anyMeasurementUpdated) {
                   val updatedInternalMetrics =
@@ -2611,9 +2675,9 @@ class MetricsService(
                         .withCause(e)
                         .asRuntimeException()
                     }
-                  addAll(updatedInternalMetrics.map { it.toMetric(variances) })
+                  addAll(updatedInternalMetrics.map(::convertMetric))
                 } else {
-                  addAll(metricsByState.getValue(state).map { it.toMetric(variances) })
+                  addAll(metricsByState.getValue(state).map(::convertMetric))
                 }
               }
               InternalMetric.State.STATE_UNSPECIFIED -> {
@@ -2621,9 +2685,7 @@ class MetricsService(
                 // unspecified. This calculates the correct state for those metrics.
                 addAll(
                   metricsByState.getValue(state).map { internalMetric ->
-                    internalMetric
-                      .copy { this.state = internalMetric.expectedState }
-                      .toMetric(variances)
+                    convertMetric(internalMetric.copy { this.state = internalMetric.expectedState })
                   }
                 )
               }
