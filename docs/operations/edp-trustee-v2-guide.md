@@ -42,17 +42,17 @@ You write no code.
 
 ## If you have your own implementation
 
-What you write:
+A TrusTEE v2 requisition has `protocol_config.measurement_type` set to `MULTI`.
+Its specs arrive in plaintext and unsigned, so there is nothing to decrypt or
+verify. Otherwise, fulfilling it divides as for TrusTEE v1:
 
-*   Recognize a TrusTEE v2 requisition: `protocol_config.measurement_type` is
-    `MULTI`. Its `MeasurementSpec` and `RequisitionSpec` arrive in plaintext
-    and unsigned, so there is nothing to decrypt or verify.
-*   Select the events the `RequisitionSpec` asks for, as for any requisition.
-*   Build the frequency vector and the fulfillment requests with the Halo
-    requisition fulfillment libraries, as for TrusTEE v1. They handle the v2
-    vector format.
-*   Optionally, send your impression count over the whole population, exact or
-    with noise you add.
+| Step | Who |
+| --- | --- |
+| Find your requisitions and select the events each one asks for | You |
+| Turn those events into a frequency vector | Halo EDP library |
+| Encrypt it to the TEE and build the fulfillment | Halo EDP library |
+| Send it to the Duchy | You |
+| Count your impressions, if you send the optional count | You |
 
 ## Declare the capability
 
