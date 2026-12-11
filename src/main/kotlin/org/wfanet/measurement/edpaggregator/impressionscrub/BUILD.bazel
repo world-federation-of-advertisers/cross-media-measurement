@@ -257,3 +257,17 @@ kt_jvm_library(
         "@wfa_common_jvm//src/main/kotlin/org/wfanet/measurement/common",
     ],
 )
+
+kt_jvm_library(
+    name = "impression_deletion_manifests",
+    srcs = ["ImpressionDeletionManifests.kt"],
+    deps = [
+        ":gcs_impression_scrub_files",
+        ":impression_deletion_coordinator",
+        ":impression_scrub_app",
+        ":impression_scrub_batch_planner",
+        "//src/main/proto/wfa/measurement/edpaggregator/v1alpha:impression_deletion_manifest_kt_jvm_proto",
+        "@wfa_common_jvm//imports/java/com/google/cloud/storage",
+        "@wfa_common_jvm//imports/kotlin/kotlinx/coroutines:core",
+    ],
+)
