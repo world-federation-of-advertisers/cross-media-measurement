@@ -187,6 +187,15 @@ class ImpressionDeletionInventoryTest {
         .inOrder()
     }
 
+  @Test
+  fun `planning sizes do not affect which generations need another scan`() =
+    runBlocking<Unit> {
+      val recorded = ImpressionScrubFileFamily(A, DAY, Generation(2, 0), listOf(Generation(1, 0)))
+      val listed = recorded.copy(live = Generation(2, 200), archived = listOf(Generation(1, 100)))
+
+      assertThat(flowOf(recorded).unstagedImpressionGenerations(flowOf(listed)).toList()).isEmpty()
+    }
+
   private fun inventory(
     live: List<ListedGeneration>,
     versioned: List<ListedGeneration>,
