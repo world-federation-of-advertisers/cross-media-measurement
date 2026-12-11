@@ -473,6 +473,32 @@ repairs. The INFO log exposes `standardReportsBackfilled`,
 `partialLegacyReports`, and `partialLegacyReportsBackfilled` respectively.
 Already-valid reports are excluded from these repair counts.
 
+Every mode also reports `Partial legacy skipped (opt-in disabled)` and
+`Reports skipped by other checks`. Their sum is `Unbackfilled (blocking)`.
+The first counts eligible partial reports skipped because
+`--allow-partial-legacy-results` is absent; it is zero when the option is enabled.
+The second counts reports blocked by the remaining checks, including in an
+opt-in run. These are report counts, unlike the component-level diagnostics.
+`Report writes suppressed by dry-run` counts proposed report updates that are
+not written because of `--dry-run`; they are not counted as blocking skips.
+The INFO log includes both mode flags and the corresponding
+`partialLegacyReportsSkipped`, `otherReportsSkipped`, and
+`reportWritesSuppressedByDryRun` counts.
+
+For the same starting data containing one standard repair, one eligible partial
+repair, and one report failing another check, the output is:
+
+| Mode | Partial opt-in | Planned/applied repairs | Partial skipped | Other skipped | Writes suppressed by dry-run |
+| --- | --- | --- | --- | --- | --- |
+| Dry-run | Off | 1 | 1 | 1 | 1 |
+| Dry-run | On | 2 | 0 | 1 | 2 |
+| Apply | Off | 1 | 1 | 1 | 0 |
+| Apply | On | 2 | 0 | 1 | 0 |
+
+Combining `--dry-run --allow-partial-legacy-results` previews the opt-in plan;
+it never writes. Remove `--dry-run` to apply that plan. The opt-in does not
+guarantee that every report can be repaired.
+
 A default run repairs standard reports and skips eligible partial reports. An
 opt-in run repairs both categories, while rows that fail other checks remain
 blocked. These counts do not promise that every market row can be repaired.

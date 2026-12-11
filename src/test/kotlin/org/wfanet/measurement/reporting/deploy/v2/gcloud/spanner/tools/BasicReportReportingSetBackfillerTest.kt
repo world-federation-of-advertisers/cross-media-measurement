@@ -117,6 +117,22 @@ class BasicReportReportingSetBackfillerTest {
   }
 
   @Test
+  fun `mode counts distinguish skips in default dry run`() =
+    runBlocking<Unit> { assertRepairModeCounts(dryRun = true, allowPartialLegacyResults = false) }
+
+  @Test
+  fun `mode counts distinguish skips in default apply`() =
+    runBlocking<Unit> { assertRepairModeCounts(dryRun = false, allowPartialLegacyResults = false) }
+
+  @Test
+  fun `mode counts distinguish skips in opt in dry run`() =
+    runBlocking<Unit> { assertRepairModeCounts(dryRun = true, allowPartialLegacyResults = true) }
+
+  @Test
+  fun `mode counts distinguish skips in opt in apply`() =
+    runBlocking<Unit> { assertRepairModeCounts(dryRun = false, allowPartialLegacyResults = true) }
+
+  @Test
   fun `partial restoration counts eligible reports without enabling writes`() =
     runBlocking<Unit> {
       createNonCampaignGroup()
@@ -6001,6 +6017,74 @@ class BasicReportReportingSetBackfillerTest {
       123000
     group.addResults(partialResult)
     writeTestReport(seeded.build())
+  }
+
+  private suspend fun assertRepairModeCounts(dryRun: Boolean, allowPartialLegacyResults: Boolean) {
+    createCampaignGroup()
+    insertPartialLegacyReport(CAMPAIGN_GROUP_ID)
+    val partialReport = readInternalBasicReport()
+    val standardReport =
+      partialReport.toBuilder().setExternalBasicReportId(EXTERNAL_BASIC_REPORT_ID_2)
+    standardReport.resultDetailsBuilder.getResultGroupsBuilder(0).removeResults(1)
+    val blockedReport =
+      partialReport.toBuilder().setExternalBasicReportId(EXTERNAL_BASIC_REPORT_ID_3)
+    for (result in
+      blockedReport.resultDetailsBuilder.getResultGroupsBuilder(0).resultsBuilderList) {
+      @Suppress("DEPRECATION")
+      val summary =
+        result.metadataBuilder.reportingUnitSummaryBuilder
+          .getReportingUnitComponentSummaryBuilder(0)
+          .getEventGroupSummariesBuilder(0)
+      summary.cmmsEventGroupId = "unknown-event-group"
+    }
+    val reportsBefore = listOf(partialReport, standardReport.build(), blockedReport.build())
+    spannerClient.readWriteTransaction().run { txn ->
+      for ((index, report) in reportsBefore.drop(1).withIndex()) {
+        txn.insertBasicReport(
+          BASIC_REPORT_ID + index + 1,
+          MEASUREMENT_CONSUMER_ID,
+          report,
+          BasicReport.State.SUCCEEDED,
+          null,
+        )
+      }
+    }
+    val storedReportsBefore =
+      reportsBefore.map { readInternalBasicReport(it.externalBasicReportId) }
+    val reportingSetsBefore = readAllReportingSets()
+
+    val result = newBackfiller(dryRun, allowPartialLegacyResults).run()
+
+    assertThat(result.dryRun).isEqualTo(dryRun)
+    assertThat(result.allowPartialLegacyResults).isEqualTo(allowPartialLegacyResults)
+    assertThat(result.examined).isEqualTo(3)
+    assertThat(result.alreadyValid).isEqualTo(0)
+    assertThat(result.standardReportsBackfilled).isEqualTo(1)
+    assertThat(result.partialLegacyReports).isEqualTo(1)
+    assertThat(result.partialLegacyReportsBackfilled)
+      .isEqualTo(if (allowPartialLegacyResults) 1 else 0)
+    assertThat(result.partialLegacyReportsSkipped)
+      .isEqualTo(if (allowPartialLegacyResults) 0 else 1)
+    assertThat(result.otherReportsSkipped).isEqualTo(1)
+    assertThat(result.skipped).isEqualTo(if (allowPartialLegacyResults) 1 else 2)
+    assertThat(result.updated).isEqualTo(if (allowPartialLegacyResults) 2 else 1)
+    assertThat(result.reportWritesSuppressedByDryRun).isEqualTo(if (dryRun) result.updated else 0)
+    assertThat(result.examined).isEqualTo(result.alreadyValid + result.updated + result.skipped)
+    assertThat(result.readyToRemoveReadPathFallback).isFalse()
+    val storedReportsAfter = reportsBefore.map { readInternalBasicReport(it.externalBasicReportId) }
+    assertThat(storedReportsAfter[2]).isEqualTo(storedReportsBefore[2])
+    if (dryRun) {
+      assertThat(storedReportsAfter).containsExactlyElementsIn(storedReportsBefore).inOrder()
+      assertThat(readAllReportingSets()).containsExactlyElementsIn(reportingSetsBefore)
+    } else {
+      assertOnlyCampaignGroupAndComponentIdsChanged(storedReportsBefore[1], storedReportsAfter[1])
+      if (allowPartialLegacyResults) {
+        assertOnlyCampaignGroupAndComponentIdsChanged(storedReportsBefore[0], storedReportsAfter[0])
+      } else {
+        assertThat(storedReportsAfter[0]).isEqualTo(storedReportsBefore[0])
+      }
+      assertThat(readAllReportingSets()).containsAtLeastElementsIn(reportingSetsBefore)
+    }
   }
 
   private suspend fun assertPartialLegacyRestoration() {

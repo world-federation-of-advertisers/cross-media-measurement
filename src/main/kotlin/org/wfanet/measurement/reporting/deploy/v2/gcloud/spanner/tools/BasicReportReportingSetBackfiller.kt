@@ -129,6 +129,8 @@ class BasicReportReportingSetBackfiller(
 
   /** Outcome counts for a single [run]. */
   data class Result(
+    val dryRun: Boolean,
+    val allowPartialLegacyResults: Boolean,
     val examined: Int,
     val alreadyValid: Int,
     val updated: Int,
@@ -138,6 +140,8 @@ class BasicReportReportingSetBackfiller(
     val partialLegacyReports: Int,
     /** Partial legacy reports updated, or proposed for update in dry-run mode. */
     val partialLegacyReportsBackfilled: Int,
+    /** Eligible partial legacy reports skipped because the opt-in is disabled. */
+    val partialLegacyReportsSkipped: Int,
     val skipped: Int,
     val componentSummariesFilled: Int,
     val reportingSetsReused: Int,
@@ -160,13 +164,24 @@ class BasicReportReportingSetBackfiller(
     val standardReportsBackfilled: Int
       get() = updated - partialLegacyReportsBackfilled
 
+    val otherReportsSkipped: Int
+      get() = skipped - partialLegacyReportsSkipped
+
+    /** Proposed BasicReport writes suppressed by dry-run, separate from blocking skips. */
+    val reportWritesSuppressedByDryRun: Int
+      get() = if (dryRun) updated else 0
+
     // Timestamp's own toString is multi-line, which would break this onto several lines.
     override fun toString(): String =
-      "Result(examined=$examined, alreadyValid=$alreadyValid, updated=$updated, " +
+      "Result(dryRun=$dryRun, allowPartialLegacyResults=$allowPartialLegacyResults, " +
+        "examined=$examined, alreadyValid=$alreadyValid, updated=$updated, " +
         "backfilledWithoutRequestSpecs=$backfilledWithoutRequestSpecs, " +
         "standardReportsBackfilled=$standardReportsBackfilled, " +
         "partialLegacyReports=$partialLegacyReports, " +
         "partialLegacyReportsBackfilled=$partialLegacyReportsBackfilled, " +
+        "partialLegacyReportsSkipped=$partialLegacyReportsSkipped, " +
+        "otherReportsSkipped=$otherReportsSkipped, " +
+        "reportWritesSuppressedByDryRun=$reportWritesSuppressedByDryRun, " +
         "skipped=$skipped, componentSummariesFilled=$componentSummariesFilled, " +
         "reportingSetsReused=$reportingSetsReused, " +
         "reportingSetsCreated=$reportingSetsCreated, " +
@@ -188,6 +203,7 @@ class BasicReportReportingSetBackfiller(
   private var backfilledWithoutRequestSpecs = 0
   private var partialLegacyReports = 0
   private var partialLegacyReportsBackfilled = 0
+  private var partialLegacyReportsSkipped = 0
   private var skipped = 0
   private var componentSummariesFilled = 0
   private val reusedReportingSetIds = mutableSetOf<String>()
@@ -243,12 +259,15 @@ class BasicReportReportingSetBackfiller(
 
     val result =
       Result(
+        dryRun = dryRun,
+        allowPartialLegacyResults = allowPartialLegacyResults,
         examined = examined,
         alreadyValid = alreadyValid,
         updated = updated,
         backfilledWithoutRequestSpecs = backfilledWithoutRequestSpecs,
         partialLegacyReports = partialLegacyReports,
         partialLegacyReportsBackfilled = partialLegacyReportsBackfilled,
+        partialLegacyReportsSkipped = partialLegacyReportsSkipped,
         skipped = skipped,
         componentSummariesFilled = componentSummariesFilled,
         reportingSetsReused = reusedReportingSetIds.size,
@@ -684,6 +703,7 @@ class BasicReportReportingSetBackfiller(
     if (legacyReportingUnits.hasPartialResults) {
       partialLegacyReports++
       if (!allowPartialLegacyResults) {
+        partialLegacyReportsSkipped++
         unresolvedComponents++
         skipped++
         logger.warning {
@@ -1240,12 +1260,17 @@ class BasicReportReportingSetBackfiller(
     val verb = if (dryRun) "would be" else "were"
     val rows =
       listOf(
+        "Mode" to if (dryRun) "dry-run" else "apply",
+        "Allow partial legacy results" to allowPartialLegacyResults.toString(),
         "BasicReports examined" to result.examined.toString(),
         "Already valid" to result.alreadyValid.toString(),
         "Backfilled" to result.updated.toString(),
         "Standard reports backfilled" to result.standardReportsBackfilled.toString(),
         "Partial legacy repairs available" to result.partialLegacyReports.toString(),
         "Partial legacy reports backfilled" to result.partialLegacyReportsBackfilled.toString(),
+        "Partial legacy skipped (opt-in disabled)" to result.partialLegacyReportsSkipped.toString(),
+        "Reports skipped by other checks" to result.otherReportsSkipped.toString(),
+        "Report writes suppressed by dry-run" to result.reportWritesSuppressedByDryRun.toString(),
         "Backfilled without request specs" to result.backfilledWithoutRequestSpecs.toString(),
         "Unbackfilled (blocking)" to result.skipped.toString(),
         "Component summaries filled" to result.componentSummariesFilled.toString(),
