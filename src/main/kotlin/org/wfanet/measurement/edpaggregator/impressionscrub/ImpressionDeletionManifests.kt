@@ -113,7 +113,7 @@ class ImpressionDeletionManifests(private val storage: Objects) {
     require(index in 0 until plan.dispatch.batchCount)
     val manifest =
       ImpressionDeletionBatchManifest.parseFrom(
-        checkNotNull(storage.read(batchKey(plan.attempt, index))) { "A batch manifest is missing" }
+        checkNotNull(storage.read(batchKey(plan.attempt, index))) { "A batch manifest is missing" },
       )
     check(manifest.index == index)
     val date =
@@ -142,7 +142,7 @@ class ImpressionDeletionManifests(private val storage: Objects) {
   ): List<StagedReplacement> {
     val index = Math.toIntExact(batch.index)
     check(loadBatch(plan, index) == batch) { "Receipt does not match the sealed batch" }
-    assertPredecessorStaged(plan, index)
+    checkPredecessor(plan, index) { hasValidReceipt(plan, it) }
     validateReceipt(batch, replacements)
     val receipt = ImpressionDeletionBatchReceipt.newBuilder().setIndex(Math.toIntExact(batch.index))
     for ((original, staged) in replacements) {
@@ -151,7 +151,7 @@ class ImpressionDeletionManifests(private val storage: Objects) {
           .setOriginalUri(original.uri)
           .setOriginalGeneration(original.generation)
           .setStagedUri(staged.uri)
-          .setStagedGeneration(staged.generation)
+          .setStagedGeneration(staged.generation),
       )
     }
     return storage
@@ -159,11 +159,20 @@ class ImpressionDeletionManifests(private val storage: Objects) {
       .toReplacements(batch)
   }
 
+  /** Checks for a predecessor before opening any files. Receipt creation validates its contents. */
   suspend fun assertPredecessorStaged(plan: SealedPlan, index: Int) {
+    checkPredecessor(plan, index) { storage.exists(receiptKey(plan.attempt, it.toLong())) }
+  }
+
+  private suspend fun checkPredecessor(
+    plan: SealedPlan,
+    index: Int,
+    hasReceipt: suspend (Int) -> Boolean,
+  ) {
     require(index in 0 until plan.dispatch.batchCount)
     val predecessor = index - plan.dispatch.maxConcurrentBatches
     if (predecessor >= 0) {
-      check(hasReceipt(plan, predecessor)) { "Previous batch in this lane has not staged" }
+      check(hasReceipt(predecessor)) { "Previous batch in this lane has not staged" }
     }
   }
 
@@ -173,12 +182,12 @@ class ImpressionDeletionManifests(private val storage: Objects) {
   suspend fun allStaged(plan: SealedPlan): Boolean {
     val count = plan.dispatch.batchCount
     for (index in (count - minOf(plan.dispatch.maxConcurrentBatches, count)) until count) {
-      if (!hasReceipt(plan, index)) return false
+      if (!hasValidReceipt(plan, index)) return false
     }
     return true
   }
 
-  private suspend fun hasReceipt(plan: SealedPlan, index: Int): Boolean {
+  private suspend fun hasValidReceipt(plan: SealedPlan, index: Int): Boolean {
     val receipt = storage.read(receiptKey(plan.attempt, index.toLong())) ?: return false
     receipt.toReplacements(loadBatch(plan, index))
     return true
@@ -205,7 +214,7 @@ class ImpressionDeletionManifests(private val storage: Objects) {
       val family = checkNotNull(families[original.uri]) { "Replacement is outside the batch" }
       check(
         family.live?.number == original.generation ||
-          family.archived.any { it.number == original.generation && !it.isSoftDeleted }
+          family.archived.any { it.number == original.generation && !it.isSoftDeleted },
       ) {
         "Replacement does not match a readable source generation"
       }

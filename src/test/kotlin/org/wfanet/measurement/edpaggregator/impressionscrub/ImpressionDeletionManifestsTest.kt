@@ -110,6 +110,29 @@ class ImpressionDeletionManifestsTest {
     }
 
   @Test
+  fun `staging checks predecessor presence but receipt creation validates it`() =
+    runBlocking<Unit> {
+      val storage = MemoryObjects()
+      val manifests = ImpressionDeletionManifests(storage)
+      val plan = manifests.seal(1, configuration(lanes = 1), flowOf(family(1), family(2)))
+      val batch = manifests.loadBatch(plan, 1)
+      storage.readKeys.clear()
+
+      assertFailsWith<IllegalStateException> { manifests.assertPredecessorStaged(plan, 1) }
+
+      // This object passes the metadata check but cannot prove that its batch completed.
+      storage.create(
+        "attempt-1/receipts/0.pb",
+        ImpressionDeletionBatchReceipt.newBuilder().setIndex(7).build().toByteArray(),
+      )
+      manifests.assertPredecessorStaged(plan, 1)
+      assertThat(storage.readKeys).isEmpty()
+
+      assertFailsWith<IllegalStateException> { manifests.recordReceipt(plan, batch, emptyList()) }
+      assertThat(manifests.loadReceipt(plan, batch)).isNull()
+    }
+
+  @Test
   fun `rejects a receipt for a batch that differs from the sealed inventory`() =
     runBlocking<Unit> {
       val manifests = ImpressionDeletionManifests(MemoryObjects())
@@ -170,6 +193,8 @@ class ImpressionDeletionManifestsTest {
       readKeys.add(key)
       return objects[key]
     }
+
+    override suspend fun exists(key: String): Boolean = key in objects
 
     override suspend fun create(key: String, value: ByteArray): ByteArray =
       objects.getOrPut(key) { value }
