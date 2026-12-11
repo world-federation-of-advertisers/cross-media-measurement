@@ -52,9 +52,11 @@ class ImpressionDeletionManifestsTest {
       assertThat(plan.dispatch.maxConcurrentBatches).isEqualTo(3)
       assertThat(manifests.loadBatch(plan, 0).families).containsExactly(family(2))
       assertThat(manifests.loadBatch(plan, 1).families).containsExactly(family(3))
-      assertThat(manifests.baseline(plan).toList()).containsExactly(family(2), family(3)).inOrder()
       val retry = manifests.seal(3, configuration(lanes = 4), emptyFlow())
       assertThat(retry).isEqualTo(plan)
+      assertThat(manifests.baseline(plan).toList())
+        .containsExactlyElementsIn(listOf(0, 1).flatMap { manifests.loadBatch(plan, it).families })
+        .inOrder()
     }
 
   @Test

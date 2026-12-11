@@ -25,6 +25,8 @@ message ImpressionDeletionPlanManifest {
   int32 planner_attempt = 1;
   int32 batch_count = 2;
   int32 max_concurrent_batches = 3;
+
+  // Number of immutable inventory chunks in the sealed plan.
   int32 inventory_chunk_count = 4;
 }
 
@@ -40,7 +42,11 @@ message ImpressionDeletionBatchManifest {
     string uri = 1;
     Generation live = 2;
     repeated Generation archived = 3;
+
+    // Impression date in days since the Unix epoch, if known.
     optional int64 event_epoch_day = 4;
+
+    // Archived generations still referenced by a raw-file registration.
     repeated int64 pinned_archived_generations = 5;
   }
 
@@ -51,7 +57,10 @@ message ImpressionDeletionBatchManifest {
 
 // A contiguous piece of the raw inventory in GCS name order.
 message ImpressionDeletionInventoryChunk {
+  // Zero-based inventory chunk index.
   int32 index = 1;
+
+  // Object families in this chunk, in inventory order.
   repeated ImpressionDeletionBatchManifest.FileFamily families = 2;
 }
 
