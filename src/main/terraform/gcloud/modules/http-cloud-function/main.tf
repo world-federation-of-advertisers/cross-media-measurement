@@ -157,7 +157,7 @@ resource "terraform_data" "cloud_function_lifecycle" {
       if [[ $status -eq 0 ]]; then
         exit 0
       fi
-      if grep -qiE 'NOT_FOUND|does not exist|could not be found' <<<"$stderr"; then
+      if grep -qiE 'NOT_FOUND|ResponseError:[[:space:]]+status=\[404\]|does not exist|could not be found' <<<"$stderr"; then
         echo "Function already absent; nothing to delete."
         exit 0
       fi
