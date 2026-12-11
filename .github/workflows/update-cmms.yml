@@ -671,7 +671,6 @@ jobs:
     if: >-
       ${{ !cancelled()
       && inputs.run-tests
-      && needs.prepare-high-overlap-dataset.result == 'success'
       && needs.update-kingdom.result == 'success'
       && needs.update-population-fulfiller.result == 'success'
       && needs.update-aggregator-duchy.result == 'success'
@@ -682,7 +681,6 @@ jobs:
       && needs.update-secure-computation.result == 'success'
       && needs.update-edp-aggregator-service.result == 'success' }}
     needs: [
-      prepare-high-overlap-dataset,
       update-kingdom,
       update-population-fulfiller,
       update-aggregator-duchy,
