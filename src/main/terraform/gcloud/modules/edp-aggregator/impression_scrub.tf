@@ -155,8 +155,8 @@ module "impression_scrub_tee" {
 
   depends_on = [module.secrets, google_storage_bucket_object.impression_scrub_config]
 
-  enabled                       = var.tee_consumers_enabled
-  work_item_consumption_enabled = var.tee_consumers_enabled
+  enabled                       = local.impression_scrub_consuming
+  work_item_consumption_enabled = local.impression_scrub_consuming
   instance_template_name        = "impression-scrub-template"
   base_instance_name            = "impression-scrub"
   managed_instance_group_name   = "impression-scrub-mig"

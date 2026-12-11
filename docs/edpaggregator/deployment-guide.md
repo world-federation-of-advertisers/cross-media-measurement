@@ -932,6 +932,34 @@ worker groups. Follow the maintenance procedure below for the first upgrade to
 the new output format. For a network or subnet move, see the
 [VID worker group replacement instructions](../../src/main/terraform/gcloud/modules/mig/vid-labeling/README.md#network-and-group-replacement).
 
+#### Pause selected WorkItem TEE apps
+
+If you manage deployments with Terraform, you can pause individual apps in the
+EDP Aggregator module by setting `paused_work_item_tee_apps`. Use
+`result_fulfiller`, `impression_scrub` where configured, or
+`vid_labeling/<worker key>` for an entry in `vid_labeling_workers`.
+For example, to pause only the results fulfiller, set
+`paused_work_item_tee_apps = ["result_fulfiller"]` and keep
+`tee_consumers_enabled = true`.
+
+1. Stop producers from submitting work to the affected queues. For example,
+   stop both scheduled and direct RequisitionFetcher invocations if the
+   results fulfiller needs an empty queue. Let the workers finish existing
+   items and check for unfinished and dead-letter work before proceeding.
+2. Plan and apply the pause with your currently deployed versions. Review the
+   plan for the selected groups and confirm that it leaves other workers on
+   their current versions. Use `terraform output -json paused_work_item_tee_mig_names`
+   to identify the groups to check. If you maintain your own root module,
+   expose the EDP Aggregator module's `paused_work_item_tee_mig_names` output
+   from that root. Verify each group has target size zero,
+   has no VM instances, and has stopped autoscaling.
+3. Deploy the compatible services and worker revisions in the order required
+   by the upgrade. Remove the selected entries and apply when the affected
+   apps can safely resume, then re-enable their producers.
+
+Use the coordinated procedure below when the VID labeling change requires
+upgrading the shared readers and more than one labeling stage together.
+
 #### Maintenance procedure for the VID labeling upgrade
 
 Use a coordinated maintenance window for the first upgrade to the new

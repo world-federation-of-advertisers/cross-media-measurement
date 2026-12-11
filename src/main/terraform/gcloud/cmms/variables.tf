@@ -196,6 +196,13 @@ variable "tee_consumers_enabled" {
   default     = true
 }
 
+variable "paused_work_item_tee_apps" {
+  description = "WorkItem TEE apps to stop while other apps continue processing."
+  type        = set(string)
+  default     = []
+  nullable    = false
+}
+
 variable "requisition_fetcher_enabled" {
   description = "Whether the RequisitionFetcher scheduler may start new invocations."
   type        = bool
