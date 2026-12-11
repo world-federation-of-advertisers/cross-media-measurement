@@ -104,7 +104,6 @@ import org.wfanet.measurement.edpaggregator.requisitionfetcher.RequisitionGroupe
 import org.wfanet.measurement.edpaggregator.requisitionfetcher.RequisitionsValidator
 import org.wfanet.measurement.edpaggregator.requisitionfetcher.SecureComputationRequisitionWorkItemDispatcher
 import org.wfanet.measurement.edpaggregator.resultsfulfiller.ModelLineInfo
-import org.wfanet.measurement.edpaggregator.resultsfulfiller.RequisitionImpressionValidator
 import org.wfanet.measurement.edpaggregator.resultsfulfiller.ResultsFulfillerApp
 import org.wfanet.measurement.edpaggregator.resultsfulfiller.ResultsFulfillerMetrics
 import org.wfanet.measurement.edpaggregator.resultsfulfiller.TrusTeeConfig
@@ -118,12 +117,15 @@ import org.wfanet.measurement.edpaggregator.v1alpha.LabeledImpressionKt
 import org.wfanet.measurement.edpaggregator.v1alpha.RequisitionMetadataServiceGrpcKt.RequisitionMetadataServiceCoroutineStub
 import org.wfanet.measurement.edpaggregator.v1alpha.ResultsFulfillerParams
 import org.wfanet.measurement.edpaggregator.v1alpha.acquireDataAvailabilitySyncLeaseRequest
+import org.wfanet.measurement.edpaggregator.v1alpha.copy
 import org.wfanet.measurement.edpaggregator.v1alpha.createImpressionMetadataRequest
 import org.wfanet.measurement.edpaggregator.v1alpha.entityKey
 import org.wfanet.measurement.edpaggregator.v1alpha.impressionMetadata
 import org.wfanet.measurement.edpaggregator.v1alpha.labeledImpression
 import org.wfanet.measurement.edpaggregator.v1alpha.listImpressionMetadataRequest
 import org.wfanet.measurement.edpaggregator.v1alpha.releaseDataAvailabilitySyncLeaseRequest
+import org.wfanet.measurement.edpaggregator.validation.EdpValidationMetrics
+import org.wfanet.measurement.edpaggregator.validation.ValidationCloudFunctionClient
 import org.wfanet.measurement.gcloud.pubsub.Subscriber
 import org.wfanet.measurement.gcloud.pubsub.testing.GooglePubSubEmulatorClient
 import org.wfanet.measurement.gcloud.spanner.testing.SpannerDatabaseAdmin
@@ -158,15 +160,29 @@ class InProcessEdpAggregatorComponents(
     Map<String, ResultsFulfillerParams.EventGroupReferenceIdEntityKeyMapping>,
   private val wholeBlobEntityTypes: Set<String>,
   /**
-   * Creates the Results Fulfiller's impression validator, if any, from the `DataProvider` resource
-   * name of each EDP by display name. Called once the `DataProvider`s exist.
+   * Returns the impression validation of the Results Fulfiller, or `null` to fulfill without
+   * validation. Called once, when the daemons start.
    */
-  private val impressionValidatorFactory:
-    (dataProviderNamesByEdp: Map<String, String>) -> RequisitionImpressionValidator? =
-    {
-      null
-    },
+  private val impressionValidationSetup: () -> ImpressionValidationSetup? = { null },
 ) : TestRule {
+  /**
+   * Impression validation of the in-process Results Fulfiller.
+   *
+   * @param paramsByEdp `impression_validation` of each validated EDP's `ResultsFulfillerParams`, by
+   *   EDP display name.
+   * @param metrics metrics the Results Fulfiller records validation in.
+   * @param client client the Results Fulfiller calls each endpoint with.
+   */
+  data class ImpressionValidationSetup(
+    val paramsByEdp: Map<String, ResultsFulfillerParams.ImpressionValidationParams>,
+    val metrics: EdpValidationMetrics,
+    val client: ValidationCloudFunctionClient,
+  )
+
+  private val impressionValidation: ImpressionValidationSetup? by lazy {
+    impressionValidationSetup()
+  }
+
   private val modelLineName: String by lazy { requireSingleModelLineName(modelLineInfoMap.keys) }
 
   private val storageClient: StorageClient = FileSystemStorageClient(storagePath.toFile())
@@ -265,7 +281,10 @@ class InProcessEdpAggregatorComponents(
       requisitionsThrottler = FakeThrottler(),
       kingdomThrottler = FakeThrottler(),
       logMeasurementValues = true,
-      impressionValidator = impressionValidatorFactory(edpResourceNameMap),
+      impressionValidationMetrics = impressionValidation?.metrics ?: EdpValidationMetrics(),
+      createImpressionValidationClient = {
+        checkNotNull(impressionValidation) { "No impression validation set up" }.client
+      },
     )
   }
 
@@ -334,20 +353,28 @@ class InProcessEdpAggregatorComponents(
       edpResourceNameMap.toList().associate { (edpAggregatorShortName, edpResourceName) ->
         edpAggregatorShortName to
           getResultsFulfillerParams(
-            edpAggregatorShortName,
-            edpResourceName,
-            DataProviderCertificateKey.fromName(
-              edpDisplayNameToResourceMap.getValue(edpAggregatorShortName).dataProvider.certificate
-            )!!,
-            "file:///$IMPRESSIONS_METADATA_BUCKET-$edpAggregatorShortName",
-            noiseType = edpNoise.getValue(edpAggregatorShortName),
-            supportedMultiPartyNoiseTypes =
-              edpMultiPartyNoiseTypes.getOrDefault(edpAggregatorShortName, emptyList()),
-            resultMinimumThresholds = resultMinimumThresholdsByEdp[edpAggregatorShortName],
-            eventGroupReferenceIdEntityKeyMapping =
-              eventGroupReferenceIdEntityKeyMappingsByEdp[edpAggregatorShortName],
-            wholeBlobEntityTypes = wholeBlobEntityTypes,
-          )
+              edpAggregatorShortName,
+              edpResourceName,
+              DataProviderCertificateKey.fromName(
+                edpDisplayNameToResourceMap
+                  .getValue(edpAggregatorShortName)
+                  .dataProvider
+                  .certificate
+              )!!,
+              "file:///$IMPRESSIONS_METADATA_BUCKET-$edpAggregatorShortName",
+              noiseType = edpNoise.getValue(edpAggregatorShortName),
+              supportedMultiPartyNoiseTypes =
+                edpMultiPartyNoiseTypes.getOrDefault(edpAggregatorShortName, emptyList()),
+              resultMinimumThresholds = resultMinimumThresholdsByEdp[edpAggregatorShortName],
+              eventGroupReferenceIdEntityKeyMapping =
+                eventGroupReferenceIdEntityKeyMappingsByEdp[edpAggregatorShortName],
+              wholeBlobEntityTypes = wholeBlobEntityTypes,
+            )
+            .let { params ->
+              val validation =
+                impressionValidation?.paramsByEdp?.get(edpAggregatorShortName) ?: return@let params
+              params.copy { impressionValidation = validation }
+            }
       }
     kmsClients =
       edpResourceNameMap.toList().associate { (edpAggregatorShortName, edpResourceName) ->

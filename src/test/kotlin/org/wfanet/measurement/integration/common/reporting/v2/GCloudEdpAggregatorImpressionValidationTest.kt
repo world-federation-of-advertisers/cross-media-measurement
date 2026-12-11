@@ -17,6 +17,7 @@
 package org.wfanet.measurement.integration.common.reporting.v2
 
 import com.google.common.truth.Truth.assertThat
+import io.opentelemetry.api.common.AttributeKey
 import io.opentelemetry.sdk.metrics.SdkMeterProvider
 import io.opentelemetry.sdk.testing.exporter.InMemoryMetricReader
 import java.time.Duration
@@ -31,15 +32,14 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.Timeout
 import org.wfanet.measurement.api.v2alpha.DataProviderImpressionQueryRequest
+import org.wfanet.measurement.api.v2alpha.DataProviderImpressionQueryResponse
+import org.wfanet.measurement.api.v2alpha.Measurement
+import org.wfanet.measurement.api.v2alpha.MeasurementSpec
+import org.wfanet.measurement.api.v2alpha.unpack
 import org.wfanet.measurement.common.db.r2dbc.postgres.testing.PostgresDatabaseProviderRule
 import org.wfanet.measurement.common.toInstant
-import org.wfanet.measurement.config.edpaggregator.dataProviderValidationConfig
-import org.wfanet.measurement.config.edpaggregator.dataProviderValidationConfigs
-import org.wfanet.measurement.config.edpaggregator.httpEndpointSink
-import org.wfanet.measurement.config.edpaggregator.toleranceBand
-import org.wfanet.measurement.config.edpaggregator.toleranceConfig
-import org.wfanet.measurement.edpaggregator.resultsfulfiller.RequisitionImpressionValidator
-import org.wfanet.measurement.edpaggregator.validation.DataProviderValidationConfigsLoader
+import org.wfanet.measurement.edpaggregator.v1alpha.ResultsFulfillerParamsKt.ImpressionValidationParamsKt.toleranceBand
+import org.wfanet.measurement.edpaggregator.v1alpha.ResultsFulfillerParamsKt.impressionValidationParams
 import org.wfanet.measurement.edpaggregator.validation.EdpValidationMetrics
 import org.wfanet.measurement.edpaggregator.validation.EdpValidationPostProcessor
 import org.wfanet.measurement.edpaggregator.validation.ToleranceEvaluator
@@ -48,6 +48,7 @@ import org.wfanet.measurement.edpaggregator.validation.testing.FakeImpressionQue
 import org.wfanet.measurement.gcloud.spanner.testing.SpannerEmulatorRule
 import org.wfanet.measurement.integration.common.ALL_DUCHY_NAMES
 import org.wfanet.measurement.integration.common.IMPRESSION_QUALIFICATION_FILTER_MAPPING
+import org.wfanet.measurement.integration.common.InProcessEdpAggregatorComponents
 import org.wfanet.measurement.integration.deploy.gcloud.InternalReportingServicesProviderRule
 import org.wfanet.measurement.integration.deploy.gcloud.KingdomDataServicesProviderRule
 import org.wfanet.measurement.integration.deploy.gcloud.SpannerAccessServicesFactory
@@ -60,8 +61,10 @@ import org.wfanet.measurement.reporting.v2alpha.getBasicReportRequest
  * End-to-end coverage for comparing the impressions the Results Fulfiller fulfills with a
  * publisher's own count.
  *
- * A basic report over two EventGroups of one EDP produces one impression requisition, which the
- * Results Fulfiller validates against a [FakeImpressionQueryServer] standing in for the publisher.
+ * A basic report over two EventGroups of one EDP produces one impression requisition. The EDP's
+ * `ResultsFulfillerParams` enable impression validation, so the Results Fulfiller validates the
+ * requisition against a [FakeImpressionQueryServer] standing in for the publisher before fulfilling
+ * it.
  */
 class GCloudEdpAggregatorImpressionValidationTest :
   InProcessEdpAggregatorLifeOfAReportTest(
@@ -93,16 +96,13 @@ class GCloudEdpAggregatorImpressionValidationTest :
       SdkMeterProvider.builder().registerMetricReader(validationMetricReader).build().get("test")
     )
 
-  override fun createImpressionValidator(
-    dataProviderNamesByEdp: Map<String, String>
-  ): RequisitionImpressionValidator {
-    val configs =
-      DataProviderValidationConfigsLoader.validated(
-        dataProviderValidationConfigs {
-          configs += dataProviderValidationConfig {
-            dataProvider = dataProviderNamesByEdp.getValue(VALIDATED_EDP)
-            endpoint = httpEndpointSink { endpointUri = publisher.endpointUri }
-            tolerance = toleranceConfig {
+  override fun impressionValidationSetup() =
+    InProcessEdpAggregatorComponents.ImpressionValidationSetup(
+      paramsByEdp =
+        mapOf(
+          VALIDATED_EDP to
+            impressionValidationParams {
+              endpointUri = publisher.endpointUri
               warning = toleranceBand {
                 thresholdFraction = 0.02
                 minimumAbsoluteDeviation = 1
@@ -114,23 +114,11 @@ class GCloudEdpAggregatorImpressionValidationTest :
               // A zero count on either side is skipped, so the pass case can't pass vacuously.
               minimumImpressionCount = 1
             }
-          }
-        }
-      )
-    return RequisitionImpressionValidator(
-      postProcessor =
-        EdpValidationPostProcessor(
-          configs = configs,
-          client =
-            ValidationCloudFunctionClient(
-              idTokenProvider = FakeImpressionQueryServer.idTokenProvider
-            ),
-          logMeasurementValues = false,
-          metrics = validationMetrics,
         ),
       metrics = validationMetrics,
+      client =
+        ValidationCloudFunctionClient(idTokenProvider = FakeImpressionQueryServer.idTokenProvider),
     )
-  }
 
   @After
   fun closePublisher() {
@@ -143,7 +131,9 @@ class GCloudEdpAggregatorImpressionValidationTest :
   fun `fulfillment records PASSED validation when the publisher counts the same impressions`() =
     runBlocking {
       val publisherImpressions = readPublisherImpressions()
-      publisher.countImpressions = { request -> countMatching(publisherImpressions, request) }
+      publisher.answer = { request ->
+        FakeImpressionQueryServer.Answer.Count(countMatching(publisherImpressions, request))
+      }
 
       val basicReport = createAndRunReport("impression-validation-pass")
 
@@ -156,22 +146,74 @@ class GCloudEdpAggregatorImpressionValidationTest :
     }
 
   @Test
-  fun `fulfillment records FAILED validation and the report succeeds when the publisher count deviates`() =
+  fun `fulfillment refuses the requisition and the report fails when the publisher count deviates`() =
     runBlocking {
-      publisher.countImpressions = { 1L }
+      publisher.answer = { FakeImpressionQueryServer.Answer.Count(1L) }
 
-      val basicReport = createAndRunReport("impression-validation-fail")
+      val basicReport = createAndRunReport("impression-validation-fail", processResults = false)
 
-      // Validation is advisory: the report still succeeds.
-      assertThat(basicReport.state).isEqualTo(BasicReport.State.SUCCEEDED)
       assertThat(awaitReportResult())
         .isEqualTo(EdpValidationPostProcessor.ReportValidationResult.FAILED.name)
       assertThat(verdicts()).containsExactly(ToleranceEvaluator.Verdict.FAIL.name)
       assertRequestedBothEventGroups()
+      val impressionMeasurement =
+        getMeasurementsForBasicReport(basicReport.name).single {
+          it.measurementSpec.unpack<MeasurementSpec>().hasImpression()
+        }
+      assertThat(impressionMeasurement.state).isEqualTo(Measurement.State.FAILED)
+      assertThat(impressionMeasurement.failure.reason)
+        .isEqualTo(Measurement.Failure.Reason.REQUISITION_REFUSED)
+      assertThat(basicReport.state).isEqualTo(BasicReport.State.FAILED)
     }
 
-  /** Creates a basic report over the validated EventGroups and runs it to completion. */
-  private suspend fun createAndRunReport(basicReportId: String): BasicReport {
+  @Test
+  fun `fulfillment continues and records a skip when the publisher skips the query`() =
+    runBlocking {
+      publisher.answer = {
+        FakeImpressionQueryServer.Answer.Skipped(
+          DataProviderImpressionQueryResponse.SkipDetail.SkipReason.ENTITY_NOT_FOUND
+        )
+      }
+
+      val basicReport = createAndRunReport("impression-validation-skip")
+
+      assertThat(basicReport.state).isEqualTo(BasicReport.State.SUCCEEDED)
+      assertThat(awaitReportResult())
+        .isEqualTo(EdpValidationPostProcessor.ReportValidationResult.SKIPPED.name)
+      assertThat(verdicts()).isEmpty()
+      assertThat(recordedValues(SKIPPED_QUERIES_METRIC, EdpValidationMetrics.SKIP_REASON_KEY))
+        .containsExactly("ENTITY_NOT_FOUND")
+      assertThat(recordedValues(CF_ERRORS_METRIC, EdpValidationMetrics.ERROR_TYPE_KEY)).isEmpty()
+      assertRequestedBothEventGroups()
+    }
+
+  @Test
+  fun `fulfillment continues and records an error when the publisher returns an HTTP error`() =
+    runBlocking {
+      publisher.answer = { FakeImpressionQueryServer.Answer.HttpError(HTTP_SERVICE_UNAVAILABLE) }
+
+      val basicReport = createAndRunReport("impression-validation-http-error")
+
+      assertThat(basicReport.state).isEqualTo(BasicReport.State.SUCCEEDED)
+      assertThat(awaitReportResult())
+        .isEqualTo(EdpValidationPostProcessor.ReportValidationResult.SKIPPED.name)
+      assertThat(verdicts()).isEmpty()
+      assertThat(recordedValues(CF_ERRORS_METRIC, EdpValidationMetrics.ERROR_TYPE_KEY))
+        .containsExactly("http_$HTTP_SERVICE_UNAVAILABLE")
+      assertThat(recordedValues(SKIPPED_QUERIES_METRIC, EdpValidationMetrics.SKIP_REASON_KEY))
+        .containsExactly("cf_error")
+      assertRequestedBothEventGroups()
+    }
+
+  /**
+   * Creates a basic report over the validated EventGroups and runs it to completion.
+   *
+   * @param processResults whether to run the report processor, which needs every result
+   */
+  private suspend fun createAndRunReport(
+    basicReportId: String,
+    processResults: Boolean = true,
+  ): BasicReport {
     val eventGroups =
       listReportingEventGroups().filter {
         it.cmmsDataProvider == dataProviderName(VALIDATED_EDP) &&
@@ -191,7 +233,9 @@ class GCloudEdpAggregatorImpressionValidationTest :
           )
         )
     executeBasicReportsReportsJob(createdBasicReport.name)
-    executeReportProcessorJob(enableValidation = false, enableCorrection = false)
+    if (processResults) {
+      executeReportProcessorJob(enableValidation = false, enableCorrection = false)
+    }
 
     return reportingBasicReportsClient
       .withCallCredentials(credentials)
@@ -210,8 +254,8 @@ class GCloudEdpAggregatorImpressionValidationTest :
     }
 
   /**
-   * Waits for the Results Fulfiller to record its validation result, which it does after fulfilling
-   * the requisition, and returns it.
+   * Waits for the Results Fulfiller to record its validation result, which it does before
+   * fulfilling or refusing the requisition, and returns it.
    */
   private suspend fun awaitReportResult(): String {
     val deadline = Instant.now().plus(RESULT_TIMEOUT)
@@ -231,16 +275,21 @@ class GCloudEdpAggregatorImpressionValidationTest :
   }
 
   /** Returns the verdict of each query to the validated EDP's publisher. */
-  private fun verdicts(): List<String> {
+  private fun verdicts(): List<String> =
+    recordedValues(QUERIES_METRIC, EdpValidationMetrics.VERDICT_KEY)
+
+  /**
+   * Returns the value of [attribute] for each count recorded by the [metricName] counter for the
+   * validated EDP.
+   */
+  private fun recordedValues(metricName: String, attribute: AttributeKey<String>): List<String> {
     val dataProvider = dataProviderName(VALIDATED_EDP)
     return validationMetricReader
       .collectAllMetrics()
-      .filter { it.name == QUERIES_METRIC }
+      .filter { it.name == metricName }
       .flatMap { it.longSumData.points }
       .filter { it.attributes.get(EdpValidationMetrics.DATA_PROVIDER_KEY) == dataProvider }
-      .flatMap { point ->
-        List(point.value.toInt()) { point.attributes.get(EdpValidationMetrics.VERDICT_KEY) }
-      }
+      .flatMap { point -> List(point.value.toInt()) { point.attributes.get(attribute) } }
       .filterNotNull()
   }
 
@@ -276,6 +325,9 @@ class GCloudEdpAggregatorImpressionValidationTest :
 
     private const val REPORT_RESULTS_METRIC = "edp_validation.report_results"
     private const val QUERIES_METRIC = "edp_validation.queries_total"
+    private const val SKIPPED_QUERIES_METRIC = "edp_validation.skipped_queries"
+    private const val CF_ERRORS_METRIC = "edp_validation.cf_errors"
+    private const val HTTP_SERVICE_UNAVAILABLE = 503
 
     /** Bounds of the reporting interval set by [buildCreateBasicReportRequest]. */
     private val REPORT_ZONE: ZoneId = ZoneId.of("America/Los_Angeles")

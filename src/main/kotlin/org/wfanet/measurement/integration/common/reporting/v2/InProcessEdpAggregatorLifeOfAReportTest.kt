@@ -114,7 +114,6 @@ import org.wfanet.measurement.edpaggregator.eventgroups.EventGroupReader
 import org.wfanet.measurement.edpaggregator.eventgroups.v1alpha.EventGroup as EdpaEventGroup
 import org.wfanet.measurement.edpaggregator.eventgroups.v1alpha.MappedEventGroup
 import org.wfanet.measurement.edpaggregator.resultsfulfiller.ModelLineInfo
-import org.wfanet.measurement.edpaggregator.resultsfulfiller.RequisitionImpressionValidator
 import org.wfanet.measurement.edpaggregator.v1alpha.BlobDetails
 import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionMetadata
 import org.wfanet.measurement.edpaggregator.v1alpha.LabeledImpression
@@ -222,15 +221,12 @@ abstract class InProcessEdpAggregatorLifeOfAReportTest(
     get() = NO_SAMPLING_METRIC_SPEC_CONFIG
 
   /**
-   * Creates the Results Fulfiller's impression validator, or `null` to fulfill without validation.
+   * Returns the Results Fulfiller's impression validation, or `null` to fulfill without validation.
    *
-   * Called after construction, once the `DataProvider`s exist.
-   *
-   * @param dataProviderNamesByEdp `DataProvider` resource name of each EDP by display name
+   * Called after construction, when the daemons start.
    */
-  protected open fun createImpressionValidator(
-    dataProviderNamesByEdp: Map<String, String>
-  ): RequisitionImpressionValidator? = null
+  protected open fun impressionValidationSetup():
+    InProcessEdpAggregatorComponents.ImpressionValidationSetup? = null
 
   protected val expectedProtocol: PublicProtocolConfig.Protocol.ProtocolCase =
     when {
@@ -468,7 +464,7 @@ abstract class InProcessEdpAggregatorLifeOfAReportTest(
           emptyMap()
         },
       wholeBlobEntityTypes = wholeBlobEntityTypes,
-      impressionValidatorFactory = ::createImpressionValidator,
+      impressionValidationSetup = ::impressionValidationSetup,
     )
 
   private val daemonsStartup = TestRule { base, _ ->
