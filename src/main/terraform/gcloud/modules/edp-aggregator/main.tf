@@ -1635,6 +1635,102 @@ module "vid_labeling_availability_monitoring" {
   publication_status_writer_member = "serviceAccount:${module.data_availability_sync_cloud_function.cloud_function_service_account.email}"
 }
 
+# Meta's DataProviderImpressionQuery adapter, built and published by edp-components. Results
+# Fulfiller calls it to compare its impression count with Meta's. The Meta credentials are created
+# in Secret Manager outside Terraform, so they never pass through Terraform state.
+locals {
+  deploy_meta_impression_query = (
+    var.meta_impression_query_uber_jar_path != null &&
+    var.meta_impression_query_uber_jar_path != ""
+  )
+  meta_impression_query_function_name = "meta-impression-query"
+
+  # To attribute an entity Meta hides to its ad account, the function looks up the entity's
+  # EventGroup in the Kingdom as Meta's DataProvider over mutual TLS. Each secret mounted as a file
+  # needs its own directory. Only resolved when the function is deployed, so an environment without
+  # it needs no certificates for Meta's DataProvider.
+  meta_impression_query_edp_certs = (
+    local.deploy_meta_impression_query
+    ? var.edps_certs[var.meta_impression_query_edp_display_name]
+    : null
+  )
+  meta_impression_query_tls_cert_file        = "/secrets/tls-cert/tls.pem"
+  meta_impression_query_tls_key_file         = "/secrets/tls-key/tls.key"
+  meta_impression_query_cert_collection_file = "/secrets/ca/trusted_root_ca.pem"
+}
+
+module "meta_impression_query_cloud_function" {
+  count  = local.deploy_meta_impression_query ? 1 : 0
+  source = "../http-cloud-function"
+
+  http_cloud_function_service_account_name = "meta-impression-query"
+  terraform_service_account                = var.terraform_service_account
+  function_name                            = local.meta_impression_query_function_name
+  entry_point                              = "org.wfanet.measurement.edpcomponents.meta.MetaImpressionQueryFunction"
+  extra_env_vars = join(",", [
+    "DATA_PROVIDER_NAME=${var.meta_impression_query_data_provider_name}",
+    "OTEL_METRICS_EXPORTER=google_cloud_monitoring",
+    "OTEL_SERVICE_NAME=meta.impression_query",
+    "KINGDOM_TARGET=${var.kingdom_public_api_target}",
+    "TLS_CERT_FILE=${local.meta_impression_query_tls_cert_file}",
+    "TLS_KEY_FILE=${local.meta_impression_query_tls_key_file}",
+    "CERT_COLLECTION_FILE=${local.meta_impression_query_cert_collection_file}",
+    "ENTITY_METADATA_AD_ACCOUNT_ID_KEY=${var.meta_impression_query_ad_account_id_metadata_key}",
+  ])
+  secret_mappings = join(",", [
+    "META_ACCESS_TOKEN=meta-access-token:latest",
+    "META_APP_SECRET=meta-app-secret:latest",
+    "${local.meta_impression_query_tls_cert_file}=${local.meta_impression_query_edp_certs.tls_pem.secret_id}:latest",
+    "${local.meta_impression_query_tls_key_file}=${local.meta_impression_query_edp_certs.tls_key.secret_id}:latest",
+    "${local.meta_impression_query_cert_collection_file}=${var.trusted_root_ca_collection.secret_id}:latest",
+  ])
+  uber_jar_path = var.meta_impression_query_uber_jar_path
+  secrets_to_access = [
+    "meta-access-token",
+    "meta-app-secret",
+    local.meta_impression_query_edp_certs.tls_pem.secret_id,
+    local.meta_impression_query_edp_certs.tls_key.secret_id,
+    var.trusted_root_ca_collection.secret_id,
+  ]
+
+  # Below Results Fulfiller's 30-second deadline, so the function stops spending Meta quota once
+  # the caller has stopped waiting.
+  timeout_seconds = 25
+}
+
+resource "google_cloud_run_service_iam_member" "meta_impression_query_invoker" {
+  count = local.deploy_meta_impression_query ? 1 : 0
+  # Depending on the whole module orders teardown: this binding is removed before the module's
+  # lifecycle resource deletes the function.
+  depends_on = [module.meta_impression_query_cloud_function]
+  service    = local.meta_impression_query_function_name
+  role       = "roles/run.invoker"
+  member     = "serviceAccount:${module.result_fulfiller_tee_app.mig_service_account.email}"
+}
+
+resource "google_project_iam_member" "meta_impression_query_metric_writer" {
+  count   = local.deploy_meta_impression_query ? 1 : 0
+  project = data.google_project.project.id
+  role    = "roles/monitoring.metricWriter"
+  member  = "serviceAccount:${module.meta_impression_query_cloud_function[0].cloud_function_service_account.email}"
+}
+
+# One dashboard for every EDP component function. The metric names and labels come from
+# edp-components' EdpComponentMetrics; change both together.
+resource "google_monitoring_dashboard" "edp_component_functions" {
+  count          = local.deploy_meta_impression_query ? 1 : 0
+  dashboard_json = file("${path.module}/edp_component_functions_dashboard.json")
+}
+
+# Lets Update CMMS mint an ID token as the Results Fulfiller, so the post-deploy test calls the
+# function with the same identity, and therefore the same invoker binding, as production.
+resource "google_service_account_iam_member" "terraform_can_mint_results_fulfiller_tokens" {
+  count              = local.deploy_meta_impression_query ? 1 : 0
+  service_account_id = module.result_fulfiller_tee_app.mig_service_account.name
+  role               = "roles/iam.serviceAccountOpenIdTokenCreator"
+  member             = "serviceAccount:${var.terraform_service_account}"
+}
+
 locals {
   vid_dispatch_queues   = var.vid_labeling_dispatch_work_item_queue == null ? {} : { dispatch = var.vid_labeling_dispatch_work_item_queue }
   vid_dispatch_endpoint = "https://${data.google_client_config.default.region}-${local.google_project_id}.cloudfunctions.net/${var.cloud_function_configs.vid_labeling_dispatcher.function_name}"

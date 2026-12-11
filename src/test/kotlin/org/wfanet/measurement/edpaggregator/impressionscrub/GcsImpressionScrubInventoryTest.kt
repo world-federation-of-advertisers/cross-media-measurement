@@ -17,18 +17,22 @@ package org.wfanet.measurement.edpaggregator.impressionscrub
 import com.google.api.gax.paging.Page
 import com.google.cloud.storage.Blob
 import com.google.cloud.storage.BlobId
+import com.google.cloud.storage.Bucket
 import com.google.cloud.storage.Storage
+import com.google.cloud.storage.StorageException
 import com.google.common.truth.Truth.assertThat
+import kotlin.test.assertFailsWith
 import kotlinx.coroutines.runBlocking
-import org.junit.Assert.assertThrows
 import org.junit.Rule
 import org.junit.Test
 import org.mockito.kotlin.mock
 import org.mockito.kotlin.whenever
 import org.wfanet.measurement.common.grpc.testing.GrpcTestServerRule
 import org.wfanet.measurement.edpaggregator.impressionscrub.GcsImpressionScrubFiles.ObjectPrefix
+import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionScrubRequestParams.ArchivedFilesAction
 import org.wfanet.measurement.edpaggregator.v1alpha.ListRawImpressionUploadFilesRequest
 import org.wfanet.measurement.edpaggregator.v1alpha.ListRawImpressionUploadsRequest
+import org.wfanet.measurement.edpaggregator.v1alpha.RankIndexBlobServiceGrpcKt.RankIndexBlobServiceCoroutineStub
 import org.wfanet.measurement.edpaggregator.v1alpha.RawImpressionUploadFileServiceGrpcKt.RawImpressionUploadFileServiceCoroutineImplBase
 import org.wfanet.measurement.edpaggregator.v1alpha.RawImpressionUploadFileServiceGrpcKt.RawImpressionUploadFileServiceCoroutineStub
 import org.wfanet.measurement.edpaggregator.v1alpha.RawImpressionUploadServiceGrpcKt.RawImpressionUploadServiceCoroutineImplBase
@@ -88,7 +92,7 @@ class GcsImpressionScrubInventoryTest {
     val inventory = inventory()
 
     val failure =
-      assertThrows(IllegalStateException::class.java) { runBlocking { inventory.plannedFiles() } }
+      assertFailsWith<IllegalStateException> { runBlocking { inventory.plannedFiles() } }
     assertThat(failure)
       .hasMessageThat()
       .isEqualTo("A registered archived impression generation is missing or unreadable")
@@ -103,22 +107,50 @@ class GcsImpressionScrubInventoryTest {
     complete = false
     val inventory = inventory()
     val failure =
-      assertThrows(IllegalStateException::class.java) { runBlocking { inventory.plannedFiles() } }
+      assertFailsWith<IllegalStateException> { runBlocking { inventory.plannedFiles() } }
     assertThat(failure)
       .hasMessageThat()
       .isEqualTo("A raw impression upload is still registering files")
   }
 
-  private fun inventory() =
+  @Test
+  fun `inventory accepts an absent soft delete policy on an independently verified bucket`() =
+    runBlocking<Unit> {
+      val live = blob(9L)
+      val archived = blob(5L)
+      val versions: Page<Blob> = mock()
+      whenever(versions.iterateAll()).thenReturn(listOf(live, archived))
+      val prefix = Storage.BlobListOption.prefix("raw/")
+      whenever(storage.list("fixture", prefix, Storage.BlobListOption.versions(true)))
+        .thenReturn(versions)
+      whenever(storage.list("fixture", prefix, Storage.BlobListOption.softDeleted(true)))
+        .thenThrow(StorageException(400, "No soft delete policy"))
+      val bucket: Bucket = mock()
+      whenever(storage.get("fixture")).thenReturn(bucket)
+      whenever(storage.get(BlobId.of("fixture", "raw/file.parquet"))).thenReturn(live)
+      whenever(storage.get(BlobId.of("fixture", "raw/file.parquet", 5L))).thenReturn(archived)
+
+      assertThat(inventory(setOf("fixture")).plannedFiles().single().pinned).containsExactly(5L)
+    }
+
+  private fun inventory(verifiedBuckets: Set<String> = emptySet()) =
     GcsImpressionScrubInventory(
-      ImpressionScrubScope.ReferenceBuckets(PROVIDER, "bucket"),
-      ObjectPrefix("fixture", "raw"),
-      ObjectPrefix("fixture", "stage"),
-      storage,
-      RawImpressionUploadServiceCoroutineStub(metadata.channel),
-      RawImpressionUploadFileServiceCoroutineStub(metadata.channel),
-      emptySet(),
-      emptySet(),
+      scope =
+        ImpressionScrubScope.ReferenceBuckets(
+          dataProvider = PROVIDER,
+          column = "bucket",
+          purgeRankMaps = false,
+          archiveAction = ArchivedFilesAction.DELETE_ARCHIVED_FILES,
+        ),
+      source = ObjectPrefix("fixture", "raw"),
+      staging = ObjectPrefix("fixture", "stage"),
+      storage = storage,
+      uploads = RawImpressionUploadServiceCoroutineStub(metadata.channel),
+      files = RawImpressionUploadFileServiceCoroutineStub(metadata.channel),
+      ranks = RankIndexBlobServiceCoroutineStub(metadata.channel),
+      rankSource = null,
+      eventIdColumns = emptySet(),
+      verifiedNoSoftDeletedCopies = verifiedBuckets,
     )
 
   private fun blob(generation: Long): Blob {
