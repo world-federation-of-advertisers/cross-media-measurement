@@ -94,8 +94,11 @@ private constructor(
   val referenceBucketColumns: Map<String, Set<String>>,
   val rankEventIdColumns: Map<String, Map<String, String>>,
   val maxFilesInParallel: Int,
+  val metadataInventoryRequestsPerSecond: Int,
 ) {
   companion object {
+    const val DEFAULT_METADATA_INVENTORY_REQUESTS_PER_SECOND = 10
+
     fun load(storage: Storage, uri: String): ImpressionScrubConfiguration {
       val properties = Properties()
       openConfiguration(storage, uri, 64L * 1024L).use { properties.load(it) }
@@ -122,6 +125,10 @@ private constructor(
         referenceBucketColumnsByProvider(config, eventIdColumnsByProvider),
         rankEventIdColumnsByProvider(config),
         properties.positiveInt("max-files-in-parallel", 10),
+        properties.positiveInt(
+          "metadata-inventory-requests-per-second",
+          DEFAULT_METADATA_INVENTORY_REQUESTS_PER_SECOND,
+        ),
       )
     }
 

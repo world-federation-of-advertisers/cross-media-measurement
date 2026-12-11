@@ -18,7 +18,7 @@ import java.nio.ByteBuffer
 import java.nio.charset.CodingErrorAction
 
 /** Validates a one-column UTF-8 CSV without retaining values in error messages. */
-internal object ImpressionScrubIdList {
+object ImpressionScrubIdList {
   fun read(bytes: ByteArray, header: String): Set<String> {
     val text =
       Charsets.UTF_8.newDecoder()
