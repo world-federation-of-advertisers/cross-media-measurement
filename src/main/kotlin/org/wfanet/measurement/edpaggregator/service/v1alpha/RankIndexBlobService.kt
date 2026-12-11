@@ -35,6 +35,8 @@ import org.wfanet.measurement.edpaggregator.v1alpha.BatchCreateRankIndexBlobsReq
 import org.wfanet.measurement.edpaggregator.v1alpha.BatchCreateRankIndexBlobsResponse
 import org.wfanet.measurement.edpaggregator.v1alpha.BatchDeleteRankIndexBlobsRequest
 import org.wfanet.measurement.edpaggregator.v1alpha.BatchDeleteRankIndexBlobsResponse
+import org.wfanet.measurement.edpaggregator.v1alpha.CheckRankIndexBlobCleanupRequest
+import org.wfanet.measurement.edpaggregator.v1alpha.CheckRankIndexBlobCleanupResponse
 import org.wfanet.measurement.edpaggregator.v1alpha.CreateRankIndexBlobRequest
 import org.wfanet.measurement.edpaggregator.v1alpha.DeleteRankIndexBlobRequest
 import org.wfanet.measurement.edpaggregator.v1alpha.GetRankIndexBlobRequest
@@ -44,6 +46,7 @@ import org.wfanet.measurement.edpaggregator.v1alpha.RankIndexBlob
 import org.wfanet.measurement.edpaggregator.v1alpha.RankIndexBlobServiceGrpcKt.RankIndexBlobServiceCoroutineImplBase
 import org.wfanet.measurement.edpaggregator.v1alpha.batchCreateRankIndexBlobsResponse
 import org.wfanet.measurement.edpaggregator.v1alpha.batchDeleteRankIndexBlobsResponse
+import org.wfanet.measurement.edpaggregator.v1alpha.checkRankIndexBlobCleanupResponse
 import org.wfanet.measurement.edpaggregator.v1alpha.listRankIndexBlobsResponse
 import org.wfanet.measurement.edpaggregator.v1alpha.rankIndexBlob
 import org.wfanet.measurement.internal.edpaggregator.BlobType as InternalBlobType
@@ -54,6 +57,7 @@ import org.wfanet.measurement.internal.edpaggregator.RankIndexBlob as InternalRa
 import org.wfanet.measurement.internal.edpaggregator.RankIndexBlobServiceGrpcKt.RankIndexBlobServiceCoroutineStub as InternalRankIndexBlobServiceStub
 import org.wfanet.measurement.internal.edpaggregator.batchCreateRankIndexBlobsRequest as internalBatchCreateRequest
 import org.wfanet.measurement.internal.edpaggregator.batchDeleteRankIndexBlobsRequest as internalBatchDeleteRequest
+import org.wfanet.measurement.internal.edpaggregator.checkRankIndexBlobCleanupRequest as internalCheckCleanupRequest
 import org.wfanet.measurement.internal.edpaggregator.createRankIndexBlobRequest as internalCreateRequest
 import org.wfanet.measurement.internal.edpaggregator.deleteRankIndexBlobRequest as internalDeleteRequest
 import org.wfanet.measurement.internal.edpaggregator.getRankIndexBlobRequest as internalGetRequest
@@ -71,6 +75,37 @@ class RankIndexBlobService(
   private val internalRankIndexBlobStub: InternalRankIndexBlobServiceStub,
   coroutineContext: CoroutineContext = EmptyCoroutineContext,
 ) : RankIndexBlobServiceCoroutineImplBase(coroutineContext) {
+
+  override suspend fun checkRankIndexBlobCleanup(
+    request: CheckRankIndexBlobCleanupRequest
+  ): CheckRankIndexBlobCleanupResponse {
+    val parent =
+      RawImpressionUploadKey.fromName(request.parent)
+        ?: throw InvalidFieldValueException("parent")
+          .asStatusRuntimeException(Status.Code.INVALID_ARGUMENT)
+    if (!CMMS_MODEL_LINE_NAME.matches(request.cmmsModelLine)) {
+      throw InvalidFieldValueException("cmms_model_line")
+        .asStatusRuntimeException(Status.Code.INVALID_ARGUMENT)
+    }
+    if (request.blobUri.isBlank()) {
+      throw RequiredFieldNotSetException("blob_uri")
+        .asStatusRuntimeException(Status.Code.INVALID_ARGUMENT)
+    }
+    val response =
+      try {
+        internalRankIndexBlobStub.checkRankIndexBlobCleanup(
+          internalCheckCleanupRequest {
+            dataProviderResourceId = parent.dataProviderId
+            rawImpressionUploadResourceId = parent.rawImpressionUploadId
+            cmmsModelLine = request.cmmsModelLine
+            blobUri = request.blobUri
+          }
+        )
+      } catch (e: StatusException) {
+        throw handleInternalError(e)
+      }
+    return checkRankIndexBlobCleanupResponse { eligible = response.eligible }
+  }
 
   override suspend fun createRankIndexBlob(request: CreateRankIndexBlobRequest): RankIndexBlob {
     if (request.parent.isEmpty()) {
@@ -95,7 +130,7 @@ class RankIndexBlobService(
           }
         )
       } catch (e: StatusException) {
-        throw handleInternalError(e)
+        throw handleCreateError(e)
       }
 
     return internalResponse.toPublic()
@@ -159,7 +194,7 @@ class RankIndexBlobService(
           }
         )
       } catch (e: StatusException) {
-        throw handleInternalError(e)
+        throw handleCreateError(e)
       }
 
     return batchCreateRankIndexBlobsResponse {
@@ -431,10 +466,24 @@ class RankIndexBlobService(
   }
 
   companion object {
+    private val CMMS_MODEL_LINE_NAME =
+      Regex("modelProviders/[^/]+/modelSuites/[^/]+/modelLines/[^/]+")
     private const val MAX_BATCH_CREATE_SIZE = 50
     private const val MAX_BATCH_DELETE_SIZE = 1000
     private const val DEFAULT_PAGE_SIZE = 50
     private const val MAX_PAGE_SIZE = 100
+
+    private fun handleCreateError(e: StatusException): StatusRuntimeException {
+      // The internal server uses FAILED_PRECONDITION when the publication window closes.
+      // Keep the typed error mapping for previously defined failures.
+      return if (
+        e.status.code == Status.Code.FAILED_PRECONDITION && InternalErrors.getReason(e) == null
+      ) {
+        e.status.withCause(e).asRuntimeException()
+      } else {
+        handleInternalError(e)
+      }
+    }
 
     private fun handleInternalError(e: StatusException): StatusRuntimeException {
       return when (InternalErrors.getReason(e)) {
