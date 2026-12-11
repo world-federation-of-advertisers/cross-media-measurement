@@ -40,10 +40,10 @@ pins the EDP, API addresses, bucket, and KMS key, and checks the deployed
 worker's storage configuration before seeding. The launcher supplies only
 TLS credential file paths.
 
-The test submits through the CLI and waits for each WorkItem. After both rewrites
-it checks the removed identifiers, the preserved fields, the exact catalog
-generations, and the removal of old generations. An unrelated control object
-must keep its original bytes and generations.
+The test submits through the CLI and waits for each WorkItem. It checks the
+removed identifiers, preserved fields, exact catalog generations, GCS
+archives, and the absence of recoverable temporary replacements. The unrelated
+object must keep its original bytes and generations.
 
 ### Running the synthetic dev lane
 
@@ -58,8 +58,9 @@ to zero, and a dedicated versioned bucket and Cloud KMS key. Its only provider i
 Storage API over a private network using mutual TLS. The worker's Metadata
 Storage certificate grants eight inventory, fence, and publication calls for
 the fixture provider. The worker can list the dedicated bucket and access
-objects under the request, raw, and private staging prefixes. It has no access
-to the control objects or shared impression and rank buckets. The fixture key
+objects under the request, raw, rank, archive, and private staging prefixes.
+It has no access to the control objects or shared impression and rank buckets.
+The fixture key
 is available to the worker and to the deployment service account that runs the
 acceptance job. Ordinary providers keep their existing EDP key authentication.
 
@@ -88,10 +89,10 @@ It stops if it finds a raw file or incomplete upload it cannot attribute.
 
 The test generates fresh synthetic identifiers, writes two days of encrypted
 impression files and their archived generations, and registers them through
-EDPA. It submits plaintext and EDP KMS encrypted reference-bucket CSV files.
-Both use the fixed CSV header `reference_bucket`; the CLI selects the Parquet
-column separately. The test then verifies the raw data and catalog registrations. It also checks that the
-unrelated object is unchanged. Runs reuse the dedicated synthetic EDP, so a
-later run can remove archived generations from earlier runs even when they do
-not match its deletion request. Use the test output for debugging; earlier
-archives are disposable.
+EDPA. Both requests use the fixed CSV header `reference_bucket`; the CLI selects
+the Parquet column separately. The plaintext request preserves rank maps, the
+encrypted request clears matching rank assignments, and the final request
+deletes the remaining archives. The test verifies that an unrelated object and
+its archived generations are unchanged. Runs reuse the synthetic EDP, so later
+requests may delete private archives from earlier runs. Use the test output for
+debugging.

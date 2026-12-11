@@ -14,8 +14,6 @@
 
 package org.wfanet.measurement.edpaggregator.impressionscrub
 
-import com.google.cloud.storage.BlobId
-import com.google.cloud.storage.Storage
 import com.google.cloud.storage.StorageOptions
 import com.google.crypto.tink.aead.AeadConfig
 import com.google.crypto.tink.integration.gcpkms.GcpKmsClient
@@ -29,6 +27,7 @@ import org.wfanet.measurement.edpaggregator.BaseTeeAppRunner
 import org.wfanet.measurement.edpaggregator.impressionscrub.GcsImpressionScrubFiles.ObjectPrefix
 import org.wfanet.measurement.edpaggregator.runBlockingWithTelemetry
 import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionScrubPublicationServiceGrpcKt.ImpressionScrubPublicationServiceCoroutineStub
+import org.wfanet.measurement.edpaggregator.v1alpha.RankIndexBlobServiceGrpcKt.RankIndexBlobServiceCoroutineStub
 import org.wfanet.measurement.edpaggregator.v1alpha.RawImpressionUploadFileServiceGrpcKt.RawImpressionUploadFileServiceCoroutineStub
 import org.wfanet.measurement.edpaggregator.v1alpha.RawImpressionUploadServiceGrpcKt.RawImpressionUploadServiceCoroutineStub
 import org.wfanet.measurement.gcloud.pubsub.DefaultGooglePubSubClient
@@ -63,10 +62,11 @@ class ImpressionScrubAppRunner : BaseTeeAppRunner() {
     AeadConfig.register()
     StreamingAeadConfig.register()
     val storage = StorageOptions.newBuilder().setProjectId(googleProjectId).build().service
-    val properties = readConfiguration(storage)
-    val providers = properties.tokens("providers")
-    require(providers.isNotEmpty())
+    val config = ImpressionScrubConfiguration.load(storage, configuration)
+    val properties = config.properties
+    val providers = config.eventIdColumnsByProvider.keys.map { it.substringAfterLast('/') }.toSet()
     val input = properties.prefix("input-prefix")
+    val submissionGate = GcsImpressionScrubSubmissionGate(storage, input.bucket, input.key)
     val verifiedBuckets = properties.tokens("verified-no-soft-delete-buckets")
     saveCommonEdpaCerts()
     val metadataCertId = metadataClientCertSecretId
@@ -92,26 +92,11 @@ class ImpressionScrubAppRunner : BaseTeeAppRunner() {
       )
     val uploads = RawImpressionUploadServiceCoroutineStub(metadataApi)
     val files = RawImpressionUploadFileServiceCoroutineStub(metadataApi)
+    val ranks = RankIndexBlobServiceCoroutineStub(metadataApi)
 
-    fun inventory(
-      scope: ImpressionScrubScope,
-      source: ObjectPrefix,
-      staging: ObjectPrefix,
-      columns: Set<String>,
-    ) =
-      GcsImpressionScrubInventory(
-        scope,
-        source,
-        staging,
-        storage,
-        uploads,
-        files,
-        columns,
-        verifiedBuckets,
-      )
-
-    val rawInventory = mutableMapOf<String, GcsImpressionScrubInventory>()
-    val namespaces = mutableListOf(input)
+    val inventoryFor =
+      mutableMapOf<String, (ImpressionScrubScope.ReferenceBuckets) -> GcsImpressionScrubInventory>()
+    val namespaces = mutableListOf(input, ObjectPrefix(input.bucket, submissionGate.controlPrefix))
     val syntheticKek = properties.getProperty("synthetic-fixture-kms-key")
     if (syntheticKek != null) {
       require(googleProjectId == "halo-cmm-dev" && providers == setOf("edpa-scrub-cloud-fixture"))
@@ -136,18 +121,41 @@ class ImpressionScrubAppRunner : BaseTeeAppRunner() {
         }
         val staging = properties.prefix("$providerId.private-stage")
         namespaces += staging
-        val source = properties.prefix("$providerId.raw-prefix")
-        namespaces += source
-        val columns = properties.tokens("$providerId.event-id-columns")
-        require(columns.isNotEmpty()) { "Raw storage must specify protected event ID columns" }
-        rawInventory[name] =
-          inventory(ImpressionScrubScope.ReferenceBuckets(name, ""), source, staging, columns)
-        val raw = GcsImpressionScrubFiles.RawStorage(source, googleProjectId, kms, kekUri)
+        val rawSource = properties.prefix("$providerId.raw-prefix")
+        namespaces += rawSource
+        val columns = config.eventIdColumnsByProvider.getValue(name)
+        val rankSource =
+          properties.getProperty("$providerId.rank-prefix")?.let {
+            properties.prefix("$providerId.rank-prefix").also { namespaces += it }
+          }
+        val archives =
+          properties.getProperty("$providerId.archive-prefix")?.let {
+            properties.prefix("$providerId.archive-prefix").also { namespaces += it }
+          }
+        inventoryFor[name] = { scope ->
+          GcsImpressionScrubInventory(
+            scope,
+            rawSource,
+            staging,
+            storage,
+            uploads,
+            files,
+            ranks,
+            rankSource,
+            columns,
+            verifiedBuckets,
+            archives,
+          )
+        }
+        val raw = GcsImpressionScrubFiles.RawStorage(rawSource, googleProjectId, kms, kekUri)
+        val rankStorage = rankSource?.let { GcsImpressionScrubFiles.RankStorage(it, kms, kekUri) }
         name to
           GcsImpressionScrubFiles.ProviderStorage(
             StagedImpressionScrubIdFile(storage, input.bucket, input.key, kms, kekUri),
             staging,
             raw,
+            rankStorage,
+            archives,
           )
       }
     for ((index, first) in namespaces.withIndex()) {
@@ -168,9 +176,11 @@ class ImpressionScrubAppRunner : BaseTeeAppRunner() {
         ImpressionScrubPublicationServiceCoroutineStub(metadataApi),
         uploads,
       ) { scope ->
-        checkNotNull(rawInventory[scope.dataProvider]) {
-          "The requested storage scope is not configured for scrub"
-        }
+        val inventory =
+          checkNotNull(inventoryFor[scope.dataProvider]) {
+            "No storage scope is configured for the DataProvider"
+          }
+        inventory(scope)
       }
 
     val workApi = buildSecureComputationPublicChannel()
@@ -183,8 +193,12 @@ class ImpressionScrubAppRunner : BaseTeeAppRunner() {
         GcsImpressionScrubCatalog(
           store,
           GcsImpressionScrubVersions(storage, verifiedNoSoftDeletedCopies = verifiedBuckets),
+          stagingPrefixFor = { name -> byProvider.getValue(name).privateStagingPrefix.toUri() },
+          archivePrefixFor = { name -> byProvider[name]?.archives?.toUri() },
         ),
         GcsImpressionScrubFiles(storage, byProvider),
+        referenceBucketColumnsByProvider = config.referenceBucketColumns,
+        checkSubmission = submissionGate::checkActive,
       )
     try {
       runBlockingWithTelemetry { app.run() }
@@ -193,30 +207,16 @@ class ImpressionScrubAppRunner : BaseTeeAppRunner() {
     }
   }
 
-  private fun readConfiguration(storage: Storage): Properties =
-    Properties().apply {
-      if (configuration.startsWith("gs://")) {
-        val location = SelectedStorageClient.parseBlobUri(configuration)
-        require(location.key.isNotEmpty()) { "Scrub configuration must name one object" }
-        val blob =
-          requireNotNull(storage.get(BlobId.of(location.bucket, location.key))) {
-            "Scrub storage configuration could not be read"
-          }
-        require(blob.size <= 64L * 1024L) { "Scrub storage configuration is too large" }
-        val contents = storage.readAllBytes(blob.blobId, Storage.BlobSourceOption.generationMatch())
-        contents.inputStream().use { load(it) }
-      } else {
-        File(configuration).inputStream().use { load(it) }
-      }
-    }
-
   private fun Properties.tokens(key: String): Set<String> =
     getProperty(key, "").split(Regex("[,\\s]+")).filter { it.isNotBlank() }.toSet()
 
+  private fun Properties.setting(key: String): String =
+    requireNotNull(getProperty(key)?.takeIf { it.isNotBlank() }) {
+      "Required scrub storage setting is missing: $key"
+    }
+
   private fun Properties.prefix(key: String): ObjectPrefix {
-    val value =
-      requireNotNull(getProperty(key)) { "Required scrub storage setting is missing: $key" }
-    val uri = SelectedStorageClient.parseBlobUri(value)
+    val uri = SelectedStorageClient.parseBlobUri(setting(key))
     require(uri.scheme == "gs")
     return ObjectPrefix(uri.bucket, uri.key.trimEnd('/'))
   }

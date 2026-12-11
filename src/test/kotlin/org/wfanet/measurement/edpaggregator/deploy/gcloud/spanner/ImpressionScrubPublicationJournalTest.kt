@@ -14,10 +14,12 @@
 
 package org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner
 
+import com.google.cloud.ByteArray as CloudByteArray
 import com.google.cloud.Date
 import com.google.cloud.spanner.Key
 import com.google.cloud.spanner.Value
 import com.google.common.truth.Truth.assertThat
+import com.google.protobuf.ByteString
 import io.grpc.Status
 import io.grpc.StatusRuntimeException
 import io.grpc.inprocess.InProcessChannelBuilder
@@ -34,6 +36,7 @@ import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.ImpressionS
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.ImpressionScrubPublicationJournal.ObjectVersion
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.ImpressionScrubPublicationJournal.Publication
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.ImpressionScrubPublicationJournal.PublicationFailure
+import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.ImpressionScrubPublicationJournal.Rank
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.ImpressionScrubPublicationJournal.Raw
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.getVidLabelingEvictionFence
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.testing.Schemata
@@ -45,10 +48,13 @@ import org.wfanet.measurement.edpaggregator.impressionscrub.ScrubObjectVersion
 import org.wfanet.measurement.edpaggregator.service.v1alpha.Services
 import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionScrubParams.InputFormat
 import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionScrubPublicationServiceGrpcKt.ImpressionScrubPublicationServiceCoroutineStub
+import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionScrubRequestParams.ArchivedFilesAction
 import org.wfanet.measurement.edpaggregator.v1alpha.RawImpressionUploadServiceGrpcKt.RawImpressionUploadServiceCoroutineStub
 import org.wfanet.measurement.gcloud.spanner.insertMutation
 import org.wfanet.measurement.gcloud.spanner.testing.SpannerEmulatorDatabaseRule
 import org.wfanet.measurement.gcloud.spanner.testing.SpannerEmulatorRule
+import org.wfanet.measurement.internal.edpaggregator.BlobType
+import org.wfanet.measurement.internal.edpaggregator.ImpressionScrubPublicationKt.rank
 import org.wfanet.measurement.internal.edpaggregator.RawImpressionUploadState
 import org.wfanet.measurement.internal.edpaggregator.VidLabelingEvictionFenceState
 import org.wfanet.measurement.internal.edpaggregator.acquireRawImpressionUploadEvictionFenceRequest
@@ -56,6 +62,7 @@ import org.wfanet.measurement.internal.edpaggregator.advanceRawImpressionUploadE
 import org.wfanet.measurement.internal.edpaggregator.batchCreateRawImpressionUploadFilesRequest
 import org.wfanet.measurement.internal.edpaggregator.copy
 import org.wfanet.measurement.internal.edpaggregator.createRawImpressionUploadFileRequest
+import org.wfanet.measurement.internal.edpaggregator.encryptedDek
 import org.wfanet.measurement.internal.edpaggregator.rawImpressionUploadFile
 import org.wfanet.measurement.internal.edpaggregator.releaseRawImpressionUploadEvictionFenceRequest
 
@@ -118,7 +125,12 @@ class ImpressionScrubPublicationJournalTest {
       database.readOnlyTransaction().use { it.getVidLabelingEvictionFence(PROVIDER) }
     val request =
       ImpressionScrubRequest(
-        ImpressionScrubScope.ReferenceBuckets("dataProviders/$PROVIDER", "reference_bucket"),
+        ImpressionScrubScope.ReferenceBuckets(
+          "dataProviders/$PROVIDER",
+          "reference_bucket",
+          false,
+          ArchivedFilesAction.DELETE_ARCHIVED_FILES,
+        ),
         ScrubObjectVersion("gs://test/ids.csv", 1L),
         InputFormat.PLAINTEXT,
       )
@@ -324,6 +336,82 @@ class ImpressionScrubPublicationJournalTest {
       }
     }
 
+  @Test
+  fun `rank publish atomically advances only the scoped checksum and survives retries`(): Unit =
+    runBlocking {
+      seedFence()
+      val selected = "rank/selected"
+      val other = "rank/untouched"
+      val oldChecksum = ByteString.copyFrom(ByteArray(32) { 1 })
+      val newChecksum = ByteString.copyFrom(ByteArray(32) { 2 })
+      database.write(
+        listOf(rawUpload(), rankMap(1L, selected, oldChecksum), rankMap(2L, other, oldChecksum))
+      )
+      val original = ObjectVersion("gs://data/$selected", 11L)
+      val target = rank {
+        rawImpressionUploadResourceId = "upload"
+        rankIndexBlobResourceId = "rank-1"
+        this.oldChecksum = oldChecksum
+        this.newChecksum = newChecksum
+      }
+      val journal = ImpressionScrubPublicationJournal(database, mapOf(PROVIDER to "gs://data/rank"))
+      val publication = Publication(original, STAGED, Rank(target))
+      assertFailsWith<IllegalStateException> {
+        journal.prepare(
+          PROVIDER,
+          operation,
+          ETAG,
+          publication.copy(original = original.copy(uri = "gs://wrong-bucket/$selected")),
+        )
+      }
+      assertFailsWith<IllegalStateException> {
+        journal.prepare(
+          PROVIDER,
+          operation,
+          ETAG,
+          publication.copy(
+            target =
+              Rank(
+                target.toBuilder().setOldChecksum(ByteString.copyFrom(ByteArray(32) { 3 })).build()
+              )
+          ),
+        )
+      }
+
+      journal.prepare(PROVIDER, operation, ETAG, publication)
+      val resumed = ImpressionScrubPublicationJournal(database, mapOf(PROVIDER to "gs://data/rank"))
+      assertThat(resumed.pending(PROVIDER, operation, ETAG)).containsExactly(publication)
+      assertFailsWith<IllegalArgumentException> {
+        resumed.commit(PROVIDER, operation, ETAG, publication.token, 14L, 67L)
+      }
+      resumed.commit(PROVIDER, operation, ETAG, publication.token, 14L, null)
+      resumed.commit(PROVIDER, operation, ETAG, publication.token, 14L, null)
+      assertThat(resumed.pending(PROVIDER, operation, ETAG)).isEmpty()
+
+      database.readOnlyTransaction().use { txn ->
+        val cols = listOf("BlobUri", "BlobChecksum")
+        val cleaned = checkNotNull(txn.readRow("RankIndexBlob", Key.of(PROVIDER, 1L, 1L), cols))
+        assertThat(cleaned.getString("BlobUri")).isEqualTo(selected)
+        assertThat(cleaned.getBytes("BlobChecksum").toByteArray())
+          .isEqualTo(newChecksum.toByteArray())
+        val untouched = checkNotNull(txn.readRow("RankIndexBlob", Key.of(PROVIDER, 1L, 2L), cols))
+        assertThat(untouched.getBytes("BlobChecksum").toByteArray())
+          .isEqualTo(oldChecksum.toByteArray())
+      }
+    }
+
+  private fun rawUpload() =
+    insertMutation("RawImpressionUpload") {
+      set("DataProviderResourceId").to(PROVIDER)
+      set("RawImpressionUploadId").to(1L)
+      set("RawImpressionUploadResourceId").to("upload")
+      set("DoneBlobUri").to("gs://data/raw/done")
+      set("RegistrationComplete").to(true)
+      set("State").to(Value.protoEnum(RawImpressionUploadState.RAW_IMPRESSION_UPLOAD_STATE_ACTIVE))
+      set("CreateTime").to(Value.COMMIT_TIMESTAMP)
+      set("UpdateTime").to(Value.COMMIT_TIMESTAMP)
+    }
+
   private suspend fun seedFence() {
     database.write(
       listOf(
@@ -343,18 +431,6 @@ class ImpressionScrubPublicationJournalTest {
     )
   }
 
-  private fun rawUpload() =
-    insertMutation("RawImpressionUpload") {
-      set("DataProviderResourceId").to(PROVIDER)
-      set("RawImpressionUploadId").to(1L)
-      set("RawImpressionUploadResourceId").to("upload")
-      set("DoneBlobUri").to("gs://data/raw/done")
-      set("RegistrationComplete").to(true)
-      set("State").to(Value.protoEnum(RawImpressionUploadState.RAW_IMPRESSION_UPLOAD_STATE_ACTIVE))
-      set("CreateTime").to(Value.COMMIT_TIMESTAMP)
-      set("UpdateTime").to(Value.COMMIT_TIMESTAMP)
-    }
-
   private fun rawFile(id: Long, uri: String, generation: Long) =
     insertMutation("RawImpressionUploadFile") {
       set("DataProviderResourceId").to(PROVIDER)
@@ -366,6 +442,23 @@ class ImpressionScrubPublicationJournalTest {
       set("BlobGeneration").to(generation)
       set("SizeBytes").to(50L)
       set("EventDate").to(Date.fromYearMonthDay(2026, 1, 1))
+      set("CreateTime").to(Value.COMMIT_TIMESTAMP)
+      set("UpdateTime").to(Value.COMMIT_TIMESTAMP)
+    }
+
+  private fun rankMap(id: Long, uri: String, checksum: ByteString) =
+    insertMutation("RankIndexBlob") {
+      set("DataProviderResourceId").to(PROVIDER)
+      set("RawImpressionUploadId").to(1L)
+      set("RankIndexBlobId").to(id)
+      set("RankIndexBlobResourceId").to("rank-$id")
+      set("BlobUri").to(uri)
+      set("CmmsModelLine").to("modelProviders/testing/modelSuites/test/modelLines/line")
+      set("BlobType").to(Value.protoEnum(BlobType.BLOB_TYPE_DAY_ONLY))
+      set("PoolOffset").to(id)
+      set("EncryptedDek").to(Value.protoMessage(encryptedDek { kekUri = "gcp-kms://test" }))
+      set("MaxEventDate").to(Date.fromYearMonthDay(2026, 1, 1))
+      set("BlobChecksum").to(CloudByteArray.copyFrom(checksum.toByteArray()))
       set("CreateTime").to(Value.COMMIT_TIMESTAMP)
       set("UpdateTime").to(Value.COMMIT_TIMESTAMP)
     }
