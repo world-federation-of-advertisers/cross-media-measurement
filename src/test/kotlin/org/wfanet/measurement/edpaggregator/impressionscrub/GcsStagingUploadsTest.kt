@@ -27,12 +27,20 @@ import java.net.http.HttpHeaders
 import java.net.http.HttpRequest
 import java.net.http.HttpResponse
 import kotlin.test.assertFailsWith
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.runBlocking
+import org.apache.hadoop.conf.Configuration
+import org.apache.parquet.example.data.simple.SimpleGroupFactory
+import org.apache.parquet.hadoop.example.ExampleParquetWriter
+import org.apache.parquet.hadoop.metadata.CompressionCodecName
+import org.apache.parquet.io.api.Binary
+import org.apache.parquet.schema.MessageTypeParser
 import org.junit.Test
 import org.mockito.kotlin.any
 import org.mockito.kotlin.argumentCaptor
 import org.mockito.kotlin.mock
+import org.mockito.kotlin.times
 import org.mockito.kotlin.verify
 import org.mockito.kotlin.whenever
 
@@ -53,8 +61,7 @@ class GcsStagingUploadsTest {
     respond(308, 499)
     uploads.settle(session, location)
     val requests = argumentCaptor<HttpRequest>()
-    verify(http, org.mockito.kotlin.times(2))
-      .send(requests.capture(), any<HttpResponse.BodyHandler<Void>>())
+    verify(http, times(2)).send(requests.capture(), any<HttpResponse.BodyHandler<Void>>())
     assertThat(requests.allValues.map { it.method() }).containsExactly("PUT", "DELETE").inOrder()
     assertThat(requests.firstValue.headers().firstValue("Content-Range").orElse(""))
       .isEqualTo("bytes */*")
@@ -81,20 +88,8 @@ class GcsStagingUploadsTest {
 
   @Test
   fun `upload bytes only after its session is recorded`() = runBlocking {
-    val clientOptions: StorageOptions = mock()
-    val credentials: Credentials = mock()
-    whenever(storage.options).thenReturn(clientOptions)
-    whenever(clientOptions.credentials).thenReturn(credentials)
-    whenever(credentials.getRequestMetadata(any<URI>())).thenReturn(emptyMap())
-    val entry: Blob = mock()
-    whenever(entry.bucket).thenReturn(destination.bucket)
-    whenever(entry.name).thenReturn(destination.name)
-    whenever(entry.generation).thenReturn(123L)
-    whenever(storage.get(destination)).thenReturn(entry)
-    val opened: HttpResponse<Void> = mock()
-    whenever(opened.statusCode()).thenReturn(200)
-    whenever(opened.headers())
-      .thenReturn(HttpHeaders.of(mapOf("location" to listOf(session.sessionUri))) { _, _ -> true })
+    confirmDestination()
+    val opened = openResponse()
     val complete: HttpResponse<Void> = mock()
     whenever(complete.statusCode()).thenReturn(201)
     var registered = false
@@ -122,6 +117,107 @@ class GcsStagingUploadsTest {
     uploads.write(destination, staging, flowOf(ByteString.copyFromUtf8("abc")))
     assertThat(acknowledged).isTrue()
     assertThat(staging.isSettled).isTrue()
+  }
+
+  @Test
+  fun `Parquet staging registers before sending chunks and confirms after the final chunk`() =
+    runBlocking {
+      confirmDestination()
+      val opened = openResponse()
+      val incomplete: HttpResponse<Void> = mock()
+      whenever(incomplete.statusCode()).thenReturn(308)
+      whenever(incomplete.headers())
+        .thenReturn(HttpHeaders.of(mapOf("range" to listOf("bytes=0-8388607"))) { _, _ -> true })
+      val complete: HttpResponse<Void> = mock()
+      whenever(complete.statusCode()).thenReturn(201)
+      val ranges = mutableListOf<String>()
+      var registered = false
+      var confirmed = false
+      whenever(http.send(any<HttpRequest>(), any<HttpResponse.BodyHandler<Void>>())).thenAnswer {
+        val request = it.getArgument<HttpRequest>(0)
+        if (request.method() == "POST") {
+          assertThat(registered).isFalse()
+          opened
+        } else {
+          assertThat(registered).isTrue()
+          assertThat(confirmed).isFalse()
+          assertThat(request.method()).isEqualTo("PUT")
+          val range = request.headers().firstValue("Content-Range").orElseThrow()
+          ranges += range
+          if (range.endsWith("/*")) incomplete else complete
+        }
+      }
+      val staging =
+        ImpressionScrubAttempt.StagingUploads { record ->
+          assertThat(record).isEqualTo(session)
+          registered = true
+          suspend {
+            assertThat(ranges).hasSize(2)
+            confirmed = true
+          }
+        }
+      val schema = MessageTypeParser.parseMessageType("message input { required binary payload; }")
+      val payload = Binary.fromConstantByteArray(ByteArray(9 * 1024 * 1024))
+      uploads.writeParquet(destination, staging) { output ->
+        ExampleParquetWriter.builder(output)
+          .withConf(Configuration())
+          .withType(schema)
+          .withCompressionCodec(CompressionCodecName.UNCOMPRESSED)
+          .withDictionaryEncoding(false)
+          .build()
+          .use { it.write(SimpleGroupFactory(schema).newGroup().append("payload", payload)) }
+      }
+      assertThat(ranges).hasSize(2)
+      assertThat(ranges[0]).isEqualTo("bytes 0-8388607/*")
+      val finalOffset = ranges[1].substringAfter("8388608-").substringBefore('/').toLong()
+      assertThat(ranges[1]).isEqualTo("bytes 8388608-$finalOffset/${finalOffset + 1}")
+      assertThat(finalOffset).isAtLeast(9L * 1024 * 1024)
+      assertThat(confirmed).isTrue()
+      assertThat(staging.isSettled).isTrue()
+    }
+
+  @Test
+  fun `cancelled Parquet staging leaves its session available for recovery`() = runBlocking {
+    val opened = openResponse()
+    whenever(http.send(any<HttpRequest>(), any<HttpResponse.BodyHandler<Void>>()))
+      .thenReturn(opened)
+    val staging =
+      ImpressionScrubAttempt.StagingUploads {
+        suspend { error("A cancelled upload cannot be confirmed") }
+      }
+
+    assertFailsWith<CancellationException> {
+      uploads.writeParquet(destination, staging) { output ->
+        output.create(0).use { it.write(1) }
+        throw CancellationException("The WorkItem stopped")
+      }
+    }
+    val request = argumentCaptor<HttpRequest>()
+    verify(http).send(request.capture(), any<HttpResponse.BodyHandler<Void>>())
+    assertThat(request.firstValue.method()).isEqualTo("POST")
+    assertThat(staging.isSettled).isFalse()
+  }
+
+  private fun openResponse(): HttpResponse<Void> {
+    val clientOptions: StorageOptions = mock()
+    val credentials: Credentials = mock()
+    whenever(storage.options).thenReturn(clientOptions)
+    whenever(clientOptions.credentials).thenReturn(credentials)
+    whenever(credentials.getRequestMetadata(any<URI>())).thenReturn(emptyMap())
+    val opened: HttpResponse<Void> = mock()
+
+    whenever(opened.statusCode()).thenReturn(200)
+    whenever(opened.headers())
+      .thenReturn(HttpHeaders.of(mapOf("location" to listOf(session.sessionUri))) { _, _ -> true })
+    return opened
+  }
+
+  private fun confirmDestination() {
+    val entry: Blob = mock()
+    whenever(entry.bucket).thenReturn(destination.bucket)
+    whenever(entry.name).thenReturn(destination.name)
+    whenever(entry.generation).thenReturn(123L)
+    whenever(storage.get(destination)).thenReturn(entry)
   }
 
   private fun respond(first: Int, second: Int? = null) {

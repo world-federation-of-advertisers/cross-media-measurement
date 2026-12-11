@@ -29,7 +29,8 @@ import java.nio.charset.StandardCharsets.UTF_8
 import java.time.Duration
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.withContext
 import org.apache.parquet.io.OutputFile
 import org.apache.parquet.io.PositionOutputStream
@@ -42,28 +43,35 @@ class GcsStagingUploads(
   private val http: HttpClient =
     HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(15)).build(),
 ) {
-  fun parquet(id: BlobId, uploads: StagingUploads): OutputFile =
-    object : OutputFile {
-      override fun create(blockSizeHint: Long): PositionOutputStream {
-        val writer = runBlocking { open(id, uploads) }
-        return object : PositionOutputStream() {
-          override fun getPos(): Long = writer.position
+  /** Registers the upload before Parquet writes and confirms it only after a successful close. */
+  suspend fun writeParquet(id: BlobId, uploads: StagingUploads, write: (OutputFile) -> Unit) {
+    val writer = open(id, uploads)
+    val output =
+      object : OutputFile {
+        private var opened = false
 
-          override fun write(b: Int) = writer.write(b)
+        override fun create(blockSizeHint: Long): PositionOutputStream {
+          check(!opened) { "The Parquet staging stream has already been opened" }
+          opened = true
+          return object : PositionOutputStream() {
+            override fun getPos(): Long = writer.position
 
-          override fun write(b: ByteArray, off: Int, len: Int) = writer.write(b, off, len)
+            override fun write(b: Int) = writer.write(b)
 
-          override fun close() = runBlocking { writer.finish() }
+            override fun write(b: ByteArray, off: Int, len: Int) = writer.write(b, off, len)
+          }
         }
+
+        override fun createOrOverwrite(blockSizeHint: Long): PositionOutputStream =
+          create(blockSizeHint)
+
+        override fun supportsBlockSize(): Boolean = false
+
+        override fun defaultBlockSize(): Long = 0L
       }
-
-      override fun createOrOverwrite(blockSizeHint: Long): PositionOutputStream =
-        create(blockSizeHint)
-
-      override fun supportsBlockSize(): Boolean = false
-
-      override fun defaultBlockSize(): Long = 0L
-    }
+    runInterruptible { write(output) }
+    writer.finish()
+  }
 
   suspend fun write(id: BlobId, uploads: StagingUploads, content: Flow<ByteString>) =
     withContext(Dispatchers.IO) {
@@ -122,7 +130,9 @@ class GcsStagingUploads(
     storage.options.credentials.getRequestMetadata(uri).forEach { (key, values) ->
       values.forEach { initiate.header(key, it) }
     }
-    val response = send(initiate.POST(HttpRequest.BodyPublishers.ofString("{}")).build())
+    val response = runInterruptible {
+      send(initiate.POST(HttpRequest.BodyPublishers.ofString("{}")).build())
+    }
     check(response.statusCode() in 200..299) {
       "Could not start deletion staging upload: ${response.statusCode()}"
     }
@@ -171,8 +181,10 @@ class GcsStagingUploads(
     suspend fun finish() {
       if (finished || failed) return
       check(pending > 0) { "An empty deletion staging upload cannot be published" }
-      sendChunk(final = true)
-      verifyDestination(destination, required = true)
+      runInterruptible {
+        sendChunk(final = true)
+        verifyDestination(destination, required = true)
+      }
       acknowledge()
       finished = true
     }
