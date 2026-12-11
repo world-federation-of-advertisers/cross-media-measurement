@@ -39,24 +39,25 @@ message EventGroupHierarchyDetails {
     // values from the EventGroup at this level. Unclaimed keys are local to
     // the EventGroup that stores them.
     repeated string entity_metadata_keys = 3;
+
+    // Writes for this entity type are accepted only once the level is active.
+    EventGroupHierarchyState state = 4;
   }
 
   // The levels of this hierarchy, least granular first.
   //
-  // Levels may only be appended at the most granular end. Existing paths
-  // are preserved.
+  // Active levels form a contiguous prefix. New levels are appended as PENDING.
   repeated Level levels = 1;
 }
 
-// Activation state of an EventGroupHierarchy.
+// Activation state of an EventGroup hierarchy level.
 enum EventGroupHierarchyState {
+  // A level without an explicit state stays inactive.
   EVENT_GROUP_HIERARCHY_STATE_UNSPECIFIED = 0;
 
-  // The hierarchy is awaiting activation and is not served.
-  // It must remain `PENDING` until the Data Provider confirms its writers send
-  // `entity_path` when creating EventGroups covered by the hierarchy.
+  // The level is awaiting activation. Writes to its EventGroups are rejected.
   PENDING = 1;
 
-  // The hierarchy is served.
+  // All writers for this level are ready to supply entity_path on create.
   ACTIVE = 2;
 }

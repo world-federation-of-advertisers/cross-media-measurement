@@ -159,3 +159,12 @@ kt_jvm_library(
     ],
     deps = ["@wfa_common_jvm//src/main/kotlin/org/wfanet/measurement/common/throttler"],
 )
+
+kt_jvm_library(
+    name = "impression_deletion_identity",
+    srcs = ["ImpressionDeletionIdentity.kt"],
+    visibility = [
+        "//src/main/kotlin/org/wfanet/measurement/edpaggregator:__subpackages__",
+        "//src/test/kotlin/org/wfanet/measurement/edpaggregator:__subpackages__",
+    ],
+)

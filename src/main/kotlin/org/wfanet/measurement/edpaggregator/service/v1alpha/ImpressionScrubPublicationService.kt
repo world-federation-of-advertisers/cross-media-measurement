@@ -284,6 +284,8 @@ class ImpressionScrubPublicationService(
     private val PUBLIC_ERRORS =
       mapOf(
         "FENCE_ETAG_MISMATCH" to (Status.ABORTED to "The deletion fence changed ownership"),
+        "DELETION_NOT_ACTIVE" to
+          (Status.FAILED_PRECONDITION to "The impression deletion is not active"),
         "FENCE_NOT_READY" to (Status.FAILED_PRECONDITION to "The data provider fence is not ready"),
         "HEALING_PINS_PRESENT" to
           (Status.FAILED_PRECONDITION to "A correction still needs retained files"),

@@ -66,6 +66,12 @@ class InternalApiServer : Runnable {
   private var impressionScrubPublicationClientCertFile: File? = null
 
   @CommandLine.Option(
+    names = ["--enable-impression-deletion-api"],
+    description = ["Enables the API for coordinated impression deletions."],
+  )
+  private var enableImpressionDeletionApi: Boolean = false
+
+  @CommandLine.Option(
     names = ["--impression-scrub-rank-storage-prefix"],
     paramLabel = "PROVIDER=gs://BUCKET/PREFIX",
     description = ["Repeat for each DataProvider with bucket-relative rank map registrations."],
@@ -107,12 +113,29 @@ class InternalApiServer : Runnable {
           impressionScrubPublicationClientCertFile?.let { certFile ->
             val service =
               SpannerImpressionScrubPublicationService(
-                ImpressionScrubPublicationJournal(databaseClient, scrubRankStoragePrefixes),
+                ImpressionScrubPublicationJournal(
+                  databaseClient,
+                  scrubRankStoragePrefixes,
+                  requireAcceptedDeletion = enableImpressionDeletionApi,
+                ),
                 serviceFlags.executor.asCoroutineDispatcher(),
               )
             add(
               ServerInterceptors.intercept(
                 service,
+                ScrubPublicationPeerInterceptor(readCertificate(certFile)),
+              )
+            )
+          }
+
+          if (enableImpressionDeletionApi) {
+            val certFile = requireNotNull(impressionScrubPublicationClientCertFile)
+            add(
+              ServerInterceptors.intercept(
+                SpannerImpressionDeletionService(
+                  databaseClient,
+                  serviceFlags.executor.asCoroutineDispatcher(),
+                ),
                 ScrubPublicationPeerInterceptor(readCertificate(certFile)),
               )
             )
