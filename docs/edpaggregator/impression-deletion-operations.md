@@ -673,9 +673,7 @@ and another deletion for the same EDP cannot start. The worker error identifies
 the unresolved attempt and its writer record under the request's private manifest
 prefix. Escalate an unresolved upload to the storage operator; do not delete
 the records or treat elapsed time as proof of cleanup. Keep writer, session, and
-confirmation records available for the whole request. The first production rollout of
-writer tracking must include resumable upload recovery
-([#5132](https://github.com/world-federation-of-advertisers/cross-media-measurement/pull/5132)).
+confirmation records available for the whole request.
 An older writer record can be left behind if Storage saves it but the worker does
 not receive the response. The recovery worker cannot verify records written by
 that older protocol. Finish active requests and stop workers that use an earlier
