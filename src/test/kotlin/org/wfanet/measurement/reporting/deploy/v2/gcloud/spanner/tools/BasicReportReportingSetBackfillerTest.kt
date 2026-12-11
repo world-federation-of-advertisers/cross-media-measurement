@@ -117,6 +117,761 @@ class BasicReportReportingSetBackfillerTest {
   }
 
   @Test
+  fun `mode counts distinguish skips in default dry run`() =
+    runBlocking<Unit> { assertRepairModeCounts(dryRun = true, allowPartialLegacyResults = false) }
+
+  @Test
+  fun `mode counts distinguish skips in default apply`() =
+    runBlocking<Unit> { assertRepairModeCounts(dryRun = false, allowPartialLegacyResults = false) }
+
+  @Test
+  fun `mode counts distinguish skips in opt in dry run`() =
+    runBlocking<Unit> { assertRepairModeCounts(dryRun = true, allowPartialLegacyResults = true) }
+
+  @Test
+  fun `mode counts distinguish skips in opt in apply`() =
+    runBlocking<Unit> { assertRepairModeCounts(dryRun = false, allowPartialLegacyResults = true) }
+
+  @Test
+  fun `partial restoration counts eligible reports without enabling writes`() =
+    runBlocking<Unit> {
+      createNonCampaignGroup()
+      createCampaignGroup()
+      insertPartialLegacyReport(INVALID_CAMPAIGN_GROUP_ID)
+      val before = readInternalBasicReport()
+      val reportingSetsBefore = readAllReportingSets()
+
+      for (dryRun in listOf(true, false)) {
+        val result = newBackfiller(dryRun).run()
+        assertThat(result.partialLegacyReports).isEqualTo(1)
+        assertThat(result.partialLegacyReportsBackfilled).isEqualTo(0)
+        assertThat(result.standardReportsBackfilled).isEqualTo(0)
+        assertThat(result.updated).isEqualTo(0)
+        assertThat(result.skipped).isEqualTo(1)
+        assertThat(result.alreadyValid).isEqualTo(0)
+        assertThat(result.reportingSetsCreated).isEqualTo(0)
+        assertThat(result.readyToRemoveReadPathFallback).isFalse()
+        assertThat(readInternalBasicReport()).isEqualTo(before)
+        assertThat(readAllReportingSets()).containsExactlyElementsIn(reportingSetsBefore)
+      }
+    }
+
+  @Test
+  fun `partial restoration repairs primitive legacy references with opt in`() =
+    runBlocking<Unit> {
+      createNonCampaignGroup()
+      createCampaignGroup()
+      insertPartialLegacyReport(INVALID_CAMPAIGN_GROUP_ID)
+      val seeded = readInternalBasicReport().toBuilder()
+      val group = seeded.resultDetailsBuilder.getResultGroupsBuilder(0)
+      group
+        .getResultsBuilder(0)
+        .metricSetBuilder
+        .reportingUnitBuilder
+        .addAllStackedIncrementalReach(listOf(7, 3))
+      group.getResultsBuilder(1).metricSetBuilder.reportingUnitBuilder.addStackedIncrementalReach(7)
+      writeTestReport(seeded.build())
+
+      assertPartialLegacyRestoration()
+    }
+
+  @Test
+  fun `partial restoration repairs components under a valid Campaign Group with opt in`() =
+    runBlocking<Unit> {
+      createCampaignGroup()
+      insertPartialLegacyReport(CAMPAIGN_GROUP_ID)
+
+      assertPartialLegacyRestoration()
+    }
+
+  @Test
+  fun `partial restoration preserves populated IDs under a valid Campaign Group`() =
+    runBlocking<Unit> {
+      createCampaignGroup()
+      val childId = createChildReportingSet(listOf(EVENT_GROUP_ID_1, EVENT_GROUP_ID_2))
+      insertPartialLegacyReport(CAMPAIGN_GROUP_ID, firstProviderReportingSetId = childId)
+
+      assertPartialLegacyRestoration()
+      val result = readInternalBasicReport().resultDetails.resultGroupsList.single()
+      for (entry in result.resultsList) {
+        assertThat(
+            entry.metadata.reportingUnitSummary.reportingUnitComponentSummaryList
+              .first()
+              .externalReportingSetId
+          )
+          .isEqualTo(childId)
+      }
+    }
+
+  @Test
+  fun `partial restoration keeps ambiguous populated IDs blocking during migration`() =
+    runBlocking<Unit> {
+      createNonCampaignGroup()
+      createCampaignGroup()
+      val childId = createChildReportingSet(listOf(EVENT_GROUP_ID_1, EVENT_GROUP_ID_2))
+      insertPartialLegacyReport(INVALID_CAMPAIGN_GROUP_ID, firstProviderReportingSetId = childId)
+
+      assertBlockingIdentityRuns(allowPartialLegacyResults = true)
+    }
+
+  @Test
+  fun `partial restoration keeps missing metric component identities blocking`() =
+    runBlocking<Unit> {
+      createNonCampaignGroup()
+      createCampaignGroup()
+      insertPartialLegacyReport(INVALID_CAMPAIGN_GROUP_ID)
+      val seeded = readInternalBasicReport().toBuilder()
+      val firstResult = seeded.resultDetails.getResultGroups(0).getResults(0)
+      seeded.resultDetailsBuilder
+        .getResultGroupsBuilder(0)
+        .getResultsBuilder(1)
+        .metricSetBuilder
+        .addComponents(
+          firstResult.metricSet.getComponents(0).toBuilder().setKey(OTHER_CMMS_DATA_PROVIDER_ID)
+        )
+      writeTestReport(seeded.build())
+
+      assertBlockingIdentityRuns(allowPartialLegacyResults = true)
+    }
+
+  @Test
+  fun `partial restoration keeps request backed provider coverage strict`() =
+    runBlocking<Unit> {
+      createNonCampaignGroup()
+      createCampaignGroup()
+      insertPartialLegacyReport(INVALID_CAMPAIGN_GROUP_ID, keepRequestSpecs = true)
+
+      assertBlockingIdentityRuns(allowPartialLegacyResults = true)
+    }
+
+  @Test
+  fun `partial restoration keeps shifted stacked metric positions blocking`() =
+    runBlocking<Unit> {
+      createNonCampaignGroup()
+      createCampaignGroup()
+      insertPartialLegacyReport(INVALID_CAMPAIGN_GROUP_ID)
+      val seeded = readInternalBasicReport().toBuilder()
+      val group = seeded.resultDetailsBuilder.getResultGroupsBuilder(0)
+      val firstResult = group.getResults(0)
+      val partialResult = group.getResultsBuilder(1)
+      partialResult.metadataBuilder.reportingUnitSummaryBuilder
+        .clearReportingUnitComponentSummary()
+        .addReportingUnitComponentSummary(
+          firstResult.metadata.reportingUnitSummary.getReportingUnitComponentSummary(1)
+        )
+      partialResult.metricSetBuilder
+        .clearComponents()
+        .addComponents(
+          firstResult.metricSet.getComponents(0).toBuilder().setKey(OTHER_CMMS_DATA_PROVIDER_ID)
+        )
+      partialResult.metricSetBuilder.reportingUnitBuilder.addStackedIncrementalReach(3)
+      writeTestReport(seeded.build())
+
+      assertBlockingIdentityRuns(allowPartialLegacyResults = true)
+    }
+
+  @Test
+  fun `partial restoration keeps incorrect stacked metric cardinality blocking`() =
+    runBlocking<Unit> {
+      createNonCampaignGroup()
+      createCampaignGroup()
+      insertPartialLegacyReport(INVALID_CAMPAIGN_GROUP_ID)
+      val seeded = readInternalBasicReport().toBuilder()
+      seeded.resultDetailsBuilder
+        .getResultGroupsBuilder(0)
+        .getResultsBuilder(1)
+        .metricSetBuilder
+        .reportingUnitBuilder
+        .addAllStackedIncrementalReach(listOf(7, 3))
+      writeTestReport(seeded.build())
+
+      assertBlockingIdentityRuns(allowPartialLegacyResults = true)
+    }
+
+  @Test
+  fun `run blocks inconsistent legacy provider coverage before migration`() =
+    runBlocking<Unit> {
+      createNonCampaignGroup()
+      createCampaignGroup()
+      insertIdentityBasicReport(
+        dataProviderReportingUnit(listOf(CMMS_DATA_PROVIDER_ID, OTHER_CMMS_DATA_PROVIDER_ID)),
+        compositeUniverseComponents(),
+        emptyList(),
+        listOf(CMMS_DATA_PROVIDER_ID),
+        INVALID_CAMPAIGN_GROUP_ID,
+      )
+      val seeded = readInternalBasicReport().toBuilder()
+      seeded.detailsBuilder.clearResultGroupSpecs()
+      val group = seeded.resultDetailsBuilder.getResultGroupsBuilder(0)
+      val incompleteResult = group.getResults(0).toBuilder()
+      incompleteResult.metadataBuilder.reportingUnitSummaryBuilder
+        .removeReportingUnitComponentSummary(1)
+      group.addResults(incompleteResult)
+      writeTestReport(seeded.build())
+
+      assertBlockingIdentityRuns()
+    }
+
+  @Test
+  fun `run blocks inconsistent legacy provider coverage with a valid Campaign Group`() =
+    runBlocking<Unit> {
+      createCampaignGroup()
+      insertIdentityBasicReport(
+        dataProviderReportingUnit(listOf(CMMS_DATA_PROVIDER_ID, OTHER_CMMS_DATA_PROVIDER_ID)),
+        compositeUniverseComponents(),
+        emptyList(),
+        listOf(CMMS_DATA_PROVIDER_ID),
+        CAMPAIGN_GROUP_ID,
+      )
+      val seeded = readInternalBasicReport().toBuilder()
+      seeded.detailsBuilder.clearResultGroupSpecs()
+      val group = seeded.resultDetailsBuilder.getResultGroupsBuilder(0)
+      val incompleteResult = group.getResults(0).toBuilder()
+      incompleteResult.metadataBuilder.reportingUnitSummaryBuilder
+        .removeReportingUnitComponentSummary(1)
+      group.addResults(incompleteResult)
+      writeTestReport(seeded.build())
+
+      assertBlockingIdentityRuns()
+    }
+
+  @Test
+  fun `run blocks inconsistent legacy EventGroups before migration`() =
+    runBlocking<Unit> {
+      createNonCampaignGroup(INVALID_CAMPAIGN_GROUP_ID, listOf(EVENT_GROUP_ID_1))
+      createCampaignGroup()
+      insertIdentityBasicReport(
+        dataProviderReportingUnit(listOf(CMMS_DATA_PROVIDER_ID)),
+        listOf(ComponentSpec(cmmsEventGroupIds = listOf(EVENT_GROUP_ID_1))),
+        emptyList(),
+        listOf(CMMS_DATA_PROVIDER_ID),
+        INVALID_CAMPAIGN_GROUP_ID,
+      )
+      val seeded = readInternalBasicReport().toBuilder()
+      seeded.detailsBuilder.clearResultGroupSpecs()
+      val group = seeded.resultDetailsBuilder.getResultGroupsBuilder(0)
+      val conflictingResult = group.getResults(0).toBuilder()
+      val summary =
+        conflictingResult.metadataBuilder.reportingUnitSummaryBuilder
+          .getReportingUnitComponentSummaryBuilder(0)
+      summary.addEventGroupSummaries(
+        summary.getEventGroupSummaries(0).toBuilder().setCmmsEventGroupId(EVENT_GROUP_ID_2)
+      )
+      group.addResults(conflictingResult)
+      writeTestReport(seeded.build())
+
+      assertBlockingIdentityRuns()
+      assertBlockingIdentityRuns(allowPartialLegacyResults = true)
+    }
+
+  @Test
+  fun `run blocks inconsistent legacy EventGroups before declaring complete IDs valid`() =
+    runBlocking<Unit> {
+      createCampaignGroup()
+      val firstChildId = createChildReportingSet(listOf(EVENT_GROUP_ID_1))
+      val secondChildId = createChildReportingSet(listOf(EVENT_GROUP_ID_1, EVENT_GROUP_ID_2))
+      insertIdentityBasicReport(
+        dataProviderReportingUnit(listOf(CMMS_DATA_PROVIDER_ID)),
+        listOf(
+          ComponentSpec(
+            cmmsEventGroupIds = listOf(EVENT_GROUP_ID_1),
+            externalReportingSetId = firstChildId,
+          )
+        ),
+        emptyList(),
+        listOf(CMMS_DATA_PROVIDER_ID),
+        CAMPAIGN_GROUP_ID,
+      )
+      val seeded = readInternalBasicReport().toBuilder()
+      seeded.detailsBuilder.clearResultGroupSpecs()
+      val group = seeded.resultDetailsBuilder.getResultGroupsBuilder(0)
+      val conflictingResult = group.getResults(0).toBuilder()
+      val summary =
+        conflictingResult.metadataBuilder.reportingUnitSummaryBuilder
+          .getReportingUnitComponentSummaryBuilder(0)
+      summary.externalReportingSetId = secondChildId
+      summary.addEventGroupSummaries(
+        summary.getEventGroupSummaries(0).toBuilder().setCmmsEventGroupId(EVENT_GROUP_ID_2)
+      )
+      group.addResults(conflictingResult)
+      writeTestReport(seeded.build())
+
+      assertBlockingIdentityRuns()
+      assertBlockingIdentityRuns(allowPartialLegacyResults = true)
+    }
+
+  @Test
+  fun `run blocks inconsistent legacy component order with stacked reach`() =
+    runBlocking<Unit> {
+      createNonCampaignGroup()
+      createCampaignGroup()
+      insertIdentityBasicReport(
+        dataProviderReportingUnit(listOf(CMMS_DATA_PROVIDER_ID, OTHER_CMMS_DATA_PROVIDER_ID)),
+        compositeUniverseComponents(),
+        emptyList(),
+        listOf(CMMS_DATA_PROVIDER_ID),
+        INVALID_CAMPAIGN_GROUP_ID,
+      )
+      val seeded = readInternalBasicReport().toBuilder()
+      seeded.detailsBuilder.clearResultGroupSpecs()
+      val group = seeded.resultDetailsBuilder.getResultGroupsBuilder(0)
+      group
+        .getResultsBuilder(0)
+        .metricSetBuilder
+        .reportingUnitBuilder
+        .addAllStackedIncrementalReach(listOf(7, 3))
+      val conflictingResult = group.getResults(0).toBuilder()
+      val summary = conflictingResult.metadataBuilder.reportingUnitSummaryBuilder
+      val components = summary.reportingUnitComponentSummaryList.reversed()
+      summary.clearReportingUnitComponentSummary().addAllReportingUnitComponentSummary(components)
+      group.addResults(conflictingResult)
+      writeTestReport(seeded.build())
+
+      assertBlockingIdentityRuns()
+      assertBlockingIdentityRuns(allowPartialLegacyResults = true)
+    }
+
+  @Test
+  fun `run migrates consistent legacy provider coverage with partial metrics`() =
+    runBlocking<Unit> {
+      createNonCampaignGroup()
+      createCampaignGroup()
+      insertIdentityBasicReport(
+        dataProviderReportingUnit(listOf(CMMS_DATA_PROVIDER_ID, OTHER_CMMS_DATA_PROVIDER_ID)),
+        compositeUniverseComponents(),
+        emptyList(),
+        listOf(CMMS_DATA_PROVIDER_ID),
+        INVALID_CAMPAIGN_GROUP_ID,
+      )
+      val seeded = readInternalBasicReport().toBuilder()
+      seeded.detailsBuilder.clearResultGroupSpecs()
+      val group = seeded.resultDetailsBuilder.getResultGroupsBuilder(0)
+      group.addResults(group.getResults(0))
+      writeTestReport(seeded.build())
+      val before = readInternalBasicReport()
+      val reportingSetsBefore = readAllReportingSets()
+
+      val dryRun = newBackfiller(dryRun = true).run()
+      assertThat(dryRun.updated).isEqualTo(1)
+      assertThat(dryRun.skipped).isEqualTo(0)
+      assertThat(readInternalBasicReport()).isEqualTo(before)
+      assertThat(readAllReportingSets()).containsExactlyElementsIn(reportingSetsBefore)
+
+      val applied = newBackfiller(dryRun = false).run()
+      assertThat(applied.updated).isEqualTo(1)
+      assertThat(applied.readyToRemoveReadPathFallback).isTrue()
+      assertOnlyCampaignGroupAndComponentIdsChanged(before, readInternalBasicReport())
+      val rerun = newBackfiller(dryRun = false).run()
+      assertThat(rerun.updated).isEqualTo(0)
+      assertThat(rerun.alreadyValid).isEqualTo(1)
+      assertThat(rerun.readyToRemoveReadPathFallback).isTrue()
+    }
+
+  @Test
+  fun `run migrates independent legacy result groups with reordered EventGroups`() =
+    runBlocking<Unit> {
+      createCompositeNonCampaignGroup(externalCampaignGroupId = "")
+      insertIdentityBasicReport(
+        dataProviderReportingUnit(listOf(CMMS_DATA_PROVIDER_ID, OTHER_CMMS_DATA_PROVIDER_ID)),
+        compositeUniverseComponents(),
+        emptyList(),
+        listOf(CMMS_DATA_PROVIDER_ID),
+        COMPOSITE_NON_CAMPAIGN_GROUP_ID,
+      )
+      val seeded = readInternalBasicReport().toBuilder()
+      seeded.detailsBuilder.clearResultGroupSpecs()
+      val firstGroup = seeded.resultDetails.getResultGroups(0).toBuilder()
+      firstGroup
+        .getResultsBuilder(0)
+        .metadataBuilder
+        .reportingUnitSummaryBuilder
+        .removeReportingUnitComponentSummary(1)
+      val reorderedResult = firstGroup.getResults(0).toBuilder()
+      val summary =
+        reorderedResult.metadataBuilder.reportingUnitSummaryBuilder
+          .getReportingUnitComponentSummaryBuilder(0)
+      val eventGroups = summary.eventGroupSummariesList.reversed()
+      summary.clearEventGroupSummaries().addAllEventGroupSummaries(eventGroups)
+      firstGroup.addResults(reorderedResult)
+      val secondGroup = seeded.resultDetails.getResultGroups(0).toBuilder()
+      secondGroup
+        .getResultsBuilder(0)
+        .metadataBuilder
+        .reportingUnitSummaryBuilder
+        .removeReportingUnitComponentSummary(0)
+      secondGroup.getResultsBuilder(0).metricSetBuilder.clearComponents()
+      seeded.resultDetailsBuilder
+        .clearResultGroups()
+        .addResultGroups(firstGroup)
+        .addResultGroups(secondGroup)
+      writeTestReport(seeded.build())
+      val before = readInternalBasicReport()
+      val reportingSetsBefore = readAllReportingSets()
+
+      val dryRun = newBackfiller(dryRun = true).run()
+      assertThat(dryRun.updated).isEqualTo(1)
+      assertThat(dryRun.skipped).isEqualTo(0)
+      assertThat(readInternalBasicReport()).isEqualTo(before)
+      assertThat(readAllReportingSets()).containsExactlyElementsIn(reportingSetsBefore)
+
+      val applied = newBackfiller(dryRun = false).run()
+      assertThat(applied.updated).isEqualTo(1)
+      assertThat(applied.readyToRemoveReadPathFallback).isTrue()
+      assertOnlyCampaignGroupAndComponentIdsChanged(before, readInternalBasicReport())
+      val rerun = newBackfiller(dryRun = false).run()
+      assertThat(rerun.updated).isEqualTo(0)
+      assertThat(rerun.alreadyValid).isEqualTo(1)
+      assertThat(rerun.readyToRemoveReadPathFallback).isTrue()
+    }
+
+  @Test
+  fun `run counts legacy component repairs without a Campaign Group migration`() =
+    runBlocking<Unit> {
+      createCampaignGroup()
+      insertIdentityBasicReport(
+        dataProviderReportingUnit(listOf(CMMS_DATA_PROVIDER_ID)),
+        listOf(ComponentSpec()),
+        emptyList(),
+        listOf(CMMS_DATA_PROVIDER_ID),
+        CAMPAIGN_GROUP_ID,
+      )
+      val seeded = readInternalBasicReport().toBuilder()
+      seeded.detailsBuilder.clearResultGroupSpecs()
+      writeTestReport(seeded.build())
+      val before = readInternalBasicReport()
+      val reportingSetsBefore = readAllReportingSets()
+
+      val dryRun = newBackfiller(dryRun = true).run()
+      assertThat(dryRun.updated).isEqualTo(1)
+      assertThat(dryRun.backfilledWithoutRequestSpecs).isEqualTo(1)
+      assertThat(dryRun.primitiveCampaignGroupsMigrated).isEqualTo(0)
+      assertThat(dryRun.compositeCampaignGroupsMigrated).isEqualTo(0)
+      assertThat(readInternalBasicReport()).isEqualTo(before)
+      assertThat(readAllReportingSets()).containsExactlyElementsIn(reportingSetsBefore)
+
+      val applied = newBackfiller(dryRun = false).run()
+      assertThat(applied.updated).isEqualTo(1)
+      assertThat(applied.backfilledWithoutRequestSpecs).isEqualTo(1)
+      assertThat(applied.toString()).contains("backfilledWithoutRequestSpecs=1")
+      assertThat(applied.primitiveCampaignGroupsMigrated).isEqualTo(0)
+      assertThat(applied.compositeCampaignGroupsMigrated).isEqualTo(0)
+      assertOnlyCampaignGroupAndComponentIdsChanged(before, readInternalBasicReport())
+      val rerun = newBackfiller(dryRun = false).run()
+      assertThat(rerun.updated).isEqualTo(0)
+      assertThat(rerun.alreadyValid).isEqualTo(1)
+      assertThat(rerun.backfilledWithoutRequestSpecs).isEqualTo(0)
+    }
+
+  @Test
+  fun `run migrates a primitive Campaign Group without stored result group specs`() =
+    runBlocking<Unit> {
+      createNonCampaignGroup()
+      insertIdentityBasicReport(
+        dataProviderReportingUnit(listOf(CMMS_DATA_PROVIDER_ID)),
+        listOf(ComponentSpec()),
+        emptyList(),
+        listOf(CMMS_DATA_PROVIDER_ID),
+        INVALID_CAMPAIGN_GROUP_ID,
+      )
+      val seeded = readInternalBasicReport().toBuilder()
+      seeded.detailsBuilder.clearResultGroupSpecs()
+      val group = seeded.resultDetailsBuilder.getResultGroupsBuilder(0)
+      group.title = "legacy result group"
+      group
+        .getResultsBuilder(0)
+        .metricSetBuilder
+        .getComponentsBuilder(0)
+        .valueBuilder
+        .nonCumulativeBuilder
+        .reach = 344000
+      group.addResults(group.getResults(0))
+      seeded.resultDetailsBuilder.addResultGroups(group.build())
+      writeTestReport(seeded.build())
+      val before = readInternalBasicReport()
+      val reportingSetsBefore = readAllReportingSets()
+
+      val dryRun = newBackfiller(dryRun = true).run()
+
+      assertThat(dryRun.updated).isEqualTo(1)
+      assertThat(dryRun.standardReportsBackfilled).isEqualTo(1)
+      assertThat(dryRun.partialLegacyReports).isEqualTo(0)
+      assertThat(dryRun.primitiveCampaignGroupsMigrated).isEqualTo(1)
+      assertThat(dryRun.backfilledWithoutRequestSpecs).isEqualTo(1)
+      assertThat(dryRun.componentSummariesFilled).isEqualTo(4)
+      assertThat(dryRun.readyToRemoveReadPathFallback).isFalse()
+      assertThat(readInternalBasicReport()).isEqualTo(before)
+      assertThat(readAllReportingSets()).containsExactlyElementsIn(reportingSetsBefore)
+
+      val result = newBackfiller(dryRun = false).run()
+
+      assertThat(result.updated).isEqualTo(1)
+      assertThat(result.standardReportsBackfilled).isEqualTo(1)
+      assertThat(result.partialLegacyReports).isEqualTo(0)
+      assertThat(result.primitiveCampaignGroupsMigrated).isEqualTo(1)
+      assertThat(result.backfilledWithoutRequestSpecs).isEqualTo(1)
+      assertThat(result.componentSummariesFilled).isEqualTo(4)
+      assertThat(result.readyToRemoveReadPathFallback).isTrue()
+      val migrated = readInternalBasicReport()
+      assertThat(migrated.externalCampaignGroupId).isNotEqualTo(INVALID_CAMPAIGN_GROUP_ID)
+      val campaignGroup = readReportingSet(migrated.externalCampaignGroupId)
+      assertThat(campaignGroup.externalCampaignGroupId).isEqualTo(migrated.externalCampaignGroupId)
+      assertThat(campaignGroup.primitive.eventGroupKeysList)
+        .containsExactly(eventGroupKey(EVENT_GROUP_ID_1), eventGroupKey(EVENT_GROUP_ID_2))
+      assertOnlyCampaignGroupAndComponentIdsChanged(before, migrated)
+      assertThat(readReportingSet(INVALID_CAMPAIGN_GROUP_ID))
+        .isEqualTo(reportingSetsBefore.single())
+      val rerun = newBackfiller(dryRun = false).run()
+      assertThat(rerun.updated).isEqualTo(0)
+      assertThat(rerun.alreadyValid).isEqualTo(1)
+      assertThat(rerun.backfilledWithoutRequestSpecs).isEqualTo(0)
+      assertThat(rerun.readyToRemoveReadPathFallback).isTrue()
+    }
+
+  @Test
+  fun `run migrates a composite Campaign Group without stored result group specs`() =
+    runBlocking<Unit> {
+      createCompositeNonCampaignGroup(externalCampaignGroupId = "")
+      insertIdentityBasicReport(
+        dataProviderReportingUnit(listOf(CMMS_DATA_PROVIDER_ID, OTHER_CMMS_DATA_PROVIDER_ID)),
+        compositeUniverseComponents(),
+        emptyList(),
+        listOf(CMMS_DATA_PROVIDER_ID, OTHER_CMMS_DATA_PROVIDER_ID),
+        COMPOSITE_NON_CAMPAIGN_GROUP_ID,
+      )
+      val seeded = readInternalBasicReport().toBuilder()
+      seeded.detailsBuilder.clearResultGroupSpecs()
+      seeded.resultDetailsBuilder
+        .getResultGroupsBuilder(0)
+        .getResultsBuilder(0)
+        .metricSetBuilder
+        .getComponentsBuilder(0)
+        .valueBuilder
+        .nonCumulativeBuilder
+        .reach = 344000
+      seeded.resultDetailsBuilder.addResultGroups(seeded.resultDetails.getResultGroups(0))
+      writeTestReport(seeded.build())
+      val before = readInternalBasicReport()
+      val reportingSetsBefore = readAllReportingSets()
+
+      val dryRun = newBackfiller(dryRun = true).run()
+
+      assertThat(dryRun.updated).isEqualTo(1)
+      assertThat(dryRun.compositeCampaignGroupsMigrated).isEqualTo(1)
+      assertThat(dryRun.backfilledWithoutRequestSpecs).isEqualTo(1)
+      assertThat(dryRun.componentSummariesFilled).isEqualTo(4)
+      assertThat(readInternalBasicReport()).isEqualTo(before)
+      assertThat(readAllReportingSets()).containsExactlyElementsIn(reportingSetsBefore)
+
+      val result = newBackfiller(dryRun = false).run()
+
+      assertThat(result.updated).isEqualTo(1)
+      assertThat(result.compositeCampaignGroupsMigrated).isEqualTo(1)
+      assertThat(result.backfilledWithoutRequestSpecs).isEqualTo(1)
+      assertThat(result.componentSummariesFilled).isEqualTo(4)
+      assertThat(result.readyToRemoveReadPathFallback).isTrue()
+      val migrated = readInternalBasicReport()
+      assertThat(migrated.externalCampaignGroupId).isNotEqualTo(COMPOSITE_NON_CAMPAIGN_GROUP_ID)
+      val campaignGroup = readReportingSet(migrated.externalCampaignGroupId)
+      assertThat(campaignGroup.externalCampaignGroupId).isEqualTo(migrated.externalCampaignGroupId)
+      assertThat(campaignGroup.primitive.eventGroupKeysList)
+        .containsExactly(
+          eventGroupKey(EVENT_GROUP_ID_1),
+          eventGroupKey(EVENT_GROUP_ID_2),
+          eventGroupKey(OTHER_EVENT_GROUP_ID, OTHER_CMMS_DATA_PROVIDER_ID),
+        )
+      val componentIds =
+        migrated.resultDetails.resultGroupsList
+          .first()
+          .resultsList
+          .single()
+          .metadata
+          .reportingUnitSummary
+          .reportingUnitComponentSummaryList
+          .map { it.externalReportingSetId }
+      assertThat(componentIds.toSet()).hasSize(2)
+      for (id in componentIds) {
+        assertThat(readReportingSet(id).externalCampaignGroupId)
+          .isEqualTo(migrated.externalCampaignGroupId)
+      }
+      assertOnlyCampaignGroupAndComponentIdsChanged(before, migrated)
+      for (reportingSet in reportingSetsBefore) {
+        assertThat(readReportingSet(reportingSet.externalReportingSetId)).isEqualTo(reportingSet)
+      }
+      val rerun = newBackfiller(dryRun = false).run()
+      assertThat(rerun.updated).isEqualTo(0)
+      assertThat(rerun.alreadyValid).isEqualTo(1)
+      assertThat(rerun.readyToRemoveReadPathFallback).isTrue()
+    }
+
+  @Test
+  fun `run blocks an empty legacy result group without stored request specs`() =
+    runBlocking<Unit> {
+      createNonCampaignGroup()
+      insertTestBasicReport(
+        BASIC_REPORT_ID,
+        EXTERNAL_BASIC_REPORT_ID,
+        INVALID_CAMPAIGN_GROUP_ID,
+        listOf(ComponentSpec()),
+      )
+      val seeded = readInternalBasicReport().toBuilder()
+      seeded.detailsBuilder.clearResultGroupSpecs()
+      seeded.resultDetailsBuilder.addResultGroups(internalResultGroup {})
+      writeTestReport(seeded.build())
+
+      assertBlockingIdentityRuns()
+    }
+
+  @Test
+  fun `run blocks empty legacy component summaries without stored request specs`() =
+    runBlocking<Unit> {
+      createCompositeNonCampaignGroup(externalCampaignGroupId = "")
+      insertTestBasicReport(
+        BASIC_REPORT_ID,
+        EXTERNAL_BASIC_REPORT_ID,
+        COMPOSITE_NON_CAMPAIGN_GROUP_ID,
+        compositeUniverseComponents(),
+      )
+      val seeded = readInternalBasicReport().toBuilder()
+      seeded.detailsBuilder.clearResultGroupSpecs()
+      seeded.resultDetailsBuilder
+        .getResultGroupsBuilder(0)
+        .addResults(InternalResultGroupKt.result {})
+      writeTestReport(seeded.build())
+
+      assertBlockingIdentityRuns()
+    }
+
+  @Test
+  fun `run blocks conflicting legacy metric identities without stored request specs`() =
+    runBlocking<Unit> {
+      createNonCampaignGroup()
+      insertIdentityBasicReport(
+        dataProviderReportingUnit(listOf(CMMS_DATA_PROVIDER_ID)),
+        listOf(ComponentSpec()),
+        emptyList(),
+        listOf(OTHER_CMMS_DATA_PROVIDER_ID),
+        INVALID_CAMPAIGN_GROUP_ID,
+      )
+      val seeded = readInternalBasicReport().toBuilder()
+      seeded.detailsBuilder.clearResultGroupSpecs()
+      writeTestReport(seeded.build())
+
+      assertBlockingIdentityRuns()
+      assertThat(newBackfiller(dryRun = false).run().metricSetIdentityConflicts).isEqualTo(1)
+    }
+
+  @Test
+  fun `run blocks linked legacy results without stored request specs`() =
+    runBlocking<Unit> {
+      createCompositeNonCampaignGroup(externalCampaignGroupId = "")
+      insertTestBasicReport(
+        BASIC_REPORT_ID,
+        EXTERNAL_BASIC_REPORT_ID,
+        COMPOSITE_NON_CAMPAIGN_GROUP_ID,
+        compositeUniverseComponents(),
+      )
+      val seeded = readInternalBasicReport().toBuilder()
+      seeded.detailsBuilder.clearResultGroupSpecs()
+      writeTestReport(seeded.build())
+      linkReportResult()
+
+      assertBlockingIdentityRuns()
+      assertThat(newBackfiller(dryRun = false).run().linkedResultsBlocking).isEqualTo(1)
+    }
+
+  @Test
+  fun `run blocks a populated legacy component ID before primitive migration`() =
+    runBlocking<Unit> {
+      createNonCampaignGroup()
+      insertTestBasicReport(
+        BASIC_REPORT_ID,
+        EXTERNAL_BASIC_REPORT_ID,
+        INVALID_CAMPAIGN_GROUP_ID,
+        listOf(ComponentSpec(externalReportingSetId = INVALID_CAMPAIGN_GROUP_ID)),
+      )
+      val seeded = readInternalBasicReport().toBuilder()
+      seeded.detailsBuilder.clearResultGroupSpecs()
+      writeTestReport(seeded.build())
+
+      assertBlockingIdentityRuns()
+    }
+
+  @Test
+  fun `run blocks mixed populated and blank legacy component IDs before composite migration`() =
+    runBlocking<Unit> {
+      createCompositeNonCampaignGroup(externalCampaignGroupId = "")
+      createNonCampaignGroup(CUSTOM_COMPONENT_ID, listOf(EVENT_GROUP_ID_1, EVENT_GROUP_ID_2))
+      val components = compositeUniverseComponents().toMutableList()
+      components[0] = components[0].copy(externalReportingSetId = CUSTOM_COMPONENT_ID)
+      insertTestBasicReport(
+        BASIC_REPORT_ID,
+        EXTERNAL_BASIC_REPORT_ID,
+        COMPOSITE_NON_CAMPAIGN_GROUP_ID,
+        components,
+      )
+      val seeded = readInternalBasicReport().toBuilder()
+      seeded.detailsBuilder.clearResultGroupSpecs()
+      writeTestReport(seeded.build())
+
+      assertBlockingIdentityRuns()
+    }
+
+  @Test
+  fun `run blocks an empty legacy group with a valid Campaign Group`() =
+    runBlocking<Unit> {
+      createCampaignGroup()
+      insertTestBasicReport()
+      val seeded = readInternalBasicReport().toBuilder()
+      seeded.detailsBuilder.clearResultGroupSpecs()
+      seeded.resultDetailsBuilder.addResultGroups(internalResultGroup {})
+      writeTestReport(seeded.build())
+
+      assertBlockingIdentityRuns()
+    }
+
+  @Test
+  fun `run blocks empty legacy summaries with a valid Campaign Group`() =
+    runBlocking<Unit> {
+      createCampaignGroup()
+      insertTestBasicReport()
+      val seeded = readInternalBasicReport().toBuilder()
+      seeded.detailsBuilder.clearResultGroupSpecs()
+      seeded.resultDetailsBuilder
+        .getResultGroupsBuilder(0)
+        .addResults(InternalResultGroupKt.result {})
+      writeTestReport(seeded.build())
+
+      assertBlockingIdentityRuns()
+    }
+
+  @Test
+  fun `run blocks missing legacy groups with a valid Campaign Group`() =
+    runBlocking<Unit> {
+      createCampaignGroup()
+      insertTestBasicReport()
+      val seeded = readInternalBasicReport().toBuilder()
+      seeded.detailsBuilder.clearResultGroupSpecs()
+      seeded.resultDetailsBuilder.clearResultGroups()
+      writeTestReport(seeded.build())
+
+      assertBlockingIdentityRuns()
+    }
+
+  @Test
+  fun `run blocks empty legacy groups even when all component IDs are populated`() =
+    runBlocking<Unit> {
+      createCampaignGroup()
+      val componentId = createChildReportingSet(listOf(EVENT_GROUP_ID_1, EVENT_GROUP_ID_2))
+      insertTestBasicReport(externalReportingSetId = componentId)
+      val seeded = readInternalBasicReport().toBuilder()
+      seeded.detailsBuilder.clearResultGroupSpecs()
+      seeded.resultDetailsBuilder.addResultGroups(internalResultGroup {})
+      writeTestReport(seeded.build())
+
+      assertBlockingIdentityRuns()
+    }
+
+  @Test
   fun `run migrates a primitive Campaign Group with a populated filtered custom component`() =
     runBlocking<Unit> {
       createNonCampaignGroup(INVALID_CAMPAIGN_GROUP_ID, listOf(EVENT_GROUP_ID_1))
@@ -605,6 +1360,7 @@ class BasicReportReportingSetBackfillerTest {
       val reportingSetsBefore = readAllReportingSets()
       val dryRun = newBackfiller(dryRun = true).run()
       assertThat(dryRun.dataProviderIdsFilled).isEqualTo(1)
+      assertThat(dryRun.backfilledWithoutRequestSpecs).isEqualTo(0)
       assertThat(dryRun.readyToRemoveReadPathFallback).isFalse()
       assertThat(readInternalBasicReport()).isEqualTo(before)
       assertThat(readAllReportingSets()).containsExactlyElementsIn(reportingSetsBefore)
@@ -613,6 +1369,7 @@ class BasicReportReportingSetBackfillerTest {
 
       assertThat(result.updated).isEqualTo(1)
       assertThat(result.dataProviderIdsFilled).isEqualTo(1)
+      assertThat(result.backfilledWithoutRequestSpecs).isEqualTo(0)
       assertThat(result.readyToRemoveReadPathFallback).isTrue()
       val publicResult = readPublicBasicReport().resultGroupsList.single().resultsList.single()
       assertThat(publicResult.metricSet.componentsList.single().key).isEqualTo("dataProviders/dp")
@@ -2947,8 +3704,14 @@ class BasicReportReportingSetBackfillerTest {
         .isEqualTo(ReportingSetKey(CMMS_MEASUREMENT_CONSUMER_ID, childId).toName())
     }
 
-  private fun newBackfiller(dryRun: Boolean) =
-    BasicReportReportingSetBackfiller(spannerClient, postgresClient, ID_GENERATOR, dryRun)
+  private fun newBackfiller(dryRun: Boolean, allowPartialLegacyResults: Boolean = false) =
+    BasicReportReportingSetBackfiller(
+      spannerClient,
+      postgresClient,
+      ID_GENERATOR,
+      dryRun,
+      allowPartialLegacyResults = allowPartialLegacyResults,
+    )
 
   @Test
   fun `run blocks an ambiguous blank DataProvider even with request evidence`() =
@@ -5134,6 +5897,35 @@ class BasicReportReportingSetBackfillerTest {
     )
   }
 
+  private fun assertOnlyCampaignGroupAndComponentIdsChanged(
+    before: BasicReport,
+    after: BasicReport,
+  ) {
+    val expected = before.toBuilder()
+    expected.externalCampaignGroupId = after.externalCampaignGroupId
+    assertThat(after.resultDetails.resultGroupsCount)
+      .isEqualTo(before.resultDetails.resultGroupsCount)
+    for ((groupIndex, group) in after.resultDetails.resultGroupsList.withIndex()) {
+      val expectedGroup = expected.resultDetailsBuilder.getResultGroupsBuilder(groupIndex)
+      assertThat(group.resultsCount).isEqualTo(expectedGroup.resultsCount)
+      for ((resultIndex, result) in group.resultsList.withIndex()) {
+        val expectedSummaries =
+          expectedGroup
+            .getResultsBuilder(resultIndex)
+            .metadataBuilder
+            .reportingUnitSummaryBuilder
+            .reportingUnitComponentSummaryBuilderList
+        val summaries = result.metadata.reportingUnitSummary.reportingUnitComponentSummaryList
+        assertThat(summaries).hasSize(expectedSummaries.size)
+        for ((componentIndex, summary) in summaries.withIndex()) {
+          assertThat(summary.externalReportingSetId).isNotEmpty()
+          expectedSummaries[componentIndex].externalReportingSetId = summary.externalReportingSetId
+        }
+      }
+    }
+    assertThat(after).isEqualTo(expected.build())
+  }
+
   private suspend fun writeTestReport(report: BasicReport) {
     spannerClient.readWriteTransaction().run { txn ->
       txn.bufferUpdateMutation("BasicReports") {
@@ -5174,12 +5966,13 @@ class BasicReportReportingSetBackfillerTest {
     }
   }
 
-  private suspend fun assertBlockingIdentityRuns() {
+  private suspend fun assertBlockingIdentityRuns(allowPartialLegacyResults: Boolean = false) {
     val before = readInternalBasicReport()
     val reportingSetsBefore = readAllReportingSets()
     for (dryRun in listOf(true, false)) {
-      val result = newBackfiller(dryRun).run()
+      val result = newBackfiller(dryRun, allowPartialLegacyResults).run()
       assertThat(result.updated).isEqualTo(0)
+      assertThat(result.backfilledWithoutRequestSpecs).isEqualTo(0)
       assertThat(result.alreadyValid).isEqualTo(0)
       assertThat(result.skipped).isEqualTo(1)
       assertThat(result.reportingSetsCreated).isEqualTo(0)
@@ -5189,6 +5982,163 @@ class BasicReportReportingSetBackfillerTest {
       assertThat(readInternalBasicReport()).isEqualTo(before)
       assertThat(readAllReportingSets()).containsExactlyElementsIn(reportingSetsBefore)
     }
+  }
+
+  private suspend fun insertPartialLegacyReport(
+    campaignGroupId: String,
+    firstProviderReportingSetId: String = "",
+    keepRequestSpecs: Boolean = false,
+  ) {
+    insertIdentityBasicReport(
+      dataProviderReportingUnit(listOf(CMMS_DATA_PROVIDER_ID, OTHER_CMMS_DATA_PROVIDER_ID)),
+      compositeUniverseComponents().mapIndexed { index, component ->
+        if (index == 0) component.copy(externalReportingSetId = firstProviderReportingSetId)
+        else component
+      },
+      emptyList(),
+      listOf(CMMS_DATA_PROVIDER_ID),
+      campaignGroupId,
+    )
+    val seeded = readInternalBasicReport().toBuilder()
+    if (!keepRequestSpecs) {
+      seeded.detailsBuilder.clearResultGroupSpecs()
+    }
+    val group = seeded.resultDetailsBuilder.getResultGroupsBuilder(0)
+    group
+      .getResultsBuilder(0)
+      .metricSetBuilder
+      .getComponentsBuilder(0)
+      .valueBuilder
+      .nonCumulativeBuilder
+      .reach = 344000
+    val partialResult = group.getResults(0).toBuilder()
+    partialResult.metadataBuilder.reportingUnitSummaryBuilder.removeReportingUnitComponentSummary(1)
+    partialResult.metricSetBuilder.getComponentsBuilder(0).valueBuilder.nonCumulativeBuilder.reach =
+      123000
+    group.addResults(partialResult)
+    writeTestReport(seeded.build())
+  }
+
+  private suspend fun assertRepairModeCounts(dryRun: Boolean, allowPartialLegacyResults: Boolean) {
+    createCampaignGroup()
+    insertPartialLegacyReport(CAMPAIGN_GROUP_ID)
+    val partialReport = readInternalBasicReport()
+    val standardReport =
+      partialReport.toBuilder().setExternalBasicReportId(EXTERNAL_BASIC_REPORT_ID_2)
+    standardReport.resultDetailsBuilder.getResultGroupsBuilder(0).removeResults(1)
+    val blockedReport =
+      partialReport.toBuilder().setExternalBasicReportId(EXTERNAL_BASIC_REPORT_ID_3)
+    for (result in
+      blockedReport.resultDetailsBuilder.getResultGroupsBuilder(0).resultsBuilderList) {
+      @Suppress("DEPRECATION")
+      val summary =
+        result.metadataBuilder.reportingUnitSummaryBuilder
+          .getReportingUnitComponentSummaryBuilder(0)
+          .getEventGroupSummariesBuilder(0)
+      summary.cmmsEventGroupId = "unknown-event-group"
+    }
+    val reportsBefore = listOf(partialReport, standardReport.build(), blockedReport.build())
+    spannerClient.readWriteTransaction().run { txn ->
+      for ((index, report) in reportsBefore.drop(1).withIndex()) {
+        txn.insertBasicReport(
+          BASIC_REPORT_ID + index + 1,
+          MEASUREMENT_CONSUMER_ID,
+          report,
+          BasicReport.State.SUCCEEDED,
+          null,
+        )
+      }
+    }
+    val storedReportsBefore =
+      reportsBefore.map { readInternalBasicReport(it.externalBasicReportId) }
+    val reportingSetsBefore = readAllReportingSets()
+
+    val result = newBackfiller(dryRun, allowPartialLegacyResults).run()
+
+    assertThat(result.dryRun).isEqualTo(dryRun)
+    assertThat(result.allowPartialLegacyResults).isEqualTo(allowPartialLegacyResults)
+    assertThat(result.examined).isEqualTo(3)
+    assertThat(result.alreadyValid).isEqualTo(0)
+    assertThat(result.standardReportsBackfilled).isEqualTo(1)
+    assertThat(result.partialLegacyReports).isEqualTo(1)
+    assertThat(result.partialLegacyReportsBackfilled)
+      .isEqualTo(if (allowPartialLegacyResults) 1 else 0)
+    assertThat(result.partialLegacyReportsSkipped)
+      .isEqualTo(if (allowPartialLegacyResults) 0 else 1)
+    assertThat(result.otherReportsSkipped).isEqualTo(1)
+    assertThat(result.skipped).isEqualTo(if (allowPartialLegacyResults) 1 else 2)
+    assertThat(result.updated).isEqualTo(if (allowPartialLegacyResults) 2 else 1)
+    assertThat(result.reportWritesSuppressedByDryRun).isEqualTo(if (dryRun) result.updated else 0)
+    assertThat(result.examined).isEqualTo(result.alreadyValid + result.updated + result.skipped)
+    assertThat(result.readyToRemoveReadPathFallback).isFalse()
+    val storedReportsAfter = reportsBefore.map { readInternalBasicReport(it.externalBasicReportId) }
+    assertThat(storedReportsAfter[2]).isEqualTo(storedReportsBefore[2])
+    if (dryRun) {
+      assertThat(storedReportsAfter).containsExactlyElementsIn(storedReportsBefore).inOrder()
+      assertThat(readAllReportingSets()).containsExactlyElementsIn(reportingSetsBefore)
+    } else {
+      assertOnlyCampaignGroupAndComponentIdsChanged(storedReportsBefore[1], storedReportsAfter[1])
+      if (allowPartialLegacyResults) {
+        assertOnlyCampaignGroupAndComponentIdsChanged(storedReportsBefore[0], storedReportsAfter[0])
+      } else {
+        assertThat(storedReportsAfter[0]).isEqualTo(storedReportsBefore[0])
+      }
+      assertThat(readAllReportingSets()).containsAtLeastElementsIn(reportingSetsBefore)
+    }
+  }
+
+  private suspend fun assertPartialLegacyRestoration() {
+    val before = readInternalBasicReport()
+    val reportingSetsBefore = readAllReportingSets()
+    val dryRun = newBackfiller(dryRun = true, allowPartialLegacyResults = true).run()
+    assertThat(dryRun.updated).isEqualTo(1)
+    assertThat(dryRun.partialLegacyReports).isEqualTo(1)
+    assertThat(dryRun.partialLegacyReportsBackfilled).isEqualTo(1)
+    assertThat(dryRun.standardReportsBackfilled).isEqualTo(0)
+    assertThat(dryRun.readyToRemoveReadPathFallback).isFalse()
+    assertThat(readInternalBasicReport()).isEqualTo(before)
+    assertThat(readAllReportingSets()).containsExactlyElementsIn(reportingSetsBefore)
+
+    val applied = newBackfiller(dryRun = false, allowPartialLegacyResults = true).run()
+    assertThat(applied.updated).isEqualTo(1)
+    assertThat(applied.skipped).isEqualTo(0)
+    assertThat(applied.partialLegacyReports).isEqualTo(1)
+    assertThat(applied.partialLegacyReportsBackfilled).isEqualTo(1)
+    assertThat(applied.standardReportsBackfilled).isEqualTo(0)
+    assertThat(applied.backfilledWithoutRequestSpecs).isEqualTo(1)
+    assertThat(applied.readyToRemoveReadPathFallback).isTrue()
+    val after = readInternalBasicReport()
+    assertOnlyCampaignGroupAndComponentIdsChanged(before, after)
+    val reportingSetsAfter = readAllReportingSets()
+    assertThat(reportingSetsAfter).containsAtLeastElementsIn(reportingSetsBefore)
+    for (group in after.resultDetails.resultGroupsList) {
+      for (result in group.resultsList) {
+        for (summary in result.metadata.reportingUnitSummary.reportingUnitComponentSummaryList) {
+          val reportingSet = readReportingSet(summary.externalReportingSetId)
+          assertThat(reportingSet.externalCampaignGroupId).isEqualTo(after.externalCampaignGroupId)
+          assertThat(reportingSet.primitive.eventGroupKeysList)
+            .containsExactlyElementsIn(
+              summary.eventGroupSummariesList.map {
+                eventGroupKey(it.cmmsEventGroupId, summary.cmmsDataProviderId)
+              }
+            )
+        }
+      }
+    }
+    val rerun = newBackfiller(dryRun = false, allowPartialLegacyResults = true).run()
+    assertThat(rerun.updated).isEqualTo(0)
+    assertThat(rerun.alreadyValid).isEqualTo(1)
+    assertThat(rerun.partialLegacyReports).isEqualTo(0)
+    assertThat(rerun.partialLegacyReportsBackfilled).isEqualTo(0)
+    assertThat(rerun.readyToRemoveReadPathFallback).isTrue()
+    assertThat(readInternalBasicReport()).isEqualTo(after)
+    assertThat(readAllReportingSets()).containsExactlyElementsIn(reportingSetsAfter)
+    val verification = newBackfiller(dryRun = true).run()
+    assertThat(verification.updated).isEqualTo(0)
+    assertThat(verification.partialLegacyReports).isEqualTo(0)
+    assertThat(verification.skipped).isEqualTo(0)
+    assertThat(verification.alreadyValid).isEqualTo(1)
+    assertThat(verification.readyToRemoveReadPathFallback).isTrue()
   }
 
   private fun dataProviderReportingUnit(ids: List<String>): ReportingUnit = reportingUnit {

@@ -230,6 +230,7 @@ spanner_emulator_test(
 
 spanner_emulator_test(
     name = "BasicReportReportingSetBackfillerTest",
+    timeout = "long",
     srcs = ["BasicReportReportingSetBackfillerTest.kt"],
     tags = [
         "cpu:2",

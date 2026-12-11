@@ -78,6 +78,8 @@ class BasicReportReportingSetBackfiller(
   private val dryRun: Boolean,
   /** When set, only BasicReports created after this are examined. */
   private val createTimeAfter: Timestamp? = null,
+  /** Restores only recorded components of partial legacy results without request specs. */
+  private val allowPartialLegacyResults: Boolean = false,
 ) {
   /** Identifies a Campaign Group. `ReportingSet` IDs are unique per `MeasurementConsumer`. */
   private data class CampaignGroupKey(
@@ -127,9 +129,19 @@ class BasicReportReportingSetBackfiller(
 
   /** Outcome counts for a single [run]. */
   data class Result(
+    val dryRun: Boolean,
+    val allowPartialLegacyResults: Boolean,
     val examined: Int,
     val alreadyValid: Int,
     val updated: Int,
+    /** Updated reports whose repairs used stored results without request specs. */
+    val backfilledWithoutRequestSpecs: Int,
+    /** Partial legacy reports needing repair that pass all other identity and membership checks. */
+    val partialLegacyReports: Int,
+    /** Partial legacy reports updated, or proposed for update in dry-run mode. */
+    val partialLegacyReportsBackfilled: Int,
+    /** Eligible partial legacy reports skipped because the opt-in is disabled. */
+    val partialLegacyReportsSkipped: Int,
     val skipped: Int,
     val componentSummariesFilled: Int,
     val reportingSetsReused: Int,
@@ -149,9 +161,27 @@ class BasicReportReportingSetBackfiller(
     /** Latest create_time among the backfilled BasicReports, if any. */
     val latestCreateTime: Timestamp?,
   ) {
+    val standardReportsBackfilled: Int
+      get() = updated - partialLegacyReportsBackfilled
+
+    val otherReportsSkipped: Int
+      get() = skipped - partialLegacyReportsSkipped
+
+    /** Proposed BasicReport writes suppressed by dry-run, separate from blocking skips. */
+    val reportWritesSuppressedByDryRun: Int
+      get() = if (dryRun) updated else 0
+
     // Timestamp's own toString is multi-line, which would break this onto several lines.
     override fun toString(): String =
-      "Result(examined=$examined, alreadyValid=$alreadyValid, updated=$updated, " +
+      "Result(dryRun=$dryRun, allowPartialLegacyResults=$allowPartialLegacyResults, " +
+        "examined=$examined, alreadyValid=$alreadyValid, updated=$updated, " +
+        "backfilledWithoutRequestSpecs=$backfilledWithoutRequestSpecs, " +
+        "standardReportsBackfilled=$standardReportsBackfilled, " +
+        "partialLegacyReports=$partialLegacyReports, " +
+        "partialLegacyReportsBackfilled=$partialLegacyReportsBackfilled, " +
+        "partialLegacyReportsSkipped=$partialLegacyReportsSkipped, " +
+        "otherReportsSkipped=$otherReportsSkipped, " +
+        "reportWritesSuppressedByDryRun=$reportWritesSuppressedByDryRun, " +
         "skipped=$skipped, componentSummariesFilled=$componentSummariesFilled, " +
         "reportingSetsReused=$reportingSetsReused, " +
         "reportingSetsCreated=$reportingSetsCreated, " +
@@ -170,6 +200,10 @@ class BasicReportReportingSetBackfiller(
 
   private var alreadyValid = 0
   private var updated = 0
+  private var backfilledWithoutRequestSpecs = 0
+  private var partialLegacyReports = 0
+  private var partialLegacyReportsBackfilled = 0
+  private var partialLegacyReportsSkipped = 0
   private var skipped = 0
   private var componentSummariesFilled = 0
   private val reusedReportingSetIds = mutableSetOf<String>()
@@ -225,9 +259,15 @@ class BasicReportReportingSetBackfiller(
 
     val result =
       Result(
+        dryRun = dryRun,
+        allowPartialLegacyResults = allowPartialLegacyResults,
         examined = examined,
         alreadyValid = alreadyValid,
         updated = updated,
+        backfilledWithoutRequestSpecs = backfilledWithoutRequestSpecs,
+        partialLegacyReports = partialLegacyReports,
+        partialLegacyReportsBackfilled = partialLegacyReportsBackfilled,
+        partialLegacyReportsSkipped = partialLegacyReportsSkipped,
         skipped = skipped,
         componentSummariesFilled = componentSummariesFilled,
         reportingSetsReused = reusedReportingSetIds.size,
@@ -335,12 +375,17 @@ class BasicReportReportingSetBackfiller(
         basicReport.resultDetails,
         deferBlankSummaryProviderIds = true,
       )
-    unresolvedComponents += customSummaryCountMismatches + providerSummaryCoverageMismatches
+    val legacyReportingUnits = checkLegacyReportingUnits(basicReport)
+    unresolvedComponents +=
+      customSummaryCountMismatches +
+        providerSummaryCoverageMismatches +
+        legacyReportingUnits.conflictingGroups
     if (
       unresolvableComponents > 0 ||
         metricIdentityConflicts > 0 ||
         customSummaryCountMismatches > 0 ||
-        providerSummaryCoverageMismatches > 0
+        providerSummaryCoverageMismatches > 0 ||
+        legacyReportingUnits.conflictingGroups > 0
     ) {
       skipped++
       return
@@ -393,16 +438,39 @@ class BasicReportReportingSetBackfiller(
       }
 
     val campaignGroupChanged = campaignGroupSource.reportingSetResult != null
+    val hasStoredResultGroupSpecs = basicReport.details.resultGroupSpecsCount > 0
     if (
       campaignGroupChanged &&
-        (basicReport.details.resultGroupSpecsCount != basicReport.resultDetails.resultGroupsCount ||
-          basicReport.resultDetails.resultGroupsList.any { it.resultsCount == 0 })
+        !hasStoredResultGroupSpecs &&
+        componentSummaries.any { it.externalReportingSetId.isNotEmpty() }
     ) {
       unresolvedComponents++
       skipped++
       logger.warning {
-        "BasicReport $externalBasicReportId has missing or empty requested result groups. " +
-          "Not updating its Campaign Group."
+        "BasicReport $externalBasicReportId has populated component ReportingSet IDs without " +
+          "stored request evidence. Not updating its Campaign Group."
+      }
+      return
+    }
+    if (
+      (campaignGroupChanged || !hasStoredResultGroupSpecs) &&
+        ((hasStoredResultGroupSpecs &&
+          basicReport.details.resultGroupSpecsCount !=
+            basicReport.resultDetails.resultGroupsCount) ||
+          basicReport.resultDetails.resultGroupsCount == 0 ||
+          basicReport.resultDetails.resultGroupsList.any { group ->
+            group.resultsCount == 0 ||
+              (!hasStoredResultGroupSpecs &&
+                group.resultsList.any {
+                  it.metadata.reportingUnitSummary.reportingUnitComponentSummaryCount == 0
+                })
+          })
+    ) {
+      unresolvedComponents++
+      skipped++
+      logger.warning {
+        "BasicReport $externalBasicReportId has missing or empty result groups or component " +
+          "summaries. Not updating."
       }
       return
     }
@@ -632,6 +700,25 @@ class BasicReportReportingSetBackfiller(
       return
     }
 
+    if (legacyReportingUnits.hasPartialResults) {
+      partialLegacyReports++
+      if (!allowPartialLegacyResults) {
+        partialLegacyReportsSkipped++
+        unresolvedComponents++
+        skipped++
+        logger.warning {
+          "BasicReport $externalBasicReportId has partial legacy results with resolvable " +
+            "component identities. Use --allow-partial-legacy-results to restore references " +
+            "for the recorded components only. Not updating."
+        }
+        return
+      }
+      logger.info {
+        "BasicReport $externalBasicReportId has partial legacy results; restoring references " +
+          "for the recorded components only."
+      }
+    }
+
     val campaignGroupResolutionKey =
       CampaignGroupResolutionKey(campaignGroupKey, targetCampaignGroupEventGroupKeys)
     val campaignGroupResolution =
@@ -692,21 +779,24 @@ class BasicReportReportingSetBackfiller(
     }
 
     recordCreateTime(basicReport.createTime)
-    if (dryRun) {
-      updated++
-      return
-    }
-
-    val resultDetails: BasicReportResultDetails = resultDetailsBuilder.build()
-    spannerClient.readWriteTransaction().run { txn ->
-      txn.updateBasicReportResultDetails(
-        measurementConsumerId = basicReportResult.measurementConsumerId,
-        basicReportId = basicReportResult.basicReportId,
-        externalCampaignGroupId = effectiveCampaignGroupKey.externalCampaignGroupId,
-        resultDetails = resultDetails,
-      )
+    if (!dryRun) {
+      val resultDetails: BasicReportResultDetails = resultDetailsBuilder.build()
+      spannerClient.readWriteTransaction().run { txn ->
+        txn.updateBasicReportResultDetails(
+          measurementConsumerId = basicReportResult.measurementConsumerId,
+          basicReportId = basicReportResult.basicReportId,
+          externalCampaignGroupId = effectiveCampaignGroupKey.externalCampaignGroupId,
+          resultDetails = resultDetails,
+        )
+      }
     }
     updated++
+    if (legacyReportingUnits.hasPartialResults) {
+      partialLegacyReportsBackfilled++
+    }
+    if (!hasStoredResultGroupSpecs) {
+      backfilledWithoutRequestSpecs++
+    }
   }
 
   private fun recordUnresolvableCampaignGroup(
@@ -739,6 +829,60 @@ class BasicReportReportingSetBackfiller(
     val cmmsDataProviderId: String,
     val cmmsEventGroupIds: List<String>,
   )
+
+  private data class LegacyReportingUnitCheck(
+    val conflictingGroups: Int,
+    val hasPartialResults: Boolean,
+  )
+
+  private fun checkLegacyReportingUnits(basicReport: BasicReport): LegacyReportingUnitCheck {
+    if (basicReport.details.resultGroupSpecsCount > 0) {
+      return LegacyReportingUnitCheck(0, false)
+    }
+    var mismatches = 0
+    var hasPartialResults = false
+    for ((groupIndex, group) in basicReport.resultDetails.resultGroupsList.withIndex()) {
+      val reportingUnits =
+        group.resultsList.map { result ->
+          result.metadata.reportingUnitSummary.reportingUnitComponentSummaryList.map { summary ->
+            ComponentEventGroups(
+              summary.cmmsDataProviderId,
+              // EventGroup order does not change membership. Component order defines stacked reach.
+              summary.eventGroupSummariesList.map { it.cmmsEventGroupId }.distinct().sorted(),
+            )
+          }
+        }
+      if (reportingUnits.distinct().size <= 1) {
+        continue
+      }
+      val reference = checkNotNull(reportingUnits.maxByOrNull { it.size })
+      val hasUniqueProviders =
+        reference.map { it.cmmsDataProviderId }.toSet().size == reference.size
+      val isRestorablePartial =
+        hasUniqueProviders &&
+          group.resultsList.zip(reportingUnits).all { (result, unit) ->
+            val providerIds = unit.map { it.cmmsDataProviderId }.toSet()
+            val stackedReachCount = result.metricSet.reportingUnit.stackedIncrementalReachCount
+            // Retained components must preserve membership and relative order. Indexed metrics
+            // additionally require a retained prefix so missing components cannot shift positions.
+            unit.isNotEmpty() &&
+              reference.filter { it.cmmsDataProviderId in providerIds } == unit &&
+              (stackedReachCount == 0 ||
+                (stackedReachCount == unit.size && reference.take(unit.size) == unit))
+          }
+      if (isRestorablePartial) {
+        hasPartialResults = true
+      } else {
+        mismatches++
+        logger.warning {
+          "BasicReport ${basicReport.externalBasicReportId} result group $groupIndex has " +
+            "conflicting DataProvider identities, component order, EventGroup membership, " +
+            "or stacked metric positions without stored request specs. Not updating."
+        }
+      }
+    }
+    return LegacyReportingUnitCheck(mismatches, hasPartialResults)
+  }
 
   private fun countDataProviderSummaryCoverageMismatches(
     basicReport: BasicReport,
@@ -1116,9 +1260,18 @@ class BasicReportReportingSetBackfiller(
     val verb = if (dryRun) "would be" else "were"
     val rows =
       listOf(
+        "Mode" to if (dryRun) "dry-run" else "apply",
+        "Allow partial legacy results" to allowPartialLegacyResults.toString(),
         "BasicReports examined" to result.examined.toString(),
         "Already valid" to result.alreadyValid.toString(),
         "Backfilled" to result.updated.toString(),
+        "Standard reports backfilled" to result.standardReportsBackfilled.toString(),
+        "Partial legacy repairs available" to result.partialLegacyReports.toString(),
+        "Partial legacy reports backfilled" to result.partialLegacyReportsBackfilled.toString(),
+        "Partial legacy skipped (opt-in disabled)" to result.partialLegacyReportsSkipped.toString(),
+        "Reports skipped by other checks" to result.otherReportsSkipped.toString(),
+        "Report writes suppressed by dry-run" to result.reportWritesSuppressedByDryRun.toString(),
+        "Backfilled without request specs" to result.backfilledWithoutRequestSpecs.toString(),
         "Unbackfilled (blocking)" to result.skipped.toString(),
         "Component summaries filled" to result.componentSummariesFilled.toString(),
         "Backfilled create_time from" to formatTime(result.earliestCreateTime),

@@ -62,6 +62,17 @@ class BackfillBasicReportReportingSets : Runnable {
   private var dryRun: Boolean = false
 
   @CommandLine.Option(
+    names = ["--allow-partial-legacy-results"],
+    description =
+      [
+        "Restore recorded components of partial legacy results without request specs.",
+        "Exact membership, identity, component order, and metric checks remain enforced.",
+        "Missing components and metric values are not reconstructed.",
+      ],
+  )
+  private var allowPartialLegacyResults: Boolean = false
+
+  @CommandLine.Option(
     names = ["--create-time-after"],
     description =
       [
@@ -85,6 +96,7 @@ class BackfillBasicReportReportingSets : Runnable {
             idGenerator = LegacyRandomIdGenerator(),
             dryRun = dryRun,
             createTimeAfter = parseCreateTimeAfter(),
+            allowPartialLegacyResults = allowPartialLegacyResults,
           )
           .run()
       }
