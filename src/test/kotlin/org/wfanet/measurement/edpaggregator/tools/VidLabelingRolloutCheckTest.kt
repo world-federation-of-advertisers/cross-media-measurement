@@ -130,7 +130,12 @@ class VidLabelingRolloutCheckTest {
             if (queryFails) throw Status.UNAVAILABLE.asException()
             uploadRequests += request
             val states = request.filter.stateInList
-            val matching = uploadRows.filter { states.isEmpty() || it.state in states }
+            val doneUri = request.filter.doneBlobUri
+            val matching =
+              uploadRows.filter {
+                (states.isEmpty() || it.state in states) &&
+                  (doneUri.isEmpty() || it.doneBlobUri == doneUri)
+              }
             val offset = request.pageToken.toIntOrNull() ?: 0
             rawImpressionUploads += matching.drop(offset).take(1)
             if (repeatedToken) {
@@ -561,6 +566,37 @@ class VidLabelingRolloutCheckTest {
   @Test
   fun `one exact generation zero-membership smoke verifies successful coverage`() =
     runBlocking<Unit> { smoke() }
+
+  @Test
+  fun `waits for the exact upload and its model line to complete`() =
+    runBlocking<Unit> {
+      val readyUpload = uploadRows
+      uploadRows = emptyList()
+      modelState = RawImpressionUploadModelLine.State.POOL_ASSIGNING
+      var sleeps = 0
+      val checker = checker {
+        when (++sleeps) {
+          1 -> uploadRows = readyUpload
+          2 -> modelState = RawImpressionUploadModelLine.State.COMPLETED
+          else -> error("Retried after the smoke completed")
+        }
+      }
+      checker.awaitZeroMembership("dataProviders/dp", DONE, 12, MODEL, 2)
+      assertThat(sleeps).isEqualTo(2)
+      assertThat(uploadRequests.map { it.filter.doneBlobUri }).containsExactly(DONE, DONE, DONE)
+    }
+
+  @Test
+  fun `waiting does not retry a completed smoke with unexpected ranking work`() =
+    runBlocking<Unit> {
+      ranked = true
+      val checker = checker { error("Retried a failed check") }
+      val failure =
+        assertFailsWith<IllegalStateException> {
+          checker.awaitZeroMembership("dataProviders/dp", DONE, 12, MODEL, 2)
+        }
+      assertThat(failure).hasMessageThat().contains("created ranking work")
+    }
 
   @Test
   fun `wrong smoke generation fails`() =
