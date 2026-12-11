@@ -23,7 +23,7 @@ import java.util.Properties
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
-import kotlinx.coroutines.flow.onEach
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withContext
 import org.wfanet.measurement.edpaggregator.impressionscrub.GcsImpressionScrubFiles.ObjectPrefix
 import org.wfanet.measurement.edpaggregator.impressionscrub.ImpressionScrubFileFamily.Generation
@@ -87,6 +87,8 @@ class ImpressionDeletionManifests(private val storage: Objects) {
     }
   }
 
+  data class IndexedFamily(val family: ImpressionScrubFileFamily, val batchIndex: Int)
+
   /** Lists and validates the complete inventory before publishing the sealed plan. */
   suspend fun seal(
     attempt: Int,
@@ -100,12 +102,19 @@ class ImpressionDeletionManifests(private val storage: Objects) {
     require(attempt > 0)
     var batchCount = 0
     var chunkCount = 0
-    val chunk = ArrayList<ImpressionScrubFileFamily>(INVENTORY_CHUNK_SIZE)
+    val chunk = ArrayList<IndexedFamily>(INVENTORY_CHUNK_SIZE)
     suspend fun writeChunk() {
       val encoded =
         ImpressionDeletionInventoryChunk.newBuilder()
           .setIndex(chunkCount)
-          .addAllFamilies(chunk.map { it.toManifest() })
+          .addAllFamilies(
+            chunk.map {
+              ImpressionDeletionInventoryChunk.IndexedFamily.newBuilder()
+                .setFamily(it.family.toManifest())
+                .setBatchIndex(it.batchIndex)
+                .build()
+            }
+          )
           .build()
           .toByteArray()
       val previous = storage.create(inventoryChunkKey(attempt, chunkCount), encoded)
@@ -115,20 +124,19 @@ class ImpressionDeletionManifests(private val storage: Objects) {
       chunkCount = Math.incrementExact(chunkCount)
       chunk.clear()
     }
-    val captured =
-      inventory.onEach { family ->
-        chunk += family
+    ImpressionScrubBatchPlanner(config.limits, keepArchives)
+      .plan(inventory) { family, index ->
+        chunk += IndexedFamily(family, Math.toIntExact(index))
         if (chunk.size == INVENTORY_CHUNK_SIZE) writeChunk()
       }
-
-    ImpressionScrubBatchPlanner(config.limits, keepArchives).plan(captured).collect { batch ->
-      val encoded = batch.toManifest().toByteArray()
-      val recorded = storage.create(batchKey(attempt, Math.toIntExact(batch.index)), encoded)
-      check(recorded.contentEquals(encoded)) {
-        "Inventory changed during the same planning attempt"
+      .collect { batch ->
+        val encoded = batch.toManifest().toByteArray()
+        val recorded = storage.create(batchKey(attempt, Math.toIntExact(batch.index)), encoded)
+        check(recorded.contentEquals(encoded)) {
+          "Inventory changed during the same planning attempt"
+        }
+        batchCount = Math.incrementExact(batchCount)
       }
-      batchCount = Math.incrementExact(batchCount)
-    }
     if (chunk.isNotEmpty()) writeChunk()
     val plan =
       ImpressionDeletionPlanManifest.newBuilder()
@@ -159,7 +167,10 @@ class ImpressionDeletionManifests(private val storage: Objects) {
   }
 
   /** Replays the original inventory without building a provider-wide in-memory map. */
-  fun baseline(plan: SealedPlan): Flow<ImpressionScrubFileFamily> = flow {
+  fun baseline(plan: SealedPlan): Flow<ImpressionScrubFileFamily> =
+    indexedBaseline(plan).map { it.family }
+
+  fun indexedBaseline(plan: SealedPlan): Flow<IndexedFamily> = flow {
     for (index in 0 until plan.inventoryChunkCount) {
       val chunk =
         ImpressionDeletionInventoryChunk.parseFrom(
@@ -168,7 +179,10 @@ class ImpressionDeletionManifests(private val storage: Objects) {
           }
         )
       check(chunk.index == index && chunk.familiesCount in 1..INVENTORY_CHUNK_SIZE)
-      for (family in chunk.familiesList) emit(family.toFileFamily())
+      for (family in chunk.familiesList) {
+        check(family.hasFamily() && family.batchIndex in 0 until plan.dispatch.batchCount)
+        emit(IndexedFamily(family.family.toFileFamily(), family.batchIndex))
+      }
     }
   }
 

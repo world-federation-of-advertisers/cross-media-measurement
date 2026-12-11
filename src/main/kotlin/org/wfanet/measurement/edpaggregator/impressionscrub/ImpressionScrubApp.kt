@@ -55,7 +55,21 @@ data class RawScrubArchiveFamily(
   val uri: String,
   val live: ScrubObjectVersion?,
   val pinnedGenerations: Set<Long>,
-)
+  // A present key with a null value proves that this exact generation had no matches.
+  val stagedGenerations: Map<Long, ScrubObjectVersion?> = emptyMap(),
+) {
+  suspend fun replacementFor(
+    version: ScrubObjectVersion,
+    stage: suspend (ScrubObjectVersion) -> ScrubObjectVersion?,
+  ): ScrubObjectVersion? {
+    check(version.uri == uri)
+    return if (stagedGenerations.containsKey(version.generation)) {
+      stagedGenerations[version.generation]
+    } else {
+      stage(version)
+    }
+  }
+}
 
 /** The authoritative catalog and fencing boundary for a scrub scope. */
 interface ImpressionScrubCatalog {
