@@ -1,0 +1,73 @@
+# TrusTEE v2: Guide for EDPs
+
+This guide is for engineers at an Event Data Provider (EDP) that will fulfill
+TrusTEE v2 requisitions. It covers only what differs from TrusTEE v1.
+Encryption and noise are the same as for TrusTEE v1 with deterministic noise:
+see [Enabling TrusTEE on EDP](enabling-trustee-on-edp.md) and
+[TrusTEE Deterministic Noise: Guide for EDPs](edp-trustee-deterministic-noise-guide.md).
+
+## What changes for you
+
+TrusTEE v2 computes multimeasurements: one computation answers many queries.
+
+*   **You no longer see each measurement.** The queries stay on the
+    `Measurement`, which you do not read. The `MeasurementSpec` you receive
+    holds only the VID sampling interval.
+*   **Requisitions do not match releases one to one.** You fulfill one
+    `Requisition` per frequency vector the multimeasurement needs, and the TEE
+    answers every query from those vectors. One `Requisition` can contribute to
+    many released results.
+*   **Deterministic noise mitigates this.** As in TrusTEE v1, the same data
+    gets the same noise, so repeated or overlapping queries over it do not
+    average the noise away.
+
+How you account for this in your privacy budget is your decision. This guide
+does not recommend a policy.
+
+## If you use the EDP Aggregator
+
+You write no code.
+
+1.  **Impression count (optional).** You can send your impression count over
+    the whole population alongside the vector. Set
+    `trus_tee_v2_config.impression_count_mode` in `ResultsFulfillerParams`:
+
+    | Mode | What is sent |
+    | --- | --- |
+    | `UNSPECIFIED` | Nothing. The TEE derives a count from the vector. |
+    | `UNNOISED` | Your exact impression count. |
+    | `NOISED` | Your impression count, with deterministic noise you add. Set `max_frequency_per_user` (1 to 127) to cap each VID's contribution, or leave it unset to cap dynamically. |
+
+2.  [Declare the capability](#declare-the-capability).
+
+## If you have your own implementation
+
+A TrusTEE v2 requisition has `protocol_config.measurement_type` set to `MULTI`.
+Its specs arrive in plaintext and unsigned, so there is nothing to decrypt or
+verify. Otherwise, fulfilling it divides as for TrusTEE v1:
+
+| Step | Who |
+| --- | --- |
+| Find your requisitions and select the events each one asks for | You |
+| Turn those events into a frequency vector | [Halo EDP library](../../src/main/kotlin/org/wfanet/measurement/eventdataprovider/requisition/v2alpha/common) |
+| Encrypt it to the TEE and build the fulfillment | [Halo EDP library](../../src/main/kotlin/org/wfanet/measurement/eventdataprovider/requisition/v2alpha/trustee) |
+| Send it to the Duchy | You |
+| Count your impressions, if you send the optional count | You |
+
+## Declare the capability
+
+The Kingdom sends TrusTEE v2 requisitions only to EDPs that declare
+`trus_tee_v2_supported`, which is separate from TrusTEE v1's
+`trus_tee_supported`. Declare it once the steps above are deployed.
+
+```shell
+MeasurementSystem \
+  --tls-cert-file=edp_tls.pem \
+  --tls-key-file=edp_tls.key \
+  --cert-collection-file=kingdom_root.pem \
+  --kingdom-public-api-target=<KINGDOM_PUBLIC_API_TARGET> \
+  data-providers --name=dataProviders/<DATA_PROVIDER_ID> \
+  update-capabilities --trus-tee-v2-supported
+```
+
+To stop receiving TrusTEE v2 requisitions, pass `--trus-tee-v2-supported=false`.
