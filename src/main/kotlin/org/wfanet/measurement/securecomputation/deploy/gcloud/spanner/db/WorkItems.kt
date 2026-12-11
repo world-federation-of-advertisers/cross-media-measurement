@@ -39,19 +39,14 @@ import org.wfanet.measurement.securecomputation.service.internal.QueueMapping
 import org.wfanet.measurement.securecomputation.service.internal.QueueNotFoundForWorkItem
 import org.wfanet.measurement.securecomputation.service.internal.WorkItemNotFoundException
 
-data class QueueWorkItemState(
-  val queueId: Long,
-  val state: WorkItem.State,
-  val count: Long,
-  val oldestCreateTime: Instant,
-)
+data class QueueWorkItemState(val queueId: Long, val state: WorkItem.State, val count: Long)
 
-/** Reads only aggregate metadata for the configured queues, never the serialized WorkItem. */
-data class QueueWorkItemSnapshot(val readTime: Instant, val rows: List<QueueWorkItemState>)
+data class QueueWorkItemSnapshot<T>(val readTime: Instant, val rows: T)
 
+/** Reads counts for the configured queues, including retained terminal WorkItems. */
 suspend fun AsyncDatabaseClient.readQueueWorkItemStates(
   queueIds: List<Long>
-): QueueWorkItemSnapshot {
+): QueueWorkItemSnapshot<List<QueueWorkItemState>> {
   require(queueIds.isNotEmpty())
   return singleUseReadOnlyTransaction().use { transaction ->
     val rows =
@@ -59,7 +54,7 @@ suspend fun AsyncDatabaseClient.readQueueWorkItemStates(
         .executeQuery(
           statement(
             """
-        SELECT QueueId, State, COUNT(*) AS ItemCount, MIN(CreateTime) AS OldestCreateTime
+        SELECT QueueId, State, COUNT(*) AS ItemCount
         FROM WorkItems
         WHERE QueueId IN UNNEST(@queueIds) AND State IN UNNEST(@states)
         GROUP BY QueueId, State
@@ -86,10 +81,41 @@ suspend fun AsyncDatabaseClient.readQueueWorkItemStates(
             row.getLong("QueueId"),
             checkNotNull(WorkItem.State.forNumber(row.getLong("State").toInt())),
             row.getLong("ItemCount"),
-            row.getTimestamp("OldestCreateTime").toInstant(),
           )
         }
         .toList()
+    QueueWorkItemSnapshot(transaction.readTimestamp.toInstant(), rows)
+  }
+}
+
+/** Reads only the active state ranges of the index, then the creation time of matching rows. */
+suspend fun AsyncDatabaseClient.readQueueOldestActiveWorkItems(
+  queueIds: List<Long>
+): QueueWorkItemSnapshot<Map<Long, Instant>> {
+  require(queueIds.isNotEmpty())
+  return singleUseReadOnlyTransaction().use { transaction ->
+    val rows =
+      transaction
+        .executeQuery(
+          statement(
+            """
+            SELECT QueueId, MIN(CreateTime) AS OldestCreateTime
+            FROM WorkItems@{FORCE_INDEX=WorkItemsByPublicationScheduling}
+            WHERE State IN (@queuedState, @runningState) AND QueueId IN UNNEST(@queueIds)
+            GROUP BY QueueId
+            """
+              .trimIndent()
+          ) {
+            bind("queueIds").toInt64Array(queueIds)
+            bind("queuedState").to(WorkItem.State.QUEUED.number.toLong())
+            bind("runningState").to(WorkItem.State.RUNNING.number.toLong())
+          },
+          Options.tag("action=readQueueOldestActiveWorkItems"),
+          Options.priority(Options.RpcPriority.LOW),
+        )
+        .map { row -> row.getLong("QueueId") to row.getTimestamp("OldestCreateTime").toInstant() }
+        .toList()
+        .toMap()
     QueueWorkItemSnapshot(transaction.readTimestamp.toInstant(), rows)
   }
 }
