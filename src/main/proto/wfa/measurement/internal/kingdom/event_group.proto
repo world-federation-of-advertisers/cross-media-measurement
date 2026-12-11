@@ -103,4 +103,18 @@ message EventGroup {
   // specific to the (DataProvider, EntityKey.entity_type) pair. Stored
   // serialized in the EntityMetadata column on the EventGroups Spanner table.
   google.protobuf.Struct entity_metadata = 17;
+
+  // Ordered hierarchy keys from the root through this EventGroup. On create
+  // this is supplied by the caller. Reads may return the stored path.
+  repeated EntityKey entity_path = 18;
+
+  // Output-only local metadata overlaid by present keys owned by live ancestors.
+  // Unset when neither local metadata nor any inherited keys are present.
+  google.protobuf.Struct effective_entity_metadata = 19;
+
+  // External ID of the live parent in this EventGroup's DataProvider.
+  fixed64 external_parent_event_group_id = 20;
+
+  // Whether this EventGroup has at least one live child.
+  bool has_children = 21;
 }

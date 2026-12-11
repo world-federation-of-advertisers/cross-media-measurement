@@ -15,14 +15,11 @@
 package org.wfanet.measurement.kingdom.deploy.gcloud.spanner.writers
 
 import com.google.cloud.spanner.Key
-import com.google.cloud.spanner.KeySet
 import com.google.cloud.spanner.Mutation
 import com.google.cloud.spanner.Value
 import com.google.protobuf.Struct
 import com.google.type.endTimeOrNull
 import com.google.type.startTimeOrNull
-import kotlinx.coroutines.flow.map
-import kotlinx.coroutines.flow.toSet
 import org.wfanet.measurement.common.identity.ExternalId
 import org.wfanet.measurement.common.identity.InternalId
 import org.wfanet.measurement.gcloud.common.toGcloudTimestamp
@@ -39,7 +36,10 @@ import org.wfanet.measurement.internal.kingdom.copy
 import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.common.EventGroupInvalidArgsException
 import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.common.EventGroupNotFoundException
 import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.common.EventGroupStateIllegalException
+import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.common.InvalidFieldValueException
 import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.common.KingdomInternalException
+import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.common.effectiveEventGroupPath
+import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.readers.EventGroupHierarchyReader
 import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.readers.EventGroupReader
 
 /**
@@ -49,6 +49,7 @@ import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.readers.EventGroupRe
  * * [EventGroupNotFoundException] EventGroup not found
  * * [EventGroupStateIllegalException] EventGroup state is DELETED
  * * [EventGroupInvalidArgsException] MeasurementConsumer ids mismatch
+ * * [InvalidFieldValueException] EventGroup hierarchy identity changes
  */
 class UpdateEventGroup(private val request: EventGroup) : SpannerWriter<EventGroup, EventGroup>() {
   override suspend fun TransactionScope.runTransaction(): EventGroup {
@@ -60,29 +61,21 @@ class UpdateEventGroup(private val request: EventGroup) : SpannerWriter<EventGro
         .readByDataProvider(transactionContext, externalDataProviderId, externalEventGroupId)
         ?: throw EventGroupNotFoundException(externalDataProviderId, externalEventGroupId)
 
-    updateEventGroup(request, result)
-
-    return request
+    return updateEventGroup(request, result, EventGroupHierarchyReader(transactionContext))
   }
 
   override fun ResultScope<EventGroup>.buildResult(): EventGroup {
-    return request.copy {
-      updateTime = commitTimestamp.toProto()
-      // Mirror the writer above: when the caller doesn't supply entity_key, the row carries
-      // EntityType="campaign" and EntityId=NULL. Reflect that in the echoed response so it
-      // matches what a subsequent Get returns.
-      if (!request.hasEntityKey()) {
-        entityKey = EventGroupKt.entityKey { entityType = Table.DEFAULT_ENTITY_TYPE }
-      }
-    }
+    return checkNotNull(transactionResult).copy { updateTime = commitTimestamp.toProto() }
   }
 }
 
-/** Buffers an update mutation for the EventGroups table. */
+/** Buffers an update mutation and returns the updated EventGroup before commit. */
 internal suspend fun SpannerWriter.TransactionScope.updateEventGroup(
   request: EventGroup,
   result: EventGroupReader.Result,
-) {
+  hierarchy: EventGroupHierarchyReader,
+  batchIndex: Int? = null,
+): EventGroup {
   val externalEventGroupId = ExternalId(request.externalEventGroupId)
   val externalMeasurementConsumerId = ExternalId(request.externalMeasurementConsumerId)
 
@@ -100,6 +93,9 @@ internal suspend fun SpannerWriter.TransactionScope.updateEventGroup(
       externalMeasurementConsumerId,
     )
   }
+  val eventGroupField =
+    if (batchIndex == null) "event_group" else "requests.$batchIndex.event_group"
+  val effectivePath = validateHierarchyIdentity(request, result, hierarchy, eventGroupField)
   val providedEventGroupId: String? = request.providedEventGroupId.ifBlank { null }
 
   transactionContext.bufferUpdateMutation(Table.EVENT_GROUPS) {
@@ -140,24 +136,72 @@ internal suspend fun SpannerWriter.TransactionScope.updateEventGroup(
   transactionContext.syncMediaTypes(
     result.internalDataProviderId,
     result.internalEventGroupId,
+    result.eventGroup.mediaTypesList.toSet(),
     request.mediaTypesList.toSet(),
   )
+
+  return request.copy {
+    // An update can omit its immutable path. Return the effective path without backfilling it.
+    entityPath.clear()
+    entityPath += effectivePath
+    if (!request.hasEntityKey()) {
+      entityKey = EventGroupKt.entityKey { entityType = Table.DEFAULT_ENTITY_TYPE }
+    }
+  }
 }
 
-private suspend fun AsyncDatabaseClient.TransactionContext.syncMediaTypes(
+private suspend fun validateHierarchyIdentity(
+  request: EventGroup,
+  result: EventGroupReader.Result,
+  hierarchy: EventGroupHierarchyReader,
+  eventGroupField: String,
+): List<EventGroup.EntityKey> {
+  val existing = result.eventGroup
+  val configuration = hierarchy.levels(result.internalDataProviderId)
+  configuration.requireWritable(existing.storedEntityType)
+  configuration.requireWritable(request.storedEntityType)
+  val activeHierarchies = configuration.activeByType
+  val existingPath = effectiveEventGroupPath(existing, activeHierarchies).orEmpty()
+
+  if (request.entityPathCount > 0 && request.entityPathList != existingPath) {
+    throw InvalidFieldValueException("$eventGroupField.entity_path") {
+      "$it cannot change on update."
+    }
+  }
+
+  if (existingPath.isEmpty()) {
+    if (effectiveEventGroupPath(request, activeHierarchies) != null) {
+      throw InvalidFieldValueException("$eventGroupField.entity_metadata") {
+        "$it cannot introduce a hierarchy path on update."
+      }
+    }
+    return existingPath
+  }
+
+  if (request.entityKey != existing.entityKey) {
+    throw InvalidFieldValueException("$eventGroupField.entity_key") {
+      "$it cannot change on update."
+    }
+  }
+
+  val levels = activeHierarchies[existing.entityKey.entityType].orEmpty()
+  for ((level, key) in levels.zip(existingPath)) {
+    val idKey = level.idEntityMetadataKey
+    if (request.entityMetadata.fieldsMap[idKey]?.stringValue != key.entityId) {
+      throw InvalidFieldValueException("$eventGroupField.entity_metadata") {
+        "$it must preserve the value at hierarchy ID key '$idKey'."
+      }
+    }
+  }
+  return existingPath
+}
+
+internal fun AsyncDatabaseClient.TransactionContext.syncMediaTypes(
   dataProviderId: InternalId,
   eventGroupId: InternalId,
+  existingMediaTypes: Set<MediaType>,
   replacementMediaTypes: Set<MediaType>,
 ) {
-  val existingMediaTypes: Set<MediaType> =
-    read(
-        Table.EVENT_GROUP_MEDIA_TYPES,
-        KeySet.prefixRange(Key.of(dataProviderId.value, eventGroupId.value)),
-        listOf("MediaType"),
-      )
-      .map { row -> row.getProtoEnum<MediaType>("MediaType", MediaType::forNumber) }
-      .toSet()
-
   if (replacementMediaTypes == existingMediaTypes) {
     return // Optimization.
   }
@@ -178,6 +222,10 @@ private suspend fun AsyncDatabaseClient.TransactionContext.syncMediaTypes(
     )
   }
 }
+
+/** Entity type persisted by the create and update writers when the request omits its key. */
+internal val EventGroup.storedEntityType: String
+  get() = if (hasEntityKey()) entityKey.entityType else Table.DEFAULT_ENTITY_TYPE
 
 internal object Table {
   const val EVENT_GROUPS = "EventGroups"

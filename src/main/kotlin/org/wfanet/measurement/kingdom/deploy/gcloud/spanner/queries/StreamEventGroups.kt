@@ -16,16 +16,21 @@ package org.wfanet.measurement.kingdom.deploy.gcloud.spanner.queries
 
 import com.google.cloud.Timestamp
 import com.google.cloud.spanner.Statement
+import com.google.cloud.spanner.Type
 import org.wfanet.measurement.common.identity.InternalId
 import org.wfanet.measurement.gcloud.common.toCloudDate
 import org.wfanet.measurement.gcloud.common.toGcloudTimestamp
 import org.wfanet.measurement.gcloud.spanner.appendClause
 import org.wfanet.measurement.gcloud.spanner.bind
+import org.wfanet.measurement.gcloud.spanner.set
+import org.wfanet.measurement.gcloud.spanner.struct
+import org.wfanet.measurement.gcloud.spanner.to
 import org.wfanet.measurement.gcloud.spanner.toInt64
 import org.wfanet.measurement.gcloud.spanner.toInt64Array
 import org.wfanet.measurement.internal.kingdom.EventGroup
 import org.wfanet.measurement.internal.kingdom.EventGroupKey
 import org.wfanet.measurement.internal.kingdom.StreamEventGroupsRequest
+import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.common.EventGroupHierarchyPath
 import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.readers.EventGroupReader
 
 class StreamEventGroups(
@@ -35,14 +40,40 @@ class StreamEventGroups(
   private val internalDataProviderId: InternalId?,
   private val internalMeasurementConsumerId: InternalId?,
   limit: Int = 0,
+  hierarchyFilter: HierarchyFilter? = null,
 ) : SimpleSpannerQuery<EventGroupReader.Result>() {
+  data class ParentPath(
+    val dataProviderId: InternalId,
+    val measurementConsumerId: InternalId,
+    val path: List<EventGroup.EntityKey>,
+    val childType: String,
+  )
+
+  data class HierarchyFilter(
+    val pathPrefix: List<EventGroup.EntityKey>,
+    val parents: List<ParentPath>,
+  ) {
+    fun matches(row: EventGroupReader.Result, path: List<EventGroup.EntityKey>): Boolean =
+      path.isNotEmpty() &&
+        path.take(pathPrefix.size) == pathPrefix &&
+        (parents.isEmpty() ||
+          parents.any { parent ->
+            parent.dataProviderId == row.internalDataProviderId &&
+              parent.measurementConsumerId == row.internalMeasurementConsumerId &&
+              parent.path == path.dropLast(1)
+          })
+  }
+
   override val reader =
-    (if (internalDataProviderId == null) {
+    (if (internalDataProviderId == null || hierarchyFilter != null) {
         EventGroupReader(view)
       } else {
         EventGroupReader.usingExternalIdIndex(view)
       })
       .fillStatementBuilder {
+        if (hierarchyFilter != null) {
+          appendHierarchyCandidates(hierarchyFilter, requestFilter.entityTypeInList)
+        }
         appendWhereClause(requestFilter)
         val sortOrder = if (orderBy.descending) "DESC" else "ASC"
         @Suppress("WHEN_ENUM_CAN_BE_NULL_IN_JAVA") // Protobuf accessors cannot return null.
@@ -62,11 +93,93 @@ class StreamEventGroups(
           }
           StreamEventGroupsRequest.OrderBy.Field.UNRECOGNIZED -> error("Unrecognized field")
         }
-        if (limit > 0) {
+        if (limit > 0 && hierarchyFilter == null) {
           appendClause("LIMIT @$LIMIT")
           bind(LIMIT to limit.toLong())
         }
       }
+
+  /**
+   * Joins disjoint stored-path and legacy candidates before the shared ordering and cursor. Legacy
+   * candidates are matched in Kotlin before the stream's result limit is applied.
+   */
+  private fun Statement.Builder.appendHierarchyCandidates(
+    filter: HierarchyFilter,
+    entityTypes: List<String>,
+  ) {
+    val scope = buildList {
+      if (internalDataProviderId != null) {
+        add("DataProviderId = @$DATA_PROVIDER_ID")
+      }
+      if (internalMeasurementConsumerId != null) {
+        add("MeasurementConsumerId = @$MEASUREMENT_CONSUMER_ID")
+      }
+      if (entityTypes.isNotEmpty()) {
+        // The parameter is bound by appendWhereClause for the shared filters.
+        add("EntityType IN UNNEST(@$ENTITY_TYPES)")
+      }
+    }
+
+    val parentScope =
+      """
+      SELECT 1
+      FROM UNNEST(@$HIERARCHY_PARENTS) AS parent
+      WHERE parent.DataProviderId = candidates.DataProviderId
+        AND parent.MeasurementConsumerId = candidates.MeasurementConsumerId
+        AND parent.ChildType = candidates.EntityType
+      """
+        .trimIndent()
+    val storedPathConditions = buildList {
+      if (filter.pathPrefix.isNotEmpty()) {
+        bind(HIERARCHY_PREFIX).to(EventGroupHierarchyPath.encode(filter.pathPrefix))
+        add("STARTS_WITH(EntityPath, @$HIERARCHY_PREFIX)")
+      }
+      if (filter.parents.isNotEmpty()) {
+        bind(HIERARCHY_PARENTS)
+          .toStructArray(
+            HIERARCHY_PARENT_STRUCT,
+            filter.parents.map { parent ->
+              struct {
+                set("DataProviderId").to(parent.dataProviderId.value)
+                set("MeasurementConsumerId").to(parent.measurementConsumerId.value)
+                set("ChildType").to(parent.childType)
+                set("PathPrefix").to(EventGroupHierarchyPath.encode(parent.path))
+              }
+            },
+          )
+        add("EXISTS($parentScope AND STARTS_WITH(candidates.EntityPath, parent.PathPrefix))")
+      }
+    }
+
+    val index =
+      if (filter.parents.isEmpty()) "EventGroupsByEntityPath" else "EventGroupsByEntityTypePath"
+    val indexedWhere =
+      (scope + "EntityPath IS NOT NULL" + storedPathConditions).joinToString(" AND ")
+    val legacyScope = if (filter.parents.isEmpty()) scope else scope + "EXISTS($parentScope)"
+    val legacyWhere =
+      (legacyScope + "EntityPath IS NULL" + "EntityId IS NOT NULL").joinToString(" AND ")
+    // The stored-path branch excludes NULL and all other index keys are non-nullable. The
+    // emulator cannot infer that for this query shape.
+    appendClause(
+      """
+      JOIN (
+        SELECT DataProviderId AS CandidateDataProviderId, EventGroupId AS CandidateEventGroupId
+        FROM EventGroups@{
+          FORCE_INDEX=$index,
+          spanner_emulator.disable_query_null_filtered_index_check=true
+        } AS candidates
+        WHERE $indexedWhere
+        UNION ALL
+        SELECT DataProviderId AS CandidateDataProviderId, EventGroupId AS CandidateEventGroupId
+        FROM EventGroups AS candidates
+        WHERE $legacyWhere
+      ) AS hierarchyCandidates
+        ON EventGroups.DataProviderId = hierarchyCandidates.CandidateDataProviderId
+        AND EventGroups.EventGroupId = hierarchyCandidates.CandidateEventGroupId
+      """
+        .trimIndent()
+    )
+  }
 
   private fun Statement.Builder.appendWhereClause(filter: StreamEventGroupsRequest.Filter) {
     bind(TIMESTAMP_MAX).to(Timestamp.MAX_VALUE)
@@ -258,5 +371,15 @@ class StreamEventGroups(
     const val ACTIVITY_CONTAINS_START_DATE = "activityContainsStartDate"
     const val ACTIVITY_CONTAINS_END_DATE = "activityContainsEndDate"
     const val ENTITY_TYPES = "entityTypes"
+    private const val HIERARCHY_PREFIX = "hierarchyPathPrefix"
+    private const val HIERARCHY_PARENTS = "hierarchyParents"
+
+    private val HIERARCHY_PARENT_STRUCT =
+      Type.struct(
+        Type.StructField.of("DataProviderId", Type.int64()),
+        Type.StructField.of("MeasurementConsumerId", Type.int64()),
+        Type.StructField.of("ChildType", Type.string()),
+        Type.StructField.of("PathPrefix", Type.string()),
+      )
   }
 }
