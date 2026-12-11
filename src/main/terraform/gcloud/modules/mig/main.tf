@@ -22,9 +22,9 @@ locals {
       "tee-image-reference"    = var.docker_image
       "tee-cmd"                = jsonencode(var.tee_cmd)
 
-      "google-logging-enabled"                = "true"
-      "google-monitoring-enabled"             = "true"
-      "tee-container-log-redirect"            = "true"
+      "google-logging-enabled"     = "true"
+      "google-monitoring-enabled"  = "true"
+      "tee-container-log-redirect" = "true"
     },
     var.work_item_consumption_enabled == null ? {} : {
       "tee-env-WORK_ITEM_CONSUMPTION_ENABLED" = tostring(var.work_item_consumption_enabled)
@@ -167,8 +167,15 @@ resource "google_compute_region_instance_group_manager" "mig" {
   # insert time, instead of trying to keep VM counts even across zones. Matches
   # the availability-first intent of widening distribution_policy_zones.
   distribution_policy_target_shape = "ANY"
+  # Keep create-before-destroy on the template. Setting it on the manager
+  # propagates it through reader readiness dependencies and can create an apply cycle.
   lifecycle {
-    create_before_destroy = true
+    precondition {
+      condition = alltrue([
+        for revision in var.required_reader_revisions : revision != null && revision != ""
+      ])
+      error_message = "All required reader services must have ready revisions before updating the instance group."
+    }
   }
   update_policy {
     type           = "PROACTIVE"
