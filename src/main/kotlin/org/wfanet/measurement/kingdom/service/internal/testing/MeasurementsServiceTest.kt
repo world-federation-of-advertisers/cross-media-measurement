@@ -148,16 +148,18 @@ private val MEASUREMENT = measurement {
   }
 }
 
-private val REACH_ONLY_MEASUREMENT = MEASUREMENT.copy {
-  details = details.copy {
-    duchyProtocolConfig = duchyProtocolConfig {
-      reachOnlyLiquidLegionsV2 = DuchyProtocolConfig.LiquidLegionsV2.getDefaultInstance()
-    }
-    protocolConfig = protocolConfig {
-      reachOnlyLiquidLegionsV2 = ProtocolConfig.LiquidLegionsV2.getDefaultInstance()
-    }
+private val REACH_ONLY_MEASUREMENT =
+  MEASUREMENT.copy {
+    details =
+      details.copy {
+        duchyProtocolConfig = duchyProtocolConfig {
+          reachOnlyLiquidLegionsV2 = DuchyProtocolConfig.LiquidLegionsV2.getDefaultInstance()
+        }
+        protocolConfig = protocolConfig {
+          reachOnlyLiquidLegionsV2 = ProtocolConfig.LiquidLegionsV2.getDefaultInstance()
+        }
+      }
   }
-}
 
 private val HMSS_MEASUREMENT = measurement {
   providedMeasurementId = PROVIDED_MEASUREMENT_ID
@@ -200,28 +202,30 @@ private val TRUS_TEE_V2_MEASUREMENT = measurement {
 }
 
 private val MULTIMEASUREMENT_RESULT = multimeasurementResult {
-  queryResults += MultimeasurementResultKt.queryResult {
-    queryId = QUERY.id
-    maxFrequency = QUERY.maxFrequency
-    cells +=
-      MultimeasurementResultKt.QueryResultKt.cell {
-        reach = 100
-        impressions = 250
-        frequencyBins += listOf(60L, 40L)
-        populationSize = 10_000
-      }
-    reachNoiseMechanism = ProtocolConfig.NoiseMechanism.CONTINUOUS_GAUSSIAN
-    frequencyNoiseMechanism = ProtocolConfig.NoiseMechanism.CONTINUOUS_GAUSSIAN
-  }
+  queryResults +=
+    MultimeasurementResultKt.queryResult {
+      queryId = QUERY.id
+      maxFrequency = QUERY.maxFrequency
+      cells +=
+        MultimeasurementResultKt.QueryResultKt.cell {
+          reach = 100
+          impressions = 250
+          frequencyBins += listOf(60L, 40L)
+          populationSize = 10_000
+        }
+      reachNoiseMechanism = ProtocolConfig.NoiseMechanism.CONTINUOUS_GAUSSIAN
+      frequencyNoiseMechanism = ProtocolConfig.NoiseMechanism.CONTINUOUS_GAUSSIAN
+    }
 }
 
 private const val EXTERNAL_DATA_PROVIDER_ID = 3L
 
 /** A TrusTEE v2 [Measurement] with placeholder IDs, for requests rejected before any lookup. */
-private val UNCHECKED_TRUS_TEE_V2_MEASUREMENT = TRUS_TEE_V2_MEASUREMENT.copy {
-  externalMeasurementConsumerId = 1L
-  externalMeasurementConsumerCertificateId = 2L
-}
+private val UNCHECKED_TRUS_TEE_V2_MEASUREMENT =
+  TRUS_TEE_V2_MEASUREMENT.copy {
+    externalMeasurementConsumerId = 1L
+    externalMeasurementConsumerCertificateId = 2L
+  }
 
 private val INVALID_WORKER_DUCHY =
   DuchyIds.Entry(4, "worker3", Instant.now().minusSeconds(100L)..Instant.now().minusSeconds(50L))
@@ -318,13 +322,14 @@ abstract class MeasurementsServiceTest<T : MeasurementsCoroutineImplBase> {
       }
     )
     return TRUS_TEE_V2_MEASUREMENT.copy {
-      details = details.copy {
-        this.modelLine = modelLineKey {
-          externalModelProviderId = modelLine.externalModelProviderId
-          externalModelSuiteId = modelLine.externalModelSuiteId
-          externalModelLineId = modelLine.externalModelLineId
+      details =
+        details.copy {
+          this.modelLine = modelLineKey {
+            externalModelProviderId = modelLine.externalModelProviderId
+            externalModelSuiteId = modelLine.externalModelSuiteId
+            externalModelLineId = modelLine.externalModelLineId
+          }
         }
-      }
     }
   }
 
@@ -351,12 +356,13 @@ abstract class MeasurementsServiceTest<T : MeasurementsCoroutineImplBase> {
       assertFailsWith<StatusRuntimeException> {
         measurementsService.createMeasurement(
           createMeasurementRequest {
-            measurement = MEASUREMENT.copy {
-              externalMeasurementConsumerId = measurementConsumer.externalMeasurementConsumerId
-              externalMeasurementConsumerCertificateId =
-                measurementConsumer.certificate.externalCertificateId
-              dataProviders[404L] = dataProvider.toDataProviderValue()
-            }
+            measurement =
+              MEASUREMENT.copy {
+                externalMeasurementConsumerId = measurementConsumer.externalMeasurementConsumerId
+                externalMeasurementConsumerCertificateId =
+                  measurementConsumer.certificate.externalCertificateId
+                dataProviders[404L] = dataProvider.toDataProviderValue()
+              }
           }
         )
       }
@@ -375,13 +381,14 @@ abstract class MeasurementsServiceTest<T : MeasurementsCoroutineImplBase> {
       assertFailsWith<StatusRuntimeException> {
         measurementsService.createMeasurement(
           createMeasurementRequest {
-            measurement = MEASUREMENT.copy {
-              externalMeasurementConsumerId = 404L
-              externalMeasurementConsumerCertificateId =
-                measurementConsumer.certificate.externalCertificateId
-              dataProviders[dataProvider.externalDataProviderId] =
-                dataProvider.toDataProviderValue()
-            }
+            measurement =
+              MEASUREMENT.copy {
+                externalMeasurementConsumerId = 404L
+                externalMeasurementConsumerCertificateId =
+                  measurementConsumer.certificate.externalCertificateId
+                dataProviders[dataProvider.externalDataProviderId] =
+                  dataProvider.toDataProviderValue()
+              }
           }
         )
       }
@@ -407,11 +414,12 @@ abstract class MeasurementsServiceTest<T : MeasurementsCoroutineImplBase> {
       assertFailsWith<StatusRuntimeException> {
         measurementsService.createMeasurement(
           createMeasurementRequest {
-            measurement = MEASUREMENT.copy {
-              externalMeasurementConsumerId = measurementConsumer.externalMeasurementConsumerId
-              externalMeasurementConsumerCertificateId =
-                measurementConsumer.certificate.externalCertificateId
-            }
+            measurement =
+              MEASUREMENT.copy {
+                externalMeasurementConsumerId = measurementConsumer.externalMeasurementConsumerId
+                externalMeasurementConsumerCertificateId =
+                  measurementConsumer.certificate.externalCertificateId
+              }
           }
         )
       }
@@ -435,11 +443,12 @@ abstract class MeasurementsServiceTest<T : MeasurementsCoroutineImplBase> {
         assertFailsWith<StatusRuntimeException> {
           measurementsService.createMeasurement(
             createMeasurementRequest {
-              measurement = MEASUREMENT.copy {
-                externalMeasurementConsumerId = measurementConsumer.externalMeasurementConsumerId
-                externalMeasurementConsumerCertificateId =
-                  measurementConsumer.certificate.externalCertificateId
-              }
+              measurement =
+                MEASUREMENT.copy {
+                  externalMeasurementConsumerId = measurementConsumer.externalMeasurementConsumerId
+                  externalMeasurementConsumerCertificateId =
+                    measurementConsumer.certificate.externalCertificateId
+                }
             }
           )
         }
@@ -462,11 +471,12 @@ abstract class MeasurementsServiceTest<T : MeasurementsCoroutineImplBase> {
       assertFailsWith<StatusRuntimeException> {
         measurementsService.createMeasurement(
           createMeasurementRequest {
-            measurement = MEASUREMENT.copy {
-              externalMeasurementConsumerId = measurementConsumer.externalMeasurementConsumerId
-              externalMeasurementConsumerCertificateId =
-                measurementConsumer.certificate.externalCertificateId
-            }
+            measurement =
+              MEASUREMENT.copy {
+                externalMeasurementConsumerId = measurementConsumer.externalMeasurementConsumerId
+                externalMeasurementConsumerCertificateId =
+                  measurementConsumer.certificate.externalCertificateId
+              }
           }
         )
       }
@@ -493,13 +503,14 @@ abstract class MeasurementsServiceTest<T : MeasurementsCoroutineImplBase> {
       assertFailsWith<StatusRuntimeException> {
         measurementsService.createMeasurement(
           createMeasurementRequest {
-            measurement = MEASUREMENT.copy {
-              externalMeasurementConsumerId = measurementConsumer.externalMeasurementConsumerId
-              externalMeasurementConsumerCertificateId =
-                measurementConsumer.certificate.externalCertificateId
-              dataProviders[dataProvider.externalDataProviderId] =
-                dataProvider.toDataProviderValue()
-            }
+            measurement =
+              MEASUREMENT.copy {
+                externalMeasurementConsumerId = measurementConsumer.externalMeasurementConsumerId
+                externalMeasurementConsumerCertificateId =
+                  measurementConsumer.certificate.externalCertificateId
+                dataProviders[dataProvider.externalDataProviderId] =
+                  dataProvider.toDataProviderValue()
+              }
           }
         )
       }
@@ -524,13 +535,14 @@ abstract class MeasurementsServiceTest<T : MeasurementsCoroutineImplBase> {
         assertFailsWith<StatusRuntimeException> {
           measurementsService.createMeasurement(
             createMeasurementRequest {
-              measurement = MEASUREMENT.copy {
-                externalMeasurementConsumerId = measurementConsumer.externalMeasurementConsumerId
-                externalMeasurementConsumerCertificateId =
-                  measurementConsumer.certificate.externalCertificateId
-                dataProviders[dataProvider.externalDataProviderId] =
-                  dataProvider.toDataProviderValue()
-              }
+              measurement =
+                MEASUREMENT.copy {
+                  externalMeasurementConsumerId = measurementConsumer.externalMeasurementConsumerId
+                  externalMeasurementConsumerCertificateId =
+                    measurementConsumer.certificate.externalCertificateId
+                  dataProviders[dataProvider.externalDataProviderId] =
+                    dataProvider.toDataProviderValue()
+                }
             }
           )
         }
@@ -555,13 +567,14 @@ abstract class MeasurementsServiceTest<T : MeasurementsCoroutineImplBase> {
         assertFailsWith<StatusRuntimeException> {
           measurementsService.createMeasurement(
             createMeasurementRequest {
-              measurement = MEASUREMENT.copy {
-                externalMeasurementConsumerId = measurementConsumer.externalMeasurementConsumerId
-                externalMeasurementConsumerCertificateId =
-                  measurementConsumer.certificate.externalCertificateId
-                dataProviders[dataProvider.externalDataProviderId] =
-                  dataProvider.toDataProviderValue()
-              }
+              measurement =
+                MEASUREMENT.copy {
+                  externalMeasurementConsumerId = measurementConsumer.externalMeasurementConsumerId
+                  externalMeasurementConsumerCertificateId =
+                    measurementConsumer.certificate.externalCertificateId
+                  dataProviders[dataProvider.externalDataProviderId] =
+                    dataProvider.toDataProviderValue()
+                }
             }
           )
         }
@@ -576,12 +589,13 @@ abstract class MeasurementsServiceTest<T : MeasurementsCoroutineImplBase> {
       population.createMeasurementConsumer(measurementConsumersService, accountsService)
     val dataProvider = population.createDataProvider(dataProvidersService)
 
-    val measurement = MEASUREMENT.copy {
-      externalMeasurementConsumerId = measurementConsumer.externalMeasurementConsumerId
-      externalMeasurementConsumerCertificateId =
-        measurementConsumer.certificate.externalCertificateId
-      dataProviders[dataProvider.externalDataProviderId] = dataProvider.toDataProviderValue()
-    }
+    val measurement =
+      MEASUREMENT.copy {
+        externalMeasurementConsumerId = measurementConsumer.externalMeasurementConsumerId
+        externalMeasurementConsumerCertificateId =
+          measurementConsumer.certificate.externalCertificateId
+        dataProviders[dataProvider.externalDataProviderId] = dataProvider.toDataProviderValue()
+      }
 
     val createdMeasurement =
       measurementsService.createMeasurement(
@@ -608,12 +622,13 @@ abstract class MeasurementsServiceTest<T : MeasurementsCoroutineImplBase> {
       population.createMeasurementConsumer(measurementConsumersService, accountsService)
     val dataProvider = population.createDataProvider(dataProvidersService)
 
-    val measurement = REACH_ONLY_MEASUREMENT.copy {
-      externalMeasurementConsumerId = measurementConsumer.externalMeasurementConsumerId
-      externalMeasurementConsumerCertificateId =
-        measurementConsumer.certificate.externalCertificateId
-      dataProviders[dataProvider.externalDataProviderId] = dataProvider.toDataProviderValue()
-    }
+    val measurement =
+      REACH_ONLY_MEASUREMENT.copy {
+        externalMeasurementConsumerId = measurementConsumer.externalMeasurementConsumerId
+        externalMeasurementConsumerCertificateId =
+          measurementConsumer.certificate.externalCertificateId
+        dataProviders[dataProvider.externalDataProviderId] = dataProvider.toDataProviderValue()
+      }
 
     val createdMeasurement =
       measurementsService.createMeasurement(
@@ -640,12 +655,13 @@ abstract class MeasurementsServiceTest<T : MeasurementsCoroutineImplBase> {
       population.createMeasurementConsumer(measurementConsumersService, accountsService)
     val dataProvider = population.createDataProvider(dataProvidersService)
 
-    val measurement = HMSS_MEASUREMENT.copy {
-      externalMeasurementConsumerId = measurementConsumer.externalMeasurementConsumerId
-      externalMeasurementConsumerCertificateId =
-        measurementConsumer.certificate.externalCertificateId
-      dataProviders[dataProvider.externalDataProviderId] = dataProvider.toDataProviderValue()
-    }
+    val measurement =
+      HMSS_MEASUREMENT.copy {
+        externalMeasurementConsumerId = measurementConsumer.externalMeasurementConsumerId
+        externalMeasurementConsumerCertificateId =
+          measurementConsumer.certificate.externalCertificateId
+        dataProviders[dataProvider.externalDataProviderId] = dataProvider.toDataProviderValue()
+      }
 
     val createdMeasurement =
       measurementsService.createMeasurement(
@@ -669,10 +685,11 @@ abstract class MeasurementsServiceTest<T : MeasurementsCoroutineImplBase> {
       requisitionsService
         .streamRequisitions(
           streamRequisitionsRequest {
-            filter = StreamRequisitionsRequestKt.filter {
-              externalMeasurementConsumerId = createdMeasurement.externalMeasurementConsumerId
-              externalMeasurementId = createdMeasurement.externalMeasurementId
-            }
+            filter =
+              StreamRequisitionsRequestKt.filter {
+                externalMeasurementConsumerId = createdMeasurement.externalMeasurementConsumerId
+                externalMeasurementId = createdMeasurement.externalMeasurementId
+              }
           }
         )
         .toList()
@@ -690,12 +707,13 @@ abstract class MeasurementsServiceTest<T : MeasurementsCoroutineImplBase> {
       population.createMeasurementConsumer(measurementConsumersService, accountsService)
     val dataProvider = population.createDataProvider(dataProvidersService)
 
-    val measurement = TRUS_TEE_MEASUREMENT.copy {
-      externalMeasurementConsumerId = measurementConsumer.externalMeasurementConsumerId
-      externalMeasurementConsumerCertificateId =
-        measurementConsumer.certificate.externalCertificateId
-      dataProviders[dataProvider.externalDataProviderId] = dataProvider.toDataProviderValue()
-    }
+    val measurement =
+      TRUS_TEE_MEASUREMENT.copy {
+        externalMeasurementConsumerId = measurementConsumer.externalMeasurementConsumerId
+        externalMeasurementConsumerCertificateId =
+          measurementConsumer.certificate.externalCertificateId
+        dataProviders[dataProvider.externalDataProviderId] = dataProvider.toDataProviderValue()
+      }
 
     val createdMeasurement =
       measurementsService.createMeasurement(
@@ -719,10 +737,11 @@ abstract class MeasurementsServiceTest<T : MeasurementsCoroutineImplBase> {
       requisitionsService
         .streamRequisitions(
           streamRequisitionsRequest {
-            filter = StreamRequisitionsRequestKt.filter {
-              externalMeasurementConsumerId = createdMeasurement.externalMeasurementConsumerId
-              externalMeasurementId = createdMeasurement.externalMeasurementId
-            }
+            filter =
+              StreamRequisitionsRequestKt.filter {
+                externalMeasurementConsumerId = createdMeasurement.externalMeasurementConsumerId
+                externalMeasurementId = createdMeasurement.externalMeasurementId
+              }
           }
         )
         .toList()
@@ -775,10 +794,11 @@ abstract class MeasurementsServiceTest<T : MeasurementsCoroutineImplBase> {
         requisitionsService
           .streamRequisitions(
             streamRequisitionsRequest {
-              filter = StreamRequisitionsRequestKt.filter {
-                externalMeasurementConsumerId = createdMeasurement.externalMeasurementConsumerId
-                externalMeasurementId = createdMeasurement.externalMeasurementId
-              }
+              filter =
+                StreamRequisitionsRequestKt.filter {
+                  externalMeasurementConsumerId = createdMeasurement.externalMeasurementConsumerId
+                  externalMeasurementId = createdMeasurement.externalMeasurementId
+                }
             }
           )
           .toList()
@@ -853,11 +873,12 @@ abstract class MeasurementsServiceTest<T : MeasurementsCoroutineImplBase> {
         services.modelRolloutsService
           .streamModelRollouts(
             streamModelRolloutsRequest {
-              filter = StreamModelRolloutsRequestKt.filter {
-                externalModelProviderId = modelLine.externalModelProviderId
-                externalModelSuiteId = modelLine.externalModelSuiteId
-                externalModelLineId = modelLine.externalModelLineId
-              }
+              filter =
+                StreamModelRolloutsRequestKt.filter {
+                  externalModelProviderId = modelLine.externalModelProviderId
+                  externalModelSuiteId = modelLine.externalModelSuiteId
+                  externalModelLineId = modelLine.externalModelLineId
+                }
             }
           )
           .toList()
@@ -875,12 +896,14 @@ abstract class MeasurementsServiceTest<T : MeasurementsCoroutineImplBase> {
       val created =
         measurementsService.createMeasurement(
           createMeasurementRequest {
-            this.measurement = measurement.copy {
-              externalMeasurementConsumerId = measurementConsumer.externalMeasurementConsumerId
-              externalMeasurementConsumerCertificateId =
-                measurementConsumer.certificate.externalCertificateId
-              multimeasurementVectors += testVector(dataProvider.externalDataProviderId, index = 0)
-            }
+            this.measurement =
+              measurement.copy {
+                externalMeasurementConsumerId = measurementConsumer.externalMeasurementConsumerId
+                externalMeasurementConsumerCertificateId =
+                  measurementConsumer.certificate.externalCertificateId
+                multimeasurementVectors +=
+                  testVector(dataProvider.externalDataProviderId, index = 0)
+              }
           }
         )
 
@@ -907,19 +930,22 @@ abstract class MeasurementsServiceTest<T : MeasurementsCoroutineImplBase> {
       assertFailsWith<StatusRuntimeException> {
         measurementsService.createMeasurement(
           createMeasurementRequest {
-            measurement = TRUS_TEE_V2_MEASUREMENT.copy {
-              externalMeasurementConsumerId = measurementConsumer.externalMeasurementConsumerId
-              externalMeasurementConsumerCertificateId =
-                measurementConsumer.certificate.externalCertificateId
-              details = details.copy {
-                this.modelLine = modelLineKey {
-                  externalModelProviderId = modelLine.externalModelProviderId
-                  externalModelSuiteId = modelLine.externalModelSuiteId
-                  externalModelLineId = modelLine.externalModelLineId
-                }
+            measurement =
+              TRUS_TEE_V2_MEASUREMENT.copy {
+                externalMeasurementConsumerId = measurementConsumer.externalMeasurementConsumerId
+                externalMeasurementConsumerCertificateId =
+                  measurementConsumer.certificate.externalCertificateId
+                details =
+                  details.copy {
+                    this.modelLine = modelLineKey {
+                      externalModelProviderId = modelLine.externalModelProviderId
+                      externalModelSuiteId = modelLine.externalModelSuiteId
+                      externalModelLineId = modelLine.externalModelLineId
+                    }
+                  }
+                multimeasurementVectors +=
+                  testVector(dataProvider.externalDataProviderId, index = 0)
               }
-              multimeasurementVectors += testVector(dataProvider.externalDataProviderId, index = 0)
-            }
           }
         )
       }
@@ -987,10 +1013,11 @@ abstract class MeasurementsServiceTest<T : MeasurementsCoroutineImplBase> {
         requisitionsService
           .streamRequisitions(
             streamRequisitionsRequest {
-              filter = StreamRequisitionsRequestKt.filter {
-                externalMeasurementConsumerId = measurement.externalMeasurementConsumerId
-                externalMeasurementId = measurement.externalMeasurementId
-              }
+              filter =
+                StreamRequisitionsRequestKt.filter {
+                  externalMeasurementConsumerId = measurement.externalMeasurementConsumerId
+                  externalMeasurementId = measurement.externalMeasurementId
+                }
             }
           )
           .toList()
@@ -1052,13 +1079,14 @@ abstract class MeasurementsServiceTest<T : MeasurementsCoroutineImplBase> {
       val measurementConsumer =
         population.createMeasurementConsumer(measurementConsumersService, accountsService)
       val dataProvider = population.createDataProvider(dataProvidersService)
-      val measurement = TRUS_TEE_V2_MEASUREMENT.copy {
-        externalMeasurementConsumerId = measurementConsumer.externalMeasurementConsumerId
-        externalMeasurementConsumerCertificateId =
-          measurementConsumer.certificate.externalCertificateId
-        multimeasurementVectors += testVector(dataProvider.externalDataProviderId, index = 0)
-        multimeasurementVectors += testVector(dataProvider.externalDataProviderId, index = 0)
-      }
+      val measurement =
+        TRUS_TEE_V2_MEASUREMENT.copy {
+          externalMeasurementConsumerId = measurementConsumer.externalMeasurementConsumerId
+          externalMeasurementConsumerCertificateId =
+            measurementConsumer.certificate.externalCertificateId
+          multimeasurementVectors += testVector(dataProvider.externalDataProviderId, index = 0)
+          multimeasurementVectors += testVector(dataProvider.externalDataProviderId, index = 0)
+        }
 
       val exception =
         assertFailsWith<StatusRuntimeException> {
@@ -1073,10 +1101,11 @@ abstract class MeasurementsServiceTest<T : MeasurementsCoroutineImplBase> {
   @Test
   fun `createMeasurement throws INVALID_ARGUMENT when multimeasurement vector indexes skip one`() =
     runBlocking {
-      val measurement = UNCHECKED_TRUS_TEE_V2_MEASUREMENT.copy {
-        multimeasurementVectors += testVector(EXTERNAL_DATA_PROVIDER_ID, index = 0)
-        multimeasurementVectors += testVector(EXTERNAL_DATA_PROVIDER_ID, index = 2)
-      }
+      val measurement =
+        UNCHECKED_TRUS_TEE_V2_MEASUREMENT.copy {
+          multimeasurementVectors += testVector(EXTERNAL_DATA_PROVIDER_ID, index = 0)
+          multimeasurementVectors += testVector(EXTERNAL_DATA_PROVIDER_ID, index = 2)
+        }
 
       assertCreateMeasurementFailsWithInvalidArgument(measurement)
     }
@@ -1084,10 +1113,11 @@ abstract class MeasurementsServiceTest<T : MeasurementsCoroutineImplBase> {
   @Test
   fun `createMeasurement throws INVALID_ARGUMENT when multimeasurement has no queries`() =
     runBlocking {
-      val measurement = UNCHECKED_TRUS_TEE_V2_MEASUREMENT.copy {
-        details = details.copy { queries.clear() }
-        multimeasurementVectors += testVector(EXTERNAL_DATA_PROVIDER_ID, index = 0)
-      }
+      val measurement =
+        UNCHECKED_TRUS_TEE_V2_MEASUREMENT.copy {
+          details = details.copy { queries.clear() }
+          multimeasurementVectors += testVector(EXTERNAL_DATA_PROVIDER_ID, index = 0)
+        }
 
       assertCreateMeasurementFailsWithInvalidArgument(measurement)
     }
@@ -1095,15 +1125,16 @@ abstract class MeasurementsServiceTest<T : MeasurementsCoroutineImplBase> {
   @Test
   fun `createMeasurement throws INVALID_ARGUMENT when multimeasurement sets data_providers`() =
     runBlocking {
-      val measurement = UNCHECKED_TRUS_TEE_V2_MEASUREMENT.copy {
-        multimeasurementVectors += testVector(EXTERNAL_DATA_PROVIDER_ID, index = 0)
-        dataProviders[EXTERNAL_DATA_PROVIDER_ID] = dataProviderValue {
-          externalDataProviderCertificateId = 1L
-          dataProviderPublicKey = ByteString.copyFromUtf8("public key")
-          encryptedRequisitionSpec = ByteString.copyFromUtf8("RequisitionSpec")
-          nonceHash = ByteString.copyFromUtf8("nonce hash")
+      val measurement =
+        UNCHECKED_TRUS_TEE_V2_MEASUREMENT.copy {
+          multimeasurementVectors += testVector(EXTERNAL_DATA_PROVIDER_ID, index = 0)
+          dataProviders[EXTERNAL_DATA_PROVIDER_ID] = dataProviderValue {
+            externalDataProviderCertificateId = 1L
+            dataProviderPublicKey = ByteString.copyFromUtf8("public key")
+            encryptedRequisitionSpec = ByteString.copyFromUtf8("RequisitionSpec")
+            nonceHash = ByteString.copyFromUtf8("nonce hash")
+          }
         }
-      }
 
       assertCreateMeasurementFailsWithInvalidArgument(measurement)
     }
@@ -1111,10 +1142,11 @@ abstract class MeasurementsServiceTest<T : MeasurementsCoroutineImplBase> {
   @Test
   fun `createMeasurement throws INVALID_ARGUMENT when multimeasurement has no model_line`() =
     runBlocking {
-      val measurement = UNCHECKED_TRUS_TEE_V2_MEASUREMENT.copy {
-        details = details.copy { clearModelLine() }
-        multimeasurementVectors += testVector(EXTERNAL_DATA_PROVIDER_ID, index = 0)
-      }
+      val measurement =
+        UNCHECKED_TRUS_TEE_V2_MEASUREMENT.copy {
+          details = details.copy { clearModelLine() }
+          multimeasurementVectors += testVector(EXTERNAL_DATA_PROVIDER_ID, index = 0)
+        }
 
       assertCreateMeasurementFailsWithInvalidArgument(measurement)
     }
@@ -1168,11 +1200,12 @@ abstract class MeasurementsServiceTest<T : MeasurementsCoroutineImplBase> {
   @Test
   fun `createMeasurement throws INVALID_ARGUMENT when vectors are set without TrusTEE v2`() =
     runBlocking {
-      val measurement = TRUS_TEE_MEASUREMENT.copy {
-        externalMeasurementConsumerId = 1L
-        externalMeasurementConsumerCertificateId = 1L
-        multimeasurementVectors += testVector(EXTERNAL_DATA_PROVIDER_ID, index = 0)
-      }
+      val measurement =
+        TRUS_TEE_MEASUREMENT.copy {
+          externalMeasurementConsumerId = 1L
+          externalMeasurementConsumerCertificateId = 1L
+          multimeasurementVectors += testVector(EXTERNAL_DATA_PROVIDER_ID, index = 0)
+        }
 
       assertCreateMeasurementFailsWithInvalidArgument(measurement)
     }
@@ -1184,12 +1217,13 @@ abstract class MeasurementsServiceTest<T : MeasurementsCoroutineImplBase> {
         population.createMeasurementConsumer(measurementConsumersService, accountsService)
       val dataProvider = population.createDataProvider(dataProvidersService)
 
-      val measurement = MEASUREMENT.copy {
-        externalMeasurementConsumerId = measurementConsumer.externalMeasurementConsumerId
-        externalMeasurementConsumerCertificateId =
-          measurementConsumer.certificate.externalCertificateId
-        dataProviders[dataProvider.externalDataProviderId] = dataProvider.toDataProviderValue()
-      }
+      val measurement =
+        MEASUREMENT.copy {
+          externalMeasurementConsumerId = measurementConsumer.externalMeasurementConsumerId
+          externalMeasurementConsumerCertificateId =
+            measurementConsumer.certificate.externalCertificateId
+          dataProviders[dataProvider.externalDataProviderId] = dataProvider.toDataProviderValue()
+        }
       val createdMeasurement =
         measurementsService.createMeasurement(
           createMeasurementRequest { this.measurement = measurement }
@@ -1225,13 +1259,14 @@ abstract class MeasurementsServiceTest<T : MeasurementsCoroutineImplBase> {
       assertFailsWith<StatusRuntimeException> {
         measurementsService.createMeasurement(
           createMeasurementRequest {
-            measurement = MEASUREMENT.copy {
-              externalMeasurementConsumerId = measurementConsumer.externalMeasurementConsumerId
-              externalMeasurementConsumerCertificateId =
-                measurementConsumer.certificate.externalCertificateId
-              dataProviders[dataProvider.externalDataProviderId] =
-                dataProvider.toDataProviderValue()
-            }
+            measurement =
+              MEASUREMENT.copy {
+                externalMeasurementConsumerId = measurementConsumer.externalMeasurementConsumerId
+                externalMeasurementConsumerCertificateId =
+                  measurementConsumer.certificate.externalCertificateId
+                dataProviders[dataProvider.externalDataProviderId] =
+                  dataProvider.toDataProviderValue()
+              }
           }
         )
       }
@@ -1246,12 +1281,13 @@ abstract class MeasurementsServiceTest<T : MeasurementsCoroutineImplBase> {
       population.createMeasurementConsumer(measurementConsumersService, accountsService)
     val dataProvider = population.createDataProvider(dataProvidersService)
 
-    val measurement = MEASUREMENT.copy {
-      externalMeasurementConsumerId = measurementConsumer.externalMeasurementConsumerId
-      externalMeasurementConsumerCertificateId =
-        measurementConsumer.certificate.externalCertificateId
-      dataProviders[dataProvider.externalDataProviderId] = dataProvider.toDataProviderValue()
-    }
+    val measurement =
+      MEASUREMENT.copy {
+        externalMeasurementConsumerId = measurementConsumer.externalMeasurementConsumerId
+        externalMeasurementConsumerCertificateId =
+          measurementConsumer.certificate.externalCertificateId
+        dataProviders[dataProvider.externalDataProviderId] = dataProvider.toDataProviderValue()
+      }
 
     val createdMeasurement =
       measurementsService.createMeasurement(
@@ -1280,12 +1316,13 @@ abstract class MeasurementsServiceTest<T : MeasurementsCoroutineImplBase> {
         population.createMeasurementConsumer(measurementConsumersService, accountsService)
       val dataProvider = population.createDataProvider(dataProvidersService)
 
-      val measurement = MEASUREMENT.copy {
-        externalMeasurementConsumerId = measurementConsumer.externalMeasurementConsumerId
-        externalMeasurementConsumerCertificateId =
-          measurementConsumer.certificate.externalCertificateId
-        dataProviders[dataProvider.externalDataProviderId] = dataProvider.toDataProviderValue()
-      }
+      val measurement =
+        MEASUREMENT.copy {
+          externalMeasurementConsumerId = measurementConsumer.externalMeasurementConsumerId
+          externalMeasurementConsumerCertificateId =
+            measurementConsumer.certificate.externalCertificateId
+          dataProviders[dataProvider.externalDataProviderId] = dataProvider.toDataProviderValue()
+        }
 
       val createdMeasurement =
         measurementsService.createMeasurement(
@@ -1295,9 +1332,10 @@ abstract class MeasurementsServiceTest<T : MeasurementsCoroutineImplBase> {
         requisitionsService
           .streamRequisitions(
             streamRequisitionsRequest {
-              filter = StreamRequisitionsRequestKt.filter {
-                externalMeasurementConsumerId = createdMeasurement.externalMeasurementConsumerId
-              }
+              filter =
+                StreamRequisitionsRequestKt.filter {
+                  externalMeasurementConsumerId = createdMeasurement.externalMeasurementConsumerId
+                }
             }
           )
           .toList()
@@ -1312,16 +1350,18 @@ abstract class MeasurementsServiceTest<T : MeasurementsCoroutineImplBase> {
       population.createMeasurementConsumer(measurementConsumersService, accountsService)
     val dataProvider = population.createDataProvider(dataProvidersService)
 
-    val measurement = MEASUREMENT.copy {
-      externalMeasurementConsumerId = measurementConsumer.externalMeasurementConsumerId
-      externalMeasurementConsumerCertificateId =
-        measurementConsumer.certificate.externalCertificateId
-      dataProviders[dataProvider.externalDataProviderId] = dataProvider.toDataProviderValue()
-      details = details.copy {
-        clearDuchyProtocolConfig()
-        protocolConfig = protocolConfig { direct = ProtocolConfig.Direct.getDefaultInstance() }
+    val measurement =
+      MEASUREMENT.copy {
+        externalMeasurementConsumerId = measurementConsumer.externalMeasurementConsumerId
+        externalMeasurementConsumerCertificateId =
+          measurementConsumer.certificate.externalCertificateId
+        dataProviders[dataProvider.externalDataProviderId] = dataProvider.toDataProviderValue()
+        details =
+          details.copy {
+            clearDuchyProtocolConfig()
+            protocolConfig = protocolConfig { direct = ProtocolConfig.Direct.getDefaultInstance() }
+          }
       }
-    }
 
     val createdMeasurement =
       measurementsService.createMeasurement(
@@ -1349,16 +1389,18 @@ abstract class MeasurementsServiceTest<T : MeasurementsCoroutineImplBase> {
       population.createMeasurementConsumer(measurementConsumersService, accountsService)
     val dataProvider = population.createDataProvider(dataProvidersService)
 
-    val measurement = MEASUREMENT.copy {
-      externalMeasurementConsumerId = measurementConsumer.externalMeasurementConsumerId
-      externalMeasurementConsumerCertificateId =
-        measurementConsumer.certificate.externalCertificateId
-      dataProviders[dataProvider.externalDataProviderId] = dataProvider.toDataProviderValue()
-      details = details.copy {
-        clearDuchyProtocolConfig()
-        protocolConfig = protocolConfig { direct = ProtocolConfig.Direct.getDefaultInstance() }
+    val measurement =
+      MEASUREMENT.copy {
+        externalMeasurementConsumerId = measurementConsumer.externalMeasurementConsumerId
+        externalMeasurementConsumerCertificateId =
+          measurementConsumer.certificate.externalCertificateId
+        dataProviders[dataProvider.externalDataProviderId] = dataProvider.toDataProviderValue()
+        details =
+          details.copy {
+            clearDuchyProtocolConfig()
+            protocolConfig = protocolConfig { direct = ProtocolConfig.Direct.getDefaultInstance() }
+          }
       }
-    }
 
     val createdMeasurement =
       measurementsService.createMeasurement(
@@ -1382,18 +1424,20 @@ abstract class MeasurementsServiceTest<T : MeasurementsCoroutineImplBase> {
         population.createMeasurementConsumer(measurementConsumersService, accountsService)
       val dataProvider = population.createDataProvider(dataProvidersService)
 
-      val measurement = MEASUREMENT.copy {
-        externalMeasurementConsumerId = measurementConsumer.externalMeasurementConsumerId
-        externalMeasurementConsumerCertificateId =
-          measurementConsumer.certificate.externalCertificateId
-        dataProviders[dataProvider.externalDataProviderId] = dataProvider.toDataProviderValue()
-        details = details.copy {
-          clearDuchyProtocolConfig()
-          protocolConfig = protocolConfig {
-            direct = ProtocolConfig.Direct.getDefaultInstance()
-          }
+      val measurement =
+        MEASUREMENT.copy {
+          externalMeasurementConsumerId = measurementConsumer.externalMeasurementConsumerId
+          externalMeasurementConsumerCertificateId =
+            measurementConsumer.certificate.externalCertificateId
+          dataProviders[dataProvider.externalDataProviderId] = dataProvider.toDataProviderValue()
+          details =
+            details.copy {
+              clearDuchyProtocolConfig()
+              protocolConfig = protocolConfig {
+                direct = ProtocolConfig.Direct.getDefaultInstance()
+              }
+            }
         }
-      }
 
       val createdMeasurement =
         measurementsService.createMeasurement(
@@ -1403,9 +1447,10 @@ abstract class MeasurementsServiceTest<T : MeasurementsCoroutineImplBase> {
         requisitionsService
           .streamRequisitions(
             streamRequisitionsRequest {
-              filter = StreamRequisitionsRequestKt.filter {
-                externalMeasurementConsumerId = createdMeasurement.externalMeasurementConsumerId
-              }
+              filter =
+                StreamRequisitionsRequestKt.filter {
+                  externalMeasurementConsumerId = createdMeasurement.externalMeasurementConsumerId
+                }
             }
           )
           .toList()
@@ -1418,11 +1463,12 @@ abstract class MeasurementsServiceTest<T : MeasurementsCoroutineImplBase> {
     val measurementConsumer =
       population.createMeasurementConsumer(measurementConsumersService, accountsService)
     val request = createMeasurementRequest {
-      measurement = MEASUREMENT.copy {
-        externalMeasurementConsumerId = measurementConsumer.externalMeasurementConsumerId
-        externalMeasurementConsumerCertificateId =
-          measurementConsumer.certificate.externalCertificateId
-      }
+      measurement =
+        MEASUREMENT.copy {
+          externalMeasurementConsumerId = measurementConsumer.externalMeasurementConsumerId
+          externalMeasurementConsumerCertificateId =
+            measurementConsumer.certificate.externalCertificateId
+        }
       requestId = "request-id"
     }
     val existingMeasurement = measurementsService.createMeasurement(request)
@@ -1437,11 +1483,12 @@ abstract class MeasurementsServiceTest<T : MeasurementsCoroutineImplBase> {
     val measurementConsumer =
       population.createMeasurementConsumer(measurementConsumersService, accountsService)
     val request = createMeasurementRequest {
-      measurement = MEASUREMENT.copy {
-        externalMeasurementConsumerId = measurementConsumer.externalMeasurementConsumerId
-        externalMeasurementConsumerCertificateId =
-          measurementConsumer.certificate.externalCertificateId
-      }
+      measurement =
+        MEASUREMENT.copy {
+          externalMeasurementConsumerId = measurementConsumer.externalMeasurementConsumerId
+          externalMeasurementConsumerCertificateId =
+            measurementConsumer.certificate.externalCertificateId
+        }
       requestId = "request-id"
     }
     val existingMeasurement = measurementsService.createMeasurement(request)
@@ -1460,11 +1507,12 @@ abstract class MeasurementsServiceTest<T : MeasurementsCoroutineImplBase> {
     val createdMeasurement =
       measurementsService.createMeasurement(
         createMeasurementRequest {
-          measurement = MEASUREMENT.copy {
-            externalMeasurementConsumerId = measurementConsumer.externalMeasurementConsumerId
-            externalMeasurementConsumerCertificateId =
-              measurementConsumer.certificate.externalCertificateId
-          }
+          measurement =
+            MEASUREMENT.copy {
+              externalMeasurementConsumerId = measurementConsumer.externalMeasurementConsumerId
+              externalMeasurementConsumerCertificateId =
+                measurementConsumer.certificate.externalCertificateId
+            }
         }
       )
 
@@ -1490,11 +1538,12 @@ abstract class MeasurementsServiceTest<T : MeasurementsCoroutineImplBase> {
     val createdMeasurement =
       measurementsService.createMeasurement(
         createMeasurementRequest {
-          measurement = MEASUREMENT.copy {
-            externalMeasurementConsumerId = measurementConsumer.externalMeasurementConsumerId
-            externalMeasurementConsumerCertificateId =
-              measurementConsumer.certificate.externalCertificateId
-          }
+          measurement =
+            MEASUREMENT.copy {
+              externalMeasurementConsumerId = measurementConsumer.externalMeasurementConsumerId
+              externalMeasurementConsumerCertificateId =
+                measurementConsumer.certificate.externalCertificateId
+            }
         }
       )
 
@@ -1519,12 +1568,13 @@ abstract class MeasurementsServiceTest<T : MeasurementsCoroutineImplBase> {
       val createdMeasurement =
         measurementsService.createMeasurement(
           createMeasurementRequest {
-            measurement = MEASUREMENT.copy {
-              externalMeasurementConsumerId = measurementConsumer.externalMeasurementConsumerId
-              externalMeasurementConsumerCertificateId =
-                measurementConsumer.certificate.externalCertificateId
-              dataProviders[dataProvider.externalDataProviderId] = dataProviderValue
-            }
+            measurement =
+              MEASUREMENT.copy {
+                externalMeasurementConsumerId = measurementConsumer.externalMeasurementConsumerId
+                externalMeasurementConsumerCertificateId =
+                  measurementConsumer.certificate.externalCertificateId
+                dataProviders[dataProvider.externalDataProviderId] = dataProviderValue
+              }
           }
         )
       val measurement =
@@ -1640,11 +1690,12 @@ abstract class MeasurementsServiceTest<T : MeasurementsCoroutineImplBase> {
     val createdMeasurement =
       measurementsService.createMeasurement(
         createMeasurementRequest {
-          measurement = MEASUREMENT.copy {
-            externalMeasurementConsumerId = measurementConsumer.externalMeasurementConsumerId
-            externalMeasurementConsumerCertificateId =
-              measurementConsumer.certificate.externalCertificateId
-          }
+          measurement =
+            MEASUREMENT.copy {
+              externalMeasurementConsumerId = measurementConsumer.externalMeasurementConsumerId
+              externalMeasurementConsumerCertificateId =
+                measurementConsumer.certificate.externalCertificateId
+            }
         }
       )
     val aggregatorDuchyId = Population.AGGREGATOR_DUCHY.externalDuchyId
@@ -1671,11 +1722,12 @@ abstract class MeasurementsServiceTest<T : MeasurementsCoroutineImplBase> {
     val measurement =
       measurementsService.createMeasurement(
         createMeasurementRequest {
-          measurement = MEASUREMENT.copy {
-            externalMeasurementConsumerId = measurementConsumer.externalMeasurementConsumerId
-            externalMeasurementConsumerCertificateId =
-              measurementConsumer.certificate.externalCertificateId
-          }
+          measurement =
+            MEASUREMENT.copy {
+              externalMeasurementConsumerId = measurementConsumer.externalMeasurementConsumerId
+              externalMeasurementConsumerCertificateId =
+                measurementConsumer.certificate.externalCertificateId
+            }
         }
       )
     val aggregatorDuchyId = Population.AGGREGATOR_DUCHY.externalDuchyId
@@ -1976,10 +2028,11 @@ abstract class MeasurementsServiceTest<T : MeasurementsCoroutineImplBase> {
       requisitionsService
         .streamRequisitions(
           streamRequisitionsRequest {
-            filter = StreamRequisitionsRequestKt.filter {
-              externalMeasurementConsumerId = measurement.externalMeasurementConsumerId
-              externalMeasurementId = measurement.externalMeasurementId
-            }
+            filter =
+              StreamRequisitionsRequestKt.filter {
+                externalMeasurementConsumerId = measurement.externalMeasurementConsumerId
+                externalMeasurementId = measurement.externalMeasurementId
+              }
           }
         )
         .toList()
@@ -2049,11 +2102,12 @@ abstract class MeasurementsServiceTest<T : MeasurementsCoroutineImplBase> {
       val measurement =
         measurementsService.createMeasurement(
           createMeasurementRequest {
-            measurement = MEASUREMENT.copy {
-              externalMeasurementConsumerId = measurementConsumer.externalMeasurementConsumerId
-              externalMeasurementConsumerCertificateId =
-                measurementConsumer.certificate.externalCertificateId
-            }
+            measurement =
+              MEASUREMENT.copy {
+                externalMeasurementConsumerId = measurementConsumer.externalMeasurementConsumerId
+                externalMeasurementConsumerCertificateId =
+                  measurementConsumer.certificate.externalCertificateId
+              }
           }
         )
       val request = setMeasurementResultRequest {
@@ -2078,11 +2132,12 @@ abstract class MeasurementsServiceTest<T : MeasurementsCoroutineImplBase> {
     val measurement =
       measurementsService.createMeasurement(
         createMeasurementRequest {
-          measurement = MEASUREMENT.copy {
-            externalMeasurementConsumerId = measurementConsumer.externalMeasurementConsumerId
-            externalMeasurementConsumerCertificateId =
-              measurementConsumer.certificate.externalCertificateId
-          }
+          measurement =
+            MEASUREMENT.copy {
+              externalMeasurementConsumerId = measurementConsumer.externalMeasurementConsumerId
+              externalMeasurementConsumerCertificateId =
+                measurementConsumer.certificate.externalCertificateId
+            }
         }
       )
 
@@ -2131,10 +2186,11 @@ abstract class MeasurementsServiceTest<T : MeasurementsCoroutineImplBase> {
       requisitionsService
         .streamRequisitions(
           streamRequisitionsRequest {
-            filter = StreamRequisitionsRequestKt.filter {
-              externalMeasurementConsumerId = measurement.externalMeasurementConsumerId
-              externalMeasurementId = measurement.externalMeasurementId
-            }
+            filter =
+              StreamRequisitionsRequestKt.filter {
+                externalMeasurementConsumerId = measurement.externalMeasurementConsumerId
+                externalMeasurementId = measurement.externalMeasurementId
+              }
           }
         )
         .toList()
@@ -2162,11 +2218,12 @@ abstract class MeasurementsServiceTest<T : MeasurementsCoroutineImplBase> {
       val measurement =
         measurementsService.createMeasurement(
           createMeasurementRequest {
-            measurement = MEASUREMENT.copy {
-              externalMeasurementConsumerId = measurementConsumer.externalMeasurementConsumerId
-              externalMeasurementConsumerCertificateId =
-                measurementConsumer.certificate.externalCertificateId
-            }
+            measurement =
+              MEASUREMENT.copy {
+                externalMeasurementConsumerId = measurementConsumer.externalMeasurementConsumerId
+                externalMeasurementConsumerCertificateId =
+                  measurementConsumer.certificate.externalCertificateId
+              }
           }
         )
 
@@ -2199,22 +2256,24 @@ abstract class MeasurementsServiceTest<T : MeasurementsCoroutineImplBase> {
     val measurement1 =
       measurementsService.createMeasurement(
         createMeasurementRequest {
-          measurement = MEASUREMENT.copy {
-            externalMeasurementConsumerId = measurementConsumer.externalMeasurementConsumerId
-            externalMeasurementConsumerCertificateId =
-              measurementConsumer.certificate.externalCertificateId
-          }
+          measurement =
+            MEASUREMENT.copy {
+              externalMeasurementConsumerId = measurementConsumer.externalMeasurementConsumerId
+              externalMeasurementConsumerCertificateId =
+                measurementConsumer.certificate.externalCertificateId
+            }
         }
       )
 
     val measurement2 =
       measurementsService.createMeasurement(
         createMeasurementRequest {
-          measurement = MEASUREMENT.copy {
-            externalMeasurementConsumerId = measurementConsumer.externalMeasurementConsumerId
-            externalMeasurementConsumerCertificateId =
-              measurementConsumer.certificate.externalCertificateId
-          }
+          measurement =
+            MEASUREMENT.copy {
+              externalMeasurementConsumerId = measurementConsumer.externalMeasurementConsumerId
+              externalMeasurementConsumerCertificateId =
+                measurementConsumer.certificate.externalCertificateId
+            }
         }
       )
 
@@ -2251,22 +2310,24 @@ abstract class MeasurementsServiceTest<T : MeasurementsCoroutineImplBase> {
     val measurement1 =
       measurementsService.createMeasurement(
         createMeasurementRequest {
-          measurement = MEASUREMENT.copy {
-            externalMeasurementConsumerId = measurementConsumer.externalMeasurementConsumerId
-            externalMeasurementConsumerCertificateId =
-              measurementConsumer.certificate.externalCertificateId
-          }
+          measurement =
+            MEASUREMENT.copy {
+              externalMeasurementConsumerId = measurementConsumer.externalMeasurementConsumerId
+              externalMeasurementConsumerCertificateId =
+                measurementConsumer.certificate.externalCertificateId
+            }
         }
       )
 
     val measurement2 =
       measurementsService.createMeasurement(
         createMeasurementRequest {
-          measurement = MEASUREMENT.copy {
-            externalMeasurementConsumerId = measurementConsumer.externalMeasurementConsumerId
-            externalMeasurementConsumerCertificateId =
-              measurementConsumer.certificate.externalCertificateId
-          }
+          measurement =
+            MEASUREMENT.copy {
+              externalMeasurementConsumerId = measurementConsumer.externalMeasurementConsumerId
+              externalMeasurementConsumerCertificateId =
+                measurementConsumer.certificate.externalCertificateId
+            }
         }
       )
 
@@ -2295,22 +2356,24 @@ abstract class MeasurementsServiceTest<T : MeasurementsCoroutineImplBase> {
     val measurement1 =
       measurementsService.createMeasurement(
         createMeasurementRequest {
-          measurement = MEASUREMENT.copy {
-            externalMeasurementConsumerId = measurementConsumer.externalMeasurementConsumerId
-            externalMeasurementConsumerCertificateId =
-              measurementConsumer.certificate.externalCertificateId
-          }
+          measurement =
+            MEASUREMENT.copy {
+              externalMeasurementConsumerId = measurementConsumer.externalMeasurementConsumerId
+              externalMeasurementConsumerCertificateId =
+                measurementConsumer.certificate.externalCertificateId
+            }
         }
       )
 
     val measurement2 =
       measurementsService.createMeasurement(
         createMeasurementRequest {
-          measurement = MEASUREMENT.copy {
-            externalMeasurementConsumerId = measurementConsumer.externalMeasurementConsumerId
-            externalMeasurementConsumerCertificateId =
-              measurementConsumer.certificate.externalCertificateId
-          }
+          measurement =
+            MEASUREMENT.copy {
+              externalMeasurementConsumerId = measurementConsumer.externalMeasurementConsumerId
+              externalMeasurementConsumerCertificateId =
+                measurementConsumer.certificate.externalCertificateId
+            }
         }
       )
 
@@ -2331,16 +2394,17 @@ abstract class MeasurementsServiceTest<T : MeasurementsCoroutineImplBase> {
       measurementsService
         .streamMeasurements(
           streamMeasurementsRequest.copy {
-            filter = filter.copy {
-              after =
-                StreamMeasurementsRequestKt.FilterKt.after {
-                  updateTime = measurements[0].updateTime
-                  measurement = measurementKey {
-                    externalMeasurementConsumerId = measurements[0].externalMeasurementConsumerId
-                    externalMeasurementId = measurements[0].externalMeasurementId
+            filter =
+              filter.copy {
+                after =
+                  StreamMeasurementsRequestKt.FilterKt.after {
+                    updateTime = measurements[0].updateTime
+                    measurement = measurementKey {
+                      externalMeasurementConsumerId = measurements[0].externalMeasurementConsumerId
+                      externalMeasurementId = measurements[0].externalMeasurementId
+                    }
                   }
-                }
-            }
+              }
           }
         )
         .toList()
@@ -2358,26 +2422,29 @@ abstract class MeasurementsServiceTest<T : MeasurementsCoroutineImplBase> {
     val measurement1 =
       measurementsService.createMeasurement(
         createMeasurementRequest {
-          measurement = MEASUREMENT.copy {
-            externalMeasurementConsumerId = measurementConsumer.externalMeasurementConsumerId
-            externalMeasurementConsumerCertificateId =
-              measurementConsumer.certificate.externalCertificateId
-          }
+          measurement =
+            MEASUREMENT.copy {
+              externalMeasurementConsumerId = measurementConsumer.externalMeasurementConsumerId
+              externalMeasurementConsumerCertificateId =
+                measurementConsumer.certificate.externalCertificateId
+            }
         }
       )
     measurementsService.createMeasurement(
       createMeasurementRequest {
-        measurement = MEASUREMENT.copy {
-          externalMeasurementConsumerId = measurementConsumer.externalMeasurementConsumerId
-          externalMeasurementConsumerCertificateId =
-            measurementConsumer.certificate.externalCertificateId
-          details = details.copy {
-            protocolConfig = protocolConfig {
-              direct = ProtocolConfig.Direct.getDefaultInstance()
-            }
-            clearDuchyProtocolConfig()
+        measurement =
+          MEASUREMENT.copy {
+            externalMeasurementConsumerId = measurementConsumer.externalMeasurementConsumerId
+            externalMeasurementConsumerCertificateId =
+              measurementConsumer.certificate.externalCertificateId
+            details =
+              details.copy {
+                protocolConfig = protocolConfig {
+                  direct = ProtocolConfig.Direct.getDefaultInstance()
+                }
+                clearDuchyProtocolConfig()
+              }
           }
-        }
       }
     )
     val measurement3 =
@@ -2421,26 +2488,29 @@ abstract class MeasurementsServiceTest<T : MeasurementsCoroutineImplBase> {
       val measurement1 =
         measurementsService.createMeasurement(
           createMeasurementRequest {
-            measurement = MEASUREMENT.copy {
-              externalMeasurementConsumerId = measurementConsumer.externalMeasurementConsumerId
-              externalMeasurementConsumerCertificateId =
-                measurementConsumer.certificate.externalCertificateId
-            }
+            measurement =
+              MEASUREMENT.copy {
+                externalMeasurementConsumerId = measurementConsumer.externalMeasurementConsumerId
+                externalMeasurementConsumerCertificateId =
+                  measurementConsumer.certificate.externalCertificateId
+              }
           }
         )
       measurementsService.createMeasurement(
         createMeasurementRequest {
-          measurement = MEASUREMENT.copy {
-            externalMeasurementConsumerId = measurementConsumer.externalMeasurementConsumerId
-            externalMeasurementConsumerCertificateId =
-              measurementConsumer.certificate.externalCertificateId
-            details = details.copy {
-              protocolConfig = protocolConfig {
-                direct = ProtocolConfig.Direct.getDefaultInstance()
-              }
-              clearDuchyProtocolConfig()
+          measurement =
+            MEASUREMENT.copy {
+              externalMeasurementConsumerId = measurementConsumer.externalMeasurementConsumerId
+              externalMeasurementConsumerCertificateId =
+                measurementConsumer.certificate.externalCertificateId
+              details =
+                details.copy {
+                  protocolConfig = protocolConfig {
+                    direct = ProtocolConfig.Direct.getDefaultInstance()
+                  }
+                  clearDuchyProtocolConfig()
+                }
             }
-          }
         }
       )
       val measurement3 =
@@ -2487,26 +2557,29 @@ abstract class MeasurementsServiceTest<T : MeasurementsCoroutineImplBase> {
       val measurement1 =
         measurementsService.createMeasurement(
           createMeasurementRequest {
-            measurement = MEASUREMENT.copy {
-              externalMeasurementConsumerId = measurementConsumer.externalMeasurementConsumerId
-              externalMeasurementConsumerCertificateId =
-                measurementConsumer.certificate.externalCertificateId
-            }
+            measurement =
+              MEASUREMENT.copy {
+                externalMeasurementConsumerId = measurementConsumer.externalMeasurementConsumerId
+                externalMeasurementConsumerCertificateId =
+                  measurementConsumer.certificate.externalCertificateId
+              }
           }
         )
       measurementsService.createMeasurement(
         createMeasurementRequest {
-          measurement = MEASUREMENT.copy {
-            externalMeasurementConsumerId = measurementConsumer.externalMeasurementConsumerId
-            externalMeasurementConsumerCertificateId =
-              measurementConsumer.certificate.externalCertificateId
-            details = details.copy {
-              protocolConfig = protocolConfig {
-                direct = ProtocolConfig.Direct.getDefaultInstance()
-              }
-              clearDuchyProtocolConfig()
+          measurement =
+            MEASUREMENT.copy {
+              externalMeasurementConsumerId = measurementConsumer.externalMeasurementConsumerId
+              externalMeasurementConsumerCertificateId =
+                measurementConsumer.certificate.externalCertificateId
+              details =
+                details.copy {
+                  protocolConfig = protocolConfig {
+                    direct = ProtocolConfig.Direct.getDefaultInstance()
+                  }
+                  clearDuchyProtocolConfig()
+                }
             }
-          }
         }
       )
       val measurement3 =
@@ -2550,11 +2623,12 @@ abstract class MeasurementsServiceTest<T : MeasurementsCoroutineImplBase> {
     val measurement =
       measurementsService.createMeasurement(
         createMeasurementRequest {
-          measurement = MEASUREMENT.copy {
-            externalMeasurementConsumerId = measurementConsumer.externalMeasurementConsumerId
-            externalMeasurementConsumerCertificateId =
-              measurementConsumer.certificate.externalCertificateId
-          }
+          measurement =
+            MEASUREMENT.copy {
+              externalMeasurementConsumerId = measurementConsumer.externalMeasurementConsumerId
+              externalMeasurementConsumerCertificateId =
+                measurementConsumer.certificate.externalCertificateId
+            }
         }
       )
 
@@ -2604,11 +2678,12 @@ abstract class MeasurementsServiceTest<T : MeasurementsCoroutineImplBase> {
     val measurement =
       measurementsService.createMeasurement(
         createMeasurementRequest {
-          measurement = MEASUREMENT.copy {
-            externalMeasurementConsumerId = measurementConsumer.externalMeasurementConsumerId
-            externalMeasurementConsumerCertificateId =
-              measurementConsumer.certificate.externalCertificateId
-          }
+          measurement =
+            MEASUREMENT.copy {
+              externalMeasurementConsumerId = measurementConsumer.externalMeasurementConsumerId
+              externalMeasurementConsumerCertificateId =
+                measurementConsumer.certificate.externalCertificateId
+            }
         }
       )
 
@@ -2655,21 +2730,23 @@ abstract class MeasurementsServiceTest<T : MeasurementsCoroutineImplBase> {
     val measurement1 =
       measurementsService.createMeasurement(
         createMeasurementRequest {
-          measurement = MEASUREMENT.copy {
-            externalMeasurementConsumerId = measurementConsumer.externalMeasurementConsumerId
-            externalMeasurementConsumerCertificateId =
-              measurementConsumer.certificate.externalCertificateId
-          }
+          measurement =
+            MEASUREMENT.copy {
+              externalMeasurementConsumerId = measurementConsumer.externalMeasurementConsumerId
+              externalMeasurementConsumerCertificateId =
+                measurementConsumer.certificate.externalCertificateId
+            }
         }
       )
 
     measurementsService.createMeasurement(
       createMeasurementRequest {
-        measurement = MEASUREMENT.copy {
-          externalMeasurementConsumerId = measurementConsumer.externalMeasurementConsumerId
-          externalMeasurementConsumerCertificateId =
-            measurementConsumer.certificate.externalCertificateId
-        }
+        measurement =
+          MEASUREMENT.copy {
+            externalMeasurementConsumerId = measurementConsumer.externalMeasurementConsumerId
+            externalMeasurementConsumerCertificateId =
+              measurementConsumer.certificate.externalCertificateId
+          }
       }
     )
 
@@ -2688,22 +2765,24 @@ abstract class MeasurementsServiceTest<T : MeasurementsCoroutineImplBase> {
 
     measurementsService.createMeasurement(
       createMeasurementRequest {
-        measurement = MEASUREMENT.copy {
-          externalMeasurementConsumerId = measurementConsumer1.externalMeasurementConsumerId
-          externalMeasurementConsumerCertificateId =
-            measurementConsumer1.certificate.externalCertificateId
-        }
+        measurement =
+          MEASUREMENT.copy {
+            externalMeasurementConsumerId = measurementConsumer1.externalMeasurementConsumerId
+            externalMeasurementConsumerCertificateId =
+              measurementConsumer1.certificate.externalCertificateId
+          }
       }
     )
 
     val measurement2 =
       measurementsService.createMeasurement(
         createMeasurementRequest {
-          measurement = MEASUREMENT.copy {
-            externalMeasurementConsumerId = measurementConsumer2.externalMeasurementConsumerId
-            externalMeasurementConsumerCertificateId =
-              measurementConsumer2.certificate.externalCertificateId
-          }
+          measurement =
+            MEASUREMENT.copy {
+              externalMeasurementConsumerId = measurementConsumer2.externalMeasurementConsumerId
+              externalMeasurementConsumerCertificateId =
+                measurementConsumer2.certificate.externalCertificateId
+            }
         }
       )
 
@@ -2730,22 +2809,24 @@ abstract class MeasurementsServiceTest<T : MeasurementsCoroutineImplBase> {
 
     measurementsService.createMeasurement(
       createMeasurementRequest {
-        measurement = MEASUREMENT.copy {
-          externalMeasurementConsumerId = measurementConsumer1.externalMeasurementConsumerId
-          externalMeasurementConsumerCertificateId =
-            measurementConsumer1.certificate.externalCertificateId
-        }
+        measurement =
+          MEASUREMENT.copy {
+            externalMeasurementConsumerId = measurementConsumer1.externalMeasurementConsumerId
+            externalMeasurementConsumerCertificateId =
+              measurementConsumer1.certificate.externalCertificateId
+          }
       }
     )
 
     val measurement2 =
       measurementsService.createMeasurement(
         createMeasurementRequest {
-          measurement = MEASUREMENT.copy {
-            externalMeasurementConsumerId = measurementConsumer2.externalMeasurementConsumerId
-            externalMeasurementConsumerCertificateId =
-              measurementConsumer2.certificate.externalCertificateId
-          }
+          measurement =
+            MEASUREMENT.copy {
+              externalMeasurementConsumerId = measurementConsumer2.externalMeasurementConsumerId
+              externalMeasurementConsumerCertificateId =
+                measurementConsumer2.certificate.externalCertificateId
+            }
         }
       )
 
@@ -2782,31 +2863,34 @@ abstract class MeasurementsServiceTest<T : MeasurementsCoroutineImplBase> {
     val measurement1 =
       measurementsService.createMeasurement(
         createMeasurementRequest {
-          measurement = MEASUREMENT.copy {
-            externalMeasurementConsumerId = measurementConsumer.externalMeasurementConsumerId
-            externalMeasurementConsumerCertificateId =
-              measurementConsumer.certificate.externalCertificateId
-          }
+          measurement =
+            MEASUREMENT.copy {
+              externalMeasurementConsumerId = measurementConsumer.externalMeasurementConsumerId
+              externalMeasurementConsumerCertificateId =
+                measurementConsumer.certificate.externalCertificateId
+            }
         }
       )
     val measurement2 =
       measurementsService.createMeasurement(
         createMeasurementRequest {
-          measurement = MEASUREMENT.copy {
-            externalMeasurementConsumerId = measurementConsumer.externalMeasurementConsumerId
-            externalMeasurementConsumerCertificateId =
-              measurementConsumer.certificate.externalCertificateId
-          }
+          measurement =
+            MEASUREMENT.copy {
+              externalMeasurementConsumerId = measurementConsumer.externalMeasurementConsumerId
+              externalMeasurementConsumerCertificateId =
+                measurementConsumer.certificate.externalCertificateId
+            }
         }
       )
     val measurement3 =
       measurementsService.createMeasurement(
         createMeasurementRequest {
-          measurement = MEASUREMENT.copy {
-            externalMeasurementConsumerId = measurementConsumer.externalMeasurementConsumerId
-            externalMeasurementConsumerCertificateId =
-              measurementConsumer.certificate.externalCertificateId
-          }
+          measurement =
+            MEASUREMENT.copy {
+              externalMeasurementConsumerId = measurementConsumer.externalMeasurementConsumerId
+              externalMeasurementConsumerCertificateId =
+                measurementConsumer.certificate.externalCertificateId
+            }
         }
       )
 
@@ -2848,11 +2932,12 @@ abstract class MeasurementsServiceTest<T : MeasurementsCoroutineImplBase> {
       val measurement =
         measurementsService.createMeasurement(
           createMeasurementRequest {
-            measurement = MEASUREMENT.copy {
-              externalMeasurementConsumerId = measurementConsumer.externalMeasurementConsumerId
-              externalMeasurementConsumerCertificateId =
-                measurementConsumer.certificate.externalCertificateId
-            }
+            measurement =
+              MEASUREMENT.copy {
+                externalMeasurementConsumerId = measurementConsumer.externalMeasurementConsumerId
+                externalMeasurementConsumerCertificateId =
+                  measurementConsumer.certificate.externalCertificateId
+              }
           }
         )
       val validMeasurementRequest = deleteMeasurementRequest {
@@ -2950,21 +3035,23 @@ abstract class MeasurementsServiceTest<T : MeasurementsCoroutineImplBase> {
     val measurement1 =
       measurementsService.createMeasurement(
         createMeasurementRequest {
-          measurement = MEASUREMENT.copy {
-            externalMeasurementConsumerId = measurementConsumer.externalMeasurementConsumerId
-            externalMeasurementConsumerCertificateId =
-              measurementConsumer.certificate.externalCertificateId
-          }
+          measurement =
+            MEASUREMENT.copy {
+              externalMeasurementConsumerId = measurementConsumer.externalMeasurementConsumerId
+              externalMeasurementConsumerCertificateId =
+                measurementConsumer.certificate.externalCertificateId
+            }
         }
       )
     val measurement2 =
       measurementsService.createMeasurement(
         createMeasurementRequest {
-          measurement = MEASUREMENT.copy {
-            externalMeasurementConsumerId = measurementConsumer.externalMeasurementConsumerId
-            externalMeasurementConsumerCertificateId =
-              measurementConsumer.certificate.externalCertificateId
-          }
+          measurement =
+            MEASUREMENT.copy {
+              externalMeasurementConsumerId = measurementConsumer.externalMeasurementConsumerId
+              externalMeasurementConsumerCertificateId =
+                measurementConsumer.certificate.externalCertificateId
+            }
         }
       )
 
@@ -3035,12 +3122,13 @@ abstract class MeasurementsServiceTest<T : MeasurementsCoroutineImplBase> {
 
     measurementsService.batchCancelMeasurements(
       batchCancelMeasurementsRequest {
-        requests += measurements.map {
-          cancelMeasurementRequest {
-            externalMeasurementConsumerId = it.externalMeasurementConsumerId
-            externalMeasurementId = it.externalMeasurementId
+        requests +=
+          measurements.map {
+            cancelMeasurementRequest {
+              externalMeasurementConsumerId = it.externalMeasurementConsumerId
+              externalMeasurementId = it.externalMeasurementId
+            }
           }
-        }
       }
     )
 
@@ -3048,9 +3136,10 @@ abstract class MeasurementsServiceTest<T : MeasurementsCoroutineImplBase> {
       requisitionsService
         .streamRequisitions(
           streamRequisitionsRequest {
-            filter = StreamRequisitionsRequestKt.filter {
-              externalMeasurementConsumerId = measurementConsumer.externalMeasurementConsumerId
-            }
+            filter =
+              StreamRequisitionsRequestKt.filter {
+                externalMeasurementConsumerId = measurementConsumer.externalMeasurementConsumerId
+              }
           }
         )
         .toList()
@@ -3069,11 +3158,12 @@ abstract class MeasurementsServiceTest<T : MeasurementsCoroutineImplBase> {
       val measurement =
         measurementsService.createMeasurement(
           createMeasurementRequest {
-            measurement = MEASUREMENT.copy {
-              externalMeasurementConsumerId = measurementConsumer.externalMeasurementConsumerId
-              externalMeasurementConsumerCertificateId =
-                measurementConsumer.certificate.externalCertificateId
-            }
+            measurement =
+              MEASUREMENT.copy {
+                externalMeasurementConsumerId = measurementConsumer.externalMeasurementConsumerId
+                externalMeasurementConsumerCertificateId =
+                  measurementConsumer.certificate.externalCertificateId
+              }
           }
         )
       val validMeasurementRequest = cancelMeasurementRequest {
@@ -3171,21 +3261,23 @@ abstract class MeasurementsServiceTest<T : MeasurementsCoroutineImplBase> {
     val measurement1 =
       measurementsService.createMeasurement(
         createMeasurementRequest {
-          measurement = MEASUREMENT.copy {
-            externalMeasurementConsumerId = measurementConsumer.externalMeasurementConsumerId
-            externalMeasurementConsumerCertificateId =
-              measurementConsumer.certificate.externalCertificateId
-          }
+          measurement =
+            MEASUREMENT.copy {
+              externalMeasurementConsumerId = measurementConsumer.externalMeasurementConsumerId
+              externalMeasurementConsumerCertificateId =
+                measurementConsumer.certificate.externalCertificateId
+            }
         }
       )
     val measurement2 =
       measurementsService.createMeasurement(
         createMeasurementRequest {
-          measurement = MEASUREMENT.copy {
-            externalMeasurementConsumerId = measurementConsumer.externalMeasurementConsumerId
-            externalMeasurementConsumerCertificateId =
-              measurementConsumer.certificate.externalCertificateId
-          }
+          measurement =
+            MEASUREMENT.copy {
+              externalMeasurementConsumerId = measurementConsumer.externalMeasurementConsumerId
+              externalMeasurementConsumerCertificateId =
+                measurementConsumer.certificate.externalCertificateId
+            }
         }
       )
     val deleteMeasurementRequest1 = deleteMeasurementRequest {
@@ -3227,11 +3319,12 @@ abstract class MeasurementsServiceTest<T : MeasurementsCoroutineImplBase> {
     val measurement1 =
       measurementsService.createMeasurement(
         createMeasurementRequest {
-          measurement = MEASUREMENT.copy {
-            externalMeasurementConsumerId = measurementConsumer.externalMeasurementConsumerId
-            externalMeasurementConsumerCertificateId =
-              measurementConsumer.certificate.externalCertificateId
-          }
+          measurement =
+            MEASUREMENT.copy {
+              externalMeasurementConsumerId = measurementConsumer.externalMeasurementConsumerId
+              externalMeasurementConsumerCertificateId =
+                measurementConsumer.certificate.externalCertificateId
+            }
         }
       )
 
@@ -3260,21 +3353,23 @@ abstract class MeasurementsServiceTest<T : MeasurementsCoroutineImplBase> {
     val measurement1 =
       measurementsService.createMeasurement(
         createMeasurementRequest {
-          measurement = MEASUREMENT.copy {
-            externalMeasurementConsumerId = measurementConsumer.externalMeasurementConsumerId
-            externalMeasurementConsumerCertificateId =
-              measurementConsumer.certificate.externalCertificateId
-          }
+          measurement =
+            MEASUREMENT.copy {
+              externalMeasurementConsumerId = measurementConsumer.externalMeasurementConsumerId
+              externalMeasurementConsumerCertificateId =
+                measurementConsumer.certificate.externalCertificateId
+            }
         }
       )
     val measurement2 =
       measurementsService.createMeasurement(
         createMeasurementRequest {
-          measurement = MEASUREMENT.copy {
-            externalMeasurementConsumerId = measurementConsumer.externalMeasurementConsumerId
-            externalMeasurementConsumerCertificateId =
-              measurementConsumer.certificate.externalCertificateId
-          }
+          measurement =
+            MEASUREMENT.copy {
+              externalMeasurementConsumerId = measurementConsumer.externalMeasurementConsumerId
+              externalMeasurementConsumerCertificateId =
+                measurementConsumer.certificate.externalCertificateId
+            }
         }
       )
 
@@ -3319,21 +3414,23 @@ abstract class MeasurementsServiceTest<T : MeasurementsCoroutineImplBase> {
     val measurement1 =
       measurementsService.createMeasurement(
         createMeasurementRequest {
-          measurement = MEASUREMENT.copy {
-            externalMeasurementConsumerId = measurementConsumer.externalMeasurementConsumerId
-            externalMeasurementConsumerCertificateId =
-              measurementConsumer.certificate.externalCertificateId
-          }
+          measurement =
+            MEASUREMENT.copy {
+              externalMeasurementConsumerId = measurementConsumer.externalMeasurementConsumerId
+              externalMeasurementConsumerCertificateId =
+                measurementConsumer.certificate.externalCertificateId
+            }
         }
       )
     val measurement2 =
       measurementsService.createMeasurement(
         createMeasurementRequest {
-          measurement = MEASUREMENT.copy {
-            externalMeasurementConsumerId = measurementConsumer.externalMeasurementConsumerId
-            externalMeasurementConsumerCertificateId =
-              measurementConsumer.certificate.externalCertificateId
-          }
+          measurement =
+            MEASUREMENT.copy {
+              externalMeasurementConsumerId = measurementConsumer.externalMeasurementConsumerId
+              externalMeasurementConsumerCertificateId =
+                measurementConsumer.certificate.externalCertificateId
+            }
         }
       )
     val cancelMeasurementRequest1 = cancelMeasurementRequest {
@@ -3391,11 +3488,12 @@ abstract class MeasurementsServiceTest<T : MeasurementsCoroutineImplBase> {
     val measurement1 =
       measurementsService.createMeasurement(
         createMeasurementRequest {
-          measurement = MEASUREMENT.copy {
-            externalMeasurementConsumerId = measurementConsumer.externalMeasurementConsumerId
-            externalMeasurementConsumerCertificateId =
-              measurementConsumer.certificate.externalCertificateId
-          }
+          measurement =
+            MEASUREMENT.copy {
+              externalMeasurementConsumerId = measurementConsumer.externalMeasurementConsumerId
+              externalMeasurementConsumerCertificateId =
+                measurementConsumer.certificate.externalCertificateId
+            }
         }
       )
 
@@ -3424,21 +3522,23 @@ abstract class MeasurementsServiceTest<T : MeasurementsCoroutineImplBase> {
     val measurement1 =
       measurementsService.createMeasurement(
         createMeasurementRequest {
-          measurement = MEASUREMENT.copy {
-            externalMeasurementConsumerId = measurementConsumer.externalMeasurementConsumerId
-            externalMeasurementConsumerCertificateId =
-              measurementConsumer.certificate.externalCertificateId
-          }
+          measurement =
+            MEASUREMENT.copy {
+              externalMeasurementConsumerId = measurementConsumer.externalMeasurementConsumerId
+              externalMeasurementConsumerCertificateId =
+                measurementConsumer.certificate.externalCertificateId
+            }
         }
       )
     val measurement2 =
       measurementsService.createMeasurement(
         createMeasurementRequest {
-          measurement = MEASUREMENT.copy {
-            externalMeasurementConsumerId = measurementConsumer.externalMeasurementConsumerId
-            externalMeasurementConsumerCertificateId =
-              measurementConsumer.certificate.externalCertificateId
-          }
+          measurement =
+            MEASUREMENT.copy {
+              externalMeasurementConsumerId = measurementConsumer.externalMeasurementConsumerId
+              externalMeasurementConsumerCertificateId =
+                measurementConsumer.certificate.externalCertificateId
+            }
         }
       )
 
@@ -3484,22 +3584,24 @@ abstract class MeasurementsServiceTest<T : MeasurementsCoroutineImplBase> {
     val measurement1 =
       measurementsService.createMeasurement(
         createMeasurementRequest {
-          measurement = MEASUREMENT.copy {
-            externalMeasurementConsumerId = measurementConsumer.externalMeasurementConsumerId
-            externalMeasurementConsumerCertificateId =
-              measurementConsumer.certificate.externalCertificateId
-          }
+          measurement =
+            MEASUREMENT.copy {
+              externalMeasurementConsumerId = measurementConsumer.externalMeasurementConsumerId
+              externalMeasurementConsumerCertificateId =
+                measurementConsumer.certificate.externalCertificateId
+            }
         }
       )
 
     val measurement2 =
       measurementsService.createMeasurement(
         createMeasurementRequest {
-          measurement = MEASUREMENT.copy {
-            externalMeasurementConsumerId = measurementConsumer.externalMeasurementConsumerId
-            externalMeasurementConsumerCertificateId =
-              measurementConsumer.certificate.externalCertificateId
-          }
+          measurement =
+            MEASUREMENT.copy {
+              externalMeasurementConsumerId = measurementConsumer.externalMeasurementConsumerId
+              externalMeasurementConsumerCertificateId =
+                measurementConsumer.certificate.externalCertificateId
+            }
         }
       )
 
@@ -3521,22 +3623,24 @@ abstract class MeasurementsServiceTest<T : MeasurementsCoroutineImplBase> {
     val measurement1 =
       measurementsService.createMeasurement(
         createMeasurementRequest {
-          measurement = MEASUREMENT.copy {
-            externalMeasurementConsumerId = measurementConsumer.externalMeasurementConsumerId
-            externalMeasurementConsumerCertificateId =
-              measurementConsumer.certificate.externalCertificateId
-          }
+          measurement =
+            MEASUREMENT.copy {
+              externalMeasurementConsumerId = measurementConsumer.externalMeasurementConsumerId
+              externalMeasurementConsumerCertificateId =
+                measurementConsumer.certificate.externalCertificateId
+            }
         }
       )
 
     val measurement2 =
       measurementsService.createMeasurement(
         createMeasurementRequest {
-          measurement = MEASUREMENT.copy {
-            externalMeasurementConsumerId = measurementConsumer.externalMeasurementConsumerId
-            externalMeasurementConsumerCertificateId =
-              measurementConsumer.certificate.externalCertificateId
-          }
+          measurement =
+            MEASUREMENT.copy {
+              externalMeasurementConsumerId = measurementConsumer.externalMeasurementConsumerId
+              externalMeasurementConsumerCertificateId =
+                measurementConsumer.certificate.externalCertificateId
+            }
         }
       )
 
@@ -3556,12 +3660,13 @@ abstract class MeasurementsServiceTest<T : MeasurementsCoroutineImplBase> {
       population.createMeasurementConsumer(measurementConsumersService, accountsService)
     val dataProvider = population.createDataProvider(dataProvidersService)
 
-    val measurement = REACH_ONLY_MEASUREMENT.copy {
-      externalMeasurementConsumerId = measurementConsumer.externalMeasurementConsumerId
-      externalMeasurementConsumerCertificateId =
-        measurementConsumer.certificate.externalCertificateId
-      dataProviders[dataProvider.externalDataProviderId] = dataProvider.toDataProviderValue()
-    }
+    val measurement =
+      REACH_ONLY_MEASUREMENT.copy {
+        externalMeasurementConsumerId = measurementConsumer.externalMeasurementConsumerId
+        externalMeasurementConsumerCertificateId =
+          measurementConsumer.certificate.externalCertificateId
+        dataProviders[dataProvider.externalDataProviderId] = dataProvider.toDataProviderValue()
+      }
 
     val createMeasurementRequest = createMeasurementRequest { this.measurement = measurement }
 
@@ -3630,20 +3735,22 @@ abstract class MeasurementsServiceTest<T : MeasurementsCoroutineImplBase> {
       val dataProvider = population.createDataProvider(dataProvidersService)
       val dataProvider2 = population.createDataProvider(dataProvidersService)
 
-      val measurement = REACH_ONLY_MEASUREMENT.copy {
-        externalMeasurementConsumerId = measurementConsumer.externalMeasurementConsumerId
-        externalMeasurementConsumerCertificateId =
-          measurementConsumer.certificate.externalCertificateId
-        dataProviders[dataProvider.externalDataProviderId] = dataProvider.toDataProviderValue()
-      }
+      val measurement =
+        REACH_ONLY_MEASUREMENT.copy {
+          externalMeasurementConsumerId = measurementConsumer.externalMeasurementConsumerId
+          externalMeasurementConsumerCertificateId =
+            measurementConsumer.certificate.externalCertificateId
+          dataProviders[dataProvider.externalDataProviderId] = dataProvider.toDataProviderValue()
+        }
       val createMeasurementRequest = createMeasurementRequest { this.measurement = measurement }
 
-      val measurement2 = REACH_ONLY_MEASUREMENT.copy {
-        externalMeasurementConsumerId = measurementConsumer.externalMeasurementConsumerId
-        externalMeasurementConsumerCertificateId =
-          measurementConsumerCertificate2.externalCertificateId
-        dataProviders[dataProvider2.externalDataProviderId] = dataProvider2.toDataProviderValue()
-      }
+      val measurement2 =
+        REACH_ONLY_MEASUREMENT.copy {
+          externalMeasurementConsumerId = measurementConsumer.externalMeasurementConsumerId
+          externalMeasurementConsumerCertificateId =
+            measurementConsumerCertificate2.externalCertificateId
+          dataProviders[dataProvider2.externalDataProviderId] = dataProvider2.toDataProviderValue()
+        }
       val createMeasurementRequest2 = createMeasurementRequest { this.measurement = measurement2 }
 
       val createdMeasurements =
@@ -3718,12 +3825,13 @@ abstract class MeasurementsServiceTest<T : MeasurementsCoroutineImplBase> {
         population.createMeasurementConsumer(measurementConsumersService, accountsService)
       val dataProvider = population.createDataProvider(dataProvidersService)
 
-      val measurement = REACH_ONLY_MEASUREMENT.copy {
-        externalMeasurementConsumerId = measurementConsumer.externalMeasurementConsumerId
-        externalMeasurementConsumerCertificateId =
-          measurementConsumer.certificate.externalCertificateId
-        dataProviders[dataProvider.externalDataProviderId] = dataProvider.toDataProviderValue()
-      }
+      val measurement =
+        REACH_ONLY_MEASUREMENT.copy {
+          externalMeasurementConsumerId = measurementConsumer.externalMeasurementConsumerId
+          externalMeasurementConsumerCertificateId =
+            measurementConsumer.certificate.externalCertificateId
+          dataProviders[dataProvider.externalDataProviderId] = dataProvider.toDataProviderValue()
+        }
 
       val createMeasurementRequest = createMeasurementRequest {
         this.measurement = measurement
@@ -3763,18 +3871,20 @@ abstract class MeasurementsServiceTest<T : MeasurementsCoroutineImplBase> {
         population.createMeasurementConsumer(measurementConsumersService, accountsService)
       val dataProvider = population.createDataProvider(dataProvidersService)
 
-      val measurement = REACH_ONLY_MEASUREMENT.copy {
-        externalMeasurementConsumerId = measurementConsumer.externalMeasurementConsumerId
-        externalMeasurementConsumerCertificateId =
-          measurementConsumer.certificate.externalCertificateId
-        dataProviders[dataProvider.externalDataProviderId] = dataProvider.toDataProviderValue()
-      }
+      val measurement =
+        REACH_ONLY_MEASUREMENT.copy {
+          externalMeasurementConsumerId = measurementConsumer.externalMeasurementConsumerId
+          externalMeasurementConsumerCertificateId =
+            measurementConsumer.certificate.externalCertificateId
+          dataProviders[dataProvider.externalDataProviderId] = dataProvider.toDataProviderValue()
+        }
 
-      val measurement2 = REACH_ONLY_MEASUREMENT.copy {
-        externalMeasurementConsumerId = 123
-        externalMeasurementConsumerCertificateId = 123
-        dataProviders[dataProvider.externalDataProviderId] = dataProvider.toDataProviderValue()
-      }
+      val measurement2 =
+        REACH_ONLY_MEASUREMENT.copy {
+          externalMeasurementConsumerId = 123
+          externalMeasurementConsumerCertificateId = 123
+          dataProviders[dataProvider.externalDataProviderId] = dataProvider.toDataProviderValue()
+        }
 
       val createMeasurementRequest = createMeasurementRequest { this.measurement = measurement }
 
@@ -3801,18 +3911,20 @@ abstract class MeasurementsServiceTest<T : MeasurementsCoroutineImplBase> {
         population.createMeasurementConsumer(measurementConsumersService, accountsService)
       val dataProvider = population.createDataProvider(dataProvidersService)
 
-      val measurement = REACH_ONLY_MEASUREMENT.copy {
-        externalMeasurementConsumerId = measurementConsumer.externalMeasurementConsumerId
-        externalMeasurementConsumerCertificateId =
-          measurementConsumer.certificate.externalCertificateId
-        dataProviders[dataProvider.externalDataProviderId] = dataProvider.toDataProviderValue()
-      }
+      val measurement =
+        REACH_ONLY_MEASUREMENT.copy {
+          externalMeasurementConsumerId = measurementConsumer.externalMeasurementConsumerId
+          externalMeasurementConsumerCertificateId =
+            measurementConsumer.certificate.externalCertificateId
+          dataProviders[dataProvider.externalDataProviderId] = dataProvider.toDataProviderValue()
+        }
 
-      val measurement2 = REACH_ONLY_MEASUREMENT.copy {
-        externalMeasurementConsumerId = measurementConsumer.externalMeasurementConsumerId
-        externalMeasurementConsumerCertificateId = 123
-        dataProviders[dataProvider.externalDataProviderId] = dataProvider.toDataProviderValue()
-      }
+      val measurement2 =
+        REACH_ONLY_MEASUREMENT.copy {
+          externalMeasurementConsumerId = measurementConsumer.externalMeasurementConsumerId
+          externalMeasurementConsumerCertificateId = 123
+          dataProviders[dataProvider.externalDataProviderId] = dataProvider.toDataProviderValue()
+        }
 
       val createMeasurementRequest = createMeasurementRequest { this.measurement = measurement }
 
@@ -3838,17 +3950,19 @@ abstract class MeasurementsServiceTest<T : MeasurementsCoroutineImplBase> {
     val externalMeasurementConsumerId = 123L
     val externalMeasurementConsumerCertificateId = 123L
 
-    val measurement = REACH_ONLY_MEASUREMENT.copy {
-      this.externalMeasurementConsumerId = externalMeasurementConsumerId
-      this.externalMeasurementConsumerCertificateId = externalMeasurementConsumerCertificateId
-      dataProviders[dataProvider.externalDataProviderId] = dataProvider.toDataProviderValue()
-    }
+    val measurement =
+      REACH_ONLY_MEASUREMENT.copy {
+        this.externalMeasurementConsumerId = externalMeasurementConsumerId
+        this.externalMeasurementConsumerCertificateId = externalMeasurementConsumerCertificateId
+        dataProviders[dataProvider.externalDataProviderId] = dataProvider.toDataProviderValue()
+      }
 
-    val measurement2 = REACH_ONLY_MEASUREMENT.copy {
-      this.externalMeasurementConsumerId = externalMeasurementConsumerId
-      this.externalMeasurementConsumerCertificateId = externalMeasurementConsumerCertificateId
-      dataProviders[dataProvider.externalDataProviderId] = dataProvider.toDataProviderValue()
-    }
+    val measurement2 =
+      REACH_ONLY_MEASUREMENT.copy {
+        this.externalMeasurementConsumerId = externalMeasurementConsumerId
+        this.externalMeasurementConsumerCertificateId = externalMeasurementConsumerCertificateId
+        dataProviders[dataProvider.externalDataProviderId] = dataProvider.toDataProviderValue()
+      }
 
     val createMeasurementRequest = createMeasurementRequest { this.measurement = measurement }
 
@@ -3874,12 +3988,13 @@ abstract class MeasurementsServiceTest<T : MeasurementsCoroutineImplBase> {
       population.createMeasurementConsumer(measurementConsumersService, accountsService)
     val dataProvider = population.createDataProvider(dataProvidersService)
 
-    val measurement = REACH_ONLY_MEASUREMENT.copy {
-      externalMeasurementConsumerId = measurementConsumer.externalMeasurementConsumerId
-      externalMeasurementConsumerCertificateId =
-        measurementConsumer.certificate.externalCertificateId
-      dataProviders[dataProvider.externalDataProviderId] = dataProvider.toDataProviderValue()
-    }
+    val measurement =
+      REACH_ONLY_MEASUREMENT.copy {
+        externalMeasurementConsumerId = measurementConsumer.externalMeasurementConsumerId
+        externalMeasurementConsumerCertificateId =
+          measurementConsumer.certificate.externalCertificateId
+        dataProviders[dataProvider.externalDataProviderId] = dataProvider.toDataProviderValue()
+      }
 
     val createMeasurementRequest = createMeasurementRequest { this.measurement = measurement }
 
@@ -3919,12 +4034,13 @@ abstract class MeasurementsServiceTest<T : MeasurementsCoroutineImplBase> {
         population.createMeasurementConsumer(measurementConsumersService, accountsService)
       val dataProvider = population.createDataProvider(dataProvidersService)
 
-      val measurement = REACH_ONLY_MEASUREMENT.copy {
-        externalMeasurementConsumerId = measurementConsumer.externalMeasurementConsumerId
-        externalMeasurementConsumerCertificateId =
-          measurementConsumer.certificate.externalCertificateId
-        dataProviders[dataProvider.externalDataProviderId] = dataProvider.toDataProviderValue()
-      }
+      val measurement =
+        REACH_ONLY_MEASUREMENT.copy {
+          externalMeasurementConsumerId = measurementConsumer.externalMeasurementConsumerId
+          externalMeasurementConsumerCertificateId =
+            measurementConsumer.certificate.externalCertificateId
+          dataProviders[dataProvider.externalDataProviderId] = dataProvider.toDataProviderValue()
+        }
 
       val createMeasurementRequest = createMeasurementRequest { this.measurement = measurement }
 
@@ -3964,12 +4080,13 @@ abstract class MeasurementsServiceTest<T : MeasurementsCoroutineImplBase> {
       population.createMeasurementConsumer(measurementConsumersService, accountsService)
     val dataProvider = population.createDataProvider(dataProvidersService)
 
-    val measurement = REACH_ONLY_MEASUREMENT.copy {
-      externalMeasurementConsumerId = measurementConsumer.externalMeasurementConsumerId
-      externalMeasurementConsumerCertificateId =
-        measurementConsumer.certificate.externalCertificateId
-      dataProviders[dataProvider.externalDataProviderId] = dataProvider.toDataProviderValue()
-    }
+    val measurement =
+      REACH_ONLY_MEASUREMENT.copy {
+        externalMeasurementConsumerId = measurementConsumer.externalMeasurementConsumerId
+        externalMeasurementConsumerCertificateId =
+          measurementConsumer.certificate.externalCertificateId
+        dataProviders[dataProvider.externalDataProviderId] = dataProvider.toDataProviderValue()
+      }
 
     val createMeasurementRequest = createMeasurementRequest { this.measurement = measurement }
 

@@ -353,9 +353,8 @@ class SpannerMeasurementsService(
       throw Status.NOT_FOUND.withDescription("Measurement not found").asRuntimeException()
     }
 
-    val measurementsMap = results.associate { result ->
-      result.measurement.externalMeasurementId to result.measurement
-    }
+    val measurementsMap =
+      results.associate { result -> result.measurement.externalMeasurementId to result.measurement }
 
     return batchGetMeasurementsResponse {
       measurements += request.externalMeasurementIdsList.map { measurementsMap.getValue(it) }
