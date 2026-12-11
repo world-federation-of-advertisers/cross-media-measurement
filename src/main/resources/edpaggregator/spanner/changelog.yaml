@@ -133,3 +133,30 @@ databaseChangeLog:
   - include:
       file: add-pool-assignment-completion.sql
       relativeToChangeLogFile: true
+  - include:
+      file: add-active-rank-index-uniqueness.sql
+      relativeToChangeLogFile: true
+  - include:
+      file: add-vid-labeling-job-mark-result.sql
+      relativeToChangeLogFile: true
+  - include:
+      file: create-impression-scrub-publication.sql
+      relativeToChangeLogFile: true
+  - include:
+      file: relax-legacy-publication-sidecar-requirements.sql
+      relativeToChangeLogFile: true
+  - include:
+      file: index-pending-impression-scrub-publications.sql
+      relativeToChangeLogFile: true
+  - include:
+      file: add-raw-impression-file-create-identity.sql
+      relativeToChangeLogFile: true
+  - include:
+      file: add-rank-map-scrub-publication.sql
+      relativeToChangeLogFile: true
+  - include:
+      file: create-impression-scrub-fence-attempt.sql
+      relativeToChangeLogFile: true
+  - include:
+      file: allow-rank-index-blob-replacement.sql
+      relativeToChangeLogFile: true

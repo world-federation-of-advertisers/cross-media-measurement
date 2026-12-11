@@ -68,4 +68,11 @@ message RankIndexBlob {
 
   // The timestamp when this blob was soft-deleted.
   google.protobuf.Timestamp delete_time = 12;
+
+  // Original ranking snapshot time, if this is a replacement SNAPSHOT.
+  google.protobuf.Timestamp snapshot_time = 13;
+
+  // Resource ID of the original snapshot, including across repeated
+  // replacements.
+  string snapshot_order_key = 14;
 }
