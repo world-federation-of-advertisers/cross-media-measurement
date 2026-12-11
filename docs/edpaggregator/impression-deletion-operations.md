@@ -251,7 +251,7 @@ building retained rank maps. All three use the single scalar Parquet column mapp
 line's configured `profile_info.<UserInfo>.user_id`. This rank key can be different from the
 reference bucket column selected for deletion. Before enabling `--purge-rank-maps`, verify that
 the retained rank maps, including recoverable archived versions, were built with the configured
-user ID mapping for their model lines. This is the expected key from the first production rollout.
+user ID mapping for their model lines.
 Rebuild or retire any pre-release maps keyed by event ID before enabling the flag.
 If the model line uses integer user IDs, deploy a deletion worker with integer rank key
 support before enabling the flag. Labeling and deletion use the same decimal text for an
@@ -277,37 +277,24 @@ the new deletion worker with rank map deletion enabled.
 
 ### Upgrade or roll back a preview deployment
 
-Deploy the impression scrub worker and its queue before submitting requests.
-Before upgrading a deployment that ran the preview worker, pause submissions and retry or finish
-earlier WorkItems while the preview worker is still deployed. Reconcile any unfinished file
-publications and release their provider fences. The CMMS dev rollout checks all three conditions
-before pausing the existing deployment. It stops if any work remains or if the check cannot read
-the Secure Computation and EDPA Spanner databases using the deployment service account. Fresh
-installations have no preview work to drain; the preview lane was only deployed in dev. To retry a
-terminal failure after upgrading, first confirm it has no unfinished publication or fence, then
-submit a new request with an explicit archive option.
+For a fresh installation, apply the Metadata Storage migration, deploy its
+internal and public services, and provision the deletion worker and queue
+before submitting a request.
 
-Apply the Metadata Storage schema migration and upgrade its backend and public service before
-enabling the new worker and CLI. Workers reject a mismatched request format
-so archive deletion always requires an explicit choice.
+When replacing a preview deployment, use the same procedure for an upgrade or rollback:
 
-Before upgrading a preview worker that cleared only the matching column, pause
-new deletions and let active requests, including pending publications, finish
-with their original worker pool. Replace all workers before resuming submissions.
-The new worker refuses older plans, batch receipts, and pending raw replacements
-because they may leave other identity fields intact. Use the same drain before
-rolling back.
-
-Before upgrading to a worker that reuses archive receipts, pause new submissions
-and let active coordinated deletions finish on the old version. Replace the
-entire worker pool before resuming. Old workers can mistake an unavailable
-archive in a new receipt for a verified no-match. Use the same drain before
-rolling back. This is required only when replacing an older preview worker.
-
-Pause new submissions and upgrade the entire deletion worker pool before
-resuming. Older workers cannot read a new-format batch with dated files,
-even if it contains only one file or one date. Before rolling back, let
-deletions whose plans were sealed by the new workers reach a terminal state.
+1. Pause new submissions. Let active deletions finish on the current worker
+   pool. Retry failed WorkItems, reconcile pending file publications, and
+   release their provider fences. The CMMS dev rollout checks for unfinished
+   work before stopping the old deployment. If the check cannot read Secure
+   Computation or Metadata Storage, fix its database access and retry.
+2. Stop the entire old worker pool. Apply any required Metadata Storage
+   migration, deploy its internal and public services, and deploy workers and
+   the CLI from the intended release.
+3. Resume submissions after all replacement workers are running. Each new
+   request must choose an archive policy. To retry a terminal preview failure,
+   verify that its publication journal and provider fence are clear, then
+   submit a new request.
 
 ### Upgrade from the prerelease labeled-file deletion worker
 
