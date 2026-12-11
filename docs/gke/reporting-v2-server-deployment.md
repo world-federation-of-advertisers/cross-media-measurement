@@ -264,6 +264,17 @@ Before enabling either flag, deploy:
 *   the Reporting jobs at a release that creates and collects the
     multimeasurements of BasicReports.
 
+When a BasicReport requests a breakdown by age, gender, or another demographic,
+also request a result group with the same dates, DataProviders, filters, and
+metrics but no grouping. For example, request both impressions by age and total
+impressions. Use the ungrouped result for the total, because adding up the age
+rows can give a different number.
+
+Thresholding can make some counts slightly higher or lower than they would be
+without it. For example, if a DataProvider is dropped from only one of the two
+totals used to calculate unique reach, the estimate can shift by up to that
+DataProvider's reach threshold, before noise.
+
 The shared CMMS Terraform configuration defaults `postgres_instance_tier`
 to `db-custom-2-8192` (2 vCPUs and 8 GiB RAM). Existing explicit overrides
 remain effective. Large reports
