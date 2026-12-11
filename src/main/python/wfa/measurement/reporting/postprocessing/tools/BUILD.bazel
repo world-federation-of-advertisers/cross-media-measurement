@@ -109,6 +109,7 @@ py_library(
         ":potential_direct_result_minimum_thresholds",
         ":report_conversion",
         "//src/main/proto/wfa/measurement/internal/reporting/postprocessing:report_summary_v2_py_pb2",
+        "//src/main/proto/wfa/measurement/internal/reporting/v2:noise_mechanism_py_pb2",
         "//src/main/proto/wfa/measurement/internal/reporting/v2:report_result_py_pb2",
         "//src/main/proto/wfa/measurement/internal/reporting/v2:report_results_service_py_pb2",
         "//src/main/proto/wfa/measurement/internal/reporting/v2:report_results_service_py_pb2_grpc",

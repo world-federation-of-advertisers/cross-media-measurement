@@ -45,6 +45,7 @@ import org.wfanet.measurement.api.v2alpha.MeasurementKt.ResultKt.Multimeasuremen
 import org.wfanet.measurement.api.v2alpha.MeasurementKt.ResultKt.multimeasurementResult
 import org.wfanet.measurement.api.v2alpha.MeasurementsGrpcKt.MeasurementsCoroutineImplBase
 import org.wfanet.measurement.api.v2alpha.MeasurementsGrpcKt.MeasurementsCoroutineStub
+import org.wfanet.measurement.api.v2alpha.ProtocolConfig
 import org.wfanet.measurement.api.v2alpha.measurement
 import org.wfanet.measurement.api.v2alpha.populationAttributeValue
 import org.wfanet.measurement.common.grpc.testing.GrpcTestServerRule
@@ -63,6 +64,7 @@ import org.wfanet.measurement.internal.reporting.v2.EventTemplateFieldKt
 import org.wfanet.measurement.internal.reporting.v2.ListBasicReportsRequest
 import org.wfanet.measurement.internal.reporting.v2.ListBasicReportsResponse
 import org.wfanet.measurement.internal.reporting.v2.MetricFrequencySpec
+import org.wfanet.measurement.internal.reporting.v2.NoiseMechanism
 import org.wfanet.measurement.internal.reporting.v2.ReportComputation
 import org.wfanet.measurement.internal.reporting.v2.ReportResultsGrpcKt.ReportResultsCoroutineImplBase
 import org.wfanet.measurement.internal.reporting.v2.ReportResultsGrpcKt.ReportResultsCoroutineStub
@@ -185,6 +187,8 @@ class BasicReportsMultimeasurementResultsJobTest {
         queryResult {
           queryId = REPORTING_UNIT_QUERY_ID
           maxFrequency = 2
+          // Reach alone supplies the tag, even when frequency and impressions have none.
+          reachNoiseMechanism = ProtocolConfig.NoiseMechanism.DETERMINISTIC_TRUNCATED_LAPLACE
           cells +=
             QueryResultKt.cell {
               reach = 100
@@ -231,6 +235,8 @@ class BasicReportsMultimeasurementResultsJobTest {
                         ReportingSetResultKt.ReportingWindowResultKt.noisyReportResultValues {
                           cumulativeResults =
                             NoisyReportResultValuesKt.noisyMetricSet {
+                              thresholdedNoiseMechanisms +=
+                                NoiseMechanism.DETERMINISTIC_TRUNCATED_LAPLACE
                               reach =
                                 NoisyMetricSetKt.reachResult {
                                   value = 100
@@ -274,6 +280,71 @@ class BasicReportsMultimeasurementResultsJobTest {
           }
         }
       )
+  }
+
+  @Test
+  fun `execute keeps thresholded noise from a later query in a shared window`() = runBlocking {
+    val mapping = resultGroupQueryMapping {
+      queryId = REPORTING_UNIT_QUERY_ID
+      resultGroupSpecIndex = 0
+      windowStart = REPORT_START_DATE
+      windowEnd = REPORT_END_DATE
+      cumulative = true
+      externalImpressionQualificationFilterId = EXTERNAL_IMPRESSION_QUALIFICATION_FILTER_ID
+      reportingUnit =
+        ResultGroupQueryMappingKt.reportingSet {
+          externalReportingSetId = UNION_REPORTING_SET.externalReportingSetId
+        }
+    }
+    val sharedQueryId = "shared"
+    stubReportComputations(
+      REPORT_COMPUTATION.copy {
+        mappings += listOf(mapping, mapping.copy { queryId = sharedQueryId })
+      }
+    )
+    val cell =
+      QueryResultKt.cell {
+        reach = 100
+        impressions = 200
+        frequencyBins += 100L
+        populationSize = POPULATION_SIZE
+      }
+    stubMeasurements(
+      succeededMeasurement(
+        queryResult {
+          queryId = REPORTING_UNIT_QUERY_ID
+          maxFrequency = 1
+          reachNoiseMechanism = ProtocolConfig.NoiseMechanism.NONE
+          cells += cell
+        },
+        queryResult {
+          queryId = sharedQueryId
+          maxFrequency = 1
+          reachNoiseMechanism = ProtocolConfig.NoiseMechanism.NONE
+          frequencyNoiseMechanism = ProtocolConfig.NoiseMechanism.DETERMINISTIC_TRUNCATED_LAPLACE
+          cells += cell
+        },
+      )
+    )
+
+    job.execute()
+
+    val request =
+      verifyAndCapture(
+        reportResultsMock,
+        ReportResultsCoroutineImplBase::batchCreateReportResultAssembly,
+      )
+    val result =
+      request.requestsList
+        .single()
+        .reportingSetResult
+        .reportingWindowResultsList
+        .single()
+        .value
+        .unprocessedReportResultValues
+        .cumulativeResults
+    assertThat(result.thresholdedNoiseMechanismsList)
+      .containsExactly(NoiseMechanism.DETERMINISTIC_TRUNCATED_LAPLACE)
   }
 
   @Test

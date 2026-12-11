@@ -12,6 +12,7 @@ py_test(
         requirement("protobuf"),
         "//src/main/proto/wfa/measurement/internal/reporting/v2:basic_report_py_pb2",
         "//src/main/proto/wfa/measurement/internal/reporting/v2:basic_reports_service_py_pb2_grpc",
+        "//src/main/proto/wfa/measurement/internal/reporting/v2:noise_mechanism_py_pb2",
         "//src/main/proto/wfa/measurement/internal/reporting/v2:report_results_service_py_pb2_grpc",
         "//src/main/proto/wfa/measurement/internal/reporting/v2:reporting_sets_service_py_pb2_grpc",
         "//src/main/python/wfa/measurement/reporting/job:post_process_report_result_job",

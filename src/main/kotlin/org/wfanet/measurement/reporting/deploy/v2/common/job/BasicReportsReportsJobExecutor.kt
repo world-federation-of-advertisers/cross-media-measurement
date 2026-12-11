@@ -17,9 +17,6 @@
 package org.wfanet.measurement.reporting.deploy.v2.common.job
 
 import io.grpc.Channel
-import io.grpc.Server
-import io.grpc.inprocess.InProcessChannelBuilder
-import io.grpc.inprocess.InProcessServerBuilder
 import java.security.SecureRandom
 import java.time.Clock
 import java.time.Duration
@@ -27,7 +24,6 @@ import kotlin.random.asKotlinRandom
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
 import org.wfanet.measurement.access.client.v1alpha.Authorization
-import org.wfanet.measurement.access.client.v1alpha.withTrustedPrincipalAuthentication
 import org.wfanet.measurement.access.v1alpha.PermissionsGrpcKt
 import org.wfanet.measurement.api.v2alpha.CertificatesGrpcKt.CertificatesCoroutineStub as CmmsCertificatesCoroutineStub
 import org.wfanet.measurement.api.v2alpha.DataProvidersGrpcKt.DataProvidersCoroutineStub as CmmsDataProvidersCoroutineStub
@@ -37,7 +33,6 @@ import org.wfanet.measurement.api.v2alpha.ModelLinesGrpcKt.ModelLinesCoroutineSt
 import org.wfanet.measurement.common.commandLineMain
 import org.wfanet.measurement.common.crypto.SigningCerts
 import org.wfanet.measurement.common.grpc.CommonServer
-import org.wfanet.measurement.common.grpc.InProcessServersMethods.startInProcessServerWithService
 import org.wfanet.measurement.common.grpc.buildMutualTlsChannel
 import org.wfanet.measurement.common.grpc.withShutdownTimeout
 import org.wfanet.measurement.common.grpc.withVerboseLogging
@@ -61,8 +56,6 @@ import org.wfanet.measurement.reporting.job.BasicReportsReportsJob
 import org.wfanet.measurement.reporting.service.api.InMemoryEncryptionKeyPairStore
 import org.wfanet.measurement.reporting.service.api.v2alpha.MetricsService
 import org.wfanet.measurement.reporting.service.api.v2alpha.ReportsService
-import org.wfanet.measurement.reporting.v2alpha.MetricsGrpcKt.MetricsCoroutineStub
-import org.wfanet.measurement.reporting.v2alpha.ReportsGrpcKt.ReportsCoroutineStub
 import picocli.CommandLine
 
 class BasicReportsReportsJobFlags {
@@ -139,83 +132,51 @@ private fun run(
 
   val metricsService =
     MetricsService(
-        metricSpecConfig,
-        measurementConsumerConfigs,
-        InternalReportingSetsCoroutineStub(channel),
-        InternalMetricsCoroutineStub(channel),
-        VariancesImpl,
-        InternalMeasurementsCoroutineStub(channel),
-        CmmsDataProvidersCoroutineStub(kingdomChannel),
-        CmmsMeasurementsCoroutineStub(kingdomChannel),
-        CmmsCertificatesCoroutineStub(kingdomChannel),
-        CmmsMeasurementConsumersCoroutineStub(kingdomChannel),
-        CmmsModelLinesCoroutineStub(kingdomChannel),
-        authorization,
-        InMemoryEncryptionKeyPairStore(encryptionKeyPairMap.keyPairs),
-        SecureRandom().asKotlinRandom(),
-        v2AlphaFlags.signingPrivateKeyStoreDir,
-        commonServerFlags.tlsFlags.signingCerts.trustedCertificates,
-        defaultVidModelLine = "",
-        measurementConsumerModelLines = emptyMap(),
-        certificateCacheExpirationDuration = Duration.ofMinutes(60),
-        dataProviderCacheExpirationDuration = Duration.ofMinutes(60),
-        keyReaderContext = Dispatchers.IO,
-        cacheLoaderContext = Dispatchers.Default,
-        populationDataProvider = reportingApiServerFlags.populationDataProvider,
-        // getReport can transitively reach batchGetMetrics -> syncInternalMeasurements,
-        // which is gated by this same concurrency value.
-        kingdomMeasurementBatchConcurrency =
-          reportingApiServerFlags.kingdomMeasurementBatchConcurrency,
-        logMeasurementValues = v2AlphaFlags.logMeasurementValues,
-      )
-      .withTrustedPrincipalAuthentication()
-
-  val inProcessMetricsServerName = InProcessServerBuilder.generateName()
-  val inProcessMetricsServer: Server =
-    startInProcessServerWithService(inProcessMetricsServerName, commonServerFlags, metricsService)
-  val inProcessMetricsChannel =
-    InProcessChannelBuilder.forName(inProcessMetricsServerName)
-      .directExecutor()
-      .build()
-      .withShutdownTimeout(Duration.ofSeconds(5))
+      metricSpecConfig,
+      measurementConsumerConfigs,
+      InternalReportingSetsCoroutineStub(channel),
+      InternalMetricsCoroutineStub(channel),
+      VariancesImpl,
+      InternalMeasurementsCoroutineStub(channel),
+      CmmsDataProvidersCoroutineStub(kingdomChannel),
+      CmmsMeasurementsCoroutineStub(kingdomChannel),
+      CmmsCertificatesCoroutineStub(kingdomChannel),
+      CmmsMeasurementConsumersCoroutineStub(kingdomChannel),
+      CmmsModelLinesCoroutineStub(kingdomChannel),
+      authorization,
+      InMemoryEncryptionKeyPairStore(encryptionKeyPairMap.keyPairs),
+      SecureRandom().asKotlinRandom(),
+      v2AlphaFlags.signingPrivateKeyStoreDir,
+      commonServerFlags.tlsFlags.signingCerts.trustedCertificates,
+      defaultVidModelLine = "",
+      measurementConsumerModelLines = emptyMap(),
+      certificateCacheExpirationDuration = Duration.ofMinutes(60),
+      dataProviderCacheExpirationDuration = Duration.ofMinutes(60),
+      keyReaderContext = Dispatchers.IO,
+      cacheLoaderContext = Dispatchers.Default,
+      populationDataProvider = reportingApiServerFlags.populationDataProvider,
+      // getReport can transitively reach batchGetMetrics -> syncInternalMeasurements,
+      // which is gated by this same concurrency value.
+      kingdomMeasurementBatchConcurrency =
+        reportingApiServerFlags.kingdomMeasurementBatchConcurrency,
+      logMeasurementValues = v2AlphaFlags.logMeasurementValues,
+    )
 
   val reportsService =
     ReportsService(
-        InternalReportsCoroutineStub(channel),
-        InternalMetricCalculationSpecsCoroutineStub(channel),
-        MetricsCoroutineStub(inProcessMetricsChannel),
-        metricSpecConfig,
-        authorization,
-        SecureRandom().asKotlinRandom(),
-      )
-      .withTrustedPrincipalAuthentication()
-
-  val inProcessReportsServerName = InProcessServerBuilder.generateName()
-  val inProcessReportsServer: Server =
-    startInProcessServerWithService(inProcessReportsServerName, commonServerFlags, reportsService)
-  val inProcessReportsChannel =
-    InProcessChannelBuilder.forName(inProcessReportsServerName)
-      .directExecutor()
-      .build()
-      .withShutdownTimeout(Duration.ofSeconds(5))
-
-  Runtime.getRuntime()
-    .addShutdownHook(
-      Thread {
-        inProcessMetricsChannel.shutdown()
-        inProcessReportsChannel.shutdown()
-        inProcessMetricsServer.shutdown()
-        inProcessReportsServer.shutdown()
-        inProcessMetricsServer.awaitTermination()
-        inProcessReportsServer.awaitTermination()
-      }
+      InternalReportsCoroutineStub(channel),
+      InternalMetricCalculationSpecsCoroutineStub(channel),
+      metricsService,
+      metricSpecConfig,
+      authorization,
+      SecureRandom().asKotlinRandom(),
     )
 
   val basicReportsReportsJob =
     BasicReportsReportsJob(
       measurementConsumerConfigs,
       InternalBasicReportsCoroutineStub(channel),
-      ReportsCoroutineStub(inProcessReportsChannel),
+      reportsService::getReportWithThresholdedNoise,
       InternalMetricCalculationSpecsCoroutineStub(channel),
       ReportResultsCoroutineStub(channel),
       eventMessageFlags.eventDescriptor,

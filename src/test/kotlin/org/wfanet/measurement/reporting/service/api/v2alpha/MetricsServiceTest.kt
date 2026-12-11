@@ -7558,9 +7558,27 @@ class MetricsServiceTest {
   @Test
   fun `listMetrics returns succeeded reach metric when the measurements use TrusTee protocol`() =
     runBlocking {
+      val thresholdedMeasurement =
+        SUCCEEDED_UNION_ALL_REACH_TRUSTEE_MEASUREMENT.copy {
+          protocolConfig = protocolConfig {
+            measurementType = ProtocolConfig.MeasurementType.REACH
+            protocols +=
+              ProtocolConfigKt.protocol {
+                trusTee =
+                  ProtocolConfigKt.trusTee {
+                    noiseMechanism = ProtocolConfig.NoiseMechanism.CONTINUOUS_GAUSSIAN
+                    resultMinimumThresholds =
+                      ProtocolConfigKt.TrusTeeKt.resultMinimumThresholds {
+                        minImpressions = 10
+                        minUsers = 5
+                      }
+                  }
+              }
+          }
+        }
       val measurementsMap =
         mapOf(
-          PENDING_UNION_ALL_REACH_MEASUREMENT.name to SUCCEEDED_UNION_ALL_REACH_TRUSTEE_MEASUREMENT,
+          PENDING_UNION_ALL_REACH_MEASUREMENT.name to thresholdedMeasurement,
           PENDING_UNION_ALL_BUT_LAST_PUBLISHER_REACH_MEASUREMENT.name to
             SUCCEEDED_UNION_ALL_BUT_LAST_PUBLISHER_REACH_TRUSTEE_MEASUREMENT,
           PENDING_SINGLE_PUBLISHER_IMPRESSION_MEASUREMENT.name to
@@ -7637,7 +7655,9 @@ class MetricsServiceTest {
               cmmsMeasurementId =
                 INTERNAL_SUCCEEDED_UNION_ALL_REACH_TRUSTEE_MEASUREMENT.cmmsMeasurementId
               this.results +=
-                INTERNAL_SUCCEEDED_UNION_ALL_REACH_TRUSTEE_MEASUREMENT.details.resultsList
+                INTERNAL_SUCCEEDED_UNION_ALL_REACH_TRUSTEE_MEASUREMENT.details.resultsList.map {
+                  it.copy { resultThresholdsEnabled = true }
+                }
             }
             measurementResults += measurementResult {
               cmmsMeasurementId =
@@ -12821,6 +12841,65 @@ class MetricsServiceTest {
             metrics += PENDING_SINGLE_PUBLISHER_IMPRESSION_METRIC
           }
         )
+    }
+
+  @Test
+  fun `report metric read returns thresholded noise without rereading succeeded metrics`() =
+    runBlocking {
+      wheneverBlocking {
+        permissionsServiceMock.checkPermissions(hasPrincipal(PRINCIPAL.name))
+      } doReturn checkPermissionsResponse { permissions += PermissionName.GET }
+
+      val original = INTERNAL_SUCCEEDED_INCREMENTAL_REACH_METRIC
+      val metric =
+        original.copy {
+          weightedMeasurements.clear()
+          weightedMeasurements +=
+            original.weightedMeasurementsList.mapIndexed { index, weighted ->
+              val measurement = weighted.measurement
+              weighted.copy {
+                this.measurement =
+                  measurement.copy {
+                    details =
+                      measurement.details.copy {
+                        results.clear()
+                        results +=
+                          measurement.details.resultsList.map { result ->
+                            result.copy {
+                              resultThresholdsEnabled = index == 0
+                              reach =
+                                result.reach.copy {
+                                  noiseMechanism =
+                                    if (index == 0) {
+                                      NoiseMechanism.CONTINUOUS_GAUSSIAN
+                                    } else {
+                                      NoiseMechanism.DETERMINISTIC_TRUNCATED_LAPLACE
+                                    }
+                                }
+                            }
+                          }
+                      }
+                  }
+              }
+            }
+        }
+      whenever(internalMetricsMock.batchGetMetrics(any()))
+        .thenReturn(internalBatchGetMetricsResponse { metrics += metric })
+      val metricName = SUCCEEDED_INCREMENTAL_REACH_METRIC.name
+      val request = batchGetMetricsRequest {
+        parent = MEASUREMENT_CONSUMERS.values.first().name
+        names += metricName
+      }
+
+      val response =
+        withPrincipalAndScopes(PRINCIPAL, SCOPES) {
+          runBlocking { service.readMetricBatchWithThresholdedNoise(request) }
+        }
+
+      assertThat(response.metrics).containsExactly(SUCCEEDED_INCREMENTAL_REACH_METRIC)
+      assertThat(response.thresholdedNoiseMechanismsByMetricName)
+        .containsExactly(metricName, setOf(NoiseMechanism.CONTINUOUS_GAUSSIAN))
+      verifyBlocking(internalMetricsMock, times(1)) { batchGetMetrics(any()) }
     }
 
   @Test

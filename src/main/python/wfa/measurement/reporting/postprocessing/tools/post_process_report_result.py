@@ -38,6 +38,7 @@ from tools import post_process_report_summary_v2
 from tools.potential_direct_result_minimum_thresholds import (
     PotentialDirectResultMinimumThresholds,
 )
+from wfa.measurement.internal.reporting.v2 import noise_mechanism_pb2
 from wfa.measurement.internal.reporting.v2 import report_result_pb2
 from wfa.measurement.internal.reporting.v2 import report_results_service_pb2
 from wfa.measurement.internal.reporting.v2 import report_results_service_pb2_grpc
@@ -495,11 +496,15 @@ class PostProcessReportResult:
         *,
         enable_validation: bool,
         enable_correction: bool,
+        skip_correction_for_noise_mechanisms: Iterable[int],
     ):
         self._report_results_stub = report_results_stub
         self._reporting_sets_stub = reporting_sets_stub
         self._enable_validation = enable_validation
         self._enable_correction = enable_correction
+        self._skip_correction_for_noise_mechanisms = frozenset(
+            skip_correction_for_noise_mechanisms
+        )
         self._potential_direct_result_minimum_thresholds = (
             potential_direct_result_minimum_thresholds
         )
@@ -663,6 +668,37 @@ class PostProcessReportResult:
             threshold_min_impressions=threshold_min_impressions,
         )
 
+    def _correction_enabled(
+        self, reporting_set_results: Iterable[ReportingSetResult]
+    ) -> bool:
+        """Decides whether to correct any measurements in this report."""
+        if not self._enable_correction:
+            return False
+        if not self._skip_correction_for_noise_mechanisms:
+            return True
+
+        for result in reporting_set_results:
+            for window in result.reporting_window_results:
+                values = window.value.unprocessed_report_result_values
+                for metric_set in (
+                    values.cumulative_results,
+                    values.non_cumulative_results,
+                ):
+                    matches = self._skip_correction_for_noise_mechanisms.intersection(
+                        metric_set.thresholded_noise_mechanisms
+                    )
+                    if matches:
+                        logging.info(
+                            "xmm.noise_correction.skip_reason=thresholded_noise_mechanism "
+                            "xmm.noise_correction.matched_mechanisms=%s",
+                            ",".join(
+                                noise_mechanism_pb2.NoiseMechanism.Name(mechanism)
+                                for mechanism in sorted(matches)
+                            ),
+                        )
+                        return False
+        return True
+
     def process(
         self,
         cmms_measurement_consumer_id: str,
@@ -691,6 +727,8 @@ class PostProcessReportResult:
         reporting_set_results: list[
             ReportingSetResult] = self._get_report_result(
                 cmms_measurement_consumer_id, external_report_result_id)
+
+        enable_correction = self._correction_enabled(reporting_set_results)
 
         # Gets the set of the external_reporting_set_ids from the reporting sets.
         external_reporting_set_ids: set[str] = {
@@ -758,7 +796,7 @@ class PostProcessReportResult:
         summary_results: list[ReportSummaryProcessingResult] = []
         summaries_to_process = (
             report_summaries
-            if self._enable_validation or self._enable_correction
+            if self._enable_validation or enable_correction
             else []
         )
         for report_summary_index, report_summary in enumerate(summaries_to_process):
@@ -770,7 +808,7 @@ class PostProcessReportResult:
                     report_summary,
                     ami_mrc_exempted_reporting_set_ids,
                     enable_validation=self._enable_validation,
-                    enable_correction=self._enable_correction,
+                    enable_correction=enable_correction,
                     potential_direct_result_minimum_thresholds=(
                         self._potential_direct_result_minimum_thresholds
                     ),
@@ -782,7 +820,7 @@ class PostProcessReportResult:
                     ),
                 )
                 result = summary_processor.process()
-                if self._enable_validation and not self._enable_correction:
+                if self._enable_validation and not enable_correction:
                     issues = _issue_codes(result)
                     if issues:
                         logging.warning(
@@ -935,7 +973,10 @@ class PostProcessReportResult:
 
         # Creates AddProcessedResultValuesRequest for each report summary.
         request = self._create_add_processed_result_values_requests(
-            report_summaries, all_updated_measurements)
+            report_summaries,
+            all_updated_measurements,
+            enable_correction=enable_correction,
+        )
 
         # Snaps cross-window equality identities that may have been broken by
         # per-RSR rounding (e.g. whole_campaign.reach vs. last_cumulative_week
@@ -945,7 +986,7 @@ class PostProcessReportResult:
         # `ami >= [custom, mrc]` across IQF-varying RSRs that share
         # (reporting_set, venn_region, grouping, event_filters,
         # metric_frequency_spec).
-        if request is not None and self._enable_correction:
+        if request is not None and enable_correction:
             self._reconcile_cross_window_identities(request,
                                                     reporting_set_results)
 
@@ -1403,6 +1444,8 @@ class PostProcessReportResult:
         prefix: str,
         updated_measurements: dict[str, int],
         results_by_window: dict[str, dict[str, Any]],
+        *,
+        enable_correction: bool,
     ):
         """Processes a list of window results and groups them by window key.
 
@@ -1424,11 +1467,11 @@ class PostProcessReportResult:
             if result.HasField('reach'):
                 results_by_window[window_key_str][f'{prefix}_reach'] = (
                     updated_measurements[result.reach.metric]
-                    if self._enable_correction else result.reach.value)
+                    if enable_correction else result.reach.value)
             if result.HasField('impression_count'):
                 results_by_window[window_key_str][f'{prefix}_impressions'] = (
                     updated_measurements[result.impression_count.metric]
-                    if self._enable_correction else result.impression_count.value)
+                    if enable_correction else result.impression_count.value)
             if result.HasField('frequency'):
                 frequency_key = f'{prefix}_frequency'
                 if frequency_key not in results_by_window[window_key_str]:
@@ -1438,12 +1481,14 @@ class PostProcessReportResult:
                     results_by_window[window_key_str][frequency_key][
                         bin_label] = updated_measurements.get(
                             name, bin_result.value
-                        ) if self._enable_correction else bin_result.value
+                        ) if enable_correction else bin_result.value
 
     def _group_results_by_window(
         self,
         reporting_summary_set_result: ReportSummarySetResult,
         updated_measurements: dict[str, int],
+        *,
+        enable_correction: bool,
     ) -> dict[str, dict[str, Any]]:
         """Groups corrected results by their reporting window.
 
@@ -1458,17 +1503,29 @@ class PostProcessReportResult:
         results_by_window: dict[str, dict[str, Any]] = {}
 
         self._process_window_results(
-            reporting_summary_set_result.cumulative_results, 'cumulative',
-            updated_measurements, results_by_window)
+            reporting_summary_set_result.cumulative_results,
+            'cumulative',
+            updated_measurements,
+            results_by_window,
+            enable_correction=enable_correction,
+        )
 
         self._process_window_results(
             reporting_summary_set_result.non_cumulative_results,
-            'non_cumulative', updated_measurements, results_by_window)
+            'non_cumulative',
+            updated_measurements,
+            results_by_window,
+            enable_correction=enable_correction,
+        )
 
         if reporting_summary_set_result.HasField('whole_campaign_result'):
             self._process_window_results(
                 [reporting_summary_set_result.whole_campaign_result],
-                'cumulative', updated_measurements, results_by_window)
+                'cumulative',
+                updated_measurements,
+                results_by_window,
+                enable_correction=enable_correction,
+            )
 
         return results_by_window
 
@@ -1476,6 +1533,8 @@ class PostProcessReportResult:
         self,
         report_summaries: list[ReportSummaryV2],
         updated_measurements: dict[str, int],
+        *,
+        enable_correction: bool,
     ) -> Optional[AddProcessedResultValuesRequest]:
         """Creates AddProcessedResultValuesRequest messages from corrected measurements.
 
@@ -1493,7 +1552,7 @@ class PostProcessReportResult:
                 "No report summaries were provided; skipping update.")
             return None
 
-        if self._enable_correction and not updated_measurements:
+        if enable_correction and not updated_measurements:
             logging.warning(
                 "No updated measurements were provided; skipping update.")
             return None
@@ -1518,15 +1577,21 @@ class PostProcessReportResult:
 
                 # Groups results by their reporting window.
                 results_by_window = self._group_results_by_window(
-                    reporting_summary_set_result, updated_measurements)
+                    reporting_summary_set_result,
+                    updated_measurements,
+                    enable_correction=enable_correction,
+                )
 
                 # Generates the corresponding processed window entries.
                 for window_data in results_by_window.values():
                     processed_window_entry = processed_set_result.reporting_window_results.add(
                     )
                     self._populate_processed_window_results(
-                        window_data, report_summary.population,
-                        processed_window_entry)
+                        window_data,
+                        report_summary.population,
+                        processed_window_entry,
+                        enable_correction=enable_correction,
+                    )
 
         return request
 
@@ -1535,6 +1600,8 @@ class PostProcessReportResult:
         window_data: dict,
         population: int,
         processed_window_entry: ReportingWindowEntry,
+        *,
+        enable_correction: bool,
     ) -> None:
         """Populates a single processed window entry with updated metrics.
 
@@ -1554,6 +1621,7 @@ class PostProcessReportResult:
             'cumulative',
             population,
             processed_window_entry.value.cumulative_results,
+            enable_correction=enable_correction,
         )
 
         no_non_cumulative_values = True
@@ -1567,6 +1635,7 @@ class PostProcessReportResult:
                 'non_cumulative',
                 population,
                 processed_window_entry.value.non_cumulative_results,
+                enable_correction=enable_correction,
             )
 
     def _populate_basic_metric_set(
@@ -1575,6 +1644,8 @@ class PostProcessReportResult:
         prefix: str,
         population: int,
         basic_metric_set: BasicMetricSet,
+        *,
+        enable_correction: bool,
     ) -> None:
         """Populates a BasicMetricSet with calculated and corrected metrics.
 
@@ -1602,7 +1673,7 @@ class PostProcessReportResult:
 
         computed_metrics = compute_basic_metric_set(
             reach, frequency_values, impressions, population,
-            enable_correction=self._enable_correction,
+            enable_correction=enable_correction,
         )
 
         basic_metric_set.CopyFrom(computed_metrics)

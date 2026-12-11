@@ -142,6 +142,29 @@ The `report-result-post-processor` supports `--enable-validation` and
 configuration, set `_reportResultValidationEnabled` and
 `_reportResultCorrectionEnabled` respectively before generating the Kustomization.
 
+To skip correction for an entire report when a metric uses a specific noise
+mechanism with minimum-result thresholds, pass `--skip-correction-for-noise-mechanism` once per
+mechanism. For example, pass
+`--skip-correction-for-noise-mechanism=DETERMINISTIC_TRUNCATED_LAPLACE` to keep
+the original measurements if any one of them uses deterministic
+truncated-Laplace noise and was subject to minimum-result thresholds. The
+measurement qualifies even if it passed every threshold.
+Use this option or `--enable-correction`. Passing both is an error.
+
+In the Reporting CUE configuration, set
+`_reportResultSkipCorrectionForNoiseMechanisms` to the list of enum names and
+leave `_reportResultCorrectionEnabled` unset. Reporting reads the threshold policy
+from the measurement configuration for TrusTEE. In TrusTEE v2, a deterministic
+truncated-Laplace tag on reach or frequency establishes that thresholds were
+required. Mixed impression totals have no single mechanism tag. Measurements
+with unknown noise or threshold settings do not match.
+
+For deployments that use Reporting Spanner, apply the
+`store-report-result-noise-mechanisms.sql` migration before deploying
+the updated result collection jobs. Deploy the collectors and postprocessor
+before enabling the selector so new results carry the required information.
+Previously collected measurements and assembled results are not backfilled.
+
 Validation runs report quality checks and, when correction is enabled,
 large-correction checks. Disabling validation skips these checks; correction
 still enforces the solver's mathematical constraints and requires a solution.

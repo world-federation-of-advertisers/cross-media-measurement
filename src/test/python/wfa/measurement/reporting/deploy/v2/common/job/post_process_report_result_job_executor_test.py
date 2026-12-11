@@ -25,9 +25,68 @@ from tools.potential_direct_result_minimum_thresholds import (
     PotentialDirectResultMinimumThresholds,
 )
 
+from wfa.measurement.internal.reporting.v2 import noise_mechanism_pb2
+
 
 class PostProcessReportResultJobExecutorTest(parameterized.TestCase):
 
+
+    _REQUIRED_ARGS = [
+        "post-processor",
+        "--internal-api-target=internal_api_target",
+        "--tls-cert-file=client_cert",
+        "--tls-key-file=client_key",
+        "--cert-collection-file=root_ca_cert",
+    ]
+
+    @mock.patch("os.path.exists", return_value=True)
+    @mock.patch("job.post_process_report_result_job.PostProcessReportResultJob")
+    @mock.patch("job.post_process_report_result_job_executor._get_secure_credentials")
+    @mock.patch("job.post_process_report_result_job_executor._create_secure_channel")
+    def test_repeatable_correction_selector(
+        self, mock_create_channel, mock_get_credentials, mock_job_class, mock_exists
+    ):
+        with flagsaver.flagsaver():
+            flags.FLAGS([
+                *self._REQUIRED_ARGS,
+                "--skip-correction-for-noise-mechanism=DETERMINISTIC_TRUNCATED_LAPLACE",
+                "--skip-correction-for-noise-mechanism=CONTINUOUS_GAUSSIAN",
+                "--enable-validation=false",
+            ])
+            post_process_report_result_job_executor.main(["post-processor"])
+
+        self.assertEqual(
+            mock_job_class.call_args.kwargs["skip_correction_for_noise_mechanisms"],
+            {
+                noise_mechanism_pb2.DETERMINISTIC_TRUNCATED_LAPLACE,
+                noise_mechanism_pb2.CONTINUOUS_GAUSSIAN,
+            },
+        )
+        self.assertTrue(mock_job_class.call_args.kwargs["enable_correction"])
+        self.assertFalse(mock_job_class.call_args.kwargs["enable_validation"])
+
+    @parameterized.named_parameters(
+        ("global_off", "--enable-correction=false"),
+        ("global_on", "--enable-correction=true"),
+        ("global_on_underscore", "--enable_correction"),
+    )
+    def test_rejects_combining_correction_options(self, global_flag):
+        with flagsaver.flagsaver(), self.assertRaisesRegex(
+            flags.IllegalFlagValueError, "mutually exclusive"
+        ):
+            flags.FLAGS([
+                *self._REQUIRED_ARGS,
+                global_flag,
+                "--skip-correction-for-noise-mechanism=CONTINUOUS_GAUSSIAN",
+            ])
+
+    @parameterized.parameters("NOISE_MECHANISM_UNSPECIFIED", "NOT_A_MECHANISM")
+    def test_rejects_unknown_noise_mechanisms(self, mechanism):
+        with flagsaver.flagsaver(), self.assertRaises(flags.IllegalFlagValueError):
+            flags.FLAGS([
+                *self._REQUIRED_ARGS,
+                f"--skip-correction-for-noise-mechanism={mechanism}",
+            ])
 
     @parameterized.named_parameters(
         ("validation_and_correction", True, True),
@@ -126,6 +185,7 @@ class PostProcessReportResultJobExecutorTest(parameterized.TestCase):
             mock_channel_instance,
             enable_validation=True,
             enable_correction=True,
+            skip_correction_for_noise_mechanisms=frozenset(),
             log_noise_correction_values=True,
             ami_mrc_exempted_edps=[],
             potential_direct_result_minimum_thresholds=None,
@@ -177,6 +237,7 @@ class PostProcessReportResultJobExecutorTest(parameterized.TestCase):
             mock_channel_instance,
             enable_validation=True,
             enable_correction=True,
+            skip_correction_for_noise_mechanisms=frozenset(),
             log_noise_correction_values=False,
             ami_mrc_exempted_edps=[],
             potential_direct_result_minimum_thresholds=None,
@@ -231,6 +292,7 @@ class PostProcessReportResultJobExecutorTest(parameterized.TestCase):
             mock_channel_instance,
             enable_validation=True,
             enable_correction=True,
+            skip_correction_for_noise_mechanisms=frozenset(),
             log_noise_correction_values=False,
             ami_mrc_exempted_edps=["dataProviders/edp1", "dataProviders/edp2"],
             potential_direct_result_minimum_thresholds=(

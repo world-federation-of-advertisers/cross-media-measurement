@@ -125,6 +125,10 @@ message Measurement {
       int64 value = 1;
     }
     Population population = 5;
+
+    // Whether this result was subject to minimum-result thresholds, even if
+    // the thresholds did not change it.
+    bool result_thresholds_enabled = 6;
   }
 
   message Details {

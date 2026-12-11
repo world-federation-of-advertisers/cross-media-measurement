@@ -1375,7 +1375,7 @@ abstract class InProcessEdpAggregatorLifeOfAReportTest(
     BasicReportsReportsJob(
         measurementConsumerConfigs { configs[measurementConsumerName] = measurementConsumerConfig },
         reportingServer.internalBasicReportsClient,
-        reportingReportsClient,
+        reportingServer.reportsService::getReportWithThresholdedNoise,
         reportingServer.internalMetricCalculationSpecsClient,
         reportingServer.internalReportResultsClient,
         EventMessageDescriptor(TestEvent.getDescriptor()),

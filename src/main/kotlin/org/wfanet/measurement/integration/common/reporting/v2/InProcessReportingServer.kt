@@ -93,7 +93,6 @@ import org.wfanet.measurement.reporting.service.api.v2alpha.MetricsService
 import org.wfanet.measurement.reporting.service.api.v2alpha.ReportingSetsService
 import org.wfanet.measurement.reporting.service.api.v2alpha.ReportsService
 import org.wfanet.measurement.reporting.service.api.v2alpha.validate
-import org.wfanet.measurement.reporting.v2alpha.MetricsGrpcKt.MetricsCoroutineStub as PublicMetricsCoroutineStub
 import org.wfanet.measurement.reporting.v2alpha.ReportsGrpcKt.ReportsCoroutineStub as PublicReportsCoroutineStub
 
 /** TestRule that starts and stops all Reporting Server gRPC services. */
@@ -182,6 +181,9 @@ class InProcessReportingServer(
 
   private lateinit var publicApiServer: GrpcTestServerRule
 
+  lateinit var reportsService: ReportsService
+    private set
+
   lateinit var metricSpecConfig: MetricSpecConfig
 
   private val access =
@@ -244,6 +246,44 @@ class InProcessReportingServer(
         effectiveMetricSpecConfig.validate()
         metricSpecConfig = effectiveMetricSpecConfig
 
+        val metricsService =
+          MetricsService(
+            metricSpecConfig,
+            measurementConsumerConfigs,
+            internalReportingSetsClient,
+            internalMetricsClient,
+            VariancesImpl,
+            internalMeasurementsClient,
+            publicKingdomDataProvidersClient,
+            publicKingdomMeasurementsClient,
+            publicKingdomCertificatesClient,
+            publicKingdomMeasurementConsumersClient,
+            publicKingdomModelLinesClient,
+            authorization,
+            encryptionKeyPairStore,
+            SecureRandom().asKotlinRandom(),
+            SECRETS_DIR,
+            trustedCertificates,
+            defaultVidModelLine = defaultModelLineName,
+            measurementConsumerModelLines = emptyMap(),
+            certificateCacheExpirationDuration = Duration.ofMinutes(60),
+            dataProviderCacheExpirationDuration = Duration.ofMinutes(60),
+            keyReaderContext = Dispatchers.IO,
+            cacheLoaderContext = Dispatchers.Default,
+            populationDataProvider = populationDataProviderName,
+            kingdomMeasurementBatchConcurrency = 3,
+            logMeasurementValues = true,
+          )
+        reportsService =
+          ReportsService(
+            internalReportsClient,
+            internalMetricCalculationSpecsClient,
+            metricsService,
+            metricSpecConfig,
+            authorization,
+            SecureRandom().asKotlinRandom(),
+          )
+
         listOf(
             DataProvidersService(
                 publicKingdomDataProvidersClient,
@@ -272,45 +312,10 @@ class InProcessReportingServer(
                 measurementConsumerConfigs,
               )
               .withTrustedPrincipalAuthentication(),
-            MetricsService(
-                metricSpecConfig,
-                measurementConsumerConfigs,
-                internalReportingSetsClient,
-                internalMetricsClient,
-                VariancesImpl,
-                internalMeasurementsClient,
-                publicKingdomDataProvidersClient,
-                publicKingdomMeasurementsClient,
-                publicKingdomCertificatesClient,
-                publicKingdomMeasurementConsumersClient,
-                publicKingdomModelLinesClient,
-                authorization,
-                encryptionKeyPairStore,
-                SecureRandom().asKotlinRandom(),
-                SECRETS_DIR,
-                trustedCertificates,
-                defaultVidModelLine = defaultModelLineName,
-                measurementConsumerModelLines = emptyMap(),
-                certificateCacheExpirationDuration = Duration.ofMinutes(60),
-                dataProviderCacheExpirationDuration = Duration.ofMinutes(60),
-                keyReaderContext = Dispatchers.IO,
-                cacheLoaderContext = Dispatchers.Default,
-                populationDataProvider = populationDataProviderName,
-                kingdomMeasurementBatchConcurrency = 3,
-                logMeasurementValues = true,
-              )
-              .withTrustedPrincipalAuthentication(),
+            metricsService.withTrustedPrincipalAuthentication(),
             ReportingSetsService(internalReportingSetsClient, authorization)
               .withTrustedPrincipalAuthentication(),
-            ReportsService(
-                internalReportsClient,
-                internalMetricCalculationSpecsClient,
-                PublicMetricsCoroutineStub(this@GrpcTestServerRule.channel),
-                metricSpecConfig,
-                authorization,
-                SecureRandom().asKotlinRandom(),
-              )
-              .withTrustedPrincipalAuthentication(),
+            reportsService.withTrustedPrincipalAuthentication(),
             BasicReportsService(
                 internalBasicReportsClient,
                 internalImpressionQualificationFiltersClient,

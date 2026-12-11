@@ -32,6 +32,7 @@ from wfa.measurement.internal.reporting.postprocessing import (
 from wfa.measurement.internal.reporting.postprocessing import report_summary_v2_pb2
 
 from google.protobuf import text_format
+from wfa.measurement.internal.reporting.v2 import noise_mechanism_pb2
 from wfa.measurement.internal.reporting.v2 import report_result_pb2
 from wfa.measurement.internal.reporting.v2 import report_results_service_pb2
 from wfa.measurement.internal.reporting.v2 import report_results_service_pb2_grpc
@@ -71,6 +72,7 @@ class PostProcessReportResultTest(unittest.TestCase):
                     self.mock_reporting_sets_stub,
                     enable_validation=enable_validation,
                     enable_correction=False,
+                    skip_correction_for_noise_mechanisms=(),
                 )
                 request = processor.process(
                     self.cmms_measurement_consumer_id,
@@ -129,6 +131,58 @@ class PostProcessReportResultTest(unittest.TestCase):
                             )
 
 
+    def test_thresholded_measurement_skips_correction_for_the_entire_report(self):
+        response = self.mock_list_reporing_set_results_response
+        first_window = response.reporting_set_results[
+            0
+        ].reporting_window_results[0].value.unprocessed_report_result_values
+        first_window.cumulative_results.thresholded_noise_mechanisms.append(
+            noise_mechanism_pb2.CONTINUOUS_GAUSSIAN
+        )
+        # Tag a different set and a non-cumulative result to exercise the full scan.
+        matching_window = response.reporting_set_results[
+            2
+        ].reporting_window_results[0].value.unprocessed_report_result_values
+        matching_window.non_cumulative_results.thresholded_noise_mechanisms.append(
+            noise_mechanism_pb2.DETERMINISTIC_TRUNCATED_LAPLACE
+        )
+        self.mock_report_results_stub.ListReportingSetResults.return_value = response
+        self.mock_reporting_sets_stub.BatchGetReportingSets.return_value = (
+            self.mock_batch_get_reporting_set_response
+        )
+        selected_processor = PostProcessReportResult(
+            self.mock_report_results_stub,
+            self.mock_reporting_sets_stub,
+            enable_validation=True,
+            enable_correction=True,
+            skip_correction_for_noise_mechanisms=(
+                noise_mechanism_pb2.DISCRETE_GAUSSIAN,
+                noise_mechanism_pb2.DETERMINISTIC_TRUNCATED_LAPLACE,
+            ),
+        )
+        uncorrected_processor = PostProcessReportResult(
+            self.mock_report_results_stub,
+            self.mock_reporting_sets_stub,
+            enable_validation=True,
+            enable_correction=False,
+            skip_correction_for_noise_mechanisms=(),
+        )
+
+        with patch(
+            "report.report.Solver",
+            side_effect=AssertionError("Matching report must not use the solver"),
+        ):
+            actual = selected_processor.process(
+                self.cmms_measurement_consumer_id, self.external_report_result_id
+            )
+            expected = uncorrected_processor.process(
+                self.cmms_measurement_consumer_id, self.external_report_result_id
+            )
+
+        self.assertIsNotNone(actual)
+        self.assertGreater(len(actual.reporting_set_results), 1)
+        self.assertEqual(actual, expected)
+
     def test_validation_disabled_corrects_large_corrections(self):
         with open(
             "src/test/python/wfa/measurement/reporting/postprocessing/tools/sample_report_result_with_large_corrections.textproto"
@@ -137,6 +191,13 @@ class PostProcessReportResultTest(unittest.TestCase):
                 fixture.read(),
                 report_results_service_pb2.ListReportingSetResultsResponse()
             )
+        # A different thresholded mechanism does not disable correction.
+        values = response.reporting_set_results[0].reporting_window_results[
+            0
+        ].value.unprocessed_report_result_values
+        values.cumulative_results.thresholded_noise_mechanisms.append(
+            noise_mechanism_pb2.CONTINUOUS_GAUSSIAN
+        )
         self.mock_report_results_stub.ListReportingSetResults.return_value = response
         self.mock_reporting_sets_stub.BatchGetReportingSets.return_value = self.mock_batch_get_reporting_set_response
         processor = PostProcessReportResult(
@@ -144,6 +205,9 @@ class PostProcessReportResultTest(unittest.TestCase):
             self.mock_reporting_sets_stub,
             enable_validation=False,
             enable_correction=True,
+            skip_correction_for_noise_mechanisms=(
+                noise_mechanism_pb2.DETERMINISTIC_TRUNCATED_LAPLACE,
+            ),
         )
 
         with patch(
@@ -186,6 +250,7 @@ class PostProcessReportResultTest(unittest.TestCase):
             self.mock_reporting_sets_stub,
             enable_validation=False,
             enable_correction=True,
+            skip_correction_for_noise_mechanisms=(),
         )
 
         with self.assertRaises(NoiseCorrectionFailure):
@@ -232,6 +297,7 @@ class PostProcessReportResultTest(unittest.TestCase):
                 ),
                 enable_validation=True,
                 enable_correction=True,
+                skip_correction_for_noise_mechanisms=(),
             )
 
     def test_constructor_rejects_thresholding_edps_without_thresholds(self):
@@ -242,6 +308,7 @@ class PostProcessReportResultTest(unittest.TestCase):
                 potential_direct_thresholding_edps=["dataProviders/edp1"],
                 enable_validation=True,
                 enable_correction=True,
+                skip_correction_for_noise_mechanisms=(),
             )
 
     def test_compute_basic_metric_set_no_population_raise_error(self):
@@ -613,6 +680,7 @@ class PostProcessReportResultTest(unittest.TestCase):
             self.mock_report_results_stub, self.mock_reporting_sets_stub,
             enable_validation=True,
             enable_correction=True,
+            skip_correction_for_noise_mechanisms=(),
         )
 
         add_processed_result_value_request = report_result_processor.process(
@@ -808,6 +876,7 @@ class PostProcessReportResultTest(unittest.TestCase):
             potential_direct_thresholding_edps=["dataProviders/edp1"],
             enable_validation=True,
             enable_correction=True,
+            skip_correction_for_noise_mechanisms=(),
         )
         exempted_edps = ['dataProviders/edp1']
         report_result_processor.process(
@@ -891,6 +960,7 @@ class PostProcessReportResultTest(unittest.TestCase):
             potential_direct_thresholding_edps=["dataProviders/edp1"],
             enable_validation=True,
             enable_correction=True,
+            skip_correction_for_noise_mechanisms=(),
         )
 
         with noise_correction_value_logging.measurement_value_logging(True):
@@ -962,6 +1032,7 @@ class PostProcessReportResultTest(unittest.TestCase):
             self.mock_report_results_stub, self.mock_reporting_sets_stub,
             enable_validation=True,
             enable_correction=True,
+            skip_correction_for_noise_mechanisms=(),
         )
         return processor, report_summary, result
 
@@ -1187,6 +1258,7 @@ class PostProcessReportResultTest(unittest.TestCase):
             self.mock_report_results_stub, self.mock_reporting_sets_stub,
             enable_validation=True,
             enable_correction=True,
+            skip_correction_for_noise_mechanisms=(),
         )
 
         with self.assertRaises(NoiseCorrectionFailure) as raised:
@@ -1210,6 +1282,7 @@ class PostProcessReportResultTest(unittest.TestCase):
             self.mock_report_results_stub, self.mock_reporting_sets_stub,
             enable_validation=True,
             enable_correction=True,
+            skip_correction_for_noise_mechanisms=(),
         )
 
         result = (
@@ -1226,6 +1299,7 @@ class PostProcessReportResultTest(unittest.TestCase):
             self.mock_report_results_stub, self.mock_reporting_sets_stub,
             enable_validation=True,
             enable_correction=True,
+            skip_correction_for_noise_mechanisms=(),
         )
         reporting_set_ids = [
             f'reporting-set-{index:04d}' for index in reversed(range(1000))
@@ -1260,6 +1334,7 @@ class PostProcessReportResultTest(unittest.TestCase):
             self.mock_report_results_stub, self.mock_reporting_sets_stub,
             enable_validation=True,
             enable_correction=True,
+            skip_correction_for_noise_mechanisms=(),
         )
         reporting_set_ids = [
             f'reporting-set-{index:04d}' for index in range(1001)
@@ -1304,6 +1379,7 @@ class PostProcessReportResultTest(unittest.TestCase):
             self.mock_report_results_stub, self.mock_reporting_sets_stub,
             enable_validation=True,
             enable_correction=True,
+            skip_correction_for_noise_mechanisms=(),
         )
 
         report_result_processor._get_data_provider_ids_by_primitive_reporting_set_id(
@@ -1326,6 +1402,7 @@ class PostProcessReportResultTest(unittest.TestCase):
             self.mock_report_results_stub, self.mock_reporting_sets_stub,
             enable_validation=True,
             enable_correction=True,
+            skip_correction_for_noise_mechanisms=(),
         )
 
         data_provider_ids_by_reporting_set_id = (
@@ -1360,6 +1437,7 @@ class PostProcessReportResultTest(unittest.TestCase):
             self.mock_report_results_stub, self.mock_reporting_sets_stub,
             enable_validation=True,
             enable_correction=True,
+            skip_correction_for_noise_mechanisms=(),
         )
 
         result = (
@@ -1426,6 +1504,7 @@ class PostProcessReportResultTest(unittest.TestCase):
                                             self.mock_reporting_sets_stub,
             enable_validation=True,
             enable_correction=True,
+            skip_correction_for_noise_mechanisms=(),
         )
         reporting_set_results = [
             self._make_reporting_set_result(1, 'reporting_set_id_edp1',
@@ -1468,6 +1547,7 @@ class PostProcessReportResultTest(unittest.TestCase):
                                             self.mock_reporting_sets_stub,
             enable_validation=True,
             enable_correction=True,
+            skip_correction_for_noise_mechanisms=(),
         )
         reporting_set_results = [
             self._make_reporting_set_result(1, 'reporting_set_id_edp1',
@@ -1502,6 +1582,7 @@ class PostProcessReportResultTest(unittest.TestCase):
                                             self.mock_reporting_sets_stub,
             enable_validation=True,
             enable_correction=True,
+            skip_correction_for_noise_mechanisms=(),
         )
         reporting_set_results = [
             self._make_reporting_set_result(1, 'reporting_set_id_edp1',
@@ -1539,6 +1620,7 @@ class PostProcessReportResultTest(unittest.TestCase):
                                             self.mock_reporting_sets_stub,
             enable_validation=True,
             enable_correction=True,
+            skip_correction_for_noise_mechanisms=(),
         )
         reporting_set_results = [
             self._make_reporting_set_result(1, 'reporting_set_id_edp1',
@@ -1560,6 +1642,7 @@ class PostProcessReportResultTest(unittest.TestCase):
                                             self.mock_reporting_sets_stub,
             enable_validation=True,
             enable_correction=True,
+            skip_correction_for_noise_mechanisms=(),
         )
         reporting_set_results = [
             self._make_reporting_set_result(1, 'reporting_set_id_edp1',
@@ -1584,6 +1667,7 @@ class PostProcessReportResultTest(unittest.TestCase):
                                             self.mock_reporting_sets_stub,
             enable_validation=True,
             enable_correction=True,
+            skip_correction_for_noise_mechanisms=(),
         )
         reporting_set_results = [
             self._make_reporting_set_result(1, 'reporting_set_id_edp1',
@@ -1626,6 +1710,7 @@ class PostProcessReportResultTest(unittest.TestCase):
                                             self.mock_reporting_sets_stub,
             enable_validation=True,
             enable_correction=True,
+            skip_correction_for_noise_mechanisms=(),
         )
         reporting_set_results = [
             self._make_reporting_set_result(1, 'reporting_set_id_edp1',
@@ -1684,6 +1769,7 @@ class PostProcessReportResultTest(unittest.TestCase):
                                             self.mock_reporting_sets_stub,
             enable_validation=True,
             enable_correction=True,
+            skip_correction_for_noise_mechanisms=(),
         )
         reporting_set_results = [
             self._make_reporting_set_result(1, 'reporting_set_id_edp1',
@@ -1723,6 +1809,7 @@ class PostProcessReportResultTest(unittest.TestCase):
                                             self.mock_reporting_sets_stub,
             enable_validation=True,
             enable_correction=True,
+            skip_correction_for_noise_mechanisms=(),
         )
         reporting_set_results = [
             self._make_reporting_set_result(1, 'reporting_set_id_edp1',
@@ -1753,6 +1840,7 @@ class PostProcessReportResultTest(unittest.TestCase):
                                             self.mock_reporting_sets_stub,
             enable_validation=True,
             enable_correction=True,
+            skip_correction_for_noise_mechanisms=(),
         )
         reporting_set_results = [
             self._make_reporting_set_result(1, 'reporting_set_id_edp1',
@@ -1788,6 +1876,7 @@ class PostProcessReportResultTest(unittest.TestCase):
                                             self.mock_reporting_sets_stub,
             enable_validation=True,
             enable_correction=True,
+            skip_correction_for_noise_mechanisms=(),
         )
         reporting_set_results = [
             self._make_reporting_set_result(1, 'reporting_set_id_edp1',
@@ -1820,6 +1909,7 @@ class PostProcessReportResultTest(unittest.TestCase):
                                             self.mock_reporting_sets_stub,
             enable_validation=True,
             enable_correction=True,
+            skip_correction_for_noise_mechanisms=(),
         )
         reporting_set_results = [
             self._make_reporting_set_result(1, 'reporting_set_id_edp1',
@@ -1870,6 +1960,7 @@ class PostProcessReportResultTest(unittest.TestCase):
                                             self.mock_reporting_sets_stub,
             enable_validation=True,
             enable_correction=True,
+            skip_correction_for_noise_mechanisms=(),
         )
         rsr = self._make_reporting_set_result(
             1, 'reporting_set_id_edp1', 'total')
@@ -1893,6 +1984,7 @@ class PostProcessReportResultTest(unittest.TestCase):
                                             self.mock_reporting_sets_stub,
             enable_validation=True,
             enable_correction=True,
+            skip_correction_for_noise_mechanisms=(),
         )
         reporting_set_results = [
             self._make_reporting_set_result(1, 'reporting_set_id_edp1',
@@ -1932,6 +2024,7 @@ class PostProcessReportResultTest(unittest.TestCase):
                                             self.mock_reporting_sets_stub,
             enable_validation=True,
             enable_correction=True,
+            skip_correction_for_noise_mechanisms=(),
         )
         reporting_set_results = [
             self._make_reporting_set_result(1, 'reporting_set_id_edp1',
@@ -2040,6 +2133,7 @@ class PostProcessReportResultTest(unittest.TestCase):
                                             self.mock_reporting_sets_stub,
             enable_validation=True,
             enable_correction=True,
+            skip_correction_for_noise_mechanisms=(),
         )
         reporting_set_results = [
             self._make_reporting_set_result(1, 'reporting_set_id_edp1',
@@ -2123,6 +2217,7 @@ class PostProcessReportResultTest(unittest.TestCase):
                                             self.mock_reporting_sets_stub,
             enable_validation=True,
             enable_correction=True,
+            skip_correction_for_noise_mechanisms=(),
         )
         population = 8_000_000
         reporting_set_results = [
@@ -2205,6 +2300,7 @@ class PostProcessReportResultTest(unittest.TestCase):
                                             self.mock_reporting_sets_stub,
             enable_validation=True,
             enable_correction=True,
+            skip_correction_for_noise_mechanisms=(),
         )
         reporting_set_results = [
             self._make_reporting_set_result(1, 'reporting_set_id_edp1',

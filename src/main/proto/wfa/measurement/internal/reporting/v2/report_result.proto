@@ -21,6 +21,7 @@ import "google/type/datetime.proto";
 import "wfa/measurement/internal/reporting/v2/event_filter.proto";
 import "wfa/measurement/internal/reporting/v2/event_template_field.proto";
 import "wfa/measurement/internal/reporting/v2/metric_frequency_spec.proto";
+import "wfa/measurement/internal/reporting/v2/noise_mechanism.proto";
 import "wfa/measurement/internal/reporting/v2/result_group.proto";
 
 option java_package = "org.wfanet.measurement.internal.reporting.v2";
@@ -150,6 +151,10 @@ message ReportingSetResult {
         // bin.
         HistogramResult frequency_histogram = 2;
         ImpressionCountResult impression_count = 3;
+
+        // Known noise mechanisms on source results subject to minimum-result
+        // thresholds, whether or not the thresholds changed those results.
+        repeated NoiseMechanism thresholded_noise_mechanisms = 4;
       }
 
       NoisyMetricSet cumulative_results = 1;

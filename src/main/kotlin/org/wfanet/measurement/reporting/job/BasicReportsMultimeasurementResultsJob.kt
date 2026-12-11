@@ -25,12 +25,14 @@ import org.wfanet.measurement.api.v2alpha.Measurement
 import org.wfanet.measurement.api.v2alpha.MeasurementKey
 import org.wfanet.measurement.api.v2alpha.MeasurementsGrpcKt.MeasurementsCoroutineStub as CmmsMeasurementsCoroutineStub
 import org.wfanet.measurement.api.v2alpha.PopulationAttributeValue
+import org.wfanet.measurement.api.v2alpha.ProtocolConfig
 import org.wfanet.measurement.api.v2alpha.getMeasurementRequest
 import org.wfanet.measurement.api.withAuthenticationKey
 import org.wfanet.measurement.config.reporting.MeasurementConsumerConfigs
 import org.wfanet.measurement.internal.reporting.v2.BasicReport
 import org.wfanet.measurement.internal.reporting.v2.BasicReportsGrpcKt.BasicReportsCoroutineStub as InternalBasicReportsCoroutineStub
 import org.wfanet.measurement.internal.reporting.v2.EventTemplateFieldKt
+import org.wfanet.measurement.internal.reporting.v2.NoiseMechanism
 import org.wfanet.measurement.internal.reporting.v2.ReportComputation
 import org.wfanet.measurement.internal.reporting.v2.ReportResultsGrpcKt.ReportResultsCoroutineStub
 import org.wfanet.measurement.internal.reporting.v2.ReportingSetResult
@@ -38,6 +40,7 @@ import org.wfanet.measurement.internal.reporting.v2.ReportingSetResult.Reporting
 import org.wfanet.measurement.internal.reporting.v2.ReportingSetResultKt
 import org.wfanet.measurement.internal.reporting.v2.ResultGroupQueryMapping
 import org.wfanet.measurement.internal.reporting.v2.ResultGroupSpec
+import org.wfanet.measurement.internal.reporting.v2.copy
 import org.wfanet.measurement.internal.reporting.v2.createReportingSetResultRequest
 import org.wfanet.measurement.internal.reporting.v2.listReportComputationsRequest
 import org.wfanet.measurement.internal.reporting.v2.reportResult
@@ -187,6 +190,18 @@ class BasicReportsMultimeasurementResultsJob(
               "Measurement ${measurement.name} has no result for query ${mapping.queryId}"
             )
 
+        // TrusTEE v2 requires minimum-result thresholds when deterministic truncated-Laplace
+        // noise is used. Mixed impression totals do not report a single noise mechanism.
+        val deterministicMechanism = ProtocolConfig.NoiseMechanism.DETERMINISTIC_TRUNCATED_LAPLACE
+        val thresholdedMechanisms =
+          if (
+            queryResult.reachNoiseMechanism == deterministicMechanism ||
+              queryResult.frequencyNoiseMechanism == deterministicMechanism
+          ) {
+            listOf(NoiseMechanism.DETERMINISTIC_TRUNCATED_LAPLACE)
+          } else {
+            emptyList()
+          }
         for (cell in queryResult.cellsList) {
           if (cell.suppressed) {
             continue
@@ -211,16 +226,17 @@ class BasicReportsMultimeasurementResultsJob(
             windowsByDimension
               .getOrPut(dimension) { mutableMapOf() }
               .getOrPut(mapping.windowEnd) { Window() }
-          // ResultGroupSpecs that share a dimension produce the same cells, so the first is kept.
+          // Keep the first numeric cell for a shared window and collect the qualifying
+          // mechanisms from every query mapped to it.
           if (mapping.cumulative) {
-            if (window.cumulativeResults == null) {
-              window.cumulativeResults = cell.toNoisyMetricSet()
-            }
+            window.cumulativeResults =
+              window.cumulativeResults?.withThresholdedMechanisms(thresholdedMechanisms)
+                ?: cell.toNoisyMetricSet(thresholdedMechanisms)
           } else {
             window.nonCumulativeStart = mapping.windowStart
-            if (window.nonCumulativeResults == null) {
-              window.nonCumulativeResults = cell.toNoisyMetricSet()
-            }
+            window.nonCumulativeResults =
+              window.nonCumulativeResults?.withThresholdedMechanisms(thresholdedMechanisms)
+                ?: cell.toNoisyMetricSet(thresholdedMechanisms)
           }
         }
       }
@@ -318,10 +334,20 @@ class BasicReportsMultimeasurementResultsJob(
       }
     }
 
-    private fun Measurement.Result.MultimeasurementResult.QueryResult.Cell.toNoisyMetricSet():
-      NoisyMetricSet {
+    private fun NoisyMetricSet.withThresholdedMechanisms(
+      thresholdedMechanisms: List<NoiseMechanism>
+    ): NoisyMetricSet {
+      val newMechanisms = thresholdedMechanisms.filterNot { it in thresholdedNoiseMechanismsList }
+      return if (newMechanisms.isEmpty()) this
+      else copy { thresholdedNoiseMechanisms += newMechanisms }
+    }
+
+    private fun Measurement.Result.MultimeasurementResult.QueryResult.Cell.toNoisyMetricSet(
+      thresholdedMechanisms: List<NoiseMechanism>
+    ): NoisyMetricSet {
       val source = this
       return ReportingSetResultKt.ReportingWindowResultKt.NoisyReportResultValuesKt.noisyMetricSet {
+        thresholdedNoiseMechanisms += thresholdedMechanisms
         reach =
           ReportingSetResultKt.ReportingWindowResultKt.NoisyReportResultValuesKt.NoisyMetricSetKt
             .reachResult {

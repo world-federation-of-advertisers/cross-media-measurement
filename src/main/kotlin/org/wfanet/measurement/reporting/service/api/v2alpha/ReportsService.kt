@@ -69,6 +69,7 @@ import org.wfanet.measurement.internal.reporting.v2.CreateReportRequestKt
 import org.wfanet.measurement.internal.reporting.v2.MetricCalculationSpec as InternalMetricCalculationSpec
 import org.wfanet.measurement.internal.reporting.v2.MetricCalculationSpec
 import org.wfanet.measurement.internal.reporting.v2.MetricCalculationSpecsGrpcKt.MetricCalculationSpecsCoroutineStub
+import org.wfanet.measurement.internal.reporting.v2.NoiseMechanism
 import org.wfanet.measurement.internal.reporting.v2.Report as InternalReport
 import org.wfanet.measurement.internal.reporting.v2.ReportKt as InternalReportKt
 import org.wfanet.measurement.internal.reporting.v2.ReportsGrpcKt.ReportsCoroutineStub
@@ -79,8 +80,9 @@ import org.wfanet.measurement.internal.reporting.v2.getReportRequest as internal
 import org.wfanet.measurement.internal.reporting.v2.report as internalReport
 import org.wfanet.measurement.reporting.service.api.submitBatchRequests
 import org.wfanet.measurement.reporting.service.api.v2alpha.ReportScheduleInfoServerInterceptor.Companion.reportScheduleInfoFromCurrentContext
+import org.wfanet.measurement.reporting.v2alpha.BatchCreateMetricsRequest
 import org.wfanet.measurement.reporting.v2alpha.BatchCreateMetricsResponse
-import org.wfanet.measurement.reporting.v2alpha.BatchGetMetricsResponse
+import org.wfanet.measurement.reporting.v2alpha.BatchGetMetricsRequest
 import org.wfanet.measurement.reporting.v2alpha.CreateMetricRequest
 import org.wfanet.measurement.reporting.v2alpha.CreateReportRequest
 import org.wfanet.measurement.reporting.v2alpha.GetReportRequest
@@ -110,16 +112,76 @@ private const val BATCH_GET_METRICS_LIMIT = 1000
 private typealias InternalReportingMetricEntries =
   Map<String, InternalReport.ReportingMetricCalculationSpec>
 
-class ReportsService(
+class ReportsService
+private constructor(
   private val internalReportsStub: ReportsCoroutineStub,
   private val internalMetricCalculationSpecsStub: MetricCalculationSpecsCoroutineStub,
-  private val metricsStub: MetricsCoroutineStub,
+  private val readMetrics: suspend (BatchGetMetricsRequest, Boolean) -> MetricsService.MetricBatch,
+  private val createMetrics: suspend (BatchCreateMetricsRequest) -> BatchCreateMetricsResponse,
   private val metricSpecConfig: MetricSpecConfig,
   private val authorization: Authorization,
   private val secureRandom: Random,
-  private val allowSamplingIntervalWrapping: Boolean = false,
-  coroutineContext: CoroutineContext = EmptyCoroutineContext,
+  private val allowSamplingIntervalWrapping: Boolean,
+  coroutineContext: CoroutineContext,
 ) : ReportsCoroutineImplBase(coroutineContext) {
+  constructor(
+    internalReportsStub: ReportsCoroutineStub,
+    internalMetricCalculationSpecsStub: MetricCalculationSpecsCoroutineStub,
+    metricsStub: MetricsCoroutineStub,
+    metricSpecConfig: MetricSpecConfig,
+    authorization: Authorization,
+    secureRandom: Random,
+    allowSamplingIntervalWrapping: Boolean = false,
+    coroutineContext: CoroutineContext = EmptyCoroutineContext,
+  ) : this(
+    internalReportsStub,
+    internalMetricCalculationSpecsStub,
+    { request, includeThresholdedNoise ->
+      check(!includeThresholdedNoise) { "Thresholded noise metadata requires in-process metrics" }
+      MetricsService.MetricBatch(
+        metricsStub.withForwardedTrustedCredentials().batchGetMetrics(request).metricsList
+      )
+    },
+    { request -> metricsStub.withForwardedTrustedCredentials().batchCreateMetrics(request) },
+    metricSpecConfig,
+    authorization,
+    secureRandom,
+    allowSamplingIntervalWrapping,
+    coroutineContext,
+  )
+
+  constructor(
+    internalReportsStub: ReportsCoroutineStub,
+    internalMetricCalculationSpecsStub: MetricCalculationSpecsCoroutineStub,
+    metricsService: MetricsService,
+    metricSpecConfig: MetricSpecConfig,
+    authorization: Authorization,
+    secureRandom: Random,
+    allowSamplingIntervalWrapping: Boolean = false,
+    coroutineContext: CoroutineContext = EmptyCoroutineContext,
+  ) : this(
+    internalReportsStub,
+    internalMetricCalculationSpecsStub,
+    { request, includeThresholdedNoise ->
+      if (includeThresholdedNoise) {
+        metricsService.readMetricBatchWithThresholdedNoise(request)
+      } else {
+        MetricsService.MetricBatch(metricsService.batchGetMetrics(request).metricsList)
+      }
+    },
+    metricsService::batchCreateMetrics,
+    metricSpecConfig,
+    authorization,
+    secureRandom,
+    allowSamplingIntervalWrapping,
+    coroutineContext,
+  )
+
+  data class ReportWithThresholdedNoise(
+    val report: Report,
+    val thresholdedNoiseMechanismsByMetricName: Map<String, Set<NoiseMechanism>> = emptyMap(),
+  )
+
   private data class CreateReportInfo(
     val parent: String,
     val requestId: String,
@@ -203,13 +265,12 @@ class ReportsService(
       }
     }
 
-    val callRpc: suspend (List<String>) -> BatchGetMetricsResponse = { items ->
+    val callRpc: suspend (List<String>) -> MetricsService.MetricBatch = { items ->
       batchGetMetrics(request.parent, items)
     }
     val externalIdToMetricMap: Map<String, Metric> = buildMap {
-      submitBatchRequests(metricNames, BATCH_GET_METRICS_LIMIT, callRpc, concurrency = 3) { response
-          ->
-          response.metricsList
+      submitBatchRequests(metricNames, BATCH_GET_METRICS_LIMIT, callRpc, concurrency = 3) {
+          it.metrics
         }
         .collect { metrics: List<Metric> ->
           for (metric in metrics) {
@@ -233,7 +294,17 @@ class ReportsService(
     }
   }
 
-  override suspend fun getReport(request: GetReportRequest): Report {
+  override suspend fun getReport(request: GetReportRequest): Report =
+    readReport(request, includeThresholdedNoise = false).report
+
+  /** Loads a report and its thresholded noise from the same metric reads in the job process. */
+  suspend fun getReportWithThresholdedNoise(request: GetReportRequest): ReportWithThresholdedNoise =
+    readReport(request, includeThresholdedNoise = true)
+
+  private suspend fun readReport(
+    request: GetReportRequest,
+    includeThresholdedNoise: Boolean,
+  ): ReportWithThresholdedNoise {
     val reportKey =
       grpcRequireNotNull(ReportKey.fromName(request.name)) {
         "Report name is either unspecified or invalid"
@@ -317,8 +388,8 @@ class ReportsService(
       }
     }
 
-    val callRpc: suspend (List<String>) -> BatchGetMetricsResponse = { items ->
-      batchGetMetrics(parent, items)
+    val fetchBatch: suspend (List<String>) -> MetricsService.MetricBatch = { items ->
+      batchGetMetrics(parent, items, includeThresholdedNoise)
     }
     Span.current()
       .addEvent(
@@ -328,13 +399,15 @@ class ReportsService(
           "metric_result_sync",
         ),
       )
+    val thresholdedNoiseByMetricName =
+      if (includeThresholdedNoise) mutableMapOf<String, Set<NoiseMechanism>>() else null
     val externalIdToMetricMap: Map<String, Metric> = buildMap {
-      submitBatchRequests(metricNames, BATCH_GET_METRICS_LIMIT, callRpc, concurrency = 3) { response
-          ->
-          response.metricsList
+      submitBatchRequests(metricNames, BATCH_GET_METRICS_LIMIT, fetchBatch, concurrency = 3) {
+          listOf(it)
         }
-        .collect { metrics: List<Metric> ->
-          for (metric in metrics) {
+        .collect { (batch) ->
+          thresholdedNoiseByMetricName?.putAll(batch.thresholdedNoiseMechanismsByMetricName)
+          for (metric in batch.metrics) {
             computeIfAbsent(checkNotNull(MetricKey.fromName(metric.name)).metricId) { metric }
           }
         }
@@ -367,24 +440,27 @@ class ReportsService(
           )
           .build(),
       )
-    return report
+    return ReportWithThresholdedNoise(report, thresholdedNoiseByMetricName.orEmpty())
   }
 
   private suspend fun batchGetMetrics(
     parent: String,
     metricNames: List<String>,
-  ): BatchGetMetricsResponse {
+    includeThresholdedNoise: Boolean = false,
+  ): MetricsService.MetricBatch {
     return try {
-      metricsStub
-        .withForwardedTrustedCredentials()
-        .batchGetMetrics(
-          batchGetMetricsRequest {
-            this.parent = parent
-            names += metricNames
-          }
-        )
-    } catch (e: StatusException) {
-      throw when (e.status.code) {
+      readMetrics(
+        batchGetMetricsRequest {
+          this.parent = parent
+          names += metricNames
+        },
+        includeThresholdedNoise,
+      )
+    } catch (e: Exception) {
+      if (e !is StatusException && e !is StatusRuntimeException) {
+        throw e
+      }
+      throw when (Status.fromThrowable(e).code) {
           Status.Code.INVALID_ARGUMENT ->
             Status.INVALID_ARGUMENT.withDescription("Unable to get Metrics.\n${e.message}")
           Status.Code.PERMISSION_DENIED ->
@@ -755,16 +831,17 @@ class ReportsService(
     createMetricRequests: List<CreateMetricRequest>,
   ): BatchCreateMetricsResponse {
     return try {
-      metricsStub
-        .withForwardedTrustedCredentials()
-        .batchCreateMetrics(
-          batchCreateMetricsRequest {
-            this.parent = parent
-            requests += createMetricRequests
-          }
-        )
-    } catch (e: StatusException) {
-      throw when (e.status.code) {
+      createMetrics(
+        batchCreateMetricsRequest {
+          this.parent = parent
+          requests += createMetricRequests
+        }
+      )
+    } catch (e: Exception) {
+      if (e !is StatusException && e !is StatusRuntimeException) {
+        throw e
+      }
+      throw when (Status.fromThrowable(e).code) {
           Status.Code.PERMISSION_DENIED -> Status.PERMISSION_DENIED.withDescription(e.message)
           Status.Code.INVALID_ARGUMENT -> Status.INVALID_ARGUMENT.withDescription(e.message)
           Status.Code.NOT_FOUND -> Status.NOT_FOUND.withDescription(e.message)

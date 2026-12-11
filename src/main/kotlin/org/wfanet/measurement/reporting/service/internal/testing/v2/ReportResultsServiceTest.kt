@@ -68,6 +68,7 @@ import org.wfanet.measurement.internal.reporting.v2.BatchCreateReportingSetResul
 import org.wfanet.measurement.internal.reporting.v2.BeginReportResultAssemblyRequest
 import org.wfanet.measurement.internal.reporting.v2.EventTemplateFieldKt
 import org.wfanet.measurement.internal.reporting.v2.MeasurementConsumersGrpc
+import org.wfanet.measurement.internal.reporting.v2.NoiseMechanism
 import org.wfanet.measurement.internal.reporting.v2.ReportResult
 import org.wfanet.measurement.internal.reporting.v2.ReportResultsGrpc
 import org.wfanet.measurement.internal.reporting.v2.ReportingSet
@@ -1399,6 +1400,8 @@ abstract class ReportResultsServiceTest {
                     unprocessedReportResultValues =
                       ReportingSetResultKt.ReportingWindowResultKt.noisyReportResultValues {
                         cumulativeResults = noisyMetricSet {
+                          thresholdedNoiseMechanisms +=
+                            NoiseMechanism.DETERMINISTIC_TRUNCATED_LAPLACE
                           impressionCount = NoisyMetricSetKt.impressionCountResult { value = 1 }
                         }
                       }
@@ -1409,6 +1412,18 @@ abstract class ReportResultsServiceTest {
           }
         )
         .reportingSetResultsList
+
+    assertThat(
+        reportingSetResults
+          .single()
+          .reportingWindowResultsList
+          .single()
+          .value
+          .unprocessedReportResultValues
+          .cumulativeResults
+          .thresholdedNoiseMechanismsList
+      )
+      .containsExactly(NoiseMechanism.DETERMINISTIC_TRUNCATED_LAPLACE)
 
     val request = addProcessedResultValuesRequest {
       cmmsMeasurementConsumerId = reportResult.cmmsMeasurementConsumerId
