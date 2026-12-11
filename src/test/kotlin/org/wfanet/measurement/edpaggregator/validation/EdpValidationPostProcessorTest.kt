@@ -242,18 +242,15 @@ class EdpValidationPostProcessorTest {
   }
 
   @Test
-  fun `validate sends a deterministic name-based request id derived from the query`() {
+  fun `validate sends the same UUID4 request id each time the same query is sent`() {
     fakeCloudFunction.responseBody = resultResponse(10_000_000L)
+    val input = row(reportedImpressions = 10_000_000L)
 
-    postProcessor(logMeasurementValues = false)
-      .validate(listOf(row(reportedImpressions = 10_000_000L)))
+    val firstRequestId = sentRequestId(input)
+    val secondRequestId = sentRequestId(input)
 
-    val sentRequest =
-      DataProviderImpressionQueryRequest.parseFrom(fakeCloudFunction.lastRequestBody)
-    val expectedKey = "$DATA_PROVIDER|campaign|campaign-1|1700000000|1700086400"
-    val expectedRequestId =
-      UUID.nameUUIDFromBytes(expectedKey.toByteArray(Charsets.UTF_8)).toString()
-    assertThat(sentRequest.requestId).isEqualTo(expectedRequestId)
+    assertThat(UUID.fromString(firstRequestId).version()).isEqualTo(4)
+    assertThat(secondRequestId).isEqualTo(firstRequestId)
   }
 
   @Test
@@ -298,26 +295,25 @@ class EdpValidationPostProcessorTest {
   @Test
   fun `validate derives the request id from every entity and the filter`() {
     fakeCloudFunction.responseBody = resultResponse(10_000_000L)
+    val campaign1 = EdpValidationPostProcessor.Entity("campaign", "campaign-1", "")
+    val campaign2 = EdpValidationPostProcessor.Entity("campaign", "campaign-2", "")
     val input =
       row(reportedImpressions = 10_000_000L)
-        .copy(
-          entities =
-            listOf(
-              EdpValidationPostProcessor.Entity("campaign", "campaign-2", ""),
-              EdpValidationPostProcessor.Entity("campaign", "campaign-1", ""),
-            ),
-          filterExpression = "person.gender == 1",
-        )
+        .copy(entities = listOf(campaign2, campaign1), filterExpression = "person.gender == 1")
 
+    val requestId = sentRequestId(input)
+
+    assertThat(sentRequestId(input.copy(entities = listOf(campaign1, campaign2))))
+      .isEqualTo(requestId)
+    assertThat(sentRequestId(input.copy(entities = listOf(campaign1)))).isNotEqualTo(requestId)
+    assertThat(sentRequestId(input.copy(filterExpression = "person.gender == 2")))
+      .isNotEqualTo(requestId)
+    assertThat(sentRequestId(input.copy(filterExpression = ""))).isNotEqualTo(requestId)
+  }
+
+  private fun sentRequestId(input: EdpValidationPostProcessor.ImpressionDataRow): String {
     postProcessor(logMeasurementValues = false).validate(listOf(input))
-
-    val sentRequest =
-      DataProviderImpressionQueryRequest.parseFrom(fakeCloudFunction.lastRequestBody)
-    val expectedKey =
-      "$DATA_PROVIDER|campaign|campaign-1;campaign|campaign-2|1700000000|1700086400" +
-        "|filter=person.gender == 1"
-    assertThat(sentRequest.requestId)
-      .isEqualTo(UUID.nameUUIDFromBytes(expectedKey.toByteArray(Charsets.UTF_8)).toString())
+    return DataProviderImpressionQueryRequest.parseFrom(fakeCloudFunction.lastRequestBody).requestId
   }
 
   @Test

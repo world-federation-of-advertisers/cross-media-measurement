@@ -5279,11 +5279,7 @@ class ResultsFulfillerTest {
         .isEqualTo(interval.startTime.seconds)
       assertThat(sentRequest.query.timeInterval.endTime.seconds).isEqualTo(interval.endTime.seconds)
       assertThat(sentRequest.query.filter.expression).isEqualTo("person.gender==1")
-      val requestKey =
-        "$EDP_NAME|$VALIDATION_ENTITY_TYPE|$VALIDATION_ENTITY_ID|${interval.startTime.seconds}|" +
-          "${interval.endTime.seconds}|filter=person.gender==1"
-      assertThat(sentRequest.requestId)
-        .isEqualTo(UUID.nameUUIDFromBytes(requestKey.toByteArray(Charsets.UTF_8)).toString())
+      assertThat(UUID.fromString(sentRequest.requestId).version()).isEqualTo(4)
       verifyBlocking(requisitionsServiceMock, times(1)) { fulfillDirectRequisition(any()) }
     }
 
@@ -5323,6 +5319,10 @@ class ResultsFulfillerTest {
         )
 
       assertThat(run.reportResult()).isEqualTo("PASSED")
+      assertThat(
+          run.counterAttributeValues("edp_validation.queries_total", "edp_validation.verdict")
+        )
+        .containsExactly("WARNING")
       verifyBlocking(requisitionsServiceMock, times(1)) { fulfillDirectRequisition(any()) }
       verifyBlocking(requisitionsServiceMock, never()) { refuseRequisition(any()) }
     }

@@ -17,6 +17,8 @@
 package org.wfanet.measurement.edpaggregator.validation
 
 import io.opentelemetry.api.common.Attributes
+import java.nio.ByteBuffer
+import java.security.MessageDigest
 import java.time.Duration
 import java.util.UUID
 import java.util.logging.Level
@@ -152,10 +154,11 @@ class EdpValidationPostProcessor(
    * Deterministic request ID for a query, so retries of the same logical query are not seen as new
    * requests by the publisher cloud function (idempotency) and can be correlated across logs.
    *
-   * Derived as a name-based UUID over the fields that define the query — data provider, entities,
-   * time interval, and filter — so the same query always yields the same ID. The
-   * `DataProviderImpressionQueryRequest.request_id` field is annotated `format = UUID4`; a
-   * name-based UUID satisfies the UUID shape while remaining stable.
+   * Derived from an MD5 hash of the fields that define the query — data provider, entities, time
+   * interval, and filter — so the same query always yields the same ID. The hash is rendered in the
+   * RFC 4122 version-4 layout, with the version and variant bits set, to satisfy the `format =
+   * UUID4` annotation on `DataProviderImpressionQueryRequest.request_id`; a random UUID4 could not
+   * be reproduced on retry.
    *
    * @param dataProviderName resource name of the `DataProvider`
    * @param row the impression data row that defines the query
@@ -168,7 +171,11 @@ class EdpValidationPostProcessor(
       }
     val filter = if (row.filterExpression.isEmpty()) "" else "|filter=${row.filterExpression}"
     val key = "$dataProviderName|$entities|${row.startTimeSeconds}|${row.endTimeSeconds}$filter"
-    return UUID.nameUUIDFromBytes(key.toByteArray(Charsets.UTF_8)).toString()
+    val bytes = MessageDigest.getInstance("MD5").digest(key.toByteArray(Charsets.UTF_8))
+    bytes[6] = ((bytes[6].toInt() and 0x0f) or 0x40).toByte() // version 4
+    bytes[8] = ((bytes[8].toInt() and 0x3f) or 0x80).toByte() // IETF variant
+    val buffer = ByteBuffer.wrap(bytes)
+    return UUID(buffer.long, buffer.long).toString()
   }
 
   private fun validateDataProvider(
