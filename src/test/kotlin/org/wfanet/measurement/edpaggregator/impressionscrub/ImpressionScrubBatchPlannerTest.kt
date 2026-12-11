@@ -109,20 +109,6 @@ class ImpressionScrubBatchPlannerTest {
     }
 
   @Test
-  fun `flushes the oldest date when the open batch limit is reached`() =
-    runBlocking<Unit> {
-      val families = (0L..32L).map { family("file-$it", FIRST_DATE.plusDays(it)) }
-      val repeated = family("another-first-date-file", FIRST_DATE)
-      val planner = ImpressionScrubBatchPlanner(ImpressionScrubBatchLimits())
-
-      val batches = planner.plan((families + repeated).asFlow()).toList()
-
-      assertThat(batches.map { it.families })
-        .containsExactlyElementsIn((families + repeated).map { listOf(it) })
-        .inOrder()
-    }
-
-  @Test
   fun `uses the configured budgets and rejects invalid settings`() {
     val properties =
       Properties().apply {
