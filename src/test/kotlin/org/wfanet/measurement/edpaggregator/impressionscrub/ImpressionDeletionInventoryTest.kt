@@ -76,11 +76,12 @@ class ImpressionDeletionInventoryTest {
               ImpressionDeletionInventory.Objects { view, _, _ ->
                 when (view) {
                   View.LIVE -> emptyList<ListedGeneration>().iterator()
-                  View.VERSIONED -> sequence {
-                      yield(ListedGeneration(A, 1, 100))
-                      if (visibleInVersioned) yield(archive)
-                      moved = true
-                    }
+                  View.VERSIONED ->
+                    sequence {
+                        yield(ListedGeneration(A, 1, 100))
+                        if (visibleInVersioned) yield(archive)
+                        moved = true
+                      }
                       .iterator()
                   View.SOFT_DELETED -> listOfNotNull(archive.takeIf { moved }).iterator()
                 }

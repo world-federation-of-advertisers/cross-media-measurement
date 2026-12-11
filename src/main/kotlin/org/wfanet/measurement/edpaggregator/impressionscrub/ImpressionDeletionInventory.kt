@@ -35,7 +35,7 @@ class ImpressionDeletionInventory(
     meter
       .counterBuilder("edpa.impression_deletion.unregistered_live_raw_files")
       .setDescription(
-        "Live raw files with no Metadata Storage registration observed during deletion inventory",
+        "Live raw files with no Metadata Storage registration observed during deletion inventory"
       )
       .setUnit("{file}")
       .build()
@@ -45,7 +45,7 @@ class ImpressionDeletionInventory(
     meter
       .counterBuilder("edpa.impression_deletion.unregistered_archive_only_raw_files")
       .setDescription(
-        "Archive-only raw files with no Metadata Storage registration observed during deletion inventory",
+        "Archive-only raw files with no Metadata Storage registration observed during deletion inventory"
       )
       .setUnit("{file}")
       .build()
@@ -98,7 +98,7 @@ class ImpressionDeletionInventory(
         val live = checkNotNull(family.live) { "Registered impression has no live generation" }
         check(
           live.number == entry.generation ||
-            family.archived.any { it.number == entry.generation && !it.isSoftDeleted },
+            family.archived.any { it.number == entry.generation && !it.isSoftDeleted }
         ) {
           "A registered impression generation is missing"
         }
@@ -130,7 +130,7 @@ class ImpressionDeletionInventory(
       if (liveWithoutRegistration > 0) {
         unregisteredLiveFiles.add(liveWithoutRegistration)
         logger.warning(
-          "Deletion inventory found $liveWithoutRegistration live raw files with no Metadata Storage registration",
+          "Deletion inventory found $liveWithoutRegistration live raw files with no Metadata Storage registration"
         )
       }
       for (family in pending) {
@@ -168,7 +168,7 @@ class ImpressionDeletionInventory(
       if (archiveOnlyWithoutRegistration > 0) {
         unregisteredArchiveOnlyFiles.add(archiveOnlyWithoutRegistration)
         logger.info(
-          "Deletion inventory found $archiveOnlyWithoutRegistration archive-only raw files with no Metadata Storage registration",
+          "Deletion inventory found $archiveOnlyWithoutRegistration archive-only raw files with no Metadata Storage registration"
         )
       }
     }
@@ -209,7 +209,7 @@ class ImpressionDeletionInventory(
             live.consume(uri),
             regular.filterNot { it.generation in softGenerations },
             soft,
-          ),
+          )
         )
       }
       startUri = endUri
