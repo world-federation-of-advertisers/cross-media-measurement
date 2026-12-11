@@ -31,6 +31,7 @@ import io.opentelemetry.api.common.Attributes
 import io.opentelemetry.sdk.metrics.SdkMeterProvider
 import io.opentelemetry.sdk.testing.exporter.InMemoryMetricReader
 import java.nio.file.Files
+import java.security.GeneralSecurityException
 import java.time.LocalDate
 import java.time.ZoneOffset
 import java.util.Base64
@@ -1121,7 +1122,7 @@ class VidLabelingSinkTest {
             required int64 $EVENT_TIME_COLUMN;
             required binary campaign (STRING);
             required binary required_email (STRING);
-            optional binary nullable_id (STRING);
+            optional int32 nullable_id;
             optional int64 nullable_phone (UINT_64);
           }
           """
@@ -1143,6 +1144,7 @@ class VidLabelingSinkTest {
         .use {
           it.write(impression("all-blank", 1_000L))
           it.write(impression("zero-is-present", 2_000L).append("nullable_phone", 0L))
+          it.write(impression("integer-is-present", 3_000L).append("nullable_id", 123))
         }
       val reader = ParquetStorageClient(conf, Path(tempFolder.root.toURI()))
       val blob = checkNotNull(reader.getBlob(file.name))
@@ -1177,7 +1179,11 @@ class VidLabelingSinkTest {
       assertThat(populated.loggedInIdUserInfo.userId).isEmpty()
       assertThat(populated.phoneUserInfo.hasUserIdFingerprint()).isTrue()
       assertThat(populated.phoneUserInfo.userIdFingerprint).isEqualTo(0L)
-      assertThat(readImpressions(readSoleBlobDetails())).hasSize(2)
+      val integerId = inputs.getValue("integer-is-present").profileInfo
+      assertThat(integerId.loggedInIdUserInfo.userId).isEqualTo("123")
+      assertThat(integerId.phoneUserInfo.hasUserIdFingerprint()).isFalse()
+      assertThat(integerId.emailUserInfo.userId).isEmpty()
+      assertThat(readImpressions(readSoleBlobDetails())).hasSize(3)
       assertThat(
           counterValue(
             "edpa.vid_labeler.impressions_labeled_with_random_reference_id",
@@ -1494,15 +1500,22 @@ class VidLabelingSinkTest {
     runBlocking<Unit> {
       tempFolder.root.resolve("labeled").mkdirs()
       val publications = mutableListOf<LabeledOutputPublication>()
+      // Keep the writer from closing its channel before processBatch can enqueue the impression.
+      val encryptionKeySemaphore = Semaphore(permits = 1, acquiredPermits = 1)
       val sink =
         sink(
           contexts = listOf(context(ActiveWindow(startMicros = 1_000L, endMicros = 2_000L))),
           encryptKmsClient = FakeKmsClient(),
+          encryptionKeySemaphore = encryptionKeySemaphore,
           publicationObserver = { publications += it },
         )
-      sink.processBatch(listOf(rawEvent(eventTimeMicros = 1_500L, idByte = 1)))
+      try {
+        sink.processBatch(listOf(rawEvent(eventTimeMicros = 1_500L, idByte = 1)))
+      } finally {
+        encryptionKeySemaphore.release()
+      }
 
-      assertFailsWith<Exception> { sink.commit() }
+      assertFailsWith<GeneralSecurityException> { sink.commit() }
 
       val failure = publications.single()
       assertThat(failure.type).isEqualTo(LabeledOutputPublication.Type.LABELED_OUTPUT)
@@ -1560,6 +1573,7 @@ class VidLabelingSinkTest {
             throw failure
         }
       val failingKms = FakeKmsClient().apply { setAead(kekUri, failingAead) }
+      val encryptionKeySemaphore = Semaphore(permits = 1, acquiredPermits = 1)
       val output = CopyOnWriteArrayList<String>()
       val handler =
         object : java.util.logging.Handler() {
@@ -1579,10 +1593,15 @@ class VidLabelingSinkTest {
         sink(
           contexts = listOf(context(ActiveWindow(startMicros = 1_000L, endMicros = 2_000L))),
           encryptKmsClient = failingKms,
+          encryptionKeySemaphore = encryptionKeySemaphore,
           publicationObserver = { publications += it },
         )
       try {
-        sink.processBatch(listOf(rawEvent(eventTimeMicros = 1_500L, idByte = 1)))
+        try {
+          sink.processBatch(listOf(rawEvent(eventTimeMicros = 1_500L, idByte = 1)))
+        } finally {
+          encryptionKeySemaphore.release()
+        }
         assertFailsWith<Exception> { sink.commit() }
         assertThat(output.joinToString("\n")).doesNotContain(marker)
         assertThat(output.joinToString("\n")).contains("java.lang.IllegalStateException")

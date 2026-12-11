@@ -492,14 +492,16 @@ locals {
     }
   }
 
+  # Pin each function revision to its own config so older instances can still
+  # start during rollout and rollback.
   vid_labeling_dispatcher_config = {
     local_path  = var.vid_labeling_dispatcher_config_file_path
-    destination = "vid-labeling-dispatcher-config.textproto"
+    destination = "vid-labeling-dispatcher-config-${filesha256(var.vid_labeling_dispatcher_config_file_path)}.textproto"
   }
 
   vid_labeling_monitor_config = {
     local_path  = var.vid_labeling_monitor_config_file_path
-    destination = "vid-labeling-monitor-config.textproto"
+    destination = "vid-labeling-monitor-config-${filesha256(var.vid_labeling_monitor_config_file_path)}.textproto"
   }
 
   # Daily health checks select VidLabelingMonitor.runHealth with ?mode=health.
@@ -720,6 +722,12 @@ module "edp_aggregator" {
 
   depends_on = [google_project_iam_member.terraform_metric_writer]
 
+  impression_scrub_image_tag = var.image_tag
+  impression_scrub_dev_fixture = var.impression_scrub_dev_fixture_enabled ? {
+    metadata_target           = var.metadata_storage_public_api_target
+    secure_computation_target = var.secure_computation_public_api_target
+  } : null
+
   tee_consumers_enabled                                 = var.tee_consumers_enabled
   requisition_fulfiller_config                          = local.requisition_fulfiller_config
   pubsub_iam_service_account_member                     = module.secure_computation.secure_computation_internal_iam_service_account_member
@@ -732,6 +740,11 @@ module "edp_aggregator" {
   data_watcher_delete_service_account_name              = "edpa-data-watcher-delete"
   data_watcher_delete_trigger_service_account_name      = "edpa-data-delete-trigger"
   terraform_service_account                             = var.terraform_service_account
+  meta_impression_query_uber_jar_path                   = var.meta_impression_query_uber_jar_path
+  meta_impression_query_data_provider_name              = try("dataProviders/${var.data_provider_resource_ids["meta"]}", null)
+  meta_impression_query_edp_display_name                = "edpa_meta"
+  meta_impression_query_ad_account_id_metadata_key      = var.meta_impression_query_ad_account_id_metadata_key
+  kingdom_public_api_target                             = var.kingdom_public_api_target
   terraform_logging_notification_rules_role             = google_project_iam_custom_role.terraform_logging_notification_rules.id
   requisition_fetcher_service_account_name              = "edpa-requisition-fetcher"
   data_availability_sync_service_account_name           = "edpa-data-availability-sync"

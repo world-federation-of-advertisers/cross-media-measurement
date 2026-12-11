@@ -1210,10 +1210,16 @@ data "google_cloud_run_v2_service" "vid_labeling_reader" {
 }
 
 module "vid_labeling_tee_app" {
-  source   = "../mig"
+  source   = "../mig/vid-labeling"
   for_each = var.vid_labeling_workers
 
-  depends_on = [module.secrets, data.google_cloud_run_v2_service.vid_labeling_reader]
+  depends_on = [module.secrets]
+
+  # Only starting or updating the instance group needs to wait for the readers.
+  required_reader_revisions = {
+    for role, reader in data.google_cloud_run_v2_service.vid_labeling_reader :
+    role => reader.latest_ready_revision
+  }
 
   enabled                       = var.tee_consumers_enabled
   work_item_consumption_enabled = var.tee_consumers_enabled
@@ -1272,11 +1278,21 @@ resource "google_storage_bucket_iam_member" "vid_labeling_model_storage_viewer" 
 }
 
 # ---- VidLabelingDispatcher (HTTP Cloud Function, invoked by the DataWatcher) ----
-resource "google_storage_bucket_object" "upload_vid_labeling_dispatcher_config" {
-  name           = var.vid_labeling_dispatcher_config.destination
-  bucket         = module.config_files_bucket.storage_bucket.name
-  source         = var.vid_labeling_dispatcher_config.local_path
-  source_md5hash = filemd5(var.vid_labeling_dispatcher_config.local_path)
+# Preserve the previous config for function revisions that still point to it.
+removed {
+  from = google_storage_bucket_object.upload_vid_labeling_dispatcher_config
+
+  lifecycle {
+    destroy = false
+  }
+}
+
+resource "google_storage_bucket_object" "upload_vid_labeling_dispatcher_config_version" {
+  name            = var.vid_labeling_dispatcher_config.destination
+  bucket          = module.config_files_bucket.storage_bucket.name
+  source          = var.vid_labeling_dispatcher_config.local_path
+  source_md5hash  = filemd5(var.vid_labeling_dispatcher_config.local_path)
+  deletion_policy = "ABANDON"
 }
 
 module "vid_labeling_dispatcher_cloud_function" {
@@ -1285,7 +1301,7 @@ module "vid_labeling_dispatcher_cloud_function" {
 
   depends_on = [
     module.secrets,
-    google_storage_bucket_object.upload_vid_labeling_dispatcher_config,
+    google_storage_bucket_object.upload_vid_labeling_dispatcher_config_version,
   ]
 
   http_cloud_function_service_account_name = var.vid_labeling_dispatcher_service_account_name
@@ -1328,11 +1344,21 @@ resource "google_storage_bucket_iam_member" "vid_labeling_dispatcher_config_stor
 }
 
 # ---- VidLabelingMonitor (HTTP Cloud Function, triggered by Cloud Scheduler) ----
-resource "google_storage_bucket_object" "upload_vid_labeling_monitor_config" {
-  name           = var.vid_labeling_monitor_config.destination
-  bucket         = module.config_files_bucket.storage_bucket.name
-  source         = var.vid_labeling_monitor_config.local_path
-  source_md5hash = filemd5(var.vid_labeling_monitor_config.local_path)
+# Preserve the previous config for function revisions that still point to it.
+removed {
+  from = google_storage_bucket_object.upload_vid_labeling_monitor_config
+
+  lifecycle {
+    destroy = false
+  }
+}
+
+resource "google_storage_bucket_object" "upload_vid_labeling_monitor_config_version" {
+  name            = var.vid_labeling_monitor_config.destination
+  bucket          = module.config_files_bucket.storage_bucket.name
+  source          = var.vid_labeling_monitor_config.local_path
+  source_md5hash  = filemd5(var.vid_labeling_monitor_config.local_path)
+  deletion_policy = "ABANDON"
 }
 
 module "vid_labeling_monitor_cloud_function" {
@@ -1340,7 +1366,7 @@ module "vid_labeling_monitor_cloud_function" {
 
   depends_on = [
     module.secrets,
-    google_storage_bucket_object.upload_vid_labeling_monitor_config,
+    google_storage_bucket_object.upload_vid_labeling_monitor_config_version,
   ]
 
   http_cloud_function_service_account_name = var.vid_labeling_monitor_service_account_name
@@ -1399,7 +1425,7 @@ module "vid_labeling_healing_controller_cloud_function" {
 
   depends_on = [
     module.secrets,
-    google_storage_bucket_object.upload_vid_labeling_dispatcher_config,
+    google_storage_bucket_object.upload_vid_labeling_dispatcher_config_version,
     google_storage_bucket_object.upload_data_watcher_config,
   ]
 
@@ -1613,6 +1639,102 @@ module "vid_labeling_availability_monitoring" {
 
   publication_status_storage_roots = var.data_availability_publication_status_storage_roots
   publication_status_writer_member = "serviceAccount:${module.data_availability_sync_cloud_function.cloud_function_service_account.email}"
+}
+
+# Meta's DataProviderImpressionQuery adapter, built and published by edp-components. Results
+# Fulfiller calls it to compare its impression count with Meta's. The Meta credentials are created
+# in Secret Manager outside Terraform, so they never pass through Terraform state.
+locals {
+  deploy_meta_impression_query = (
+    var.meta_impression_query_uber_jar_path != null &&
+    var.meta_impression_query_uber_jar_path != ""
+  )
+  meta_impression_query_function_name = "meta-impression-query"
+
+  # To attribute an entity Meta hides to its ad account, the function looks up the entity's
+  # EventGroup in the Kingdom as Meta's DataProvider over mutual TLS. Each secret mounted as a file
+  # needs its own directory. Only resolved when the function is deployed, so an environment without
+  # it needs no certificates for Meta's DataProvider.
+  meta_impression_query_edp_certs = (
+    local.deploy_meta_impression_query
+    ? var.edps_certs[var.meta_impression_query_edp_display_name]
+    : null
+  )
+  meta_impression_query_tls_cert_file        = "/secrets/tls-cert/tls.pem"
+  meta_impression_query_tls_key_file         = "/secrets/tls-key/tls.key"
+  meta_impression_query_cert_collection_file = "/secrets/ca/trusted_root_ca.pem"
+}
+
+module "meta_impression_query_cloud_function" {
+  count  = local.deploy_meta_impression_query ? 1 : 0
+  source = "../http-cloud-function"
+
+  http_cloud_function_service_account_name = "meta-impression-query"
+  terraform_service_account                = var.terraform_service_account
+  function_name                            = local.meta_impression_query_function_name
+  entry_point                              = "org.wfanet.measurement.edpcomponents.meta.MetaImpressionQueryFunction"
+  extra_env_vars = join(",", [
+    "DATA_PROVIDER_NAME=${var.meta_impression_query_data_provider_name}",
+    "OTEL_METRICS_EXPORTER=google_cloud_monitoring",
+    "OTEL_SERVICE_NAME=meta.impression_query",
+    "KINGDOM_TARGET=${var.kingdom_public_api_target}",
+    "TLS_CERT_FILE=${local.meta_impression_query_tls_cert_file}",
+    "TLS_KEY_FILE=${local.meta_impression_query_tls_key_file}",
+    "CERT_COLLECTION_FILE=${local.meta_impression_query_cert_collection_file}",
+    "ENTITY_METADATA_AD_ACCOUNT_ID_KEY=${var.meta_impression_query_ad_account_id_metadata_key}",
+  ])
+  secret_mappings = join(",", [
+    "META_ACCESS_TOKEN=meta-access-token:latest",
+    "META_APP_SECRET=meta-app-secret:latest",
+    "${local.meta_impression_query_tls_cert_file}=${local.meta_impression_query_edp_certs.tls_pem.secret_id}:latest",
+    "${local.meta_impression_query_tls_key_file}=${local.meta_impression_query_edp_certs.tls_key.secret_id}:latest",
+    "${local.meta_impression_query_cert_collection_file}=${var.trusted_root_ca_collection.secret_id}:latest",
+  ])
+  uber_jar_path = var.meta_impression_query_uber_jar_path
+  secrets_to_access = [
+    "meta-access-token",
+    "meta-app-secret",
+    local.meta_impression_query_edp_certs.tls_pem.secret_id,
+    local.meta_impression_query_edp_certs.tls_key.secret_id,
+    var.trusted_root_ca_collection.secret_id,
+  ]
+
+  # Below Results Fulfiller's 30-second deadline, so the function stops spending Meta quota once
+  # the caller has stopped waiting.
+  timeout_seconds = 25
+}
+
+resource "google_cloud_run_service_iam_member" "meta_impression_query_invoker" {
+  count = local.deploy_meta_impression_query ? 1 : 0
+  # Depending on the whole module orders teardown: this binding is removed before the module's
+  # lifecycle resource deletes the function.
+  depends_on = [module.meta_impression_query_cloud_function]
+  service    = local.meta_impression_query_function_name
+  role       = "roles/run.invoker"
+  member     = "serviceAccount:${module.result_fulfiller_tee_app.mig_service_account.email}"
+}
+
+resource "google_project_iam_member" "meta_impression_query_metric_writer" {
+  count   = local.deploy_meta_impression_query ? 1 : 0
+  project = data.google_project.project.id
+  role    = "roles/monitoring.metricWriter"
+  member  = "serviceAccount:${module.meta_impression_query_cloud_function[0].cloud_function_service_account.email}"
+}
+
+# One dashboard for every EDP component function. The metric names and labels come from
+# edp-components' EdpComponentMetrics; change both together.
+resource "google_monitoring_dashboard" "edp_component_functions" {
+  count          = local.deploy_meta_impression_query ? 1 : 0
+  dashboard_json = file("${path.module}/edp_component_functions_dashboard.json")
+}
+
+# Lets Update CMMS mint an ID token as the Results Fulfiller, so the post-deploy test calls the
+# function with the same identity, and therefore the same invoker binding, as production.
+resource "google_service_account_iam_member" "terraform_can_mint_results_fulfiller_tokens" {
+  count              = local.deploy_meta_impression_query ? 1 : 0
+  service_account_id = module.result_fulfiller_tee_app.mig_service_account.name
+  role               = "roles/iam.serviceAccountOpenIdTokenCreator"
+  member             = "serviceAccount:${var.terraform_service_account}"
 }
 
 locals {

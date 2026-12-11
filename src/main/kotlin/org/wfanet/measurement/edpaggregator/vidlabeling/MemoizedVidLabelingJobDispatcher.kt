@@ -175,7 +175,11 @@ class MemoizedVidLabelingJobDispatcher(
    * redelivered last-job-out is a no-op.
    */
   private suspend fun publishVidLabelerWorkItem(job: VidLabelingJob) {
-    val params = vidLabelerParamsTemplate.copy { vidLabelingJob = job.name }
+    val params =
+      vidLabelerParamsTemplate.copy {
+        rawImpressionUpload = this@MemoizedVidLabelingJobDispatcher.rawImpressionUpload
+        vidLabelingJob = job.name
+      }
     val workItemId = WorkItemIds.forVidLabeler(job.name)
     var outcome = "created"
     try {
@@ -244,6 +248,7 @@ class MemoizedVidLabelingJobDispatcher(
       require(params.eventTemplateVersion > 0) { "event_template_version must be set" }
       return vidLabelerParams {
         dataProvider = params.dataProvider
+        referenceBucketColumns.addAll(params.referenceBucketColumnsList)
         rawImpressionsStorageParams =
           VidLabelerParamsKt.storageParams {
             gcsProjectId = params.rawImpressionStorageParams.gcsProjectId

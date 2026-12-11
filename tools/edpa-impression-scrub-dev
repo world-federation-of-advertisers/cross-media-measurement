@@ -1,0 +1,51 @@
+#!/usr/bin/env bash
+# Copyright 2026 The Cross-Media Measurement Authors
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+set -euo pipefail
+umask 077
+cd "$(dirname "$0")/.."
+
+project=halo-cmm-dev
+scratch=$(mktemp -d)
+trap 'rm -rf "$scratch"' EXIT
+
+secret() {
+  gcloud secrets versions access latest --project="$project" --secret="$1" --out-file="$2"
+}
+
+case "${1:-}" in
+  test)
+    secret edpa-tee-app-tls-pem "$scratch/client.pem"
+    secret edpa-tee-app-tls-key "$scratch/client.key"
+    secret securecomputation-root-ca "$scratch/secure-computation.pem"
+    secret edpaggregator-root-ca "$scratch/edpa.pem"
+    cat > "$scratch/fixture.properties" <<EOF
+cert-file=$scratch/client.pem
+key-file=$scratch/client.key
+cert-collection-file=$scratch/secure-computation.pem
+metadata-cert-collection-file=$scratch/edpa.pem
+EOF
+    export IMPRESSION_SCRUB_CLOUD_FIXTURE="$scratch/fixture.properties"
+    # The fixture and Application Default Credentials are files on this runner.
+    bazel test //src/test/kotlin/org/wfanet/measurement/edpaggregator/impressionscrub:ImpressionScrubCloudTest \
+      --test_env="LD_LIBRARY_PATH=$(bazel info output_base)/external/cloud-spanner-emulator-bin+" \
+      --test_env=IMPRESSION_SCRUB_CLOUD_FIXTURE --test_env=GOOGLE_APPLICATION_CREDENTIALS \
+      --test_env=GOOGLE_CLOUD_PROJECT --strategy=TestRunner=local --nocache_test_results --test_output=streamed
+    ;;
+  *)
+    echo "Usage: $0 test" >&2
+    exit 2
+    ;;
+esac

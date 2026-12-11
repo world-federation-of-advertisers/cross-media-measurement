@@ -39,6 +39,7 @@ import org.mockito.kotlin.doAnswer
 import org.mockito.kotlin.doReturn
 import org.mockito.kotlin.mock
 import org.mockito.kotlin.never
+import org.mockito.kotlin.times
 import org.mockito.kotlin.verifyBlocking
 import org.wfanet.measurement.common.crypto.tink.testing.FakeKmsClient
 import org.wfanet.measurement.common.pack
@@ -328,6 +329,13 @@ class VidRankBuilderAppTest {
                   }
                 }
               }
+            // The same RankerJob already owns the handoff, and Phase 2 has since completed.
+            onBlocking { markRawImpressionUploadModelLineLabeling(any(), any()) } doReturn
+              rawImpressionUploadModelLine {
+                name = PARENT_NAME
+                cmmsModelLine = MODEL_LINE
+                state = RawImpressionUploadModelLine.State.COMPLETED
+              }
           }
         var writes = 0
         val output =
@@ -365,7 +373,9 @@ class VidRankBuilderAppTest {
         assertThat(writes).isEqualTo(1)
         assertThat(reads).isEqualTo(2)
         verifyBlocking(jobs, never()) { markRankerJobSucceeded(any(), any()) }
-        verifyBlocking(lines, never()) { markRawImpressionUploadModelLineLabeling(any(), any()) }
+        verifyBlocking(lines, times(if (completed) 1 else 0)) {
+          markRawImpressionUploadModelLineLabeling(any(), any())
+        }
       }
     }
 
@@ -487,13 +497,23 @@ class VidRankBuilderAppTest {
   fun `runWork carries the queued version and other pass-through fields into VidLabelerParams`() =
     runBlocking<Unit> {
       val published = mutableListOf<CreateWorkItemRequest>()
-      val queuedParams = buildMessage(validParams().copy { eventTemplateVersion = 3 })
+      val queuedParams =
+        buildMessage(
+          validParams().copy {
+            eventTemplateVersion = 3
+            referenceBucketColumns.addAll(listOf("bucket_a", "bucket_b"))
+          }
+        )
 
       createApp(workItemsStub = recordingWorkItems(published)).runWork(queuedParams)
 
       val labelerParams = publishedParams(published.single())
       assertThat(labelerParams.dataProvider).isEqualTo(DATA_PROVIDER)
+      assertThat(labelerParams.rawImpressionUpload).isEqualTo(UPLOAD)
+      assertThat(labelerParams.vidLabelingJob.substringBeforeLast("/vidLabelingJobs/"))
+        .isEqualTo(labelerParams.rawImpressionUpload)
       assertThat(labelerParams.modelLinesList).containsExactly(MODEL_LINE)
+      assertThat(labelerParams.referenceBucketColumnsList).containsExactly("bucket_a", "bucket_b")
       assertThat(labelerParams.modelBlobPathsMap.getValue(MODEL_LINE)).isEqualTo("model/blob")
       assertThat(labelerParams.modelStorageParams.gcsProjectId).isEqualTo("test-project")
       assertThat(labelerParams.vidLabelingJob).isNotEmpty()
