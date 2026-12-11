@@ -141,32 +141,28 @@ internal object ImpressionScrubDevFixture {
         "message impressions { required binary event_id (STRING); optional binary reference_bucket (STRING); }"
       )
     val groups = SimpleGroupFactory(schema)
-    val parquet = File(directory, "synthetic.parquet")
-    ExampleParquetWriter.builder(Path(parquet.toURI()))
-      .withType(schema)
-      .withConf(config)
-      .build()
-      .use {
-        it.write(
-          groups
-            .newGroup()
-            .append("event_id", "erase-me")
-            .append("reference_bucket", selectedBucket)
-        )
-        it.write(
-          groups
-            .newGroup()
-            .append("event_id", "keep-me")
-            .append("reference_bucket", "different-bucket")
-        )
-        it.write(
-          groups
-            .newGroup()
-            .append("event_id", "unrelated")
-            .append("reference_bucket", "keep-" + runId)
-        )
-      }
-    val parquetBytes = parquet.readBytes()
+    fun writeParquet(name: String, rows: List<Pair<String, String>>): ByteArray {
+      val parquet = File(directory, name)
+      ExampleParquetWriter.builder(Path(parquet.toURI()))
+        .withType(schema)
+        .withConf(config)
+        .build()
+        .use { writer ->
+          for ((eventId, bucket) in rows) {
+            writer.write(
+              groups.newGroup().append("event_id", eventId).append("reference_bucket", bucket)
+            )
+          }
+        }
+      return parquet.readBytes()
+    }
+    val liveRows =
+      listOf(
+        "erase-me" to selectedBucket,
+        "keep-me" to "different-bucket",
+        "unrelated" to "keep-$runId",
+      )
+    val parquetBytes = writeParquet("synthetic.parquet", liveRows)
     fun create(
       name: String,
       bytes: ByteArray,
@@ -189,7 +185,12 @@ internal object ImpressionScrubDevFixture {
         val date = LocalDate.of(2026, 1, day)
         val raw = "raw/$date/$runId.parquet"
         val seedPlan = rawSeeds.begin(raw)
-        val archived = create(raw, parquetBytes, seedPlan = seedPlan)
+        val archiveBytes =
+          writeParquet(
+            "synthetic-archive-$suffix.parquet",
+            liveRows + ("archive-only-$suffix" to "archive-only-$runId"),
+          )
+        val archived = create(raw, archiveBytes, seedPlan = seedPlan)
         val published = create(raw, parquetBytes, archived.generation, seedPlan)
         val doneName = seedPlan.doneName
         val done = create(doneName, "synthetic fixture".encodeToByteArray(), seedPlan = seedPlan)

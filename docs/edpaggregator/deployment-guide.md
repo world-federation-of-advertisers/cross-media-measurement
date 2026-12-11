@@ -2498,8 +2498,8 @@ private network. The public server relays to the internal journal, which verifie
 that publication is tied to the same EDP's active deletion.
 
 Publish and allowlist the attested `edp-aggregator/impression_scrub` image for the EDPs it will serve.
-Provision `impression-scrub-queue`, `impression-scrub-subscription`, and the dead-letter route as
-for other EDPA WorkItems. Add this queue to the Control Plane config only when its Pub/Sub route
+Provision `impression-deletion-queue`, `impression-deletion-subscription`, and the dead-letter
+route as for other EDPA WorkItems. Add this queue to the Control Plane config only when its Pub/Sub route
 and worker are ready. The queue accepts
 `type.googleapis.com/wfa.measurement.securecomputation.controlplane.v1alpha.WorkItem.WorkItemParams`.
 If upgrading an installation that ran the earlier worker, pause submissions before replacing
@@ -2640,4 +2640,13 @@ soft-deleted objects.
 Before a scrub, pause direct storage writers and replays for the scope and let outstanding reads
 finish. The Metadata Storage fence drains VID labeling and availability sync, but it cannot stop
 third-party GCS writers or a Results Fulfiller that has already loaded an older generation.
-Use an isolated, synthetic EDP for the first cloud test.
+Use an isolated, synthetic EDP for the first cloud test. The dev fixture runner
+expects the dedicated operator credentials in Secret Manager as
+`edpa-deletion-submitter-tls-pem` and `edpa-deletion-submitter-tls-key`. Grant
+the test runner access only when it is approved to submit synthetic deletions.
+Grant the GKE configuration job access to the public certificate secret only,
+and set `EDPA_DELETION_SUBMITTER_ENABLED` to `"true"` in
+`.github/env-configs/dev/cmms.json` before deploying the approved synthetic test
+environment. This pins the certificate on the dev Metadata Storage API. The
+setting defaults to disabled. The test uses the shared EDPA identity for
+seeding and checking the fixture catalog.

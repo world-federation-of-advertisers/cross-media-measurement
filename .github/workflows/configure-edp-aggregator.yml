@@ -74,6 +74,7 @@ jobs:
     - name: Write ~/.bazelrc
       env:
         IMAGE_TAG: ${{ inputs.image-tag }}
+        IMPRESSION_DELETION_ENABLED: ${{ inputs.environment == 'dev' && fromJSON(steps.cmms-config.outputs.config).IMPRESSION_SCRUB_DEV_FIXTURE_ENABLED == 'true' && fromJSON(steps.cmms-config.outputs.config).EDPA_DELETION_SUBMITTER_ENABLED == 'true' }}
       run: |
         cat << EOF > ~/.bazelrc
         common --config=ci
@@ -84,6 +85,7 @@ jobs:
         build --define "spanner_instance=$SPANNER_INSTANCE"
         build --define "kingdom_public_api_target=$KINGDOM_PUBLIC_API_TARGET"
         build --define "impression_scrub_enabled=$IMPRESSION_SCRUB_DEV_FIXTURE_ENABLED"
+        build --define "impression_deletion_enabled=$IMPRESSION_DELETION_ENABLED"
         EOF
 
     - name: Set up Bazel
@@ -135,14 +137,24 @@ jobs:
         cp "$BAZEL_BIN/src/main/k8s/testing/secretfiles/edp_aggregator_trusted_certs.pem"
         "$KUSTOMIZATION_PATH/src/main/k8s/dev/edp_aggregator_config/trusted_certs.pem"
 
-    - name: Configure the EDPA operator for impression publication
+    - name: Configure the EDPA worker for impression publication
       if: fromJSON(steps.cmms-config.outputs.config).IMPRESSION_SCRUB_DEV_FIXTURE_ENABLED == 'true'
       run: |
         set -euo pipefail
         config="$KUSTOMIZATION_PATH/src/main/k8s/dev/edp_aggregator_config"
-        # Use the same operator certificate provisioned for all dev EDPA workers.
+        # Use the shared client certificate provisioned for dev EDPA workers.
         cp src/main/k8s/testing/secretfiles/edpa_tee_app_tls.pem "$config/"
         printf '    - edpa_tee_app_tls.pem\n' >> "$config/kustomization.yaml"
+
+    - name: Configure the dedicated deletion submitter certificate
+      if: env.IMPRESSION_SCRUB_DEV_FIXTURE_ENABLED == 'true' && inputs.environment == 'dev' && fromJSON(steps.cmms-config.outputs.config).EDPA_DELETION_SUBMITTER_ENABLED == 'true'
+      run: |
+        set -euo pipefail
+        config="$KUSTOMIZATION_PATH/src/main/k8s/dev/edp_aggregator_config"
+        gcloud secrets versions access latest --project="$GCLOUD_PROJECT" \
+          --secret=edpa-deletion-submitter-tls-pem \
+          --out-file="$config/edpa_deletion_submitter_tls.pem"
+        printf '    - edpa_deletion_submitter_tls.pem\n' >> "$config/kustomization.yaml"
 
     - name: Copy kingdom root cert
       run: >
