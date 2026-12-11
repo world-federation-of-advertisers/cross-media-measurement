@@ -325,6 +325,98 @@ class BasicReportReportingSetBackfillerTest {
     }
 
   @Test
+  fun `run blocks a populated legacy component ID before primitive migration`() =
+    runBlocking<Unit> {
+      createNonCampaignGroup()
+      insertTestBasicReport(
+        BASIC_REPORT_ID,
+        EXTERNAL_BASIC_REPORT_ID,
+        INVALID_CAMPAIGN_GROUP_ID,
+        listOf(ComponentSpec(externalReportingSetId = INVALID_CAMPAIGN_GROUP_ID)),
+      )
+      val seeded = readInternalBasicReport().toBuilder()
+      seeded.detailsBuilder.clearResultGroupSpecs()
+      writeTestReport(seeded.build())
+
+      assertBlockingIdentityRuns()
+    }
+
+  @Test
+  fun `run blocks mixed populated and blank legacy component IDs before composite migration`() =
+    runBlocking<Unit> {
+      createCompositeNonCampaignGroup(externalCampaignGroupId = "")
+      createNonCampaignGroup(CUSTOM_COMPONENT_ID, listOf(EVENT_GROUP_ID_1, EVENT_GROUP_ID_2))
+      val components = compositeUniverseComponents().toMutableList()
+      components[0] = components[0].copy(externalReportingSetId = CUSTOM_COMPONENT_ID)
+      insertTestBasicReport(
+        BASIC_REPORT_ID,
+        EXTERNAL_BASIC_REPORT_ID,
+        COMPOSITE_NON_CAMPAIGN_GROUP_ID,
+        components,
+      )
+      val seeded = readInternalBasicReport().toBuilder()
+      seeded.detailsBuilder.clearResultGroupSpecs()
+      writeTestReport(seeded.build())
+
+      assertBlockingIdentityRuns()
+    }
+
+  @Test
+  fun `run blocks an empty legacy group with a valid Campaign Group`() =
+    runBlocking<Unit> {
+      createCampaignGroup()
+      insertTestBasicReport()
+      val seeded = readInternalBasicReport().toBuilder()
+      seeded.detailsBuilder.clearResultGroupSpecs()
+      seeded.resultDetailsBuilder.addResultGroups(internalResultGroup {})
+      writeTestReport(seeded.build())
+
+      assertBlockingIdentityRuns()
+    }
+
+  @Test
+  fun `run blocks empty legacy summaries with a valid Campaign Group`() =
+    runBlocking<Unit> {
+      createCampaignGroup()
+      insertTestBasicReport()
+      val seeded = readInternalBasicReport().toBuilder()
+      seeded.detailsBuilder.clearResultGroupSpecs()
+      seeded.resultDetailsBuilder
+        .getResultGroupsBuilder(0)
+        .addResults(InternalResultGroupKt.result {})
+      writeTestReport(seeded.build())
+
+      assertBlockingIdentityRuns()
+    }
+
+  @Test
+  fun `run blocks missing legacy groups with a valid Campaign Group`() =
+    runBlocking<Unit> {
+      createCampaignGroup()
+      insertTestBasicReport()
+      val seeded = readInternalBasicReport().toBuilder()
+      seeded.detailsBuilder.clearResultGroupSpecs()
+      seeded.resultDetailsBuilder.clearResultGroups()
+      writeTestReport(seeded.build())
+
+      assertBlockingIdentityRuns()
+    }
+
+  @Test
+  fun `run blocks empty legacy groups even when all component IDs are populated`() =
+    runBlocking<Unit> {
+      createCampaignGroup()
+      val componentId = createChildReportingSet(listOf(EVENT_GROUP_ID_1, EVENT_GROUP_ID_2))
+      insertTestBasicReport(externalReportingSetId = componentId)
+      val seeded = readInternalBasicReport().toBuilder()
+      seeded.detailsBuilder.clearResultGroupSpecs()
+      seeded.resultDetailsBuilder.addResultGroups(internalResultGroup {})
+      writeTestReport(seeded.build())
+
+      assertBlockingIdentityRuns()
+    }
+
+  @Test
   fun `run migrates a primitive Campaign Group with a populated filtered custom component`() =
     runBlocking<Unit> {
       createNonCampaignGroup(INVALID_CAMPAIGN_GROUP_ID, listOf(EVENT_GROUP_ID_1))

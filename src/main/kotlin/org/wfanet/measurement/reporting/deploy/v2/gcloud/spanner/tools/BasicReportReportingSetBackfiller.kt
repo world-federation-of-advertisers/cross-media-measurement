@@ -396,6 +396,19 @@ class BasicReportReportingSetBackfiller(
     val hasStoredResultGroupSpecs = basicReport.details.resultGroupSpecsCount > 0
     if (
       campaignGroupChanged &&
+        !hasStoredResultGroupSpecs &&
+        componentSummaries.any { it.externalReportingSetId.isNotEmpty() }
+    ) {
+      unresolvedComponents++
+      skipped++
+      logger.warning {
+        "BasicReport $externalBasicReportId has populated component ReportingSet IDs without " +
+          "stored request evidence. Not updating its Campaign Group."
+      }
+      return
+    }
+    if (
+      (campaignGroupChanged || !hasStoredResultGroupSpecs) &&
         ((hasStoredResultGroupSpecs &&
           basicReport.details.resultGroupSpecsCount !=
             basicReport.resultDetails.resultGroupsCount) ||
@@ -412,8 +425,7 @@ class BasicReportReportingSetBackfiller(
       skipped++
       logger.warning {
         "BasicReport $externalBasicReportId has missing or empty result groups or component " +
-          "summaries. " +
-          "Not updating its Campaign Group."
+          "summaries. Not updating."
       }
       return
     }

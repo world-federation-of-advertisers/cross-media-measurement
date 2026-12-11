@@ -164,11 +164,17 @@ stored request, and every group must contain at least one result. Missing, extra
 or empty groups block the whole report before either database is changed.
 
 Legacy reports with no stored result-group specs can migrate using their recorded
-DataProvider component identities and EventGroups. They must contain at least one
-result group, and every result must have non-empty component summaries with
-populated DataProvider IDs. The component membership, metric identity, Campaign
-Group universe, and linked-result checks still apply. The tool does not infer
-custom component identities or reconstruct request specs from results.
+DataProvider component identities and EventGroups only when all component
+ReportingSet IDs are blank. A populated component ID has no request evidence
+proving whether its identity must be preserved, so it blocks a Campaign Group
+change. Every report without stored specs must contain at least one result group,
+every group must contain results, and every result must contain component
+summaries with populated DataProvider IDs, even when its Campaign Group is
+already valid.
+The component membership, metric identity, Campaign Group universe, and
+linked-result checks still apply. The tool does not infer custom component
+identities or reconstruct request specs from results. After migration, reruns
+validate the populated IDs under the valid Campaign Group without remapping them.
 
 Every result must contain the same number of custom component summaries as
 ReportingSets in its stored request. For DataProvider components, each result
@@ -223,7 +229,7 @@ already-assigned Campaign Group reference is left unchanged. A report is also
 left unchanged when a component has no EventGroups, references an unknown
 EventGroup, has a blank DataProvider without explicit request evidence or
 unique membership, identifies a custom ReportingSet that is missing, empty,
-or invalid, has an
+or invalid, needs a Campaign Group change but has an
 existing ReportingSet ID without stored request evidence of its identity,
 disagrees with the custom component identity stored in the request, omits an
 EventGroup contained in the referenced Campaign Group source, or has linked
