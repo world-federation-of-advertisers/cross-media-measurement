@@ -168,3 +168,8 @@ kt_jvm_library(
         "//src/test/kotlin/org/wfanet/measurement/edpaggregator:__subpackages__",
     ],
 )
+
+kt_jvm_library(
+    name = "rank_attempt_object_key",
+    srcs = ["RankAttemptObjectKey.kt"],
+)
