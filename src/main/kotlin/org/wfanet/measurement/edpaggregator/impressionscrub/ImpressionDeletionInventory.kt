@@ -14,8 +14,10 @@
 
 package org.wfanet.measurement.edpaggregator.impressionscrub
 
+import io.opentelemetry.api.metrics.Meter
 import java.time.LocalDate
 import java.util.Arrays
+import java.util.logging.Logger
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.channels.ReceiveChannel
@@ -26,13 +28,35 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.buffer
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.produceIn
+import org.wfanet.measurement.common.Instrumentation
 import org.wfanet.measurement.edpaggregator.impressionscrub.ImpressionScrubFileFamily.Generation
 
 /** Joins paged object listings with raw impression registrations using bounded memory. */
 class ImpressionDeletionInventory(
   private val objects: Objects,
   private val registrations: Registrations,
+  meter: Meter = Instrumentation.meter,
 ) {
+  private val unregisteredLiveFiles by lazy {
+    meter
+      .counterBuilder("edpa.impression_deletion.unregistered_live_raw_files")
+      .setDescription(
+        "Live raw files with no Metadata Storage registration observed during deletion inventory"
+      )
+      .setUnit("{file}")
+      .build()
+  }
+
+  private val unregisteredArchiveOnlyFiles by lazy {
+    meter
+      .counterBuilder("edpa.impression_deletion.unregistered_archive_only_raw_files")
+      .setDescription(
+        "Archive-only raw files with no Metadata Storage registration observed during deletion inventory"
+      )
+      .setUnit("{file}")
+      .build()
+  }
+
   enum class View {
     LIVE,
     VERSIONED,
@@ -67,13 +91,17 @@ class ImpressionDeletionInventory(
   fun list(): Flow<ImpressionScrubFileFamily> = flow {
     val pending = ArrayList<ImpressionScrubFileFamily>(LOOKUP_SIZE)
     var matched = 0L
+    var archiveOnlyWithoutRegistration = 0L
 
     suspend fun flush() {
       val dates = mutableMapOf<String, LocalDate>()
       val pins = mutableMapOf<String, MutableSet<Long>>()
       val families = pending.associateBy { it.uri }
+      // An older registered generation still counts as a registration for this name.
+      val unregisteredUris = families.keys.toMutableSet()
       registrations.list(families.keys.toList()).collect { entry ->
         val family = checkNotNull(families[entry.uri]) { "Unexpected impression registration" }
+        unregisteredUris.remove(entry.uri)
         val live = checkNotNull(family.live) { "Registered impression has no live generation" }
         check(
           live.number == entry.generation ||
@@ -91,6 +119,29 @@ class ImpressionDeletionInventory(
         }
         matched++
       }
+      var liveWithoutRegistration = 0L
+      for (uri in unregisteredUris) {
+        val family = families.getValue(uri)
+        val live = family.live
+        if (live == null) {
+          archiveOnlyWithoutRegistration++
+          for (archive in family.archived) {
+            logger.info {
+              "Unregistered archive-only raw file: uri=$uri generation=${archive.number} " +
+                "soft_deleted=${archive.isSoftDeleted}"
+            }
+          }
+        } else {
+          liveWithoutRegistration++
+          logger.warning { "Unregistered live raw file: uri=$uri generation=${live.number}" }
+        }
+      }
+      if (liveWithoutRegistration > 0) {
+        unregisteredLiveFiles.add(liveWithoutRegistration)
+        logger.warning(
+          "Deletion inventory found $liveWithoutRegistration live raw files with no Metadata Storage registration"
+        )
+      }
       for (family in pending) {
         val eventDate = dates[family.uri]
         check(family.live == null || eventDate != null) {
@@ -103,24 +154,35 @@ class ImpressionDeletionInventory(
       pending.clear()
     }
 
-    listGenerationFamilies().collect { family ->
-      val uri = family.uri
-      val liveEntries = family.live
-      check(liveEntries.size <= 1) { "Multiple live generations for one object" }
-      val active = liveEntries.firstOrNull()?.toGeneration()
-      val regular = family.versioned.map { it.toGeneration() }
-      check(active == null || active in regular) { "The live impression changed during listing" }
-      val archived =
-        regular.filter { it.number != active?.number } +
-          family.softDeleted.map { it.toGeneration(isSoftDeleted = true) }
-      pending += ImpressionScrubFileFamily(uri, null, active, archived.sortedBy { it.number })
-      if (pending.size == LOOKUP_SIZE) flush()
-    }
-    if (pending.isNotEmpty()) flush()
+    try {
+      listGenerationFamilies().collect { family ->
+        val uri = family.uri
+        val liveEntries = family.live
+        check(liveEntries.size <= 1) { "Multiple live generations for one object" }
+        val active = liveEntries.firstOrNull()?.toGeneration()
+        val regular = family.versioned.map { it.toGeneration() }
+        check(active == null || active in regular) { "The live impression changed during listing" }
+        val archived =
+          regular.filter { it.number != active?.number } +
+            family.softDeleted.map { it.toGeneration(isSoftDeleted = true) }
+        pending += ImpressionScrubFileFamily(uri, null, active, archived.sortedBy { it.number })
+        if (pending.size == LOOKUP_SIZE) flush()
+      }
+      if (pending.isNotEmpty()) flush()
 
-    var total = 0L
-    registrations.list().collect { total++ }
-    check(matched == total) { "Some raw impression registrations have no matching storage object" }
+      var total = 0L
+      registrations.list().collect { total++ }
+      check(matched == total) {
+        "Some raw impression registrations have no matching storage object"
+      }
+    } finally {
+      if (archiveOnlyWithoutRegistration > 0) {
+        unregisteredArchiveOnlyFiles.add(archiveOnlyWithoutRegistration)
+        logger.info(
+          "Deletion inventory found $archiveOnlyWithoutRegistration archive-only raw files with no Metadata Storage registration"
+        )
+      }
+    }
   }
 
   private fun listGenerationFamilies(): Flow<ListedFamily> = flow {
@@ -190,6 +252,7 @@ class ImpressionDeletionInventory(
   companion object {
     private const val LOOKUP_SIZE = 500
     private const val VERSIONED_RANGE_SIZE = 1_000
+    private val logger = Logger.getLogger(ImpressionDeletionInventory::class.java.name)
 
     private fun ListedGeneration.toGeneration(isSoftDeleted: Boolean = false) =
       Generation(generation, sizeBytes, isSoftDeleted)
@@ -230,12 +293,16 @@ fun Flow<ImpressionScrubFileFamily>.unstagedImpressionGenerations(
       }
       val matched = if (before?.uri == now.uri) before else null
       val live = now.live
-      if (live != null && live != matched?.live) {
+      val stagedLive = matched?.live
+      // A sealed inventory may omit the sizes used for planning.
+      if (live != null && live.number != stagedLive?.number) {
         emit(UnstagedImpressionGeneration(ScrubObjectVersion(now.uri, live.number), false, false))
       }
-      val stagedArchives = matched?.archived?.toHashSet().orEmpty()
+      val stagedArchives = matched?.archived.orEmpty().associateBy { it.number }
       for (archived in now.archived) {
-        if (archived != matched?.live && archived !in stagedArchives) {
+        val staged =
+          stagedArchives[archived.number] ?: stagedLive?.takeIf { it.number == archived.number }
+        if (staged?.isSoftDeleted != archived.isSoftDeleted) {
           emit(
             UnstagedImpressionGeneration(
               ScrubObjectVersion(now.uri, archived.number),
