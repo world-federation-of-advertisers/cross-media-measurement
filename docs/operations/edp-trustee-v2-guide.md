@@ -42,48 +42,17 @@ You write no code.
 
 ## If you have your own implementation
 
-### What you receive
+What you write:
 
-A TrusTEE v2 `Requisition` has `protocol_config.measurement_type` set to
-`MULTI` and a `trus_tee_v2` protocol. Its specs are in plaintext and unsigned:
-
-*   `unsigned_measurement_spec`: a `MeasurementSpec` holding a
-    `MultiMeasurementSpec` and the VID sampling interval.
-*   `requisition_spec`: the `RequisitionSpec`, with no nonce.
-
-Send the fulfillment to the one Duchy whose `DuchyEntry` has `trus_tee_v2`.
-
-### What you send
-
-One frequency vector per `Requisition`:
-
-*   One byte per VID in the VID sampling interval, giving that VID's impression
-    count for the events the `RequisitionSpec` selects.
-*   VIDs in rank order, the same order the TEE uses. Use the Halo VID index map
-    rather than reimplementing it.
-*   Counts saturate at 127. Larger values reach the TEE as negative and are
-    rejected.
-*   Encrypted to the TEE as for TrusTEE v1.
-
-Optionally, your impression count over the whole population in
-`FulfillmentDetails.impression`, exact (`noise_mechanism` `NONE`) or with
-noise you add. If you send it, count impressions before saturating at 127.
-
-### Who builds what
-
-| Step | Who |
-| --- | --- |
-| List your unfulfilled requisitions | You, with the public `Requisitions` API |
-| Recognize a TrusTEE v2 requisition and read its specs | You |
-| Select the events the `RequisitionSpec` asks for | You |
-| Map each VID to its rank-order index | [`InMemoryVidIndexMap`](../../src/main/kotlin/org/wfanet/measurement/eventdataprovider/requisition/v2alpha/common/InMemoryVidIndexMap.kt) or [`ParallelInMemoryVidIndexMap`](../../src/main/kotlin/org/wfanet/measurement/eventdataprovider/requisition/v2alpha/common/ParallelInMemoryVidIndexMap.kt) |
-| Build the vector, saturating at 127 | [`FrequencyVectorBuilder`](../../src/main/kotlin/org/wfanet/measurement/eventdataprovider/requisition/v2alpha/common/FrequencyVectorBuilder.kt) |
-| Build a noised impression count, if you send one | Noise and histogram helpers in [`computation`](../../src/main/kotlin/org/wfanet/measurement/computation); the EDP Aggregator's [`TrusTeeV2ImpressionCount`](../../src/main/kotlin/org/wfanet/measurement/edpaggregator/resultsfulfiller/TrusTeeV2ImpressionCount.kt) is an example |
-| Encrypt the vector and impression count, and build the requests | [`FulfillRequisitionRequestBuilder`](../../src/main/kotlin/org/wfanet/measurement/eventdataprovider/requisition/v2alpha/trustee/FulfillRequisitionRequestBuilder.kt) |
-| Send the requests to the Duchy | You |
-
-If you build the vector without `FrequencyVectorBuilder`, saturate it at 127
-yourself: `FulfillRequisitionRequestBuilder` does not check.
+*   Recognize a TrusTEE v2 requisition: `protocol_config.measurement_type` is
+    `MULTI`. Its `MeasurementSpec` and `RequisitionSpec` arrive in plaintext
+    and unsigned, so there is nothing to decrypt or verify.
+*   Select the events the `RequisitionSpec` asks for, as for any requisition.
+*   Build the frequency vector and the fulfillment requests with the Halo
+    requisition fulfillment libraries, as for TrusTEE v1. They handle the v2
+    vector format.
+*   Optionally, send your impression count over the whole population, exact or
+    with noise you add.
 
 ## Declare the capability
 
