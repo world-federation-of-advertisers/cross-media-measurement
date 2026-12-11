@@ -356,6 +356,12 @@ variable "duchy_aggregator_cert_id" {
   type        = string
 }
 
+variable "trustee_v2_mill_flags" {
+  description = "Flags of the TrusTEE v2 Mill, such as --trus-tee-v2-enabled and its event descriptor. The event descriptor set is uploaded to the storage bucket as trustee-v2/event_descriptor_set.pb, for --trus-tee-v2-event-descriptor-set-blob-key. Its privacy params are compiled into the image."
+  type        = list(string)
+  default     = []
+}
+
 variable "edp_simulator_names" {
   description = "A list of names for the EDP simulators to create."
   type        = list(string)
