@@ -243,3 +243,19 @@ java_binary(
     main_class = "org.wfanet.measurement.edpaggregator.deploy.gcloud.vidlabeling.VidLabelingHealingControllerFunction",
     runtime_deps = [":vid_labeling_healing_controller_function"],
 )
+
+kt_jvm_library(
+    name = "vid_intermediate_cleanup",
+    srcs = [
+        "GcsVidIntermediateCleanupStore.kt",
+        "VidIntermediateCleanup.kt",
+    ],
+    deps = [
+        "//imports/java/io/opentelemetry/api",
+        "//src/main/kotlin/org/wfanet/measurement/edpaggregator:rank_attempt_object_key",
+        "@wfa_common_jvm//imports/java/com/google/api/gax",
+        "@wfa_common_jvm//imports/java/com/google/cloud/storage",
+        "@wfa_common_jvm//imports/kotlin/kotlinx/coroutines:core",
+        "@wfa_common_jvm//src/main/kotlin/org/wfanet/measurement/common",
+    ],
+)
