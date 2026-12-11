@@ -55,7 +55,7 @@ message ImpressionDeletionBatchManifest {
   repeated FileFamily families = 3;
 }
 
-// A contiguous piece of the raw inventory in GCS name order.
+// A contiguous piece of the raw inventory in Cloud Storage name order.
 message ImpressionDeletionInventoryChunk {
   // Zero-based inventory chunk index.
   int32 index = 1;
