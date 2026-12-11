@@ -31,7 +31,7 @@ import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.common.EventGroupNot
 import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.common.EventGroupStateIllegalException
 import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.common.KingdomInternalException
 import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.common.effectiveEventGroupPath
-import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.common.readActiveHierarchyLevels
+import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.common.readHierarchyLevels
 import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.readers.EventGroupReader
 
 /**
@@ -77,10 +77,12 @@ class DeleteEventGroup(private val request: DeleteEventGroupRequest) :
   }
 
   private suspend fun TransactionScope.requireNoLiveChildren(parent: EventGroupReader.Result) {
+    val configuration = readHierarchyLevels(transactionContext, parent.internalDataProviderId)
     val entityKey = parent.eventGroup.entityKey
+    configuration.requireWritable(entityKey.entityType)
     if (entityKey.entityId.isEmpty()) return
 
-    val hierarchies = readActiveHierarchyLevels(transactionContext, parent.internalDataProviderId)
+    val hierarchies = configuration.activeByType
     val parentPath = effectiveEventGroupPath(parent.eventGroup, hierarchies) ?: return
     val childType =
       hierarchies[entityKey.entityType]?.getOrNull(parentPath.size)?.entityType ?: return

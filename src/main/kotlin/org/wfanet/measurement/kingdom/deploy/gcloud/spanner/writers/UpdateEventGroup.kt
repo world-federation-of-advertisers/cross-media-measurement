@@ -157,16 +157,10 @@ private suspend fun validateHierarchyIdentity(
   eventGroupField: String,
 ): List<EventGroup.EntityKey> {
   val existing = result.eventGroup
-  val activeHierarchies =
-    if (
-      existing.entityPathCount > 0 ||
-        existing.entityKey.entityId.isNotEmpty() ||
-        request.entityKey.entityId.isNotEmpty()
-    ) {
-      hierarchy.levels(result.internalDataProviderId)
-    } else {
-      emptyMap()
-    }
+  val configuration = hierarchy.levels(result.internalDataProviderId)
+  configuration.requireWritable(existing.storedEntityType)
+  configuration.requireWritable(request.storedEntityType)
+  val activeHierarchies = configuration.activeByType
   val existingPath = effectiveEventGroupPath(existing, activeHierarchies).orEmpty()
 
   if (request.entityPathCount > 0 && request.entityPathList != existingPath) {
@@ -228,6 +222,10 @@ internal fun AsyncDatabaseClient.TransactionContext.syncMediaTypes(
     )
   }
 }
+
+/** Entity type persisted by the create and update writers when the request omits its key. */
+internal val EventGroup.storedEntityType: String
+  get() = if (hasEntityKey()) entityKey.entityType else Table.DEFAULT_ENTITY_TYPE
 
 internal object Table {
   const val EVENT_GROUPS = "EventGroups"

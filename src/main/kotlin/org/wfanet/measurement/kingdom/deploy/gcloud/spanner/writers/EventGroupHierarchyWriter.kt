@@ -35,7 +35,7 @@ import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.common.EventGroupHie
 import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.common.EventGroupHierarchyPath
 import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.common.InvalidFieldValueException
 import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.common.effectiveEventGroupPath
-import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.common.readActiveHierarchyLevels
+import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.common.readHierarchyLevels
 import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.readers.EventGroupReader
 import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.readers.EventGroupReader.HierarchyKey
 
@@ -71,13 +71,15 @@ internal class EventGroupHierarchyWriter(
   private data class Rollup(val mediaTypes: Set<MediaType>, val availability: Interval)
 
   suspend fun create(creations: List<Creation>): List<EventGroup> {
-    val activeHierarchies =
-      if (creations.any { it.request.eventGroup.hasEntityKey() }) {
-        readActiveHierarchyLevels(transaction.transactionContext, dataProviderId)
-      } else {
-        emptyMap()
+    if (creations.isEmpty()) return emptyList()
+    val levels = readHierarchyLevels(transaction.transactionContext, dataProviderId)
+    val activeHierarchies = levels.activeByType
+    val members =
+      creations.map { creation ->
+        val entityType = creation.request.eventGroup.storedEntityType
+        levels.requireWritable(entityType)
+        validateCreatePath(creation, activeHierarchies[entityType])
       }
-    val members = creations.map { validateCreatePath(it, activeHierarchies) }
     val ancestorPaths =
       members.filterNotNull().flatMap { member ->
         (1 until member.path.size).map { depth -> member.copy(path = member.path.take(depth)) }
@@ -210,14 +212,10 @@ internal class EventGroupHierarchyWriter(
     return children
   }
 
-  private fun validateCreatePath(
-    creation: Creation,
-    hierarchies: Map<String, List<Level>>,
-  ): Member? {
+  private fun validateCreatePath(creation: Creation, levels: List<Level>?): Member? {
     val eventGroup = creation.request.eventGroup
     val suppliedPath = eventGroup.entityPathList
     val pathField = creation.eventGroupFieldPath("entity_path")
-    val levels = hierarchies[eventGroup.entityKey.entityType]
     if (levels == null) {
       if (suppliedPath.isNotEmpty()) {
         throw InvalidFieldValueException(pathField) {
@@ -228,7 +226,7 @@ internal class EventGroupHierarchyWriter(
     }
 
     val expectedLevels =
-      levels.take(levels.indexOfFirst { it.entityType == eventGroup.entityKey.entityType } + 1)
+      levels.take(levels.indexOfFirst { it.entityType == eventGroup.storedEntityType } + 1)
     if (
       suppliedPath.map { it.entityType } != expectedLevels.map { it.entityType } ||
         suppliedPath.lastOrNull() != eventGroup.entityKey ||

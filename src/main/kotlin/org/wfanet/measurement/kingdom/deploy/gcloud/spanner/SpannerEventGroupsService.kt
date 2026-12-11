@@ -59,7 +59,7 @@ import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.common.KingdomIntern
 import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.common.MeasurementConsumerCertificateNotFoundException
 import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.common.MeasurementConsumerNotFoundException
 import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.common.RequiredFieldNotSetException
-import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.common.readActiveHierarchyLevels
+import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.common.readHierarchyLevels
 import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.queries.StreamEventGroups
 import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.readers.DataProviderReader
 import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.readers.EventGroupHierarchyReader
@@ -199,6 +199,8 @@ class SpannerEventGroupsService(
       }
     } catch (e: InvalidFieldValueException) {
       throw e.asStatusRuntimeException(Status.Code.INVALID_ARGUMENT)
+    } catch (e: EventGroupHierarchyConflictException) {
+      throw e.asStatusRuntimeException(Status.Code.FAILED_PRECONDITION)
     } catch (e: EventGroupInvalidArgsException) {
       throw e.asStatusRuntimeException(
         Status.Code.INVALID_ARGUMENT,
@@ -276,6 +278,8 @@ class SpannerEventGroupsService(
       }
     } catch (e: InvalidFieldValueException) {
       throw e.asStatusRuntimeException(Status.Code.INVALID_ARGUMENT)
+    } catch (e: EventGroupHierarchyConflictException) {
+      throw e.asStatusRuntimeException(Status.Code.FAILED_PRECONDITION)
     } catch (e: EventGroupInvalidArgsException) {
       throw e.asStatusRuntimeException(Status.Code.INVALID_ARGUMENT)
     } catch (e: CertificateIsInvalidException) {
@@ -521,7 +525,7 @@ class SpannerEventGroupsService(
           EventGroupHierarchyReader(
             loadLevels = { dataProviderId ->
               client.singleUse(TimestampBound.ofReadTimestamp(snapshot.readTimestamp)).use {
-                readActiveHierarchyLevels(it, dataProviderId)
+                readHierarchyLevels(it, dataProviderId)
               }
             },
             readMembers = { dataProviderId, keys ->
@@ -652,7 +656,8 @@ class SpannerEventGroupsService(
         val path = hierarchy.withPath(row).entityPathList
         if (path.isEmpty()) continue
 
-        val levels = hierarchy.levels(row.internalDataProviderId)[parent.entityKey.entityType]
+        val levels =
+          hierarchy.levels(row.internalDataProviderId).activeByType[parent.entityKey.entityType]
         val childType = levels?.getOrNull(path.size)?.entityType ?: continue
         add(
           StreamEventGroups.ParentPath(

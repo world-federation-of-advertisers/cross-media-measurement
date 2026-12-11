@@ -28,9 +28,7 @@ import org.junit.runners.JUnit4
 import org.wfanet.measurement.common.identity.IdGenerator
 import org.wfanet.measurement.gcloud.spanner.testing.SpannerEmulatorDatabaseRule
 import org.wfanet.measurement.gcloud.spanner.testing.SpannerEmulatorRule
-import org.wfanet.measurement.gcloud.spanner.toInt64
 import org.wfanet.measurement.internal.kingdom.EventGroupHierarchyDetails
-import org.wfanet.measurement.internal.kingdom.EventGroupHierarchyState
 import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.testing.Schemata
 import org.wfanet.measurement.kingdom.service.internal.testing.EventGroupAndHelperServices
 import org.wfanet.measurement.kingdom.service.internal.testing.EventGroupsServiceTest
@@ -58,7 +56,7 @@ class SpannerEventGroupsServiceTest : EventGroupsServiceTest<SpannerEventGroupsS
     )
   }
 
-  override suspend fun seedActiveHierarchy(
+  override suspend fun setHierarchyDetails(
     externalDataProviderId: Long,
     details: EventGroupHierarchyDetails,
   ) {
@@ -76,15 +74,13 @@ class SpannerEventGroupsServiceTest : EventGroupsServiceTest<SpannerEventGroupsS
       }
 
     val hierarchy =
-      Mutation.newInsertBuilder("EventGroupHierarchies")
+      Mutation.newInsertOrUpdateBuilder("EventGroupHierarchies")
         .set("DataProviderId")
         .to(dataProviderId)
         .set("EventGroupHierarchyId")
-        .to(idGenerator.generateInternalId().value)
+        .to(1L)
         .set("ExternalEventGroupHierarchyId")
         .to("test-hierarchy")
-        .set("State")
-        .toInt64(EventGroupHierarchyState.ACTIVE)
         .set("EventGroupHierarchyDetails")
         .to(Value.protoMessage(details))
         .set("CreateTime")

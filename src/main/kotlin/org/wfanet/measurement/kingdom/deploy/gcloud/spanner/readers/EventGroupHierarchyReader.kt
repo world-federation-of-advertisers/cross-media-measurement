@@ -20,14 +20,15 @@ import org.wfanet.measurement.gcloud.spanner.AsyncDatabaseClient
 import org.wfanet.measurement.internal.kingdom.EventGroup
 import org.wfanet.measurement.internal.kingdom.EventGroupHierarchyDetails.Level
 import org.wfanet.measurement.internal.kingdom.copy
+import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.common.EventGroupHierarchyLevels
 import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.common.EventGroupHierarchyPath
 import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.common.effectiveEventGroupPath
-import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.common.readActiveHierarchyLevels
+import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.common.readHierarchyLevels
 import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.readers.EventGroupReader.HierarchyKey
 
 /** Resolves EventGroup hierarchies and metadata from a single read snapshot. */
 class EventGroupHierarchyReader(
-  private val loadLevels: suspend (InternalId) -> Map<String, List<Level>>,
+  private val loadLevels: suspend (InternalId) -> EventGroupHierarchyLevels,
   private val readMembers:
     suspend (InternalId, Set<HierarchyKey>) -> Map<HierarchyKey, EventGroupReader.Result>,
   private val readChildren:
@@ -36,7 +37,7 @@ class EventGroupHierarchyReader(
   constructor(
     readContext: AsyncDatabaseClient.ReadContext
   ) : this(
-    loadLevels = { readActiveHierarchyLevels(readContext, it) },
+    loadLevels = { readHierarchyLevels(readContext, it) },
     readMembers = { dataProviderId, keys ->
       EventGroupReader().readHierarchyMembers(readContext, dataProviderId, keys)
     },
@@ -52,16 +53,22 @@ class EventGroupHierarchyReader(
     },
   )
 
-  private val levelsByProvider = mutableMapOf<InternalId, Map<String, List<Level>>>()
+  private val levelsByProvider = mutableMapOf<InternalId, EventGroupHierarchyLevels>()
 
-  suspend fun levels(dataProviderId: InternalId): Map<String, List<Level>> =
+  suspend fun levels(dataProviderId: InternalId): EventGroupHierarchyLevels =
     levelsByProvider.getOrPut(dataProviderId) { loadLevels(dataProviderId) }
 
   suspend fun withPath(row: EventGroupReader.Result): EventGroup {
     val group = row.eventGroup
-    if (group.entityPathCount != 0 || group.entityKey.entityId.isEmpty()) return group
+    if (group.entityPathCount == 0 && group.entityKey.entityId.isEmpty()) return group
 
-    val path = effectiveEventGroupPath(group, levels(row.internalDataProviderId)) ?: return group
+    val levels = levels(row.internalDataProviderId)
+    if (group.entityPathCount > 0) {
+      return if (group.entityKey.entityType in levels.pendingTypes)
+        group.copy { entityPath.clear() }
+      else group
+    }
+    val path = effectiveEventGroupPath(group, levels.activeByType) ?: return group
     return group.copy { entityPath += path }
   }
 
@@ -158,7 +165,7 @@ class EventGroupHierarchyReader(
       pathsByScope.getOrPut(scope) { mutableSetOf() }.add(projection.group.entityPathList)
     }
     return pathsByScope.mapValues { (scope, paths) ->
-      val activeLevels = levels(scope.dataProviderId)
+      val activeLevels = levels(scope.dataProviderId).activeByType
       readChildren(
           scope.dataProviderId,
           scope.measurementConsumerId,
@@ -177,7 +184,7 @@ class EventGroupHierarchyReader(
     val path = group.entityPathList
     if (group.state != EventGroup.State.ACTIVE || path.lastOrNull() != group.entityKey) return null
 
-    val hierarchy = levels(dataProviderId)[group.entityKey.entityType] ?: return null
+    val hierarchy = levels(dataProviderId).activeByType[group.entityKey.entityType] ?: return null
     val prefix = hierarchy.take(path.size)
     if (
       prefix.map { it.entityType } != path.map { it.entityType } ||
