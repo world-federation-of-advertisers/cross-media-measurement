@@ -329,7 +329,8 @@ class ImpressionScrubPublicApiTest {
           }
         assertThat(missingDestination.status.code).isEqualTo(Status.Code.INVALID_ARGUMENT)
         worker.prepareImpressionScrubPublication(prepareRank)
-        assertThat(prepared.get()!!.publication.rank.rawImpressionUploadResourceId).isEqualTo("upload")
+        assertThat(prepared.get()!!.publication.rank.rawImpressionUploadResourceId)
+          .isEqualTo("upload")
         assertThat(prepared.get()!!.publication.rank.rankIndexBlobResourceId).isEqualTo("map")
         assertThat(prepared.get()!!.publication.rank.replacementBlobUri)
           .isEqualTo(rank.replacementBlobUri)
