@@ -454,15 +454,17 @@ suspend fun AsyncDatabaseClient.ReadContext.findHistoricalAvailabilityUploads(
           AND checkpoint.CmmsModelLine = @model
           AND checkpoint.BlobType = @snapshot
           AND checkpoint.DeleteTime IS NULL
-          AND checkpoint.CreateTime >= COALESCE((
-            SELECT MIN(boundary.CreateTime) FROM RankIndexBlob AS boundary
+          AND COALESCE(checkpoint.SnapshotTime, checkpoint.CreateTime) >= COALESCE((
+            SELECT MIN(COALESCE(boundary.SnapshotTime, boundary.CreateTime))
+            FROM RankIndexBlob AS boundary
             WHERE boundary.DataProviderResourceId = source.DataProviderResourceId
               AND boundary.RawImpressionUploadId = source.RawImpressionUploadId
               AND boundary.CmmsModelLine = @model
               AND boundary.PoolOffset = checkpoint.PoolOffset
               AND boundary.BlobType = @snapshot
           ), (
-            SELECT MIN(firstBoundary.CreateTime) FROM RankIndexBlob AS firstBoundary
+            SELECT MIN(COALESCE(firstBoundary.SnapshotTime, firstBoundary.CreateTime))
+            FROM RankIndexBlob AS firstBoundary
             WHERE firstBoundary.DataProviderResourceId = source.DataProviderResourceId
               AND firstBoundary.RawImpressionUploadId = source.RawImpressionUploadId
               AND firstBoundary.CmmsModelLine = @model
@@ -523,7 +525,8 @@ suspend fun AsyncDatabaseClient.ReadContext.findNewerSnapshotBasis(
       AND newer.BlobType = @snapshot
       AND newer.DeleteTime IS NULL
       AND newer.RawImpressionUploadId != checkpoint.RawImpressionUploadId
-      AND newer.CreateTime > checkpoint.CreateTime
+      AND COALESCE(newer.SnapshotTime, newer.CreateTime) >
+          COALESCE(checkpoint.SnapshotTime, checkpoint.CreateTime)
       AND (
         model.State = @completed
         OR (model.State = @availability AND COALESCE(owner.RegistrationComplete, FALSE))
@@ -820,6 +823,7 @@ private object RawImpressionUploadModelLineEntity {
       RawImpressionUploadModelLine.PoolOffsets,
       RawImpressionUploadModelLine.MaxEventDate,
       RawImpressionUploadModelLine.EncryptedMergedDek,
+      RawImpressionUploadModelLine.PoolAssignmentComplete,
       RawImpressionUploadModelLine.MarkPoolAssigningRequestId,
       RawImpressionUploadModelLine.MarkRankingRequestId,
       RawImpressionUploadModelLine.MarkLabelingRequestId,
@@ -853,9 +857,7 @@ private object RawImpressionUploadModelLineEntity {
         if (!struct.isNull("ErrorMessage")) {
           errorMessage = struct.getString("ErrorMessage")
         }
-        // Phase-0 last-shard-out outputs on the parent row, read back by a retrying
-        // SubpoolAssigner (see SubpoolAssigner.recoverIfLastShardOut). All three are
-        // populated together on last-shard-out; null until then.
+        poolAssignmentComplete = struct.getBoolean("PoolAssignmentComplete")
         if (!struct.isNull("PoolOffsets")) {
           poolOffsets += struct.getLongList("PoolOffsets")
         }

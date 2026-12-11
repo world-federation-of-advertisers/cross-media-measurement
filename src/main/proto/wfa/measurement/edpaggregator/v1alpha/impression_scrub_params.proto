@@ -1,0 +1,81 @@
+// Copyright 2026 The Cross-Media Measurement Authors
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     https://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+syntax = "proto3";
+
+package wfa.measurement.edpaggregator.v1alpha;
+
+import "google/api/field_behavior.proto";
+import "google/api/resource.proto";
+
+option java_package = "org.wfanet.measurement.edpaggregator.v1alpha";
+option java_multiple_files = true;
+option java_outer_classname = "ImpressionScrubParamsProto";
+
+// Parameters for an EDPA impression scrub. DataPathParams identifies the exact
+// ID file.
+message ImpressionScrubParams {
+  // DataProvider whose retained impression data the worker may scrub.
+  string data_provider = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (google.api.resource_reference).type = "halo.wfanet.org/DataProvider"
+  ];
+
+  // Encoding applied to the staged request file.
+  enum InputFormat {
+    // An unspecified encoding is invalid for a scrub request.
+    INPUT_FORMAT_UNSPECIFIED = 0;
+
+    // An unencrypted UTF-8 CSV file.
+    PLAINTEXT = 1;
+
+    // Cloud KMS ciphertext using the DataProvider's key and no associated data.
+    EDP_KMS = 2;
+  }
+
+  // Encoding of the staged one-column CSV.
+  InputFormat input_format = 2 [(google.api.field_behavior) = REQUIRED];
+
+  // Top-level Parquet column containing reference buckets.
+  string reference_bucket_column = 3 [(google.api.field_behavior) = REQUIRED];
+
+  // Whether to remove matching event fingerprints from the provider's rank maps
+  // before clearing the reference buckets.
+  bool purge_rank_maps = 5 [(google.api.field_behavior) = OPTIONAL];
+}
+
+// Request parameters for operators who explicitly choose how to handle
+// archived Cloud Storage versions. This has a separate type URL so a legacy
+// worker rejects the request instead of deleting archived files
+// unconditionally.
+message ImpressionScrubRequestParams {
+  // Provider, raw column, request encoding, and optional rank-map scope.
+  ImpressionScrubParams target = 1 [(google.api.field_behavior) = REQUIRED];
+
+  // The action to take on archived impression data.
+  enum ArchivedFilesAction {
+    // An explicit archive action is required.
+    ARCHIVED_FILES_ACTION_UNSPECIFIED = 0;
+
+    // Remove the requested identifiers while keeping the other archive data.
+    PURGE_ARCHIVED_FILES = 1;
+
+    // Delete whole archived files in the selected scope.
+    DELETE_ARCHIVED_FILES = 2;
+  }
+
+  // How to handle older versions of raw files and, when requested, rank maps.
+  ArchivedFilesAction archived_files_action = 2
+      [(google.api.field_behavior) = REQUIRED];
+}
