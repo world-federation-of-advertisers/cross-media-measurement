@@ -42,14 +42,34 @@ class ImpressionScrubColumnPolicyTest {
     }
   }
 
-  private fun loadConfig(parallelism: String? = null): ImpressionScrubConfiguration {
+  @Test
+  fun `metadata inventory rate defaults to ten and accepts a positive override`() {
+    assertThat(loadConfig().metadataInventoryRequestsPerSecond).isEqualTo(10)
+    assertThat(loadConfig(metadataInventoryRate = "25").metadataInventoryRequestsPerSecond)
+      .isEqualTo(25)
+  }
+
+  @Test
+  fun `metadata inventory rate rejects invalid overrides`() {
+    for (value in listOf("0", "-1", "unlimited")) {
+      val failure =
+        assertFailsWith<IllegalArgumentException> { loadConfig(metadataInventoryRate = value) }
+      assertThat(failure).hasMessageThat().contains("metadata-inventory-requests-per-second")
+    }
+  }
+
+  private fun loadConfig(
+    parallelism: String? = null,
+    metadataInventoryRate: String? = null,
+  ): ImpressionScrubConfiguration {
     val labelerConfig = temp.newFile()
     labelerConfig.writeText(provider("first", model("ml")))
     val config = temp.newFile()
     config.writeText(
       "providers=first\nfirst.event-id-columns=event_id\n" +
         "vid-labeling-config=${labelerConfig.path}\n" +
-        (parallelism?.let { "max-files-in-parallel=$it\n" } ?: "")
+        (parallelism?.let { "max-files-in-parallel=$it\n" } ?: "") +
+        (metadataInventoryRate?.let { "metadata-inventory-requests-per-second=$it\n" } ?: "")
     )
     return ImpressionScrubConfiguration.load(mock<Storage>(), config.path)
   }

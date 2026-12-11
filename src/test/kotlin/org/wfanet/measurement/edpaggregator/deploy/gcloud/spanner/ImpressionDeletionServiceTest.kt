@@ -27,6 +27,7 @@ import kotlinx.coroutines.runBlocking
 import org.junit.ClassRule
 import org.junit.Rule
 import org.junit.Test
+import org.wfanet.measurement.common.grpc.errorInfo
 import org.wfanet.measurement.edpaggregator.deletionPublicationOperationId
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.ImpressionScrubPublicationJournal
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.ImpressionScrubPublicationJournal.Failure
@@ -113,7 +114,7 @@ class ImpressionDeletionServiceTest {
       assertFailsWith<StatusException> {
         fixture.createImpressionDeletion(submit("denied", parent = other))
       }
-    assertThat(rejected.status.code).isEqualTo(Status.Code.PERMISSION_DENIED)
+    assertScopeDenial(rejected, "parent")
 
     // The denied call did not consume the provider's one active request slot.
     val unrelated = client.createImpressionDeletion(submit("real", parent = other))
@@ -123,8 +124,28 @@ class ImpressionDeletionServiceTest {
           GetImpressionDeletionRequest.newBuilder().setName(unrelated.name).build()
         )
       }
-    assertThat(deniedRead.status.code).isEqualTo(Status.Code.PERMISSION_DENIED)
+    assertScopeDenial(deniedRead, "name")
+    val deniedAdvance =
+      assertFailsWith<StatusException> {
+        fixture.advanceImpressionDeletion(
+          AdvanceImpressionDeletionRequest.newBuilder()
+            .setName(unrelated.name)
+            .setEtag(unrelated.etag)
+            .setTargetState(State.REJECTED)
+            .build()
+        )
+      }
+    assertScopeDenial(deniedAdvance, "name")
+    assertThat(get(unrelated)).isEqualTo(unrelated)
     assertThat(fixture.createImpressionDeletion(submit("fixture")).state).isEqualTo(State.PREPARING)
+  }
+
+  private fun assertScopeDenial(error: StatusException, field: String) {
+    assertThat(error.status.code).isEqualTo(Status.Code.PERMISSION_DENIED)
+    val info = checkNotNull(error.errorInfo)
+    assertThat(info.domain).isEqualTo("edpaggregator.halo-cmm.org")
+    assertThat(info.reason).isEqualTo("IMPRESSION_DELETION_PROVIDER_OUT_OF_SCOPE")
+    assertThat(info.metadataMap).containsEntry("fieldName", field)
   }
 
   @Test
