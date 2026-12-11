@@ -2616,9 +2616,62 @@ a missing sample also occurs when an optional workload is disabled.
 Oldest unacknowledged delivery is the initial stuck-work signal. End-to-end
 fulfilment latency only measures completed work. Confidential Space and Cloud Run
 do not expose a comparable application restart counter; the Infrastructure view
-shows actual Kubernetes container restarts. Use the Fetcher provider filter for latency, volume, and errors. The latency
-histogram does not report when a provider last completed successfully. Independent scheduled VID and availability success
-series and Scheduler failures require additional metric producers.
+shows actual Kubernetes container restarts. Overview shows how long it has been
+since a successful Fetcher invocation and Dashboard Compliance response. Use the
+Fetcher provider filter for latency, volume, and errors.
 
 Fulfilment and VID labelling show the same per-VM heap chart because the
 deployed worker templates share a telemetry service name.
+
+The scheduled availability and VID panels report measured execution success.
+The Fulfilment provider panels show data once workers export the dedicated
+per-provider metrics. Clear the provider filter to view the overall charts, which
+use the existing worker-wide metrics. Observe a recent WorkItem snapshot before
+treating a zero count as healthy. Scheduler failures and Event Group run ratios
+appear after those producers export data.
+
+Before deploying the completed monitoring panels or enabling metric alerts in an
+environment, verify the metrics and identity labels in that project. For Event
+Group Activities, verify the registered descriptor and configured CronJob
+identity before the first sample; for the other panels, verify emitted metrics.
+WorkItem polling also requires a representative query cost check and a canary
+that verifies snapshot freshness.
+
+Set `edpa_scheduled_job_inventory` in the environment's CMMS inputs for each
+supported, enabled schedule or mode. Use the labels emitted by that job, set
+`enabled_since_seconds` to the time it was enabled, and set `max_age_seconds`
+to the schedule interval plus startup and processing grace. For example, a
+six-hour fallback can use seven hours (25200 seconds) if one hour covers the
+normal runtime and metric delay. Omit schedules that are paused or undeployed.
+For an availability monitor reading the bucket root, use an empty string for
+the impression path label. Recovery entries use the CronJob container name
+and the relative impression path; separate jobs may use the same path.
+
+The Fetcher inventory uses the Cloud Run service name. The 200 response means
+every configured provider completed the invocation. Fetcher latency samples do
+not establish completion per provider.
+
+For Event Group Activities, add one inventory entry per enabled data provider.
+Use the Kubernetes CronJob name as the entry ID (for example,
+`sync-event-group-activities-edp7-cronjob`), set `job = "event_group_activities"`,
+and set `max_age_seconds = 90000` (25 hours). Set `labels.container_name` to the
+CronJob's container name (for example, `sync-event-group-activities-edp7-container`)
+and `labels.data_provider_name` to the full Kingdom resource name
+(`dataProviders/<id>`). Remove the entry if you suspend or undeploy the CronJob;
+set a fresh enablement time when you add it back.
+
+Terraform registers the sync-duration histogram in Cloud Monitoring before the
+first run, so a job that has never completed can still alert. The histogram
+records a completion when the sync reaches the end, even if an individual Event
+Group fails. Those failures use a separate alert.
+If the CronJob has no completion in 25 hours, the missed-run alert identifies it
+by the same inventory ID shown in Overview. Find the latest Kubernetes Job
+owned by that CronJob. Check its status and events with
+`kubectl -n NAMESPACE describe job JOB_NAME` and its logs with
+`kubectl -n NAMESPACE logs job/JOB_NAME`. If there is no Job, check the
+CronJob's status and events.
+
+**Missed scheduled runs** reports configured jobs without a recent completion
+after their grace expires, including jobs that never emitted. It covers the
+entire configured inventory regardless of the provider filters. An empty chart
+also occurs before an inventory is configured.

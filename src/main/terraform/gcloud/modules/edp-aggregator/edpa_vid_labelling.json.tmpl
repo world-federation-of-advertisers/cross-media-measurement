@@ -32,6 +32,11 @@
     {
       "filterType": "METRIC_LABEL",
       "labelKey": "edpa_vid_labeler_memoized_index_model_line"
+    },
+    {
+      "filterType": "METRIC_LABEL",
+      "labelKey": "data_provider_name",
+      "templateVariable": "scheduled_provider"
     }
   ],
   "mosaicLayout": {
@@ -45,7 +50,7 @@
         "widget": {
           "title": "VID labelling",
           "text": {
-            "content": "Compare throughput and queue age by phase. Phase 2 charts have separate provider and model line filters for application and WorkItem metrics. An idle queue or successful fallback dispatch does not prove the daily health check ran. Heap is grouped by VM. Current deployment uses a shared telemetry service name, so the heap panel contains both fulfilment and VID workers.",
+            "content": "Compare throughput and queue age by phase. Phase 2 charts have separate provider and model line filters for application and WorkItem metrics. An idle queue or successful fallback dispatch does not prove the daily health check ran. Heap is grouped by VM. Current deployment uses a shared telemetry service name, so the heap panel contains both fulfilment and VID workers. Schedule last-success uses the reported success time; caught execution errors do not advance it.",
             "format": "MARKDOWN"
           }
         }
@@ -1318,6 +1323,148 @@
             ],
             "yAxis": {
               "label": "entries",
+              "scale": "LINEAR"
+            }
+          }
+        }
+      },
+      {
+        "xPos": 24,
+        "yPos": 257,
+        "width": 24,
+        "height": 14,
+        "widget": {
+          "title": "Time since last successful VID dispatch",
+          "xyChart": {
+            "dataSets": [
+              {
+                "plotType": "LINE",
+                "timeSeriesQuery": {
+                  "prometheusQuery": "(time() - max by (task, data_provider_name) (max_over_time({\"workload.googleapis.com/edpa.vid_labeling.scheduled_last_success\",project_id=\"${project}\",monitored_resource=\"generic_task\",task=\"dispatch\", $${scheduled_provider}}[7d]))) / 3600"
+                },
+                "minAlignmentPeriod": "300s"
+              }
+            ],
+            "yAxis": {
+              "label": "hours",
+              "scale": "LINEAR"
+            }
+          }
+        }
+      },
+      {
+        "xPos": 0,
+        "yPos": 271,
+        "width": 24,
+        "height": 14,
+        "widget": {
+          "title": "Time since last successful VID health",
+          "xyChart": {
+            "dataSets": [
+              {
+                "plotType": "LINE",
+                "timeSeriesQuery": {
+                  "prometheusQuery": "(time() - max by (task, data_provider_name) (max_over_time({\"workload.googleapis.com/edpa.vid_labeling.scheduled_last_success\",project_id=\"${project}\",monitored_resource=\"generic_task\",task=\"health\", $${scheduled_provider}}[7d]))) / 3600"
+                },
+                "minAlignmentPeriod": "300s"
+              }
+            ],
+            "yAxis": {
+              "label": "hours",
+              "scale": "LINEAR"
+            }
+          }
+        }
+      },
+      {
+        "xPos": 24,
+        "yPos": 271,
+        "width": 24,
+        "height": 14,
+        "widget": {
+          "title": "Time since last successful VID healing",
+          "xyChart": {
+            "dataSets": [
+              {
+                "plotType": "LINE",
+                "timeSeriesQuery": {
+                  "prometheusQuery": "(time() - max by (task, data_provider_name) (max_over_time({\"workload.googleapis.com/edpa.vid_labeling.scheduled_last_success\",project_id=\"${project}\",monitored_resource=\"generic_task\",task=\"healing\"}[7d]))) / 3600"
+                },
+                "minAlignmentPeriod": "300s"
+              }
+            ],
+            "yAxis": {
+              "label": "hours",
+              "scale": "LINEAR"
+            }
+          }
+        }
+      },
+      {
+        "xPos": 0,
+        "yPos": 285,
+        "width": 24,
+        "height": 14,
+        "widget": {
+          "title": "VID health and dispatch runs by outcome",
+          "xyChart": {
+            "dataSets": [
+              {
+                "plotType": "LINE",
+                "timeSeriesQuery": {
+                  "timeSeriesFilter": {
+                    "filter": "metric.type = \"workload.googleapis.com/edpa.vid_labeling.scheduled_runs\" AND resource.labels.project_id = \"${project}\" AND resource.type = \"generic_task\" $${scheduled_provider} AND metric.labels.task != \"healing\"",
+                    "aggregation": {
+                      "alignmentPeriod": "300s",
+                      "perSeriesAligner": "ALIGN_DELTA",
+                      "crossSeriesReducer": "REDUCE_SUM",
+                      "groupByFields": [
+                        "metric.labels.task",
+                        "metric.labels.result",
+                        "metric.labels.data_provider_name"
+                      ]
+                    }
+                  }
+                },
+                "minAlignmentPeriod": "300s"
+              }
+            ],
+            "yAxis": {
+              "label": "runs / 5 min",
+              "scale": "LINEAR"
+            }
+          }
+        }
+      },
+      {
+        "xPos": 24,
+        "yPos": 285,
+        "width": 24,
+        "height": 14,
+        "widget": {
+          "title": "Global VID healing runs by outcome",
+          "xyChart": {
+            "dataSets": [
+              {
+                "plotType": "LINE",
+                "timeSeriesQuery": {
+                  "timeSeriesFilter": {
+                    "filter": "metric.type = \"workload.googleapis.com/edpa.vid_labeling.scheduled_runs\" AND resource.labels.project_id = \"${project}\" AND resource.type = \"generic_task\" AND metric.labels.task = \"healing\"",
+                    "aggregation": {
+                      "alignmentPeriod": "300s",
+                      "perSeriesAligner": "ALIGN_DELTA",
+                      "crossSeriesReducer": "REDUCE_SUM",
+                      "groupByFields": [
+                        "metric.labels.result"
+                      ]
+                    }
+                  }
+                },
+                "minAlignmentPeriod": "300s"
+              }
+            ],
+            "yAxis": {
+              "label": "runs / 5 min",
               "scale": "LINEAR"
             }
           }

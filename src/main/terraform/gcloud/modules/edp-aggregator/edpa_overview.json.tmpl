@@ -3,7 +3,28 @@
   "dashboardFilters": [
     {
       "filterType": "METRIC_LABEL",
-      "labelKey": "edpa_data_provider_name"
+      "labelKey": "edpa_data_provider_name",
+      "templateVariable": "fetcher_provider"
+    },
+    {
+      "filterType": "METRIC_LABEL",
+      "labelKey": "data_provider_name",
+      "templateVariable": "scheduled_provider"
+    },
+    {
+      "filterType": "METRIC_LABEL",
+      "labelKey": "edpa_data_availability_monitor_edp_impression_path",
+      "templateVariable": "impression_path"
+    },
+    {
+      "filterType": "METRIC_LABEL",
+      "labelKey": "edpa_data_availability_monitor_model_line",
+      "templateVariable": "availability_model_line"
+    },
+    {
+      "filterType": "METRIC_LABEL",
+      "labelKey": "edpa_data_availability_monitor_storage_root",
+      "templateVariable": "availability_storage_root"
     }
   ],
   "mosaicLayout": {
@@ -17,7 +38,7 @@
         "widget": {
           "title": "Overview",
           "text": {
-            "content": "Start with delivery age, new dead letters and function 5xx responses. A drained DLQ can still have recent dead letters. A blank heartbeat or chart is not evidence of success. See the component dashboards before replaying work. The provider filter applies to the native Fetcher charts.",
+            "content": "Start with delivery age, new dead letters and function 5xx responses. A drained DLQ can still have recent dead letters. A blank heartbeat or chart is not evidence of success. See the component dashboards before replaying work. Use the Fetcher provider menu for Fetcher metrics and the scheduled provider menu for availability and VID series. Availability also supports impression path and model line. The missed scheduled runs panel lists configured jobs after their grace period, including jobs that never reported. An Event Group Activities CronJob appears when it has not completed a run in 25 hours. It covers all configured jobs, regardless of the provider filters. The success panels below show known success; blank means no sample in the displayed history. Dashboard Compliance completion comes from its 2xx response. The compliance result is shown separately. The Fetcher function returns HTTP 200 only after every configured provider completes, including when there is no work.",
             "format": "MARKDOWN"
           }
         }
@@ -207,7 +228,7 @@
                 "minAlignmentPeriod": "300s",
                 "timeSeriesQuery": {
                   "timeSeriesFilter": {
-                    "filter": "metric.type = \"workload.googleapis.com/edpa.requisition_fetcher.requisitions_fetched\" AND resource.labels.project_id = \"${project}\"",
+                    "filter": "metric.type = \"workload.googleapis.com/edpa.requisition_fetcher.requisitions_fetched\" AND resource.labels.project_id = \"${project}\" $${fetcher_provider}",
                     "aggregation": {
                       "alignmentPeriod": "300s",
                       "perSeriesAligner": "ALIGN_DELTA",
@@ -241,7 +262,7 @@
                 "minAlignmentPeriod": "300s",
                 "timeSeriesQuery": {
                   "timeSeriesFilter": {
-                    "filter": "metric.type = \"workload.googleapis.com/edpa.requisition_fetcher.recovery_rebuilds\" AND resource.labels.project_id = \"${project}\"",
+                    "filter": "metric.type = \"workload.googleapis.com/edpa.requisition_fetcher.recovery_rebuilds\" AND resource.labels.project_id = \"${project}\" $${fetcher_provider}",
                     "aggregation": {
                       "alignmentPeriod": "300s",
                       "perSeriesAligner": "ALIGN_DELTA",
@@ -275,7 +296,7 @@
                 "minAlignmentPeriod": "300s",
                 "timeSeriesQuery": {
                   "timeSeriesFilter": {
-                    "filter": "metric.type = \"workload.googleapis.com/edpa.requisition_fetcher.storage_writes\" AND resource.labels.project_id = \"${project}\"",
+                    "filter": "metric.type = \"workload.googleapis.com/edpa.requisition_fetcher.storage_writes\" AND resource.labels.project_id = \"${project}\" $${fetcher_provider}",
                     "aggregation": {
                       "alignmentPeriod": "300s",
                       "perSeriesAligner": "ALIGN_DELTA",
@@ -309,7 +330,7 @@
                 "minAlignmentPeriod": "300s",
                 "timeSeriesQuery": {
                   "timeSeriesFilter": {
-                    "filter": "metric.type = \"workload.googleapis.com/edpa.requisition_fetcher.fetch_latency\" AND resource.labels.project_id = \"${project}\"",
+                    "filter": "metric.type = \"workload.googleapis.com/edpa.requisition_fetcher.fetch_latency\" AND resource.labels.project_id = \"${project}\" $${fetcher_provider}",
                     "aggregation": {
                       "alignmentPeriod": "300s",
                       "perSeriesAligner": "ALIGN_DELTA",
@@ -360,6 +381,187 @@
               "label": "messages",
               "scale": "LINEAR"
             }
+          }
+        }
+      },
+      {
+        "xPos": 24,
+        "yPos": 75,
+        "width": 24,
+        "height": 14,
+        "widget": {
+          "title": "Time since last successful availability check",
+          "xyChart": {
+            "dataSets": [
+              {
+                "plotType": "LINE",
+                "timeSeriesQuery": {
+                  "prometheusQuery": "(time() - max by (data_provider_name, edpa_data_availability_monitor_storage_root, edpa_data_availability_monitor_model_line, edpa_data_availability_monitor_edp_impression_path) (max_over_time({\"workload.googleapis.com/edpa.data_availability.monitor_last_success\",project_id=\"${project}\",monitored_resource=\"generic_task\", $${scheduled_provider}, $${impression_path}, $${availability_model_line}, $${availability_storage_root}}[7d]))) / 3600"
+                },
+                "minAlignmentPeriod": "300s"
+              }
+            ],
+            "yAxis": {
+              "label": "hours",
+              "scale": "LINEAR"
+            }
+          }
+        }
+      },
+      {
+        "xPos": 0,
+        "yPos": 89,
+        "width": 24,
+        "height": 14,
+        "widget": {
+          "title": "Time since last successful VID dispatch",
+          "xyChart": {
+            "dataSets": [
+              {
+                "plotType": "LINE",
+                "timeSeriesQuery": {
+                  "prometheusQuery": "(time() - max by (task, data_provider_name) (max_over_time({\"workload.googleapis.com/edpa.vid_labeling.scheduled_last_success\",project_id=\"${project}\",monitored_resource=\"generic_task\",task=\"dispatch\", $${scheduled_provider}}[7d]))) / 3600"
+                },
+                "minAlignmentPeriod": "300s"
+              }
+            ],
+            "yAxis": {
+              "label": "hours",
+              "scale": "LINEAR"
+            }
+          }
+        }
+      },
+      {
+        "xPos": 24,
+        "yPos": 89,
+        "width": 24,
+        "height": 14,
+        "widget": {
+          "title": "Time since last successful VID health",
+          "xyChart": {
+            "dataSets": [
+              {
+                "plotType": "LINE",
+                "timeSeriesQuery": {
+                  "prometheusQuery": "(time() - max by (task, data_provider_name) (max_over_time({\"workload.googleapis.com/edpa.vid_labeling.scheduled_last_success\",project_id=\"${project}\",monitored_resource=\"generic_task\",task=\"health\", $${scheduled_provider}}[7d]))) / 3600"
+                },
+                "minAlignmentPeriod": "300s"
+              }
+            ],
+            "yAxis": {
+              "label": "hours",
+              "scale": "LINEAR"
+            }
+          }
+        }
+      },
+      {
+        "xPos": 0,
+        "yPos": 103,
+        "width": 24,
+        "height": 14,
+        "widget": {
+          "title": "Time since last successful VID healing",
+          "xyChart": {
+            "dataSets": [
+              {
+                "plotType": "LINE",
+                "timeSeriesQuery": {
+                  "prometheusQuery": "(time() - max by (task, data_provider_name) (max_over_time({\"workload.googleapis.com/edpa.vid_labeling.scheduled_last_success\",project_id=\"${project}\",monitored_resource=\"generic_task\",task=\"healing\"}[7d]))) / 3600"
+                },
+                "minAlignmentPeriod": "300s"
+              }
+            ],
+            "yAxis": {
+              "label": "hours",
+              "scale": "LINEAR"
+            }
+          }
+        }
+      },
+      {
+        "xPos": 24,
+        "yPos": 103,
+        "width": 24,
+        "height": 14,
+        "widget": {
+          "title": "Minutes since last completed Dashboard Compliance check",
+          "xyChart": {
+            "dataSets": [
+              {
+                "plotType": "LINE",
+                "timeSeriesQuery": {
+                  "prometheusQuery": "(time() - max by (service_name) (max_over_time((timestamp({\"run.googleapis.com/request_count\",project_id=\"${project}\",monitored_resource=\"cloud_run_revision\",service_name=\"dashboard-compliance-check\",response_code_class=\"2xx\"}) and ({\"run.googleapis.com/request_count\",project_id=\"${project}\",monitored_resource=\"cloud_run_revision\",service_name=\"dashboard-compliance-check\",response_code_class=\"2xx\"} > 0))[7d:1m]))) / 60"
+                },
+                "minAlignmentPeriod": "300s"
+              }
+            ],
+            "yAxis": {
+              "label": "minutes",
+              "scale": "LINEAR"
+            }
+          }
+        }
+      },
+      {
+        "xPos": 0,
+        "yPos": 117,
+        "width": 24,
+        "height": 14,
+        "widget": {
+          "title": "Minutes since last successful Requisition Fetcher invocation",
+          "xyChart": {
+            "dataSets": [
+              {
+                "plotType": "LINE",
+                "timeSeriesQuery": {
+                  "prometheusQuery": "(time() - max by (service_name) (max_over_time((timestamp({\"run.googleapis.com/request_count\",project_id=\"${project}\",monitored_resource=\"cloud_run_revision\",service_name=\"${fetcher_service}\",response_code=\"200\"}) and ({\"run.googleapis.com/request_count\",project_id=\"${project}\",monitored_resource=\"cloud_run_revision\",service_name=\"${fetcher_service}\",response_code=\"200\"} > 0))[7d:1m]))) / 60"
+                },
+                "minAlignmentPeriod": "300s"
+              }
+            ],
+            "yAxis": {
+              "label": "minutes",
+              "scale": "LINEAR"
+            }
+          }
+        }
+      },
+      {
+        "xPos": 24,
+        "yPos": 117,
+        "width": 16,
+        "height": 14,
+        "widget": {
+          "title": "Missed scheduled runs (hours since enabled)",
+          "xyChart": {
+            "dataSets": [
+              {
+                "plotType": "LINE",
+                "timeSeriesQuery": {
+                  "prometheusQuery": ${scheduled_job_overdue}
+                },
+                "minAlignmentPeriod": "300s"
+              }
+            ],
+            "yAxis": {
+              "label": "hours since enabled",
+              "scale": "LINEAR"
+            }
+          }
+        }
+      },
+      {
+        "xPos": 40,
+        "yPos": 117,
+        "width": 8,
+        "height": 14,
+        "widget": {
+          "title": "Schedule inventory",
+          "text": {
+            "content": ${jsonencode(scheduled_job_count == 0 ? "No schedules tracked" : format("Schedules tracked: %d", scheduled_job_count))},
+            "format": "MARKDOWN"
           }
         }
       }
