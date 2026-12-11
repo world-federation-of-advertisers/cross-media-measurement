@@ -357,7 +357,7 @@ variable "duchy_aggregator_cert_id" {
 }
 
 variable "trustee_v2_mill_flags" {
-  description = "Flags of the TrusTEE v2 Mill, such as --trus-tee-v2-enabled and its event descriptor. Its privacy params are compiled into the image."
+  description = "Flags of the TrusTEE v2 Mill, such as --trus-tee-v2-enabled and its event descriptor. The event descriptor set is uploaded to the storage bucket as trustee-v2/event_descriptor_set.pb, for --trus-tee-v2-event-descriptor-set-blob-key. Its privacy params are compiled into the image."
   type        = list(string)
   default     = []
 }
