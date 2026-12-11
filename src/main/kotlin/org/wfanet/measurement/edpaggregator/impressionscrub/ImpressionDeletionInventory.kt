@@ -230,12 +230,16 @@ fun Flow<ImpressionScrubFileFamily>.unstagedImpressionGenerations(
       }
       val matched = if (before?.uri == now.uri) before else null
       val live = now.live
-      if (live != null && live != matched?.live) {
+      val stagedLive = matched?.live
+      // A sealed inventory may omit the sizes used for planning.
+      if (live != null && live.number != stagedLive?.number) {
         emit(UnstagedImpressionGeneration(ScrubObjectVersion(now.uri, live.number), false, false))
       }
-      val stagedArchives = matched?.archived?.toHashSet().orEmpty()
+      val stagedArchives = matched?.archived.orEmpty().associateBy { it.number }
       for (archived in now.archived) {
-        if (archived != matched?.live && archived !in stagedArchives) {
+        val staged =
+          stagedArchives[archived.number] ?: stagedLive?.takeIf { it.number == archived.number }
+        if (staged?.isSoftDeleted != archived.isSoftDeleted) {
           emit(
             UnstagedImpressionGeneration(
               ScrubObjectVersion(now.uri, archived.number),
