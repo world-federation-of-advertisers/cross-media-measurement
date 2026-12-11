@@ -40,6 +40,7 @@ import org.wfanet.measurement.internal.reporting.v2.ReportingSetResult.Reporting
 import org.wfanet.measurement.internal.reporting.v2.ReportingSetResultKt
 import org.wfanet.measurement.internal.reporting.v2.ResultGroupQueryMapping
 import org.wfanet.measurement.internal.reporting.v2.ResultGroupSpec
+import org.wfanet.measurement.internal.reporting.v2.copy
 import org.wfanet.measurement.internal.reporting.v2.createReportingSetResultRequest
 import org.wfanet.measurement.internal.reporting.v2.listReportComputationsRequest
 import org.wfanet.measurement.internal.reporting.v2.reportResult
@@ -225,16 +226,17 @@ class BasicReportsMultimeasurementResultsJob(
             windowsByDimension
               .getOrPut(dimension) { mutableMapOf() }
               .getOrPut(mapping.windowEnd) { Window() }
-          // ResultGroupSpecs that share a dimension produce the same cells, so the first is kept.
+          // Keep the first numeric cell for a shared window, but preserve the tags of every query
+          // mapped to it so the correction policy can see all its source mechanisms.
           if (mapping.cumulative) {
-            if (window.cumulativeResults == null) {
-              window.cumulativeResults = cell.toNoisyMetricSet(sourceNoiseMechanisms)
-            }
+            window.cumulativeResults =
+              window.cumulativeResults?.withAdditionalNoiseMechanisms(sourceNoiseMechanisms)
+                ?: cell.toNoisyMetricSet(sourceNoiseMechanisms)
           } else {
             window.nonCumulativeStart = mapping.windowStart
-            if (window.nonCumulativeResults == null) {
-              window.nonCumulativeResults = cell.toNoisyMetricSet(sourceNoiseMechanisms)
-            }
+            window.nonCumulativeResults =
+              window.nonCumulativeResults?.withAdditionalNoiseMechanisms(sourceNoiseMechanisms)
+                ?: cell.toNoisyMetricSet(sourceNoiseMechanisms)
           }
         }
       }
@@ -330,6 +332,13 @@ class BasicReportsMultimeasurementResultsJob(
             EventTemplateFieldKt.fieldValue { enumValue = attributeValue.enumValue }
         }
       }
+    }
+
+    private fun NoisyMetricSet.withAdditionalNoiseMechanisms(
+      sourceNoiseMechanisms: List<NoiseMechanism>
+    ): NoisyMetricSet {
+      val newMechanisms = sourceNoiseMechanisms.filterNot { it in noiseMechanismsList }
+      return if (newMechanisms.isEmpty()) this else copy { noiseMechanisms += newMechanisms }
     }
 
     private fun Measurement.Result.MultimeasurementResult.QueryResult.Cell.toNoisyMetricSet(

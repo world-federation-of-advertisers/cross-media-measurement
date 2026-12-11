@@ -283,6 +283,71 @@ class BasicReportsMultimeasurementResultsJobTest {
   }
 
   @Test
+  fun `execute preserves the noise tags of every query mapped to a shared window`() = runBlocking {
+    val mapping = resultGroupQueryMapping {
+      queryId = REPORTING_UNIT_QUERY_ID
+      resultGroupSpecIndex = 0
+      windowStart = REPORT_START_DATE
+      windowEnd = REPORT_END_DATE
+      cumulative = true
+      externalImpressionQualificationFilterId = EXTERNAL_IMPRESSION_QUALIFICATION_FILTER_ID
+      reportingUnit =
+        ResultGroupQueryMappingKt.reportingSet {
+          externalReportingSetId = UNION_REPORTING_SET.externalReportingSetId
+        }
+    }
+    val sharedQueryId = "shared"
+    stubReportComputations(
+      REPORT_COMPUTATION.copy {
+        mappings += listOf(mapping, mapping.copy { queryId = sharedQueryId })
+      }
+    )
+    val cell =
+      QueryResultKt.cell {
+        reach = 100
+        impressions = 200
+        frequencyBins += 100L
+        populationSize = POPULATION_SIZE
+      }
+    stubMeasurements(
+      succeededMeasurement(
+        queryResult {
+          queryId = REPORTING_UNIT_QUERY_ID
+          maxFrequency = 1
+          reachNoiseMechanism = ProtocolConfig.NoiseMechanism.NONE
+          cells += cell
+        },
+        queryResult {
+          queryId = sharedQueryId
+          maxFrequency = 1
+          reachNoiseMechanism = ProtocolConfig.NoiseMechanism.NONE
+          frequencyNoiseMechanism = ProtocolConfig.NoiseMechanism.DETERMINISTIC_TRUNCATED_LAPLACE
+          cells += cell
+        },
+      )
+    )
+
+    job.execute()
+
+    val request =
+      verifyAndCapture(
+        reportResultsMock,
+        ReportResultsCoroutineImplBase::batchCreateReportResultAssembly,
+      )
+    val result =
+      request.requestsList
+        .single()
+        .reportingSetResult
+        .reportingWindowResultsList
+        .single()
+        .value
+        .unprocessedReportResultValues
+        .cumulativeResults
+    assertThat(result.noiseMechanismsList)
+      .containsExactly(NoiseMechanism.NONE, NoiseMechanism.DETERMINISTIC_TRUNCATED_LAPLACE)
+  }
+
+  @Test
   fun `execute writes the full shared histogram once for specs with different k-plus reach`():
     Unit = runBlocking {
     val totalSpec: ResultGroupSpec = BASIC_REPORT.details.resultGroupSpecsList[0]
