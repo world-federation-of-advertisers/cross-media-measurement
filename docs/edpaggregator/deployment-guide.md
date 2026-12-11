@@ -981,10 +981,14 @@ or rollback. Leave intake held if readiness or smoke verification fails.
 For the Halo-managed Head environment, wait for any existing deployment to
 finish, then manually dispatch **Deploy nightly build** from `main` with
 `drain-workers=true`. The workflow stops workers, applies the schema and
-updates the servers, then verifies reader revisions during activation. Restore
-the Head nightly schedule only after the coordinated rollout and smoke checks
-pass. Operators with a separate pipeline can use the steps above with their
-own deployment tools.
+updates the servers, then verifies reader revisions during activation. After
+deployment, run **Run EDP Aggregator Cloud Test** from `main` with environment
+`head` and the **VID labeling rollout smoke** option enabled
+([`edpa-cloud-test.yml`](/.github/workflows/edpa-cloud-test.yml)). Its run
+summary records the publication result and the exact synthetic upload checked
+for completion without ranking. Restore the Head nightly schedule only after
+both checks pass. Operators with a separate pipeline can use the steps above
+with their own deployment tools.
 
 ##### Verifying VID reader revisions
 
@@ -1027,8 +1031,8 @@ bazel run //src/main/kotlin/org/wfanet/measurement/edpaggregator/tools:VidLabeli
 
 For zero-membership verification, use the same targets and TLS flags with one
 EDP, plus `--done-blob-uri`, `--done-blob-generation`, `--model-line` and
-`--expected-shards`. Rerun the verifier within the window while asynchronous
-work finishes.
+`--expected-shards`. Add `--wait-for-zero-membership` to wait for the upload
+within `--timeout-seconds`.
 
 Configure the deployment environment's `VID_LABELING_PUBLICATION_SMOKE_TEST_PREFIX` with a
 reserved test prefix, such as `gs://TEST_BUCKET/rollout`. Use credentials scoped to that test
