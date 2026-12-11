@@ -399,11 +399,22 @@ java_binary(
     runtime_deps = [":vid_labeling_publication_smoke"],
 )
 
+kt_jvm_library(
+    name = "impression_deletion_file_verification",
+    srcs = ["ImpressionDeletionFileVerification.kt"],
+    deps = [
+        "@wfa_common_jvm//imports/java/com/google/cloud/storage",
+        "@wfa_common_jvm//imports/java/org/apache/hadoop:hadoop_client_api",
+        "@wfa_common_jvm//imports/java/org/apache/parquet:parquet_column",
+        "@wfa_common_jvm//imports/java/org/apache/parquet:parquet_hadoop",
+    ],
+)
 
 kt_jvm_library(
     name = "impression_deletion_smoke_fixture",
     srcs = ["ImpressionDeletionSmokeFixture.kt"],
     deps = [
+        ":impression_deletion_file_verification",
         "@wfa_common_jvm//imports/java/com/google/crypto/tink",
         "@wfa_common_jvm//imports/java/org/apache/hadoop:hadoop_client_api",
         "@wfa_common_jvm//imports/java/org/apache/parquet:parquet_column",
@@ -416,6 +427,7 @@ kt_jvm_library(
     name = "impression_deletion_smoke_test_command",
     srcs = ["ImpressionDeletionSmokeTestCommand.kt"],
     deps = [
+        ":impression_deletion_file_verification",
         ":impression_deletion_smoke_fixture",
         ":impression_scrub_command",
         "//imports/java/com/google/crypto/tink/integration/gcpkms",

@@ -409,13 +409,19 @@ private class MarketSmoke(
     val parquet = directory.child("smoke-$runId.parquet").objectId()
     val temp = Files.createTempDirectory("impression-deletion-seed")
     val local = temp.resolve("synthetic.parquet")
+    val archive = temp.resolve("synthetic-archive.parquet")
     try {
       fixture.write(local, date, key, kms)
-      val bytes = Files.readAllBytes(local)
+      fixture.write(archive, date, key, kms, archived = true)
       val info = BlobInfo.newBuilder(parquet).build()
-      val first = storage.create(info, bytes, Storage.BlobTargetOption.doesNotExist())
+      val first =
+        storage.create(info, Files.readAllBytes(archive), Storage.BlobTargetOption.doesNotExist())
       val live =
-        storage.create(info, bytes, Storage.BlobTargetOption.generationMatch(first.generation))
+        storage.create(
+          info,
+          Files.readAllBytes(local),
+          Storage.BlobTargetOption.generationMatch(first.generation),
+        )
       val done =
         storage.create(
           BlobInfo.newBuilder(directory.child("done").objectId()).build(),
@@ -426,6 +432,7 @@ private class MarketSmoke(
       return Seed(date, first, live, done)
     } finally {
       Files.deleteIfExists(local)
+      Files.deleteIfExists(archive)
       Files.deleteIfExists(temp)
     }
   }
@@ -538,20 +545,23 @@ private class MarketSmoke(
     }
     for (old in listOf(seed.original, seed.live)) {
       val copy = retainedArchive("raw", old, "parquet")
-      if (preserve) verifyParquet(checkNotNull(copy) { "Missing cleaned raw archive" }, seed.date)
-      else check(copy == null) { "Found a raw archive after whole-file deletion" }
+      if (preserve) {
+        verifyParquet(
+          checkNotNull(copy) { "Missing cleaned raw archive" },
+          seed.date,
+          archived = old.generation == seed.original.generation,
+        )
+      } else {
+        check(copy == null) { "Found a raw archive after whole-file deletion" }
+      }
     }
   }
 
-  private fun verifyParquet(blob: Blob, date: LocalDate) {
-    check(blob.size in 1..FILE_SIZE_LIMIT) { "Unexpected synthetic Parquet file size" }
+  private fun verifyParquet(blob: Blob, date: LocalDate, archived: Boolean = false) {
     val local = Files.createTempFile("verify-impression-deletion", ".parquet")
     try {
-      Files.write(
-        local,
-        storage.readAllBytes(blob.blobId, Storage.BlobSourceOption.generationMatch()),
-      )
-      fixture.verify(local, date, kms)
+      ImpressionDeletionFileVerification.downloadParquet(storage, blob, local)
+      fixture.verify(local, date, kms, archived)
     } finally {
       Files.deleteIfExists(local)
     }
@@ -710,13 +720,8 @@ private class MarketSmoke(
   fun verifyWholeArchiveDeletion(includeRanks: Boolean) =
     verifyEmptyPrivateArchives(storage, paths.archives.uri, includeRanks)
 
-  private fun versions(id: BlobId): List<Blob> {
-    val prefix = Storage.BlobListOption.prefix(id.name)
-    return storage
-      .list(id.bucket, prefix, Storage.BlobListOption.versions(true))
-      .iterateAll()
-      .filter { it.name == id.name }
-  }
+  private fun versions(id: BlobId): List<Blob> =
+    ImpressionDeletionFileVerification.objectVersions(storage, id)
 
   fun verifyPrivateStaging() {
     val path = paths.stage

@@ -114,12 +114,12 @@ internal object ImpressionScrubDevFixture {
         .withDeadlineAfter(30, TimeUnit.SECONDS)
     val runId = id()
     val selectedBucket = 42L
-    val otherBucket = 19L
+    val rawOnlyBucket = 19L
     fixture.setProperty("data-provider", PROVIDER)
     fixture.setProperty("reference-bucket-column", "reference_bucket")
     fixture.setProperty("event-id-column", "event_id")
     fixture.setProperty("reference-bucket", selectedBucket.toString())
-    fixture.setProperty("raw-only-bucket", otherBucket.toString())
+    fixture.setProperty("raw-only-bucket", rawOnlyBucket.toString())
     fixture.setProperty("input-kms-key", KEK)
     fixture.setProperty("staging-prefix", uri("requests"))
     fixture.setProperty("archive-prefix", uri("archive"))
@@ -141,28 +141,36 @@ internal object ImpressionScrubDevFixture {
           "optional int64 reference_bucket (UINT_64); }"
       )
     val groups = SimpleGroupFactory(schema)
-    val parquet = File(directory, "synthetic.parquet")
-    ExampleParquetWriter.builder(Path(parquet.toURI()))
-      .withType(schema)
-      .withConf(config)
-      .build()
-      .use {
-        it.write(
-          groups
-            .newGroup()
-            .append("event_id", "event-to-erase")
-            .append("rank_user_id", "erase-me")
-            .append("reference_bucket", selectedBucket)
-        )
-        it.write(
-          groups
-            .newGroup()
-            .append("event_id", "event-to-keep")
-            .append("rank_user_id", "keep-me")
-            .append("reference_bucket", otherBucket)
-        )
-      }
-    val parquetBytes = parquet.readBytes()
+    val liveRows =
+      listOf(
+        Triple("event-to-erase", "erase-me", selectedBucket),
+        Triple("event-raw-only", "raw-only-user", rawOnlyBucket),
+        Triple("event-to-keep", "keep-me", 73L),
+      )
+    fun writeRaw(date: LocalDate, archived: Boolean): ByteArray {
+      val version = if (archived) "archive" else "live"
+      val rows =
+        if (archived) liveRows + Triple("archive-only-$date", "archive-only", 97L) else liveRows
+      val parquet = File(directory, "synthetic-$date-$version.parquet")
+      ExampleParquetWriter.builder(Path(parquet.toURI()))
+        .withType(schema)
+        .withConf(config)
+        .withExtraMetaData(mapOf("event_date" to date.toString()))
+        .build()
+        .use { writer ->
+          for ((eventId, userId, bucket) in rows) {
+            writer.write(
+              groups
+                .newGroup()
+                .append("event_id", eventId)
+                .append("rank_user_id", userId)
+                .append("reference_bucket", bucket)
+            )
+          }
+        }
+      return parquet.readBytes()
+    }
+
     fun create(
       name: String,
       bytes: ByteArray,
@@ -185,8 +193,8 @@ internal object ImpressionScrubDevFixture {
         val date = LocalDate.of(2026, 1, day)
         val raw = "raw/$date/$runId.parquet"
         val seedPlan = rawSeeds.begin(raw)
-        val archived = create(raw, parquetBytes, seedPlan = seedPlan)
-        val published = create(raw, parquetBytes, archived.generation, seedPlan)
+        val archived = create(raw, writeRaw(date, archived = true), seedPlan = seedPlan)
+        val published = create(raw, writeRaw(date, archived = false), archived.generation, seedPlan)
         val doneName = seedPlan.doneName
         val done = create(doneName, "synthetic fixture".encodeToByteArray(), seedPlan = seedPlan)
         val upload =
