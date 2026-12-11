@@ -40,10 +40,10 @@ def check_worker_policies(plan, project):
         'fulfilment_mig_capacity': ('compute.googleapis.com/instance_group/size', 'instance_group_name'),
         'vid_rank_capacity': ('entry_count', 'ranked_size', 'pool_offset', '0.9'),
         'work_item_abandoned_replacement': ('work_item_attempts_replaced', 'edpa_secure_computation_queue', '[1h]', '>= 3'),
-        'oldest_active_fulfilment': ('topk by', 'oldest_active_work_item_age', 'time() * 1000000 - 600000000', 'work_item_snapshot_valid', 'pod_name', '10800'),
-        'oldest_active_vid': ('topk by', 'edpa_secure_computation_queue=', '14400'),
-        'oldest_active_cleanup': ('topk by', 'edpa_secure_computation_queue='),
-        'oldest_active_other': ('topk by', 'edpa_secure_computation_queue=', '3600'),
+        'oldest_active_fulfilment': ('topk by', 'oldest_active_work_item_age', 'time() * 1000000 - 600000000', 'work_item_age_snapshot_time', 'work_item_age_snapshot_valid', 'pod_name', '10800'),
+        'oldest_active_vid': ('topk by', 'edpa_secure_computation_queue=', '14400', 'work_item_age_snapshot_time', 'work_item_age_snapshot_valid'),
+        'oldest_active_cleanup': ('topk by', 'edpa_secure_computation_queue=', 'work_item_age_snapshot_time', 'work_item_age_snapshot_valid'),
+        'oldest_active_other': ('topk by', 'edpa_secure_computation_queue=', '3600', 'work_item_age_snapshot_time', 'work_item_age_snapshot_valid'),
         'edpa_internal_rpc_p95': ('histogram_quantile(0.95', ') > 2000', 'rpc_method'),
         'edpa_system_rpc_p95': ('histogram_quantile(0.95', ') > 2000', 'rpc_method'),
         'secure_public_rpc_p95': ('histogram_quantile(0.95', ') > 2000', 'rpc_method'),
@@ -96,6 +96,9 @@ def check_worker_policies(plan, project):
         assert resource["address"] == prefix + json.dumps(name) + "]", name
         assert "project_id=" + json.dumps(project) in rule["query"], name
         assert all(term in rule["query"] for term in expected_terms.get(name, ())), name
+        if name.startswith("oldest_active_"):
+            for count_metric in ("work_item_snapshot_time", "work_item_snapshot_valid", "work_items_by_state"):
+                assert count_metric not in rule["query"], (name, count_metric)
         assert rule["duration"] == expected_periods.get(name, rule["duration"]), name
         if name.startswith("vid_mig_capacity_"):
             assert rule["duration"] == "3600s" and "instance_group_name" in rule["query"], name
