@@ -44,11 +44,13 @@ import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.findUploadB
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.findUploadByMarkRegistrationCompleteRequestId
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.findUploadHealingOperation
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.findVidLabelingEvictionFenceMutation
+import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.getImpressionScrubFenceAttempt
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.getRawImpressionUploadByResourceId
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.getVidLabelingEvictionFence
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.hasActiveDataAvailabilitySyncLease
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.hasActiveRawImpressionUploadModelLine
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.hasIncompleteRawImpressionUploadRegistration
+import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.hasPendingImpressionScrubPublication
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.hasVidLabelingHealingDispatchGate
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.insertRawImpressionUpload
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.insertVidLabelingEvictionFence
@@ -61,6 +63,7 @@ import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.readDispatc
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.readProcessingDeferredRawImpressionUploadIds
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.readRawImpressionUploadCorrectionCandidates
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.readRawImpressionUploads
+import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.recordImpressionScrubFenceAttempt
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.reparentQuarantinedRawImpressionUpload
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.updateRawImpressionUploadProcessingDeferred
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.updateRawImpressionUploadRegistrationComplete
@@ -446,6 +449,16 @@ class SpannerRawImpressionUploadService(
   ): AcquireRawImpressionUploadEvictionFenceResponse {
     validateEvictionFenceRequest(request.dataProviderResourceId, request.evictionOperationId)
     validateUuid(request.requestId, "request_id")
+    val attempt =
+      if (request.hasWorkItemAttemptNumber()) {
+        if (request.workItemAttemptNumber <= 0) {
+          throw InvalidFieldValueException("work_item_attempt_number")
+            .asStatusRuntimeException(Status.Code.INVALID_ARGUMENT)
+        }
+        request.workItemAttemptNumber.toLong()
+      } else {
+        null
+      }
     val requestedState = request.initialFenceState()
     val requestFingerprint = request.fingerprint()
     val requestedEtag = requestFingerprint.toEtag()
@@ -453,6 +466,21 @@ class SpannerRawImpressionUploadService(
       databaseClient
         .readWriteTransaction(Options.tag("action=acquireRawImpressionUploadEvictionFence"))
         .run { txn ->
+          val provider = request.dataProviderResourceId
+          val operation = request.evictionOperationId
+          val currentFence = txn.getVidLabelingEvictionFence(provider)
+          val highest = txn.getImpressionScrubFenceAttempt(provider, operation)
+          if (
+            highest != null &&
+              (attempt == null ||
+                attempt < highest ||
+                (attempt == highest && currentFence?.evictionOperationId != operation))
+          ) {
+            throw Status.ABORTED.withDescription(
+                "A newer deletion attempt owns or has released the fence"
+              )
+              .asRuntimeException()
+          }
           txn
             .findVidLabelingEvictionFenceMutation(request.dataProviderResourceId, request.requestId)
             ?.let { replay ->
@@ -475,7 +503,6 @@ class SpannerRawImpressionUploadService(
               }
               return@run FenceMutationResult(replay.newlyAcquired, liveFence.etag, liveFence.state)
             }
-          val currentFence = txn.getVidLabelingEvictionFence(request.dataProviderResourceId)
           if (currentFence?.evictionOperationId == request.evictionOperationId) {
             if (
               requestedState ==
@@ -487,13 +514,21 @@ class SpannerRawImpressionUploadService(
                 )
                 .asRuntimeException()
             }
+            val etag =
+              if (attempt != null && (highest == null || attempt > highest)) {
+                txn.recordImpressionScrubFenceAttempt(provider, operation, attempt)
+                txn.updateVidLabelingEvictionFenceState(provider, currentFence.state, requestedEtag)
+                requestedEtag
+              } else {
+                currentFence.etag
+              }
             txn.insertVidLabelingEvictionFenceMutation(
-              request.dataProviderResourceId,
+              provider,
               request.requestId,
               requestFingerprint,
-              currentFence.etag,
+              etag,
             )
-            return@run FenceMutationResult(false, currentFence.etag, currentFence.state)
+            return@run FenceMutationResult(false, etag, currentFence.state)
           }
           if (currentFence != null) {
             throw Status.FAILED_PRECONDITION.withDescription(
@@ -516,6 +551,7 @@ class SpannerRawImpressionUploadService(
               true,
             )
           }
+          if (attempt != null) txn.recordImpressionScrubFenceAttempt(provider, operation, attempt)
           txn.insertVidLabelingEvictionFence(
             request.dataProviderResourceId,
             request.evictionOperationId,
@@ -572,6 +608,15 @@ class SpannerRawImpressionUploadService(
                     "VID-labeling eviction fence has not reached ${request.state}"
                   )
                   .asRuntimeException()
+              }
+              if (
+                txn.getImpressionScrubFenceAttempt(
+                  request.dataProviderResourceId,
+                  request.evictionOperationId,
+                ) != null
+              ) {
+                // A replay must never return the etag issued to a different WorkItem attempt.
+                checkFenceEtag(replay.resultEtag, liveFence.etag)
               }
               return@run liveFence.etag
             }
@@ -671,6 +716,17 @@ class SpannerRawImpressionUploadService(
             .asRuntimeException()
         }
         checkFenceEtag(request.etag, current.etag)
+        if (
+          txn.hasPendingImpressionScrubPublication(
+            request.dataProviderResourceId,
+            request.evictionOperationId,
+          )
+        ) {
+          throw Status.FAILED_PRECONDITION.withDescription(
+              "An impression scrub publication still needs reconciliation"
+            )
+            .asRuntimeException()
+        }
         txn.readProcessingDeferredRawImpressionUploadIds(request.dataProviderResourceId).collect {
           rawImpressionUploadId ->
           txn.updateRawImpressionUploadProcessingDeferred(

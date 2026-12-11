@@ -24,6 +24,23 @@ kt_jvm_library(
 kt_jvm_library(
     name = "differential_privacy_params",
     srcs = ["DifferentialPrivacyParams.kt"],
+    visibility = _DEFAULT_VISIBILITY + [
+        "//src/main/kotlin/org/wfanet/measurement/eventdataprovider/noiser:__pkg__",
+        "//src/main/kotlin/org/wfanet/measurement/eventdataprovider/privacybudgetmanagement:__pkg__",
+    ],
+)
+
+kt_jvm_library(
+    name = "gaussian_mechanism",
+    srcs = ["GaussianMechanism.kt"],
+    visibility = _DEFAULT_VISIBILITY + [
+        "//src/main/kotlin/org/wfanet/measurement/eventdataprovider/noiser:__pkg__",
+        "//src/main/kotlin/org/wfanet/measurement/eventdataprovider/privacybudgetmanagement:__pkg__",
+    ],
+    deps = [
+        ":differential_privacy_params",
+        "//imports/java/org/apache/commons/math3",
+    ],
 )
 
 kt_jvm_library(
@@ -125,5 +142,21 @@ kt_jvm_library(
         ":reach_and_frequency",
         ":result_minimum_thresholds",
         ":result_noiser",
+    ],
+)
+
+kt_jvm_library(
+    name = "sampled_index_ranges",
+    srcs = ["SampledIndexRanges.kt"],
+)
+
+kt_jvm_library(
+    name = "vid_hashing",
+    srcs = ["VidHashing.kt"],
+    deps = [
+        "//imports/it/unimi/dsi/fastutil",
+        "@wfa_common_jvm//imports/java/com/google/common:guava",
+        "@wfa_common_jvm//imports/java/com/google/protobuf",
+        "@wfa_common_jvm//src/main/kotlin/org/wfanet/measurement/common",
     ],
 )

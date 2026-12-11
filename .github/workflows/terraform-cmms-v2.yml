@@ -45,6 +45,10 @@ on:
         description: Whether the RequisitionFetcher scheduler may start new invocations
         type: boolean
         default: true
+      kingdom-prerequisites-only:
+        description: Prepare Kingdom node capacity and schema-read permission before API rollout
+        type: boolean
+        default: false
     outputs:
       work_item_tee_mig_names:
         description: WorkItem-consuming Managed Instance Group names as JSON
@@ -59,6 +63,7 @@ jobs:
     permissions:
       contents: read
       id-token: write
+      packages: read
     environment: ${{ inputs.environment }}
     outputs:
       work_item_tee_mig_names: ${{ steps.terraform_outputs.outputs.work_item_tee_mig_names }}
@@ -197,6 +202,33 @@ jobs:
           echo "${safe_key}_source_path=$dest_dir/$filename" >> "$GITHUB_OUTPUT"
         done
 
+    - name: Download Meta impression-query JAR
+      id: download-meta-impression-query
+      working-directory: ${{ env.GCLOUD_MODULE_PATH }}
+      env:
+        # Pinned in the environment's committed cmms.json, which the Meta impression-query test also
+        # reads, so the deployed and tested versions cannot drift apart.
+        META_IMPRESSION_QUERY_ARTIFACT_VERSION: ${{ fromJSON(steps.cmms-config.outputs.config).META_IMPRESSION_QUERY_ARTIFACT_VERSION }}
+      run: |
+        set -euo pipefail
+        version="${META_IMPRESSION_QUERY_ARTIFACT_VERSION:-}"
+        if [[ -z "$version" ]]; then
+          echo "META_IMPRESSION_QUERY_ARTIFACT_VERSION is not set in cmms.json; skipping"
+          echo "jar_path=" >> "$GITHUB_OUTPUT"
+          exit 0
+        fi
+        group_id=org.wfanet.measurement.edpcomponents.meta
+        artifact_id=meta-impression-query
+        mvn -U dependency:get \
+          -DremoteRepositories=github::default::https://maven.pkg.github.com/world-federation-of-advertisers/edp-components \
+          -Dartifact="$group_id:$artifact_id:$version:jar"
+        local_repo="$(mvn help:evaluate -Dexpression=settings.localRepository -q -DforceStdout)"
+        jar_path="$(find "$local_repo/${group_id//./\/}/$artifact_id/$version" -maxdepth 1 -type f -name "$artifact_id-*.jar" ! -name "*sources*" | head -n1)"
+        dest_dir="${RUNNER_TEMP}/uber-jars/meta-impression-query"
+        mkdir -p "$dest_dir"
+        cp "$jar_path" "$dest_dir/${version}-function.jar"
+        echo "jar_path=$dest_dir/${version}-function.jar" >> "$GITHUB_OUTPUT"
+
     - name: Build test event proto descriptors
       id: build-test-event-descriptors
       env:
@@ -291,7 +323,12 @@ jobs:
 
     - name: terraform plan
       env:
+        TF_CLI_ARGS_plan: >-
+          ${{ inputs.kingdom-prerequisites-only
+          && '-target=module.kingdom_default_node_pool -target=module.kingdom.google_spanner_database_iam_member.kingdom_schema_reader'
+          || '' }}
         TERRAFORM_SERVICE_ACCOUNT: ${{ fromJSON(steps.cmms-config.outputs.config).TF_SERVICE_ACCOUNT }}
+        KINGDOM_SCHEMA_READER_SERVICE_ACCOUNT: ${{ fromJSON(steps.cmms-config.outputs.config).GKE_CONFIG_SERVICE_ACCOUNT }}
         POSTGRES_PASSWORD: ${{ secrets.POSTGRES_PASSWORD }}
         RESULTS_FULFILLER_TRUSTED_CA_FILE: ${{ runner.temp }}/results-fulfiller-trusted-root-ca.pem
         IMAGE_TAG: ${{ inputs.image-tag }}
@@ -307,6 +344,7 @@ jobs:
         -var="spanner_instance_name=$SPANNER_INSTANCE"
         -var="storage_bucket_name=$STORAGE_BUCKET"
         -var="terraform_service_account=$TERRAFORM_SERVICE_ACCOUNT"
+        -var="kingdom_schema_reader_service_account=$KINGDOM_SCHEMA_READER_SERVICE_ACCOUNT"
         -var="postgres_instance_name=$POSTGRES_INSTANCE"
         -var="postgres_password=$POSTGRES_PASSWORD"
         -var="kingdom_public_api_target=$KINGDOM_PUBLIC_API_TARGET"
@@ -322,7 +360,9 @@ jobs:
         -var="vid_labeling_monitor_uber_jar_path=${{ steps.download-uber-jars.outputs.vid_labeling_monitor_source_path }}"
         -var="vid_labeling_healing_controller_uber_jar_path=${{ steps.download-uber-jars.outputs.vid_labeling_healing_controller_source_path }}"
         -var="dashboard_compliance_uber_jar_path=${{ steps.download-uber-jars.outputs.dashboard_compliance_check_source_path }}"
+        -var="meta_impression_query_uber_jar_path=${{ steps.download-meta-impression-query.outputs.jar_path }}"
         -var="image_tag=$IMAGE_TAG"
+        -var="impression_scrub_dev_fixture_enabled=$IMPRESSION_SCRUB_DEV_FIXTURE_ENABLED"
         -var="tee_consumers_enabled=${{ inputs.tee-consumers-enabled }}"
         -var="requisition_fetcher_enabled=${{ inputs.requisition-fetcher-enabled }}"
         -var="requisition_fetcher_scheduler_job_name=$REQUISITION_FETCHER_SCHEDULER_JOB_NAME"
@@ -355,7 +395,7 @@ jobs:
 
     - name: Read WorkItem TEE MIG names
       id: terraform_outputs
-      if: ${{ inputs.apply }}
+      if: ${{ inputs.apply && !inputs.kingdom-prerequisites-only }}
       working-directory: ${{ env.GCLOUD_MODULE_PATH }}
       run: |
         mig_names=$(terraform output -json work_item_tee_mig_names | jq -c .)

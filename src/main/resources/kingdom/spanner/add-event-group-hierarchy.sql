@@ -14,7 +14,7 @@
 -- See the License for the specific language governing permissions and
 -- limitations under the License.
 
--- changeset uakyol:37 dbms:cloudspanner
+-- changeset uakyol:40 dbms:cloudspanner
 -- comment: Add EventGroup hierarchies and entity paths.
 
 -- Set protobuf FileDescriptorSet as a base64 string. This gets applied to the next DDL batch.
@@ -29,8 +29,6 @@ ALTER PROTO BUNDLE INSERT (
 
 -- An ordered nesting of entity types for a DataProvider's EventGroups. Supplied
 -- by operator configuration.
--- TODO(world-federation-of-advertisers/cross-media-measurement#4546): Implement
--- EventGroupHierarchyActivationJob to apply the configuration.
 CREATE TABLE EventGroupHierarchies (
   DataProviderId INT64 NOT NULL,
   EventGroupHierarchyId INT64 NOT NULL,
@@ -70,6 +68,15 @@ ALTER TABLE EventGroups
 -- contain "/".
 ALTER TABLE EventGroups
   ADD COLUMN EntityPath STRING(MAX);
+
+-- Only ACTIVE (1) EventGroups reserve their entity key. Deleted rows retain their identity.
+ALTER TABLE EventGroups
+  ADD COLUMN ActiveEntityId STRING(MAX) AS (IF(State = 1, EntityId, NULL));
+
+CREATE UNIQUE NULL_FILTERED INDEX EventGroupsByActiveEntityKey
+  ON EventGroups(DataProviderId, MeasurementConsumerId, EntityType, ActiveEntityId);
+
+DROP INDEX EventGroupsByEntityKey;
 
 -- Subtree scans: STARTS_WITH(EntityPath, prefix).
 CREATE NULL_FILTERED INDEX EventGroupsByEntityPath

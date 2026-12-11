@@ -50,6 +50,12 @@ variable "spanner_instance_name" {
   nullable    = false
 }
 
+variable "kingdom_schema_reader_service_account" {
+  description = "Service account email used to verify Kingdom schema readiness during deployment."
+  type        = string
+  default     = null
+}
+
 variable "spanner_instance_config" {
   description = "Google Cloud Spanner instance configuration name."
   type        = string
@@ -86,8 +92,9 @@ variable "postgres_instance_name" {
 variable "postgres_instance_tier" {
   description = "Tier (machine type) of the PostgreSQL Cloud SQL instance."
   type        = string
-  default     = "db-f1-micro"
-  nullable    = false
+  # Leave connection headroom for 32-slot Reporting pools, rollout replicas, and other clients.
+  default  = "db-custom-2-8192"
+  nullable = false
 }
 
 variable "postgres_password" {
@@ -668,4 +675,24 @@ variable "data_availability_publication_status_storage_roots" {
     ])
     error_message = "Each bucket needs at least one bucket-relative prefix; use an empty prefix for the bucket root."
   }
+}
+
+variable "meta_impression_query_ad_account_id_metadata_key" {
+  description = "Key in Meta's EventGroup entity_metadata that holds the entity's ad account, read by the Meta impression-query Cloud Function. The DataProvider defines it. Required when the function is deployed."
+  type        = string
+  nullable    = true
+  default     = null
+}
+
+variable "meta_impression_query_uber_jar_path" {
+  description = "Path to the downloaded Meta impression-query Cloud Function uber jar. terraform-cmms-v2.yml downloads the version named by META_IMPRESSION_QUERY_ARTIFACT_VERSION in the environment's cmms.json. When unset, the function is not deployed."
+  type        = string
+  nullable    = true
+  default     = null
+}
+
+variable "impression_scrub_dev_fixture_enabled" {
+  description = "Provision the isolated dev-only impression scrub fixture."
+  type        = bool
+  default     = false
 }

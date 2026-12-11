@@ -186,6 +186,33 @@ locals {
   }
 }
 
+locals {
+  vid_labeling_reader_config_paths = {
+    data_availability_cleanup = [var.data_availability_sync_config.local_path]
+    data_availability_monitor = [var.data_availability_monitor_config.local_path]
+    data_availability_sync    = [var.data_availability_sync_config.local_path]
+    data_watcher              = [var.data_watcher_config.local_path]
+    data_watcher_delete       = [var.data_watcher_delete_config.local_path]
+    vid_labeling_dispatcher   = [var.vid_labeling_dispatcher_config.local_path]
+    vid_labeling_healing_controller = [
+      var.vid_labeling_dispatcher_config.local_path,
+      var.data_watcher_config.local_path,
+    ]
+    vid_labeling_monitor = [var.vid_labeling_monitor_config.local_path]
+  }
+  vid_labeling_reader_releases = {
+    for role, config_paths in local.vid_labeling_reader_config_paths :
+    role => sha256(jsonencode([
+      filesha256(var.cloud_function_configs[role].uber_jar_path),
+      [for config_path in config_paths : filesha256(config_path)],
+    ]))
+  }
+  vid_labeling_active_readers = (
+    var.tee_consumers_enabled && length(var.vid_labeling_workers) > 0
+    ? local.vid_labeling_reader_releases : {}
+  )
+}
+
 module "edp_aggregator_bucket" {
   source = "../storage-bucket"
 
@@ -326,7 +353,7 @@ module "data_watcher_cloud_function" {
   terraform_service_account                   = var.terraform_service_account
   function_name                               = var.cloud_function_configs.data_watcher.function_name
   entry_point                                 = var.cloud_function_configs.data_watcher.entry_point
-  extra_env_vars                              = var.cloud_function_configs.data_watcher.extra_env_vars
+  extra_env_vars                              = join(",", compact([var.cloud_function_configs.data_watcher.extra_env_vars, "VID_LABELING_READER_RELEASE=${local.vid_labeling_reader_releases.data_watcher}"]))
   secret_mappings                             = var.cloud_function_configs.data_watcher.secret_mappings
   uber_jar_path                               = var.cloud_function_configs.data_watcher.uber_jar_path
   secrets_to_access                           = [for key in local.data_watcher_secrets_access : local.all_secrets[key].secret_id]
@@ -349,7 +376,7 @@ module "data_watcher_delete_cloud_function" {
   terraform_service_account                   = var.terraform_service_account
   function_name                               = var.cloud_function_configs.data_watcher_delete.function_name
   entry_point                                 = var.cloud_function_configs.data_watcher_delete.entry_point
-  extra_env_vars                              = var.cloud_function_configs.data_watcher_delete.extra_env_vars
+  extra_env_vars                              = join(",", compact([var.cloud_function_configs.data_watcher_delete.extra_env_vars, "VID_LABELING_READER_RELEASE=${local.vid_labeling_reader_releases.data_watcher_delete}"]))
   secret_mappings                             = var.cloud_function_configs.data_watcher_delete.secret_mappings
   uber_jar_path                               = var.cloud_function_configs.data_watcher_delete.uber_jar_path
   secrets_to_access                           = [for key in local.data_watcher_delete_secrets_access : local.all_secrets[key].secret_id]
@@ -363,6 +390,7 @@ module "data_watcher_delete_cloud_function" {
 
 module "requisition_fetcher_cloud_function" {
   source = "../http-cloud-function"
+  memory = "4GiB"
 
   depends_on = [
     module.secrets,
@@ -379,24 +407,24 @@ module "requisition_fetcher_cloud_function" {
   secrets_to_access                        = [for key in local.requisition_fetcher_secrets_access : local.all_secrets[key].secret_id]
   config_path                              = var.requisition_fetcher_config.local_path
 
-  # Keep FLUSH_INTERVAL < timeout_seconds < the scheduler interval. Below FLUSH_INTERVAL the
-  # function dies before the drain ticker fires and a long run dispatches nothing; above the
-  # scheduler interval a run is still going when the next fires, leaving overlap protection to
-  # max_instances = 1 (the Cloud Scheduler -> Cloud Function path has no built-in overlap guard,
-  # unlike a K8s CronJob concurrencyPolicy).
-  #
-  # A production data provider with a large UNFULFILLED backlog may need substantially longer to
-  # drain — raise timeout_seconds toward 3600s (the gen2 HTTP-trigger maximum, 60m), and widen the
-  # scheduler interval past it rather than firing rejected requests mid-drain.
-  timeout_seconds = 240
+  # A large report can require thousands of resized Kingdom pages across providers.
+  # Keep this below the scheduler's attempt deadline so one scheduled invocation can
+  # finish instead of timing out and leaving work running while another scan starts.
+  # Cloud Run's HTTP timeout ends the response; it does not terminate application work.
+  # Admission concurrency limits active HTTP requests; timed-out handlers can outlive them.
+  timeout_seconds = 1740
   max_instances   = 1
+  concurrency     = 1
 }
 
 module "requisition_fetcher_cloud_scheduler" {
   source                    = "../cloud-scheduler"
   terraform_service_account = var.terraform_service_account
-  scheduler_config          = var.requisition_fetcher_scheduler_config
-  depends_on                = [module.requisition_fetcher_cloud_function]
+  # Scheduler serializes this job and delays its next tick while the active scan runs.
+  scheduler_config = merge(var.requisition_fetcher_scheduler_config, {
+    attempt_deadline = "1800s"
+  })
+  depends_on = [module.requisition_fetcher_cloud_function]
 }
 
 module "event_group_sync_cloud_function" {
@@ -438,7 +466,7 @@ module "data_availability_sync_cloud_function" {
   terraform_service_account                = var.terraform_service_account
   function_name                            = var.cloud_function_configs.data_availability_sync.function_name
   entry_point                              = var.cloud_function_configs.data_availability_sync.entry_point
-  extra_env_vars                           = var.cloud_function_configs.data_availability_sync.extra_env_vars
+  extra_env_vars                           = join(",", compact([var.cloud_function_configs.data_availability_sync.extra_env_vars, "VID_LABELING_READER_RELEASE=${local.vid_labeling_reader_releases.data_availability_sync}"]))
   secret_mappings                          = var.cloud_function_configs.data_availability_sync.secret_mappings
   uber_jar_path                            = var.cloud_function_configs.data_availability_sync.uber_jar_path
   config_path                              = var.data_availability_sync_config.local_path
@@ -467,7 +495,7 @@ module "data_availability_cleanup_cloud_function" {
   terraform_service_account                = var.terraform_service_account
   function_name                            = var.cloud_function_configs.data_availability_cleanup.function_name
   entry_point                              = var.cloud_function_configs.data_availability_cleanup.entry_point
-  extra_env_vars                           = var.cloud_function_configs.data_availability_cleanup.extra_env_vars
+  extra_env_vars                           = join(",", compact([var.cloud_function_configs.data_availability_cleanup.extra_env_vars, "VID_LABELING_READER_RELEASE=${local.vid_labeling_reader_releases.data_availability_cleanup}"]))
   secret_mappings                          = var.cloud_function_configs.data_availability_cleanup.secret_mappings
   uber_jar_path                            = var.cloud_function_configs.data_availability_cleanup.uber_jar_path
   config_path                              = var.data_availability_sync_config.local_path
@@ -1001,7 +1029,7 @@ module "data_availability_monitor_cloud_function" {
   terraform_service_account                = var.terraform_service_account
   function_name                            = var.cloud_function_configs.data_availability_monitor.function_name
   entry_point                              = var.cloud_function_configs.data_availability_monitor.entry_point
-  extra_env_vars                           = var.cloud_function_configs.data_availability_monitor.extra_env_vars
+  extra_env_vars                           = join(",", compact([var.cloud_function_configs.data_availability_monitor.extra_env_vars, "VID_LABELING_READER_RELEASE=${local.vid_labeling_reader_releases.data_availability_monitor}"]))
   secret_mappings                          = var.cloud_function_configs.data_availability_monitor.secret_mappings
   uber_jar_path                            = var.cloud_function_configs.data_availability_monitor.uber_jar_path
   config_path                              = var.data_availability_monitor_config.local_path
@@ -1122,11 +1150,76 @@ resource "google_pubsub_subscription_iam_member" "vid_labeling_operator_dead_let
   member       = module.edp_aggregator_internal.iam_service_account.member
 }
 
+# Read live state after deploying readers. A successfully submitted deployment
+# or an updated template alone does not prove the expected revision is serving.
+data "google_cloudfunctions2_function" "vid_labeling_reader" {
+  for_each = local.vid_labeling_active_readers
+  project  = data.google_project.project.project_id
+  location = data.google_client_config.default.region
+  name     = var.cloud_function_configs[each.key].function_name
+
+  depends_on = [
+    module.data_watcher_cloud_function,
+    module.data_watcher_delete_cloud_function,
+    module.data_availability_sync_cloud_function,
+    module.data_availability_cleanup_cloud_function,
+    module.data_availability_monitor_cloud_function,
+    module.vid_labeling_dispatcher_cloud_function,
+    module.vid_labeling_monitor_cloud_function,
+    module.vid_labeling_healing_controller_cloud_function,
+  ]
+
+  lifecycle {
+    postcondition {
+      condition     = self.state == "ACTIVE" && one(self.service_config).all_traffic_on_latest_revision
+      error_message = "VID reader ${self.name} is not active with traffic on its latest revision."
+    }
+  }
+}
+
+data "google_cloud_run_v2_service" "vid_labeling_reader" {
+  for_each = data.google_cloudfunctions2_function.vid_labeling_reader
+  project  = data.google_project.project.project_id
+  location = data.google_client_config.default.region
+  name     = basename(one(each.value.service_config).service)
+
+  lifecycle {
+    postcondition {
+      condition = try(
+        !self.reconciling &&
+        one(self.terminal_condition).state == "CONDITION_SUCCEEDED" &&
+        self.latest_ready_revision != "" &&
+        self.latest_ready_revision == self.latest_created_revision &&
+        sum([for status in self.traffic_statuses : coalesce(status.percent, 0)]) == 100 &&
+        alltrue([
+          for status in self.traffic_statuses :
+          coalesce(status.percent, 0) == 0 || try(
+            basename(status.revision) == basename(self.latest_ready_revision),
+            false,
+          )
+        ]) &&
+        one([
+          for env in one(one(self.template).containers).env :
+          env.value if env.name == "VID_LABELING_READER_RELEASE"
+        ]) == local.vid_labeling_reader_releases[each.key],
+        false,
+      )
+      error_message = "VID reader ${self.name} is not serving the expected release on its latest ready revision."
+    }
+  }
+}
+
 module "vid_labeling_tee_app" {
-  source   = "../mig"
+  source   = "../mig/vid-labeling"
   for_each = var.vid_labeling_workers
 
   depends_on = [module.secrets]
+
+  # Only starting or updating the instance group needs to wait for the readers.
+  required_reader_revisions = {
+    for role, reader in data.google_cloud_run_v2_service.vid_labeling_reader :
+    role => reader.latest_ready_revision
+  }
 
   enabled                       = var.tee_consumers_enabled
   work_item_consumption_enabled = var.tee_consumers_enabled
@@ -1185,11 +1278,21 @@ resource "google_storage_bucket_iam_member" "vid_labeling_model_storage_viewer" 
 }
 
 # ---- VidLabelingDispatcher (HTTP Cloud Function, invoked by the DataWatcher) ----
-resource "google_storage_bucket_object" "upload_vid_labeling_dispatcher_config" {
-  name           = var.vid_labeling_dispatcher_config.destination
-  bucket         = module.config_files_bucket.storage_bucket.name
-  source         = var.vid_labeling_dispatcher_config.local_path
-  source_md5hash = filemd5(var.vid_labeling_dispatcher_config.local_path)
+# Preserve the previous config for function revisions that still point to it.
+removed {
+  from = google_storage_bucket_object.upload_vid_labeling_dispatcher_config
+
+  lifecycle {
+    destroy = false
+  }
+}
+
+resource "google_storage_bucket_object" "upload_vid_labeling_dispatcher_config_version" {
+  name            = var.vid_labeling_dispatcher_config.destination
+  bucket          = module.config_files_bucket.storage_bucket.name
+  source          = var.vid_labeling_dispatcher_config.local_path
+  source_md5hash  = filemd5(var.vid_labeling_dispatcher_config.local_path)
+  deletion_policy = "ABANDON"
 }
 
 module "vid_labeling_dispatcher_cloud_function" {
@@ -1198,14 +1301,14 @@ module "vid_labeling_dispatcher_cloud_function" {
 
   depends_on = [
     module.secrets,
-    google_storage_bucket_object.upload_vid_labeling_dispatcher_config,
+    google_storage_bucket_object.upload_vid_labeling_dispatcher_config_version,
   ]
 
   http_cloud_function_service_account_name = var.vid_labeling_dispatcher_service_account_name
   terraform_service_account                = var.terraform_service_account
   function_name                            = var.cloud_function_configs.vid_labeling_dispatcher.function_name
   entry_point                              = var.cloud_function_configs.vid_labeling_dispatcher.entry_point
-  extra_env_vars                           = var.cloud_function_configs.vid_labeling_dispatcher.extra_env_vars
+  extra_env_vars                           = join(",", compact([var.cloud_function_configs.vid_labeling_dispatcher.extra_env_vars, "VID_LABELING_READER_RELEASE=${local.vid_labeling_reader_releases.vid_labeling_dispatcher}"]))
   secret_mappings                          = var.cloud_function_configs.vid_labeling_dispatcher.secret_mappings
   uber_jar_path                            = var.cloud_function_configs.vid_labeling_dispatcher.uber_jar_path
   config_path                              = var.vid_labeling_dispatcher_config.local_path
@@ -1241,11 +1344,21 @@ resource "google_storage_bucket_iam_member" "vid_labeling_dispatcher_config_stor
 }
 
 # ---- VidLabelingMonitor (HTTP Cloud Function, triggered by Cloud Scheduler) ----
-resource "google_storage_bucket_object" "upload_vid_labeling_monitor_config" {
-  name           = var.vid_labeling_monitor_config.destination
-  bucket         = module.config_files_bucket.storage_bucket.name
-  source         = var.vid_labeling_monitor_config.local_path
-  source_md5hash = filemd5(var.vid_labeling_monitor_config.local_path)
+# Preserve the previous config for function revisions that still point to it.
+removed {
+  from = google_storage_bucket_object.upload_vid_labeling_monitor_config
+
+  lifecycle {
+    destroy = false
+  }
+}
+
+resource "google_storage_bucket_object" "upload_vid_labeling_monitor_config_version" {
+  name            = var.vid_labeling_monitor_config.destination
+  bucket          = module.config_files_bucket.storage_bucket.name
+  source          = var.vid_labeling_monitor_config.local_path
+  source_md5hash  = filemd5(var.vid_labeling_monitor_config.local_path)
+  deletion_policy = "ABANDON"
 }
 
 module "vid_labeling_monitor_cloud_function" {
@@ -1253,14 +1366,14 @@ module "vid_labeling_monitor_cloud_function" {
 
   depends_on = [
     module.secrets,
-    google_storage_bucket_object.upload_vid_labeling_monitor_config,
+    google_storage_bucket_object.upload_vid_labeling_monitor_config_version,
   ]
 
   http_cloud_function_service_account_name = var.vid_labeling_monitor_service_account_name
   terraform_service_account                = var.terraform_service_account
   function_name                            = var.cloud_function_configs.vid_labeling_monitor.function_name
   entry_point                              = var.cloud_function_configs.vid_labeling_monitor.entry_point
-  extra_env_vars                           = var.cloud_function_configs.vid_labeling_monitor.extra_env_vars
+  extra_env_vars                           = join(",", compact([var.cloud_function_configs.vid_labeling_monitor.extra_env_vars, "VID_LABELING_READER_RELEASE=${local.vid_labeling_reader_releases.vid_labeling_monitor}"]))
   secret_mappings                          = var.cloud_function_configs.vid_labeling_monitor.secret_mappings
   uber_jar_path                            = var.cloud_function_configs.vid_labeling_monitor.uber_jar_path
   config_path                              = var.vid_labeling_monitor_config.local_path
@@ -1312,7 +1425,7 @@ module "vid_labeling_healing_controller_cloud_function" {
 
   depends_on = [
     module.secrets,
-    google_storage_bucket_object.upload_vid_labeling_dispatcher_config,
+    google_storage_bucket_object.upload_vid_labeling_dispatcher_config_version,
     google_storage_bucket_object.upload_data_watcher_config,
   ]
 
@@ -1320,7 +1433,7 @@ module "vid_labeling_healing_controller_cloud_function" {
   terraform_service_account                = var.terraform_service_account
   function_name                            = var.cloud_function_configs.vid_labeling_healing_controller.function_name
   entry_point                              = var.cloud_function_configs.vid_labeling_healing_controller.entry_point
-  extra_env_vars                           = var.cloud_function_configs.vid_labeling_healing_controller.extra_env_vars
+  extra_env_vars                           = join(",", compact([var.cloud_function_configs.vid_labeling_healing_controller.extra_env_vars, "VID_LABELING_READER_RELEASE=${local.vid_labeling_reader_releases.vid_labeling_healing_controller}"]))
   secret_mappings                          = var.cloud_function_configs.vid_labeling_healing_controller.secret_mappings
   uber_jar_path                            = var.cloud_function_configs.vid_labeling_healing_controller.uber_jar_path
   secrets_to_access                        = [for key in local.vid_labeling_healing_controller_secrets_access : local.all_secrets[key].secret_id]
@@ -1526,6 +1639,102 @@ module "vid_labeling_availability_monitoring" {
 
   publication_status_storage_roots = var.data_availability_publication_status_storage_roots
   publication_status_writer_member = "serviceAccount:${module.data_availability_sync_cloud_function.cloud_function_service_account.email}"
+}
+
+# Meta's DataProviderImpressionQuery adapter, built and published by edp-components. Results
+# Fulfiller calls it to compare its impression count with Meta's. The Meta credentials are created
+# in Secret Manager outside Terraform, so they never pass through Terraform state.
+locals {
+  deploy_meta_impression_query = (
+    var.meta_impression_query_uber_jar_path != null &&
+    var.meta_impression_query_uber_jar_path != ""
+  )
+  meta_impression_query_function_name = "meta-impression-query"
+
+  # To attribute an entity Meta hides to its ad account, the function looks up the entity's
+  # EventGroup in the Kingdom as Meta's DataProvider over mutual TLS. Each secret mounted as a file
+  # needs its own directory. Only resolved when the function is deployed, so an environment without
+  # it needs no certificates for Meta's DataProvider.
+  meta_impression_query_edp_certs = (
+    local.deploy_meta_impression_query
+    ? var.edps_certs[var.meta_impression_query_edp_display_name]
+    : null
+  )
+  meta_impression_query_tls_cert_file        = "/secrets/tls-cert/tls.pem"
+  meta_impression_query_tls_key_file         = "/secrets/tls-key/tls.key"
+  meta_impression_query_cert_collection_file = "/secrets/ca/trusted_root_ca.pem"
+}
+
+module "meta_impression_query_cloud_function" {
+  count  = local.deploy_meta_impression_query ? 1 : 0
+  source = "../http-cloud-function"
+
+  http_cloud_function_service_account_name = "meta-impression-query"
+  terraform_service_account                = var.terraform_service_account
+  function_name                            = local.meta_impression_query_function_name
+  entry_point                              = "org.wfanet.measurement.edpcomponents.meta.MetaImpressionQueryFunction"
+  extra_env_vars = join(",", [
+    "DATA_PROVIDER_NAME=${var.meta_impression_query_data_provider_name}",
+    "OTEL_METRICS_EXPORTER=google_cloud_monitoring",
+    "OTEL_SERVICE_NAME=meta.impression_query",
+    "KINGDOM_TARGET=${var.kingdom_public_api_target}",
+    "TLS_CERT_FILE=${local.meta_impression_query_tls_cert_file}",
+    "TLS_KEY_FILE=${local.meta_impression_query_tls_key_file}",
+    "CERT_COLLECTION_FILE=${local.meta_impression_query_cert_collection_file}",
+    "ENTITY_METADATA_AD_ACCOUNT_ID_KEY=${var.meta_impression_query_ad_account_id_metadata_key}",
+  ])
+  secret_mappings = join(",", [
+    "META_ACCESS_TOKEN=meta-access-token:latest",
+    "META_APP_SECRET=meta-app-secret:latest",
+    "${local.meta_impression_query_tls_cert_file}=${local.meta_impression_query_edp_certs.tls_pem.secret_id}:latest",
+    "${local.meta_impression_query_tls_key_file}=${local.meta_impression_query_edp_certs.tls_key.secret_id}:latest",
+    "${local.meta_impression_query_cert_collection_file}=${var.trusted_root_ca_collection.secret_id}:latest",
+  ])
+  uber_jar_path = var.meta_impression_query_uber_jar_path
+  secrets_to_access = [
+    "meta-access-token",
+    "meta-app-secret",
+    local.meta_impression_query_edp_certs.tls_pem.secret_id,
+    local.meta_impression_query_edp_certs.tls_key.secret_id,
+    var.trusted_root_ca_collection.secret_id,
+  ]
+
+  # Below Results Fulfiller's 30-second deadline, so the function stops spending Meta quota once
+  # the caller has stopped waiting.
+  timeout_seconds = 25
+}
+
+resource "google_cloud_run_service_iam_member" "meta_impression_query_invoker" {
+  count = local.deploy_meta_impression_query ? 1 : 0
+  # Depending on the whole module orders teardown: this binding is removed before the module's
+  # lifecycle resource deletes the function.
+  depends_on = [module.meta_impression_query_cloud_function]
+  service    = local.meta_impression_query_function_name
+  role       = "roles/run.invoker"
+  member     = "serviceAccount:${module.result_fulfiller_tee_app.mig_service_account.email}"
+}
+
+resource "google_project_iam_member" "meta_impression_query_metric_writer" {
+  count   = local.deploy_meta_impression_query ? 1 : 0
+  project = data.google_project.project.id
+  role    = "roles/monitoring.metricWriter"
+  member  = "serviceAccount:${module.meta_impression_query_cloud_function[0].cloud_function_service_account.email}"
+}
+
+# One dashboard for every EDP component function. The metric names and labels come from
+# edp-components' EdpComponentMetrics; change both together.
+resource "google_monitoring_dashboard" "edp_component_functions" {
+  count          = local.deploy_meta_impression_query ? 1 : 0
+  dashboard_json = file("${path.module}/edp_component_functions_dashboard.json")
+}
+
+# Lets Update CMMS mint an ID token as the Results Fulfiller, so the post-deploy test calls the
+# function with the same identity, and therefore the same invoker binding, as production.
+resource "google_service_account_iam_member" "terraform_can_mint_results_fulfiller_tokens" {
+  count              = local.deploy_meta_impression_query ? 1 : 0
+  service_account_id = module.result_fulfiller_tee_app.mig_service_account.name
+  role               = "roles/iam.serviceAccountOpenIdTokenCreator"
+  member             = "serviceAccount:${var.terraform_service_account}"
 }
 
 locals {
