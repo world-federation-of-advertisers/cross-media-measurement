@@ -1,92 +1,74 @@
-# TrusTEE Deterministic Noise: EDP Implementation Guide
+# TrusTEE Deterministic Noise: Guide for EDPs
 
-This guide is for an Event Data Provider (EDP) that fulfills TrusTEE
-requisitions and wants to support the `DETERMINISTIC_TRUNCATED_LAPLACE` noise
-mechanism. It describes what the EDP has to build, what the Halo libraries
-already provide, and what the EDP Aggregator already does.
-
-The rollout order across the Kingdom, Duchies and EDPs is in
+This guide is for engineers at an Event Data Provider (EDP) that fulfills
+TrusTEE requisitions. It covers what the EDP must change to support the
+`DETERMINISTIC_TRUNCATED_LAPLACE` noise mechanism. The market operator's steps
+for the Kingdom and Duchies are in
 [Enabling Deterministic Noise for TrusTEE](enabling-deterministic-noise.md).
-This guide does not repeat it.
 
-## What changes for an EDP
+## What changes for you
 
-Nothing in what the EDP sends. Under every TrusTEE noise mechanism the EDP
-sends the same frequency vector, encrypted to the TEE or in plaintext. The EDP
-adds no noise of its own.
+What you send does not change. You send the same frequency vector as for any
+other TrusTEE requisition, and you add no noise.
 
-The noise is drawn inside the attested TrusTEE image:
+The TEE adds the noise:
 
-*   The noise is a truncated Laplace targeting (ε = 1.0, δ = 0.001), compiled
-    into the image
-    ([`DeterministicTruncatedLaplaceParams`](../../src/main/kotlin/org/wfanet/measurement/computation/DeterministicTruncatedLaplaceParams.kt)).
-*   The seed is derived from the aggregated frequency vector and the number of
-    contributions to it. The same data queried again gets the same noise, so
-    repeating a query does not average the noise away. Different data gets
-    different noise.
-*   `reach_dp_params` and `frequency_dp_params` on the `MeasurementSpec` are
-    ignored by the TEE under this mechanism. They do not describe the noise
-    that is applied.
+*   The same data, queried again, gets the same noise. Repeating a query does
+    not average the noise away.
+*   The noise parameters are fixed in the attested TEE image at ε = 1.0 and
+    δ = 0.001.
+*   The `reach_dp_params` and `frequency_dp_params` on the `MeasurementSpec` are
+    not used under this mechanism, so they do not describe the noise applied.
 
-What an EDP must do is:
+You make two changes, in this order:
 
 1.  Accept requisitions that carry the mechanism.
-2.  Declare the capability on its `DataProvider`.
+2.  Declare that you support it.
 
-## Who does what
+The order matters. Once every EDP on a `Measurement` has declared support, the
+Kingdom starts sending the mechanism, and requisitions your fulfillment path
+does not accept are refused.
 
-The table lists every step of fulfilling a TrusTEE requisition. An EDP using
-the EDP Aggregator writes no code. An EDP with its own implementation writes
-the steps marked "You".
+## If you use the EDP Aggregator
 
-| Step | EDP Aggregator | Own implementation |
-| --- | --- | --- |
-| List the `DataProvider`'s unfulfilled requisitions | Done | You, using the public `Requisitions` API |
-| Decrypt the `RequisitionSpec` | Done | Halo library: `decryptRequisitionSpec` in `consent-signaling-client` |
-| Select the events the `RequisitionSpec` asks for (event groups, collection interval, filter) | Done | You |
-| Map each VID to its frequency vector index | Done | Halo library: [`InMemoryVidIndexMap`](../../src/main/kotlin/org/wfanet/measurement/eventdataprovider/requisition/v2alpha/common/InMemoryVidIndexMap.kt), built from the `PopulationSpec` |
-| Count impressions per VID over the VID sampling interval, capped at the maximum frequency | Done | Halo library: [`FrequencyVectorBuilder`](../../src/main/kotlin/org/wfanet/measurement/eventdataprovider/requisition/v2alpha/common/FrequencyVectorBuilder.kt) |
-| Encrypt the vector to the TEE and build the `FulfillRequisition` requests | Done | Halo library: [`FulfillRequisitionRequestBuilder`](../../src/main/kotlin/org/wfanet/measurement/eventdataprovider/requisition/v2alpha/trustee/FulfillRequisitionRequestBuilder.kt) `buildEncrypted` or `buildUnencrypted` |
-| Stream the requests to the Duchy's `RequisitionFulfillment` service | Done | You |
-| Add noise | Not done: the TEE adds it | Not done: the TEE adds it |
-| Accept `DETERMINISTIC_TRUNCATED_LAPLACE` | Configure `supported_noise_types` (below) | You, if your code validates the mechanism (below) |
-| Declare the capability | You, once, with the CLI (below) | You, once, with the CLI (below) |
+You write no code.
 
-Encryption to the TEE needs cloud resources (KMS key, Workload Identity
-Federation) that the EDP owns. They are the same for every TrusTEE noise
-mechanism and are set up as described in
-[Enabling TrusTEE on EDP](enabling-trustee-on-edp.md).
+1.  If `multi_party_config.supported_noise_types` in your
+    `ResultsFulfillerParams` is populated, add the mechanism and redeploy the
+    fulfiller. If it is empty, skip this step.
 
-## Accept the mechanism
+    ```textproto
+    multi_party_config {
+      supported_noise_types: CONTINUOUS_GAUSSIAN
+      supported_noise_types: DETERMINISTIC_TRUNCATED_LAPLACE
+    }
+    ```
 
-### With the EDP Aggregator
+2.  [Declare the capability](#declare-the-capability).
 
-If `multi_party_config.supported_noise_types` in your `ResultsFulfillerParams`
-is populated, add the mechanism and redeploy the fulfiller:
+## If you have your own implementation
 
-```textproto
-multi_party_config {
-  supported_noise_types: CONTINUOUS_GAUSSIAN
-  supported_noise_types: DETERMINISTIC_TRUNCATED_LAPLACE
-}
-```
+1.  If your code checks `ProtocolConfig.Protocol.TrusTee.noise_mechanism`
+    before fulfilling, make it accept `DETERMINISTIC_TRUNCATED_LAPLACE`. If it
+    does not check it, skip this step.
+2.  [Declare the capability](#declare-the-capability).
 
-If the list is empty, the EDP Aggregator does not check the mechanism and
-nothing needs to change.
+Nothing else changes. For reference, this is how fulfilling a TrusTEE
+requisition divides between your code and the Halo libraries:
 
-### With your own implementation
-
-The mechanism is stamped on the requisition at
-`ProtocolConfig.Protocol.TrusTee.noise_mechanism`. If your code checks it
-before fulfilling, it must accept `DETERMINISTIC_TRUNCATED_LAPLACE`. If your
-code does not check it, nothing needs to change.
+| Step | Who |
+| --- | --- |
+| List your unfulfilled requisitions | You, with the public `Requisitions` API |
+| Decrypt the `RequisitionSpec` | `decryptRequisitionSpec` in `consent-signaling-client` |
+| Select the events the `RequisitionSpec` asks for | You |
+| Map each VID to its index in the frequency vector | [`InMemoryVidIndexMap`](../../src/main/kotlin/org/wfanet/measurement/eventdataprovider/requisition/v2alpha/common/InMemoryVidIndexMap.kt) |
+| Build the frequency vector over the VID sampling interval | [`FrequencyVectorBuilder`](../../src/main/kotlin/org/wfanet/measurement/eventdataprovider/requisition/v2alpha/common/FrequencyVectorBuilder.kt) |
+| Encrypt it to the TEE and build the requests | [`FulfillRequisitionRequestBuilder`](../../src/main/kotlin/org/wfanet/measurement/eventdataprovider/requisition/v2alpha/trustee/FulfillRequisitionRequestBuilder.kt) |
+| Send the requests to the Duchy | You |
 
 ## Declare the capability
 
-Do this only after the previous step is deployed. The Kingdom starts sending
-the mechanism to an EDP as soon as every EDP on a `Measurement` has declared
-it, and a fulfillment path that rejects it would then refuse those
-requisitions.
+Do this only after the previous steps are deployed.
 
 ```shell
 MeasurementSystem \
@@ -98,14 +80,10 @@ MeasurementSystem \
   update-capabilities --noise-mechanism-deterministic-truncated-laplace-supported
 ```
 
-To withdraw it, pass
-`--noise-mechanism-deterministic-truncated-laplace-supported=false`.
+To roll back, withdraw the capability first
+(`--noise-mechanism-deterministic-truncated-laplace-supported=false`), then
+revert the previous steps.
 
-## Verify
-
-A requisition fulfilled under the mechanism has
+A requisition that uses the mechanism has
 `ProtocolConfig.Protocol.TrusTee.noise_mechanism` set to
-`DETERMINISTIC_TRUNCATED_LAPLACE`. If it carries another mechanism, see
-[Verification](enabling-deterministic-noise.md#verification) for the gates the
-Kingdom applies and how to find which `DataProvider` is missing the
-capability.
+`DETERMINISTIC_TRUNCATED_LAPLACE`.
