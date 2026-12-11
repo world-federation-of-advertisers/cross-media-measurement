@@ -35,6 +35,7 @@ import org.junit.Rule
 import org.junit.Test
 import org.wfanet.measurement.common.grpc.errorInfo
 import org.wfanet.measurement.edpaggregator.ImpressionDeletionIdentity.deletionPublicationOperationId
+import org.wfanet.measurement.edpaggregator.ImpressionDeletionIdentity.deletionRankCleanupOperationId
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.ImpressionScrubPublicationJournal
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.ImpressionScrubPublicationJournal.Failure
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.ImpressionScrubPublicationJournal.ObjectVersion
@@ -766,7 +767,14 @@ class ImpressionDeletionServiceTest {
         )
         .isEqualTo(Status.Code.FAILED_PRECONDITION)
       val retryFence = acquire(applying, 2)
+      assertThat(
+          assertFailsWith<StatusException> { advance(applying, State.RANKS_CLEANED, 2) }.status.code
+        )
+        .isEqualTo(Status.Code.FAILED_PRECONDITION)
+      release(applying, retryFence)
       val ranksCleaned = advance(applying, State.RANKS_CLEANED, 2)
+      assertThat(assertFailsWith<StatusException> { acquire(applying, 3) }.status.code)
+        .isEqualTo(Status.Code.FAILED_PRECONDITION)
       assertThat(get(deletion).state).isEqualTo(State.RANKS_CLEANED)
       // The older input stays held until the raw replacements are published.
       assertThat(assertFailsWith<StatusException> { label(stoppedMemoized) }.status.code)
@@ -776,7 +784,6 @@ class ImpressionDeletionServiceTest {
           RawImpressionUploadModelLineState.RAW_IMPRESSION_UPLOAD_MODEL_LINE_STATE_POOL_ASSIGNING
         )
 
-      release(ranksCleaned, retryFence)
       val heldRegistration =
         assertFailsWith<StatusRuntimeException> {
           register(
@@ -788,7 +795,10 @@ class ImpressionDeletionServiceTest {
       assertThat(heldRegistration.errorInfo?.reason).isEqualTo("IMPRESSION_DELETION_IN_PROGRESS")
       register("clean-after-rank-checkpoint", listOf(cleanTime), usePublicFileApi = true)
 
-      assertThat(advance(ranksCleaned, State.SUCCEEDED, 2).state).isEqualTo(State.SUCCEEDED)
+      // The raw finalizer starts its own attempt sequence after rank cleanup.
+      val rawFence = acquire(ranksCleaned, 1)
+      release(ranksCleaned, rawFence)
+      assertThat(advance(ranksCleaned, State.SUCCEEDED, 1).state).isEqualTo(State.SUCCEEDED)
       assertThat(label(stoppedMemoized).state)
         .isEqualTo(
           RawImpressionUploadModelLineState.RAW_IMPRESSION_UPLOAD_MODEL_LINE_STATE_LABELING
@@ -990,8 +1000,14 @@ class ImpressionDeletionServiceTest {
         .build()
     )
 
-  private fun operationFor(deletion: ImpressionDeletion): String =
-    deletionPublicationOperationId(PROVIDER_ID, deletion.name.substringAfterLast('/'))
+  private fun operationFor(deletion: ImpressionDeletion): String {
+    val id = deletion.name.substringAfterLast('/')
+    return if (deletion.purgeRankMaps && deletion.state != State.RANKS_CLEANED) {
+      deletionRankCleanupOperationId(PROVIDER_ID, id)
+    } else {
+      deletionPublicationOperationId(PROVIDER_ID, id)
+    }
+  }
 
   private suspend fun acquire(
     deletion: ImpressionDeletion,

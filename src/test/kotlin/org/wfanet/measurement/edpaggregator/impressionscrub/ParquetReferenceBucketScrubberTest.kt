@@ -443,6 +443,18 @@ class ParquetReferenceBucketScrubberTest {
     }
     val output = path("output.pq")
     val restrictedScrubber = ParquetReferenceBucketScrubber(scanConf, writeConf)
+    assertThat(restrictedScrubber.hasMatchingBucket(input, "bucket", setOf("11"), archived = false))
+      .isFalse()
+    assertThat(restrictedScrubber.hasMatchingBucket(input, "bucket", setOf("22"), archived = false))
+      .isTrue()
+    var matchingRankKeys = 0
+    restrictedScrubber.collectRankFingerprints(input, "bucket", setOf("22"), setOf("bucket")) {
+      column,
+      _ ->
+      assertThat(column).isEqualTo("bucket")
+      matchingRankKeys++
+    }
+    assertThat(matchingRankKeys).isEqualTo(1)
     assertThat(restrictedScrubber.stage(input, output, "bucket", setOf("11"))).isFalse()
     assertThat(Files.exists(temp.root.toPath().resolve("output.pq"))).isFalse()
 
