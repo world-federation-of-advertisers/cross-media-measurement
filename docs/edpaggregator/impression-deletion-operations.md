@@ -29,8 +29,7 @@ model lines and dates, use `--purge-rank-maps`. First complete the
 one user ID is chosen for assigning pools. The worker uses that model line's
 ID to find assignments for matching rows in current and retained raw files.
 It completes rank cleanup before clearing the raw values, so include the flag
-on the first request. If older raw copies are soft-deleted, the worker cannot
-read them to find fingerprints and stops before changing any files.
+on the first request.
 
 GCS Object Versioning can retain previous generations, including the files just replaced.
 Every request must choose exactly one way to handle archived copies:
@@ -43,8 +42,9 @@ Every request must choose exactly one way to handle archived copies:
 *   `--delete-archived-files` deletes all archived raw files in scope, including versions with
     no matches and any copies already in the EDP's private archive prefix.
 
-Either option also includes archived rank maps if you pass `--purge-rank-maps`. Both options are subject to retention, holds, and soft delete. A request cannot report archive erasure while a copy
-it needs to remove remains recoverable.
+Either option also includes archived rank maps if you pass `--purge-rank-maps`.
+Retention policies and object holds can delay completion. The worker verifies
+that the affected GCS generations are gone before reporting success.
 
 Deletion requests do not apply to future uploads. Make sure the upstream
 provider has removed the identifiers from its exports, including any later
@@ -109,6 +109,39 @@ route as for other EDPA WorkItems. Add this queue to the Control Plane config on
 and worker are ready. The queue accepts
 `type.googleapis.com/wfa.measurement.securecomputation.controlplane.v1alpha.WorkItem.WorkItemParams`.
 
+### Disable GCS soft delete before enabling deletion
+
+The worker processes live and noncurrent generations from GCS Object Versioning.
+It does not list, restore, or remove soft-deleted objects. Disable the bucket's
+soft delete policy for every configured raw, managed raw, private archive,
+private staging, rank-map, and request input bucket. Keep soft delete disabled
+while these buckets are used for deletion. GCS applies this setting to the whole
+bucket; use dedicated buckets if other data requires soft delete.
+
+1. Disable soft delete on each bucket where it is enabled. For Terraform-managed buckets,
+   set `soft_delete_policy { retention_duration_seconds = 0 }` and apply the Terraform
+   configuration. For buckets you manage directly, use the Google Cloud CLI.
+
+   ```sh
+   gcloud storage buckets update --clear-soft-delete gs://BUCKET
+   ```
+
+   Confirm that each bucket reports `softDeletePolicy.retentionDurationSeconds` of
+   `0` with `gcloud storage buckets describe gs://BUCKET --raw --format=json`.
+   GCS enables soft delete by default on new buckets.
+2. For each bucket that had soft delete enabled, list the objects GCS still retains.
+
+   ```sh
+   gcloud storage ls 'gs://BUCKET/**' --soft-deleted
+   ```
+
+   GCS keeps previously soft-deleted objects until their original retention periods
+   expire. Confirm that the [soft-deleted object listing](https://cloud.google.com/storage/docs/use-soft-deleted-objects#list-all-soft-deleted-objects)
+   shows no objects before accepting deletion requests. Resolve any permission or
+   request errors and run the listing again.
+3. When upgrading a worker that supported soft-deleted files, finish all active
+   deletions before switching worker versions.
+
 ### Configure worker storage and KMS
 
 Enable Object Versioning on the raw and rank publication destination buckets. Give the worker
@@ -131,10 +164,8 @@ private request prefix so the CLI can verify retries against the staged generati
 Use the worker's configured `input-prefix` as the CLI's `--staging-prefix`.
 Keep the exact request file generation available while a deletion is active.
 A retry cannot use a reuploaded generation. Remove the input only after the
-deletion reaches a terminal state and its workers are done. Configure bucket
-retention and soft delete for the impression object prefixes according to the
-market's erasure obligations. A version held by these policies may remain
-recoverable even after Cloud Storage accepts a delete.
+deletion reaches a terminal state and its workers are done. Confirm that bucket
+retention and any object holds are compatible with the market's erasure deadlines.
 
 Before changing the staging upload protocol, finish active deletions and stop
 the earlier workers. Do not mix worker versions that use different staging
@@ -165,7 +196,6 @@ example-edp.managed-raw-prefix=gs://example-impressions/managed-raw
 example-edp.event-id-columns=event_id
 example-edp.rank-prefix=gs://example-impressions/ranks
 example-edp.archive-prefix=gs://example-impressions/retained-archives
-verified-no-soft-delete-buckets=example-impressions
 ```
 
 Set `max-files-in-parallel` to cap how many files a worker can scan, rewrite,
@@ -208,10 +238,6 @@ read, list, create, and delete access there. Keep the prefix separate from other
 staging, and the upload or labeling pipeline. Only the worker may write this prefix. Unlike the
 staging prefix, its contents are the retained archive snapshots; set its lifecycle according to
 your archive retention policy. Coordinate lifecycle changes with active deletion requests.
-Only set
-`verified-no-soft-delete-buckets` when the bucket's policy is disabled and you have independently
-verified that no older soft-deleted copies remain. Turning off the policy does not erase previously
-soft-deleted objects.
 
 ### Configure batch limits
 
@@ -339,12 +365,9 @@ DataProvider and give it its own Cloud KMS test key and GCS bucket. On the
 fixture bucket, enable Object Versioning and disable retention, object holds,
 and soft delete. Do not use this DataProvider or bucket for real impressions:
 the archive policy can affect all of its archives. Run only one smoke test
-for this provider at a time. Use a new bucket or independently verify that it
-has no recoverable soft-deleted objects before adding its name to the worker's
-`verified-no-soft-delete-buckets`. Disabling soft delete does not remove
-objects already under soft-delete retention. The smoke command checks that
-the deployed configuration lists the bucket and that the live policy is
-disabled before writing any fixtures.
+for this provider at a time. Follow the [GCS storage requirement](#disable-gcs-soft-delete-before-enabling-deletion)
+for the fixture and request input buckets before running the smoke test. The
+command checks that soft delete is disabled before writing any fixtures.
 
 Set the bucket label `edpa-deletion-fixture` to the first 32 lowercase hex
 characters of the SHA-256 of the full, case-sensitive DataProvider resource
@@ -708,9 +731,7 @@ records:
    records from abandoned planning attempts. The plan WorkItem ID is
    `del-<hash>-plan`, where `<hash>` is the first 32 lowercase hexadecimal characters
    of SHA-256 over the full deletion resource name, without a trailing newline.
-   Verify that the prefix has no live or noncurrent objects left. If this bucket
-   uses soft delete, removed records remain recoverable until the bucket's
-   retention period expires; do not report them as physically purged before then.
+   Verify that the prefix has no live or noncurrent objects left.
 
 After the same terminal-state and writer checks, retire the exact CSV generation
 from the configured request input prefix according to the market's policy. Keep

@@ -376,7 +376,6 @@ class ImpressionDeletionBatchStagerTest {
                   ranks = mock(),
                   rankSource = null,
                   eventIdColumns = setOf("event_id"),
-                  verifiedNoSoftDeletedCopies = emptySet(),
                 )
                 .streamRawFileFamilies()
             } else {
@@ -385,7 +384,7 @@ class ImpressionDeletionBatchStagerTest {
                   "gs://data/raw/d1.parquet",
                   LocalDate.of(2026, 12, 2),
                   if (hasLive) Generation(3, 10) else null,
-                  listOf(Generation(2, 9), Generation(1, 8, isSoftDeleted = true)),
+                  listOf(Generation(2, 9)),
                 )
               )
             }

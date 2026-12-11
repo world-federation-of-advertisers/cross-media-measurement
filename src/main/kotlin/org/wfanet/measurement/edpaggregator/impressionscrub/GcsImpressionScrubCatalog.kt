@@ -457,7 +457,7 @@ class GcsImpressionScrubCatalog(
     versions.archiveUris(prefix).collect { uri ->
       val archive = versions.currentArchive(uri)
       if (archive == null) {
-        // A private archive with only noncurrent or soft-deleted versions cannot safely
+        // A private archive with only noncurrent versions cannot safely
         // be replaced using the current copy. Report it instead of losing its data.
         recoverable++
       } else {

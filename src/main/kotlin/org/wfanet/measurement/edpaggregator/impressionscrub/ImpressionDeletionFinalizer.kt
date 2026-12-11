@@ -150,7 +150,7 @@ class ImpressionDeletionFinalizer(
       if (missing.isEmpty()) return
       val matches = receipts.forFamily(before)
       for (generation in missing) {
-        if (generation.isSoftDeleted || ScrubObjectVersion(old.uri, generation.number) in matches) {
+        if (ScrubObjectVersion(old.uri, generation.number) in matches) {
           unreadable()
         }
       }
@@ -166,12 +166,7 @@ class ImpressionDeletionFinalizer(
         if (baseline != null) validateBaseline(baseline, family)
         val matches = baseline?.let { receipts.forFamily(it) }
         val checkedArchives =
-          baseline
-            ?.family
-            ?.archived
-            .orEmpty()
-            .filterNot { it.isSoftDeleted }
-            .mapTo(mutableSetOf()) { it.number }
+          baseline?.family?.archived.orEmpty().mapTo(mutableSetOf()) { it.number }
         val checkedLive = baseline?.family?.live?.number
         family.live?.let { live ->
           val version = ScrubObjectVersion(family.uri, live.number)
@@ -186,9 +181,7 @@ class ImpressionDeletionFinalizer(
             (archive.number != checkedLive && archive.number !in checkedArchives) ||
               version in checkNotNull(matches)
           ) {
-            emit(
-              RawFingerprintSource(version, archived = true, isSoftDeleted = archive.isSoftDeleted)
-            )
+            emit(RawFingerprintSource(version, archived = true))
           }
         }
       }
@@ -260,9 +253,9 @@ class ImpressionDeletionFinalizer(
           val scanned = mutableSetOf<Long>()
           prior.live?.let { scanned += it.number }
           if (preserveArchives) {
-            prior.archived.filterNot { it.isSoftDeleted }.mapTo(scanned) { it.number }
+            prior.archived.mapTo(scanned) { it.number }
           }
-          val reusable = family.archived.filter { !it.isSoftDeleted && it.number in scanned }
+          val reusable = family.archived.filter { it.number in scanned }
           if (reusable.isNotEmpty()) {
             val receipt = receipts.forFamily(baseline)
             for (generation in reusable) {

@@ -7,7 +7,6 @@ import com.google.cloud.storage.Blob
 import com.google.cloud.storage.BlobId
 import com.google.cloud.storage.BlobInfo
 import com.google.cloud.storage.Storage
-import com.google.cloud.storage.StorageException
 import com.google.cloud.storage.StorageOptions
 import com.google.crypto.tink.KmsClient
 import com.google.crypto.tink.aead.AeadConfig
@@ -251,12 +250,8 @@ private data class FixturePaths(
   val stage: Location,
   val archives: Location,
   val ranks: Location?,
-  val verifiedNoSoftDeleteBuckets: Set<String>,
 ) {
   fun checkBucket(storage: Storage) {
-    require(raw.bucket in verifiedNoSoftDeleteBuckets) {
-      "Add the independently verified fixture bucket to the worker's verified-no-soft-delete-buckets"
-    }
     val bucket = requireNotNull(storage.get(raw.bucket)) { "Synthetic bucket not found" }
     val binding =
       HexFormat.of()
@@ -274,6 +269,12 @@ private data class FixturePaths(
         bucket.softDeletePolicy?.retentionDuration == Duration.ZERO
     ) {
       "The synthetic bucket must enable Object Versioning and disable retention and soft delete"
+    }
+    if (request.bucket != raw.bucket) {
+      val requestBucket = requireNotNull(storage.get(request.bucket)) { "Request bucket not found" }
+      require(requestBucket.softDeletePolicy?.retentionDuration == Duration.ZERO) {
+        "The deletion request bucket must disable soft delete"
+      }
     }
   }
 
@@ -311,11 +312,6 @@ private data class FixturePaths(
           required("$id.private-stage"),
           required("$id.archive-prefix"),
           config.properties.getProperty("$id.rank-prefix")?.let { Location.parse(it) },
-          config.properties
-            .getProperty("verified-no-soft-delete-buckets", "")
-            .split(Regex("[,\\s]+"))
-            .filter { it.isNotBlank() }
-            .toSet(),
         )
       require(!ranks || paths.ranks != null) { "Configure rank-prefix before testing rank cleanup" }
       val fixtureScopes =
@@ -712,39 +708,21 @@ private class MarketSmoke(
   private fun versions(blob: Blob) = versions(blob.blobId)
 
   fun verifyWholeArchiveDeletion(includeRanks: Boolean) =
-    verifyEmptyPrivateArchives(storage, paths.archives.uri, includeRanks, ::verifyStoragePolicy)
+    verifyEmptyPrivateArchives(storage, paths.archives.uri, includeRanks)
 
   private fun versions(id: BlobId): List<Blob> {
     val prefix = Storage.BlobListOption.prefix(id.name)
-    val regular =
-      storage.list(id.bucket, prefix, Storage.BlobListOption.versions(true)).iterateAll().filter {
-        it.name == id.name
-      }
-    val softDeleted =
-      withSoftDeleteInventory(emptyList<Blob>(), ::verifyStoragePolicy) {
-        storage
-          .list(id.bucket, prefix, Storage.BlobListOption.softDeleted(true))
-          .iterateAll()
-          .filter { it.name == id.name }
-      }
-    return regular + softDeleted
+    return storage
+      .list(id.bucket, prefix, Storage.BlobListOption.versions(true))
+      .iterateAll()
+      .filter { it.name == id.name }
   }
 
   fun verifyPrivateStaging() {
     val path = paths.stage
-    fun hasPayload(option: Storage.BlobListOption): Boolean =
-      hasVersionInPrefix(storage, path, option) {
-        !path.child("deletion-manifests").contains(it.blobId)
-      }
-    check(!hasPayload(Storage.BlobListOption.versions(true))) {
+    val manifestPrefix = path.child("deletion-manifests")
+    check(!hasVersionInPrefix(storage, path) { !manifestPrefix.contains(it.blobId) }) {
       "A fixture temporary payload is still present"
-    }
-    check(
-      !withSoftDeleteInventory(false, ::verifyStoragePolicy) {
-        hasPayload(Storage.BlobListOption.softDeleted(true))
-      }
-    ) {
-      "A fixture temporary payload is still recoverable"
     }
   }
 
@@ -757,21 +735,13 @@ internal fun verifyEmptyPrivateArchives(
   storage: Storage,
   archiveUri: String,
   includeRanks: Boolean,
-  verifyStoragePolicy: () -> Unit,
 ) {
   val archive = Location.parse(archiveUri)
   val kinds = if (includeRanks) listOf("raw", "ranks") else listOf("raw")
   for (kind in kinds) {
     val path = archive.child(kind)
-    check(!hasVersionInPrefix(storage, path, Storage.BlobListOption.versions(true))) {
+    check(!hasVersionInPrefix(storage, path)) {
       "A private $kind archive is still present under ${path.uri}"
-    }
-    check(
-      !withSoftDeleteInventory(false, verifyStoragePolicy) {
-        hasVersionInPrefix(storage, path, Storage.BlobListOption.softDeleted(true))
-      }
-    ) {
-      "A private $kind archive is still recoverable under ${path.uri}"
     }
   }
 }
@@ -779,27 +749,16 @@ internal fun verifyEmptyPrivateArchives(
 private fun hasVersionInPrefix(
   storage: Storage,
   path: Location,
-  option: Storage.BlobListOption,
   include: (Blob) -> Boolean = { true },
 ): Boolean =
   storage
-    .list(path.bucket, Storage.BlobListOption.prefix(path.key + "/"), option)
+    .list(
+      path.bucket,
+      Storage.BlobListOption.prefix(path.key + "/"),
+      Storage.BlobListOption.versions(true),
+    )
     .iterateAll()
     .any(include)
-
-private inline fun <T> withSoftDeleteInventory(
-  verifiedEmpty: T,
-  verifyStoragePolicy: () -> Unit,
-  list: () -> T,
-): T =
-  try {
-    list()
-  } catch (e: StorageException) {
-    if (e.code != 400) throw e
-    // The worker uses this same allowlist only after independent verification.
-    verifyStoragePolicy()
-    verifiedEmpty
-  }
 
 fun main(args: Array<String>) {
   val status = main(args, ImpressionDeletionSmokeTestCommand())

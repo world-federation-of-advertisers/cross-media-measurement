@@ -418,7 +418,7 @@ class ImpressionDeletionManifests(
         val family = checkNotNull(families[match.uri]) { "Rank match is outside the batch" }
         check(
           family.live?.number == match.generation ||
-            family.archived.any { it.number == match.generation && !it.isSoftDeleted }
+            family.archived.any { it.number == match.generation }
         ) {
           "Rank match is outside the readable batch generations"
         }
@@ -525,7 +525,7 @@ class ImpressionDeletionManifests(
       val family = checkNotNull(families[original.uri]) { "Replacement is outside the batch" }
       check(
         family.live?.number == original.generation ||
-          family.archived.any { it.number == original.generation && !it.isSoftDeleted }
+          family.archived.any { it.number == original.generation }
       ) {
         "Replacement does not match a readable source generation"
       }
@@ -536,7 +536,7 @@ class ImpressionDeletionManifests(
         checkNotNull(families[unavailable.uri]) { "Unavailable archive is outside the batch" }
       check(
         unavailable.generation !in family.pinnedArchivedGenerations &&
-          family.archived.any { it.number == unavailable.generation && !it.isSoftDeleted } &&
+          family.archived.any { it.number == unavailable.generation } &&
           unavailable !in originals
       ) {
         "Unavailable source must be an unpinned archive without a replacement"
@@ -570,7 +570,6 @@ class ImpressionDeletionManifests(
                   .setUri(source.version.uri)
                   .setGeneration(source.version.generation)
                   .setArchived(source.archived)
-                  .setSoftDeleted(source.isSoftDeleted)
               )
               if (chunk.sourcesCount == INVENTORY_CHUNK_SIZE) flush()
             }
@@ -597,11 +596,7 @@ class ImpressionDeletionManifests(
         }
         for (source in chunk.sourcesList) {
           emit(
-            RawFingerprintSource(
-              ScrubObjectVersion(source.uri, source.generation),
-              source.archived,
-              isSoftDeleted = source.softDeleted,
-            )
+            RawFingerprintSource(ScrubObjectVersion(source.uri, source.generation), source.archived)
           )
         }
       }
@@ -659,11 +654,10 @@ class ImpressionDeletionManifests(
     ImpressionDeletionBatchManifest.Generation.newBuilder()
       .setNumber(number)
       .setSizeBytes(sizeBytes)
-      .setSoftDeleted(isSoftDeleted)
       .build()
 
   private fun ImpressionDeletionBatchManifest.Generation.toGeneration() =
-    Generation(number, sizeBytes, softDeleted)
+    Generation(number, sizeBytes)
 
   private companion object {
     val SESSION_RECORD_ID = Regex("[a-f0-9-]{36}")

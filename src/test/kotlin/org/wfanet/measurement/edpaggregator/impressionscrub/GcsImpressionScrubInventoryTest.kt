@@ -77,13 +77,9 @@ class GcsImpressionScrubInventoryTest {
     val live = blob(9L)
     val versions: Page<Blob> = mock()
     whenever(versions.iterateAll()).thenReturn(listOf(live))
-    val softDeleted: Page<Blob> = mock()
-    whenever(softDeleted.iterateAll()).thenReturn(emptyList())
     val prefix = Storage.BlobListOption.prefix("raw/")
     whenever(storage.list("fixture", prefix, Storage.BlobListOption.versions(true)))
       .thenReturn(versions)
-    whenever(storage.list("fixture", prefix, Storage.BlobListOption.softDeleted(true)))
-      .thenReturn(softDeleted)
     whenever(storage.get(BlobId.of("fixture", "raw/file.parquet"))).thenReturn(live)
     val inventory = inventory()
 
@@ -117,8 +113,9 @@ class GcsImpressionScrubInventoryTest {
       storage,
       RawImpressionUploadServiceCoroutineStub(metadata.channel),
       RawImpressionUploadFileServiceCoroutineStub(metadata.channel),
-      emptySet(),
-      emptySet(),
+      ranks = mock(),
+      rankSource = null,
+      eventIdColumns = emptySet(),
     )
 
   private fun blob(generation: Long): Blob {

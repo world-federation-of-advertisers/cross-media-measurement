@@ -300,15 +300,13 @@ class ImpressionDeletionBatchStager(
       if (live != null) emit(Source(ScrubObjectVersion(family.uri, live.number), archived = false))
       if (keepArchives) {
         for (archived in family.archived) {
-          if (!archived.isSoftDeleted) {
-            emit(
-              Source(
-                ScrubObjectVersion(family.uri, archived.number),
-                archived = true,
-                pinned = archived.number in family.pinnedArchivedGenerations,
-              )
+          emit(
+            Source(
+              ScrubObjectVersion(family.uri, archived.number),
+              archived = true,
+              pinned = archived.number in family.pinnedArchivedGenerations,
             )
-          }
+          )
         }
       }
     }

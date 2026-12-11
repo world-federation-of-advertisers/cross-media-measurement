@@ -16,8 +16,6 @@ package org.wfanet.measurement.edpaggregator.impressionscrub
 
 import com.google.cloud.storage.BlobId
 import com.google.cloud.storage.Storage
-import com.google.cloud.storage.StorageException
-import java.time.Duration
 import java.time.Instant
 import java.time.LocalDate
 import java.util.concurrent.TimeUnit
@@ -59,7 +57,6 @@ class GcsImpressionScrubInventory(
   private val ranks: RankIndexBlobServiceCoroutineStub,
   private val rankSource: ObjectPrefix?,
   override val eventIdColumns: Set<String>,
-  private val verifiedNoSoftDeletedCopies: Set<String>,
   private val archives: ObjectPrefix? = null,
   private val managedRaw: ObjectPrefix? = null,
 ) : GrpcImpressionScrubPublicationStore.Inventory {
@@ -103,68 +100,20 @@ class GcsImpressionScrubInventory(
   /** Private archive copies fall outside the batch planner's raw-file namespace. */
   fun streamSavedRawFingerprintSources(): Flow<RawFingerprintSource> {
     val prefix = archives?.child("raw") ?: return emptyFlow()
-    return inventory(
-        ImpressionDeletionInventory.Objects { view, start, end ->
-          listRawPrefix(prefix, view, start, end)
-        }
-      )
+    return inventory(ImpressionDeletionInventory.Objects { view -> listRawPrefix(prefix, view) })
       .archiveFingerprintSources()
       .flowOn(Dispatchers.IO)
   }
 
-  private fun listRaw(view: View, startUri: String?, endUri: String?): Iterator<ListedGeneration> =
-    rawPrefixes
-      .asSequence()
-      .flatMap { prefix ->
-        val uriPrefix = prefix.toUri() + "/"
-        val includesStart = startUri?.startsWith(uriPrefix) == true
-        if (
-          (startUri != null && startUri > uriPrefix && !includesStart) ||
-            (endUri != null && endUri <= uriPrefix)
-        ) {
-          emptySequence()
-        } else {
-          listRawPrefix(
-              prefix,
-              view,
-              startUri?.takeIf { includesStart },
-              endUri?.takeIf { it.startsWith(uriPrefix) },
-            )
-            .asSequence()
-        }
-      }
-      .iterator()
+  private fun listRaw(view: View): Iterator<ListedGeneration> =
+    rawPrefixes.asSequence().flatMap { listRawPrefix(it, view).asSequence() }.iterator()
 
-  private fun listRawPrefix(
-    prefix: ObjectPrefix,
-    view: View,
-    startUri: String?,
-    endUri: String?,
-  ): Iterator<ListedGeneration> {
+  private fun listRawPrefix(prefix: ObjectPrefix, view: View): Iterator<ListedGeneration> {
     val options = buildList {
       add(Storage.BlobListOption.prefix(prefix.key + "/"))
-      startUri?.let { add(Storage.BlobListOption.startOffset(id(it).name)) }
-      endUri?.let { add(Storage.BlobListOption.endOffset(id(it).name)) }
-      when (view) {
-        View.LIVE -> Unit
-        View.VERSIONED -> add(Storage.BlobListOption.versions(true))
-        View.SOFT_DELETED -> add(Storage.BlobListOption.softDeleted(true))
-      }
+      if (view == View.VERSIONED) add(Storage.BlobListOption.versions(true))
     }
-    val page =
-      try {
-        storage.list(prefix.bucket, *options.toTypedArray())
-      } catch (e: StorageException) {
-        if (
-          view != View.SOFT_DELETED ||
-            e.code != 400 ||
-            prefix.bucket !in verifiedNoSoftDeletedCopies ||
-            storage.get(prefix.bucket)?.softDeletePolicy?.retentionDuration != Duration.ZERO
-        ) {
-          throw e
-        }
-        return emptyList<ListedGeneration>().iterator()
-      }
+    val page = storage.list(prefix.bucket, *options.toTypedArray())
     return page
       .iterateAll()
       .asSequence()
@@ -247,17 +196,8 @@ class GcsImpressionScrubInventory(
 
   override suspend fun fingerprintSources(): List<ScrubObjectVersion> =
     withContext(Dispatchers.IO) {
-      // A soft-deleted raw file cannot be opened to tell which ranks would need to be
-      // removed.
-      buildList {
-        val prefixes = rawPrefixes + listOfNotNull(archives?.child("raw"))
-        for (prefix in prefixes) {
-          check(softDeletedRawGenerations(prefix).none()) {
-            "Cannot identify rank entries while raw Parquet generations are soft-deleted"
-          }
-          addAll(rawGenerations(prefix, Storage.BlobListOption.versions(true)))
-        }
-      }
+      val prefixes = rawPrefixes + listOfNotNull(archives?.child("raw"))
+      prefixes.flatMap { rawGenerations(it, Storage.BlobListOption.versions(true)) }
     }
 
   override suspend fun rankMaps(): List<PlannedFile> {
@@ -402,10 +342,7 @@ class GcsImpressionScrubInventory(
   private suspend fun scopedGenerations(): Set<String> =
     withContext(Dispatchers.IO) {
       rawPrefixes
-        .flatMap { prefix ->
-          rawGenerations(prefix, Storage.BlobListOption.versions(true)) +
-            softDeletedRawGenerations(prefix)
-        }
+        .flatMap { rawGenerations(it, Storage.BlobListOption.versions(true)) }
         .map { it.uri }
         .toSet()
     }
@@ -420,20 +357,6 @@ class GcsImpressionScrubInventory(
       if (isDataFile(blob.name)) {
         add(ScrubObjectVersion("gs://" + blob.bucket + "/" + blob.name, blob.generation))
       }
-    }
-  }
-
-  private suspend fun softDeletedRawGenerations(prefix: ObjectPrefix): List<ScrubObjectVersion> {
-    return try {
-      rawGenerations(prefix, Storage.BlobListOption.softDeleted(true))
-    } catch (e: StorageException) {
-      if (
-        e.code != 400 ||
-          prefix.bucket !in verifiedNoSoftDeletedCopies ||
-          storage.get(prefix.bucket)?.softDeletePolicy?.retentionDuration != Duration.ZERO
-      )
-        throw e
-      emptyList()
     }
   }
 

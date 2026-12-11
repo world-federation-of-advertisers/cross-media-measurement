@@ -18,11 +18,9 @@ import com.google.cloud.storage.Blob
 import com.google.cloud.storage.BlobId
 import com.google.cloud.storage.BlobInfo
 import com.google.cloud.storage.Storage
-import com.google.cloud.storage.StorageException
 import java.nio.ByteBuffer
 import java.security.MessageDigest
 import java.time.Clock
-import java.time.Duration
 import java.time.Instant
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
@@ -43,8 +41,6 @@ import org.wfanet.measurement.storage.SelectedStorageClient
 class GcsImpressionScrubVersions(
   private val storage: Storage,
   private val clock: Clock = Clock.systemUTC(),
-  // Only admit buckets independently verified to have no recoverable soft-deleted objects.
-  private val verifiedNoSoftDeletedCopies: Set<String> = emptySet(),
 ) {
 
   /** Whether an exact source from a batch receipt is still the live object. */
@@ -225,8 +221,8 @@ class GcsImpressionScrubVersions(
    * Deletes noncurrent, unpinned versions of exactly [active]'s object.
    *
    * Returns the number of older generations still recoverable, including versions that remain
-   * pinned, versions under a hold, and soft-deleted versions. Failures to determine object state
-   * are surfaced to the caller so an incomplete purge cannot be declared complete.
+   * pinned and versions under a hold. Failures to determine object state are surfaced to the caller
+   * so an incomplete purge cannot be declared complete.
    */
   suspend fun purgeRetired(
     active: ScrubObjectVersion,
@@ -300,14 +296,7 @@ class GcsImpressionScrubVersions(
         }
       }
       val hasRecoverableCopies = list(Storage.BlobListOption.versions(true)).iterator().hasNext()
-      val hasSoftDeletedCopies =
-        try {
-          list(Storage.BlobListOption.softDeleted(true)).iterator().hasNext()
-        } catch (e: StorageException) {
-          if (!isVerifiedSoftDeleteDisabled(location.bucket, e)) throw e
-          false
-        }
-      check(!hasRecoverableCopies && !hasSoftDeletedCopies) {
+      check(!hasRecoverableCopies) {
         "Deletion pending: staged impression replacements remain recoverable"
       }
     }
@@ -318,10 +307,10 @@ class GcsImpressionScrubVersions(
       val id = objectId(uri)
       listExact(id, Storage.BlobListOption.versions(true)).any {
         requireNotNull(it.generation) != active
-      } || readSoftDeletedGenerations(id).isNotEmpty()
+      }
     }
 
-  /** A soft-deleted rank registration no longer has a live catalog reference. */
+  /** A deleted rank registration no longer has a live catalog reference. */
   suspend fun purgeRetiredRankMap(uri: String): Long =
     withContext(Dispatchers.IO) {
       val target = objectId(uri)
@@ -356,9 +345,6 @@ class GcsImpressionScrubVersions(
         }
       }
       checkCurrent()
-      // GCS does not allow reading soft-deleted generations without restoring them.
-      val softBefore = readSoftDeletedGenerations(id, cutoff)
-      if (softBefore.isNotEmpty()) return@withContext softBefore.size.toLong()
       val retained = mutableSetOf<Long>()
       for (candidate in listExact(id, Storage.BlobListOption.versions(true))) {
         ensureActive()
@@ -378,33 +364,25 @@ class GcsImpressionScrubVersions(
         if (storage.get(candidate.blobId) != null) retained.add(generation)
       }
       checkCurrent()
-      retained.addAll(readSoftDeletedGenerations(id, cutoff))
       retained.size.toLong()
     }
 
   data class Archive(val version: ScrubObjectVersion, val metadata: Map<String, String?>)
 
-  /** Enumerates private archive object families, including families with only deleted versions. */
+  /** Enumerates private archive object families, including those with only noncurrent versions. */
   fun archiveUris(prefix: String) =
     flow {
         val path = objectId(prefix)
         val namePrefix = Storage.BlobListOption.prefix(path.name.trimEnd('/') + "/")
-        val seen = mutableSetOf<String>()
-        fun list(mode: Storage.BlobListOption) =
-          storage.list(path.bucket, namePrefix, mode).iterateAll()
-        for (blob in list(Storage.BlobListOption.versions(true))) {
+        val versions = storage.list(path.bucket, namePrefix, Storage.BlobListOption.versions(true))
+        // All versions of an object are adjacent in the GCS name-ordered listing.
+        var previousName: String? = null
+        for (blob in versions.iterateAll()) {
           currentCoroutineContext().ensureActive()
-          val uri = "gs://${blob.bucket}/${blob.name}"
-          if (seen.add(uri)) emit(uri)
-        }
-        try {
-          for (blob in list(Storage.BlobListOption.softDeleted(true))) {
-            currentCoroutineContext().ensureActive()
-            val uri = "gs://${blob.bucket}/${blob.name}"
-            if (seen.add(uri)) emit(uri)
+          if (blob.name != previousName) {
+            emit("gs://${blob.bucket}/${blob.name}")
+            previousName = blob.name
           }
-        } catch (e: StorageException) {
-          if (!isVerifiedSoftDeleteDisabled(path.bucket, e)) throw e
         }
       }
       .flowOn(Dispatchers.IO)
@@ -494,7 +472,6 @@ class GcsImpressionScrubVersions(
           recoverable.add(generation)
         }
       }
-      recoverable.addAll(readSoftDeletedGenerations(target, cutoff))
       checkCurrent()
       recoverable.size.toLong()
     }
@@ -514,24 +491,6 @@ class GcsImpressionScrubVersions(
       }
       digest.digest()
     }
-
-  private fun readSoftDeletedGenerations(id: BlobId, cutoff: Instant? = null): Set<Long> =
-    try {
-      listExact(id, Storage.BlobListOption.softDeleted(true))
-        .filterNot { cutoff != null && it.isNewerThan(cutoff) }
-        .map { requireNotNull(it.generation) }
-        .toSet()
-    } catch (e: StorageException) {
-      // GCS returns 400 if there is no soft delete policy. Disabling a formerly active
-      // policy does not immediately erase objects already in soft delete.
-      if (!isVerifiedSoftDeleteDisabled(id.bucket, e)) throw e
-      emptySet()
-    }
-
-  private fun isVerifiedSoftDeleteDisabled(bucket: String, e: StorageException) =
-    e.code == 400 &&
-      bucket in verifiedNoSoftDeletedCopies &&
-      storage.get(bucket)?.softDeletePolicy?.retentionDuration == Duration.ZERO
 
   private fun newerLiveGeneration(id: BlobId, cutoff: Instant?): Long? =
     if (cutoff == null) null else storage.get(id)?.takeIf { it.isNewerThan(cutoff) }?.generation
