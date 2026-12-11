@@ -1573,6 +1573,7 @@ class VidLabelingSinkTest {
             throw failure
         }
       val failingKms = FakeKmsClient().apply { setAead(kekUri, failingAead) }
+      val encryptionKeySemaphore = Semaphore(permits = 1, acquiredPermits = 1)
       val output = CopyOnWriteArrayList<String>()
       val handler =
         object : java.util.logging.Handler() {
@@ -1592,10 +1593,15 @@ class VidLabelingSinkTest {
         sink(
           contexts = listOf(context(ActiveWindow(startMicros = 1_000L, endMicros = 2_000L))),
           encryptKmsClient = failingKms,
+          encryptionKeySemaphore = encryptionKeySemaphore,
           publicationObserver = { publications += it },
         )
       try {
-        sink.processBatch(listOf(rawEvent(eventTimeMicros = 1_500L, idByte = 1)))
+        try {
+          sink.processBatch(listOf(rawEvent(eventTimeMicros = 1_500L, idByte = 1)))
+        } finally {
+          encryptionKeySemaphore.release()
+        }
         assertFailsWith<Exception> { sink.commit() }
         assertThat(output.joinToString("\n")).doesNotContain(marker)
         assertThat(output.joinToString("\n")).contains("java.lang.IllegalStateException")
