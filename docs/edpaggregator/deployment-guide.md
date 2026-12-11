@@ -2586,3 +2586,39 @@ Before a scrub, pause direct storage writers and replays for the scope and let o
 finish. The Metadata Storage fence drains VID labeling and availability sync, but it cannot stop
 third-party GCS writers or a Results Fulfiller that has already loaded an older generation.
 Use an isolated, synthetic EDP for the first cloud test.
+
+## Operator monitoring dashboards
+
+After verifying the dashboard metric producers and scheduled job inventory, set
+`edpa_operator_dashboards_enabled = true` in the CMMS environment configuration
+and apply Terraform to deploy all six dashboards. The dashboards are off by default.
+
+Open **Monitoring → Dashboards** in the CMMS project for the desired environment
+and look for **Halo Ops - EDPA**. Each dashboard reads metrics from that project.
+
+| Dashboard | Start here when you need to know |
+|---|---|
+| Overview | Are messages aging, retries exhausting, or Cloud Run functions failing? |
+| Fulfilment | Are requisitions completing, and is the worker group near capacity? |
+| VID labelling | Which processing phase is slow, failing, or accumulating work? |
+| Data availability | Is each configured model line receiving and publishing current data? |
+| Event Groups | Are Event Groups and activity being reconciled with the Kingdom? |
+| Infrastructure | Are Cloud Run, Pub/Sub, API servers, or Spanner contributing to a failure? |
+
+Use the dashboard filters for charts with the corresponding dimensions. The VID
+labelling view has separate provider and model line labels for WorkItems and
+impressions. The Data availability view uses provider keys for sync and cleanup
+and storage paths and model lines for monitor results. Leave the Event Groups
+provider filter on all values when investigating a failure that occurred before
+provider resolution. Error charts only have samples after an error is reported;
+a missing sample also occurs when an optional workload is disabled.
+
+Oldest unacknowledged delivery is the initial stuck-work signal. End-to-end
+fulfilment latency only measures completed work. Confidential Space and Cloud Run
+do not expose a comparable application restart counter; the Infrastructure view
+shows actual Kubernetes container restarts. Use the Fetcher provider filter for latency, volume, and errors. The latency
+histogram does not report when a provider last completed successfully. Independent scheduled VID and availability success
+series and Scheduler failures require additional metric producers.
+
+Fulfilment and VID labelling show the same per-VM heap chart because the
+deployed worker templates share a telemetry service name.

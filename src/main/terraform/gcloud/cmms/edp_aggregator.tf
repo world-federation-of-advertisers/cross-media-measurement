@@ -724,6 +724,9 @@ resource "google_project_iam_custom_role" "terraform_logging_notification_rules"
 }
 
 module "edp_aggregator" {
+  operator_dashboard_project   = data.google_client_config.default.project
+  operator_dashboard_templates = local.edpa_operator_dashboard_template_names
+
   vid_labeling_dispatch_work_item_queue = local.vid_labeling_dispatch_work_item_queue
   event_group_sync_memory               = var.event_group_sync_memory
   source                                = "../modules/edp-aggregator"
