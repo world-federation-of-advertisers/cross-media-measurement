@@ -128,6 +128,7 @@ class ImpressionDeletionService(
     val state =
       when (request.targetState) {
         ImpressionDeletion.State.APPLYING -> InternalDeletion.State.APPLYING
+        ImpressionDeletion.State.RANKS_CLEANED -> InternalDeletion.State.RANKS_CLEANED
         ImpressionDeletion.State.SUCCEEDED -> InternalDeletion.State.SUCCEEDED
         ImpressionDeletion.State.REJECTED -> InternalDeletion.State.REJECTED
         else -> invalidField("target_state")
@@ -276,6 +277,7 @@ class ImpressionDeletionService(
       when (state) {
         InternalDeletion.State.PREPARING -> ImpressionDeletion.State.PREPARING
         InternalDeletion.State.APPLYING -> ImpressionDeletion.State.APPLYING
+        InternalDeletion.State.RANKS_CLEANED -> ImpressionDeletion.State.RANKS_CLEANED
         InternalDeletion.State.SUCCEEDED -> ImpressionDeletion.State.SUCCEEDED
         InternalDeletion.State.REJECTED -> ImpressionDeletion.State.REJECTED
         else -> error("Stored impression deletion has no state")

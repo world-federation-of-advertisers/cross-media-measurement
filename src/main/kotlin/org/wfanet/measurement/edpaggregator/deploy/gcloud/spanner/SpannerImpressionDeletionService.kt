@@ -32,6 +32,7 @@ import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.getActiveIm
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.getImpressionScrubFenceAttempt
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.getVidLabelingEvictionFence
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.hasExecutingUploadHealingOperation
+import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.hasPendingImpressionScrubPublication
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.hasPendingVidLabelingCorrection
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.hasVidLabelingHealingDispatchGate
 import org.wfanet.measurement.edpaggregator.service.internal.Errors
@@ -178,7 +179,7 @@ class SpannerImpressionDeletionService(
           }
         }
         if (
-          request.targetState == State.APPLYING &&
+          request.targetState in FENCED_TRANSITIONS &&
             (fence == null ||
               fence.evictionOperationId != finalizerOperation ||
               fence.state != VID_LABELING_EVICTION_FENCE_STATE_EVICTING)
@@ -193,7 +194,10 @@ class SpannerImpressionDeletionService(
           when (current.state) {
             State.PREPARING ->
               request.targetState == State.APPLYING || request.targetState == State.REJECTED
-            State.APPLYING -> request.targetState == State.SUCCEEDED
+            State.APPLYING ->
+              request.targetState ==
+                if (current.details.purgeRankMaps) State.RANKS_CLEANED else State.SUCCEEDED
+            State.RANKS_CLEANED -> request.targetState == State.SUCCEEDED
             else -> false
           }
         if (
@@ -202,6 +206,16 @@ class SpannerImpressionDeletionService(
               key.impressionDeletionResourceId
         ) {
           throw Status.FAILED_PRECONDITION.withDescription("This deletion cannot enter that state")
+            .asRuntimeException()
+        }
+        if (
+          request.targetState == State.RANKS_CLEANED &&
+            txn.hasPendingImpressionScrubPublication(
+              key.dataProviderResourceId,
+              checkNotNull(finalizerOperation),
+            )
+        ) {
+          throw Status.FAILED_PRECONDITION.withDescription("A rank publication is still pending")
             .asRuntimeException()
         }
         if (
@@ -304,7 +318,8 @@ class SpannerImpressionDeletionService(
     val DELETION_ID = Regex("[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?")
     val GCS_OBJECT = Regex("gs://[^/]+/.+")
     val COLUMNS = listOf("Details", "State", "CreateTime", "UpdateTime", "PreviousEtag")
-    val TRANSITION_TARGETS = setOf(State.APPLYING, State.SUCCEEDED, State.REJECTED)
+    val FENCED_TRANSITIONS = setOf(State.APPLYING, State.RANKS_CLEANED)
+    val TRANSITION_TARGETS = FENCED_TRANSITIONS + setOf(State.SUCCEEDED, State.REJECTED)
     val INPUT_FORMATS =
       setOf(
         ImpressionDeletionDetails.InputFormat.PLAINTEXT,

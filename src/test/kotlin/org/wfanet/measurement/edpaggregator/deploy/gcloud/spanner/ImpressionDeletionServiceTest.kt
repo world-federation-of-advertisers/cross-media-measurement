@@ -89,6 +89,7 @@ import org.wfanet.measurement.internal.edpaggregator.createRawImpressionUploadRe
 import org.wfanet.measurement.internal.edpaggregator.getRawImpressionUploadRequest
 import org.wfanet.measurement.internal.edpaggregator.listRawImpressionUploadsRequest
 import org.wfanet.measurement.internal.edpaggregator.markRawImpressionUploadModelLineFailedRequest
+import org.wfanet.measurement.internal.edpaggregator.markRawImpressionUploadModelLineLabelingRequest
 import org.wfanet.measurement.internal.edpaggregator.markRawImpressionUploadModelLinePoolAssigningRequest
 import org.wfanet.measurement.internal.edpaggregator.markRawImpressionUploadModelLineRankingRequest
 import org.wfanet.measurement.internal.edpaggregator.markRawImpressionUploadRegistrationCompleteRequest
@@ -682,6 +683,119 @@ class ImpressionDeletionServiceTest {
     }
 
   @Test
+  fun `rank cutover holds new rank work but allows clean labeling and resumes ranks before raw cleanup`() =
+    runBlocking {
+      val beforeDeletion = Timestamp.newBuilder().setSeconds(1).build()
+      val rankRunning = start(register("rank-running", listOf(beforeDeletion)))
+      val ranked =
+        modelLines.markRawImpressionUploadModelLineRanking(
+          markRawImpressionUploadModelLineRankingRequest {
+            dataProviderResourceId = PROVIDER_ID
+            rawImpressionUploadResourceId = rankRunning.rawImpressionUploadResourceId
+            rawImpressionUploadModelLineResourceId =
+              rankRunning.rawImpressionUploadModelLineResourceId
+            etag = rankRunning.etag
+            requestId = UUID.randomUUID().toString()
+          }
+        )
+      suspend fun label(line: RawImpressionUploadModelLine) =
+        modelLines.markRawImpressionUploadModelLineLabeling(
+          markRawImpressionUploadModelLineLabelingRequest {
+            dataProviderResourceId = PROVIDER_ID
+            rawImpressionUploadResourceId = line.rawImpressionUploadResourceId
+            rawImpressionUploadModelLineResourceId = line.rawImpressionUploadModelLineResourceId
+            etag = line.etag
+            requestId = UUID.randomUUID().toString()
+          }
+        )
+      val memoizedLabeling = label(ranked)
+      val deletion = client.createImpressionDeletion(submit("ranks", purgeRankMaps = true))
+      val cleanTime = Timestamp.newBuilder().setSeconds(deletion.createTime.seconds + 60).build()
+      val cleanRankQueued = register("rank-queued", listOf(cleanTime))
+      val cleanDirect = register("clean-direct", listOf(cleanTime))
+      assertThat(assertFailsWith<StatusException> { start(cleanRankQueued) }.status.code)
+        .isEqualTo(Status.Code.FAILED_PRECONDITION)
+      assertThat(label(cleanDirect).state)
+        .isEqualTo(
+          RawImpressionUploadModelLineState.RAW_IMPRESSION_UPLOAD_MODEL_LINE_STATE_LABELING
+        )
+      val reserved = acquire(deletion, 1, drain = false)
+      val draining = advanceFence(deletion, reserved, VID_LABELING_EVICTION_FENCE_STATE_DRAINING)
+      assertThat(assertFailsWith<StatusException> { start(cleanRankQueued) }.status.code)
+        .isEqualTo(Status.Code.FAILED_PRECONDITION)
+      assertThat(
+          assertFailsWith<StatusException> {
+              advanceFence(deletion, draining, VID_LABELING_EVICTION_FENCE_STATE_EVICTING)
+            }
+            .status
+            .code
+        )
+        .isEqualTo(Status.Code.FAILED_PRECONDITION)
+      val stoppedMemoized =
+        modelLines.markRawImpressionUploadModelLineFailed(
+          markRawImpressionUploadModelLineFailedRequest {
+            dataProviderResourceId = PROVIDER_ID
+            rawImpressionUploadResourceId = memoizedLabeling.rawImpressionUploadResourceId
+            rawImpressionUploadModelLineResourceId =
+              memoizedLabeling.rawImpressionUploadModelLineResourceId
+            etag = memoizedLabeling.etag
+            requestId = UUID.randomUUID().toString()
+            errorMessage = "Work item stopped"
+            failureReason =
+              FailureReason.RAW_IMPRESSION_UPLOAD_MODEL_LINE_FAILURE_REASON_PROCESSING_FAILURE
+          }
+        )
+      assertThat(assertFailsWith<StatusException> { label(stoppedMemoized) }.status.code)
+        .isEqualTo(Status.Code.FAILED_PRECONDITION)
+      // The direct labeler remains in LABELING and does not hold up the fence.
+      val fence = advanceFence(deletion, draining, VID_LABELING_EVICTION_FENCE_STATE_EVICTING)
+      val applying = advance(deletion, State.APPLYING, 1)
+      assertThat(assertFailsWith<StatusException> { start(cleanRankQueued) }.status.code)
+        .isEqualTo(Status.Code.FAILED_PRECONDITION)
+      assertThat(
+          assertFailsWith<StatusException> { advance(applying, State.RANKS_CLEANED, 2) }.status.code
+        )
+        .isEqualTo(Status.Code.ABORTED)
+      release(applying, fence)
+
+      // A retry still has to clean the rank maps. Releasing the fence must not reopen rank writes.
+      assertThat(assertFailsWith<StatusException> { start(cleanRankQueued) }.status.code)
+        .isEqualTo(Status.Code.FAILED_PRECONDITION)
+      assertThat(
+          assertFailsWith<StatusException> { advance(applying, State.SUCCEEDED, 1) }.status.code
+        )
+        .isEqualTo(Status.Code.FAILED_PRECONDITION)
+      val retryFence = acquire(applying, 2)
+      val ranksCleaned = advance(applying, State.RANKS_CLEANED, 2)
+      assertThat(get(deletion).state).isEqualTo(State.RANKS_CLEANED)
+      // The older input stays held until the raw replacements are published.
+      assertThat(assertFailsWith<StatusException> { label(stoppedMemoized) }.status.code)
+        .isEqualTo(Status.Code.FAILED_PRECONDITION)
+      assertThat(start(cleanRankQueued).state)
+        .isEqualTo(
+          RawImpressionUploadModelLineState.RAW_IMPRESSION_UPLOAD_MODEL_LINE_STATE_POOL_ASSIGNING
+        )
+
+      release(ranksCleaned, retryFence)
+      val heldRegistration =
+        assertFailsWith<StatusRuntimeException> {
+          register(
+            "old-after-rank-checkpoint",
+            listOf(deletion.createTime),
+            usePublicFileApi = true,
+          )
+        }
+      assertThat(heldRegistration.errorInfo?.reason).isEqualTo("IMPRESSION_DELETION_IN_PROGRESS")
+      register("clean-after-rank-checkpoint", listOf(cleanTime), usePublicFileApi = true)
+
+      assertThat(advance(ranksCleaned, State.SUCCEEDED, 2).state).isEqualTo(State.SUCCEEDED)
+      assertThat(label(stoppedMemoized).state)
+        .isEqualTo(
+          RawImpressionUploadModelLineState.RAW_IMPRESSION_UPLOAD_MODEL_LINE_STATE_LABELING
+        )
+    }
+
+  @Test
   fun `a newer reported time cannot qualify an older generation for labeling`() = runBlocking {
     val deletion = client.createImpressionDeletion(submit("first"))
     val later = Timestamp.newBuilder().setSeconds(deletion.createTime.seconds + 60).build()
@@ -939,6 +1053,7 @@ class ImpressionDeletionServiceTest {
       id: String,
       column: String = "account_id",
       parent: String = PROVIDER,
+      purgeRankMaps: Boolean = false,
     ): CreateImpressionDeletionRequest =
       CreateImpressionDeletionRequest.newBuilder()
         .setParent(parent)
@@ -946,6 +1061,7 @@ class ImpressionDeletionServiceTest {
         .setImpressionDeletion(
           ImpressionDeletion.newBuilder()
             .setReferenceBucketColumn(column)
+            .setPurgeRankMaps(purgeRankMaps)
             .setArchivedFilesAction(ArchivedFilesAction.PURGE_ARCHIVED_FILES)
             .setInputFile(
               ImpressionDeletion.InputFile.newBuilder()

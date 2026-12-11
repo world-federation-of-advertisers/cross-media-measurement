@@ -65,6 +65,7 @@ message ImpressionDeletion {
     APPLYING = 2;
     SUCCEEDED = 3;
     REJECTED = 4;
+    RANKS_CLEANED = 5;
   }
 
   ImpressionDeletionKey key = 1;

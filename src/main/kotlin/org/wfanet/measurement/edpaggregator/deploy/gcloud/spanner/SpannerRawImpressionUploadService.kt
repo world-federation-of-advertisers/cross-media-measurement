@@ -46,9 +46,9 @@ import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.findUploadH
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.findVidLabelingEvictionFenceMutation
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.getActiveImpressionDeletionId
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.getImpressionDeletionCutoff
+import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.getImpressionDeletionFencePolicy
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.getImpressionScrubFenceAttempt
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.getRawImpressionUploadByResourceId
-import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.getRawOnlyDeletionFenceCutoff
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.getVidLabelingEvictionFence
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.hasActiveDataAvailabilitySyncLease
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.hasActiveImpressionDeletion
@@ -303,7 +303,7 @@ class SpannerRawImpressionUploadService(
               }
               availabilityHandoffGateActive
             } else if (request.evictionOperationId.isEmpty()) {
-              txn.getRawOnlyDeletionFenceCutoff(
+              txn.getImpressionDeletionFencePolicy(
                 request.dataProviderResourceId,
                 activeEvictionFence.evictionOperationId,
               ) == null
@@ -579,7 +579,7 @@ class SpannerRawImpressionUploadService(
           ) {
             requireDrained(txn, provider, operation)
           }
-          if (txn.getRawOnlyDeletionFenceCutoff(provider, operation) == null) {
+          if (txn.getImpressionDeletionFencePolicy(provider, operation) == null) {
             txn.readDispatchableRawImpressionUploadIds(provider).collect { rawImpressionUploadId ->
               txn.updateRawImpressionUploadProcessingDeferred(provider, rawImpressionUploadId, true)
             }
@@ -894,10 +894,14 @@ class SpannerRawImpressionUploadService(
     dataProviderResourceId: String,
     operationId: String,
   ) {
-    val cutoff = txn.getRawOnlyDeletionFenceCutoff(dataProviderResourceId, operationId)
+    val policy = txn.getImpressionDeletionFencePolicy(dataProviderResourceId, operationId)
     if (
-      txn.hasIncompleteRawImpressionUploadRegistration(dataProviderResourceId, cutoff) ||
-        txn.hasActiveRawImpressionUploadModelLine(dataProviderResourceId, cutoff) ||
+      txn.hasIncompleteRawImpressionUploadRegistration(dataProviderResourceId, policy?.cutoff) ||
+        txn.hasActiveRawImpressionUploadModelLine(
+          dataProviderResourceId,
+          policy?.cutoff,
+          drainRankWork = policy?.holdsRankWork == true,
+        ) ||
         txn.hasActiveDataAvailabilitySyncLease(dataProviderResourceId, clock.instant())
     ) {
       throw Status.FAILED_PRECONDITION.withDescription(

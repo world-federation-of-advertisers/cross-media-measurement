@@ -87,6 +87,7 @@ kt_jvm_library(
     ],
     deps = [
         ":impression_scrub_app",
+        "//imports/java/com/google/auth:credentials",
         "//src/main/kotlin/org/wfanet/measurement/edpaggregator/rawimpressions:gcs_hadoop_configuration",
         "//src/main/kotlin/org/wfanet/measurement/edpaggregator/rawimpressions:raw_impression_blob",
         "//src/main/kotlin/org/wfanet/measurement/edpaggregator/rawimpressions:user_id_digest",
@@ -95,7 +96,6 @@ kt_jvm_library(
         "@wfa_common_jvm//imports/java/com/google/cloud/storage",
         "@wfa_common_jvm//imports/java/com/google/crypto/tink",
         "@wfa_common_jvm//imports/java/com/google/protobuf",
-        "@maven//:com_google_auth_google_auth_library_credentials",
         "@wfa_common_jvm//imports/java/org/apache/hadoop:hadoop_client_api",
         "@wfa_common_jvm//imports/java/org/apache/parquet:parquet_common",
         "@wfa_common_jvm//imports/kotlin/kotlinx/coroutines:core",
@@ -319,6 +319,7 @@ kt_jvm_library(
     srcs = ["ImpressionDeletionFinalizer.kt"],
     deps = [
         ":impression_deletion_batch_stager",
+        ":impression_deletion_coordinator",
         ":impression_deletion_inventory",
         ":impression_deletion_live_publisher",
         ":impression_deletion_manifests",

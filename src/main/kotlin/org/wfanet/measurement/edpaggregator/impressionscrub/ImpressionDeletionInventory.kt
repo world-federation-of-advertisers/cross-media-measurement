@@ -297,11 +297,10 @@ data class UnstagedImpressionGeneration(
  * Parquet schema. A previously live generation that later became noncurrent can use the same
  * sanitized replacement.
  */
-fun unstagedImpressionGenerations(
-  baseline: Flow<ImpressionScrubFileFamily>,
-  current: Flow<ImpressionScrubFileFamily>,
+fun Flow<ImpressionScrubFileFamily>.unstagedImpressionGenerations(
+  current: Flow<ImpressionScrubFileFamily>
 ): Flow<UnstagedImpressionGeneration> = flow {
-  joinDeletionInventory(baseline, current) { it.uri }
+  joinDeletionInventory(this@unstagedImpressionGenerations, current) { it.uri }
     .collect { (before, now) ->
       val live = now.live
       if (live != null && live != before?.live) {

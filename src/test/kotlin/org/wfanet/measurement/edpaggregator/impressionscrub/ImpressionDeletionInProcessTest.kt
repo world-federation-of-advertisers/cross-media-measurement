@@ -373,9 +373,11 @@ class ImpressionDeletionInProcessTest {
 
       val failure = assertFailsWith<IllegalStateException> { fixture.coordinator.run(apply, 1) }
       assertThat(failure).hasMessageThat().contains("affected raw archives remain recoverable")
+      assertThat(fixture.current.state).isEqualTo(State.RANKS_CLEANED)
       val lookups = fixture.rankLookups.toList()
       assertThat(lookups).contains(RawFingerprintSource(ScrubObjectVersion(A, 10), archived = true))
 
+      fixture.failRankCompleteMarkerLookup = true
       fixture.archived.clear()
       fixture.archivesRecoverable = false
       fixture.coordinator.run(apply, 2)
@@ -501,6 +503,7 @@ class ImpressionDeletionInProcessTest {
     val softDeletedArchives = mutableSetOf<ScrubObjectVersion>()
     val unavailableRankArchives = mutableSetOf<ScrubObjectVersion>()
     var failUnreadableMarker = false
+    var failRankCompleteMarkerLookup = false
 
     private val inventory = flow {
       if (fenced && movingArchive) {
@@ -562,6 +565,13 @@ class ImpressionDeletionInProcessTest {
     private val manifests =
       ImpressionDeletionManifests(
         object : ImpressionDeletionManifests.Objects by manifestObjects {
+          override suspend fun exists(key: String): Boolean {
+            check(!failRankCompleteMarkerLookup || key != "rank-cleanup-complete.pb") {
+              "A durable rank checkpoint should not need the storage marker"
+            }
+            return manifestObjects.exists(key)
+          }
+
           override suspend fun create(key: String, value: ByteArray): ByteArray {
             check(!failUnreadableMarker || key != "unreadable-rank-source.pb") {
               "Cannot record unreadable rank source"
@@ -618,7 +628,7 @@ class ImpressionDeletionInProcessTest {
     ): ImpressionDeletion {
       check((workItemAttemptNumber != null) == (state != State.REJECTED))
       check(current == this.current)
-      check(state != State.APPLYING || fenced)
+      check(state !in setOf(State.APPLYING, State.RANKS_CLEANED) || fenced)
       check(state != State.SUCCEEDED || stagingCleaned)
       this.current = current.toBuilder().setState(state).build()
       return this.current
@@ -653,7 +663,7 @@ class ImpressionDeletionInProcessTest {
       original: ScrubObjectVersion,
       replacement: ScrubObjectVersion,
     ): Boolean {
-      check(fenced && current.state == State.APPLYING)
+      check(fenced && current.state == if (purgeRanks) State.RANKS_CLEANED else State.APPLYING)
       if (live[original.uri] != original.generation) return false
       publications += original.uri to original.generation
       live[original.uri] = replacement.generation

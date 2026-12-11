@@ -78,15 +78,25 @@ class ImpressionDeletionCoordinator(
     suspend fun allStaged(deletion: ImpressionDeletion, plan: Plan): Boolean
 
     /**
-     * Reconciles and publishes the verified plan, then verifies cleanup. Call [beginApplying] under
-     * the publication fence before touching any impressions, rank maps or archives.
+     * Reconciles and publishes the verified plan, then verifies cleanup. Record progress under the
+     * publication fence.
      */
     suspend fun apply(
       deletion: ImpressionDeletion,
       plan: Plan,
       attemptNumber: Int,
-      beginApplying: suspend () -> Unit,
+      progress: PublicationProgress,
     )
+  }
+
+  interface PublicationProgress {
+    val ranksCleaned: Boolean
+
+    /** Call before changing any registered files. */
+    suspend fun beginApplying()
+
+    /** Call after verifying rank changes and before publishing any raw replacements. */
+    suspend fun recordRanksCleaned()
   }
 
   /**
@@ -108,7 +118,7 @@ class ImpressionDeletionCoordinator(
     val deletion = requests.get(task.deletion)
     check(deletion.name == task.deletion)
     if (deletion.state == State.REJECTED || deletion.state == State.SUCCEEDED) return
-    check(deletion.state == State.PREPARING || deletion.state == State.APPLYING)
+    check(deletion.state in setOf(State.PREPARING, State.APPLYING, State.RANKS_CLEANED))
     when (task.assignmentCase) {
       ImpressionDeletionTask.AssignmentCase.PLAN -> plan(deletion, attemptNumber)
       ImpressionDeletionTask.AssignmentCase.BATCH_INDEX ->
@@ -157,14 +167,30 @@ class ImpressionDeletionCoordinator(
     check(batches.allStaged(deletion, plan)) { "Deletion batches are still pending" }
     var current = deletion
     var confirmedUnderFence = false
-    batches.apply(deletion, plan, attemptNumber) {
-      if (current.state == State.PREPARING) {
-        current = requests.advance(current, State.APPLYING, attemptNumber)
+    val progress =
+      object : PublicationProgress {
+        override val ranksCleaned: Boolean
+          get() = current.state == State.RANKS_CLEANED
+
+        override suspend fun beginApplying() {
+          if (current.state == State.PREPARING) {
+            current = requests.advance(current, State.APPLYING, attemptNumber)
+          }
+          confirmedUnderFence = true
+        }
+
+        override suspend fun recordRanksCleaned() {
+          check(confirmedUnderFence && current.purgeRankMaps)
+          if (current.state == State.APPLYING) {
+            current = requests.advance(current, State.RANKS_CLEANED, attemptNumber)
+          }
+          check(ranksCleaned) { "Rank cleanup was not recorded under the fence" }
+        }
       }
-      confirmedUnderFence = true
-    }
-    check(confirmedUnderFence && current.state == State.APPLYING) {
-      "Deletion did not enter the applying phase under the fence"
+    batches.apply(deletion, plan, attemptNumber, progress)
+    val expected = if (deletion.purgeRankMaps) State.RANKS_CLEANED else State.APPLYING
+    check(confirmedUnderFence && current.state == expected) {
+      "Deletion did not finish publication under the fence"
     }
     requests.advance(current, State.SUCCEEDED, attemptNumber)
   }

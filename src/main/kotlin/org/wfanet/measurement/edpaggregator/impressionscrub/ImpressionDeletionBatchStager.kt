@@ -64,7 +64,7 @@ class ImpressionDeletionBatchStager(
       plan: SealedPlan,
       context: Context,
       attempt: ImpressionScrubAttempt,
-      beginApplying: suspend () -> Unit,
+      progress: ImpressionDeletionCoordinator.PublicationProgress,
     )
   }
 
@@ -188,7 +188,7 @@ class ImpressionDeletionBatchStager(
     deletion: ImpressionDeletion,
     plan: Plan,
     attemptNumber: Int,
-    beginApplying: suspend () -> Unit,
+    progress: ImpressionDeletionCoordinator.PublicationProgress,
   ) {
     val context = contextFor(deletion, deletion.toRequest())
     val sealed = context.requirePlan(plan)
@@ -206,7 +206,7 @@ class ImpressionDeletionBatchStager(
         sealed,
         context,
         ImpressionScrubAttempt(request, attemptNumber, stagingUploads = uploads),
-        beginApplying,
+        progress,
       )
     }
   }
