@@ -157,3 +157,6 @@ databaseChangeLog:
   - include:
       file: create-impression-scrub-fence-attempt.sql
       relativeToChangeLogFile: true
+  - include:
+      file: allow-rank-index-blob-replacement.sql
+      relativeToChangeLogFile: true

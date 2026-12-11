@@ -93,12 +93,17 @@ message ImpressionScrubPublication {
 
     // The replacement's SHA-256 checksum, which must differ from the old one.
     bytes new_checksum = 4 [(google.api.field_behavior) = REQUIRED];
+
+    // A new Cloud Storage URI in the same directory as the original, using the
+    // scrubbed-rank-{UUID4} object name. The replacement bytes are bound to
+    // this URI; publication must never overwrite the original rank map.
+    string replacement_blob_uri = 5 [(google.api.field_behavior) = REQUIRED];
   }
 
   // The generation currently registered in Metadata Storage.
   ObjectVersion original = 1 [(google.api.field_behavior) = REQUIRED];
 
-  // The verified replacement to copy over the original.
+  // The verified replacement to publish. Raw files retain their original URI.
   ObjectVersion staged = 2 [(google.api.field_behavior) = REQUIRED];
 
   // Exactly one registration target is required.
@@ -106,8 +111,10 @@ message ImpressionScrubPublication {
     // A raw impression file.
     Raw raw = 3;
 
-    // A registered rank index map.
-    Rank rank = 4;
+    // A registered rank index map to replace at a new URI. Use a new wire
+    // tag so legacy servers reject this target instead of preparing an
+    // overwrite.
+    Rank rank = 5;
   }
 }
 
@@ -183,11 +190,15 @@ message PreparedImpressionScrubPublication {
   // The generation that was registered when the publication was prepared.
   ImpressionScrubPublication.ObjectVersion original = 2;
 
-  // The verified replacement to copy over the original.
+  // The verified staged replacement to publish.
   ImpressionScrubPublication.ObjectVersion staged = 3;
 
   // The kind of registration to update.
   Target target = 4;
+
+  // Destination of the replacement. Set for rank maps; raw files retain their
+  // original URI.
+  string replacement_blob_uri = 5 [(google.api.field_behavior) = OUTPUT_ONLY];
 }
 
 // Request message for `FinalizeImpressionScrubPublication`.

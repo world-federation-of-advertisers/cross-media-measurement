@@ -114,7 +114,10 @@ class GcsImpressionScrubInventory(
       PlannedFile(
         version,
         emptySet(),
-        Target.Rank(entry.name, ScrubRankMap(version, entry.blobChecksum, entry.encryptedDek)),
+        Target.Rank(
+          entry.name,
+          ScrubRankMap(version, entry.blobChecksum, entry.encryptedDek, entry.cmmsModelLine),
+        ),
       )
     }
   }
@@ -143,7 +146,8 @@ class GcsImpressionScrubInventory(
           if (entries.any { !it.hasDeleteTime() })
             checkNotNull(current(uri)) { "A registered rank map is missing" }.generation
           else null
-        RankArchiveFamily(uri, active, dek)
+        val modelLine = entries.map { it.cmmsModelLine }.distinct().single()
+        RankArchiveFamily(uri, active, dek, modelLine)
       }
   }
 

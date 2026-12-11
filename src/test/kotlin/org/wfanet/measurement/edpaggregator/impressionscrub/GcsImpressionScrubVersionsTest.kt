@@ -45,6 +45,38 @@ class GcsImpressionScrubVersionsTest {
   private val prefix = Storage.BlobListOption.prefix(activeId.name)
 
   @Test
+  fun `only the registered rank version does not count as an archive`() = runBlocking {
+    val listing = page(blob(active.generation))
+    val none = page()
+    whenever(storage.list(activeId.bucket, prefix, Storage.BlobListOption.versions(true)))
+      .thenReturn(listing)
+    whenever(storage.list(activeId.bucket, prefix, Storage.BlobListOption.softDeleted(true)))
+      .thenReturn(none)
+
+    assertThat(versions.hasRetiredRankVersions(active.uri, active.generation)).isFalse()
+    assertThat(versions.hasRetiredRankVersions(active.uri, null)).isTrue()
+  }
+
+  @Test
+  fun `finds both noncurrent and soft-deleted rank generations`() =
+    runBlocking<Unit> {
+      val live = blob(active.generation)
+      val withNoncurrent = page(live, blob(60L))
+      val liveOnly = page(live)
+      val softDeleted = page(blob(50L))
+      val softDeletedOption = Storage.BlobListOption.softDeleted(true)
+      whenever(storage.list(activeId.bucket, prefix, Storage.BlobListOption.versions(true)))
+        .thenReturn(withNoncurrent, liveOnly)
+      whenever(storage.list(activeId.bucket, prefix, softDeletedOption)).thenReturn(softDeleted)
+
+      assertThat(versions.hasRetiredRankVersions(active.uri, active.generation)).isTrue()
+      verify(storage, never()).list(activeId.bucket, prefix, softDeletedOption)
+
+      assertThat(versions.hasRetiredRankVersions(active.uri, active.generation)).isTrue()
+      verify(storage).list(activeId.bucket, prefix, softDeletedOption)
+    }
+
+  @Test
   fun `does not overwrite when the destination bucket is unversioned`() {
     val bucket: Bucket = mock()
     whenever(storage.get(activeId.bucket)).thenReturn(bucket)
@@ -292,6 +324,54 @@ class GcsImpressionScrubVersionsTest {
     assertThat(versions.reconcile(active, staged)).isEqualTo(active.copy(generation = 14L))
 
     assertFailsWith<IllegalStateException> { runBlocking { versions.reconcile(active, staged) } }
+    Unit
+  }
+
+  @Test
+  fun `rank swap creates a new object and verifies the exact staged copy on retry`() = runBlocking {
+    val staged = ScrubObjectVersion("gs://staging/verified", 81L)
+    val stagedId = BlobId.of("staging", "verified", 81L)
+    val replacementUri = "gs://bucket/edp/scrubbed-rank-new"
+    val replacementId = BlobId.of("bucket", "edp/scrubbed-rank-new")
+    val saved = blob(14L, name = replacementId.name)
+    val original = blob(active.generation)
+    val prepared = blob(81L)
+    val copy: CopyWriter = mock()
+    whenever(storage.get(activeId, Storage.BlobGetOption.generationMatch(active.generation)))
+      .thenReturn(original)
+    whenever(copy.result).thenReturn(saved)
+    whenever(storage.copy(any<Storage.CopyRequest>())).thenReturn(copy)
+
+    val expected = ScrubObjectVersion(replacementUri, 14L)
+    assertThat(versions.publishRankReplacement(active, staged, replacementUri)).isEqualTo(expected)
+    val requests = argumentCaptor<Storage.CopyRequest>()
+    verify(storage).copy(requests.capture())
+    assertThat(requests.firstValue.target.blobId).isEqualTo(replacementId)
+    assertThat(requests.firstValue.targetOptions).contains(Storage.BlobTargetOption.doesNotExist())
+    assertThat(requests.firstValue.source).isEqualTo(stagedId)
+    assertThat(requests.firstValue.sourceOptions)
+      .contains(Storage.BlobSourceOption.generationMatch(81L))
+
+    whenever(storage.get(replacementId)).thenReturn(saved)
+    whenever(storage.get(stagedId)).thenReturn(prepared)
+    whenever(storage.get(replacementId, Storage.BlobGetOption.generationMatch(14L)))
+      .thenReturn(saved)
+    whenever(prepared.size).thenReturn(3L)
+    whenever(saved.size).thenReturn(3L)
+    val match = Storage.BlobSourceOption.generationMatch()
+    val stagedFirstRead = reader(byteArrayOf(1, 2, 3))
+    val stagedSecondRead = reader(byteArrayOf(1, 2, 3))
+    val exactCopy = reader(byteArrayOf(1, 2, 3))
+    val incorrectCopy = reader(byteArrayOf(1, 2, 4))
+    val savedId = saved.blobId
+    whenever(storage.reader(stagedId, match)).thenReturn(stagedFirstRead, stagedSecondRead)
+    whenever(storage.reader(savedId, match)).thenReturn(exactCopy, incorrectCopy)
+
+    assertThat(versions.reconcileRankReplacement(active, staged, replacementUri))
+      .isEqualTo(expected)
+    assertFailsWith<IllegalStateException> {
+      versions.reconcileRankReplacement(active, staged, replacementUri)
+    }
     Unit
   }
 

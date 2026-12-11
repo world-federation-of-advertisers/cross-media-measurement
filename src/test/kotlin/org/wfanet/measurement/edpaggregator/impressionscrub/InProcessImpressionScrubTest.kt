@@ -156,12 +156,25 @@ class InProcessImpressionScrubTest {
       ParquetKmsClient.register(conf, ParquetEncryptionConfig(kmsProvider = { kms }))
       val schema =
         MessageTypeParser.parseMessageType(
-          "message rows { required int64 bucket; required binary event_id (STRING); }"
+          "message rows { required int64 bucket; required binary event_id (STRING); " +
+            "required binary event_id_alt (STRING); }"
         )
       val groupFactory = SimpleGroupFactory(schema)
       ExampleParquetWriter.builder(raw).withConf(conf).withType(schema).build().use {
-        it.write(groupFactory.newGroup().append("bucket", 42L).append("event_id", "a"))
-        it.write(groupFactory.newGroup().append("bucket", 19L).append("event_id", "b"))
+        it.write(
+          groupFactory
+            .newGroup()
+            .append("bucket", 42L)
+            .append("event_id", "a")
+            .append("event_id_alt", "b")
+        )
+        it.write(
+          groupFactory
+            .newGroup()
+            .append("bucket", 19L)
+            .append("event_id", "b")
+            .append("event_id_alt", "a")
+        )
       }
       val storage = InMemoryStorageClient()
       val rankStore = RankIndexStore(storage, kms)
@@ -181,18 +194,27 @@ class InProcessImpressionScrubTest {
         ranks += listOf(3, 9)
         lastSeenDays = ByteString.copyFrom(byteArrayOf(0, 10, 0, 20))
       }
+      val eventIdColumns =
+        mapOf(
+          "modelProviders/models/modelSuites/suite/modelLines/first" to "event_id",
+          "modelProviders/models/modelSuites/suite/modelLines/second" to "event_id_alt",
+        )
       val seededRanks =
-        listOf("day-only", "snapshot").map { key ->
-          ScrubRankMap(
-            ScrubObjectVersion("gs://fixtures/ranks/$key", 9),
-            rankStore.writeBlob(key, dek, listOf(originalMap).asFlow()),
-            dek,
-          )
+        eventIdColumns.flatMap { (modelLine, column) ->
+          listOf("day-only", "snapshot").map { type ->
+            val key = "$column-$type"
+            ScrubRankMap(
+              ScrubObjectVersion("gs://fixtures/ranks/$key", 9),
+              rankStore.writeBlob(key, dek, listOf(originalMap).asFlow()),
+              dek,
+              modelLine,
+            )
+          }
         }
       val catalog =
-        LocalCatalog(rawVersion, seededRanks, remainingVersions) { original, staged ->
+        LocalCatalog(rawVersion, seededRanks, remainingVersions) { _, staged ->
           val ciphertext = checkNotNull(storage.getBlob(staged.version.stagedRecordKey()))
-          storage.writeBlob(original.version.localRecordKey(), ciphertext.read())
+          storage.writeBlob(staged.destinationUri.substringAfterLast('/'), ciphertext.read())
         }
       val inputStorage: Storage = mock()
       stageInput(inputStorage, "raw-input", 1L, "reference_bucket\n999\n".encodeToByteArray())
@@ -227,7 +249,7 @@ class InProcessImpressionScrubTest {
             scope: ImpressionScrubScope.ReferenceBuckets,
             buckets: Set<String>,
             eventIdColumns: Set<String>,
-            emit: (UserIdDigest) -> Unit,
+            emit: (String, UserIdDigest) -> Unit,
           ) {
             check(original.version == rawVersion)
             parquet.collectRankFingerprints(
@@ -246,7 +268,7 @@ class InProcessImpressionScrubTest {
             fingerprints: Set<UserIdDigest>,
             attempt: ImpressionScrubAttempt,
           ): StagedRankMap? {
-            val next = original.version.copy(generation = 17)
+            val next = ScrubObjectVersion(original.version.uri + "-cleaned", 17)
             val checksum =
               rankScrubber.stage(
                 storage,
@@ -256,8 +278,9 @@ class InProcessImpressionScrubTest {
                 next.stagedRecordKey(),
                 original.encryptedDek,
                 fingerprints,
+                outputKey = next.localRecordKey(),
               ) ?: return null
-            return StagedRankMap(next, checksum)
+            return StagedRankMap(next, checksum, next.uri)
           }
         }
       val workItems = WorkItemsCoroutineStub(api.channel)
@@ -270,6 +293,7 @@ class InProcessImpressionScrubTest {
           catalog,
           files,
           referenceBucketColumnsByProvider = mapOf(PROVIDER to setOf(rawScope.column)),
+          rankEventIdColumnsByProvider = mapOf(PROVIDER to eventIdColumns),
           checkSubmission = { name, request, _ ->
             assertThat(name).isEqualTo("workItems/" + request.idFile.uri.substringAfterLast('/'))
           },
@@ -319,15 +343,22 @@ class InProcessImpressionScrubTest {
           assertThat(it.read()).isNull()
         }
         if (remainingVersions != 0L) return@runBlocking
-        val expected =
-          originalMap
-            .toBuilder()
-            .setFingerprints(fingerprint("b"))
-            .clearRanks()
-            .addRanks(9)
-            .setLastSeenDays(ByteString.copyFrom(byteArrayOf(0, 20)))
-            .build()
+        assertThat(catalog.ranks.keys)
+          .containsExactlyElementsIn(seededRanks.map { it.version.uri + "-cleaned" })
         for (rank in catalog.ranks.values) {
+          // The matched row has event_id=a and event_id_alt=b. Each other fingerprint is
+          // an unrelated impression in that map and must survive.
+          val usesPrimaryColumn = eventIdColumns.getValue(rank.modelLine) == "event_id"
+          val expected =
+            originalMap
+              .toBuilder()
+              .setFingerprints(fingerprint(if (usesPrimaryColumn) "b" else "a"))
+              .clearRanks()
+              .addRanks(if (usesPrimaryColumn) 9 else 3)
+              .setLastSeenDays(
+                ByteString.copyFrom(byteArrayOf(0, if (usesPrimaryColumn) 20 else 10))
+              )
+              .build()
           assertThat(rank.version.generation).isEqualTo(17)
           assertThat(rankStore.readBlob(rank.version.localRecordKey(), dek, rank.checksum).toList())
             .containsExactly(expected)
@@ -416,7 +447,7 @@ class InProcessImpressionScrubTest {
       check(attempt.number == 1)
       block(
         object : ImpressionScrubCatalog.Session {
-          override val eventIdColumns = setOf("event_id")
+          override val eventIdColumns = setOf("event_id", "event_id_alt")
 
           override fun activeFiles() = listOf(active).asFlow()
 
@@ -424,7 +455,8 @@ class InProcessImpressionScrubTest {
 
           override suspend fun publishRankMap(original: ScrubRankMap, replacement: StagedRankMap) {
             onRankPublication(original, replacement)
-            ranks[original.version.uri] =
+            check(ranks.remove(original.version.uri) == original)
+            ranks[replacement.destinationUri] =
               original.copy(version = replacement.version, checksum = replacement.checksum)
           }
 

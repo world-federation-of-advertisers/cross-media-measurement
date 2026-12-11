@@ -107,6 +107,62 @@ class GcsImpressionScrubVersions(
       published
     }
 
+  /** Publishes the verified rank blob at a fresh name without changing the original. */
+  suspend fun publishRankReplacement(
+    original: ScrubObjectVersion,
+    staged: ScrubObjectVersion,
+    destinationUri: String,
+  ): ScrubObjectVersion =
+    withContext(Dispatchers.IO) {
+      val destination = rankReplacementId(original, staged, destinationUri)
+      checkLiveGeneration(original)
+      val request =
+        Storage.CopyRequest.newBuilder()
+          .setSource(staged.versionId)
+          .setSourceOptions(Storage.BlobSourceOption.generationMatch(staged.generation))
+          .setTarget(destination, Storage.BlobTargetOption.doesNotExist())
+          .build()
+      val result = storage.copy(request).result
+      check(result.bucket == destination.bucket && result.name == destination.name)
+      ScrubObjectVersion(destinationUri, result.generation)
+    }
+
+  /** Recovers a lost rank copy acknowledgement using the exact prepared ciphertext. */
+  suspend fun reconcileRankReplacement(
+    original: ScrubObjectVersion,
+    staged: ScrubObjectVersion,
+    destinationUri: String,
+  ): ScrubObjectVersion? =
+    withContext(Dispatchers.IO) {
+      val destination = rankReplacementId(original, staged, destinationUri)
+      checkLiveGeneration(original)
+      val live = storage.get(destination) ?: return@withContext null
+      val stagedInfo =
+        checkNotNull(storage.get(staged.versionId)) { "The prepared rank file is missing" }
+      check(
+        live.size == stagedInfo.size &&
+          MessageDigest.isEqual(sha256(live.blobId), sha256(staged.versionId))
+      ) {
+        "The replacement rank file differs from the prepared file"
+      }
+      val published = ScrubObjectVersion(destinationUri, live.generation)
+      checkLiveGeneration(published)
+      published
+    }
+
+  private fun rankReplacementId(
+    original: ScrubObjectVersion,
+    staged: ScrubObjectVersion,
+    destinationUri: String,
+  ): BlobId {
+    require(
+      destinationUri != original.uri &&
+        destinationUri != staged.uri &&
+        destinationUri.substringBeforeLast('/') == original.uri.substringBeforeLast('/')
+    )
+    return objectId(destinationUri)
+  }
+
   /**
    * Deletes noncurrent, unpinned versions of exactly [active]'s object.
    *
@@ -166,6 +222,15 @@ class GcsImpressionScrubVersions(
       check(!hasRecoverableCopies && !hasSoftDeletedCopies) {
         "Deletion pending: staged impression replacements remain recoverable"
       }
+    }
+
+  /** Whether [uri] has any recoverable generations other than the registered live one. */
+  suspend fun hasRetiredRankVersions(uri: String, active: Long?): Boolean =
+    withContext(Dispatchers.IO) {
+      val id = objectId(uri)
+      listExact(id, Storage.BlobListOption.versions(true)).any {
+        requireNotNull(it.generation) != active
+      } || readSoftDeletedGenerations(id).isNotEmpty()
     }
 
   /** A soft-deleted rank registration no longer has a live catalog reference. */

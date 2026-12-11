@@ -324,6 +324,11 @@ class ImpressionScrubPublicApiTest {
           ImpressionScrubPublication.Rank.newBuilder()
             .setRankIndexBlob("$parent/rawImpressionUploads/upload/rankIndexBlobs/map")
             .setNewChecksum(ByteString.copyFrom(ByteArray(32) { 42 }))
+            .setReplacementBlobUri(
+              replacement.original.uri.substringBeforeLast('/') +
+                "/scrubbed-rank-" +
+                UUID.randomUUID()
+            )
             .build()
         val rankReplacement = replacement.toBuilder().setRank(rank).build()
         val prepareRank = prepareImpressionScrubPublicationRequest {
@@ -332,11 +337,26 @@ class ImpressionScrubPublicApiTest {
           etag = "fence-etag"
           publication = rankReplacement
         }
+        val missingDestination =
+          assertFailsWith<StatusException> {
+            worker.prepareImpressionScrubPublication(
+              prepareRank
+                .toBuilder()
+                .setPublication(
+                  rankReplacement.toBuilder().setRank(rank.toBuilder().clearReplacementBlobUri())
+                )
+                .build()
+            )
+          }
+        assertThat(missingDestination.status.code).isEqualTo(Status.Code.INVALID_ARGUMENT)
         worker.prepareImpressionScrubPublication(prepareRank)
         assertThat(prepared!!.publication.rank.rawImpressionUploadResourceId).isEqualTo("upload")
         assertThat(prepared!!.publication.rank.rankIndexBlobResourceId).isEqualTo("map")
-        assertThat(worker.lookupPendingImpressionScrubPublication(lookup).publication.target)
-          .isEqualTo(Target.RANK_INDEX_MAP)
+        assertThat(prepared!!.publication.rank.replacementBlobUri)
+          .isEqualTo(rank.replacementBlobUri)
+        val pendingRank = worker.lookupPendingImpressionScrubPublication(lookup).publication
+        assertThat(pendingRank.target).isEqualTo(Target.RANK_INDEX_MAP)
+        assertThat(pendingRank.replacementBlobUri).isEqualTo(rank.replacementBlobUri)
         worker.finalizeImpressionScrubPublication(
           finalizeImpressionScrubPublicationRequest {
             this.parent = parent

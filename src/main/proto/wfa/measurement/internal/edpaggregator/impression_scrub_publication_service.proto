@@ -58,13 +58,15 @@ message ImpressionScrubPublication {
     string rank_index_blob_resource_id = 2;
     bytes old_checksum = 4;
     bytes new_checksum = 5;
+    string replacement_blob_uri = 6;
   }
 
   ObjectVersion original = 1;
   ObjectVersion staged = 2;
   oneof target {
     Raw raw = 3;
-    Rank rank = 5;
+    // Separate tag from the legacy in-place publication target.
+    Rank rank = 6;
   }
 }
 
