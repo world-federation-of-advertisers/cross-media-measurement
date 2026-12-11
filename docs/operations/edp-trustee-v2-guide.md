@@ -49,8 +49,8 @@ verify. Otherwise, fulfilling it divides as for TrusTEE v1:
 | Step | Who |
 | --- | --- |
 | Find your requisitions and select the events each one asks for | You |
-| Turn those events into a frequency vector | [Halo EDP library](../../src/main/kotlin/org/wfanet/measurement/eventdataprovider/requisition/v2alpha) |
-| Encrypt it to the TEE and build the fulfillment | [Halo EDP library](../../src/main/kotlin/org/wfanet/measurement/eventdataprovider/requisition/v2alpha) |
+| Turn those events into a frequency vector | [Halo EDP library](../../src/main/kotlin/org/wfanet/measurement/eventdataprovider/requisition/v2alpha/common) |
+| Encrypt it to the TEE and build the fulfillment | [Halo EDP library](../../src/main/kotlin/org/wfanet/measurement/eventdataprovider/requisition/v2alpha/trustee) |
 | Send it to the Duchy | You |
 | Count your impressions, if you send the optional count | You |
 
