@@ -21,14 +21,23 @@ import kotlinx.coroutines.CancellationException
 import org.wfanet.measurement.api.v2alpha.EventGroupKey
 import org.wfanet.measurement.api.v2alpha.MeasurementSpec
 import org.wfanet.measurement.api.v2alpha.RequisitionSpec
+import org.wfanet.measurement.config.edpaggregator.ToleranceBand
+import org.wfanet.measurement.config.edpaggregator.dataProviderValidationConfig
+import org.wfanet.measurement.config.edpaggregator.dataProviderValidationConfigs
+import org.wfanet.measurement.config.edpaggregator.httpEndpointSink
+import org.wfanet.measurement.config.edpaggregator.toleranceBand
+import org.wfanet.measurement.config.edpaggregator.toleranceConfig
+import org.wfanet.measurement.edpaggregator.v1alpha.ResultsFulfillerParams.ImpressionValidationParams
 import org.wfanet.measurement.edpaggregator.validation.EdpValidationMetrics
 import org.wfanet.measurement.edpaggregator.validation.EdpValidationPostProcessor
+import org.wfanet.measurement.edpaggregator.validation.ValidationCloudFunctionClient
 
 /**
  * Compares the impression count of a fulfilled requisition with the `DataProvider`'s own count.
  *
- * Validation is advisory: its verdict is recorded in [EdpValidationMetrics] and logs, and never
- * changes how the requisition is fulfilled.
+ * Its result is recorded in [EdpValidationMetrics] and logs. [ResultsFulfiller] refuses a
+ * requisition whose result is [EdpValidationPostProcessor.ReportValidationResult.FAILED] and
+ * fulfills it otherwise.
  *
  * @param postProcessor queries the `DataProvider`'s impression-query function and evaluates the
  *   deviation.
@@ -150,5 +159,58 @@ class RequisitionImpressionValidator(
 
     /** Skip reason when validation fails unexpectedly. */
     const val SKIP_REASON_VALIDATION_ERROR = "validation_error"
+
+    /**
+     * Creates a validator for [dataProvider] from the impression validation of its
+     * `ResultsFulfillerParams`, with defaults already applied.
+     *
+     * @param client calls the `DataProvider`'s impression-query endpoint.
+     * @param metrics metrics shared by every validator in the process.
+     * @param logMeasurementValues whether logs may include impression counts.
+     */
+    fun fromParams(
+      dataProvider: String,
+      impressionValidation: ImpressionValidationParams,
+      client: ValidationCloudFunctionClient,
+      metrics: EdpValidationMetrics,
+      logMeasurementValues: Boolean,
+    ): RequisitionImpressionValidator {
+      val configs = dataProviderValidationConfigs {
+        configs += dataProviderValidationConfig {
+          this.dataProvider = dataProvider
+          endpoint = httpEndpointSink { endpointUri = impressionValidation.endpointUri }
+          tolerance = toleranceConfig {
+            warning = impressionValidation.warning.toToleranceBand()
+            if (impressionValidation.hasFailure()) {
+              failure = impressionValidation.failure.toToleranceBand()
+            }
+            if (impressionValidation.hasMinimumImpressionCount()) {
+              minimumImpressionCount = impressionValidation.minimumImpressionCount
+            }
+          }
+          if (impressionValidation.hasRequestTimeout()) {
+            requestTimeoutOverride = impressionValidation.requestTimeout
+          }
+        }
+      }
+      return RequisitionImpressionValidator(
+        postProcessor =
+          EdpValidationPostProcessor(
+            configs = configs,
+            client = client,
+            logMeasurementValues = logMeasurementValues,
+            metrics = metrics,
+          ),
+        metrics = metrics,
+      )
+    }
+
+    private fun ImpressionValidationParams.ToleranceBand.toToleranceBand(): ToleranceBand {
+      val source = this
+      return toleranceBand {
+        thresholdFraction = source.thresholdFraction
+        minimumAbsoluteDeviation = source.minimumAbsoluteDeviation
+      }
+    }
   }
 }
