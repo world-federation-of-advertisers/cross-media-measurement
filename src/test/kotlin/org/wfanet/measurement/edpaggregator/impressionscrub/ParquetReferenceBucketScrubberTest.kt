@@ -20,6 +20,9 @@ import com.google.crypto.tink.KeyTemplates
 import com.google.crypto.tink.KeysetHandle
 import com.google.crypto.tink.RegistryConfiguration
 import com.google.crypto.tink.aead.AeadConfig
+import io.opentelemetry.api.common.AttributeKey
+import io.opentelemetry.sdk.metrics.SdkMeterProvider
+import io.opentelemetry.sdk.testing.exporter.InMemoryMetricReader
 import java.nio.file.Files
 import kotlin.test.assertFailsWith
 import kotlinx.coroutines.runBlocking
@@ -264,6 +267,59 @@ class ParquetReferenceBucketScrubberTest {
   }
 
   @Test
+  fun `counts completed bucket scans by result and file version`() =
+    runBlocking<Unit> {
+      val reader = InMemoryMetricReader.create()
+      SdkMeterProvider.builder().registerMetricReader(reader).build().use { provider ->
+        val meter = provider.get("test")
+        val parquet = ParquetReferenceBucketScrubber(conf, encryptedConf, meter = meter)
+        val input = source(conf)
+        for (archived in listOf(false, true)) {
+          assertThat(
+              parquet.stage(input, path("match-$archived.pq"), "bucket", setOf("22"), archived)
+            )
+            .isTrue()
+          assertThat(
+              parquet.stage(input, path("miss-$archived.pq"), "bucket", setOf("5"), archived)
+            )
+            .isFalse()
+        }
+        assertThat(
+            parquet.stage(input, path("no-column.pq"), "added_later", setOf("22"), archived = true)
+          )
+          .isFalse()
+
+        assertFailsWith<IllegalArgumentException> {
+          parquet.stage(input, path("invalid-bucket.pq"), "bucket", setOf("invalid"))
+        }
+
+        // Scanning this file again counts even though the rewrite fails.
+        assertFailsWith<IllegalStateException> {
+          ParquetReferenceBucketScrubber(conf, conf, meter = meter)
+            .stage(input, path("no-encryption.pq"), "bucket", setOf("22"))
+        }
+
+        val metric =
+          reader.collectAllMetrics().single {
+            it.name == "edpa.impression_deletion.parquet_files_scanned"
+          }
+        val result = AttributeKey.stringKey("result")
+        val version = AttributeKey.stringKey("file_version")
+        val counts =
+          metric.longSumData.points.map { point ->
+            Triple(point.attributes.get(result), point.attributes.get(version), point.value)
+          }
+        assertThat(counts)
+          .containsExactly(
+            Triple("match", "live", 2L),
+            Triple("no_match", "live", 1L),
+            Triple("match", "archived", 1L),
+            Triple("no_match", "archived", 1L),
+          )
+      }
+    }
+
+  @Test
   fun `rejects binary reference buckets without a string annotation`() =
     runBlocking<Unit> {
       val input = path("binary-bucket.pq")
@@ -281,6 +337,32 @@ class ParquetReferenceBucketScrubberTest {
       assertThat(error).hasMessageThat().contains("annotated as a UTF-8 string")
       assertThat(Files.exists(temp.root.toPath().resolve("binary-output.pq"))).isFalse()
     }
+
+  @Test
+  fun `finds a match after the first row group`() = runBlocking {
+    val input = path("multi-group.pq")
+    val output = path("output.pq")
+    val rows = SimpleGroupFactory(schema)
+    ExampleParquetWriter.builder(input)
+      .withConf(conf)
+      .withType(schema)
+      .withRowGroupSize(1024L)
+      .build()
+      .use { writer ->
+        repeat(400) { i ->
+          writer.write(rows.newGroup().append("bucket", i.toLong()).append("other", i.toString()))
+        }
+      }
+    ParquetFileReader.open(HadoopInputFile.fromPath(input, conf)).use { file ->
+      assertThat(file.footer.blocks.size).isGreaterThan(1)
+    }
+
+    assertThat(scrubber.stage(input, output, "bucket", setOf("399"))).isTrue()
+    val rewritten = read(output, encryptedConf)
+    assertThat(rewritten).hasSize(400)
+    assertThat(rewritten.last().getFieldRepetitionCount("bucket")).isEqualTo(0)
+    assertThat(rewritten.first().getLong("bucket", 0)).isEqualTo(0)
+  }
 
   @Test
   fun `rejects missing columns and invalid typed inputs before writing`() {
@@ -325,6 +407,75 @@ class ParquetReferenceBucketScrubberTest {
       .inOrder()
     assertThrows(Exception::class.java) { read(output, conf) }
     Unit
+  }
+
+  @Test
+  fun `an encrypted miss does not require access to unrelated column data`() = runBlocking {
+    AeadConfig.register()
+    val kms = FakeKmsClient()
+    val bucketKey = "fake-kms://test/bucket"
+    val payloadKey = "fake-kms://test/payload"
+    for (key in listOf(bucketKey, payloadKey)) {
+      kms.setAead(
+        key,
+        KeysetHandle.generateNew(KeyTemplates.get("AES128_GCM"))
+          .getPrimitive(RegistryConfiguration.get(), Aead::class.java),
+      )
+    }
+    val writeConf =
+      Configuration().apply {
+        set("parquet.encryption.footer.key", "ids")
+        set("parquet.encryption.column.keys", "ids:bucket;payload:other")
+        setBoolean("parquet.encryption.plaintext.footer", true)
+      }
+    ParquetKmsClient.register(
+      writeConf,
+      ParquetEncryptionConfig(
+        kmsProvider = { kms },
+        keyMapping = mapOf("ids" to bucketKey, "payload" to payloadKey),
+      ),
+    )
+    val scanConf = Configuration()
+    ParquetKmsClient.register(
+      scanConf,
+      ParquetEncryptionConfig(kmsProvider = { kms }, keyMapping = mapOf("ids" to bucketKey)),
+    )
+    val schema =
+      MessageTypeParser.parseMessageType(
+        "message input { required binary other (STRING); optional int64 bucket; }"
+      )
+    val input = path("split-keys.pq")
+    val rows = SimpleGroupFactory(schema)
+    ExampleParquetWriter.builder(input).withConf(writeConf).withType(schema).build().use {
+      it.write(rows.newGroup().append("other", "anonymous"))
+      it.write(rows.newGroup().append("other", "matched").append("bucket", 22L))
+    }
+    val output = path("output.pq")
+    val restrictedScrubber = ParquetReferenceBucketScrubber(scanConf, writeConf)
+    assertThat(restrictedScrubber.stage(input, output, "bucket", setOf("11"))).isFalse()
+    assertThat(Files.exists(temp.root.toPath().resolve("output.pq"))).isFalse()
+
+    // A match must fail the rewrite, not be reported as a verified miss.
+    val failure =
+      assertFailsWith<Exception> {
+        restrictedScrubber.stage(input, path("missing-payload-key.pq"), "bucket", setOf("22"))
+      }
+    assertThat(
+        generateSequence<Throwable>(failure) { it.cause }
+          .any { it.message.orEmpty().contains("No KMS URI for key 'payload'") }
+      )
+      .isTrue()
+
+    assertThat(
+        ParquetReferenceBucketScrubber(writeConf, writeConf)
+          .stage(input, output, "bucket", setOf("22"))
+      )
+      .isTrue()
+    val rewritten = read(output, writeConf)
+    assertThat(rewritten.map { it.getString("other", 0) })
+      .containsExactly("anonymous", "matched")
+      .inOrder()
+    assertThat(rewritten.all { it.getFieldRepetitionCount("bucket") == 0 }).isTrue()
   }
 
   @Test
