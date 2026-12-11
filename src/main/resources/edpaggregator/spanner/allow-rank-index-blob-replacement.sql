@@ -17,17 +17,24 @@
 -- changeset stevenwarejones:add-rank-index-blob-replacement-metadata dbms:cloudspanner
 ALTER TABLE RankIndexBlob ADD COLUMN SnapshotTime TIMESTAMP;
 ALTER TABLE RankIndexBlob ADD COLUMN ReplacementRankIndexBlobId INT64;
-ALTER TABLE RankIndexBlob ADD COLUMN LogicalPoolOffset INT64 AS
-  (IF(ReplacementRankIndexBlobId IS NULL, PoolOffset, NULL)) STORED;
+ALTER TABLE RankIndexBlob ADD COLUMN UnreplacedDayOnlyPoolOffset INT64 AS (
+  IF(CAST(BlobType AS INT64) = 1 AND ReplacementRankIndexBlobId IS NULL, PoolOffset, NULL)
+) STORED;
 
--- changeset stevenwarejones:add-rank-index-blob-logical-key dbms:cloudspanner
--- Ordinary soft-deleted rows still own their slot. A journaled swap transfers
--- it to the replacement while retaining the old row and its immutable fields.
-CREATE UNIQUE NULL_FILTERED INDEX RankIndexBlobByLogicalKey
-  ON RankIndexBlob(DataProviderResourceId, RawImpressionUploadId, CmmsModelLine, BlobType, LogicalPoolOffset);
+-- changeset stevenwarejones:add-unreplaced-day-only-rank-index-key dbms:cloudspanner
+-- Keep the existing active natural key. Ordinary soft-deleted day-only maps
+-- still own their slot; only a journaled replacement transfers it.
+CREATE UNIQUE NULL_FILTERED INDEX RankIndexBlobByUnreplacedDayOnlyNaturalKey
+  ON RankIndexBlob(
+    DataProviderResourceId,
+    RawImpressionUploadId,
+    CmmsModelLine,
+    UnreplacedDayOnlyPoolOffset
+  );
 
--- changeset stevenwarejones:drop-rank-index-blob-natural-key dbms:cloudspanner
-DROP INDEX RankIndexBlobByNaturalKey;
+-- changeset stevenwarejones:drop-original-day-only-rank-index-key dbms:cloudspanner
+DROP INDEX RankIndexBlobByDayOnlyNaturalKey;
+ALTER TABLE RankIndexBlob DROP COLUMN DayOnlyPoolOffset;
 
 -- changeset stevenwarejones:13 dbms:cloudspanner
 -- comment: Carry stable ordering across journaled replacements of tied snapshots.

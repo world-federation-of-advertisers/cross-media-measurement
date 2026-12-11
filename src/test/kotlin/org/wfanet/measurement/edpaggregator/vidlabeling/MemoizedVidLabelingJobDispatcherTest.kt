@@ -61,6 +61,7 @@ class MemoizedVidLabelingJobDispatcherTest {
   private var losePublicationResponse = false
   private val template = vidLabelerParams {
     dataProvider = "dataProviders/dp"
+    rawImpressionUpload = "$UPLOAD-stale-template"
     modelLines += MODEL
     modelBlobPaths[MODEL] = "gs://models/model"
   }
@@ -213,7 +214,12 @@ class MemoizedVidLabelingJobDispatcherTest {
         val params = item.workItemParams.unpack(WorkItem.WorkItemParams::class.java)
         assertThat(params.traceContextMap).containsEntry("traceparent", "test-trace")
         assertThat(params.appParams.unpack(VidLabelerParams::class.java))
-          .isEqualTo(template.copy { vidLabelingJob = job.name })
+          .isEqualTo(
+            template.copy {
+              vidLabelingJob = job.name
+              rawImpressionUpload = UPLOAD
+            }
+          )
       }
     }
 
@@ -259,6 +265,16 @@ class MemoizedVidLabelingJobDispatcherTest {
       dispatcher(model = "$MODEL-other").dispatch()
       assertThat(jobsByRequest).hasSize(15)
       assertThat(workItems).hasSize(15)
+      for (job in jobsByRequest.values) {
+        val item = workItems.getValue(WorkItemIds.forVidLabeler(job.name))
+        val params =
+          item.workItemParams
+            .unpack(WorkItem.WorkItemParams::class.java)
+            .appParams
+            .unpack(VidLabelerParams::class.java)
+        assertThat(params.rawImpressionUpload)
+          .isEqualTo(job.name.substringBefore("/vidLabelingJobs/"))
+      }
     }
 
   @Test
