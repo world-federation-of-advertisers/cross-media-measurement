@@ -370,6 +370,15 @@ class VidLabelingScheduledRunMetrics(
         .put(AttributeKey.stringKey("result"), if (success) "success" else "error")
         .build(),
     )
-    if (success) lastSuccess.set(clock().epochSecond, attrs)
+    if (success) {
+      // The registered gauge requires a provider label. Global healing has no provider.
+      val gaugeAttrs =
+        if (provider.isNullOrBlank()) {
+          attrs.toBuilder().put(AttributeKey.stringKey("data_provider_name"), "").build()
+        } else {
+          attrs
+        }
+      lastSuccess.set(clock().epochSecond, gaugeAttrs)
+    }
   }
 }
