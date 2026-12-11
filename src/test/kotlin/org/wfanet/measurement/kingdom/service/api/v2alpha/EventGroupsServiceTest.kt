@@ -45,6 +45,7 @@ import org.mockito.kotlin.doThrow
 import org.mockito.kotlin.stub
 import org.mockito.kotlin.verify
 import org.mockito.kotlin.whenever
+import org.mockito.kotlin.wheneverBlocking
 import org.wfanet.measurement.api.Version
 import org.wfanet.measurement.api.v2alpha.BatchCreateEventGroupsResponse
 import org.wfanet.measurement.api.v2alpha.DataProviderKey
@@ -492,7 +493,7 @@ class EventGroupsServiceTest {
   @Test
   fun `getEventGroup returns the deletion time for a deleted event group`() {
     val updateTime = Instant.parse("2026-01-01T00:00:00.123456789Z").toProtoTime()
-    whenever(internalEventGroupsMock.getEventGroup(any()))
+    wheneverBlocking { internalEventGroupsMock.getEventGroup(any()) }
       .thenReturn(INTERNAL_DELETED_EVENT_GROUP.copy { this.updateTime = updateTime })
     val result =
       withMeasurementConsumerPrincipal(MEASUREMENT_CONSUMER_NAME) {
@@ -504,7 +505,7 @@ class EventGroupsServiceTest {
   @Test
   fun `getEventGroup returns event group when mc caller is found`() {
     val updateTime = Instant.parse("2026-01-01T00:00:00.123456789Z").toProtoTime()
-    whenever(internalEventGroupsMock.getEventGroup(any()))
+    wheneverBlocking { internalEventGroupsMock.getEventGroup(any()) }
       .thenReturn(INTERNAL_EVENT_GROUP.copy { this.updateTime = updateTime })
     val request = getEventGroupRequest { name = EVENT_GROUP_NAME }
 
@@ -688,7 +689,7 @@ class EventGroupsServiceTest {
   @Test
   fun `createEventGroup returns created event group`() {
     val updateTime = Instant.parse("2026-01-01T00:00:00.123456789Z").toProtoTime()
-    whenever(internalEventGroupsMock.createEventGroup(any()))
+    wheneverBlocking { internalEventGroupsMock.createEventGroup(any()) }
       .thenReturn(INTERNAL_EVENT_GROUP.copy { this.updateTime = updateTime })
     val request = createEventGroupRequest {
       parent = DATA_PROVIDER_NAME
@@ -972,7 +973,7 @@ class EventGroupsServiceTest {
   @Test
   fun `batchCreateEventGroup returns created event groups`() {
     val updateTime = Instant.parse("2026-01-01T00:00:00.123456789Z").toProtoTime()
-    whenever(internalEventGroupsMock.batchCreateEventGroups(any()))
+    wheneverBlocking { internalEventGroupsMock.batchCreateEventGroups(any()) }
       .thenReturn(
         internalBatchCreateEventGroupsResponse {
           eventGroups += INTERNAL_EVENT_GROUP.copy { this.updateTime = updateTime }
@@ -1215,7 +1216,7 @@ class EventGroupsServiceTest {
   @Test
   fun `updateEventGroup returns event group`() {
     val updateTime = Instant.parse("2026-01-01T00:00:00.123456789Z").toProtoTime()
-    whenever(internalEventGroupsMock.updateEventGroup(any()))
+    wheneverBlocking { internalEventGroupsMock.updateEventGroup(any()) }
       .thenReturn(INTERNAL_EVENT_GROUP.copy { this.updateTime = updateTime })
     val request = updateEventGroupRequest {
       eventGroup = EVENT_GROUP.copy { this.updateTime = timestamp { seconds = 999 } }
@@ -1452,7 +1453,7 @@ class EventGroupsServiceTest {
   @Test
   fun `deleteEventGroup returns event group when edp caller is found`() {
     val updateTime = Instant.parse("2026-01-01T00:00:00.123456789Z").toProtoTime()
-    whenever(internalEventGroupsMock.deleteEventGroup(any()))
+    wheneverBlocking { internalEventGroupsMock.deleteEventGroup(any()) }
       .thenReturn(INTERNAL_DELETED_EVENT_GROUP.copy { this.updateTime = updateTime })
     val request = deleteEventGroupRequest { name = EVENT_GROUP_NAME }
 
@@ -2327,7 +2328,7 @@ class EventGroupsServiceTest {
   @Test
   fun `batchUpdateEventGroup returns event groups`() {
     val updateTime = Instant.parse("2026-01-01T00:00:00.123456789Z").toProtoTime()
-    whenever(internalEventGroupsMock.batchUpdateEventGroup(any()))
+    wheneverBlocking { internalEventGroupsMock.batchUpdateEventGroup(any()) }
       .thenReturn(
         internalBatchUpdateEventGroupsResponse {
           eventGroups += INTERNAL_EVENT_GROUP.copy { this.updateTime = updateTime }
