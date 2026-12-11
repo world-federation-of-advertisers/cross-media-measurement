@@ -20,6 +20,7 @@ import com.google.cloud.Timestamp
 import com.google.cloud.spanner.Key
 import com.google.cloud.spanner.Struct
 import org.wfanet.measurement.edpaggregator.ImpressionDeletionIdentity.deletionPublicationOperationId
+import org.wfanet.measurement.edpaggregator.ImpressionDeletionIdentity.deletionRankCleanupOperationId
 import org.wfanet.measurement.gcloud.spanner.AsyncDatabaseClient
 import org.wfanet.measurement.internal.edpaggregator.ImpressionDeletion.State
 import org.wfanet.measurement.internal.edpaggregator.ImpressionDeletionDetails
@@ -61,19 +62,28 @@ suspend fun AsyncDatabaseClient.ReadContext.getImpressionDeletionFencePolicy(
   return row.toFencePolicy()
 }
 
-/**
- * Preserves rank and registration safeguards even if a partially applied attempt releases its
- * fence.
- */
+/** Reads the policy for the active deletion, including while the worker prepares files. */
+suspend fun AsyncDatabaseClient.ReadContext.getActiveImpressionDeletionFencePolicy(
+  provider: String
+): ImpressionDeletionFencePolicy? = readActiveImpressionDeletion(provider)?.toFencePolicy()
+
+/** Preserves registration safeguards after a partially applied attempt releases its fence. */
 suspend fun AsyncDatabaseClient.ReadContext.getApplyingImpressionDeletionFencePolicy(
   provider: String
-): ImpressionDeletionFencePolicy? {
+): ImpressionDeletionFencePolicy? =
+  readActiveImpressionDeletion(provider)
+    ?.takeIf { it.state() in setOf(State.APPLYING, State.RANKS_CLEANED) }
+    ?.toFencePolicy()
+
+private suspend fun AsyncDatabaseClient.ReadContext.readActiveImpressionDeletion(
+  provider: String
+): Struct? {
   val id = getActiveImpressionDeletionId(provider) ?: return null
-  val row =
-    readRow("ImpressionDeletions", Key.of(provider, id), listOf("State", "Details", "CreateTime"))
-      ?: return null
-  if (row.state() !in setOf(State.APPLYING, State.RANKS_CLEANED)) return null
-  return row.toFencePolicy()
+  return readRow(
+    "ImpressionDeletions",
+    Key.of(provider, id),
+    listOf("State", "Details", "CreateTime"),
+  )
 }
 
 private fun Struct.toFencePolicy(): ImpressionDeletionFencePolicy? {
@@ -94,6 +104,16 @@ private suspend fun AsyncDatabaseClient.ReadContext.getFenceDeletion(
   columns: List<String>,
 ): Struct? {
   val id = getActiveImpressionDeletionId(provider) ?: return null
-  if (deletionPublicationOperationId(provider, id) != operation) return null
-  return readRow("ImpressionDeletions", Key.of(provider, id), columns)
+  val raw = deletionPublicationOperationId(provider, id)
+  val ranks = deletionRankCleanupOperationId(provider, id)
+  if (operation != raw && operation != ranks) return null
+  val row =
+    readRow(
+      "ImpressionDeletions",
+      Key.of(provider, id),
+      (columns + listOf("Details", "State")).distinct(),
+    ) ?: return null
+  val details = ImpressionDeletionDetails.parseFrom(row.getBytes("Details").toByteArray())
+  val expected = if (details.purgeRankMaps && row.state() != State.RANKS_CLEANED) ranks else raw
+  return row.takeIf { operation == expected }
 }

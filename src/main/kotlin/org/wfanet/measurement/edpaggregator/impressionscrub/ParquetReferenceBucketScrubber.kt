@@ -62,6 +62,37 @@ class ParquetReferenceBucketScrubber(
   private val writeConfig: Configuration,
   private val stagingDispatcher: CoroutineDispatcher = Dispatchers.IO,
 ) {
+  /** Checks only the selected column for a match. */
+  suspend fun hasMatchingBucket(
+    source: Path,
+    column: String,
+    values: Set<String>,
+    archived: Boolean,
+  ): Boolean =
+    withContext(stagingDispatcher) {
+      val input = HadoopInputFile.fromPath(source, readConfig)
+      ParquetFileReader.open(input, HadoopReadOptions.builder(readConfig, source).build()).use {
+        file ->
+        val schema = file.footer.fileMetaData.schema
+        val field = referenceBucketField(schema, column, archived) ?: return@use false
+        hasMatchingBucket(file, schema, field, values)
+      }
+    }
+
+  private fun referenceBucketField(
+    schema: MessageType,
+    column: String,
+    archived: Boolean,
+  ): PrimitiveType? {
+    if (archived && !schema.containsField(column)) return null
+    require(schema.containsField(column)) { "Reference bucket column is absent" }
+    val field = schema.getType(column)
+    require(field.isPrimitive && field.repetition != Type.Repetition.REPEATED) {
+      "Reference bucket column must contain a single scalar"
+    }
+    return field.asPrimitiveType()
+  }
+
   /** Returns false without writing [destination] when no value matches. */
   suspend fun stage(
     source: Path,
@@ -81,13 +112,8 @@ class ParquetReferenceBucketScrubber(
           file ->
           val metadata = file.footer.fileMetaData
           val schema = metadata.schema
-          if (archived && !schema.containsField(column)) return@withContext false
-          require(schema.containsField(column)) { "Reference bucket column is absent" }
-          val field = schema.getType(column)
-          require(field.isPrimitive && field.repetition != Type.Repetition.REPEATED) {
-            "Reference bucket column must contain a single scalar"
-          }
-          if (!hasMatchingBucket(file, schema, field.asPrimitiveType(), values)) {
+          val field = referenceBucketField(schema, column, archived) ?: return@withContext false
+          if (!hasMatchingBucket(file, schema, field, values)) {
             return@withContext false
           }
           metadata to file.recordCount
@@ -251,34 +277,40 @@ class ParquetReferenceBucketScrubber(
   ) =
     withContext(Dispatchers.IO) {
       val input = HadoopInputFile.fromPath(source, readConfig)
-      val schema =
-        ParquetFileReader.open(input, HadoopReadOptions.builder(readConfig, source).build()).use {
-          it.footer.fileMetaData.schema
-        }
-      if (archived && !schema.containsField(column)) return@withContext
-      require(schema.containsField(column)) { "Reference bucket column is absent" }
-      val index = schema.getFieldIndex(column)
-      val field = schema.getType(index)
-      require(field.isPrimitive && field.repetition != Type.Repetition.REPEATED) {
-        "Reference bucket column must contain a single scalar"
-      }
-      val matches = matcher(field.asPrimitiveType(), index, values)
-      val keyReaders =
-        userIdColumns.filter(schema::containsField).associateWith { keyColumn ->
-          rankKeyReader(schema.getType(keyColumn), schema.getFieldIndex(keyColumn))
-        }
-      // This file could not contribute ranks to any of the retained maps. Raw deletion still
-      // checks the requested bucket column independently.
-      if (keyReaders.isEmpty()) return@withContext
-      val digests = UserIdDigestExtractor()
-      read(input, readConfig).use { reader ->
+      ParquetFileReader.open(input, HadoopReadOptions.builder(readConfig, source).build()).use {
+        file ->
+        val schema = file.footer.fileMetaData.schema
+        val filter = referenceBucketField(schema, column, archived) ?: return@use
+        val keyColumns = userIdColumns.filter(schema::containsField)
+        // A file without any of the configured keys could not have contributed to these ranks.
+        if (keyColumns.isEmpty()) return@use
+        val projected =
+          MessageType(
+            schema.name,
+            schema.fields.filter { it.name == column || it.name in keyColumns },
+          )
+        val matches = matcher(filter, projected.getFieldIndex(column), values)
+        val keyReaders =
+          keyColumns.associateWith { keyColumn ->
+            rankKeyReader(projected.getType(keyColumn), projected.getFieldIndex(keyColumn))
+          }
+        val digests = UserIdDigestExtractor()
+        file.setRequestedSchema(projected)
+        val columnIO = ColumnIOFactory().getColumnIO(projected, schema)
         while (true) {
           ensureActive()
-          val row = reader.read() ?: break
-          if (!matches(row)) continue
-          for ((keyColumn, readKey) in keyReaders) {
-            val bytes = readKey(row) ?: continue
-            emit(keyColumn, digests.extract(bytes))
+          val pages = file.readNextRowGroup() ?: break
+          pages.use {
+            val reader = columnIO.getRecordReader(pages, GroupRecordConverter(projected))
+            for (index in 0L until pages.rowCount) {
+              ensureActive()
+              val row = reader.read()
+              if (!matches(row)) continue
+              for ((keyColumn, readKey) in keyReaders) {
+                val bytes = readKey(row) ?: continue
+                emit(keyColumn, digests.extract(bytes))
+              }
+            }
           }
         }
       }

@@ -585,27 +585,31 @@ continue labeling throughout staging, publication, and archive cleanup.
 Publication waits for older work already running; queued older work resumes
 after deletion completes. During publication, Metadata Storage asks callers
 to retry registrations of older or unverified versions after the deletion.
-If the request includes rank cleanup, the finalizer first waits for work that
-is writing rank maps or labeling with them. It holds new work that uses rank
-maps; verified clean uploads that label directly can keep labeling. Once the finalizer
-verifies rank cleanup, Metadata Storage reports `RANKS_CLEANED` and clean uploads
-can start memoized rank work again. The deletion remains active until the worker
-publishes raw replacements and verifies archive cleanup. When preserving archives,
-it reuses the batch results for unchanged raw generations. Optional rank
-cleanup also reuses the no-match results for versions already checked by the
-batches. The finalizer checks matched files, previously retained private
-archives, and any versions that the batches did not scan.
+If the request includes rank-map deletion, new work that uses cumulative rank
+maps waits from the time the request is accepted. Verified clean uploads that
+label directly can continue. Batch workers first scan the requested column
+without writing replacements. The rank worker waits for any work still using
+the old maps, then reads the mapped ID columns from matching files and checks
+any file versions that the batches could not rule out, including older private
+archives. It replaces and verifies the rank maps before releasing the rank
+publication fence.
+
+When the request reports `RANKS_CLEANED`, verified clean uploads can resume
+memoized labeling, and raw-file replacements start staging. Older work and
+upload corrections still wait for the deletion to reach `SUCCEEDED`, which
+requires raw publication and archive cleanup to be verified. When preserving
+raw archives, the worker reuses batch results for unchanged generations.
 
 ### Publication and recovery
 
-The finalizer sends the WorkItem attempt number it used to take the provider
-fence when it starts publication and when it reports success after cleanup.
-Metadata Storage requires that attempt to own a drained fence before allowing
-publication. It checks the attempt again before releasing the provider's
-deletion reservation. Deploy both updated Metadata Storage servers and the
-updated worker before enabling coordinated deletion. If upgrading a preview
-deployment, finish older requests before switching both servers and the worker
-to the version that reports `RANKS_CLEANED`.
+Rank cleanup and raw publication have separate WorkItems and fences when rank
+deletion is enabled. Metadata Storage checks the responsible attempt before
+allowing publication and checks again before recording a cleanup checkpoint.
+If an item fails, use the request status to identify the incomplete phase
+and retry its failed WorkItem. The request keeps its reservation until cleanup
+succeeds. Deploy both updated Metadata Storage servers and the updated worker
+before enabling coordinated deletion. Finish active preview deletions before
+upgrading either service or the worker.
 
 ### Upload corrections and replays
 
@@ -772,17 +776,20 @@ about 50 hours. Count archived generations that will be read and include a
 realistic number of matching files that need rewriting. Watch VM memory,
 Cloud Storage and Cloud KMS throttling, and retries.
 
-The throughput target applies to batch staging. One worker runs the final
-cutover, so adding staging workers does not directly speed up that phase.
-At 50 generations per second, staging 4.5 million generations leaves about
-23 hours for inventory, queue waits, retries, and cutover. New, clean uploads
-can label during staging. The finalizer reconciles in-scope generations,
-publishes replacements, and verifies archive cleanup under the provider fence.
+The throughput target applies to parallel file processing. One worker runs
+rank publication and one runs the raw cutover, so adding batch workers does
+not directly speed up either phase. At 50 generations per second, one pass
+over 4.5 million generations takes about 25 hours. With rank-map deletion
+enabled, measure the initial column scan and the later staging of matching
+files separately. Verified clean uploads that need rank maps start labeling
+again after rank cleanup, while the raw staging and cutover continue.
 
-Measure elapsed time from request acceptance to `SUCCEEDED` and report
-the time under the provider fence separately. Use the intended archive
-mode, match rate, and rank-map inventory in the load test. Each upload
-writes a day-only map and a cumulative snapshot per model line and subpool.
+Measure elapsed time from request acceptance to `SUCCEEDED`. For rank-map
+deletion, also record time from acceptance to `RANKS_CLEANED` to measure the
+wait for memoized work. Record time under each publication fence separately.
+Use the intended archive mode, match rate, and rank-map inventory in the load
+test. Each upload writes a day-only map and a cumulative snapshot per model
+line and subpool.
 The day-only maps can age out; snapshots remain. Confirm the combined time
 fits within 48 hours before setting that expectation for production.
 

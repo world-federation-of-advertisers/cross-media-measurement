@@ -41,7 +41,7 @@ import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.findInProgr
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.findNewerSnapshotBasis
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.findRawImpressionUploadModelLineByRequestId
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.findRawImpressionUploadModelLinesByRequestIds
-import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.getApplyingImpressionDeletionFencePolicy
+import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.getActiveImpressionDeletionFencePolicy
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.getImpressionDeletionCutoff
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.getImpressionDeletionFencePolicy
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.getRawImpressionUploadByResourceId
@@ -1315,8 +1315,8 @@ class SpannerRawImpressionUploadModelLineService(
           (nextState == State.RAW_IMPRESSION_UPLOAD_MODEL_LINE_STATE_LABELING && hasRanked))
     if (
       startsRankWork &&
-        (policy ?: getApplyingImpressionDeletionFencePolicy(dataProviderResourceId))
-          ?.holdsRankWork == true
+        (policy ?: getActiveImpressionDeletionFencePolicy(dataProviderResourceId))?.holdsRankWork ==
+          true
     ) {
       throw Status.FAILED_PRECONDITION.withDescription(
           "Wait for impression deletion to finish rank cleanup before starting memoized labeling"
