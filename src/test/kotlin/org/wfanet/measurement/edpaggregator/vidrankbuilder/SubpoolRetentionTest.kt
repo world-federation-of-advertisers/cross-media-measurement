@@ -47,16 +47,23 @@ import org.wfanet.measurement.edpaggregator.rawimpressions.RankIndexStore
 import org.wfanet.measurement.edpaggregator.testing.VidLabelingRpcThrottlersTestHelper
 import org.wfanet.measurement.edpaggregator.v1alpha.DeleteRankIndexBlobRequest
 import org.wfanet.measurement.edpaggregator.v1alpha.ListRankIndexBlobsRequest
+import org.wfanet.measurement.edpaggregator.v1alpha.ListRawImpressionUploadModelLinesRequest
 import org.wfanet.measurement.edpaggregator.v1alpha.RankIndexBlob
 import org.wfanet.measurement.edpaggregator.v1alpha.RankIndexBlobServiceGrpcKt.RankIndexBlobServiceCoroutineStub
+import org.wfanet.measurement.edpaggregator.v1alpha.RawImpressionUploadModelLine
+import org.wfanet.measurement.edpaggregator.v1alpha.RawImpressionUploadModelLineServiceGrpcKt.RawImpressionUploadModelLineServiceCoroutineStub
+import org.wfanet.measurement.edpaggregator.v1alpha.copy
 import org.wfanet.measurement.edpaggregator.v1alpha.listRankIndexBlobsResponse
+import org.wfanet.measurement.edpaggregator.v1alpha.listRawImpressionUploadModelLinesResponse
 import org.wfanet.measurement.edpaggregator.v1alpha.rankIndexBlob
 import org.wfanet.measurement.edpaggregator.v1alpha.rankIndexMap
+import org.wfanet.measurement.edpaggregator.v1alpha.rawImpressionUploadModelLine
 import org.wfanet.measurement.storage.ConditionalOperationStorageClient
 import org.wfanet.measurement.storage.StorageClient
 import org.wfanet.measurement.storage.testing.InMemoryStorageClient
 
 private const val DP = "dataProviders/dp"
+private const val UPLOAD = "$DP/rawImpressionUploads/up0"
 private const val MODEL_LINE = "modelProviders/mp/modelSuites/ms/modelLines/ml1"
 private const val POOL = 7L
 private const val RETENTION_DAYS = 30
@@ -68,9 +75,15 @@ class SubpoolRetentionTest {
   private lateinit var kmsClient: FakeKmsClient
   private lateinit var storageClient: InMemoryStorageClient
   private lateinit var rankStore: RankIndexStore
+  private var ownerState = RawImpressionUploadModelLine.State.COMPLETED
+  private var ownerFailure = RawImpressionUploadModelLine.FailureReason.FAILURE_REASON_UNSPECIFIED
+  private var ownerExists = true
 
   @Before
   fun setUp() {
+    ownerState = RawImpressionUploadModelLine.State.COMPLETED
+    ownerFailure = RawImpressionUploadModelLine.FailureReason.FAILURE_REASON_UNSPECIFIED
+    ownerExists = true
     AeadConfig.register()
     // EncryptedRecordIoStore uses the StreamingAead template AES256_GCM_HKDF_1MB (via
     // EncryptedStorage), so the streaming-AEAD key manager must be registered too (peer tests such
@@ -87,13 +100,28 @@ class SubpoolRetentionTest {
     rankStore = RankIndexStore(storageClient, kmsClient)
   }
 
+  private fun ownerStub(): RawImpressionUploadModelLineServiceCoroutineStub = mock {
+    onBlocking { listRawImpressionUploadModelLines(any(), any()) } doReturn
+      listRawImpressionUploadModelLinesResponse {
+        if (ownerExists) {
+          rawImpressionUploadModelLines += rawImpressionUploadModelLine {
+            name = "$UPLOAD/rawImpressionUploadModelLines/owner"
+            cmmsModelLine = MODEL_LINE
+            state = ownerState
+            failureReason = ownerFailure
+          }
+        }
+      }
+  }
+
   private suspend fun writeBlob(
     key: String,
     maxEventDate: Date = date {
-      year = 2000
+      year = 1970
       month = 1
-      day = 1
+      day = 2
     }, // old
+    upload: String = UPLOAD,
   ): RankIndexBlob {
     val dek = rankStore.generateDek(kekUri)
     val checksum =
@@ -108,7 +136,7 @@ class SubpoolRetentionTest {
         ),
       )
     return rankIndexBlob {
-      name = "dataProviders/dp/rawImpressionUploads/up0/rankIndexBlobs/$key"
+      name = "$upload/rankIndexBlobs/${key.replace("/", "-")}"
       blobType = RankIndexBlob.BlobType.DAY_ONLY
       cmmsModelLine = MODEL_LINE
       poolOffset = POOL
@@ -163,14 +191,15 @@ class SubpoolRetentionTest {
         retentionDays = 30,
         today = TODAY,
         rpcThrottlers = recordingThrottlers.throttlers,
+        rawImpressionUploadModelLinesStub = ownerStub(),
       )
 
-    retention.deleteAgedBlobs(POOL)
+    retention.deleteAgedBlobs()
 
     verifyBlocking(stub) { deleteRankIndexBlob(any(), any()) }
     assertThat(storageClient.getBlob("day/old")).isNull()
     assertThat(recordingThrottlers.kingdom.invocationCount).isEqualTo(0)
-    assertThat(recordingThrottlers.metadataRead.invocationCount).isEqualTo(1)
+    assertThat(recordingThrottlers.metadataRead.invocationCount).isEqualTo(3)
     assertThat(recordingThrottlers.metadataWrite.invocationCount).isEqualTo(1)
     assertThat(recordingThrottlers.controlPlane.invocationCount).isEqualTo(0)
   }
@@ -181,6 +210,7 @@ class SubpoolRetentionTest {
     val stub: RankIndexBlobServiceCoroutineStub = mock {
       onBlocking { listRankIndexBlobs(any(), any()) } doReturn listRankIndexBlobsResponse {}
     }
+    val owners = ownerStub()
     val retention =
       SubpoolRetention(
         stub,
@@ -190,10 +220,12 @@ class SubpoolRetentionTest {
         retentionDays = 30,
         today = TODAY,
         rpcThrottlers = VidLabelingRpcThrottlersTestHelper.alwaysReady(),
+        rawImpressionUploadModelLinesStub = owners,
       )
 
-    retention.deleteAgedBlobs(POOL)
+    retention.deleteAgedBlobs()
 
+    verifyBlocking(owners, never()) { listRawImpressionUploadModelLines(any(), any()) }
     verifyBlocking(stub, never()) { deleteRankIndexBlob(any(), any()) }
     assertThat(rankStore.readBlob("day/keep", kept.encryptedDek).toList()).isNotEmpty()
   }
@@ -208,7 +240,7 @@ class SubpoolRetentionTest {
     }
     val rankStoreThatFailsDelete = RankIndexStore(throwingStorage, kmsClient)
     val candidate = rankIndexBlob {
-      name = "dataProviders/dp/rawImpressionUploads/up0/rankIndexBlobs/day/leak"
+      name = "dataProviders/dp/rawImpressionUploads/up0/rankIndexBlobs/day-leak"
       blobType = RankIndexBlob.BlobType.DAY_ONLY
       cmmsModelLine = MODEL_LINE
       poolOffset = POOL
@@ -228,9 +260,10 @@ class SubpoolRetentionTest {
         retentionDays = 30,
         today = TODAY,
         rpcThrottlers = VidLabelingRpcThrottlersTestHelper.alwaysReady(),
+        rawImpressionUploadModelLinesStub = ownerStub(),
       )
 
-    assertFailsWith<IOException> { retention.deleteAgedBlobs(POOL) }
+    assertFailsWith<IOException> { retention.deleteAgedBlobs() }
     verifyBlocking(stub, never()) { deleteRankIndexBlob(any(), any()) }
   }
 
@@ -261,14 +294,15 @@ class SubpoolRetentionTest {
         retentionDays = 30,
         today = TODAY,
         rpcThrottlers = VidLabelingRpcThrottlersTestHelper.alwaysReady(),
+        rawImpressionUploadModelLinesStub = ownerStub(),
       )
 
-    assertFailsWith<StatusException> { retention.deleteAgedBlobs(POOL) }
+    assertFailsWith<StatusException> { retention.deleteAgedBlobs() }
 
     assertThat(rowDeleted).isFalse()
     assertThat(storageClient.getBlob("day/metadata-retry")).isNull()
 
-    retention.deleteAgedBlobs(POOL)
+    retention.deleteAgedBlobs()
 
     assertThat(rowDeleted).isTrue()
     assertThat(deleteAttempts).isEqualTo(2)
@@ -289,9 +323,10 @@ class SubpoolRetentionTest {
         retentionDays = RETENTION_DAYS,
         today = TODAY,
         rpcThrottlers = VidLabelingRpcThrottlersTestHelper.alwaysReady(),
+        rawImpressionUploadModelLinesStub = ownerStub(),
       )
 
-    retention.deleteAgedBlobs(POOL)
+    retention.deleteAgedBlobs()
 
     verifyBlocking(stub) { deleteRankIndexBlob(any(), any()) }
     assertThat(storageClient.getBlob("day/boundary-delete")).isNull()
@@ -311,12 +346,222 @@ class SubpoolRetentionTest {
         retentionDays = RETENTION_DAYS,
         today = TODAY,
         rpcThrottlers = VidLabelingRpcThrottlersTestHelper.alwaysReady(),
+        rawImpressionUploadModelLinesStub = ownerStub(),
       )
 
-    retention.deleteAgedBlobs(POOL)
+    retention.deleteAgedBlobs()
 
     verifyBlocking(stub, never()) { deleteRankIndexBlob(any(), any()) }
     assertThat(rankStore.readBlob("day/boundary-keep", kept.encryptedDek).toList()).isNotEmpty()
+  }
+
+  @Test
+  fun `deleteAgedBlobs preserves pending and retryable labeling inputs`() = runBlocking {
+    val candidate = writeBlob("day/pending", epochDayToDate(TODAY.toEpochDay() - 31))
+    for (state in
+      listOf(
+        RawImpressionUploadModelLine.State.CREATED,
+        RawImpressionUploadModelLine.State.POOL_ASSIGNING,
+        RawImpressionUploadModelLine.State.RANKING,
+        RawImpressionUploadModelLine.State.LABELING,
+        RawImpressionUploadModelLine.State.AVAILABILITY_SYNCING,
+        RawImpressionUploadModelLine.State.FAILED,
+      )) {
+      ownerState = state
+      val stub = filteringStub(listOf(candidate))
+      val retention =
+        SubpoolRetention(
+          stub,
+          rankStore,
+          DP,
+          MODEL_LINE,
+          RETENTION_DAYS,
+          TODAY,
+          VidLabelingRpcThrottlersTestHelper.alwaysReady(),
+          ownerStub(),
+        )
+      retention.deleteAgedBlobs()
+      assertThat(storageClient.getBlob(candidate.blobUri)).isNotNull()
+      verifyBlocking(stub, never()) { deleteRankIndexBlob(any(), any()) }
+    }
+    ownerFailure = RawImpressionUploadModelLine.FailureReason.PROCESSING_FAILURE
+    val stub = filteringStub(listOf(candidate))
+    SubpoolRetention(
+        stub,
+        rankStore,
+        DP,
+        MODEL_LINE,
+        RETENTION_DAYS,
+        TODAY,
+        VidLabelingRpcThrottlersTestHelper.alwaysReady(),
+        ownerStub(),
+      )
+      .deleteAgedBlobs()
+    assertThat(storageClient.getBlob(candidate.blobUri)).isNotNull()
+  }
+
+  @Test
+  fun `deleteAgedBlobs removes nonretryably evicted inputs`() = runBlocking {
+    val candidate = writeBlob("day/evicted", epochDayToDate(TODAY.toEpochDay() - 31))
+    ownerState = RawImpressionUploadModelLine.State.FAILED
+    ownerFailure = RawImpressionUploadModelLine.FailureReason.EVICTED_OUTPUT
+    val stub = filteringStub(listOf(candidate))
+    SubpoolRetention(
+        stub,
+        rankStore,
+        DP,
+        MODEL_LINE,
+        RETENTION_DAYS,
+        TODAY,
+        VidLabelingRpcThrottlersTestHelper.alwaysReady(),
+        ownerStub(),
+      )
+      .deleteAgedBlobs()
+    assertThat(storageClient.getBlob(candidate.blobUri)).isNull()
+    verifyBlocking(stub) { deleteRankIndexBlob(any(), any()) }
+  }
+
+  @Test
+  fun `deleteAgedBlobs preserves inputs when the owner is missing`() = runBlocking {
+    val candidate = writeBlob("day/missing-owner", epochDayToDate(TODAY.toEpochDay() - 31))
+    ownerExists = false
+    val stub = filteringStub(listOf(candidate))
+    assertFailsWith<IllegalStateException> {
+      SubpoolRetention(
+          stub,
+          rankStore,
+          DP,
+          MODEL_LINE,
+          RETENTION_DAYS,
+          TODAY,
+          VidLabelingRpcThrottlersTestHelper.alwaysReady(),
+          ownerStub(),
+        )
+        .deleteAgedBlobs()
+    }
+    assertThat(storageClient.getBlob(candidate.blobUri)).isNotNull()
+    verifyBlocking(stub, never()) { deleteRankIndexBlob(any(), any()) }
+  }
+
+  @Test
+  fun `deleteAgedBlobs preserves inputs when owner metadata is unavailable`() = runBlocking {
+    val candidate = writeBlob("day/unavailable-owner", epochDayToDate(TODAY.toEpochDay() - 31))
+    val owners =
+      mock<RawImpressionUploadModelLineServiceCoroutineStub> {
+        onBlocking { listRawImpressionUploadModelLines(any(), any()) } doAnswer
+          {
+            throw Status.UNAVAILABLE.asException()
+          }
+      }
+    val stub = filteringStub(listOf(candidate))
+    assertFailsWith<IllegalStateException> {
+      SubpoolRetention(
+          stub,
+          rankStore,
+          DP,
+          MODEL_LINE,
+          RETENTION_DAYS,
+          TODAY,
+          VidLabelingRpcThrottlersTestHelper.alwaysReady(),
+          owners,
+        )
+        .deleteAgedBlobs()
+    }
+    assertThat(storageClient.getBlob(candidate.blobUri)).isNotNull()
+    verifyBlocking(stub, never()) { deleteRankIndexBlob(any(), any()) }
+  }
+
+  @Test
+  fun `deleteAgedBlobs preserves inputs when owners straddle a page boundary`() = runBlocking {
+    val candidate = writeBlob("day/ambiguous-owner")
+    val owner = rawImpressionUploadModelLine {
+      name = "$UPLOAD/rawImpressionUploadModelLines/owner"
+      cmmsModelLine = MODEL_LINE
+      state = RawImpressionUploadModelLine.State.COMPLETED
+    }
+    val otherOwner =
+      owner.copy {
+        name = "$UPLOAD/rawImpressionUploadModelLines/another-owner"
+        state = RawImpressionUploadModelLine.State.LABELING
+      }
+    for (cursorSkipsOwner in listOf(false, true)) {
+      val owners =
+        mock<RawImpressionUploadModelLineServiceCoroutineStub> {
+          onBlocking { listRawImpressionUploadModelLines(any(), any()) } doAnswer
+            { invocation ->
+              val request = invocation.getArgument<ListRawImpressionUploadModelLinesRequest>(0)
+              listRawImpressionUploadModelLinesResponse {
+                if (request.parent == UPLOAD) {
+                  assertThat(request.pageSize).isEqualTo(2)
+                  rawImpressionUploadModelLines += listOf(owner, otherOwner)
+                } else if (request.pageToken.isEmpty()) {
+                  rawImpressionUploadModelLines += owner
+                  nextPageToken = "later"
+                } else if (!cursorSkipsOwner) {
+                  rawImpressionUploadModelLines += otherOwner
+                }
+              }
+            }
+        }
+      val stub = filteringStub(listOf(candidate))
+
+      val failure =
+        assertFailsWith<IllegalStateException> {
+          SubpoolRetention(
+              stub,
+              rankStore,
+              DP,
+              MODEL_LINE,
+              RETENTION_DAYS,
+              TODAY,
+              VidLabelingRpcThrottlersTestHelper.alwaysReady(),
+              owners,
+            )
+            .deleteAgedBlobs()
+        }
+      assertThat(failure).hasMessageThat().ignoringCase().contains("ambiguous model-line owner")
+      assertThat(storageClient.getBlob(candidate.blobUri)).isNotNull()
+      verifyBlocking(stub, never()) { deleteRankIndexBlob(any(), any()) }
+    }
+  }
+
+  @Test
+  fun `deleteAgedBlobs defers uploads discovered after the owner scan`() = runBlocking {
+    val candidate = writeBlob("day/verified")
+    val laterCandidate = writeBlob("day/unverified", upload = "$DP/rawImpressionUploads/up1")
+    val deletedNames = mutableListOf<String>()
+    var firstList = true
+    val stub: RankIndexBlobServiceCoroutineStub = mock {
+      onBlocking { listRankIndexBlobs(any(), any()) } doAnswer
+        {
+          listRankIndexBlobsResponse {
+            rankIndexBlobs += candidate
+            if (!firstList) rankIndexBlobs += laterCandidate
+            firstList = false
+          }
+        }
+      onBlocking { deleteRankIndexBlob(any(), any()) } doAnswer
+        { invocation ->
+          deletedNames += invocation.getArgument<DeleteRankIndexBlobRequest>(0).name
+          candidate
+        }
+    }
+
+    SubpoolRetention(
+        stub,
+        rankStore,
+        DP,
+        MODEL_LINE,
+        RETENTION_DAYS,
+        TODAY,
+        VidLabelingRpcThrottlersTestHelper.alwaysReady(),
+        ownerStub(),
+      )
+      .deleteAgedBlobs()
+
+    assertThat(deletedNames).containsExactly(candidate.name)
+    assertThat(storageClient.getBlob(candidate.blobUri)).isNull()
+    assertThat(storageClient.getBlob(laterCandidate.blobUri)).isNotNull()
   }
 
   companion object {
