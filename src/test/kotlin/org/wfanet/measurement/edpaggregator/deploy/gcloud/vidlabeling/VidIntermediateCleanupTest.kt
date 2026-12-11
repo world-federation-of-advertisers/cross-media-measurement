@@ -1,0 +1,253 @@
+// Copyright 2025 The Cross-Media Measurement Authors
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+package org.wfanet.measurement.edpaggregator.deploy.gcloud.vidlabeling
+
+import com.google.common.truth.Truth.assertThat
+import java.time.Duration
+import java.time.Instant
+import kotlinx.coroutines.runBlocking
+import org.junit.Test
+import org.wfanet.measurement.edpaggregator.rawimpressions.SubpoolFingerprintsStore
+
+class VidIntermediateCleanupTest {
+  private val old = NOW.minus(Duration.ofDays(8))
+
+  @Test
+  fun phase0SurvivesRetryAndTheInterruptedHandoffIsEventuallyReaped() =
+    runBlocking<Unit> {
+      val store = MemoryStore()
+      val shard = IntermediateGeneration("upload/u1/modelLine/ml1/shard/0/subpoolOffset/7", 1, old)
+      val merge = IntermediateGeneration("upload/u1/modelLine/ml1/merged/subpoolOffset/7", 2, old)
+      val currentRank =
+        IntermediateGeneration(
+          "upload/u1/modelLine/ml1/snapshot/subpoolOffset/7/attempt/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+          3,
+          old,
+        )
+      store.pages[one to ""] = IntermediatePage(listOf(shard, merge, currentRank), "")
+      var completed = false
+      fun sweep() =
+        VidIntermediateCleanup(
+          store,
+          policy,
+          { _, _, owner -> completed && owner.kind != VidIntermediateOwner.Kind.RANK },
+          clock = { NOW },
+        )
+      sweep().reconcile(listOf(one))
+      assertThat(store.deletes).isEmpty()
+      completed = true
+      sweep().reconcile(listOf(one))
+      sweep().reconcile(listOf(one))
+      assertThat(store.deletes).containsExactly(shard, merge)
+    }
+
+  @Test
+  fun scheduledPartitionsCoverTheKeysWrittenByPhase0() =
+    runBlocking<Unit> {
+      val bucket = "data"
+      val root = "gs://$bucket"
+      val upload = "dataProviders/p/rawImpressionUploads/u1"
+      val modelLine = "modelProviders/mp/modelSuites/ms/modelLines/ml1"
+      val shard =
+        IntermediateGeneration(
+          SubpoolFingerprintsStore.shardSubpoolKey(root, upload, modelLine, 0, 7),
+          1,
+          old,
+        )
+      val merged =
+        IntermediateGeneration(
+          SubpoolFingerprintsStore.mergedSubpoolKey(root, upload, modelLine, 7),
+          2,
+          old,
+        )
+      val partitions = VidIntermediateCleanup.partitions(bucket)
+      val partition = partitions.single { shard.name >= it.start && shard.name < it.end }
+      val store = MemoryStore()
+      store.pages[partition to ""] = IntermediatePage(listOf(shard, merged), "")
+      val proved = mutableListOf<VidIntermediateOwner>()
+      VidIntermediateCleanup(
+          store,
+          policy.copy(maxPages = 100),
+          { _, _, owner ->
+            proved += owner
+            true
+          },
+          clock = { NOW },
+        )
+        .reconcile(partitions)
+      assertThat(proved.map { it.kind })
+        .containsExactly(VidIntermediateOwner.Kind.SHARD, VidIntermediateOwner.Kind.MERGED)
+      assertThat(proved.map { it.uploadId to it.modelLineId })
+        .containsExactly("u1" to "ml1", "u1" to "ml1")
+      assertThat(store.deletes).containsExactly(shard, merged)
+    }
+
+  @Test
+  fun restartResumesEachPartitionAndDoesNotLoseACompletedPage() =
+    runBlocking<Unit> {
+      val store = MemoryStore()
+      val shard = IntermediateGeneration("upload/u1/modelLine/ml1/shard/0/subpoolOffset/7", 1, old)
+      store.pages[one to ""] = IntermediatePage(listOf(shard), "next")
+      store.pages[one to "next"] = IntermediatePage(emptyList(), "tail")
+      store.failed = two
+      val first = VidIntermediateCleanup(store, policy, { _, _, _ -> true }, clock = { NOW })
+      first.reconcile(listOf(one, two))
+      store.failed = null
+      val restarted = VidIntermediateCleanup(store, policy, { _, _, _ -> true }, clock = { NOW })
+      restarted.reconcile(listOf(one, two))
+      assertThat(store.requests)
+        .containsExactly(one to "", two to "", one to "next", two to "")
+        .inOrder()
+      assertThat(store.deletes).containsExactly(shard)
+    }
+
+  @Test
+  fun reportOnlyNeverDeletesAndGraceDefersNewGenerations() =
+    runBlocking<Unit> {
+      val store = MemoryStore()
+      val oldShard =
+        IntermediateGeneration("upload/u1/modelLine/ml1/shard/0/subpoolOffset/7", 1, old)
+      val youngShard = oldShard.copy(generation = 2, createdAt = NOW)
+      store.pages[one to ""] = IntermediatePage(listOf(oldShard, youngShard), "")
+      val checked = mutableListOf<IntermediateGeneration>()
+      VidIntermediateCleanup(
+          store,
+          policy.copy(delete = false),
+          { _, candidate, _ ->
+            checked += candidate
+            true
+          },
+          clock = { NOW },
+        )
+        .reconcile(listOf(one))
+      assertThat(checked).containsExactly(oldShard)
+      assertThat(store.deletes).isEmpty()
+    }
+
+  @Test
+  fun interruptedPageResumesAtTheNextObjectInTheBucketRoot() =
+    runBlocking<Unit> {
+      val store = MemoryStore()
+      val first = IntermediateGeneration("/upload/u1/modelLine/ml1/shard/0/subpoolOffset/7", 1, old)
+      val second = first.copy(name = "/upload/u1/modelLine/ml1/merged/subpoolOffset/7")
+      val partition =
+        VidIntermediateCleanup.partitions("data", root = "/").single {
+          first.name >= it.start && first.name < it.end
+        }
+      store.pages[partition to ""] = IntermediatePage(listOf(first, second), "next")
+      var tick = 0L
+      val checked = mutableListOf<IntermediateGeneration>()
+      fun reconciler() =
+        VidIntermediateCleanup(
+          store,
+          policy,
+          { _, candidate, _ ->
+            checked += candidate
+            tick += Duration.ofMinutes(1).toNanos()
+            true
+          },
+          clock = { NOW },
+          monotonicTime = { tick },
+        )
+      reconciler().reconcile(listOf(partition))
+      assertThat(checked).containsExactly(first)
+      reconciler().reconcile(listOf(partition))
+      assertThat(checked).containsExactly(first, second).inOrder()
+      assertThat(store.deletes).containsExactly(first, second)
+    }
+
+  @Test
+  fun failedObjectDoesNotPreventLaterCleanupAndIsRetriedOnTheNextPass() =
+    runBlocking<Unit> {
+      val store = MemoryStore()
+      val first = IntermediateGeneration("upload/u1/modelLine/ml1/shard/0/subpoolOffset/7", 1, old)
+      val second = first.copy(name = "upload/u1/modelLine/ml1/merged/subpoolOffset/7")
+      store.pages[one to ""] = IntermediatePage(listOf(first, second), "")
+      var fail = true
+      val reconciler =
+        VidIntermediateCleanup(
+          store,
+          policy,
+          { _, candidate, _ ->
+            if (fail && candidate == first) error("metadata not available")
+            true
+          },
+          clock = { NOW },
+        )
+      reconciler.reconcile(listOf(one))
+      assertThat(store.deletes).containsExactly(second)
+      fail = false
+      reconciler.reconcile(listOf(one))
+      assertThat(store.deletes).containsExactly(first, second)
+    }
+
+  @Test
+  fun rankAttemptKeysAreCheckedButUnrelatedRankObjectsAreIgnored() =
+    runBlocking<Unit> {
+      val store = MemoryStore()
+      val prefix = "upload/u1/modelLine/ml1/snapshot/subpoolOffset/7"
+      val id = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+      val legacy = IntermediateGeneration("$prefix/attempt/$id", 1, old)
+      val current = legacy.copy(name = "$prefix/attempt-v2/1-$id", generation = 2)
+      val staging = legacy.copy(name = "$prefix/scrub/$id", generation = 3)
+      val malformed = legacy.copy(name = "$prefix/attempt-v2/1-invalid", generation = 4)
+      store.pages[one to ""] = IntermediatePage(listOf(legacy, current, staging, malformed), "")
+      val reconciler =
+        VidIntermediateCleanup(
+          store,
+          policy,
+          { _, _, owner -> owner.kind == VidIntermediateOwner.Kind.RANK },
+          clock = { NOW },
+        )
+      reconciler.reconcile(listOf(one))
+      assertThat(store.deletes).containsExactly(legacy, current)
+    }
+
+  private class MemoryStore : VidIntermediateCleanupStore {
+    val cursors = mutableMapOf<String, IntermediateCursor>()
+    val pages = mutableMapOf<Pair<IntermediatePartition, String>, IntermediatePage>()
+    val requests = mutableListOf<Pair<IntermediatePartition, String>>()
+    val deletes = mutableSetOf<IntermediateGeneration>()
+    var failed: IntermediatePartition? = null
+
+    override fun loadCursor(id: String) = cursors[id] ?: IntermediateCursor("")
+
+    override fun saveCursor(id: String, old: IntermediateCursor, token: String) {
+      check(loadCursor(id) == old)
+      cursors[id] = IntermediateCursor(token, (old.generation ?: 0) + 1)
+    }
+
+    override fun list(
+      partition: IntermediatePartition,
+      token: String,
+      pageSize: Int,
+    ): IntermediatePage {
+      requests += partition to token
+      check(partition != failed)
+      return pages[partition to token] ?: IntermediatePage(emptyList(), "")
+    }
+
+    override fun delete(bucket: String, candidate: IntermediateGeneration): Boolean =
+      deletes.add(candidate)
+  }
+
+  companion object {
+    private val NOW = Instant.parse("2026-12-11T09:00:00Z")
+    private val one = IntermediatePartition("a", "", "upload/", "upload0")
+    private val two = one.copy(bucket = "b")
+    private val policy =
+      VidIntermediateCleanupPolicy(Duration.ofDays(7), 5, 2, Duration.ofMinutes(1), true)
+  }
+}
