@@ -56,6 +56,7 @@ data class ImpressionScrubFileFamily(
   val eventDate: LocalDate?,
   val live: Generation?,
   val archived: List<Generation>,
+  val pinnedArchivedGenerations: Set<Long> = emptySet(),
 ) {
   /** [sizeBytes] is supplied by the listing for planning and omitted in sealed plans. */
   data class Generation(

@@ -209,7 +209,7 @@ class ImpressionDeletionBatchStagerTest {
           },
         config = ImpressionDeletionBatchConfiguration(),
         maxFilesInParallel = 2,
-        contextFor = {
+        contextFor = { _, _ ->
           ImpressionDeletionBatchStager.Context(
             manifests = manifests,
             inventory =
@@ -224,6 +224,7 @@ class ImpressionDeletionBatchStagerTest {
             eligibleColumns = setOf("bucket"),
             protectedEventIdColumns = setOf("event_id"),
             canPreserveArchives = true,
+            cleanupStaging = { error("Staging should not clean up") },
           )
         },
         publisher = { _, _, _, _, _ -> error("Staging should not publish or clean up") },

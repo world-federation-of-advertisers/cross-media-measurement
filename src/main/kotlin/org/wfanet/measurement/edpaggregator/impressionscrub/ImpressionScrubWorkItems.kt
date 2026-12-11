@@ -58,6 +58,8 @@ data class ImpressionScrubRequest(
   val scope: ImpressionScrubScope.ReferenceBuckets,
   val idFile: ScrubObjectVersion,
   val inputFormat: ImpressionScrubParams.InputFormat,
+  // Set only from a deletion resource loaded from public Metadata Storage.
+  val publicationOperationId: String? = null,
 )
 
 object ImpressionScrubWorkItems {
@@ -163,6 +165,9 @@ class ImpressionScrubAttempt(
 
 /** Stable across all WorkItem attempts; also namespaces the temporary files. */
 fun ImpressionScrubRequest.operationId(): String {
+  publicationOperationId?.let {
+    return it
+  }
   val material = listOf(scope, idFile, inputFormat).joinToString("\u0000").encodeToByteArray()
   val digest = MessageDigest.getInstance("SHA-256").digest(material)
   // Format the deterministic identifier as a UUID4 for the common fence API.
