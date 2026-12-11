@@ -2457,6 +2457,7 @@ input-prefix=gs://example-scrub-input/requests
 max-files-in-parallel=10
 example-edp.private-stage=gs://example-scrub-output/encrypted-staging
 example-edp.raw-prefix=gs://example-impressions/raw
+example-edp.managed-raw-prefix=gs://example-impressions/managed-raw
 example-edp.event-id-columns=event_id
 example-edp.rank-prefix=gs://example-impressions/ranks
 example-edp.archive-prefix=gs://example-impressions/retained-archives
@@ -2555,7 +2556,33 @@ Event IDs and event ID fingerprints are protected, including explicitly configur
 event ID columns. For a Parquet
 column annotated as an unsigned integer, use unsigned decimal values in the CSV.
 
-Use exclusive provider prefixes. Raw file names end in `.parquet`. Configure `rank-prefix`
+Use exclusive provider prefixes. Raw file names end in `.parquet`. Configure a
+separate `managed-raw-prefix` for the provider and set the same location in
+`_scrubManagedRawStoragePrefixes` on the internal Metadata Storage deployment
+(or its `--impression-scrub-managed-raw-storage-prefix=PROVIDER=gs://BUCKET/PREFIX`
+flag). Apply the raw relocation schema and update both Metadata Storage servers
+and the VID Labeling Dispatcher before enabling the worker with this setting. If the deletion lane already runs
+an older preview, pause new requests and finish active deletions, including
+pending publications. Replace the entire worker pool before resuming. After
+relocation, keep workers and Metadata Storage versions that support managed
+registrations until no managed registrations remain. Only the deletion worker writes
+managed replacements; the labeling workers need read access. Keep the managed
+prefix outside any publisher upload folder or watched prefix.
+
+If a clean upload reuses an existing name after admission, its new generation
+is left unchanged. A registered older generation with matching buckets moves to
+a verified replacement in managed raw storage, and then the original is removed.
+With `--delete-archived-files`, a registered older generation without matches
+is also preserved in managed raw storage before its original is removed. An
+archive with no live registration follows the selected archive policy as usual.
+
+When healing runs afterward, it reads the registered replacement at its exact
+URI and generation. Metadata Storage records the original upload location and
+verified creation time, which the dispatcher checks against the approved upload
+marker. If neither a verified creation time nor the exact original object is
+available, recovery stops rather than approving an unverified file.
+
+Configure `rank-prefix`
 only for providers that support `--purge-rank-maps`, and include all registered rank maps in that
 prefix. If the provider registers bucket-relative rank map paths, configure the same trusted
 prefix on the internal Metadata Storage server using

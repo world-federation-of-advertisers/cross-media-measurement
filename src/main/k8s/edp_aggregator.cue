@@ -53,6 +53,7 @@ let MountRoot = "/etc/\(#AppName)/edp-aggregator"
 	_edpAggregatorSecretName:  string
 	_enableScrubRelay:         bool | *false
 	_scrubRankStoragePrefixes: *[] | [...string]
+	_scrubManagedRawStoragePrefixes: *[] | [...string]
 	_scrubOperatorCertFile?:   string
 	_impressionDeletionSubmitterCertFile?: string
 	_impressionDeletionDataProvider?: string
@@ -126,6 +127,7 @@ let MountRoot = "/etc/\(#AppName)/edp-aggregator"
 						if _enableScrubRelay {"--impression-scrub-publication-client-cert-file=\(MountRoot)/tls/tls.crt"},
 						if _impressionDeletionSubmitterCertFile != _|_ {"--enable-impression-deletion-api"},
 						for prefix in _scrubRankStoragePrefixes {"--impression-scrub-rank-storage-prefix=\(prefix)"},
+						for prefix in _scrubManagedRawStoragePrefixes {"--impression-scrub-managed-raw-storage-prefix=\(prefix)"},
 			] + _spannerConfig.flags
 
 			_updateSchemaContainer: Container=#Container & {

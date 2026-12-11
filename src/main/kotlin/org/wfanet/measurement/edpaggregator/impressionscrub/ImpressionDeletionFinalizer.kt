@@ -14,11 +14,10 @@
 
 package org.wfanet.measurement.edpaggregator.impressionscrub
 
+import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.emitAll
-import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.flow
-import kotlinx.coroutines.flow.map
 import org.wfanet.measurement.edpaggregator.impressionscrub.ImpressionDeletionBatchStager.Context
 import org.wfanet.measurement.edpaggregator.impressionscrub.ImpressionDeletionManifests.IndexedFamily
 import org.wfanet.measurement.edpaggregator.impressionscrub.ImpressionDeletionManifests.SealedPlan
@@ -75,19 +74,25 @@ class ImpressionDeletionFinalizer(
         )
       }
       live.publish(request, attempt, plan, context.manifests, context.inventory, session)
+      val archives =
+        archiveFamilies(
+          plan,
+          context,
+          receipts,
+          preserveArchives = scope.archiveAction == PURGE_ARCHIVED_FILES,
+          stage = { files.stageArchivedParquet(it, scope, buckets(), attempt) },
+          copyUnchanged = { files.stageUnchangedRaw(it, scope, attempt) },
+          relocate = session::publishRelocatedRaw,
+        )
       val remaining =
         when (scope.archiveAction) {
           PURGE_ARCHIVED_FILES -> {
             val archiveBuckets = buckets()
-            session.clearArchivedRawFilesFrom(archivesWithReceipts(plan, context, receipts)) {
-              version ->
-              files.stageArchivedParquet(version, scope, archiveBuckets, attempt)
+            session.clearArchivedRawFilesFrom(archives) {
+              files.stageArchivedParquet(it, scope, archiveBuckets, attempt)
             }
           }
-          DELETE_ARCHIVED_FILES ->
-            session.purgeRetiredVersionsFrom(
-              context.inventory.filter { it.archived.isNotEmpty() }.map { it.toArchiveFamily() }
-            )
+          DELETE_ARCHIVED_FILES -> session.purgeRetiredVersionsFrom(archives)
           else -> error("Unexpected archived files action")
         }
       check(remaining == 0L) { "Deletion pending: affected raw archives remain recoverable" }
@@ -149,25 +154,40 @@ class ImpressionDeletionFinalizer(
     emitAll(context.savedRawFingerprintSources)
   }
 
-  /** Archived generations already checked by a batch can reuse its exact result. */
-  private fun archivesWithReceipts(
+  /**
+   * Enumerates archives once under the fence. Batch receipts apply to exact generations only. When
+   * a clean upload has reused a name, preserve its older registered impressions before authorizing
+   * archive cleanup at the upload path.
+   */
+  private fun archiveFamilies(
     plan: SealedPlan,
     context: Context,
     receipts: BatchReceipts,
+    preserveArchives: Boolean,
+    stage: suspend (ScrubObjectVersion) -> ScrubObjectVersion?,
+    copyUnchanged: suspend (ScrubObjectVersion) -> ScrubObjectVersion,
+    relocate: suspend (ScrubObjectVersion, ScrubObjectVersion, (ScrubObjectVersion) -> Unit) -> Unit,
   ): Flow<RawScrubArchiveFamily> = flow {
-    joinDeletionInventory(context.manifests.indexedBaseline(plan), context.inventory) {
+    val moved = ConcurrentHashMap.newKeySet<ScrubObjectVersion>()
+    joinDeletionInventory(
+        context.manifests.indexedBaseline(plan),
+        context.archiveInventory(moved::contains),
+      ) {
         it.family.uri
       }
       .collect { (baseline, family) ->
         if (family.archived.isEmpty()) return@collect
         val checked = mutableMapOf<Long, ScrubObjectVersion?>()
-        if (baseline != null) {
+        if (
+          baseline != null && (preserveArchives || family.pinnedArchivedGenerations.isNotEmpty())
+        ) {
           val prior = baseline.family
-          val originalReadable =
-            prior.archived.filterNot { it.isSoftDeleted }.map { it.number }.toMutableSet()
-          prior.live?.let { originalReadable += it.number }
-          val reusable =
-            family.archived.filter { !it.isSoftDeleted && it.number in originalReadable }
+          val scanned = mutableSetOf<Long>()
+          prior.live?.let { scanned += it.number }
+          if (preserveArchives) {
+            prior.archived.filterNot { it.isSoftDeleted }.mapTo(scanned) { it.number }
+          }
+          val reusable = family.archived.filter { !it.isSoftDeleted && it.number in scanned }
           if (reusable.isNotEmpty()) {
             val replacements = receipts.forFamily(baseline)
             for (generation in reusable) {
@@ -176,7 +196,28 @@ class ImpressionDeletionFinalizer(
             }
           }
         }
-        emit(family.toArchiveFamily(checked))
+        val relocated = mutableSetOf<Long>()
+        for (generation in family.pinnedArchivedGenerations.sorted()) {
+          val original = ScrubObjectVersion(family.uri, generation)
+          val staged =
+            if (generation in checked) checked[generation]
+            else stage(original).also { checked[generation] = it }
+          val replacement = staged ?: if (preserveArchives) null else copyUnchanged(original)
+          if (replacement != null) {
+            // This inventory has already counted every registration for the original.
+            relocate(original, replacement) { moved.add(it) }
+            relocated += generation
+          }
+        }
+        emit(
+          RawScrubArchiveFamily(
+            family.uri,
+            family.live?.let { ScrubObjectVersion(family.uri, it.number) },
+            family.pinnedArchivedGenerations - relocated,
+            checked,
+            relocated,
+          )
+        )
       }
   }
 
@@ -211,16 +252,6 @@ class ImpressionDeletionFinalizer(
       return receipt.replacements
     }
   }
-
-  private fun ImpressionScrubFileFamily.toArchiveFamily(
-    staged: Map<Long, ScrubObjectVersion?> = emptyMap()
-  ) =
-    RawScrubArchiveFamily(
-      uri,
-      live?.let { ScrubObjectVersion(uri, it.number) },
-      pinnedArchivedGenerations,
-      staged,
-    )
 
   private data class BatchReceipt(
     val families: Map<String, ImpressionScrubFileFamily>,

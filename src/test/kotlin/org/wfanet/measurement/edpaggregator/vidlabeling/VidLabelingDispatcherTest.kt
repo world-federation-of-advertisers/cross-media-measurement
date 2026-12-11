@@ -1946,6 +1946,80 @@ class VidLabelingDispatcherTest {
     verifyBlocking(modelLinesService, never()) { listModelLines(any()) }
   }
 
+  @Test
+  fun `operator recovery registers the exact managed file after the original expires`() =
+    runBlocking {
+      val retained = replayManagedFile(DONE_BLOB_CREATE_TIME.minusSeconds(10))
+      val files = argumentCaptor<BatchCreateRawImpressionUploadFilesRequest>()
+      verifyBlocking(rawImpressionUploadFileService) {
+        batchCreateRawImpressionUploadFiles(files.capture())
+      }
+      val registered = files.firstValue.requestsList.single().rawImpressionUploadFile
+      assertThat(registered.blobUri).isEqualTo(retained.blobUri)
+      assertThat(registered.blobGeneration).isEqualTo(retained.blobGeneration)
+      assertThat(registered.hasReplacementSource()).isFalse()
+      assertThat(registered.hasSourceBlobCreateTime()).isFalse()
+    }
+
+  @Test
+  fun `operator recovery rejects a managed file whose source is newer than the checkpoint`() =
+    runBlocking<Unit> {
+      val error =
+        assertFailsWith<IllegalStateException> {
+          replayManagedFile(DONE_BLOB_CREATE_TIME.plusSeconds(10))
+        }
+      assertThat(error).hasMessageThat().contains("newer than its approved input marker")
+      verifyBlocking(rawImpressionUploadFileService, never()) {
+        batchCreateRawImpressionUploadFiles(any())
+      }
+    }
+
+  private suspend fun replayManagedFile(originalCreateTime: Instant): RawImpressionUploadFile {
+    val source = operatorRecoverySource()
+    stubRawImpressionUploadCreation()
+    stubRecoverySource(source, recoveryPredecessorUpload = "")
+    stubOverrideResolutionChain()
+    val operation =
+      operatorRecoveryOperation(
+        source.name,
+        org.wfanet.measurement.edpaggregator.v1alpha.UploadHealingStep.State.RECOVERY_STARTED,
+      )
+    val retained =
+      manifestFile(source.name, "gs://private/managed/file.parquet", 16L).copy {
+        replacementSource =
+          RawImpressionUploadFile.ReplacementSource.newBuilder()
+            .setBlobUri(DONE_BLOB_PATH.substringBeforeLast("/") + "/file1.parquet")
+            .setBlobGeneration(RAW_BLOB_GENERATION)
+            .build()
+        sourceBlobCreateTime = originalCreateTime.toProtoTime()
+      }
+    whenever(rawImpressionUploadFileService.listRawImpressionUploadFiles(any())).thenAnswer {
+      invocation ->
+      val request = invocation.getArgument<ListRawImpressionUploadFilesRequest>(0)
+      listRawImpressionUploadFilesResponse {
+        if (request.parent == source.name) rawImpressionUploadFiles += retained
+      }
+    }
+    whenever(rawImpressionUploadService.createRawImpressionUpload(any()))
+      .thenReturn(
+        rawImpressionUpload {
+          name = DATA_PROVIDER_NAME + "/rawImpressionUploads/" + RAW_IMPRESSION_UPLOAD_ID
+          doneBlobUri = DONE_BLOB_PATH
+          doneBlobGeneration = DONE_BLOB_GENERATION
+          uploadHealingOperation = operation.name
+          etag = UPLOAD_ETAG
+        }
+      )
+    createDispatcher(
+        recoverySourceUpload = source.name,
+        recoveryOperationId = EVICTION_OPERATION_ID,
+        getHealingOperation = { operation },
+        readBlobMetadata = { error("The original generation is unavailable") },
+      )
+      .upload(DONE_BLOB_PATH, DONE_BLOB_GENERATION)
+    return retained
+  }
+
   private fun operatorRecoverySource(): RawImpressionUpload = rawImpressionUpload {
     name = DATA_PROVIDER_NAME + "/rawImpressionUploads/source-upload"
     state = RawImpressionUpload.State.FAILED
