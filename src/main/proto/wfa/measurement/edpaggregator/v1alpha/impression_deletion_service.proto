@@ -38,7 +38,8 @@ service ImpressionDeletionService {
   // or is rejected before any publication or cleanup begins.
   // If the provider already has a pending correction, an unfinished healing
   // plan, or an eviction reservation, creation fails with FAILED_PRECONDITION
-  // and reason UPLOAD_HEALING_IN_PROGRESS. Retry after the earlier work finishes.
+  // and reason UPLOAD_HEALING_IN_PROGRESS. Retry after the earlier work
+  // finishes.
   rpc CreateImpressionDeletion(CreateImpressionDeletionRequest)
       returns (ImpressionDeletion) {
     option (google.api.method_signature) =
@@ -130,7 +131,7 @@ message ImpressionDeletion {
     REJECTED = 4;
 
     // Rank maps have been verified. Clean uploads may start rank work while
-    // raw publication and archive cleanup finish.
+    // raw staging, publication, and archive cleanup finish.
     RANKS_CLEANED = 5;
   }
 
@@ -201,9 +202,11 @@ message AdvanceImpressionDeletionRequest {
   string etag = 3 [(google.api.field_behavior) = REQUIRED];
 
   // The finalizer's WorkItem attempt number used to acquire the provider fence.
-  // Required for `APPLYING`, `RANKS_CLEANED` and `SUCCEEDED`; omitted for `REJECTED`.
-  // Entering `APPLYING` or `RANKS_CLEANED` requires the attempt to own the drained fence.
-  // Reporting `SUCCEEDED` requires it to have released the fence after cleanup.
+  // Required for `APPLYING`, `RANKS_CLEANED` and `SUCCEEDED`; omitted for
+  // `REJECTED`. Entering `APPLYING` requires the attempt to own its drained
+  // fence. Reporting `RANKS_CLEANED` requires the rank cleanup attempt to have
+  // released its fence. Reporting `SUCCEEDED` requires the raw finalization
+  // attempt to have released its fence after cleanup.
   optional int32 work_item_attempt_number = 4
       [(google.api.field_behavior) = OPTIONAL];
 }

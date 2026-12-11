@@ -39,6 +39,7 @@ import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionDeletionBatchManif
 import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionDeletionBatchReceipt
 import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionDeletionInventoryChunk
 import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionDeletionPlanManifest
+import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionDeletionRankScanReceipt
 import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionDeletionRankSourceChunk
 import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionDeletionRankSources
 
@@ -111,9 +112,13 @@ class ImpressionDeletionManifests(
     plan: SealedPlan,
     batchIndex: Int?,
     attempt: Int,
+    rankCleanup: Boolean = false,
     block: suspend (StagingUploads) -> T,
   ): T {
-    val key = stagingKey(plan, batchIndex)
+    require(!rankCleanup || batchIndex == null)
+    val key =
+      if (rankCleanup) "attempt-${plan.attempt}/writers/clean-ranks"
+      else stagingKey(plan, batchIndex)
     val uploads =
       if (settleSession == null) StagingUploads()
       else StagingUploads { session -> registerSession(key, attempt, session) }
@@ -355,6 +360,72 @@ class ImpressionDeletionManifests(
 
   suspend fun loadReceipt(plan: SealedPlan, batch: ImpressionScrubBatch): List<StagedReplacement>? =
     loadBatchResult(plan, batch)?.replacements
+
+  suspend fun loadRankMatches(
+    plan: SealedPlan,
+    batch: ImpressionScrubBatch,
+  ): Set<ScrubObjectVersion>? =
+    storage.read(rankScanKey(plan, batch.index.toInt()))?.toRankMatches(batch)
+
+  suspend fun assertPredecessorRankScanned(plan: SealedPlan, index: Int) {
+    val predecessor = index - plan.dispatch.maxConcurrentBatches
+    if (predecessor >= 0) {
+      check(storage.exists(rankScanKey(plan, predecessor))) { "Previous batch has not scanned" }
+    }
+  }
+
+  suspend fun recordRankMatches(
+    plan: SealedPlan,
+    batch: ImpressionScrubBatch,
+    matches: Set<ScrubObjectVersion>,
+  ) {
+    val index = Math.toIntExact(batch.index)
+    check(loadBatch(plan, index) == batch) { "Rank scan does not match the sealed batch" }
+    assertPredecessorRankScanned(plan, index)
+    val receipt = ImpressionDeletionRankScanReceipt.newBuilder().setIndex(index)
+    for (match in matches) {
+      receipt.addMatches(
+        ImpressionDeletionRankScanReceipt.Match.newBuilder()
+          .setUri(match.uri)
+          .setGeneration(match.generation)
+      )
+    }
+    val bytes = receipt.build().toByteArray()
+    check(bytes.toRankMatches(batch) == matches)
+    check(storage.create(rankScanKey(plan, index), bytes).toRankMatches(batch) == matches) {
+      "Rank scan retry disagrees with the recorded file versions"
+    }
+  }
+
+  suspend fun allRankScansComplete(plan: SealedPlan): Boolean {
+    val count = plan.dispatch.batchCount
+    val firstLaneEnd = count - minOf(plan.dispatch.maxConcurrentBatches, count)
+    for (index in firstLaneEnd until count) {
+      if (!storage.exists(rankScanKey(plan, index))) return false
+    }
+    return true
+  }
+
+  private fun rankScanKey(plan: SealedPlan, index: Int): String =
+    "attempt-${plan.attempt}/rank-scans/$index.pb"
+
+  private fun ByteArray.toRankMatches(batch: ImpressionScrubBatch): Set<ScrubObjectVersion> {
+    val receipt = ImpressionDeletionRankScanReceipt.parseFrom(this)
+    check(receipt.index.toLong() == batch.index)
+    val families = batch.families.associateBy { it.uri }
+    return buildSet {
+      for (match in receipt.matchesList) {
+        val family = checkNotNull(families[match.uri]) { "Rank match is outside the batch" }
+        check(
+          family.live?.number == match.generation ||
+            family.archived.any { it.number == match.generation }
+        ) {
+          "Rank match is outside the readable batch generations"
+        }
+        check(add(ScrubObjectVersion(match.uri, match.generation))) { "Duplicate rank match" }
+      }
+    }
+  }
 
   /** A missing receipt means the batch did not finish. An unavailable archive is not a miss. */
   suspend fun loadBatchResult(plan: SealedPlan, batch: ImpressionScrubBatch): BatchResult? =

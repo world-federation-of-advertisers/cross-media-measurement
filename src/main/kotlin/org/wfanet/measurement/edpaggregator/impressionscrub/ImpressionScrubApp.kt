@@ -181,6 +181,13 @@ interface ImpressionScrubFiles {
     attempt: ImpressionScrubAttempt,
   ): ScrubObjectVersion = error("Managed raw publication is not configured")
 
+  /** Checks the deletion column in an exact file generation without writing a replacement. */
+  suspend fun hasMatchingBucket(
+    original: RawFingerprintSource,
+    scope: ImpressionScrubScope.ReferenceBuckets,
+    buckets: Set<String>,
+  ): Boolean = error("Rank-match scans are not configured")
+
   /** Finds the fingerprints used by rankers without changing the raw impression. */
   suspend fun collectRankFingerprints(
     original: RawFingerprintSource,

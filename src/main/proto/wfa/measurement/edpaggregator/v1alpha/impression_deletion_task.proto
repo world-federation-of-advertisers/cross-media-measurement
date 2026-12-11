@@ -30,6 +30,7 @@ message ImpressionDeletionTask {
 
   message Plan {}
   message Apply {}
+  message CleanRanks {}
 
   oneof assignment {
     // Validate the request and seal the inventory before dispatching any
@@ -41,5 +42,11 @@ message ImpressionDeletionTask {
 
     // Reconcile the staged plan, publish replacements, and finish cleanup.
     Apply apply = 4;
+
+    // Scan one sealed batch for file generations needed by rank cleanup.
+    int32 rank_scan_batch_index = 5;
+
+    // Verify rank cleanup before raw replacements are staged.
+    CleanRanks clean_ranks = 6;
   }
 }

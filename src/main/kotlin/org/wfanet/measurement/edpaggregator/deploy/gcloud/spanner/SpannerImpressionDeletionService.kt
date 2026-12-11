@@ -28,6 +28,7 @@ import org.wfanet.measurement.common.api.ETags
 import org.wfanet.measurement.common.toInstant
 import org.wfanet.measurement.common.toProtoTime
 import org.wfanet.measurement.edpaggregator.ImpressionDeletionIdentity.deletionPublicationOperationId
+import org.wfanet.measurement.edpaggregator.ImpressionDeletionIdentity.deletionRankCleanupOperationId
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.getActiveImpressionDeletionId
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.getImpressionScrubFenceAttempt
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.getVidLabelingEvictionFence
@@ -132,24 +133,21 @@ class SpannerImpressionDeletionService(
         .asRuntimeException()
     }
     val attemptField = "work_item_attempt_number"
-    val finalizerOperation =
-      if (request.targetState != State.REJECTED) {
-        if (!request.hasWorkItemAttemptNumber()) {
-          throw RequiredFieldNotSetException(attemptField)
-            .asStatusRuntimeException(Status.Code.INVALID_ARGUMENT)
-        }
-        if (request.workItemAttemptNumber <= 0) {
-          throw InvalidFieldValueException(attemptField)
-            .asStatusRuntimeException(Status.Code.INVALID_ARGUMENT)
-        }
-        deletionPublicationOperationId(key.dataProviderResourceId, key.impressionDeletionResourceId)
-      } else {
-        if (request.hasWorkItemAttemptNumber()) {
-          throw InvalidFieldValueException(attemptField)
-            .asStatusRuntimeException(Status.Code.INVALID_ARGUMENT)
-        }
-        null
+    if (request.targetState == State.REJECTED) {
+      if (request.hasWorkItemAttemptNumber()) {
+        throw InvalidFieldValueException(attemptField)
+          .asStatusRuntimeException(Status.Code.INVALID_ARGUMENT)
       }
+    } else {
+      if (!request.hasWorkItemAttemptNumber()) {
+        throw RequiredFieldNotSetException(attemptField)
+          .asStatusRuntimeException(Status.Code.INVALID_ARGUMENT)
+      }
+      if (request.workItemAttemptNumber <= 0) {
+        throw InvalidFieldValueException(attemptField)
+          .asStatusRuntimeException(Status.Code.INVALID_ARGUMENT)
+      }
+    }
     val runner =
       databaseClient.readWriteTransaction(Options.tag("action=advanceImpressionDeletion"))
     val result =
@@ -164,6 +162,20 @@ class SpannerImpressionDeletionService(
           throw Status.ABORTED.withDescription("Deletion etag no longer matches")
             .asRuntimeException()
         }
+        val finalizerOperation =
+          when {
+            request.targetState == State.REJECTED -> null
+            current.details.purgeRankMaps && request.targetState != State.SUCCEEDED ->
+              deletionRankCleanupOperationId(
+                key.dataProviderResourceId,
+                key.impressionDeletionResourceId,
+              )
+            else ->
+              deletionPublicationOperationId(
+                key.dataProviderResourceId,
+                key.impressionDeletionResourceId,
+              )
+          }
         val fence =
           finalizerOperation?.let { txn.getVidLabelingEvictionFence(key.dataProviderResourceId) }
         if (finalizerOperation != null) {
@@ -219,7 +231,8 @@ class SpannerImpressionDeletionService(
             .asRuntimeException()
         }
         if (
-          request.targetState == State.SUCCEEDED && fence?.evictionOperationId == finalizerOperation
+          request.targetState in RELEASED_FENCE_TRANSITIONS &&
+            fence?.evictionOperationId == finalizerOperation
         ) {
           throw Status.FAILED_PRECONDITION.withDescription(
               "The finalizer has not released the deletion fence"
@@ -318,8 +331,9 @@ class SpannerImpressionDeletionService(
     val DELETION_ID = Regex("[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?")
     val GCS_OBJECT = Regex("gs://[^/]+/.+")
     val COLUMNS = listOf("Details", "State", "CreateTime", "UpdateTime", "PreviousEtag")
-    val FENCED_TRANSITIONS = setOf(State.APPLYING, State.RANKS_CLEANED)
-    val TRANSITION_TARGETS = FENCED_TRANSITIONS + setOf(State.SUCCEEDED, State.REJECTED)
+    val FENCED_TRANSITIONS = setOf(State.APPLYING)
+    val RELEASED_FENCE_TRANSITIONS = setOf(State.RANKS_CLEANED, State.SUCCEEDED)
+    val TRANSITION_TARGETS = FENCED_TRANSITIONS + RELEASED_FENCE_TRANSITIONS + State.REJECTED
     val INPUT_FORMATS =
       setOf(
         ImpressionDeletionDetails.InputFormat.PLAINTEXT,
