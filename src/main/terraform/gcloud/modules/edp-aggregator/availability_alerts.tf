@@ -57,8 +57,8 @@ locals {
       action   = "Check the Data availability dashboard, compare the affected provider and model line with its delivery plan, and inspect the relevant function execution logs."
     }
     monitor_gap_dates = {
-      name     = "Availability monitor found missing dates"
-      query    = "{\"workload.googleapis.com/edpa.data_availability.monitor_gap_dates\",project_id=${jsonencode(local.google_project_id)},monitored_resource=\"generic_task\"} > 0"
+      name     = "Availability monitor found overdue missing dates"
+      query    = "{\"workload.googleapis.com/edpa.data_availability.monitor_overdue_gap_dates\",project_id=${jsonencode(local.google_project_id)},monitored_resource=\"generic_task\"} > 0"
       duration = "0s"
       action   = "Check the Data availability dashboard, compare the affected provider and model line with its delivery plan, and inspect the relevant function execution logs."
     }
