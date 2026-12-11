@@ -1237,6 +1237,13 @@ configs {
         client_private_key_resource_path: "/tmp/edp_certs/<edp-id>_tls.key"
       }
       noise_params { noise_type: CONTINUOUS_GAUSSIAN }
+      # Optional. Validates impression counts against the EDP's own count. See
+      # "Impression validation" below.
+      # impression_validation {
+      #   endpoint_uri: "https://IMPRESSION_QUERY_ENDPOINT"
+      #   warning { threshold_fraction: 0.02 minimum_absolute_deviation: 100 }
+      #   failure { threshold_fraction: 0.1 minimum_absolute_deviation: 100 }
+      # }
       # Required for each contributor when model_line_cutovers is configured.
       # The prefix is immediately above the model-line directory.
       # model_line_data_sources {
@@ -1314,6 +1321,66 @@ For rollback, pause the RequisitionFetcher scheduler and disable the WorkItem co
 or repair all directly dispatched groups in `STORED`, `QUEUED`, or `PROCESSING`. Restore the
 RequisitionFetcher binary and configuration as a unit before resuming the scheduler. Do not remove
 `work_item_dispatch` while the new binary is deployed: the field is required.
+
+### Impression validation
+
+The Results Fulfiller can compare each impression requisition's count with the EDP's own count
+before fulfilling it. The EDP provides an HTTP endpoint that implements `DataProviderImpressionQuery`
+(`wfa/measurement/api/v2alpha/data_provider_impression_query.proto`), and validation for that EDP is
+configured in the `impression_validation` block of its `results_fulfiller_params` in the
+RequisitionFetcher config. RequisitionFetcher attaches those params to every WorkItem, so each
+WorkItem carries the policy it was dispatched with. Deploying an endpoint alone does not enable
+validation: an EDP is validated only when its `results_fulfiller_params` include
+`impression_validation`.
+
+Fields of `impression_validation` (`ResultsFulfillerParams.ImpressionValidationParams`):
+
+| Field | Required | Default | Meaning |
+|---|---|---|---|
+| `endpoint_uri` | Yes | | The EDP's endpoint. Must use HTTPS. |
+| `warning` | Yes | | Band that records a warning. Fulfillment continues. |
+| `failure` | No | Never refuse | Band that refuses the requisition. Each threshold must be at least the `warning` one. |
+| `minimum_impression_count` | No | 1000 | EDP count below which the counts are not compared. 0 always compares. |
+| `request_timeout` | No | 30 seconds | Timeout of each call to the endpoint. |
+
+A band triggers only when the deviation is strictly greater than both its `threshold_fraction` and
+its `minimum_absolute_deviation`. RequisitionFetcher and the Results Fulfiller both reject invalid
+values.
+
+The count compared is the requisition's total before any per-user cap, VID sampling, or noise. The
+Results Fulfiller sends the entity keys of the requisition's EventGroups, its collection interval,
+and its event filter, and authenticates with a Google-issued ID token for its service account, with
+the endpoint URI as the audience. The EDP must allow that service account to invoke the endpoint.
+
+Outcomes:
+
+| Outcome | Effect |
+|---|---|
+| The deviation is within the failure band (`PASSED`, possibly with a warning) | The requisition is fulfilled. |
+| The deviation exceeds the failure band (`FAILED`) | The requisition is refused as `UNFULFILLABLE` before its result is published. |
+| The EDP skips the query, or its count is below `minimum_impression_count` | The requisition is fulfilled. |
+| The call does not complete: a timeout, or an HTTP, authentication, or client error | The error is recorded and logged, and the requisition is fulfilled. |
+
+Roll out the reader before the producer. Deploy Results Fulfiller and RequisitionFetcher versions
+that read `impression_validation` first; an older RequisitionFetcher rejects a config containing the
+field, and an older Results Fulfiller ignores it. Then add the block to the EDP's
+`results_fulfiller_params`.
+
+Operators can follow validation in Cloud Monitoring through the Results Fulfiller's metrics, under
+`workload.googleapis.com/`:
+
+| Metric | Labels | Use |
+|---|---|---|
+| `edp_validation.report_results` | `edp_validation.result` | `PASSED`, `FAILED`, or `SKIPPED` per requisition. A `FAILED` point is a refused requisition. |
+| `edp_validation.queries_total` | `edp_validation.data_provider`, `edp_validation.verdict` | Verdicts per EDP. |
+| `edp_validation.deviation_fraction` | `edp_validation.data_provider`, `edp_validation.verdict` | How far counts deviate. |
+| `edp_validation.skipped_queries` | `edp_validation.data_provider`, `edp_validation.skip_reason` | Skips, by reason. |
+| `edp_validation.cf_errors` | `edp_validation.data_provider`, `edp_validation.error_type` | Calls that did not complete, such as `http_403` or a timeout. |
+
+Publisher-specific setup, such as deploying an EDP's endpoint and its credentials, is documented
+with the endpoint. For Meta's endpoint, see the
+[Meta impression-query function](https://github.com/world-federation-of-advertisers/edp-components/blob/main/src/main/kotlin/org/wfanet/measurement/edpcomponents/meta/README.md)
+in edp-components.
 
 ### EventGroupSync config (`EventGroupSyncConfigs`)
 
