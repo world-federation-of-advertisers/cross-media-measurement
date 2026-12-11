@@ -39,6 +39,7 @@ import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.findLatestU
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.findRawImpressionUploadCorrectionCandidate
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.findUploadHealingOperation
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.findUploadHealingOperationByMutationRequestId
+import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.getActiveImpressionDeletionId
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.getRawImpressionUploadByResourceId
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.getRawImpressionUploadModelLineByResourceIds
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.getVidLabelingEvictionFence
@@ -64,6 +65,7 @@ import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.updateRawIm
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.updateUploadHealingOperationState
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.updateUploadHealingStep
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.updateVidLabelingEvictionFenceState
+import org.wfanet.measurement.edpaggregator.service.internal.Errors
 import org.wfanet.measurement.edpaggregator.vidlabeler.LabeledImpressionsBlobKeys
 import org.wfanet.measurement.gcloud.spanner.AsyncDatabaseClient
 import org.wfanet.measurement.internal.edpaggregator.AdvanceUploadHealingOperationRequest
@@ -122,6 +124,7 @@ class SpannerUploadHealingOperationService(
             request.uploadHealingOperationId,
           )
         if (existing == null) {
+          txn.requireHealingPlanningAllowed(request.dataProviderResourceId)
           require(request.etag.isEmpty()) { "etag must be empty when creating a plan" }
           syncCandidateAssignments(txn, null, operation)
           txn.insertUploadHealingOperation(operation, request.requestId)
@@ -141,6 +144,7 @@ class SpannerUploadHealingOperationService(
           }
           throw requestIdAlreadyUsed()
         }
+        txn.requireHealingPlanningAllowed(request.dataProviderResourceId)
         precondition(
           existing.uploadHealingOperation.state ==
             UploadHealingOperation.State.UPLOAD_HEALING_OPERATION_STATE_APPROVAL_REQUIRED ||
@@ -311,6 +315,10 @@ class SpannerUploadHealingOperationService(
         operation.state == UploadHealingOperation.State.UPLOAD_HEALING_OPERATION_STATE_APPROVED &&
           request.state == UploadHealingOperation.State.UPLOAD_HEALING_OPERATION_STATE_DRAINING
       ) {
+        if (txn.getActiveImpressionDeletionId(request.dataProviderResourceId) != null) {
+          // The controller retries ABORTED without moving the plan to NEEDS_ATTENTION.
+          throw Errors.impressionDeletionInProgress(Status.ABORTED)
+        }
         val fence = txn.getVidLabelingEvictionFence(request.dataProviderResourceId)
         precondition(
           fence?.state ==
@@ -473,6 +481,9 @@ class SpannerUploadHealingOperationService(
         throw Status.ABORTED.withDescription("upload_healing_operation etag mismatch")
           .asRuntimeException()
       }
+      if (txn.getActiveImpressionDeletionId(request.dataProviderResourceId) != null) {
+        throw Errors.impressionDeletionInProgress(Status.FAILED_PRECONDITION)
+      }
       val unassignedCandidate =
         txn
           .readRawImpressionUploadCorrectionCandidates(
@@ -521,9 +532,8 @@ class SpannerUploadHealingOperationService(
       }
       val fence = txn.getVidLabelingEvictionFence(request.dataProviderResourceId)
       if (fence == null) {
-        precondition(dispatchableUploadIds.isEmpty()) {
-          "the correction fence is missing while dispatchable work exists"
-        }
+        // Corrections detected during deletion are queued without a fence. The transaction above
+        // defers dispatchable work before claiming the draining fence for that plan.
         txn.insertVidLabelingEvictionFence(
           request.dataProviderResourceId,
           operation.uploadHealingOperationId,
@@ -1839,6 +1849,14 @@ class SpannerUploadHealingOperationService(
           .replacesRawImpressionUploadResourceId
     }
     return false
+  }
+
+  private suspend fun AsyncDatabaseClient.ReadContext.requireHealingPlanningAllowed(
+    provider: String
+  ) {
+    if (getActiveImpressionDeletionId(provider) != null) {
+      throw Errors.impressionDeletionInProgress(Status.ABORTED)
+    }
   }
 
   private fun precondition(condition: Boolean, message: () -> String) {

@@ -45,6 +45,30 @@ object Errors {
         }
       )
 
+  const val UPLOAD_HEALING_IN_PROGRESS = "UPLOAD_HEALING_IN_PROGRESS"
+  const val IMPRESSION_DELETION_IN_PROGRESS = "IMPRESSION_DELETION_IN_PROGRESS"
+
+  fun impressionDeletionInProgress(status: Status): StatusRuntimeException =
+    status
+      .withDescription("Wait for the DataProvider's impression deletion to finish")
+      .asRuntimeException(
+        errorInfo {
+          domain = DOMAIN
+          reason = IMPRESSION_DELETION_IN_PROGRESS
+        }
+      )
+
+  fun uploadHealingInProgress(): StatusRuntimeException =
+    Status.FAILED_PRECONDITION.withDescription(
+        "Finish the DataProvider's pending correction or upload healing before deleting"
+      )
+      .asRuntimeException(
+        errorInfo {
+          domain = DOMAIN
+          reason = UPLOAD_HEALING_IN_PROGRESS
+        }
+      )
+
   enum class Reason {
     DATA_PROVIDER_MISMATCH,
     IMPRESSION_METADATA_NOT_FOUND,

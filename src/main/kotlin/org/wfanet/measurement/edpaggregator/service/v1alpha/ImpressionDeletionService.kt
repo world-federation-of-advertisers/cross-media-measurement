@@ -175,6 +175,10 @@ class ImpressionDeletionService(
         e.status.code == Status.Code.ABORTED &&
           info?.domain == InternalErrors.DOMAIN &&
           info.reason == InternalErrors.IMPRESSION_DELETION_ATTEMPT_SUPERSEDED
+      val healingInProgress =
+        operation == Operation.CREATE &&
+          info?.domain == InternalErrors.DOMAIN &&
+          info.reason == InternalErrors.UPLOAD_HEALING_IN_PROGRESS
       val status =
         when (e.status.code) {
           Status.Code.INVALID_ARGUMENT ->
@@ -190,8 +194,12 @@ class ImpressionDeletionService(
             )
           Status.Code.FAILED_PRECONDITION ->
             Status.FAILED_PRECONDITION.withDescription(
-              if (operation == Operation.CREATE) "The DataProvider has an unfinished deletion"
-              else "The requested deletion transition is not allowed"
+              when {
+                healingInProgress ->
+                  "Finish the DataProvider's pending correction or upload healing, then retry deletion"
+                operation == Operation.CREATE -> "The DataProvider has an unfinished deletion"
+                else -> "The requested deletion transition is not allowed"
+              }
             )
           Status.Code.UNAVAILABLE -> Status.UNAVAILABLE
           Status.Code.DEADLINE_EXCEEDED -> Status.DEADLINE_EXCEEDED
@@ -206,8 +214,11 @@ class ImpressionDeletionService(
             if (superseded) Errors.Reason.IMPRESSION_DELETION_ATTEMPT_SUPERSEDED
             else Errors.Reason.ETAG_MISMATCH
           Status.Code.FAILED_PRECONDITION ->
-            if (operation == Operation.CREATE) Errors.Reason.IMPRESSION_DELETION_IN_PROGRESS
-            else Errors.Reason.IMPRESSION_DELETION_STATE_INVALID
+            when {
+              healingInProgress -> Errors.Reason.UPLOAD_HEALING_IN_PROGRESS
+              operation == Operation.CREATE -> Errors.Reason.IMPRESSION_DELETION_IN_PROGRESS
+              else -> Errors.Reason.IMPRESSION_DELETION_STATE_INVALID
+            }
           else -> null
         }
       if (reason == null) throw status.asRuntimeException()

@@ -28,6 +28,27 @@ import org.wfanet.measurement.internal.edpaggregator.RequisitionMetadataState as
 object Errors {
   const val DOMAIN = "edpaggregator.halo-cmm.org"
 
+  /** Rebuilds the allowlisted internal deletion conflict as a public error. */
+  fun translateImpressionDeletionInProgress(exception: StatusException): StatusRuntimeException? {
+    val code = exception.status.code
+    val detail = exception.errorInfo ?: return null
+    if (
+      code !in setOf(Status.Code.ABORTED, Status.Code.FAILED_PRECONDITION) ||
+        detail.domain != InternalErrors.DOMAIN ||
+        detail.reason != InternalErrors.IMPRESSION_DELETION_IN_PROGRESS
+    ) {
+      return null
+    }
+    return CommonErrors.buildStatusRuntimeException(
+      code,
+      "Wait for the DataProvider's impression deletion to finish",
+      errorInfo {
+        domain = DOMAIN
+        reason = Reason.IMPRESSION_DELETION_IN_PROGRESS.name
+      },
+    )
+  }
+
   enum class Reason {
     IMPRESSION_METADATA_NOT_FOUND,
     IMPRESSION_METADATA_ALREADY_EXISTS,
@@ -36,6 +57,7 @@ object Errors {
     IMPRESSION_DELETION_NOT_FOUND,
     IMPRESSION_DELETION_ALREADY_EXISTS,
     IMPRESSION_DELETION_IN_PROGRESS,
+    UPLOAD_HEALING_IN_PROGRESS,
     IMPRESSION_DELETION_STATE_INVALID,
     IMPRESSION_DELETION_ATTEMPT_SUPERSEDED,
     REQUISITION_METADATA_NOT_FOUND,

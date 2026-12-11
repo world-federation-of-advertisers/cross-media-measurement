@@ -14,6 +14,8 @@
 
 package org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner
 
+import com.google.cloud.ByteArray
+import com.google.cloud.spanner.Key
 import com.google.cloud.spanner.Mutation
 import com.google.cloud.spanner.Value
 import com.google.common.truth.Truth.assertThat
@@ -27,6 +29,7 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.junit.runners.JUnit4
+import org.wfanet.measurement.common.grpc.errorInfo
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.findRawImpressionUploadCorrectionCandidate
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.getRawImpressionUploadByResourceId
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.getVidLabelingEvictionFence
@@ -1361,6 +1364,67 @@ class SpannerUploadHealingOperationServiceTest {
   }
 
   @Test
+  fun `deletion reservation defers drafting and approving healing until it is released`() =
+    runBlocking {
+      insertCorrectionCandidate(CANDIDATE_IDS[0])
+      val service = SpannerUploadHealingOperationService(spannerDatabase.databaseClient)
+      val draft = draftRequest(listOf(CANDIDATE_IDS[0]), listOf(planStep(1L, SOURCE_UPLOAD_ID)))
+      val existing = service.reconcileUploadHealingOperation(draft)
+      val approve = approveUploadHealingOperationRequest {
+        dataProviderResourceId = DATA_PROVIDER_ID
+        uploadHealingOperationId = OPERATION_ID
+        etag = existing.etag
+        candidateDecisions +=
+          approvalDecision(RawImpressionUploadCorrectionCandidate.Decision.DECISION_APPLY_CANDIDATE)
+        requestId = APPROVE_REQUEST_ID
+      }
+      spannerDatabase.databaseClient.write(
+        listOf(
+          Mutation.newInsertBuilder("ImpressionDeletions")
+            .set("DataProviderResourceId")
+            .to(DATA_PROVIDER_ID)
+            .set("ImpressionDeletionResourceId")
+            .to("deletion")
+            .set("Details")
+            .to(ByteArray.copyFrom(byteArrayOf()))
+            .set("State")
+            .to(1L)
+            .set("CreateTime")
+            .to(Value.COMMIT_TIMESTAMP)
+            .set("UpdateTime")
+            .to(Value.COMMIT_TIMESTAMP)
+            .build(),
+          Mutation.newInsertBuilder("ActiveImpressionDeletions")
+            .set("DataProviderResourceId")
+            .to(DATA_PROVIDER_ID)
+            .set("ImpressionDeletionResourceId")
+            .to("deletion")
+            .build(),
+        )
+      )
+
+      val planError =
+        assertFailsWith<StatusRuntimeException> {
+          service.reconcileUploadHealingOperation(
+            replanRequest(existing.copy { reason = "replanned" }, etag = existing.etag)
+          )
+        }
+      assertThat(planError.status.code).isEqualTo(Status.Code.ABORTED)
+      assertThat(planError.errorInfo?.reason).isEqualTo("IMPRESSION_DELETION_IN_PROGRESS")
+      val approvalError =
+        assertFailsWith<StatusRuntimeException> { service.approveUploadHealingOperation(approve) }
+      assertThat(approvalError.status.code).isEqualTo(Status.Code.FAILED_PRECONDITION)
+      assertThat(approvalError.errorInfo?.reason).isEqualTo("IMPRESSION_DELETION_IN_PROGRESS")
+      assertThat(service.reconcileUploadHealingOperation(draft)).isEqualTo(existing)
+
+      spannerDatabase.databaseClient.write(
+        listOf(Mutation.delete("ActiveImpressionDeletions", Key.of(DATA_PROVIDER_ID)))
+      )
+      assertThat(service.approveUploadHealingOperation(approve).state)
+        .isEqualTo(UploadHealingOperation.State.UPLOAD_HEALING_OPERATION_STATE_DRAINING)
+    }
+
+  @Test
   fun `operation cannot be approved before every candidate is decided`() = runBlocking {
     insertCorrectionCandidate(CANDIDATE_IDS[0])
     val service = SpannerUploadHealingOperationService(spannerDatabase.databaseClient)
@@ -1885,12 +1949,7 @@ class SpannerUploadHealingOperationServiceTest {
   fun `approval reacquires draining fence for a deferred follow-up plan`() = runBlocking {
     insertCorrectionCandidate(CANDIDATE_IDS[0])
     spannerDatabase.databaseClient.write(
-      listOf(
-        Mutation.delete(
-          "VidLabelingEvictionFence",
-          com.google.cloud.spanner.Key.of(DATA_PROVIDER_ID),
-        )
-      )
+      listOf(Mutation.delete("VidLabelingEvictionFence", Key.of(DATA_PROVIDER_ID)))
     )
     val service = SpannerUploadHealingOperationService(spannerDatabase.databaseClient)
     val created =

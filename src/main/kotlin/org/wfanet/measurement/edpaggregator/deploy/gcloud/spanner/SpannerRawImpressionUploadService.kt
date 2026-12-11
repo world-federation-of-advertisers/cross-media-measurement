@@ -44,6 +44,7 @@ import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.findUploadB
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.findUploadByMarkRegistrationCompleteRequestId
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.findUploadHealingOperation
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.findVidLabelingEvictionFenceMutation
+import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.getActiveImpressionDeletionId
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.getImpressionDeletionCutoff
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.getImpressionScrubFenceAttempt
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.getRawImpressionUploadByResourceId
@@ -71,6 +72,7 @@ import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.updateRawIm
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.updateRawImpressionUploadRegistrationComplete
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.updateRawImpressionUploadState
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.updateVidLabelingEvictionFenceState
+import org.wfanet.measurement.edpaggregator.service.internal.Errors
 import org.wfanet.measurement.edpaggregator.service.internal.EtagMismatchException
 import org.wfanet.measurement.edpaggregator.service.internal.InvalidFieldValueException
 import org.wfanet.measurement.edpaggregator.service.internal.RawImpressionUploadAlreadyExistsException
@@ -205,6 +207,12 @@ class SpannerRawImpressionUploadService(
             return@run existing.rawImpressionUpload
           }
 
+          val deletionActive =
+            txn.getActiveImpressionDeletionId(request.dataProviderResourceId) != null
+          if (deletionActive && request.correctionCandidateId.isNotEmpty()) {
+            throw Errors.impressionDeletionInProgress(Status.FAILED_PRECONDITION)
+          }
+
           val latest =
             txn.findLatestUploadByDoneBlobUri(
               request.dataProviderResourceId,
@@ -261,7 +269,8 @@ class SpannerRawImpressionUploadService(
           val replacesResourceId = previous?.rawImpressionUpload?.rawImpressionUploadResourceId
           val activeEvictionFence = txn.getVidLabelingEvictionFence(request.dataProviderResourceId)
           val availabilityHandoffGateActive =
-            activeEvictionFence == null &&
+            !deletionActive &&
+              activeEvictionFence == null &&
               txn.hasAvailabilityHandoffOrCandidateGate(request.dataProviderResourceId)
           val processingDeferred =
             if (request.correctionCandidateId.isNotEmpty()) {
@@ -482,6 +491,12 @@ class SpannerRawImpressionUploadService(
           ) {
             throw Status.FAILED_PRECONDITION.withDescription(
                 "Impression deletion is no longer active"
+              )
+              .asRuntimeException()
+          }
+          if (attempt == null && txn.getActiveImpressionDeletionId(provider) != null) {
+            throw Status.FAILED_PRECONDITION.withDescription(
+                "Wait for impression deletion to finish before starting eviction"
               )
               .asRuntimeException()
           }

@@ -2512,6 +2512,19 @@ longest batch or the final cutover. Reuse the same `--request-id` and input file
 retry a submission. Metadata Storage accepts the next deletion for the provider
 only when the current one is complete or it was rejected during preflight.
 
+Deletion and upload correction run in the order they are accepted for the same
+provider:
+
+* **Correction accepted first:** Deletion returns `UPLOAD_HEALING_IN_PROGRESS`
+  even if the correction is still waiting for approval. Follow the
+  [upload healing runbook](../operations/healing-vid-labeling-uploads.md#inspect-a-correction)
+  to inspect the correction and finish healing. Then retry the deletion.
+* **Deletion accepted first:** Metadata Storage rejects new corrections with
+  `IMPRESSION_DELETION_IN_PROGRESS`. After deletion and cleanup finish, retry
+  with files that already reflect the deletion. Rejected corrections are not
+  queued. Unrelated uploads with only post-cutoff inputs can continue labeling,
+  except during final publication.
+
 For an isolated synthetic cloud run, register the queue and its dead-letter
 queue in the existing Secure Computation queue configuration. Use
 `type.googleapis.com/wfa.measurement.securecomputation.controlplane.v1alpha.WorkItem.WorkItemParams`
