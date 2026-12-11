@@ -48,6 +48,7 @@ import org.wfanet.measurement.edpaggregator.impressionscrub.ImpressionDeletionCo
 import org.wfanet.measurement.edpaggregator.impressionscrub.ImpressionDeletionTasks
 import org.wfanet.measurement.edpaggregator.impressionscrub.ScrubObjectVersion
 import org.wfanet.measurement.edpaggregator.v1alpha.CreateImpressionDeletionRequest
+import org.wfanet.measurement.edpaggregator.v1alpha.GetImpressionDeletionRequest
 import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionDeletion
 import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionDeletionServiceGrpcKt.ImpressionDeletionServiceCoroutineImplBase
 import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionDeletionServiceGrpcKt.ImpressionDeletionServiceCoroutineStub
@@ -141,7 +142,6 @@ class ImpressionScrubCommandTest {
         "--input-file=ids.csv",
         "--scrub-storage-config=deployment.properties",
         "--input-format=plaintext",
-        "--staging-prefix=gs://sample/staging",
         "--request-id=2dad4cd7-007b-4e64-a59b-e3b2ecad109e",
       )
     val column = "--reference-bucket-column=reference_bucket"
@@ -205,7 +205,7 @@ class ImpressionScrubCommandTest {
     val stagedId = BlobId.of("test-staging", "test-prefix/edp/impression-scrub-" + requestId, 17L)
     whenever(
         storage.create(
-          argThat<BlobInfo> { this.name == stagedId.name },
+          argThat<BlobInfo> { this.bucket == stagedId.bucket && this.name == stagedId.name },
           any<ByteArray>(),
           any<Storage.BlobTargetOption>(),
         )
@@ -273,26 +273,22 @@ class ImpressionScrubCommandTest {
         "--secure-computation-public-api-target=localhost",
         "--data-provider=dataProviders/edp",
         "--input-file=" + input.absolutePath,
-        "--scrub-storage-config=" + deploymentConfig(),
         "--input-format=plaintext",
-        "--staging-prefix=gs://test-staging/test-prefix",
         "--request-id=" + requestId,
         "--delete-archived-files",
       )
-    fun submit(column: String, replacementPrefix: String? = null): Triple<Int, String, String> {
+    val config = deploymentConfig()
+    fun submit(column: String, configPath: String = config): Triple<Int, String, String> {
       val output = StringWriter()
       val errors = StringWriter()
       val exit =
         main(
-          options
-            .map {
-              if (replacementPrefix != null && it.startsWith("--staging-prefix=")) {
-                "--staging-prefix=$replacementPrefix"
-              } else {
-                it
-              }
-            }
-            .toTypedArray() + ("--reference-bucket-column=" + column),
+          arrayOf(
+            "submit",
+            *options,
+            "--scrub-storage-config=$configPath",
+            "--reference-bucket-column=$column",
+          ),
           ImpressionScrubCommand({ storage }) { _, _, _ ->
             InProcessChannelBuilder.forName(serverName).build()
           },
@@ -302,8 +298,8 @@ class ImpressionScrubCommandTest {
       return Triple(exit, output.toString().trim(), errors.toString().trim())
     }
     try {
-      for (bad in listOf("gs://other/test-prefix", "gs://test-staging/test-prefix-other")) {
-        val (exit, _, errors) = submit("bucket", bad)
+      for (bad in listOf("", "file:///tmp/requests", "gs://test-staging/")) {
+        val (exit, _, errors) = submit("bucket", deploymentConfig(bad))
         assertThat(exit).isNotEqualTo(0)
         assertThat(errors).contains("configured input-prefix")
       }
@@ -314,7 +310,7 @@ class ImpressionScrubCommandTest {
       assertThat(failedErrors).contains(name)
       assertThat(failedErrors).contains("same --request-id=$requestId")
       assertThat(failedErrors).contains("UNAVAILABLE")
-      val (firstExit, firstOutput, firstErrors) = submit("bucket", "gs://test-staging/test-prefix/")
+      val (firstExit, firstOutput, firstErrors) = submit("bucket")
       assertWithMessage(firstErrors).that(firstExit).isEqualTo(0)
       assertThat(firstOutput).isEqualTo("$name PREPARING")
       val (retryExit, retryOutput, retryErrors) = submit("bucket")
@@ -329,6 +325,62 @@ class ImpressionScrubCommandTest {
           List(2) { ImpressionDeletionTasks.toWorkItem(ImpressionDeletionTasks.plan(name)) }
         )
       verify(storage, times(3)).readAllBytes(stagedId, Storage.BlobSourceOption.generationMatch())
+    } finally {
+      server.shutdownNow()
+    }
+  }
+
+  @Test
+  fun `status gets the deletion without storage, a config file, or a queue connection`() {
+    val name = "dataProviders/edp/impressionDeletions/deletion-test"
+    val requests = mutableListOf<GetImpressionDeletionRequest>()
+    val service =
+      object : ImpressionDeletionServiceCoroutineImplBase() {
+        override suspend fun getImpressionDeletion(
+          request: GetImpressionDeletionRequest
+        ): ImpressionDeletion {
+          val deadline = checkNotNull(Context.current().deadline)
+          assertThat(deadline.timeRemaining(TimeUnit.SECONDS)).isAtMost(30L)
+          requests += request
+          return ImpressionDeletion.newBuilder()
+            .setName(request.name)
+            .setState(ImpressionDeletion.State.SUCCEEDED)
+            .build()
+        }
+      }
+    val serverName = InProcessServerBuilder.generateName()
+    val server = InProcessServerBuilder.forName(serverName).addService(service).build().start()
+    val output = StringWriter()
+    val errors = StringWriter()
+    val endpoint = "metadata-storage:8443"
+    val certHost = "metadata.example.org"
+    val command =
+      ImpressionScrubCommand({ error("Status must not access storage") }) { target, _, host ->
+        assertThat(target).isEqualTo(endpoint)
+        assertThat(host).isEqualTo(certHost)
+        InProcessChannelBuilder.forName(serverName).build()
+      }
+    try {
+      val exit =
+        main(
+          arrayOf(
+            "status",
+            "--deletion=$name",
+            "--metadata-storage-public-api-target=$endpoint",
+            "--metadata-storage-public-api-cert-host=$certHost",
+            "--tls-cert-file=cert.pem",
+            "--tls-key-file=key.pem",
+            "--cert-collection-file=roots.pem",
+          ),
+          command,
+          PrintWriter(output),
+          PrintWriter(errors),
+        )
+
+      assertWithMessage(errors.toString()).that(exit).isEqualTo(ExitCode.OK)
+      assertThat(output.toString().trim()).isEqualTo("$name SUCCEEDED")
+      assertThat(requests)
+        .containsExactly(GetImpressionDeletionRequest.newBuilder().setName(name).build())
     } finally {
       server.shutdownNow()
     }
@@ -358,7 +410,6 @@ class ImpressionScrubCommandTest {
         "--input-file=$file",
         "--scrub-storage-config=${deploymentConfig()}",
         "--input-format=plaintext",
-        "--staging-prefix=gs://test-staging/test-prefix",
         "--request-id=2dad4cd7-007b-4e64-a59b-e3b2ecad109e",
         "--delete-archived-files",
         "--reference-bucket-column=campaign",
@@ -445,7 +496,7 @@ class ImpressionScrubCommandTest {
     verifyNoInteractions(storage)
   }
 
-  private fun deploymentConfig(): String {
+  private fun deploymentConfig(inputPrefix: String = "gs://test-staging/test-prefix/"): String {
     val labeler =
       temporaryFolder.newFile().apply {
         writeText(
@@ -475,7 +526,7 @@ class ImpressionScrubCommandTest {
       .newFile()
       .apply {
         writeText(
-          "providers=edp\ninput-prefix=gs://test-staging/test-prefix\nedp.event-id-columns=event_id\nvid-labeling-config=${labeler.absolutePath}\n"
+          "providers=edp\ninput-prefix=$inputPrefix\nedp.event-id-columns=event_id\nvid-labeling-config=${labeler.absolutePath}\n"
         )
       }
       .absolutePath

@@ -99,7 +99,7 @@ so archive deletion always requires an explicit choice. Give operators access to
 requests. Do not grant public access or configure upload notifications on this
 prefix. Grant operators `storage.objects.create` and `storage.objects.get` on the
 private request prefix so the CLI can verify retries against the staged generation.
-Use the worker's configured `input-prefix` as the CLI's `--staging-prefix`.
+The CLI reads the request staging location from the deletion worker's `input-prefix` setting.
 Use a lifecycle policy to expire request files after the allowed retry
 window; a retry needs the original object generation. Configure bucket
 retention and soft delete for the impression object prefixes according to the
@@ -151,7 +151,7 @@ For example, build `//src/main/kotlin/org/wfanet/measurement/edpaggregator/tools
 and invoke its launcher:
 
 ```shell
-ImpressionScrub \
+ImpressionScrub submit \
   --metadata-storage-public-api-target=METADATA_STORAGE_API_TARGET \
   --secure-computation-public-api-target=SECURE_COMPUTATION_API_TARGET \
   --secure-computation-public-api-cert-host=SECURE_COMPUTATION_CERT_HOST \
@@ -159,7 +159,6 @@ ImpressionScrub \
   --tls-key-file=CLIENT_KEY_PEM \
   --cert-collection-file=TRUSTED_ROOTS_PEM \
   --data-provider=dataProviders/DATA_PROVIDER_ID \
-  --staging-prefix=gs://PRIVATE_STAGING_BUCKET/scrub-requests \
   --request-id=REQUEST_UUID \
   --scrub-storage-config=gs://EDPA_CONFIG_BUCKET/impression-scrub.properties \
   --reference-bucket-column=publisher_reference_bucket \
@@ -187,11 +186,21 @@ at most 30 seconds for each request to Metadata Storage or Secure Computation.
    and options, even if the CLI printed no resource name. This resumes the
    same request and queues the planner if it is missing. An accepted request
    can block the next deletion for the EDP before its planner is queued.
-2. Use the printed resource name with Metadata Storage's
-   `GetImpressionDeletion` RPC to check the overall request. If a WorkItem
-   reaches `FAILED`, resolve the cause and use Secure Computation's
-   `RetryWorkItem` RPC on that item. Then continue monitoring the overall
-   deletion.
+2. Use the printed resource name to check the overall request with
+   `ImpressionScrub status`. It uses the same Metadata Storage endpoint and
+   operator certificate as submission.
+
+   ```shell
+   ImpressionScrub status \
+     --metadata-storage-public-api-target=METADATA_STORAGE_API_TARGET \
+     --tls-cert-file=CLIENT_CERT_PEM \
+     --tls-key-file=CLIENT_KEY_PEM \
+     --cert-collection-file=TRUSTED_ROOTS_PEM \
+     --deletion=dataProviders/DATA_PROVIDER_ID/impressionDeletions/DELETION_ID
+   ```
+
+   If a WorkItem reaches `FAILED`, resolve the cause and use Secure Computation's
+   `RetryWorkItem` RPC on that item. Then continue monitoring the overall deletion.
 3. Wait for the deletion resource to reach `SUCCEEDED` before confirming
    deletion and cleanup. A single WorkItem finishing or a GCS purge still
    pending under a retention policy is not confirmation. `REJECTED` means
