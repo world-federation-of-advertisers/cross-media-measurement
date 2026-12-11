@@ -61,19 +61,28 @@ suspend fun AsyncDatabaseClient.ReadContext.getImpressionDeletionFencePolicy(
   return row.toFencePolicy()
 }
 
-/**
- * Preserves rank and registration safeguards even if a partially applied attempt releases its
- * fence.
- */
+/** Reads the policy for the active deletion, including while the worker prepares files. */
+suspend fun AsyncDatabaseClient.ReadContext.getActiveImpressionDeletionFencePolicy(
+  provider: String
+): ImpressionDeletionFencePolicy? = readActiveImpressionDeletion(provider)?.toFencePolicy()
+
+/** Preserves registration safeguards after a partially applied attempt releases its fence. */
 suspend fun AsyncDatabaseClient.ReadContext.getApplyingImpressionDeletionFencePolicy(
   provider: String
-): ImpressionDeletionFencePolicy? {
+): ImpressionDeletionFencePolicy? =
+  readActiveImpressionDeletion(provider)
+    ?.takeIf { it.state() in setOf(State.APPLYING, State.RANKS_CLEANED) }
+    ?.toFencePolicy()
+
+private suspend fun AsyncDatabaseClient.ReadContext.readActiveImpressionDeletion(
+  provider: String
+): Struct? {
   val id = getActiveImpressionDeletionId(provider) ?: return null
-  val row =
-    readRow("ImpressionDeletions", Key.of(provider, id), listOf("State", "Details", "CreateTime"))
-      ?: return null
-  if (row.state() !in setOf(State.APPLYING, State.RANKS_CLEANED)) return null
-  return row.toFencePolicy()
+  return readRow(
+    "ImpressionDeletions",
+    Key.of(provider, id),
+    listOf("State", "Details", "CreateTime"),
+  )
 }
 
 private fun Struct.toFencePolicy(): ImpressionDeletionFencePolicy? {
