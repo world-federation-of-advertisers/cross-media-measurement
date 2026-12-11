@@ -2586,9 +2586,20 @@ a new private manifest format and cannot resume plans written in the old format.
 
 The CLI requires `--metadata-storage-public-api-target` and accepts
 optionally `--metadata-storage-public-api-cert-host`. It prints the overall
-deletion resource and state. Reuse the same `--request-id` and input file to
+deletion resource and state. For a job that exhausts its attempts, use the existing
+Secure Computation WorkItem retry operation on the failed item. The renewable
+attempt lease runs without an overall timeout by default. If the worker sets
+`WORK_ITEM_ATTEMPT_MAX_RUNTIME_SECONDS`, choose a value long enough for the
+longest batch or the final cutover. Reuse the same `--request-id` and input file to
 retry a submission. Metadata Storage accepts the next deletion for the provider
 only when the current one is complete or it was rejected during preflight.
+
+For an isolated synthetic cloud run, register the queue and its dead-letter
+queue in the existing Secure Computation queue configuration. Use
+`type.googleapis.com/wfa.measurement.securecomputation.controlplane.v1alpha.WorkItem.WorkItemParams`
+as the parameter type, as for the single-worker deletion queue. Give the
+fixture worker the batched subscription. The test does not provision or
+reconfigure a shared environment.
 
 Set `vid-labeling-config` to the same trusted configuration used by the VID
 Labeling Dispatcher. The worker reads it at startup. If the mapping changes,
@@ -2596,8 +2607,9 @@ finish any active deletion requests, restart the worker with the updated mapping
 and then resume submissions. A deletable column must feed `user_id` or
 `user_id_fingerprint` for the EDP. This includes email, phone, logged-in and
 logged-out IDs, and all ten proprietary ID spaces. If a column also feeds a
-nonidentity labeler field or an entity key, it is protected. Event IDs and event ID fingerprints are protected,
-including explicitly configured event ID columns. For a Parquet
+nonidentity labeler field, an event template, or an entity key, it is protected.
+Event IDs and event ID fingerprints are protected, including explicitly configured
+event ID columns. For a Parquet
 column annotated as an unsigned integer, use unsigned decimal values in the CSV.
 
 Use exclusive provider prefixes. Raw file names end in `.parquet`. Configure `rank-prefix`
