@@ -88,7 +88,6 @@ message ImpressionScrubPublication {
           "edpaggregator.halo-cmm.org/RankIndexBlob"
     ];
 
-
     // The previously registered SHA-256 checksum. May be unset on older maps.
     bytes old_checksum = 3 [(google.api.field_behavior) = OPTIONAL];
 
@@ -204,7 +203,6 @@ message FinalizeImpressionScrubPublicationRequest {
     (google.api.field_behavior) = REQUIRED,
     (google.api.field_info).format = UUID4
   ];
-
 
   // The token returned by Prepare or LookupPending for this operation.
   string publication_token = 6 [(google.api.field_behavior) = REQUIRED];
