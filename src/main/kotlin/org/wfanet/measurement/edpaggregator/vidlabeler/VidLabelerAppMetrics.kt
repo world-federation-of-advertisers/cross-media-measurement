@@ -17,6 +17,7 @@
 package org.wfanet.measurement.edpaggregator.vidlabeler
 
 import io.opentelemetry.api.common.AttributeKey
+import io.opentelemetry.api.common.Attributes
 import io.opentelemetry.api.metrics.DoubleHistogram
 import io.opentelemetry.api.metrics.LongCounter
 import io.opentelemetry.api.metrics.Meter
@@ -69,7 +70,15 @@ class VidLabelerAppMetrics(meter: Meter = Instrumentation.meter) {
       .histogramBuilder("edpa.vid_labeler_app.work_item_duration")
       .setDescription("Wall time to process one VID-labeling WorkItem")
       .setUnit("s")
-      // Keep the default bounds and extend them past the four-hour paging threshold.
+      .build()
+
+  // Keep the original histogram layout for existing dashboards and mixed-version workers.
+  // The four-hour alert may only aggregate this separately named metric.
+  private val workItemDurationV2Histogram: DoubleHistogram =
+    meter
+      .histogramBuilder("edpa.vid_labeler_app.work_item_duration_v2")
+      .setDescription("Wall time to process one VID-labeling WorkItem (extended buckets)")
+      .setUnit("s")
       .setExplicitBucketBoundariesAdvice(
         listOf(
           0.0,
@@ -95,6 +104,12 @@ class VidLabelerAppMetrics(meter: Meter = Instrumentation.meter) {
         )
       )
       .build()
+
+  /** Records the same WorkItem duration in the historical and extended histograms. */
+  fun recordWorkItemDuration(seconds: Double, attributes: Attributes) {
+    workItemDurationHistogram.record(seconds, attributes)
+    workItemDurationV2Histogram.record(seconds, attributes)
+  }
 
   /** Attribute key for the `DataProvider` resource name. */
   val DATA_PROVIDER_ATTR: AttributeKey<String> =
