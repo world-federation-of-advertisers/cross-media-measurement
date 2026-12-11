@@ -32,8 +32,11 @@ import io.grpc.Status
 import io.grpc.StatusException
 import io.grpc.StatusRuntimeException
 import io.opentelemetry.api.GlobalOpenTelemetry
+import io.opentelemetry.api.common.AttributeKey
+import io.opentelemetry.api.common.Attributes
 import io.opentelemetry.sdk.OpenTelemetrySdk
 import io.opentelemetry.sdk.metrics.SdkMeterProvider
+import io.opentelemetry.sdk.metrics.data.MetricData
 import io.opentelemetry.sdk.testing.exporter.InMemoryMetricReader
 import io.opentelemetry.sdk.testing.exporter.InMemorySpanExporter
 import io.opentelemetry.sdk.trace.SdkTracerProvider
@@ -1468,8 +1471,17 @@ class VidLabelerAppTest {
       }
       val recordingThrottlers = VidLabelingRpcThrottlersTestHelper.recording()
 
-      val app = createApp(rpcThrottlers = recordingThrottlers.throttlers)
-      app.runWork(buildMessage(nonMemoizedParams()))
+      val reader = InMemoryMetricReader.create()
+      SdkMeterProvider.builder().registerMetricReader(reader).build().use { meterProvider ->
+        val app =
+          createApp(
+            rpcThrottlers = recordingThrottlers.throttlers,
+            metrics = VidLabelerAppMetrics(meterProvider.get("test")),
+          )
+        app.runWork(buildMessage(nonMemoizedParams()))
+
+        assertWorkItemDurationMetrics(reader.collectAllMetrics().associateBy { it.name }, null)
+      }
 
       val captor = argumentCaptor<MarkVidLabelingJobSucceededRequest>()
       verifyBlocking(vidLabelingJobsService) { markVidLabelingJobSucceeded(captor.capture()) }
@@ -3513,12 +3525,31 @@ class VidLabelerAppTest {
     // The done_blobs_written counter is incremented in VidLabelerApp.writeDoneBlob, which needs the
     // footer event_date; this WorkItem carries no input files so no marker (and no increment) is
     // produced. See the TODO in VidLabelerApp.resolveSharedEventDate.
-    assertThat(
-        collected.getValue("edpa.vid_labeler_app.work_item_duration").histogramData.points.sumOf {
-          it.count
-        }
-      )
-      .isEqualTo(1L)
+    assertWorkItemDurationMetrics(collected, MODEL_LINE)
+  }
+
+  @Test
+  fun `duration telemetry distinguishes three and five hours only in the extended histogram`() {
+    val reader = InMemoryMetricReader.create()
+    SdkMeterProvider.builder().registerMetricReader(reader).build().use { meterProvider ->
+      val metrics = VidLabelerAppMetrics(meterProvider.get("test"))
+      metrics.recordWorkItemDuration(10_800.0, Attributes.empty())
+      metrics.recordWorkItemDuration(18_000.0, Attributes.empty())
+
+      val collected = reader.collectAllMetrics().associateBy { it.name }
+      val legacy = collected.getValue("edpa.vid_labeler_app.work_item_duration")
+      val oldPoint = legacy.histogramData.points.single()
+      assertThat(oldPoint.boundaries.last()).isEqualTo(10_000.0)
+      assertThat(oldPoint.counts.last()).isEqualTo(2L)
+
+      val extended = collected.getValue("edpa.vid_labeler_app.work_item_duration_v2")
+      val newPoint = extended.histogramData.points.single()
+      val thresholdBucket = newPoint.boundaries.indexOf(14_400.0)
+      assertThat(thresholdBucket).isAtLeast(0)
+      assertThat(newPoint.counts.take(thresholdBucket + 1).sum()).isEqualTo(1L)
+      assertThat(newPoint.counts.drop(thresholdBucket + 1).sum()).isEqualTo(1L)
+      assertThat(newPoint.counts.last()).isEqualTo(0L)
+    }
   }
 
   @Test
@@ -3558,12 +3589,7 @@ class VidLabelerAppTest {
           } ?: 0L
         )
         .isEqualTo(0L)
-      assertThat(
-          collected.getValue("edpa.vid_labeler_app.work_item_duration").histogramData.points.sumOf {
-            it.count
-          }
-        )
-        .isEqualTo(1L)
+      assertWorkItemDurationMetrics(collected, MODEL_LINE)
       val failureLog =
         logRecords.single {
           it.message.contains("event=edpa.vid_labeling.label.job_succeeded ") &&
@@ -3654,6 +3680,29 @@ class VidLabelerAppTest {
 
       assertMemoizedUploadRejected(taskParams().copy { rawImpressionUpload = "$UPLOAD-other" })
     }
+
+  private fun assertWorkItemDurationMetrics(
+    collected: Map<String, MetricData>,
+    modelLine: String?,
+  ) {
+    val legacy = collected.getValue("edpa.vid_labeler_app.work_item_duration")
+    val extended = collected.getValue("edpa.vid_labeler_app.work_item_duration_v2")
+    assertThat(legacy.unit).isEqualTo("s")
+    assertThat(extended.unit).isEqualTo("s")
+
+    val oldPoint = legacy.histogramData.points.single()
+    val newPoint = extended.histogramData.points.single()
+    assertThat(oldPoint.count).isEqualTo(1L)
+    assertThat(newPoint.count).isEqualTo(1L)
+    assertThat(newPoint.sum).isEqualTo(oldPoint.sum)
+    assertThat(newPoint.attributes).isEqualTo(oldPoint.attributes)
+    assertThat(
+        oldPoint.attributes.get(AttributeKey.stringKey("edpa.vid_labeler_app.data_provider"))
+      )
+      .isEqualTo(DATA_PROVIDER_NAME)
+    assertThat(oldPoint.attributes.get(AttributeKey.stringKey("edpa.vid_labeler_app.model_line")))
+      .isEqualTo(modelLine)
+  }
 
   private suspend fun assertMemoizedUploadRejected(params: VidLabelerParams) {
     val error =

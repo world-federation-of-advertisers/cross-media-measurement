@@ -52,7 +52,7 @@ def check_worker_policies(plan, project):
         'edpa_system_rpc_errors': ('rpc_service', 'rpc_method', 'edp-aggregator-system-api-server-container'),
         'secure_public_rpc_errors': ('rpc_service', 'rpc_method', 'secure-computation-public-api-server-container'),
         'secure_internal_rpc_errors': ('rpc_service', 'rpc_method', 'secure-computation-internal-api-server-container'),
-        'vid_work_item_latency': ('histogram_quantile(0.95', 'edpa_vid_labeler_app_model_line', '> 14400'),
+        'vid_work_item_latency': ('workload.googleapis.com/edpa.vid_labeler_app.work_item_duration_v2_bucket"', 'histogram_quantile(0.95', '[1h]', 'edpa_vid_labeler_app_data_provider', 'edpa_vid_labeler_app_model_line', '> 14400'),
         'fulfilment_report_latency': ('workload.googleapis.com/edpa.results_fulfiller.report_fulfillment_latency_by_provider_bucket"', 'edpa_data_provider_name', '> 10800'),
         'fulfilment_requisition_latency': ('workload.googleapis.com/edpa.results_fulfiller.requisition_fulfillment_latency_by_provider_bucket"', 'edpa_data_provider_name', '> 10800'),
         'results_fulfiller_empty_metadata_retries': ('sum by (project_id)', 'empty_metadata_retries', '[5m]'),
@@ -96,6 +96,8 @@ def check_worker_policies(plan, project):
         assert resource["address"] == prefix + json.dumps(name) + "]", name
         assert "project_id=" + json.dumps(project) in rule["query"], name
         assert all(term in rule["query"] for term in expected_terms.get(name, ())), name
+        if name == "vid_work_item_latency":
+            assert 'edpa.vid_labeler_app.work_item_duration_bucket"' not in rule["query"], name
         if name.startswith("oldest_active_"):
             for count_metric in ("work_item_snapshot_time", "work_item_snapshot_valid", "work_items_by_state"):
                 assert count_metric not in rule["query"], (name, count_metric)
