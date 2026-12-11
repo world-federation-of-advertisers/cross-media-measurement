@@ -52,11 +52,16 @@ message ImpressionDeletionBatchManifest {
 // A contiguous piece of the raw inventory in GCS name order.
 message ImpressionDeletionInventoryChunk {
   int32 index = 1;
+  // Object family paired with its assigned batch.
   message IndexedFamily {
+    // The live and archived generations at this URI.
     ImpressionDeletionBatchManifest.FileFamily family = 1;
+
+    // Zero-based index of the batch containing this family.
     int32 batch_index = 2;
   }
 
+  // Object families and batch assignments in inventory order.
   repeated IndexedFamily families = 2;
 }
 
