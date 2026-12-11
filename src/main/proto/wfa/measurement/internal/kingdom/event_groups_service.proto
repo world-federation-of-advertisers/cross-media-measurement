@@ -115,6 +115,7 @@ message StreamEventGroupsRequest {
     message After {
       EventGroupKey event_group_key = 1;
       google.protobuf.Timestamp data_availability_start_time = 2;
+      google.protobuf.Timestamp update_time = 3;
     }
     After after = 13;
 
@@ -133,6 +134,10 @@ message StreamEventGroupsRequest {
     // Set of entity types which [EventGroup.EntityKey.entity_type][] of
     // [EventGroup.entity_key][] must be in.
     repeated string entity_type_in = 17;
+
+    // Exclusive bounds on the latest update time, including deletion.
+    google.protobuf.Timestamp updated_after = 18;
+    google.protobuf.Timestamp updated_before = 19;
   }
   Filter filter = 1;
 
@@ -146,6 +151,7 @@ message StreamEventGroupsRequest {
     enum Field {
       FIELD_NOT_SPECIFIED = 0;
       DATA_AVAILABILITY_START_TIME = 1;
+      UPDATE_TIME = 2;
     }
     // Field to order by.
     Field field = 1;
