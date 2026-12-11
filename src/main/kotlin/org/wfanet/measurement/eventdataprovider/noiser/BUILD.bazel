@@ -15,5 +15,7 @@ kt_jvm_library(
     ],
     deps = [
         "//imports/java/org/apache/commons/math3",
+        "//src/main/kotlin/org/wfanet/measurement/computation:differential_privacy_params",
+        "//src/main/kotlin/org/wfanet/measurement/computation:gaussian_mechanism",
     ],
 )

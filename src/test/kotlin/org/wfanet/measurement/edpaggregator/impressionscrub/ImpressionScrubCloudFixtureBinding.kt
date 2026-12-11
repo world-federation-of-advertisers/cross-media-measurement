@@ -14,6 +14,8 @@
 
 package org.wfanet.measurement.edpaggregator.impressionscrub
 
+import com.google.cloud.storage.BucketInfo
+import java.time.Duration
 import java.util.Properties
 
 /** The only deployment where this test is allowed to remove stored archives. */
@@ -24,7 +26,7 @@ internal object ImpressionScrubCloudFixtureBinding {
   const val MODEL_LINE =
     "modelProviders/scrub-fixture/modelSuites/scrub-fixture/modelLines/scrub-target"
   const val KEK =
-    "gcp-kms://projects/halo-cmm-dev/locations/global/keyRings/edpa-scrub-fixture/cryptoKeys/impressions"
+    "gcp-kms://projects/halo-cmm-dev/locations/global/keyRings/edpa-impression-deletion-fixture/cryptoKeys/impressions"
   const val CATALOG = "system.edp-aggregator.dev.halo-cmm.org:8443"
   const val CONTROL_PLANE = "v1alpha.secure-computation.dev.halo-cmm.org:8443"
   const val CONFIG_BUCKET = "edpa-configs-storage-dev-bucket"
@@ -46,6 +48,13 @@ internal object ImpressionScrubCloudFixtureBinding {
       setProperty("metadata-target", CATALOG)
       setProperty("secure-computation-target", CONTROL_PLANE)
       setProperty("scrub-storage-config", CONFIG_URI)
+    }
+  }
+
+  fun requireSoftDeleteDisabled(bucket: BucketInfo) {
+    val policy = bucket.softDeletePolicy
+    check(policy == null || policy.retentionDuration == Duration.ZERO) {
+      "The synthetic fixture bucket must have soft delete disabled"
     }
   }
 

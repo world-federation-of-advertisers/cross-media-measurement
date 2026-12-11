@@ -17,7 +17,6 @@ package org.wfanet.measurement.edpaggregator.impressionscrub
 import com.google.cloud.storage.BlobId
 import com.google.cloud.storage.Storage
 import com.google.cloud.storage.StorageException
-import java.time.Duration
 import java.time.LocalDate
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.Dispatchers
@@ -111,8 +110,7 @@ class GcsImpressionScrubInventory(
         if (
           view != View.SOFT_DELETED ||
             e.code != 400 ||
-            source.bucket !in verifiedNoSoftDeletedCopies ||
-            storage.get(source.bucket)?.softDeletePolicy?.retentionDuration != Duration.ZERO
+            !storage.canSkipSoftDeletedList(source.bucket, verifiedNoSoftDeletedCopies)
         ) {
           throw e
         }
@@ -371,11 +369,10 @@ class GcsImpressionScrubInventory(
       rawGenerations(prefix, Storage.BlobListOption.softDeleted(true))
     } catch (e: StorageException) {
       if (
-        e.code != 400 ||
-          prefix.bucket !in verifiedNoSoftDeletedCopies ||
-          storage.get(prefix.bucket)?.softDeletePolicy?.retentionDuration != Duration.ZERO
-      )
+        e.code != 400 || !storage.canSkipSoftDeletedList(prefix.bucket, verifiedNoSoftDeletedCopies)
+      ) {
         throw e
+      }
       emptyList()
     }
   }

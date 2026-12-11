@@ -70,7 +70,7 @@ class ImpressionScrubAppRunner : BaseTeeAppRunner() {
       require(googleProjectId == "halo-cmm-dev" && providers == setOf("edpa-scrub-cloud-fixture"))
       require(
         syntheticKek ==
-          "gcp-kms://projects/halo-cmm-dev/locations/global/keyRings/edpa-scrub-fixture/cryptoKeys/impressions"
+          "gcp-kms://projects/halo-cmm-dev/locations/global/keyRings/edpa-impression-deletion-fixture/cryptoKeys/impressions"
       )
     }
     val byProvider =

@@ -28,10 +28,9 @@ class ScrubPublicationPeerInterceptor(
   private val allowedCertificates: (String) -> Set<X509Certificate>,
   private val denialDescription: String,
 ) : ServerInterceptor {
-  constructor(clientCertificate: X509Certificate) : this(
-    { setOf(clientCertificate) },
-    "Unauthorized publication client",
-  )
+  constructor(
+    clientCertificate: X509Certificate
+  ) : this({ setOf(clientCertificate) }, "Unauthorized publication client")
 
   override fun <ReqT : Any, RespT : Any> interceptCall(
     call: ServerCall<ReqT, RespT>,
@@ -45,11 +44,11 @@ class ScrubPublicationPeerInterceptor(
       } catch (_: SSLPeerUnverifiedException) {
         null
       }
-    if (peerCertificate == null || peerCertificate !in allowedCertificates(call.methodDescriptor.fullMethodName)) {
-      call.close(
-        Status.PERMISSION_DENIED.withDescription(denialDescription),
-        Metadata(),
-      )
+    if (
+      peerCertificate == null ||
+        peerCertificate !in allowedCertificates(call.methodDescriptor.fullMethodName)
+    ) {
+      call.close(Status.PERMISSION_DENIED.withDescription(denialDescription), Metadata())
       return object : ServerCall.Listener<ReqT>() {}
     }
     return next.startCall(call, headers)
