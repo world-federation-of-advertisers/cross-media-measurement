@@ -1,13 +1,15 @@
 load("@wfa_common_jvm//build:defs.bzl", "test_target")
 load("@wfa_rules_kotlin_jvm//kotlin:defs.bzl", "kt_jvm_library")
 
+_DEFAULT_VISIBILITY = [
+    "//src/main/kotlin/org/wfanet/measurement/edpaggregator/deploy:__subpackages__",
+    "//src/main/kotlin/org/wfanet/measurement/integration/common:__subpackages__",
+    "//src/test/kotlin/org/wfanet/measurement/edpaggregator/vidlabeling:__pkg__",
+    test_target(":__pkg__"),
+]
+
 package(
-    default_visibility = [
-        "//src/main/kotlin/org/wfanet/measurement/edpaggregator/deploy:__subpackages__",
-        "//src/main/kotlin/org/wfanet/measurement/integration/common:__subpackages__",
-        "//src/test/kotlin/org/wfanet/measurement/edpaggregator/vidlabeling:__pkg__",
-        test_target(":__pkg__"),
-    ],
+    default_visibility = _DEFAULT_VISIBILITY,
 )
 
 kt_jvm_library(
@@ -292,6 +294,7 @@ kt_jvm_library(
     srcs = [
         "RankIndexBlobService.kt",
     ],
+    visibility = _DEFAULT_VISIBILITY + ["//src/test/kotlin/org/wfanet/measurement/edpaggregator/deploy/gcloud/vidlabeling:__pkg__"],
     deps = [
         ":encrypted_dek_conversions",
         "//src/main/kotlin/org/wfanet/measurement/edpaggregator/service:errors",

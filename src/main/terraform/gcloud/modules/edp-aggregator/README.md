@@ -331,3 +331,31 @@ IAM grants and failure alerts. The DataWatcher configuration upload depends on
 the queue and its publisher grant, so raw-upload routes can use the queue in the
 same apply. The dispatcher also accepts legacy HTTP deliveries. See the
 [migration and retry guide](../../../../../../docs/operations/migrating-vid-labeling-dispatch.md).
+
+## VID intermediate cleanup
+
+The `vid_intermediate_cleanup` input is optional on both this module and the
+CMMS Terraform root. Omit it to leave the schedule and cleanup permissions
+disabled. Start in report mode and check the fixed outcome counts before
+enabling deletion:
+
+```hcl
+vid_intermediate_cleanup = {
+  schedule = "15 */2 * * *"
+  mode     = "report"
+}
+```
+
+The separate scheduler uses the monitor health scheduler's time zone. The
+age floor defaults to seven days (`grace_days`); `page_size`, `max_pages`, and
+`seconds` bound the work started by each invocation. The scheduler allows headroom for
+in-flight storage requests and checkpoint writes. Report and delete modes have separate
+checkpoints in the config bucket. Report mode can update its checkpoints but
+has no grant to delete intermediate objects. The module grants access to
+its EDP Aggregator bucket. If rank or subpool maps are in a separate bucket,
+grant the monitor access to list that bucket and, for delete mode, delete
+only its intermediate upload objects. Keep the providers that owned existing
+objects in the monitor configuration until their objects are reconciled.
+
+See [the pipeline documentation](../../../../../../docs/edpaggregator/memoized-rank-labeling.md)
+for rollout, legacy retirement, and rollback.

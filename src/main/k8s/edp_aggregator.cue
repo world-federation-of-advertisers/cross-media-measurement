@@ -51,6 +51,7 @@ let MountRoot = "/etc/\(#AppName)/edp-aggregator"
 	}
 
 	_edpAggregatorSecretName: string
+	_vidRankLegacyPublicationClosed: bool | *false
 
 	_debugVerboseGrpcClientLoggingFlag: "--debug-verbose-grpc-client-logging=\(_verboseGrpcClientLogging)"
 	_debugVerboseGrpcServerLoggingFlag: "--debug-verbose-grpc-server-logging=\(_verboseGrpcServerLogging)"
@@ -107,6 +108,7 @@ let MountRoot = "/etc/\(#AppName)/edp-aggregator"
 	}
 	deployments: {
 		"edp-aggregator-internal-api-server": {
+			_container: _envVars: VID_RANK_LEGACY_PUBLICATION_CLOSED: value: "\(_vidRankLegacyPublicationClosed)"
 			_container: args: [
 						_debugVerboseGrpcServerLoggingFlag,
 						"--cert-collection-file=\(MountRoot)/config/trusted_certs.pem",

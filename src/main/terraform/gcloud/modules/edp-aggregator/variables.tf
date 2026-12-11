@@ -643,6 +643,38 @@ variable "vid_labeling_monitor_scheduler_config" {
   nullable = false
 }
 
+variable "vid_intermediate_cleanup" {
+  description = "Optional schedule and work limits for VID intermediate cleanup. Null disables the schedule and write permissions."
+  type = object({
+    schedule   = string
+    mode       = optional(string, "report")
+    grace_days = optional(number, 7)
+    page_size  = optional(number, 100)
+    max_pages  = optional(number, 16)
+    seconds    = optional(number, 60)
+  })
+  default = null
+
+  validation {
+    condition = var.vid_intermediate_cleanup == null ? true : (
+      contains(["report", "delete"], var.vid_intermediate_cleanup.mode) &&
+      var.vid_intermediate_cleanup.grace_days >= 7 &&
+      var.vid_intermediate_cleanup.grace_days <= 365 &&
+      var.vid_intermediate_cleanup.grace_days == floor(var.vid_intermediate_cleanup.grace_days) &&
+      var.vid_intermediate_cleanup.page_size >= 1 &&
+      var.vid_intermediate_cleanup.page_size <= 1000 &&
+      var.vid_intermediate_cleanup.page_size == floor(var.vid_intermediate_cleanup.page_size) &&
+      var.vid_intermediate_cleanup.max_pages >= 1 &&
+      var.vid_intermediate_cleanup.max_pages <= 100 &&
+      var.vid_intermediate_cleanup.max_pages == floor(var.vid_intermediate_cleanup.max_pages) &&
+      var.vid_intermediate_cleanup.seconds >= 15 &&
+      var.vid_intermediate_cleanup.seconds <= 90 &&
+      var.vid_intermediate_cleanup.seconds == floor(var.vid_intermediate_cleanup.seconds)
+    )
+    error_message = "Use report or delete mode and integer limits: grace_days 7–365, page_size 1–1000, max_pages 1–100, seconds 15–90."
+  }
+}
+
 variable "vid_labeling_dispatch_scheduler_config" {
   description = "Configuration for Google Cloud Scheduler to trigger the VidLabelingMonitor dispatch cadence (?mode=dispatch)."
   type = object({
