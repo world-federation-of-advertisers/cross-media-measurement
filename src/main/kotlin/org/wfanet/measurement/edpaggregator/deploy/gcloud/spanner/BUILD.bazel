@@ -207,6 +207,7 @@ kt_jvm_library(
     visibility = ["//visibility:private"],
     deps = [
         ":internal_api_services",
+        ":spanner_impression_deletion_service",
         ":spanner_impression_scrub_publication_service",
         "//src/main/kotlin/org/wfanet/measurement/common/grpc:interceptors",
         "//src/main/kotlin/org/wfanet/measurement/common/grpc:rate_limiter_provider",
@@ -299,5 +300,20 @@ kt_jvm_library(
         "//src/main/proto/wfa/measurement/internal/edpaggregator:impression_scrub_publication_service_kt_jvm_grpc_proto",
         "@wfa_common_jvm//imports/java/com/google/protobuf",
         "@wfa_common_jvm//imports/java/io/grpc:api",
+    ],
+)
+
+kt_jvm_library(
+    name = "spanner_impression_deletion_service",
+    srcs = ["SpannerImpressionDeletionService.kt"],
+    deps = [
+        "//src/main/kotlin/org/wfanet/measurement/common/api:etags",
+        "//src/main/proto/wfa/measurement/internal/edpaggregator:impression_deletion_service_kt_jvm_grpc_proto",
+        "@wfa_common_jvm//imports/java/com/google/cloud:core",
+        "@wfa_common_jvm//imports/java/com/google/cloud/spanner",
+        "@wfa_common_jvm//imports/java/com/google/protobuf",
+        "@wfa_common_jvm//imports/java/io/grpc:api",
+        "@wfa_common_jvm//src/main/kotlin/org/wfanet/measurement/common",
+        "@wfa_common_jvm//src/main/kotlin/org/wfanet/measurement/gcloud/spanner",
     ],
 )

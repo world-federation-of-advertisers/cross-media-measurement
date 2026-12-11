@@ -160,3 +160,6 @@ databaseChangeLog:
   - include:
       file: allow-rank-index-blob-replacement.sql
       relativeToChangeLogFile: true
+  - include:
+      file: create-impression-deletion-schema.sql
+      relativeToChangeLogFile: true

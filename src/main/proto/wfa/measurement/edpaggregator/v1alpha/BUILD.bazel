@@ -746,3 +746,21 @@ kt_jvm_grpc_proto_library(
     name = "impression_scrub_publication_service_kt_jvm_grpc_proto",
     deps = [":impression_scrub_publication_service_proto"],
 )
+
+proto_library(
+    name = "impression_deletion_service_proto",
+    srcs = ["impression_deletion_service.proto"],
+    strip_import_prefix = _IMPORT_PREFIX,
+    deps = [
+        ":impression_scrub_params_proto",
+        "@com_google_googleapis//google/api:client_proto",
+        "@com_google_googleapis//google/api:field_behavior_proto",
+        "@com_google_googleapis//google/api:resource_proto",
+        "@com_google_protobuf//:timestamp_proto",
+    ],
+)
+
+kt_jvm_grpc_proto_library(
+    name = "impression_deletion_service_kt_jvm_grpc_proto",
+    deps = [":impression_deletion_service_proto"],
+)
