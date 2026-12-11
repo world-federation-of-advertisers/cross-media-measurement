@@ -1,0 +1,91 @@
+// Copyright 2026 The Cross-Media Measurement Authors
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+syntax = "proto3";
+
+package wfa.measurement.internal.edpaggregator;
+
+import "google/protobuf/timestamp.proto";
+
+option java_package = "org.wfanet.measurement.internal.edpaggregator";
+option java_multiple_files = true;
+option java_outer_classname = "ImpressionDeletionServiceProto";
+
+service ImpressionDeletionService {
+  rpc CreateImpressionDeletion(CreateImpressionDeletionRequest)
+      returns (ImpressionDeletion);
+  rpc GetImpressionDeletion(GetImpressionDeletionRequest)
+      returns (ImpressionDeletion);
+  rpc AdvanceImpressionDeletion(AdvanceImpressionDeletionRequest)
+      returns (ImpressionDeletion);
+}
+
+message ImpressionDeletionKey {
+  string data_provider_resource_id = 1;
+  string impression_deletion_resource_id = 2;
+}
+
+// Immutable options stored with the deletion.
+message ImpressionDeletionDetails {
+  enum InputFormat {
+    INPUT_FORMAT_UNSPECIFIED = 0;
+    PLAINTEXT = 1;
+    EDP_KMS = 2;
+  }
+
+  enum ArchivedFilesAction {
+    ARCHIVED_FILES_ACTION_UNSPECIFIED = 0;
+    PURGE_ARCHIVED_FILES = 1;
+    DELETE_ARCHIVED_FILES = 2;
+  }
+
+  string reference_bucket_column = 1;
+  string request_file_uri = 2;
+  int64 request_file_generation = 3;
+  InputFormat input_format = 4;
+  ArchivedFilesAction archived_files_action = 5;
+  bool purge_rank_maps = 6;
+}
+
+message ImpressionDeletion {
+  enum State {
+    STATE_UNSPECIFIED = 0;
+    PREPARING = 1;
+    APPLYING = 2;
+    SUCCEEDED = 3;
+    REJECTED = 4;
+  }
+
+  ImpressionDeletionKey key = 1;
+  ImpressionDeletionDetails details = 2;
+  State state = 3;
+  google.protobuf.Timestamp create_time = 4;
+  google.protobuf.Timestamp update_time = 5;
+  string etag = 6;
+}
+
+message CreateImpressionDeletionRequest {
+  ImpressionDeletionKey key = 1;
+  ImpressionDeletionDetails details = 2;
+}
+
+message GetImpressionDeletionRequest {
+  ImpressionDeletionKey key = 1;
+}
+
+message AdvanceImpressionDeletionRequest {
+  ImpressionDeletionKey key = 1;
+  ImpressionDeletion.State target_state = 2;
+  string etag = 3;
+}
