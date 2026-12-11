@@ -112,10 +112,19 @@ class ImpressionDeletionInventory(
       }
       var liveWithoutRegistration = 0L
       for (uri in unregisteredUris) {
-        if (families.getValue(uri).live == null) {
+        val family = families.getValue(uri)
+        val live = family.live
+        if (live == null) {
           archiveOnlyWithoutRegistration++
+          for (archive in family.archived) {
+            logger.info {
+              "Unregistered archive-only raw file: uri=$uri generation=${archive.number} " +
+                "soft_deleted=${archive.isSoftDeleted}"
+            }
+          }
         } else {
           liveWithoutRegistration++
+          logger.warning { "Unregistered live raw file: uri=$uri generation=${live.number}" }
         }
       }
       if (liveWithoutRegistration > 0) {
