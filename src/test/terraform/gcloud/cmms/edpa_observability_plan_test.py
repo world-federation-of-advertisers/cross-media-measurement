@@ -148,8 +148,18 @@ def check_function_policies(plan, project):
         "weekly_recovery_overdue": "recovery",
     }
     inventory = inputs.get("edpa_scheduled_job_inventory") or {}
+    planned_resources = list(resources(plan["planned_values"]["root_module"]))
+    descriptor_address = EDPA + "google_monitoring_metric_descriptor.vid_labeling_scheduled_last_success"
+    descriptor, = (row["values"] for row in planned_resources if row["address"] == descriptor_address)
+    success_metric = "workload.googleapis.com/edpa.vid_labeling.scheduled_last_success"
+    assert descriptor["project"] == project and descriptor["type"] == success_metric, descriptor_address
+    assert (descriptor["metric_kind"], descriptor["value_type"], descriptor["unit"]) == (
+        "GAUGE", "INT64", "s"
+    ), descriptor_address
+    assert {"task", "data_provider_name"} <= {label["key"] for label in descriptor["labels"]}, descriptor_address
+    vid_tasks = {"vid_dispatch": "dispatch", "vid_health": "health", "vid_healing": "healing"}
     found = {}
-    for resource in resources(plan["planned_values"]["root_module"]):
+    for resource in planned_resources:
         if not resource["address"].startswith(prefix):
             continue
         alert = resource["values"]
@@ -180,6 +190,16 @@ def check_function_policies(plan, project):
         else:
             assert rule["query"] == "vector(0) > 0", name
         for job_id, job in jobs.items():
+            if kind in vid_tasks:
+                terms = [
+                    json.dumps(success_metric),
+                    'monitored_resource="generic_task"',
+                    "task=" + json.dumps(vid_tasks[kind]),
+                    "unless on ()",
+                ]
+                if kind != "vid_healing":
+                    terms.append("data_provider_name=" + json.dumps(job["labels"]["data_provider_name"]))
+                assert all(term in rule["query"] for term in terms), name
             if kind == "fetcher_http":
                 assert all(
                     term in rule["query"]
