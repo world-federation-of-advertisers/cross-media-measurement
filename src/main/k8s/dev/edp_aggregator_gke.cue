@@ -48,7 +48,7 @@ _systemApiAddressName:   "edp-aggregator-system"
 	}
 }
 
-#ImpressionScrubEnabled: string | *"false" @tag("impression_scrub_enabled")
+#ImpressionScrubEnabled:    string | *"false" @tag("impression_scrub_enabled")
 #ImpressionDeletionEnabled: string | *"false" @tag("impression_deletion_enabled")
 
 objectSets: [
@@ -75,7 +75,7 @@ edpAggregator: #EdpAggregator & {
 
 	if #ImpressionDeletionEnabled == "true" {
 		_impressionDeletionSubmitterCertFile: "edpa_deletion_submitter_tls.pem"
-		_impressionDeletionDataProvider: "dataProviders/edpa-scrub-cloud-fixture"
+		_impressionDeletionDataProvider:      "dataProviders/edpa-scrub-cloud-fixture"
 	}
 
 	_spannerConfig: database: "edp-aggregator"
