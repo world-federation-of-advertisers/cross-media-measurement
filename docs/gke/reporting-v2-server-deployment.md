@@ -235,6 +235,46 @@ BasicReportsReports also accepts `--max-created-basic-report-age` (default
 the threshold above the longest expected synchronous CreateBasicReport call;
 this flag does not extend the caller's request deadline.
 
+### Compute BasicReports with TrusTEE v2 multimeasurements
+
+By default, the Reporting public API server computes each BasicReport through a
+Report. Two flags on that server move BasicReports to TrusTEE v2
+multimeasurements instead:
+
+| Flag | Default | Purpose |
+| --- | --- | --- |
+| `--multimeasurement-basic-reports-enabled` | `false` | Computes every BasicReport with multimeasurements. |
+| `--multimeasurement-basic-reports-measurement-consumer` | none | Resource name of a MeasurementConsumer whose BasicReports are computed with multimeasurements. Can be repeated. |
+
+Roll out per MeasurementConsumer first, by listing it in
+`--multimeasurement-basic-reports-measurement-consumer`, then set
+`--multimeasurement-basic-reports-enabled` to cover every MeasurementConsumer.
+Each listed name must have an entry in `--measurement-consumer-config-file`;
+otherwise the server fails to start. The path is chosen when a BasicReport is
+created, and a BasicReport keeps that path after a flag change.
+
+Before enabling either flag, deploy:
+
+*   the Kingdom at a release that supports multimeasurements;
+*   TrusTEE in the Kingdom and an aggregator Duchy, with its Mill at a release
+    that evaluates multimeasurements. See
+    [Enabling TrusTEE in Kingdom and Duchy](../operations/enabling-trustee-in-kingdom-and-duchy.md);
+*   every DataProvider in the reports, at a release that fulfills
+    multimeasurement requisitions;
+*   the Reporting jobs at a release that creates and collects the
+    multimeasurements of BasicReports.
+
+When a BasicReport requests a breakdown by age, gender, or another demographic,
+also request a result group with the same dates, DataProviders, filters, and
+metrics but no grouping. For example, request both impressions by age and total
+impressions. Use the ungrouped result for the total, because adding up the age
+rows can give a different number.
+
+Thresholding can make some counts slightly higher or lower than they would be
+without it. For example, if a DataProvider is dropped from only one of the two
+totals used to calculate unique reach, the estimate can shift by up to that
+DataProvider's reach threshold, before noise.
+
 The shared CMMS Terraform configuration defaults `postgres_instance_tier`
 to `db-custom-2-8192` (2 vCPUs and 8 GiB RAM). Existing explicit overrides
 remain effective. Large reports
@@ -496,6 +536,19 @@ Use the following rollout order whenever a producer policy changes:
 This ordering is required because threshold policy metadata is not persisted
 with a result. If a deployment cannot guarantee this ordering and queue-drain
 condition, it must not enable corrector-side potential-threshold handling.
+
+### Totals in multimeasurement BasicReports
+
+When `--multimeasurement-basic-reports-enabled` is set, or a
+MeasurementConsumer is listed with
+`--multimeasurement-basic-reports-measurement-consumer`, its BasicReports are
+computed by TrusTEE v2 multimeasurements. A BasicReport computed this way
+reports only the groupings its `ResultGroupSpec`s ask for. It does not add a
+total across groups.
+
+To get a total, for example impressions across all age and gender groups,
+include a `ResultGroupSpec` whose `dimension_spec` has no `grouping`, alongside
+the grouped one.
 
 ### Troubleshooting
 

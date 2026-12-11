@@ -134,6 +134,10 @@ reporting: #Reporting & {
 	_postProcessorKingdomBatchConcurrency: "8"
 	_postProcessorKingdomGetBatchSize:     "4"
 	_postProcessorMetricBatchSize:         "8"
+
+	// The high-overlap test MeasurementConsumer computes its BasicReports by TrusTEE v2
+	// multimeasurements.
+	_multimeasurementBasicReportsMeasurementConsumers: ["measurementConsumers/VCTqwV_vFXw"]
 	// Only the GCloud server accepts this flag. Local Reporting keeps its existing arguments.
 	_postgresConnectionPoolSize: int & >=0 | *32
 	_postgresPoolMaxAcquireTime: string | *"30s"
@@ -281,6 +285,11 @@ reporting: #Reporting & {
 
 	cronJobs: {
 		"report-scheduling": {
+			_container: {
+				resources: #CronJobResourceRequirements
+			}
+		}
+		"basic-reports-multimeasurement": {
 			_container: {
 				resources: #CronJobResourceRequirements
 			}

@@ -56,6 +56,7 @@ import org.wfanet.measurement.api.v2alpha.RequisitionKt.DuchyEntryKt.value
 import org.wfanet.measurement.api.v2alpha.RequisitionKt.duchyEntry
 import org.wfanet.measurement.api.v2alpha.RequisitionKt.refusal
 import org.wfanet.measurement.api.v2alpha.RequisitionParentKey
+import org.wfanet.measurement.api.v2alpha.RequisitionSpec
 import org.wfanet.measurement.api.v2alpha.RequisitionsGrpcKt.RequisitionsCoroutineImplBase
 import org.wfanet.measurement.api.v2alpha.SignedMessage
 import org.wfanet.measurement.api.v2alpha.encryptedMessage
@@ -438,10 +439,41 @@ private fun InternalRequisition.toRequisition(): Requisition {
           externalIdToApiId(parentMeasurement.externalMeasurementConsumerCertificateId),
         )
         .toName()
-    this.measurementSpec = signedMessage {
-      setMessage(packedMeasurementSpec)
-      signature = parentMeasurement.measurementSpecSignature
-      signatureAlgorithmOid = parentMeasurement.measurementSpecSignatureAlgorithmOid
+    if (parentMeasurement.protocolConfig.hasTrusTeeV2()) {
+      // A multimeasurement Requisition signs nothing and encrypts nothing to the DataProvider.
+      unsignedMeasurementSpec = measurementSpec
+      requisitionSpec =
+        when (measurementApiVersion) {
+          Version.V2_ALPHA -> RequisitionSpec.parseFrom(details.requisitionSpec)
+        }
+    } else {
+      this.measurementSpec = signedMessage {
+        setMessage(packedMeasurementSpec)
+        signature = parentMeasurement.measurementSpecSignature
+        signatureAlgorithmOid = parentMeasurement.measurementSpecSignatureAlgorithmOid
+      }
+
+      encryptedRequisitionSpec = encryptedMessage {
+        ciphertext = details.encryptedRequisitionSpec
+        typeUrl =
+          when (measurementApiVersion) {
+            Version.V2_ALPHA -> ProtoReflection.getTypeUrl(SignedMessage.getDescriptor())
+          }
+      }
+      // TODO(world-federation-of-advertisers/cross-media-measurement#1301): Stop setting this
+      //   field.
+      encryptedRequisitionSpecCiphertext = details.encryptedRequisitionSpec
+
+      this.dataProviderPublicKey = dataProviderPublicKey
+      nonce = details.nonce
+
+      // TODO(world-federation-of-advertisers/cross-media-measurement#1301): Stop setting this
+      //   field.
+      signedDataProviderPublicKey = signedMessage {
+        setMessage(dataProviderPublicKey)
+        signature = details.dataProviderPublicKeySignature
+        signatureAlgorithmOid = details.dataProviderPublicKeySignatureAlgorithmOid
+      }
     }
 
     protocolConfig =
@@ -450,37 +482,22 @@ private fun InternalRequisition.toRequisition(): Requisition {
         parentMeasurement.dataProvidersCount,
       )
 
-    encryptedRequisitionSpec = encryptedMessage {
-      ciphertext = details.encryptedRequisitionSpec
-      typeUrl =
-        when (measurementApiVersion) {
-          Version.V2_ALPHA -> ProtoReflection.getTypeUrl(SignedMessage.getDescriptor())
-        }
-    }
-    // TODO(world-federation-of-advertisers/cross-media-measurement#1301): Stop setting this field.
-    encryptedRequisitionSpecCiphertext = details.encryptedRequisitionSpec
-
     dataProviderCertificate =
       DataProviderCertificateKey(
           externalIdToApiId(externalDataProviderId),
           externalIdToApiId(this@toRequisition.dataProviderCertificate.externalCertificateId),
         )
         .toName()
-    this.dataProviderPublicKey = dataProviderPublicKey
-    nonce = details.nonce
-
-    // TODO(world-federation-of-advertisers/cross-media-measurement#1301): Stop setting this field.
-    signedDataProviderPublicKey = signedMessage {
-      setMessage(dataProviderPublicKey)
-      signature = details.dataProviderPublicKeySignature
-      signatureAlgorithmOid = details.dataProviderPublicKeySignatureAlgorithmOid
-    }
 
     duchies +=
       duchiesMap.entries
         .filter { it.value.availableForFulfillment() }
         .map {
-          it.toDuchyEntry(measurementApiVersion, this@toRequisition.externalFulfillingDuchyId)
+          it.toDuchyEntry(
+            measurementApiVersion,
+            this@toRequisition.externalFulfillingDuchyId,
+            trusTeeV2 = parentMeasurement.protocolConfig.hasTrusTeeV2(),
+          )
         }
 
     state = this@toRequisition.state.toRequisitionState()
@@ -555,11 +572,17 @@ private fun State.toInternal(): InternalState =
     State.UNRECOGNIZED -> InternalState.STATE_UNSPECIFIED
   }
 
-/** Converts an internal [DuchyValue] to a public [DuchyEntry.Value]. */
+/**
+ * Converts an internal [DuchyValue] to a public [DuchyEntry.Value].
+ *
+ * @param trusTeeV2 whether the parent `Measurement` uses TrusTEE v2, whose Duchy participant params
+ *   are the TrusTEE ones
+ */
 private fun DuchyValue.toDuchyEntryValue(
   externalDuchyId: String,
   externalFulfillingDuchyId: String,
   apiVersion: Version,
+  trusTeeV2: Boolean,
 ): DuchyEntry.Value {
   val duchyCertificateKey =
     DuchyCertificateKey(externalDuchyId, externalIdToApiId(externalDuchyCertificateId))
@@ -586,7 +609,11 @@ private fun DuchyValue.toDuchyEntryValue(
           }
       }
       DuchyValue.ProtocolCase.TRUS_TEE -> {
-        trusTee = DuchyEntry.TrusTee.getDefaultInstance()
+        if (trusTeeV2) {
+          this.trusTeeV2 = DuchyEntry.TrusTeeV2.getDefaultInstance()
+        } else {
+          trusTee = DuchyEntry.TrusTee.getDefaultInstance()
+        }
       }
       DuchyValue.ProtocolCase.PROTOCOL_NOT_SET -> error("protocol not set")
     }
@@ -639,11 +666,18 @@ private fun HonestMajorityShareShuffleParams.toHmssDuchyEntryWithPublicKey(
 private fun Map.Entry<String, DuchyValue>.toDuchyEntry(
   apiVersion: Version,
   externalFulfillingDuchyId: String,
+  trusTeeV2: Boolean,
 ): DuchyEntry {
   val mapEntry = this
   return duchyEntry {
     key = mapEntry.key
-    value = mapEntry.value.toDuchyEntryValue(mapEntry.key, externalFulfillingDuchyId, apiVersion)
+    value =
+      mapEntry.value.toDuchyEntryValue(
+        mapEntry.key,
+        externalFulfillingDuchyId,
+        apiVersion,
+        trusTeeV2,
+      )
   }
 }
 

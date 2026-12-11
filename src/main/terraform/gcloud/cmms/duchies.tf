@@ -13,6 +13,8 @@
 # limitations under the License.
 
 locals {
+  trustee_v2_event_descriptor_set_blob_key = "trustee-v2/event_descriptor_set.pb"
+
   aggregator_tls_cert = {
     secret_id         = "aggregator-tls-cert",
     secret_local_path = abspath("${path.root}/../../../k8s/testing/secretfiles/aggregator_tls.pem"),
@@ -66,7 +68,7 @@ locals {
     aggregator_cs_private      = local.aggregator_cs_private
     terraform_service_account  = var.terraform_service_account
 
-    app_flags = [
+    app_flags = concat([
       "--google-project-id", data.google_client_config.default.project,
       "--tls-cert-secret-id", local.aggregator_tls_cert.secret_id,
       "--tls-key-secret-id", local.aggregator_tls_key.secret_id,
@@ -94,7 +96,7 @@ locals {
 
       "--google-cloud-storage-project", data.google_client_config.default.project,
       "--google-cloud-storage-bucket", "${var.storage_bucket_name}",
-    ]
+    ], var.trustee_v2_mill_flags)
   }
 }
 
@@ -161,6 +163,15 @@ module "storage" {
 
   name     = var.storage_bucket_name
   location = local.storage_bucket_location
+}
+
+# The event descriptor set that the TrusTEE v2 Mill reads its PopulationSpec
+# attributes against, passed via --trus-tee-v2-event-descriptor-set-blob-key.
+resource "google_storage_bucket_object" "trustee_v2_event_descriptor_set" {
+  name           = local.trustee_v2_event_descriptor_set_blob_key
+  bucket         = module.storage.storage_bucket.name
+  source         = var.results_fulfiller_event_proto_descriptor_path
+  source_md5hash = filemd5(var.results_fulfiller_event_proto_descriptor_path)
 }
 
 # TODO(hashicorp/terraform#24476): Use a for_each for the Duchy modules once
