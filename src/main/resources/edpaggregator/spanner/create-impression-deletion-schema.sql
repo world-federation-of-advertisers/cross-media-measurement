@@ -14,7 +14,7 @@
 -- See the License for the specific language governing permissions and
 -- limitations under the License.
 
--- changeset stevenwarejones:17 dbms:cloudspanner
+-- changeset stevenwarejones:14 dbms:cloudspanner
 START BATCH DDL;
 
 CREATE TABLE ImpressionDeletions (
