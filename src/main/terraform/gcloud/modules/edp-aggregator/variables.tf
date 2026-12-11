@@ -18,6 +18,23 @@ variable "tee_consumers_enabled" {
   default     = true
 }
 
+variable "paused_work_item_tee_apps" {
+  description = "WorkItem TEE apps to stop. Use result_fulfiller, impression_scrub, or vid_labeling/<worker key>."
+  type        = set(string)
+  default     = []
+  nullable    = false
+
+  validation {
+    condition = alltrue([
+      for app in var.paused_work_item_tee_apps :
+      app == "result_fulfiller" ||
+      (app == "impression_scrub" && var.impression_scrub_dev_fixture != null) ||
+      contains([for name in keys(var.vid_labeling_workers) : "vid_labeling/${name}"], app)
+    ])
+    error_message = "Use result_fulfiller, impression_scrub if configured, or vid_labeling/<configured worker key> for each paused app."
+  }
+}
+
 variable "vid_labeling_trace_operator_member" {
   description = "IAM member for the read-only VID-labeling trace operator."
   type        = string

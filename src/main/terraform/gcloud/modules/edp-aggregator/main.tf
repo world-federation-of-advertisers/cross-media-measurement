@@ -207,9 +207,14 @@ locals {
       [for config_path in config_paths : filesha256(config_path)],
     ]))
   }
+  result_fulfiller_consuming = var.tee_consumers_enabled && !contains(var.paused_work_item_tee_apps, "result_fulfiller")
+  impression_scrub_consuming = var.tee_consumers_enabled && !contains(var.paused_work_item_tee_apps, "impression_scrub")
+  vid_labeling_workers_consuming = {
+    for key in keys(var.vid_labeling_workers) :
+    key => var.tee_consumers_enabled && !contains(var.paused_work_item_tee_apps, "vid_labeling/${key}")
+  }
   vid_labeling_active_readers = (
-    var.tee_consumers_enabled && length(var.vid_labeling_workers) > 0
-    ? local.vid_labeling_reader_releases : {}
+    anytrue(values(local.vid_labeling_workers_consuming)) ? local.vid_labeling_reader_releases : {}
   )
 }
 
@@ -541,8 +546,8 @@ module "result_fulfiller_tee_app" {
 
   depends_on = [module.secrets]
 
-  enabled                       = var.tee_consumers_enabled
-  work_item_consumption_enabled = var.tee_consumers_enabled
+  enabled                       = local.result_fulfiller_consuming
+  work_item_consumption_enabled = local.result_fulfiller_consuming
   instance_template_name        = var.requisition_fulfiller_config.worker.instance_template_name
   base_instance_name            = var.requisition_fulfiller_config.worker.base_instance_name
   managed_instance_group_name   = var.requisition_fulfiller_config.worker.managed_instance_group_name
@@ -1221,8 +1226,8 @@ module "vid_labeling_tee_app" {
     role => reader.latest_ready_revision
   }
 
-  enabled                       = var.tee_consumers_enabled
-  work_item_consumption_enabled = var.tee_consumers_enabled
+  enabled                       = local.vid_labeling_workers_consuming[each.key]
+  work_item_consumption_enabled = local.vid_labeling_workers_consuming[each.key]
   instance_template_name        = each.value.worker.instance_template_name
   base_instance_name            = each.value.worker.base_instance_name
   managed_instance_group_name   = each.value.worker.managed_instance_group_name

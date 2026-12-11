@@ -729,6 +729,7 @@ module "edp_aggregator" {
   } : null
 
   tee_consumers_enabled                                 = var.tee_consumers_enabled
+  paused_work_item_tee_apps                             = var.paused_work_item_tee_apps
   requisition_fulfiller_config                          = local.requisition_fulfiller_config
   pubsub_iam_service_account_member                     = module.secure_computation.secure_computation_internal_iam_service_account_member
   edp_aggregator_bucket_name                            = var.secure_computation_storage_bucket_name
