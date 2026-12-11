@@ -59,6 +59,7 @@ import org.wfanet.measurement.edpaggregator.service.VidLabelingJobKey
 import org.wfanet.measurement.edpaggregator.telemetry.Tracing
 import org.wfanet.measurement.edpaggregator.telemetry.VidLabelingTraceAttributes
 import org.wfanet.measurement.edpaggregator.telemetry.VidLabelingTraceLogging
+import org.wfanet.measurement.edpaggregator.v1alpha.ListRawImpressionUploadModelLinesRequestKt
 import org.wfanet.measurement.edpaggregator.v1alpha.RankIndexBlobServiceGrpcKt.RankIndexBlobServiceCoroutineStub
 import org.wfanet.measurement.edpaggregator.v1alpha.RawImpressionUploadFileServiceGrpcKt.RawImpressionUploadFileServiceCoroutineStub
 import org.wfanet.measurement.edpaggregator.v1alpha.RawImpressionUploadModelLine
@@ -344,6 +345,14 @@ class VidLabelerApp(
     val mp = params.memoizedParams
     val modelLine = params.modelLinesList.single()
     val vidLabelingJob = params.vidLabelingJob
+    val upload = parentUpload(vidLabelingJob)
+    require(params.rawImpressionUpload == upload) {
+      "raw_impression_upload must be set and match vid_labeling_job"
+    }
+    val uploadKey = requireNotNull(RawImpressionUploadKey.fromName(upload))
+    require(dataProvider == "dataProviders/${uploadKey.dataProviderId}") {
+      "vid_labeling_job does not belong to $dataProvider"
+    }
 
     // Per-WorkItem metric dimensions: every counter/histogram for this call is keyed by the
     // DataProvider and the WorkItem's model line.
@@ -380,6 +389,7 @@ class VidLabelerApp(
           try {
             labelMemoized(
               params,
+              upload,
               mp,
               modelLine,
               config,
@@ -514,6 +524,7 @@ class VidLabelerApp(
   /** Labels this WorkItem's raw-impression files for [mp]'s single model line (memoized path). */
   private suspend fun labelMemoized(
     params: VidLabelerParams,
+    upload: String,
     mp: VidLabelerParams.MemoizedParams,
     modelLine: String,
     config: VidLabelerParams.ModelLineConfig,
@@ -523,11 +534,13 @@ class VidLabelerApp(
     onOutputCollision: () -> Unit = {},
   ): Set<LocalDate> {
     val parent =
-      listAllModelLines(parentUpload(params.vidLabelingJob)).singleOrNull {
-        it.cmmsModelLine == modelLine
+      checkNotNull(
+        listAllModelLines(upload, modelLine).singleOrNull { it.cmmsModelLine == modelLine }
+      ) {
+        "Missing model-line owner for $upload under $modelLine"
       }
     val rankIndex =
-      if (parent != null && parent.poolAssignmentComplete && parent.poolOffsetsList.isEmpty()) {
+      if (parent.poolAssignmentComplete && parent.poolOffsetsList.isEmpty()) {
         check(!parent.hasMaxEventDate()) {
           "Empty Phase-0 completion for ${parent.name} has a ranked event date"
         }
@@ -546,17 +559,14 @@ class VidLabelerApp(
             kmsClient,
           )
         val resolvedBlobs =
-          MemoizedRankIndex.resolveLatestBlobs(
+          MemoizedRankIndex.resolveUploadBlobs(
             rankIndexBlobsStub,
             dataProvider,
             modelLine,
             rpcThrottlers.metadataRead,
+            upload,
+            parent.poolOffsetsList.toSet(),
           )
-        val expectedOffsets = parent?.poolOffsetsList.orEmpty().toSet()
-        val missingOffsets = expectedOffsets - resolvedBlobs.blobs.map { it.poolOffset }.toSet()
-        check(missingOffsets.isEmpty()) {
-          "Missing SNAPSHOT rank-index blobs for expected pool offsets $missingOffsets in $modelLine"
-        }
         memoizedRankIndexCache.getOrBuild(resolvedBlobs.key) {
           MemoizedRankIndex.buildFrom(rankIndexStore, dataProvider, modelLine, resolvedBlobs.blobs)
         }
@@ -1281,10 +1291,12 @@ class VidLabelerApp(
   }
 
   /**
-   * Lists every [RawImpressionUploadModelLine] under [upload] (no `cmms_model_line` filter). Used
-   * to resolve the parent rows of the model lines this call completed.
+   * Lists [RawImpressionUploadModelLine] rows under [upload], optionally restricted to [modelLine].
    */
-  private suspend fun listAllModelLines(upload: String): List<RawImpressionUploadModelLine> {
+  private suspend fun listAllModelLines(
+    upload: String,
+    modelLine: String? = null,
+  ): List<RawImpressionUploadModelLine> {
     val rows = mutableListOf<RawImpressionUploadModelLine>()
     rawImpressionUploadModelLinesStub
       .listResources { pageToken: String ->
@@ -1294,6 +1306,10 @@ class VidLabelerApp(
               listRawImpressionUploadModelLinesRequest {
                 parent = upload
                 this.pageToken = pageToken
+                if (modelLine != null) {
+                  filter =
+                    ListRawImpressionUploadModelLinesRequestKt.filter { cmmsModelLine = modelLine }
+                }
               }
             )
           }
