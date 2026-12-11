@@ -2744,9 +2744,11 @@ class HeraldTest {
     assertThat(fakeComputationDatabase.getValue(globalId).requisitionsList)
       .containsExactly(
         MULTI_REQUISITION_1.toRequisitionMetadata(Requisition.State.UNFULFILLED).copy {
+          externalKey = externalKey.copy { clearRequisitionFingerprint() }
           details = details.copy { vectorIndex = 0 }
         },
         MULTI_REQUISITION_2.toRequisitionMetadata(Requisition.State.UNFULFILLED).copy {
+          externalKey = externalKey.copy { clearRequisitionFingerprint() }
           details = details.copy { vectorIndex = 1 }
         },
       )
