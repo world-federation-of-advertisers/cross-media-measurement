@@ -124,7 +124,7 @@ private constructor(private val view: EventGroup.View, private val index: Index)
       readContext
         .readUsingIndex(
           "EventGroups",
-          "EventGroupsByEntityKey",
+          "EventGroupsByActiveEntityKey",
           indexKeys,
           listOf("EventGroupId", "MeasurementConsumerId"),
         )

@@ -3981,9 +3981,6 @@ abstract class EventGroupsServiceTest<T : EventGroupsCoroutineImplBase> {
   @Test
   fun `createEventGroup allows multiple EventGroups without entity_key under same parent`(): Unit =
     runBlocking {
-      // EventGroupsByEntityKey is NULL_FILTERED on EntityId, so legacy-style EGs (no entity_key
-      // set)
-      // are exempt from the uniqueness constraint.
       val measurementConsumer =
         population.createMeasurementConsumer(measurementConsumersService, accountsService)
       val dataProvider = population.createDataProvider(dataProvidersService)
@@ -4260,40 +4257,31 @@ abstract class EventGroupsServiceTest<T : EventGroupsCoroutineImplBase> {
   }
 
   @Test
-  fun `deleteEventGroup clears entity_id on Get`() = runBlocking {
-    val measurementConsumer =
-      population.createMeasurementConsumer(measurementConsumersService, accountsService)
-    val dataProvider = population.createDataProvider(dataProvidersService)
-    val created: EventGroup =
-      eventGroupsService.createEventGroup(
-        createEventGroupRequest {
-          eventGroup = eventGroup {
-            externalDataProviderId = dataProvider.externalDataProviderId
-            externalMeasurementConsumerId = measurementConsumer.externalMeasurementConsumerId
-            details = DETAILS
-            entityKey = ENTITY_KEY
-            entityMetadata = ENTITY_METADATA
-          }
+  fun `deleted EventGroup retains its entity key and path after key reuse`() = runBlocking {
+    val childRequest = newHierarchicalCreateRequest()
+    val (rootRequest, parentRequest) = childRequest.hierarchyParents()
+    eventGroupsService.createEventGroup(rootRequest)
+    val original = eventGroupsService.createEventGroup(parentRequest)
+    val deleted =
+      eventGroupsService.deleteEventGroup(
+        deleteEventGroupRequest {
+          externalDataProviderId = original.externalDataProviderId
+          externalEventGroupId = original.externalEventGroupId
         }
       )
 
-    eventGroupsService.deleteEventGroup(
-      deleteEventGroupRequest {
-        externalDataProviderId = dataProvider.externalDataProviderId
-        externalEventGroupId = created.externalEventGroupId
-      }
-    )
-
-    val fetched =
-      eventGroupsService.getEventGroup(
-        getEventGroupRequest {
-          externalDataProviderId = dataProvider.externalDataProviderId
-          externalEventGroupId = created.externalEventGroupId
-        }
-      )
-    assertThat(fetched.state).isEqualTo(EventGroup.State.DELETED)
-    // Delete nulls EntityId to free the entity_key slot for reuse; EntityType is left untouched.
-    assertThat(fetched.entityKey).isEqualTo(entityKey { entityType = ENTITY_KEY.entityType })
+    val replacement = eventGroupsService.createEventGroup(parentRequest)
+    val child = eventGroupsService.createEventGroup(childRequest)
+    assertThat(replacement.externalEventGroupId).isNotEqualTo(original.externalEventGroupId)
+    assertThat(fetchEventGroup(child).externalParentEventGroupId)
+      .isEqualTo(replacement.externalEventGroupId)
+    for (result in listOf(deleted, fetchEventGroup(original))) {
+      assertThat(result.state).isEqualTo(EventGroup.State.DELETED)
+      assertThat(result.entityKey).isEqualTo(parentRequest.eventGroup.entityKey)
+      assertThat(result.entityPathList)
+        .containsExactlyElementsIn(parentRequest.eventGroup.entityPathList)
+        .inOrder()
+    }
   }
 
   @Test
@@ -4328,8 +4316,6 @@ abstract class EventGroupsServiceTest<T : EventGroupsCoroutineImplBase> {
       )
     assertThat(fetched.entityKey).isEqualTo(entityKey { entityType = "creative" })
 
-    // Second EG with the same blank-entity_id key under the same (DP, MC) must succeed —
-    // EventGroupsByEntityKey is NULL_FILTERED, so NULL EntityId rows are exempt from uniqueness.
     eventGroupsService.createEventGroup(
       createEventGroupRequest {
         eventGroup = eventGroup {
