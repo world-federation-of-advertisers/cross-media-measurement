@@ -15,6 +15,7 @@
 package org.wfanet.measurement.edpaggregator.deploy.common.server
 
 import com.google.common.truth.Truth.assertThat
+import com.google.protobuf.ByteString
 import com.google.protobuf.Empty
 import com.google.rpc.ErrorInfo
 import io.grpc.ServerInterceptors
@@ -62,20 +63,25 @@ import org.wfanet.measurement.edpaggregator.v1alpha.CreateRawImpressionUploadReq
 import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionScrubPublication
 import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionScrubPublicationServiceGrpcKt.ImpressionScrubPublicationServiceCoroutineStub
 import org.wfanet.measurement.edpaggregator.v1alpha.PreparedImpressionScrubPublication.Target
+import org.wfanet.measurement.edpaggregator.v1alpha.RankIndexBlobServiceGrpcKt.RankIndexBlobServiceCoroutineStub
 import org.wfanet.measurement.edpaggregator.v1alpha.RawImpressionUploadServiceGrpcKt.RawImpressionUploadServiceCoroutineStub
 import org.wfanet.measurement.edpaggregator.v1alpha.finalizeImpressionScrubPublicationRequest
+import org.wfanet.measurement.edpaggregator.v1alpha.listRankIndexBlobsRequest
 import org.wfanet.measurement.edpaggregator.v1alpha.listRawImpressionUploadsRequest
 import org.wfanet.measurement.edpaggregator.v1alpha.lookupPendingImpressionScrubPublicationRequest
 import org.wfanet.measurement.edpaggregator.v1alpha.prepareImpressionScrubPublicationRequest
 import org.wfanet.measurement.internal.edpaggregator.CommitImpressionScrubPublicationRequest as InternalCommitRequest
 import org.wfanet.measurement.internal.edpaggregator.ImpressionScrubPublicationServiceGrpcKt.ImpressionScrubPublicationServiceCoroutineImplBase as InternalPublicationService
 import org.wfanet.measurement.internal.edpaggregator.ImpressionScrubPublicationServiceGrpcKt.ImpressionScrubPublicationServiceCoroutineStub as InternalPublicationStub
+import org.wfanet.measurement.internal.edpaggregator.ListRankIndexBlobsRequest as InternalListRanksRequest
+import org.wfanet.measurement.internal.edpaggregator.ListRankIndexBlobsResponse as InternalListRanksResponse
 import org.wfanet.measurement.internal.edpaggregator.ListRawImpressionUploadsRequest as InternalListRequest
 import org.wfanet.measurement.internal.edpaggregator.ListRawImpressionUploadsResponse as InternalListResponse
 import org.wfanet.measurement.internal.edpaggregator.LookupPendingImpressionScrubPublicationRequest as InternalLookupRequest
 import org.wfanet.measurement.internal.edpaggregator.LookupPendingImpressionScrubPublicationResponse as InternalLookupResponse
 import org.wfanet.measurement.internal.edpaggregator.PrepareImpressionScrubPublicationRequest as InternalPrepareRequest
 import org.wfanet.measurement.internal.edpaggregator.PrepareImpressionScrubPublicationResponse as InternalPrepareResponse
+import org.wfanet.measurement.internal.edpaggregator.RankIndexBlobServiceGrpcKt.RankIndexBlobServiceCoroutineImplBase as InternalRanksService
 import org.wfanet.measurement.internal.edpaggregator.RawImpressionUploadServiceGrpcKt.RawImpressionUploadServiceCoroutineImplBase as InternalUploadsService
 import org.wfanet.measurement.internal.edpaggregator.RawImpressionUploadServiceGrpcKt.RawImpressionUploadServiceCoroutineStub as InternalUploadsStub
 
@@ -104,6 +110,7 @@ class ImpressionScrubPublicApiTest {
       val token = "T".repeat(43)
       val backendName = InProcessServerBuilder.generateName()
       val listedProviders = mutableListOf<String>()
+      val rankLists = mutableListOf<InternalListRanksRequest>()
       var prepared: InternalPrepareRequest? = null
       var committed: InternalCommitRequest? = null
       val backend =
@@ -120,11 +127,22 @@ class ImpressionScrubPublicApiTest {
             }
           )
           .addService(
+            object : InternalRanksService() {
+              override suspend fun listRankIndexBlobs(
+                request: InternalListRanksRequest
+              ): InternalListRanksResponse {
+                rankLists += request
+                return InternalListRanksResponse.getDefaultInstance()
+              }
+            }
+          )
+          .addService(
             object : InternalPublicationService() {
               override suspend fun prepareImpressionScrubPublication(
                 request: InternalPrepareRequest
               ): InternalPrepareResponse {
                 prepared = request
+                committed = null
                 return InternalPrepareResponse.newBuilder().setPublicationToken(token).build()
               }
 
@@ -175,6 +193,12 @@ class ImpressionScrubPublicApiTest {
           .addService(
             ServerInterceptors.intercept(
               Services.build(backendChannel).rawImpressionUpload,
+              peer.restrictWorkerPeers(),
+            )
+          )
+          .addService(
+            ServerInterceptors.intercept(
+              Services.build(backendChannel).rankIndexBlob,
               peer.restrictWorkerPeers(),
             )
           )
@@ -276,6 +300,69 @@ class ImpressionScrubPublicApiTest {
         assertThat(committed!!.publishedGeneration).isEqualTo(14L)
         assertThat(worker.lookupPendingImpressionScrubPublication(lookup).hasPublication())
           .isFalse()
+        val workerRanks =
+          RankIndexBlobServiceCoroutineStub(workerChannel).withDeadlineAfter(10, TimeUnit.SECONDS)
+        val rankList = listRankIndexBlobsRequest {
+          this.parent = "$parent/rawImpressionUploads/-"
+          showDeleted = true
+        }
+        workerRanks.listRankIndexBlobs(rankList)
+        assertDenied {
+          workerRanks.listRankIndexBlobs(
+            rankList
+              .toBuilder()
+              .setParent("dataProviders/other-provider/rawImpressionUploads/-")
+              .build()
+          )
+        }
+        val listedRanks = rankLists.single()
+        assertThat(listedRanks.dataProviderResourceId).isEqualTo("fixture-provider")
+        assertThat(listedRanks.rawImpressionUploadResourceId).isEmpty()
+        assertThat(listedRanks.showDeleted).isTrue()
+
+        val rank =
+          ImpressionScrubPublication.Rank.newBuilder()
+            .setRankIndexBlob("$parent/rawImpressionUploads/upload/rankIndexBlobs/map")
+            .setNewChecksum(ByteString.copyFrom(ByteArray(32) { 42 }))
+            .build()
+        val rankReplacement = replacement.toBuilder().setRank(rank).build()
+        val prepareRank = prepareImpressionScrubPublicationRequest {
+          this.parent = parent
+          evictionOperationId = operation
+          etag = "fence-etag"
+          publication = rankReplacement
+        }
+        worker.prepareImpressionScrubPublication(prepareRank)
+        assertThat(prepared!!.publication.rank.rawImpressionUploadResourceId).isEqualTo("upload")
+        assertThat(prepared!!.publication.rank.rankIndexBlobResourceId).isEqualTo("map")
+        assertThat(worker.lookupPendingImpressionScrubPublication(lookup).publication.target)
+          .isEqualTo(Target.RANK_INDEX_MAP)
+        worker.finalizeImpressionScrubPublication(
+          finalizeImpressionScrubPublicationRequest {
+            this.parent = parent
+            evictionOperationId = operation
+            etag = "fence-etag"
+            publicationToken = token
+            publishedGeneration = 15L
+          }
+        )
+        assertThat(committed!!.hasPublishedSizeBytes()).isFalse()
+        val crossProviderRank =
+          rank
+            .toBuilder()
+            .setRankIndexBlob(
+              "dataProviders/other-provider/rawImpressionUploads/upload/rankIndexBlobs/map"
+            )
+        val badRank =
+          assertFailsWith<StatusException> {
+            worker.prepareImpressionScrubPublication(
+              prepareRank
+                .toBuilder()
+                .setPublication(rankReplacement.toBuilder().setRank(crossProviderRank))
+                .build()
+            )
+          }
+        assertThat(badRank.status.code).isEqualTo(Status.Code.INVALID_ARGUMENT)
         val oldClient = InternalUploadsStub(workerChannel).withDeadlineAfter(10, TimeUnit.SECONDS)
         assertThat(
             assertFailsWith<StatusException> {

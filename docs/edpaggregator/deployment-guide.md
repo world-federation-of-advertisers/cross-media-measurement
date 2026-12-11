@@ -83,23 +83,64 @@ setting as well.
 
 ## Scrubbing retained impression identifiers
 
-The impression scrub worker and its queue must be deployed before submitting
-requests. Give operators access to a private staging prefix dedicated to scrub
-requests. Grant operators both storage.objects.create and storage.objects.get
-on that prefix: the CLI reads the existing generation to verify a retry. Do
-not grant public access or configure upload notifications on this prefix. Use a lifecycle policy to expire request files after the allowed retry
+Deploy the impression scrub worker and its queue before submitting requests.
+Before upgrading a deployment that ran the preview worker, pause submissions and retry or finish
+earlier WorkItems while the preview worker is still deployed. Reconcile any unfinished file
+publications and release their provider fences. The CMMS dev rollout checks all three conditions
+before pausing the existing deployment. It stops if any work remains or if the check cannot read
+the Secure Computation and EDPA Spanner databases using the deployment service account. Fresh
+installations have no preview work to drain; the preview lane was only deployed in dev. To retry a
+terminal failure after upgrading, first confirm it has no unfinished publication or fence, then
+submit a new request with an explicit archive option.
+
+Apply the Metadata Storage schema migration and upgrade its backend and public service before
+enabling the new worker and CLI. Workers reject a mismatched request format
+so archive deletion always requires an explicit choice. Give operators access to a private staging prefix dedicated to scrub
+requests. Do not grant public access or configure upload notifications on this
+prefix. Grant operators `storage.objects.create` and `storage.objects.get` on the
+private request prefix so the CLI can verify retries against the staged generation.
+Use the worker's configured `input-prefix` as the CLI's `--staging-prefix`.
+The CLI also reserves the request using a small control object in a sibling
+prefix and checks the previous request with the public `GetWorkItem` method.
+For input `gs://BUCKET/requests`, grant `storage.objects.create`,
+`storage.objects.get`, and `storage.objects.update` on
+`gs://BUCKET/requests-deletion-control/EDP_ID`. The worker needs read access
+there. Keep this prefix outside input lifecycle rules because its reservation
+must survive failed requests and lost submissions.
+Use a lifecycle policy to expire request files after the allowed retry
 window; a retry needs the original object generation. Configure bucket
 retention and soft delete for the impression object prefixes according to the
 market's erasure obligations. A version held by these policies may remain
 recoverable even after Cloud Storage accepts a delete.
 
-Submit reference buckets to remove identifiers from the selected top-level
-column in raw Parquet. The worker leaves labeled records and rank files
-unchanged. Coordinate replays, corrections, and backfills with the upstream
-data owner so they do not restore deleted reference buckets.
+Submit the **reference buckets** to delete from raw Parquet. The request applies to the
+specified top-level column and preserves impression rows, their event IDs, and labeled files.
 
-Create a one-column UTF-8 CSV file with the header `reference_bucket` and one
-identifier per row. Use `--input-format plaintext` for an unencrypted file; the CLI
+To also remove matching assignments from the DataProvider’s registered rank index maps across
+model lines and dates, add `--purge-rank-maps`. The worker finds the assignments using event IDs
+from matching rows in current and retained raw files. It completes rank cleanup before clearing
+the raw values, so include the flag on the first request. If older raw copies are soft-deleted,
+the worker cannot read them to find fingerprints and stops before changing any files.
+
+GCS Object Versioning can retain previous generations, including the files just replaced.
+Every request must choose exactly one way to handle archived copies:
+
+*   `--purge-archived-files` clears only the requested identifiers from archived raw files. GCS
+    generations are immutable, so the worker saves and verifies a replacement in the EDP's
+    configured private archive prefix before removing the original generation. Versions with
+    no matches remain in their original location. Later requests also inspect the private copies.
+*   `--delete-archived-files` deletes all archived raw files in scope, including versions with
+    no matches and any copies already in the EDP's private archive prefix.
+
+Either option also includes archived rank maps if you pass `--purge-rank-maps`. No archive option
+bypasses retention, holds, or soft delete. A request cannot report archive erasure while a copy
+it needs to remove remains recoverable.
+
+Coordinate replays, corrections, and backfills with the operator responsible for the upstream
+data. Deletion requests do not apply to future uploads.
+
+Create a one-column UTF-8 CSV file with a header of `reference_bucket` and one bucket per row.
+Use `--input-format plaintext` for an unencrypted file; the CLI
 uploads it unchanged. Use `--input-format edp-kms` for a file encrypted
 directly with the DataProvider's Cloud KMS key and no additional authenticated
 data. The CLI uploads that ciphertext unchanged; only the worker decrypts it.
@@ -125,18 +166,30 @@ ImpressionScrub \
   --data-provider=dataProviders/DATA_PROVIDER_ID \
   --staging-prefix=gs://PRIVATE_STAGING_BUCKET/scrub-requests \
   --request-id=REQUEST_UUID \
+  --scrub-storage-config=gs://EDPA_CONFIG_BUCKET/impression-scrub.properties \
   --reference-bucket-column=publisher_reference_bucket \
+  --purge-archived-files \
   --input-format=plaintext \
   --input-file=REFERENCE_BUCKETS_CSV
 ```
 
+Use the deletion worker's storage configuration. Before staging the request or
+reserving its WorkItem, the CLI checks that the column supplies a VID labeler
+user ID or user ID fingerprint for the selected EDP. Make sure the submitting
+account can read the storage configuration and the VID labeling configuration
+it references.
+
 The command prints the submitted WorkItem name and state. Submission does not
 mean the scrub or purge is complete. Track the WorkItem until it succeeds.
-The CLI waits at most 30 seconds for each WorkItem RPC. If a submission times
-out or its outcome is unknown, retry with the same request UUID, input file,
-and options. Use a new UUID when submitting an amended
-request. Do not treat a purge still pending under a retention policy as an
-erasure confirmation.
+The CLI waits at most 30 seconds for each WorkItem RPC.
+Only one deletion request for an EDP can be active. Submit the next request
+after the previous WorkItem reaches `SUCCEEDED`. Retrying an interrupted submission
+means keeping the same request UUID, input file, and options. If the WorkItem
+reaches `FAILED`, resolve the cause and use `RetryWorkItem` on the same WorkItem.
+If submission stops before the WorkItem is created, rerun the original command
+with the same UUID to complete it. Use a new UUID for the next request after
+the previous one succeeds. Do not treat a purge still pending under a retention
+policy as an erasure confirmation.
 
 ## Architecture
 
@@ -2366,12 +2419,25 @@ Provision `impression-scrub-queue`, `impression-scrub-subscription`, and the dea
 for other EDPA WorkItems. Add this queue to the Control Plane config only when its Pub/Sub route
 and worker are ready. The queue accepts
 `type.googleapis.com/wfa.measurement.securecomputation.controlplane.v1alpha.WorkItem.WorkItemParams`.
-Enable Object Versioning on the raw destination bucket before processing requests. Give the
-worker storage.buckets.get there so it can verify that the registered generation will remain
-available until publication finalizes.
+If upgrading an installation that ran the earlier worker, pause submissions before replacing
+it. With the earlier worker still deployed, verify that every WorkItem on the impression scrub
+queue has completed and that no provider has a pending publication or an outstanding scrub fence.
+Reconcile interrupted publications before cutover, including those whose WorkItems failed. The
+new worker cannot process the old request payload. A first installation has no old requests to
+drain.
+
+Enable Object Versioning on the raw and rank publication destination buckets. Give the worker
+`storage.buckets.get` there so it can verify that the registered generation will remain available
+until publication finalizes.
 Give the worker permission to use each configured EDP's Cloud KMS key and only the required
-impression and staging storage. Set a short lifecycle on staging files, but give the worker enough
-time to finish a request and reconcile any interrupted publication.
+impression and staging storage. Use a dedicated private staging prefix for each EDP. The worker
+retains temporary replacements needed to recover an interrupted publication, then removes and
+verifies the remaining staged generations before reporting success. When a retry takes over the
+fence, it can recover the same publication journal; the previous attempt can no longer change
+the journal or release the fence. Each attempt has a separate staging path, so delayed cleanup
+cannot delete files staged by a newer attempt. Do not use a lifecycle rule
+to delete these temporary replacements while they may be needed for recovery. The request CSV
+uses the separate input prefix and its own retry retention policy.
 
 Run `ImpressionScrub` with the standard EDPA TEE flags, the scrub subscription, the private
 `--metadata-storage-public-api-target`, and `--scrub-storage-config=FILE`. The configuration is
@@ -2380,15 +2446,40 @@ flag at a `gs://` object in the trusted configuration bucket, for example:
 
 ```properties
 providers=example-edp
+vid-labeling-config=gs://example-edpa-config/vid-labeling-dispatcher-config.textproto
 input-prefix=gs://example-scrub-input/requests
 example-edp.private-stage=gs://example-scrub-output/encrypted-staging
 example-edp.raw-prefix=gs://example-impressions/raw
 example-edp.event-id-columns=event_id
+example-edp.rank-prefix=gs://example-impressions/ranks
+example-edp.archive-prefix=gs://example-impressions/retained-archives
 verified-no-soft-delete-buckets=example-impressions
 ```
 
-Use exclusive provider prefixes. Raw file names end in `.parquet`. List every
-protected raw event-ID source column in the configuration. Only set
+Set `vid-labeling-config` to the same trusted configuration used by the VID
+Labeling Dispatcher. The worker reads it at startup. If the mapping changes,
+finish any active deletion requests, restart the worker with the updated mapping,
+and then resume submissions. A deletable column must feed `user_id` or
+`user_id_fingerprint` for the EDP. This includes email, phone, logged-in and
+logged-out IDs, and all ten proprietary ID spaces. If a column also feeds a
+nonidentity labeler field or an entity key, it is protected. Event IDs and event ID fingerprints are protected,
+including configured event ID columns used by older rank maps. For a Parquet
+column annotated as an unsigned integer, use unsigned decimal values in the CSV.
+
+Use exclusive provider prefixes. Raw file names end in `.parquet`. Configure `rank-prefix`
+only for providers that support `--purge-rank-maps`, and include all registered rank maps in that
+prefix. If the provider registers bucket-relative rank map paths, configure the same trusted
+prefix on the internal Metadata Storage server using
+`--impression-scrub-rank-storage-prefix=example-edp=gs://example-impressions/ranks`.
+This is a server setting; a request cannot choose the bucket for a relative registration.
+List the raw event ID columns used by ranking in the configuration. With the flag enabled,
+the worker requires access to current and older copies of raw Parquet and registered rank maps.
+Configure `archive-prefix` for providers that support `--purge-archived-files`. Give the worker
+read, list, create, and delete access there. Keep the prefix separate from other providers,
+staging, and the upload or labeling pipeline. Only the worker may write this prefix. Unlike the
+staging prefix, its contents are the retained archive snapshots; set its lifecycle according to
+your archive retention policy. Coordinate lifecycle changes with active deletion requests.
+Only set
 `verified-no-soft-delete-buckets` when the bucket's policy is disabled and you have independently
 verified that no older soft-deleted copies remain. Turning off the policy does not erase previously
 soft-deleted objects.

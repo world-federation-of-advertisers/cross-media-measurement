@@ -26,6 +26,7 @@ import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.ImpressionS
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.ImpressionScrubPublicationJournal.ObjectVersion
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.ImpressionScrubPublicationJournal.Publication
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.ImpressionScrubPublicationJournal.PublicationFailure
+import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.ImpressionScrubPublicationJournal.Rank
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.ImpressionScrubPublicationJournal.Raw
 import org.wfanet.measurement.internal.edpaggregator.CommitImpressionScrubPublicationRequest
 import org.wfanet.measurement.internal.edpaggregator.ImpressionScrubOperation
@@ -117,6 +118,7 @@ class SpannerImpressionScrubPublicationService(
       staged.toVersion(),
       when (targetCase) {
         ImpressionScrubPublication.TargetCase.RAW -> Raw
+        ImpressionScrubPublication.TargetCase.RANK -> Rank(rank)
         else -> throw IllegalArgumentException("A scrub target is required")
       },
     )
@@ -136,6 +138,7 @@ class SpannerImpressionScrubPublicationService(
         .setStaged(staged.toProto())
     when (val value = target) {
       Raw -> builder.setRaw(ImpressionScrubPublication.Raw.getDefaultInstance())
+      is Rank -> builder.setRank(value.details)
     }
     return builder.build()
   }

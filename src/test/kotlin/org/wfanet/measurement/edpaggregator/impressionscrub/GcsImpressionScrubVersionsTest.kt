@@ -33,6 +33,7 @@ import org.mockito.kotlin.any
 import org.mockito.kotlin.argumentCaptor
 import org.mockito.kotlin.mock
 import org.mockito.kotlin.never
+import org.mockito.kotlin.times
 import org.mockito.kotlin.verify
 import org.mockito.kotlin.whenever
 
@@ -42,6 +43,18 @@ class GcsImpressionScrubVersionsTest {
   private val active = ScrubObjectVersion("gs://bucket/edp/object", 71L)
   private val activeId = BlobId.of("bucket", "edp/object")
   private val prefix = Storage.BlobListOption.prefix(activeId.name)
+
+  @Test
+  fun `does not overwrite when the destination bucket is unversioned`() {
+    val bucket: Bucket = mock()
+    whenever(storage.get(activeId.bucket)).thenReturn(bucket)
+    whenever(bucket.versioningEnabled()).thenReturn(false)
+
+    assertFailsWith<IllegalStateException> {
+      runBlocking { versions.publish(active, ScrubObjectVersion("gs://staging/verified", 81L)) }
+    }
+    verify(storage, never()).copy(any<Storage.CopyRequest>())
+  }
 
   @Test
   fun `copy compares both source and destination generations`() = runBlocking {
@@ -66,15 +79,97 @@ class GcsImpressionScrubVersionsTest {
   }
 
   @Test
-  fun `does not overwrite when the destination bucket is unversioned`() {
-    val bucket: Bucket = mock()
-    whenever(storage.get(activeId.bucket)).thenReturn(bucket)
-    whenever(bucket.versioningEnabled()).thenReturn(false)
+  fun `preserved archive compares ciphertext checksums before approving the copy`() = runBlocking {
+    val staged = ScrubObjectVersion("gs://bucket/private-stage/scrubbed", 81L)
+    val stage = blob(81L, name = "private-stage/scrubbed")
+    val archive = "gs://bucket/archive/copy"
+    val destination = BlobId.of("bucket", "archive/copy")
+    val saved = blob(51L, name = "archive/copy")
+    val copy: CopyWriter = mock()
+    whenever(stage.size).thenReturn(100L)
+    whenever(stage.crc32c).thenReturn("aaaaaa==")
+    whenever(saved.size).thenReturn(100L)
+    whenever(saved.crc32c).thenReturn("bbbbbb==", "aaaaaa==")
+    whenever(storage.get(stage.blobId)).thenReturn(stage)
+    whenever(storage.get(destination, Storage.BlobGetOption.generationMatch(51L))).thenReturn(saved)
+    whenever(copy.result).thenReturn(saved)
+    whenever(storage.copy(any<Storage.CopyRequest>())).thenReturn(copy)
 
     assertFailsWith<IllegalStateException> {
-      runBlocking { versions.publish(active, ScrubObjectVersion("gs://staging/verified", 81L)) }
+      runBlocking { versions.writeArchive(staged, archive, null, mapOf("origin" to "generation")) }
     }
-    verify(storage, never()).copy(any<Storage.CopyRequest>())
+    assertThat(versions.writeArchive(staged, archive, 19L, mapOf("origin" to "generation")))
+      .isEqualTo(ScrubObjectVersion(archive, 51L))
+
+    val requests = argumentCaptor<Storage.CopyRequest>()
+    verify(storage, times(2)).copy(requests.capture())
+    assertThat(requests.firstValue.source).isEqualTo(stage.blobId)
+    assertThat(requests.firstValue.target.blobId).isEqualTo(destination)
+    assertThat(requests.firstValue.targetOptions)
+      .contains(Storage.BlobTargetOption.generationMatch(0L))
+    assertThat(requests.secondValue.targetOptions)
+      .contains(Storage.BlobTargetOption.generationMatch(19L))
+  }
+
+  @Test
+  fun `archive rewrite never touches the current or unmatched version and waits for the verified copy`() =
+    runBlocking {
+      val current = blob(active.generation)
+      val matched = blob(94L)
+      val unmatched = blob(93L)
+      val protected = blob(92L, held = true)
+      val pinned = blob(91L)
+      whenever(storage.get(activeId, Storage.BlobGetOption.generationMatch(active.generation)))
+        .thenReturn(current)
+      val visible = page(current, matched, unmatched, protected, pinned)
+      val softDeleted = page()
+      whenever(storage.list(activeId.bucket, prefix, Storage.BlobListOption.versions(true)))
+        .thenReturn(visible)
+      whenever(storage.list(activeId.bucket, prefix, Storage.BlobListOption.softDeleted(true)))
+        .thenReturn(softDeleted)
+
+      assertFailsWith<IllegalStateException> {
+        runBlocking {
+          versions.transformRetired(active.uri, active.generation, setOf(91L)) {
+            error("Archive copy was not verified")
+          }
+        }
+      }
+      verify(storage, never()).delete(any<BlobId>(), any<Storage.BlobSourceOption>())
+
+      val seen = mutableListOf<ScrubObjectVersion>()
+      val recoverable =
+        versions.transformRetired(active.uri, active.generation, setOf(91L)) {
+          seen += it
+          it.generation != unmatched.generation
+        }
+
+      assertThat(seen.map { it.generation }).containsExactly(94L, 93L, 92L, 91L)
+      assertThat(recoverable).isEqualTo(2L)
+      verify(storage).delete(matched.blobId, Storage.BlobSourceOption.generationMatch(94L))
+      for (version in listOf(current, unmatched, protected, pinned)) {
+        verify(storage, never())
+          .delete(version.blobId, Storage.BlobSourceOption.generationMatch(version.generation))
+      }
+    }
+
+  @Test
+  fun `a soft deleted original blocks archive rewrite without restoring it`() = runBlocking {
+    val current = blob(active.generation)
+    whenever(storage.get(activeId, Storage.BlobGetOption.generationMatch(active.generation)))
+      .thenReturn(current)
+    val softDeleted = page(blob(94L))
+    whenever(storage.list(activeId.bucket, prefix, Storage.BlobListOption.softDeleted(true)))
+      .thenReturn(softDeleted)
+
+    assertThat(
+        versions.transformRetired(active.uri, active.generation, emptySet()) {
+          error("Soft-deleted inputs cannot be read")
+        }
+      )
+      .isEqualTo(1L)
+    verify(storage, never()).delete(any<BlobId>(), any<Storage.BlobSourceOption>())
+    Unit
   }
 
   @Test
@@ -232,6 +327,60 @@ class GcsImpressionScrubVersionsTest {
       whenever(storage.get(activeId.bucket)).thenReturn(null)
       assertFailsWith<StorageException> { verified.purgeRetired(active, emptySet()) }
     }
+  }
+
+  @Test
+  fun `staging cleanup deletes exact generations and rejects recoverable staging copies`() {
+    val stagedPrefix = "edp/private-stage/"
+    val prefixOption = Storage.BlobListOption.prefix(stagedPrefix)
+    val live = blob(5L, stagedPrefix + "1/raw.parquet")
+    val previous = blob(2L, stagedPrefix + "1/raw.parquet")
+    val held = blob(3L, stagedPrefix + "1/rank", held = true)
+    val all = page(live, previous, held)
+    val retained = page(held)
+    val softened = page(previous)
+    val empty = page()
+    whenever(storage.list(activeId.bucket, prefixOption, Storage.BlobListOption.versions(true)))
+      .thenReturn(all, retained, empty)
+    whenever(storage.list(activeId.bucket, prefixOption, Storage.BlobListOption.softDeleted(true)))
+      .thenReturn(empty, softened, empty)
+    val staging = "gs://bucket/edp/private-stage"
+    repeat(2) {
+      val error =
+        assertFailsWith<IllegalStateException> {
+          runBlocking { versions.purgeStagedReplacements(staging, 1) }
+        }
+      assertThat(error)
+        .hasMessageThat()
+        .contains("staged impression replacements remain recoverable")
+    }
+    runBlocking { versions.purgeStagedReplacements(staging, 1) }
+    verify(storage).delete(live.blobId, Storage.BlobSourceOption.generationMatch(5L))
+    verify(storage).delete(previous.blobId, Storage.BlobSourceOption.generationMatch(2L))
+    verify(storage, never()).delete(held.blobId, Storage.BlobSourceOption.generationMatch(3L))
+  }
+
+  @Test
+  fun `delayed cleanup cannot delete the retry staging generations`() {
+    val prefix = "edp/private-stage/deletion/"
+    val old = blob(4L, prefix + "1/old.parquet")
+    val next = blob(5L, prefix + "2/pending.parquet")
+    val both = page(old, next)
+    val onlyNext = page(next)
+    val empty = page()
+    val option = Storage.BlobListOption.prefix(prefix)
+    whenever(storage.list(activeId.bucket, option, Storage.BlobListOption.versions(true)))
+      .thenReturn(both, onlyNext, onlyNext, empty)
+    whenever(storage.list(activeId.bucket, option, Storage.BlobListOption.softDeleted(true)))
+      .thenReturn(empty)
+    val uri = "gs://bucket/" + prefix.trimEnd('/')
+
+    runBlocking { versions.purgeStagedReplacements(uri, 1) }
+    verify(storage).delete(old.blobId, Storage.BlobSourceOption.generationMatch(4L))
+    verify(storage, never()).delete(next.blobId, Storage.BlobSourceOption.generationMatch(5L))
+
+    runBlocking { versions.purgeStagedReplacements(uri, 2) }
+    verify(storage).delete(next.blobId, Storage.BlobSourceOption.generationMatch(5L))
   }
 
   private fun reader(contents: ByteArray): ReadChannel {

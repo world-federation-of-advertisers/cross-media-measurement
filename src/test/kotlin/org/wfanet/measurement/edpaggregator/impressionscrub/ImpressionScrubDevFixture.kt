@@ -19,12 +19,15 @@ import com.google.cloud.storage.BlobId
 import com.google.cloud.storage.BlobInfo
 import com.google.cloud.storage.Storage
 import com.google.crypto.tink.integration.gcpkms.GcpKmsClient
+import com.google.protobuf.ByteString
 import com.google.type.Date
 import java.io.File
+import java.security.MessageDigest
 import java.time.LocalDate
 import java.util.Properties
 import java.util.UUID
 import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.flow.flowOf
 import org.apache.hadoop.conf.Configuration
 import org.apache.hadoop.fs.Path
 import org.apache.parquet.example.data.simple.SimpleGroupFactory
@@ -38,17 +41,35 @@ import org.wfanet.measurement.edpaggregator.impressionscrub.ImpressionScrubCloud
 import org.wfanet.measurement.edpaggregator.impressionscrub.ImpressionScrubCloudFixtureBinding.CONFIG_OBJECT
 import org.wfanet.measurement.edpaggregator.impressionscrub.ImpressionScrubCloudFixtureBinding.CONTROL_PLANE
 import org.wfanet.measurement.edpaggregator.impressionscrub.ImpressionScrubCloudFixtureBinding.KEK
+import org.wfanet.measurement.edpaggregator.impressionscrub.ImpressionScrubCloudFixtureBinding.MODEL_LINE
 import org.wfanet.measurement.edpaggregator.impressionscrub.ImpressionScrubCloudFixtureBinding.PROVIDER
+import org.wfanet.measurement.edpaggregator.rawimpressions.RankIndexStore
+import org.wfanet.measurement.edpaggregator.v1alpha.RankIndexBlob
+import org.wfanet.measurement.edpaggregator.v1alpha.RankIndexBlob.BlobType
+import org.wfanet.measurement.edpaggregator.v1alpha.RankIndexBlobServiceGrpcKt.RankIndexBlobServiceCoroutineStub
 import org.wfanet.measurement.edpaggregator.v1alpha.RawImpressionUpload
 import org.wfanet.measurement.edpaggregator.v1alpha.RawImpressionUploadFileServiceGrpcKt.RawImpressionUploadFileServiceCoroutineStub
+import org.wfanet.measurement.edpaggregator.v1alpha.RawImpressionUploadModelLine.FailureReason
+import org.wfanet.measurement.edpaggregator.v1alpha.RawImpressionUploadModelLineServiceGrpcKt.RawImpressionUploadModelLineServiceCoroutineStub
 import org.wfanet.measurement.edpaggregator.v1alpha.RawImpressionUploadServiceGrpcKt.RawImpressionUploadServiceCoroutineStub
+import org.wfanet.measurement.edpaggregator.v1alpha.createRankIndexBlobRequest
 import org.wfanet.measurement.edpaggregator.v1alpha.createRawImpressionUploadFileRequest
+import org.wfanet.measurement.edpaggregator.v1alpha.createRawImpressionUploadModelLineRequest
 import org.wfanet.measurement.edpaggregator.v1alpha.createRawImpressionUploadRequest
 import org.wfanet.measurement.edpaggregator.v1alpha.listRawImpressionUploadFilesRequest
 import org.wfanet.measurement.edpaggregator.v1alpha.listRawImpressionUploadsRequest
+import org.wfanet.measurement.edpaggregator.v1alpha.markRawImpressionUploadModelLineCompletedRequest
+import org.wfanet.measurement.edpaggregator.v1alpha.markRawImpressionUploadModelLineFailedRequest
+import org.wfanet.measurement.edpaggregator.v1alpha.markRawImpressionUploadModelLineLabelingRequest
+import org.wfanet.measurement.edpaggregator.v1alpha.markRawImpressionUploadModelLinePoolAssigningRequest
+import org.wfanet.measurement.edpaggregator.v1alpha.markRawImpressionUploadModelLineRankingRequest
 import org.wfanet.measurement.edpaggregator.v1alpha.markRawImpressionUploadRegistrationCompleteRequest
+import org.wfanet.measurement.edpaggregator.v1alpha.rankIndexBlob
+import org.wfanet.measurement.edpaggregator.v1alpha.rankIndexMap
 import org.wfanet.measurement.edpaggregator.v1alpha.rawImpressionUpload
 import org.wfanet.measurement.edpaggregator.v1alpha.rawImpressionUploadFile
+import org.wfanet.measurement.edpaggregator.v1alpha.rawImpressionUploadModelLine
+import org.wfanet.measurement.gcloud.gcs.GcsStorageClient
 import org.wfanet.measurement.storage.ParquetEncryptionConfig
 import org.wfanet.measurement.storage.ParquetKmsClient
 
@@ -88,18 +109,27 @@ internal object ImpressionScrubDevFixture {
       RawImpressionUploadServiceCoroutineStub(channel).withDeadlineAfter(30, TimeUnit.SECONDS)
     val rawFiles =
       RawImpressionUploadFileServiceCoroutineStub(channel).withDeadlineAfter(30, TimeUnit.SECONDS)
+    val rankBlobs =
+      RankIndexBlobServiceCoroutineStub(channel).withDeadlineAfter(30, TimeUnit.SECONDS)
+    val modelLines =
+      RawImpressionUploadModelLineServiceCoroutineStub(channel)
+        .withDeadlineAfter(30, TimeUnit.SECONDS)
     val runId = id()
     val selectedBucket = "test-" + runId
     fixture.setProperty("data-provider", PROVIDER)
     fixture.setProperty("reference-bucket-column", "reference_bucket")
     fixture.setProperty("event-id-column", "event_id")
     fixture.setProperty("reference-bucket", selectedBucket)
-    val encryptedBucket = "encrypted-" + runId
-    fixture.setProperty("encrypted-reference-bucket", encryptedBucket)
+    fixture.setProperty("raw-only-bucket", "different-bucket")
     fixture.setProperty("input-kms-key", KEK)
     fixture.setProperty("staging-prefix", uri("requests"))
+    fixture.setProperty("archive-prefix", uri("archive"))
+    fixture.setProperty("private-staging-prefix", uri("private-stage"))
 
     val kms = GcpKmsClient().withDefaultCredentials()
+    val backing = GcsStorageClient(storage, BUCKET)
+    val rankStore = RankIndexStore(backing, kms)
+    val dek = rankStore.generateDek(KEK)
     val config =
       Configuration().apply {
         set("parquet.encryption.uniform.key", KEK)
@@ -126,14 +156,14 @@ internal object ImpressionScrubDevFixture {
         it.write(
           groups
             .newGroup()
-            .append("event_id", "erase-encrypted")
-            .append("reference_bucket", encryptedBucket)
+            .append("event_id", "keep-me")
+            .append("reference_bucket", "different-bucket")
         )
         it.write(
           groups
             .newGroup()
-            .append("event_id", "keep-me")
-            .append("reference_bucket", "different-bucket")
+            .append("event_id", "unrelated")
+            .append("reference_bucket", "keep-" + runId)
         )
       }
     val parquetBytes = parquet.readBytes()
@@ -202,6 +232,51 @@ internal object ImpressionScrubDevFixture {
         rawSeeds.finish(seedPlan)
         fixture.setProperty("raw-impressions-" + suffix, uri(raw))
         fixture.setProperty("raw-registration-" + suffix, registration.name)
+
+        val rank = "ranks/$runId/$suffix"
+        val checksum =
+          rankStore.writeBlob(
+            rank,
+            dek,
+            flowOf(
+              rankIndexMap {
+                poolOffset = 700
+                rankedSize = 100
+                fingerprints = fingerprint("erase-me").concat(fingerprint("keep-me"))
+                ranks += listOf(24, 31)
+                lastSeenDays = ByteString.copyFrom(byteArrayOf(0, 1, 0, 2))
+              }
+            ),
+          )
+        val oldRank = checkNotNull(storage.get(BlobId.of(BUCKET, rank)))
+        create(
+          rank,
+          storage.readAllBytes(oldRank.blobId, Storage.BlobSourceOption.generationMatch()),
+          oldRank.generation,
+        )
+        val registeredRank =
+          registerRankBlob(
+            modelLines,
+            rankBlobs,
+            upload.name,
+            rankIndexBlob {
+              blobType = if (day == 1) BlobType.SNAPSHOT else BlobType.DAY_ONLY
+              cmmsModelLine =
+                if (day == 1) MODEL_LINE else MODEL_LINE.replace("scrub-target", "scrub-other")
+              poolOffset = 700
+              blobUri = rank
+              blobChecksum = checksum
+              encryptedDek = dek
+              maxEventDate =
+                Date.newBuilder()
+                  .setYear(date.year)
+                  .setMonth(date.monthValue)
+                  .setDay(date.dayOfMonth)
+                  .build()
+            },
+          )
+        fixture.setProperty("rank-registration-$suffix", registeredRank.name)
+        fixture.setProperty("rank-object-$suffix", uri(rank))
       }
       val control = "controls/$runId"
       val firstControl = create(control, "archived synthetic control".encodeToByteArray())
@@ -285,6 +360,85 @@ internal object ImpressionScrubDevFixture {
       if (incomplete.isEmpty()) cleanup else rawSeeds.inspect(plans, registeredVersions())
     )
   }
+
+  private suspend fun registerRankBlob(
+    modelLines: RawImpressionUploadModelLineServiceCoroutineStub,
+    rankBlobs: RankIndexBlobServiceCoroutineStub,
+    uploadName: String,
+    blob: RankIndexBlob,
+  ): RankIndexBlob {
+    var line =
+      modelLines.createRawImpressionUploadModelLine(
+        createRawImpressionUploadModelLineRequest {
+          parent = uploadName
+          requestId = id()
+          rawImpressionUploadModelLine = rawImpressionUploadModelLine {
+            cmmsModelLine = blob.cmmsModelLine
+          }
+        }
+      )
+    try {
+      line =
+        modelLines.markRawImpressionUploadModelLinePoolAssigning(
+          markRawImpressionUploadModelLinePoolAssigningRequest {
+            name = line.name
+            etag = line.etag
+            requestId = id()
+          }
+        )
+      line =
+        modelLines.markRawImpressionUploadModelLineRanking(
+          markRawImpressionUploadModelLineRankingRequest {
+            name = line.name
+            etag = line.etag
+            requestId = id()
+          }
+        )
+      val registered =
+        rankBlobs.createRankIndexBlob(
+          createRankIndexBlobRequest {
+            parent = uploadName
+            requestId = id()
+            rankIndexBlob = blob
+          }
+        )
+      line =
+        modelLines.markRawImpressionUploadModelLineLabeling(
+          markRawImpressionUploadModelLineLabelingRequest {
+            name = line.name
+            etag = line.etag
+            requestId = id()
+          }
+        )
+      modelLines.markRawImpressionUploadModelLineCompleted(
+        markRawImpressionUploadModelLineCompletedRequest {
+          name = line.name
+          etag = line.etag
+          requestId = id()
+        }
+      )
+      return registered
+    } catch (e: Exception) {
+      // Do not leave a synthetic ranking job active and block the provider fence on the next run.
+      try {
+        modelLines.markRawImpressionUploadModelLineFailed(
+          markRawImpressionUploadModelLineFailedRequest {
+            name = line.name
+            etag = line.etag
+            requestId = id()
+            failureReason = FailureReason.PROCESSING_FAILURE
+            errorMessage = "Synthetic rank fixture setup failed"
+          }
+        )
+      } catch (cleanupFailure: Exception) {
+        e.addSuppressed(cleanupFailure)
+      }
+      throw e
+    }
+  }
+
+  private fun fingerprint(id: String) =
+    ByteString.copyFrom(MessageDigest.getInstance("SHA-256").digest(id.encodeToByteArray()), 0, 12)
 
   private fun id() = UUID.randomUUID().toString()
 
