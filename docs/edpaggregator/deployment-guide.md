@@ -2652,3 +2652,20 @@ Before a scrub, pause direct storage writers and replays for the scope and let o
 finish. The Metadata Storage fence drains VID labeling and availability sync, but it cannot stop
 third-party GCS writers or a Results Fulfiller that has already loaded an older generation.
 Use an isolated, synthetic EDP for the first cloud test.
+
+### Respond to a function or scheduled job alert
+
+Inspect the affected function or CronJob and its latest logs before replaying
+work. A successful scheduled check can still report late or missing data. A
+provider series that has never reported does not satisfy history based checks;
+verify the enabled provider and job inventory independently before activation.
+Leave `edpa_function_metric_policies_enabled` off until verification passes;
+routing and legacy alert delivery are independent from this setting.
+Confirm the fallback VID schedule and observe distinct dispatch, health and
+healing series before changing the route. Use the saved plan checker with
+`--require-function-policies PROJECT` to inspect the policy catalog.
+
+Keep the legacy cleanup and availability alerts enabled while comparing the new
+policies against live series for the same failures. Retire the old cleanup log
+alert only after the equivalent policy has fired and an operator has confirmed
+receipt in [issue #4912](https://github.com/world-federation-of-advertisers/cross-media-measurement/issues/4912).

@@ -86,6 +86,151 @@ def check_route(plan, require_dispatch=False, require_compliance=False, expected
 
 
 
+def check_function_policies(plan, project):
+    """Check planned function alerts, including route gate, source identity, and P1 policy shape."""
+    inputs = {name: entry["value"] for name, entry in plan["variables"].items()}
+    route = inputs.get("edpa_operator_alert_route")
+    telemetry_enabled = inputs.get("edpa_function_metric_policies_enabled", False)
+    prefix = EDPA + 'google_monitoring_alert_policy.edpa_function_and_job['
+    expected_terms = {
+        'activities_errors': ('event_group_activity.event_groups_processed', 'outcome="failed"'),
+        'activities_sync_overdue': ('event_group_activity.sync_latency_count', 'monitored_resource="k8s_container"'),
+        'queue_function_http_errors': ('30m', 'response_code_class', '0.05'),
+        'function_memory': ('container/memory/utilizations_bucket', '0.99', '0.85'),
+        'function_capacity': ('container/instance_count', 'service_name'),
+        'event_group_run_failures': ('le="+Inf"', 'le="0.05"', 'data_provider_name'),
+        'upload_overdue': ('data_availability.upload_overdue',),
+        'no_completed_upload': ('data_availability.no_completed_upload',),
+        'availability_rpc_persistent': ('edpa_data_availability_sync_status_code', 'PERMISSION_DENIED', 'UNAUTHENTICATED', 'FAILED_PRECONDITION'),
+        'availability_rpc_transient': ('sum by (edpa_data_availability_sync_data_provider_key)', 'edpa_data_availability_sync_status_code', 'UNAVAILABLE', 'DEADLINE_EXCEEDED', 'RESOURCE_EXHAUSTED'),
+        'availability_monitor_run_errors': ('monitor_runs', 'outcome="error"'),
+        'vid_labeling_dispatcher_http_failures': ('response_code_class="5xx"', '15m', '>= 3'),
+        'vid_correction_candidates': ('vid_labeling_dispatcher.correction_candidates',),
+        'vid_dispatch_latency': ('sum by (le,job,edpa_vid_labeling_dispatcher_data_provider)', '> 400'),
+        'fetcher_report_failures': ('sum by (edpa_data_provider_name)', '[5m]'),
+        'fetcher_page_reductions': ('sum by (edpa_data_provider_name)', '[5m]'),
+        'availability_cleanup_retry': ('data_availability.cleanup_work_item_failures',),
+        'vid_recovery_twice': ('edpa_vid_labeling_monitor_data_provider', 'offset 1d'),
+    }
+    required_intervals = {
+        "vid_recovery_twice": "300s",
+    }
+    expected_periods = {
+        'queue_function_http_errors': '120s',
+        'function_memory': '900s',
+        'function_capacity': '1800s',
+        'availability_rpc_transient': '1800s',
+        'fetcher_report_failures': '1800s',
+        'fetcher_page_reductions': '1800s',
+        'availability_rpc_persistent': '0s',
+    }
+    telemetry_dependent = {
+        'activities_sync_overdue',
+        'availability_monitor_overdue',
+        'availability_monitor_run_errors',
+        'event_group_run_failures',
+        'fetcher_recent_invocation_missing',
+        'monitor_gap_dates',
+        'no_completed_upload',
+        'upload_overdue',
+        'vid_missing_dispatch',
+        'vid_missing_health',
+        'vid_missing_healing',
+        'weekly_recovery_overdue',
+    }
+    scheduled_jobs = {
+        "activities_sync_overdue": "event_group_activities",
+        "availability_monitor_overdue": "availability",
+        "fetcher_recent_invocation_missing": "fetcher_http",
+        "vid_missing_dispatch": "vid_dispatch",
+        "vid_missing_health": "vid_health",
+        "vid_missing_healing": "vid_healing",
+        "weekly_recovery_overdue": "recovery",
+    }
+    inventory = inputs.get("edpa_scheduled_job_inventory") or {}
+    planned_resources = list(resources(plan["planned_values"]["root_module"]))
+    descriptor_address = EDPA + "google_monitoring_metric_descriptor.vid_labeling_scheduled_last_success"
+    descriptor, = (row["values"] for row in planned_resources if row["address"] == descriptor_address)
+    success_metric = "workload.googleapis.com/edpa.vid_labeling.scheduled_last_success"
+    assert descriptor["project"] == project and descriptor["type"] == success_metric, descriptor_address
+    assert (descriptor["metric_kind"], descriptor["value_type"], descriptor["unit"]) == (
+        "GAUGE", "INT64", "s"
+    ), descriptor_address
+    assert {"task", "data_provider_name"} <= {label["key"] for label in descriptor["labels"]}, descriptor_address
+    vid_tasks = {"vid_dispatch": "dispatch", "vid_health": "health", "vid_healing": "healing"}
+    found = {}
+    for resource in planned_resources:
+        if not resource["address"].startswith(prefix):
+            continue
+        alert = resource["values"]
+        assert alert["project"] == project and alert["severity"] == "ERROR", resource["address"]
+        assert set(alert["notification_channels"] or []) == set((route or {}).get("channels", [])), resource["address"]
+        condition, = alert["conditions"]
+        rule, = condition["condition_prometheus_query_language"]
+        name = rule["alert_rule"]
+        kind = scheduled_jobs.get(name)
+        jobs = {key: row for key, row in inventory.items() if row["job"] == kind}
+        if (
+            (kind == "vid_healing" and not inputs.get("tee_consumers_enabled", True))
+            or (kind == "fetcher_http" and not inputs.get("requisition_fetcher_enabled", True))
+        ):
+            jobs = {}
+        eligible = kind is None or bool(jobs)
+        assert alert["enabled"] is (route is not None and eligible and (telemetry_enabled or name not in telemetry_dependent)), name
+        assert resource["address"] == prefix + json.dumps(name) + "]", name
+        if name == "monitor_gap_dates":
+            # The diagnostic gap count can be positive before the delivery deadline.
+            assert rule["query"] == (
+                '{"workload.googleapis.com/edpa.data_availability.monitor_overdue_gap_dates",'
+                f'project_id={json.dumps(project)},monitored_resource="generic_task"}} > 0'
+            ), name
+        if eligible:
+            assert "project_id=" + json.dumps(project) in rule["query"], name
+            assert all(term in rule["query"] for term in expected_terms.get(name, ())), name
+        else:
+            assert rule["query"] == "vector(0) > 0", name
+        for job_id, job in jobs.items():
+            if kind in vid_tasks:
+                terms = [
+                    json.dumps(success_metric),
+                    'monitored_resource="generic_task"',
+                    "task=" + json.dumps(vid_tasks[kind]),
+                    "unless on ()",
+                ]
+                if kind != "vid_healing":
+                    terms.append("data_provider_name=" + json.dumps(job["labels"]["data_provider_name"]))
+                assert all(term in rule["query"] for term in terms), name
+            if kind == "fetcher_http":
+                assert all(
+                    term in rule["query"]
+                    for term in (
+                        '"run.googleapis.com/request_count"',
+                        'monitored_resource="cloud_run_revision"',
+                        'response_code="200"',
+                        'service_name=' + json.dumps(job["labels"]["service_name"]),
+                    )
+                ), name
+            if kind == "event_group_activities":
+                assert job["max_age_seconds"] == 90000, job_id
+                for label in ("container_name", "data_provider_name"):
+                    assert f'{label}={json.dumps(job["labels"][label])}' in rule["query"], job_id
+            age = job["max_age_seconds"]
+            assert '"edpa_scheduled_job_id",' in rule["query"], name
+            assert json.dumps(job_id.replace("$", "$$")) in rule["query"], name
+            assert f'vector(time() - {job["enabled_since_seconds"]}) > {age}' in rule["query"], name
+        age = max((job["max_age_seconds"] for job in jobs.values()), default=0)
+        interval = "7200s" if age > 604800 else "300s" if age > 90000 else "60s"
+        assert rule["evaluation_interval"] == required_intervals.get(name, interval), name
+        assert rule["duration"] == expected_periods.get(name, rule["duration"]), name
+        found[name] = rule["query"]
+    assert expected_terms.keys() <= found.keys(), expected_terms.keys() - found.keys()
+    assert len(found) == 60, "Wrong number of function alert policies"
+    assert scheduled_jobs.keys() <= found.keys(), scheduled_jobs.keys() - found.keys()
+    real_queries = [q for q in found.values() if q != "vector(0) > 0"]
+    assert len(real_queries) == len(set(real_queries)), "Duplicate function alert queries"
+
+
+
 def check_routing_fixture(path):
     """Verify every routed policy in the three valid runs of the CMMS Terraform test."""
     fixture_channels = {
@@ -125,6 +270,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("plan_json", type=Path)
     parser.add_argument("--routing-fixture", action="store_true", help="Read terraform test -json -verbose output")
+    parser.add_argument("--require-function-policies", metavar="PROJECT", help="Check the function catalog in a saved plan")
     parser.add_argument("--require-dispatch", action="store_true")
     parser.add_argument("--require-compliance", action="store_true")
     parser.add_argument("--expect-channel", action="append")
@@ -132,6 +278,8 @@ if __name__ == "__main__":
     plan = None
     if not args.routing_fixture:
         plan = json.loads(args.plan_json.read_text())
+        if args.require_function_policies:
+            check_function_policies(plan, args.require_function_policies)
         check_route(plan, args.require_dispatch, args.require_compliance, args.expect_channel)
 
     if args.routing_fixture:
