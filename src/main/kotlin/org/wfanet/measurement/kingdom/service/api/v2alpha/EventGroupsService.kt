@@ -793,6 +793,9 @@ private fun InternalEventGroup.toEventGroup(): EventGroup {
     name = eventGroupKey.toName()
     measurementConsumer = measurementConsumerKey.toName()
     eventGroupReferenceId = source.providedEventGroupId
+    if (source.hasUpdateTime()) {
+      updateTime = source.updateTime
+    }
     this.mediaTypes += source.mediaTypesList.map { it.toMediaType() }
     if (source.hasDataAvailabilityInterval()) {
       dataAvailabilityInterval = source.dataAvailabilityInterval

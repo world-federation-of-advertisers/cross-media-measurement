@@ -42,7 +42,6 @@ bazel_dep(
     version = "0.164.0",
     repo_name = "wfa_common_jvm",
 )
-
 bazel_dep(
     name = "common-cpp",
     version = "0.14.0",
@@ -485,6 +484,6 @@ single_version_override(
 # DO_NOT_SUBMIT: Await API PR https://github.com/world-federation-of-advertisers/cross-media-measurement-api/pull/320.
 git_override(
     module_name = "cross-media-measurement-api",
-    commit = "44a80bc2709992680ae4b72eb167159293091d5b",
+    commit = "be5d64ecfc1c73a3bead33655337a3b457b13f65",
     remote = "https://github.com/world-federation-of-advertisers/cross-media-measurement-api.git",
 )
