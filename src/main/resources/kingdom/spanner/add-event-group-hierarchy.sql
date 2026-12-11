@@ -69,6 +69,15 @@ ALTER TABLE EventGroups
 ALTER TABLE EventGroups
   ADD COLUMN EntityPath STRING(MAX);
 
+-- Only ACTIVE (1) EventGroups reserve their entity key. Deleted rows retain their identity.
+ALTER TABLE EventGroups
+  ADD COLUMN ActiveEntityId STRING(MAX) AS (IF(State = 1, EntityId, NULL));
+
+CREATE UNIQUE NULL_FILTERED INDEX EventGroupsByActiveEntityKey
+  ON EventGroups(DataProviderId, MeasurementConsumerId, EntityType, ActiveEntityId);
+
+DROP INDEX EventGroupsByEntityKey;
+
 -- Subtree scans: STARTS_WITH(EntityPath, prefix).
 CREATE NULL_FILTERED INDEX EventGroupsByEntityPath
   ON EventGroups(DataProviderId, MeasurementConsumerId, EntityPath);
