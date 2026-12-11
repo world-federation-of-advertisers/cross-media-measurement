@@ -20,9 +20,11 @@ import com.google.crypto.tink.KmsClient
 import com.google.protobuf.ByteString
 import java.nio.ByteBuffer
 import java.util.UUID
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.withContext
@@ -42,6 +44,7 @@ import org.wfanet.measurement.storage.StorageClient
 class GcsImpressionScrubFiles(
   private val storage: Storage,
   private val providers: Map<String, ProviderStorage>,
+  private val staging: GcsStagingUploads? = null,
 ) : ImpressionScrubFiles {
   data class ObjectPrefix(val bucket: String, val key: String) {
     init {
@@ -83,6 +86,7 @@ class GcsImpressionScrubFiles(
     projectId: String,
     kmsClient: KmsClient,
     kekUri: String,
+    parquetStagingDispatcher: CoroutineDispatcher,
   ) {
     init {
       require(kekUri.isNotBlank() && kmsClient.doesSupport(kekUri)) {
@@ -99,7 +103,7 @@ class GcsImpressionScrubFiles(
         set("parquet.encryption.uniform.key", kekUri)
         setBoolean("parquet.encryption.plaintext.footer", true)
       }
-    val scrubber = ParquetReferenceBucketScrubber(readConf, writeConf)
+    val scrubber = ParquetReferenceBucketScrubber(readConf, writeConf, parquetStagingDispatcher)
   }
 
   class RankStorage(val source: ObjectPrefix, kmsClient: KmsClient, val kekUri: String) {
@@ -145,6 +149,7 @@ class GcsImpressionScrubFiles(
       )
     val uri = uri(staged)
     val pinnedPath = Path(generationMatchedBlobUri(original.uri, original.generation))
+    val uploads = attempt.stagingUploads
     if (
       !raw.scrubber.stage(
         pinnedPath,
@@ -152,7 +157,11 @@ class GcsImpressionScrubFiles(
         scope.column,
         buckets,
         archived,
-        attempt.stagingUploads,
+        uploads,
+        withRecoverableOutput =
+          if (uploads?.usesRecoverableSessions == true) {
+            { write -> checkNotNull(staging).writeParquet(staged, uploads, write) }
+          } else null,
       )
     ) {
       return null
@@ -286,17 +295,34 @@ class GcsImpressionScrubFiles(
           }
         }
       }
+    val storageClient = GcsStorageClient(storage, staged.bucket)
+    val uploads = attempt.stagingUploads
+    val stagingClient =
+      if (uploads?.usesRecoverableSessions != true) storageClient
+      else
+        object : ConditionalOperationStorageClient by storageClient {
+          override suspend fun writeBlobIfNotFound(
+            blobKey: String,
+            content: Flow<ByteString>,
+          ): StorageClient.Blob {
+            check(blobKey == staged.name)
+            checkNotNull(staging).write(staged, uploads, content)
+            return checkNotNull(storageClient.getBlob(blobKey)) {
+              "A completed rank replacement is missing"
+            }
+          }
+        }
     val checksum =
       rank.scrubber.stage(
         input,
         id.name,
         original.checksum,
-        GcsStorageClient(storage, staged.bucket),
+        stagingClient,
         staged.name,
         original.encryptedDek,
         fingerprints,
         outputKey = destination.name,
-        stagingUploads = attempt.stagingUploads,
+        stagingUploads = uploads?.takeUnless { it.usesRecoverableSessions },
       ) ?: return null
     return StagedRankMap(stagedVersion(staged), checksum, destinationUri)
   }
