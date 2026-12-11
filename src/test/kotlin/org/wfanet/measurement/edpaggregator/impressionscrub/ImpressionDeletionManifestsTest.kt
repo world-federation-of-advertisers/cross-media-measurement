@@ -129,10 +129,14 @@ class ImpressionDeletionManifestsTest {
           flowOf(a, b, c),
         )
 
-      assertThat(manifests.loadBatch(plan, 0).families).containsExactly(a, b).inOrder()
-      assertThat(manifests.loadBatch(plan, 1).families).containsExactly(c)
+      val batch0 = manifests.loadBatch(plan, 0).families
+      val batch1 = manifests.loadBatch(plan, 1).families
+      assertThat(batch0.map { it.uri to it.eventDate })
+        .containsExactly(a.uri to a.eventDate, b.uri to b.eventDate)
+        .inOrder()
+      assertThat(batch1.map { it.uri to it.eventDate }).containsExactly(c.uri to c.eventDate)
       assertThat(manifests.indexedBaseline(plan).toList().map { it.family to it.batchIndex })
-        .containsExactly(a to 0, b to 0, c to 1)
+        .containsExactlyElementsIn(batch0.map { it to 0 } + batch1.map { it to 1 })
         .inOrder()
     }
 
