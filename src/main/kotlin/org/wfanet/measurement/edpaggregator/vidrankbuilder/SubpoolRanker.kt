@@ -22,6 +22,7 @@ import io.grpc.Status
 import io.grpc.StatusException
 import java.nio.ByteBuffer
 import java.security.MessageDigest
+import java.time.Clock
 import java.time.LocalDate
 import java.util.UUID
 import java.util.logging.Logger
@@ -164,6 +165,7 @@ import org.wfanet.measurement.edpaggregator.vidlabeler.utils.Bytes12IntMap
  * @param maxInFlightRecords parse-phase read-ahead bound: max `SubpoolFingerprints` records
  *   launched-but-unfinished at once (backpressure), mirroring `RawImpressionSource`.
  * @param metrics OpenTelemetry instruments.
+ * @param clock UTC clock used to stamp rank publication attempts.
  */
 class SubpoolRanker(
   private val subpoolFingerprintsStore: SubpoolFingerprintsStore,
@@ -185,6 +187,7 @@ class SubpoolRanker(
   private val stripes: Int = ConcurrentRankAllocator.DEFAULT_STRIPES,
   private val maxInFlightRecords: Int = maxOf(2, ConcurrentRankAllocator.DEFAULT_STRIPES * 2),
   private val metrics: VidRankBuilderMetrics = VidRankBuilderMetrics(),
+  private val clock: Clock = Clock.systemUTC(),
 ) {
   private val priorSnapshotEligibilityByUpload = mutableMapOf<String, Boolean>()
 
@@ -577,6 +580,7 @@ class SubpoolRanker(
     snapshotMaxEventDate: Date,
   ): OutputRankIndexBlobs {
     val attemptId = UUID.randomUUID().toString()
+    val publicationStart = clock.instant()
     val dek = rankIndexStore.generateDek(kekUri)
     val snapshotKey =
       RankIndexStore.snapshotKey(
@@ -585,6 +589,7 @@ class SubpoolRanker(
         modelLine,
         poolOffset,
         attemptId,
+        publicationStart,
       )
     val dayOnlyKey =
       RankIndexStore.dayOnlyKey(
@@ -593,6 +598,7 @@ class SubpoolRanker(
         modelLine,
         poolOffset,
         attemptId,
+        publicationStart,
       )
     val snapshotChecksum = rankIndexStore.writeBlob(snapshotKey, dek, cumulativeChunks)
     val dayOnlyChecksum = rankIndexStore.writeBlob(dayOnlyKey, dek, dayOnlyChunks)
