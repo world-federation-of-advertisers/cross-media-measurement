@@ -47,29 +47,17 @@ object must keep its original bytes and generations.
 
 ### Running the synthetic dev lane
 
-The fixture is disabled in the committed dev configuration until the worker
-uses the standard EDPA identity. Ordinary dev deployments do not need the
-fixture certificate. Run acceptance from a revision that enables the fixture
-in the committed dev configuration.
-
 The dev stack provisions a Pub/Sub queue, a Confidential Space worker that scales
-to zero, and a dedicated versioned bucket and Cloud KMS key. Its only provider is
-`dataProviders/edpa-scrub-cloud-fixture`. The worker connects to the public Metadata
-Storage API over a private network using mutual TLS. The worker's Metadata
-Storage certificate grants eight inventory, fence, and publication calls for
-the fixture provider. The worker can list the dedicated bucket and access
-objects under the request, raw, rank, archive, and private staging prefixes.
-It has no access to the control objects or shared impression and rank buckets.
-The fixture key
-is available to the worker and to the deployment service account that runs the
-acceptance job. Ordinary providers keep their existing EDP key authentication.
-
-For an isolated preview configured to use the temporary certificate, an
-authorized dev operator runs
-`tools/edpa-impression-scrub-dev bootstrap-tls`. The public certificate is mounted
-by the deployment job. The private key is stored in Secret Manager and is
-available to the scrub TEE. Check the expiry before rolling out. If the key is
-rotated, deploy the matching public certificate and restart the worker together.
+to zero, and a dedicated versioned bucket and Cloud KMS key. The worker is
+configured only for `dataProviders/edpa-scrub-cloud-fixture`. It uses the
+standard EDPA operator certificate for Secure Computation and for the public
+Metadata Storage API. Publication RPCs on that API require the operator
+certificate, and only the public API server calls the internal publication
+journal. The worker's Google Cloud service account can use the fixture key
+and list the fixture bucket. Object access is limited to the request, raw,
+rank, archive, and private staging prefixes. It cannot access the control
+objects or shared impression and rank buckets.
+Ordinary providers keep their existing EDP key authentication.
 
 With dev free, deploy the branch through **Update CMMS** for **dev** with **Apply**
 enabled and select **Run the synthetic EDPA scrub acceptance test in dev**.

@@ -213,7 +213,7 @@ class ImpressionScrubPublicationServiceTest {
   ) {
     val name = InProcessServerBuilder.generateName()
     val channel = InProcessChannelBuilder.forName(name).build()
-    val service = ImpressionScrubPublicationService(InternalStub(channel), authorizeProvider = {})
+    val service = ImpressionScrubPublicationService(InternalStub(channel))
     val builder = InProcessServerBuilder.forName(name).addService(service)
     if (journal != null) builder.addService(journal)
     val server = builder.build().start()

@@ -22,6 +22,7 @@ import java.io.File
 import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.runBlocking
 import org.wfanet.measurement.common.commandLineMain
+import org.wfanet.measurement.common.crypto.readCertificate
 import org.wfanet.measurement.common.grpc.CommonServer
 import org.wfanet.measurement.common.grpc.RateLimiterProvider
 import org.wfanet.measurement.common.grpc.RateLimitingServerInterceptor
@@ -59,14 +60,10 @@ class InternalApiServer : Runnable {
   private var rateLimitConfigFile: File? = null
 
   @CommandLine.Option(
-    names = ["--impression-scrub-worker-allowlist"],
-    description =
-      [
-        "Optional file enabling the internal scrub publication API. Each line has a lowercase SHA-256 " +
-          "leaf-certificate fingerprint followed by one allowed DataProvider resource ID."
-      ],
+    names = ["--impression-scrub-publication-client-cert-file"],
+    description = ["PEM file with the public API relay certificate. Enables publication RPCs."],
   )
-  private var impressionScrubWorkerAllowlist: File? = null
+  private var impressionScrubPublicationClientCertFile: File? = null
 
   @CommandLine.Option(
     names = ["--impression-scrub-rank-storage-prefix"],
@@ -107,7 +104,7 @@ class InternalApiServer : Runnable {
               .toList()
               .map { it.withInterceptor(rateLimitingInterceptor) }
           )
-          impressionScrubWorkerAllowlist?.let { allowlist ->
+          impressionScrubPublicationClientCertFile?.let { certFile ->
             val service =
               SpannerImpressionScrubPublicationService(
                 ImpressionScrubPublicationJournal(databaseClient, scrubRankStoragePrefixes),
@@ -116,7 +113,7 @@ class InternalApiServer : Runnable {
             add(
               ServerInterceptors.intercept(
                 service,
-                ScrubPublicationPeerInterceptor.fromFile(allowlist),
+                ScrubPublicationPeerInterceptor(readCertificate(certFile)),
               )
             )
           }

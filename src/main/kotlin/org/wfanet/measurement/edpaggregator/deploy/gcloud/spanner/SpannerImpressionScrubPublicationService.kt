@@ -21,7 +21,6 @@ import java.util.UUID
 import kotlin.coroutines.CoroutineContext
 import kotlin.coroutines.EmptyCoroutineContext
 import org.wfanet.measurement.common.grpc.asRuntimeException
-import org.wfanet.measurement.edpaggregator.deploy.common.server.ScrubPublicationPeerInterceptor
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.ImpressionScrubPublicationJournal
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.ImpressionScrubPublicationJournal.ObjectVersion
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.ImpressionScrubPublicationJournal.Publication
@@ -37,7 +36,7 @@ import org.wfanet.measurement.internal.edpaggregator.LookupPendingImpressionScru
 import org.wfanet.measurement.internal.edpaggregator.PrepareImpressionScrubPublicationRequest
 import org.wfanet.measurement.internal.edpaggregator.PrepareImpressionScrubPublicationResponse
 
-/** Expose only with [ScrubPublicationPeerInterceptor] on an authenticated TLS listener. */
+/** Internal publication journal, called by the Metadata Storage public API server. */
 class SpannerImpressionScrubPublicationService(
   private val journal: ImpressionScrubPublicationJournal,
   coroutineContext: CoroutineContext = EmptyCoroutineContext,
@@ -46,7 +45,7 @@ class SpannerImpressionScrubPublicationService(
   override suspend fun prepareImpressionScrubPublication(
     request: PrepareImpressionScrubPublicationRequest
   ): PrepareImpressionScrubPublicationResponse =
-    request.operation.authorized {
+    request.operation.withValidatedOperation {
       val token =
         journal.prepare(
           dataProviderResourceId,
@@ -60,7 +59,7 @@ class SpannerImpressionScrubPublicationService(
   override suspend fun lookupPendingImpressionScrubPublication(
     request: LookupPendingImpressionScrubPublicationRequest
   ): LookupPendingImpressionScrubPublicationResponse =
-    request.operation.authorized {
+    request.operation.withValidatedOperation {
       val builder = LookupPendingImpressionScrubPublicationResponse.newBuilder()
       journal.pending(dataProviderResourceId, operationId, etag).singleOrNull()?.let {
         builder.setPublication(it.toProto()).setPublicationToken(it.token)
@@ -71,7 +70,7 @@ class SpannerImpressionScrubPublicationService(
   override suspend fun commitImpressionScrubPublication(
     request: CommitImpressionScrubPublicationRequest
   ): Empty =
-    request.operation.authorized {
+    request.operation.withValidatedOperation {
       journal.commit(
         dataProviderResourceId,
         operationId,
@@ -83,12 +82,15 @@ class SpannerImpressionScrubPublicationService(
       Empty.getDefaultInstance()
     }
 
-  private suspend fun <T> ImpressionScrubOperation.authorized(
+  private suspend fun <T> ImpressionScrubOperation.withValidatedOperation(
     block: suspend ImpressionScrubOperation.() -> T
   ): T {
-    ScrubPublicationPeerInterceptor.requireProvider(dataProviderResourceId)
     try {
-      require(UUID.fromString(operationId).toString() == operationId && etag.isNotBlank())
+      require(
+        dataProviderResourceId.isNotBlank() &&
+          UUID.fromString(operationId).toString() == operationId &&
+          etag.isNotBlank()
+      )
       return block()
     } catch (e: IllegalArgumentException) {
       throw Status.INVALID_ARGUMENT.withDescription("Invalid scrub publication request")

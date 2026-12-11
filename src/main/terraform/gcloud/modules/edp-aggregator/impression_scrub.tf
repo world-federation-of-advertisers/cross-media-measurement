@@ -87,7 +87,7 @@ resource "google_storage_bucket" "impression_scrub_fixture" {
 resource "google_kms_key_ring" "impression_scrub_fixture" {
   for_each = local.impression_scrub_fixture_enabled
 
-  name     = "edpa-scrub-fixture"
+  name     = "edpa-impression-deletion-fixture"
   location = "global"
 }
 
@@ -177,7 +177,6 @@ module "impression_scrub_tee" {
   secrets_to_access = [
     for id in [
       "edpa-tee-app-tls-pem", "edpa-tee-app-tls-key", "securecomputation-root-ca", "edpaggregator-root-ca",
-      "edpa-scrub-metadata-tls-pem", "edpa-scrub-metadata-tls-key",
     ] : { secret_id = id, version = "latest" }
   ]
   tee_cmd = [
@@ -189,8 +188,6 @@ module "impression_scrub_tee" {
     "--secure-computation-cert-collection-file-path", "/tmp/edpa_certs/secure-computation.pem",
     "--metadata-storage-cert-collection-secret-id", "edpaggregator-root-ca",
     "--metadata-storage-cert-collection-file-path", "/tmp/edpa_certs/edpa-root.pem",
-    "--scrub-metadata-client-cert-secret-id", "edpa-scrub-metadata-tls-pem",
-    "--scrub-metadata-client-key-secret-id", "edpa-scrub-metadata-tls-key",
     "--secure-computation-public-api-target", each.value.secure_computation_target,
     "--metadata-storage-public-api-target", each.value.metadata_target,
     "--subscription-id", module.impression_scrub_queue[each.key].pubsub_subscription.name,

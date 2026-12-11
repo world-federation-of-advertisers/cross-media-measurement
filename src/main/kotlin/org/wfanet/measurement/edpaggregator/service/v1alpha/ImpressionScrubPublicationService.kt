@@ -48,13 +48,12 @@ import org.wfanet.measurement.internal.edpaggregator.prepareImpressionScrubPubli
 /** Public Metadata Storage boundary for generation-pinned impression deletion publications. */
 class ImpressionScrubPublicationService(
   private val internalStub: InternalStub,
-  private val authorizeProvider: (String) -> Unit,
   coroutineContext: CoroutineContext = EmptyCoroutineContext,
 ) : ImpressionScrubPublicationServiceCoroutineImplBase(coroutineContext) {
   override suspend fun prepareImpressionScrubPublication(
     request: PrepareImpressionScrubPublicationRequest
   ): PrepareImpressionScrubPublicationResponse {
-    val operation = authorizeOperation(request.parent, request.evictionOperationId, request.etag)
+    val operation = validateOperation(request.parent, request.evictionOperationId, request.etag)
     val publication = request.publication.toInternal(operation.dataProviderResourceId)
     val response = backend {
       internalStub.prepareImpressionScrubPublication(
@@ -72,7 +71,7 @@ class ImpressionScrubPublicationService(
   override suspend fun lookupPendingImpressionScrubPublication(
     request: LookupPendingImpressionScrubPublicationRequest
   ): LookupPendingImpressionScrubPublicationResponse {
-    val operation = authorizeOperation(request.parent, request.evictionOperationId, request.etag)
+    val operation = validateOperation(request.parent, request.evictionOperationId, request.etag)
     val response = backend {
       internalStub.lookupPendingImpressionScrubPublication(
         internalLookupRequest { this.operation = operation }
@@ -88,7 +87,7 @@ class ImpressionScrubPublicationService(
   override suspend fun finalizeImpressionScrubPublication(
     request: FinalizeImpressionScrubPublicationRequest
   ): FinalizeImpressionScrubPublicationResponse {
-    val operation = authorizeOperation(request.parent, request.evictionOperationId, request.etag)
+    val operation = validateOperation(request.parent, request.evictionOperationId, request.etag)
     if (!PUBLICATION_TOKEN.matches(request.publicationToken)) invalidField("publication_token")
     if (request.publishedGeneration <= 0) invalidField("published_generation")
     if (request.hasPublishedSizeBytes() && request.publishedSizeBytes <= 0) {
@@ -107,13 +106,12 @@ class ImpressionScrubPublicationService(
     return FinalizeImpressionScrubPublicationResponse.getDefaultInstance()
   }
 
-  private fun authorizeOperation(
+  private fun validateOperation(
     parent: String,
     operationId: String,
     etag: String,
   ): ImpressionScrubOperation {
     val provider = DataProviderKey.fromName(parent) ?: invalidField("parent")
-    authorizeProvider(provider.dataProviderId)
     val id =
       try {
         UUID.fromString(operationId)
