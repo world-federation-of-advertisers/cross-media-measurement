@@ -91,6 +91,18 @@ message ImpressionDeletionBatchReceipt {
   bool clears_all_identities = 4;
 }
 
+// Private match receipt for one batch of exact source generations. Contains
+// file locations only. An omitted readable generation had no matching rows.
+message ImpressionDeletionRankScanReceipt {
+  message Match {
+    string uri = 1;
+    int64 generation = 2;
+  }
+
+  int32 index = 1;
+  repeated Match matches = 2;
+}
+
 // Private snapshot of exact rank lookup inputs, written before readers start.
 message ImpressionDeletionRankSources {
   int32 attempt = 1;

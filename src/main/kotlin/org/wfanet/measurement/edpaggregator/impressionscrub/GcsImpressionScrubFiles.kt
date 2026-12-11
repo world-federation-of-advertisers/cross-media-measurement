@@ -230,6 +230,25 @@ class GcsImpressionScrubFiles(
     }
   }
 
+  override suspend fun hasMatchingBucket(
+    original: RawFingerprintSource,
+    scope: ImpressionScrubScope.ReferenceBuckets,
+    buckets: Set<String>,
+  ): Boolean {
+    val provider = provider(scope)
+    val raw = requireNotNull(provider.raw)
+    val version = original.version
+    require(provider.admitsRaw(objectId(version))) {
+      "Raw impressions are outside the provider scope"
+    }
+    return raw.scrubber.hasMatchingBucket(
+      Path(generationMatchedBlobUri(version.uri, version.generation)),
+      scope.column,
+      buckets,
+      original.archived,
+    )
+  }
+
   override suspend fun collectRankFingerprints(
     original: RawFingerprintSource,
     scope: ImpressionScrubScope.ReferenceBuckets,
