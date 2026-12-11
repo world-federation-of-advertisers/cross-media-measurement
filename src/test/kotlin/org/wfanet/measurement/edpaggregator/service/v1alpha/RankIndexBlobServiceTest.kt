@@ -25,7 +25,9 @@ import com.google.rpc.errorInfo
 import com.google.type.Date
 import com.google.type.date
 import io.grpc.Status
+import io.grpc.StatusException
 import io.grpc.StatusRuntimeException
+import java.time.Instant
 import java.util.UUID
 import kotlin.coroutines.EmptyCoroutineContext
 import kotlin.test.assertFailsWith
@@ -39,6 +41,7 @@ import org.junit.rules.TestRule
 import org.junit.runner.RunWith
 import org.junit.runners.JUnit4
 import org.wfanet.measurement.common.api.ResourceKey
+import org.wfanet.measurement.common.grpc.asRuntimeException
 import org.wfanet.measurement.common.grpc.errorInfo
 import org.wfanet.measurement.common.grpc.testing.GrpcTestServerRule
 import org.wfanet.measurement.common.testing.chainRulesSequentially
@@ -50,8 +53,10 @@ import org.wfanet.measurement.edpaggregator.service.RawImpressionUploadKey
 import org.wfanet.measurement.edpaggregator.v1alpha.EncryptedDek
 import org.wfanet.measurement.edpaggregator.v1alpha.ListRankIndexBlobsRequestKt
 import org.wfanet.measurement.edpaggregator.v1alpha.RankIndexBlob
+import org.wfanet.measurement.edpaggregator.v1alpha.RankIndexBlobServiceGrpcKt.RankIndexBlobServiceCoroutineStub
 import org.wfanet.measurement.edpaggregator.v1alpha.batchCreateRankIndexBlobsRequest
 import org.wfanet.measurement.edpaggregator.v1alpha.batchDeleteRankIndexBlobsRequest
+import org.wfanet.measurement.edpaggregator.v1alpha.beginRankIndexPublicationAttemptRequest
 import org.wfanet.measurement.edpaggregator.v1alpha.copy
 import org.wfanet.measurement.edpaggregator.v1alpha.createRankIndexBlobRequest
 import org.wfanet.measurement.edpaggregator.v1alpha.deleteRankIndexBlobRequest
@@ -59,8 +64,13 @@ import org.wfanet.measurement.edpaggregator.v1alpha.encryptedDek
 import org.wfanet.measurement.edpaggregator.v1alpha.getRankIndexBlobRequest
 import org.wfanet.measurement.edpaggregator.v1alpha.listRankIndexBlobsRequest
 import org.wfanet.measurement.edpaggregator.v1alpha.rankIndexBlob
+import org.wfanet.measurement.edpaggregator.v1alpha.searchExpiredRankIndexPublicationAttemptsRequest
 import org.wfanet.measurement.gcloud.spanner.testing.SpannerEmulatorDatabaseRule
 import org.wfanet.measurement.gcloud.spanner.testing.SpannerEmulatorRule
+import org.wfanet.measurement.internal.edpaggregator.BatchCreateRankIndexBlobsRequest as InternalBatchCreateRankIndexBlobsRequest
+import org.wfanet.measurement.internal.edpaggregator.BatchCreateRankIndexBlobsResponse as InternalBatchCreateRankIndexBlobsResponse
+import org.wfanet.measurement.internal.edpaggregator.CreateRankIndexBlobRequest as InternalCreateRankIndexBlobRequest
+import org.wfanet.measurement.internal.edpaggregator.RankIndexBlob as InternalRankIndexBlob
 import org.wfanet.measurement.internal.edpaggregator.RankIndexBlobServiceGrpcKt.RankIndexBlobServiceCoroutineImplBase as InternalRankIndexBlobServiceCoroutineImplBase
 import org.wfanet.measurement.internal.edpaggregator.RankIndexBlobServiceGrpcKt.RankIndexBlobServiceCoroutineStub as InternalRankIndexBlobServiceCoroutineStub
 import org.wfanet.measurement.internal.edpaggregator.RawImpressionUploadModelLineState
@@ -68,6 +78,7 @@ import org.wfanet.measurement.internal.edpaggregator.RawImpressionUploadState
 
 @RunWith(JUnit4::class)
 class RankIndexBlobServiceTest {
+  private var now = Instant.parse("2026-12-14T10:00:00Z")
   private lateinit var internalService: InternalRankIndexBlobServiceCoroutineImplBase
   private lateinit var service: RankIndexBlobService
 
@@ -81,8 +92,32 @@ class RankIndexBlobServiceTest {
 
   val grpcTestServerRule = GrpcTestServerRule {
     val spannerDatabaseClient = spannerDatabase.databaseClient
-    internalService = SpannerRankIndexBlobService(spannerDatabaseClient, EmptyCoroutineContext)
+    internalService =
+      SpannerRankIndexBlobService(
+        spannerDatabaseClient,
+        EmptyCoroutineContext,
+        readPublicationTime = { now },
+      )
     addService(internalService)
+    addService(RankIndexBlobService(InternalRankIndexBlobServiceCoroutineStub(channel)))
+  }
+
+  private lateinit var internalCreateFailure: StatusRuntimeException
+
+  @get:Rule
+  val failingBackend = GrpcTestServerRule {
+    addService(
+      object : InternalRankIndexBlobServiceCoroutineImplBase() {
+        override suspend fun createRankIndexBlob(
+          request: InternalCreateRankIndexBlobRequest
+        ): InternalRankIndexBlob = throw internalCreateFailure
+
+        override suspend fun batchCreateRankIndexBlobs(
+          request: InternalBatchCreateRankIndexBlobsRequest
+        ): InternalBatchCreateRankIndexBlobsResponse = throw internalCreateFailure
+      }
+    )
+    addService(RankIndexBlobService(InternalRankIndexBlobServiceCoroutineStub(channel)))
   }
 
   @get:Rule
@@ -197,6 +232,206 @@ class RankIndexBlobServiceTest {
       encryptedDek = ENCRYPTED_DEK
       maxEventDate = MAX_EVENT_DATE
     }
+  }
+
+  @Test
+  fun beginRejectsUnsupportedRootsAndReportsMissingUpload() =
+    runBlocking<Unit> {
+      val api = RankIndexBlobServiceCoroutineStub(grpcTestServerRule.channel)
+      val request = beginRankIndexPublicationAttemptRequest {
+        parent = UPLOAD_KEY.toName()
+        cmmsModelLine = CMMS_MODEL_LINE
+        poolOffset = 0
+        storageRoot = "gs://bucket"
+      }
+      val badRoot =
+        assertFailsWith<StatusException> {
+          api.beginRankIndexPublicationAttempt(
+            request.toBuilder().setStorageRoot("gs://bucket/prefix").build()
+          )
+        }
+      assertThat(badRoot.status.code).isEqualTo(Status.Code.INVALID_ARGUMENT)
+      assertThat(badRoot.errorInfo?.metadataMap?.values).contains("storage_root")
+      val badModelLine =
+        assertFailsWith<StatusException> {
+          api.beginRankIndexPublicationAttempt(
+            request.toBuilder().setCmmsModelLine("$CMMS_MODEL_LINE!").build()
+          )
+        }
+      assertThat(badModelLine.status.code).isEqualTo(Status.Code.INVALID_ARGUMENT)
+      assertThat(badModelLine.errorInfo?.metadataMap?.values).contains("cmms_model_line")
+      val notFound =
+        assertFailsWith<StatusException> { api.beginRankIndexPublicationAttempt(request) }
+      assertThat(notFound.status.code).isEqualTo(Status.Code.NOT_FOUND)
+      assertThat(notFound.errorInfo?.domain).isEqualTo(Errors.DOMAIN)
+      assertThat(notFound.errorInfo?.reason).isEqualTo("RAW_IMPRESSION_UPLOAD_NOT_FOUND")
+      assertThat(notFound.errorInfo?.metadataMap?.values).containsExactly(UPLOAD_KEY.toName())
+    }
+
+  @Test
+  fun malformedExpiryTokenReportsInvalidArgumentOnPublicApi() =
+    runBlocking<Unit> {
+      val api = RankIndexBlobServiceCoroutineStub(grpcTestServerRule.channel)
+      val token =
+        org.wfanet.measurement.internal.edpaggregator.RankIndexPublicationAttemptPageToken
+          .newBuilder()
+          .setDataProviderResourceId(DATA_PROVIDER_ID)
+          .setStorageBucket("bucket")
+          .setAttemptId(UUID.randomUUID().toString())
+          .setScanTime(com.google.protobuf.Timestamp.getDefaultInstance())
+          .setExpireTime(com.google.protobuf.Timestamp.newBuilder().setNanos(-1))
+          .build()
+      val request = searchExpiredRankIndexPublicationAttemptsRequest {
+        parent = "dataProviders/$DATA_PROVIDER_ID"
+        storageBucket = "bucket"
+        pageToken = java.util.Base64.getUrlEncoder().encodeToString(token.toByteArray())
+      }
+      val error =
+        assertFailsWith<StatusException> { api.searchExpiredRankIndexPublicationAttempts(request) }
+      assertThat(error.status.code).isEqualTo(Status.Code.INVALID_ARGUMENT)
+      assertThat(error.errorInfo?.metadataMap?.values).contains("page_token")
+    }
+
+  @Test
+  fun publicationAttemptReturnsDeadlineAndRejectsRegistrationAtExpiry() = runBlocking {
+    createParentUpload(DATA_PROVIDER_ID, RAW_IMPRESSION_UPLOAD_ID)
+    val api = RankIndexBlobServiceCoroutineStub(grpcTestServerRule.channel)
+    val attempt =
+      api
+        .beginRankIndexPublicationAttempt(
+          beginRankIndexPublicationAttemptRequest {
+            parent = UPLOAD_KEY.toName()
+            cmmsModelLine = CMMS_MODEL_LINE
+            poolOffset = 0
+            storageRoot = "gs://bucket"
+          }
+        )
+        .publicationAttempt
+    val deadline =
+      Instant.ofEpochSecond(attempt.expireTime.seconds, attempt.expireTime.nanos.toLong())
+    assertThat(deadline).isEqualTo(now.plusSeconds(86400))
+    assertThat(attempt.snapshotUri).startsWith("gs://bucket/upload/")
+    assertThat(attempt.snapshotUri).doesNotContain("/attempt/")
+    assertThat(attempt.snapshotUri).doesNotContain("/attempt-v2/")
+    val list = searchExpiredRankIndexPublicationAttemptsRequest {
+      parent = "dataProviders/$DATA_PROVIDER_ID"
+      storageBucket = "bucket"
+    }
+    assertThat(api.searchExpiredRankIndexPublicationAttempts(list).rankIndexPublicationAttemptsList)
+      .isEmpty()
+    now = deadline
+    assertThat(api.searchExpiredRankIndexPublicationAttempts(list).rankIndexPublicationAttemptsList)
+      .containsExactly(attempt)
+    val batch = batchCreateRankIndexBlobsRequest {
+      parent = UPLOAD_KEY.toName()
+      publicationAttempt = attempt.name
+      requests += createRankIndexBlobRequest {
+        requestId = UUID.randomUUID().toString()
+        rankIndexBlob =
+          newPublicBlob(
+            blobUri = attempt.snapshotUri.removePrefix("gs://bucket/"),
+            blobType = RankIndexBlob.BlobType.SNAPSHOT,
+          )
+      }
+      requests += createRankIndexBlobRequest {
+        requestId = UUID.randomUUID().toString()
+        rankIndexBlob =
+          newPublicBlob(
+            blobUri = attempt.dayOnlyUri.removePrefix("gs://bucket/"),
+            blobType = RankIndexBlob.BlobType.DAY_ONLY,
+          )
+      }
+    }
+    assertPublicClosure(assertFailsWith<StatusException> { api.batchCreateRankIndexBlobs(batch) })
+  }
+
+  @Test
+  fun `create methods expose only allowlisted rank attempt error metadata`() = runBlocking {
+    internalCreateFailure =
+      Status.FAILED_PRECONDITION.withDescription("Internal detail")
+        .asRuntimeException(
+          errorInfo {
+            domain = "internal.edpaggregator.halo-cmm.org"
+            reason = "RANK_ATTEMPT_PUBLICATION_CLOSED"
+            metadata["parent"] = "forged parent"
+            metadata["blobUri"] = "gs://private-bucket/private-key"
+          }
+        )
+    val api = RankIndexBlobServiceCoroutineStub(failingBackend.channel)
+    for (failure in createFailures(api, newPublicBlob())) {
+      assertPublicClosure(failure)
+    }
+  }
+
+  @Test
+  fun `create methods sanitize unrecognized internal failures`() = runBlocking {
+    val api = RankIndexBlobServiceCoroutineStub(failingBackend.channel)
+    val status = Status.FAILED_PRECONDITION.withDescription("Internal detail")
+    for (backendFailure in
+      listOf(
+        status.asRuntimeException(),
+        status.asRuntimeException(
+          errorInfo {
+            domain = "internal.edpaggregator.halo-cmm.org"
+            reason = "FUTURE_INTERNAL_FAILURE"
+            metadata["blobUri"] = "gs://private-bucket/private-key"
+          }
+        ),
+        status.asRuntimeException(
+          errorInfo {
+            domain = "unrelated.example"
+            reason = "RANK_ATTEMPT_PUBLICATION_CLOSED"
+          }
+        ),
+      )) {
+      internalCreateFailure = backendFailure
+      for (failure in createFailures(api, newPublicBlob())) {
+        assertThat(failure.status.code).isEqualTo(Status.Code.INTERNAL)
+        assertThat(failure.status.description).isEqualTo("Could not create rank index blobs")
+        assertThat(failure.errorInfo)
+          .isEqualTo(
+            errorInfo {
+              domain = Errors.DOMAIN
+              reason = "INTERNAL_ERROR"
+            }
+          )
+      }
+    }
+  }
+
+  private suspend fun createFailures(
+    api: RankIndexBlobServiceCoroutineStub,
+    blob: RankIndexBlob,
+  ): List<StatusException> {
+    val request = createRankIndexBlobRequest {
+      parent = UPLOAD_KEY.toName()
+      requestId = UUID.randomUUID().toString()
+      rankIndexBlob = blob
+    }
+    return listOf(
+      assertFailsWith<StatusException> { api.createRankIndexBlob(request) },
+      assertFailsWith<StatusException> {
+        api.batchCreateRankIndexBlobs(
+          batchCreateRankIndexBlobsRequest {
+            parent = request.parent
+            requests += request
+          }
+        )
+      },
+    )
+  }
+
+  private fun assertPublicClosure(failure: StatusException) {
+    assertThat(failure.status.code).isEqualTo(Status.Code.FAILED_PRECONDITION)
+    assertThat(failure.status.description).isEqualTo("Rank attempt publication window is closed")
+    assertThat(failure.errorInfo)
+      .isEqualTo(
+        errorInfo {
+          domain = Errors.DOMAIN
+          reason = "RANK_ATTEMPT_PUBLICATION_CLOSED"
+          metadata["parent"] = UPLOAD_KEY.toName()
+        }
+      )
   }
 
   @Test

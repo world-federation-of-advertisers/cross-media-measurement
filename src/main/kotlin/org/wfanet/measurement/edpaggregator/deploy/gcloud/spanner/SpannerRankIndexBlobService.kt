@@ -16,16 +16,23 @@
 
 package org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner
 
+import com.google.cloud.Timestamp as CloudTimestamp
 import com.google.cloud.spanner.ErrorCode
 import com.google.cloud.spanner.Options
 import com.google.cloud.spanner.SpannerException
+import com.google.cloud.spanner.Value
 import com.google.protobuf.Timestamp
 import io.grpc.Status
+import java.time.Duration
+import java.time.Instant
 import java.util.UUID
 import kotlin.coroutines.CoroutineContext
 import kotlin.coroutines.EmptyCoroutineContext
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.collectIndexed
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.toList
 import org.wfanet.measurement.common.IdGenerator
 import org.wfanet.measurement.common.generateNewId
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.RankIndexBlobResult
@@ -39,6 +46,7 @@ import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.insertRankI
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.rankIndexBlobExists
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.readRankIndexBlobs
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.softDeleteRankIndexBlob
+import org.wfanet.measurement.edpaggregator.service.internal.Errors as InternalErrors
 import org.wfanet.measurement.edpaggregator.service.internal.InvalidFieldValueException
 import org.wfanet.measurement.edpaggregator.service.internal.RankIndexBlobAlreadyExistsException
 import org.wfanet.measurement.edpaggregator.service.internal.RankIndexBlobNotFoundException
@@ -47,25 +55,35 @@ import org.wfanet.measurement.edpaggregator.service.internal.RawImpressionUpload
 import org.wfanet.measurement.edpaggregator.service.internal.RawImpressionUploadNotFoundException
 import org.wfanet.measurement.edpaggregator.service.internal.RequiredFieldNotSetException
 import org.wfanet.measurement.gcloud.spanner.AsyncDatabaseClient
+import org.wfanet.measurement.gcloud.spanner.bufferInsertMutation
+import org.wfanet.measurement.gcloud.spanner.bufferUpdateMutation
+import org.wfanet.measurement.gcloud.spanner.statement
 import org.wfanet.measurement.internal.edpaggregator.BatchCreateRankIndexBlobsRequest
 import org.wfanet.measurement.internal.edpaggregator.BatchCreateRankIndexBlobsResponse
 import org.wfanet.measurement.internal.edpaggregator.BatchDeleteRankIndexBlobsRequest
 import org.wfanet.measurement.internal.edpaggregator.BatchDeleteRankIndexBlobsResponse
+import org.wfanet.measurement.internal.edpaggregator.BeginRankIndexPublicationAttemptRequest
 import org.wfanet.measurement.internal.edpaggregator.BlobType
 import org.wfanet.measurement.internal.edpaggregator.CreateRankIndexBlobRequest
 import org.wfanet.measurement.internal.edpaggregator.DeleteRankIndexBlobRequest
 import org.wfanet.measurement.internal.edpaggregator.GetRankIndexBlobRequest
+import org.wfanet.measurement.internal.edpaggregator.ListExpiredRankIndexPublicationAttemptsRequest
+import org.wfanet.measurement.internal.edpaggregator.ListExpiredRankIndexPublicationAttemptsResponse
 import org.wfanet.measurement.internal.edpaggregator.ListRankIndexBlobsPageTokenKt
 import org.wfanet.measurement.internal.edpaggregator.ListRankIndexBlobsRequest
 import org.wfanet.measurement.internal.edpaggregator.ListRankIndexBlobsResponse
 import org.wfanet.measurement.internal.edpaggregator.RankIndexBlob
 import org.wfanet.measurement.internal.edpaggregator.RankIndexBlobServiceGrpcKt.RankIndexBlobServiceCoroutineImplBase
+import org.wfanet.measurement.internal.edpaggregator.RankIndexPublicationAttempt
 import org.wfanet.measurement.internal.edpaggregator.RawImpressionUploadModelLineState
 import org.wfanet.measurement.internal.edpaggregator.batchCreateRankIndexBlobsResponse
 import org.wfanet.measurement.internal.edpaggregator.batchDeleteRankIndexBlobsResponse
 import org.wfanet.measurement.internal.edpaggregator.copy
+import org.wfanet.measurement.internal.edpaggregator.listExpiredRankIndexPublicationAttemptsResponse
 import org.wfanet.measurement.internal.edpaggregator.listRankIndexBlobsPageToken
 import org.wfanet.measurement.internal.edpaggregator.listRankIndexBlobsResponse
+import org.wfanet.measurement.internal.edpaggregator.rankIndexPublicationAttempt
+import org.wfanet.measurement.internal.edpaggregator.rankIndexPublicationAttemptPageToken
 
 /**
  * Cloud Spanner implementation of the internal [RankIndexBlob] service.
@@ -78,7 +96,270 @@ class SpannerRankIndexBlobService(
   private val databaseClient: AsyncDatabaseClient,
   coroutineContext: CoroutineContext = EmptyCoroutineContext,
   private val idGenerator: IdGenerator = IdGenerator.Default,
+  private val readPublicationTime: suspend (AsyncDatabaseClient.ReadContext) -> Instant =
+    ::readDatabaseTime,
+  private val onPublicationAttemptLocked: suspend () -> Unit = {},
 ) : RankIndexBlobServiceCoroutineImplBase(coroutineContext) {
+
+  override suspend fun beginRankIndexPublicationAttempt(
+    request: BeginRankIndexPublicationAttemptRequest
+  ): RankIndexPublicationAttempt {
+    if (!request.hasPoolOffset() || request.poolOffset < 0L) invalidPublicationField("pool_offset")
+    if (!OWNER_ID.matches(request.dataProviderResourceId))
+      invalidPublicationField("data_provider_resource_id")
+    if (!OWNER_ID.matches(request.rawImpressionUploadResourceId))
+      invalidPublicationField("raw_impression_upload_resource_id")
+    val line = request.cmmsModelLine.substringAfterLast('/')
+    if ('/' !in request.cmmsModelLine || !OWNER_ID.matches(line))
+      invalidPublicationField("cmms_model_line")
+    val bucket = request.storageRoot.removePrefix("gs://")
+    if (!request.storageRoot.startsWith("gs://") || !STORAGE_BUCKET.matches(bucket))
+      invalidPublicationField("storage_root")
+    val attemptId = UUID.randomUUID().toString()
+    val ownerPath = "upload/${request.rawImpressionUploadResourceId}/modelLine/$line"
+    val leaf = "subpoolOffset/${request.poolOffset}/$MANAGED_RANK_NAMESPACE/$attemptId"
+    val snapshot = "$ownerPath/snapshot/$leaf"
+    val dayOnly = "$ownerPath/dayOnly/$leaf"
+    val deadline: CloudTimestamp
+    try {
+      deadline =
+        databaseClient
+          .readWriteTransaction(Options.tag("action=beginRankIndexPublicationAttempt"))
+          .run { txn ->
+            val uploadId =
+              txn.getRawImpressionUploadId(
+                request.dataProviderResourceId,
+                request.rawImpressionUploadResourceId,
+              )
+            if (
+              txn.getRawImpressionUploadModelLineStateByCmmsModelLine(
+                request.dataProviderResourceId,
+                uploadId,
+                request.cmmsModelLine,
+              ) != RawImpressionUploadModelLineState.RAW_IMPRESSION_UPLOAD_MODEL_LINE_STATE_RANKING
+            )
+              throw InternalErrors.rankAttemptPublicationClosed()
+            val start = readPublicationTime(txn)
+            val deadline = start.plus(PUBLICATION_WINDOW).toCloudTimestamp()
+            txn.bufferInsertMutation("RankIndexPublicationAttempt") {
+              set("DataProviderResourceId").to(request.dataProviderResourceId)
+              set("AttemptId").to(attemptId)
+              set("RawImpressionUploadResourceId").to(request.rawImpressionUploadResourceId)
+              set("CmmsModelLine").to(request.cmmsModelLine)
+              set("PoolOffset").to(request.poolOffset)
+              set("StorageBucket").to(bucket)
+              set("SnapshotKey").to(snapshot)
+              set("DayOnlyKey").to(dayOnly)
+              set("StartTime").to(start.toCloudTimestamp())
+              set("ExpireTime").to(deadline)
+            }
+            deadline
+          }
+    } catch (e: RawImpressionUploadNotFoundException) {
+      throw e.asStatusRuntimeException(Status.Code.NOT_FOUND)
+    }
+    return rankIndexPublicationAttempt {
+      dataProviderResourceId = request.dataProviderResourceId
+      rawImpressionUploadResourceId = request.rawImpressionUploadResourceId
+      this.attemptId = attemptId
+      snapshotUri = "gs://$bucket/$snapshot"
+      dayOnlyUri = "gs://$bucket/$dayOnly"
+      expireTime = deadline.toProto()
+    }
+  }
+
+  override suspend fun listExpiredRankIndexPublicationAttempts(
+    request: ListExpiredRankIndexPublicationAttemptsRequest
+  ): ListExpiredRankIndexPublicationAttemptsResponse {
+    if (!OWNER_ID.matches(request.dataProviderResourceId))
+      invalidPublicationField("data_provider_resource_id")
+    if (!STORAGE_BUCKET.matches(request.storageBucket)) invalidPublicationField("storage_bucket")
+    if (request.pageSize < 0) invalidPublicationField("page_size")
+    val size = if (request.pageSize == 0) 50 else minOf(request.pageSize, 100)
+    val token = request.pageToken.takeIf { request.hasPageToken() }
+    if (
+      token != null &&
+        (token.dataProviderResourceId != request.dataProviderResourceId ||
+          token.storageBucket != request.storageBucket ||
+          !token.hasExpireTime() ||
+          !token.hasScanTime() ||
+          !UUID_PATTERN.matches(token.attemptId))
+    ) {
+      invalidPublicationField("page_token")
+    }
+    val after = token?.expireTime?.toCursorTimestamp()
+    val epoch = token?.scanTime?.toCursorTimestamp()
+    if (after != null && epoch != null && after > epoch) invalidPublicationField("page_token")
+    val (page, last, cutoff) =
+      databaseClient
+        .readWriteTransaction(Options.tag("action=listExpiredRankIndexPublicationAttempts"))
+        .run { txn ->
+          val now = readPublicationTime(txn).toCloudTimestamp()
+          // One traversal has a fixed end. Newly expired rows belong to the next traversal.
+          val cutoff = epoch?.let { minOf(it, now) } ?: now
+          val cursor =
+            if (token == null) ""
+            else "AND (ExpireTime > @after OR (ExpireTime = @after AND AttemptId > @attempt))"
+          val candidates =
+            txn
+              .executeQuery(
+                statement(
+                  """
+        SELECT AttemptId, ExpireTime
+        FROM RankIndexPublicationAttempt
+        WHERE DataProviderResourceId = @provider AND StorageBucket = @bucket
+          AND CommitTime IS NULL AND ExpireTime <= @now $cursor
+        ORDER BY ExpireTime, AttemptId
+        LIMIT @max
+        """
+                    .trimIndent()
+                ) {
+                  bind("provider").to(request.dataProviderResourceId)
+                  bind("bucket").to(request.storageBucket)
+                  bind("now").to(cutoff)
+                  bind("max").to((size + 1).toLong())
+                  if (token != null) {
+                    bind("after").to(checkNotNull(after))
+                    bind("attempt").to(token.attemptId)
+                  }
+                }
+              )
+              .toList()
+          // Registration can have read the clock before expiry and still be in flight. Recheck
+          // every selected row under the same primary-key lock as finalization.
+          val locked =
+            candidates.take(size).mapNotNull { candidate ->
+              txn
+                .lockPublicationAttempt(
+                  request.dataProviderResourceId,
+                  candidate.getString("AttemptId"),
+                )
+                ?.takeIf { it.isNull("CommitTime") && it.getTimestamp("ExpireTime") <= cutoff }
+            }
+          // A rank row remains authoritative even if an old server registered it without
+          // finalizing the attempt during a metadata rollout.
+          val registeredKeys =
+            if (locked.isEmpty()) emptySet()
+            else
+              txn
+                .executeQuery(
+                  statement(
+                    """
+              SELECT BlobUri FROM RankIndexBlob
+              WHERE DataProviderResourceId = @provider AND BlobUri IN UNNEST(@keys)
+              """
+                      .trimIndent()
+                  ) {
+                    bind("provider").to(request.dataProviderResourceId)
+                    bind("keys")
+                      .toStringArray(
+                        locked.flatMap {
+                          listOf(it.getString("SnapshotKey"), it.getString("DayOnlyKey"))
+                        }
+                      )
+                  }
+                )
+                .toList()
+                .map { it.getString("BlobUri") }
+                .toSet()
+          val unregistered =
+            locked.filter {
+              it.getString("SnapshotKey") !in registeredKeys &&
+                it.getString("DayOnlyKey") !in registeredKeys
+            }
+          Triple(
+            unregistered,
+            candidates.getOrNull(size - 1)?.takeIf { candidates.size > size },
+            cutoff,
+          )
+        }
+    return listExpiredRankIndexPublicationAttemptsResponse {
+      for (row in page) {
+        rankIndexPublicationAttempts += rankIndexPublicationAttempt {
+          dataProviderResourceId = request.dataProviderResourceId
+          rawImpressionUploadResourceId = row.getString("RawImpressionUploadResourceId")
+          attemptId = row.getString("AttemptId")
+          snapshotUri = "gs://${request.storageBucket}/${row.getString("SnapshotKey")}"
+          dayOnlyUri = "gs://${request.storageBucket}/${row.getString("DayOnlyKey")}"
+          expireTime = row.getTimestamp("ExpireTime").toProto()
+        }
+      }
+      if (last != null)
+        nextPageToken = rankIndexPublicationAttemptPageToken {
+          dataProviderResourceId = request.dataProviderResourceId
+          storageBucket = request.storageBucket
+          expireTime = last.getTimestamp("ExpireTime").toProto()
+          attemptId = last.getString("AttemptId")
+          scanTime = cutoff.toProto()
+        }
+    }
+  }
+
+  private suspend fun AsyncDatabaseClient.TransactionContext.validatePublicationPair(
+    request: BatchCreateRankIndexBlobsRequest
+  ): Boolean {
+    val id = request.publicationAttemptId
+    if (!UUID_PATTERN.matches(id)) invalidPublicationField("publication_attempt_id")
+    val row =
+      lockPublicationAttempt(request.dataProviderResourceId, id)
+        ?: invalidPublicationField("publication_attempt_id")
+    if (
+      row.getString("RawImpressionUploadResourceId") != request.rawImpressionUploadResourceId ||
+        request.requestsCount != 2 ||
+        request.requestsList.map { it.rankIndexBlob.blobType }.toSet() !=
+          setOf(BlobType.BLOB_TYPE_SNAPSHOT, BlobType.BLOB_TYPE_DAY_ONLY)
+    )
+      invalidPublicationField("publication_attempt_id")
+    for (item in request.requestsList) {
+      val blob = item.rankIndexBlob
+      val uri = if (blob.blobType == BlobType.BLOB_TYPE_SNAPSHOT) "SnapshotKey" else "DayOnlyKey"
+      if (
+        blob.blobUri != row.getString(uri) ||
+          blob.cmmsModelLine != row.getString("CmmsModelLine") ||
+          blob.poolOffset != row.getLong("PoolOffset")
+      )
+        invalidPublicationField("requests")
+    }
+    val committed = !row.isNull("CommitTime")
+    if (
+      !committed && readPublicationTime(this).toCloudTimestamp() >= row.getTimestamp("ExpireTime")
+    ) {
+      throw InternalErrors.rankAttemptPublicationClosed()
+    }
+    return committed
+  }
+
+  private suspend fun AsyncDatabaseClient.TransactionContext.lockPublicationAttempt(
+    provider: String,
+    id: String,
+  ) =
+    executeQuery(
+        statement(
+          """
+    SELECT * FROM RankIndexPublicationAttempt
+    WHERE DataProviderResourceId = @provider AND AttemptId = @attempt
+    FOR UPDATE
+    """
+            .trimIndent()
+        ) {
+          bind("provider").to(provider)
+          bind("attempt").to(id)
+        }
+      )
+      .toList()
+      .singleOrNull()
+      ?.also { onPublicationAttemptLocked() }
+
+  private fun Timestamp.toCursorTimestamp(): CloudTimestamp =
+    try {
+      require(nanos in 0..999_999_999)
+      CloudTimestamp.ofTimeSecondsAndNanos(seconds, nanos)
+    } catch (_: IllegalArgumentException) {
+      invalidPublicationField("page_token")
+    }
+
+  private fun invalidPublicationField(field: String): Nothing =
+    throw InvalidFieldValueException(field).asStatusRuntimeException(Status.Code.INVALID_ARGUMENT)
 
   override suspend fun createRankIndexBlob(request: CreateRankIndexBlobRequest): RankIndexBlob {
     try {
@@ -155,6 +436,7 @@ class SpannerRankIndexBlobService(
         .asStatusRuntimeException(Status.Code.INVALID_ARGUMENT)
     }
     if (request.requestsList.isEmpty()) {
+      if (request.publicationAttemptId.isNotEmpty()) invalidPublicationField("requests")
       return BatchCreateRankIndexBlobsResponse.getDefaultInstance()
     }
 
@@ -215,12 +497,31 @@ class SpannerRankIndexBlobService(
           val rawImpressionUploadId =
             txn.getRawImpressionUploadId(dataProviderResourceId, rawImpressionUploadResourceId)
 
+          val usesAttempt = request.publicationAttemptId.isNotEmpty()
+          val committed = if (usesAttempt) txn.validatePublicationPair(request) else false
           val existingByRequestId: Map<String, RankIndexBlobResult> =
             txn.findRankIndexBlobsByRequestIds(
               dataProviderResourceId,
               rawImpressionUploadResourceId,
               request.requestsList.map { it.requestId },
             )
+
+          if (usesAttempt && !committed && existingByRequestId.isNotEmpty()) {
+            throw RankIndexBlobAlreadyExistsException(
+                dataProviderResourceId,
+                rawImpressionUploadResourceId,
+              )
+              .asStatusRuntimeException(Status.Code.ALREADY_EXISTS)
+          }
+          if (committed && existingByRequestId.size != 2)
+            throw InternalErrors.rankAttemptPublicationClosed()
+          if (usesAttempt && !committed) {
+            txn.bufferUpdateMutation("RankIndexPublicationAttempt") {
+              set("DataProviderResourceId").to(dataProviderResourceId)
+              set("AttemptId").to(request.publicationAttemptId)
+              set("CommitTime").to(Value.COMMIT_TIMESTAMP)
+            }
+          }
 
           request.requestsList.mapIndexed { index, subRequest ->
             val existing = existingByRequestId[subRequest.requestId]
@@ -238,6 +539,7 @@ class SpannerRankIndexBlobService(
                 rawImpressionUploadId,
                 subRequest.requestId,
                 subRequest.rankIndexBlob,
+                publicationAttempt = usesAttempt,
               )
             }
           }
@@ -489,7 +791,16 @@ class SpannerRankIndexBlobService(
     rawImpressionUploadId: Long,
     requestId: String,
     rankIndexBlob: RankIndexBlob,
+    publicationAttempt: Boolean = false,
   ): RankIndexBlob {
+    if (
+      !publicationAttempt &&
+        rankIndexBlob.blobUri.substringBeforeLast('/').substringAfterLast('/') ==
+          MANAGED_RANK_NAMESPACE &&
+        UUID_PATTERN.matches(rankIndexBlob.blobUri.substringAfterLast('/'))
+    ) {
+      invalidPublicationField("publication_attempt_id")
+    }
     val modelLineState =
       txn.getRawImpressionUploadModelLineStateByCmmsModelLine(
         dataProviderResourceId,
@@ -667,7 +978,24 @@ class SpannerRankIndexBlobService(
     private const val RANK_INDEX_BLOB_RESOURCE_ID_PREFIX = "rankIndexBlob"
     private const val MAX_PAGE_SIZE = 100
     private const val DEFAULT_PAGE_SIZE = 50
+    private const val MANAGED_RANK_NAMESPACE = "rank-publication"
+    private val PUBLICATION_WINDOW = Duration.ofHours(24)
+    private val STORAGE_BUCKET = Regex("[a-z0-9][a-z0-9._-]{1,221}")
+    private val OWNER_ID = Regex("[A-Za-z0-9_-]{1,63}")
+    private val UUID_PATTERN = Regex("[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}")
     private const val MAX_BATCH_CREATE_SIZE = 50
     private const val MAX_BATCH_DELETE_SIZE = 1000
   }
 }
+
+private suspend fun readDatabaseTime(context: AsyncDatabaseClient.ReadContext): Instant {
+  val timestamp =
+    context
+      .executeQuery(statement("SELECT CURRENT_TIMESTAMP() AS Now") {})
+      .first()
+      .getTimestamp("Now")
+  return Instant.ofEpochSecond(timestamp.seconds, timestamp.nanos.toLong())
+}
+
+private fun Instant.toCloudTimestamp(): CloudTimestamp =
+  CloudTimestamp.ofTimeSecondsAndNanos(epochSecond, nano)

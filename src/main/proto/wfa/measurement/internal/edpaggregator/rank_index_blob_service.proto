@@ -27,6 +27,15 @@ option java_outer_classname = "RankIndexBlobServiceProto";
 
 // Service for managing `RankIndexBlob` resources.
 service RankIndexBlobService {
+  // Allocates the destinations for a rank writer before it writes any bytes.
+  rpc BeginRankIndexPublicationAttempt(BeginRankIndexPublicationAttemptRequest)
+      returns (RankIndexPublicationAttempt);
+
+  // Lists expired attempts that can no longer register a rank pair.
+  rpc ListExpiredRankIndexPublicationAttempts(
+      ListExpiredRankIndexPublicationAttemptsRequest)
+      returns (ListExpiredRankIndexPublicationAttemptsResponse);
+
   // Creates a new `RankIndexBlob`.
   rpc CreateRankIndexBlob(CreateRankIndexBlobRequest) returns (RankIndexBlob);
 
@@ -48,6 +57,44 @@ service RankIndexBlobService {
   // Soft-deletes multiple `RankIndexBlob` resources.
   rpc BatchDeleteRankIndexBlobs(BatchDeleteRankIndexBlobsRequest)
       returns (BatchDeleteRankIndexBlobsResponse);
+}
+
+message BeginRankIndexPublicationAttemptRequest {
+  string data_provider_resource_id = 1;
+  string raw_impression_upload_resource_id = 2;
+  string cmms_model_line = 3;
+  optional int64 pool_offset = 4;
+  string storage_root = 5;
+}
+
+message RankIndexPublicationAttempt {
+  string data_provider_resource_id = 1;
+  string raw_impression_upload_resource_id = 2;
+  string attempt_id = 3;
+  string snapshot_uri = 4;
+  string day_only_uri = 5;
+  // Server-assigned deadline for registering an unpublished pair.
+  google.protobuf.Timestamp expire_time = 6;
+}
+
+message ListExpiredRankIndexPublicationAttemptsRequest {
+  string data_provider_resource_id = 1;
+  string storage_bucket = 2;
+  int32 page_size = 3;
+  RankIndexPublicationAttemptPageToken page_token = 4;
+}
+
+message RankIndexPublicationAttemptPageToken {
+  string data_provider_resource_id = 1;
+  string storage_bucket = 2;
+  google.protobuf.Timestamp expire_time = 3;
+  string attempt_id = 4;
+  google.protobuf.Timestamp scan_time = 5;
+}
+
+message ListExpiredRankIndexPublicationAttemptsResponse {
+  repeated RankIndexPublicationAttempt rank_index_publication_attempts = 1;
+  RankIndexPublicationAttemptPageToken next_page_token = 2;
 }
 
 // Request message for CreateRankIndexBlob.
@@ -75,6 +122,9 @@ message BatchCreateRankIndexBlobsRequest {
 
   // Individual create requests. Maximum 50 per batch.
   repeated CreateRankIndexBlobRequest requests = 3;
+
+  // The attempt allocated for the pair, if any.
+  string publication_attempt_id = 4;
 }
 
 // Response message for BatchCreateRankIndexBlobs.

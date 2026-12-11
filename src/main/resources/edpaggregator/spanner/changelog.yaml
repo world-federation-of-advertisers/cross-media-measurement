@@ -175,3 +175,6 @@ databaseChangeLog:
   - include:
       file: bound-upload-healing-read-payloads.sql
       relativeToChangeLogFile: true
+  - include:
+      file: create-rank-index-publication-attempt.sql
+      relativeToChangeLogFile: true

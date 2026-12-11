@@ -26,15 +26,19 @@ import kotlin.coroutines.EmptyCoroutineContext
 import org.wfanet.measurement.common.api.ResourceKey
 import org.wfanet.measurement.common.base64UrlDecode
 import org.wfanet.measurement.common.base64UrlEncode
+import org.wfanet.measurement.edpaggregator.service.Errors
 import org.wfanet.measurement.edpaggregator.service.InvalidFieldValueException
 import org.wfanet.measurement.edpaggregator.service.RankIndexBlobKey
 import org.wfanet.measurement.edpaggregator.service.RawImpressionUploadKey
+import org.wfanet.measurement.edpaggregator.service.RawImpressionUploadNotFoundException
 import org.wfanet.measurement.edpaggregator.service.RequiredFieldNotSetException
 import org.wfanet.measurement.edpaggregator.service.internal.Errors as InternalErrors
 import org.wfanet.measurement.edpaggregator.v1alpha.BatchCreateRankIndexBlobsRequest
 import org.wfanet.measurement.edpaggregator.v1alpha.BatchCreateRankIndexBlobsResponse
 import org.wfanet.measurement.edpaggregator.v1alpha.BatchDeleteRankIndexBlobsRequest
 import org.wfanet.measurement.edpaggregator.v1alpha.BatchDeleteRankIndexBlobsResponse
+import org.wfanet.measurement.edpaggregator.v1alpha.BeginRankIndexPublicationAttemptRequest
+import org.wfanet.measurement.edpaggregator.v1alpha.BeginRankIndexPublicationAttemptResponse
 import org.wfanet.measurement.edpaggregator.v1alpha.CreateRankIndexBlobRequest
 import org.wfanet.measurement.edpaggregator.v1alpha.DeleteRankIndexBlobRequest
 import org.wfanet.measurement.edpaggregator.v1alpha.GetRankIndexBlobRequest
@@ -42,21 +46,31 @@ import org.wfanet.measurement.edpaggregator.v1alpha.ListRankIndexBlobsRequest
 import org.wfanet.measurement.edpaggregator.v1alpha.ListRankIndexBlobsResponse
 import org.wfanet.measurement.edpaggregator.v1alpha.RankIndexBlob
 import org.wfanet.measurement.edpaggregator.v1alpha.RankIndexBlobServiceGrpcKt.RankIndexBlobServiceCoroutineImplBase
+import org.wfanet.measurement.edpaggregator.v1alpha.RankIndexPublicationAttempt
+import org.wfanet.measurement.edpaggregator.v1alpha.SearchExpiredRankIndexPublicationAttemptsRequest
+import org.wfanet.measurement.edpaggregator.v1alpha.SearchExpiredRankIndexPublicationAttemptsResponse
 import org.wfanet.measurement.edpaggregator.v1alpha.batchCreateRankIndexBlobsResponse
 import org.wfanet.measurement.edpaggregator.v1alpha.batchDeleteRankIndexBlobsResponse
+import org.wfanet.measurement.edpaggregator.v1alpha.beginRankIndexPublicationAttemptResponse
 import org.wfanet.measurement.edpaggregator.v1alpha.listRankIndexBlobsResponse
 import org.wfanet.measurement.edpaggregator.v1alpha.rankIndexBlob
+import org.wfanet.measurement.edpaggregator.v1alpha.rankIndexPublicationAttempt
+import org.wfanet.measurement.edpaggregator.v1alpha.searchExpiredRankIndexPublicationAttemptsResponse
 import org.wfanet.measurement.internal.edpaggregator.BlobType as InternalBlobType
 import org.wfanet.measurement.internal.edpaggregator.ListRankIndexBlobsPageToken as InternalListPageToken
 import org.wfanet.measurement.internal.edpaggregator.ListRankIndexBlobsRequestKt as InternalListRankIndexBlobsRequestKt
 import org.wfanet.measurement.internal.edpaggregator.ListRankIndexBlobsResponse as InternalListResponse
 import org.wfanet.measurement.internal.edpaggregator.RankIndexBlob as InternalRankIndexBlob
 import org.wfanet.measurement.internal.edpaggregator.RankIndexBlobServiceGrpcKt.RankIndexBlobServiceCoroutineStub as InternalRankIndexBlobServiceStub
+import org.wfanet.measurement.internal.edpaggregator.RankIndexPublicationAttempt as InternalRankPublicationAttempt
+import org.wfanet.measurement.internal.edpaggregator.RankIndexPublicationAttemptPageToken
 import org.wfanet.measurement.internal.edpaggregator.batchCreateRankIndexBlobsRequest as internalBatchCreateRequest
 import org.wfanet.measurement.internal.edpaggregator.batchDeleteRankIndexBlobsRequest as internalBatchDeleteRequest
+import org.wfanet.measurement.internal.edpaggregator.beginRankIndexPublicationAttemptRequest as internalBeginPublicationAttemptRequest
 import org.wfanet.measurement.internal.edpaggregator.createRankIndexBlobRequest as internalCreateRequest
 import org.wfanet.measurement.internal.edpaggregator.deleteRankIndexBlobRequest as internalDeleteRequest
 import org.wfanet.measurement.internal.edpaggregator.getRankIndexBlobRequest as internalGetRequest
+import org.wfanet.measurement.internal.edpaggregator.listExpiredRankIndexPublicationAttemptsRequest as internalListExpiredPublicationAttemptsRequest
 import org.wfanet.measurement.internal.edpaggregator.listRankIndexBlobsRequest as internalListRequest
 import org.wfanet.measurement.internal.edpaggregator.rankIndexBlob as internalRankIndexBlob
 
@@ -71,6 +85,116 @@ class RankIndexBlobService(
   private val internalRankIndexBlobStub: InternalRankIndexBlobServiceStub,
   coroutineContext: CoroutineContext = EmptyCoroutineContext,
 ) : RankIndexBlobServiceCoroutineImplBase(coroutineContext) {
+
+  override suspend fun beginRankIndexPublicationAttempt(
+    request: BeginRankIndexPublicationAttemptRequest
+  ): BeginRankIndexPublicationAttemptResponse {
+    val parent = RawImpressionUploadKey.fromName(request.parent) ?: invalidAttemptField("parent")
+    if (!OWNER_ID.matches(parent.dataProviderId) || !OWNER_ID.matches(parent.rawImpressionUploadId))
+      invalidAttemptField("parent")
+    if (
+      !CMMS_MODEL_LINE_NAME.matches(request.cmmsModelLine) ||
+        !OWNER_ID.matches(request.cmmsModelLine.substringAfterLast('/'))
+    )
+      invalidAttemptField("cmms_model_line")
+    if (!request.hasPoolOffset() || request.poolOffset < 0) invalidAttemptField("pool_offset")
+    if (
+      !request.storageRoot.startsWith("gs://") ||
+        !STORAGE_BUCKET.matches(request.storageRoot.removePrefix("gs://"))
+    )
+      invalidAttemptField("storage_root")
+    val attempt =
+      try {
+        internalRankIndexBlobStub.beginRankIndexPublicationAttempt(
+          internalBeginPublicationAttemptRequest {
+            dataProviderResourceId = parent.dataProviderId
+            rawImpressionUploadResourceId = parent.rawImpressionUploadId
+            cmmsModelLine = request.cmmsModelLine
+            poolOffset = request.poolOffset
+            storageRoot = request.storageRoot
+          }
+        )
+      } catch (e: StatusException) {
+        val reason = runCatching { InternalErrors.getReason(e) }.getOrNull()
+        if (
+          e.status.code == Status.Code.NOT_FOUND &&
+            reason == InternalErrors.Reason.RAW_IMPRESSION_UPLOAD_NOT_FOUND
+        ) {
+          throw RawImpressionUploadNotFoundException(parent.toName())
+            .asStatusRuntimeException(Status.Code.NOT_FOUND)
+        }
+        throw Errors.translateRankAttemptPublicationClosed(e, parent)
+          ?: Errors.rankPublicationAttemptRequestFailed()
+      }
+    return beginRankIndexPublicationAttemptResponse {
+      publicationAttempt = attempt.toPublicPublicationAttempt()
+    }
+  }
+
+  override suspend fun searchExpiredRankIndexPublicationAttempts(
+    request: SearchExpiredRankIndexPublicationAttemptsRequest
+  ): SearchExpiredRankIndexPublicationAttemptsResponse {
+    val provider =
+      Regex("dataProviders/([A-Za-z0-9_-]{1,63})").matchEntire(request.parent)?.groupValues?.get(1)
+        ?: invalidAttemptField("parent")
+    if (!STORAGE_BUCKET.matches(request.storageBucket)) invalidAttemptField("storage_bucket")
+    if (request.pageSize < 0) invalidAttemptField("page_size")
+    val token =
+      if (request.pageToken.isEmpty()) null
+      else
+        try {
+          RankIndexPublicationAttemptPageToken.parseFrom(request.pageToken.base64UrlDecode())
+        } catch (_: IllegalArgumentException) {
+          invalidAttemptField("page_token")
+        } catch (_: IOException) {
+          invalidAttemptField("page_token")
+        }
+    if (
+      token != null &&
+        (token.dataProviderResourceId != provider ||
+          token.storageBucket != request.storageBucket ||
+          !token.hasExpireTime() ||
+          !token.hasScanTime())
+    )
+      invalidAttemptField("page_token")
+    val response =
+      try {
+        internalRankIndexBlobStub.listExpiredRankIndexPublicationAttempts(
+          internalListExpiredPublicationAttemptsRequest {
+            dataProviderResourceId = provider
+            storageBucket = request.storageBucket
+            pageSize = request.pageSize
+            if (token != null) pageToken = token
+          }
+        )
+      } catch (e: StatusException) {
+        if (e.status.code == Status.Code.INVALID_ARGUMENT) invalidAttemptField("page_token")
+        throw Errors.rankPublicationAttemptRequestFailed()
+      }
+    return searchExpiredRankIndexPublicationAttemptsResponse {
+      rankIndexPublicationAttempts +=
+        response.rankIndexPublicationAttemptsList.map { it.toPublicPublicationAttempt() }
+      if (response.hasNextPageToken())
+        nextPageToken = response.nextPageToken.toByteArray().base64UrlEncode()
+    }
+  }
+
+  private fun InternalRankPublicationAttempt.toPublicPublicationAttempt():
+    RankIndexPublicationAttempt {
+    val attempt = this
+    return rankIndexPublicationAttempt {
+      name =
+        "dataProviders/${attempt.dataProviderResourceId}/rawImpressionUploads/${attempt.rawImpressionUploadResourceId}/rankIndexPublicationAttempts/${attempt.attemptId}"
+      snapshotUri = attempt.snapshotUri
+      dayOnlyUri = attempt.dayOnlyUri
+      if (attempt.hasExpireTime()) {
+        expireTime = attempt.expireTime
+      }
+    }
+  }
+
+  private fun invalidAttemptField(field: String): Nothing =
+    throw InvalidFieldValueException(field).asStatusRuntimeException(Status.Code.INVALID_ARGUMENT)
 
   override suspend fun createRankIndexBlob(request: CreateRankIndexBlobRequest): RankIndexBlob {
     if (request.parent.isEmpty()) {
@@ -95,7 +219,7 @@ class RankIndexBlobService(
           }
         )
       } catch (e: StatusException) {
-        throw handleInternalError(e)
+        throw handleCreateError(e, uploadKey)
       }
 
     return internalResponse.toPublic()
@@ -124,6 +248,17 @@ class RankIndexBlobService(
         .asStatusRuntimeException(Status.Code.INVALID_ARGUMENT)
     }
 
+    val attemptId =
+      if (request.publicationAttempt.isEmpty()) ""
+      else {
+        val prefix = "${request.parent}/rankIndexPublicationAttempts/"
+        if (!request.publicationAttempt.startsWith(prefix))
+          invalidAttemptField("publication_attempt")
+        request.publicationAttempt.removePrefix(prefix).also {
+          if (!UUID_REGEX.matches(it)) invalidAttemptField("publication_attempt")
+        }
+      }
+
     val seenRequestIds = mutableSetOf<String>()
     request.requestsList.forEachIndexed { index, createRequest ->
       if (createRequest.parent.isNotEmpty() && createRequest.parent != request.parent) {
@@ -147,6 +282,7 @@ class RankIndexBlobService(
           internalBatchCreateRequest {
             dataProviderResourceId = uploadKey.dataProviderId
             rawImpressionUploadResourceId = uploadKey.rawImpressionUploadId
+            publicationAttemptId = attemptId
             requests +=
               request.requestsList.map { createRequest ->
                 internalCreateRequest {
@@ -159,7 +295,7 @@ class RankIndexBlobService(
           }
         )
       } catch (e: StatusException) {
-        throw handleInternalError(e)
+        throw handleCreateError(e, uploadKey)
       }
 
     return batchCreateRankIndexBlobsResponse {
@@ -431,13 +567,36 @@ class RankIndexBlobService(
   }
 
   companion object {
+    private val UUID_REGEX = Regex("[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}")
+    private val OWNER_ID = Regex("[A-Za-z0-9_-]{1,63}")
+    private val STORAGE_BUCKET = Regex("[a-z0-9][a-z0-9._-]{1,221}")
+    private val CMMS_MODEL_LINE_NAME =
+      Regex("modelProviders/[^/]+/modelSuites/[^/]+/modelLines/[^/]+")
     private const val MAX_BATCH_CREATE_SIZE = 50
     private const val MAX_BATCH_DELETE_SIZE = 1000
     private const val DEFAULT_PAGE_SIZE = 50
     private const val MAX_PAGE_SIZE = 100
 
+    private fun handleCreateError(
+      e: StatusException,
+      parent: RawImpressionUploadKey,
+    ): StatusRuntimeException {
+      Errors.translateRankAttemptPublicationClosed(e, parent)?.let {
+        return it
+      }
+      return handleInternalError(e).takeUnless { it.status.code == Status.Code.INTERNAL }
+        ?: Errors.rankIndexBlobCreationFailed()
+    }
+
     private fun handleInternalError(e: StatusException): StatusRuntimeException {
-      return when (InternalErrors.getReason(e)) {
+      val reason =
+        try {
+          InternalErrors.getReason(e)
+        } catch (_: IllegalArgumentException) {
+          // An unrecognized reason from a newer backend is not part of the public contract.
+          null
+        }
+      return when (reason) {
         InternalErrors.Reason.RANK_INDEX_BLOB_NOT_FOUND,
         InternalErrors.Reason.RAW_IMPRESSION_UPLOAD_NOT_FOUND,
         InternalErrors.Reason.RAW_IMPRESSION_UPLOAD_MODEL_LINE_NOT_FOUND ->
