@@ -21,14 +21,13 @@ import com.google.cloud.storage.Storage
 import com.google.cloud.storage.StorageException
 import com.google.cloud.storage.StorageOptions
 import io.grpc.ManagedChannel
-import io.grpc.Status
-import io.grpc.StatusException
 import java.io.PrintWriter
 import java.nio.file.Files
 import java.nio.file.Path
 import java.util.UUID
 import java.util.concurrent.TimeUnit
 import kotlin.system.exitProcess
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
@@ -36,21 +35,22 @@ import org.wfanet.measurement.api.v2alpha.DataProviderKey
 import org.wfanet.measurement.common.crypto.SigningCerts
 import org.wfanet.measurement.common.grpc.TlsFlags
 import org.wfanet.measurement.common.grpc.buildMutualTlsChannel
-import org.wfanet.measurement.common.toProtoTime
-import org.wfanet.measurement.edpaggregator.impressionscrub.GcsImpressionScrubSubmissionGate
+import org.wfanet.measurement.edpaggregator.impressionscrub.GrpcImpressionDeletionTaskQueue
+import org.wfanet.measurement.edpaggregator.impressionscrub.ImpressionDeletionCoordinator
+import org.wfanet.measurement.edpaggregator.impressionscrub.ImpressionDeletionTasks
 import org.wfanet.measurement.edpaggregator.impressionscrub.ImpressionScrubConfiguration
-import org.wfanet.measurement.edpaggregator.impressionscrub.ImpressionScrubWorkItems
+import org.wfanet.measurement.edpaggregator.impressionscrub.ImpressionScrubIdList
 import org.wfanet.measurement.edpaggregator.impressionscrub.ScrubObjectVersion
 import org.wfanet.measurement.edpaggregator.impressionscrub.StagedImpressionScrubIdFile
+import org.wfanet.measurement.edpaggregator.v1alpha.CreateImpressionDeletionRequest
+import org.wfanet.measurement.edpaggregator.v1alpha.GetImpressionDeletionRequest
+import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionDeletion
+import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionDeletionServiceGrpcKt.ImpressionDeletionServiceCoroutineStub
+import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionScrubParams
 import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionScrubParams.InputFormat
 import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionScrubRequestParams.ArchivedFilesAction
 import org.wfanet.measurement.edpaggregator.v1alpha.impressionScrubParams
-import org.wfanet.measurement.securecomputation.controlplane.v1alpha.CreateWorkItemRequest
-import org.wfanet.measurement.securecomputation.controlplane.v1alpha.WorkItem
 import org.wfanet.measurement.securecomputation.controlplane.v1alpha.WorkItemsGrpcKt.WorkItemsCoroutineStub
-import org.wfanet.measurement.securecomputation.controlplane.v1alpha.ensureWorkItemRequest
-import org.wfanet.measurement.securecomputation.controlplane.v1alpha.getWorkItemRequest
-import org.wfanet.measurement.storage.SelectedStorageClient
 import picocli.CommandLine
 import picocli.CommandLine.ArgGroup
 import picocli.CommandLine.Command
@@ -60,17 +60,45 @@ import picocli.CommandLine.Model.CommandSpec
 import picocli.CommandLine.Option
 import picocli.CommandLine.Spec
 
+private const val METADATA_RPC_TIMEOUT_SECONDS = 30L
+
 @Command(
   name = "impression-scrub",
-  description = ["Submits a staged ID file to the EDPA impression scrub queue."],
+  description = ["Submits and tracks reference bucket deletions."],
+  mixinStandardHelpOptions = true,
+)
+private class ImpressionScrubLauncher
+
+private class MetadataStorageFlags {
+  @Option(
+    names = ["--metadata-storage-public-api-target"],
+    description = ["Public EDPA Metadata Storage API target."],
+    required = true,
+  )
+  lateinit var target: String
+
+  @Option(names = ["--metadata-storage-public-api-cert-host"]) var certHost: String? = null
+}
+
+@Command(
+  name = "submit",
+  description = ["Submits a reference bucket deletion to EDPA Metadata Storage."],
   mixinStandardHelpOptions = true,
 )
 class ImpressionScrubCommand
 internal constructor(
   private val storageProvider: () -> Storage,
-  private val channelFactory: (String, TlsFlags, String?) -> ManagedChannel,
+  private val validatedConfig: ImpressionScrubConfiguration? = null,
+  internal val channelFactory: (String, TlsFlags, String?) -> ManagedChannel,
 ) : Runnable {
-  constructor() : this({ StorageOptions.getDefaultInstance().service }, ::buildSubmissionChannel)
+  constructor() :
+    this({ StorageOptions.getDefaultInstance().service }, channelFactory = ::buildSubmissionChannel)
+
+  /** Reuses a config snapshot checked by a synthetic deployment test. */
+  constructor(
+    storage: Storage,
+    config: ImpressionScrubConfiguration,
+  ) : this({ storage }, config, ::buildSubmissionChannel)
 
   @Spec private lateinit var commandSpec: CommandSpec
 
@@ -81,6 +109,8 @@ internal constructor(
 
   @Option(names = ["--secure-computation-public-api-cert-host"])
   private var certHost: String? = null
+
+  @Mixin private lateinit var metadata: MetadataStorageFlags
 
   @Option(names = ["--data-provider"], required = true) private lateinit var dataProvider: String
 
@@ -93,13 +123,6 @@ internal constructor(
     converter = [InputFormatConverter::class],
   )
   private lateinit var inputFormat: InputFormat
-
-  @Option(
-    names = ["--staging-prefix"],
-    description = ["Configured GCS prefix for scrub submissions."],
-    required = true,
-  )
-  private lateinit var stagingPrefix: String
 
   @Option(
     names = ["--request-id"],
@@ -120,8 +143,7 @@ internal constructor(
 
   @Option(
     names = ["--purge-rank-maps"],
-    description =
-      ["Also remove the matching event fingerprints from all of the provider's rank maps."],
+    description = ["Also remove matching users' entries from the provider's rank maps."],
   )
   private var purgeRanks = false
 
@@ -157,10 +179,6 @@ internal constructor(
       if (archives.purge) ArchivedFilesAction.PURGE_ARCHIVED_FILES
       else ArchivedFilesAction.DELETE_ARCHIVED_FILES
     val edp = requireNotNull(DataProviderKey.fromName(dataProvider)) { "Invalid DataProvider" }
-    val prefix = SelectedStorageClient.parseBlobUri(stagingPrefix)
-    require(prefix.scheme == "gs" && prefix.key.isNotBlank()) {
-      "The staging prefix must be a GCS prefix"
-    }
     val params = impressionScrubParams {
       dataProvider = edp.toName()
       inputFormat = this@ImpressionScrubCommand.inputFormat
@@ -171,37 +189,85 @@ internal constructor(
     require(Files.isRegularFile(inputFile)) { "The input must be a local file" }
 
     val storage = storageProvider()
-    val config = ImpressionScrubConfiguration.load(storage, configuration)
+    val config = validatedConfig ?: ImpressionScrubConfiguration.load(storage, configuration)
     require(config.referenceBucketColumns[edp.toName()]?.contains(parquetColumn) == true) {
       "The requested column is not configured as a VID labeler identity column for the DataProvider"
     }
+    val prefix = config.inputPrefix
     val channel = channelFactory(apiTarget, tls, certHost)
+    var metadataChannel: ManagedChannel? = null
     try {
+      val publicMetadata = channelFactory(metadata.target, tls, metadata.certHost)
+      metadataChannel = publicMetadata
       runBlocking {
         val name = "impression-scrub-" + requestId
-        val key = prefix.key.trimEnd('/') + "/" + edp.dataProviderId + "/" + name
+        val key = "${prefix.key}/${edp.dataProviderId}/$name"
         val id = BlobId.of(prefix.bucket, key)
         val staged =
           withContext(Dispatchers.IO) {
             stageImpressionScrubFile(storage, id, inputFile, inputFormat)
           }
-        val request =
-          ImpressionScrubWorkItems.createRequest(
+        val version =
+          ScrubObjectVersion("gs://" + staged.bucket + "/" + staged.name, staged.generation)
+        val result =
+          submitBatchedDeletion(
+            ImpressionDeletionServiceCoroutineStub(publicMetadata),
+            GrpcImpressionDeletionTaskQueue(WorkItemsCoroutineStub(channel)),
             name,
             params,
-            ScrubObjectVersion("gs://" + staged.bucket + "/" + staged.name, staged.generation),
-            checkNotNull(staged.createTimeOffsetDateTime).toInstant().toProtoTime(),
+            version,
             archiveAction,
-          )
-        val workItems = WorkItemsCoroutineStub(channel)
-        val result =
-          submitImpressionScrubWorkItem(
-            workItems,
-            GcsImpressionScrubSubmissionGate(storage, prefix.bucket, prefix.key),
-            request,
+            onEnqueueFailure = { accepted ->
+              commandSpec
+                .commandLine()
+                .err
+                .println(
+                  "Deletion ${accepted.name} was accepted, but planning could not be queued. " +
+                    "Retry with the same --request-id=$requestId and the same input file."
+                )
+            },
           )
         commandSpec.commandLine().out.println(result.name + " " + result.state.name)
       }
+    } finally {
+      metadataChannel?.shutdown()
+      channel.shutdown()
+      metadataChannel?.awaitTermination(5, TimeUnit.SECONDS)
+      channel.awaitTermination(5, TimeUnit.SECONDS)
+    }
+  }
+}
+
+@Command(
+  name = "status",
+  description = ["Reads the current state of a deletion from EDPA Metadata Storage."],
+  mixinStandardHelpOptions = true,
+)
+private class ImpressionDeletionStatusCommand(
+  private val channelFactory: (String, TlsFlags, String?) -> ManagedChannel
+) : Runnable {
+  @Spec private lateinit var commandSpec: CommandSpec
+
+  @Mixin private lateinit var tls: TlsFlags
+
+  @Mixin private lateinit var metadata: MetadataStorageFlags
+
+  @Option(
+    names = ["--deletion"],
+    description = ["The deletion resource name printed by submit."],
+    required = true,
+  )
+  private lateinit var name: String
+
+  override fun run() {
+    val channel = channelFactory(metadata.target, tls, metadata.certHost)
+    try {
+      val deletion = runBlocking {
+        ImpressionDeletionServiceCoroutineStub(channel)
+          .withDeadlineAfter(METADATA_RPC_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+          .getImpressionDeletion(GetImpressionDeletionRequest.newBuilder().setName(name).build())
+      }
+      commandSpec.commandLine().out.println(deletion.name + " " + deletion.state.name)
     } finally {
       channel.shutdown()
       channel.awaitTermination(5, TimeUnit.SECONDS)
@@ -223,76 +289,49 @@ private fun buildSubmissionChannel(
   return buildMutualTlsChannel(apiTarget, signingCerts, certHost)
 }
 
-private const val WORK_ITEM_RPC_TIMEOUT_SECONDS = 30L
-
-internal suspend fun submitImpressionScrubWorkItem(
-  workItems: WorkItemsCoroutineStub,
-  gate: GcsImpressionScrubSubmissionGate,
-  request: CreateWorkItemRequest,
-): WorkItem {
-  val existing = getImpressionScrubWorkItem(workItems, "workItems/" + request.workItemId)
-  if (existing != null) {
-    require(existing.matches(request)) {
-      "This request ID is already associated with different options or input"
-    }
-    // A retry of an already completed request must work even if another request now owns the gate.
-    if (existing.state in setOf(WorkItem.State.SUCCEEDED, WorkItem.State.FAILED)) return existing
-  }
-  gate.reserve(request) { getImpressionScrubWorkItem(workItems, it) }
-  return ensureImpressionScrubWorkItem(workItems, request)
-}
-
-private suspend fun getImpressionScrubWorkItem(
-  workItems: WorkItemsCoroutineStub,
-  name: String,
-): WorkItem? =
-  try {
-    workItems
-      .withDeadlineAfter(WORK_ITEM_RPC_TIMEOUT_SECONDS, TimeUnit.SECONDS)
-      .getWorkItem(getWorkItemRequest { this.name = name })
-  } catch (e: StatusException) {
-    if (e.status.code != Status.Code.NOT_FOUND) throw e
-    null
-  }
-
-private fun WorkItem.matches(request: CreateWorkItemRequest): Boolean =
-  queue == request.workItem.queue &&
-    workItemParams == request.workItem.workItemParams &&
-    serializationKey == request.workItem.serializationKey
-
-internal suspend fun ensureImpressionScrubWorkItem(
-  workItems: WorkItemsCoroutineStub,
-  submission: CreateWorkItemRequest,
-): WorkItem {
-  try {
-    return workItems
-      .withDeadlineAfter(WORK_ITEM_RPC_TIMEOUT_SECONDS, TimeUnit.SECONDS)
-      .ensureWorkItem(
-        ensureWorkItemRequest {
-          workItemId = submission.workItemId
-          workItem = submission.workItem
-        }
+internal suspend fun submitBatchedDeletion(
+  metadata: ImpressionDeletionServiceCoroutineStub,
+  tasks: ImpressionDeletionCoordinator.Tasks,
+  requestId: String,
+  params: ImpressionScrubParams,
+  staged: ScrubObjectVersion,
+  archiveAction: ArchivedFilesAction,
+  onEnqueueFailure: (ImpressionDeletion) -> Unit = {},
+): ImpressionDeletion {
+  val names = params.dataProvider + "/impressionDeletions/" + requestId
+  val deletion =
+    metadata
+      .withDeadlineAfter(METADATA_RPC_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+      .createImpressionDeletion(
+        CreateImpressionDeletionRequest.newBuilder()
+          .setParent(params.dataProvider)
+          .setImpressionDeletionId(requestId)
+          .setImpressionDeletion(
+            ImpressionDeletion.newBuilder()
+              .setReferenceBucketColumn(params.referenceBucketColumn)
+              .setPurgeRankMaps(params.purgeRankMaps)
+              .setArchivedFilesAction(archiveAction)
+              .setInputFile(
+                ImpressionDeletion.InputFile.newBuilder()
+                  .setUri(staged.uri)
+                  .setGeneration(staged.generation)
+                  .setFormat(params.inputFormat)
+              )
+          )
+          .build()
       )
-  } catch (e: StatusException) {
-    if (e.status.code != Status.Code.FAILED_PRECONDITION) throw e
-    // Ensure rejects terminal WorkItems, including a successful submission whose response was
-    // lost.
-    val existing =
-      try {
-        workItems
-          .withDeadlineAfter(WORK_ITEM_RPC_TIMEOUT_SECONDS, TimeUnit.SECONDS)
-          .getWorkItem(getWorkItemRequest { name = "workItems/" + submission.workItemId })
-      } catch (_: StatusException) {
-        throw e
-      }
-    if (
-      existing.state !in setOf(WorkItem.State.SUCCEEDED, WorkItem.State.FAILED) ||
-        !existing.matches(submission)
-    ) {
+  check(deletion.name == names) { "The Metadata Storage API returned a different deletion" }
+  if (deletion.state == ImpressionDeletion.State.PREPARING) {
+    try {
+      tasks.ensure(ImpressionDeletionTasks.plan(deletion.name))
+    } catch (e: CancellationException) {
+      throw e
+    } catch (e: Exception) {
+      onEnqueueFailure(deletion)
       throw e
     }
-    return existing
   }
+  return deletion
 }
 
 internal fun stageImpressionScrubFile(
@@ -314,6 +353,9 @@ internal fun stageImpressionScrubFile(
     } else {
       Files.readAllBytes(inputFile).also { require(it.isNotEmpty()) { "The ID file is empty" } }
     }
+  if (inputFormat == InputFormat.PLAINTEXT) {
+    ImpressionScrubIdList.read(bytes, "reference_bucket")
+  }
   return try {
     storage.create(
       BlobInfo.newBuilder(id).setContentType("application/octet-stream").build(),
@@ -349,9 +391,20 @@ internal fun main(
   out: PrintWriter? = null,
   err: PrintWriter? = null,
 ): Int =
-  CommandLine(command)
+  commandLine(args, command)
     .apply {
       if (out != null) this.out = out
       if (err != null) this.err = err
     }
     .execute(*args)
+
+private fun commandLine(args: Array<String>, submit: ImpressionScrubCommand): CommandLine {
+  val firstArg = args.firstOrNull()
+  // Keep accepting the original submission syntax, where flags follow the executable directly.
+  if (firstArg?.startsWith("--") == true && firstArg !in setOf("--help", "--version")) {
+    return CommandLine(submit)
+  }
+  return CommandLine(ImpressionScrubLauncher())
+    .addSubcommand("submit", submit)
+    .addSubcommand("status", ImpressionDeletionStatusCommand(submit.channelFactory))
+}

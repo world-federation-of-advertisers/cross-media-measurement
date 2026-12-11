@@ -38,8 +38,10 @@ import org.wfanet.measurement.common.parseTextProto
 import org.wfanet.measurement.config.RateLimitConfig
 import org.wfanet.measurement.config.RateLimitConfigKt
 import org.wfanet.measurement.config.rateLimitConfig
+import org.wfanet.measurement.edpaggregator.service.v1alpha.ImpressionDeletionService
 import org.wfanet.measurement.edpaggregator.service.v1alpha.ImpressionScrubPublicationService
 import org.wfanet.measurement.edpaggregator.service.v1alpha.Services
+import org.wfanet.measurement.internal.edpaggregator.ImpressionDeletionServiceGrpcKt.ImpressionDeletionServiceCoroutineStub
 import org.wfanet.measurement.internal.edpaggregator.ImpressionScrubPublicationServiceGrpcKt.ImpressionScrubPublicationServiceCoroutineStub
 import picocli.CommandLine
 
@@ -97,10 +99,27 @@ class SystemApiServer : Runnable {
 
   @CommandLine.Option(
     names = ["--impression-scrub-publication-client-cert-file"],
-    description =
-      ["PEM file with the existing EDPA operator certificate. Enables publication RPCs."],
+    description = ["PEM file with the EDPA worker certificate. Enables publication RPCs."],
   )
   private var impressionScrubPublicationClientCertFile: File? = null
+
+  @CommandLine.Option(
+    names = ["--enable-impression-deletion-api"],
+    description = ["Enables the API for coordinated impression deletions."],
+  )
+  private var enableImpressionDeletionApi: Boolean = false
+
+  @CommandLine.Option(
+    names = ["--impression-deletion-submitter-cert-file"],
+    description = ["PEM file with the dedicated operator certificate for creating deletions."],
+  )
+  private var impressionDeletionSubmitterCertFile: File? = null
+
+  @CommandLine.Option(
+    names = ["--impression-deletion-data-provider"],
+    description = ["Restricts this deletion API deployment to one DataProvider resource name."],
+  )
+  private var impressionDeletionDataProvider: String? = null
 
   private val rateLimitConfig: RateLimitConfig by lazy {
     val configFile = rateLimitConfigFile
@@ -144,6 +163,32 @@ class SystemApiServer : Runnable {
           ServerInterceptors.intercept(
             publicationService.withInterceptor(rateLimitingInterceptor),
             ScrubPublicationPeerInterceptor(readCertificate(certFile)),
+          )
+        )
+      }
+
+      if (enableImpressionDeletionApi) {
+        val workerCertFile =
+          requireNotNull(impressionScrubPublicationClientCertFile) {
+            "--enable-impression-deletion-api requires --impression-scrub-publication-client-cert-file"
+          }
+        val submitterCertFile =
+          requireNotNull(impressionDeletionSubmitterCertFile) {
+            "--enable-impression-deletion-api requires --impression-deletion-submitter-cert-file"
+          }
+        val service =
+          ImpressionDeletionService(
+            ImpressionDeletionServiceCoroutineStub(internalApiChannel),
+            serviceDispatcher,
+            allowedDataProvider = impressionDeletionDataProvider,
+          )
+        add(
+          ServerInterceptors.intercept(
+            service.withInterceptor(rateLimitingInterceptor),
+            impressionDeletionPeerInterceptor(
+              submitter = readCertificate(submitterCertFile),
+              worker = readCertificate(workerCertFile),
+            ),
           )
         )
       }
