@@ -88,6 +88,7 @@ import org.wfanet.measurement.api.v2alpha.Query
 import org.wfanet.measurement.api.v2alpha.Requisition
 import org.wfanet.measurement.api.v2alpha.RequisitionSpec
 import org.wfanet.measurement.api.v2alpha.SignedMessage
+import org.wfanet.measurement.api.v2alpha.TrusTeeV2Methodology
 import org.wfanet.measurement.api.v2alpha.VectorSet
 import org.wfanet.measurement.api.v2alpha.VidFilter
 import org.wfanet.measurement.api.v2alpha.VidFilterKt
@@ -1620,7 +1621,7 @@ fun InternalMultimeasurementResult.toMultimeasurementResult():
           cells += queryResult.cellsList.map { it.toCell() }
           reachNoiseMechanism = queryResult.reachNoiseMechanism.toNoiseMechanism()
           frequencyNoiseMechanism = queryResult.frequencyNoiseMechanism.toNoiseMechanism()
-          impressionNoiseMechanism = queryResult.impressionNoiseMechanism.toNoiseMechanism()
+          trusTeeV2 = TrusTeeV2Methodology.getDefaultInstance()
         }
       }
   }
@@ -1642,5 +1643,6 @@ private fun InternalMultimeasurementResult.QueryResult.Cell.toCell():
     frequencyBins += source.frequencyBinsList
     frequencyBinVariance += source.frequencyBinVarianceList
     suppressed = source.suppressed
+    populationSize = source.populationSize
   }
 }

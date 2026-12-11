@@ -211,10 +211,10 @@ private val MULTIMEASUREMENT_RESULT = multimeasurementResult {
           reach = 100
           impressions = 250
           frequencyBins += listOf(60L, 40L)
+          populationSize = 10_000
         }
       reachNoiseMechanism = ProtocolConfig.NoiseMechanism.CONTINUOUS_GAUSSIAN
       frequencyNoiseMechanism = ProtocolConfig.NoiseMechanism.CONTINUOUS_GAUSSIAN
-      impressionNoiseMechanism = ProtocolConfig.NoiseMechanism.CONTINUOUS_GAUSSIAN
     }
 }
 

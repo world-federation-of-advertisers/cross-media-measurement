@@ -85,6 +85,7 @@ import org.wfanet.measurement.api.v2alpha.ProtocolConfigKt
 import org.wfanet.measurement.api.v2alpha.ProtocolConfigKt.liquidLegionsV2
 import org.wfanet.measurement.api.v2alpha.ProtocolConfigKt.reachOnlyLiquidLegionsV2
 import org.wfanet.measurement.api.v2alpha.SignedMessage
+import org.wfanet.measurement.api.v2alpha.TrusTeeV2Methodology
 import org.wfanet.measurement.api.v2alpha.batchCreateMeasurementsRequest
 import org.wfanet.measurement.api.v2alpha.batchCreateMeasurementsResponse
 import org.wfanet.measurement.api.v2alpha.batchGetMeasurementsRequest
@@ -1379,10 +1380,11 @@ class MeasurementsServiceTest {
             reachVariance = 4.0
             impressions = 250
             frequencyBins += listOf(60L, 25L, 10L, 5L, 0L)
+            populationSize = 10_000
           }
           reachNoiseMechanism = ProtocolConfig.NoiseMechanism.CONTINUOUS_GAUSSIAN
           frequencyNoiseMechanism = ProtocolConfig.NoiseMechanism.CONTINUOUS_GAUSSIAN
-          impressionNoiseMechanism = ProtocolConfig.NoiseMechanism.CONTINUOUS_GAUSSIAN
+          trusTeeV2 = TrusTeeV2Methodology.getDefaultInstance()
         }
       }
     }
@@ -1397,10 +1399,10 @@ class MeasurementsServiceTest {
               reachVariance = 4.0
               impressions = 250
               frequencyBins += listOf(60L, 25L, 10L, 5L, 0L)
+              populationSize = 10_000
             }
           reachNoiseMechanism = InternalNoiseMechanism.CONTINUOUS_GAUSSIAN
           frequencyNoiseMechanism = InternalNoiseMechanism.CONTINUOUS_GAUSSIAN
-          impressionNoiseMechanism = InternalNoiseMechanism.CONTINUOUS_GAUSSIAN
         }
     }
     internalMeasurementsMock.stub {

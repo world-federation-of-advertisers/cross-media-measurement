@@ -592,13 +592,17 @@ private fun InternalPopulationAttributeValue.toSystemPopulationAttributeValue():
 /**
  * Converts this public [MultimeasurementResult] to an [InternalMultimeasurementResult].
  *
- * @throws IllegalArgumentException if a noise mechanism is unspecified or unrecognized
+ * @throws IllegalArgumentException if a noise mechanism is unspecified or unrecognized, or a query
+ *   result has no TrusTEE v2 methodology
  */
 fun MultimeasurementResult.toInternal(): InternalMultimeasurementResult {
   val source = this
   return internalMultimeasurementResult {
     queryResults +=
       source.queryResultsList.map { queryResult ->
+        require(queryResult.hasTrusTeeV2()) {
+          "Query result ${queryResult.queryId} has no TrusTEE v2 methodology"
+        }
         InternalMultimeasurementResultKt.queryResult {
           queryId = queryResult.queryId
           groupingPaths += queryResult.groupingPathsList
@@ -606,7 +610,6 @@ fun MultimeasurementResult.toInternal(): InternalMultimeasurementResult {
           cells += queryResult.cellsList.map { it.toInternal() }
           reachNoiseMechanism = queryResult.reachNoiseMechanism.toInternal()
           frequencyNoiseMechanism = queryResult.frequencyNoiseMechanism.toInternal()
-          impressionNoiseMechanism = queryResult.impressionNoiseMechanism.toInternal()
         }
       }
   }
@@ -628,6 +631,7 @@ private fun MultimeasurementResult.QueryResult.Cell.toInternal():
     frequencyBins += source.frequencyBinsList
     frequencyBinVariance += source.frequencyBinVarianceList
     suppressed = source.suppressed
+    populationSize = source.populationSize
   }
 }
 

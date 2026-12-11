@@ -26,6 +26,8 @@ option java_multiple_files = true;
 message MultimeasurementResult {
   // Result of a single `Query`.
   message QueryResult {
+    reserved 7;
+
     // ID of the `Query`.
     string query_id = 1;
 
@@ -49,12 +51,15 @@ message MultimeasurementResult {
 
       // Whether the cell is suppressed.
       bool suppressed = 8;
+
+      // Number of VIDs in the population that match `attribute_values` and the
+      // query's VID filter attributes.
+      int64 population_size = 9;
     }
     repeated Cell cells = 4;
 
     ProtocolConfig.NoiseMechanism reach_noise_mechanism = 5;
     ProtocolConfig.NoiseMechanism frequency_noise_mechanism = 6;
-    ProtocolConfig.NoiseMechanism impression_noise_mechanism = 7;
   }
   repeated QueryResult query_results = 1;
 }
