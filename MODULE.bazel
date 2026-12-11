@@ -49,16 +49,8 @@ bazel_dep(
 )
 bazel_dep(
     name = "cross-media-measurement-api",
-    version = "0.108.0",
+    version = "0.109.0",
     repo_name = "wfa_measurement_proto",
-)
-
-# DO_NOT_SUBMIT(world-federation-of-advertisers/cross-media-measurement-api#321)
-archive_override(
-    module_name = "cross-media-measurement-api",
-    integrity = "sha256-blomOqIJSWj6Qx/4I5iQ+wj7W8SqDVz32uKQ7C2HkKI=",
-    strip_prefix = "cross-media-measurement-api-83e9fee9affa5186ae9a9b580f95b26480368a36",
-    urls = ["https://github.com/world-federation-of-advertisers/cross-media-measurement-api/archive/83e9fee9affa5186ae9a9b580f95b26480368a36.tar.gz"],
 )
 
 bazel_dep(

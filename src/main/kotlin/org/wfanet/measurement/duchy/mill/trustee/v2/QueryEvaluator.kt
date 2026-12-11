@@ -16,22 +16,19 @@
 
 package org.wfanet.measurement.duchy.mill.trustee.v2
 
-import com.google.protobuf.ByteString
-import com.google.protobuf.CodedOutputStream
-import java.nio.ByteBuffer
-import java.security.MessageDigest
+import org.wfanet.measurement.computation.DeterministicTruncatedLaplaceResultNoiser
 import org.wfanet.measurement.internal.duchy.Query
 import org.wfanet.measurement.internal.duchy.VectorSet
 import org.wfanet.measurement.internal.duchy.VidFilter
-import org.wfanet.measurement.internal.duchy.copy
 
 /**
  * Evaluates TrusTEE v2 [Query]s over base frequency vectors, without noise or suppression.
  *
- * Each [Query] reads as `SELECT reach, frequency, impressions FROM summands WHERE vid_filter GROUP
- * BY grouping_paths`. The vectors are walked in position order in aligned chunks passed to [add],
- * and [cells] then returns one [Cell] per query per grouping combination that the subpopulations
- * produce, including combinations no VID reached. An evaluator returns its cells once.
+ * Each [Query] is a union: it reads as `SELECT reach, frequency, impressions FROM summands WHERE
+ * attributes GROUP BY grouping_paths`. A [VidFilter] with reach clauses is not supported. The
+ * vectors are walked in position order in aligned chunks passed to [add], and [cells] then returns
+ * one [Cell] per query per grouping combination that the subpopulations produce, including
+ * combinations no VID reached. An evaluator returns its cells once.
  *
  * An evaluator built by [corrective] evaluates only the cells it is given, reading the vectors of
  * each cell's failed `DataProvider`s as zero and leaving those `DataProvider`s out of the cell's
@@ -122,36 +119,14 @@ private constructor(
     private val failedDataProviders: Map<CellKey, Set<String>>?,
   ) {
     private val summands: IntArray = query.summands.toIndexes()
-    private val reachClauses: List<CompiledReachClause> =
-      query.vidFilter.reachClausesList.map { CompiledReachClause(it) }
-    /** Every vector the query reads: its summands, then its reach clause vectors. */
-    private val queryVectors: List<Int> =
-      (summands.toList() +
-          query.vidFilter.reachClausesList.flatMap { clause ->
-            clause.reachedSetsList.flatMap { it.baseVectorsList } +
-              clause.unreachedSet.baseVectorsList
-          })
-        .distinct()
-    /** The vectors of the reach clauses' unreached sets. */
-    private val unreachedVectors: Set<Int> =
-      query.vidFilter.reachClausesList.flatMap { it.unreachedSet.baseVectorsList }.toSet()
-    /**
-     * The `DataProvider`s with a vector among [queryVectors], in order of first appearance, each of
-     * which can add VIDs to a cell or remove them from it.
-     */
-    private val queryDataProviders: List<String> = queryVectors.map { dataProviders[it] }.distinct()
-    /** For each of [queryDataProviders], its vectors among [queryVectors], in that order. */
+    /** The `DataProvider`s with a summand vector, in order of first appearance. */
+    private val queryDataProviders: List<String> = summands.map { dataProviders[it] }.distinct()
+    /** For each of [queryDataProviders], its summand vectors. */
     private val vectorsOfDataProvider: Array<IntArray> =
       Array(queryDataProviders.size) { dataProvider ->
-        queryVectors.filter { dataProviders[it] == queryDataProviders[dataProvider] }.toIntArray()
-      }
-    /** For each of [queryDataProviders], its vectors among [unreachedVectors]. */
-    private val unreachedVectorsOfDataProvider: Array<IntArray> =
-      Array(queryDataProviders.size) { dataProvider ->
-        vectorsOfDataProvider[dataProvider].filter { it in unreachedVectors }.toIntArray()
+        summands.filter { dataProviders[it] == queryDataProviders[dataProvider] }.toIntArray()
       }
     private val maxFrequency: Int = query.maxFrequency
-    private val canonicalQuery: ByteString = canonicalQueryOf(query)
     val queryId: String = query.id
 
     /** Whether each subpopulation passes [VidFilter.getAttributesMap]. */
@@ -165,20 +140,15 @@ private constructor(
     private val zeroedVectors: Array<BooleanArray?>
     /** For each group, its running totals, or `null` if it is not evaluated in this pass. */
     private val accumulators: Array<CellAccumulator?>
-    /** Scratch buffer for folding a position and its vector counts into a fingerprint. */
-    private val fingerprintBuffer: ByteBuffer =
-      ByteBuffer.allocate(
-        Int.SIZE_BYTES *
-          (1 + maxOf(summands.size, vectorsOfDataProvider.maxOfOrNull { it.size } ?: 0))
-      )
-    /** The count of each summand at the position being added, read once per position. */
-    private val summandCounts = IntArray(summands.size)
 
     val cellKeys: List<CellKey>
       get() = groups.map { CellKey(query.id, it) }
 
     init {
       require(summands.isNotEmpty()) { "Query ${query.id} has no summands" }
+      require(query.vidFilter.reachClausesCount == 0) {
+        "Query ${query.id} has reach clauses, which are not supported"
+      }
       require(maxFrequency in 1..MAX_VECTOR_COUNT) {
         "Query ${query.id} has max_frequency $maxFrequency, outside 1..$MAX_VECTOR_COUNT"
       }
@@ -232,7 +202,14 @@ private constructor(
           if (
             failedDataProviders == null || CellKey(query.id, groups[group]) in failedDataProviders
           ) {
-            CellAccumulator(queryDataProviders.size, MAX_VECTOR_COUNT)
+            val failed: Set<String> =
+              failedDataProviders?.get(CellKey(query.id, groups[group])) ?: emptySet()
+            CellAccumulator(
+              vectorSize = subpopulations.vectorSize,
+              histogramSize = MAX_VECTOR_COUNT,
+              dataProviderCount = queryDataProviders.size,
+              contributionCount = queryDataProviders.count { it !in failed },
+            )
           } else {
             null
           }
@@ -255,50 +232,20 @@ private constructor(
       val accumulator: CellAccumulator = accumulators[group] ?: return
       val zeroed: BooleanArray? = zeroedVectors[group]
       var frequency = 0L
-      for (index in summands.indices) {
-        val count: Int = countAt(counts, summands[index], offset, zeroed)
-        summandCounts[index] = count
-        frequency += count
+      for (summand in summands) {
+        frequency += countAt(counts, summand, offset, zeroed)
       }
-      // A VID no summand reached is in no cell, whatever the VID filter says.
+      // A VID no summand reached is in no cell.
       if (frequency == 0L) return
-      val inCell: Boolean =
-        reachClauses.isEmpty() || reachClauses.any { it.holds(counts, offset, zeroed) }
+      accumulator.addFrequency(frequency)
+      accumulator.fingerprinter.add(position, frequency.toInt())
 
-      if (inCell) {
-        accumulator.addFrequency(frequency)
-        fingerprintBuffer.clear()
-        fingerprintBuffer.putInt(position)
-        for (count in summandCounts) {
-          fingerprintBuffer.putInt(count)
-        }
-        accumulator.fingerprint.update(fingerprintBuffer.array(), 0, fingerprintBuffer.position())
-      }
-
-      // A DataProvider's slice holds the VIDs in the cell that any of its vectors reached, and the
-      // VIDs the cell left out that its unreached-set vectors reached. A VID counts once toward a
-      // slice, however many of the DataProvider's vectors reached it. The slice's own fingerprint
-      // covers only that DataProvider's counts, so that one DataProvider's vectors do not change
-      // another's slice test.
+      // A DataProvider's slice holds the VIDs in the cell that any of its vectors reached, counted
+      // once however many of them reached it. It depends on no other DataProvider's vectors.
       for (dataProvider in queryDataProviders.indices) {
-        val sliceVectors: IntArray =
-          if (inCell) {
-            vectorsOfDataProvider[dataProvider]
-          } else {
-            unreachedVectorsOfDataProvider[dataProvider]
-          }
-        if (sliceVectors.none { countAt(counts, it, offset, zeroed) > 0 }) continue
-        accumulator.sliceReach[dataProvider]++
-        fingerprintBuffer.clear()
-        fingerprintBuffer.putInt(position)
-        for (vector in vectorsOfDataProvider[dataProvider]) {
-          fingerprintBuffer.putInt(countAt(counts, vector, offset, zeroed))
+        if (vectorsOfDataProvider[dataProvider].any { countAt(counts, it, offset, zeroed) > 0 }) {
+          accumulator.sliceReach[dataProvider]++
         }
-        accumulator.sliceFingerprints[dataProvider].update(
-          fingerprintBuffer.array(),
-          0,
-          fingerprintBuffer.position(),
-        )
       }
     }
 
@@ -311,7 +258,6 @@ private constructor(
           queryDataProviders.indices.filter { queryDataProviders[it] !in failed }
         Cell(
           queryId = query.id,
-          canonicalQuery = canonicalQuery,
           groupingPaths = query.groupingPathsList,
           attributeValues = groups[group],
           histogram = accumulator.histogram,
@@ -323,23 +269,9 @@ private constructor(
               .filter { accumulator.sliceReach[it] > 0L }
               .associate { queryDataProviders[it] to accumulator.sliceReach[it] },
           dataProviders = sliced.map { queryDataProviders[it] }.toSet(),
-          fingerprint = accumulator.fingerprint.digest(),
-          sliceFingerprints =
-            sliced.associate {
-              queryDataProviders[it] to accumulator.sliceFingerprints[it].digest()
-            },
+          fingerprint = accumulator.fingerprinter.finish(),
         )
       }
-  }
-
-  /** A [VidFilter.ReachClause] over vector indexes. */
-  private inner class CompiledReachClause(clause: VidFilter.ReachClause) {
-    private val reachedSets: List<IntArray> = clause.reachedSetsList.map { it.toIndexes() }
-    private val unreachedSet: IntArray = clause.unreachedSet.toIndexes()
-
-    fun holds(counts: List<ByteArray>, offset: Int, zeroed: BooleanArray?): Boolean =
-      reachedSets.all { set -> set.any { countAt(counts, it, offset, zeroed) > 0 } } &&
-        unreachedSet.none { countAt(counts, it, offset, zeroed) > 0 }
   }
 
   /** Returns the count of [vector] at [offset], or zero if [zeroed] marks the vector. */
@@ -359,8 +291,20 @@ private constructor(
     return indexes
   }
 
-  /** Per-cell running totals. */
-  private class CellAccumulator(dataProviderCount: Int, histogramSize: Int) {
+  /**
+   * Per-cell running totals.
+   *
+   * @param vectorSize the number of positions in every base vector
+   * @param contributionCount the number of summand `DataProvider`s the cell combines, after input
+   *   suppression
+   * @param dataProviderCount the number of summand `DataProvider`s
+   */
+  private class CellAccumulator(
+    vectorSize: Int,
+    histogramSize: Int,
+    dataProviderCount: Int,
+    contributionCount: Int,
+  ) {
     /** See [Cell.histogram]. */
     val histogram = LongArray(histogramSize)
     var impressions = 0L
@@ -369,15 +313,9 @@ private constructor(
     /** The slice reach of each summand `DataProvider`, by its index. */
     val sliceReach = LongArray(dataProviderCount)
 
-    /** Running SHA-256 over each reached VID's position and summand counts, in position order. */
-    val fingerprint: MessageDigest = MessageDigest.getInstance(FINGERPRINT_ALGORITHM)
-
-    /**
-     * Running SHA-256 of each summand `DataProvider`'s slice, by its index, over the position and
-     * that `DataProvider`'s summand counts of each VID in the slice, in position order.
-     */
-    val sliceFingerprints: Array<MessageDigest> =
-      Array(dataProviderCount) { MessageDigest.getInstance(FINGERPRINT_ALGORITHM) }
+    /** See [Cell.fingerprint]. */
+    val fingerprinter =
+      DeterministicTruncatedLaplaceResultNoiser.Fingerprinter(vectorSize, contributionCount)
 
     /** Adds a VID reached [frequency] times. */
     fun addFrequency(frequency: Long) {
@@ -405,8 +343,6 @@ private constructor(
   /**
    * The unnoised figures for one query and grouping combination.
    *
-   * @property canonicalQuery the query without its id, serialized deterministically, which names
-   *   the same query alike across runs
    * @property attributeValues the enum symbol of each of [groupingPaths] for this cell, or `null`
    *   where the subpopulation does not set it
    * @property histogram bin `k - 1` counts VIDs reached `k` times, the last bin folding in higher
@@ -418,20 +354,17 @@ private constructor(
    * @property populationSize the number of VIDs in this cell's subpopulations that pass the query's
    *   attribute filter, across the whole population
    * @property sliceReach the size of each `DataProvider`'s slice: the VIDs in this cell that its
-   *   vectors reached, together with the VIDs that its unreached-set vectors left out of this cell
-   *   among those the summands reached
-   * @property dataProviders the `DataProvider`s with a vector among the query's summands or VID
-   *   filter, any of which can add VIDs to this cell or remove them from it, whose slices the
-   *   suppression test covers. A corrective pass leaves out the `DataProvider`s it reads as zero.
-   * @property fingerprint SHA-256 over each reached VID's position and summand counts, in position
-   *   order, which seeds the cell's noise
-   * @property sliceFingerprints for each of [dataProviders], SHA-256 over the position and that
-   *   `DataProvider`'s counts in the query's vectors of each VID in its slice, in position order,
-   *   which seeds the noise of its slice test
+   *   summand vectors reached
+   * @property dataProviders the `DataProvider`s with a summand vector, whose slices the suppression
+   *   test covers. A corrective pass leaves out the `DataProvider`s it reads as zero.
+   * @property fingerprint the [DeterministicTruncatedLaplaceResultNoiser.fingerprint] of the cell's
+   *   combined frequency vector: each VID's summed summand counts if it is in the cell, and zero
+   *   otherwise, with the number of summand `DataProvider`s as the contribution count, as in
+   *   TrusTEE, where each `DataProvider` contributes one vector. It seeds the cell's noise, and
+   *   does not depend on how many vectors of each `DataProvider` the counts were summed from.
    */
   class Cell(
     val queryId: String,
-    val canonicalQuery: ByteString,
     val groupingPaths: List<String>,
     val attributeValues: List<String?>,
     val histogram: LongArray,
@@ -441,7 +374,6 @@ private constructor(
     val sliceReach: Map<String, Long>,
     val dataProviders: Set<String>,
     val fingerprint: ByteArray,
-    val sliceFingerprints: Map<String, ByteArray>,
   ) {
     val reach: Long
       get() = histogram.sum()
@@ -468,24 +400,10 @@ private constructor(
      */
     const val MAX_VECTOR_COUNT: Int = Byte.MAX_VALUE.toInt()
 
-    private const val FINGERPRINT_ALGORITHM = "SHA-256"
-
-    /** Returns [query] without its id, serialized deterministically. */
-    private fun canonicalQueryOf(query: Query): ByteString {
-      val output: ByteString.Output = ByteString.newOutput()
-      val coded: CodedOutputStream = CodedOutputStream.newInstance(output)
-      // The VID filter's attributes are a map, whose default serialization order is unspecified.
-      coded.useDeterministicSerialization()
-      query.copy { clearId() }.writeTo(coded)
-      coded.flush()
-      return output.toByteString()
-    }
-
     /**
      * Creates an evaluator for a corrective pass, which evaluates only the cells in
-     * [failedDataProviders] and reads the vectors of each cell's failed `DataProvider`s as zero, in
-     * its summands and reach clauses alike. The cells leave the failed `DataProvider`s out of
-     * [Cell.dataProviders], so that a slice test of them covers only the remaining ones.
+     * [failedDataProviders] and reads the vectors of each cell's failed `DataProvider`s as zero.
+     * The cells leave the failed `DataProvider`s out of [Cell.dataProviders].
      *
      * @throws IllegalArgumentException if a key of [failedDataProviders] is not a cell of [queries]
      */

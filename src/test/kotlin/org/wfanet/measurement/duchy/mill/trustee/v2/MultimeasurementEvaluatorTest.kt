@@ -35,6 +35,7 @@ import org.wfanet.measurement.internal.duchy.NoiseMechanism
 import org.wfanet.measurement.internal.duchy.Query
 import org.wfanet.measurement.internal.duchy.VidFilterKt
 import org.wfanet.measurement.internal.duchy.copy
+import org.wfanet.measurement.internal.duchy.populationAttributeValue as internalPopulationAttributeValue
 import org.wfanet.measurement.internal.duchy.query
 import org.wfanet.measurement.internal.duchy.vectorSet
 import org.wfanet.measurement.internal.duchy.vidFilter
@@ -90,9 +91,6 @@ class MultimeasurementEvaluatorTest {
     assertThat(cell.impressionVariance).isEqualTo(5.0)
     assertThat(cell.reach).isEqualTo(5L)
     assertThat(queryResult.reachNoiseMechanism).isEqualTo(ProtocolConfig.NoiseMechanism.NONE)
-    // A total may mix exact and noised counts, so no single mechanism describes its impressions.
-    assertThat(queryResult.impressionNoiseMechanism)
-      .isEqualTo(ProtocolConfig.NoiseMechanism.NOISE_MECHANISM_UNSPECIFIED)
   }
 
   @Test
@@ -141,12 +139,12 @@ class MultimeasurementEvaluatorTest {
   }
 
   @Test
-  fun `evaluate keeps the counted impressions of a filtered query`() {
-    // Reach of vector 2 only: positions 2 and 3 hold 4 and 2 impressions.
+  fun `evaluate keeps the counted impressions of an attribute-filtered query`() {
+    // Young VIDs only: even positions 0, 2 and 4 hold 1, 4 and 3 impressions.
     val query =
       testQuery(groupingPaths = listOf()).copy {
         vidFilter = vidFilter {
-          reachClauses += VidFilterKt.reachClause { reachedSets += vectorSet { baseVectors += 2 } }
+          attributes[AGE_GROUP_PATH] = internalPopulationAttributeValue { enumValue = YOUNG }
         }
       }
 
@@ -161,32 +159,19 @@ class MultimeasurementEvaluatorTest {
         .cellsList
         .single()
 
-    assertThat(cell.impressions).isEqualTo(6L)
+    assertThat(cell.impressions).isEqualTo(8L)
   }
 
   @Test
-  fun `evaluate releases the reported impressions of a total query with an empty reach clause`() {
-    val reportedImpressions = listOf(exactCount(10L), exactCount(4L), exactCount(8L))
-    val unfiltered = testQuery(groupingPaths = listOf())
-    // An empty reach clause holds for every VID, like no reach filter at all.
-    val emptyClause =
-      unfiltered.copy { vidFilter = vidFilter { reachClauses += VidFilterKt.reachClause {} } }
+  fun `evaluate throws for a query with reach clauses`() {
+    val query =
+      testQuery(groupingPaths = listOf()).copy {
+        vidFilter = vidFilter {
+          reachClauses += VidFilterKt.reachClause { reachedSets += vectorSet { baseVectors += 2 } }
+        }
+      }
 
-    val unfilteredCell =
-      evaluate(unfiltered, NO_NOISE, reportedImpressions)
-        .queryResultsList
-        .single()
-        .cellsList
-        .single()
-    val emptyClauseCell =
-      evaluate(emptyClause, NO_NOISE, reportedImpressions)
-        .queryResultsList
-        .single()
-        .cellsList
-        .single()
-
-    assertThat(emptyClauseCell.impressions).isEqualTo(22L)
-    assertThat(emptyClauseCell).isEqualTo(unfilteredCell)
+    assertFailsWith<IllegalArgumentException> { evaluate(query, NO_NOISE) }
   }
 
   @Test
@@ -344,41 +329,12 @@ class MultimeasurementEvaluatorTest {
   }
 
   @Test
-  fun `evaluate rebuilds a cell without an unreached-set DataProvider whose slice failed`() {
-    // DATA_PROVIDER_B only filters, leaving position 2 out of DATA_PROVIDER_A's positions 0, 1, 2
-    // and 4. Its slice of 1 VID fails while DATA_PROVIDER_A's of 3 passes.
-    val query =
-      testQuery(groupingPaths = listOf()).copy {
-        summands = vectorSet { baseVectors += listOf(0, 1) }
-        vidFilter = vidFilter {
-          reachClauses += VidFilterKt.reachClause { unreachedSet = vectorSet { baseVectors += 2 } }
-        }
-      }
-    val params =
-      CellPrivacyParams(
-        NoiseMechanism.NONE,
-        ResultMinimumThresholds(minUsers = 2, minImpressions = 1),
-      )
-
-    val cell = evaluate(query, params).queryResultsList.single().cellsList.single()
-
-    // Without vector 2 no VID is left out: counts 1, 1, 3 and 3.
-    assertThat(cell.suppressed).isFalse()
-    assertThat(cell.reach).isEqualTo(4L)
-    assertThat(cell.impressions).isEqualTo(8L)
-  }
-
-  @Test
-  fun `evaluate removes a DataProvider whose slice fails only after another is removed`() {
-    // Summands A and C; the cell keeps the VIDs that B or C reached. A's slice is positions 0, 1
-    // and 2, B's 0 and 1, C's 2 to 5. Without B, A's slice shrinks to position 2.
+  fun `evaluate removes every DataProvider whose slice fails in one corrective pass`() {
+    // A reaches positions 0 to 3, B position 4 and C positions 4 and 5. With min_users 3 only A's
+    // slice passes, and B's and C's vectors are read as zero together.
     val query = query {
       id = QUERY_ID
-      summands = vectorSet { baseVectors += listOf(0, 2) }
-      vidFilter = vidFilter {
-        reachClauses += VidFilterKt.reachClause { reachedSets += vectorSet { baseVectors += 1 } }
-        reachClauses += VidFilterKt.reachClause { reachedSets += vectorSet { baseVectors += 2 } }
-      }
+      summands = vectorSet { baseVectors += listOf(0, 1, 2) }
       maxFrequency = 3
     }
     val params =
@@ -397,9 +353,9 @@ class MultimeasurementEvaluatorTest {
         )
         .evaluate(
           listOf(
-            byteArrayOf(1, 1, 1, 0, 0, 0),
-            byteArrayOf(1, 1, 0, 0, 0, 0),
-            byteArrayOf(0, 0, 1, 1, 1, 1),
+            byteArrayOf(1, 1, 1, 1, 0, 0),
+            byteArrayOf(0, 0, 0, 0, 1, 0),
+            byteArrayOf(0, 0, 0, 0, 1, 1),
           )
         )
         .queryResultsList
@@ -407,7 +363,7 @@ class MultimeasurementEvaluatorTest {
         .cellsList
         .single()
 
-    // Only C's counts remain: 1 at each of positions 2 to 5.
+    // Only A's counts remain: 1 at each of positions 0 to 3.
     assertThat(cell.suppressed).isFalse()
     assertThat(cell.reach).isEqualTo(4L)
     assertThat(cell.impressions).isEqualTo(4L)
@@ -488,44 +444,6 @@ class MultimeasurementEvaluatorTest {
 
     assertThat(result.queryResultsList.single().cellsList.single().suppressed).isFalse()
     assertThat(resultWithOtherB.toByteString()).isEqualTo(result.toByteString())
-  }
-
-  @Test
-  fun `corrective pass suppresses an intersection whose DataProvider failed`() {
-    // Reach of A AND B: with B read as zero, no VID is in the intersection.
-    val intersection = query {
-      id = QUERY_ID
-      summands = vectorSet { baseVectors += listOf(0, 1, 2) }
-      vidFilter = vidFilter {
-        reachClauses +=
-          VidFilterKt.reachClause {
-            reachedSets += vectorSet { baseVectors += listOf(0, 1) }
-            reachedSets += vectorSet { baseVectors += 2 }
-          }
-      }
-      maxFrequency = 3
-    }
-    val correctivePass =
-      QueryEvaluator.corrective(
-        listOf(intersection),
-        DATA_PROVIDERS,
-        SingleSubpopulationIndex(VECTORS.first().size),
-        mapOf(QueryEvaluator.CellKey(QUERY_ID, emptyList()) to setOf(DATA_PROVIDER_B)),
-      )
-    for (chunk in chunksOf(VECTORS)) {
-      correctivePass.add(chunk)
-    }
-    val cell: QueryEvaluator.Cell = correctivePass.cells().single()
-    val thresholds = ResultMinimumThresholds(minUsers = 1, minImpressions = 1)
-    val releaser =
-      CellReleaser(
-        thresholds,
-        CellNoise(CellPrivacyParams(NoiseMechanism.NONE, thresholds)),
-        FULL_SAMPLING_WIDTH,
-      )
-
-    assertThat(cell.reach).isEqualTo(0L)
-    assertThat(releaser.release(cell, reportedImpressions = null).suppressed).isTrue()
   }
 
   @Test
@@ -642,10 +560,6 @@ class MultimeasurementEvaluatorTest {
           params,
         )
         .evaluate(listOf(vectorA, vectorB))
-
-    /** Returns [vectors] as a single chunk starting at position 0. */
-    private fun chunksOf(vectors: List<ByteArray>): List<QueryEvaluator.VectorChunk> =
-      listOf(QueryEvaluator.VectorChunk(0, vectors))
 
     private fun evaluateSingleCell(
       params: CellPrivacyParams

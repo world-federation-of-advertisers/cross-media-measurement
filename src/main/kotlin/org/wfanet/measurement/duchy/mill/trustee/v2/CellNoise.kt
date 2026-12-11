@@ -16,8 +16,6 @@
 
 package org.wfanet.measurement.duchy.mill.trustee.v2
 
-import java.nio.ByteBuffer
-import java.security.MessageDigest
 import org.wfanet.measurement.api.v2alpha.ProtocolConfig
 import org.wfanet.measurement.computation.DeterministicDynamicClippingNoiseSource
 import org.wfanet.measurement.computation.DeterministicTruncatedLaplaceParams
@@ -33,12 +31,10 @@ import org.wfanet.measurement.internal.duchy.NoiseMechanism
 /**
  * The deterministic noise of the cells of a multimeasurement.
  *
- * Each draw is seeded from the cell's [QueryEvaluator.Cell.canonicalQuery], its grouping values and
- * a fingerprint of the private data it noises, and from nothing that identifies the run. Running
- * the same query over the same data again, under any query id or `Measurement`, therefore returns
- * the same figures rather than fresh noise that could be averaged away. A cell's released figures
- * are seeded by the cell's fingerprint, and each `DataProvider` slice test by that slice's
- * fingerprint alone, so that no `DataProvider`'s vectors change the noise on another's slice test.
+ * As in TrusTEE, each draw is seeded only by the
+ * [DeterministicTruncatedLaplaceResultNoiser.fingerprint] of the data it noises, so the same data
+ * draws the same noise whatever query, query id or `Measurement` it is released under. A cell's
+ * figures are seeded by [QueryEvaluator.Cell.fingerprint].
  */
 class CellNoise(private val params: CellPrivacyParams) {
   /**
@@ -52,17 +48,7 @@ class CellNoise(private val params: CellPrivacyParams) {
    * Returns the noiser for the released reach and frequency bins of [cell], seeded from its
    * fingerprint. Impressions are noised by [impressions] instead.
    */
-  fun cellNoiser(cell: QueryEvaluator.Cell): ResultNoiser = noiser {
-    seed(CELL_DOMAIN, cell, cell.fingerprint, dataProvider = null)
-  }
-
-  /**
-   * Returns the noiser for the slice test of [dataProvider]'s slice of [cell], seeded from that
-   * slice's fingerprint.
-   */
-  fun sliceNoiser(cell: QueryEvaluator.Cell, dataProvider: String): ResultNoiser = noiser {
-    seed(SLICE_DOMAIN, cell, cell.sliceFingerprints.getValue(dataProvider), dataProvider)
-  }
+  fun cellNoiser(cell: QueryEvaluator.Cell): ResultNoiser = noiser(cell.fingerprint)
 
   /** The mechanism every cell is noised with, as the public API reports it. */
   val publicNoiseMechanism: ProtocolConfig.NoiseMechanism
@@ -94,10 +80,7 @@ class CellNoise(private val params: CellPrivacyParams) {
         frequencyHistogram = cell.foldedHistogram(QueryEvaluator.MAX_VECTOR_COUNT),
         queryRho = IMPRESSION_QUERY_RHO,
         maxFrequency = QueryEvaluator.MAX_VECTOR_COUNT,
-        noiseSource =
-          DeterministicDynamicClippingNoiseSource(
-            seed(IMPRESSION_DOMAIN, cell, cell.fingerprint, dataProvider = null)
-          ),
+        noiseSource = DeterministicDynamicClippingNoiseSource(cell.fingerprint),
         // Released in-sample, like reach.
         vidSamplingIntervalWidth = 1.0,
         // CellReleaser thresholds the cell.
@@ -115,10 +98,10 @@ class CellNoise(private val params: CellPrivacyParams) {
    */
   data class Impressions(val value: Long, val variance: Double, val clip: Int?)
 
-  private fun noiser(computeSeed: () -> ByteArray): ResultNoiser =
+  private fun noiser(fingerprint: ByteArray): ResultNoiser =
     if (noised) {
       DeterministicTruncatedLaplaceResultNoiser.fromSeed(
-        seed = computeSeed(),
+        seed = fingerprint,
         // Only reach and frequency bins are drawn from this noiser, each at unit sensitivity.
         maxFrequencyPerUser = 1,
       )
@@ -130,51 +113,7 @@ class CellNoise(private val params: CellPrivacyParams) {
   private fun variance(sensitivity: Double): Double =
     if (noised) DeterministicTruncatedLaplaceParams.variance(sensitivity) else 0.0
 
-  /**
-   * Returns SHA-256 over the length-prefixed seed inputs of [cell]: [domain], the canonical query,
-   * each grouping value, [fingerprint] and, for a slice, [dataProvider].
-   */
-  private fun seed(
-    domain: String,
-    cell: QueryEvaluator.Cell,
-    fingerprint: ByteArray,
-    dataProvider: String?,
-  ): ByteArray {
-    val digest = MessageDigest.getInstance(SEED_ALGORITHM)
-    digest.updatePart(domain.toByteArray(Charsets.UTF_8))
-    digest.updateLength(cell.canonicalQuery.size())
-    digest.update(cell.canonicalQuery.asReadOnlyByteBuffer())
-    digest.updateLength(cell.attributeValues.size)
-    for (value in cell.attributeValues) {
-      // An unset value has its own length, so it is not confused with an empty symbol.
-      if (value == null) {
-        digest.updateLength(UNSET_LENGTH)
-      } else {
-        digest.updatePart(value.toByteArray(Charsets.UTF_8))
-      }
-    }
-    digest.updatePart(fingerprint)
-    if (dataProvider != null) {
-      digest.updatePart(dataProvider.toByteArray(Charsets.UTF_8))
-    }
-    return digest.digest()
-  }
-
-  private fun MessageDigest.updatePart(part: ByteArray) {
-    updateLength(part.size)
-    update(part)
-  }
-
-  private fun MessageDigest.updateLength(length: Int) {
-    update(ByteBuffer.allocate(Int.SIZE_BYTES).putInt(length).array())
-  }
-
   companion object {
-    private const val SEED_ALGORITHM = "SHA-256"
-    private const val CELL_DOMAIN = "cell"
-    private const val SLICE_DOMAIN = "slice"
-    private const val IMPRESSION_DOMAIN = "impressions"
-    private const val UNSET_LENGTH = -1
     private const val UNIT_SENSITIVITY = 1.0
 
     /**

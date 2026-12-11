@@ -21,6 +21,7 @@ import kotlin.test.assertFailsWith
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.junit.runners.JUnit4
+import org.wfanet.measurement.computation.DeterministicTruncatedLaplaceResultNoiser
 import org.wfanet.measurement.internal.duchy.Query
 import org.wfanet.measurement.internal.duchy.VidFilter
 import org.wfanet.measurement.internal.duchy.VidFilterKt
@@ -58,54 +59,21 @@ class QueryEvaluatorTest {
   }
 
   @Test
-  fun `cells keeps only VIDs in the reach clause region`() {
+  fun `constructor throws for a query with reach clauses`() {
     val filter = vidFilter {
-      reachClauses +=
-        VidFilterKt.reachClause {
-          reachedSets += vectorSet { baseVectors += 0 }
-          unreachedSet = vectorSet { baseVectors += 2 }
-        }
-    }
-
-    val cells = evaluate(testQuery(summands = listOf(0, 1, 2), maxFrequency = 5, filter = filter))
-
-    // Positions 0 and 4.
-    assertThat(cells.single().frequencyHistogram).containsExactly(1L, 0L, 1L, 0L, 0L).inOrder()
-    assertThat(cells.single().impressions).isEqualTo(4L)
-  }
-
-  @Test
-  fun `cells keeps VIDs satisfying any reach clause`() {
-    val filter = vidFilter {
-      reachClauses +=
-        VidFilterKt.reachClause {
-          reachedSets += vectorSet { baseVectors += 0 }
-          unreachedSet = vectorSet { baseVectors += 2 }
-        }
       reachClauses += VidFilterKt.reachClause { reachedSets += vectorSet { baseVectors += 2 } }
     }
 
-    val cells = evaluate(testQuery(summands = listOf(0, 1, 2), maxFrequency = 5, filter = filter))
+    val exception =
+      assertFailsWith<IllegalArgumentException> {
+        QueryEvaluator(
+          listOf(testQuery(summands = listOf(0), maxFrequency = 1, filter = filter)),
+          DATA_PROVIDERS,
+          ParitySubpopulationIndex,
+        )
+      }
 
-    // Positions 0, 2, 3 and 4.
-    assertThat(cells.single().frequencyHistogram).containsExactly(1L, 1L, 1L, 1L, 0L).inOrder()
-    assertThat(cells.single().impressions).isEqualTo(10L)
-  }
-
-  @Test
-  fun `cells requires a VID to be reached in every reached set of a clause`() {
-    val filter = vidFilter {
-      reachClauses +=
-        VidFilterKt.reachClause {
-          reachedSets += vectorSet { baseVectors += 0 }
-          reachedSets += vectorSet { baseVectors += 1 }
-        }
-    }
-
-    val cells = evaluate(testQuery(summands = listOf(0), maxFrequency = 3, filter = filter))
-
-    // Position 2 only.
-    assertThat(cells.single().frequencyHistogram).containsExactly(0L, 1L, 0L).inOrder()
+    assertThat(exception).hasMessageThat().contains("reach clauses")
   }
 
   @Test
@@ -220,51 +188,82 @@ class QueryEvaluatorTest {
   }
 
   @Test
-  fun `cells counts the cell's VIDs toward the slice of a reached-set DataProvider`() {
-    // DATA_PROVIDER_B only filters: the cell holds the VIDs of vector 0 that vector 2 reached.
-    val filter = vidFilter {
-      reachClauses += VidFilterKt.reachClause { reachedSets += vectorSet { baseVectors += 2 } }
-    }
+  fun `fingerprint is the TrusTEE fingerprint of the cell's combined frequency vector`() {
+    val query = testQuery(summands = listOf(0, 1, 2), maxFrequency = 3)
 
-    val cell: QueryEvaluator.Cell =
-      evaluateCells(VECTORS, testQuery(summands = listOf(0), maxFrequency = 3, filter = filter))
-        .single()
-
-    // Position 2 only.
-    assertThat(cell.reach).isEqualTo(1L)
-    assertThat(cell.dataProviders).containsExactly(DATA_PROVIDER_A, DATA_PROVIDER_B)
-    assertThat(cell.sliceReach).containsExactly(DATA_PROVIDER_A, 1L, DATA_PROVIDER_B, 1L)
+    assertThat(evaluateCells(VECTORS, query).single().fingerprint)
+      .isEqualTo(
+        DeterministicTruncatedLaplaceResultNoiser.fingerprint(
+          intArrayOf(1, 1, 4, 2, 3, 0),
+          contributionCount = 2,
+        )
+      )
   }
 
   @Test
-  fun `cells counts the VIDs an unreached-set DataProvider leaves out toward its slice`() {
-    // DATA_PROVIDER_B only filters: it removes position 2 from the VIDs of vector 0.
-    val filter = vidFilter {
-      reachClauses += VidFilterKt.reachClause { unreachedSet = vectorSet { baseVectors += 2 } }
-    }
+  fun `fingerprint reads VIDs outside the cell as zero`() {
+    val query =
+      testQuery(
+        summands = listOf(0, 1, 2),
+        maxFrequency = 3,
+        groupingPaths = listOf(AGE_GROUP_PATH),
+      )
 
-    val cell: QueryEvaluator.Cell =
-      evaluateCells(VECTORS, testQuery(summands = listOf(0), maxFrequency = 3, filter = filter))
-        .single()
+    val cells: Map<List<String?>, QueryEvaluator.Cell> =
+      evaluateCells(VECTORS, query).associateBy { it.attributeValues }
 
-    // Positions 0 and 4 are in the cell; position 2 is left out by vector 2.
-    assertThat(cell.reach).isEqualTo(2L)
-    assertThat(cell.dataProviders).containsExactly(DATA_PROVIDER_A, DATA_PROVIDER_B)
-    assertThat(cell.sliceReach).containsExactly(DATA_PROVIDER_A, 2L, DATA_PROVIDER_B, 1L)
+    assertThat(cells.getValue(listOf(YOUNG)).fingerprint)
+      .isEqualTo(
+        DeterministicTruncatedLaplaceResultNoiser.fingerprint(
+          intArrayOf(1, 0, 4, 0, 3, 0),
+          contributionCount = 2,
+        )
+      )
+    assertThat(cells.getValue(listOf(OLD)).fingerprint)
+      .isEqualTo(
+        DeterministicTruncatedLaplaceResultNoiser.fingerprint(
+          intArrayOf(0, 1, 0, 2, 0, 0),
+          contributionCount = 2,
+        )
+      )
   }
 
   @Test
-  fun `cells carry a canonical query that ignores the query id`() {
-    val query = testQuery(summands = listOf(0), maxFrequency = 1)
+  fun `fingerprint ignores the query id, summand order and max_frequency`() {
+    val query = testQuery(summands = listOf(0, 1, 2), maxFrequency = 3)
+    val fingerprint: ByteArray = evaluateCells(VECTORS, query).single().fingerprint
 
-    val cell: QueryEvaluator.Cell = evaluateCells(VECTORS, query).single()
-    val renamed: QueryEvaluator.Cell =
-      evaluateCells(VECTORS, query.copy { id = "renamed" }).single()
-    val changed: QueryEvaluator.Cell =
-      evaluateCells(VECTORS, query.copy { maxFrequency = 2 }).single()
+    assertThat(evaluateCells(VECTORS, query.copy { id = "renamed" }).single().fingerprint)
+      .isEqualTo(fingerprint)
+    assertThat(
+        evaluateCells(VECTORS, testQuery(summands = listOf(2, 0, 1), maxFrequency = 3))
+          .single()
+          .fingerprint
+      )
+      .isEqualTo(fingerprint)
+    assertThat(evaluateCells(VECTORS, query.copy { maxFrequency = 1 }).single().fingerprint)
+      .isEqualTo(fingerprint)
+  }
 
-    assertThat(renamed.canonicalQuery).isEqualTo(cell.canonicalQuery)
-    assertThat(changed.canonicalQuery).isNotEqualTo(cell.canonicalQuery)
+  @Test
+  fun `fingerprint is the same for a total summed from one vector or from several`() {
+    // Vector 3 is DATA_PROVIDER_A's campaign vector, the sum of its weekly vectors 0 and 1.
+    val vectors: List<ByteArray> = VECTORS + byteArrayOf(1, 1, 3, 0, 3, 0)
+    val evaluator =
+      QueryEvaluator(
+        listOf(
+          testQuery(summands = listOf(0, 1), maxFrequency = 3).copy { id = "weekly" },
+          testQuery(summands = listOf(3), maxFrequency = 3).copy { id = "campaign" },
+        ),
+        DATA_PROVIDERS + DATA_PROVIDER_A,
+        ParitySubpopulationIndex,
+      )
+    evaluator.add(QueryEvaluator.VectorChunk(0, vectors))
+
+    val cells: Map<String, QueryEvaluator.Cell> = evaluator.cells().associateBy { it.queryId }
+
+    assertThat(cells.getValue("campaign").fingerprint)
+      .isEqualTo(cells.getValue("weekly").fingerprint)
   }
 
   @Test
@@ -307,18 +306,6 @@ class QueryEvaluatorTest {
   }
 
   @Test
-  fun `corrective pass reads failed DataProviders' reach clause vectors as zero`() {
-    val filter = vidFilter {
-      reachClauses += VidFilterKt.reachClause { reachedSets += vectorSet { baseVectors += 2 } }
-    }
-    val query = testQuery(summands = listOf(0, 1), maxFrequency = 3, filter = filter)
-
-    val cells = evaluateCorrective(query, mapOf(cellKey() to setOf(DATA_PROVIDER_B)))
-
-    assertThat(cells.single().frequencyHistogram).containsExactly(0L, 0L, 0L).inOrder()
-  }
-
-  @Test
   fun `corrective pass evaluates only the given cells`() {
     val query =
       testQuery(
@@ -343,9 +330,8 @@ class QueryEvaluatorTest {
   }
 
   @Test
-  fun `corrective fingerprint matches a first pass over the zeroed vectors`() {
+  fun `corrective fingerprint combines only the vectors of DataProviders that did not fail`() {
     val query = testQuery(summands = listOf(0, 1, 2), maxFrequency = 3)
-    val zeroed = listOf(VECTORS[0], VECTORS[1], ByteArray(VECTORS[2].size))
     val evaluator =
       QueryEvaluator.corrective(
         listOf(query),
@@ -356,7 +342,12 @@ class QueryEvaluatorTest {
     evaluator.add(QueryEvaluator.VectorChunk(0, VECTORS))
 
     assertThat(evaluator.cells().single().fingerprint)
-      .isEqualTo(evaluateCells(zeroed, query).single().fingerprint)
+      .isEqualTo(
+        DeterministicTruncatedLaplaceResultNoiser.fingerprint(
+          intArrayOf(1, 1, 3, 0, 3, 0),
+          contributionCount = 1,
+        )
+      )
   }
 
   @Test
@@ -373,7 +364,6 @@ class QueryEvaluatorTest {
     val cell: QueryEvaluator.Cell = evaluator.cells().single()
 
     assertThat(cell.dataProviders).containsExactly(DATA_PROVIDER_A)
-    assertThat(cell.sliceFingerprints.keys).containsExactly(DATA_PROVIDER_A)
   }
 
   @Test

@@ -18,7 +18,6 @@ package org.wfanet.measurement.duchy.mill.trustee.v2
 
 import com.google.common.truth.Truth.assertThat
 import com.google.common.truth.extensions.proto.ProtoTruth.assertThat
-import com.google.protobuf.ByteString
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.junit.runners.JUnit4
@@ -264,7 +263,6 @@ class CellReleaserTest {
     private fun testCell(histogram: LongArray, impressions: Long) =
       QueryEvaluator.Cell(
         queryId = "query",
-        canonicalQuery = ByteString.copyFromUtf8("query"),
         groupingPaths = listOf("person.age_group", "person.gender"),
         attributeValues = listOf(YOUNG, null),
         histogram = histogram,
@@ -274,7 +272,6 @@ class CellReleaserTest {
         sliceReach = mapOf(),
         dataProviders = setOf(),
         fingerprint = byteArrayOf(0),
-        sliceFingerprints = mapOf(),
       )
 
     private fun suppressedCell(binCount: Int) =

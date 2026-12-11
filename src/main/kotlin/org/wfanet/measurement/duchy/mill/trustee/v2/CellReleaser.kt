@@ -66,7 +66,13 @@ class CellReleaser(
     }
     val bins =
       LongArray(cell.frequencyHistogram.size) { index ->
-        noiser.noiseFrequencyBucket(index, cell.frequencyHistogram[index]).coerceAtLeast(0L)
+        noiser
+          .noiseFrequencyBucket(
+            index,
+            cell.frequencyHistogram[index],
+            openEnded = index == cell.frequencyHistogram.size - 1,
+          )
+          .coerceAtLeast(0L)
       }
     val binVariances = DoubleArray(bins.size) { noise.unitVariance }
 
