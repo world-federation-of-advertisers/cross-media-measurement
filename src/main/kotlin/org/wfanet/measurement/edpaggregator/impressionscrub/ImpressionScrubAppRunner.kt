@@ -56,7 +56,6 @@ class ImpressionScrubAppRunner : BaseTeeAppRunner() {
     val properties = config.properties
     val providers = config.eventIdColumnsByProvider.keys.map { it.substringAfterLast('/') }.toSet()
     val input = properties.prefix("input-prefix")
-    val verifiedBuckets = properties.tokens("verified-no-soft-delete-buckets")
     saveCommonEdpaCerts()
     val metadataApi = buildMetadataStoragePublicChannel()
     val uploads = RawImpressionUploadServiceCoroutineStub(metadataApi)
@@ -119,7 +118,6 @@ class ImpressionScrubAppRunner : BaseTeeAppRunner() {
             ranks,
             rankSource,
             columns,
-            verifiedBuckets,
             archives,
             managedRaw,
           )
@@ -173,8 +171,7 @@ class ImpressionScrubAppRunner : BaseTeeAppRunner() {
     val workItems = WorkItemsCoroutineStub(workApi)
     val workItemAttempts = WorkItemAttemptsCoroutineStub(workApi)
     val subscriber = createQueueSubscriber(DefaultGooglePubSubClient())
-    val versions =
-      GcsImpressionScrubVersions(storage, verifiedNoSoftDeletedCopies = verifiedBuckets)
+    val versions = GcsImpressionScrubVersions(storage)
     val catalog =
       GcsImpressionScrubCatalog(
         store,
@@ -247,9 +244,6 @@ class ImpressionScrubAppRunner : BaseTeeAppRunner() {
       )
     runBlockingWithTelemetry { app.run() }
   }
-
-  private fun Properties.tokens(key: String): Set<String> =
-    getProperty(key, "").split(Regex("[,\\s]+")).filter { it.isNotBlank() }.toSet()
 
   private fun Properties.setting(key: String): String =
     requireNotNull(getProperty(key)?.takeIf { it.isNotBlank() }) {

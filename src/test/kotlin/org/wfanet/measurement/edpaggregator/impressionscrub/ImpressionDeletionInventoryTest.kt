@@ -40,9 +40,10 @@ class ImpressionDeletionInventoryTest {
               listOf(
                 ListedGeneration(A, 4, 400),
                 ListedGeneration(A, 3, 300),
+                ListedGeneration(A, 1, 100),
                 ListedGeneration(B, 2, 200),
+                ListedGeneration(C, 5, 90),
               ),
-            softDeleted = listOf(ListedGeneration(A, 1, 100), ListedGeneration(C, 5, 90)),
             registered = listOf(Registration(A, 3, DAY.minusDays(1)), Registration(A, 4, DAY)),
           )
           .list()
@@ -54,11 +55,11 @@ class ImpressionDeletionInventoryTest {
             A,
             DAY,
             Generation(4, 400),
-            listOf(Generation(1, 100, true), Generation(3, 300)),
+            listOf(Generation(1, 100), Generation(3, 300)),
             pinnedArchivedGenerations = setOf(3L),
           ),
           ImpressionScrubFileFamily(B, null, null, listOf(Generation(2, 200))),
-          ImpressionScrubFileFamily(C, null, null, listOf(Generation(5, 90, true))),
+          ImpressionScrubFileFamily(C, null, null, listOf(Generation(5, 90))),
         )
         .inOrder()
     }
@@ -78,7 +79,6 @@ class ImpressionDeletionInventoryTest {
         inventory(
             live = listOf(newLiveAtOldPath, unregisteredNewLive),
             versioned = listOf(newLiveAtOldPath, old, newArchive, unregisteredNewLive),
-            softDeleted = listOf(ListedGeneration(A, 3, 300, after)),
             registered = listOf(Registration(A, 400, DAY, registeredAt = before)),
           )
           .list(cutoff)
@@ -149,24 +149,14 @@ class ImpressionDeletionInventoryTest {
     }
 
   @Test
-  fun `private archive listing reports a generation as soft deleted when it moves during listing`() =
+  fun `private archive listing uses only the version history with no registration lookups`() =
     runBlocking<Unit> {
-      var moved = false
-      val archive = ListedGeneration(B, 2, 200)
       val source =
         ImpressionDeletionInventory(
           objects =
-            ImpressionDeletionInventory.Objects { view, _, _ ->
-              when (view) {
-                View.LIVE -> error("Private archives do not use a live listing")
-                View.VERSIONED ->
-                  sequence {
-                      yield(archive)
-                      moved = true
-                    }
-                    .iterator()
-                View.SOFT_DELETED -> listOfNotNull(archive.takeIf { moved }).iterator()
-              }
+            ImpressionDeletionInventory.Objects { view ->
+              check(view == View.VERSIONED)
+              listOf(ListedGeneration(B, 2, 200), ListedGeneration(B, 1, 100)).iterator()
             },
           registrations =
             object : ImpressionDeletionInventory.Registrations {
@@ -176,7 +166,8 @@ class ImpressionDeletionInventoryTest {
         )
       assertThat(source.archiveFingerprintSources().toList())
         .containsExactly(
-          RawFingerprintSource(ScrubObjectVersion(B, 2), archived = true, isSoftDeleted = true)
+          RawFingerprintSource(ScrubObjectVersion(B, 2), archived = true),
+          RawFingerprintSource(ScrubObjectVersion(B, 1), archived = true),
         )
     }
 
@@ -194,17 +185,13 @@ class ImpressionDeletionInventoryTest {
       val source =
         ImpressionDeletionInventory(
           objects =
-            ImpressionDeletionInventory.Objects { view, start, end ->
+            ImpressionDeletionInventory.Objects { view ->
               val entries =
                 when (view) {
                   View.LIVE -> fillers + relocated
                   View.VERSIONED -> fillers + original + relocated
-                  View.SOFT_DELETED -> emptyList()
                 }
-              entries
-                .sortedBy { it.uri }
-                .filter { (start == null || it.uri >= start) && (end == null || it.uri < end) }
-                .iterator()
+              entries.sortedBy { it.uri }.iterator()
             },
           registrations =
             object : ImpressionDeletionInventory.Registrations {
@@ -222,42 +209,6 @@ class ImpressionDeletionInventoryTest {
         moved.add(ScrubObjectVersion(relocated.uri, relocated.generation))
       }
       assertThat(emitted.single().pinnedArchivedGenerations).containsExactly(original.generation)
-    }
-
-  @Test
-  fun `inventory discovers an unregistered archive that becomes soft deleted during listing`() =
-    runBlocking<Unit> {
-      for (visibleInVersioned in listOf(false, true)) {
-        var moved = false
-        val archive = ListedGeneration(B, 2, 200)
-        val source =
-          ImpressionDeletionInventory(
-            objects =
-              ImpressionDeletionInventory.Objects { view, _, _ ->
-                when (view) {
-                  View.LIVE -> emptyList<ListedGeneration>().iterator()
-                  View.VERSIONED ->
-                    sequence {
-                        yield(ListedGeneration(A, 1, 100))
-                        if (visibleInVersioned) yield(archive)
-                        moved = true
-                      }
-                      .iterator()
-                  View.SOFT_DELETED -> listOfNotNull(archive.takeIf { moved }).iterator()
-                }
-              },
-            registrations =
-              object : ImpressionDeletionInventory.Registrations {
-                override fun list(uris: List<String>): Flow<Registration> =
-                  emptyList<Registration>().asFlow()
-              },
-          )
-
-        val result = source.list().toList()
-
-        assertThat(result.single { it.uri == B }.archived)
-          .containsExactly(Generation(2, 200, isSoftDeleted = true))
-      }
     }
 
   @Test
@@ -321,7 +272,7 @@ class ImpressionDeletionInventoryTest {
     runBlocking<Unit> {
       val previouslyLive = Generation(4, 400)
       val previouslyArchived = Generation(3, 300)
-      val softDeleted = Generation(6, 600, isSoftDeleted = true)
+      val newArchive = Generation(6, 600)
       val unchanged = ImpressionScrubFileFamily(C, DAY, Generation(2, 200), emptyList())
       val baseline =
         flowOf(
@@ -330,21 +281,16 @@ class ImpressionDeletionInventoryTest {
         )
       val latest =
         flowOf(
-          ImpressionScrubFileFamily(
-            A,
-            DAY,
-            previouslyArchived,
-            listOf(previouslyLive, softDeleted),
-          ),
+          ImpressionScrubFileFamily(A, DAY, previouslyArchived, listOf(previouslyLive, newArchive)),
           ImpressionScrubFileFamily(B, DAY, Generation(7, 700), emptyList()),
           unchanged,
         )
 
       assertThat(baseline.unstagedImpressionGenerations(latest).toList())
         .containsExactly(
-          UnstagedImpressionGeneration(ScrubObjectVersion(A, 3), false, false),
-          UnstagedImpressionGeneration(ScrubObjectVersion(A, 6), true, true),
-          UnstagedImpressionGeneration(ScrubObjectVersion(B, 7), false, false),
+          UnstagedImpressionGeneration(ScrubObjectVersion(A, 3), archived = false),
+          UnstagedImpressionGeneration(ScrubObjectVersion(A, 6), archived = true),
+          UnstagedImpressionGeneration(ScrubObjectVersion(B, 7), archived = false),
         )
         .inOrder()
     }
@@ -352,23 +298,16 @@ class ImpressionDeletionInventoryTest {
   private fun inventory(
     live: List<ListedGeneration>,
     versioned: List<ListedGeneration>,
-    softDeleted: List<ListedGeneration> = emptyList(),
     registered: List<Registration>,
     lookups: MutableList<List<String>> = mutableListOf(),
   ) =
     ImpressionDeletionInventory(
       objects =
-        ImpressionDeletionInventory.Objects { view, startUri, endUri ->
+        ImpressionDeletionInventory.Objects { view ->
           when (view) {
-              View.LIVE -> live
-              View.VERSIONED -> versioned
-              View.SOFT_DELETED -> softDeleted
-            }
-            .asSequence()
-            .filter {
-              (startUri == null || it.uri >= startUri) && (endUri == null || it.uri < endUri)
-            }
-            .iterator()
+            View.LIVE -> live
+            View.VERSIONED -> versioned
+          }.iterator()
         },
       registrations =
         object : ImpressionDeletionInventory.Registrations {

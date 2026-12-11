@@ -77,13 +77,8 @@ import org.wfanet.measurement.storage.ParquetKmsClient
 /** Prepares a new run in the dedicated dev bucket and provider, using the real catalog API. */
 internal object ImpressionScrubDevFixture {
 
-  /**
-   * Prepares the dedicated Terraform fixture bucket, provisioned with soft delete disabled.
-   *
-   * Its identity is returned for cloud assertions that cannot list soft-deleted versions on a
-   * bucket created with soft delete disabled.
-   */
-  suspend fun seed(storage: Storage, fixture: Properties, directory: File): String {
+  /** Prepares the dedicated Terraform fixture bucket, provisioned with soft delete disabled. */
+  suspend fun seed(storage: Storage, fixture: Properties, directory: File) {
     require(fixture.getProperty("metadata-target") == CATALOG)
     require(fixture.getProperty("secure-computation-target") == CONTROL_PLANE)
     val workerConfig =
@@ -287,7 +282,6 @@ internal object ImpressionScrubDevFixture {
     } finally {
       channel.shutdownNow()
     }
-    return BUCKET
   }
 
   private suspend fun recoverRawSeeds(

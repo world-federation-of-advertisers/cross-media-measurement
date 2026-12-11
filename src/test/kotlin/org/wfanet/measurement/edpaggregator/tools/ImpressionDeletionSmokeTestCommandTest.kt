@@ -6,10 +6,14 @@ package org.wfanet.measurement.edpaggregator.tools
 import com.google.api.gax.paging.Page
 import com.google.cloud.storage.Blob
 import com.google.cloud.storage.BlobId
+import com.google.cloud.storage.Bucket
+import com.google.cloud.storage.BucketInfo
 import com.google.cloud.storage.Storage
-import com.google.cloud.storage.StorageException
 import java.io.PrintWriter
 import java.io.StringWriter
+import java.security.MessageDigest
+import java.time.Duration
+import java.util.HexFormat
 import kotlin.test.assertContains
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
@@ -37,7 +41,7 @@ class ImpressionDeletionSmokeTestCommandTest {
   }
 
   @Test
-  fun `entry point rejects an unverified fixture bucket before seeding`() {
+  fun `entry point rejects soft delete on fixture storage before seeding`() {
     val storage: Storage = mock()
     val labeler =
       temp.newFile("labeling.textproto").apply {
@@ -77,7 +81,6 @@ class ImpressionDeletionSmokeTestCommandTest {
       synthetic.managed-raw-prefix=gs://fixture/managed
       synthetic.private-stage=gs://fixture/stage
       synthetic.archive-prefix=gs://fixture/archives
-      verified-no-soft-delete-buckets=other-bucket
       """
         .trimIndent()
         .encodeToByteArray()
@@ -88,10 +91,27 @@ class ImpressionDeletionSmokeTestCommandTest {
     whenever(storage.get(id)).thenReturn(blob)
     whenever(storage.readAllBytes(id, Storage.BlobSourceOption.generationMatch()))
       .thenReturn(config)
+    val bucket: Bucket = mock()
+    val binding =
+      HexFormat.of()
+        .formatHex(
+          MessageDigest.getInstance("SHA-256").digest("dataProviders/synthetic".encodeToByteArray())
+        )
+        .take(32)
+    whenever(bucket.labels).thenReturn(mapOf("edpa-deletion-fixture" to binding))
+    whenever(bucket.versioningEnabled()).thenReturn(true)
+    whenever(bucket.softDeletePolicy)
+      .thenReturn(
+        BucketInfo.SoftDeletePolicy.newBuilder().setRetentionDuration(Duration.ofDays(7)).build()
+      )
+    whenever(storage.get(BUCKET)).thenReturn(bucket)
 
     val (status, error) = runCli("--delete-archived-files", storageClient = { storage })
     assertNotEquals(0, status)
-    assertContains(error, "Add the independently verified fixture bucket")
+    assertContains(
+      error,
+      "The synthetic bucket must enable Object Versioning and disable retention and soft delete",
+    )
     assertEquals(listOf(labeler.name), temp.root.list()?.toList())
   }
 
@@ -111,9 +131,7 @@ class ImpressionDeletionSmokeTestCommandTest {
 
     val error =
       assertFailsWith<IllegalStateException> {
-        verifyEmptyPrivateArchives(storage, ARCHIVES, includeRanks = false) {
-          error("Regular objects must be caught without the policy fallback")
-        }
+        verifyEmptyPrivateArchives(storage, ARCHIVES, includeRanks = false)
       }
     assertContains(checkNotNull(error.message), "A private raw archive is still present")
   }
@@ -133,49 +151,15 @@ class ImpressionDeletionSmokeTestCommandTest {
             Storage.BlobListOption.versions(true),
           )
         )
-        .thenReturn(empty)
-      whenever(
-          storage.list(
-            BUCKET,
-            Storage.BlobListOption.prefix(prefix),
-            Storage.BlobListOption.softDeleted(true),
-          )
-        )
         .thenReturn(if (prefix == "archives/raw/") empty else recoverable)
     }
-    verifyEmptyPrivateArchives(storage, ARCHIVES, includeRanks = false) {
-      error("Unexpected policy check")
-    }
+    verifyEmptyPrivateArchives(storage, ARCHIVES, includeRanks = false)
 
     val error =
       assertFailsWith<IllegalStateException> {
-        verifyEmptyPrivateArchives(storage, ARCHIVES, includeRanks = true) {
-          error("Unexpected policy check")
-        }
+        verifyEmptyPrivateArchives(storage, ARCHIVES, includeRanks = true)
       }
-    assertContains(checkNotNull(error.message), "A private ranks archive is still recoverable")
-  }
-
-  @Test
-  fun `an unsupported soft delete listing still requires a verified policy`() {
-    val storage: Storage = mock()
-    val empty: Page<Blob> = mock()
-    whenever(empty.iterateAll()).thenReturn(emptyList())
-    val prefix = Storage.BlobListOption.prefix("archives/raw/")
-    whenever(storage.list(BUCKET, prefix, Storage.BlobListOption.versions(true))).thenReturn(empty)
-    whenever(storage.list(BUCKET, prefix, Storage.BlobListOption.softDeleted(true)))
-      .thenThrow(StorageException(400, "Soft-delete listing is unavailable"))
-
-    val error =
-      assertFailsWith<IllegalArgumentException> {
-        verifyEmptyPrivateArchives(storage, ARCHIVES, includeRanks = false) {
-          throw IllegalArgumentException("Bucket is not verified")
-        }
-      }
-    assertEquals("Bucket is not verified", error.message)
-    var policyChecks = 0
-    verifyEmptyPrivateArchives(storage, ARCHIVES, includeRanks = false) { policyChecks++ }
-    assertEquals(1, policyChecks)
+    assertContains(checkNotNull(error.message), "A private ranks archive is still present")
   }
 
   private fun runCli(

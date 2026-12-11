@@ -135,7 +135,7 @@ class ImpressionDeletionFinalizer(
       val old = before.family
       val visible = buildSet {
         current?.live?.let { add(it.number) }
-        current?.archived?.filterNot { it.isSoftDeleted }?.mapTo(this) { it.number }
+        current?.archived?.mapTo(this) { it.number }
       }
       val missing = buildSet {
         old.live?.number?.takeUnless { it in visible }?.let { add(it) }
@@ -147,7 +147,7 @@ class ImpressionDeletionFinalizer(
         val exact = ScrubObjectVersion(old.uri, generation)
         val checked =
           generation == old.live?.number ||
-            (checkedArchived && old.archived.any { it.number == generation && !it.isSoftDeleted })
+            (checkedArchived && old.archived.any { it.number == generation })
         if (!checked || exact in result.replacements || exact in result.unavailableArchives)
           unreadable()
       }
@@ -168,9 +168,7 @@ class ImpressionDeletionFinalizer(
               buildSet {
                 it.live?.let { live -> add(live.number) }
                 if (checkedArchived) {
-                  it.archived
-                    .filterNot { version -> version.isSoftDeleted }
-                    .mapTo(this) { version -> version.number }
+                  it.archived.mapTo(this) { version -> version.number }
                 }
               }
             }
@@ -178,11 +176,7 @@ class ImpressionDeletionFinalizer(
         val receipt =
           if (baseline != null && checked.isNotEmpty()) receipts.forFamily(baseline) else null
 
-        suspend fun emitCandidate(
-          generation: Long,
-          archived: Boolean,
-          softDeleted: Boolean = false,
-        ) {
+        suspend fun emitCandidate(generation: Long, archived: Boolean) {
           val version = ScrubObjectVersion(family.uri, generation)
           // A historical file may have lacked the column. Revalidate it if it becomes live.
           val previouslyChecked =
@@ -192,12 +186,12 @@ class ImpressionDeletionFinalizer(
               receipt?.replacements?.containsKey(version) == true ||
               receipt?.unavailableArchives?.contains(version) == true
           ) {
-            emit(RawFingerprintSource(version, archived, isSoftDeleted = softDeleted))
+            emit(RawFingerprintSource(version, archived))
           }
         }
         family.live?.let { emitCandidate(it.number, archived = false) }
         for (version in family.archived) {
-          emitCandidate(version.number, archived = true, softDeleted = version.isSoftDeleted)
+          emitCandidate(version.number, archived = true)
         }
       }
     context.savedRawFingerprintSources.collect { source -> emit(source) }
@@ -234,9 +228,9 @@ class ImpressionDeletionFinalizer(
           val scanned = mutableSetOf<Long>()
           prior.live?.let { scanned += it.number }
           if (preserveArchives) {
-            prior.archived.filterNot { it.isSoftDeleted }.mapTo(scanned) { it.number }
+            prior.archived.mapTo(scanned) { it.number }
           }
-          val reusable = family.archived.filter { !it.isSoftDeleted && it.number in scanned }
+          val reusable = family.archived.filter { it.number in scanned }
           if (reusable.isNotEmpty()) {
             val receipt = receipts.forFamily(baseline)
             for (generation in reusable) {

@@ -37,11 +37,7 @@ import org.wfanet.measurement.securecomputation.controlplane.v1alpha.WorkItemsGr
 import org.wfanet.measurement.securecomputation.teesdk.BaseTeeApplication
 import org.wfanet.measurement.securecomputation.teesdk.BaseTeeApplication.WorkItemExecutionContext
 
-data class RawFingerprintSource(
-  val version: ScrubObjectVersion,
-  val archived: Boolean,
-  val isSoftDeleted: Boolean = false,
-)
+data class RawFingerprintSource(val version: ScrubObjectVersion, val archived: Boolean)
 
 data class ScrubRankMap(
   val version: ScrubObjectVersion,
@@ -360,10 +356,6 @@ suspend fun ImpressionScrubCatalog.Session.clearRankAssignments(
     (rankFingerprintSources ?: fingerprintSources())
       .flatMapMerge(concurrency = maxFilesInParallel) { source ->
         flow<Unit> {
-          if (source.isSoftDeleted) {
-            onUnreadableRankArchive()
-            error("Cannot identify rank entries: a required raw Parquet generation is unreadable")
-          }
           try {
             files.collectRankFingerprints(source, scope, buckets, columns) { column, digest ->
               // Readers emit from their IO contexts. Keep one limit across all columns and files.
