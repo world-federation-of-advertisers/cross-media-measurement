@@ -57,6 +57,7 @@ import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.common.MeasurementNo
 import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.common.MeasurementStateIllegalException
 import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.common.ModelReleaseNotFoundException
 import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.common.ModelRolloutNotFoundException
+import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.common.PermissionDeniedException
 import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.common.RequiredFieldNotSetException
 import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.queries.StreamMeasurements
 import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.readers.MeasurementReader
@@ -193,6 +194,8 @@ class SpannerMeasurementsService(
       return SetMeasurementResult(request).execute(client, idGenerator)
     } catch (e: MeasurementNotFoundException) {
       throw e.asStatusRuntimeException(Status.Code.NOT_FOUND, "Measurement not found.")
+    } catch (e: PermissionDeniedException) {
+      throw e.asStatusRuntimeException(Status.Code.PERMISSION_DENIED)
     } catch (e: DuchyNotFoundException) {
       throw e.asStatusRuntimeException(Status.Code.FAILED_PRECONDITION, "Duchy not found.")
     } catch (e: DuchyCertificateNotFoundException) {
@@ -350,8 +353,9 @@ class SpannerMeasurementsService(
       throw Status.NOT_FOUND.withDescription("Measurement not found").asRuntimeException()
     }
 
-    val measurementsMap =
-      results.associate { result -> result.measurement.externalMeasurementId to result.measurement }
+    val measurementsMap = results.associate { result ->
+      result.measurement.externalMeasurementId to result.measurement
+    }
 
     return batchGetMeasurementsResponse {
       measurements += request.externalMeasurementIdsList.map { measurementsMap.getValue(it) }

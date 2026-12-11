@@ -182,6 +182,8 @@ class ComputationsService(
           throw e.toSystemStatusRuntimeException(
             Status.Code.INVALID_ARGUMENT to
               Status.INVALID_ARGUMENT.withDescription(e.status.description),
+            Status.Code.PERMISSION_DENIED to
+              Status.PERMISSION_DENIED.withDescription(e.status.description),
             Status.Code.FAILED_PRECONDITION to
               Status.FAILED_PRECONDITION.withDescription(e.status.description),
           )
