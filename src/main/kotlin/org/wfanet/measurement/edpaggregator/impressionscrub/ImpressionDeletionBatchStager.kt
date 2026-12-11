@@ -1,0 +1,191 @@
+// Copyright 2026 The Cross-Media Measurement Authors
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     https://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+package org.wfanet.measurement.edpaggregator.impressionscrub
+
+import java.nio.charset.CharacterCodingException
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flatMapMerge
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.toList
+import org.wfanet.measurement.edpaggregator.deletionPublicationOperationId
+import org.wfanet.measurement.edpaggregator.impressionscrub.ImpressionDeletionCoordinator.InvalidInput
+import org.wfanet.measurement.edpaggregator.impressionscrub.ImpressionDeletionCoordinator.Plan
+import org.wfanet.measurement.edpaggregator.impressionscrub.ImpressionDeletionManifests.SealedPlan
+import org.wfanet.measurement.edpaggregator.impressionscrub.ImpressionDeletionManifests.StagedReplacement
+import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionDeletion
+import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionScrubRequestParams.ArchivedFilesAction.PURGE_ARCHIVED_FILES
+
+/** Validates, plans and stages exact raw generations without acquiring the publication fence. */
+class ImpressionDeletionBatchStager(
+  private val files: ImpressionScrubFiles,
+  private val config: ImpressionDeletionBatchConfiguration,
+  private val maxFilesInParallel: Int,
+  private val contextFor: (ImpressionDeletion, ImpressionScrubRequest) -> Context,
+  private val publisher: Publisher,
+) : ImpressionDeletionCoordinator.Batches {
+  data class Context(
+    val manifests: ImpressionDeletionManifests,
+    val inventory: Flow<ImpressionScrubFileFamily>,
+    val eligibleColumns: Set<String>,
+    val protectedEventIdColumns: Set<String>,
+    val canPreserveArchives: Boolean,
+    val cleanupStaging: suspend () -> Unit,
+  )
+
+  fun interface Publisher {
+    /** Rechecks staged generations under the fence, publishes, then verifies cleanup. */
+    suspend fun apply(
+      request: ImpressionScrubRequest,
+      plan: SealedPlan,
+      context: Context,
+      attemptNumber: Int,
+      beginApplying: suspend () -> Unit,
+    )
+  }
+
+  init {
+    require(maxFilesInParallel > 0)
+  }
+
+  override suspend fun plan(deletion: ImpressionDeletion, attemptNumber: Int): Plan {
+    val request = deletion.toRequest()
+    val context = contextFor(deletion, request)
+    context.manifests.getPlan()?.let {
+      return it.dispatch
+    }
+    val scope = request.scope
+    if (
+      scope.column !in context.eligibleColumns || scope.column in context.protectedEventIdColumns
+    ) {
+      throw InvalidInput("The selected Parquet column is not eligible for deletion")
+    }
+    if (scope.archiveAction == PURGE_ARCHIVED_FILES && !context.canPreserveArchives) {
+      throw InvalidInput("The DataProvider has no archive storage configured")
+    }
+    // A permanent input error may release the reservation only before sealing the plan.
+    try {
+      readIds(request)
+    } catch (_: StagedImpressionScrubIdFile.MissingGeneration) {
+      throw InvalidInput("The staged ID file generation was not found")
+    } catch (_: CharacterCodingException) {
+      throw InvalidInput("The input file is not valid UTF-8")
+    } catch (e: IllegalArgumentException) {
+      throw InvalidInput(e.message ?: "The input file is invalid")
+    }
+    return context.manifests
+      .seal(attemptNumber, config, context.inventory, scope.archiveAction == PURGE_ARCHIVED_FILES)
+      .dispatch
+  }
+
+  override suspend fun getPlan(deletion: ImpressionDeletion): Plan =
+    contextFor(deletion, deletion.toRequest()).requirePlan().dispatch
+
+  @OptIn(ExperimentalCoroutinesApi::class)
+  override suspend fun stage(
+    deletion: ImpressionDeletion,
+    plan: Plan,
+    index: Int,
+    attemptNumber: Int,
+  ): Boolean {
+    val request = deletion.toRequest()
+    val context = contextFor(deletion, request)
+    val manifests = context.manifests
+    val sealed = context.requirePlan(plan)
+    val batch = manifests.loadBatch(sealed, index)
+    if (manifests.loadReceipt(sealed, batch) == null) {
+      manifests.assertPredecessorStaged(sealed, index)
+      val planId = ImpressionDeletionTasks.id(ImpressionDeletionTasks.plan(deletion.name))
+      val attempt =
+        ImpressionScrubAttempt(request, attemptNumber, ImpressionScrubAttempt.Batch(planId, index))
+      var inputIds: Set<String>? = null
+      val replacements =
+        sources(batch, keepArchives = request.scope.archiveAction == PURGE_ARCHIVED_FILES)
+          .flatMapMerge(concurrency = maxFilesInParallel) { (original, archived) ->
+            val buckets = inputIds ?: readIds(request).also { inputIds = it }
+            flow {
+              val staged =
+                if (archived) files.stageArchivedParquet(original, request.scope, buckets, attempt)
+                else files.stageParquet(original, request.scope, buckets, attempt)
+              if (staged != null) emit(StagedReplacement(original, staged))
+            }
+          }
+          .toList()
+      manifests.recordReceipt(sealed, batch, replacements)
+    }
+    return index.toLong() + plan.maxConcurrentBatches >= plan.batchCount &&
+      manifests.allStaged(sealed)
+  }
+
+  override suspend fun allStaged(deletion: ImpressionDeletion, plan: Plan): Boolean {
+    val context = contextFor(deletion, deletion.toRequest())
+    return context.manifests.allStaged(context.requirePlan(plan))
+  }
+
+  override suspend fun apply(
+    deletion: ImpressionDeletion,
+    plan: Plan,
+    attemptNumber: Int,
+    beginApplying: suspend () -> Unit,
+  ) {
+    val context = contextFor(deletion, deletion.toRequest())
+    publisher.apply(
+      deletion.toRequest(),
+      context.requirePlan(plan),
+      context,
+      attemptNumber,
+      beginApplying,
+    )
+  }
+
+  private fun sources(batch: ImpressionScrubBatch, keepArchives: Boolean) = flow {
+    for (family in batch.families) {
+      val live = family.live
+      if (live != null) emit(ScrubObjectVersion(family.uri, live.number) to false)
+      if (keepArchives) {
+        for (archived in family.archived) {
+          if (!archived.isSoftDeleted) emit(ScrubObjectVersion(family.uri, archived.number) to true)
+        }
+      }
+    }
+  }
+
+  private suspend fun Context.requirePlan(plan: Plan? = null): SealedPlan {
+    val sealed = checkNotNull(manifests.getPlan()) { "The deletion plan is not sealed" }
+    check(plan == null || sealed.dispatch == plan) { "The sealed deletion plan changed" }
+    return sealed
+  }
+
+  private suspend fun readIds(request: ImpressionScrubRequest): Set<String> =
+    ImpressionScrubIdList.read(files.readIdFile(request), "reference_bucket")
+
+  private fun ImpressionDeletion.toRequest() =
+    ImpressionScrubRequest(
+      scope =
+        ImpressionScrubScope.ReferenceBuckets(
+          dataProvider = name.substringBefore("/impressionDeletions/"),
+          column = referenceBucketColumn,
+          purgeRankMaps = purgeRankMaps,
+          archiveAction = archivedFilesAction,
+        ),
+      idFile = ScrubObjectVersion(inputFile.uri, inputFile.generation),
+      inputFormat = inputFile.format,
+      publicationOperationId =
+        deletionPublicationOperationId(
+          name.substringBefore("/impressionDeletions/").substringAfterLast('/'),
+          name.substringAfterLast('/'),
+        ),
+    )
+}

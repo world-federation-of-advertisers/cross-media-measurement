@@ -20,6 +20,7 @@ import com.google.cloud.spanner.Options
 import com.google.cloud.spanner.Statement
 import com.google.cloud.spanner.Struct
 import com.google.cloud.spanner.Value
+import com.google.protobuf.Timestamp
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 import org.wfanet.measurement.common.singleOrNullIfEmpty
@@ -48,7 +49,7 @@ data class RawImpressionUploadFileResult(
   val createSizeBytes: Long,
 )
 
-private const val BASE_SQL =
+private const val SELECT_FILE =
   """
   SELECT
     RawImpressionUploadFile.DataProviderResourceId,
@@ -68,6 +69,11 @@ private const val BASE_SQL =
     RawImpressionUploadFile.UpdateTime,
     RawImpressionUploadFile.DeleteTime,
     RawImpressionUpload.RawImpressionUploadResourceId,
+  """
+
+private const val BASE_SQL =
+  """
+  $SELECT_FILE
   FROM
     RawImpressionUploadFile
     JOIN RawImpressionUpload USING (DataProviderResourceId, RawImpressionUploadId)
@@ -273,9 +279,21 @@ fun AsyncDatabaseClient.ReadContext.readRawImpressionUploadFiles(
   limit: Int,
   showDeleted: Boolean,
   after: ListRawImpressionUploadFilesPageToken.After? = null,
+  pageEnd: Timestamp? = null,
 ): Flow<RawImpressionUploadFileResult> {
   val sql: String = buildString {
-    appendLine(BASE_SQL.trimIndent())
+    if (pageEnd == null) {
+      appendLine(BASE_SQL.trimIndent())
+    } else {
+      appendLine(
+        """
+        $SELECT_FILE
+        FROM RawImpressionUploadFile@{FORCE_INDEX=RawImpressionUploadFileByProviderAndCreateTime}
+        JOIN RawImpressionUpload USING (DataProviderResourceId, RawImpressionUploadId)
+        """
+          .trimIndent()
+      )
+    }
 
     val conjuncts: MutableList<String> =
       mutableListOf("RawImpressionUploadFile.DataProviderResourceId = @dataProviderResourceId")
@@ -301,6 +319,11 @@ fun AsyncDatabaseClient.ReadContext.readRawImpressionUploadFiles(
       if (filter.createTimeIn.hasEndTime()) {
         conjuncts.add("RawImpressionUploadFile.CreateTime < @createTimeEnd")
       }
+    }
+
+    if (pageEnd != null) {
+      conjuncts.add("RawImpressionUploadFile.CreateTime <= @pageEnd")
+      if (after != null) conjuncts.add("RawImpressionUploadFile.CreateTime >= @afterCreateTime")
     }
 
     if (after != null) {
@@ -350,6 +373,8 @@ fun AsyncDatabaseClient.ReadContext.readRawImpressionUploadFiles(
         }
       }
 
+      if (pageEnd != null) bind("pageEnd").to(pageEnd.toGcloudTimestamp())
+
       if (after != null) {
         bind("afterCreateTime").to(after.createTime.toGcloudTimestamp())
         bind("afterRawImpressionUploadResourceId").to(after.rawImpressionUploadResourceId)
@@ -360,6 +385,56 @@ fun AsyncDatabaseClient.ReadContext.readRawImpressionUploadFiles(
   return executeQuery(query, Options.tag("action=readRawImpressionUploadFiles")).map { row ->
     buildRawImpressionUploadFileResult(row)
   }
+}
+
+/**
+ * Bounds a provider-wide page using the creation-time index. Include the entire boundary timestamp
+ * in the second read so it can preserve the existing resource-ID ordering for ties.
+ */
+suspend fun AsyncDatabaseClient.ReadContext.findProviderUploadFilePageEnd(
+  dataProviderResourceId: String,
+  filter: ListRawImpressionUploadFilesRequest.Filter,
+  limit: Int,
+  showDeleted: Boolean,
+  after: ListRawImpressionUploadFilesPageToken.After?,
+): Timestamp? {
+  val sql = buildString {
+    appendLine(
+      """
+      SELECT MAX(CreateTime) AS PageEnd
+      FROM (
+        SELECT CreateTime
+        FROM RawImpressionUploadFile@{FORCE_INDEX=RawImpressionUploadFileByProviderAndCreateTime}
+        WHERE DataProviderResourceId = @dataProviderResourceId
+      """
+        .trimIndent()
+    )
+    if (!showDeleted) appendLine("AND DeleteTime IS NULL")
+    if (filter.createTimeIn.hasStartTime()) appendLine("AND CreateTime >= @createTimeStart")
+    if (filter.createTimeIn.hasEndTime()) appendLine("AND CreateTime < @createTimeEnd")
+    if (after != null) appendLine("AND CreateTime > @afterCreateTime")
+    appendLine("ORDER BY CreateTime, RawImpressionUploadId, FileId LIMIT @limit)")
+  }
+  val query =
+    statement(sql) {
+      bind("dataProviderResourceId").to(dataProviderResourceId)
+      bind("limit").to(limit.toLong())
+      if (filter.createTimeIn.hasStartTime()) {
+        bind("createTimeStart").to(filter.createTimeIn.startTime.toGcloudTimestamp())
+      }
+      if (filter.createTimeIn.hasEndTime()) {
+        bind("createTimeEnd").to(filter.createTimeIn.endTime.toGcloudTimestamp())
+      }
+      if (after != null) {
+        bind("afterCreateTime").to(after.createTime.toGcloudTimestamp())
+      }
+    }
+  val result =
+    checkNotNull(
+      executeQuery(query, Options.tag("action=findProviderUploadFilePageEnd")).singleOrNullIfEmpty()
+    )
+  return if (result.isNull("PageEnd")) after?.createTime
+  else result.getTimestamp("PageEnd").toProto()
 }
 
 private fun com.google.type.Date.toCloudDate(): Date = Date.fromYearMonthDay(year, month, day)

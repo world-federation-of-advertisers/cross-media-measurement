@@ -253,8 +253,21 @@ class GrpcImpressionScrubPublicationStore(
     }
 
     override suspend fun prepare(publication: ImpressionScrubPublicationStore.Publication) {
+      prepare(publication, checkNotNull(planned[publication.original]?.publicationTarget))
+    }
+
+    override suspend fun prepareRaw(publication: ImpressionScrubPublicationStore.Publication) {
+      check(
+        publication.rankChecksum == null && publication.destinationUri == publication.original.uri
+      )
+      prepare(publication, Target.Raw)
+    }
+
+    private suspend fun prepare(
+      publication: ImpressionScrubPublicationStore.Publication,
+      target: Target,
+    ) {
       check(pending == null)
-      val target = checkNotNull(planned[publication.original]?.publicationTarget)
       checkAdmitted(publication, raw = target == Target.Raw)
       val builder =
         PublicationProto.newBuilder()
