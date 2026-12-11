@@ -130,6 +130,8 @@ class BasicReportReportingSetBackfiller(
     val examined: Int,
     val alreadyValid: Int,
     val updated: Int,
+    /** Updated reports whose repairs used stored results without request specs. */
+    val backfilledWithoutRequestSpecs: Int,
     val skipped: Int,
     val componentSummariesFilled: Int,
     val reportingSetsReused: Int,
@@ -152,6 +154,7 @@ class BasicReportReportingSetBackfiller(
     // Timestamp's own toString is multi-line, which would break this onto several lines.
     override fun toString(): String =
       "Result(examined=$examined, alreadyValid=$alreadyValid, updated=$updated, " +
+        "backfilledWithoutRequestSpecs=$backfilledWithoutRequestSpecs, " +
         "skipped=$skipped, componentSummariesFilled=$componentSummariesFilled, " +
         "reportingSetsReused=$reportingSetsReused, " +
         "reportingSetsCreated=$reportingSetsCreated, " +
@@ -170,6 +173,7 @@ class BasicReportReportingSetBackfiller(
 
   private var alreadyValid = 0
   private var updated = 0
+  private var backfilledWithoutRequestSpecs = 0
   private var skipped = 0
   private var componentSummariesFilled = 0
   private val reusedReportingSetIds = mutableSetOf<String>()
@@ -228,6 +232,7 @@ class BasicReportReportingSetBackfiller(
         examined = examined,
         alreadyValid = alreadyValid,
         updated = updated,
+        backfilledWithoutRequestSpecs = backfilledWithoutRequestSpecs,
         skipped = skipped,
         componentSummariesFilled = componentSummariesFilled,
         reportingSetsReused = reusedReportingSetIds.size,
@@ -335,12 +340,17 @@ class BasicReportReportingSetBackfiller(
         basicReport.resultDetails,
         deferBlankSummaryProviderIds = true,
       )
-    unresolvedComponents += customSummaryCountMismatches + providerSummaryCoverageMismatches
+    val legacyReportingUnitMismatches = countLegacyReportingUnitMismatches(basicReport)
+    unresolvedComponents +=
+      customSummaryCountMismatches +
+        providerSummaryCoverageMismatches +
+        legacyReportingUnitMismatches
     if (
       unresolvableComponents > 0 ||
         metricIdentityConflicts > 0 ||
         customSummaryCountMismatches > 0 ||
-        providerSummaryCoverageMismatches > 0
+        providerSummaryCoverageMismatches > 0 ||
+        legacyReportingUnitMismatches > 0
     ) {
       skipped++
       return
@@ -715,21 +725,21 @@ class BasicReportReportingSetBackfiller(
     }
 
     recordCreateTime(basicReport.createTime)
-    if (dryRun) {
-      updated++
-      return
-    }
-
-    val resultDetails: BasicReportResultDetails = resultDetailsBuilder.build()
-    spannerClient.readWriteTransaction().run { txn ->
-      txn.updateBasicReportResultDetails(
-        measurementConsumerId = basicReportResult.measurementConsumerId,
-        basicReportId = basicReportResult.basicReportId,
-        externalCampaignGroupId = effectiveCampaignGroupKey.externalCampaignGroupId,
-        resultDetails = resultDetails,
-      )
+    if (!dryRun) {
+      val resultDetails: BasicReportResultDetails = resultDetailsBuilder.build()
+      spannerClient.readWriteTransaction().run { txn ->
+        txn.updateBasicReportResultDetails(
+          measurementConsumerId = basicReportResult.measurementConsumerId,
+          basicReportId = basicReportResult.basicReportId,
+          externalCampaignGroupId = effectiveCampaignGroupKey.externalCampaignGroupId,
+          resultDetails = resultDetails,
+        )
+      }
     }
     updated++
+    if (!hasStoredResultGroupSpecs) {
+      backfilledWithoutRequestSpecs++
+    }
   }
 
   private fun recordUnresolvableCampaignGroup(
@@ -762,6 +772,34 @@ class BasicReportReportingSetBackfiller(
     val cmmsDataProviderId: String,
     val cmmsEventGroupIds: List<String>,
   )
+
+  private fun countLegacyReportingUnitMismatches(basicReport: BasicReport): Int {
+    if (basicReport.details.resultGroupSpecsCount > 0) {
+      return 0
+    }
+    var mismatches = 0
+    for ((groupIndex, group) in basicReport.resultDetails.resultGroupsList.withIndex()) {
+      val reportingUnits =
+        group.resultsList.map { result ->
+          result.metadata.reportingUnitSummary.reportingUnitComponentSummaryList.map { summary ->
+            ComponentEventGroups(
+              summary.cmmsDataProviderId,
+              // EventGroup order does not change membership. Component order defines stacked reach.
+              summary.eventGroupSummariesList.map { it.cmmsEventGroupId }.distinct().sorted(),
+            )
+          }
+        }
+      if (reportingUnits.distinct().size > 1) {
+        mismatches++
+        logger.warning {
+          "BasicReport ${basicReport.externalBasicReportId} result group $groupIndex has " +
+            "inconsistent DataProvider coverage, component order, or EventGroup membership " +
+            "across results without stored request specs. Not updating."
+        }
+      }
+    }
+    return mismatches
+  }
 
   private fun countDataProviderSummaryCoverageMismatches(
     basicReport: BasicReport,
@@ -1142,6 +1180,7 @@ class BasicReportReportingSetBackfiller(
         "BasicReports examined" to result.examined.toString(),
         "Already valid" to result.alreadyValid.toString(),
         "Backfilled" to result.updated.toString(),
+        "Backfilled without request specs" to result.backfilledWithoutRequestSpecs.toString(),
         "Unbackfilled (blocking)" to result.skipped.toString(),
         "Component summaries filled" to result.componentSummariesFilled.toString(),
         "Backfilled create_time from" to formatTime(result.earliestCreateTime),

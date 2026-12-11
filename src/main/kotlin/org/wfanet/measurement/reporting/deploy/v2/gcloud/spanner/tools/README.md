@@ -171,10 +171,25 @@ change. Every report without stored specs must contain at least one result group
 every group must contain results, and every result must contain component
 summaries with populated DataProvider IDs, even when its Campaign Group is
 already valid.
+
+Within each legacy result group, every result must have the same ordered
+DataProvider component identities and the same EventGroup membership for each
+component. A missing provider, changed provider order, or conflicting membership
+blocks the whole report before writes or an already-valid classification.
+EventGroup order does not change membership; provider component order determines
+stacked incremental reach. Different result groups may use different reporting
+units, and partial metric entries remain valid when their identities agree with
+the component summaries.
+
 The component membership, metric identity, Campaign Group universe, and
 linked-result checks still apply. The tool does not infer custom component
 identities or reconstruct request specs from results. After migration, reruns
 validate the populated IDs under the valid Campaign Group without remapping them.
+
+These checks validate identity repair against stored metadata. Agreement among
+saved results cannot detect a provider, result group, or time interval omitted
+from every saved result. The readiness flag does not certify completeness of the
+original report request.
 
 Every result must contain the same number of custom component summaries as
 ReportingSets in its stored request. For DataProvider components, each result
@@ -424,6 +439,13 @@ Each run ends with a summary of the `BasicReport`s examined, those already
 valid, those updated, any blocking unbackfilled records, the Campaign Groups
 repaired or migrated, the `ReportingSet`s reused and created, and any
 components or linked results that block migration.
+
+`Backfilled without request specs` is the subset of backfilled reports whose
+repairs rely on stored results alone. In dry-run mode it counts proposed repairs;
+in apply mode it counts completed repairs. It includes component repairs under
+an already-valid Campaign Group as well as primitive and composite migrations,
+and excludes blocked and already-valid reports. The log exposes the same count
+as `backfilledWithoutRequestSpecs`.
 
 Run with `--dry-run` first. A non-zero blocking count means some component
 summaries would remain incomplete or some linked results cannot be migrated;
