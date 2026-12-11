@@ -11,6 +11,7 @@ kt_jvm_library(
     srcs = ["VidLabelingConfigValidation.kt"],
     deps = [
         "//src/main/kotlin/org/wfanet/measurement/edpaggregator:config_loader",
+        "//src/main/kotlin/org/wfanet/measurement/edpaggregator/rawimpressions:labeler_input_mapper",
         "//src/main/kotlin/org/wfanet/measurement/edpaggregator/vidlabeling:data_availability_sync_work_items",
         "//src/main/proto/wfa/measurement/config/edpaggregator:data_availability_monitor_config_kt_jvm_proto",
         "//src/main/proto/wfa/measurement/config/edpaggregator:data_availability_sync_configs_kt_jvm_proto",

@@ -44,6 +44,10 @@ on:
         description: "Apply the new configuration"
         type: boolean
         required: true
+      run-impression-scrub-test:
+        description: "Run the synthetic EDPA scrub acceptance test in dev"
+        type: boolean
+        default: false
   workflow_dispatch:
     inputs:
       environment:
@@ -68,6 +72,10 @@ on:
         default: false
       apply:
         description: "Apply the new configuration"
+        type: boolean
+        default: false
+      run-impression-scrub-test:
+        description: "Run the synthetic EDPA scrub acceptance test in dev"
         type: boolean
         default: false
       existing-image-tag:
@@ -97,6 +105,21 @@ jobs:
 
     - name: Check deployment revision
       run: bash .github/workflows/scripts/check-cmms-deployment-revision.sh
+
+    - name: Check impression scrub acceptance prerequisites
+      if: inputs.run-impression-scrub-test
+      env:
+        TARGET_ENVIRONMENT: ${{ inputs.environment }}
+        APPLY: ${{ inputs.apply }}
+      run: |
+        if [[ "$TARGET_ENVIRONMENT" != dev || "$APPLY" != true ]]; then
+          echo "::error::The impression scrub acceptance test requires environment=dev and apply=true."
+          exit 1
+        fi
+        if ! jq -e '.IMPRESSION_SCRUB_DEV_FIXTURE_ENABLED == "true"' .github/env-configs/dev/cmms.json > /dev/null; then
+          echo "::error::The impression scrub fixture is disabled in this revision."
+          exit 1
+        fi
 
   publish-images:
     uses: ./.github/workflows/maybe-push-images.yml
@@ -214,6 +237,12 @@ jobs:
         workload_identity_provider: ${{ fromJSON(steps.cmms-config.outputs.config).WORKLOAD_IDENTITY_PROVIDER }}
         service_account: ${{ fromJSON(steps.cmms-config.outputs.config).TF_SERVICE_ACCOUNT }}
 
+    - name: Verify deletion preview is drained before upgrade
+      if: inputs.environment == 'dev' && inputs.apply
+      run: |
+        python3 .github/workflows/scripts/update-cmms/check_impression_scrub_upgrade.py \
+          --project "$GCLOUD_PROJECT" --instance "$SPANNER_INSTANCE"
+
     - name: Pause RequisitionFetcher scheduler
       id: pause
       if: ${{ inputs.apply && inputs.drain-workers }}
@@ -266,6 +295,7 @@ jobs:
     permissions:
       contents: read
       id-token: write
+      packages: read
     with:
       environment: ${{ inputs.environment }}
       apply: ${{ inputs.apply }}
@@ -375,6 +405,7 @@ jobs:
     permissions:
       contents: read
       id-token: write
+      packages: read
     with:
       environment: ${{ inputs.environment }}
       apply: ${{ inputs.apply }}
@@ -468,12 +499,50 @@ jobs:
     permissions:
       contents: read
       id-token: write
+      packages: read
     with:
       environment: ${{ inputs.environment }}
       apply: ${{ inputs.apply }}
       image-tag: ${{ needs.publish-images.outputs.image-tag }}
       tee-consumers-enabled: true
       requisition-fetcher-enabled: true
+
+  run-impression-scrub-test:
+    name: Test the synthetic impression scrub lane
+    if: inputs.environment == 'dev' && inputs.apply && inputs.run-impression-scrub-test
+    needs: [terraform, update-edp-aggregator-service, update-secure-computation]
+    runs-on: ubuntu-24.04
+    environment: dev
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+    - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+
+    - name: Load dev settings
+      id: cmms-config
+      uses: ./.github/actions/load-cmms-environment
+      with:
+        environment: dev
+
+    - uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3.0.0
+      with:
+        workload_identity_provider: ${{ fromJSON(steps.cmms-config.outputs.config).WORKLOAD_IDENTITY_PROVIDER }}
+        service_account: ${{ fromJSON(steps.cmms-config.outputs.config).TF_SERVICE_ACCOUNT }}
+
+    - uses: google-github-actions/setup-gcloud@aa5489c8933f4cc7a4f7d45035b3b1440c9c10db # v3.0.1
+
+    - uses: world-federation-of-advertisers/actions/setup-bazel@a9407321ceb8da9912face58a8139603678c869d # v2.5.0
+
+    - name: Configure the shared build cache
+      env:
+        BUILDBUDDY_API_KEY: ${{ secrets.BUILDBUDDY_API_KEY }}
+      run: |
+        printf 'build --remote_header=x-buildbuddy-api-key=%s\n' "$BUILDBUDDY_API_KEY" > auth.bazelrc
+        printf 'common --config=ci\n' > ~/.bazelrc
+
+    - name: Seed the fixture and verify the archive options
+      run: tools/edpa-impression-scrub-dev test
 
   update-aggregator-duchy:
     if: >-
@@ -788,6 +857,21 @@ jobs:
             --project="$GOOGLE_CLOUD_PROJECT" \
             --dashboard-config="$DASHBOARD_CONFIG_FILE"
 
+  # Calls the deployed Meta impression-query function. A plan-only run leaves the function unchanged,
+  # so it only runs after an apply. The workflow skips itself when cmms.json pins no version. Check
+  # Terraform's result explicitly so skipped optional rollout jobs upstream do not skip this test.
+  run-meta-impression-query-test:
+    if: ${{ !cancelled() && inputs.run-tests && inputs.apply && needs.terraform.result == 'success' }}
+    needs: [terraform]
+    uses: ./.github/workflows/meta-impression-query-test.yml
+    secrets: inherit
+    permissions:
+      contents: read
+      id-token: write
+      packages: read
+    with:
+      environment: ${{ inputs.environment }}
+
   # The HMSS test temporarily changes EDP capabilities. Keep it separate from standard tests.
   # Check the required jobs explicitly so a skipped optional rollout job does not skip HMSS.
   run-edpa-hmss-cloud-test:
@@ -820,12 +904,12 @@ jobs:
 
   send-slack-notification:
     uses: ./.github/workflows/slack-nightly-build-notification.yml
-    needs: [ publish-images, run-tests, run-edpa-cloud-test, run-event-group-sync-scale-test, run-edpa-reporting-integration-test, run-dashboard-isolation-test, run-dashboard-compliance-check, update-secure-computation, scan-images ]
+    needs: [ publish-images, run-tests, run-meta-impression-query-test, run-edpa-cloud-test, run-event-group-sync-scale-test, run-edpa-reporting-integration-test, run-dashboard-isolation-test, run-dashboard-compliance-check, update-secure-computation, scan-images ]
     secrets: inherit
     if: ${{ !cancelled() && startsWith(github.ref, 'refs/tags/nightly/') && github.actor == 'github-actions[bot]' }}
     with:
       nightly-build-tag: ${{ github.ref_name }}
-      successfully-deployed: ${{ needs.publish-images.result == 'success' && needs.run-tests.result == 'success' && needs.run-edpa-cloud-test.result == 'success' && (inputs.environment == 'dev' || needs.run-event-group-sync-scale-test.result == 'success') && needs.run-edpa-reporting-integration-test.result == 'success' && needs.run-dashboard-isolation-test.result == 'success' && needs.run-dashboard-compliance-check.result == 'success' && needs.update-secure-computation.result == 'success' && needs.scan-images.result == 'success' }}
+      successfully-deployed: ${{ needs.publish-images.result == 'success' && needs.run-tests.result == 'success' && needs.run-edpa-cloud-test.result == 'success' && (inputs.environment == 'dev' || needs.run-event-group-sync-scale-test.result == 'success') && needs.run-edpa-reporting-integration-test.result == 'success' && needs.run-dashboard-isolation-test.result == 'success' && needs.run-dashboard-compliance-check.result == 'success' && needs.run-meta-impression-query-test.result == 'success' && needs.update-secure-computation.result == 'success' && needs.scan-images.result == 'success' }}
 
   report-incomplete-rollout:
     if: ${{ always() && inputs.apply && inputs.drain-workers && needs.prepare-rollout.outputs.paused-at != '' && needs.terraform.result != 'success' }}

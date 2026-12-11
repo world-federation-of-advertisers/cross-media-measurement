@@ -45,6 +45,8 @@ import org.apache.parquet.schema.PrimitiveType
 import org.apache.parquet.schema.PrimitiveType.PrimitiveTypeName
 import org.apache.parquet.schema.Type
 import org.apache.parquet.schema.Types
+import org.wfanet.measurement.edpaggregator.rawimpressions.UserIdDigest
+import org.wfanet.measurement.edpaggregator.rawimpressions.UserIdDigestExtractor
 
 /** Streams an exact Parquet input into an unpublished replacement using the source schema. */
 class ParquetReferenceBucketScrubber(
@@ -52,7 +54,13 @@ class ParquetReferenceBucketScrubber(
   private val writeConfig: Configuration,
 ) {
   /** Returns false without writing [destination] when no value matches. */
-  suspend fun stage(source: Path, destination: Path, column: String, values: Set<String>): Boolean =
+  suspend fun stage(
+    source: Path,
+    destination: Path,
+    column: String,
+    values: Set<String>,
+    archived: Boolean = false,
+  ): Boolean =
     withContext(Dispatchers.IO) {
       require(source != destination) { "Scrub output must be staged separately" }
       val input = HadoopInputFile.fromPath(source, readConfig)
@@ -61,6 +69,7 @@ class ParquetReferenceBucketScrubber(
           it.footer.fileMetaData
         }
       val schema = metadata.schema
+      if (archived && !schema.containsField(column)) return@withContext false
       require(schema.containsField(column)) { "Reference bucket column is absent" }
       val index = schema.getFieldIndex(column)
       val field = schema.getType(index)
@@ -159,6 +168,67 @@ class ParquetReferenceBucketScrubber(
       }
       check(verifiedCount == rowCount) { "Staged Parquet row count differs from source" }
       true
+    }
+
+  /** Reads the same event-ID bytes that the ranker hashes, before the buckets are cleared. */
+  suspend fun collectRankFingerprints(
+    source: Path,
+    column: String,
+    values: Set<String>,
+    eventIdColumns: Set<String>,
+    archived: Boolean = false,
+    emit: (column: String, digest: UserIdDigest) -> Unit,
+  ) =
+    withContext(Dispatchers.IO) {
+      val input = HadoopInputFile.fromPath(source, readConfig)
+      val schema =
+        ParquetFileReader.open(input, HadoopReadOptions.builder(readConfig, source).build()).use {
+          it.footer.fileMetaData.schema
+        }
+      if (archived && !schema.containsField(column)) return@withContext
+      require(schema.containsField(column)) { "Reference bucket column is absent" }
+      val index = schema.getFieldIndex(column)
+      val field = schema.getType(index)
+      require(field.isPrimitive && field.repetition != Type.Repetition.REPEATED) {
+        "Reference bucket column must contain a single scalar"
+      }
+      val matches = matcher(field.asPrimitiveType(), index, values)
+      val eventFields =
+        eventIdColumns.filter(schema::containsField).associateWith(schema::getFieldIndex)
+      for (eventIndex in eventFields.values) {
+        val eventField = schema.getType(eventIndex)
+        require(
+          eventField.isPrimitive &&
+            eventField.asPrimitiveType().primitiveTypeName == PrimitiveTypeName.BINARY &&
+            eventField.repetition != Type.Repetition.REPEATED
+        ) {
+          "Rank event ID columns must contain scalar bytes or text"
+        }
+      }
+      val digests = UserIdDigestExtractor()
+      read(input, readConfig).use { reader ->
+        while (true) {
+          ensureActive()
+          val row = reader.read() ?: break
+          if (!matches(row)) continue
+          var identified = false
+          for ((eventColumn, eventIndex) in eventFields) {
+            if (row.getFieldRepetitionCount(eventIndex) == 0) continue
+            val eventId = row.getBinary(eventIndex, 0)
+            val bytes =
+              if (schema.getType(eventIndex).logicalTypeAnnotation is StringLogicalTypeAnnotation) {
+                java.nio.ByteBuffer.wrap(eventId.toStringUsingUTF8().encodeToByteArray())
+              } else {
+                eventId.toByteBuffer()
+              }
+            emit(eventColumn, digests.extract(bytes))
+            identified = true
+          }
+          check(identified) {
+            "A matching raw impression has no configured event ID for rank purge"
+          }
+        }
+      }
     }
 
   private fun read(

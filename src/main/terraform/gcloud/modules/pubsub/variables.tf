@@ -78,3 +78,9 @@ variable "push_audience" {
   type        = string
   default     = null
 }
+
+variable "subscription_never_expires" {
+  description = "Keep the main subscription even when there is no subscriber activity."
+  type        = bool
+  default     = false
+}

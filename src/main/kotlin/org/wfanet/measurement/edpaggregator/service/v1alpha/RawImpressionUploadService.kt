@@ -221,6 +221,9 @@ class RawImpressionUploadService(
             evictionOperationId = request.evictionOperationId
             state = request.state.toInternal()
             requestId = request.requestId
+            if (request.hasWorkItemAttemptNumber()) {
+              workItemAttemptNumber = request.workItemAttemptNumber
+            }
           }
         )
       } catch (e: StatusException) {

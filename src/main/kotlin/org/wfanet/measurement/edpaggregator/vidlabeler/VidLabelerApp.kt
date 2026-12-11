@@ -59,6 +59,7 @@ import org.wfanet.measurement.edpaggregator.service.VidLabelingJobKey
 import org.wfanet.measurement.edpaggregator.telemetry.Tracing
 import org.wfanet.measurement.edpaggregator.telemetry.VidLabelingTraceAttributes
 import org.wfanet.measurement.edpaggregator.telemetry.VidLabelingTraceLogging
+import org.wfanet.measurement.edpaggregator.v1alpha.ListRawImpressionUploadModelLinesRequestKt
 import org.wfanet.measurement.edpaggregator.v1alpha.RankIndexBlobServiceGrpcKt.RankIndexBlobServiceCoroutineStub
 import org.wfanet.measurement.edpaggregator.v1alpha.RawImpressionUploadFileServiceGrpcKt.RawImpressionUploadFileServiceCoroutineStub
 import org.wfanet.measurement.edpaggregator.v1alpha.RawImpressionUploadModelLine
@@ -344,6 +345,14 @@ class VidLabelerApp(
     val mp = params.memoizedParams
     val modelLine = params.modelLinesList.single()
     val vidLabelingJob = params.vidLabelingJob
+    val upload = parentUpload(vidLabelingJob)
+    require(params.rawImpressionUpload == upload) {
+      "raw_impression_upload must be set and match vid_labeling_job"
+    }
+    val uploadKey = requireNotNull(RawImpressionUploadKey.fromName(upload))
+    require(dataProvider == "dataProviders/${uploadKey.dataProviderId}") {
+      "vid_labeling_job does not belong to $dataProvider"
+    }
 
     // Per-WorkItem metric dimensions: every counter/histogram for this call is keyed by the
     // DataProvider and the WorkItem's model line.
@@ -380,6 +389,7 @@ class VidLabelerApp(
           try {
             labelMemoized(
               params,
+              upload,
               mp,
               modelLine,
               config,
@@ -514,6 +524,7 @@ class VidLabelerApp(
   /** Labels this WorkItem's raw-impression files for [mp]'s single model line (memoized path). */
   private suspend fun labelMemoized(
     params: VidLabelerParams,
+    upload: String,
     mp: VidLabelerParams.MemoizedParams,
     modelLine: String,
     config: VidLabelerParams.ModelLineConfig,
@@ -523,11 +534,13 @@ class VidLabelerApp(
     onOutputCollision: () -> Unit = {},
   ): Set<LocalDate> {
     val parent =
-      listAllModelLines(parentUpload(params.vidLabelingJob)).singleOrNull {
-        it.cmmsModelLine == modelLine
+      checkNotNull(
+        listAllModelLines(upload, modelLine).singleOrNull { it.cmmsModelLine == modelLine }
+      ) {
+        "Missing model-line owner for $upload under $modelLine"
       }
     val rankIndex =
-      if (parent != null && parent.poolAssignmentComplete && parent.poolOffsetsList.isEmpty()) {
+      if (parent.poolAssignmentComplete && parent.poolOffsetsList.isEmpty()) {
         check(!parent.hasMaxEventDate()) {
           "Empty Phase-0 completion for ${parent.name} has a ranked event date"
         }
@@ -546,17 +559,14 @@ class VidLabelerApp(
             kmsClient,
           )
         val resolvedBlobs =
-          MemoizedRankIndex.resolveLatestBlobs(
+          MemoizedRankIndex.resolveUploadBlobs(
             rankIndexBlobsStub,
             dataProvider,
             modelLine,
             rpcThrottlers.metadataRead,
+            upload,
+            parent.poolOffsetsList.toSet(),
           )
-        val expectedOffsets = parent?.poolOffsetsList.orEmpty().toSet()
-        val missingOffsets = expectedOffsets - resolvedBlobs.blobs.map { it.poolOffset }.toSet()
-        check(missingOffsets.isEmpty()) {
-          "Missing SNAPSHOT rank-index blobs for expected pool offsets $missingOffsets in $modelLine"
-        }
         memoizedRankIndexCache.getOrBuild(resolvedBlobs.key) {
           MemoizedRankIndex.buildFrom(rankIndexStore, dataProvider, modelLine, resolvedBlobs.blobs)
         }
@@ -564,6 +574,7 @@ class VidLabelerApp(
 
     // Memoized ranks are keyed by the model line's user ID column (the same key Phase 0 hashed).
     val userIdColumn = RankUserIdColumn.require(config.labelerInputFieldMappingList)
+    val mapper = LabelerInputMapper(config.labelerInputFieldMappingList)
 
     // File-list mode: label exactly the RawImpressionUploadFiles carried on this WorkItem's
     // VidLabelingJob (the bin-packed batch), each read whole (no fingerprint-shard filter).
@@ -578,6 +589,8 @@ class VidLabelerApp(
         metadataReadThrottler = rpcThrottlers.metadataRead,
         rawImpressionUpload = parentUpload(params.vidLabelingJob),
         userIdColumn = userIdColumn,
+        labelerUserIdColumns = mapper.userIdColumns,
+        referenceBucketColumns = params.referenceBucketColumnsList.toSet(),
         userIdDigestExtractor = userIdDigestExtractor,
         inputFiles = inputFiles,
         // The memoized path probes the rank index per impression by its user-ID digest, so the
@@ -588,9 +601,7 @@ class VidLabelerApp(
 
     // Schema-drift guard (#3993): fail fast if a mapped raw column is missing from the file schema
     // (e.g. renamed upstream) instead of silently unsetting the field on every labeled impression.
-    rawImpressionSource.validateSchema(
-      LabelerInputMapper(config.labelerInputFieldMappingList).referencedColumnKinds()
-    )
+    rawImpressionSource.validateSchema(mapper.referencedColumnKinds())
 
     val activeWindow =
       ActiveWindow.of(
@@ -685,6 +696,8 @@ class VidLabelerApp(
 
     val firstModelLine = modelLines.first()
     val firstConfig = configsByModelLine.getValue(firstModelLine)
+    val mappers =
+      configsByModelLine.values.map { LabelerInputMapper(it.labelerInputFieldMappingList) }
 
     val rawImpressionSource =
       RawImpressionSource(
@@ -701,6 +714,8 @@ class VidLabelerApp(
         // The non-memoized path has no rank index (rankIndex = null for every model line) and runs
         // single-shard (file-list mode), so no consumer reads the digest: skip the per-row SHA-256.
         needsDigest = false,
+        labelerUserIdColumns = mappers.flatMap { it.userIdColumns }.toSet(),
+        referenceBucketColumns = params.referenceBucketColumnsList.toSet(),
         toEvent = { row, _ -> UndigestedEvent(row) },
       )
 
@@ -710,9 +725,8 @@ class VidLabelerApp(
     // schema; fail fast at the first file rather than silently unsetting fields for every row.
     val mergedColumnKinds =
       LinkedHashMap<String, Set<org.wfanet.measurement.storage.ParquetValue.KindCase>>()
-    for (modelLineConfig in configsByModelLine.values) {
-      for ((column, kinds) in
-        LabelerInputMapper(modelLineConfig.labelerInputFieldMappingList).referencedColumnKinds()) {
+    for (mapper in mappers) {
+      for ((column, kinds) in mapper.referencedColumnKinds()) {
         mergedColumnKinds[column] = mergedColumnKinds[column]?.let { it intersect kinds } ?: kinds
       }
     }
@@ -1277,10 +1291,12 @@ class VidLabelerApp(
   }
 
   /**
-   * Lists every [RawImpressionUploadModelLine] under [upload] (no `cmms_model_line` filter). Used
-   * to resolve the parent rows of the model lines this call completed.
+   * Lists [RawImpressionUploadModelLine] rows under [upload], optionally restricted to [modelLine].
    */
-  private suspend fun listAllModelLines(upload: String): List<RawImpressionUploadModelLine> {
+  private suspend fun listAllModelLines(
+    upload: String,
+    modelLine: String? = null,
+  ): List<RawImpressionUploadModelLine> {
     val rows = mutableListOf<RawImpressionUploadModelLine>()
     rawImpressionUploadModelLinesStub
       .listResources { pageToken: String ->
@@ -1290,6 +1306,10 @@ class VidLabelerApp(
               listRawImpressionUploadModelLinesRequest {
                 parent = upload
                 this.pageToken = pageToken
+                if (modelLine != null) {
+                  filter =
+                    ListRawImpressionUploadModelLinesRequestKt.filter { cmmsModelLine = modelLine }
+                }
               }
             )
           }
