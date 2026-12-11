@@ -94,8 +94,9 @@ Group. A valid Campaign Group is a non-empty primitive ReportingSet whose
 `CampaignGroupId` points to itself.
 
 The temporary public read fallback serves a blank component without
-`reporting_set`. This tool completes safely resolvable reports so the fallback
-can be removed. See
+`reporting_set`. This tool repairs references on stored reports by reusing or
+creating ReportingSets with exact recorded membership. It preserves existing
+ReportingSets, saved metric values, and result metadata. See
 [issue #4289](https://github.com/world-federation-of-advertisers/cross-media-measurement/issues/4289).
 
 Run the tool with `--help` for usage information.
@@ -172,14 +173,27 @@ every group must contain results, and every result must contain component
 summaries with populated DataProvider IDs, even when its Campaign Group is
 already valid.
 
-Within each legacy result group, every result must have the same ordered
-DataProvider component identities and the same EventGroup membership for each
-component. A missing provider, changed provider order, or conflicting membership
-blocks the whole report before writes or an already-valid classification.
-EventGroup order does not change membership; provider component order determines
-stacked incremental reach. Different result groups may use different reporting
-units, and partial metric entries remain valid when their identities agree with
-the component summaries.
+By default, a legacy report needing repair must have the same ordered
+DataProvider components and the same component EventGroup membership across
+results within each group. Different groups may use different reporting units,
+and EventGroup order does not change membership.
+
+`--allow-partial-legacy-results` permits restoration when some nonempty results
+omit components recorded in another result of the same group. One result must
+contain all components recorded in that group; each other result must retain
+the same identities, exact EventGroup membership, and relative component order.
+For example, results with A+B and A are eligible. Results with A+B and A+C, or
+with conflicting EventGroups for A, remain blocked. A result with stacked
+incremental reach must retain a prefix of that ordered component list and have
+one stacked value per retained component, so omissions cannot shift indexed
+metric positions. Missing components and metric values are never reconstructed.
+
+The option applies only to this standalone command and only to legacy reports
+without stored request specs. It does not relax normal report creation or
+ReportingSet validation. Existing ReportingSets still require exact membership;
+partial EventGroup overlap is never enough. Empty results, conflicting
+identities, and unsafe references remain blocked. Completed repairs count as
+already valid on a subsequent default run, without the option.
 
 The component membership, metric identity, Campaign Group universe, and
 linked-result checks still apply. The tool does not infer custom component
@@ -278,23 +292,32 @@ entire report is left unchanged and counted as blocking. The summary reports
 
 ### Operator flow
 
-No new flags or prerequisite tool are required.
-
-1.  Run an unbounded `--dry-run` against the intended environment. Review the
-    planned writes, the blocking counts, and the per-report warnings.
-2.  If the plan is acceptable, run the same tool without `--dry-run`. It
+1.  Confirm that all report writers have been upgraded and the internal
+    Reporting servers keep `--validate-insert-basic-report` and
+    `--validate-create-reporting-set` enabled. Both default to `true`.
+2.  Run an unbounded `--dry-run` against the intended environment. Review
+    `Standard reports backfilled`, `Partial legacy repairs available`, the
+    blocking counts, and the per-report warnings. Both categories are reported
+    automatically; no separate counting option is needed.
+3.  If the plan is acceptable, run the same tool without `--dry-run`. It
     validates each report before creating Campaign Groups or component
     ReportingSets, then updates that report. A conflicting report is left
-    unchanged while the scan continues through other reports.
-3.  If any rows are blocking, save the diagnostics. Ask the report owner to
+    unchanged while the scan continues through other reports. By default,
+    eligible partial legacy reports are counted and skipped. To restore only
+    their recorded components as well, first preview with
+    `--dry-run --allow-partial-legacy-results`, then apply with
+    `--allow-partial-legacy-results`. Other blocking checks remain enforced.
+4.  If any rows are blocking, save the diagnostics. Ask the report owner to
     compare the original request, the exact referenced ReportingSets and
     filters, and the source results when available. Repair stored data only
     through a separately approved, evidence-backed process. Do not guess an
     ID, blindly rename metric keys, or mutate ordinary ReportingSets.
-4.  After a justified repair, rerun an unbounded dry-run and then an applied
+5.  After a justified repair, rerun an unbounded dry-run and then an applied
     run. If the intended identity cannot be proven, the migration remains
     incomplete and readiness must stay `no`.
-5.  Keep the read fallback until the completion conditions below are met.
+6.  Verify completion with an unbounded default dry-run. A completed partial
+    repair needs no further opt-in. Keep the read fallback until the completion
+    conditions below are met.
     The fallback tolerates blank summary ReportingSet IDs; it does not repair
     invalid Campaign Groups or contradictory metric identities.
 
@@ -308,8 +331,7 @@ An applied, unbounded run reports `Ready to remove read-path fallback: yes`
 only when no examined `SUCCEEDED` row remains blocked by these checks. This
 is a check of the scanned rows, not a guarantee about other states or future
 writes. A bounded run never reports ready because it does not examine older
-rows. A dry
-run reports ready only when it finds that no writes or Campaign Group
+rows. A dry-run reports ready only when it finds that no writes or Campaign Group
 migrations would be needed.
 
 Each such `BasicReport` is logged once per read, at `WARNING`, by the Reporting
@@ -324,8 +346,9 @@ After a successful unbounded run, that warning staying quiet confirms that no
 new incomplete records are being written. If it recurs, a write path is still
 storing incomplete component summaries.
 
-The internal Reporting servers now enable `InsertBasicReport` and
-`CreateReportingSet` validation by default. Callers must supply a valid
+This is intended as a one-time cleanup after fixing the writers, rather than a
+recurring backfill job. The internal Reporting servers now enable
+`InsertBasicReport` and `CreateReportingSet` validation by default. Callers must supply a valid
 self-linked primitive Campaign Group and consistent component ReportingSet
 identities when inserting a completed report. Deployments that temporarily
 disable validation must fix their callers before treating a quiet warning as a
@@ -439,6 +462,20 @@ Each run ends with a summary of the `BasicReport`s examined, those already
 valid, those updated, any blocking unbackfilled records, the Campaign Groups
 repaired or migrated, the `ReportingSet`s reused and created, and any
 components or linked results that block migration.
+
+`Standard reports backfilled` counts repairs possible without the opt-in.
+`Partial legacy repairs available` counts pending partial legacy repairs that
+pass the other identity and membership checks, whether or not the option is
+enabled. `Partial legacy reports backfilled` counts those repaired with the
+option. In dry-run these backfilled counts describe proposed writes; in apply
+they describe completed writes. `Backfilled` is the sum of standard and partial
+repairs. The INFO log exposes `standardReportsBackfilled`,
+`partialLegacyReports`, and `partialLegacyReportsBackfilled` respectively.
+Already-valid reports are excluded from these repair counts.
+
+A default run repairs standard reports and skips eligible partial reports. An
+opt-in run repairs both categories, while rows that fail other checks remain
+blocked. These counts do not promise that every market row can be repaired.
 
 `Backfilled without request specs` is the subset of backfilled reports whose
 repairs rely on stored results alone. In dry-run mode it counts proposed repairs;
