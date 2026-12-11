@@ -50,10 +50,18 @@ let MountRoot = "/etc/\(#AppName)/edp-aggregator"
 		}
 	}
 
-	_edpAggregatorSecretName:  string
-	_enableScrubRelay:         bool | *false
-	_scrubRankStoragePrefixes: *[] | [...string]
-	_scrubOperatorCertFile?:   string
+	_edpAggregatorSecretName:              string
+	_enableScrubRelay:                     bool | *false
+	_scrubRankStoragePrefixes:             *[] | [...string]
+	_scrubOperatorCertFile?:               string
+	_impressionDeletionSubmitterCertFile?: string
+	_impressionDeletionDataProvider?:      string
+
+	// Enabling coordinated deletion also requires the existing EDPA worker identity and relay.
+	if _impressionDeletionSubmitterCertFile != _|_ {
+		_enableScrubRelay:      true
+		_scrubOperatorCertFile: string
+	}
 
 	_debugVerboseGrpcClientLoggingFlag: "--debug-verbose-grpc-client-logging=\(_verboseGrpcClientLogging)"
 	_debugVerboseGrpcServerLoggingFlag: "--debug-verbose-grpc-server-logging=\(_verboseGrpcServerLogging)"
@@ -116,6 +124,7 @@ let MountRoot = "/etc/\(#AppName)/edp-aggregator"
 						"--tls-cert-file=\(MountRoot)/tls/tls.crt",
 						"--tls-key-file=\(MountRoot)/tls/tls.key",
 						if _enableScrubRelay {"--impression-scrub-publication-client-cert-file=\(MountRoot)/tls/tls.crt"},
+						if _impressionDeletionSubmitterCertFile != _|_ {"--enable-impression-deletion-api"},
 						for prefix in _scrubRankStoragePrefixes {"--impression-scrub-rank-storage-prefix=\(prefix)"},
 			] + _spannerConfig.flags
 
@@ -148,6 +157,9 @@ let MountRoot = "/etc/\(#AppName)/edp-aggregator"
 						"--tls-cert-file=\(MountRoot)/tls/tls.crt",
 						"--tls-key-file=\(MountRoot)/tls/tls.key",
 						if _scrubOperatorCertFile != _|_ {"--impression-scrub-publication-client-cert-file=\(MountRoot)/config/\(_scrubOperatorCertFile)"},
+						if _impressionDeletionSubmitterCertFile != _|_ {"--enable-impression-deletion-api"},
+						if _impressionDeletionSubmitterCertFile != _|_ {"--impression-deletion-submitter-cert-file=\(MountRoot)/config/\(_impressionDeletionSubmitterCertFile)"},
+						if _impressionDeletionDataProvider != _|_ {"--impression-deletion-data-provider=\(_impressionDeletionDataProvider)"},
 			] + _edpAggregatorInternalApiTarget.args
 			spec: template: spec: {
 				_dependencies: ["edp-aggregator-internal-api-server"]

@@ -80,7 +80,6 @@ import org.wfanet.measurement.api.v2alpha.withPrincipal
 import org.wfanet.measurement.common.HexString
 import org.wfanet.measurement.common.Instrumentation
 import org.wfanet.measurement.common.ProtoReflection
-import org.wfanet.measurement.common.crypto.Hashing
 import org.wfanet.measurement.common.grpc.testing.GrpcTestServerRule
 import org.wfanet.measurement.common.grpc.testing.mockService
 import org.wfanet.measurement.common.identity.externalIdToApiId
@@ -88,7 +87,6 @@ import org.wfanet.measurement.common.telemetry.ReportTraceAttributes
 import org.wfanet.measurement.common.testing.verifyProtoArgument
 import org.wfanet.measurement.duchy.storage.RequisitionBlobContext
 import org.wfanet.measurement.duchy.storage.RequisitionStore
-import org.wfanet.measurement.duchy.utils.toRequisitionEntries
 import org.wfanet.measurement.eventdataprovider.requisition.v2alpha.trustee.FulfillRequisitionRequestBuilder
 import org.wfanet.measurement.internal.duchy.*
 import org.wfanet.measurement.internal.duchy.ComputationDetailsKt.kingdomComputationDetails
@@ -100,12 +98,10 @@ import org.wfanet.measurement.internal.duchy.protocol.TrusTee.Stage as TrusTeeSt
 import org.wfanet.measurement.internal.duchy.protocol.TrusTeeV2.Stage as TrusTeeV2Stage
 import org.wfanet.measurement.storage.testing.BlobSubject.Companion.assertThat
 import org.wfanet.measurement.storage.testing.InMemoryStorageClient
-import org.wfanet.measurement.system.v1alpha.ComputationParticipantKey
 import org.wfanet.measurement.system.v1alpha.RequisitionKey as SystemRequisitionKey
 import org.wfanet.measurement.system.v1alpha.RequisitionsGrpcKt.RequisitionsCoroutineImplBase
 import org.wfanet.measurement.system.v1alpha.RequisitionsGrpcKt.RequisitionsCoroutineStub
 import org.wfanet.measurement.system.v1alpha.fulfillRequisitionRequest as systemFulfillRequisitionRequest
-import org.wfanet.measurement.system.v1alpha.requisition as systemRequisition
 
 private fun buildSecretSeed(seed: String): EncryptedMessage {
   val randomSeed = randomSeed { data = seed.toByteStringUtf8() }
@@ -651,21 +647,15 @@ class RequisitionFulfillmentServiceTest {
             FULFILLMENT_DETAILS,
           )
           .toList()
-      // The same Requisition as the Herald stores it from the system API, with the fingerprint the
-      // Duchy computes from the serialized MeasurementSpec and the RequisitionSpec hash.
-      val requisitionEntry: RequisitionEntry =
-        listOf(
-            systemRequisition {
-              name = SYSTEM_REQUISITION_KEY.toName()
-              requisitionSpecHash =
-                Hashing.hashSha256(MULTIMEASUREMENT_REQUISITION_SPEC.toByteString())
-              fulfillingComputationParticipant =
-                ComputationParticipantKey(COMPUTATION_ID, DUCHY_ID).toName()
-              vectorIndex = 0
-            }
-          )
-          .toRequisitionEntries(MULTIMEASUREMENT_SPEC.toByteString())
-          .single()
+      // The same Requisition as the Herald stores it: a TrusTEE v2 Requisition is keyed by ID
+      // alone.
+      val requisitionEntry = requisitionEntry {
+        key = TRUS_TEE_V2_REQUISITION_KEY
+        value = requisitionDetails {
+          externalFulfillingDuchyId = DUCHY_ID
+          vectorIndex = 0
+        }
+      }
       val fakeToken = computationToken {
         globalComputationId = COMPUTATION_ID
         computationStage = computationStage { trusTeeV2 = TrusTeeV2Stage.INITIALIZED }
@@ -688,7 +678,6 @@ class RequisitionFulfillmentServiceTest {
       val response =
         withPrincipal(DATA_PROVIDER_PRINCIPAL) { service.fulfillRequisition(requests.asFlow()) }
 
-      // The Duchy finds the Requisition only if the fingerprints match.
       assertThat(response).isEqualTo(FULFILLED_RESPONSE)
       val blob = assertNotNull(requisitionStore.get(REQUISITION_BLOB_CONTEXT))
       assertThat(blob).contentEqualTo(ByteString.copyFrom(frequencyVector))

@@ -58,6 +58,8 @@ data class ImpressionScrubRequest(
   val scope: ImpressionScrubScope.ReferenceBuckets,
   val idFile: ScrubObjectVersion,
   val inputFormat: ImpressionScrubParams.InputFormat,
+  // Set only from a deletion resource loaded from public Metadata Storage.
+  val publicationOperationId: String? = null,
 )
 
 object ImpressionScrubWorkItems {
@@ -138,8 +140,23 @@ object ImpressionScrubWorkItems {
 }
 
 /** Stable journal identity and the attempt's ordered ownership of that journal. */
-class ImpressionScrubAttempt(request: ImpressionScrubRequest, val number: Int) {
+class ImpressionScrubAttempt(
+  request: ImpressionScrubRequest,
+  val number: Int,
+  val batch: Batch? = null,
+) {
   val operationId = request.operationId()
+
+  data class Batch(val planId: String, val index: Int) {
+    init {
+      require(Regex("del-[a-f0-9]{32}-plan").matches(planId) && index >= 0)
+    }
+  }
+
+  val rawStagingPath: List<String>
+    get() =
+      if (batch == null) listOf(operationId, number.toString())
+      else listOf("batched", batch.planId, batch.index.toString(), number.toString())
 
   init {
     require(number > 0) { "Impression deletion requires a real WorkItem attempt" }
@@ -148,6 +165,9 @@ class ImpressionScrubAttempt(request: ImpressionScrubRequest, val number: Int) {
 
 /** Stable across all WorkItem attempts; also namespaces the temporary files. */
 fun ImpressionScrubRequest.operationId(): String {
+  publicationOperationId?.let {
+    return it
+  }
   val material = listOf(scope, idFile, inputFormat).joinToString("\u0000").encodeToByteArray()
   val digest = MessageDigest.getInstance("SHA-256").digest(material)
   // Format the deterministic identifier as a UUID4 for the common fence API.

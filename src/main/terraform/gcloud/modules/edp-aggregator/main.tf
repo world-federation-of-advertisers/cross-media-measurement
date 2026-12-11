@@ -1705,9 +1705,7 @@ module "meta_impression_query_cloud_function" {
 }
 
 resource "google_cloud_run_service_iam_member" "meta_impression_query_invoker" {
-  count = local.deploy_meta_impression_query ? 1 : 0
-  # Depending on the whole module orders teardown: this binding is removed before the module's
-  # lifecycle resource deletes the function.
+  count      = local.deploy_meta_impression_query ? 1 : 0
   depends_on = [module.meta_impression_query_cloud_function]
   service    = local.meta_impression_query_function_name
   role       = "roles/run.invoker"
