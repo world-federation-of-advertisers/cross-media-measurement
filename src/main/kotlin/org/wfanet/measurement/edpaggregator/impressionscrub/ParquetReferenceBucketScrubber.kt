@@ -14,6 +14,7 @@
 
 package org.wfanet.measurement.edpaggregator.impressionscrub
 
+import java.nio.ByteBuffer
 import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -214,12 +215,12 @@ class ParquetReferenceBucketScrubber(
     }
   }
 
-  /** Reads the same event-ID bytes that the ranker hashes, before the buckets are cleared. */
+  /** Reads the same user ID bytes that the ranker hashes, before the buckets are cleared. */
   suspend fun collectRankFingerprints(
     source: Path,
     column: String,
     values: Set<String>,
-    eventIdColumns: Set<String>,
+    userIdColumns: Set<String>,
     archived: Boolean = false,
     emit: (column: String, digest: UserIdDigest) -> Unit,
   ) =
@@ -237,43 +238,72 @@ class ParquetReferenceBucketScrubber(
         "Reference bucket column must contain a single scalar"
       }
       val matches = matcher(field.asPrimitiveType(), index, values)
-      val eventFields =
-        eventIdColumns.filter(schema::containsField).associateWith(schema::getFieldIndex)
-      for (eventIndex in eventFields.values) {
-        val eventField = schema.getType(eventIndex)
-        require(
-          eventField.isPrimitive &&
-            eventField.asPrimitiveType().primitiveTypeName == PrimitiveTypeName.BINARY &&
-            eventField.repetition != Type.Repetition.REPEATED
-        ) {
-          "Rank event ID columns must contain scalar bytes or text"
+      val keyReaders =
+        userIdColumns.filter(schema::containsField).associateWith { keyColumn ->
+          rankKeyReader(schema.getType(keyColumn), schema.getFieldIndex(keyColumn))
         }
-      }
+      // This file could not contribute ranks to any of the retained maps. Raw deletion still
+      // checks the requested bucket column independently.
+      if (keyReaders.isEmpty()) return@withContext
       val digests = UserIdDigestExtractor()
       read(input, readConfig).use { reader ->
         while (true) {
           ensureActive()
           val row = reader.read() ?: break
           if (!matches(row)) continue
-          var identified = false
-          for ((eventColumn, eventIndex) in eventFields) {
-            if (row.getFieldRepetitionCount(eventIndex) == 0) continue
-            val eventId = row.getBinary(eventIndex, 0)
-            val bytes =
-              if (schema.getType(eventIndex).logicalTypeAnnotation is StringLogicalTypeAnnotation) {
-                java.nio.ByteBuffer.wrap(eventId.toStringUsingUTF8().encodeToByteArray())
-              } else {
-                eventId.toByteBuffer()
-              }
-            emit(eventColumn, digests.extract(bytes))
-            identified = true
-          }
-          check(identified) {
-            "A matching raw impression has no configured event ID for rank purge"
+          for ((keyColumn, readKey) in keyReaders) {
+            val bytes = readKey(row) ?: continue
+            emit(keyColumn, digests.extract(bytes))
           }
         }
       }
     }
+
+  private fun rankKeyReader(field: Type, index: Int): (Group) -> ByteBuffer? {
+    val badType = {
+      "Rank user ID column '${field.name}' must contain a scalar string, integer, or legacy binary ID"
+    }
+    require(field.isPrimitive && !field.isRepetition(Type.Repetition.REPEATED), badType)
+    val primitive = field.asPrimitiveType()
+    val annotation = primitive.logicalTypeAnnotation
+    val unsigned = annotation is IntLogicalTypeAnnotation && !annotation.isSigned
+    val readBytes: (Group) -> ByteBuffer =
+      when (primitive.primitiveTypeName) {
+        PrimitiveTypeName.BINARY ->
+          when (annotation) {
+            is StringLogicalTypeAnnotation -> { row ->
+                ByteBuffer.wrap(row.getBinary(index, 0).toStringUsingUTF8().encodeToByteArray())
+              }
+            // Older labelers could hash unannotated binary IDs as raw bytes.
+            null -> { row -> row.getBinary(index, 0).toByteBuffer() }
+            else -> throw IllegalArgumentException(badType())
+          }
+        PrimitiveTypeName.INT32 -> {
+          require(annotation == null || annotation is IntLogicalTypeAnnotation, badType)
+          fun(row: Group): ByteBuffer {
+            val id = row.getInteger(index, 0)
+            val decimal = if (unsigned) id.toUInt().toString() else id.toString()
+            return ByteBuffer.wrap(decimal.encodeToByteArray())
+          }
+        }
+        PrimitiveTypeName.INT64 -> {
+          require(annotation == null || annotation is IntLogicalTypeAnnotation, badType)
+          fun(row: Group): ByteBuffer {
+            val id = row.getLong(index, 0)
+            val decimal = if (unsigned) id.toULong().toString() else id.toString()
+            return ByteBuffer.wrap(decimal.encodeToByteArray())
+          }
+        }
+        else -> throw IllegalArgumentException(badType())
+      }
+
+    // Pool assignment skips missing and empty IDs. Numeric IDs have the same decimal UTF-8
+    // representation as in VID labeling, and zero is a real ID.
+    return { row ->
+      if (row.getFieldRepetitionCount(index) == 0) null
+      else readBytes(row).takeIf { it.hasRemaining() }
+    }
+  }
 
   private fun CoroutineScope.hasMatchingBucket(
     file: ParquetFileReader,

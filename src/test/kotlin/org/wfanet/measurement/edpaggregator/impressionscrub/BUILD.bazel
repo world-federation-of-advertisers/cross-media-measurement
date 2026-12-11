@@ -49,6 +49,7 @@ kt_jvm_test(
     runtime_deps = ["@wfa_common_jvm//imports/java/org/apache/hadoop:hadoop_client_runtime"],
     deps = [
         "//src/main/kotlin/org/wfanet/measurement/edpaggregator/impressionscrub:impression_scrub_app",
+        "//src/main/kotlin/org/wfanet/measurement/edpaggregator/rawimpressions:user_id_digest",
         "@wfa_common_jvm//imports/java/com/google/common/truth",
         "@wfa_common_jvm//imports/java/com/google/crypto/tink",
         "@wfa_common_jvm//imports/java/org/apache/hadoop:hadoop_client_api",
