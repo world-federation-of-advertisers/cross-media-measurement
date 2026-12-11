@@ -11,7 +11,6 @@ data_availability_monitor_config_file_path        = "envs/dev/data-availability-
 vid_labeling_dispatcher_config_file_path          = "envs/dev/vid-labeling-dispatcher-config.textproto"
 vid_labeling_monitor_config_file_path             = "envs/dev/vid-labeling-monitor-config.textproto"
 results_fulfiller_population_spec_file_path       = "envs/dev/results-fulfiller-population-spec.textproto"
-impression_validation_config_template_path        = "envs/dev/impression-validation-config.textproto.tftpl"
 reporting_operators                               = ["serviceAccount:cmms-operators@halo-cmm-dev.iam.gserviceaccount.com"]
 report_trace_operators                            = ["serviceAccount:cmms-operators@halo-cmm-dev.iam.gserviceaccount.com"]
 report_trace_observability_projects               = []

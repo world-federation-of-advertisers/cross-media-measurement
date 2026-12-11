@@ -266,16 +266,6 @@ variable "results_fulfiller_population_spec" {
   })
 }
 
-variable "impression_validation_config" {
-  description = "The Results Fulfiller impression validation config and its destination path in Cloud Storage. When null, nothing is uploaded."
-  type = object({
-    content     = string
-    destination = string
-  })
-  nullable = true
-  default  = null
-}
-
 variable "vid_labeler_population_spec" {
   description = "An object containing the local path of the VID Labeler population spec file and its destination path in Cloud Storage."
   type = object({

@@ -676,10 +676,3 @@ variable "data_availability_publication_status_storage_roots" {
     error_message = "Each bucket needs at least one bucket-relative prefix; use an empty prefix for the bucket root."
   }
 }
-
-variable "impression_validation_config_template_path" {
-  description = "Path to the template of the Results Fulfiller impression validation config, a DataProviderValidationConfigs textproto in which `meta_impression_query_endpoint_uri` is replaced with the Meta impression-query function URL. When null, validation is disabled."
-  type        = string
-  nullable    = true
-  default     = null
-}

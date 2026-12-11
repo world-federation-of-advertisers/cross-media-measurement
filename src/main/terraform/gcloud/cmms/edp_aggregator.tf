@@ -288,10 +288,6 @@ locals {
           "--duchy-id", var.duchy_aggregator_id,
           "--duchy-target", var.duchy_aggregator_target,
           "--duchy-cert-host", "localhost",
-        ],
-        local.impression_validation_config == null ? [] : [
-          "--impression-validation-config-blob-uri",
-          "gs://${var.edpa_config_files_bucket_name}/${local.impression_validation_config.destination}",
         ]
       )
     }
@@ -358,15 +354,6 @@ locals {
   results_fulfiller_event_descriptor = {
     local_path  = var.results_fulfiller_event_proto_descriptor_path
     destination = "results_fulfiller_event_proto_descriptor.pb"
-  }
-
-  # Results Fulfiller validates impression counts against the Meta impression-query function where
-  # a validation config is set.
-  impression_validation_config = var.impression_validation_config_template_path == null ? null : {
-    content = templatefile(var.impression_validation_config_template_path, {
-      meta_impression_query_endpoint_uri = "https://${data.google_client_config.default.region}-${data.google_client_config.default.project}.cloudfunctions.net/meta-impression-query"
-    })
-    destination = "impression-validation-config.textproto"
   }
 
   results_fulfiller_population_spec = {
@@ -760,7 +747,6 @@ module "edp_aggregator" {
   data_availability_sync_config                         = local.data_availability_sync_config
   results_fulfiller_event_descriptor                    = local.results_fulfiller_event_descriptor
   results_fulfiller_population_spec                     = local.results_fulfiller_population_spec
-  impression_validation_config                          = local.impression_validation_config
   vid_labeler_population_spec                           = local.vid_labeler_population_spec
   event_group_sync_additional_secret_ids                = ["event_group_scale-tls-key", "event_group_scale-tls-pem"]
   event_group_sync_service_account_name                 = "edpa-event-group-sync"

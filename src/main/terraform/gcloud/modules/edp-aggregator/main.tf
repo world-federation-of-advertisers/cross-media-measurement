@@ -315,13 +315,6 @@ resource "google_storage_bucket_object" "upload_results_fulfiller_population_spe
   source = var.results_fulfiller_population_spec.local_path
 }
 
-resource "google_storage_bucket_object" "upload_impression_validation_config" {
-  count   = var.impression_validation_config == null ? 0 : 1
-  name    = var.impression_validation_config.destination
-  bucket  = module.config_files_bucket.storage_bucket.name
-  content = var.impression_validation_config.content
-}
-
 resource "google_storage_bucket_object" "upload_vid_labeler_population_spec" {
   name           = var.vid_labeler_population_spec.destination
   bucket         = module.config_files_bucket.storage_bucket.name
@@ -546,8 +539,7 @@ resource "google_pubsub_subscription_iam_member" "result_fulfiller_dead_letter_s
 module "result_fulfiller_tee_app" {
   source = "../mig"
 
-  # Results Fulfiller fails to start if the validation config named by its flags is missing.
-  depends_on = [module.secrets, google_storage_bucket_object.upload_impression_validation_config]
+  depends_on = [module.secrets]
 
   enabled                       = var.tee_consumers_enabled
   work_item_consumption_enabled = var.tee_consumers_enabled

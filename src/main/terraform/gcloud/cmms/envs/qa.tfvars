@@ -11,7 +11,6 @@ data_availability_monitor_config_file_path        = "envs/qa/data-availability-m
 vid_labeling_dispatcher_config_file_path          = "envs/qa/vid-labeling-dispatcher-config.textproto"
 vid_labeling_monitor_config_file_path             = "envs/qa/vid-labeling-monitor-config.textproto"
 results_fulfiller_population_spec_file_path       = "envs/qa/results-fulfiller-population-spec.textproto"
-impression_validation_config_template_path        = "envs/qa/impression-validation-config.textproto.tftpl"
 reporting_operators                               = []
 report_trace_operators                            = []
 report_trace_observability_projects               = []
