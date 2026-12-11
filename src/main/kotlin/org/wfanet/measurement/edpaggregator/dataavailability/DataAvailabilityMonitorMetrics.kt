@@ -93,6 +93,14 @@ object DataAvailabilityMonitorMetrics {
   val providerGapDates: LongGauge
     get() = gauge("monitor_gap_dates", "Missing dates found by the availability monitor", "{date}")
 
+  val providerOverdueGapDates: LongGauge
+    get() =
+      gauge(
+        "monitor_overdue_gap_dates",
+        "Missing dates past the configured delivery grace",
+        "{date}",
+      )
+
   val noCompletedUpload: LongGauge
     get() = gauge("no_completed_upload", "Active model line has no completed upload", "1")
 
