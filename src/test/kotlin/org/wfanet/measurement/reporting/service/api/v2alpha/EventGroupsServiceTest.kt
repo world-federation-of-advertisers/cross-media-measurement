@@ -221,11 +221,50 @@ class EventGroupsServiceTest {
   }
 
   @Test
+  fun `getEventGroup returns update time for active and deleted event groups`() {
+    val activeTime = Instant.parse("2026-01-01T00:00:00.123456789Z").toProtoTime()
+    val deletedTime = Instant.parse("2026-01-02T00:00:00.987654321Z").toProtoTime()
+    val cases =
+      listOf(
+        CMMS_EVENT_GROUP.copy { updateTime = activeTime } to
+          EVENT_GROUP.copy { updateTime = activeTime },
+        CMMS_EVENT_GROUP_2.copy {
+          state = CmmsEventGroup.State.DELETED
+          eventTemplates.clear()
+          updateTime = deletedTime
+        } to
+          EVENT_GROUP_2.copy {
+            state = EventGroup.State.DELETED
+            eventTemplates.clear()
+            updateTime = deletedTime
+          },
+      )
+    for ((source, expected) in cases) {
+      wheneverBlocking { cmmsEventGroupsMock.getEventGroup(any()) } doReturn source
+      val result =
+        withPrincipalAndScopes(PRINCIPAL, SCOPES) {
+          runBlocking { service.getEventGroup(getEventGroupRequest { name = expected.name }) }
+        }
+      assertThat(result).isEqualTo(expected)
+    }
+  }
+
+  @Test
   fun `listEventGroups returns active and deleted states and preserves backend page token`() {
+    val activeTime = Instant.parse("2026-01-01T00:00:00.123456789Z").toProtoTime()
+    val deletedTime = Instant.parse("2026-01-02T00:00:00.987654321Z").toProtoTime()
     wheneverBlocking { cmmsEventGroupsMock.listEventGroups(any()) } doReturn
       cmmsListEventGroupsResponse {
-        eventGroups += CMMS_EVENT_GROUP.copy { state = CmmsEventGroup.State.ACTIVE }
-        eventGroups += CMMS_EVENT_GROUP_2.copy { state = CmmsEventGroup.State.DELETED }
+        eventGroups +=
+          CMMS_EVENT_GROUP.copy {
+            state = CmmsEventGroup.State.ACTIVE
+            updateTime = activeTime
+          }
+        eventGroups +=
+          CMMS_EVENT_GROUP_2.copy {
+            state = CmmsEventGroup.State.DELETED
+            updateTime = deletedTime
+          }
         nextPageToken = "next-window-page"
       }
     val response =
@@ -242,8 +281,14 @@ class EventGroupsServiceTest {
       }
     assertThat(response.eventGroupsList)
       .containsExactly(
-        EVENT_GROUP.copy { state = EventGroup.State.ACTIVE },
-        EVENT_GROUP_2.copy { state = EventGroup.State.DELETED },
+        EVENT_GROUP.copy {
+          state = EventGroup.State.ACTIVE
+          updateTime = activeTime
+        },
+        EVENT_GROUP_2.copy {
+          state = EventGroup.State.DELETED
+          updateTime = deletedTime
+        },
       )
       .inOrder()
     assertThat(response.nextPageToken).isEqualTo("next-window-page")

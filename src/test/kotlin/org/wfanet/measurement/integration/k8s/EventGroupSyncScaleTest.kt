@@ -157,7 +157,8 @@ class EventGroupSyncScaleTest {
           after.eventGroupMetadata != before.eventGroupMetadata ||
             after.dataAvailabilityInterval != before.dataAvailabilityInterval ||
             after.mediaTypesList != before.mediaTypesList ||
-            after.entityKey != before.entityKey
+            after.entityKey != before.entityKey ||
+            after.updateTime != before.updateTime
         }
       assertThat(changedOmittedReferenceIds).isEmpty()
 
@@ -166,8 +167,10 @@ class EventGroupSyncScaleTest {
         listReportingEventGroups(reportingEventGroupsStub, updatedAfter, updatedBefore, true, 25)
       val kingdomDelta =
         listKingdomEventGroups(kingdomEventGroupsStub, updatedAfter, updatedBefore, true, 25)
-      assertThat(kingdomDelta.associate { it.name to it.state.name })
-        .containsExactlyEntriesIn(delta.associate { it.cmmsEventGroup to it.state.name })
+      assertThat(kingdomDelta.associate { it.name to (it.state.name to it.updateTime) })
+        .containsExactlyEntriesIn(
+          delta.associate { it.cmmsEventGroup to (it.state.name to it.updateTime) }
+        )
       assertThat(
           delta
             .filter { it.state == ReportingEventGroup.State.DELETED }
@@ -182,6 +185,11 @@ class EventGroupSyncScaleTest {
         .containsAtLeastElementsIn(selection.addedReferenceIds + selection.updatedReferenceIds)
       assertThat(delta.map(ReportingEventGroup::getCmmsEventGroup).distinct()).hasSize(delta.size)
       for (group in delta) {
+        assertThat(group.hasUpdateTime()).isTrue()
+        val updateTime =
+          Instant.ofEpochSecond(group.updateTime.seconds, group.updateTime.nanos.toLong())
+        assertThat(updateTime).isGreaterThan(updatedAfter)
+        assertThat(updateTime).isLessThan(updatedBefore)
         if (group.state == ReportingEventGroup.State.DELETED) snapshot.remove(group.cmmsEventGroup)
         else snapshot[group.cmmsEventGroup] = group
       }

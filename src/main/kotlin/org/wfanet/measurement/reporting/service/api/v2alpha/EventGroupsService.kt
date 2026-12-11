@@ -221,6 +221,9 @@ class EventGroupsService(
       cmmsDataProvider = DataProviderKey(cmmsEventGroupKey.dataProviderId).toName()
       eventGroupReferenceId = source.eventGroupReferenceId
       state = source.state.toState()
+      if (source.hasUpdateTime()) {
+        updateTime = source.updateTime
+      }
       eventTemplates +=
         source.eventTemplatesList.map { EventGroupKt.eventTemplate { type = it.type } }
       mediaTypes += source.mediaTypesList.map { it.toMediaType() }
