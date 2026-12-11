@@ -34,6 +34,17 @@ import org.wfanet.measurement.internal.edpaggregator.VidLabelingState
 object Errors {
   const val DOMAIN = "internal.edpaggregator.halo-cmm.org"
 
+  const val RANK_ATTEMPT_PUBLICATION_CLOSED = "RANK_ATTEMPT_PUBLICATION_CLOSED"
+
+  fun rankAttemptPublicationClosed(): StatusRuntimeException =
+    Status.FAILED_PRECONDITION.withDescription("Rank attempt publication window is closed")
+      .asRuntimeException(
+        errorInfo {
+          domain = DOMAIN
+          reason = RANK_ATTEMPT_PUBLICATION_CLOSED
+        }
+      )
+
   const val IMPRESSION_DELETION_ATTEMPT_SUPERSEDED = "IMPRESSION_DELETION_ATTEMPT_SUPERSEDED"
 
   fun impressionDeletionAttemptSuperseded(): StatusRuntimeException =
