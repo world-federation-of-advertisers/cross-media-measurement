@@ -14,6 +14,11 @@
 
 package org.wfanet.measurement.edpaggregator.impressionscrub
 
+import com.google.api.gax.paging.Page
+import com.google.cloud.storage.Blob
+import com.google.cloud.storage.BlobId
+import com.google.cloud.storage.CopyWriter
+import com.google.cloud.storage.Storage
 import com.google.common.truth.Truth.assertThat
 import kotlinx.coroutines.flow.asFlow
 import kotlinx.coroutines.flow.flowOf
@@ -22,10 +27,13 @@ import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertThrows
 import org.junit.Test
 import org.mockito.kotlin.any
+import org.mockito.kotlin.argumentCaptor
 import org.mockito.kotlin.eq
+import org.mockito.kotlin.inOrder
 import org.mockito.kotlin.isNull
 import org.mockito.kotlin.mock
 import org.mockito.kotlin.never
+import org.mockito.kotlin.verify
 import org.mockito.kotlin.verifyBlocking
 import org.mockito.kotlin.whenever
 import org.wfanet.measurement.edpaggregator.impressionscrub.ImpressionScrubPublicationStore.Publication
@@ -230,6 +238,128 @@ class GcsImpressionScrubCatalogTest {
       assertThat(store.active).isEqualTo(installed)
       verifyBlocking(versions, never()) { publish(stale, staged) }
     }
+
+  @Test
+  fun `copies the matched archive generation before deleting it and leaves the known miss alone`() =
+    runBlocking<Unit> {
+      val current = ScrubObjectVersion("gs://test/raw/file", 11)
+      val staged = ScrubObjectVersion("gs://staging/batched/verified", 20)
+      val liveId = BlobId.of("test", "raw/file")
+      val matchedId = BlobId.of("test", "raw/file", 10)
+      val missedId = BlobId.of("test", "raw/file", 9)
+      val stagedId = BlobId.of("staging", "batched/verified", staged.generation)
+      val storage: Storage = mock()
+      val liveVersionId = BlobId.of("test", "raw/file", current.generation)
+      val live = blob(liveVersionId)
+      val objectVersions = page(live, blob(matchedId), blob(missedId))
+      val emptyListing = page()
+      whenever(
+          storage.list(
+            "test",
+            Storage.BlobListOption.prefix("raw/file"),
+            Storage.BlobListOption.versions(true),
+          )
+        )
+        .thenReturn(objectVersions)
+      whenever(
+          storage.list(
+            "test",
+            Storage.BlobListOption.prefix("raw/file"),
+            Storage.BlobListOption.softDeleted(true),
+          )
+        )
+        .thenReturn(emptyListing)
+      for (option in
+        listOf(Storage.BlobListOption.versions(true), Storage.BlobListOption.softDeleted(true))) {
+        whenever(storage.list("test", Storage.BlobListOption.prefix("retained/raw/"), option))
+          .thenReturn(emptyListing)
+      }
+      whenever(storage.get(liveId, Storage.BlobGetOption.generationMatch(current.generation)))
+        .thenReturn(live)
+      val stagedBlob = blob(stagedId)
+      whenever(storage.get(stagedId)).thenReturn(stagedBlob)
+
+      val archivedGeneration = 21L
+      val archived = blob(BlobId.of("test", "retained/raw/verified.parquet", archivedGeneration))
+      val copy: CopyWriter = mock()
+      whenever(copy.result).thenReturn(archived)
+      whenever(storage.copy(any<Storage.CopyRequest>())).thenAnswer {
+        val target = it.getArgument<Storage.CopyRequest>(0).target
+        whenever(archived.name).thenReturn(target.name)
+        copy
+      }
+      val archiveCheck = Storage.BlobGetOption.generationMatch(archivedGeneration)
+      whenever(storage.get(any<BlobId>(), eq(archiveCheck))).thenReturn(archived)
+
+      val catalog =
+        GcsImpressionScrubCatalog(
+          Store(current, current, "gs://test/raw/retired"),
+          GcsImpressionScrubVersions(storage),
+          stagingPrefixFor = { "gs://staging/private-stage" },
+          archivePrefixFor = { "gs://test/retained" },
+        )
+      val request =
+        ImpressionScrubRequest(
+          ImpressionScrubScope.ReferenceBuckets(
+            "dataProviders/edp",
+            "bucket",
+            false,
+            ArchivedFilesAction.PURGE_ARCHIVED_FILES,
+          ),
+          ScrubObjectVersion("gs://staging/edp/input", 31),
+          InputFormat.PLAINTEXT,
+        )
+      val family =
+        RawScrubArchiveFamily(
+          current.uri,
+          current,
+          emptySet(),
+          stagedGenerations = mapOf(10L to staged, 9L to null),
+        )
+
+      catalog.withScope(request, ImpressionScrubAttempt(request, 1)) { scope ->
+        assertThat(
+            scope.clearArchivedRawFilesFrom(flowOf(family)) {
+              error("A checked generation must not reopen Parquet: $it")
+            }
+          )
+          .isEqualTo(0L)
+      }
+
+      val copies = argumentCaptor<Storage.CopyRequest>()
+      verify(storage).copy(copies.capture())
+      val archiveCopy = copies.firstValue
+      assertThat(archiveCopy.source).isEqualTo(stagedId)
+      assertThat(archiveCopy.sourceOptions)
+        .contains(Storage.BlobSourceOption.generationMatch(staged.generation))
+      assertThat(archiveCopy.target.name).startsWith("retained/raw/")
+      assertThat(archiveCopy.target.metadata)
+        .containsEntry("edpa-archive-origin", "${current.uri}#10")
+      inOrder(storage).apply {
+        verify(storage).copy(archiveCopy)
+        verify(storage).get(archiveCopy.target.blobId, archiveCheck)
+        verify(storage).delete(matchedId, Storage.BlobSourceOption.generationMatch(10L))
+      }
+      verify(storage, never()).delete(eq(missedId), any<Storage.BlobSourceOption>())
+      verify(storage, never()).delete(eq(liveVersionId), any<Storage.BlobSourceOption>())
+    }
+
+  private fun page(vararg blobs: Blob): Page<Blob> {
+    val page: Page<Blob> = mock()
+    whenever(page.iterateAll()).thenReturn(blobs.toList())
+    return page
+  }
+
+  private fun blob(id: BlobId): Blob {
+    val blob: Blob = mock()
+    whenever(blob.blobId).thenReturn(id)
+    whenever(blob.bucket).thenReturn(id.bucket)
+    whenever(blob.name).thenReturn(id.name)
+    whenever(blob.generation).thenReturn(id.generation)
+    whenever(blob.crc32c).thenReturn("checksum")
+    whenever(blob.size).thenReturn(10L)
+    return blob
+  }
 
   private class Store(
     var active: ScrubObjectVersion,
