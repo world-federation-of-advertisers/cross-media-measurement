@@ -47,4 +47,14 @@ class VidLabelingMonitorModeTest {
   fun `returns null for an empty mode`() {
     assertThat(parseMonitorMode("")).isNull()
   }
+
+  @Test
+  fun `cleanup uses its own opt-in route`() {
+    assertThat(parseMonitorMode("cleanup")).isEqualTo(MonitorMode.CLEANUP)
+    assertThat(parseCleanupDelete(null)).isNull()
+    assertThat(parseCleanupDelete("disabled")).isNull()
+    assertThat(parseCleanupDelete("DELETE")).isNull()
+    assertThat(parseCleanupDelete("report")).isFalse()
+    assertThat(parseCleanupDelete("delete")).isTrue()
+  }
 }
