@@ -171,15 +171,12 @@ class VidLabelingHealingControllerFunctionTest {
           }
         )
         .containsExactly("success" to 1L, "error" to 2L)
-      assertThat(
-          samples
-            .getValue("edpa.vid_labeling.scheduled_last_success")
-            .longGaugeData
-            .points
-            .single()
-            .value
-        )
-        .isEqualTo(successTime)
+      val lastSuccess =
+        samples.getValue("edpa.vid_labeling.scheduled_last_success").longGaugeData.points.single()
+      assertThat(lastSuccess.value).isEqualTo(successTime)
+      assertThat(lastSuccess.attributes.get(AttributeKey.stringKey("task"))).isEqualTo("healing")
+      assertThat(lastSuccess.attributes.get(AttributeKey.stringKey("data_provider_name")))
+        .isEqualTo("")
     }
   }
 
