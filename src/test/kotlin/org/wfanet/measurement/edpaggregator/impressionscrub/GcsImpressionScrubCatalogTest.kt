@@ -309,6 +309,13 @@ class GcsImpressionScrubCatalogTest {
           ScrubObjectVersion("gs://staging/edp/input", 31),
           InputFormat.PLAINTEXT,
         )
+      val attempt = ImpressionScrubAttempt(request, 1)
+      val stagingPrefix = Storage.BlobListOption.prefix("private-stage/${attempt.operationId}/")
+      whenever(storage.list("staging", stagingPrefix, Storage.BlobListOption.versions(true)))
+        .thenReturn(emptyListing)
+      whenever(storage.list("staging", stagingPrefix, Storage.BlobListOption.softDeleted(true)))
+        .thenReturn(emptyListing)
+
       val family =
         RawScrubArchiveFamily(
           current.uri,
@@ -317,7 +324,7 @@ class GcsImpressionScrubCatalogTest {
           stagedGenerations = mapOf(10L to staged, 9L to null),
         )
 
-      catalog.withScope(request, ImpressionScrubAttempt(request, 1)) { scope ->
+      catalog.withScope(request, attempt) { scope ->
         assertThat(
             scope.clearArchivedRawFilesFrom(flowOf(family)) {
               error("A checked generation must not reopen Parquet: $it")
