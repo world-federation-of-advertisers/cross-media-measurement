@@ -48,6 +48,8 @@ _systemApiAddressName:   "edp-aggregator-system"
 	}
 }
 
+#ImpressionScrubEnabled: string | *"false" @tag("impression_scrub_enabled")
+
 objectSets: [
 	defaultNetworkPolicies,
 	edpAggregator.serviceAccounts,
@@ -63,6 +65,12 @@ edpAggregator: #EdpAggregator & {
 
 	_edpAggregatorSecretName:  _secretName
 	_verboseGrpcServerLogging: true
+
+	if #ImpressionScrubEnabled == "true" {
+		_systemTrustedCertCollectionFile: "scrub-system-trusted-certs.pem"
+		_scrubRelayAllowlistFile:         "scrub-relay-allowlist"
+		_scrubWorkerAllowlistFile:        "scrub-worker-allowlist"
+	}
 
 	_spannerConfig: database: "edp-aggregator"
 

@@ -18,10 +18,13 @@ import com.google.cloud.storage.BlobId
 import com.google.cloud.storage.Storage
 import com.google.cloud.storage.StorageOptions
 import com.google.crypto.tink.aead.AeadConfig
+import com.google.crypto.tink.integration.gcpkms.GcpKmsClient
 import com.google.crypto.tink.streamingaead.StreamingAeadConfig
 import java.io.File
 import java.util.Properties
 import org.wfanet.measurement.common.commandLineMain
+import org.wfanet.measurement.common.crypto.SigningCerts
+import org.wfanet.measurement.common.grpc.buildMutualTlsChannel
 import org.wfanet.measurement.edpaggregator.BaseTeeAppRunner
 import org.wfanet.measurement.edpaggregator.impressionscrub.GcsImpressionScrubFiles.ObjectPrefix
 import org.wfanet.measurement.edpaggregator.runBlockingWithTelemetry
@@ -44,6 +47,18 @@ class ImpressionScrubAppRunner : BaseTeeAppRunner() {
   )
   private lateinit var configuration: String
 
+  @CommandLine.Option(
+    names = ["--scrub-metadata-client-cert-secret-id"],
+    description = ["Separate TLS certificate for the scrub metadata connection."],
+  )
+  private var metadataClientCertSecretId: String? = null
+
+  @CommandLine.Option(
+    names = ["--scrub-metadata-client-key-secret-id"],
+    description = ["Private key corresponding to the scrub metadata client certificate."],
+  )
+  private var metadataClientKeySecretId: String? = null
+
   override fun run() {
     AeadConfig.register()
     StreamingAeadConfig.register()
@@ -54,7 +69,27 @@ class ImpressionScrubAppRunner : BaseTeeAppRunner() {
     val input = properties.prefix("input-prefix")
     val verifiedBuckets = properties.tokens("verified-no-soft-delete-buckets")
     saveCommonEdpaCerts()
-    val metadataApi = buildMetadataStoragePublicChannel()
+    val metadataCertId = metadataClientCertSecretId
+    val metadataKeyId = metadataClientKeySecretId
+    require((metadataCertId == null) == (metadataKeyId == null)) {
+      "Specify both scrub metadata TLS secrets together"
+    }
+    val metadataClientCert = File(edpaCertFilePath + ".scrub")
+    val metadataClientKey = File(edpaPrivateKeyFilePath + ".scrub")
+    if (metadataCertId != null && metadataKeyId != null) {
+      saveSecretToFile(metadataCertId, metadataClientCert.path)
+      saveSecretToFile(metadataKeyId, metadataClientKey.path)
+    }
+    val metadataApi =
+      buildMutualTlsChannel(
+        metadataStoragePublicApiTarget,
+        SigningCerts.fromPemFiles(
+          if (metadataCertId == null) File(edpaCertFilePath) else metadataClientCert,
+          if (metadataKeyId == null) File(edpaPrivateKeyFilePath) else metadataClientKey,
+          File(metadataStorageCertCollectionFilePath),
+        ),
+        metadataStoragePublicApiCertHost,
+      )
     val uploads = RawImpressionUploadServiceCoroutineStub(metadataApi)
     val files = RawImpressionUploadFileServiceCoroutineStub(metadataApi)
 
@@ -77,12 +112,25 @@ class ImpressionScrubAppRunner : BaseTeeAppRunner() {
 
     val rawInventory = mutableMapOf<String, GcsImpressionScrubInventory>()
     val namespaces = mutableListOf(input)
+    val syntheticKek = properties.getProperty("synthetic-fixture-kms-key")
+    if (syntheticKek != null) {
+      require(googleProjectId == "halo-cmm-dev" && providers == setOf("edpa-scrub-cloud-fixture"))
+      require(
+        syntheticKek ==
+          "gcp-kms://projects/halo-cmm-dev/locations/global/keyRings/edpa-scrub-fixture/cryptoKeys/impressions"
+      )
+    }
     val byProvider =
       providers.associate { providerId ->
         val name = "dataProviders/" + providerId
-        val edp = edpsConfig.eventDataProviderConfigList.single { it.dataProvider == name }
-        val kms = buildKmsClient(edp)
-        val kekUri = edp.kmsConfig.kekUri
+        val (kms, kekUri) =
+          if (syntheticKek == null) {
+            val edp = edpsConfig.eventDataProviderConfigList.single { it.dataProvider == name }
+            buildKmsClient(edp) to edp.kmsConfig.kekUri
+          } else {
+            // The dev fixture VM service account can use only the synthetic key.
+            GcpKmsClient().withDefaultCredentials() to syntheticKek
+          }
         require(kekUri.startsWith("gcp-kms://") && kms.doesSupport(kekUri)) {
           "Scrub storage requires an EDP Cloud KMS key"
         }
@@ -138,7 +186,11 @@ class ImpressionScrubAppRunner : BaseTeeAppRunner() {
         ),
         GcsImpressionScrubFiles(storage, byProvider),
       )
-    runBlockingWithTelemetry { app.run() }
+    try {
+      runBlockingWithTelemetry { app.run() }
+    } finally {
+      metadataApi.shutdownNow()
+    }
   }
 
   private fun readConfiguration(storage: Storage): Properties =

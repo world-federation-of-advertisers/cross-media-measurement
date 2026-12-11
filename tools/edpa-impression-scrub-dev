@@ -1,0 +1,75 @@
+#!/usr/bin/env bash
+# Copyright 2026 The Cross-Media Measurement Authors
+# SPDX-License-Identifier: Apache-2.0
+
+set -euo pipefail
+umask 077
+cd "$(dirname "$0")/.."
+
+project=halo-cmm-dev
+config=.github/env-configs/dev/cmms.json
+scratch=$(mktemp -d)
+trap 'rm -rf "$scratch"' EXIT
+
+secret() {
+  gcloud secrets versions access latest --project="$project" --secret="$1" --out-file="$2"
+}
+
+case "${1:-}" in
+  bootstrap-tls)
+    cert_id=edpa-scrub-metadata-tls-pem
+    key_id=edpa-scrub-metadata-tls-key
+    # Inspect only the public certificate. Never download an existing private key.
+    if cert_info=$(gcloud secrets describe "$cert_id" --project="$project" --format='value(name)' 2>&1); then
+      gcloud secrets describe "$key_id" --project="$project" --format='value(name)' >/dev/null
+      secret "$cert_id" "$scratch/metadata.pem"
+      openssl x509 -in "$scratch/metadata.pem" -noout -checkend 604800
+    elif [[ "$cert_info" == *NOT_FOUND* ]]; then
+      if key_info=$(gcloud secrets describe "$key_id" --project="$project" --format='value(name)' 2>&1); then
+        echo "The scrub key already exists without a certificate; repair the pair in Secret Manager." >&2
+        exit 1
+      elif [[ "$key_info" != *NOT_FOUND* ]]; then
+        printf '%s\n' "$key_info" >&2
+        exit 1
+      fi
+      openssl req -x509 -newkey rsa:3072 -nodes -days 365 \
+        -subj '/CN=edpa-scrub-dev-metadata-worker' \
+        -addext 'basicConstraints=critical,CA:FALSE' \
+        -addext 'keyUsage=critical,digitalSignature' -addext 'extendedKeyUsage=clientAuth' \
+        -out "$scratch/metadata.pem" -keyout "$scratch/metadata.key" 2>"$scratch/keygen.log"
+      gcloud secrets create "$key_id" --project="$project" --replication-policy=automatic \
+        --data-file="$scratch/metadata.key"
+      gcloud secrets create "$cert_id" --project="$project" --replication-policy=automatic \
+        --data-file="$scratch/metadata.pem"
+    else
+      printf '%s\n' "$cert_info" >&2
+      exit 1
+    fi
+    # The GKE deployment job needs the public leaf only. Terraform grants the key to the TEE.
+    gke_sa=$(jq -er .GKE_CONFIG_SERVICE_ACCOUNT "$config")
+    gcloud secrets add-iam-policy-binding "$cert_id" --project="$project" \
+      --member="serviceAccount:$gke_sa" --role=roles/secretmanager.secretAccessor \
+      --format='none'
+    ;;
+  test)
+    secret edpa-tee-app-tls-pem "$scratch/client.pem"
+    secret edpa-tee-app-tls-key "$scratch/client.key"
+    secret securecomputation-root-ca "$scratch/secure-computation.pem"
+    secret edpaggregator-root-ca "$scratch/edpa.pem"
+    cat > "$scratch/fixture.properties" <<EOF
+cert-file=$scratch/client.pem
+key-file=$scratch/client.key
+cert-collection-file=$scratch/secure-computation.pem
+metadata-cert-collection-file=$scratch/edpa.pem
+EOF
+    export IMPRESSION_SCRUB_CLOUD_FIXTURE="$scratch/fixture.properties"
+    bazel test //src/test/kotlin/org/wfanet/measurement/edpaggregator/impressionscrub:ImpressionScrubCloudTest \
+      --test_env="LD_LIBRARY_PATH=$(bazel info output_base)/external/cloud-spanner-emulator-bin+" \
+      --test_env=IMPRESSION_SCRUB_CLOUD_FIXTURE --test_env=GOOGLE_APPLICATION_CREDENTIALS \
+      --test_env=GOOGLE_CLOUD_PROJECT --nocache_test_results --test_output=streamed
+    ;;
+  *)
+    echo "Usage: $0 bootstrap-tls|test" >&2
+    exit 2
+    ;;
+esac
