@@ -29,8 +29,10 @@ import org.mockito.kotlin.mock
 import org.mockito.kotlin.whenever
 import org.wfanet.measurement.common.grpc.testing.GrpcTestServerRule
 import org.wfanet.measurement.edpaggregator.impressionscrub.GcsImpressionScrubFiles.ObjectPrefix
+import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionScrubRequestParams.ArchivedFilesAction
 import org.wfanet.measurement.edpaggregator.v1alpha.ListRawImpressionUploadFilesRequest
 import org.wfanet.measurement.edpaggregator.v1alpha.ListRawImpressionUploadsRequest
+import org.wfanet.measurement.edpaggregator.v1alpha.RankIndexBlobServiceGrpcKt.RankIndexBlobServiceCoroutineStub
 import org.wfanet.measurement.edpaggregator.v1alpha.RawImpressionUploadFileServiceGrpcKt.RawImpressionUploadFileServiceCoroutineImplBase
 import org.wfanet.measurement.edpaggregator.v1alpha.RawImpressionUploadFileServiceGrpcKt.RawImpressionUploadFileServiceCoroutineStub
 import org.wfanet.measurement.edpaggregator.v1alpha.RawImpressionUploadServiceGrpcKt.RawImpressionUploadServiceCoroutineImplBase
@@ -133,14 +135,22 @@ class GcsImpressionScrubInventoryTest {
 
   private fun inventory(verifiedBuckets: Set<String> = emptySet()) =
     GcsImpressionScrubInventory(
-      ImpressionScrubScope.ReferenceBuckets(PROVIDER, "bucket"),
-      ObjectPrefix("fixture", "raw"),
-      ObjectPrefix("fixture", "stage"),
-      storage,
-      RawImpressionUploadServiceCoroutineStub(metadata.channel),
-      RawImpressionUploadFileServiceCoroutineStub(metadata.channel),
-      emptySet(),
-      verifiedBuckets,
+      scope =
+        ImpressionScrubScope.ReferenceBuckets(
+          dataProvider = PROVIDER,
+          column = "bucket",
+          purgeRankMaps = false,
+          archiveAction = ArchivedFilesAction.DELETE_ARCHIVED_FILES,
+        ),
+      source = ObjectPrefix("fixture", "raw"),
+      staging = ObjectPrefix("fixture", "stage"),
+      storage = storage,
+      uploads = RawImpressionUploadServiceCoroutineStub(metadata.channel),
+      files = RawImpressionUploadFileServiceCoroutineStub(metadata.channel),
+      ranks = RankIndexBlobServiceCoroutineStub(metadata.channel),
+      rankSource = null,
+      eventIdColumns = emptySet(),
+      verifiedNoSoftDeletedCopies = verifiedBuckets,
     )
 
   private fun blob(generation: Long): Blob {
