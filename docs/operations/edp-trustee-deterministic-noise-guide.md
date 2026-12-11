@@ -59,8 +59,8 @@ like this:
 | Step | EDP Aggregator | Own implementation |
 | --- | --- | --- |
 | Find your requisitions and select the events each one asks for | Done | You |
-| Turn those events into a frequency vector | Done | Halo EDP library |
-| Encrypt it to the TEE and build the fulfillment | Done | Halo EDP library |
+| Turn those events into a frequency vector | Done | [Halo EDP library](../../src/main/kotlin/org/wfanet/measurement/eventdataprovider/requisition/v2alpha) |
+| Encrypt it to the TEE and build the fulfillment | Done | [Halo EDP library](../../src/main/kotlin/org/wfanet/measurement/eventdataprovider/requisition/v2alpha) |
 | Send it to the Duchy | Done | You |
 | Add noise | No one: the TEE does | No one: the TEE does |
 
