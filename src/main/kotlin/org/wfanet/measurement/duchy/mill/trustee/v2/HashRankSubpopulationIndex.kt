@@ -166,7 +166,11 @@ private constructor(
           vids[next++] = vid.toInt()
         }
       }
-      VidHashing.sortByRank(vids, hashFunction)
+      VidHashing.sortByRank(
+        vids,
+        parallelism = Runtime.getRuntime().availableProcessors(),
+        hashFunction = hashFunction,
+      )
       val firsts = LongArray(ranges.size) { ranges[it].first }
       for (index in vids.indices) {
         // The range starting at or before the VID, which holds it since ranges cover every VID.
