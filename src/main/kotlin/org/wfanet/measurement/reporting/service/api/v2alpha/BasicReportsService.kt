@@ -78,6 +78,7 @@ import org.wfanet.measurement.internal.reporting.v2.MetricCalculationSpec
 import org.wfanet.measurement.internal.reporting.v2.MetricCalculationSpecsGrpcKt.MetricCalculationSpecsCoroutineStub as InternalMetricCalculationSpecsCoroutineStub
 import org.wfanet.measurement.internal.reporting.v2.MetricSpec
 import org.wfanet.measurement.internal.reporting.v2.MetricSpecKt
+import org.wfanet.measurement.internal.reporting.v2.ReportComputation
 import org.wfanet.measurement.internal.reporting.v2.ReportingSet as InternalReportingSet
 import org.wfanet.measurement.internal.reporting.v2.ReportingSetsGrpcKt.ReportingSetsCoroutineStub as InternalReportingSetsCoroutineStub
 import org.wfanet.measurement.internal.reporting.v2.StreamReportingSetsRequestKt
@@ -128,6 +129,7 @@ import org.wfanet.measurement.reporting.v2alpha.ReportingInterval
 import org.wfanet.measurement.reporting.v2alpha.ReportingSet
 import org.wfanet.measurement.reporting.v2alpha.ReportingSetKt
 import org.wfanet.measurement.reporting.v2alpha.ReportsGrpcKt.ReportsCoroutineStub
+import org.wfanet.measurement.reporting.v2alpha.ResultGroupSpec
 import org.wfanet.measurement.reporting.v2alpha.copy
 import org.wfanet.measurement.reporting.v2alpha.createReportRequest
 import org.wfanet.measurement.reporting.v2alpha.createReportingSetRequest
@@ -135,6 +137,15 @@ import org.wfanet.measurement.reporting.v2alpha.listBasicReportsResponse
 import org.wfanet.measurement.reporting.v2alpha.report
 import org.wfanet.measurement.reporting.v2alpha.reportingImpressionQualificationFilter
 
+/**
+ * Public `BasicReports` service.
+ *
+ * @param multimeasurementBasicReportsEnabled whether every [BasicReport] takes the multimeasurement
+ *   path
+ * @param multimeasurementBasicReportsMeasurementConsumers resource names of the
+ *   `MeasurementConsumer`s whose [BasicReport]s take the multimeasurement path when
+ *   [multimeasurementBasicReportsEnabled] is `false`
+ */
 class BasicReportsService(
   private val internalBasicReportsStub: BasicReportsCoroutineStub,
   private val internalImpressionQualificationFiltersStub:
@@ -152,6 +163,8 @@ class BasicReportsService(
   private val baseExternalImpressionQualificationFilterIds: Iterable<String>,
   private val enableReportingSetReportingUnitComponents: Boolean = false,
   private val emitCelNullGuardsForNestedMembers: Boolean = false,
+  private val multimeasurementBasicReportsEnabled: Boolean,
+  private val multimeasurementBasicReportsMeasurementConsumers: Set<String>,
   coroutineContext: CoroutineContext = EmptyCoroutineContext,
 ) : BasicReportsCoroutineImplBase(coroutineContext) {
   data class ZonedHour(val hour: Int, val zoneId: ZoneId)
@@ -159,6 +172,12 @@ class BasicReportsService(
   private val filterEnv: Env = CelPredicates.buildEnvironment(eventMessageDescriptor.descriptor)
   private val maxEventTemplateVersion =
     EventTemplates.getEventDescriptor(eventMessageDescriptor.descriptor).currentVersion
+
+  private val multimeasurementCompiler =
+    MultimeasurementCompiler(
+      eventMessageDescriptor.eventTemplateFieldsByPath,
+      emitCelNullGuardsForNestedMembers,
+    )
 
   private sealed class ReportingSetMapKey {
     data class Composite(val composite: ReportingSet.Composite) : ReportingSetMapKey()
@@ -690,12 +709,55 @@ class BasicReportsService(
             effectiveReportStart = effectiveReportStart,
           )
         }
+    // A multimeasurement BasicReport is planned before anything is created, so that one with no
+    // multimeasurement form leaves nothing behind. A retry of an existing BasicReport plans
+    // nothing, since the create call returns the existing one, which may have been created on the
+    // legacy path and so not fit the multimeasurement limits.
+    val reportComputations: List<ReportComputation> =
+      if (preparation == null || !isMultimeasurement(parentKey) || isRetryOfSavedReport(request)) {
+        emptyList()
+      } else {
+        val components: Map<String, ReportingSet> =
+          preparation.reportingSetMaps.primitiveReportingSetsByComponentKey.mapKeys {
+            it.key.toName()
+          }
+        val plan: MultimeasurementCompiler.Plan =
+          try {
+            multimeasurementCompiler.plan(proposedBasicReport, components.toCompilerComponents())
+          } catch (e: IllegalArgumentException) {
+            throw Status.INVALID_ARGUMENT.withDescription(e.message)
+              .withCause(e)
+              .asRuntimeException()
+          }
+        // Results are written under the composite ReportingSets, so they exist before creation.
+        val nameByReportingSetComposite: Map<ReportingSet.Composite, String> =
+          try {
+            getOrCreateCompositeReportingSets(
+              preparation.metricSpecsByReportingSet.keys,
+              preparation.reportingSetMaps.nameByReportingSetComposite,
+              parentKey,
+            )
+          } catch (e: ReportingSetNotFoundException) {
+            throw e.asStatusRuntimeException(Status.Code.FAILED_PRECONDITION)
+          } catch (e: InternalReportingSetsException) {
+            throw Status.INTERNAL.withDescription(e.message).withCause(e).asRuntimeException()
+          }
+        compileMultimeasurements(
+          plan,
+          request.basicReport,
+          preparation.campaignGroup.campaignGroup.name,
+          components,
+          nameByReportingSetComposite,
+        )
+      }
+
     val createdInternalBasicReport =
       try {
         internalBasicReportsStub.createBasicReport(
           createBasicReportRequest {
             basicReport = proposedBasicReport
             requestId = request.requestId
+            this.reportComputations += reportComputations
           }
         )
       } catch (e: StatusException) {
@@ -790,7 +852,11 @@ class BasicReportsService(
           request.basicReport,
           basicReportName,
           preparedReport.campaignGroup.campaignGroupKey,
-          preparedReport.reportingSetMaps.nameByReportingSetComposite,
+          getOrCreateCompositeReportingSets(
+            preparedReport.metricSpecsByReportingSet.keys,
+            preparedReport.reportingSetMaps.nameByReportingSetComposite,
+            parentKey,
+          ),
           preparedReport.metricSpecsByReportingSet,
           persistedModelLine,
           persistedReportStart,
@@ -862,6 +928,15 @@ class BasicReportsService(
       populateDeprecatedReportingUnitEventGroupSummaries = false
     )
   }
+
+  /**
+   * Returns whether a [BasicReport] created under [measurementConsumerKey] takes the
+   * multimeasurement path, in which case the BasicReports create job creates its CMMS Measurements
+   * instead of a [Report] being created here.
+   */
+  private fun isMultimeasurement(measurementConsumerKey: MeasurementConsumerKey): Boolean =
+    multimeasurementBasicReportsEnabled ||
+      measurementConsumerKey.toName() in multimeasurementBasicReportsMeasurementConsumers
 
   /**
    * Gets an [InternalImpressionQualificationFilter].
@@ -977,6 +1052,20 @@ class BasicReportsService(
           "Reporting supports versions up to $maxEventTemplateVersion."
       )
       .asRuntimeException()
+  }
+
+  /**
+   * Returns whether [request] is a retry of a saved `BasicReport` with the same inputs, which the
+   * create call returns as is.
+   */
+  private suspend fun isRetryOfSavedReport(request: CreateBasicReportRequest): Boolean {
+    if (request.requestId.isEmpty()) {
+      return false
+    }
+    val parentKey = checkNotNull(MeasurementConsumerKey.fromName(request.parent))
+    val saved: InternalBasicReport =
+      findBasicReportById(parentKey.measurementConsumerId, request.basicReportId) ?: return false
+    return matchesSavedCreateRequest(saved, request)
   }
 
   /** Finds a candidate for an idempotent retry by its public report ID. */
@@ -1675,13 +1764,11 @@ class BasicReportsService(
    * @param basicReport [BasicReport]
    * @param campaignGroupKey [ReportingSetKey] representing CampaignGroup
    * @param nameByReportingSetComposite Map of [ReportingSet.Composite] to ReportingSet resource
-   *   name
+   *   name, including every composite in [reportingSetMetricCalculationSpecDetailsMap]
    * @param reportingSetMetricCalculationSpecDetailsMap Map of [ReportingSet] to List of
    *   [InternalMetricCalculationSpec.Details]
    * @param modelLine The model line to use for the report.
    * @param effectiveReportStart The report start to use for the report.
-   * @throws ReportingSetNotFoundException
-   * @throws InternalReportingSetsException
    */
   private suspend fun buildReport(
     basicReport: BasicReport,
@@ -1693,7 +1780,6 @@ class BasicReportsService(
     modelLine: String,
     effectiveReportStart: DateTime,
   ): Report {
-    val existingReportingSetCompositesMap = nameByReportingSetComposite.toMutableMap()
     val existingMetricCalculationSpecsMap =
       buildMetricCalculationSpecToNameMap(campaignGroupKey).toMutableMap()
 
@@ -1703,27 +1789,14 @@ class BasicReportsService(
         reportingSetMetricCalculationSpecDetailsMap.entries) {
         reportingMetricEntries +=
           ReportKt.reportingMetricEntry {
-            // Reuse ReportingSet or create a new one if it doesn't exist
+            // All required ReportingSets have already been created so the name exists
             key =
-              // All required Primitive ReportingSets have already been created so the name exists
               if (reportingSetMetricCalculationSpecDetailsEntry.key.hasPrimitive()) {
                 reportingSetMetricCalculationSpecDetailsEntry.key.name
               } else {
-                existingReportingSetCompositesMap.getOrPut(
+                nameByReportingSetComposite.getValue(
                   reportingSetMetricCalculationSpecDetailsEntry.key.composite
-                ) {
-                  val createdReportingSet =
-                    createCompositeReportingSet(
-                      reportingSetMetricCalculationSpecDetailsEntry.key,
-                      campaignGroupKey.parentKey,
-                    )
-
-                  ReportingSetKey(
-                      createdReportingSet.cmmsMeasurementConsumerId,
-                      createdReportingSet.externalReportingSetId,
-                    )
-                    .toName()
-                }
+                )
               }
 
             value =
@@ -1759,6 +1832,97 @@ class BasicReportsService(
           reportEnd = basicReport.reportingInterval.reportEnd
         }
     }
+  }
+
+  /**
+   * Compiles [plan], the multimeasurements of [publicBasicReport].
+   *
+   * @param primitiveReportingSetsByComponentName the primitive [ReportingSet] of each
+   *   `ReportingUnit` component, by component resource name
+   * @param nameByReportingSetComposite the resource name of each composite [ReportingSet],
+   *   including the union of each `ReportingUnit` with more than one component whose reporting unit
+   *   as a whole is written, and the unions unique and stacked incremental reach are derived from
+   */
+  private fun compileMultimeasurements(
+    plan: MultimeasurementCompiler.Plan,
+    publicBasicReport: BasicReport,
+    campaignGroupName: String,
+    primitiveReportingSetsByComponentName: Map<String, ReportingSet>,
+    nameByReportingSetComposite: Map<ReportingSet.Composite, String>,
+  ): List<ReportComputation> {
+    // Written under the same ReportingSet that `GetBasicReport` reads a ReportingUnit from. Only a
+    // spec that writes its reporting unit as a whole has one.
+    /**
+     * Returns the external ID of the `ReportingSet` of the union of the components of
+     * `ResultGroupSpec` [specIndex] at [componentIndexes]: the primitive of a single component,
+     * otherwise the composite union that results are also read from.
+     */
+    fun unionReportingSetId(specIndex: Int, componentIndexes: List<Int>): String {
+      val spec: ResultGroupSpec = publicBasicReport.resultGroupSpecsList[specIndex]
+      val primitiveNames: List<String> =
+        componentIndexes.map {
+          primitiveReportingSetsByComponentName.getValue(spec.reportingUnit.componentsList[it]).name
+        }
+      val name: String =
+        if (primitiveNames.size == 1) {
+          primitiveNames.single()
+        } else {
+          nameByReportingSetComposite.getValue(
+            buildUnionCompositeReportingSet(campaignGroupName, primitiveNames).composite
+          )
+        }
+      return checkNotNull(ReportingSetKey.fromName(name)).reportingSetId
+    }
+
+    val reportingUnitReportingSetIds: Map<Int, String> =
+      plan.reportingUnitSpecIndexes.associateWith { specIndex ->
+        val componentCount: Int =
+          publicBasicReport.resultGroupSpecsList[specIndex].reportingUnit.componentsCount
+        unionReportingSetId(specIndex, (0 until componentCount).toList())
+      }
+    val componentUnionReportingSetIds: Map<MultimeasurementCompiler.ComponentUnionKey, String> =
+      plan.componentUnions.associateWith {
+        unionReportingSetId(it.resultGroupSpecIndex, it.componentIndexes)
+      }
+    return plan.compile(reportingUnitReportingSetIds, componentUnionReportingSetIds)
+  }
+
+  private fun Map<String, ReportingSet>.toCompilerComponents():
+    Map<String, MultimeasurementCompiler.ReportingUnitComponent> = mapValues { (_, reportingSet) ->
+    MultimeasurementCompiler.ReportingUnitComponent(
+      externalReportingSetId =
+        checkNotNull(ReportingSetKey.fromName(reportingSet.name)).reportingSetId,
+      cmmsEventGroups = reportingSet.primitive.cmmsEventGroupsList,
+    )
+  }
+
+  /**
+   * Returns the resource name of the [ReportingSet] for each composite in [reportingSets], creating
+   * those not already in [nameByReportingSetComposite].
+   *
+   * @throws ReportingSetNotFoundException if a [ReportingSets] referenced in a set expression is
+   *   not found
+   * @throws InternalReportingSetsException if there was another error from the internal API
+   */
+  private suspend fun getOrCreateCompositeReportingSets(
+    reportingSets: Collection<ReportingSet>,
+    nameByReportingSetComposite: Map<ReportingSet.Composite, String>,
+    parentKey: MeasurementConsumerKey,
+  ): Map<ReportingSet.Composite, String> {
+    val names = nameByReportingSetComposite.toMutableMap()
+    for (reportingSet in reportingSets) {
+      if (reportingSet.hasComposite()) {
+        names.getOrPut(reportingSet.composite) {
+          val createdReportingSet = createCompositeReportingSet(reportingSet, parentKey)
+          ReportingSetKey(
+              createdReportingSet.cmmsMeasurementConsumerId,
+              createdReportingSet.externalReportingSetId,
+            )
+            .toName()
+        }
+      }
+    }
+    return names
   }
 
   /**
