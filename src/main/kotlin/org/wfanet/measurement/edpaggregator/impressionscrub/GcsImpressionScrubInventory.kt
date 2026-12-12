@@ -24,8 +24,11 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.mapNotNull
+import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.withContext
 import org.wfanet.measurement.common.throttler.MaximumRateThrottler
 import org.wfanet.measurement.common.throttler.Throttler
@@ -38,6 +41,7 @@ import org.wfanet.measurement.edpaggregator.impressionscrub.ImpressionDeletionIn
 import org.wfanet.measurement.edpaggregator.impressionscrub.ImpressionScrubPublicationStore.RankArchiveFamily
 import org.wfanet.measurement.edpaggregator.impressionscrub.ImpressionScrubPublicationStore.RetiredOnlyFile
 import org.wfanet.measurement.edpaggregator.service.RankIndexBlobKey
+import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionScrubRequestParams.ArchivedFilesAction.PURGE_ARCHIVED_FILES
 import org.wfanet.measurement.edpaggregator.v1alpha.ListRawImpressionUploadFilesRequestKt
 import org.wfanet.measurement.edpaggregator.v1alpha.RankIndexBlob
 import org.wfanet.measurement.edpaggregator.v1alpha.RankIndexBlobServiceGrpcKt.RankIndexBlobServiceCoroutineStub
@@ -239,6 +243,36 @@ class GcsImpressionScrubInventory(
       }
     }
 
+  /** Checks model-line mappings using registration and archive metadata. */
+  suspend fun firstUnmappedRankModelLine(
+    configuredModelLines: Set<String>,
+    versions: GcsImpressionScrubVersions,
+  ): String? {
+    val preserveArchives = scope.archiveAction == PURGE_ARCHIVED_FILES
+    val retired = mutableMapOf<String, String>()
+    val unmapped =
+      streamRankRegistrations(includeDeleted = preserveArchives).firstOrNull { blob ->
+        if (blob.cmmsModelLine in configuredModelLines) return@firstOrNull false
+        if (!blob.hasDeleteTime()) return@firstOrNull true
+        if (preserveArchives) {
+          retired[rankUri(checkNotNull(rankPrefix), blob)] = blob.cmmsModelLine
+        }
+        false
+      }
+    if (unmapped != null) return unmapped.cmmsModelLine
+    if (retired.isEmpty()) return null
+    for ((uri, modelLine) in retired) {
+      if (versions.hasRetiredRankVersions(uri, active = null)) return modelLine
+    }
+    val savedRanks = checkNotNull(archives).child("ranks").toUri()
+    return versions
+      .archiveUris(savedRanks)
+      .mapNotNull { uri ->
+        versions.currentArchive(uri)?.rankArchiveOriginUri()?.let { retired[it] }
+      }
+      .firstOrNull()
+  }
+
   override suspend fun rankMaps(): List<PlannedFile> {
     val prefix = checkNotNull(rankPrefix)
     val blobs = rankRegistrations()
@@ -298,23 +332,30 @@ class GcsImpressionScrubInventory(
     return uri
   }
 
-  private suspend fun rankRegistrations(): List<RankIndexBlob> = buildList {
-    var token: String? = null
+  private suspend fun rankRegistrations(): List<RankIndexBlob> =
+    streamRankRegistrations(includeDeleted = true).toList()
+
+  private fun streamRankRegistrations(includeDeleted: Boolean): Flow<RankIndexBlob> = flow {
+    var token = ""
     do {
       val page =
-        ranks
-          .withDeadlineAfter(30, TimeUnit.SECONDS)
-          .listRankIndexBlobs(
-            listRankIndexBlobsRequest {
-              parent = "$provider/rawImpressionUploads/-"
-              pageSize = 100
-              showDeleted = true
-              token?.let { pageToken = it }
-            }
-          )
-      addAll(page.rankIndexBlobsList)
-      token = page.nextPageToken.ifEmpty { null }
-    } while (token != null)
+        metadataReadThrottler.onReady {
+          ranks
+            .withDeadlineAfter(30, TimeUnit.SECONDS)
+            .listRankIndexBlobs(
+              listRankIndexBlobsRequest {
+                parent = "$provider/rawImpressionUploads/-"
+                pageSize = 100
+                showDeleted = includeDeleted
+                pageToken = token
+              }
+            )
+        }
+      for (blob in page.rankIndexBlobsList) {
+        emit(blob)
+      }
+      token = page.nextPageToken
+    } while (token.isNotEmpty())
   }
 
   override suspend fun retiredOnlyFiles(): List<RetiredOnlyFile> {

@@ -164,7 +164,7 @@ class GcsImpressionScrubFiles(
     original: RawFingerprintSource,
     scope: ImpressionScrubScope.ReferenceBuckets,
     buckets: Set<String>,
-    eventIdColumns: Set<String>,
+    userIdColumns: Set<String>,
     emit: (column: String, digest: UserIdDigest) -> Unit,
   ) {
     val provider = provider(scope)
@@ -178,7 +178,7 @@ class GcsImpressionScrubFiles(
       Path(generationMatchedBlobUri(version.uri, version.generation)),
       scope.column,
       buckets,
-      eventIdColumns,
+      userIdColumns,
       original.archived,
       emit,
     )

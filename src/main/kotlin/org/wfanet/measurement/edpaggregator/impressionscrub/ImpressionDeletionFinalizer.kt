@@ -30,7 +30,7 @@ class ImpressionDeletionFinalizer(
   private val catalog: ImpressionScrubCatalog,
   private val files: ImpressionScrubFiles,
   private val live: ImpressionDeletionLivePublisher,
-  private val rankEventIdColumnsByProvider: Map<String, Map<String, String>>,
+  private val rankUserIdColumnsByProvider: Map<String, Map<String, String>>,
   private val maxFilesInParallel: Int,
 ) : ImpressionDeletionBatchStager.Publisher {
   override suspend fun apply(
@@ -64,7 +64,7 @@ class ImpressionDeletionFinalizer(
           buckets(),
           attempt,
           files,
-          rankEventIdColumnsByProvider[scope.dataProvider].orEmpty(),
+          rankUserIdColumnsByProvider[scope.dataProvider].orEmpty(),
           maxFilesInParallel,
           rankFingerprintSources(
             plan,

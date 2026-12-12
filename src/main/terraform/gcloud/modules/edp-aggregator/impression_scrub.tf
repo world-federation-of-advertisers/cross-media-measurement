@@ -120,7 +120,28 @@ resource "google_storage_bucket_object" "impression_scrub_fixture_vid_labeling_c
             scalar { column: "event_id" }
           }
           labeler_input_field_mapping {
-            field_path: "profile_info.proprietary_id_space_1_user_info.user_id"
+            field_path: "profile_info.phone_user_info.user_id"
+            scalar { column: "rank_user_id" }
+          }
+          labeler_input_field_mapping {
+            field_path: "profile_info.proprietary_id_space_1_user_info.user_id_fingerprint"
+            scalar { column: "reference_bucket" }
+          }
+        }
+      }
+      model_line_configs {
+        key: "modelProviders/scrub-fixture/modelSuites/scrub-fixture/modelLines/scrub-other"
+        value {
+          labeler_input_field_mapping {
+            field_path: "event_id.id"
+            scalar { column: "event_id" }
+          }
+          labeler_input_field_mapping {
+            field_path: "profile_info.phone_user_info.user_id"
+            scalar { column: "rank_user_id" }
+          }
+          labeler_input_field_mapping {
+            field_path: "profile_info.proprietary_id_space_1_user_info.user_id_fingerprint"
             scalar { column: "reference_bucket" }
           }
         }
