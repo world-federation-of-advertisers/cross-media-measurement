@@ -1,0 +1,102 @@
+// Copyright 2026 The Cross-Media Measurement Authors
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+syntax = "proto3";
+
+package wfa.measurement.config.reporting;
+
+import "google/api/resource.proto";
+import "google/protobuf/timestamp.proto";
+
+option java_package = "org.wfanet.measurement.config.reporting";
+option java_multiple_files = true;
+option java_outer_classname = "DataProviderReportingConfigProto";
+
+// Reporting server configuration declaring which event template fields and
+// values each DataProvider supports.
+//
+// A report that filters on a field or value that one of its DataProviders does
+// not support for the window is invalid. When grouping by a field, the row for
+// a value covers only the DataProviders that support that value for the
+// window, and the row for the field's unspecified value covers what the
+// DataProviders do not support.
+message DataProviderReportingConfigs {
+  // Configs for the DataProviders in the deployment. There may be at most one
+  // entry per DataProvider.
+  //
+  // A DataProvider without an entry is not restricted: every field and value
+  // is supported for it.
+  repeated DataProviderReportingConfig configs = 1;
+}
+
+// Reporting configuration for a single DataProvider.
+message DataProviderReportingConfig {
+  // Resource name of the DataProvider. Required.
+  string data_provider = 1
+      [(google.api.resource_reference).type = "halo.wfanet.org/DataProvider"];
+
+  // Support for a single event template field.
+  message DataProviderFieldSupport {
+    // A field path with respect to the local market Event message with `.`
+    // as the traversal operator, e.g. `person.gender`. Required.
+    //
+    // Must reference an existing non-virtual field. There may be at most one
+    // entry per field path.
+    string field_path = 1;
+
+    // A list of enum values.
+    message EnumValues {
+      // Enum value symbols rather than stringified numbers, e.g. `MALE` not
+      // `1`. Each must be a value of the field's enum type. Must not be empty.
+      repeated string values = 1;
+    }
+
+    // Support for the field from a point in time until the `start_time` of
+    // the next `SupportPeriod`, or indefinitely if there is no next one.
+    //
+    // For a reporting window, a value of the field is supported only if every
+    // `SupportPeriod` that overlaps the window supports it, and the window does
+    // not start before the first period.
+    message SupportPeriod {
+      // Start of the period, inclusive. Required.
+      google.protobuf.Timestamp start_time = 1;
+
+      // Support for the field during this period. Required.
+      oneof support {
+        // Whether the field is not supported. Must be `true` if set.
+        bool unsupported = 2;
+
+        // Whether every value of the field is supported. Must be `true` if
+        // set.
+        bool all_values = 3;
+
+        // The supported values of an enum field, excluding the zero value.
+        //
+        // Must not be set for a population field, i.e. one whose
+        // `EventFieldDescriptor.population_attribute` is `true`.
+        EnumValues enum_values = 4;
+      }
+    }
+
+    // Support periods, in strictly increasing order of `start_time`. Must not
+    // be empty.
+    //
+    // The field is not supported before the `start_time` of the first period.
+    repeated SupportPeriod support_periods = 2;
+  }
+
+  // Fields this DataProvider supports. Every field without an entry is not
+  // supported.
+  repeated DataProviderFieldSupport field_supports = 2;
+}
