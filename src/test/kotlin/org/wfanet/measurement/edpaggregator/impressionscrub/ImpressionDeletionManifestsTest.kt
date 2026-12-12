@@ -93,12 +93,12 @@ class ImpressionDeletionManifestsTest {
             any<BlobInfo>(),
             any<ByteArray>(),
             eq(Storage.BlobTargetOption.doesNotExist()),
-          ),
+          )
         )
         .thenThrow(StorageException(412, "Another writer created the gate"))
       whenever(existing.metadata)
         .thenReturn(
-          mapOf("latest-attempt" to "1", "outstanding-attempts" to "1", "closed" to "false"),
+          mapOf("latest-attempt" to "1", "outstanding-attempts" to "1", "closed" to "false")
         )
       whenever(existing.toBuilder()).thenReturn(builder)
       whenever(builder.setMetadata(any())).thenReturn(builder)
@@ -147,7 +147,7 @@ class ImpressionDeletionManifestsTest {
             "outstanding-attempts" to "1",
             "recoverable-attempts" to "1",
             "closed" to "false",
-          ),
+          )
         )
 
       val objects = GcsImpressionDeletionManifestObjects(storage, prefix)
