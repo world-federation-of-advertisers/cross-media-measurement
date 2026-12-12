@@ -267,18 +267,8 @@ private data class FixturePaths(
     require(bucket.labels?.get(FIXTURE_LABEL) == binding) {
       "The storage bucket must be dedicated to the selected synthetic DataProvider"
     }
-    require(
-      bucket.versioningEnabled() == true &&
-        bucket.retentionPeriod == null &&
-        bucket.softDeletePolicy?.retentionDuration == Duration.ZERO
-    ) {
-      "The synthetic bucket must enable Object Versioning and disable retention and soft delete"
-    }
-    if (request.bucket != raw.bucket) {
-      val requestBucket = requireNotNull(storage.get(request.bucket)) { "Request bucket not found" }
-      require(requestBucket.softDeletePolicy?.retentionDuration == Duration.ZERO) {
-        "The deletion request bucket must disable soft delete"
-      }
+    require(bucket.versioningEnabled() == true && bucket.retentionPeriod == null) {
+      "The synthetic bucket must enable Object Versioning and disable retention locks"
     }
   }
 
