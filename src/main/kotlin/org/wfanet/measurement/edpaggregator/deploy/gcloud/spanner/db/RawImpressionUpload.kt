@@ -50,7 +50,7 @@ data class RawImpressionUploadResult(
     cutoff != null && (oldestSourceBlobCreateTime == null || oldestSourceBlobCreateTime <= cutoff)
 
   fun withImpressionDeletionHold(cutoff: CloudTimestamp?): RawImpressionUpload =
-    rawImpressionUpload.copy { heldForImpressionDeletion = isHeldForImpressionDeletion(cutoff) }
+    rawImpressionUpload.copy { impressionDeletionHold = isHeldForImpressionDeletion(cutoff) }
 }
 
 /** Reads the active deletion slot and timestamp in the caller's transaction. */

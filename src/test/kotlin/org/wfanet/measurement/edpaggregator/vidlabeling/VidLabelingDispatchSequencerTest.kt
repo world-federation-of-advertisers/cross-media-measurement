@@ -1000,7 +1000,7 @@ class VidLabelingDispatchSequencerTest {
   fun `dispatchNext bypasses the oldest upload when held for impression deletion`() = runBlocking {
     val held =
       upload("old", RawImpressionUpload.State.CREATED, FIXED_NOW).copy {
-        heldForImpressionDeletion = true
+        impressionDeletionHold = true
       }
     val clean = upload("clean", RawImpressionUpload.State.CREATED, FIXED_NOW.plusSeconds(1))
     stubUploads(created = listOf(held, clean))

@@ -292,7 +292,7 @@ class ImpressionDeletionServiceTest {
           listRawImpressionUploadsRequest { dataProviderResourceId = PROVIDER_ID }
         )
         .rawImpressionUploadsList
-        .filter { it.heldForImpressionDeletion }
+        .filter { it.impressionDeletionHold }
     assertThat(heldUploads.map { it.rawImpressionUploadResourceId })
       .containsExactly(
         old.rawImpressionUploadResourceId,
@@ -448,7 +448,7 @@ class ImpressionDeletionServiceTest {
           rawImpressionUploadResourceId = line.rawImpressionUploadResourceId
         }
       )
-      .heldForImpressionDeletion
+      .impressionDeletionHold
 
   private suspend fun start(line: RawImpressionUploadModelLine): RawImpressionUploadModelLine =
     modelLines.markRawImpressionUploadModelLinePoolAssigning(
