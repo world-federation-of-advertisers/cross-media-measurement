@@ -319,6 +319,8 @@ spanner_emulator_test(
 
 spanner_emulator_test(
     name = "SpannerRawImpressionUploadModelLineServiceTest",
+    # Each case creates a database and applies the EDPA migrations.
+    timeout = "long",
     srcs = ["SpannerRawImpressionUploadModelLineServiceTest.kt"],
     test_class = "org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.SpannerRawImpressionUploadModelLineServiceTest",
     deps = [
