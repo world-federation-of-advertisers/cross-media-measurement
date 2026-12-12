@@ -27,6 +27,7 @@ object InternalApiServices {
     databaseClient: AsyncDatabaseClient,
     coroutineContext: CoroutineContext,
     idGenerator: IdGenerator = IdGenerator.Default,
+    requireActiveDeletionForWorkItemFence: Boolean = false,
     sourceBlobCreateTimeLookup: SourceBlobCreateTimeLookup = SourceBlobCreateTimeLookup { _, _ ->
       null
     },
@@ -35,7 +36,12 @@ object InternalApiServices {
       SpannerDataAvailabilitySyncLeaseService(databaseClient, coroutineContext),
       SpannerRequisitionMetadataService(databaseClient, coroutineContext, idGenerator),
       SpannerImpressionMetadataService(databaseClient, coroutineContext),
-      SpannerRawImpressionUploadService(databaseClient, coroutineContext, idGenerator),
+      SpannerRawImpressionUploadService(
+        databaseClient,
+        coroutineContext,
+        idGenerator,
+        requireActiveDeletionForWorkItemFence = requireActiveDeletionForWorkItemFence,
+      ),
       SpannerRawImpressionUploadCorrectionCandidateService(databaseClient, coroutineContext),
       SpannerUploadHealingOperationService(databaseClient, coroutineContext),
       SpannerRawImpressionUploadFileService(

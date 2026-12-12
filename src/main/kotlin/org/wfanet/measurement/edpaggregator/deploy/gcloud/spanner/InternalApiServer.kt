@@ -119,6 +119,7 @@ class InternalApiServer : Runnable {
             InternalApiServices.build(
                 databaseClient,
                 serviceFlags.executor.asCoroutineDispatcher(),
+                requireActiveDeletionForWorkItemFence = enableImpressionDeletionApi,
                 sourceBlobCreateTimeLookup = sourceBlobCreateTimeLookup(),
               )
               .toList()

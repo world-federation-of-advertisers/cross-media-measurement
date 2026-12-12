@@ -88,4 +88,8 @@ message AdvanceImpressionDeletionRequest {
   ImpressionDeletionKey key = 1;
   ImpressionDeletion.State target_state = 2;
   string etag = 3;
+
+  // The attempt that acquired the provider fence. Required for `APPLYING` and
+  // `SUCCEEDED`; omitted for `REJECTED`.
+  optional int32 work_item_attempt_number = 4;
 }

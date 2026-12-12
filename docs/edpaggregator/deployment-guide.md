@@ -2600,6 +2600,15 @@ Before upgrading to a worker that reuses archive receipts, pause new submissions
 and let active coordinated deletions finish on the old version. The worker uses
 a new private manifest format and cannot resume plans written in the old format.
 
+The finalizer sends the WorkItem attempt number it used to take the provider
+fence when it starts publication and when it reports success after cleanup.
+Metadata Storage requires that attempt to own a drained fence before allowing
+publication. It checks the attempt again before releasing the provider's
+deletion reservation. Deploy both updated Metadata Storage servers and the
+updated worker before enabling coordinated deletion. Finish any requests
+started with workers that do not send the attempt number on both transitions
+before upgrading.
+
 The CLI requires `--metadata-storage-public-api-target` and accepts
 optionally `--metadata-storage-public-api-cert-host`. It prints the overall
 deletion resource and state. For a job that exhausts its attempts, use the existing

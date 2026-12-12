@@ -313,7 +313,11 @@ kt_jvm_library(
     srcs = ["SpannerImpressionDeletionService.kt"],
     deps = [
         "//src/main/kotlin/org/wfanet/measurement/common/api:etags",
+        "//src/main/kotlin/org/wfanet/measurement/edpaggregator:impression_deletion_identity",
+        "//src/main/kotlin/org/wfanet/measurement/edpaggregator/deploy/gcloud/spanner/db",
+        "//src/main/kotlin/org/wfanet/measurement/edpaggregator/service/internal:errors",
         "//src/main/proto/wfa/measurement/internal/edpaggregator:impression_deletion_service_kt_jvm_grpc_proto",
+        "//src/main/proto/wfa/measurement/internal/edpaggregator:vid_labeling_eviction_fence_state_kt_jvm_proto",
         "@wfa_common_jvm//imports/java/com/google/cloud:core",
         "@wfa_common_jvm//imports/java/com/google/cloud/spanner",
         "@wfa_common_jvm//imports/java/com/google/protobuf",

@@ -32,7 +32,7 @@ import org.junit.ClassRule
 import org.junit.Rule
 import org.junit.Test
 import org.wfanet.measurement.common.grpc.errorInfo
-import org.wfanet.measurement.edpaggregator.deletionPublicationOperationId
+import org.wfanet.measurement.edpaggregator.ImpressionDeletionIdentity.deletionPublicationOperationId
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.ImpressionScrubPublicationJournal
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.ImpressionScrubPublicationJournal.Failure
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.ImpressionScrubPublicationJournal.ObjectVersion
@@ -57,6 +57,12 @@ import org.wfanet.measurement.internal.edpaggregator.RawImpressionUploadModelLin
 import org.wfanet.measurement.internal.edpaggregator.RawImpressionUploadModelLineServiceGrpcKt.RawImpressionUploadModelLineServiceCoroutineStub
 import org.wfanet.measurement.internal.edpaggregator.RawImpressionUploadModelLineState
 import org.wfanet.measurement.internal.edpaggregator.RawImpressionUploadServiceGrpcKt.RawImpressionUploadServiceCoroutineStub
+import org.wfanet.measurement.internal.edpaggregator.VidLabelingEvictionFenceState
+import org.wfanet.measurement.internal.edpaggregator.VidLabelingEvictionFenceState.VID_LABELING_EVICTION_FENCE_STATE_APPROVAL_PENDING
+import org.wfanet.measurement.internal.edpaggregator.VidLabelingEvictionFenceState.VID_LABELING_EVICTION_FENCE_STATE_DRAINING
+import org.wfanet.measurement.internal.edpaggregator.VidLabelingEvictionFenceState.VID_LABELING_EVICTION_FENCE_STATE_EVICTING
+import org.wfanet.measurement.internal.edpaggregator.acquireRawImpressionUploadEvictionFenceRequest
+import org.wfanet.measurement.internal.edpaggregator.advanceRawImpressionUploadEvictionFenceRequest
 import org.wfanet.measurement.internal.edpaggregator.batchCreateRawImpressionUploadFilesRequest
 import org.wfanet.measurement.internal.edpaggregator.createRawImpressionUploadFileRequest
 import org.wfanet.measurement.internal.edpaggregator.createRawImpressionUploadModelLineRequest
@@ -69,6 +75,7 @@ import org.wfanet.measurement.internal.edpaggregator.markRawImpressionUploadRegi
 import org.wfanet.measurement.internal.edpaggregator.rawImpressionUpload
 import org.wfanet.measurement.internal.edpaggregator.rawImpressionUploadFile
 import org.wfanet.measurement.internal.edpaggregator.rawImpressionUploadModelLine
+import org.wfanet.measurement.internal.edpaggregator.releaseRawImpressionUploadEvictionFenceRequest
 
 class ImpressionDeletionServiceTest {
   @get:Rule
@@ -85,7 +92,12 @@ class ImpressionDeletionServiceTest {
       InProcessServerBuilder.forName(internalName)
         .directExecutor()
         .addService(SpannerImpressionDeletionService(spannerDatabase.databaseClient))
-        .addService(SpannerRawImpressionUploadService(spannerDatabase.databaseClient))
+        .addService(
+          SpannerRawImpressionUploadService(
+            spannerDatabase.databaseClient,
+            requireActiveDeletionForWorkItemFence = true,
+          )
+        )
         .addService(
           SpannerRawImpressionUploadFileService(
             spannerDatabase.databaseClient,
@@ -215,7 +227,7 @@ class ImpressionDeletionServiceTest {
 
       assertThat(rejected.state).isEqualTo(State.REJECTED)
       assertThat(advance(created, State.REJECTED)).isEqualTo(rejected)
-      val stale = assertFailsWith<StatusException> { advance(created, State.APPLYING) }
+      val stale = assertFailsWith<StatusException> { advance(created, State.APPLYING, 1) }
       assertThat(stale.status.code).isEqualTo(Status.Code.ABORTED)
       assertThat(get(next)).isEqualTo(next)
     }
@@ -223,21 +235,117 @@ class ImpressionDeletionServiceTest {
   @Test
   fun `once applying the provider slot is released only by completion`() = runBlocking {
     val created = client.createImpressionDeletion(submit("first"))
-    val early = assertFailsWith<StatusException> { advance(created, State.SUCCEEDED) }
+    val early = assertFailsWith<StatusException> { advance(created, State.SUCCEEDED, 1) }
     assertThat(early.status.code).isEqualTo(Status.Code.FAILED_PRECONDITION)
 
-    val applying = advance(created, State.APPLYING)
-    assertThat(advance(created, State.APPLYING)).isEqualTo(applying)
+    val etag = acquire(created, 1)
+    val applying = advance(created, State.APPLYING, 1)
+    assertThat(advance(created, State.APPLYING, 1)).isEqualTo(applying)
     val rejection = assertFailsWith<StatusException> { advance(applying, State.REJECTED) }
     assertThat(rejection.status.code).isEqualTo(Status.Code.FAILED_PRECONDITION)
     val blocked =
       assertFailsWith<StatusException> { client.createImpressionDeletion(submit("next")) }
     assertThat(blocked.status.code).isEqualTo(Status.Code.FAILED_PRECONDITION)
 
-    val completed = advance(applying, State.SUCCEEDED)
+    val stillFenced = assertFailsWith<StatusException> { advance(applying, State.SUCCEEDED, 1) }
+    assertThat(stillFenced.status.code).isEqualTo(Status.Code.FAILED_PRECONDITION)
+    release(applying, etag)
+
+    val completed = advance(applying, State.SUCCEEDED, 1)
+    val delayedRetry = assertFailsWith<StatusException> { acquire(applying, 2) }
+    assertThat(delayedRetry.status.code).isEqualTo(Status.Code.FAILED_PRECONDITION)
+    assertThat(advance(applying, State.SUCCEEDED, 1)).isEqualTo(completed)
     assertThat(get(completed).state).isEqualTo(State.SUCCEEDED)
-    assertThat(client.createImpressionDeletion(submit("next")).state).isEqualTo(State.PREPARING)
+    val next = client.createImpressionDeletion(submit("next"))
+    assertThat(next.state).isEqualTo(State.PREPARING)
+    val staleAfterNextAdmission = assertFailsWith<StatusException> { acquire(applying, 2) }
+    assertThat(staleAfterNextAdmission.status.code).isEqualTo(Status.Code.FAILED_PRECONDITION)
+    release(next, acquire(next, 1))
   }
+
+  @Test
+  fun `a newer fence owner invalidates an older completion even after releasing its fence`() =
+    runBlocking {
+      val created = client.createImpressionDeletion(submit("first"))
+      // Attempt 1 took the fence, entered APPLYING, and released it before reporting completion.
+      val firstFence = acquire(created, 1)
+      val applying = advance(created, State.APPLYING, 1)
+      release(applying, firstFence)
+      val secondFence = acquire(applying, 2)
+
+      val outdated = assertFailsWith<StatusException> { advance(applying, State.SUCCEEDED, 1) }
+      assertThat(outdated.status.code).isEqualTo(Status.Code.ABORTED)
+      assertThat(outdated.errorInfo?.domain).isEqualTo("edpaggregator.halo-cmm.org")
+      assertThat(outdated.errorInfo?.reason).isEqualTo("IMPRESSION_DELETION_ATTEMPT_SUPERSEDED")
+
+      release(applying, secondFence)
+      val delayed = assertFailsWith<StatusException> { advance(applying, State.SUCCEEDED, 1) }
+      assertThat(delayed.status.code).isEqualTo(Status.Code.ABORTED)
+      assertThat(get(applying)).isEqualTo(applying)
+      val blocked =
+        assertFailsWith<StatusException> { client.createImpressionDeletion(submit("next")) }
+      assertThat(blocked.status.code).isEqualTo(Status.Code.FAILED_PRECONDITION)
+
+      val completed = advance(applying, State.SUCCEEDED, 2)
+      assertThat(completed.state).isEqualTo(State.SUCCEEDED)
+      assertThat(advance(applying, State.SUCCEEDED, 2)).isEqualTo(completed)
+      val staleReplay = assertFailsWith<StatusException> { advance(applying, State.SUCCEEDED, 1) }
+      assertThat(staleReplay.status.code).isEqualTo(Status.Code.ABORTED)
+    }
+
+  @Test
+  fun `only the current owner of the drained fence can start publication`() = runBlocking {
+    val created = client.createImpressionDeletion(submit("first"))
+
+    suspend fun assertNotReady() {
+      val error = assertFailsWith<StatusException> { advance(created, State.APPLYING, 1) }
+      assertThat(error.status.code).isEqualTo(Status.Code.FAILED_PRECONDITION)
+      assertThat(get(created)).isEqualTo(created)
+    }
+    assertNotReady()
+    val reservation = acquire(created, 1, drain = false)
+    assertNotReady()
+    val draining = advanceFence(created, reservation, VID_LABELING_EVICTION_FENCE_STATE_DRAINING)
+    assertNotReady()
+    release(created, draining)
+    assertNotReady()
+
+    val fence = acquire(created, 2)
+    val stale = assertFailsWith<StatusException> { advance(created, State.APPLYING, 1) }
+    assertThat(stale.status.code).isEqualTo(Status.Code.ABORTED)
+    assertThat(stale.errorInfo?.reason).isEqualTo("IMPRESSION_DELETION_ATTEMPT_SUPERSEDED")
+    assertThat(get(created)).isEqualTo(created)
+
+    val applying = advance(created, State.APPLYING, 2)
+    assertThat(applying.state).isEqualTo(State.APPLYING)
+    assertThat(advance(created, State.APPLYING, 2)).isEqualTo(applying)
+    val staleReplay = assertFailsWith<StatusException> { advance(created, State.APPLYING, 1) }
+    assertThat(staleReplay.status.code).isEqualTo(Status.Code.ABORTED)
+    release(applying, fence)
+    val afterRelease = assertFailsWith<StatusException> { advance(created, State.APPLYING, 2) }
+    assertThat(afterRelease.status.code).isEqualTo(Status.Code.FAILED_PRECONDITION)
+    assertThat(get(applying)).isEqualTo(applying)
+  }
+
+  @Test
+  fun `only starting publication and completing deletion require a positive attempt number`() =
+    runBlocking {
+      val created = client.createImpressionDeletion(submit("first"))
+      for ((state, attempt, reason) in
+        listOf(
+          Triple(State.SUCCEEDED, null, "REQUIRED_FIELD_NOT_SET"),
+          Triple(State.SUCCEEDED, 0, "INVALID_FIELD_VALUE"),
+          Triple(State.APPLYING, null, "REQUIRED_FIELD_NOT_SET"),
+          Triple(State.APPLYING, 0, "INVALID_FIELD_VALUE"),
+          Triple(State.REJECTED, 1, "INVALID_FIELD_VALUE"),
+        )) {
+        val error = assertFailsWith<StatusException> { advance(created, state, attempt) }
+        assertThat(error.status.code).isEqualTo(Status.Code.INVALID_ARGUMENT)
+        assertThat(error.errorInfo?.reason).isEqualTo(reason)
+        assertThat(error.errorInfo?.metadataMap)
+          .containsEntry("fieldName", "work_item_attempt_number")
+      }
+    }
 
   @Test
   fun `publication is scoped to the active deletion and only apply can write`() = runBlocking {
@@ -270,9 +378,12 @@ class ImpressionDeletionServiceTest {
       .isEqualTo(Failure.DELETION_NOT_ACTIVE)
     assertThat(prepare()).isEqualTo(Failure.DELETION_NOT_ACTIVE)
 
-    val applying = advance(created, State.APPLYING)
+    val fence = acquire(created, 1)
+    assertThat(journal.pending(provider, operation, fence)).isEmpty()
+    val applying = advance(created, State.APPLYING, 1)
+    release(applying, fence)
     assertThat(prepare()).isEqualTo(Failure.FENCE_NOT_READY)
-    advance(applying, State.SUCCEEDED)
+    advance(applying, State.SUCCEEDED, 1)
     assertThat(pending()).isEqualTo(Failure.DELETION_NOT_ACTIVE)
     assertThat(prepare()).isEqualTo(Failure.DELETION_NOT_ACTIVE)
   }
@@ -303,14 +414,17 @@ class ImpressionDeletionServiceTest {
       val blocked = assertFailsWith<StatusException> { start(modelLine) }
       assertThat(blocked.status.code).isEqualTo(Status.Code.FAILED_PRECONDITION)
     }
+    assertThat(held(clean)).isFalse()
+
+    val fence = acquire(deletion, 1)
+    val applying = advance(deletion, State.APPLYING, 1)
+    assertThat(held(old)).isTrue()
+    release(applying, fence)
     assertThat(start(clean).state)
       .isEqualTo(
         RawImpressionUploadModelLineState.RAW_IMPRESSION_UPLOAD_MODEL_LINE_STATE_POOL_ASSIGNING
       )
-
-    val applying = advance(deletion, State.APPLYING)
-    assertThat(held(old)).isTrue()
-    advance(applying, State.SUCCEEDED)
+    advance(applying, State.SUCCEEDED, 1)
     assertThat(held(old)).isFalse()
     assertThat(start(old).state)
       .isEqualTo(
@@ -466,14 +580,72 @@ class ImpressionDeletionServiceTest {
       GetImpressionDeletionRequest.newBuilder().setName(deletion.name).build()
     )
 
-  private suspend fun advance(deletion: ImpressionDeletion, state: State): ImpressionDeletion =
+  private suspend fun advance(
+    deletion: ImpressionDeletion,
+    state: State,
+    attempt: Int? = null,
+  ): ImpressionDeletion =
     client.advanceImpressionDeletion(
       AdvanceImpressionDeletionRequest.newBuilder()
         .setName(deletion.name)
         .setEtag(deletion.etag)
         .setTargetState(state)
+        .apply { attempt?.let { setWorkItemAttemptNumber(it) } }
         .build()
     )
+
+  private fun operationFor(deletion: ImpressionDeletion): String =
+    deletionPublicationOperationId(PROVIDER_ID, deletion.name.substringAfterLast('/'))
+
+  private suspend fun acquire(
+    deletion: ImpressionDeletion,
+    attempt: Int,
+    drain: Boolean = true,
+  ): String {
+    val reserved =
+      uploads
+        .acquireRawImpressionUploadEvictionFence(
+          acquireRawImpressionUploadEvictionFenceRequest {
+            dataProviderResourceId = PROVIDER_ID
+            evictionOperationId = operationFor(deletion)
+            requestId = UUID.randomUUID().toString()
+            state = VID_LABELING_EVICTION_FENCE_STATE_APPROVAL_PENDING
+            workItemAttemptNumber = attempt
+          }
+        )
+        .etag
+    if (!drain) return reserved
+    val draining = advanceFence(deletion, reserved, VID_LABELING_EVICTION_FENCE_STATE_DRAINING)
+    return advanceFence(deletion, draining, VID_LABELING_EVICTION_FENCE_STATE_EVICTING)
+  }
+
+  private suspend fun advanceFence(
+    deletion: ImpressionDeletion,
+    fenceEtag: String,
+    fenceState: VidLabelingEvictionFenceState,
+  ): String =
+    uploads
+      .advanceRawImpressionUploadEvictionFence(
+        advanceRawImpressionUploadEvictionFenceRequest {
+          dataProviderResourceId = PROVIDER_ID
+          evictionOperationId = operationFor(deletion)
+          requestId = UUID.randomUUID().toString()
+          state = fenceState
+          etag = fenceEtag
+        }
+      )
+      .etag
+
+  private suspend fun release(deletion: ImpressionDeletion, fenceEtag: String) {
+    uploads.releaseRawImpressionUploadEvictionFence(
+      releaseRawImpressionUploadEvictionFenceRequest {
+        dataProviderResourceId = PROVIDER_ID
+        evictionOperationId = operationFor(deletion)
+        requestId = UUID.randomUUID().toString()
+        etag = fenceEtag
+      }
+    )
+  }
 
   companion object {
     @get:ClassRule @JvmStatic val emulator = SpannerEmulatorRule()
