@@ -78,6 +78,7 @@ class DataAvailabilityMonitor(
   private val impressionMetadataStub: ImpressionMetadataServiceCoroutineStub?,
   private val dataProviderName: String?,
   private val clock: () -> Instant = { Instant.now() },
+  private val storageRoot: String? = null,
 ) {
   init {
     require(!edpImpressionPath.startsWith("/")) { "edpImpressionPath cannot start with a slash" }
@@ -218,11 +219,31 @@ class DataAvailabilityMonitor(
 
     val statuses =
       activeModelLines.map { modelLineKey ->
-        val window = monitoringWindows[modelLineKey.toName()]
-        val dateInfo =
-          getDateInfoForModelLine(modelLineKey, spuriousDeletionInterval, unprocessedDoneThreshold)
-            .within(window)
-        buildFullStatus(modelLineKey, dateInfo, today, maxStaleDays, window)
+        val modelLine = modelLineKey.toName()
+        val window = monitoringWindows[modelLine]
+        var completed = false
+        try {
+          val dateInfo =
+            getDateInfoForModelLine(
+                modelLineKey,
+                spuriousDeletionInterval,
+                unprocessedDoneThreshold,
+              )
+              .within(window)
+          val status = buildFullStatus(modelLineKey, dateInfo, today, maxStaleDays, window)
+          recordProviderMetrics(status, window, today, maxStaleDays)
+          completed = true
+          status
+        } finally {
+          DataAvailabilityMonitorMetrics.recordCheck(
+            edpImpressionPath,
+            dataProviderName,
+            modelLine,
+            storageRoot,
+            completed,
+            this.clock(),
+          )
+        }
       }
     statuses.forEach { recordMetrics(it) }
     return MonitorResult(statuses = statuses)
@@ -667,6 +688,40 @@ class DataAvailabilityMonitor(
     }
     val dateFolder = blobKey.removePrefix(modelLinePrefix).substringBefore(StorageClient.DELIMITER)
     return runCatching { LocalDate.parse(dateFolder) }.getOrNull()
+  }
+
+  private fun recordProviderMetrics(
+    status: ModelLineStatus,
+    window: MonitoringWindow?,
+    today: LocalDate,
+    maxStaleDays: Int,
+  ) {
+    val labels =
+      DataAvailabilityMonitorMetrics.attributes(
+        edpImpressionPath,
+        dataProviderName,
+        status.modelLineKey.toName(),
+        storageRoot,
+      )
+    status.staleDays?.let {
+      DataAvailabilityMonitorMetrics.providerStaleDays.set(it.toLong(), labels)
+    }
+    status.gapDates?.let { gapDates ->
+      DataAvailabilityMonitorMetrics.providerGapDates.set(gapDates.size.toLong(), labels)
+      val overdueGapCount = gapDates.count { today.isAfter(it.plusDays(maxStaleDays.toLong())) }
+      DataAvailabilityMonitorMetrics.providerOverdueGapDates.set(overdueGapCount.toLong(), labels)
+    }
+    status.isStale?.let { isStale ->
+      val overdue = isStale && (window == null || window.contains(today))
+      DataAvailabilityMonitorMetrics.providerOverdue.set(if (overdue) 1 else 0, labels)
+    }
+    // A closed or future model line cannot be late. When cutover supplies a known first
+    // expected date, allow the same delivery grace as the configured stale-days threshold.
+    val noCompletedUpload =
+      status.staleDays == null &&
+        (window == null || window.contains(today)) &&
+        (window?.startDate?.let { today.isAfter(it.plusDays(maxStaleDays.toLong())) } ?: true)
+    DataAvailabilityMonitorMetrics.noCompletedUpload.set(if (noCompletedUpload) 1 else 0, labels)
   }
 
   private fun recordMetrics(status: ModelLineStatus) {
