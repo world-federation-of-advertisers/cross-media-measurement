@@ -22,7 +22,6 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.flatMapMerge
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.toList
@@ -160,8 +159,6 @@ class ImpressionDeletionBatchStager(
     val batch = manifests.loadBatch(sealed, index)
     if (manifests.loadReceipt(sealed, batch) == null) {
       manifests.assertPredecessorStaged(sealed, index)
-      val rankMatches =
-        if (deletion.purgeRankMaps) checkNotNull(manifests.loadRankMatches(sealed, batch)) else null
       val planId = ImpressionDeletionTasks.id(ImpressionDeletionTasks.plan(deletion.name))
       val results =
         manifests.withStagingAttempt(sealed, index, attemptNumber) { uploads ->
@@ -174,7 +171,6 @@ class ImpressionDeletionBatchStager(
             )
           var inputIds: Set<String>? = null
           sources(batch, keepArchives = request.scope.archiveAction == PURGE_ARCHIVED_FILES)
-            .filter { rankMatches == null || it.version in rankMatches }
             .flatMapMerge(concurrency = maxFilesInParallel) { source ->
               val buckets = inputIds ?: readIds(request).also { inputIds = it }
               val original = source.version
