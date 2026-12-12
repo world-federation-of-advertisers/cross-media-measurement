@@ -94,9 +94,6 @@ class ImpressionScrubAppRunner : BaseTeeAppRunner() {
         val columns = config.eventIdColumnsByProvider.getValue(name)
         val rankSource =
           properties.getProperty("$providerId.rank-prefix")?.let {
-            require(!config.rankUserIdColumns[name].isNullOrEmpty()) {
-              "Rank-map storage requires a configured memoized VID labeler user ID"
-            }
             properties.prefix("$providerId.rank-prefix").also { namespaces += it }
           }
         val archives =
@@ -203,6 +200,12 @@ class ImpressionScrubAppRunner : BaseTeeAppRunner() {
             canPurgeRankMaps = providerStorage.ranks != null,
             cleanupStaging = {
               versions.purgeBatchedStaging(staging.child("batched").child(planId).toUri())
+            },
+            firstUnmappedRankModelLine = {
+              inventory.firstUnmappedRankModelLine(
+                config.rankUserIdColumns[provider].orEmpty().keys,
+                versions,
+              )
             },
             savedRawFingerprintSources = inventory.streamSavedRawFingerprintSources(),
           )

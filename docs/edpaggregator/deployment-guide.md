@@ -2660,9 +2660,10 @@ Rebuild or retire any pre-release maps keyed by event ID before enabling the fla
 
 Keep the user ID mapping fixed for each provider and model line as long as any of its rank maps
 are retained. Keep mappings for retired model lines and retain their original registrations for
-archive cleanup. The worker fails if it cannot resolve the model line of a registered rank map.
-Rank cleanup requires access to both current and older copies of the raw Parquet and registered
-rank maps.
+archive cleanup. Before staging replacements for a request with rank cleanup, the planner
+checks that the configured mappings cover the model lines whose rank maps it needs to read.
+If a mapping is missing, restore it and submit a new deletion request. Rank cleanup requires
+access to both current and older copies of the raw Parquet and registered rank maps.
 
 When a registered rank map changes, the worker writes it at a new object name. Metadata Storage
 then switches the registration in one transaction and retains the snapshot's original computation

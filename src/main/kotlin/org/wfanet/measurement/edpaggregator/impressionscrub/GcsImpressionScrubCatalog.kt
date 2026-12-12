@@ -25,6 +25,7 @@ import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.fold
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.toList
+import org.wfanet.measurement.edpaggregator.impressionscrub.GcsImpressionScrubVersions.Companion.ARCHIVE_ORIGIN
 import org.wfanet.measurement.edpaggregator.v1alpha.EncryptedDek
 import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionScrubRequestParams.ArchivedFilesAction.PURGE_ARCHIVED_FILES
 
@@ -454,17 +455,9 @@ class GcsImpressionScrubCatalog(
     families: Map<String, ImpressionScrubPublicationStore.RankArchiveFamily>,
     archive: GcsImpressionScrubVersions.Archive,
   ) =
-    checkNotNull(families[rankArchiveOriginUri(archive)]) {
+    checkNotNull(families[archive.rankArchiveOriginUri()]) {
       "Cannot find the original registration for a retained rank archive"
     }
-
-  private fun rankArchiveOriginUri(archive: GcsImpressionScrubVersions.Archive): String {
-    val origin = checkNotNull(archive.metadata[ARCHIVE_ORIGIN]) { "Missing archive provenance" }
-    check((origin.substringAfterLast('#', "").toLongOrNull() ?: 0L) > 0L) {
-      "Missing original generation for a retained rank archive"
-    }
-    return origin.substringBeforeLast('#')
-  }
 
   private fun rankMetadata(dek: EncryptedDek, checksum: ByteString): Map<String, String> =
     mapOf(
@@ -477,7 +470,6 @@ class GcsImpressionScrubCatalog(
       .decode(checkNotNull(archive.metadata[key]) { "Missing rank archive metadata" })
 
   companion object {
-    private const val ARCHIVE_ORIGIN = "edpa-archive-origin"
     private const val ARCHIVE_RANK_DEK = "edpa-archive-encrypted-dek"
     private const val ARCHIVE_RANK_CHECKSUM = "edpa-archive-checksum"
   }

@@ -329,7 +329,19 @@ class GcsImpressionScrubVersions(
       retained.size.toLong()
     }
 
-  data class Archive(val version: ScrubObjectVersion, val metadata: Map<String, String?>)
+  data class Archive(val version: ScrubObjectVersion, val metadata: Map<String, String?>) {
+    fun rankArchiveOriginUri(): String {
+      val origin = checkNotNull(metadata[ARCHIVE_ORIGIN]) { "Missing archive provenance" }
+      check((origin.substringAfterLast('#', "").toLongOrNull() ?: 0L) > 0L) {
+        "Missing original generation for a retained rank archive"
+      }
+      return origin.substringBeforeLast('#')
+    }
+  }
+
+  companion object {
+    const val ARCHIVE_ORIGIN = "edpa-archive-origin"
+  }
 
   /** Enumerates private archive object families, including families with only deleted versions. */
   fun archiveUris(prefix: String) =
