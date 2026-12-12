@@ -319,6 +319,8 @@ spanner_emulator_test(
 
 spanner_emulator_test(
     name = "SpannerRawImpressionUploadModelLineServiceTest",
+    # Each case creates a database and applies the EDPA migrations.
+    timeout = "long",
     srcs = ["SpannerRawImpressionUploadModelLineServiceTest.kt"],
     test_class = "org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.SpannerRawImpressionUploadModelLineServiceTest",
     deps = [
@@ -453,6 +455,7 @@ spanner_emulator_test(
     srcs = ["ImpressionScrubPublicationJournalTest.kt"],
     test_class = "org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.ImpressionScrubPublicationJournalTest",
     deps = [
+        "//src/main/kotlin/org/wfanet/measurement/edpaggregator/deploy/gcloud/spanner:spanner_impression_scrub_publication_service",
         "//src/main/kotlin/org/wfanet/measurement/edpaggregator/deploy/gcloud/spanner:spanner_raw_impression_upload_file_service",
         "//src/main/kotlin/org/wfanet/measurement/edpaggregator/deploy/gcloud/spanner:spanner_raw_impression_upload_service",
         "//src/main/kotlin/org/wfanet/measurement/edpaggregator/deploy/gcloud/spanner/db",

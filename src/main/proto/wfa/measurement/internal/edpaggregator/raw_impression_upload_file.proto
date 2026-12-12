@@ -56,7 +56,16 @@ message RawImpressionUploadFile {
   // for legacy files.
   int64 blob_generation = 10;
 
-  // Cloud Storage creation time of the originally registered generation.
-  // The server persists this only after it verifies the supplied time.
+  // Verified Cloud Storage creation time of the originally registered
+  // generation, including when that generation has since been replaced.
   google.protobuf.Timestamp source_blob_create_time = 11;
+
+  // Server-verified origin of a file replaced by impression deletion. Only
+  // Metadata Storage sets this; create requests cannot supply it.
+  ReplacementSource replacement_source = 12;
+
+  message ReplacementSource {
+    string blob_uri = 1;
+    int64 blob_generation = 2;
+  }
 }

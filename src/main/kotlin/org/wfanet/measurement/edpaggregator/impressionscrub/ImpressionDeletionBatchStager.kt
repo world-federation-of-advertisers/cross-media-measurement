@@ -51,6 +51,9 @@ class ImpressionDeletionBatchStager(
     val cleanupStaging: suspend () -> Unit,
     val firstUnmappedRankModelLine: suspend () -> String?,
     val savedRawFingerprintSources: Flow<RawFingerprintSource> = emptyFlow(),
+    val archiveInventory: ((ScrubObjectVersion) -> Boolean) -> Flow<ImpressionScrubFileFamily> = {
+      inventory
+    },
   )
 
   fun interface Publisher {

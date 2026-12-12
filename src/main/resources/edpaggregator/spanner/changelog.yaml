@@ -169,3 +169,6 @@ databaseChangeLog:
   - include:
       file: add-raw-impression-source-create-times.sql
       relativeToChangeLogFile: true
+  - include:
+      file: add-impression-scrub-raw-relocation.sql
+      relativeToChangeLogFile: true

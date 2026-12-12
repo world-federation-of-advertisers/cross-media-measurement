@@ -103,6 +103,10 @@ class ImpressionScrubAppRunner : BaseTeeAppRunner() {
           properties.getProperty("$providerId.archive-prefix")?.let {
             properties.prefix("$providerId.archive-prefix").also { namespaces += it }
           }
+        val managedRaw =
+          properties.getProperty("$providerId.managed-raw-prefix")?.let {
+            properties.prefix("$providerId.managed-raw-prefix").also { namespaces += it }
+          }
         inventoryFor[name] = { scope ->
           GcsImpressionScrubInventory(
             scope,
@@ -117,6 +121,7 @@ class ImpressionScrubAppRunner : BaseTeeAppRunner() {
             verifiedBuckets,
             archives,
             metadataReadThrottler = metadataReadThrottler,
+            managedRaw = managedRaw,
           )
         }
         val raw =
@@ -135,6 +140,7 @@ class ImpressionScrubAppRunner : BaseTeeAppRunner() {
             raw,
             rankStorage,
             archives,
+            managedRaw,
           )
       }
     for ((index, first) in namespaces.withIndex()) {
@@ -174,6 +180,7 @@ class ImpressionScrubAppRunner : BaseTeeAppRunner() {
         versions,
         stagingPrefixFor = { name -> byProvider.getValue(name).privateStagingPrefix.toUri() },
         archivePrefixFor = { name -> byProvider[name]?.archives?.toUri() },
+        managedRawPrefixFor = { name -> byProvider[name]?.managedRaw?.toUri() },
         maxFilesInParallel = config.maxFilesInParallel,
       )
     val stagingUploads = GcsStagingUploads(storage)
@@ -221,6 +228,9 @@ class ImpressionScrubAppRunner : BaseTeeAppRunner() {
               )
             },
             savedRawFingerprintSources = inventory.streamSavedRawFingerprintSources(),
+            archiveInventory = { alreadyMatched ->
+              inventory.streamRawFileFamilies(request.rawVersionCutoff, alreadyMatched)
+            },
           )
         },
         publisher = publisher,

@@ -71,8 +71,20 @@ class GcsImpressionScrubInventory(
   private val verifiedNoSoftDeletedCopies: Set<String>,
   private val archives: ObjectPrefix? = null,
   private val metadataReadThrottler: Throttler = defaultMetadataReadThrottler,
+  private val managedRaw: ObjectPrefix? = null,
 ) : GrpcImpressionScrubPublicationStore.Inventory {
   private val provider = scope.dataProvider
+  private val rawPrefixes = listOfNotNull(source, managedRaw).sortedBy { it.toUri() + "/" }
+
+  private fun isRaw(id: BlobId): Boolean =
+    rawPrefixes.any { it.contains(id) } && isDataFile(id.name)
+
+  override fun admitsRawRelocation(original: ScrubObjectVersion, destination: String): Boolean =
+    destination != original.uri &&
+      isRaw(id(original.uri)) &&
+      managedRaw?.contains(id(destination)) == true &&
+      isDataFile(id(destination).name)
+
   private val rankPrefix = if (scope.purgeRankMaps) rankSource else null
 
   override fun admitsPublication(
@@ -80,11 +92,13 @@ class GcsImpressionScrubInventory(
     staged: ScrubObjectVersion,
   ): Boolean =
     staging.contains(id(staged.uri)) &&
-      ((source.contains(id(original.uri)) && isDataFile(id(original.uri).name)) ||
-        (rankPrefix?.contains(id(original.uri)) == true))
+      (isRaw(id(original.uri)) || (rankPrefix?.contains(id(original.uri)) == true))
 
   /** Streams generation families in object order for the deletion batch planner. */
-  fun streamRawFileFamilies(cutoff: Instant? = null): Flow<ImpressionScrubFileFamily> =
+  fun streamRawFileFamilies(
+    cutoff: Instant? = null,
+    alreadyMatched: (ScrubObjectVersion) -> Boolean = { false },
+  ): Flow<ImpressionScrubFileFamily> =
     ImpressionDeletionInventory(
         objects = ImpressionDeletionInventory.Objects(::listRaw),
         registrations =
@@ -92,7 +106,7 @@ class GcsImpressionScrubInventory(
             override fun list(uris: List<String>): Flow<Registration> = rawRegistrations(uris)
           },
       )
-      .list(cutoff)
+      .list(cutoff, alreadyMatched)
       .flowOn(Dispatchers.IO)
 
   /** Private archive copies fall outside the batch planner's raw-file namespace. */
@@ -122,9 +136,37 @@ class GcsImpressionScrubInventory(
       }
       .flowOn(Dispatchers.IO)
 
-  private fun listRaw(view: View, startUri: String?, endUri: String?): Iterator<ListedGeneration> {
+  private fun listRaw(view: View, startUri: String?, endUri: String?): Iterator<ListedGeneration> =
+    rawPrefixes
+      .asSequence()
+      .flatMap { prefix ->
+        val uriPrefix = prefix.toUri() + "/"
+        val includesStart = startUri?.startsWith(uriPrefix) == true
+        if (
+          (startUri != null && startUri > uriPrefix && !includesStart) ||
+            (endUri != null && endUri <= uriPrefix)
+        ) {
+          emptySequence()
+        } else {
+          listRawPrefix(
+              prefix,
+              view,
+              startUri?.takeIf { includesStart },
+              endUri?.takeIf { it.startsWith(uriPrefix) },
+            )
+            .asSequence()
+        }
+      }
+      .iterator()
+
+  private fun listRawPrefix(
+    prefix: ObjectPrefix,
+    view: View,
+    startUri: String?,
+    endUri: String?,
+  ): Iterator<ListedGeneration> {
     val options = buildList {
-      add(Storage.BlobListOption.prefix(source.key + "/"))
+      add(Storage.BlobListOption.prefix(prefix.key + "/"))
       startUri?.let { add(Storage.BlobListOption.startOffset(id(it).name)) }
       endUri?.let { add(Storage.BlobListOption.endOffset(id(it).name)) }
       when (view) {
@@ -135,12 +177,12 @@ class GcsImpressionScrubInventory(
     }
     val page =
       try {
-        storage.list(source.bucket, *options.toTypedArray())
+        storage.list(prefix.bucket, *options.toTypedArray())
       } catch (e: StorageException) {
         if (
           view != View.SOFT_DELETED ||
             e.code != 400 ||
-            !storage.canSkipSoftDeletedList(source.bucket, verifiedNoSoftDeletedCopies)
+            !storage.canSkipSoftDeletedList(prefix.bucket, verifiedNoSoftDeletedCopies)
         ) {
           throw e
         }
@@ -180,7 +222,7 @@ class GcsImpressionScrubInventory(
             )
         }
       for (file in page.rawImpressionUploadFilesList) {
-        check(source.contains(id(file.blobUri)) && isDataFile(id(file.blobUri).name)) {
+        check(isRaw(id(file.blobUri))) {
           "A raw registration is outside the configured impression namespace"
         }
         val date = file.eventDate
@@ -233,7 +275,7 @@ class GcsImpressionScrubInventory(
       // A soft-deleted raw file cannot be opened to tell which ranks would need to be
       // removed.
       buildList {
-        val prefixes = listOfNotNull(source, archives?.child("raw"))
+        val prefixes = rawPrefixes + listOfNotNull(archives?.child("raw"))
         for (prefix in prefixes) {
           check(softDeletedRawGenerations(prefix).none()) {
             "Cannot identify rank entries while raw Parquet generations are soft-deleted"
@@ -410,7 +452,7 @@ class GcsImpressionScrubInventory(
             }
           for (file in filePage.rawImpressionUploadFilesList) {
             val objectId = id(file.blobUri)
-            check(source.contains(objectId) && isDataFile(objectId.name)) {
+            check(isRaw(objectId)) {
               "A raw registration is outside the configured impression namespace"
             }
             results += ScrubObjectVersion(file.blobUri, file.blobGeneration)
@@ -425,8 +467,11 @@ class GcsImpressionScrubInventory(
 
   private suspend fun scopedGenerations(): Set<String> =
     withContext(Dispatchers.IO) {
-      (rawGenerations(source, Storage.BlobListOption.versions(true)) +
-          softDeletedRawGenerations(source))
+      rawPrefixes
+        .flatMap { prefix ->
+          rawGenerations(prefix, Storage.BlobListOption.versions(true)) +
+            softDeletedRawGenerations(prefix)
+        }
         .map { it.uri }
         .toSet()
     }
