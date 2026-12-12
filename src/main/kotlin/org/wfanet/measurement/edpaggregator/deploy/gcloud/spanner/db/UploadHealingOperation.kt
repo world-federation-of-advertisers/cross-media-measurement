@@ -124,12 +124,12 @@ suspend fun AsyncDatabaseClient.ReadContext.hasExecutingUploadHealingOperation(
   return executeQuery(
       statement(
         """
-      SELECT UploadHealingOperationId
-      FROM UploadHealingOperation
-      WHERE DataProviderResourceId = @provider
-        AND (State IN UNNEST(@states) OR (State = @attention AND ResumeState IN UNNEST(@states)))
-      LIMIT 1
-      """
+        SELECT UploadHealingOperationId
+        FROM UploadHealingOperation
+        WHERE DataProviderResourceId = @provider
+          AND (State IN UNNEST(@states) OR (State = @attention AND ResumeState IN UNNEST(@states)))
+        LIMIT 1
+        """
           .trimIndent()
       ) {
         bind("provider").to(provider)

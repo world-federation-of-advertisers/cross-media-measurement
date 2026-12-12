@@ -39,8 +39,6 @@ import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionDeletionBatchManif
 import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionDeletionBatchReceipt
 import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionDeletionInventoryChunk
 import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionDeletionPlanManifest
-import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionDeletionRankSourceChunk
-import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionDeletionRankSources
 
 data class ImpressionDeletionBatchConfiguration(
   val limits: ImpressionScrubBatchLimits = ImpressionScrubBatchLimits(),
@@ -348,32 +346,21 @@ class ImpressionDeletionManifests(
     }
   }
 
-  data class BatchResult(
-    val replacements: List<StagedReplacement>,
-    val unavailableArchives: Set<ScrubObjectVersion>,
-  )
-
+  /** Returns null when the batch has not been checked, or an empty list when no rows matched. */
   suspend fun loadReceipt(plan: SealedPlan, batch: ImpressionScrubBatch): List<StagedReplacement>? =
-    loadBatchResult(plan, batch)?.replacements
-
-  /** A missing receipt means the batch did not finish. An unavailable archive is not a miss. */
-  suspend fun loadBatchResult(plan: SealedPlan, batch: ImpressionScrubBatch): BatchResult? =
-    storage.read(receiptKey(plan.attempt, batch.index))?.toBatchResult(batch)
+    storage.read(receiptKey(plan.attempt, batch.index))?.toReplacements(batch)
 
   suspend fun recordReceipt(
     plan: SealedPlan,
     batch: ImpressionScrubBatch,
     replacements: List<StagedReplacement>,
-    unavailableArchives: Set<ScrubObjectVersion> = emptySet(),
   ): List<StagedReplacement> {
     val index = Math.toIntExact(batch.index)
     check(loadBatch(plan, index) == batch) { "Receipt does not match the sealed batch" }
-    assertPredecessorStaged(plan, index)
-    validateReceipt(batch, replacements, unavailableArchives)
+    checkPredecessor(plan, index) { hasValidReceipt(plan, it) }
+    validateReceipt(batch, replacements)
     val receipt =
-      ImpressionDeletionBatchReceipt.newBuilder()
-        .setIndex(Math.toIntExact(batch.index))
-        .setClearsAllIdentities(true)
+      ImpressionDeletionBatchReceipt.newBuilder().setIndex(index).setClearsAllIdentities(true)
     for ((original, staged) in replacements) {
       receipt.addReplacements(
         ImpressionDeletionBatchReceipt.StagedReplacement.newBuilder()
@@ -383,24 +370,25 @@ class ImpressionDeletionManifests(
           .setStagedGeneration(staged.generation)
       )
     }
-    for (unavailable in unavailableArchives) {
-      receipt.addUnavailableArchives(
-        ImpressionDeletionBatchReceipt.UnavailableArchive.newBuilder()
-          .setUri(unavailable.uri)
-          .setGeneration(unavailable.generation)
-      )
-    }
     return storage
       .create(receiptKey(plan.attempt, batch.index), receipt.build().toByteArray())
-      .toBatchResult(batch)
-      .replacements
+      .toReplacements(batch)
   }
 
+  /** Checks for a predecessor before opening any files. Receipt creation validates its contents. */
   suspend fun assertPredecessorStaged(plan: SealedPlan, index: Int) {
+    checkPredecessor(plan, index) { storage.exists(receiptKey(plan.attempt, it.toLong())) }
+  }
+
+  private suspend fun checkPredecessor(
+    plan: SealedPlan,
+    index: Int,
+    hasReceipt: suspend (Int) -> Boolean,
+  ) {
     require(index in 0 until plan.dispatch.batchCount)
     val predecessor = index - plan.dispatch.maxConcurrentBatches
     if (predecessor >= 0) {
-      check(hasReceipt(plan, predecessor)) { "Previous batch in this lane has not staged" }
+      check(hasReceipt(predecessor)) { "Previous batch in this lane has not staged" }
     }
   }
 
@@ -410,18 +398,18 @@ class ImpressionDeletionManifests(
   suspend fun allStaged(plan: SealedPlan): Boolean {
     val count = plan.dispatch.batchCount
     for (index in (count - minOf(plan.dispatch.maxConcurrentBatches, count)) until count) {
-      if (!hasReceipt(plan, index)) return false
+      if (!hasValidReceipt(plan, index)) return false
     }
     return true
   }
 
-  private suspend fun hasReceipt(plan: SealedPlan, index: Int): Boolean {
+  private suspend fun hasValidReceipt(plan: SealedPlan, index: Int): Boolean {
     val receipt = storage.read(receiptKey(plan.attempt, index.toLong())) ?: return false
     receipt.toReplacements(loadBatch(plan, index))
     return true
   }
 
-  private fun ByteArray.toBatchResult(batch: ImpressionScrubBatch): BatchResult {
+  private fun ByteArray.toReplacements(batch: ImpressionScrubBatch): List<StagedReplacement> {
     val receipt = ImpressionDeletionBatchReceipt.parseFrom(this)
     check(receipt.index.toLong() == batch.index)
     check(receipt.clearsAllIdentities) {
@@ -434,20 +422,11 @@ class ImpressionDeletionManifests(
           ScrubObjectVersion(it.stagedUri, it.stagedGeneration),
         )
       }
-    val unavailable =
-      receipt.unavailableArchivesList.mapTo(mutableSetOf()) {
-        ScrubObjectVersion(it.uri, it.generation)
-      }
-    check(unavailable.size == receipt.unavailableArchivesCount) { "Duplicate unavailable archive" }
-    validateReceipt(batch, replacements, unavailable)
-    return BatchResult(replacements, unavailable)
+    validateReceipt(batch, replacements)
+    return replacements
   }
 
-  private fun validateReceipt(
-    batch: ImpressionScrubBatch,
-    replacements: List<StagedReplacement>,
-    unavailableArchives: Set<ScrubObjectVersion>,
-  ) {
+  private fun validateReceipt(batch: ImpressionScrubBatch, replacements: List<StagedReplacement>) {
     val families = batch.families.associateBy { it.uri }
     val originals = HashSet<ScrubObjectVersion>()
     for ((original, _) in replacements) {
@@ -460,92 +439,6 @@ class ImpressionDeletionManifests(
       }
       check(originals.add(original)) { "Duplicate replacement in the batch" }
     }
-    for (unavailable in unavailableArchives) {
-      val family =
-        checkNotNull(families[unavailable.uri]) { "Unavailable archive is outside the batch" }
-      check(
-        unavailable.generation !in family.pinnedArchivedGenerations &&
-          family.archived.any { it.number == unavailable.generation && !it.isSoftDeleted } &&
-          unavailable !in originals
-      ) {
-        "Unavailable source must be an unpinned archive without a replacement"
-      }
-    }
-  }
-
-  /**
-   * Seals exact inputs before reading Parquet so readers cannot lose an expired source on retry.
-   */
-  fun rankSources(attempt: Int, sources: Flow<RawFingerprintSource>): Flow<RawFingerprintSource> =
-    flow {
-      require(attempt > 0)
-      val sealed =
-        storage.read(RANK_SOURCES)
-          ?: run {
-            val chunk = ImpressionDeletionRankSourceChunk.newBuilder()
-            var count = 0
-            suspend fun flush() {
-              val contents = chunk.build().toByteArray()
-              val stored = storage.create(rankSourceChunkKey(attempt, count), contents)
-              check(stored.contentEquals(contents)) {
-                "Rank sources changed during the same attempt"
-              }
-              count = Math.incrementExact(count)
-              chunk.clear()
-            }
-            sources.collect { source ->
-              chunk.addSources(
-                ImpressionDeletionRankSourceChunk.Source.newBuilder()
-                  .setUri(source.version.uri)
-                  .setGeneration(source.version.generation)
-                  .setArchived(source.archived)
-                  .setSoftDeleted(source.isSoftDeleted)
-              )
-              if (chunk.sourcesCount == INVENTORY_CHUNK_SIZE) flush()
-            }
-            if (chunk.sourcesCount != 0) flush()
-            storage.create(
-              RANK_SOURCES,
-              ImpressionDeletionRankSources.newBuilder()
-                .setAttempt(attempt)
-                .setChunkCount(count)
-                .build()
-                .toByteArray(),
-            )
-          }
-      val snapshot = ImpressionDeletionRankSources.parseFrom(sealed)
-      check(snapshot.attempt > 0 && snapshot.chunkCount >= 0) { "Invalid rank source snapshot" }
-      for (index in 0 until snapshot.chunkCount) {
-        val contents =
-          checkNotNull(storage.read(rankSourceChunkKey(snapshot.attempt, index))) {
-            "A rank source snapshot chunk is missing"
-          }
-        val chunk = ImpressionDeletionRankSourceChunk.parseFrom(contents)
-        check(chunk.sourcesCount in 1..INVENTORY_CHUNK_SIZE) {
-          "Invalid rank source snapshot chunk"
-        }
-        for (source in chunk.sourcesList) {
-          emit(
-            RawFingerprintSource(
-              ScrubObjectVersion(source.uri, source.generation),
-              source.archived,
-              isSoftDeleted = source.softDeleted,
-            )
-          )
-        }
-      }
-    }
-
-  suspend fun rankCleanupComplete(): Boolean = storage.exists(RANKS_COMPLETE)
-
-  suspend fun recordRankCleanupComplete() {
-    storage.create(RANKS_COMPLETE, byteArrayOf(1))
-  }
-
-  suspend fun sawUnreadableRankSource(): Boolean = storage.exists(UNREADABLE_RANK_SOURCE)
-
-  suspend fun recordUnreadableRankSource() {
-    storage.create(UNREADABLE_RANK_SOURCE, byteArrayOf(1))
   }
 
   private fun ByteArray.toPlan(): SealedPlan {
@@ -587,26 +480,19 @@ class ImpressionDeletionManifests(
   private fun Generation.toManifest(): ImpressionDeletionBatchManifest.Generation =
     ImpressionDeletionBatchManifest.Generation.newBuilder()
       .setNumber(number)
-      .setSizeBytes(sizeBytes)
       .setSoftDeleted(isSoftDeleted)
       .build()
 
   private fun ImpressionDeletionBatchManifest.Generation.toGeneration() =
-    Generation(number, sizeBytes, softDeleted)
+    Generation(number, sizeBytes = null, isSoftDeleted = softDeleted)
 
   private companion object {
     val SESSION_RECORD_ID = Regex("[a-f0-9-]{36}")
 
     private const val PLAN = "plan.pb"
-    private const val RANKS_COMPLETE = "rank-cleanup-complete.pb"
-    private const val RANK_SOURCES = "rank-sources.pb"
-    private const val UNREADABLE_RANK_SOURCE = "unreadable-rank-source.pb"
     private const val INVENTORY_CHUNK_SIZE = 500
 
     private fun inventoryChunkKey(attempt: Int, index: Int) = "attempt-$attempt/inventory/$index.pb"
-
-    private fun rankSourceChunkKey(attempt: Int, index: Int) =
-      "attempt-$attempt/rank-sources/$index.pb"
 
     private fun batchKey(attempt: Int, index: Int) = "attempt-$attempt/batches/$index.pb"
 

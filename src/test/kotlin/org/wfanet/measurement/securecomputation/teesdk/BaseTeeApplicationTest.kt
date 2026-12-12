@@ -532,7 +532,14 @@ class BaseTeeApplicationTest {
   fun `passes the claimed attempt to the app without a lease`() =
     assertAttemptCallbackReceivesPayloadAndContext(hasLease = false)
 
-  private fun assertAttemptCallbackReceivesPayloadAndContext(hasLease: Boolean) = runBlocking {
+  @Test
+  fun `passes the full WorkItem name for a bare delivery ID`() =
+    assertAttemptCallbackReceivesPayloadAndContext(hasLease = true, deliveryName = "workItem")
+
+  private fun assertAttemptCallbackReceivesPayloadAndContext(
+    hasLease: Boolean,
+    deliveryName: String = "workItems/workItem",
+  ) = runBlocking {
     val testWorkItemAttempt = workItemAttempt {
       name = "workItems/workItem/workItemAttempts/opaque-attempt-id"
       attemptNumber = 4
@@ -569,15 +576,25 @@ class BaseTeeApplicationTest {
     try {
       val consumer = TestMessageConsumer()
       val workItem =
-        createWorkItem(createTestWork(), generation = 7L).toBuilder().setQueue("test-queue").build()
+        createWorkItem(createTestWork(), generation = 7L)
+          .toBuilder()
+          .setName(deliveryName)
+          .setQueue("test-queue")
+          .build()
       fakeSubscriber.send(
         QueueSubscriber.QueueMessage(body = workItem, consumer = consumer, ackId = "attempt-ack-id")
       )
       withTimeout(5_000) { consumer.disposition.await() }
 
+      val requestCaptor = argumentCaptor<CreateWorkItemAttemptRequest>()
+      verifyBlocking(workItemAttemptsServiceMock, times(1)) {
+        createWorkItemAttempt(requestCaptor.capture())
+      }
+      val claimedWorkItemName = requestCaptor.firstValue.parent
+      assertThat(claimedWorkItemName).isEqualTo("workItems/workItem")
       assertThat(received)
         .containsExactly(
-          workItem.workItemParams to WorkItemExecutionContext("workItems/workItem", "test-queue", 4)
+          workItem.workItemParams to WorkItemExecutionContext(claimedWorkItemName, "test-queue", 4)
         )
       assertThat(consumer.ackCount).isEqualTo(1)
       assertThat(consumer.nackCount).isEqualTo(0)

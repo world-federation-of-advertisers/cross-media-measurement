@@ -39,12 +39,17 @@ on:
         description: "Run the metadata query scale test with a reusable 411,720-file account/campaign/adset fixture"
         type: boolean
         default: false
+      vid-labeling-rollout-smoke:
+        description: "Run the publication and zero-membership checks for a VID labeling upgrade"
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 
 jobs:
   run-tests:
+    if: ${{ !inputs.vid-labeling-rollout-smoke }}
     runs-on: ubuntu-24.04
     permissions:
       contents: read
@@ -206,3 +211,104 @@ jobs:
         continue-on-error: true
         uses: world-federation-of-advertisers/actions/bazel-upload-testlogs@390a9ea948eef416333f8c257ef6116552a42d23 # v2.6.0
         if: ${{ !cancelled() && (steps.run-tests.outcome == 'success' || steps.run-tests.outcome == 'failure' || steps.query-scale.outcome == 'success' || steps.query-scale.outcome == 'failure') }}
+
+  check-vid-labeling-smoke-inputs:
+    if: inputs.vid-labeling-rollout-smoke
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Validate smoke environment and ref
+        env:
+          ENVIRONMENT: ${{ inputs.environment }}
+          QUERY_SCALE: ${{ inputs.impression-metadata-query-scale }}
+        run: |
+          if [[ "$QUERY_SCALE" == true ]]; then
+            echo "::error::Select only one special cloud test mode."
+            exit 1
+          fi
+          if [[ "$ENVIRONMENT" != dev && ( "$ENVIRONMENT" != head || "$GITHUB_REF" != refs/heads/main ) ]]; then
+            echo "::error::The VID rollout smoke is supported in Dev, or in Head from main."
+            exit 1
+          fi
+
+  vid-labeling-rollout-smoke:
+    needs: check-vid-labeling-smoke-inputs
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      id-token: write
+    environment: ${{ inputs.environment }}
+    # Share Update CMMS's lock so the smoke cannot overlap a deployment to the same environment.
+    concurrency:
+      group: update-cmms-${{ inputs.environment }}
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+
+      - name: Load CMMS environment configuration
+        id: cmms-config
+        uses: ./.github/actions/load-cmms-environment
+        with:
+          environment: ${{ inputs.environment }}
+
+      - name: Set up Bazel
+        uses: world-federation-of-advertisers/actions/setup-bazel@390a9ea948eef416333f8c257ef6116552a42d23 # v2.6.0
+
+      - name: Authenticate to Google Cloud
+        uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3.0.0
+        with:
+          workload_identity_provider: ${{ fromJSON(steps.cmms-config.outputs.config).WORKLOAD_IDENTITY_PROVIDER }}
+          service_account: ${{ fromJSON(steps.cmms-config.outputs.config).TF_SERVICE_ACCOUNT }}
+
+      - name: Write auth.bazelrc
+        env:
+          BUILDBUDDY_API_KEY: ${{ secrets.BUILDBUDDY_API_KEY }}
+        run: |
+          printf 'build --remote_header=x-buildbuddy-api-key=%s\n' "$BUILDBUDDY_API_KEY" > auth.bazelrc
+
+      - name: Verify concurrent publication and decryption
+        shell: bash
+        run: |
+          export VID_LABELING_PUBLICATION_SMOKE_TEST_PREFIX="gs://$SECURE_COMPUTATION_STORAGE_BUCKET/vid-labeling-publication-smoke"
+          bazel run --config=ci \
+            //src/main/kotlin/org/wfanet/measurement/edpaggregator/tools:VidLabelingPublicationSmoke -- \
+            --project="$GCLOUD_PROJECT" \
+            --blob-prefix="$VID_LABELING_PUBLICATION_SMOKE_TEST_PREFIX/$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" \
+            | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Verify completion without ranking
+        shell: bash
+        env:
+          ENVIRONMENT: ${{ inputs.environment }}
+        run: |
+          config_dir="$GITHUB_WORKSPACE/src/main/terraform/gcloud/cmms/envs/$ENVIRONMENT"
+          tls_dir="$GITHUB_WORKSPACE/src/main/k8s/testing/secretfiles"
+          provider="dataProviders/$(jq -er '.edps[] | select(.name == "edp7") | .resource_id' "$config_dir/dashboard-config.json")"
+          fixture="$RUNNER_TEMP/vid-rollout-fixture.txt"
+          bazel run --config=ci \
+            //src/main/kotlin/org/wfanet/measurement/loadtest/edpaggregator/tools:SeedVidLabelingRolloutSmoke -- \
+            "$config_dir/vid-labeling-dispatcher-config.textproto" "$provider" "${MODEL_LINE_NAME%/modelLines/*}" \
+            "$KINGDOM_PUBLIC_API_TARGET" "$tls_dir" "$SECURE_COMPUTATION_STORAGE_BUCKET" "$EDP7_KEK_URI" \
+            | tee "$fixture"
+
+          # Keep the receipt with the Actions run, including on failure.
+          cat "$fixture" >> "$GITHUB_STEP_SUMMARY"
+          bazel run --config=ci \
+            //src/main/kotlin/org/wfanet/measurement/edpaggregator/tools:VidLabelingRolloutCheck -- \
+            --mode=ZERO_MEMBERSHIP --wait-for-zero-membership --timeout-seconds=1500 \
+            --data-provider="$provider" \
+            --done-blob-uri="$(sed -n 's/^done-uri=//p' "$fixture")" \
+            --done-blob-generation="$(sed -n 's/^done-generation=//p' "$fixture")" \
+            --model-line="$(sed -n 's/^model-line=//p' "$fixture")" \
+            --expected-shards="$(sed -n 's/^expected-shards=//p' "$fixture")" \
+            --edpa-public-api-target="$METADATA_STORAGE_PUBLIC_API_TARGET" \
+            --edpa-public-api-cert-host=localhost \
+            --tls-cert-file="$tls_dir/data_availability_tls.pem" \
+            --tls-key-file="$tls_dir/data_availability_tls.key" \
+            --cert-collection-file="$tls_dir/edp_aggregator_root.pem" \
+            --control-plane-target="$SECURE_COMPUTATION_PUBLIC_API_TARGET" \
+            --control-plane-cert-host=localhost \
+            --control-plane-tls-cert-file="$tls_dir/data_availability_tls.pem" \
+            --control-plane-tls-key-file="$tls_dir/data_availability_tls.key" \
+            --control-plane-cert-collection-file="$tls_dir/secure_computation_root.pem" \
+            | tee -a "$GITHUB_STEP_SUMMARY"
