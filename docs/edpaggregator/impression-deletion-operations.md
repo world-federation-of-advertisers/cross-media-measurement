@@ -732,12 +732,14 @@ This allows up to 2,000 files in flight across the worker pool. Start with
 without memory pressure or increased retries. Keep the default batch size
 limits initially so the queue can spread work across the pool.
 
-Aim for **at least 50 file generations checked per second** in a representative
-synthetic run. At 30 seconds per generation on average and 75% worker
-utilization, 100 VMs can scan 4.5 million generations in about 25 hours. At
-one minute per generation and the same utilization, the scan alone takes
-about 50 hours. Count archived generations that will be read and include a
-realistic number of matching files that need rewriting. Watch VM memory,
+Aim for **at least 50 file generations processed per second** in a representative
+synthetic run. With 100 VMs and 20 processing slots per VM, 75% utilization
+means 1,500 slots are busy on average. If a generation takes 30 seconds on
+average to check and, when needed, rewrite and verify, 1,500 slots process
+50 generations per second. That is about 25 hours for 4.5 million generations.
+At 60 seconds per generation and the same utilization, 25 generations per
+second takes about 50 hours. Count archived generations that will be read and
+include a realistic share of files that need rewriting. Watch VM memory,
 Cloud Storage and Cloud KMS throttling, and retries.
 
 The throughput target applies to parallel file processing. One worker runs
@@ -752,10 +754,9 @@ Measure elapsed time from request acceptance to `SUCCEEDED`. For rank-map
 deletion, also record time from acceptance to `RANKS_CLEANED` to measure the
 wait for memoized work. Record time under each publication fence separately.
 Use the intended archive mode, match rate, and rank-map inventory in the load
-test. Each upload writes a day-only map and a cumulative snapshot per model
-line and subpool.
-The day-only maps can age out; snapshots remain. Confirm the combined time
-fits within 48 hours before setting that expectation for production.
+test. Include retained day-only maps, live cumulative snapshots, and archived
+rank-map generations covered by the selected archive action. Confirm the
+combined time fits within 48 hours before setting that expectation for production.
 
 ## Run the repository cloud acceptance test
 
@@ -778,4 +779,6 @@ and set `EDPA_DELETION_SUBMITTER_ENABLED` to `"true"` in
 `.github/env-configs/dev/cmms.json` before deploying the approved synthetic test
 environment. This pins the certificate on the dev Metadata Storage API. The
 setting defaults to disabled. The test uses the shared EDPA identity for
-seeding and checking the fixture catalog.
+seeding and checking the fixture catalog. The dev fixture expires synthetic
+CSVs in its `requests/` prefix after 14 days. Complete synthetic runs and any
+retries before the original CSV generation expires.
