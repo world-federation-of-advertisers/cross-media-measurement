@@ -32,6 +32,8 @@ option java_outer_classname = "RawImpressionUploadCorrectionCandidateServiceProt
 // candidates.
 service RawImpressionUploadCorrectionCandidateService {
   // Quarantines an exact raw-upload revision pending correction approval.
+  // A new correction returns FAILED_PRECONDITION with reason
+  // IMPRESSION_DELETION_IN_PROGRESS while deletion owns the provider.
   rpc QuarantineRawImpressionUpload(QuarantineRawImpressionUploadRequest)
       returns (QuarantineRawImpressionUploadResponse) {}
 
@@ -40,6 +42,8 @@ service RawImpressionUploadCorrectionCandidateService {
       returns (RawImpressionUpload) {}
 
   // Registers a complete non-additive manifest comparison.
+  // A new registration returns FAILED_PRECONDITION with reason
+  // IMPRESSION_DELETION_IN_PROGRESS while deletion owns the provider.
   rpc RegisterRawImpressionUploadCorrectionCandidate(
       RegisterRawImpressionUploadCorrectionCandidateRequest)
       returns (RegisterRawImpressionUploadCorrectionCandidateResponse) {}

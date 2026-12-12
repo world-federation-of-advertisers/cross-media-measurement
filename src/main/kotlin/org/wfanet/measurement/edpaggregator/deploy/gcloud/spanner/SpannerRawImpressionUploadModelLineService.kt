@@ -1279,10 +1279,8 @@ class SpannerRawImpressionUploadModelLineService(
     val result =
       getRawImpressionUploadByResourceId(dataProviderResourceId, rawImpressionUploadResourceId)
     val upload = result.rawImpressionUpload
-    if (
-      currentState !in PROCESSING_STATES &&
-        result.isHeldForImpressionDeletion(getImpressionDeletionCutoff(dataProviderResourceId))
-    ) {
+    val deletionCutoff = getImpressionDeletionCutoff(dataProviderResourceId)
+    if (currentState !in PROCESSING_STATES && result.isHeldForImpressionDeletion(deletionCutoff)) {
       throw Status.FAILED_PRECONDITION.withDescription(
           "RawImpressionUpload $rawImpressionUploadResourceId is held for impression deletion"
         )
@@ -1293,8 +1291,9 @@ class SpannerRawImpressionUploadModelLineService(
         if (
           upload.evictionOperationId.isNotEmpty() ||
             upload.correctionCandidateId.isNotEmpty() ||
-            hasVidLabelingHealingDispatchGate(dataProviderResourceId) ||
-            hasPendingVidLabelingCorrection(dataProviderResourceId)
+            (deletionCutoff == null &&
+              (hasVidLabelingHealingDispatchGate(dataProviderResourceId) ||
+                hasPendingVidLabelingCorrection(dataProviderResourceId)))
         ) {
           throw Status.FAILED_PRECONDITION.withDescription(
               "RawImpressionUpload $rawImpressionUploadResourceId remains deferred for correction healing"

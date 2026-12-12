@@ -274,7 +274,15 @@ class ImpressionScrubPublicationJournal(
   }
 
   private suspend fun AsyncDatabaseClient.ReadContext.requireNoHealingPins(provider: String) {
-    if (hasPendingVidLabelingCorrection(provider) || hasVidLabelingHealingDispatchGate(provider)) {
+    val healingPinsPresent =
+      if (requireAcceptedDeletion) {
+        // The accepted deletion prevents new healing from starting. Pending corrections cannot
+        // prevent cleanup; otherwise neither the correction nor the deletion could finish.
+        hasExecutingUploadHealingOperation(provider)
+      } else {
+        hasPendingVidLabelingCorrection(provider) || hasVidLabelingHealingDispatchGate(provider)
+      }
+    if (healingPinsPresent) {
       throw PublicationFailure(Failure.HEALING_PINS_PRESENT)
     }
   }
@@ -286,13 +294,13 @@ class ImpressionScrubPublicationJournal(
     executeQuery(
         statement(
           """
-        SELECT RawImpressionUploadId, FileId,
-               COALESCE(CreateBlobGeneration, BlobGeneration) AS CreateBlobGeneration,
-               COALESCE(CreateSizeBytes, SizeBytes) AS CreateSizeBytes
-        FROM RawImpressionUploadFile
-        WHERE DataProviderResourceId = @provider AND BlobUri = @uri
-          AND BlobGeneration = @generation AND DeleteTime IS NULL
-        """
+          SELECT RawImpressionUploadId, FileId,
+                 COALESCE(CreateBlobGeneration, BlobGeneration) AS CreateBlobGeneration,
+                 COALESCE(CreateSizeBytes, SizeBytes) AS CreateSizeBytes
+          FROM RawImpressionUploadFile
+          WHERE DataProviderResourceId = @provider AND BlobUri = @uri
+            AND BlobGeneration = @generation AND DeleteTime IS NULL
+          """
             .trimIndent()
         ) {
           bind("provider").to(provider)
