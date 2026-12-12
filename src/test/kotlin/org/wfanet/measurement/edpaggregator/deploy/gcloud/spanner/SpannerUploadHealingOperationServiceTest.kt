@@ -85,7 +85,7 @@ class SpannerUploadHealingOperationServiceTest {
         getUploadHealingOperationRequest {
           dataProviderResourceId = DATA_PROVIDER_ID
           uploadHealingOperationId = OPERATION_ID
-        },
+        }
       )
 
     assertThat(created.stepsList.single().state)
@@ -118,7 +118,7 @@ class SpannerUploadHealingOperationServiceTest {
           action = AdvanceUploadHealingStepRequest.Action.RECORD_RECOVERY
           recoveryDoneBlobGeneration = RECOVERY_GENERATION
           requestId = STARTED_REQUEST_ID
-        },
+        }
       )
 
     assertThat(started.recoveryDoneBlobGeneration).isEqualTo(RECOVERY_GENERATION)
@@ -144,11 +144,11 @@ class SpannerUploadHealingOperationServiceTest {
         getUploadHealingOperationRequest {
           dataProviderResourceId = DATA_PROVIDER_ID
           uploadHealingOperationId = OPERATION_ID
-        },
+        }
       )
     assertThat(pendingOperation.state)
       .isEqualTo(
-        UploadHealingOperation.State.UPLOAD_HEALING_OPERATION_STATE_AVAILABILITY_HANDOFF_PENDING,
+        UploadHealingOperation.State.UPLOAD_HEALING_OPERATION_STATE_AVAILABILITY_HANDOFF_PENDING
       )
     assertThat(service.advanceUploadHealingStep(completeRequest)).isEqualTo(completed)
     val attentionOperation =
@@ -159,11 +159,11 @@ class SpannerUploadHealingOperationServiceTest {
           etag = pendingOperation.etag
           state = UploadHealingOperation.State.UPLOAD_HEALING_OPERATION_STATE_NEEDS_ATTENTION
           requestId = HANDOFF_ATTENTION_REQUEST_ID
-        },
+        }
       )
     assertThat(attentionOperation.resumeState)
       .isEqualTo(
-        UploadHealingOperation.State.UPLOAD_HEALING_OPERATION_STATE_AVAILABILITY_HANDOFF_PENDING,
+        UploadHealingOperation.State.UPLOAD_HEALING_OPERATION_STATE_AVAILABILITY_HANDOFF_PENDING
       )
     val resumedOperation =
       service.retryUploadHealingOperation(
@@ -172,11 +172,11 @@ class SpannerUploadHealingOperationServiceTest {
           uploadHealingOperationId = OPERATION_ID
           etag = attentionOperation.etag
           requestId = HANDOFF_RETRY_REQUEST_ID
-        },
+        }
       )
     assertThat(resumedOperation.state)
       .isEqualTo(
-        UploadHealingOperation.State.UPLOAD_HEALING_OPERATION_STATE_AVAILABILITY_HANDOFF_PENDING,
+        UploadHealingOperation.State.UPLOAD_HEALING_OPERATION_STATE_AVAILABILITY_HANDOFF_PENDING
       )
     val completeOperationRequest = advanceUploadHealingOperationRequest {
       dataProviderResourceId = DATA_PROVIDER_ID
@@ -208,7 +208,7 @@ class SpannerUploadHealingOperationServiceTest {
             action = AdvanceUploadHealingStepRequest.Action.CONFIRM_REPLACEMENT
             replacementRawImpressionUploadResourceId = REPLACEMENT_UPLOAD_ID
             requestId = COMPLETE_REQUEST_ID
-          },
+          }
         )
 
       assertThat(completed.state)
@@ -242,7 +242,7 @@ class SpannerUploadHealingOperationServiceTest {
               action = AdvanceUploadHealingStepRequest.Action.CONFIRM_REPLACEMENT
               replacementRawImpressionUploadResourceId = REPLACEMENT_UPLOAD_ID
               requestId = COMPLETE_REQUEST_ID
-            },
+            }
           )
         }
 
@@ -251,7 +251,7 @@ class SpannerUploadHealingOperationServiceTest {
     }
 
   private suspend fun checkpointRecoveryWithDeferredRevision(
-    replacementOperationId: String,
+    replacementOperationId: String
   ): Pair<SpannerUploadHealingOperationService, UploadHealingStep> {
     insertCorrectionCandidate(CANDIDATE_IDS[0])
     insertUploadGraph(
@@ -271,14 +271,14 @@ class SpannerUploadHealingOperationServiceTest {
           etag = created.stepsList.single().etag
           action = AdvanceUploadHealingStepRequest.Action.CONFIRM_EVICTION
           requestId = WAITING_REQUEST_ID
-        },
+        }
       )
     val operation =
       service.getUploadHealingOperation(
         getUploadHealingOperationRequest {
           dataProviderResourceId = DATA_PROVIDER_ID
           uploadHealingOperationId = OPERATION_ID
-        },
+        }
       )
     service.advanceUploadHealingOperation(
       advanceUploadHealingOperationRequest {
@@ -287,7 +287,7 @@ class SpannerUploadHealingOperationServiceTest {
         etag = operation.etag
         state = UploadHealingOperation.State.UPLOAD_HEALING_OPERATION_STATE_REPLAYING
         requestId = UUID.randomUUID().toString()
-      },
+      }
     )
     val started =
       service.advanceUploadHealingStep(
@@ -299,7 +299,7 @@ class SpannerUploadHealingOperationServiceTest {
           action = AdvanceUploadHealingStepRequest.Action.RECORD_RECOVERY
           recoveryDoneBlobGeneration = RECOVERY_GENERATION
           requestId = STARTED_REQUEST_ID
-        },
+        }
       )
     spannerDatabase.databaseClient.write(
       listOf(
@@ -337,7 +337,7 @@ class SpannerUploadHealingOperationServiceTest {
           .set("UpdateTime")
           .to(Value.COMMIT_TIMESTAMP)
           .build(),
-      ),
+      )
     )
     return service to started
   }
@@ -368,7 +368,7 @@ class SpannerUploadHealingOperationServiceTest {
         etag = operation.stepsList.single().etag
         action = AdvanceUploadHealingStepRequest.Action.CONFIRM_EVICTION
         requestId = WAITING_REQUEST_ID
-      },
+      }
     )
 
     val fence =
@@ -381,11 +381,11 @@ class SpannerUploadHealingOperationServiceTest {
         getUploadHealingOperationRequest {
           dataProviderResourceId = DATA_PROVIDER_ID
           uploadHealingOperationId = OPERATION_ID
-        },
+        }
       )
     assertThat(pendingOperation.state)
       .isEqualTo(
-        UploadHealingOperation.State.UPLOAD_HEALING_OPERATION_STATE_AVAILABILITY_HANDOFF_PENDING,
+        UploadHealingOperation.State.UPLOAD_HEALING_OPERATION_STATE_AVAILABILITY_HANDOFF_PENDING
       )
     assertThat(readCorrectionCandidate(CANDIDATE_IDS[1]).state)
       .isEqualTo(RawImpressionUploadCorrectionCandidate.State.STATE_PENDING)
@@ -405,7 +405,7 @@ class SpannerUploadHealingOperationServiceTest {
             planStep(1L, SOURCE_UPLOAD_ID),
             planStep(2L, SUCCESSOR_UPLOAD_ID, candidateId = CANDIDATE_IDS[1]),
           ),
-        ),
+        )
       )
 
     assertThat(operation.state)
@@ -437,8 +437,8 @@ class SpannerUploadHealingOperationServiceTest {
           .to(null as Long?)
           .set("OutputManifestState")
           .to(null as Long?)
-          .build(),
-      ),
+          .build()
+      )
     )
 
     val operation =
@@ -446,13 +446,13 @@ class SpannerUploadHealingOperationServiceTest {
         getUploadHealingOperationRequest {
           dataProviderResourceId = DATA_PROVIDER_ID
           uploadHealingOperationId = OPERATION_ID
-        },
+        }
       )
 
     assertThat(operation.planFormatVersion).isEqualTo(1)
     assertThat(operation.outputManifestState)
       .isEqualTo(
-        UploadHealingOperation.OutputManifestState.UPLOAD_HEALING_OUTPUT_MANIFEST_STATE_FINALIZED,
+        UploadHealingOperation.OutputManifestState.UPLOAD_HEALING_OUTPUT_MANIFEST_STATE_FINALIZED
       )
   }
 
@@ -468,7 +468,7 @@ class SpannerUploadHealingOperationServiceTest {
           uploadHealingOperationId = OPERATION_ID
           uploadHealingOperation = initial.uploadHealingOperation
           requestId = CREATE_REQUEST_ID
-        },
+        }
       )
     val refreshRequest = reconcileUploadHealingOperationRequest {
       dataProviderResourceId = DATA_PROVIDER_ID
@@ -506,7 +506,7 @@ class SpannerUploadHealingOperationServiceTest {
         uploadHealingOperationId = OPERATION_ID
         uploadHealingOperation = initial.uploadHealingOperation
         requestId = CREATE_REQUEST_ID
-      },
+      }
     )
 
     val exception =
@@ -523,7 +523,7 @@ class SpannerUploadHealingOperationServiceTest {
               }
             etag = "stale"
             requestId = RECONCILE_REQUEST_ID
-          },
+          }
         )
       }
 
@@ -544,7 +544,7 @@ class SpannerUploadHealingOperationServiceTest {
         uploadHealingOperationId = OPERATION_ID
         uploadHealingOperation = request.uploadHealingOperation
         requestId = CREATE_REQUEST_ID
-      },
+      }
     )
 
     val error =
@@ -555,7 +555,7 @@ class SpannerUploadHealingOperationServiceTest {
             uploadHealingOperationId = OPERATION_ID
             uploadHealingOperation = request.uploadHealingOperation.copy { reason = "different" }
             requestId = CREATE_REQUEST_ID
-          },
+          }
         )
       }
 
@@ -574,7 +574,7 @@ class SpannerUploadHealingOperationServiceTest {
           uploadHealingOperationId = OPERATION_ID
           uploadHealingOperation = request.uploadHealingOperation
           requestId = CREATE_REQUEST_ID
-        },
+        }
       )
     service.reconcileUploadHealingOperation(
       reconcileUploadHealingOperationRequest {
@@ -583,7 +583,7 @@ class SpannerUploadHealingOperationServiceTest {
         uploadHealingOperation = request.uploadHealingOperation
         etag = created.etag
         requestId = RECONCILE_REQUEST_ID
-      },
+      }
     )
 
     val error =
@@ -595,7 +595,7 @@ class SpannerUploadHealingOperationServiceTest {
             uploadHealingOperation = request.uploadHealingOperation.copy { reason = "different" }
             etag = created.etag
             requestId = RECONCILE_REQUEST_ID
-          },
+          }
         )
       }
 
@@ -608,7 +608,7 @@ class SpannerUploadHealingOperationServiceTest {
     val service = SpannerUploadHealingOperationService(spannerDatabase.databaseClient)
     val created =
       service.reconcileUploadHealingOperation(
-        draftRequest(listOf(CANDIDATE_IDS[0]), listOf(planStep(1L, SOURCE_UPLOAD_ID))),
+        draftRequest(listOf(CANDIDATE_IDS[0]), listOf(planStep(1L, SOURCE_UPLOAD_ID)))
       )
     val approved =
       service.approveUploadHealingOperation(
@@ -618,10 +618,10 @@ class SpannerUploadHealingOperationServiceTest {
           etag = created.etag
           candidateDecisions +=
             approvalDecision(
-              RawImpressionUploadCorrectionCandidate.Decision.DECISION_APPLY_CANDIDATE,
+              RawImpressionUploadCorrectionCandidate.Decision.DECISION_APPLY_CANDIDATE
             )
           requestId = APPROVE_REQUEST_ID
-        },
+        }
       )
     service.advanceUploadHealingOperation(
       advanceUploadHealingOperationRequest {
@@ -630,7 +630,7 @@ class SpannerUploadHealingOperationServiceTest {
         etag = approved.etag
         state = UploadHealingOperation.State.UPLOAD_HEALING_OPERATION_STATE_EVICTING
         requestId = UUID.randomUUID().toString()
-      },
+      }
     )
 
     val error =
@@ -642,7 +642,7 @@ class SpannerUploadHealingOperationServiceTest {
             etag = approved.etag
             state = UploadHealingOperation.State.UPLOAD_HEALING_OPERATION_STATE_EVICTING
             requestId = UUID.randomUUID().toString()
-          },
+          }
         )
       }
 
@@ -655,7 +655,7 @@ class SpannerUploadHealingOperationServiceTest {
     val service = SpannerUploadHealingOperationService(spannerDatabase.databaseClient)
     val created =
       service.reconcileUploadHealingOperation(
-        draftRequest(listOf(CANDIDATE_IDS[0]), listOf(planStep(1L, SOURCE_UPLOAD_ID))),
+        draftRequest(listOf(CANDIDATE_IDS[0]), listOf(planStep(1L, SOURCE_UPLOAD_ID)))
       )
     val approved =
       service.approveUploadHealingOperation(
@@ -665,10 +665,10 @@ class SpannerUploadHealingOperationServiceTest {
           etag = created.etag
           candidateDecisions +=
             approvalDecision(
-              RawImpressionUploadCorrectionCandidate.Decision.DECISION_APPLY_CANDIDATE,
+              RawImpressionUploadCorrectionCandidate.Decision.DECISION_APPLY_CANDIDATE
             )
           requestId = APPROVE_REQUEST_ID
-        },
+        }
       )
     val request = advanceUploadHealingOperationRequest {
       dataProviderResourceId = DATA_PROVIDER_ID
@@ -690,7 +690,7 @@ class SpannerUploadHealingOperationServiceTest {
     val service = SpannerUploadHealingOperationService(spannerDatabase.databaseClient)
     val created =
       service.reconcileUploadHealingOperation(
-        draftRequest(listOf(CANDIDATE_IDS[0]), listOf(planStep(1L, SOURCE_UPLOAD_ID))),
+        draftRequest(listOf(CANDIDATE_IDS[0]), listOf(planStep(1L, SOURCE_UPLOAD_ID)))
       )
     val approved =
       service.approveUploadHealingOperation(
@@ -700,10 +700,10 @@ class SpannerUploadHealingOperationServiceTest {
           etag = created.etag
           candidateDecisions +=
             approvalDecision(
-              RawImpressionUploadCorrectionCandidate.Decision.DECISION_APPLY_CANDIDATE,
+              RawImpressionUploadCorrectionCandidate.Decision.DECISION_APPLY_CANDIDATE
             )
           requestId = APPROVE_REQUEST_ID
-        },
+        }
       )
     service.advanceUploadHealingOperation(
       advanceUploadHealingOperationRequest {
@@ -712,7 +712,7 @@ class SpannerUploadHealingOperationServiceTest {
         etag = approved.etag
         state = UploadHealingOperation.State.UPLOAD_HEALING_OPERATION_STATE_DRAINING
         requestId = ADVANCE_REQUEST_ID
-      },
+      }
     )
 
     val error =
@@ -724,7 +724,7 @@ class SpannerUploadHealingOperationServiceTest {
             etag = approved.etag
             state = UploadHealingOperation.State.UPLOAD_HEALING_OPERATION_STATE_EVICTING
             requestId = ADVANCE_REQUEST_ID
-          },
+          }
         )
       }
 
@@ -744,7 +744,7 @@ class SpannerUploadHealingOperationServiceTest {
             draftRequest(listOf(CANDIDATE_IDS[0]), listOf(planStep(1L, SOURCE_UPLOAD_ID)))
               .uploadHealingOperation
           requestId = CREATE_REQUEST_ID
-        },
+        }
       )
     spannerDatabase.databaseClient.write(
       listOf(
@@ -759,8 +759,8 @@ class SpannerUploadHealingOperationServiceTest {
           .to(CANDIDATE_IDS[1])
           .set("UpdateTime")
           .to(Value.COMMIT_TIMESTAMP)
-          .build(),
-      ),
+          .build()
+      )
     )
     insertCorrectionCandidate(CANDIDATE_IDS[1])
 
@@ -777,7 +777,7 @@ class SpannerUploadHealingOperationServiceTest {
               .uploadHealingOperation
           etag = initial.etag
           requestId = RECONCILE_REQUEST_ID
-        },
+        }
       )
 
     assertThat(refreshed.rawImpressionUploadCorrectionCandidateIdsList)
@@ -806,9 +806,11 @@ class SpannerUploadHealingOperationServiceTest {
           )
           .copy {
             if (index == 1) {
-              uploadHealingOperation = uploadHealingOperation.copy {
-                state = UploadHealingOperation.State.UPLOAD_HEALING_OPERATION_STATE_NEEDS_ATTENTION
-              }
+              uploadHealingOperation =
+                uploadHealingOperation.copy {
+                  state =
+                    UploadHealingOperation.State.UPLOAD_HEALING_OPERATION_STATE_NEEDS_ATTENTION
+                }
             }
           }
       service.reconcileUploadHealingOperation(request)
@@ -819,10 +821,12 @@ class SpannerUploadHealingOperationServiceTest {
         listUploadHealingOperationsRequest {
           dataProviderResourceId = DATA_PROVIDER_ID
           pageSize = 1
-          filter = ListUploadHealingOperationsRequestKt.filter {
-            stateIn += UploadHealingOperation.State.UPLOAD_HEALING_OPERATION_STATE_APPROVAL_REQUIRED
-          }
-        },
+          filter =
+            ListUploadHealingOperationsRequestKt.filter {
+              stateIn +=
+                UploadHealingOperation.State.UPLOAD_HEALING_OPERATION_STATE_APPROVAL_REQUIRED
+            }
+        }
       )
     val second =
       service.listUploadHealingOperations(
@@ -830,10 +834,12 @@ class SpannerUploadHealingOperationServiceTest {
           dataProviderResourceId = DATA_PROVIDER_ID
           pageSize = 1
           pageToken = first.nextPageToken
-          filter = ListUploadHealingOperationsRequestKt.filter {
-            stateIn += UploadHealingOperation.State.UPLOAD_HEALING_OPERATION_STATE_APPROVAL_REQUIRED
-          }
-        },
+          filter =
+            ListUploadHealingOperationsRequestKt.filter {
+              stateIn +=
+                UploadHealingOperation.State.UPLOAD_HEALING_OPERATION_STATE_APPROVAL_REQUIRED
+            }
+        }
       )
 
     assertThat(first.uploadHealingOperationsList.map { it.uploadHealingOperationId })
@@ -848,10 +854,11 @@ class SpannerUploadHealingOperationServiceTest {
           dataProviderResourceId = DATA_PROVIDER_ID
           pageSize = 1
           pageToken = first.nextPageToken
-          filter = ListUploadHealingOperationsRequestKt.filter {
-            stateIn += UploadHealingOperation.State.UPLOAD_HEALING_OPERATION_STATE_NEEDS_ATTENTION
-          }
-        },
+          filter =
+            ListUploadHealingOperationsRequestKt.filter {
+              stateIn += UploadHealingOperation.State.UPLOAD_HEALING_OPERATION_STATE_NEEDS_ATTENTION
+            }
+        }
       )
     }
     assertFailsWith<IllegalArgumentException> {
@@ -860,10 +867,12 @@ class SpannerUploadHealingOperationServiceTest {
           dataProviderResourceId = "another-data-provider"
           pageSize = 1
           pageToken = first.nextPageToken
-          filter = ListUploadHealingOperationsRequestKt.filter {
-            stateIn += UploadHealingOperation.State.UPLOAD_HEALING_OPERATION_STATE_APPROVAL_REQUIRED
-          }
-        },
+          filter =
+            ListUploadHealingOperationsRequestKt.filter {
+              stateIn +=
+                UploadHealingOperation.State.UPLOAD_HEALING_OPERATION_STATE_APPROVAL_REQUIRED
+            }
+        }
       )
     }
   }
@@ -874,9 +883,10 @@ class SpannerUploadHealingOperationServiceTest {
     val service = SpannerUploadHealingOperationService(spannerDatabase.databaseClient)
     val request =
       draftRequest(listOf(CANDIDATE_IDS[0]), listOf(planStep(1L, SOURCE_UPLOAD_ID))).copy {
-        uploadHealingOperation = uploadHealingOperation.copy {
-          state = UploadHealingOperation.State.UPLOAD_HEALING_OPERATION_STATE_EVICTING
-        }
+        uploadHealingOperation =
+          uploadHealingOperation.copy {
+            state = UploadHealingOperation.State.UPLOAD_HEALING_OPERATION_STATE_EVICTING
+          }
       }
 
     assertFailsWith<IllegalArgumentException> { service.reconcileUploadHealingOperation(request) }
@@ -909,25 +919,27 @@ class SpannerUploadHealingOperationServiceTest {
             planStep(1L, SOURCE_UPLOAD_ID),
             planStep(2L, SUCCESSOR_UPLOAD_ID, candidateId = CANDIDATE_IDS[1]),
           ),
-        ),
+        )
       )
-    val candidateUpdatedPlan = created.copy {
-      rawImpressionUploadCorrectionCandidateIds.clear()
-      rawImpressionUploadCorrectionCandidateIds += CANDIDATE_IDS[1]
-      steps.clear()
-      steps += planStep(1L, SOURCE_UPLOAD_ID, candidateId = CANDIDATE_IDS[1])
-    }
+    val candidateUpdatedPlan =
+      created.copy {
+        rawImpressionUploadCorrectionCandidateIds.clear()
+        rawImpressionUploadCorrectionCandidateIds += CANDIDATE_IDS[1]
+        steps.clear()
+        steps += planStep(1L, SOURCE_UPLOAD_ID, candidateId = CANDIDATE_IDS[1])
+      }
     val candidateUpdated =
       service.reconcileUploadHealingOperation(
-        replanRequest(candidateUpdatedPlan, etag = created.etag),
+        replanRequest(candidateUpdatedPlan, etag = created.etag)
       )
-    val stepsUpdatedPlan = candidateUpdated.copy {
-      rawImpressionUploadCorrectionCandidateIds += CANDIDATE_IDS[2]
-      steps += planStep(2L, SUCCESSOR_UPLOAD_ID, candidateId = CANDIDATE_IDS[2])
-    }
+    val stepsUpdatedPlan =
+      candidateUpdated.copy {
+        rawImpressionUploadCorrectionCandidateIds += CANDIDATE_IDS[2]
+        steps += planStep(2L, SUCCESSOR_UPLOAD_ID, candidateId = CANDIDATE_IDS[2])
+      }
     val stepsUpdated =
       service.reconcileUploadHealingOperation(
-        replanRequest(stepsUpdatedPlan, etag = candidateUpdated.etag),
+        replanRequest(stepsUpdatedPlan, etag = candidateUpdated.etag)
       )
 
     assertThat(candidateUpdated.etag).isNotEqualTo(created.etag)
@@ -954,7 +966,7 @@ class SpannerUploadHealingOperationServiceTest {
             planStep(1L, SOURCE_UPLOAD_ID),
             planStep(2L, SUCCESSOR_UPLOAD_ID, candidateId = CANDIDATE_IDS[1]),
           ),
-        ),
+        )
       )
     val approved =
       service.approveUploadHealingOperation(
@@ -970,7 +982,7 @@ class SpannerUploadHealingOperationServiceTest {
               )
             }
           requestId = APPROVE_REQUEST_ID
-        },
+        }
       )
 
     val error =
@@ -982,7 +994,7 @@ class SpannerUploadHealingOperationServiceTest {
               reason = "changed"
             },
             etag = approved.etag,
-          ),
+          )
         )
       }
 
@@ -1003,7 +1015,7 @@ class SpannerUploadHealingOperationServiceTest {
     val service = SpannerUploadHealingOperationService(spannerDatabase.databaseClient)
     var operation =
       service.reconcileUploadHealingOperation(
-        draftRequest(listOf(CANDIDATE_IDS[0]), listOf(planStep(1L, SOURCE_UPLOAD_ID))),
+        draftRequest(listOf(CANDIDATE_IDS[0]), listOf(planStep(1L, SOURCE_UPLOAD_ID)))
       )
     val approveRequest = approveUploadHealingOperationRequest {
       dataProviderResourceId = DATA_PROVIDER_ID
@@ -1032,7 +1044,7 @@ class SpannerUploadHealingOperationServiceTest {
             etag = previousEtag
             this.state = state
             requestId = UUID.randomUUID().toString()
-          },
+          }
         )
 
       assertThat(operation.state).isEqualTo(state)
@@ -1048,7 +1060,7 @@ class SpannerUploadHealingOperationServiceTest {
     val service = SpannerUploadHealingOperationService(spannerDatabase.databaseClient)
     val operation =
       service.reconcileUploadHealingOperation(
-        draftRequest(listOf(CANDIDATE_IDS[0]), listOf(planStep(1L, SOURCE_UPLOAD_ID))),
+        draftRequest(listOf(CANDIDATE_IDS[0]), listOf(planStep(1L, SOURCE_UPLOAD_ID)))
       )
 
     val needsAttention =
@@ -1059,7 +1071,7 @@ class SpannerUploadHealingOperationServiceTest {
           etag = operation.etag
           state = UploadHealingOperation.State.UPLOAD_HEALING_OPERATION_STATE_NEEDS_ATTENTION
           requestId = UUID.randomUUID().toString()
-        },
+        }
       )
 
     assertThat(needsAttention.state)
@@ -1074,7 +1086,7 @@ class SpannerUploadHealingOperationServiceTest {
     val service = SpannerUploadHealingOperationService(spannerDatabase.databaseClient)
     var operation =
       service.reconcileUploadHealingOperation(
-        draftRequest(listOf(CANDIDATE_IDS[0]), listOf(planStep(1L, SOURCE_UPLOAD_ID))),
+        draftRequest(listOf(CANDIDATE_IDS[0]), listOf(planStep(1L, SOURCE_UPLOAD_ID)))
       )
     operation =
       service.approveUploadHealingOperation(
@@ -1084,10 +1096,10 @@ class SpannerUploadHealingOperationServiceTest {
           etag = operation.etag
           candidateDecisions +=
             approvalDecision(
-              RawImpressionUploadCorrectionCandidate.Decision.DECISION_APPLY_CANDIDATE,
+              RawImpressionUploadCorrectionCandidate.Decision.DECISION_APPLY_CANDIDATE
             )
           requestId = APPROVE_REQUEST_ID
-        },
+        }
       )
     operation =
       service.advanceUploadHealingOperation(
@@ -1097,7 +1109,7 @@ class SpannerUploadHealingOperationServiceTest {
           etag = operation.etag
           state = UploadHealingOperation.State.UPLOAD_HEALING_OPERATION_STATE_DRAINING
           requestId = UUID.randomUUID().toString()
-        },
+        }
       )
     val failed =
       service.advanceUploadHealingOperation(
@@ -1107,7 +1119,7 @@ class SpannerUploadHealingOperationServiceTest {
           etag = operation.etag
           state = UploadHealingOperation.State.UPLOAD_HEALING_OPERATION_STATE_NEEDS_ATTENTION
           requestId = UUID.randomUUID().toString()
-        },
+        }
       )
 
     val retryRequest = retryUploadHealingOperationRequest {
@@ -1125,7 +1137,7 @@ class SpannerUploadHealingOperationServiceTest {
           etag = resumed.etag
           state = UploadHealingOperation.State.UPLOAD_HEALING_OPERATION_STATE_EVICTING
           requestId = UUID.randomUUID().toString()
-        },
+        }
       )
     val replayedRetry = service.retryUploadHealingOperation(retryRequest)
 
@@ -1147,7 +1159,7 @@ class SpannerUploadHealingOperationServiceTest {
         draftRequest(
           listOf(CANDIDATE_IDS[0]),
           listOf(planStep(1L, SOURCE_UPLOAD_ID), planStep(2L, SUCCESSOR_UPLOAD_ID)),
-        ),
+        )
       )
     operation =
       service.approveUploadHealingOperation(
@@ -1157,10 +1169,10 @@ class SpannerUploadHealingOperationServiceTest {
           etag = operation.etag
           candidateDecisions +=
             approvalDecision(
-              RawImpressionUploadCorrectionCandidate.Decision.DECISION_APPLY_CANDIDATE,
+              RawImpressionUploadCorrectionCandidate.Decision.DECISION_APPLY_CANDIDATE
             )
           requestId = APPROVE_REQUEST_ID
-        },
+        }
       )
     for (state in
       listOf(
@@ -1175,7 +1187,7 @@ class SpannerUploadHealingOperationServiceTest {
             etag = operation.etag
             this.state = state
             requestId = UUID.randomUUID().toString()
-          },
+          }
         )
     }
     spannerDatabase.databaseClient.write(
@@ -1191,15 +1203,15 @@ class SpannerUploadHealingOperationServiceTest {
           .to(Value.COMMIT_TIMESTAMP)
           .set("UpdateTime")
           .to(Value.COMMIT_TIMESTAMP)
-          .build(),
-      ),
+          .build()
+      )
     )
     operation =
       service.getUploadHealingOperation(
         getUploadHealingOperationRequest {
           dataProviderResourceId = DATA_PROVIDER_ID
           uploadHealingOperationId = OPERATION_ID
-        },
+        }
       )
 
     val failed =
@@ -1210,7 +1222,7 @@ class SpannerUploadHealingOperationServiceTest {
           etag = operation.etag
           state = UploadHealingOperation.State.UPLOAD_HEALING_OPERATION_STATE_NEEDS_ATTENTION
           requestId = UUID.randomUUID().toString()
-        },
+        }
       )
     val reconcileError =
       assertFailsWith<StatusRuntimeException> {
@@ -1221,7 +1233,7 @@ class SpannerUploadHealingOperationServiceTest {
               resumeState = UploadHealingOperation.State.UPLOAD_HEALING_OPERATION_STATE_UNSPECIFIED
             },
             etag = failed.etag,
-          ),
+          )
         )
       }
     val resumed =
@@ -1231,7 +1243,7 @@ class SpannerUploadHealingOperationServiceTest {
           uploadHealingOperationId = OPERATION_ID
           etag = failed.etag
           requestId = RETRY_REQUEST_ID
-        },
+        }
       )
 
     assertThat(reconcileError.status.code).isEqualTo(Status.Code.FAILED_PRECONDITION)
@@ -1255,9 +1267,10 @@ class SpannerUploadHealingOperationServiceTest {
     val service = SpannerUploadHealingOperationService(spannerDatabase.databaseClient)
     val request =
       draftRequest(listOf(CANDIDATE_IDS[0]), emptyList()).copy {
-        uploadHealingOperation = uploadHealingOperation.copy {
-          state = UploadHealingOperation.State.UPLOAD_HEALING_OPERATION_STATE_NEEDS_ATTENTION
-        }
+        uploadHealingOperation =
+          uploadHealingOperation.copy {
+            state = UploadHealingOperation.State.UPLOAD_HEALING_OPERATION_STATE_NEEDS_ATTENTION
+          }
       }
 
     val operation = service.reconcileUploadHealingOperation(request)
@@ -1274,13 +1287,14 @@ class SpannerUploadHealingOperationServiceTest {
     val service = SpannerUploadHealingOperationService(spannerDatabase.databaseClient)
     val draft =
       service.reconcileUploadHealingOperation(
-        draftRequest(listOf(CANDIDATE_IDS[0]), listOf(planStep(1L, SOURCE_UPLOAD_ID))),
+        draftRequest(listOf(CANDIDATE_IDS[0]), listOf(planStep(1L, SOURCE_UPLOAD_ID)))
       )
-    val needsAttentionPlan = draft.copy {
-      state = UploadHealingOperation.State.UPLOAD_HEALING_OPERATION_STATE_NEEDS_ATTENTION
-      reason = "Affected upload is outside the healing retention window"
-      steps.clear()
-    }
+    val needsAttentionPlan =
+      draft.copy {
+        state = UploadHealingOperation.State.UPLOAD_HEALING_OPERATION_STATE_NEEDS_ATTENTION
+        reason = "Affected upload is outside the healing retention window"
+        steps.clear()
+      }
 
     val needsAttention =
       service.reconcileUploadHealingOperation(replanRequest(needsAttentionPlan, etag = draft.etag))
@@ -1298,10 +1312,11 @@ class SpannerUploadHealingOperationServiceTest {
     val needsAttention =
       service.reconcileUploadHealingOperation(
         draftRequest(listOf(CANDIDATE_IDS[0]), emptyList()).copy {
-          uploadHealingOperation = uploadHealingOperation.copy {
-            state = UploadHealingOperation.State.UPLOAD_HEALING_OPERATION_STATE_NEEDS_ATTENTION
-          }
-        },
+          uploadHealingOperation =
+            uploadHealingOperation.copy {
+              state = UploadHealingOperation.State.UPLOAD_HEALING_OPERATION_STATE_NEEDS_ATTENTION
+            }
+        }
       )
 
     val retried =
@@ -1312,7 +1327,7 @@ class SpannerUploadHealingOperationServiceTest {
             steps += planStep(1L, SOURCE_UPLOAD_ID)
           },
           etag = needsAttention.etag,
-        ),
+        )
       )
 
     assertThat(retried.state)
@@ -1328,7 +1343,7 @@ class SpannerUploadHealingOperationServiceTest {
     val service = SpannerUploadHealingOperationService(spannerDatabase.databaseClient)
     val operation =
       service.reconcileUploadHealingOperation(
-        draftRequest(listOf(CANDIDATE_IDS[0]), listOf(planStep(1L, SOURCE_UPLOAD_ID))),
+        draftRequest(listOf(CANDIDATE_IDS[0]), listOf(planStep(1L, SOURCE_UPLOAD_ID)))
       )
 
     val error =
@@ -1341,7 +1356,7 @@ class SpannerUploadHealingOperationServiceTest {
             etag = operation.stepsList.single().etag
             action = AdvanceUploadHealingStepRequest.Action.CONFIRM_EVICTION
             requestId = WAITING_REQUEST_ID
-          },
+          }
         )
       }
 
@@ -1385,13 +1400,13 @@ class SpannerUploadHealingOperationServiceTest {
             .set("ImpressionDeletionResourceId")
             .to("deletion")
             .build(),
-        ),
+        )
       )
 
       val planError =
         assertFailsWith<StatusRuntimeException> {
           service.reconcileUploadHealingOperation(
-            replanRequest(existing.copy { reason = "replanned" }, etag = existing.etag),
+            replanRequest(existing.copy { reason = "replanned" }, etag = existing.etag)
           )
         }
       assertThat(planError.status.code).isEqualTo(Status.Code.ABORTED)
@@ -1403,7 +1418,7 @@ class SpannerUploadHealingOperationServiceTest {
       assertThat(service.reconcileUploadHealingOperation(draft)).isEqualTo(existing)
 
       spannerDatabase.databaseClient.write(
-        listOf(Mutation.delete("ActiveImpressionDeletions", Key.of(DATA_PROVIDER_ID))),
+        listOf(Mutation.delete("ActiveImpressionDeletions", Key.of(DATA_PROVIDER_ID)))
       )
       assertThat(service.approveUploadHealingOperation(approve).state)
         .isEqualTo(UploadHealingOperation.State.UPLOAD_HEALING_OPERATION_STATE_DRAINING)
@@ -1415,7 +1430,7 @@ class SpannerUploadHealingOperationServiceTest {
     val service = SpannerUploadHealingOperationService(spannerDatabase.databaseClient)
     val operation =
       service.reconcileUploadHealingOperation(
-        draftRequest(listOf(CANDIDATE_IDS[0]), listOf(planStep(1L, SOURCE_UPLOAD_ID))),
+        draftRequest(listOf(CANDIDATE_IDS[0]), listOf(planStep(1L, SOURCE_UPLOAD_ID)))
       )
 
     val error =
@@ -1427,7 +1442,7 @@ class SpannerUploadHealingOperationServiceTest {
             etag = operation.etag
             state = UploadHealingOperation.State.UPLOAD_HEALING_OPERATION_STATE_APPROVED
             requestId = UUID.randomUUID().toString()
-          },
+          }
         )
       }
 
@@ -1440,7 +1455,7 @@ class SpannerUploadHealingOperationServiceTest {
     val service = SpannerUploadHealingOperationService(spannerDatabase.databaseClient)
     val operation =
       service.reconcileUploadHealingOperation(
-        draftRequest(listOf(CANDIDATE_IDS[0]), listOf(planStep(1L, SOURCE_UPLOAD_ID))),
+        draftRequest(listOf(CANDIDATE_IDS[0]), listOf(planStep(1L, SOURCE_UPLOAD_ID)))
       )
 
     val error =
@@ -1451,7 +1466,7 @@ class SpannerUploadHealingOperationServiceTest {
             uploadHealingOperationId = OPERATION_ID
             etag = operation.etag
             requestId = RETRY_REQUEST_ID
-          },
+          }
         )
       }
 
@@ -1471,10 +1486,10 @@ class SpannerUploadHealingOperationServiceTest {
             etag = "etag"
             candidateDecisions +=
               approvalDecision(
-                RawImpressionUploadCorrectionCandidate.Decision.DECISION_APPLY_CANDIDATE,
+                RawImpressionUploadCorrectionCandidate.Decision.DECISION_APPLY_CANDIDATE
               )
             requestId = "11111111-1111-1111-8111-111111111111"
-          },
+          }
         )
       }
 
@@ -1494,10 +1509,10 @@ class SpannerUploadHealingOperationServiceTest {
             etag = "etag"
             candidateDecisions +=
               approvalDecision(
-                RawImpressionUploadCorrectionCandidate.Decision.DECISION_APPLY_CANDIDATE,
+                RawImpressionUploadCorrectionCandidate.Decision.DECISION_APPLY_CANDIDATE
               )
             requestId = "11111111-1111-4111-0111-111111111111"
-          },
+          }
         )
       }
 
@@ -1517,10 +1532,10 @@ class SpannerUploadHealingOperationServiceTest {
             etag = "etag"
             candidateDecisions +=
               approvalDecision(
-                RawImpressionUploadCorrectionCandidate.Decision.DECISION_APPLY_CANDIDATE,
+                RawImpressionUploadCorrectionCandidate.Decision.DECISION_APPLY_CANDIDATE
               )
             requestId = "1-1-4111-8111-1"
-          },
+          }
         )
       }
 
@@ -1540,7 +1555,7 @@ class SpannerUploadHealingOperationServiceTest {
             planStep(1L, SOURCE_UPLOAD_ID),
             planStep(2L, SUCCESSOR_UPLOAD_ID, candidateId = CANDIDATE_IDS[1]),
           ),
-        ),
+        )
       )
     val approved =
       service.approveUploadHealingOperation(
@@ -1556,7 +1571,7 @@ class SpannerUploadHealingOperationServiceTest {
               )
             }
           requestId = APPROVE_REQUEST_ID
-        },
+        }
       )
 
     assertThat(approved.state)
@@ -1567,13 +1582,13 @@ class SpannerUploadHealingOperationServiceTest {
         .isEqualTo(RawImpressionUploadCorrectionCandidate.State.STATE_ASSIGNED)
       assertThat(candidate.decision)
         .isEqualTo(
-          RawImpressionUploadCorrectionCandidate.Decision.DECISION_REMOVE_WITHOUT_REPLACEMENT,
+          RawImpressionUploadCorrectionCandidate.Decision.DECISION_REMOVE_WITHOUT_REPLACEMENT
         )
     }
     assertThat(approved.stepsList.map { it.recoveryAction }.distinct())
       .containsExactly(
         RawImpressionUploadModelLineRecoveryAction
-          .RAW_IMPRESSION_UPLOAD_MODEL_LINE_RECOVERY_ACTION_NO_REPLACEMENT,
+          .RAW_IMPRESSION_UPLOAD_MODEL_LINE_RECOVERY_ACTION_NO_REPLACEMENT
       )
     assertThat(approved.stepsList.all { !it.recoveryTarget }).isTrue()
   }
@@ -1594,9 +1609,8 @@ class SpannerUploadHealingOperationServiceTest {
     val service = SpannerUploadHealingOperationService(spannerDatabase.databaseClient)
     val provisionalManifest = labeledOutputManifest {
       blobs += LabeledOutputManifestKt.blobVersion { blobUri = "gs://output/source/data" }
-      blobs += LabeledOutputManifestKt.blobVersion {
-        blobUri = "gs://output/source/data.metadata.binpb"
-      }
+      blobs +=
+        LabeledOutputManifestKt.blobVersion { blobUri = "gs://output/source/data.metadata.binpb" }
     }
     val created =
       service.reconcileUploadHealingOperation(
@@ -1608,13 +1622,14 @@ class SpannerUploadHealingOperationServiceTest {
             ),
           )
           .copy {
-            uploadHealingOperation = uploadHealingOperation.copy {
-              planFormatVersion = 2
-              outputManifestState =
-                UploadHealingOperation.OutputManifestState
-                  .UPLOAD_HEALING_OUTPUT_MANIFEST_STATE_PROVISIONAL
-            }
-          },
+            uploadHealingOperation =
+              uploadHealingOperation.copy {
+                planFormatVersion = 2
+                outputManifestState =
+                  UploadHealingOperation.OutputManifestState
+                    .UPLOAD_HEALING_OUTPUT_MANIFEST_STATE_PROVISIONAL
+              }
+          }
       )
     val draining =
       service.approveUploadHealingOperation(
@@ -1624,10 +1639,10 @@ class SpannerUploadHealingOperationServiceTest {
           etag = created.etag
           candidateDecisions +=
             approvalDecision(
-              RawImpressionUploadCorrectionCandidate.Decision.DECISION_APPLY_CANDIDATE,
+              RawImpressionUploadCorrectionCandidate.Decision.DECISION_APPLY_CANDIDATE
             )
           requestId = APPROVE_REQUEST_ID
-        },
+        }
       )
     assertThat(draining.state)
       .isEqualTo(UploadHealingOperation.State.UPLOAD_HEALING_OPERATION_STATE_DRAINING)
@@ -1637,20 +1652,20 @@ class SpannerUploadHealingOperationServiceTest {
             .getRawImpressionUploadByResourceId(DATA_PROVIDER_ID, "queued-upload")
             .rawImpressionUpload
             .processingDeferred
-        },
+        }
       )
       .isTrue()
     val drainingFence =
       checkNotNull(
         spannerDatabase.databaseClient.singleUse().use {
           it.getVidLabelingEvictionFence(DATA_PROVIDER_ID)
-        },
+        }
       )
     assertThat(drainingFence.evictionOperationId).isEqualTo(OPERATION_ID)
     assertThat(drainingFence.state)
       .isEqualTo(
         org.wfanet.measurement.internal.edpaggregator.VidLabelingEvictionFenceState
-          .VID_LABELING_EVICTION_FENCE_STATE_DRAINING,
+          .VID_LABELING_EVICTION_FENCE_STATE_DRAINING
       )
 
     spannerDatabase.databaseClient.write(
@@ -1662,38 +1677,43 @@ class SpannerUploadHealingOperationServiceTest {
           .to(
             Value.protoEnum(
               org.wfanet.measurement.internal.edpaggregator.VidLabelingEvictionFenceState
-                .VID_LABELING_EVICTION_FENCE_STATE_EVICTING,
-            ),
+                .VID_LABELING_EVICTION_FENCE_STATE_EVICTING
+            )
           )
           .set("Etag")
           .to("evicting-etag")
-          .build(),
-      ),
+          .build()
+      )
     )
-    val finalizedManifest = provisionalManifest.copy {
-      blobs.clear()
-      blobs += LabeledOutputManifestKt.blobVersion {
-        blobUri =
-          if (useAttempt) "gs://output/source/data.attempt-11111111-1111-4111-8111-111111111111"
-          else "gs://output/source/data"
-        generation = 101L
+    val finalizedManifest =
+      provisionalManifest.copy {
+        blobs.clear()
+        blobs +=
+          LabeledOutputManifestKt.blobVersion {
+            blobUri =
+              if (useAttempt) "gs://output/source/data.attempt-11111111-1111-4111-8111-111111111111"
+              else "gs://output/source/data"
+            generation = 101L
+          }
+        blobs +=
+          LabeledOutputManifestKt.blobVersion {
+            blobUri = "gs://output/source/data.metadata.binpb"
+            generation = 102L
+          }
       }
-      blobs += LabeledOutputManifestKt.blobVersion {
-        blobUri = "gs://output/source/data.metadata.binpb"
-        generation = 102L
-      }
-    }
     val request = finalizeUploadHealingOperationRequest {
       dataProviderResourceId = DATA_PROVIDER_ID
       uploadHealingOperationId = OPERATION_ID
-      stepManifests += FinalizeUploadHealingOperationRequestKt.stepManifest {
-        uploadHealingStepId = 1L
-        labeledOutputManifest = finalizedManifest
-      }
-      stepManifests += FinalizeUploadHealingOperationRequestKt.stepManifest {
-        uploadHealingStepId = 2L
-        labeledOutputManifest = finalizedManifest
-      }
+      stepManifests +=
+        FinalizeUploadHealingOperationRequestKt.stepManifest {
+          uploadHealingStepId = 1L
+          labeledOutputManifest = finalizedManifest
+        }
+      stepManifests +=
+        FinalizeUploadHealingOperationRequestKt.stepManifest {
+          uploadHealingStepId = 2L
+          labeledOutputManifest = finalizedManifest
+        }
       etag = draining.etag
       requestId = "99999999-1111-4111-8111-111111111111"
     }
@@ -1705,14 +1725,15 @@ class SpannerUploadHealingOperationServiceTest {
             stepManifests[0] =
               stepManifests[0].copy {
                 labeledOutputManifest = labeledOutputManifest {
-                  blobs += LabeledOutputManifestKt.blobVersion {
-                    blobUri = "gs://output/changed"
-                    generation = 101L
-                  }
+                  blobs +=
+                    LabeledOutputManifestKt.blobVersion {
+                      blobUri = "gs://output/changed"
+                      generation = 101L
+                    }
                 }
               }
             requestId = "99999999-2222-4222-8222-222222222222"
-          },
+          }
         )
       }
     assertThat(changedScopeError.status.code).isEqualTo(Status.Code.FAILED_PRECONDITION)
@@ -1723,12 +1744,11 @@ class SpannerUploadHealingOperationServiceTest {
           request.copy {
             stepManifests[1] =
               stepManifests[1].copy {
-                labeledOutputManifest = finalizedManifest.copy {
-                  blobs[0] = blobs[0].copy { generation = 999L }
-                }
+                labeledOutputManifest =
+                  finalizedManifest.copy { blobs[0] = blobs[0].copy { generation = 999L } }
               }
             requestId = "99999999-3333-4333-8333-333333333333"
-          },
+          }
         )
       }
     assertThat(mixedVersionError.status.code).isEqualTo(Status.Code.FAILED_PRECONDITION)
@@ -1740,16 +1760,17 @@ class SpannerUploadHealingOperationServiceTest {
             request.copy {
               stepManifests[0] =
                 stepManifests[0].copy {
-                  labeledOutputManifest = finalizedManifest.copy {
-                    blobs[0] =
-                      blobs[0].copy {
-                        blobUri =
-                          "gs://output/source/data.attempt-22222222-2222-4222-8222-222222222222"
-                      }
-                  }
+                  labeledOutputManifest =
+                    finalizedManifest.copy {
+                      blobs[0] =
+                        blobs[0].copy {
+                          blobUri =
+                            "gs://output/source/data.attempt-22222222-2222-4222-8222-222222222222"
+                        }
+                    }
                 }
               requestId = UUID.randomUUID().toString()
-            },
+            }
           )
         }
       assertThat(differentSelectionError.status.code).isEqualTo(Status.Code.FAILED_PRECONDITION)
@@ -1792,7 +1813,7 @@ class SpannerUploadHealingOperationServiceTest {
                     stepManifests[index].copy { labeledOutputManifest = invalid }
                 }
                 requestId = UUID.randomUUID().toString()
-              },
+              }
             )
           }
         assertThat(error.status.code).isEqualTo(Status.Code.FAILED_PRECONDITION)
@@ -1806,7 +1827,7 @@ class SpannerUploadHealingOperationServiceTest {
       .isEqualTo(UploadHealingOperation.State.UPLOAD_HEALING_OPERATION_STATE_EVICTING)
     assertThat(finalized.outputManifestState)
       .isEqualTo(
-        UploadHealingOperation.OutputManifestState.UPLOAD_HEALING_OUTPUT_MANIFEST_STATE_FINALIZED,
+        UploadHealingOperation.OutputManifestState.UPLOAD_HEALING_OUTPUT_MANIFEST_STATE_FINALIZED
       )
     assertThat(finalized.stepsList.map { it.labeledOutputManifest })
       .containsExactly(finalizedManifest, finalizedManifest)
@@ -1816,7 +1837,7 @@ class SpannerUploadHealingOperationServiceTest {
         getUploadHealingOperationRequest {
           dataProviderResourceId = DATA_PROVIDER_ID
           uploadHealingOperationId = OPERATION_ID
-        },
+        }
       )
     assertThat(persisted.stepsList.map { it.labeledOutputManifest })
       .containsExactly(finalizedManifest, finalizedManifest)
@@ -1836,13 +1857,14 @@ class SpannerUploadHealingOperationServiceTest {
             listOf(planStep(1L, SOURCE_UPLOAD_ID).copy { labeledOutputManifest = provisional }),
           )
           .copy {
-            uploadHealingOperation = uploadHealingOperation.copy {
-              planFormatVersion = 2
-              outputManifestState =
-                UploadHealingOperation.OutputManifestState
-                  .UPLOAD_HEALING_OUTPUT_MANIFEST_STATE_PROVISIONAL
-            }
-          },
+            uploadHealingOperation =
+              uploadHealingOperation.copy {
+                planFormatVersion = 2
+                outputManifestState =
+                  UploadHealingOperation.OutputManifestState
+                    .UPLOAD_HEALING_OUTPUT_MANIFEST_STATE_PROVISIONAL
+              }
+          }
       )
     val draining =
       service.approveUploadHealingOperation(
@@ -1852,10 +1874,10 @@ class SpannerUploadHealingOperationServiceTest {
           etag = created.etag
           candidateDecisions +=
             approvalDecision(
-              RawImpressionUploadCorrectionCandidate.Decision.DECISION_APPLY_CANDIDATE,
+              RawImpressionUploadCorrectionCandidate.Decision.DECISION_APPLY_CANDIDATE
             )
           requestId = APPROVE_REQUEST_ID
-        },
+        }
       )
     spannerDatabase.databaseClient.write(
       listOf(
@@ -1878,13 +1900,13 @@ class SpannerUploadHealingOperationServiceTest {
           .to(
             Value.protoEnum(
               org.wfanet.measurement.internal.edpaggregator.VidLabelingEvictionFenceState
-                .VID_LABELING_EVICTION_FENCE_STATE_EVICTING,
-            ),
+                .VID_LABELING_EVICTION_FENCE_STATE_EVICTING
+            )
           )
           .set("Etag")
           .to("evicting-etag")
           .build(),
-      ),
+      )
     )
 
     val error =
@@ -1894,17 +1916,19 @@ class SpannerUploadHealingOperationServiceTest {
             dataProviderResourceId = DATA_PROVIDER_ID
             uploadHealingOperationId = OPERATION_ID
             etag = draining.etag
-            stepManifests += FinalizeUploadHealingOperationRequestKt.stepManifest {
-              uploadHealingStepId = 1L
-              labeledOutputManifest = labeledOutputManifest {
-                blobs += LabeledOutputManifestKt.blobVersion {
-                  blobUri = "gs://output/source/data"
-                  generation = 101L
+            stepManifests +=
+              FinalizeUploadHealingOperationRequestKt.stepManifest {
+                uploadHealingStepId = 1L
+                labeledOutputManifest = labeledOutputManifest {
+                  blobs +=
+                    LabeledOutputManifestKt.blobVersion {
+                      blobUri = "gs://output/source/data"
+                      generation = 101L
+                    }
                 }
               }
-            }
             requestId = UUID.randomUUID().toString()
-          },
+          }
         )
       }
 
@@ -1915,7 +1939,7 @@ class SpannerUploadHealingOperationServiceTest {
         getUploadHealingOperationRequest {
           dataProviderResourceId = DATA_PROVIDER_ID
           uploadHealingOperationId = OPERATION_ID
-        },
+        }
       )
     assertThat(unchanged.state)
       .isEqualTo(UploadHealingOperation.State.UPLOAD_HEALING_OPERATION_STATE_DRAINING)
@@ -1925,12 +1949,12 @@ class SpannerUploadHealingOperationServiceTest {
   fun `approval reacquires draining fence for a deferred follow-up plan`() = runBlocking {
     insertCorrectionCandidate(CANDIDATE_IDS[0])
     spannerDatabase.databaseClient.write(
-      listOf(Mutation.delete("VidLabelingEvictionFence", Key.of(DATA_PROVIDER_ID))),
+      listOf(Mutation.delete("VidLabelingEvictionFence", Key.of(DATA_PROVIDER_ID)))
     )
     val service = SpannerUploadHealingOperationService(spannerDatabase.databaseClient)
     val created =
       service.reconcileUploadHealingOperation(
-        draftRequest(listOf(CANDIDATE_IDS[0]), listOf(planStep(1L, SOURCE_UPLOAD_ID))),
+        draftRequest(listOf(CANDIDATE_IDS[0]), listOf(planStep(1L, SOURCE_UPLOAD_ID)))
       )
 
     val draining =
@@ -1941,10 +1965,10 @@ class SpannerUploadHealingOperationServiceTest {
           etag = created.etag
           candidateDecisions +=
             approvalDecision(
-              RawImpressionUploadCorrectionCandidate.Decision.DECISION_APPLY_CANDIDATE,
+              RawImpressionUploadCorrectionCandidate.Decision.DECISION_APPLY_CANDIDATE
             )
           requestId = APPROVE_REQUEST_ID
-        },
+        }
       )
 
     assertThat(draining.state)
@@ -1953,13 +1977,13 @@ class SpannerUploadHealingOperationServiceTest {
       checkNotNull(
         spannerDatabase.databaseClient.singleUse().use {
           it.getVidLabelingEvictionFence(DATA_PROVIDER_ID)
-        },
+        }
       )
     assertThat(fence.evictionOperationId).isEqualTo(OPERATION_ID)
     assertThat(fence.state)
       .isEqualTo(
         org.wfanet.measurement.internal.edpaggregator.VidLabelingEvictionFenceState
-          .VID_LABELING_EVICTION_FENCE_STATE_DRAINING,
+          .VID_LABELING_EVICTION_FENCE_STATE_DRAINING
       )
   }
 
@@ -1975,7 +1999,7 @@ class SpannerUploadHealingOperationServiceTest {
             planStep(1L, SOURCE_UPLOAD_ID),
             planStep(2L, SUCCESSOR_UPLOAD_ID, candidateId = CANDIDATE_IDS[1]),
           ),
-        ),
+        )
       )
 
     val approved =
@@ -1995,7 +2019,7 @@ class SpannerUploadHealingOperationServiceTest {
               CANDIDATE_IDS[1],
             )
           requestId = APPROVE_REQUEST_ID
-        },
+        }
       )
 
     assertThat(approved.stepsList.map { it.recoveryAction })
@@ -2010,7 +2034,7 @@ class SpannerUploadHealingOperationServiceTest {
       .isEqualTo(RawImpressionUploadCorrectionCandidate.Decision.DECISION_APPLY_CANDIDATE)
     assertThat(readCorrectionCandidate(CANDIDATE_IDS[1]).decision)
       .isEqualTo(
-        RawImpressionUploadCorrectionCandidate.Decision.DECISION_REMOVE_WITHOUT_REPLACEMENT,
+        RawImpressionUploadCorrectionCandidate.Decision.DECISION_REMOVE_WITHOUT_REPLACEMENT
       )
   }
 
@@ -2026,7 +2050,7 @@ class SpannerUploadHealingOperationServiceTest {
             planStep(1L, SOURCE_UPLOAD_ID),
             planStep(2L, SUCCESSOR_UPLOAD_ID, candidateId = CANDIDATE_IDS[1]),
           ),
-        ),
+        )
       )
     operation =
       service.approveUploadHealingOperation(
@@ -2042,7 +2066,7 @@ class SpannerUploadHealingOperationServiceTest {
               )
             }
           requestId = APPROVE_REQUEST_ID
-        },
+        }
       )
     spannerDatabase.databaseClient.write(
       listOf(
@@ -2057,8 +2081,8 @@ class SpannerUploadHealingOperationServiceTest {
           .to(CANDIDATE_IDS[2])
           .set("UpdateTime")
           .to(Value.COMMIT_TIMESTAMP)
-          .build(),
-      ),
+          .build()
+      )
     )
 
     val reopened =
@@ -2069,7 +2093,7 @@ class SpannerUploadHealingOperationServiceTest {
           etag = operation.etag
           state = UploadHealingOperation.State.UPLOAD_HEALING_OPERATION_STATE_APPROVAL_REQUIRED
           requestId = UUID.randomUUID().toString()
-        },
+        }
       )
 
     assertThat(reopened.state)
@@ -2088,7 +2112,7 @@ class SpannerUploadHealingOperationServiceTest {
     assertThat(fence!!.state)
       .isEqualTo(
         org.wfanet.measurement.internal.edpaggregator.VidLabelingEvictionFenceState
-          .VID_LABELING_EVICTION_FENCE_STATE_APPROVAL_PENDING,
+          .VID_LABELING_EVICTION_FENCE_STATE_APPROVAL_PENDING
       )
   }
 
@@ -2098,7 +2122,7 @@ class SpannerUploadHealingOperationServiceTest {
     val service = SpannerUploadHealingOperationService(spannerDatabase.databaseClient)
     var operation =
       service.reconcileUploadHealingOperation(
-        draftRequest(listOf(CANDIDATE_IDS[0]), listOf(planStep(1L, SOURCE_UPLOAD_ID))),
+        draftRequest(listOf(CANDIDATE_IDS[0]), listOf(planStep(1L, SOURCE_UPLOAD_ID)))
       )
     operation =
       service.approveUploadHealingOperation(
@@ -2108,10 +2132,10 @@ class SpannerUploadHealingOperationServiceTest {
           etag = operation.etag
           candidateDecisions +=
             approvalDecision(
-              RawImpressionUploadCorrectionCandidate.Decision.DECISION_APPLY_CANDIDATE,
+              RawImpressionUploadCorrectionCandidate.Decision.DECISION_APPLY_CANDIDATE
             )
           requestId = APPROVE_REQUEST_ID
-        },
+        }
       )
     operation =
       service.advanceUploadHealingOperation(
@@ -2121,7 +2145,7 @@ class SpannerUploadHealingOperationServiceTest {
           etag = operation.etag
           state = UploadHealingOperation.State.UPLOAD_HEALING_OPERATION_STATE_EVICTING
           requestId = UUID.randomUUID().toString()
-        },
+        }
       )
     spannerDatabase.databaseClient.write(
       listOf(
@@ -2136,8 +2160,8 @@ class SpannerUploadHealingOperationServiceTest {
           .to(CANDIDATE_IDS[1])
           .set("UpdateTime")
           .to(Value.COMMIT_TIMESTAMP)
-          .build(),
-      ),
+          .build()
+      )
     )
 
     val replaying =
@@ -2148,7 +2172,7 @@ class SpannerUploadHealingOperationServiceTest {
           etag = operation.etag
           state = UploadHealingOperation.State.UPLOAD_HEALING_OPERATION_STATE_REPLAYING
           requestId = UUID.randomUUID().toString()
-        },
+        }
       )
 
     assertThat(replaying.state)
@@ -2187,7 +2211,7 @@ class SpannerUploadHealingOperationServiceTest {
               candidateId = "",
             ),
           ),
-        ),
+        )
       )
 
     val approved =
@@ -2198,10 +2222,10 @@ class SpannerUploadHealingOperationServiceTest {
           etag = operation.etag
           candidateDecisions +=
             approvalDecision(
-              RawImpressionUploadCorrectionCandidate.Decision.DECISION_REMOVE_WITHOUT_REPLACEMENT,
+              RawImpressionUploadCorrectionCandidate.Decision.DECISION_REMOVE_WITHOUT_REPLACEMENT
             )
           requestId = APPROVE_REQUEST_ID
-        },
+        }
       )
 
     assertThat(
@@ -2211,7 +2235,7 @@ class SpannerUploadHealingOperationServiceTest {
             it.recoveryTarget,
             it.recoveryPredecessorRawImpressionUploadResourceId,
           )
-        },
+        }
       )
       .containsExactly(
         Triple(
@@ -2248,7 +2272,7 @@ class SpannerUploadHealingOperationServiceTest {
     val service = SpannerUploadHealingOperationService(spannerDatabase.databaseClient)
     val operation =
       service.reconcileUploadHealingOperation(
-        draftRequest(listOf(CANDIDATE_IDS[0]), listOf(planStep(1L, SOURCE_UPLOAD_ID))),
+        draftRequest(listOf(CANDIDATE_IDS[0]), listOf(planStep(1L, SOURCE_UPLOAD_ID)))
       )
 
     service.approveUploadHealingOperation(
@@ -2259,7 +2283,7 @@ class SpannerUploadHealingOperationServiceTest {
         candidateDecisions +=
           approvalDecision(RawImpressionUploadCorrectionCandidate.Decision.DECISION_APPLY_CANDIDATE)
         requestId = APPROVE_REQUEST_ID
-      },
+      }
     )
 
     val error =
@@ -2271,10 +2295,10 @@ class SpannerUploadHealingOperationServiceTest {
             etag = operation.etag
             candidateDecisions +=
               approvalDecision(
-                RawImpressionUploadCorrectionCandidate.Decision.DECISION_REMOVE_WITHOUT_REPLACEMENT,
+                RawImpressionUploadCorrectionCandidate.Decision.DECISION_REMOVE_WITHOUT_REPLACEMENT
               )
             requestId = APPROVE_REQUEST_ID
-          },
+          }
         )
       }
 
@@ -2293,7 +2317,7 @@ class SpannerUploadHealingOperationServiceTest {
           listOf(planStep(1L, SOURCE_UPLOAD_ID)),
           OPERATION_IDS[0],
           CREATE_REQUEST_IDS[0],
-        ),
+        )
       )
     val second =
       service.reconcileUploadHealingOperation(
@@ -2302,7 +2326,7 @@ class SpannerUploadHealingOperationServiceTest {
           listOf(planStep(1L, SOURCE_UPLOAD_ID, candidateId = CANDIDATE_IDS[1])),
           OPERATION_IDS[1],
           CREATE_REQUEST_IDS[1],
-        ),
+        )
       )
     service.approveUploadHealingOperation(
       approveUploadHealingOperationRequest {
@@ -2312,7 +2336,7 @@ class SpannerUploadHealingOperationServiceTest {
         candidateDecisions +=
           approvalDecision(RawImpressionUploadCorrectionCandidate.Decision.DECISION_APPLY_CANDIDATE)
         requestId = APPROVE_REQUEST_ID
-      },
+      }
     )
 
     val error =
@@ -2328,7 +2352,7 @@ class SpannerUploadHealingOperationServiceTest {
                 CANDIDATE_IDS[1],
               )
             requestId = APPROVE_REQUEST_ID
-          },
+          }
         )
       }
 
@@ -2350,7 +2374,7 @@ class SpannerUploadHealingOperationServiceTest {
           etag = created.stepsList.single().etag
           action = AdvanceUploadHealingStepRequest.Action.CONFIRM_EVICTION
           requestId = WAITING_REQUEST_ID
-        },
+        }
       )
     val started =
       service.advanceUploadHealingStep(
@@ -2362,7 +2386,7 @@ class SpannerUploadHealingOperationServiceTest {
           action = AdvanceUploadHealingStepRequest.Action.RECORD_RECOVERY
           recoveryDoneBlobGeneration = RECOVERY_GENERATION
           requestId = STARTED_REQUEST_ID
-        },
+        }
       )
 
     val error =
@@ -2376,7 +2400,7 @@ class SpannerUploadHealingOperationServiceTest {
             action = AdvanceUploadHealingStepRequest.Action.CONFIRM_REPLACEMENT
             replacementRawImpressionUploadResourceId = REPLACEMENT_UPLOAD_ID
             requestId = COMPLETE_REQUEST_ID
-          },
+          }
         )
       }
 
@@ -2386,7 +2410,7 @@ class SpannerUploadHealingOperationServiceTest {
         getUploadHealingOperationRequest {
           dataProviderResourceId = DATA_PROVIDER_ID
           uploadHealingOperationId = OPERATION_ID
-        },
+        }
       )
     assertThat(operation.stepsList.single().state)
       .isEqualTo(UploadHealingStep.State.UPLOAD_HEALING_STEP_STATE_RECOVERY_STARTED)
@@ -2419,7 +2443,7 @@ class SpannerUploadHealingOperationServiceTest {
           etag = created.stepsList.single().etag
           action = AdvanceUploadHealingStepRequest.Action.CONFIRM_EVICTION
           requestId = WAITING_REQUEST_ID
-        },
+        }
       )
 
     assertThat(completed.state)
@@ -2430,11 +2454,11 @@ class SpannerUploadHealingOperationServiceTest {
         getUploadHealingOperationRequest {
           dataProviderResourceId = DATA_PROVIDER_ID
           uploadHealingOperationId = OPERATION_ID
-        },
+        }
       )
     assertThat(operation.state)
       .isEqualTo(
-        UploadHealingOperation.State.UPLOAD_HEALING_OPERATION_STATE_AVAILABILITY_HANDOFF_PENDING,
+        UploadHealingOperation.State.UPLOAD_HEALING_OPERATION_STATE_AVAILABILITY_HANDOFF_PENDING
       )
   }
 
@@ -2506,14 +2530,14 @@ class SpannerUploadHealingOperationServiceTest {
         etag = created.stepsList.single().etag
         action = AdvanceUploadHealingStepRequest.Action.CONFIRM_EVICTION
         requestId = WAITING_REQUEST_ID
-      },
+      }
     )
     val pending =
       service.getUploadHealingOperation(
         getUploadHealingOperationRequest {
           dataProviderResourceId = DATA_PROVIDER_ID
           uploadHealingOperationId = OPERATION_ID
-        },
+        }
       )
     return service to pending
   }
@@ -2532,8 +2556,8 @@ class SpannerUploadHealingOperationServiceTest {
           .to(UUID.randomUUID().toString())
           .set("CreateTime")
           .to(Value.COMMIT_TIMESTAMP)
-          .build(),
-      ),
+          .build()
+      )
     )
   }
 
@@ -2549,8 +2573,8 @@ class SpannerUploadHealingOperationServiceTest {
           .to(900L)
           .set("ProcessingDeferred")
           .to(true)
-          .build(),
-      ),
+          .build()
+      )
     )
     insertHandoffFence(
       VidLabelingEvictionFenceState.VID_LABELING_EVICTION_FENCE_STATE_APPROVAL_PENDING,
@@ -2569,14 +2593,14 @@ class SpannerUploadHealingOperationServiceTest {
           etag = pending.etag
           state = UploadHealingOperation.State.UPLOAD_HEALING_OPERATION_STATE_COMPLETE
           requestId = HANDOFF_COMPLETE_REQUEST_ID
-        },
+        }
       )
     assertThat(completed.state)
       .isEqualTo(UploadHealingOperation.State.UPLOAD_HEALING_OPERATION_STATE_COMPLETE)
     assertThat(
         spannerDatabase.databaseClient.singleUse().use {
           it.getVidLabelingEvictionFence(DATA_PROVIDER_ID)
-        },
+        }
       )
       .isEqualTo(fence)
     assertThat(
@@ -2585,7 +2609,7 @@ class SpannerUploadHealingOperationServiceTest {
             .getRawImpressionUploadByResourceId(DATA_PROVIDER_ID, "queued-upload")
             .rawImpressionUpload
             .processingDeferred
-        },
+        }
       )
       .isTrue()
   }
@@ -2602,7 +2626,7 @@ class SpannerUploadHealingOperationServiceTest {
             etag = pending.etag
             this.state = UploadHealingOperation.State.UPLOAD_HEALING_OPERATION_STATE_COMPLETE
             requestId = HANDOFF_COMPLETE_REQUEST_ID
-          },
+          }
         )
       }
     assertThat(failure.status.code).isEqualTo(Status.Code.FAILED_PRECONDITION)
@@ -2611,13 +2635,13 @@ class SpannerUploadHealingOperationServiceTest {
         getUploadHealingOperationRequest {
           dataProviderResourceId = DATA_PROVIDER_ID
           uploadHealingOperationId = OPERATION_ID
-        },
+        }
       )
     assertThat(after).isEqualTo(pending)
     assertThat(
         spannerDatabase.databaseClient.singleUse().use {
           it.getVidLabelingEvictionFence(DATA_PROVIDER_ID)?.evictionOperationId
-        },
+        }
       )
       .isEqualTo(owner)
   }
@@ -2641,7 +2665,7 @@ class SpannerUploadHealingOperationServiceTest {
           uploadHealingOperation =
             draftRequest(listOf(candidateId), listOf(candidateStep)).uploadHealingOperation
           requestId = CREATE_REQUEST_ID
-        },
+        }
       )
     operation =
       service.approveUploadHealingOperation(
@@ -2655,7 +2679,7 @@ class SpannerUploadHealingOperationServiceTest {
               candidateId,
             )
           requestId = APPROVE_REQUEST_ID
-        },
+        }
       )
     for (state in
       listOf(
@@ -2670,7 +2694,7 @@ class SpannerUploadHealingOperationServiceTest {
             etag = operation.etag
             this.state = state
             requestId = UUID.randomUUID().toString()
-          },
+          }
         )
     }
 
@@ -2682,7 +2706,7 @@ class SpannerUploadHealingOperationServiceTest {
         etag = operation.stepsList.single().etag
         action = AdvanceUploadHealingStepRequest.Action.CONFIRM_EVICTION
         requestId = UUID.randomUUID().toString()
-      },
+      }
     )
 
     val pendingOperation =
@@ -2690,7 +2714,7 @@ class SpannerUploadHealingOperationServiceTest {
         getUploadHealingOperationRequest {
           dataProviderResourceId = DATA_PROVIDER_ID
           uploadHealingOperationId = OPERATION_ID
-        },
+        }
       )
     service.advanceUploadHealingOperation(
       advanceUploadHealingOperationRequest {
@@ -2699,7 +2723,7 @@ class SpannerUploadHealingOperationServiceTest {
         etag = pendingOperation.etag
         state = UploadHealingOperation.State.UPLOAD_HEALING_OPERATION_STATE_COMPLETE
         requestId = HANDOFF_COMPLETE_REQUEST_ID
-      },
+      }
     )
 
     val candidateUpload =
@@ -2727,7 +2751,7 @@ class SpannerUploadHealingOperationServiceTest {
           etag = created.stepsList.single().etag
           action = AdvanceUploadHealingStepRequest.Action.CONFIRM_EVICTION
           requestId = WAITING_REQUEST_ID
-        },
+        }
       )
     val started =
       service.advanceUploadHealingStep(
@@ -2739,7 +2763,7 @@ class SpannerUploadHealingOperationServiceTest {
           action = AdvanceUploadHealingStepRequest.Action.RECORD_RECOVERY
           recoveryDoneBlobGeneration = RECOVERY_GENERATION
           requestId = STARTED_REQUEST_ID
-        },
+        }
       )
 
     service.advanceUploadHealingStep(
@@ -2751,7 +2775,7 @@ class SpannerUploadHealingOperationServiceTest {
         action = AdvanceUploadHealingStepRequest.Action.CONFIRM_REPLACEMENT
         replacementRawImpressionUploadResourceId = REPLACEMENT_UPLOAD_ID
         requestId = COMPLETE_REQUEST_ID
-      },
+      }
     )
 
     val operation =
@@ -2759,11 +2783,11 @@ class SpannerUploadHealingOperationServiceTest {
         getUploadHealingOperationRequest {
           dataProviderResourceId = DATA_PROVIDER_ID
           uploadHealingOperationId = OPERATION_ID
-        },
+        }
       )
     assertThat(operation.state)
       .isEqualTo(
-        UploadHealingOperation.State.UPLOAD_HEALING_OPERATION_STATE_AVAILABILITY_HANDOFF_PENDING,
+        UploadHealingOperation.State.UPLOAD_HEALING_OPERATION_STATE_AVAILABILITY_HANDOFF_PENDING
       )
   }
 
@@ -2812,7 +2836,7 @@ class SpannerUploadHealingOperationServiceTest {
           etag = successor.etag
           action = AdvanceUploadHealingStepRequest.Action.CONFIRM_EVICTION
           requestId = WAITING_REQUEST_ID
-        },
+        }
       )
 
     val error =
@@ -2826,7 +2850,7 @@ class SpannerUploadHealingOperationServiceTest {
             action = AdvanceUploadHealingStepRequest.Action.RECORD_RECOVERY
             recoveryDoneBlobGeneration = RECOVERY_GENERATION
             requestId = STARTED_REQUEST_ID
-          },
+          }
         )
       }
 
@@ -2876,7 +2900,7 @@ class SpannerUploadHealingOperationServiceTest {
             etag = created.stepsList.single().etag
             action = AdvanceUploadHealingStepRequest.Action.CONFIRM_EVICTION
             requestId = WAITING_REQUEST_ID
-          },
+          }
         )
       }
 
@@ -2896,7 +2920,7 @@ class SpannerUploadHealingOperationServiceTest {
             uploadHealingStepId = 1L
             etag = "etag"
             action = AdvanceUploadHealingStepRequest.Action.CONFIRM_EVICTION
-          },
+          }
         )
       }
 
@@ -2915,7 +2939,7 @@ class SpannerUploadHealingOperationServiceTest {
             uploadHealingOperationId = OPERATION_ID
             etag = "etag"
             state = UploadHealingOperation.State.UPLOAD_HEALING_OPERATION_STATE_DRAINING
-          },
+          }
         )
       }
 
@@ -2979,7 +3003,7 @@ class SpannerUploadHealingOperationServiceTest {
           etag = draft.etag
           candidateDecisions += approvalDecision(decision)
           requestId = APPROVE_REQUEST_ID
-        },
+        }
       )
     val draining =
       service.advanceUploadHealingOperation(
@@ -2989,7 +3013,7 @@ class SpannerUploadHealingOperationServiceTest {
           etag = approved.etag
           state = UploadHealingOperation.State.UPLOAD_HEALING_OPERATION_STATE_DRAINING
           requestId = UUID.randomUUID().toString()
-        },
+        }
       )
     return service.advanceUploadHealingOperation(
       advanceUploadHealingOperationRequest {
@@ -2998,7 +3022,7 @@ class SpannerUploadHealingOperationServiceTest {
         etag = draining.etag
         state = UploadHealingOperation.State.UPLOAD_HEALING_OPERATION_STATE_EVICTING
         requestId = UUID.randomUUID().toString()
-      },
+      }
     )
   }
 
@@ -3068,10 +3092,11 @@ class SpannerUploadHealingOperationServiceTest {
 
   private fun outputManifest(id: Long, uploadId: String = SOURCE_UPLOAD_ID) =
     labeledOutputManifest {
-      blobs += LabeledOutputManifestKt.blobVersion {
-        blobUri = "gs://output/$uploadId/$id"
-        generation = 100L + id
-      }
+      blobs +=
+        LabeledOutputManifestKt.blobVersion {
+          blobUri = "gs://output/$uploadId/$id"
+          generation = 100L + id
+        }
     }
 
   private suspend fun insertCorrectionCandidate(candidateId: String) {
@@ -3089,8 +3114,8 @@ class SpannerUploadHealingOperationServiceTest {
           .set("Classification")
           .to(
             Value.protoEnum(
-              RawImpressionUploadCorrectionCandidate.Classification.CLASSIFICATION_EDITED,
-            ),
+              RawImpressionUploadCorrectionCandidate.Classification.CLASSIFICATION_EDITED
+            )
           )
           .set("PriorManifestDigest")
           .to(com.google.cloud.ByteArray.copyFrom(ByteArray(32) { 1 }))
@@ -3100,8 +3125,8 @@ class SpannerUploadHealingOperationServiceTest {
           .to(
             com.google.cloud.ByteArray.copyFrom(
               RawImpressionUploadCorrectionCandidate.ManifestComparison.getDefaultInstance()
-                .toByteArray(),
-            ),
+                .toByteArray()
+            )
           )
           .set("State")
           .to(Value.protoEnum(RawImpressionUploadCorrectionCandidate.State.STATE_PENDING))
@@ -3117,7 +3142,7 @@ class SpannerUploadHealingOperationServiceTest {
           .to(Value.COMMIT_TIMESTAMP)
           .set("UpdateTime")
           .to(Value.COMMIT_TIMESTAMP)
-          .build(),
+          .build()
       )
     val fence =
       spannerDatabase.databaseClient.singleUse().use {
@@ -3134,8 +3159,8 @@ class SpannerUploadHealingOperationServiceTest {
           .to(
             Value.protoEnum(
               org.wfanet.measurement.internal.edpaggregator.VidLabelingEvictionFenceState
-                .VID_LABELING_EVICTION_FENCE_STATE_APPROVAL_PENDING,
-            ),
+                .VID_LABELING_EVICTION_FENCE_STATE_APPROVAL_PENDING
+            )
           )
           .set("Etag")
           .to(UUID.randomUUID().toString())
@@ -3170,8 +3195,8 @@ class SpannerUploadHealingOperationServiceTest {
           .to(Value.COMMIT_TIMESTAMP)
           .set("UpdateTime")
           .to(Value.COMMIT_TIMESTAMP)
-          .build(),
-      ),
+          .build()
+      )
     )
   }
 
@@ -3196,8 +3221,8 @@ class SpannerUploadHealingOperationServiceTest {
           .set("State")
           .to(
             Value.protoEnum(
-              RawImpressionUploadState.RAW_IMPRESSION_UPLOAD_STATE_CORRECTION_REQUIRED,
-            ),
+              RawImpressionUploadState.RAW_IMPRESSION_UPLOAD_STATE_CORRECTION_REQUIRED
+            )
           )
           .set("CorrectionCandidateId")
           .to(candidateId)
@@ -3205,13 +3230,13 @@ class SpannerUploadHealingOperationServiceTest {
           .to(Value.COMMIT_TIMESTAMP)
           .set("UpdateTime")
           .to(Value.COMMIT_TIMESTAMP)
-          .build(),
-      ),
+          .build()
+      )
     )
   }
 
   private suspend fun readCorrectionCandidate(
-    candidateId: String,
+    candidateId: String
   ): RawImpressionUploadCorrectionCandidate =
     spannerDatabase.databaseClient.singleUse().use {
       checkNotNull(it.findRawImpressionUploadCorrectionCandidate(DATA_PROVIDER_ID, candidateId))
@@ -3262,15 +3287,15 @@ class SpannerUploadHealingOperationServiceTest {
         .set("State")
         .to(
           Value.protoEnum(
-            RawImpressionUploadModelLineState.RAW_IMPRESSION_UPLOAD_MODEL_LINE_STATE_FAILED,
-          ),
+            RawImpressionUploadModelLineState.RAW_IMPRESSION_UPLOAD_MODEL_LINE_STATE_FAILED
+          )
         )
         .set("FailureReason")
         .to(
           Value.protoEnum(
             RawImpressionUploadModelLineFailureReason
-              .RAW_IMPRESSION_UPLOAD_MODEL_LINE_FAILURE_REASON_EVICTED_OUTPUT,
-          ),
+              .RAW_IMPRESSION_UPLOAD_MODEL_LINE_FAILURE_REASON_EVICTED_OUTPUT
+          )
         )
         .set("EvictionOperationId")
         .to(OPERATION_ID)
@@ -3324,7 +3349,7 @@ class SpannerUploadHealingOperationServiceTest {
         .to(Value.COMMIT_TIMESTAMP)
         .build()
     spannerDatabase.databaseClient.write(
-      listOf(sourceUpload, sourceModelLine, replacementUpload, replacementModelLine),
+      listOf(sourceUpload, sourceModelLine, replacementUpload, replacementModelLine)
     )
   }
 
@@ -3372,15 +3397,15 @@ class SpannerUploadHealingOperationServiceTest {
         .set("State")
         .to(
           Value.protoEnum(
-            RawImpressionUploadModelLineState.RAW_IMPRESSION_UPLOAD_MODEL_LINE_STATE_FAILED,
-          ),
+            RawImpressionUploadModelLineState.RAW_IMPRESSION_UPLOAD_MODEL_LINE_STATE_FAILED
+          )
         )
         .set("FailureReason")
         .to(
           Value.protoEnum(
             RawImpressionUploadModelLineFailureReason
-              .RAW_IMPRESSION_UPLOAD_MODEL_LINE_FAILURE_REASON_EVICTED_OUTPUT,
-          ),
+              .RAW_IMPRESSION_UPLOAD_MODEL_LINE_FAILURE_REASON_EVICTED_OUTPUT
+          )
         )
         .set("EvictionOperationId")
         .to(OPERATION_ID)

@@ -58,49 +58,50 @@ class SpannerImpressionDeletionService(
   coroutineContext: CoroutineContext = EmptyCoroutineContext,
 ) : ImpressionDeletionServiceCoroutineImplBase(coroutineContext) {
   override suspend fun createImpressionDeletion(
-    request: CreateImpressionDeletionRequest,
+    request: CreateImpressionDeletionRequest
   ): ImpressionDeletion {
     val key = validatedKey(request.key)
     validateDetails(request.details)
     val runner = databaseClient.readWriteTransaction(Options.tag("action=createImpressionDeletion"))
-    val result = runner.run { txn ->
-      txn.find(key)?.let { row ->
-        val existing = row.toDeletion(key)
-        if (existing.details != request.details) {
-          throw Status.ALREADY_EXISTS.withDescription("Deletion ID is already in use")
+    val result =
+      runner.run { txn ->
+        txn.find(key)?.let { row ->
+          val existing = row.toDeletion(key)
+          if (existing.details != request.details) {
+            throw Status.ALREADY_EXISTS.withDescription("Deletion ID is already in use")
+              .asRuntimeException()
+          }
+          return@run CreateResult(existing)
+        }
+
+        if (txn.getActiveImpressionDeletionId(key.dataProviderResourceId) != null) {
+          throw Status.FAILED_PRECONDITION.withDescription(
+              "The DataProvider has an unfinished deletion"
+            )
             .asRuntimeException()
         }
-        return@run CreateResult(existing)
+        if (
+          txn.getVidLabelingEvictionFence(key.dataProviderResourceId) != null ||
+            txn.hasExecutingUploadHealingOperation(key.dataProviderResourceId) ||
+            txn.hasPendingVidLabelingCorrection(key.dataProviderResourceId) ||
+            txn.hasVidLabelingHealingDispatchGate(key.dataProviderResourceId)
+        ) {
+          throw Errors.uploadHealingInProgress()
+        }
+        txn.bufferInsertMutation(DELETIONS_TABLE) {
+          set("DataProviderResourceId").to(key.dataProviderResourceId)
+          set("ImpressionDeletionResourceId").to(key.impressionDeletionResourceId)
+          set("Details").to(ByteArray.copyFrom(request.details.toByteArray()))
+          set("State").to(State.PREPARING.number.toLong())
+          set("CreateTime").to(Value.COMMIT_TIMESTAMP)
+          set("UpdateTime").to(Value.COMMIT_TIMESTAMP)
+        }
+        txn.bufferInsertMutation(ACTIVE_TABLE) {
+          set("DataProviderResourceId").to(key.dataProviderResourceId)
+          set("ImpressionDeletionResourceId").to(key.impressionDeletionResourceId)
+        }
+        CreateResult(replay = null)
       }
-
-      if (txn.getActiveImpressionDeletionId(key.dataProviderResourceId) != null) {
-        throw Status.FAILED_PRECONDITION.withDescription(
-            "The DataProvider has an unfinished deletion",
-          )
-          .asRuntimeException()
-      }
-      if (
-        txn.getVidLabelingEvictionFence(key.dataProviderResourceId) != null ||
-          txn.hasExecutingUploadHealingOperation(key.dataProviderResourceId) ||
-          txn.hasPendingVidLabelingCorrection(key.dataProviderResourceId) ||
-          txn.hasVidLabelingHealingDispatchGate(key.dataProviderResourceId)
-      ) {
-        throw Errors.uploadHealingInProgress()
-      }
-      txn.bufferInsertMutation(DELETIONS_TABLE) {
-        set("DataProviderResourceId").to(key.dataProviderResourceId)
-        set("ImpressionDeletionResourceId").to(key.impressionDeletionResourceId)
-        set("Details").to(ByteArray.copyFrom(request.details.toByteArray()))
-        set("State").to(State.PREPARING.number.toLong())
-        set("CreateTime").to(Value.COMMIT_TIMESTAMP)
-        set("UpdateTime").to(Value.COMMIT_TIMESTAMP)
-      }
-      txn.bufferInsertMutation(ACTIVE_TABLE) {
-        set("DataProviderResourceId").to(key.dataProviderResourceId)
-        set("ImpressionDeletionResourceId").to(key.impressionDeletionResourceId)
-      }
-      CreateResult(replay = null)
-    }
     result.replay?.let {
       return it
     }
@@ -109,7 +110,7 @@ class SpannerImpressionDeletionService(
   }
 
   override suspend fun getImpressionDeletion(
-    request: GetImpressionDeletionRequest,
+    request: GetImpressionDeletionRequest
   ): ImpressionDeletion {
     val key = validatedKey(request.key)
     return databaseClient.singleUse().use { txn ->
@@ -118,7 +119,7 @@ class SpannerImpressionDeletionService(
   }
 
   override suspend fun advanceImpressionDeletion(
-    request: AdvanceImpressionDeletionRequest,
+    request: AdvanceImpressionDeletionRequest
   ): ImpressionDeletion {
     val key = validatedKey(request.key)
     if (
@@ -150,78 +151,79 @@ class SpannerImpressionDeletionService(
       }
     val runner =
       databaseClient.readWriteTransaction(Options.tag("action=advanceImpressionDeletion"))
-    val result = runner.run { txn ->
-      val row = txn.find(key) ?: throw notFound()
-      val current = row.toDeletion(key)
-      val replay =
-        current.state == request.targetState &&
-          !row.isNull("PreviousEtag") &&
-          row.getString("PreviousEtag") == request.etag
-      if (!replay && current.etag != request.etag) {
-        throw Status.ABORTED.withDescription("Deletion etag no longer matches").asRuntimeException()
-      }
-      val fence = finalizerOperation?.let {
-        txn.getVidLabelingEvictionFence(key.dataProviderResourceId)
-      }
-      if (finalizerOperation != null) {
-        // Even a replay must come from the attempt that has not been superseded.
-        val latest =
-          txn.getImpressionScrubFenceAttempt(key.dataProviderResourceId, finalizerOperation)
-            ?: throw Status.FAILED_PRECONDITION.withDescription(
-                "No finalizer acquired the deletion fence",
-              )
-              .asRuntimeException()
-        if (latest != request.workItemAttemptNumber.toLong()) {
-          throw Errors.impressionDeletionAttemptSuperseded()
+    val result =
+      runner.run { txn ->
+        val row = txn.find(key) ?: throw notFound()
+        val current = row.toDeletion(key)
+        val replay =
+          current.state == request.targetState &&
+            !row.isNull("PreviousEtag") &&
+            row.getString("PreviousEtag") == request.etag
+        if (!replay && current.etag != request.etag) {
+          throw Status.ABORTED.withDescription("Deletion etag no longer matches")
+            .asRuntimeException()
         }
-      }
-      if (
-        request.targetState == State.APPLYING &&
-          (fence == null ||
-            fence.evictionOperationId != finalizerOperation ||
-            fence.state != VID_LABELING_EVICTION_FENCE_STATE_EVICTING)
-      ) {
-        throw Status.FAILED_PRECONDITION.withDescription(
-            "The finalizer must hold the drained deletion fence",
-          )
-          .asRuntimeException()
-      }
-      if (replay) return@run AdvanceResult(current, false)
-      val allowed =
-        when (current.state) {
-          State.PREPARING ->
-            request.targetState == State.APPLYING || request.targetState == State.REJECTED
-          State.APPLYING -> request.targetState == State.SUCCEEDED
-          else -> false
+        val fence =
+          finalizerOperation?.let { txn.getVidLabelingEvictionFence(key.dataProviderResourceId) }
+        if (finalizerOperation != null) {
+          // Even a replay must come from the attempt that has not been superseded.
+          val latest =
+            txn.getImpressionScrubFenceAttempt(key.dataProviderResourceId, finalizerOperation)
+              ?: throw Status.FAILED_PRECONDITION.withDescription(
+                  "No finalizer acquired the deletion fence"
+                )
+                .asRuntimeException()
+          if (latest != request.workItemAttemptNumber.toLong()) {
+            throw Errors.impressionDeletionAttemptSuperseded()
+          }
         }
-      if (
-        !allowed ||
-          txn.getActiveImpressionDeletionId(key.dataProviderResourceId) !=
-            key.impressionDeletionResourceId
-      ) {
-        throw Status.FAILED_PRECONDITION.withDescription("This deletion cannot enter that state")
-          .asRuntimeException()
+        if (
+          request.targetState == State.APPLYING &&
+            (fence == null ||
+              fence.evictionOperationId != finalizerOperation ||
+              fence.state != VID_LABELING_EVICTION_FENCE_STATE_EVICTING)
+        ) {
+          throw Status.FAILED_PRECONDITION.withDescription(
+              "The finalizer must hold the drained deletion fence"
+            )
+            .asRuntimeException()
+        }
+        if (replay) return@run AdvanceResult(current, false)
+        val allowed =
+          when (current.state) {
+            State.PREPARING ->
+              request.targetState == State.APPLYING || request.targetState == State.REJECTED
+            State.APPLYING -> request.targetState == State.SUCCEEDED
+            else -> false
+          }
+        if (
+          !allowed ||
+            txn.getActiveImpressionDeletionId(key.dataProviderResourceId) !=
+              key.impressionDeletionResourceId
+        ) {
+          throw Status.FAILED_PRECONDITION.withDescription("This deletion cannot enter that state")
+            .asRuntimeException()
+        }
+        if (
+          request.targetState == State.SUCCEEDED && fence?.evictionOperationId == finalizerOperation
+        ) {
+          throw Status.FAILED_PRECONDITION.withDescription(
+              "The finalizer has not released the deletion fence"
+            )
+            .asRuntimeException()
+        }
+        txn.bufferUpdateMutation(DELETIONS_TABLE) {
+          set("DataProviderResourceId").to(key.dataProviderResourceId)
+          set("ImpressionDeletionResourceId").to(key.impressionDeletionResourceId)
+          set("State").to(request.targetState.number.toLong())
+          set("PreviousEtag").to(request.etag)
+          set("UpdateTime").to(Value.COMMIT_TIMESTAMP)
+        }
+        if (request.targetState == State.REJECTED || request.targetState == State.SUCCEEDED) {
+          txn.buffer(Mutation.delete(ACTIVE_TABLE, Key.of(key.dataProviderResourceId)))
+        }
+        AdvanceResult(current, true)
       }
-      if (
-        request.targetState == State.SUCCEEDED && fence?.evictionOperationId == finalizerOperation
-      ) {
-        throw Status.FAILED_PRECONDITION.withDescription(
-            "The finalizer has not released the deletion fence",
-          )
-          .asRuntimeException()
-      }
-      txn.bufferUpdateMutation(DELETIONS_TABLE) {
-        set("DataProviderResourceId").to(key.dataProviderResourceId)
-        set("ImpressionDeletionResourceId").to(key.impressionDeletionResourceId)
-        set("State").to(request.targetState.number.toLong())
-        set("PreviousEtag").to(request.etag)
-        set("UpdateTime").to(Value.COMMIT_TIMESTAMP)
-      }
-      if (request.targetState == State.REJECTED || request.targetState == State.SUCCEEDED) {
-        txn.buffer(Mutation.delete(ACTIVE_TABLE, Key.of(key.dataProviderResourceId)))
-      }
-      AdvanceResult(current, true)
-    }
     if (!result.changed) return result.previous
     val updateTime = runner.getCommitTimestamp().toProto().toInstant()
     return result.previous

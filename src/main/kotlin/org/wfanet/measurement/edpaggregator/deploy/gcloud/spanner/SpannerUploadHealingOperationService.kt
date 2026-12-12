@@ -102,7 +102,7 @@ class SpannerUploadHealingOperationService(
 ) : UploadHealingOperationServiceCoroutineImplBase(coroutineContext) {
 
   override suspend fun reconcileUploadHealingOperation(
-    request: ReconcileUploadHealingOperationRequest,
+    request: ReconcileUploadHealingOperationRequest
   ): UploadHealingOperation {
     val operation = normalizeOperation(request)
     validatePlan(operation)
@@ -110,7 +110,7 @@ class SpannerUploadHealingOperationService(
       operation.state ==
         UploadHealingOperation.State.UPLOAD_HEALING_OPERATION_STATE_APPROVAL_REQUIRED ||
         operation.state ==
-          UploadHealingOperation.State.UPLOAD_HEALING_OPERATION_STATE_NEEDS_ATTENTION,
+          UploadHealingOperation.State.UPLOAD_HEALING_OPERATION_STATE_NEEDS_ATTENTION
     ) {
       "a reconciled plan must require approval or attention"
     }
@@ -151,7 +151,7 @@ class SpannerUploadHealingOperationService(
             existing.uploadHealingOperation.state ==
               UploadHealingOperation.State.UPLOAD_HEALING_OPERATION_STATE_NEEDS_ATTENTION &&
               existing.uploadHealingOperation.resumeState ==
-                UploadHealingOperation.State.UPLOAD_HEALING_OPERATION_STATE_UNSPECIFIED,
+                UploadHealingOperation.State.UPLOAD_HEALING_OPERATION_STATE_UNSPECIFIED
         ) {
           "only a pre-approval plan can be reconciled"
         }
@@ -179,7 +179,7 @@ class SpannerUploadHealingOperationService(
   }
 
   override suspend fun getUploadHealingOperation(
-    request: GetUploadHealingOperationRequest,
+    request: GetUploadHealingOperationRequest
   ): UploadHealingOperation {
     requireNotBlank(request.dataProviderResourceId, "data_provider_resource_id")
     requireNotBlank(request.uploadHealingOperationId, "upload_healing_operation_id")
@@ -187,14 +187,14 @@ class SpannerUploadHealingOperationService(
   }
 
   override suspend fun listUploadHealingOperations(
-    request: ListUploadHealingOperationsRequest,
+    request: ListUploadHealingOperationsRequest
   ): ListUploadHealingOperationsResponse {
     requireNotBlank(request.dataProviderResourceId, "data_provider_resource_id")
     require(request.pageSize >= 0) { "page_size must be non-negative" }
     request.filter.stateInList.forEach { state ->
       require(
         state != UploadHealingOperation.State.UPLOAD_HEALING_OPERATION_STATE_UNSPECIFIED &&
-          state != UploadHealingOperation.State.UNRECOGNIZED,
+          state != UploadHealingOperation.State.UNRECOGNIZED
       ) {
         "filter.state_in contains an unspecified state"
       }
@@ -226,10 +226,11 @@ class SpannerUploadHealingOperationService(
               nextPageToken = listUploadHealingOperationsPageToken {
                 dataProviderResourceId = request.dataProviderResourceId
                 filter = request.filter
-                this.after = ListUploadHealingOperationsPageTokenKt.after {
-                  createTime = last.createTime
-                  uploadHealingOperationId = last.uploadHealingOperationId
-                }
+                this.after =
+                  ListUploadHealingOperationsPageTokenKt.after {
+                    createTime = last.createTime
+                    uploadHealingOperationId = last.uploadHealingOperationId
+                  }
               }
             } else {
               uploadHealingOperations += result.uploadHealingOperation
@@ -240,7 +241,7 @@ class SpannerUploadHealingOperationService(
   }
 
   override suspend fun advanceUploadHealingOperation(
-    request: AdvanceUploadHealingOperationRequest,
+    request: AdvanceUploadHealingOperationRequest
   ): UploadHealingOperation {
     requireNotBlank(request.dataProviderResourceId, "data_provider_resource_id")
     requireUuid(request.uploadHealingOperationId, "upload_healing_operation_id")
@@ -248,7 +249,7 @@ class SpannerUploadHealingOperationService(
     requireUuid(request.requestId, "request_id")
     require(
       request.state != UploadHealingOperation.State.UPLOAD_HEALING_OPERATION_STATE_UNSPECIFIED &&
-        request.state != UploadHealingOperation.State.UNRECOGNIZED,
+        request.state != UploadHealingOperation.State.UNRECOGNIZED
     ) {
       "state is required"
     }
@@ -323,7 +324,7 @@ class SpannerUploadHealingOperationService(
           fence?.state ==
             VidLabelingEvictionFenceState.VID_LABELING_EVICTION_FENCE_STATE_APPROVAL_PENDING &&
             (fence.evictionOperationId == operation.uploadHealingOperationId ||
-              fence.evictionOperationId in operation.rawImpressionUploadCorrectionCandidateIdsList),
+              fence.evictionOperationId in operation.rawImpressionUploadCorrectionCandidateIdsList)
         ) {
           "the approval-pending fence is not owned by this legacy correction plan"
         }
@@ -353,8 +354,7 @@ class SpannerUploadHealingOperationService(
             (fence.state ==
               VidLabelingEvictionFenceState.VID_LABELING_EVICTION_FENCE_STATE_APPROVAL_PENDING &&
               fence.evictionOperationId != operation.uploadHealingOperationId &&
-              fence.evictionOperationId !in
-                operation.rawImpressionUploadCorrectionCandidateIdsList),
+              fence.evictionOperationId !in operation.rawImpressionUploadCorrectionCandidateIdsList)
         ) {
           "availability handoff cannot complete while the DataProvider is fenced"
         }
@@ -418,7 +418,7 @@ class SpannerUploadHealingOperationService(
   }
 
   override suspend fun approveUploadHealingOperation(
-    request: ApproveUploadHealingOperationRequest,
+    request: ApproveUploadHealingOperationRequest
   ): UploadHealingOperation {
     requireNotBlank(request.dataProviderResourceId, "data_provider_resource_id")
     requireUuid(request.uploadHealingOperationId, "upload_healing_operation_id")
@@ -435,7 +435,7 @@ class SpannerUploadHealingOperationService(
           candidateDecision.decision ==
             RawImpressionUploadCorrectionCandidate.Decision.DECISION_APPLY_CANDIDATE ||
             candidateDecision.decision ==
-              RawImpressionUploadCorrectionCandidate.Decision.DECISION_REMOVE_WITHOUT_REPLACEMENT,
+              RawImpressionUploadCorrectionCandidate.Decision.DECISION_REMOVE_WITHOUT_REPLACEMENT
         ) {
           "candidate_decisions.decision is required"
         }
@@ -473,7 +473,7 @@ class SpannerUploadHealingOperationService(
       val operation = result.uploadHealingOperation
       precondition(
         operation.state ==
-          UploadHealingOperation.State.UPLOAD_HEALING_OPERATION_STATE_APPROVAL_REQUIRED,
+          UploadHealingOperation.State.UPLOAD_HEALING_OPERATION_STATE_APPROVAL_REQUIRED
       ) {
         "only a plan awaiting approval can be approved"
       }
@@ -498,7 +498,7 @@ class SpannerUploadHealingOperationService(
         "pending correction candidates must be added to the plan before approval"
       }
       precondition(
-        decisions.keys == operation.rawImpressionUploadCorrectionCandidateIdsList.toSet(),
+        decisions.keys == operation.rawImpressionUploadCorrectionCandidateIdsList.toSet()
       ) {
         "candidate_decisions must contain every plan candidate exactly once"
       }
@@ -510,7 +510,7 @@ class SpannerUploadHealingOperationService(
           it.uploadHealingOperationId == operation.uploadHealingOperationId &&
             it.state == RawImpressionUploadCorrectionCandidate.State.STATE_ASSIGNED &&
             it.decision == RawImpressionUploadCorrectionCandidate.Decision.DECISION_UNSPECIFIED
-        },
+        }
       ) {
         "every correction candidate must still belong to the draft plan"
       }
@@ -545,7 +545,7 @@ class SpannerUploadHealingOperationService(
           fence.state ==
             VidLabelingEvictionFenceState.VID_LABELING_EVICTION_FENCE_STATE_APPROVAL_PENDING &&
             (fence.evictionOperationId == operation.uploadHealingOperationId ||
-              fence.evictionOperationId in operation.rawImpressionUploadCorrectionCandidateIdsList),
+              fence.evictionOperationId in operation.rawImpressionUploadCorrectionCandidateIdsList)
         ) {
           "the approval-pending fence is not owned by this correction plan"
         }
@@ -592,7 +592,7 @@ class SpannerUploadHealingOperationService(
   }
 
   override suspend fun finalizeUploadHealingOperation(
-    request: FinalizeUploadHealingOperationRequest,
+    request: FinalizeUploadHealingOperationRequest
   ): UploadHealingOperation {
     requireNotBlank(request.dataProviderResourceId, "data_provider_resource_id")
     requireUuid(request.uploadHealingOperationId, "upload_healing_operation_id")
@@ -640,7 +640,7 @@ class SpannerUploadHealingOperationService(
         ) ?: throw notFound(request.uploadHealingOperationId)
       val operation = result.uploadHealingOperation
       precondition(
-        operation.state == UploadHealingOperation.State.UPLOAD_HEALING_OPERATION_STATE_DRAINING,
+        operation.state == UploadHealingOperation.State.UPLOAD_HEALING_OPERATION_STATE_DRAINING
       ) {
         "only a draining operation can finalize output manifests"
       }
@@ -652,7 +652,7 @@ class SpannerUploadHealingOperationService(
       val fence = txn.getVidLabelingEvictionFence(request.dataProviderResourceId)
       precondition(
         fence?.evictionOperationId == request.uploadHealingOperationId &&
-          fence.state == VidLabelingEvictionFenceState.VID_LABELING_EVICTION_FENCE_STATE_EVICTING,
+          fence.state == VidLabelingEvictionFenceState.VID_LABELING_EVICTION_FENCE_STATE_EVICTING
       ) {
         "the operation does not own an EVICTING fence"
       }
@@ -668,7 +668,7 @@ class SpannerUploadHealingOperationService(
   }
 
   override suspend fun retryUploadHealingOperation(
-    request: RetryUploadHealingOperationRequest,
+    request: RetryUploadHealingOperationRequest
   ): UploadHealingOperation {
     requireNotBlank(request.dataProviderResourceId, "data_provider_resource_id")
     requireUuid(request.uploadHealingOperationId, "upload_healing_operation_id")
@@ -703,13 +703,13 @@ class SpannerUploadHealingOperationService(
       val operation = result.uploadHealingOperation
       precondition(
         operation.state ==
-          UploadHealingOperation.State.UPLOAD_HEALING_OPERATION_STATE_NEEDS_ATTENTION,
+          UploadHealingOperation.State.UPLOAD_HEALING_OPERATION_STATE_NEEDS_ATTENTION
       ) {
         "only an operation needing attention can be retried"
       }
       precondition(
         operation.resumeState !=
-          UploadHealingOperation.State.UPLOAD_HEALING_OPERATION_STATE_UNSPECIFIED,
+          UploadHealingOperation.State.UPLOAD_HEALING_OPERATION_STATE_UNSPECIFIED
       ) {
         "the operation requires replanning instead of retry"
       }
@@ -731,7 +731,7 @@ class SpannerUploadHealingOperationService(
   }
 
   override suspend fun advanceUploadHealingStep(
-    request: AdvanceUploadHealingStepRequest,
+    request: AdvanceUploadHealingStepRequest
   ): UploadHealingStep {
     requireNotBlank(request.dataProviderResourceId, "data_provider_resource_id")
     requireNotBlank(request.uploadHealingOperationId, "upload_healing_operation_id")
@@ -740,7 +740,7 @@ class SpannerUploadHealingOperationService(
     requireUuid(request.requestId, "request_id")
     require(
       request.action != AdvanceUploadHealingStepRequest.Action.ACTION_UNSPECIFIED &&
-        request.action != AdvanceUploadHealingStepRequest.Action.UNRECOGNIZED,
+        request.action != AdvanceUploadHealingStepRequest.Action.UNRECOGNIZED
     ) {
       "action is required"
     }
@@ -786,7 +786,7 @@ class SpannerUploadHealingOperationService(
       val current =
         operation.stepsList.firstOrNull { it.uploadHealingStepId == request.uploadHealingStepId }
           ?: throw Status.NOT_FOUND.withDescription(
-              "UploadHealingStep ${request.uploadHealingStepId} not found",
+              "UploadHealingStep ${request.uploadHealingStepId} not found"
             )
             .asRuntimeException()
       if (isIdempotentReplay(current, request)) {
@@ -798,13 +798,13 @@ class SpannerUploadHealingOperationService(
             UploadHealingOperation.State.UPLOAD_HEALING_OPERATION_STATE_EVICTING,
             UploadHealingOperation.State.UPLOAD_HEALING_OPERATION_STATE_REPLAYING,
             UploadHealingOperation.State.UPLOAD_HEALING_OPERATION_STATE_RECOVERING,
-          ),
+          )
       ) {
         "upload-healing steps cannot advance while the operation is ${operation.state}"
       }
       precondition(
         operation.outputManifestState ==
-          UploadHealingOperation.OutputManifestState.UPLOAD_HEALING_OUTPUT_MANIFEST_STATE_FINALIZED,
+          UploadHealingOperation.OutputManifestState.UPLOAD_HEALING_OUTPUT_MANIFEST_STATE_FINALIZED
       ) {
         "upload-healing steps cannot advance with provisional output manifests"
       }
@@ -816,7 +816,7 @@ class SpannerUploadHealingOperationService(
         when (request.action) {
           AdvanceUploadHealingStepRequest.Action.CONFIRM_EVICTION -> {
             precondition(
-              current.state == UploadHealingStep.State.UPLOAD_HEALING_STEP_STATE_PENDING_EVICTION,
+              current.state == UploadHealingStep.State.UPLOAD_HEALING_STEP_STATE_PENDING_EVICTION
             ) {
               "eviction can only be confirmed from PENDING_EVICTION"
             }
@@ -830,7 +830,7 @@ class SpannerUploadHealingOperationService(
           AdvanceUploadHealingStepRequest.Action.RECORD_RECOVERY -> {
             precondition(
               current.state ==
-                UploadHealingStep.State.UPLOAD_HEALING_STEP_STATE_WAITING_FOR_REPLACEMENT,
+                UploadHealingStep.State.UPLOAD_HEALING_STEP_STATE_WAITING_FOR_REPLACEMENT
             ) {
               "recovery can only start from WAITING_FOR_REPLACEMENT"
             }
@@ -841,7 +841,7 @@ class SpannerUploadHealingOperationService(
             precondition(
               current.state ==
                 UploadHealingStep.State.UPLOAD_HEALING_STEP_STATE_WAITING_FOR_REPLACEMENT ||
-                current.state == UploadHealingStep.State.UPLOAD_HEALING_STEP_STATE_RECOVERY_STARTED,
+                current.state == UploadHealingStep.State.UPLOAD_HEALING_STEP_STATE_RECOVERY_STARTED
             ) {
               "replacement can only be confirmed while waiting for recovery"
             }
@@ -897,7 +897,7 @@ class SpannerUploadHealingOperationService(
     }
 
   private fun normalizeOperation(
-    request: ReconcileUploadHealingOperationRequest,
+    request: ReconcileUploadHealingOperationRequest
   ): UploadHealingOperation {
     requireNotBlank(request.dataProviderResourceId, "data_provider_resource_id")
     requireUuid(request.uploadHealingOperationId, "upload_healing_operation_id")
@@ -931,14 +931,14 @@ class SpannerUploadHealingOperationService(
       require(
         operation.outputManifestState ==
           UploadHealingOperation.OutputManifestState
-            .UPLOAD_HEALING_OUTPUT_MANIFEST_STATE_PROVISIONAL,
+            .UPLOAD_HEALING_OUTPUT_MANIFEST_STATE_PROVISIONAL
       ) {
         "a new correction plan must have provisional output manifests"
       }
     } else {
       require(
         operation.outputManifestState ==
-          UploadHealingOperation.OutputManifestState.UPLOAD_HEALING_OUTPUT_MANIFEST_STATE_FINALIZED,
+          UploadHealingOperation.OutputManifestState.UPLOAD_HEALING_OUTPUT_MANIFEST_STATE_FINALIZED
       ) {
         "a legacy plan must have finalized output manifests"
       }
@@ -948,20 +948,20 @@ class SpannerUploadHealingOperationService(
     }
     require(
       operation.resumeState ==
-        UploadHealingOperation.State.UPLOAD_HEALING_OPERATION_STATE_UNSPECIFIED,
+        UploadHealingOperation.State.UPLOAD_HEALING_OPERATION_STATE_UNSPECIFIED
     ) {
       "upload_healing_operation.resume_state is output-only"
     }
     require(
       operation.stepsList.isNotEmpty() ||
         operation.state ==
-          UploadHealingOperation.State.UPLOAD_HEALING_OPERATION_STATE_NEEDS_ATTENTION,
+          UploadHealingOperation.State.UPLOAD_HEALING_OPERATION_STATE_NEEDS_ATTENTION
     ) {
       "upload_healing_operation.steps is required"
     }
     require(
       operation.rawImpressionUploadCorrectionCandidateIdsList.distinct().size ==
-        operation.rawImpressionUploadCorrectionCandidateIdsCount,
+        operation.rawImpressionUploadCorrectionCandidateIdsCount
     ) {
       "upload_healing_operation.raw_impression_upload_correction_candidate_ids must be unique"
     }
@@ -984,13 +984,13 @@ class SpannerUploadHealingOperationService(
           .map { it.rawImpressionUploadCorrectionCandidateId }
           .filterTo(mutableSetOf()) { it.isNotEmpty() }
       require(
-        candidateIdsOwnedBySteps == operation.rawImpressionUploadCorrectionCandidateIdsList.toSet(),
+        candidateIdsOwnedBySteps == operation.rawImpressionUploadCorrectionCandidateIdsList.toSet()
       ) {
         "every correction candidate must own at least one healing step"
       }
     }
     require(
-      operation.stepsList.map { it.uploadHealingStepId }.distinct().size == operation.stepsCount,
+      operation.stepsList.map { it.uploadHealingStepId }.distinct().size == operation.stepsCount
     ) {
       "upload_healing_operation.steps must have unique IDs"
     }
@@ -1010,14 +1010,14 @@ class SpannerUploadHealingOperationService(
       require(
         step.recoveryAction !=
           RawImpressionUploadModelLineRecoveryAction
-            .RAW_IMPRESSION_UPLOAD_MODEL_LINE_RECOVERY_ACTION_UNSPECIFIED,
+            .RAW_IMPRESSION_UPLOAD_MODEL_LINE_RECOVERY_ACTION_UNSPECIFIED
       ) {
         "step recovery_action is required"
       }
       require(
         step.rawImpressionUploadCorrectionCandidateId.isEmpty() ||
           step.rawImpressionUploadCorrectionCandidateId in
-            operation.rawImpressionUploadCorrectionCandidateIdsList,
+            operation.rawImpressionUploadCorrectionCandidateIdsList
       ) {
         "step correction candidate must belong to the operation"
       }
@@ -1027,7 +1027,7 @@ class SpannerUploadHealingOperationService(
       }
       require(
         step.labeledOutputManifest.blobsList.map { it.blobUri }.distinct().size ==
-          step.labeledOutputManifest.blobsCount,
+          step.labeledOutputManifest.blobsCount
       ) {
         "step labeled_output_manifest.blobs must have unique blob URIs"
       }
@@ -1046,7 +1046,7 @@ class SpannerUploadHealingOperationService(
       }
     }
     validateSharedOutputVersions(
-      operation.stepsList.associate { it.uploadHealingStepId to it.labeledOutputManifest },
+      operation.stepsList.associate { it.uploadHealingStepId to it.labeledOutputManifest }
     )
   }
 
@@ -1056,7 +1056,7 @@ class SpannerUploadHealingOperationService(
       Map<Long, org.wfanet.measurement.internal.edpaggregator.LabeledOutputManifest>,
   ) {
     precondition(
-      manifestsByStepId.keys == operation.stepsList.map { it.uploadHealingStepId }.toSet(),
+      manifestsByStepId.keys == operation.stepsList.map { it.uploadHealingStepId }.toSet()
     ) {
       "step_manifests must contain every approved step exactly once"
     }
@@ -1064,7 +1064,7 @@ class SpannerUploadHealingOperationService(
       precondition(
         operation.outputManifestState ==
           UploadHealingOperation.OutputManifestState
-            .UPLOAD_HEALING_OUTPUT_MANIFEST_STATE_PROVISIONAL,
+            .UPLOAD_HEALING_OUTPUT_MANIFEST_STATE_PROVISIONAL
       ) {
         "the operation does not have provisional output manifests"
       }
@@ -1083,7 +1083,7 @@ class SpannerUploadHealingOperationService(
             } else {
               LabeledImpressionsBlobKeys.matchesInputUri(selected, approved)
             }
-          },
+          }
       ) {
         "finalized output URIs do not match the approved scope for step ${step.uploadHealingStepId}"
       }
@@ -1110,7 +1110,7 @@ class SpannerUploadHealingOperationService(
 
   private fun validateSharedOutputVersions(
     manifestsByStepId:
-      Map<Long, org.wfanet.measurement.internal.edpaggregator.LabeledOutputManifest>,
+      Map<Long, org.wfanet.measurement.internal.edpaggregator.LabeledOutputManifest>
   ) {
     val versionsByUri = mutableMapOf<String, Pair<Boolean, Long>>()
     for (manifest in manifestsByStepId.values) {
@@ -1181,7 +1181,7 @@ class SpannerUploadHealingOperationService(
       }
       precondition(
         candidate.uploadHealingOperationId == operation.uploadHealingOperationId &&
-          candidate.state == previousCandidateState,
+          candidate.state == previousCandidateState
       ) {
         "correction candidate $candidateId is not assigned to this mutable plan"
       }
@@ -1196,7 +1196,7 @@ class SpannerUploadHealingOperationService(
       precondition(
         candidate.state == RawImpressionUploadCorrectionCandidate.State.STATE_PENDING ||
           (candidate.uploadHealingOperationId == operation.uploadHealingOperationId &&
-            (candidate.state == candidateState || candidate.state == previousCandidateState)),
+            (candidate.state == candidateState || candidate.state == previousCandidateState))
       ) {
         "correction candidate $candidateId is already assigned or no longer pending"
       }
@@ -1223,7 +1223,7 @@ class SpannerUploadHealingOperationService(
   }
 
   private fun candidateState(
-    operationState: UploadHealingOperation.State,
+    operationState: UploadHealingOperation.State
   ): RawImpressionUploadCorrectionCandidate.State =
     if (
       operationState == UploadHealingOperation.State.UPLOAD_HEALING_OPERATION_STATE_NEEDS_ATTENTION
@@ -1256,7 +1256,7 @@ class SpannerUploadHealingOperationService(
     precondition(
       readPlanCandidates(txn, operation).none {
         it.state == RawImpressionUploadCorrectionCandidate.State.STATE_SUPERSEDED
-      },
+      }
     ) {
       "the healing plan contains a superseded correction candidate"
     }
@@ -1300,7 +1300,7 @@ class SpannerUploadHealingOperationService(
         candidate.decision ==
           RawImpressionUploadCorrectionCandidate.Decision.DECISION_APPLY_CANDIDATE ||
           candidate.decision ==
-            RawImpressionUploadCorrectionCandidate.Decision.DECISION_REMOVE_WITHOUT_REPLACEMENT,
+            RawImpressionUploadCorrectionCandidate.Decision.DECISION_REMOVE_WITHOUT_REPLACEMENT
       ) {
         "completed plan candidate has no decision"
       }
@@ -1317,7 +1317,7 @@ class SpannerUploadHealingOperationService(
           upload.rawImpressionUpload.state ==
             RawImpressionUploadState.RAW_IMPRESSION_UPLOAD_STATE_CORRECTION_REQUIRED ||
             upload.rawImpressionUpload.state ==
-              RawImpressionUploadState.RAW_IMPRESSION_UPLOAD_STATE_REMOVED_WITHOUT_REPLACEMENT,
+              RawImpressionUploadState.RAW_IMPRESSION_UPLOAD_STATE_REMOVED_WITHOUT_REPLACEMENT
         ) {
           "no-replacement candidate upload is not quarantined"
         }
@@ -1390,7 +1390,7 @@ class SpannerUploadHealingOperationService(
       precondition(
         candidate.uploadHealingOperationId == operation.uploadHealingOperationId &&
           candidate.state ==
-            RawImpressionUploadCorrectionCandidate.State.STATE_MANUAL_INTERVENTION_REQUIRED,
+            RawImpressionUploadCorrectionCandidate.State.STATE_MANUAL_INTERVENTION_REQUIRED
       ) {
         "correction candidate $candidateId cannot resume with this plan"
       }
@@ -1409,13 +1409,13 @@ class SpannerUploadHealingOperationService(
       operation.state in SUPERSEDED_PLAN_REOPEN_STATES ||
         (operation.state ==
           UploadHealingOperation.State.UPLOAD_HEALING_OPERATION_STATE_NEEDS_ATTENTION &&
-          operation.resumeState in SUPERSEDED_PLAN_REOPEN_STATES),
+          operation.resumeState in SUPERSEDED_PLAN_REOPEN_STATES)
     ) {
       "only an approved or active plan can be reopened"
     }
     val candidates = readPlanCandidates(txn, operation)
     precondition(
-      candidates.any { it.state == RawImpressionUploadCorrectionCandidate.State.STATE_SUPERSEDED },
+      candidates.any { it.state == RawImpressionUploadCorrectionCandidate.State.STATE_SUPERSEDED }
     ) {
       "the plan has no superseded correction candidate"
     }
@@ -1460,15 +1460,16 @@ class SpannerUploadHealingOperationService(
       var predecessor = orderedSteps.first().recoveryPredecessorRawImpressionUploadResourceId
       for (step in orderedSteps) {
         val removed = step.rawImpressionUploadCorrectionCandidateId in noReplacementCandidateIds
-        rewiredSteps[step.uploadHealingStepId] = step.copy {
-          recoveryPredecessorRawImpressionUploadResourceId = predecessor
-          if (removed) {
-            recoveryAction =
-              RawImpressionUploadModelLineRecoveryAction
-                .RAW_IMPRESSION_UPLOAD_MODEL_LINE_RECOVERY_ACTION_NO_REPLACEMENT
-            recoveryTarget = false
+        rewiredSteps[step.uploadHealingStepId] =
+          step.copy {
+            recoveryPredecessorRawImpressionUploadResourceId = predecessor
+            if (removed) {
+              recoveryAction =
+                RawImpressionUploadModelLineRecoveryAction
+                  .RAW_IMPRESSION_UPLOAD_MODEL_LINE_RECOVERY_ACTION_NO_REPLACEMENT
+              recoveryTarget = false
+            }
           }
-        }
         if (!removed && step.recoveryTarget) {
           predecessor = step.sourceRawImpressionUploadResourceId
         }
@@ -1518,7 +1519,7 @@ class SpannerUploadHealingOperationService(
           ownerSteps.all { step ->
             step.recoveryAction == expectedAction && (!noReplacement || !step.recoveryTarget)
           } &&
-          (noReplacement || ownerSteps.any { it.recoveryTarget }),
+          (noReplacement || ownerSteps.any { it.recoveryTarget })
       ) {
         "the healing plan does not match the decision for candidate $candidateId"
       }
@@ -1526,7 +1527,7 @@ class SpannerUploadHealingOperationService(
   }
 
   private fun allowedOperationStates(
-    operation: UploadHealingOperation,
+    operation: UploadHealingOperation
   ): Set<UploadHealingOperation.State> =
     when (operation.state) {
       UploadHealingOperation.State.UPLOAD_HEALING_OPERATION_STATE_APPROVAL_REQUIRED ->
@@ -1615,7 +1616,7 @@ class SpannerUploadHealingOperationService(
         modelLine.failureReason ==
           RawImpressionUploadModelLineFailureReason
             .RAW_IMPRESSION_UPLOAD_MODEL_LINE_FAILURE_REASON_EVICTED_OUTPUT &&
-        modelLine.evictionOperationId == request.uploadHealingOperationId,
+        modelLine.evictionOperationId == request.uploadHealingOperationId
     ) {
       "source model line has not been evicted by this healing operation"
     }
@@ -1636,7 +1637,7 @@ class SpannerUploadHealingOperationService(
             .RAW_IMPRESSION_UPLOAD_MODEL_LINE_RECOVERY_ACTION_EDP_CORRECTION,
           RawImpressionUploadModelLineRecoveryAction
             .RAW_IMPRESSION_UPLOAD_MODEL_LINE_RECOVERY_ACTION_OPERATOR_RECOVERY,
-        ),
+        )
     ) {
       "only replacement steps can record a replay"
     }
@@ -1725,7 +1726,7 @@ class SpannerUploadHealingOperationService(
       }
     precondition(
       latest?.rawImpressionUploadResourceId == request.replacementRawImpressionUploadResourceId ||
-        onlyDeferredLaterRevisions,
+        onlyDeferredLaterRevisions
     ) {
       "replacement is not the latest upload revision"
     }
@@ -1742,7 +1743,7 @@ class SpannerUploadHealingOperationService(
           request.dataProviderResourceId,
           replacement,
           current.sourceRawImpressionUploadResourceId,
-        ),
+        )
     ) {
       "replacement does not descend from the source upload"
     }
@@ -1754,7 +1755,7 @@ class SpannerUploadHealingOperationService(
           setOf(
             RawImpressionUploadState.RAW_IMPRESSION_UPLOAD_STATE_ACTIVE,
             RawImpressionUploadState.RAW_IMPRESSION_UPLOAD_STATE_COMPLETED,
-          ),
+          )
     ) {
       "replacement upload is not ready for availability synchronization"
     }
@@ -1765,7 +1766,7 @@ class SpannerUploadHealingOperationService(
     ) {
       precondition(
         current.recoveryDoneBlobGeneration > 0L &&
-          replacement.doneBlobGeneration == current.recoveryDoneBlobGeneration,
+          replacement.doneBlobGeneration == current.recoveryDoneBlobGeneration
       ) {
         "replacement does not match the recorded recovery generation"
       }
@@ -1792,7 +1793,7 @@ class SpannerUploadHealingOperationService(
             RawImpressionUploadModelLineState
               .RAW_IMPRESSION_UPLOAD_MODEL_LINE_STATE_AVAILABILITY_SYNCING,
             RawImpressionUploadModelLineState.RAW_IMPRESSION_UPLOAD_MODEL_LINE_STATE_COMPLETED,
-          ),
+          )
     ) {
       "replacement model line is not ready for availability synchronization"
     }
@@ -1825,7 +1826,7 @@ class SpannerUploadHealingOperationService(
       predecessorSteps.isEmpty() ||
         predecessorSteps.all {
           it.state == UploadHealingStep.State.UPLOAD_HEALING_STEP_STATE_COMPLETE
-        },
+        }
     ) {
       "the predecessor upload has not completed recovery"
     }
@@ -1851,7 +1852,7 @@ class SpannerUploadHealingOperationService(
   }
 
   private suspend fun AsyncDatabaseClient.ReadContext.requireHealingPlanningAllowed(
-    provider: String,
+    provider: String
   ) {
     if (getActiveImpressionDeletionId(provider) != null) {
       throw Errors.impressionDeletionInProgress(Status.ABORTED)
@@ -1875,7 +1876,7 @@ class SpannerUploadHealingOperationService(
       require(
         uuid.version() == 4 &&
           uuid.variant() == 2 &&
-          uuid.toString().equals(value, ignoreCase = true),
+          uuid.toString().equals(value, ignoreCase = true)
       ) {
         "$field must be a UUID4"
       }
@@ -1925,7 +1926,7 @@ class SpannerUploadHealingOperationService(
 
   private fun candidateNotFound(candidateId: String) =
     Status.NOT_FOUND.withDescription(
-        "RawImpressionUploadCorrectionCandidate $candidateId not found",
+        "RawImpressionUploadCorrectionCandidate $candidateId not found"
       )
       .asRuntimeException()
 

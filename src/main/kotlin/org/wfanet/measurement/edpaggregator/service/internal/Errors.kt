@@ -42,7 +42,7 @@ object Errors {
         errorInfo {
           domain = DOMAIN
           reason = IMPRESSION_DELETION_ATTEMPT_SUPERSEDED
-        },
+        }
       )
 
   const val UPLOAD_HEALING_IN_PROGRESS = "UPLOAD_HEALING_IN_PROGRESS"
@@ -55,18 +55,18 @@ object Errors {
         errorInfo {
           domain = DOMAIN
           reason = IMPRESSION_DELETION_IN_PROGRESS
-        },
+        }
       )
 
   fun uploadHealingInProgress(): StatusRuntimeException =
     Status.FAILED_PRECONDITION.withDescription(
-        "Finish the DataProvider's pending correction or upload healing before deleting",
+        "Finish the DataProvider's pending correction or upload healing before deleting"
       )
       .asRuntimeException(
         errorInfo {
           domain = DOMAIN
           reason = UPLOAD_HEALING_IN_PROGRESS
-        },
+        }
       )
 
   enum class Reason {

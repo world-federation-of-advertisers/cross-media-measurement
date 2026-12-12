@@ -184,7 +184,7 @@ class RequisitionMetadataNotFoundByCmmsRequisitionException(
     ): RequisitionMetadataNotFoundByCmmsRequisitionException {
       val dataProviderKey =
         DataProviderKey(
-          internalMetadata.getValue(InternalErrors.Metadata.DATA_PROVIDER_RESOURCE_ID),
+          internalMetadata.getValue(InternalErrors.Metadata.DATA_PROVIDER_RESOURCE_ID)
         )
       return RequisitionMetadataNotFoundByCmmsRequisitionException(
         dataProviderKey.toName(),
@@ -227,7 +227,7 @@ class RequisitionMetadataAlreadyExistsByBlobUriException(
     ): RequisitionMetadataAlreadyExistsByBlobUriException {
       val dataProviderKey =
         DataProviderKey(
-          internalMetadata.getValue(InternalErrors.Metadata.DATA_PROVIDER_RESOURCE_ID),
+          internalMetadata.getValue(InternalErrors.Metadata.DATA_PROVIDER_RESOURCE_ID)
         )
       return RequisitionMetadataAlreadyExistsByBlobUriException(
         dataProviderKey.toName(),
