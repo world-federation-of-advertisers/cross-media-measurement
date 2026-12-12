@@ -27,6 +27,7 @@ import org.mockito.kotlin.mock
 import org.mockito.kotlin.whenever
 import org.wfanet.measurement.common.grpc.testing.GrpcTestServerRule
 import org.wfanet.measurement.edpaggregator.impressionscrub.GcsImpressionScrubFiles.ObjectPrefix
+import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionScrubRequestParams.ArchivedFilesAction
 import org.wfanet.measurement.edpaggregator.v1alpha.ListRawImpressionUploadFilesRequest
 import org.wfanet.measurement.edpaggregator.v1alpha.ListRawImpressionUploadsRequest
 import org.wfanet.measurement.edpaggregator.v1alpha.RawImpressionUploadFileServiceGrpcKt.RawImpressionUploadFileServiceCoroutineImplBase
@@ -107,7 +108,12 @@ class GcsImpressionScrubInventoryTest {
 
   private fun inventory() =
     GcsImpressionScrubInventory(
-      ImpressionScrubScope.ReferenceBuckets(PROVIDER, "bucket"),
+      ImpressionScrubScope.ReferenceBuckets(
+        PROVIDER,
+        "bucket",
+        purgeRankMaps = false,
+        archiveAction = ArchivedFilesAction.DELETE_ARCHIVED_FILES,
+      ),
       ObjectPrefix("fixture", "raw"),
       ObjectPrefix("fixture", "stage"),
       storage,
