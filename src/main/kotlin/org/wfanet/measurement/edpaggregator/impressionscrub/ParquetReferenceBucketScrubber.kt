@@ -14,6 +14,9 @@
 
 package org.wfanet.measurement.edpaggregator.impressionscrub
 
+import io.opentelemetry.api.common.AttributeKey
+import io.opentelemetry.api.common.Attributes
+import io.opentelemetry.api.metrics.Meter
 import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -50,6 +53,7 @@ import org.apache.parquet.schema.PrimitiveType
 import org.apache.parquet.schema.PrimitiveType.PrimitiveTypeName
 import org.apache.parquet.schema.Type
 import org.apache.parquet.schema.Types
+import org.wfanet.measurement.common.Instrumentation
 import org.wfanet.measurement.edpaggregator.rawimpressions.UserIdDigest
 import org.wfanet.measurement.edpaggregator.rawimpressions.UserIdDigestExtractor
 
@@ -57,7 +61,15 @@ import org.wfanet.measurement.edpaggregator.rawimpressions.UserIdDigestExtractor
 class ParquetReferenceBucketScrubber(
   private val readConfig: Configuration,
   private val writeConfig: Configuration,
+  meter: Meter = Instrumentation.meter,
 ) {
+  private val filesScanned =
+    meter
+      .counterBuilder("edpa.impression_deletion.parquet_files_scanned")
+      .setDescription("Completed reference bucket scans of Parquet file versions")
+      .setUnit("{file}")
+      .build()
+
   /** Returns false without writing [destination] when no value matches. */
   suspend fun stage(
     source: Path,
@@ -81,7 +93,17 @@ class ParquetReferenceBucketScrubber(
           require(field.isPrimitive && field.repetition != Type.Repetition.REPEATED) {
             "Reference bucket column must contain a single scalar"
           }
-          if (!hasMatchingBucket(file, schema, field.asPrimitiveType(), values)) {
+          val matched = hasMatchingBucket(file, schema, field.asPrimitiveType(), values)
+          filesScanned.add(
+            1,
+            Attributes.of(
+              SCAN_RESULT_ATTR,
+              if (matched) "match" else "no_match",
+              FILE_VERSION_ATTR,
+              if (archived) "archived" else "live",
+            ),
+          )
+          if (!matched) {
             return@withContext false
           }
           metadata to file.recordCount
@@ -391,6 +413,11 @@ class ParquetReferenceBucketScrubber(
         }
       }
     }
+  }
+
+  companion object {
+    private val SCAN_RESULT_ATTR: AttributeKey<String> = AttributeKey.stringKey("result")
+    private val FILE_VERSION_ATTR: AttributeKey<String> = AttributeKey.stringKey("file_version")
   }
 }
 
