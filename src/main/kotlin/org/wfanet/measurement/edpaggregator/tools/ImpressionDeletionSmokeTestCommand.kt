@@ -22,7 +22,6 @@ import java.security.MessageDigest
 import java.time.Duration
 import java.time.LocalDate
 import java.time.ZoneOffset
-import java.util.Base64
 import java.util.HexFormat
 import java.util.UUID
 import java.util.concurrent.Callable
@@ -56,7 +55,6 @@ import org.wfanet.measurement.edpaggregator.v1alpha.listRawImpressionUploadsRequ
 import org.wfanet.measurement.gcloud.gcs.GcsStorageClient
 import org.wfanet.measurement.storage.SelectedStorageClient
 import picocli.CommandLine
-import picocli.CommandLine.ArgGroup
 import picocli.CommandLine.Command
 import picocli.CommandLine.Mixin
 import picocli.CommandLine.Model.CommandSpec
@@ -64,7 +62,6 @@ import picocli.CommandLine.Option
 import picocli.CommandLine.Spec
 
 private const val FIXTURE_LABEL = "edpa-deletion-fixture"
-private const val ARCHIVE_ORIGIN = "edpa-archive-origin"
 private const val FILE_SIZE_LIMIT = 16L * 1024 * 1024
 private const val PAGE_SIZE = 25
 
@@ -100,11 +97,8 @@ internal class ImpressionDeletionSmokeTestCommand(
       ["Maximum wait for both uploads, and separately for deletion (ISO-8601, default: PT30M)."],
   )
   private var operationTimeout: Duration = Duration.ofMinutes(30)
-  @ArgGroup(exclusive = true, multiplicity = "1")
-  private lateinit var archive: ImpressionScrubCommand.ArchiveOptions
 
   override fun call(): Int {
-    require(archive.purge != archive.delete) { "Choose exactly one archive option" }
     val providerId = provider.removePrefix("dataProviders/")
     require(
       provider == "dataProviders/$providerId" && providerId.matches(Regex("[A-Za-z0-9_-]{1,63}"))
@@ -192,7 +186,6 @@ internal class ImpressionDeletionSmokeTestCommand(
             "--reference-bucket-column=$filterColumn",
             "--input-format=edp-kms",
             "--input-file=$request",
-            if (archive.purge) "--purge-archived-files" else "--delete-archived-files",
           )
         metadataHost?.let { args += "--metadata-storage-public-api-cert-host=$it" }
         workItemsHost?.let { args += "--secure-computation-public-api-cert-host=$it" }
@@ -205,14 +198,13 @@ internal class ImpressionDeletionSmokeTestCommand(
         }
         withTimeout(operationTimeout.toMillis()) { smoke.waitForDeletion(name) }
         for ((file, registration) in files.zip(uploads)) {
-          smoke.verifyRaw(file, registration.file, archive.purge)
+          smoke.verifyRaw(file, registration.file)
         }
-        if (purgeRanks) smoke.verifyRanks(uploads.map { it.upload }, beforeRanks, archive.purge)
-        if (!archive.purge) smoke.verifyWholeArchiveDeletion(purgeRanks)
+        if (purgeRanks) smoke.verifyRanks(uploads.map { it.upload }, beforeRanks)
         smoke.verifyStoragePolicy()
         smoke.verifyPrivateStaging()
         output.println(
-          "PASS: $name; verified two encrypted Parquet files and their archives" +
+          "PASS: $name; verified two encrypted Parquet files" +
             if (purgeRanks) ", including rank maps." else "."
         )
       }
@@ -252,7 +244,6 @@ private data class FixturePaths(
   val raw: Location,
   val managed: Location,
   val stage: Location,
-  val archives: Location,
   val ranks: Location?,
 ) {
   fun checkBucket(storage: Storage) {
@@ -314,12 +305,10 @@ private data class FixturePaths(
           required("$id.raw-prefix"),
           required("$id.managed-raw-prefix"),
           required("$id.private-stage"),
-          required("$id.archive-prefix"),
           config.properties.getProperty("$id.rank-prefix")?.let { Location.parse(it) },
         )
       require(!ranks || paths.ranks != null) { "Configure rank-prefix before testing rank cleanup" }
-      val fixtureScopes =
-        listOfNotNull(paths.raw, paths.managed, paths.stage, paths.archives, paths.ranks)
+      val fixtureScopes = listOfNotNull(paths.raw, paths.managed, paths.stage, paths.ranks)
       require(fixtureScopes.all { it.bucket == paths.raw.bucket }) {
         "All fixture data prefixes must be in the dedicated synthetic bucket"
       }
@@ -518,7 +507,7 @@ private class MarketSmoke(
     }
   }
 
-  suspend fun verifyRaw(seed: Seed, fileName: String, preserve: Boolean) {
+  suspend fun verifyRaw(seed: Seed, fileName: String) {
     val registered =
       files
         .withDeadlineAfter(30, TimeUnit.SECONDS)
@@ -544,20 +533,8 @@ private class MarketSmoke(
       "Metadata Storage does not match the live replacement"
     }
     verifyParquet(exact, seed.date)
-    check(versions(exact).map { it.generation }.toSet() == setOf(exact.generation)) {
-      "An original raw generation is still readable or recoverable"
-    }
-    for (old in listOf(seed.original, seed.live)) {
-      val copy = retainedArchive("raw", old, "parquet")
-      if (preserve) {
-        verifyParquet(
-          checkNotNull(copy) { "Missing cleaned raw archive" },
-          seed.date,
-          archived = old.generation == seed.original.generation,
-        )
-      } else {
-        check(copy == null) { "Found a raw archive after whole-file deletion" }
-      }
+    check(versions(exact).any { it.generation == seed.original.generation }) {
+      "The unregistered archive fixture disappeared"
     }
   }
 
@@ -610,11 +587,7 @@ private class MarketSmoke(
     }
   }
 
-  suspend fun verifyRanks(
-    parents: List<String>,
-    before: Map<RankSlot, RankContents>,
-    preserve: Boolean,
-  ) {
+  suspend fun verifyRanks(parents: List<String>, before: Map<RankSlot, RankContents>) {
     val after = readRanks(parents)
     check(after.keys == before.keys) { "The registered rank map slots changed" }
     for ((slot, old) in before) {
@@ -622,32 +595,10 @@ private class MarketSmoke(
       check(replacement.assignments == old.assignments.copy(entries = old.entries - target)) {
         "The target rank is still present, or a retained rank, last-seen date or rank bound changed"
       }
-      if (target !in old.entries) {
-        if (!preserve) {
-          check(retainedArchive("ranks", old.version, "rank") == null) {
-            "Found an archive for an unmatched rank map after whole-file deletion"
-          }
+      if (target in old.entries) {
+        check(replacement.version.name != old.version.name) {
+          "The cleaned rank map did not get a new name"
         }
-        continue
-      }
-      check(replacement.version.name != old.version.name && versions(old.version).isEmpty()) {
-        "The original rank map is still readable or recoverable"
-      }
-      val copy = retainedArchive("ranks", old.version, "rank")
-      if (!preserve) {
-        check(copy == null) { "Found a rank archive after whole-file deletion" }
-        continue
-      }
-      checkNotNull(copy) { "Missing cleaned rank archive" }
-      val metadata = copy.metadata.orEmpty()
-      val dek =
-        EncryptedDek.parseFrom(
-          Base64.getDecoder().decode(metadata.getValue("edpa-archive-encrypted-dek"))
-        )
-      val checksum =
-        ByteString.copyFrom(Base64.getDecoder().decode(metadata.getValue("edpa-archive-checksum")))
-      check(readRankAssignments(copy, dek, checksum, slot.poolOffset) == replacement.assignments) {
-        "The retained rank archive does not match the cleaned rank map"
       }
     }
   }
@@ -697,33 +648,6 @@ private class MarketSmoke(
     )
   }
 
-  private fun retainedArchive(kind: String, original: Blob, extension: String): Blob? {
-    val origin = "${uri(original)}#${original.generation}"
-    val name =
-      Base64.getUrlEncoder()
-        .withoutPadding()
-        .encodeToString(MessageDigest.getInstance("SHA-256").digest(origin.encodeToByteArray()))
-    val id = paths.archives.child("$kind/$name.$extension").objectId()
-    val versions = versions(id)
-    val latest = storage.get(id)
-    if (latest == null) {
-      check(versions.isEmpty()) { "A private archive version is still recoverable" }
-      return null
-    }
-    check(
-      versions.map { it.generation }.toSet() == setOf(latest.generation) &&
-        latest.metadata?.get(ARCHIVE_ORIGIN) == origin
-    ) {
-      "Archive generation or origin did not match"
-    }
-    return latest
-  }
-
-  private fun versions(blob: Blob) = versions(blob.blobId)
-
-  fun verifyWholeArchiveDeletion(includeRanks: Boolean) =
-    verifyEmptyPrivateArchives(storage, paths.archives.uri, includeRanks)
-
   private fun versions(id: BlobId): List<Blob> =
     ImpressionDeletionFileVerification.objectVersions(storage, id)
 
@@ -738,21 +662,6 @@ private class MarketSmoke(
   fun verifyStoragePolicy() = paths.checkBucket(storage)
 
   private fun uri(blob: Blob) = "gs://${blob.bucket}/${blob.name}"
-}
-
-internal fun verifyEmptyPrivateArchives(
-  storage: Storage,
-  archiveUri: String,
-  includeRanks: Boolean,
-) {
-  val archive = Location.parse(archiveUri)
-  val kinds = if (includeRanks) listOf("raw", "ranks") else listOf("raw")
-  for (kind in kinds) {
-    val path = archive.child(kind)
-    check(!hasVersionInPrefix(storage, path)) {
-      "A private $kind archive is still present under ${path.uri}"
-    }
-  }
 }
 
 private fun hasVersionInPrefix(

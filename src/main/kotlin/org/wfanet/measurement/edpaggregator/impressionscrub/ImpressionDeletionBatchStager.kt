@@ -16,14 +16,15 @@ package org.wfanet.measurement.edpaggregator.impressionscrub
 
 import java.nio.charset.CharacterCodingException
 import java.time.Instant
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.asFlow
 import kotlinx.coroutines.flow.flatMapMerge
 import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.mapNotNull
 import kotlinx.coroutines.flow.toList
 import org.wfanet.measurement.edpaggregator.ImpressionDeletionIdentity.deletionPublicationOperationId
 import org.wfanet.measurement.edpaggregator.ImpressionDeletionIdentity.deletionRankCleanupOperationId
@@ -32,7 +33,6 @@ import org.wfanet.measurement.edpaggregator.impressionscrub.ImpressionDeletionCo
 import org.wfanet.measurement.edpaggregator.impressionscrub.ImpressionDeletionManifests.SealedPlan
 import org.wfanet.measurement.edpaggregator.impressionscrub.ImpressionDeletionManifests.StagedReplacement
 import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionDeletion
-import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionScrubRequestParams.ArchivedFilesAction.PURGE_ARCHIVED_FILES
 
 /** Validates, plans and stages exact raw generations without acquiring the publication fence. */
 class ImpressionDeletionBatchStager(
@@ -47,7 +47,6 @@ class ImpressionDeletionBatchStager(
     val inventory: Flow<ImpressionScrubFileFamily>,
     val eligibleColumns: Set<String>,
     val protectedEventIdColumns: Set<String>,
-    val canPreserveArchives: Boolean,
     val canPurgeRankMaps: Boolean,
     val cleanupStaging: suspend () -> Unit,
     val protectedIdentityColumns: Set<String> = emptySet(),
@@ -97,9 +96,6 @@ class ImpressionDeletionBatchStager(
     if (context.protectedIdentityColumns.isNotEmpty()) {
       throw InvalidInput("A labeler identity column is also used for protected impression data")
     }
-    if (scope.archiveAction == PURGE_ARCHIVED_FILES && !context.canPreserveArchives) {
-      throw InvalidInput("The DataProvider has no archive storage configured")
-    }
     if (scope.purgeRankMaps && !context.canPurgeRankMaps) {
       throw InvalidInput("The DataProvider has no rank map storage configured")
     }
@@ -119,12 +115,7 @@ class ImpressionDeletionBatchStager(
       throw InvalidInput(e.message ?: "The input file is invalid")
     }
     return context.manifests
-      .seal(
-        attemptNumber,
-        config,
-        context.planningInventory,
-        scope.archiveAction == PURGE_ARCHIVED_FILES,
-      )
+      .seal(attemptNumber, config, context.planningInventory, keepArchives = false)
       .dispatch
   }
 
@@ -176,44 +167,20 @@ class ImpressionDeletionBatchStager(
               uploads,
             )
           var inputIds: Set<String>? = null
-          sources(batch, keepArchives = request.scope.archiveAction == PURGE_ARCHIVED_FILES)
-            .flatMapMerge(concurrency = maxFilesInParallel) { source ->
+          batch.families
+            .asFlow()
+            .mapNotNull { family -> family.live?.let { ScrubObjectVersion(family.uri, it.number) } }
+            .flatMapMerge(concurrency = maxFilesInParallel) { original ->
               val buckets = inputIds ?: readIds(request).also { inputIds = it }
-              val original = source.version
-              flow<ArchiveStageResult> {
-                val staged =
-                  try {
-                    if (source.archived)
-                      files.stageArchivedParquet(original, request.scope, buckets, attempt)
-                    else files.stageParquet(original, request.scope, buckets, attempt)
-                  } catch (e: CancellationException) {
-                    throw e
-                  } catch (e: Exception) {
-                    if (
-                      !source.archived ||
-                        source.pinned ||
-                        !files.isArchivedParquetUnavailable(original, request.scope)
-                    ) {
-                      throw e
-                    }
-                    emit(ArchiveStageResult.Unavailable(original))
-                    return@flow
-                  }
-                if (staged != null) {
-                  emit(ArchiveStageResult.Replaced(StagedReplacement(original, staged)))
+              flow {
+                files.stageParquet(original, request.scope, buckets, attempt)?.let { staged ->
+                  emit(StagedReplacement(original, staged))
                 }
               }
             }
             .toList()
         }
-      manifests.recordReceipt(
-        sealed,
-        batch,
-        results.filterIsInstance<ArchiveStageResult.Replaced>().map { it.replacement },
-        results.filterIsInstance<ArchiveStageResult.Unavailable>().mapTo(mutableSetOf()) {
-          it.source
-        },
-      )
+      manifests.recordReceipt(sealed, batch, results)
     }
     return index.toLong() + plan.maxConcurrentBatches >= plan.batchCount &&
       manifests.allStaged(sealed)
@@ -251,36 +218,6 @@ class ImpressionDeletionBatchStager(
     }
   }
 
-  private data class Source(
-    val version: ScrubObjectVersion,
-    val archived: Boolean,
-    val pinned: Boolean = false,
-  )
-
-  private sealed interface ArchiveStageResult {
-    data class Replaced(val replacement: StagedReplacement) : ArchiveStageResult
-
-    data class Unavailable(val source: ScrubObjectVersion) : ArchiveStageResult
-  }
-
-  private fun sources(batch: ImpressionScrubBatch, keepArchives: Boolean) = flow {
-    for (family in batch.families) {
-      val live = family.live
-      if (live != null) emit(Source(ScrubObjectVersion(family.uri, live.number), archived = false))
-      if (keepArchives) {
-        for (archived in family.archived) {
-          emit(
-            Source(
-              ScrubObjectVersion(family.uri, archived.number),
-              archived = true,
-              pinned = archived.number in family.pinnedArchivedGenerations,
-            )
-          )
-        }
-      }
-    }
-  }
-
   private suspend fun Context.requirePlan(plan: Plan? = null): SealedPlan {
     val sealed = checkNotNull(manifests.getPlan()) { "The deletion plan is not sealed" }
     check(plan == null || sealed.dispatch == plan) { "The sealed deletion plan changed" }
@@ -305,7 +242,6 @@ class ImpressionDeletionBatchStager(
           dataProvider = provider,
           column = referenceBucketColumn,
           purgeRankMaps = purgeRankMaps,
-          archiveAction = archivedFilesAction,
         ),
       idFile = ScrubObjectVersion(inputFile.uri, inputFile.generation),
       inputFormat = inputFile.format,

@@ -99,11 +99,7 @@ message ImpressionDeletion {
     (google.api.field_behavior) = IMMUTABLE
   ];
 
-  // How the request treats older Cloud Storage generations.
-  ImpressionScrubRequestParams.ArchivedFilesAction archived_files_action = 4 [
-    (google.api.field_behavior) = REQUIRED,
-    (google.api.field_behavior) = IMMUTABLE
-  ];
+  reserved 4;
 
   // Whether the request also removes associated rank map entries.
   bool purge_rank_maps = 5 [
@@ -131,7 +127,7 @@ message ImpressionDeletion {
     REJECTED = 4;
 
     // Rank maps have been verified. Clean uploads may start rank work while
-    // raw staging, publication, and archive cleanup finish.
+    // raw staging and publication finish.
     RANKS_CLEANED = 5;
   }
 

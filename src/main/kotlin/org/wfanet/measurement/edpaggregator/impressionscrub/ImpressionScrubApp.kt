@@ -347,6 +347,7 @@ suspend fun ImpressionScrubCatalog.Session.clearRankAssignments(
           files.stageArchivedRankMap(original, destination, scope, fingerprints, attempt)
         }
       DELETE_ARCHIVED_FILES -> purgeRetiredRankMaps(modelLines)
+      null -> 0L
       else -> error("Unexpected archived files action")
     }
   check(remainingRankArchives == 0L) {

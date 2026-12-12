@@ -29,20 +29,9 @@ when a previous request already cleared the raw rows. Submit a separate request 
 column whose rank assignments you want to remove. Complete the
 [rank-map rollout steps](#configure-rank-map-cleanup) first.
 
-GCS Object Versioning can retain previous generations, including the files just replaced.
-Every request must choose exactly one way to handle archived copies:
-
-*   `--purge-archived-files` clears the configured identity columns on matching rows in
-    archived raw files. GCS generations are immutable, so the worker saves and verifies a
-    replacement in the EDP's configured private archive prefix before removing the original
-    generation. Versions with no matches stay where they are. Later requests also inspect
-    the private copies.
-*   `--delete-archived-files` deletes all archived raw files in scope, including versions with
-    no matches and any copies already in the EDP's private archive prefix.
-
-With `--purge-rank-maps`, the archive option applies to rank maps keyed by the selected column.
-Retention policies and object holds can delay completion. The worker verifies
-that the affected GCS generations are gone before reporting success.
+Deletion applies to registered impression files and, when requested, registered rank maps.
+Archived copies outside the registrations are managed by the operator. Delete them separately
+within your market's erasure deadline. See [managing GCS archives](#manage-gcs-archives).
 
 Deletion requests do not apply to future uploads. Make sure the upstream
 provider has removed the identifiers from its exports, including any later
@@ -111,7 +100,7 @@ and worker are ready. The queue accepts
 
 The worker processes live and noncurrent generations from GCS Object Versioning.
 It does not list, restore, or remove soft-deleted objects. Disable the bucket's
-soft delete policy for every configured raw, managed raw, private archive,
+soft delete policy for every configured raw, managed raw,
 private staging, rank-map, and request input bucket. Keep soft delete disabled
 while these buckets are used for deletion. GCS applies this setting to the whole
 bucket; use dedicated buckets if other data requires soft delete.
@@ -193,7 +182,6 @@ example-edp.raw-prefix=gs://example-impressions/raw
 example-edp.managed-raw-prefix=gs://example-impressions/managed-raw
 example-edp.event-id-columns=event_id
 example-edp.rank-prefix=gs://example-impressions/ranks
-example-edp.archive-prefix=gs://example-impressions/retained-archives
 ```
 
 Set `max-files-in-parallel` to cap how many files a worker can scan, rewrite,
@@ -231,13 +219,7 @@ registrations until no managed registrations remain. Only the deletion worker wr
 managed replacements; the labeling workers need read access. Keep the managed
 prefix outside any publisher upload folder or watched prefix.
 
-Configure `archive-prefix` for providers that support `--purge-archived-files`. Give the worker
-read, list, create, and delete access there. Keep the prefix separate from other providers,
-staging, and the upload or labeling pipeline. Only the worker may write this prefix. Unlike the
-staging prefix, its contents are the retained archive snapshots; set its lifecycle according to
-your archive retention policy. Coordinate lifecycle changes with active deletion requests.
-
-### Set routine GCS version retention
+### Manage GCS archives
 
 If your market wants GCS to expire old noncurrent generations automatically,
 add a lifecycle rule to the relevant `google_storage_bucket` resource. This
@@ -261,13 +243,14 @@ Use the retention period your market requires. Limit the rule to prefixes
 where no registration or job can still need an expired generation. A new
 upload at the same object name can make a registered generation noncurrent.
 Deleting it before EDPA moves the registration would break labeling or replay.
-EDPA's private archive prefix can contain live objects, which this rule does
-not expire. Manage independent backups under your market's backup and erasure
+The rule applies to noncurrent GCS versions. A retired rank map or an
+older private archive copy can still be a live object at its own name.
+Delete those copies separately according to your market's backup and erasure
 policy.
 
-GCS runs these rules asynchronously. The retention window starts when a
-version becomes noncurrent. A user deletion request has its own deadline and
-the worker verifies its in-scope archive cleanup before reporting success.
+GCS runs lifecycle rules asynchronously. The retention window starts when a
+version becomes noncurrent. Use a policy or separate cleanup that meets your
+user deletion deadline.
 See [GCS Object Lifecycle Management](https://cloud.google.com/storage/docs/lifecycle)
 and the [Terraform bucket lifecycle reference](https://registry.terraform.io/providers/hashicorp/google/latest/docs/resources/storage_bucket#lifecycle_rule).
 
@@ -282,13 +265,10 @@ max-bytes-per-batch=68719476736
 max-concurrent-batches=10
 ```
 
-The planner reads files in GCS object name order. With
-`--delete-archived-files`, it lists live objects and checks their exact
-registrations to plan staging. The finalizer checks all versions and registers
-managed replacements where necessary before deleting archives. With
-`--purge-archived-files`, planning includes archive generations so workers can
-prepare verified replacements in the same batches as live files. Batches can
-include files from different impression dates.
+The planner lists live objects in GCS name order and checks their exact
+registrations. During publication, the worker also finds and cleans any
+older generations that still back registrations. Batches can include files
+from different impression dates.
 The limits are 500 object families and 64 GiB per batch by default; a single
 larger family gets its own batch. By default, a deletion can run up to ten
 batches at once, each bounded by `max-files-in-parallel`. Set
@@ -316,16 +296,15 @@ request. Use exact string IDs and decimal integer IDs without leading zeros or a
 For example, submit `123` for the integer 123. For a string column, `0123` is a distinct ID.
 Rebuild or retire any pre-release maps keyed by event ID before enabling the flag.
 
-Keep the user ID mapping fixed for each provider and model line as long as any of its rank maps
-are retained. Keep mappings for retired model lines and retain their original registrations for
-archive cleanup. Planning checks these mappings against the registrations before scheduling
-rank cleanup.
+Keep the user ID mapping fixed for each provider and model line while its
+rank maps are registered for labeling. Planning checks the current rank map
+registrations before scheduling rank cleanup.
 
 When a registered rank map changes, the worker writes it at a new object name. Metadata Storage
 then switches the registration in one transaction and retains the snapshot's original computation
-time. The worker applies the selected archive option to the retired map, including its formerly current
-object version, before the deletion request can succeed. Raw Parquet still uses the same object
-name for the replacement generation.
+time. The operator handles the retired map under the market's archive policy.
+Raw Parquet still uses the same object name for the replacement generation when
+the registered generation is live.
 
 Before enabling `--purge-rank-maps` on an existing deployment, finish any pending rank map
 publications from workers that replace maps in place. Apply the Metadata Storage database migration
@@ -343,11 +322,10 @@ before pausing the existing deployment. It stops if any work remains or if the c
 the Secure Computation and EDPA Spanner databases using the deployment service account. Fresh
 installations have no preview work to drain; the preview lane was only deployed in dev. To retry a
 terminal failure after upgrading, first confirm it has no unfinished publication or fence, then
-submit a new request with an explicit archive option.
+submit a new request.
 
 Apply the Metadata Storage schema migration and upgrade its backend and public service before
-enabling the new worker and CLI. Workers reject a mismatched request format
-so archive deletion always requires an explicit choice.
+enabling the new worker and CLI.
 
 Before upgrading a preview worker that cleared only the matching column, pause
 new deletions and let active requests, including pending publications, finish
@@ -355,12 +333,6 @@ with their original worker pool. Replace all workers before resuming submissions
 The new worker refuses older plans, batch receipts, and pending raw replacements
 because they may leave other identity fields intact. Use the same drain before
 rolling back.
-
-Before upgrading to a worker that reuses archive receipts, pause new submissions
-and let active coordinated deletions finish on the old version. Replace the
-entire worker pool before resuming. Old workers can mistake an unavailable
-archive in a new receipt for a verified no-match. Use the same drain before
-rolling back. This is required only when replacing an older preview worker.
 
 Pause new submissions and upgrade the entire deletion worker pool before
 resuming. Older workers cannot read a new-format batch with dated files,
@@ -395,8 +367,7 @@ stored results. You do not need to generate Parquet files by hand.
 Follow the [EDP onboarding guide](README.md) to register a synthetic
 DataProvider and give it its own Cloud KMS test key and GCS bucket. On the
 fixture bucket, enable Object Versioning and disable retention, object holds,
-and soft delete. Do not use this DataProvider or bucket for real impressions:
-the archive policy can affect all of its archives. Run only one smoke test
+and soft delete. Do not use this DataProvider or bucket for real impressions. Run only one smoke test
 for this provider at a time. Follow the [GCS storage requirement](#disable-gcs-soft-delete-before-enabling-deletion)
 for the fixture and request input buckets before running the smoke test. The
 command checks that soft delete is disabled before writing any fixtures.
@@ -409,7 +380,7 @@ name. For example, replace `SYNTHETIC_PROVIDER_ID` and compute the value:
 printf '%s' 'dataProviders/SYNTHETIC_PROVIDER_ID' | sha256sum | cut -c1-32
 ```
 
-Configure `raw-prefix`, `managed-raw-prefix`, `private-stage`, `archive-prefix`,
+Configure `raw-prefix`, `managed-raw-prefix`, `private-stage`,
 and, if needed, `rank-prefix` for this DataProvider. Use separate, nonoverlapping
 paths in the dedicated bucket. Configure the upload watcher to recognize a
 `done` marker under the raw prefix, using the
@@ -443,7 +414,7 @@ through their normal per-provider configuration.
 Use the market's deletion submitter certificate and the trusted roots for
 both public API endpoints. Set Google Cloud Application Default Credentials
 for the runner. The runner needs to read the deployed configuration, create
-and read fixture objects, list their versions and archives, stage the
+and read fixture objects, list their versions, stage the
 deletion request, and encrypt and decrypt with the test key.
 
 Choose two consecutive UTC dates covered by the active model line. Both dates
@@ -468,13 +439,10 @@ bazel run //src/main/kotlin/org/wfanet/measurement/edpaggregator/tools:Impressio
   --scrub-storage-config=gs://EDPA_CONFIG_BUCKET/impression-scrub.properties \
   --kek-uri=gcp-kms://projects/TEST_PROJECT/locations/global/keyRings/TEST_RING/cryptoKeys/TEST_KEY \
   --first-event-date=YYYY-MM-DD \
-  --artifacts-directory=./deletion-smoke-artifacts \
-  --purge-archived-files
+  --artifacts-directory=./deletion-smoke-artifacts
 ```
 
-Choose exactly one archive flag. This example preserves cleaned archives.
-To test deletion of whole archives, run again with fresh dates and
-`--delete-archived-files` instead. Add `--purge-rank-maps` to test rank cleanup
+Add `--purge-rank-maps` to test rank cleanup
 with the memoized fixture. If either endpoint requires an explicit certificate
 host, add `--metadata-storage-public-api-cert-host` or
 `--secure-computation-public-api-cert-host`. The default wait is 30 minutes
@@ -506,11 +474,10 @@ for each stage, pass a duration such as `--operation-timeout=PT1H`.
    generations registered in Metadata Storage and decrypts them. On the
    matching rows, both identity columns must be NULL. The control rows,
    event data, and campaign data must be unchanged. It checks encryption
-   metadata on every Parquet column chunk, verifies that the file cannot be
-   read without KMS, and checks that the original generations are no longer
-   recoverable. In whole-file deletion mode, it also checks the synthetic
-   provider's entire private raw archive prefix and, with `--purge-rank-maps`,
-   the private rank archive prefix. For rank cleanup, it checks that the
+   metadata on every Parquet column chunk and verifies that the file cannot be
+   read without KMS. It confirms that the unregistered archive fixture
+   remains available for the operator's separate cleanup. For rank cleanup,
+   it checks that the
    matching assignments disappeared and that retained ranks, last-seen dates,
    and rank bounds stayed intact. The command prints `PASS` only after
    these checks. A request showing `SUCCEEDED` without `PASS` is not a
@@ -537,9 +504,7 @@ To retry the original submission, build or run the same release's
 `ImpressionScrub` command. Use the original smoke test's TLS flags, API
 targets, and certificate host overrides. Replace
 `DEPLOYED_INPUT_PREFIX` with the `input-prefix` value in the deletion
-worker's storage configuration. The example uses
-`--purge-archived-files`; substitute `--delete-archived-files` if that
-was the original choice. Include `--purge-rank-maps` only if it was used
+worker's storage configuration. Include `--purge-rank-maps` only if it was used
 on the original request.
 
 ```shell
@@ -555,8 +520,7 @@ bazel run //src/main/kotlin/org/wfanet/measurement/edpaggregator/tools:Impressio
   --request-id=ORIGINAL_REQUEST_UUID \
   --reference-bucket-column=reference_bucket \
   --input-format=edp-kms \
-  --input-file=./deletion-smoke-artifacts/ORIGINAL_REQUEST_UUID.csv.enc \
-  --purge-archived-files
+  --input-file=./deletion-smoke-artifacts/ORIGINAL_REQUEST_UUID.csv.enc
 ```
 
 This resumes submission of the same deletion. It does not rerun the final
@@ -597,7 +561,6 @@ ImpressionScrub \
   --request-id=REQUEST_UUID \
   --scrub-storage-config=gs://EDPA_CONFIG_BUCKET/impression-scrub.properties \
   --reference-bucket-column=publisher_reference_bucket \
-  --purge-archived-files \
   --input-format=plaintext \
   --input-file=REFERENCE_BUCKETS_CSV
 ```
@@ -615,7 +578,7 @@ The time Metadata Storage accepts the request is the cutoff for raw file version
 New labeling work is held if any input was uploaded at or before the cutoff
 or its upload time is unknown. Work already claimed can finish. When the
 request only covers raw storage, uploads with verified newer versions can
-continue labeling throughout staging, publication, and archive cleanup.
+continue labeling throughout staging and publication.
 Publication waits for older work already running; queued older work resumes
 after deletion completes. During publication, Metadata Storage asks callers
 to retry registrations of older or unverified versions after the deletion.
@@ -623,14 +586,13 @@ If the request includes rank-map deletion, new work that uses cumulative rank
 maps waits from the time the request is accepted. Verified clean uploads that
 label directly can continue. The planner seals the raw file inventory, then schedules rank
 cleanup. The rank worker waits for work still using the old maps and uses the CSV to find
-the entries to remove. It verifies the selected current maps and their archived versions
-before releasing the rank publication fence.
+the entries to remove. It verifies the registered replacements before releasing
+the rank publication fence.
 
 When the request reports `RANKS_CLEANED`, verified clean uploads can resume
 memoized labeling, and raw-file replacements start staging. Older work and
 upload corrections still wait for the deletion to reach `SUCCEEDED`, which
-requires raw publication and archive cleanup to be verified. When preserving
-raw archives, the worker reuses batch results for unchanged generations.
+requires verified raw publication and cleanup of staged replacements.
 
 ### Publication and recovery
 
@@ -672,10 +634,9 @@ the first cloud test.
 
 If a clean upload reuses an existing name after admission, its new generation
 is left unchanged. A registered older generation with matching buckets moves to
-a verified replacement in managed raw storage, and then the original is removed.
-With `--delete-archived-files`, a registered older generation without matches
-is also preserved in managed raw storage before its original is removed. An
-archive with no live registration follows the selected archive policy as usual.
+a verified replacement in managed raw storage. A registered generation without
+matches keeps its original location. Keep it available for labeling and healing.
+Delete the unregistered original under the market's archive policy.
 
 When healing runs afterward, it reads the registered replacement at its exact
 URI and generation. Metadata Storage records the original upload location and
@@ -772,7 +733,7 @@ age-based expiration on active input files: if the original generation is lost,
 resubmitting the same deletion with a new generation cannot recover it.
 
 This maintenance only removes private job records and the request input. The
-worker checks replacement and archive cleanup before marking the deletion
+worker verifies replacements and staging cleanup before marking the deletion
 successful.
 
 ## Sizing a deletion for a 48-hour target
@@ -804,7 +765,7 @@ Aim for **at least 50 file generations checked per second** in a representative
 synthetic run. At 30 seconds per generation on average and 75% worker
 utilization, 100 VMs can scan 4.5 million generations in about 25 hours. At
 one minute per generation and the same utilization, the scan alone takes
-about 50 hours. Count archived generations that will be read and include a
+about 50 hours. Count registered older generations that will be read and include a
 realistic number of matching files that need rewriting. Watch VM memory,
 Cloud Storage and Cloud KMS throttling, and retries.
 
@@ -819,7 +780,7 @@ again after rank cleanup, while the raw staging and cutover continue.
 Measure elapsed time from request acceptance to `SUCCEEDED`. For rank-map
 deletion, also record time from acceptance to `RANKS_CLEANED` to measure the
 wait for memoized work. Record time under each publication fence separately.
-Use the intended archive mode, match rate, and rank-map inventory in the load
+Use the expected match rate and rank-map inventory in the load
 test. Each upload writes a day-only map and a cumulative snapshot per model
 line and subpool.
 The day-only maps can age out; snapshots remain. Confirm the combined time

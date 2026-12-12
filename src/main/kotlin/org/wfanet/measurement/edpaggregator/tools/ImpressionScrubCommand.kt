@@ -47,12 +47,10 @@ import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionDeletion
 import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionDeletionServiceGrpcKt.ImpressionDeletionServiceCoroutineStub
 import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionScrubParams
 import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionScrubParams.InputFormat
-import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionScrubRequestParams.ArchivedFilesAction
 import org.wfanet.measurement.edpaggregator.v1alpha.impressionScrubParams
 import org.wfanet.measurement.securecomputation.controlplane.v1alpha.WorkItemsGrpcKt.WorkItemsCoroutineStub
 import org.wfanet.measurement.storage.SelectedStorageClient
 import picocli.CommandLine
-import picocli.CommandLine.ArgGroup
 import picocli.CommandLine.Command
 import picocli.CommandLine.ITypeConverter
 import picocli.CommandLine.Mixin
@@ -134,23 +132,6 @@ internal constructor(
   )
   private var purgeRanks = false
 
-  @ArgGroup(exclusive = true, multiplicity = "1") private lateinit var archives: ArchiveOptions
-
-  class ArchiveOptions {
-    @Option(
-      names = ["--purge-archived-files"],
-      description = ["Clear matching identifiers in archived files and keep their other data."],
-    )
-    var purge = false
-
-    @Option(
-      names = ["--delete-archived-files"],
-      description =
-        ["Delete entire archived files in the selected scope, even if they do not match."],
-    )
-    var delete = false
-  }
-
   class InputFormatConverter : ITypeConverter<InputFormat> {
     override fun convert(value: String): InputFormat =
       when (value) {
@@ -161,10 +142,6 @@ internal constructor(
   }
 
   override fun run() {
-    check(archives.purge != archives.delete) { "Choose exactly one archive option" }
-    val archiveAction =
-      if (archives.purge) ArchivedFilesAction.PURGE_ARCHIVED_FILES
-      else ArchivedFilesAction.DELETE_ARCHIVED_FILES
     val edp = requireNotNull(DataProviderKey.fromName(dataProvider)) { "Invalid DataProvider" }
     val prefix = SelectedStorageClient.parseBlobUri(stagingPrefix)
     require(prefix.scheme == "gs" && prefix.key.isNotBlank()) {
@@ -223,7 +200,6 @@ internal constructor(
             name,
             params,
             version,
-            archiveAction,
             onEnqueueFailure = { accepted ->
               commandSpec
                 .commandLine()
@@ -265,7 +241,6 @@ internal suspend fun submitBatchedDeletion(
   requestId: String,
   params: ImpressionScrubParams,
   staged: ScrubObjectVersion,
-  archiveAction: ArchivedFilesAction,
   onEnqueueFailure: (ImpressionDeletion) -> Unit = {},
 ): ImpressionDeletion {
   val names = params.dataProvider + "/impressionDeletions/" + requestId
@@ -280,7 +255,6 @@ internal suspend fun submitBatchedDeletion(
             ImpressionDeletion.newBuilder()
               .setReferenceBucketColumn(params.referenceBucketColumn)
               .setPurgeRankMaps(params.purgeRankMaps)
-              .setArchivedFilesAction(archiveAction)
               .setInputFile(
                 ImpressionDeletion.InputFile.newBuilder()
                   .setUri(staged.uri)

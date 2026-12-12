@@ -141,7 +141,6 @@ class GcsImpressionScrubCatalogTest {
           inventory = flowOf(),
           eligibleColumns = setOf("bucket"),
           protectedEventIdColumns = setOf("event_id"),
-          canPreserveArchives = false,
           canPurgeRankMaps = false,
           cleanupStaging = { error("Must not clean up an unfinished request") },
         )

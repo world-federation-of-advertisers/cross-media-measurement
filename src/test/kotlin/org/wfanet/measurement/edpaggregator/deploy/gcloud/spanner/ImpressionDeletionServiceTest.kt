@@ -58,7 +58,6 @@ import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionDeletion
 import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionDeletion.State
 import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionDeletionServiceGrpcKt.ImpressionDeletionServiceCoroutineStub
 import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionScrubParams.InputFormat
-import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionScrubRequestParams.ArchivedFilesAction
 import org.wfanet.measurement.edpaggregator.v1alpha.RawImpressionUploadCorrectionCandidateServiceGrpcKt.RawImpressionUploadCorrectionCandidateServiceCoroutineStub
 import org.wfanet.measurement.edpaggregator.v1alpha.batchCreateRawImpressionUploadFilesRequest as publicBatchCreateFilesRequest
 import org.wfanet.measurement.edpaggregator.v1alpha.createRawImpressionUploadFileRequest as publicCreateFileRequest
@@ -1078,7 +1077,6 @@ class ImpressionDeletionServiceTest {
           ImpressionDeletion.newBuilder()
             .setReferenceBucketColumn(column)
             .setPurgeRankMaps(purgeRankMaps)
-            .setArchivedFilesAction(ArchivedFilesAction.PURGE_ARCHIVED_FILES)
             .setInputFile(
               ImpressionDeletion.InputFile.newBuilder()
                 .setUri("gs://staging/requests/test-edp/$id")

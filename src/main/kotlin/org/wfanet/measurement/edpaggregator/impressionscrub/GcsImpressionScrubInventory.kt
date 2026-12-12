@@ -38,7 +38,6 @@ import org.wfanet.measurement.edpaggregator.impressionscrub.ImpressionScrubPubli
 import org.wfanet.measurement.edpaggregator.impressionscrub.ImpressionScrubPublicationStore.RetiredOnlyFile
 import org.wfanet.measurement.edpaggregator.service.RankIndexBlobKey
 import org.wfanet.measurement.edpaggregator.v1alpha.EncryptedDek
-import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionScrubRequestParams.ArchivedFilesAction.DELETE_ARCHIVED_FILES
 import org.wfanet.measurement.edpaggregator.v1alpha.ListRawImpressionUploadFilesRequestKt
 import org.wfanet.measurement.edpaggregator.v1alpha.RankIndexBlob
 import org.wfanet.measurement.edpaggregator.v1alpha.RankIndexBlobServiceGrpcKt.RankIndexBlobServiceCoroutineStub
@@ -92,13 +91,9 @@ class GcsImpressionScrubInventory(
     )
 
   fun streamRawPlanningFamilies(cutoff: Instant?): Flow<ImpressionScrubFileFamily> =
-    if (scope.archiveAction == DELETE_ARCHIVED_FILES) {
-      inventory(ImpressionDeletionInventory.Objects(::listRaw))
-        .listLiveForPlanning(cutoff)
-        .flowOn(Dispatchers.IO)
-    } else {
-      streamRawFileFamilies(cutoff)
-    }
+    inventory(ImpressionDeletionInventory.Objects(::listRaw))
+      .listLiveForPlanning(cutoff)
+      .flowOn(Dispatchers.IO)
 
   /** Streams generation families in object order and reconciles all registrations. */
   fun streamRawFileFamilies(
@@ -198,33 +193,11 @@ class GcsImpressionScrubInventory(
     return live
   }
 
-  /** Checks mappings from Metadata Storage and GCS metadata without opening rank maps. */
-  suspend fun firstUnmappedRankModelLine(
-    configuredModelLines: Set<String>,
-    versions: GcsImpressionScrubVersions,
-  ): String? {
-    val retired = mutableMapOf<String, String>()
-    val unmapped =
-      streamRankRegistrations().firstOrNull { blob ->
-        if (blob.cmmsModelLine in configuredModelLines) return@firstOrNull false
-        if (!blob.hasDeleteTime()) return@firstOrNull true
-        retired[rankUri(checkNotNull(rankPrefix), blob)] = blob.cmmsModelLine
-        false
-      }
-    if (unmapped != null) return unmapped.cmmsModelLine
-    if (retired.isEmpty()) return null
-    for ((uri, modelLine) in retired) {
-      if (versions.hasRetiredRankVersions(uri, active = null)) return modelLine
-    }
-    val savedRanks = archives?.child("ranks")?.toUri() ?: return null
-    var missing: String? = null
-    versions.archiveUris(savedRanks).firstOrNull { uri ->
-      val archive = versions.currentArchive(uri) ?: versions.noncurrentArchive(uri)
-      missing = archive?.rankArchiveOriginUri()?.let { retired[it] }
-      missing != null
-    }
-    return missing
-  }
+  /** Checks current model line mappings without opening rank maps. */
+  suspend fun firstUnmappedRankModelLine(configuredModelLines: Set<String>): String? =
+    streamRankRegistrations()
+      .firstOrNull { !it.hasDeleteTime() && it.cmmsModelLine !in configuredModelLines }
+      ?.cmmsModelLine
 
   override suspend fun rankMaps(modelLines: Set<String>): List<PlannedFile> {
     val prefix = checkNotNull(rankPrefix)
