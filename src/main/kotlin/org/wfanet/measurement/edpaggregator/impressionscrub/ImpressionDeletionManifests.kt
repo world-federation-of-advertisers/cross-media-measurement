@@ -18,7 +18,6 @@ import com.google.cloud.storage.BlobId
 import com.google.cloud.storage.BlobInfo
 import com.google.cloud.storage.Storage
 import com.google.cloud.storage.StorageException
-import java.time.LocalDate
 import java.util.Properties
 import java.util.UUID
 import kotlinx.coroutines.Dispatchers
@@ -26,18 +25,13 @@ import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOn
-import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withContext
 import org.wfanet.measurement.edpaggregator.impressionscrub.GcsImpressionScrubFiles.ObjectPrefix
 import org.wfanet.measurement.edpaggregator.impressionscrub.ImpressionScrubAttempt.StagingUploads
-import org.wfanet.measurement.edpaggregator.impressionscrub.ImpressionScrubFileFamily.Generation
 import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionDeletionBatchManifest
-import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionDeletionBatchManifest.FileFamily
 import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionDeletionBatchReceipt
-import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionDeletionInventoryChunk
 import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionDeletionPlanManifest
 
 data class ImpressionDeletionBatchConfiguration(
@@ -189,7 +183,7 @@ class ImpressionDeletionManifests(
       state != null &&
         !state.closed &&
         state.latestAttempt == attempt &&
-        attempt in state.recoverableAttempts
+        attempt in state.recoverableAttempts,
     ) {
       "Deletion staging no longer belongs to this attempt"
     }
@@ -243,75 +237,37 @@ class ImpressionDeletionManifests(
     }
   }
 
-  data class SealedPlan(
-    val attempt: Int,
-    val dispatch: ImpressionDeletionCoordinator.Plan,
-    val inventoryChunkCount: Int,
-  ) {
+  data class SealedPlan(val attempt: Int, val dispatch: ImpressionDeletionCoordinator.Plan) {
     init {
-      require(attempt > 0 && inventoryChunkCount >= 0)
-      require((dispatch.batchCount == 0) == (inventoryChunkCount == 0))
+      require(attempt > 0)
     }
   }
 
-  data class IndexedFamily(val family: ImpressionScrubFileFamily, val batchIndex: Int)
-
-  /** Lists and validates the complete inventory before publishing the sealed plan. */
+  /** Publishes the plan only after all exact batches have been saved. */
   suspend fun seal(
     attempt: Int,
     config: ImpressionDeletionBatchConfiguration,
-    inventory: Flow<ImpressionScrubFileFamily>,
-    keepArchives: Boolean = true,
+    inventory: Flow<RegisteredImpressionFile>,
   ): SealedPlan {
     getPlan()?.let {
       return it
     }
     require(attempt > 0)
     var batchCount = 0
-    var chunkCount = 0
-    val chunk = ArrayList<IndexedFamily>(INVENTORY_CHUNK_SIZE)
-    suspend fun writeChunk() {
-      val encoded =
-        ImpressionDeletionInventoryChunk.newBuilder()
-          .setIndex(chunkCount)
-          .addAllFamilies(
-            chunk.map {
-              ImpressionDeletionInventoryChunk.IndexedFamily.newBuilder()
-                .setFamily(it.family.toManifest())
-                .setBatchIndex(it.batchIndex)
-                .build()
-            }
-          )
-          .build()
-          .toByteArray()
-      val previous = storage.create(inventoryChunkKey(attempt, chunkCount), encoded)
-      check(previous.contentEquals(encoded)) {
+    ImpressionScrubBatchPlanner(config.limits).plan(inventory).collect { batch ->
+      val encoded = batch.toManifest().toByteArray()
+      val recorded = storage.create(batchKey(attempt, Math.toIntExact(batch.index)), encoded)
+      check(recorded.contentEquals(encoded)) {
         "Inventory changed during the same planning attempt"
       }
-      chunkCount = Math.incrementExact(chunkCount)
-      chunk.clear()
+      batchCount = Math.incrementExact(batchCount)
     }
-    ImpressionScrubBatchPlanner(config.limits, keepArchives)
-      .plan(inventory) { family, index ->
-        chunk += IndexedFamily(family, Math.toIntExact(index))
-        if (chunk.size == INVENTORY_CHUNK_SIZE) writeChunk()
-      }
-      .collect { batch ->
-        val encoded = batch.toManifest().toByteArray()
-        val recorded = storage.create(batchKey(attempt, Math.toIntExact(batch.index)), encoded)
-        check(recorded.contentEquals(encoded)) {
-          "Inventory changed during the same planning attempt"
-        }
-        batchCount = Math.incrementExact(batchCount)
-      }
-    if (chunk.isNotEmpty()) writeChunk()
     val plan =
       ImpressionDeletionPlanManifest.newBuilder()
         .setPlannerAttempt(attempt)
         .setBatchCount(batchCount)
         .setMaxConcurrentBatches(config.maxConcurrentBatches)
-        .setInventoryChunkCount(chunkCount)
-        .setClearsAllIdentities(true)
+        .setUsesRegisteredInventory(true)
         .build()
     return storage.create(PLAN, plan.toByteArray()).toPlan()
   }
@@ -322,80 +278,41 @@ class ImpressionDeletionManifests(
     require(index in 0 until plan.dispatch.batchCount)
     val manifest =
       ImpressionDeletionBatchManifest.parseFrom(
-        checkNotNull(storage.read(batchKey(plan.attempt, index))) { "A batch manifest is missing" }
+        checkNotNull(storage.read(batchKey(plan.attempt, index))) { "A batch manifest is missing" },
       )
     check(manifest.index == index)
-    val families = manifest.familiesList.map { it.toFileFamily() }
-    check(families.isNotEmpty()) { "A batch manifest must contain at least one object family" }
-    return ImpressionScrubBatch(index.toLong(), families)
+    val files = manifest.filesList.map { ScrubObjectVersion(it.uri, it.generation) }
+    check(files.isNotEmpty()) { "A batch manifest must contain at least one registered file" }
+    return ImpressionScrubBatch(index.toLong(), files)
   }
 
-  /** Replays the original inventory without building a provider-wide in-memory map. */
-  fun baseline(plan: SealedPlan): Flow<ImpressionScrubFileFamily> =
-    indexedBaseline(plan).map { it.family }
-
-  fun indexedBaseline(plan: SealedPlan): Flow<IndexedFamily> = flow {
-    for (index in 0 until plan.inventoryChunkCount) {
-      val chunk =
-        ImpressionDeletionInventoryChunk.parseFrom(
-          checkNotNull(storage.read(inventoryChunkKey(plan.attempt, index))) {
-            "A deletion inventory chunk is missing"
-          }
-        )
-      check(chunk.index == index && chunk.familiesCount in 1..INVENTORY_CHUNK_SIZE)
-      for (family in chunk.familiesList) {
-        check(family.hasFamily() && family.batchIndex in 0 until plan.dispatch.batchCount)
-        emit(IndexedFamily(family.family.toFileFamily(), family.batchIndex))
-      }
-    }
-  }
-
-  data class BatchResult(
-    val replacements: List<StagedReplacement>,
-    val unavailableArchives: Set<ScrubObjectVersion>,
-  )
-
+  /** A receipt exists only after all exact generations in the batch have been checked. */
   suspend fun loadReceipt(plan: SealedPlan, batch: ImpressionScrubBatch): List<StagedReplacement>? =
-    loadBatchResult(plan, batch)?.replacements
-
-  /** A missing receipt means the batch did not finish. An unavailable archive is not a miss. */
-  suspend fun loadBatchResult(plan: SealedPlan, batch: ImpressionScrubBatch): BatchResult? =
-    storage.read(receiptKey(plan.attempt, batch.index))?.toBatchResult(batch)
+    storage.read(receiptKey(plan.attempt, batch.index))?.toReplacements(batch)
 
   suspend fun recordReceipt(
     plan: SealedPlan,
     batch: ImpressionScrubBatch,
     replacements: List<StagedReplacement>,
-    unavailableArchives: Set<ScrubObjectVersion> = emptySet(),
   ): List<StagedReplacement> {
     val index = Math.toIntExact(batch.index)
     check(loadBatch(plan, index) == batch) { "Receipt does not match the sealed batch" }
     assertPredecessorStaged(plan, index)
-    validateReceipt(batch, replacements, unavailableArchives)
+    validateReceipt(batch, replacements)
     val receipt =
-      ImpressionDeletionBatchReceipt.newBuilder()
-        .setIndex(Math.toIntExact(batch.index))
-        .setClearsAllIdentities(true)
+      ImpressionDeletionBatchReceipt.newBuilder().setIndex(index).setClearsAllIdentities(true)
     for ((original, staged) in replacements) {
       receipt.addReplacements(
         ImpressionDeletionBatchReceipt.StagedReplacement.newBuilder()
           .setOriginalUri(original.uri)
           .setOriginalGeneration(original.generation)
           .setStagedUri(staged.uri)
-          .setStagedGeneration(staged.generation)
-      )
-    }
-    for (unavailable in unavailableArchives) {
-      receipt.addUnavailableArchives(
-        ImpressionDeletionBatchReceipt.UnavailableArchive.newBuilder()
-          .setUri(unavailable.uri)
-          .setGeneration(unavailable.generation)
+          .setStagedGeneration(staged.generation),
       )
     }
     return storage
       .create(receiptKey(plan.attempt, batch.index), receipt.build().toByteArray())
-      .toBatchResult(batch)
-      .replacements
+      .toReplacements(batch)
   }
 
   suspend fun assertPredecessorStaged(plan: SealedPlan, index: Int) {
@@ -419,11 +336,11 @@ class ImpressionDeletionManifests(
 
   private suspend fun hasReceipt(plan: SealedPlan, index: Int): Boolean {
     val receipt = storage.read(receiptKey(plan.attempt, index.toLong())) ?: return false
-    receipt.toBatchResult(loadBatch(plan, index))
+    receipt.toReplacements(loadBatch(plan, index))
     return true
   }
 
-  private fun ByteArray.toBatchResult(batch: ImpressionScrubBatch): BatchResult {
+  private fun ByteArray.toReplacements(batch: ImpressionScrubBatch): List<StagedReplacement> {
     val receipt = ImpressionDeletionBatchReceipt.parseFrom(this)
     check(receipt.index.toLong() == batch.index)
     check(receipt.clearsAllIdentities) {
@@ -436,42 +353,16 @@ class ImpressionDeletionManifests(
           ScrubObjectVersion(it.stagedUri, it.stagedGeneration),
         )
       }
-    val unavailable =
-      receipt.unavailableArchivesList.mapTo(mutableSetOf()) {
-        ScrubObjectVersion(it.uri, it.generation)
-      }
-    check(unavailable.size == receipt.unavailableArchivesCount) { "Duplicate unavailable archive" }
-    validateReceipt(batch, replacements, unavailable)
-    return BatchResult(replacements, unavailable)
+    validateReceipt(batch, replacements)
+    return replacements
   }
 
-  private fun validateReceipt(
-    batch: ImpressionScrubBatch,
-    replacements: List<StagedReplacement>,
-    unavailableArchives: Set<ScrubObjectVersion>,
-  ) {
-    val families = batch.families.associateBy { it.uri }
+  private fun validateReceipt(batch: ImpressionScrubBatch, replacements: List<StagedReplacement>) {
+    val files = batch.files.toHashSet()
     val originals = HashSet<ScrubObjectVersion>()
     for ((original, _) in replacements) {
-      val family = checkNotNull(families[original.uri]) { "Replacement is outside the batch" }
-      check(
-        family.live?.number == original.generation ||
-          family.archived.any { it.number == original.generation }
-      ) {
-        "Replacement does not match a readable source generation"
-      }
+      check(original in files) { "Replacement is outside the batch" }
       check(originals.add(original)) { "Duplicate replacement in the batch" }
-    }
-    for (unavailable in unavailableArchives) {
-      val family =
-        checkNotNull(families[unavailable.uri]) { "Unavailable archive is outside the batch" }
-      check(
-        unavailable.generation !in family.pinnedArchivedGenerations &&
-          family.archived.any { it.number == unavailable.generation } &&
-          unavailable !in originals
-      ) {
-        "Unavailable source must be an unpinned archive without a replacement"
-      }
     }
   }
 
@@ -483,57 +374,33 @@ class ImpressionDeletionManifests(
 
   private fun ByteArray.toPlan(): SealedPlan {
     val plan = ImpressionDeletionPlanManifest.parseFrom(this)
-    check(plan.clearsAllIdentities) {
-      "Deletion plan was written without support for clearing all configured identities"
+    check(plan.usesRegisteredInventory) {
+      "Deletion plan was written before registered-file planning"
     }
     return SealedPlan(
       plan.plannerAttempt,
       ImpressionDeletionCoordinator.Plan(plan.batchCount, plan.maxConcurrentBatches),
-      plan.inventoryChunkCount,
     )
   }
 
   private fun ImpressionScrubBatch.toManifest(): ImpressionDeletionBatchManifest =
     ImpressionDeletionBatchManifest.newBuilder()
       .setIndex(Math.toIntExact(index))
-      .addAllFamilies(families.map { it.toManifest() })
+      .addAllFiles(
+        files.map {
+          ImpressionDeletionBatchManifest.RegisteredFile.newBuilder()
+            .setUri(it.uri)
+            .setGeneration(it.generation)
+            .build()
+        },
+      )
       .build()
-
-  private fun ImpressionScrubFileFamily.toManifest(): FileFamily {
-    val file = FileFamily.newBuilder().setUri(uri)
-    eventDate?.let { file.eventEpochDay = it.toEpochDay() }
-    live?.let { file.setLive(it.toManifest()) }
-    file.addAllArchived(archived.map { it.toManifest() })
-    file.addAllPinnedArchivedGenerations(pinnedArchivedGenerations.sorted())
-    return file.build()
-  }
-
-  private fun FileFamily.toFileFamily() =
-    ImpressionScrubFileFamily(
-      uri,
-      if (hasEventEpochDay()) LocalDate.ofEpochDay(eventEpochDay) else null,
-      if (hasLive()) live.toGeneration() else null,
-      archivedList.map { it.toGeneration() },
-      pinnedArchivedGenerationsList.toSet(),
-    )
-
-  private fun Generation.toManifest(): ImpressionDeletionBatchManifest.Generation =
-    ImpressionDeletionBatchManifest.Generation.newBuilder()
-      .setNumber(number)
-      .setSizeBytes(sizeBytes)
-      .build()
-
-  private fun ImpressionDeletionBatchManifest.Generation.toGeneration() =
-    Generation(number, sizeBytes)
 
   private companion object {
     val SESSION_RECORD_ID = Regex("[a-f0-9-]{36}")
 
     private const val PLAN = "plan.pb"
     private const val RANKS_COMPLETE = "rank-cleanup-complete.pb"
-    private const val INVENTORY_CHUNK_SIZE = 500
-
-    private fun inventoryChunkKey(attempt: Int, index: Int) = "attempt-$attempt/inventory/$index.pb"
 
     private fun batchKey(attempt: Int, index: Int) = "attempt-$attempt/batches/$index.pb"
 
@@ -552,18 +419,15 @@ class GcsImpressionDeletionManifestObjects(
   override suspend fun exists(key: String): Boolean =
     withContext(Dispatchers.IO) { storage.get(id(key)) != null }
 
-  override fun listKeys(keyPrefix: String): Flow<String> =
-    flow {
-        val root = "${prefix.key}/"
-        // Cloud Storage object listings include all successfully created objects before this call.
-        for (blob in
-          storage
-            .list(prefix.bucket, Storage.BlobListOption.prefix(root + keyPrefix))
-            .iterateAll()) {
-          emit(blob.name.removePrefix(root))
-        }
-      }
-      .flowOn(Dispatchers.IO)
+  override fun listKeys(keyPrefix: String): Flow<String> = flow {
+    val root = "${prefix.key}/"
+    // Cloud Storage object listings include all successfully created objects before this call.
+    for (blob in
+      storage.list(prefix.bucket, Storage.BlobListOption.prefix(root + keyPrefix)).iterateAll()) {
+      emit(blob.name.removePrefix(root))
+    }
+  }
+    .flowOn(Dispatchers.IO)
 
   override suspend fun create(key: String, value: ByteArray): ByteArray =
     withContext(Dispatchers.IO) {
@@ -639,7 +503,7 @@ class GcsImpressionDeletionManifestObjects(
     val format = get("session-record-format")
     check(
       get("upload-session-ids") == null &&
-        (format == SESSION_RECORD_FORMAT || (format == null && recoverableAttempts.isEmpty()))
+        (format == SESSION_RECORD_FORMAT || (format == null && recoverableAttempts.isEmpty())),
     ) {
       "Deletion pending: staging uploads use an unsupported record format"
     }

@@ -74,7 +74,7 @@ message ImpressionDeletion {
   // Resource name. The DataProvider determines which scope can be modified.
   string name = 1 [(google.api.field_behavior) = IDENTIFIER];
 
-  // The Parquet identity column to clear.
+  // Parquet reference bucket column matched against the input file.
   string reference_bucket_column = 2 [
     (google.api.field_behavior) = REQUIRED,
     (google.api.field_behavior) = IMMUTABLE
@@ -185,7 +185,7 @@ message AdvanceImpressionDeletionRequest {
 
   // PREPARING may advance to APPLYING or REJECTED. If rank cleanup was
   // requested, APPLYING advances to RANKS_CLEANED after rank verification.
-  // After raw publication and archive cleanup, APPLYING (without rank cleanup)
+  // After raw publication and staging cleanup, APPLYING (without rank cleanup)
   // or RANKS_CLEANED may advance to SUCCEEDED.
   //
   // (-- api-linter: core::0216::state-field-output-only=disabled

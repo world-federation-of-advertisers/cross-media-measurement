@@ -17,7 +17,6 @@ package org.wfanet.measurement.edpaggregator.impressionscrub
 import com.google.common.truth.Truth.assertThat
 import com.google.protobuf.ByteString
 import com.google.protobuf.Timestamp
-import java.time.LocalDate
 import kotlin.test.assertFailsWith
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.NonCancellable
@@ -26,12 +25,10 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.flow
-import kotlinx.coroutines.flow.mapNotNull
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import org.junit.Test
-import org.wfanet.measurement.edpaggregator.impressionscrub.ImpressionScrubFileFamily.Generation
 import org.wfanet.measurement.edpaggregator.rawimpressions.UserIdDigest
 import org.wfanet.measurement.edpaggregator.rawimpressions.UserIdDigestExtractor
 import org.wfanet.measurement.edpaggregator.v1alpha.EncryptedDek
@@ -116,6 +113,7 @@ class ImpressionDeletionInProcessTest {
       fixture.coordinator.run(ImpressionDeletionTasks.batch(NAME, 0), 1)
       fixture.coordinator.run(ImpressionDeletionTasks.batch(NAME, 1), 1)
       fixture.live[B] = 3
+      fixture.late += ScrubObjectVersion(B, 3)
       fixture.beforeParquetUpload = { attempt ->
         check(attempt.batch == null)
         checkNotNull(attempt.stagingUploads).begin()
@@ -146,6 +144,7 @@ class ImpressionDeletionInProcessTest {
 
       // A new upload replaces a staged source before the publisher acquires its fence.
       fixture.live[B] = 3
+      fixture.late += ScrubObjectVersion(B, 3)
       val error = assertFailsWith<IllegalStateException> { fixture.coordinator.run(apply, 1) }
       assertThat(error).hasMessageThat().contains("Staging cleanup failed")
 
@@ -159,7 +158,7 @@ class ImpressionDeletionInProcessTest {
       assertThat(fixture.current.state).isEqualTo(State.SUCCEEDED)
       assertThat(fixture.stagingCleaned).isTrue()
       assertThat(fixture.publications).containsExactly(A to 1L, B to 3L)
-      assertThat(fixture.readDuringCutover).containsExactly(B to 3L, A to 101L, B to 103L)
+      assertThat(fixture.readDuringCutover).containsExactly(B to 3L)
     }
 
   @Test
@@ -270,6 +269,7 @@ class ImpressionDeletionInProcessTest {
       fixture.coordinator.run(ImpressionDeletionTasks.batch(NAME, 1), 1)
       fixture.registeredArchives[A] = setOf(110L)
       fixture.archived[A] = mutableSetOf(110L)
+      fixture.late += ScrubObjectVersion(A, 110L)
       fixture.live[A] = 501L
       fixture.postCutoff.add(A)
 
@@ -284,7 +284,7 @@ class ImpressionDeletionInProcessTest {
     }
 
   @Test
-  fun `finalizer preserves an already retired registration omitted from planning`() =
+  fun `a noncurrent registered file is staged in an ordinary parallel batch`() =
     runBlocking<Unit> {
       val fixture = Fixture()
       fixture.stagingCleanupFails = false
@@ -293,18 +293,33 @@ class ImpressionDeletionInProcessTest {
       fixture.live[A] = 501L
       fixture.postCutoff.add(A)
 
-      val batch = ImpressionDeletionTasks.batch(NAME, 0)
       fixture.planDeletion()
-      assertThat(fixture.tasks).containsExactly(batch)
-      fixture.coordinator.run(batch, 1)
-      assertThat(fixture.readDuringStaging).containsExactly(B to 2L)
-      assertThat(fixture.readDuringCutover).isEmpty()
+      fixture.stageRaw()
+      assertThat(fixture.readDuringStaging).containsExactly(A to 1L, B to 2L)
 
       fixture.coordinator.run(ImpressionDeletionTasks.apply(NAME), 1)
       assertThat(fixture.current.state).isEqualTo(State.SUCCEEDED)
+      assertThat(fixture.readDuringCutover).isEmpty()
       assertThat(fixture.managedPublications).containsExactly(ScrubObjectVersion(A, 1))
       assertThat(fixture.archived[A]).containsExactly(1L)
       assertThat(fixture.live[A]).isEqualTo(501L)
+    }
+
+  @Test
+  fun `a missing registered generation keeps deletion active`() =
+    runBlocking<Unit> {
+      val fixture = Fixture()
+      fixture.registeredArchives[A] = setOf(10L)
+      fixture.planDeletion()
+
+      val error =
+        assertFailsWith<IllegalStateException> {
+          fixture.coordinator.run(ImpressionDeletionTasks.batch(NAME, 1), 1)
+        }
+      assertThat(error).hasMessageThat().contains("registered generation is missing")
+      assertThat(fixture.tasks).doesNotContain(ImpressionDeletionTasks.apply(NAME))
+      assertThat(fixture.current.state).isEqualTo(State.PREPARING)
+      assertThat(fixture.stagingCleaned).isFalse()
     }
 
   @Test
@@ -342,7 +357,7 @@ class ImpressionDeletionInProcessTest {
           ImpressionDeletion.InputFile.newBuilder()
             .setUri("gs://input/edp/request.csv")
             .setGeneration(42)
-            .setFormat(InputFormat.PLAINTEXT)
+            .setFormat(InputFormat.PLAINTEXT),
         )
         .build()
       private set
@@ -367,20 +382,19 @@ class ImpressionDeletionInProcessTest {
     var loseRawBatchDispatch = false
     var failRankCompleteMarkerLookup = false
 
+    val late = mutableListOf<ScrubObjectVersion>()
+
+    private fun isRegistered(version: ScrubObjectVersion): Boolean =
+      (version.uri !in postCutoff && live[version.uri] == version.generation) ||
+        version.generation in registeredArchives[version.uri].orEmpty()
+
     private val inventory = flow {
       for ((uri, generation) in live.toMap()) {
-        val active = if (uri in postCutoff) null else Generation(generation, 100)
-        val retired = archived[uri].orEmpty().map { Generation(it, 100) }
-        if (active == null && retired.isEmpty()) continue
-        emit(
-          ImpressionScrubFileFamily(
-            uri,
-            day(uri),
-            active,
-            retired,
-            registeredArchives[uri].orEmpty(),
-          )
-        )
+        if (uri !in postCutoff)
+          emit(RegisteredImpressionFile(ScrubObjectVersion(uri, generation), 100))
+        for (older in registeredArchives[uri].orEmpty()) {
+          emit(RegisteredImpressionFile(ScrubObjectVersion(uri, older), 100))
+        }
       }
     }
     private val manifestObjects = MemoryImpressionDeletionManifestObjects()
@@ -393,7 +407,7 @@ class ImpressionDeletionInProcessTest {
             }
             return manifestObjects.exists(key)
           }
-        }
+        },
       )
     private val finalizer =
       ImpressionDeletionFinalizer(
@@ -424,12 +438,8 @@ class ImpressionDeletionInProcessTest {
               stagingCleaned = true
             },
             firstUnmappedRankModelLine = { unmappedRankModelLine },
-            planningInventory =
-              inventory.mapNotNull { family ->
-                family.live?.let {
-                  family.copy(archived = emptyList(), pinnedArchivedGenerations = emptySet())
-                }
-              },
+            lateRegistrations = flow { for (file in late) if (isRegistered(file)) emit(file) },
+            stillRegistered = { files -> files.filter(::isRegistered).toSet() },
           )
         },
         publisher = finalizer,
@@ -517,7 +527,7 @@ class ImpressionDeletionInProcessTest {
         ScrubObjectVersion(
           "gs://private/managed/${original.generation}.parquet",
           replacement.generation,
-        )
+        ),
       )
       registeredArchives[original.uri] = pins - original.generation
       managedPublications += original
@@ -534,7 +544,7 @@ class ImpressionDeletionInProcessTest {
           ByteString.EMPTY,
           EncryptedDek.getDefaultInstance(),
           MODEL_LINE,
-        )
+        ),
       )
     }
 
@@ -566,6 +576,12 @@ class ImpressionDeletionInProcessTest {
       attempt: ImpressionScrubAttempt,
     ): ScrubObjectVersion? {
       check(buckets == setOf("example"))
+      check(
+        live[original.uri] == original.generation ||
+          original.generation in archived[original.uri].orEmpty(),
+      ) {
+        "A registered generation is missing"
+      }
       if (fenced) readDuringCutover += original.uri to original.generation
       else {
         check(!purgeRanks || current.state == State.RANKS_CLEANED)
@@ -581,8 +597,6 @@ class ImpressionDeletionInProcessTest {
   }
 
   private companion object {
-
-    private fun day(uri: String) = LocalDate.of(2026, 1, if (uri == A) 1 else 2)
 
     private const val NAME = "dataProviders/edp/impressionDeletions/deletion"
     private const val A = "gs://raw/impressions/a.parquet"

@@ -26,7 +26,6 @@ import com.google.crypto.tink.KmsClient
 import com.google.protobuf.Timestamp
 import java.nio.ByteBuffer
 import java.security.GeneralSecurityException
-import java.time.LocalDate
 import kotlin.test.assertFailsWith
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.runBlocking
@@ -36,7 +35,6 @@ import org.mockito.kotlin.mock
 import org.mockito.kotlin.whenever
 import org.wfanet.measurement.edpaggregator.impressionscrub.GcsImpressionScrubFiles.ObjectPrefix
 import org.wfanet.measurement.edpaggregator.impressionscrub.ImpressionDeletionCoordinator.InvalidInput
-import org.wfanet.measurement.edpaggregator.impressionscrub.ImpressionScrubFileFamily.Generation
 import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionDeletion
 import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionScrubParams.InputFormat
 
@@ -72,14 +70,14 @@ class ImpressionDeletionBatchStagerTest {
     }
 
   @Test
-  fun `staging skips unregistered older generations and retries reuse the receipt`() =
+  fun `staging covers all registered generations and retries reuse the receipt`() =
     runBlocking<Unit> {
       val fixture = Fixture()
       val plan = fixture.stager.plan(fixture.deletion, 1)
       assertThat(fixture.stager.stage(fixture.deletion, plan, 0, 1)).isTrue()
       assertThat(fixture.stager.stage(fixture.deletion, plan, 0, 2)).isTrue()
 
-      assertThat(fixture.checked).containsExactly(3L to false)
+      assertThat(fixture.checked).containsExactly(2L, 3L)
     }
 
   @Test
@@ -120,17 +118,6 @@ class ImpressionDeletionBatchStagerTest {
       assertThat(missing).hasMessageThat().contains("staged ID file generation")
       assertThat(recordedState).isEqualTo(ImpressionDeletion.State.REJECTED)
       assertThat(fixture.manifests.getPlan()).isNull()
-      assertThat(fixture.checked).isEmpty()
-    }
-
-  @Test
-  fun `an archive-only deletion batch does not reread the ID list`() =
-    runBlocking<Unit> {
-      val fixture = Fixture(hasLive = false)
-      val plan = fixture.stager.plan(fixture.deletion, 1)
-      fixture.readOverride = { error("There are no readable generations in this batch") }
-
-      assertThat(fixture.stager.stage(fixture.deletion, plan, 0, 1)).isTrue()
       assertThat(fixture.checked).isEmpty()
     }
 
@@ -203,7 +190,7 @@ class ImpressionDeletionBatchStagerTest {
       assertThat(fixture.checked).isEmpty()
     }
 
-  private class Fixture(hasLive: Boolean = true, useInventoryWithoutRankStorage: Boolean = false) {
+  private class Fixture(useInventoryWithoutRankStorage: Boolean = false) {
     val deletion =
       ImpressionDeletion.newBuilder()
         .setCreateTime(Timestamp.newBuilder().setSeconds(100).build())
@@ -213,7 +200,7 @@ class ImpressionDeletionBatchStagerTest {
           ImpressionDeletion.InputFile.newBuilder()
             .setUri("gs://input/requests/sample/ids.csv")
             .setGeneration(1L)
-            .setFormat(InputFormat.PLAINTEXT)
+            .setFormat(InputFormat.PLAINTEXT),
         )
         .build()
 
@@ -229,7 +216,7 @@ class ImpressionDeletionBatchStagerTest {
           deletion.inputFile
             .toBuilder()
             .setUri("gs://input/requests/sample/encrypted")
-            .setFormat(InputFormat.EDP_KMS)
+            .setFormat(InputFormat.EDP_KMS),
         )
         .build()
 
@@ -258,7 +245,7 @@ class ImpressionDeletionBatchStagerTest {
     }
 
     var protectedIdentityColumns: Set<String> = emptySet()
-    val checked = mutableListOf<Pair<Long, Boolean>>()
+    val checked = mutableListOf<Long>()
     val manifests = ImpressionDeletionManifests(MemoryImpressionDeletionManifestObjects())
     val stager =
       ImpressionDeletionBatchStager(
@@ -275,16 +262,9 @@ class ImpressionDeletionBatchStagerTest {
             ): ScrubObjectVersion {
               assertThat(buckets).containsExactly("value")
               assertThat(attempt.rawStagingPath.first()).isEqualTo("batched")
-              checked += original.generation to false
+              checked += original.generation
               return ScrubObjectVersion("gs://private/staged/live.parquet", 4)
             }
-
-            override suspend fun stageArchivedParquet(
-              original: ScrubObjectVersion,
-              scope: ImpressionScrubScope.ReferenceBuckets,
-              buckets: Set<String>,
-              attempt: ImpressionScrubAttempt,
-            ): ScrubObjectVersion? = error("Staging must not read archived generations")
           },
         config = ImpressionDeletionBatchConfiguration(),
         maxFilesInParallel = 2,
@@ -302,20 +282,17 @@ class ImpressionDeletionBatchStagerTest {
                   rankSource = null,
                   eventIdColumns = setOf("event_id"),
                 )
-                .streamRawFileFamilies()
+                .registeredBefore(checkNotNull(request.rawVersionCutoff))
             } else {
               flowOf(
-                ImpressionScrubFileFamily(
-                  "gs://data/raw/d1.parquet",
-                  LocalDate.of(2026, 12, 2),
-                  if (hasLive) Generation(3, 10) else null,
-                  listOf(Generation(2, 9)),
-                )
+                RegisteredImpressionFile(ScrubObjectVersion("gs://data/raw/d1.parquet", 2), 9),
+                RegisteredImpressionFile(ScrubObjectVersion("gs://data/raw/d1.parquet", 3), 10),
               )
             }
           ImpressionDeletionBatchStager.Context(
             manifests = manifests,
             inventory = inventory,
+            stillRegistered = { it.toSet() },
             eligibleColumns = setOf("bucket"),
             protectedEventIdColumns = setOf("event_id"),
             protectedIdentityColumns = protectedIdentityColumns,

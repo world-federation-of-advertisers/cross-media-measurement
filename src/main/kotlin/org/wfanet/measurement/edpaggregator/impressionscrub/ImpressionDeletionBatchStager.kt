@@ -22,9 +22,9 @@ import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.asFlow
+import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.flatMapMerge
 import kotlinx.coroutines.flow.flow
-import kotlinx.coroutines.flow.mapNotNull
 import kotlinx.coroutines.flow.toList
 import org.wfanet.measurement.edpaggregator.ImpressionDeletionIdentity.deletionPublicationOperationId
 import org.wfanet.measurement.edpaggregator.ImpressionDeletionIdentity.deletionRankCleanupOperationId
@@ -44,17 +44,15 @@ class ImpressionDeletionBatchStager(
 ) : ImpressionDeletionCoordinator.Batches {
   data class Context(
     val manifests: ImpressionDeletionManifests,
-    val inventory: Flow<ImpressionScrubFileFamily>,
+    val inventory: Flow<RegisteredImpressionFile>,
     val eligibleColumns: Set<String>,
     val protectedEventIdColumns: Set<String>,
     val canPurgeRankMaps: Boolean,
     val cleanupStaging: suspend () -> Unit,
     val protectedIdentityColumns: Set<String> = emptySet(),
-    val archiveInventory: ((ScrubObjectVersion) -> Boolean) -> Flow<ImpressionScrubFileFamily> = {
-      inventory
-    },
     val firstUnmappedRankModelLine: suspend () -> String? = { null },
-    val planningInventory: Flow<ImpressionScrubFileFamily> = inventory,
+    val lateRegistrations: Flow<ScrubObjectVersion> = emptyFlow(),
+    val stillRegistered: suspend (List<ScrubObjectVersion>) -> Set<ScrubObjectVersion>,
   )
 
   fun interface Publisher {
@@ -114,9 +112,7 @@ class ImpressionDeletionBatchStager(
     } catch (e: IllegalArgumentException) {
       throw InvalidInput(e.message ?: "The input file is invalid")
     }
-    return context.manifests
-      .seal(attemptNumber, config, context.planningInventory, keepArchives = false)
-      .dispatch
+    return context.manifests.seal(attemptNumber, config, context.inventory).dispatch
   }
 
   override suspend fun getPlan(deletion: ImpressionDeletion): Plan =
@@ -167,9 +163,9 @@ class ImpressionDeletionBatchStager(
               uploads,
             )
           var inputIds: Set<String>? = null
-          batch.families
+          batch.files
+            .distinct()
             .asFlow()
-            .mapNotNull { family -> family.live?.let { ScrubObjectVersion(family.uri, it.number) } }
             .flatMapMerge(concurrency = maxFilesInParallel) { original ->
               val buckets = inputIds ?: readIds(request).also { inputIds = it }
               flow {

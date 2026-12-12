@@ -25,41 +25,22 @@ message ImpressionDeletionPlanManifest {
   int32 planner_attempt = 1;
   int32 batch_count = 2;
   int32 max_concurrent_batches = 3;
-  int32 inventory_chunk_count = 4;
+  reserved 4, 5;
 
-  // Whether the plan requires clearing every configured identity on a matching
-  // row.
-  bool clears_all_identities = 5;
+  // Identifies plans whose inventory covers all exact registrations.
+  bool uses_registered_inventory = 6;
 }
 
 // Private immutable inventory for one batch, containing no impression values.
 message ImpressionDeletionBatchManifest {
-  message Generation {
-    int64 number = 1;
-    int64 size_bytes = 2;
-  }
-
-  message FileFamily {
+  message RegisteredFile {
     string uri = 1;
-    Generation live = 2;
-    repeated Generation archived = 3;
-    optional int64 event_epoch_day = 4;
-    repeated int64 pinned_archived_generations = 5;
+    int64 generation = 2;
   }
 
   int32 index = 1;
-  repeated FileFamily families = 3;
-}
-
-// A contiguous piece of the raw inventory in GCS name order.
-message ImpressionDeletionInventoryChunk {
-  int32 index = 1;
-  message IndexedFamily {
-    ImpressionDeletionBatchManifest.FileFamily family = 1;
-    int32 batch_index = 2;
-  }
-
-  repeated IndexedFamily families = 2;
+  reserved 3;
+  repeated RegisteredFile files = 4;
 }
 
 // Private receipt written after every generation in a batch has been checked.
@@ -76,14 +57,7 @@ message ImpressionDeletionBatchReceipt {
   // Includes only generations for which a verified replacement was staged.
   repeated StagedReplacement replacements = 2;
 
-  message UnavailableArchive {
-    string uri = 1;
-    int64 generation = 2;
-  }
-
-  // These exact unpinned generations were no longer readable during staging.
-  // This is not evidence that they contained no matches.
-  repeated UnavailableArchive unavailable_archives = 3;
+  reserved 3;
 
   // Whether staged replacements cleared every configured identity on matching
   // rows.

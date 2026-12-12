@@ -20,7 +20,6 @@ import com.google.cloud.storage.BlobInfo
 import com.google.cloud.storage.Storage
 import com.google.cloud.storage.StorageException
 import com.google.common.truth.Truth.assertThat
-import java.time.LocalDate
 import java.util.Properties
 import kotlin.test.assertFailsWith
 import kotlinx.coroutines.CompletableDeferred
@@ -30,7 +29,6 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
-import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.runBlocking
 import org.junit.Test
 import org.mockito.kotlin.any
@@ -42,13 +40,12 @@ import org.mockito.kotlin.whenever
 import org.wfanet.measurement.edpaggregator.impressionscrub.GcsImpressionScrubFiles.ObjectPrefix
 import org.wfanet.measurement.edpaggregator.impressionscrub.ImpressionDeletionManifests.StagedReplacement
 import org.wfanet.measurement.edpaggregator.impressionscrub.ImpressionDeletionManifests.StagingState
-import org.wfanet.measurement.edpaggregator.impressionscrub.ImpressionScrubFileFamily.Generation
 import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionDeletionBatchReceipt
 import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionDeletionPlanManifest
 
 class ImpressionDeletionManifestsTest {
   @Test
-  fun `refuses a sealed plan from a worker that only cleared the matching column`() =
+  fun `refuses a sealed plan from before registered-file planning`() =
     runBlocking<Unit> {
       val objects = MemoryImpressionDeletionManifestObjects()
       objects.create(
@@ -61,9 +58,7 @@ class ImpressionDeletionManifestsTest {
       )
       val failure =
         assertFailsWith<IllegalStateException> { ImpressionDeletionManifests(objects).getPlan() }
-      assertThat(failure)
-        .hasMessageThat()
-        .contains("without support for clearing all configured identities")
+      assertThat(failure).hasMessageThat().contains("before registered-file planning")
     }
 
   @Test
@@ -71,13 +66,7 @@ class ImpressionDeletionManifestsTest {
     runBlocking<Unit> {
       val objects = MemoryImpressionDeletionManifestObjects()
       val manifests = ImpressionDeletionManifests(objects)
-      val family =
-        ImpressionScrubFileFamily(
-          "gs://fixture/raw/file.parquet",
-          LocalDate.of(2025, 1, 1),
-          Generation(1, 100),
-          emptyList(),
-        )
+      val family = family(1)
       val plan = manifests.seal(1, ImpressionDeletionBatchConfiguration(), flowOf(family))
       val batch = manifests.loadBatch(plan, 0)
       objects.create(
@@ -104,12 +93,12 @@ class ImpressionDeletionManifestsTest {
             any<BlobInfo>(),
             any<ByteArray>(),
             eq(Storage.BlobTargetOption.doesNotExist()),
-          )
+          ),
         )
         .thenThrow(StorageException(412, "Another writer created the gate"))
       whenever(existing.metadata)
         .thenReturn(
-          mapOf("latest-attempt" to "1", "outstanding-attempts" to "1", "closed" to "false")
+          mapOf("latest-attempt" to "1", "outstanding-attempts" to "1", "closed" to "false"),
         )
       whenever(existing.toBuilder()).thenReturn(builder)
       whenever(builder.setMetadata(any())).thenReturn(builder)
@@ -158,7 +147,7 @@ class ImpressionDeletionManifestsTest {
             "outstanding-attempts" to "1",
             "recoverable-attempts" to "1",
             "closed" to "false",
-          )
+          ),
         )
 
       val objects = GcsImpressionDeletionManifestObjects(storage, prefix)
@@ -376,32 +365,20 @@ class ImpressionDeletionManifestsTest {
       val plan = manifests.seal(2, config, flowOf(family(2), family(3)))
       assertThat(plan.attempt).isEqualTo(2)
       assertThat(plan.dispatch.maxConcurrentBatches).isEqualTo(3)
-      assertThat(manifests.loadBatch(plan, 0).families).containsExactly(family(2))
-      assertThat(manifests.loadBatch(plan, 1).families).containsExactly(family(3))
-      assertThat(manifests.baseline(plan).toList()).containsExactly(family(2), family(3)).inOrder()
+      assertThat(manifests.loadBatch(plan, 0).files).containsExactly(family(2).version)
+      assertThat(manifests.loadBatch(plan, 1).files).containsExactly(family(3).version)
       val retry = manifests.seal(3, configuration(lanes = 4), emptyFlow())
       assertThat(retry).isEqualTo(plan)
     }
 
   @Test
-  fun `mixed-date batches preserve per-file dates and inventory assignments`() =
+  fun `manifests preserve two exact generations with the same URI`() =
     runBlocking<Unit> {
       val manifests = ImpressionDeletionManifests(MemoryImpressionDeletionManifestObjects())
       val a = family(1)
-      val b = family(2).copy(eventDate = a.eventDate!!.plusDays(1))
-      val c = family(3).copy(eventDate = b.eventDate)
-      val plan =
-        manifests.seal(
-          1,
-          ImpressionDeletionBatchConfiguration(ImpressionScrubBatchLimits(maxFilesPerBatch = 2)),
-          flowOf(a, b, c),
-        )
-
-      assertThat(manifests.loadBatch(plan, 0).families).containsExactly(a, b).inOrder()
-      assertThat(manifests.loadBatch(plan, 1).families).containsExactly(c)
-      assertThat(manifests.indexedBaseline(plan).toList().map { it.family to it.batchIndex })
-        .containsExactly(a to 0, b to 0, c to 1)
-        .inOrder()
+      val b = family(2).copy(version = a.version.copy(generation = 2))
+      val plan = manifests.seal(1, ImpressionDeletionBatchConfiguration(), flowOf(a, b))
+      assertThat(manifests.loadBatch(plan, 0).files).containsExactly(a.version, b.version).inOrder()
     }
 
   @Test
@@ -423,7 +400,7 @@ class ImpressionDeletionManifestsTest {
 
       val replacement =
         StagedReplacement(
-          ScrubObjectVersion(family(3).uri, 3),
+          family(3).version,
           ScrubObjectVersion("gs://staging/verified.parquet", 10),
         )
       assertFailsWith<IllegalStateException> {
@@ -449,7 +426,7 @@ class ImpressionDeletionManifestsTest {
       val batch = manifests.loadBatch(plan, 0)
       val failure =
         assertFailsWith<IllegalStateException> {
-          manifests.recordReceipt(plan, batch.copy(families = emptyList()), emptyList())
+          manifests.recordReceipt(plan, batch.copy(files = emptyList()), emptyList())
         }
       assertThat(failure).hasMessageThat().contains("does not match the sealed batch")
       assertThat(manifests.loadReceipt(plan, batch)).isNull()
@@ -471,7 +448,7 @@ class ImpressionDeletionManifestsTest {
 
   @Test
   fun `rejects a different generation at the same source URI as staging`() {
-    val source = ScrubObjectVersion(family(1).uri, 1L)
+    val source = family(1).version
     assertFailsWith<IllegalArgumentException> {
       StagedReplacement(source, source.copy(generation = 2L))
     }
@@ -495,12 +472,7 @@ class ImpressionDeletionManifestsTest {
 
   private companion object {
     fun family(index: Long) =
-      ImpressionScrubFileFamily(
-        "gs://fixture/raw/$index.parquet",
-        LocalDate.of(2026, 12, 2),
-        Generation(index, 100),
-        emptyList(),
-      )
+      RegisteredImpressionFile(ScrubObjectVersion("gs://fixture/raw/$index.parquet", index), 100)
 
     fun configuration(lanes: Int) =
       ImpressionDeletionBatchConfiguration(ImpressionScrubBatchLimits(maxFilesPerBatch = 1), lanes)

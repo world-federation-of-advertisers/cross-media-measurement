@@ -139,6 +139,7 @@ class GcsImpressionScrubCatalogTest {
         ImpressionDeletionBatchStager.Context(
           manifests = manifests,
           inventory = flowOf(),
+          stillRegistered = { it.toSet() },
           eligibleColumns = setOf("bucket"),
           protectedEventIdColumns = setOf("event_id"),
           canPurgeRankMaps = false,
@@ -228,7 +229,7 @@ class GcsImpressionScrubCatalogTest {
             eq(true),
             isNull(),
             any(),
-          )
+          ),
         )
         .thenReturn(0L)
       val catalog =
@@ -247,7 +248,7 @@ class GcsImpressionScrubCatalogTest {
               assertThat(destination).isEqualTo(archiveVersion.uri)
               staged++
               null
-            }
+            },
           )
           .isEqualTo(0L)
       }

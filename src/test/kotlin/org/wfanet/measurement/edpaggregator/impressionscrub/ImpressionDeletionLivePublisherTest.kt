@@ -15,19 +15,17 @@
 package org.wfanet.measurement.edpaggregator.impressionscrub
 
 import com.google.common.truth.Truth.assertThat
-import java.time.LocalDate
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.runBlocking
 import org.junit.Test
 import org.wfanet.measurement.edpaggregator.impressionscrub.ImpressionDeletionManifests.StagedReplacement
-import org.wfanet.measurement.edpaggregator.impressionscrub.ImpressionScrubFileFamily.Generation
 import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionScrubParams.InputFormat
 import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionScrubRequestParams.ArchivedFilesAction.DELETE_ARCHIVED_FILES
 
 class ImpressionDeletionLivePublisherTest {
   @Test
-  fun reusesReceiptForUnchangedFileAndRestagesChangedGeneration() =
+  fun reusesReceiptsAndScansOnlyLateRegistrations() =
     runBlocking<Unit> {
       val first = family("a", 1)
       val stagedFirst = version(first).copy(uri = "gs://staging/first", generation = 101)
@@ -106,27 +104,22 @@ class ImpressionDeletionLivePublisherTest {
           ImpressionScrubAttempt(request, 1),
           plan,
           manifests,
-          flowOf(first, currentSecond),
-          session,
+          flowOf(version(currentSecond)),
+          stillRegistered = { it.filterNot { file -> file == version(oldSecond) }.toSet() },
+          session = session,
         )
 
       assertThat(prepared).containsExactly(version(currentSecond))
       assertThat(published)
         .containsExactly(
-          version(currentSecond) to ScrubObjectVersion("gs://staging/delta", 103),
           version(first) to stagedFirst,
+          version(currentSecond) to ScrubObjectVersion("gs://staging/delta", 103),
         )
         .inOrder()
     }
 
   private fun family(path: String, generation: Long) =
-    ImpressionScrubFileFamily(
-      "gs://raw/scope/$path.parquet",
-      LocalDate.of(2026, 12, 2),
-      Generation(generation, 100),
-      emptyList(),
-    )
+    RegisteredImpressionFile(ScrubObjectVersion("gs://raw/scope/$path.parquet", generation), 100)
 
-  private fun version(family: ImpressionScrubFileFamily) =
-    ScrubObjectVersion(family.uri, requireNotNull(family.live).number)
+  private fun version(file: RegisteredImpressionFile) = file.version
 }

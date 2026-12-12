@@ -29,8 +29,10 @@ when a previous request already cleared the raw rows. Submit a separate request 
 column whose rank assignments you want to remove. Complete the
 [rank-map rollout steps](#configure-rank-map-cleanup) first.
 
-Deletion applies to registered impression files and, when requested, registered rank maps.
-Archived copies outside the registrations are managed by the operator. Delete them separately
+EDPA uses Metadata Storage registrations to find impression files, including
+older generations that are still registered. It also cleans registered rank
+maps when requested. Operators handle objects that never registered and
+archived copies outside the registrations. Delete those copies separately
 within your market's erasure deadline. See [managing GCS archives](#manage-gcs-archives).
 
 Deletion requests do not apply to future uploads. Make sure the upstream
@@ -621,9 +623,11 @@ provider:
   Memoized rank work waits if that step could copy ranks being deleted.
 
 While a batched deletion is active, the EDP can submit new uploads that already
-exclude the requested identifiers. If an upload reuses an in-scope object name,
-the deletion can wait for reconciliation because an older generation may still
-be registered for a held job.
+exclude the requested identifiers. If an upload reuses an in-scope object name, the deletion still processes the
+exact older generation when it remains registered. At publication, the worker also
+checks for older versions that registered after planning began. If an in-scope
+generation required for deletion is missing, the request stays active so the
+operator can investigate and retry.
 Pause replays and outstanding reads of in-scope versions outside the managed
 labeling pipeline. The Metadata Storage fence drains VID labeling and
 availability sync, but cannot stop third-party GCS writers or a Results Fulfiller
@@ -699,7 +703,7 @@ protocol before enabling the new worker.
 
 ## Retiring a deletion's planning records
 
-The worker keeps the sealed plan, inventory, batch manifests, and receipts in
+The worker keeps the sealed plan, batch manifests, and receipts in
 the EDP's private staging bucket. Worker versions with staging upload tracking
 also keep records for batch and finalizer uploads. Those records do not cover
 planner writes. Retries use these objects to resume the request. There is no
