@@ -740,6 +740,11 @@ module "edp_aggregator" {
   data_watcher_delete_service_account_name              = "edpa-data-watcher-delete"
   data_watcher_delete_trigger_service_account_name      = "edpa-data-delete-trigger"
   terraform_service_account                             = var.terraform_service_account
+  meta_impression_query_uber_jar_path                   = var.meta_impression_query_uber_jar_path
+  meta_impression_query_data_provider_name              = try("dataProviders/${var.data_provider_resource_ids["meta"]}", null)
+  meta_impression_query_edp_display_name                = "edpa_meta"
+  meta_impression_query_ad_account_id_metadata_key      = var.meta_impression_query_ad_account_id_metadata_key
+  kingdom_public_api_target                             = var.kingdom_public_api_target
   terraform_logging_notification_rules_role             = google_project_iam_custom_role.terraform_logging_notification_rules.id
   requisition_fetcher_service_account_name              = "edpa-requisition-fetcher"
   data_availability_sync_service_account_name           = "edpa-data-availability-sync"

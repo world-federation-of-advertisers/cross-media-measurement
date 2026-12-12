@@ -22,53 +22,94 @@ option java_outer_classname = "ImpressionDeletionManifestProto";
 
 // Private immutable header written once all batch manifests have been saved.
 message ImpressionDeletionPlanManifest {
+  // WorkItem attempt that wrote and sealed this plan.
   int32 planner_attempt = 1;
+
+  // Number of batches in the sealed plan.
   int32 batch_count = 2;
+
+  // Maximum number of batch lanes this plan can run concurrently.
   int32 max_concurrent_batches = 3;
+
+  // Number of immutable inventory chunks in the sealed plan.
   int32 inventory_chunk_count = 4;
 }
 
 // Private immutable inventory for one batch, containing no impression values.
 message ImpressionDeletionBatchManifest {
+  // Identifies one exact Cloud Storage generation after batch sizing.
   message Generation {
+    // Cloud Storage generation number.
     int64 number = 1;
-    int64 size_bytes = 2;
+
+    // Whether Cloud Storage has soft-deleted this generation.
     bool soft_deleted = 3;
   }
 
+  // The live and archived generations at one Cloud Storage URI.
   message FileFamily {
+    // Cloud Storage URI without a generation suffix.
     string uri = 1;
+
+    // Current live generation, if there is one.
     Generation live = 2;
+
+    // Noncurrent or soft-deleted generations included in the batch.
     repeated Generation archived = 3;
+
+    // Impression date in days since the Unix epoch, if known.
     optional int64 event_epoch_day = 4;
+
+    // Archived generations still referenced by a raw-file registration.
     repeated int64 pinned_archived_generations = 5;
   }
 
+  // Zero-based batch index in the sealed plan.
   int32 index = 1;
+
+  // Impression date in days since the Unix epoch, if known.
   optional int64 event_epoch_day = 2;
+
+  // Object families assigned to this batch.
   repeated FileFamily families = 3;
 }
 
-// A contiguous piece of the raw inventory in GCS name order.
+// A contiguous piece of the raw inventory in Cloud Storage name order.
 message ImpressionDeletionInventoryChunk {
-  int32 index = 1;
+  // Object family paired with its assigned batch.
   message IndexedFamily {
+    // The live and archived generations at this URI.
     ImpressionDeletionBatchManifest.FileFamily family = 1;
+
+    // Zero-based index of the batch containing this family.
     int32 batch_index = 2;
   }
 
+  // Zero-based inventory chunk index.
+  int32 index = 1;
+
+  // Object families and batch assignments in inventory order.
   repeated IndexedFamily families = 2;
 }
 
 // Private receipt written after every generation in a batch has been checked.
 message ImpressionDeletionBatchReceipt {
+  // Identifies the exact source and its verified replacement.
   message StagedReplacement {
+    // Source object's Cloud Storage URI.
     string original_uri = 1;
+
+    // Source generation that was checked.
     int64 original_generation = 2;
+
+    // Cloud Storage URI of the staged replacement.
     string staged_uri = 3;
+
+    // Exact generation of the verified replacement.
     int64 staged_generation = 4;
   }
 
+  // Zero-based index of the batch checked by this receipt.
   int32 index = 1;
 
   // Includes only generations for which a verified replacement was staged.
