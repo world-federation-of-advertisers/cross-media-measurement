@@ -574,7 +574,6 @@ class ImpressionScrubAppTest {
         .containsExactly(
           "open",
           "rank-list",
-          "fingerprint",
           "rank-publish",
           "rank-clear-archives",
           "list",
