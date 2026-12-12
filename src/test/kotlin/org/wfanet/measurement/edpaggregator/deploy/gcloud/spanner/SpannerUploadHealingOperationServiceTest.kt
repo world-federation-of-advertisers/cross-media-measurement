@@ -14,7 +14,7 @@
 
 package org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner
 
-import com.google.cloud.ByteArray
+import com.google.cloud.ByteArray as CloudByteArray
 import com.google.cloud.spanner.Key
 import com.google.cloud.spanner.Mutation
 import com.google.cloud.spanner.Value
@@ -1386,7 +1386,7 @@ class SpannerUploadHealingOperationServiceTest {
             .set("ImpressionDeletionResourceId")
             .to("deletion")
             .set("Details")
-            .to(ByteArray.copyFrom(byteArrayOf()))
+            .to(CloudByteArray.copyFrom(byteArrayOf()))
             .set("State")
             .to(1L)
             .set("CreateTime")
@@ -3118,12 +3118,12 @@ class SpannerUploadHealingOperationServiceTest {
             )
           )
           .set("PriorManifestDigest")
-          .to(com.google.cloud.ByteArray.copyFrom(ByteArray(32) { 1 }))
+          .to(CloudByteArray.copyFrom(ByteArray(32) { 1 }))
           .set("CurrentManifestDigest")
-          .to(com.google.cloud.ByteArray.copyFrom(ByteArray(32) { 2 }))
+          .to(CloudByteArray.copyFrom(ByteArray(32) { 2 }))
           .set("ManifestComparison")
           .to(
-            com.google.cloud.ByteArray.copyFrom(
+            CloudByteArray.copyFrom(
               RawImpressionUploadCorrectionCandidate.ManifestComparison.getDefaultInstance()
                 .toByteArray()
             )

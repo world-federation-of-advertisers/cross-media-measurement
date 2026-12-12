@@ -161,6 +161,7 @@ class VidRankBuilderApp(
         retentionDays = retentionDays,
         today = runDate,
         rpcThrottlers = rpcThrottlers,
+        rawImpressionUploadModelLinesStub = rawImpressionUploadModelLinesStub,
       )
 
     val subpoolRanker =
@@ -169,7 +170,6 @@ class VidRankBuilderApp(
         rankIndexStore = rankIndexStore,
         rankIndexBlobsStub = rankIndexBlobsStub,
         rawImpressionUploadModelLinesStub = rawImpressionUploadModelLinesStub,
-        retention = retention,
         dataProvider = dataProvider,
         rawImpressionUpload = params.rawImpressionUpload,
         modelLine = params.modelLine,
@@ -190,6 +190,7 @@ class VidRankBuilderApp(
 
     VidRankBuilder(
         subpoolRanker = subpoolRanker,
+        deleteAgedDailyRanks = retention::deleteAgedBlobs,
         rankerJobsStub = rankerJobsStub,
         rawImpressionUploadModelLinesStub = rawImpressionUploadModelLinesStub,
         vidLabelingJobsStub = vidLabelingJobsStub,

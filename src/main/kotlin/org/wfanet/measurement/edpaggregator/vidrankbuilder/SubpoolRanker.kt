@@ -68,8 +68,8 @@ import org.wfanet.measurement.edpaggregator.vidlabeler.utils.Bytes12IntMap
  * 3. decides whether this dispatch is a **backfill** (see below),
  * 4. materializes this dispatch's fingerprint set from the Phase-0 merged `SubpoolFingerprints`
  *    blob,
- * 5. garbage-collects aged-out `DAY_ONLY` blobs ([SubpoolRetention]) and frees aged-out ranks in
- *    heap via the `last_seen` index, excluding fingerprints seen this dispatch,
+ * 5. frees aged-out ranks in heap via the `last_seen` index, excluding fingerprints seen this
+ *    dispatch,
  * 6. allocates ranks to today's fingerprints (renewing already-ranked ones, capping at
  *    `ranked_size`); on a backfill it instead replays each fingerprint's historical rank (below),
  * 7. writes the new `DAY_ONLY` + `SNAPSHOT` blobs (DEK-encrypted) under **per-attempt-unique keys**
@@ -141,7 +141,6 @@ import org.wfanet.measurement.edpaggregator.vidlabeler.utils.Bytes12IntMap
  * @param rankIndexStore reads the prior/old snapshots and writes the new rank-index blobs.
  * @param rankIndexBlobsStub metadata-storage service for the idempotency gate, locating the prior
  *   and old snapshots, and inserting the new blob rows.
- * @param retention garbage-collects aged-out `DAY_ONLY` blobs.
  * @param dataProvider EDP resource name (`dataProviders/{dp}`), parent of the upload wildcard for
  *   the prior-snapshot lookup.
  * @param rawImpressionUpload the upload resource name (parent of the new blob rows + key scoping).
@@ -171,7 +170,6 @@ class SubpoolRanker(
   private val rankIndexStore: RankIndexStore,
   private val rankIndexBlobsStub: RankIndexBlobServiceCoroutineStub,
   private val rawImpressionUploadModelLinesStub: RawImpressionUploadModelLineServiceCoroutineStub,
-  private val retention: SubpoolRetention,
   private val dataProvider: String,
   private val rawImpressionUpload: String,
   private val modelLine: String,
@@ -399,8 +397,6 @@ class SubpoolRanker(
       )
     }
 
-    // 3a. Storage GC of aged-out DAY_ONLY blobs (independent of rank freeing).
-    retention.deleteAgedBlobs(poolOffset)
     // 3b. Free aged-out ranks (parallel per stripe) before allocating so freed slots are reusable
     // today; fingerprints seen this dispatch are excluded so their VIDs survive.
     allocator.freeAgedRanks(cutoffEpochDay, cpuDispatcher)
@@ -503,8 +499,7 @@ class SubpoolRanker(
       )
     }
 
-    // Storage GC of aged-out DAY_ONLY blobs, then free aged-out ranks before allocating.
-    retention.deleteAgedBlobs(poolOffset)
+    // Free aged-out ranks before allocating.
     allocator.freeAgedRanks(cutoffEpochDay, todayFps)
 
     // Replay each fingerprint's historical rank into the day-only delta while extending the
@@ -744,8 +739,7 @@ class SubpoolRanker(
           if (
             current == null ||
               blob.rankingTime() > current.rankingTime() ||
-              (blob.rankingTime() == current.rankingTime() &&
-                blob.orderKey() < current.orderKey())
+              (blob.rankingTime() == current.rankingTime() && blob.orderKey() < current.orderKey())
           ) {
             latest = blob
           }

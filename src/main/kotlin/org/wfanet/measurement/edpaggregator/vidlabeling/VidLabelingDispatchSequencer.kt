@@ -554,9 +554,7 @@ class VidLabelingDispatchSequencer(
             it.state == RawImpressionUpload.State.ACTIVE
         }
         .filter { it.registrationComplete }
-        .filter {
-          it.state == RawImpressionUpload.State.ACTIVE || !it.heldForImpressionDeletion
-        }
+        .filter { it.state == RawImpressionUpload.State.ACTIVE || !it.impressionDeletionHold }
         .filter {
           it.state == RawImpressionUpload.State.ACTIVE ||
             !it.processingDeferred ||
@@ -604,8 +602,7 @@ class VidLabelingDispatchSequencer(
     var dispatchedUpload: String? = null
     var queuedModelLines = 0
     for (upload in uploads) {
-      // Memoized model lines are dispatched individually (Phase-0 fan-out); non-memoized
-      // lines of
+      // Memoized model lines are dispatched individually (Phase-0 fan-out); non-memoized lines of
       // this upload are collected and dispatched together as one bundled Phase-2 fan-out.
       val nonMemoized = mutableListOf<BundledModelLine>()
       val resumedNonMemoized = mutableListOf<BundledModelLine>()
@@ -621,7 +618,7 @@ class VidLabelingDispatchSequencer(
           continue
         }
         if (
-          upload.heldForImpressionDeletion &&
+          upload.impressionDeletionHold &&
             modelLine.state == RawImpressionUploadModelLine.State.CREATED
         ) {
           continue
@@ -832,8 +829,7 @@ class VidLabelingDispatchSequencer(
     }
     val batches: List<List<String>> = RawImpressionFileBinPacker.pack(files, maxFileBatchSizeBytes)
 
-    // The active window is read per ModelLine so the TEE can drop out-of-window impressions;
-    // the
+    // The active window is read per ModelLine so the TEE can drop out-of-window impressions; the
     // model blob path comes from each line's resolved ModelShard.
     val resolvedModelLines: Map<String, ModelLine> =
       bundle
@@ -1009,12 +1005,9 @@ class VidLabelingDispatchSequencer(
     alreadyClaimed: Boolean = false,
     ordinary: Boolean = false,
   ): Boolean {
-    // `vid_rank_map_storage_params`, `subpool_map_storage_params`, and `model_storage_params`
-    // are
-    // REQUIRED on `SubpoolAssignerParams` but OPTIONAL on `VidLabelingConfig` (only required
-    // for
-    // EDPs with at least one memoized model line). Enforce that intent here: fail fast at the
-    // first
+    // `vid_rank_map_storage_params`, `subpool_map_storage_params`, and `model_storage_params` are
+    // REQUIRED on `SubpoolAssignerParams` but OPTIONAL on `VidLabelingConfig` (only required for
+    // EDPs with at least one memoized model line). Enforce that intent here: fail fast at the first
     // memoized dispatch rather than publishing a WorkItem with REQUIRED fields missing.
     require(subpoolAssignerParamsTemplate.hasVidRankMapStorageParams()) {
       "vid_rank_map_storage_params missing for memoized model line ${modelLine.cmmsModelLine}; " +
@@ -1038,8 +1031,7 @@ class VidLabelingDispatchSequencer(
       requireNotNull(modelLineConfigs[modelLine.cmmsModelLine]) {
         "No ModelLineConfig found for model line: ${modelLine.cmmsModelLine}"
       }
-    // The active window is read from the ModelLine so the TEE can drop out-of-window
-    // impressions.
+    // The active window is read from the ModelLine so the TEE can drop out-of-window impressions.
     val resolvedModelLine: ModelLine = getModelLine(modelLine.cmmsModelLine)
     val version = ModelLineEventTemplateVersions.resolve(resolvedModelLine)
     validateEventTemplateVersion(modelLineConfig, version)
@@ -1063,8 +1055,7 @@ class VidLabelingDispatchSequencer(
         currentAvailabilitySnapshotOwners(modelLine.cmmsModelLine, uploadName)
       } else allowedPriorSnapshotUploads
 
-    // Pre-create the shard rows first; the server assigns each a name we thread into its
-    // WorkItem.
+    // Pre-create the shard rows first; the server assigns each a name we thread into its WorkItem.
     val poolAssignmentJobsByShard: Map<Int, String> =
       createPoolAssignmentJobs(uploadName, modelLine.cmmsModelLine)
 
@@ -1278,8 +1269,7 @@ class VidLabelingDispatchSequencer(
     resolvedModelLines: Map<String, ModelLine>,
     vidLabelingJobName: String,
   ) {
-    // Resolve per-line config OUTSIDE the proto builder: inside `vidLabelerParams { }` the
-    // receiver
+    // Resolve per-line config OUTSIDE the proto builder: inside `vidLabelerParams { }` the receiver
     // shadows `modelLineConfigs` / `modelBlobPaths` with its own (empty) builder maps.
     val lineConfigs: Map<String, VidLabelerParams.ModelLineConfig> =
       modelLineNames.associateWith { modelLineName ->
@@ -1295,22 +1285,15 @@ class VidLabelingDispatchSequencer(
           labelerInputFieldMapping.addAll(modelLineConfig.labelerInputFieldMappingList)
           eventTemplateFieldMapping.putAll(modelLineConfig.eventTemplateFieldMappingMap)
           // Per-impression entity-key columns (Phase-2 reads them per row). Not copied by
-          // convertModelLineConfigs' output alone — this rebuild would drop them
-          // otherwise.
+          // convertModelLineConfigs' output alone — this rebuild would drop them otherwise.
           requiredEntityKeyFieldMapping.putAll(modelLineConfig.requiredEntityKeyFieldMappingMap)
-          optionalEntityKeyFieldMapping.putAll(
-            modelLineConfig.optionalEntityKeyFieldMappingMap,
-          )
-          // Phase-2 requires the event-template descriptor to build the labeled output;
-          // carry it
-          // (and its type) from the config onto every non-memoized WorkItem's
-          // ModelLineConfig.
+          optionalEntityKeyFieldMapping.putAll(modelLineConfig.optionalEntityKeyFieldMappingMap)
+          // Phase-2 requires the event-template descriptor to build the labeled output; carry it
+          // (and its type) from the config onto every non-memoized WorkItem's ModelLineConfig.
           eventTemplateDescriptorBlobUri = modelLineConfig.eventTemplateDescriptorBlobUri
           eventTemplateType = modelLineConfig.eventTemplateType
-          // Phase-2 resolves each assigned VID's population attributes from this spec,
-          // and rejects
-          // a WorkItem without it. Like the fields above, it is dropped unless copied
-          // explicitly.
+          // Phase-2 resolves each assigned VID's population attributes from this spec, and rejects
+          // a WorkItem without it. Like the fields above, it is dropped unless copied explicitly.
           populationSpecBlobUri = modelLineConfig.populationSpecBlobUri
           eventTemplateVersion = ModelLineEventTemplateVersions.resolve(resolvedModelLine)
           // The active window lets the TEE drop out-of-window impressions before labeling.
@@ -1321,10 +1304,8 @@ class VidLabelingDispatchSequencer(
         }
       }
 
-    // Start from the shared template (data provider, storage params, vid-repo connection, and
-    // the
-    // model-storage project) via `copy { }` so any field later added to the template
-    // automatically
+    // Start from the shared template (data provider, storage params, vid-repo connection, and the
+    // model-storage project) via `copy { }` so any field later added to the template automatically
     // flows onto non-memoized WorkItems too; only the per-WorkItem fields are set below.
     val params =
       vidLabelerParamsTemplate.copy {
@@ -1334,9 +1315,8 @@ class VidLabelingDispatchSequencer(
             requireNotNull(modelBlobPathByLine[modelLineName]) {
               "No model blob path for model line: $modelLineName"
             }
-      }
-      // The bundled model lines this WorkItem labels. `override_model_lines` is reserved for
-      // the
+        }
+        // The bundled model lines this WorkItem labels. `override_model_lines` is reserved for the
         // operator-header override and is left unset here.
         modelLines += modelLineNames
         rawImpressionUpload = uploadName
@@ -1360,8 +1340,7 @@ class VidLabelingDispatchSequencer(
       rpcThrottlers.controlPlane.onReady { workItemsStub.createWorkItem(request) }
     } catch (e: StatusException) {
       if (e.status.code == Status.Code.ALREADY_EXISTS) {
-        // A concurrent dispatch already created this WorkItem; the deterministic ID makes
-        // this a
+        // A concurrent dispatch already created this WorkItem; the deterministic ID makes this a
         // no-op. Safe to ignore.
         logger.info("WorkItem $workItemId already exists; skipping (concurrent dispatch)")
         recordDispatchEvent(
@@ -1608,10 +1587,8 @@ class VidLabelingDispatchSequencer(
     shardIndex: Int,
     allowedPriorSnapshotUploads: List<String>,
   ) {
-    // Start from the shared template (data provider, storage params, TLS connection) and fill
-    // in
-    // the per-shard fields. `copy` carries every template field, so a field added to the
-    // template
+    // Start from the shared template (data provider, storage params, TLS connection) and fill in
+    // the per-shard fields. `copy` carries every template field, so a field added to the template
     // later is propagated automatically.
     val params =
       subpoolAssignerParamsTemplate.copy {
@@ -1659,8 +1636,7 @@ class VidLabelingDispatchSequencer(
       rpcThrottlers.controlPlane.onReady { workItemsStub.createWorkItem(request) }
     } catch (e: StatusException) {
       if (e.status.code == Status.Code.ALREADY_EXISTS) {
-        // A concurrent dispatch already created this WorkItem; the deterministic ID makes
-        // this a
+        // A concurrent dispatch already created this WorkItem; the deterministic ID makes this a
         // no-op. Safe to ignore.
         logger.info("WorkItem $workItemId already exists; skipping (concurrent dispatch)")
         recordDispatchEvent(

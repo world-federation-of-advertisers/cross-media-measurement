@@ -348,8 +348,7 @@ class SpannerRawImpressionUploadModelLineService(
               }
             }
 
-          // Reactivate the parent only when this batch actually added a model line
-          // (backfill),
+          // Reactivate the parent only when this batch actually added a model line (backfill),
           // not on a pure idempotent replay where every requested line already existed.
           if (anyInserted) {
             reactivateParentForBackfill(
@@ -864,10 +863,8 @@ class SpannerRawImpressionUploadModelLineService(
         set("RecoveryPredecessorRawImpressionUploadResourceId")
           .to(request.recoveryPredecessorRawImpressionUploadResourceId.ifEmpty { null })
       }
-    // On an AIP-155 replay the stored (first) error_message is authoritative and returned
-    // as-is;
-    // only a fresh transition adopts this request's error_message (the row read before the
-    // write
+    // On an AIP-155 replay the stored (first) error_message is authoritative and returned as-is;
+    // only a fresh transition adopts this request's error_message (the row read before the write
     // does not yet reflect it).
     return if (transitionResult.isReplay) {
       transitionResult.modelLine
@@ -1200,8 +1197,7 @@ class SpannerRawImpressionUploadModelLineService(
               RawImpressionUploadState.RAW_IMPRESSION_UPLOAD_STATE_FAILED,
             )
           State.RAW_IMPRESSION_UPLOAD_MODEL_LINE_STATE_COMPLETED -> {
-            // This line's COMPLETED write is buffered (not visible to the read), so exclude
-            // it.
+            // This line's COMPLETED write is buffered (not visible to the read), so exclude it.
             if (
               txn.countNonCompletedRawImpressionUploadModelLines(
                 dataProviderResourceId,
@@ -1220,8 +1216,7 @@ class SpannerRawImpressionUploadModelLineService(
           State.RAW_IMPRESSION_UPLOAD_MODEL_LINE_STATE_RANKING,
           State.RAW_IMPRESSION_UPLOAD_MODEL_LINE_STATE_LABELING,
           State.RAW_IMPRESSION_UPLOAD_MODEL_LINE_STATE_AVAILABILITY_SYNCING -> {
-            // Guard on CREATED|FAILED so a retry re-activates a FAILED upload, but a
-            // processing
+            // Guard on CREATED|FAILED so a retry re-activates a FAILED upload, but a processing
             // transition never resurrects a just-set COMPLETED.
             val parentState =
               txn.getRawImpressionUploadState(dataProviderResourceId, result.rawImpressionUploadId)
@@ -1243,13 +1238,10 @@ class SpannerRawImpressionUploadModelLineService(
         )
       }
 
-    // Carry the replay flag in the transaction's return value (not a var mutated inside the
-    // lambda)
+    // Carry the replay flag in the transaction's return value (not a var mutated inside the lambda)
     // so it stays correct across Spanner ABORTED retries, matching SpannerRankerJobService /
-    // SpannerVidLabelingJobService. isReplay=true returns the row as already committed
-    // (possibly in
-    // a later state); otherwise stamp the commit timestamp and etag onto the just-transitioned
-    // row.
+    // SpannerVidLabelingJobService. isReplay=true returns the row as already committed (possibly in
+    // a later state); otherwise stamp the commit timestamp and etag onto the just-transitioned row.
     if (txnResult.isReplay) {
       return txnResult
     }
