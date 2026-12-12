@@ -21,11 +21,15 @@ import com.google.cloud.storage.StorageException
 import java.time.LocalDate
 import java.util.Properties
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
-import kotlinx.coroutines.flow.onEach
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withContext
 import org.wfanet.measurement.edpaggregator.impressionscrub.GcsImpressionScrubFiles.ObjectPrefix
+import org.wfanet.measurement.edpaggregator.impressionscrub.ImpressionScrubAttempt.StagingUploads
 import org.wfanet.measurement.edpaggregator.impressionscrub.ImpressionScrubFileFamily.Generation
 import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionDeletionBatchManifest
 import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionDeletionBatchManifest.FileFamily
@@ -68,6 +72,82 @@ class ImpressionDeletionManifests(private val storage: Objects) {
 
     /** Writes only if absent. If already present, returns the existing contents. */
     suspend fun create(key: String, value: ByteArray): ByteArray
+
+    /** Applies [update] atomically, retrying it if another attempt updates the same key. */
+    suspend fun updateStagingState(
+      key: String,
+      update: (StagingState) -> StagingState,
+    ): StagingState
+  }
+
+  /** A durable registration is retained until this attempt's writes are acknowledged. */
+  data class StagingState(
+    val latestAttempt: Int = 0,
+    val outstandingAttempts: Set<Int> = emptySet(),
+    val closed: Boolean = false,
+  ) {
+    init {
+      require(latestAttempt >= 0 && outstandingAttempts.all { it in 1..latestAttempt })
+    }
+  }
+
+  suspend fun <T> withStagingAttempt(
+    plan: SealedPlan,
+    batchIndex: Int?,
+    attempt: Int,
+    block: suspend (StagingUploads) -> T,
+  ): T {
+    val key = stagingKey(plan, batchIndex)
+    val uploads = StagingUploads()
+    withContext(NonCancellable) {
+      storage.updateStagingState(key) { current ->
+        check(!current.closed && attempt > current.latestAttempt) {
+          "Deletion staging has already moved past attempt $attempt at $key"
+        }
+        // Batch attempts may prepare in parallel; only one finalizer may write at a time.
+        check(batchIndex != null || current.outstandingAttempts.isEmpty()) {
+          "Deletion pending: finalizer writes at $key are not settled: ${current.outstandingAttempts}"
+        }
+        current.copy(
+          latestAttempt = attempt,
+          outstandingAttempts = current.outstandingAttempts + attempt,
+        )
+      }
+    }
+    try {
+      currentCoroutineContext().ensureActive()
+      val result = block(uploads)
+      check(uploads.isSettled) { "Deletion pending: staging writes at $key are not settled" }
+      return result
+    } finally {
+      // Cleanup of a cancelled attempt must itself survive local cancellation. An unknown
+      // storage outcome is never converted to a settled attempt by cancellation or timeout.
+      if (uploads.isSettled) {
+        withContext(NonCancellable) {
+          storage.updateStagingState(key) { current ->
+            current.copy(outstandingAttempts = current.outstandingAttempts - attempt)
+          }
+        }
+      }
+    }
+  }
+
+  /** Prevents any new batch writers; every previously registered writer must have settled. */
+  suspend fun closeBatchStaging(plan: SealedPlan, batchIndex: Int) {
+    val key = stagingKey(plan, batchIndex)
+    val state =
+      storage.updateStagingState(key) {
+        check(it.latestAttempt > 0) { "Deletion pending: staging writer record at $key is missing" }
+        it.copy(closed = true)
+      }
+    check(state.outstandingAttempts.isEmpty()) {
+      "Deletion pending: staging writes at $key are not settled: ${state.outstandingAttempts}"
+    }
+  }
+
+  private fun stagingKey(plan: SealedPlan, batchIndex: Int?): String {
+    require(batchIndex == null || batchIndex in 0 until plan.dispatch.batchCount)
+    return "attempt-${plan.attempt}/writers/${batchIndex?.toString() ?: "apply"}"
   }
 
   data class StagedReplacement(val original: ScrubObjectVersion, val staged: ScrubObjectVersion) {
@@ -87,6 +167,8 @@ class ImpressionDeletionManifests(private val storage: Objects) {
     }
   }
 
+  data class IndexedFamily(val family: ImpressionScrubFileFamily, val batchIndex: Int)
+
   /** Lists and validates the complete inventory before publishing the sealed plan. */
   suspend fun seal(
     attempt: Int,
@@ -100,12 +182,19 @@ class ImpressionDeletionManifests(private val storage: Objects) {
     require(attempt > 0)
     var batchCount = 0
     var chunkCount = 0
-    val chunk = ArrayList<ImpressionScrubFileFamily>(INVENTORY_CHUNK_SIZE)
+    val chunk = ArrayList<IndexedFamily>(INVENTORY_CHUNK_SIZE)
     suspend fun writeChunk() {
       val encoded =
         ImpressionDeletionInventoryChunk.newBuilder()
           .setIndex(chunkCount)
-          .addAllFamilies(chunk.map { it.toManifest() })
+          .addAllFamilies(
+            chunk.map {
+              ImpressionDeletionInventoryChunk.IndexedFamily.newBuilder()
+                .setFamily(it.family.toManifest())
+                .setBatchIndex(it.batchIndex)
+                .build()
+            }
+          )
           .build()
           .toByteArray()
       val previous = storage.create(inventoryChunkKey(attempt, chunkCount), encoded)
@@ -115,20 +204,19 @@ class ImpressionDeletionManifests(private val storage: Objects) {
       chunkCount = Math.incrementExact(chunkCount)
       chunk.clear()
     }
-    val captured =
-      inventory.onEach { family ->
-        chunk += family
+    ImpressionScrubBatchPlanner(config.limits, keepArchives)
+      .plan(inventory) { family, index ->
+        chunk += IndexedFamily(family, Math.toIntExact(index))
         if (chunk.size == INVENTORY_CHUNK_SIZE) writeChunk()
       }
-
-    ImpressionScrubBatchPlanner(config.limits, keepArchives).plan(captured).collect { batch ->
-      val encoded = batch.toManifest().toByteArray()
-      val recorded = storage.create(batchKey(attempt, Math.toIntExact(batch.index)), encoded)
-      check(recorded.contentEquals(encoded)) {
-        "Inventory changed during the same planning attempt"
+      .collect { batch ->
+        val encoded = batch.toManifest().toByteArray()
+        val recorded = storage.create(batchKey(attempt, Math.toIntExact(batch.index)), encoded)
+        check(recorded.contentEquals(encoded)) {
+          "Inventory changed during the same planning attempt"
+        }
+        batchCount = Math.incrementExact(batchCount)
       }
-      batchCount = Math.incrementExact(batchCount)
-    }
     if (chunk.isNotEmpty()) writeChunk()
     val plan =
       ImpressionDeletionPlanManifest.newBuilder()
@@ -159,7 +247,10 @@ class ImpressionDeletionManifests(private val storage: Objects) {
   }
 
   /** Replays the original inventory without building a provider-wide in-memory map. */
-  fun baseline(plan: SealedPlan): Flow<ImpressionScrubFileFamily> = flow {
+  fun baseline(plan: SealedPlan): Flow<ImpressionScrubFileFamily> =
+    indexedBaseline(plan).map { it.family }
+
+  fun indexedBaseline(plan: SealedPlan): Flow<IndexedFamily> = flow {
     for (index in 0 until plan.inventoryChunkCount) {
       val chunk =
         ImpressionDeletionInventoryChunk.parseFrom(
@@ -168,7 +259,10 @@ class ImpressionDeletionManifests(private val storage: Objects) {
           }
         )
       check(chunk.index == index && chunk.familiesCount in 1..INVENTORY_CHUNK_SIZE)
-      for (family in chunk.familiesList) emit(family.toFileFamily())
+      for (family in chunk.familiesList) {
+        check(family.hasFamily() && family.batchIndex in 0 until plan.dispatch.batchCount)
+        emit(IndexedFamily(family.family.toFileFamily(), family.batchIndex))
+      }
     }
   }
 
@@ -342,6 +436,59 @@ class GcsImpressionDeletionManifestObjects(
         checkNotNull(read(key)) { "An existing manifest disappeared" }
       }
     }
+
+  override suspend fun updateStagingState(
+    key: String,
+    update: (ImpressionDeletionManifests.StagingState) -> ImpressionDeletionManifests.StagingState,
+  ): ImpressionDeletionManifests.StagingState =
+    withContext(Dispatchers.IO) {
+      val id = id(key)
+      while (true) {
+        ensureActive()
+        val blob = storage.get(id)
+        val current =
+          if (blob == null) ImpressionDeletionManifests.StagingState()
+          else checkNotNull(blob.metadata) { "Staging writer metadata is missing" }.toStagingState()
+        val next = update(current)
+        if (next == current) return@withContext current
+        val metadata =
+          mapOf(
+            "latest-attempt" to next.latestAttempt.toString(),
+            "outstanding-attempts" to next.outstandingAttempts.sorted().joinToString(","),
+            "closed" to next.closed.toString(),
+          )
+        try {
+          if (blob == null) {
+            storage.create(
+              BlobInfo.newBuilder(id).setMetadata(metadata).build(),
+              byteArrayOf(),
+              Storage.BlobTargetOption.doesNotExist(),
+            )
+          } else {
+            // Updating only metadata avoids creating more object versions in a versioned bucket.
+            storage.update(
+              blob.toBuilder().setMetadata(metadata).build(),
+              Storage.BlobTargetOption.generationMatch(),
+              Storage.BlobTargetOption.metagenerationMatch(),
+            )
+          }
+          return@withContext next
+        } catch (e: StorageException) {
+          if (e.code != 412) throw e
+        }
+      }
+      error("Unreachable")
+    }
+
+  private fun Map<String, String?>.toStagingState() =
+    ImpressionDeletionManifests.StagingState(
+      latestAttempt = checkNotNull(getValue("latest-attempt")).toInt(),
+      outstandingAttempts =
+        checkNotNull(getValue("outstanding-attempts")).let { attempts ->
+          if (attempts.isEmpty()) emptySet() else attempts.split(',').map { it.toInt() }.toSet()
+        },
+      closed = checkNotNull(getValue("closed")).toBooleanStrict(),
+    )
 
   private fun id(key: String) = BlobId.of(prefix.bucket, prefix.key + "/" + key)
 }

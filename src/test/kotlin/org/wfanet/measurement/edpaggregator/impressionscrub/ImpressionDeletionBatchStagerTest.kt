@@ -14,12 +14,18 @@
 
 package org.wfanet.measurement.edpaggregator.impressionscrub
 
+import com.google.api.client.http.HttpHeaders
+import com.google.api.client.http.HttpResponseException
 import com.google.cloud.ReadChannel
 import com.google.cloud.storage.BlobId
 import com.google.cloud.storage.Storage
 import com.google.cloud.storage.StorageException
 import com.google.common.truth.Truth.assertThat
+import com.google.crypto.tink.Aead
+import com.google.crypto.tink.KmsClient
+import com.google.protobuf.Timestamp
 import java.nio.ByteBuffer
+import java.security.GeneralSecurityException
 import java.time.LocalDate
 import kotlin.test.assertFailsWith
 import kotlinx.coroutines.flow.flowOf
@@ -28,6 +34,7 @@ import org.junit.Test
 import org.mockito.kotlin.any
 import org.mockito.kotlin.mock
 import org.mockito.kotlin.whenever
+import org.wfanet.measurement.edpaggregator.impressionscrub.GcsImpressionScrubFiles.ObjectPrefix
 import org.wfanet.measurement.edpaggregator.impressionscrub.ImpressionDeletionCoordinator.InvalidInput
 import org.wfanet.measurement.edpaggregator.impressionscrub.ImpressionScrubFileFamily.Generation
 import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionDeletion
@@ -110,8 +117,10 @@ class ImpressionDeletionBatchStagerTest {
           override suspend fun advance(
             current: ImpressionDeletion,
             state: ImpressionDeletion.State,
+            workItemAttemptNumber: Int?,
           ): ImpressionDeletion {
             assertThat(current.state).isEqualTo(recordedState)
+            assertThat(workItemAttemptNumber).isNull()
             recordedState = state
             return current.toBuilder().setState(state).build()
           }
@@ -150,9 +159,63 @@ class ImpressionDeletionBatchStagerTest {
       assertThat(fixture.checked).isEmpty()
     }
 
-  private class Fixture(action: ArchivedFilesAction, hasLive: Boolean = true) {
+  @Test
+  fun `rank cleanup without provider rank storage is rejected before staging`() =
+    runBlocking<Unit> {
+      val fixture = Fixture(DELETE_ARCHIVED_FILES, useInventoryWithoutRankStorage = true)
+      val request = fixture.deletion.toBuilder().setPurgeRankMaps(true).build()
+      val error = assertFailsWith<InvalidInput> { fixture.stager.plan(request, 1) }
+
+      assertThat(error).hasMessageThat().contains("no rank map storage configured")
+      assertThat(fixture.manifests.getPlan()).isNull()
+      assertThat(fixture.checked).isEmpty()
+    }
+
+  @Test
+  fun `temporary KMS errors leave an encrypted deletion retryable`() =
+    runBlocking<Unit> {
+      val failures =
+        listOf(
+          Triple(503, "UNAVAILABLE", "KMS unavailable"),
+          Triple(400, "FAILED_PRECONDITION", "The key is disabled"),
+          Triple(400, "INVALID_ARGUMENT", "The ciphertext failed the CRC32C checksum"),
+        )
+      for ((code, status, message) in failures) {
+        val fixture = Fixture(DELETE_ARCHIVED_FILES)
+        fixture.kmsFailure(code, status, message)
+
+        val error =
+          assertFailsWith<GeneralSecurityException> {
+            fixture.stager.plan(fixture.encryptedRequest, 1)
+          }
+        val kmsError =
+          generateSequence<Throwable>(error) { it.cause }
+            .filterIsInstance<HttpResponseException>()
+            .single()
+        assertThat(kmsError.statusCode).isEqualTo(code)
+        assertThat(fixture.manifests.getPlan()).isNull()
+      }
+    }
+
+  @Test
+  fun `invalid KMS ciphertext rejects the request before any files are staged`() =
+    runBlocking<Unit> {
+      val fixture = Fixture(DELETE_ARCHIVED_FILES)
+      fixture.kmsFailure(400, "INVALID_ARGUMENT", "Decryption failed: the ciphertext is invalid.")
+
+      assertFailsWith<InvalidInput> { fixture.stager.plan(fixture.encryptedRequest, 1) }
+      assertThat(fixture.manifests.getPlan()).isNull()
+      assertThat(fixture.checked).isEmpty()
+    }
+
+  private class Fixture(
+    action: ArchivedFilesAction,
+    hasLive: Boolean = true,
+    useInventoryWithoutRankStorage: Boolean = false,
+  ) {
     val deletion =
       ImpressionDeletion.newBuilder()
+        .setCreateTime(Timestamp.newBuilder().setSeconds(100).build())
         .setName("dataProviders/sample/impressionDeletions/sample")
         .setReferenceBucketColumn("bucket")
         .setInputFile(
@@ -166,24 +229,52 @@ class ImpressionDeletionBatchStagerTest {
 
     var input = "reference_bucket\nvalue\n"
     var readOverride: (suspend (ImpressionScrubRequest) -> ByteArray)? = null
+    private var inputReader: suspend (ImpressionScrubRequest) -> ByteArray = {
+      input.encodeToByteArray()
+    }
+    val encryptedRequest: ImpressionDeletion =
+      deletion
+        .toBuilder()
+        .setInputFile(
+          deletion.inputFile
+            .toBuilder()
+            .setUri("gs://input/requests/sample/encrypted")
+            .setFormat(InputFormat.EDP_KMS)
+        )
+        .build()
+
+    fun kmsFailure(code: Int, status: String, message: String) {
+      val storage: Storage = mock()
+      val channel: ReadChannel = mock()
+      whenever(channel.read(any<ByteBuffer>())).thenReturn(-1)
+      val id = BlobId.of("input", "requests/sample/encrypted", 1L)
+      whenever(storage.reader(id, Storage.BlobSourceOption.generationMatch())).thenReturn(channel)
+
+      val response =
+        HttpResponseException.Builder(code, status, HttpHeaders())
+          .setContent("""{"error":{"code":$code,"status":"$status","message":"$message"}}""")
+          .build()
+      val failure =
+        GeneralSecurityException(
+          "Tink decrypt failure",
+          IllegalStateException("HTTP client error", response),
+        )
+      val kms: KmsClient = mock()
+      val aead: Aead = mock()
+      val key = "gcp-kms://test-key"
+      whenever(kms.getAead(key)).thenReturn(aead)
+      whenever(aead.decrypt(any(), any())).thenThrow(failure)
+      inputReader = StagedImpressionScrubIdFile(storage, "input", "requests", kms, key)::read
+    }
+
     val checked = mutableListOf<Pair<Long, Boolean>>()
-    val manifests =
-      ImpressionDeletionManifests(
-        object : ImpressionDeletionManifests.Objects {
-          private val objects = mutableMapOf<String, ByteArray>()
-
-          override suspend fun read(key: String): ByteArray? = objects[key]
-
-          override suspend fun create(key: String, value: ByteArray): ByteArray =
-            objects.getOrPut(key) { value }
-        }
-      )
+    val manifests = ImpressionDeletionManifests(MemoryImpressionDeletionManifestObjects())
     val stager =
       ImpressionDeletionBatchStager(
         files =
           object : ImpressionScrubFiles {
             override suspend fun readIdFile(request: ImpressionScrubRequest): ByteArray =
-              readOverride?.invoke(request) ?: input.encodeToByteArray()
+              readOverride?.invoke(request) ?: inputReader(request)
 
             override suspend fun stageParquet(
               original: ScrubObjectVersion,
@@ -209,10 +300,23 @@ class ImpressionDeletionBatchStagerTest {
           },
         config = ImpressionDeletionBatchConfiguration(),
         maxFilesInParallel = 2,
-        contextFor = { _, _ ->
-          ImpressionDeletionBatchStager.Context(
-            manifests = manifests,
-            inventory =
+        contextFor = { _, request ->
+          val inventory =
+            if (useInventoryWithoutRankStorage) {
+              GcsImpressionScrubInventory(
+                  request.scope,
+                  source = ObjectPrefix("raw", "impressions"),
+                  staging = ObjectPrefix("private", "staging"),
+                  storage = mock(),
+                  uploads = mock(),
+                  files = mock(),
+                  ranks = mock(),
+                  rankSource = null,
+                  eventIdColumns = setOf("event_id"),
+                  verifiedNoSoftDeletedCopies = emptySet(),
+                )
+                .streamRawFileFamilies()
+            } else {
               flowOf(
                 ImpressionScrubFileFamily(
                   "gs://data/raw/d1.parquet",
@@ -220,10 +324,15 @@ class ImpressionDeletionBatchStagerTest {
                   if (hasLive) Generation(3, 10) else null,
                   listOf(Generation(2, 9), Generation(1, 8, isSoftDeleted = true)),
                 )
-              ),
+              )
+            }
+          ImpressionDeletionBatchStager.Context(
+            manifests = manifests,
+            inventory = inventory,
             eligibleColumns = setOf("bucket"),
             protectedEventIdColumns = setOf("event_id"),
             canPreserveArchives = true,
+            canPurgeRankMaps = false,
             cleanupStaging = { error("Staging should not clean up") },
           )
         },

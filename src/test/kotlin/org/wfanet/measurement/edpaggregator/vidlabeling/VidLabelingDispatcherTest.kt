@@ -1322,10 +1322,13 @@ class VidLabelingDispatcherTest {
           "file:///$bucket/$FOLDER_PREFIX/file1.parquet",
           "file:///$bucket/$FOLDER_PREFIX/file2.parquet",
         )
-      // size_bytes is captured with the object's generation.
+      // The creation time and size describe the same Cloud Storage generation.
       assertThat(request.requestsList.map { it.rawImpressionUploadFile.sizeBytes })
         .containsExactly(111L, 222L)
-      // event_date is populated from each file's plaintext Parquet footer (readEventDate seam).
+      assertThat(request.requestsList.map { it.rawImpressionUploadFile.sourceBlobCreateTime })
+        .containsExactly(RAW_BLOB_CREATE_TIME.toProtoTime(), RAW_BLOB_CREATE_TIME.toProtoTime())
+      // event_date is populated from each file's plaintext Parquet footer (readEventDate
+      // seam).
       assertThat(request.requestsList.map { it.rawImpressionUploadFile.eventDate })
         .containsExactly(EVENT_DATE_PROTO, EVENT_DATE_PROTO)
       val completionCaptor = argumentCaptor<MarkRawImpressionUploadRegistrationCompleteRequest>()

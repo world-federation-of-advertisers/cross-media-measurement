@@ -19,7 +19,9 @@ import com.google.protobuf.ByteString
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.asFlow
 import kotlinx.coroutines.flow.buffer
+import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.flatMapMerge
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
@@ -55,7 +57,21 @@ data class RawScrubArchiveFamily(
   val uri: String,
   val live: ScrubObjectVersion?,
   val pinnedGenerations: Set<Long>,
-)
+  // A present key with a null value proves that this exact generation had no matches.
+  val stagedGenerations: Map<Long, ScrubObjectVersion?> = emptyMap(),
+) {
+  suspend fun replacementFor(
+    version: ScrubObjectVersion,
+    stage: suspend (ScrubObjectVersion) -> ScrubObjectVersion?,
+  ): ScrubObjectVersion? {
+    check(version.uri == uri)
+    return if (stagedGenerations.containsKey(version.generation)) {
+      stagedGenerations[version.generation]
+    } else {
+      stage(version)
+    }
+  }
+}
 
 /** The authoritative catalog and fencing boundary for a scrub scope. */
 interface ImpressionScrubCatalog {
@@ -220,6 +236,7 @@ class ImpressionScrubApp(
           deletionAttempt,
           files,
           rankEventIdColumnsByProvider[scope.dataProvider].orEmpty(),
+          maxFilesInParallel,
         )
       }
       val stageRaw: suspend (ScrubObjectVersion) -> ScrubObjectVersion? = {
@@ -285,12 +302,15 @@ class ImpressionScrubApp(
 
 private const val MAX_RANK_FINGERPRINTS = 10_000_000
 
+@OptIn(ExperimentalCoroutinesApi::class)
 suspend fun ImpressionScrubCatalog.Session.clearRankAssignments(
   scope: ImpressionScrubScope.ReferenceBuckets,
   buckets: Set<String>,
   attempt: ImpressionScrubAttempt,
   files: ImpressionScrubFiles,
   columnsByModelLine: Map<String, String>,
+  maxFilesInParallel: Int,
+  rankFingerprintSources: Flow<RawFingerprintSource>? = null,
 ) {
   fun columnFor(modelLine: String): String =
     checkNotNull(columnsByModelLine[modelLine]) {
@@ -310,23 +330,55 @@ suspend fun ImpressionScrubCatalog.Session.clearRankAssignments(
   val fingerprintsByColumn = columns.associateWith { mutableSetOf<UserIdDigest>() }
   if (fingerprintsByColumn.isNotEmpty()) {
     var numFingerprints = 0
-    fingerprintSources().collect { source ->
-      files.collectRankFingerprints(source, scope, buckets, columns) { column, digest ->
-        if (fingerprintsByColumn.getValue(column).add(digest)) {
-          numFingerprints++
-          check(numFingerprints <= MAX_RANK_FINGERPRINTS) {
-            "Too many event IDs in one rank-map purge request; submit a smaller list"
+    (rankFingerprintSources ?: fingerprintSources())
+      .flatMapMerge(concurrency = maxFilesInParallel) { source ->
+        flow<Unit> {
+          files.collectRankFingerprints(source, scope, buckets, columns) { column, digest ->
+            // Readers emit from their IO contexts. Keep one limit across all columns and files.
+            synchronized(fingerprintsByColumn) {
+              if (fingerprintsByColumn.getValue(column).add(digest)) {
+                numFingerprints++
+                check(numFingerprints <= MAX_RANK_FINGERPRINTS) {
+                  "Too many event IDs in one rank-map purge request; submit a smaller list"
+                }
+              }
+            }
           }
         }
       }
-    }
+      .collect()
   }
   fun fingerprintsFor(map: ScrubRankMap): Set<UserIdDigest> =
     fingerprintsByColumn.getValue(columnFor(map.modelLine))
 
-  for (original in maps) {
-    val replacement = files.stageRankMap(original, scope, fingerprintsFor(original), attempt)
-    if (replacement != null) publishRankMap(original, replacement)
+  suspend fun stage(original: ScrubRankMap): StagedRankMap? =
+    files.stageRankMap(original, scope, fingerprintsFor(original), attempt)
+
+  if (maxFilesInParallel == 1) {
+    for (original in maps) {
+      stage(original)?.let { replacement -> publishRankMap(original, replacement) }
+    }
+  } else {
+    maps
+      .asFlow()
+      .flatMapMerge(concurrency = maxFilesInParallel) { original ->
+        flow {
+          val prepared =
+            try {
+              Result.success(stage(original))
+            } catch (e: CancellationException) {
+              throw e
+            } catch (e: Exception) {
+              // Let the collector finish any publication already between prepare and commit.
+              Result.failure(e)
+            }
+          emit(original to prepared)
+        }
+      }
+      .buffer(0)
+      .collect { (original, prepared) ->
+        prepared.getOrThrow()?.let { replacement -> publishRankMap(original, replacement) }
+      }
   }
   // Complete rank cleanup before changing the raw sources used to recover fingerprints on retry.
   val remainingRankArchives =

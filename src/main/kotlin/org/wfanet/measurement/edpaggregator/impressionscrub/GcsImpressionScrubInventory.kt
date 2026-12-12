@@ -17,6 +17,7 @@ package org.wfanet.measurement.edpaggregator.impressionscrub
 import com.google.cloud.storage.BlobId
 import com.google.cloud.storage.Storage
 import com.google.cloud.storage.StorageException
+import java.time.Instant
 import java.time.LocalDate
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.Dispatchers
@@ -68,9 +69,7 @@ class GcsImpressionScrubInventory(
   private val metadataReadThrottler: Throttler = defaultMetadataReadThrottler,
 ) : GrpcImpressionScrubPublicationStore.Inventory {
   private val provider = scope.dataProvider
-  private val rankPrefix =
-    if (scope.purgeRankMaps) requireNotNull(rankSource) { "Rank-map storage is not configured" }
-    else null
+  private val rankPrefix = if (scope.purgeRankMaps) rankSource else null
 
   override fun admitsPublication(
     original: ScrubObjectVersion,
@@ -81,7 +80,7 @@ class GcsImpressionScrubInventory(
         (rankPrefix?.contains(id(original.uri)) == true))
 
   /** Streams generation families in object order for the deletion batch planner. */
-  fun streamRawFileFamilies(): Flow<ImpressionScrubFileFamily> =
+  fun streamRawFileFamilies(cutoff: Instant? = null): Flow<ImpressionScrubFileFamily> =
     ImpressionDeletionInventory(
         objects = ImpressionDeletionInventory.Objects(::listRaw),
         registrations =
@@ -89,7 +88,34 @@ class GcsImpressionScrubInventory(
             override fun list(uris: List<String>): Flow<Registration> = rawRegistrations(uris)
           },
       )
-      .list()
+      .list(cutoff)
+      .flowOn(Dispatchers.IO)
+
+  /** Private archive copies fall outside the batch planner's raw-file namespace. */
+  fun streamSavedRawFingerprintSources(): Flow<RawFingerprintSource> =
+    flow {
+        val prefix = archives?.child("raw") ?: return@flow
+        check(softDeletedRawGenerations(prefix).none()) {
+          "Cannot identify rank entries while archived Parquet generations are soft-deleted"
+        }
+        val versions =
+          storage.list(
+            prefix.bucket,
+            Storage.BlobListOption.prefix(prefix.key + "/"),
+            Storage.BlobListOption.versions(true),
+          )
+        for (blob in versions.iterateAll()) {
+          currentCoroutineContext().ensureActive()
+          if (isDataFile(blob.name)) {
+            emit(
+              RawFingerprintSource(
+                ScrubObjectVersion("gs://" + blob.bucket + "/" + blob.name, blob.generation),
+                archived = true,
+              )
+            )
+          }
+        }
+      }
       .flowOn(Dispatchers.IO)
 
   private fun listRaw(view: View, startUri: String?, endUri: String?): Iterator<ListedGeneration> {
@@ -120,7 +146,14 @@ class GcsImpressionScrubInventory(
       .iterateAll()
       .asSequence()
       .filter { isDataFile(it.name) }
-      .map { ListedGeneration("gs://" + it.bucket + "/" + it.name, it.generation, it.size) }
+      .map {
+        ListedGeneration(
+          "gs://" + it.bucket + "/" + it.name,
+          it.generation,
+          it.size,
+          it.createTimeOffsetDateTime?.toInstant(),
+        )
+      }
       .iterator()
   }
 
@@ -153,6 +186,12 @@ class GcsImpressionScrubInventory(
             file.blobUri,
             file.blobGeneration,
             LocalDate.of(date.year, date.month, date.day),
+            file.createTime
+              .takeIf { file.hasCreateTime() }
+              ?.let { Instant.ofEpochSecond(it.seconds, it.nanos.toLong()) },
+            file.sourceBlobCreateTime
+              .takeIf { file.hasSourceBlobCreateTime() }
+              ?.let { Instant.ofEpochSecond(it.seconds, it.nanos.toLong()) },
           )
         )
       }

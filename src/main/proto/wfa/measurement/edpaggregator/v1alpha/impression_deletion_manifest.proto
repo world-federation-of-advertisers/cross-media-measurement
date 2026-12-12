@@ -76,11 +76,20 @@ message ImpressionDeletionBatchManifest {
 
 // A contiguous piece of the raw inventory in Cloud Storage name order.
 message ImpressionDeletionInventoryChunk {
+  // Object family paired with its assigned batch.
+  message IndexedFamily {
+    // The live and archived generations at this URI.
+    ImpressionDeletionBatchManifest.FileFamily family = 1;
+
+    // Zero-based index of the batch containing this family.
+    int32 batch_index = 2;
+  }
+
   // Zero-based inventory chunk index.
   int32 index = 1;
 
-  // Object families in this chunk, in inventory order.
-  repeated ImpressionDeletionBatchManifest.FileFamily families = 2;
+  // Object families and batch assignments in inventory order.
+  repeated IndexedFamily families = 2;
 }
 
 // Private receipt written after every generation in a batch has been checked.

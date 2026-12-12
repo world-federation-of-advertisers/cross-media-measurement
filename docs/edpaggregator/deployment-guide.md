@@ -100,8 +100,9 @@ requests. Do not grant public access or configure upload notifications on this
 prefix. Grant operators `storage.objects.create` and `storage.objects.get` on the
 private request prefix so the CLI can verify retries against the staged generation.
 The CLI reads the request staging location from the deletion worker's `input-prefix` setting.
-Use a lifecycle policy to expire request files after the allowed retry
-window; a retry needs the original object generation. Configure bucket
+Keep the exact request file generation available while a deletion is active.
+A retry cannot use a reuploaded generation. Remove the input only after the
+deletion reaches a terminal state and its workers are done. Configure bucket
 retention and soft delete for the impression object prefixes according to the
 market's erasure obligations. A version held by these policies may remain
 recoverable even after Cloud Storage accepts a delete.
@@ -981,10 +982,14 @@ or rollback. Leave intake held if readiness or smoke verification fails.
 For the Halo-managed Head environment, wait for any existing deployment to
 finish, then manually dispatch **Deploy nightly build** from `main` with
 `drain-workers=true`. The workflow stops workers, applies the schema and
-updates the servers, then verifies reader revisions during activation. Restore
-the Head nightly schedule only after the coordinated rollout and smoke checks
-pass. Operators with a separate pipeline can use the steps above with their
-own deployment tools.
+updates the servers, then verifies reader revisions during activation. After
+deployment, run **Run EDP Aggregator Cloud Test** from `main` with environment
+`head` and the **VID labeling rollout smoke** option enabled
+([`edpa-cloud-test.yml`](/.github/workflows/edpa-cloud-test.yml)). Its run
+summary records the publication result and the exact synthetic upload checked
+for completion without ranking. Restore the Head nightly schedule only after
+both checks pass. Operators with a separate pipeline can use the steps above
+with their own deployment tools.
 
 ##### Verifying VID reader revisions
 
@@ -1027,8 +1032,8 @@ bazel run //src/main/kotlin/org/wfanet/measurement/edpaggregator/tools:VidLabeli
 
 For zero-membership verification, use the same targets and TLS flags with one
 EDP, plus `--done-blob-uri`, `--done-blob-generation`, `--model-line` and
-`--expected-shards`. Rerun the verifier within the window while asynchronous
-work finishes.
+`--expected-shards`. Add `--wait-for-zero-membership` to wait for the upload
+within `--timeout-seconds`.
 
 Configure the deployment environment's `VID_LABELING_PUBLICATION_SMOKE_TEST_PREFIX` with a
 reserved test prefix, such as `gs://TEST_BUCKET/rollout`. Use credentials scoped to that test
@@ -2473,6 +2478,16 @@ trusted configuration and Cloud Storage and KMS permissions govern which EDPs
 it can process. EDP client certificates and the shared worker certificate cannot
 create deletions.
 
+Before enabling deletion for a provider, apply the Metadata Storage migration
+and roll both Metadata Storage servers and the VID Labeling Dispatcher. Grant
+the internal Metadata Storage service account `storage.objects.get` only on
+that provider's registered raw object prefixes. The server reads the creation
+metadata for the specified generation; it does not read the file contents
+or need a decryption key. Verify that new uploads have a source creation
+time recorded for every file. Registrations with missing, conflicting, or
+unverified times can still succeed, but their uploads wait for deletion to
+finish before starting new labeling work.
+
 Keep coordinated deletion disabled until the compatible worker and operator CLI
 are available. The worker must use the deletion name admitted by Metadata Storage
 and prove it owns the current finalizer attempt before completing the deletion.
@@ -2494,8 +2509,8 @@ private network. The public server relays to the internal journal, which verifie
 that publication is tied to the same EDP's active deletion.
 
 Publish and allowlist the attested `edp-aggregator/impression_scrub` image for the EDPs it will serve.
-Provision `impression-scrub-queue`, `impression-scrub-subscription`, and the dead-letter route as
-for other EDPA WorkItems. Add this queue to the Control Plane config only when its Pub/Sub route
+Provision `impression-deletion-queue`, `impression-deletion-subscription`, and the dead-letter
+route as for other EDPA WorkItems. Add this queue to the Control Plane config only when its Pub/Sub route
 and worker are ready. The queue accepts
 `type.googleapis.com/wfa.measurement.securecomputation.controlplane.v1alpha.WorkItem.WorkItemParams`.
 If upgrading an installation that ran the earlier worker, pause submissions before replacing
@@ -2518,8 +2533,9 @@ verifies the remaining staged generations before reporting success. When a retry
 fence, it can recover the same publication journal; the previous attempt can no longer change
 the journal or release the fence. Each attempt has a separate staging path, so delayed cleanup
 cannot delete files staged by a newer attempt. Do not use a lifecycle rule
-to delete these temporary replacements while they may be needed for recovery. The request CSV
-uses the separate input prefix and its own retry retention policy.
+to delete these temporary replacements while they may be needed for recovery. Keep the exact
+request CSV generation under the separate input prefix until the deletion is terminal and its
+workers have stopped.
 
 Run `ImpressionScrub` with the standard EDPA TEE flags, the scrub subscription, the private
 `--metadata-storage-public-api-target`, and `--scrub-storage-config=FILE`. The configuration is
@@ -2540,9 +2556,10 @@ example-edp.archive-prefix=gs://example-impressions/retained-archives
 verified-no-soft-delete-buckets=example-impressions
 ```
 
-Set `max-files-in-parallel` to cap how many current raw Parquet files a worker
-can scan, rewrite, and verify at once. The default is 10. Use 1 to process
-files serially. The worker publishes one verified replacement at a time.
+Set `max-files-in-parallel` to cap how many files a worker can scan, rewrite,
+or verify at once. The same limit applies to rank key lookups and staging of
+live rank-map replacements. The default is 10. Use 1 to process files
+serially. The worker publishes one verified replacement at a time.
 
 Set `metadata-inventory-requests-per-second` to a positive integer to cap raw
 upload and file inventory requests to Metadata Storage. The default is 10
@@ -2550,12 +2567,11 @@ requests per second per deletion worker process, shared across providers and
 including continuation pages. When sizing a deployment, account for the total
 rate across all worker processes separately from file processing concurrency.
 
-Apply the Impression Deletion Metadata Storage migration and enable the service
-on both Metadata Storage servers. Provision
-`impression-deletion-queue` and its worker subscription. Drain the prior deletion
-queue and reconcile any outstanding publications before switching a provider to
-the new mode. Deploy the worker and use the same trusted storage config with
-these additional settings:
+After updating Metadata Storage and the VID Labeling Dispatcher as described
+above, provision `impression-deletion-queue` and its worker subscription.
+Drain the prior deletion queue and reconcile any outstanding publications before
+switching a provider to the new mode. Deploy the worker and use the same trusted
+storage config with these additional settings:
 
 ```properties
 max-files-per-batch=500
@@ -2565,20 +2581,50 @@ max-concurrent-batches=10
 
 The planner keeps all GCS generations of one object together and groups live
 files by impression date. The limits are 500 object families and 64 GiB per
-batch by default; a single larger family gets its own batch. The deployment
-can run up to ten batches of a deletion at once, each bounded by
-`max-files-in-parallel`. Existing plans retain the concurrency limit captured
-at admission. Active labeling can continue during staging. The cutover
-then holds the provider fence, checks for changed generations, publishes the
-verified replacements, and verifies cleanup. Archive preservation and
-optional rank cleanup may add work during the fenced phase. Measure that
-phase on a representative synthetic archive before choosing production limits.
+batch by default; a single larger family gets its own batch. By default, a
+deletion can run up to ten batches at once, each bounded by
+`max-files-in-parallel`. Set `max-concurrent-batches` to change the batch limit.
+The planner records the configured limit when it seals the plan; sealed plans
+keep that value. The deletion covers raw Cloud Storage generations created at or before the
+request's acceptance time. New labeling work is held if any input was created
+at or before that cutoff or its creation time is unknown. Work already claimed can finish, and work using
+only newer, clean versions can start during staging. At cutover the provider
+fence drains active work, then the worker verifies and publishes replacements
+for in-scope versions and completes archive cleanup. When preserving archives, the
+worker reuses the batch results for unchanged raw generations. Optional
+rank cleanup also reuses the no-match results for versions already checked
+by the batches. The finalizer still checks matched files, previously retained
+private archives, and any versions that were not scanned by the batches.
+
+Before upgrading to a worker that reuses archive receipts, pause new submissions
+and let active coordinated deletions finish on the old version. The worker uses
+a new private manifest format and cannot resume plans written in the old format.
+
+The finalizer sends the WorkItem attempt number it used to take the provider
+fence when it starts publication and when it reports success after cleanup.
+Metadata Storage requires that attempt to own a drained fence before allowing
+publication. It checks the attempt again before releasing the provider's
+deletion reservation. Deploy both updated Metadata Storage servers and the
+updated worker before enabling coordinated deletion. Finish any requests
+started with workers that do not send the attempt number on both transitions
+before upgrading.
 
 The CLI requires `--metadata-storage-public-api-target` and accepts
 optionally `--metadata-storage-public-api-cert-host`. It prints the overall
-deletion resource and state. Reuse the same `--request-id` and input file to
+deletion resource and state. For a job that exhausts its attempts, use the existing
+Secure Computation WorkItem retry operation on the failed item. The renewable
+attempt lease runs without an overall timeout by default. If the worker sets
+`WORK_ITEM_ATTEMPT_MAX_RUNTIME_SECONDS`, choose a value long enough for the
+longest batch or the final cutover. Reuse the same `--request-id` and input file to
 retry a submission. Metadata Storage accepts the next deletion for the provider
 only when the current one is complete or it was rejected during preflight.
+
+For an isolated synthetic cloud run, register the queue and its dead-letter
+queue in the existing Secure Computation queue configuration. Use
+`type.googleapis.com/wfa.measurement.securecomputation.controlplane.v1alpha.WorkItem.WorkItemParams`
+as the parameter type, as for the single-worker deletion queue. Give the
+fixture worker the batched subscription. The test does not provision or
+reconfigure a shared environment.
 
 Set `vid-labeling-config` to the same trusted configuration used by the VID
 Labeling Dispatcher. The worker reads it at startup. If the mapping changes,
@@ -2586,8 +2632,9 @@ finish any active deletion requests, restart the worker with the updated mapping
 and then resume submissions. A deletable column must feed `user_id` or
 `user_id_fingerprint` for the EDP. This includes email, phone, logged-in and
 logged-out IDs, and all ten proprietary ID spaces. If a column also feeds a
-nonidentity labeler field or an entity key, it is protected. Event IDs and event ID fingerprints are protected,
-including explicitly configured event ID columns. For a Parquet
+nonidentity labeler field, an event template, or an entity key, it is protected.
+Event IDs and event ID fingerprints are protected, including explicitly configured
+event ID columns. For a Parquet
 column annotated as an unsigned integer, use unsigned decimal values in the CSV.
 
 Use exclusive provider prefixes. Raw file names end in `.parquet`. Configure `rank-prefix`
@@ -2633,7 +2680,138 @@ Only set
 verified that no older soft-deleted copies remain. Turning off the policy does not erase previously
 soft-deleted objects.
 
-Before a scrub, pause direct storage writers and replays for the scope and let outstanding reads
-finish. The Metadata Storage fence drains VID labeling and availability sync, but it cannot stop
-third-party GCS writers or a Results Fulfiller that has already loaded an older generation.
-Use an isolated, synthetic EDP for the first cloud test.
+While a batched deletion is active, the EDP can submit new uploads that already
+exclude the requested identifiers. If an upload reuses an in-scope object name,
+the deletion can wait for reconciliation because an older generation may still
+be registered for a held job.
+Pause replays and outstanding reads of in-scope versions outside the managed
+labeling pipeline. The Metadata Storage fence drains VID labeling and
+availability sync, but cannot stop third-party GCS writers or a Results Fulfiller
+that has already loaded an older generation. Use an isolated, synthetic EDP for
+the first cloud test.
+
+The dev fixture runner expects the dedicated operator credentials in Secret Manager as
+`edpa-deletion-submitter-tls-pem` and `edpa-deletion-submitter-tls-key`. Grant
+the test runner access only when it is approved to submit synthetic deletions.
+Grant the GKE configuration job access to the public certificate secret only,
+and set `EDPA_DELETION_SUBMITTER_ENABLED` to `"true"` in
+`.github/env-configs/dev/cmms.json` before deploying the approved synthetic test
+environment. This pins the certificate on the dev Metadata Storage API. The
+setting defaults to disabled. The test uses the shared EDPA identity for
+seeding and checking the fixture catalog. The dev fixture expires synthetic
+CSVs in its `requests/` prefix after 14 days. Complete synthetic runs and any
+retries before the original CSV generation expires.
+
+#### When temporary file cleanup is blocked
+
+The worker records a batch or finalizer attempt before it can upload temporary
+Parquet or rank-map replacements. Before deleting the temporary files, the
+finalizer closes batch staging to new writers and verifies that Storage has
+acknowledged the older uploads. An empty object listing alone does not prove
+that an in-progress upload will not appear later.
+
+If the worker uses a custom Cloud Storage role, grant it
+`storage.objects.update` on writer records under the EDP's private
+deletion-manifests prefix. The worker updates these records when uploads
+settle and when it closes batch staging before cleanup.
+
+If a worker exits before Storage confirms an upload, the request stays active
+and another deletion for the same EDP cannot start. The worker error identifies
+the unresolved attempt and its writer record under the request's private manifest
+prefix. Escalate an unresolved upload to the storage operator; do not delete
+the writer record or treat elapsed time as proof of cleanup. Keep writer records
+available for the whole request.
+An older writer record can be left behind if Storage saves it but the worker does
+not receive the response. The recovery worker cannot verify records written by
+that older protocol. Finish active requests and stop workers that use an earlier
+protocol before enabling the new worker.
+
+#### Retiring a deletion's planning records
+
+The worker keeps the sealed plan, inventory, batch manifests, and receipts in
+the EDP's private staging bucket. Worker versions with staging upload tracking
+also keep records for batch and finalizer uploads. Those records do not cover
+planner writes. Retries use these objects to resume the request. There is no
+age-based cleanup rule for this prefix: a deletion may stay active and need
+these records for longer than a fixed retention window.
+
+Include these records in operator maintenance. Before removing a request's
+records:
+
+1. Check `GetImpressionDeletion` for the full resource name. Remove records only
+   after the request reports `SUCCEEDED` or `REJECTED`. A failed or expired WorkItem
+   does not make a request terminal.
+2. Confirm the planner, batch workers, and finalizer for the request have finished
+   or that their instances have stopped and Storage has confirmed any outstanding
+   writes finished or were canceled. Check earlier attempts as well as the latest
+   attempt, including interrupted planners. If a planner was interrupted and
+   its writes cannot be confirmed, retain the entire prefix and request CSV and
+   escalate to the storage operator. Keep the records for any other unconfirmed
+   write as well. A quiet queue or an empty object listing is insufficient.
+3. Remove only
+   `<private-staging-prefix>/deletion-manifests/<plan-work-item-id>/`, including
+   records from abandoned planning attempts. The plan WorkItem ID is
+   `del-<hash>-plan`, where `<hash>` is the first 32 lowercase hexadecimal characters
+   of SHA-256 over the full deletion resource name, without a trailing newline.
+   Verify that the prefix has no live or noncurrent objects left. If this bucket
+   uses soft delete, removed records remain recoverable until the bucket's
+   retention period expires; do not report them as physically purged before then.
+
+After the same terminal-state and writer checks, retire the exact CSV generation
+from the configured request input prefix according to the market's policy. Keep
+access restricted until any retained generation expires. Do not set a fixed
+age-based expiration on active input files: if the original generation is lost,
+resubmitting the same deletion with a new generation cannot recover it.
+
+This maintenance only removes private job records and the request input. The
+worker checks replacement and archive cleanup before marking the deletion
+successful.
+
+#### Sizing a deletion for a 48-hour target
+
+For approximately 4.5 million live Parquet files (15 months at 10,000 files
+per day), start with capacity for **100 Confidential Space VMs**, each with
+**16 vCPUs and 64 GiB of memory** (for example, `n2d-standard-16`). Set a
+starting JVM heap limit of `-Xmx40G` in the worker's `java_tool_options` to
+leave room for native buffers, the workload container, and the operating
+system. This is a sizing recommendation; verify it with your file sizes
+and Parquet row groups.
+
+Set the worker managed instance group's `max_replicas` to at least 100.
+Check regional CPU and VM quota, and verify that the group can reach and
+sustain 100 active workers under load. Set these properties before
+submitting the request:
+
+```properties
+max-concurrent-batches=100
+max-files-in-parallel=20
+```
+
+This allows up to 2,000 files in flight across the worker pool. Start with
+20 per VM. Increase that limit only if a load test shows more throughput
+without memory pressure or increased retries. Keep the default batch size
+limits initially so the queue can spread work across the pool.
+
+Aim for **at least 50 file generations processed per second** in a representative
+synthetic run. With 100 VMs and 20 processing slots per VM, 75% utilization
+means 1,500 slots are busy on average. If a generation takes 30 seconds on
+average to check and, when needed, rewrite and verify, 1,500 slots process
+50 generations per second. That is about 25 hours for 4.5 million generations.
+At 60 seconds per generation and the same utilization, 25 generations per
+second takes about 50 hours. Count archived generations that will be read and
+include a realistic share of files that need rewriting. Watch VM memory,
+Cloud Storage and Cloud KMS throttling, and retries.
+
+The throughput target applies to batch staging. One worker runs the final
+cutover, so adding staging workers does not directly speed up that phase.
+At 50 generations per second, staging 4.5 million generations leaves about
+23 hours for inventory, queue waits, retries, and cutover. New, clean uploads
+can label during staging. The finalizer reconciles in-scope generations,
+publishes replacements, and verifies archive cleanup under the provider fence.
+
+Measure elapsed time from request acceptance to `SUCCEEDED` and report
+the time under the provider fence separately. Use the intended archive
+mode, match rate, and rank-map inventory in the load test. Include retained
+day-only maps, live cumulative snapshots, and archived rank-map generations
+covered by the selected archive action. Confirm the combined time fits
+within 48 hours before setting that expectation for production.

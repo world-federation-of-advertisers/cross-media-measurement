@@ -554,6 +554,7 @@ class VidLabelingDispatchSequencer(
             it.state == RawImpressionUpload.State.ACTIVE
         }
         .filter { it.registrationComplete }
+        .filter { it.state == RawImpressionUpload.State.ACTIVE || !it.impressionDeletionHold }
         .filter {
           it.state == RawImpressionUpload.State.ACTIVE ||
             !it.processingDeferred ||
@@ -613,6 +614,12 @@ class VidLabelingDispatchSequencer(
               RawImpressionUploadModelLine.State.POOL_ASSIGNING,
               RawImpressionUploadModelLine.State.LABELING,
             )
+        ) {
+          continue
+        }
+        if (
+          upload.impressionDeletionHold &&
+            modelLine.state == RawImpressionUploadModelLine.State.CREATED
         ) {
           continue
         }
