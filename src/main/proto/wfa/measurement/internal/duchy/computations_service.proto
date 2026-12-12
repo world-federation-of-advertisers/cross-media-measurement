@@ -70,6 +70,9 @@ service Computations {
   // Claims a single work item for a computation type.
   rpc ClaimWork(ClaimWorkRequest) returns (ClaimWorkResponse);
 
+  // Claims one exact runnable TrusTEE v1 stage, or returns no token.
+  rpc ClaimTrusTeeStage(ClaimTrusTeeStageRequest) returns (ClaimWorkResponse);
+
   // Gets global computation ids for computations matching some criteria.
   rpc GetComputationIds(GetComputationIdsRequest)
       returns (GetComputationIdsResponse);
@@ -238,6 +241,17 @@ message ClaimWorkResponse {
   // The token of the computation being claimed. The response would be empty if
   // no computation is available.
   ComputationToken token = 1;
+}
+
+message ClaimTrusTeeStageRequest {
+  // Global identifier of the computation to claim.
+  string global_computation_id = 1;
+  // Required. Either the INITIALIZED or COMPUTING stage of TrusTEE v1.
+  ComputationStage stage = 2;
+  // Required. Identity of the worker process taking this lock.
+  string owner = 3;
+  // Required. A positive lock duration no greater than one hour.
+  google.protobuf.Duration lock_duration = 4;
 }
 
 // Request to finish a computation.
