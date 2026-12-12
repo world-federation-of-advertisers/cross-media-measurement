@@ -19,6 +19,13 @@ variable "log_measurement_values" {
   nullable    = false
 }
 
+variable "edpa_operator_dashboards_enabled" {
+  description = "Deploy the six EDPA operator dashboards after verifying their metric producers and configured scheduled jobs."
+  type        = bool
+  default     = false
+  nullable    = false
+}
+
 variable "cluster_location" {
   description = "Location of Kubernetes clusters. Defaults to provider zone."
   type        = string
@@ -695,4 +702,17 @@ variable "impression_scrub_dev_fixture_enabled" {
   description = "Provision the isolated dev-only impression scrub fixture."
   type        = bool
   default     = false
+}
+
+# Job labels are the stable series identity exported to Cloud Monitoring.
+variable "edpa_scheduled_job_inventory" {
+  description = "Enabled EDPA schedules by stable ID. Set enabled_since_seconds to the deployment epoch and max_age_seconds to the job cadence plus grace. Omit paused, retired, and undeployed jobs."
+  type = map(object({
+    job                   = string
+    labels                = optional(map(string), {})
+    enabled_since_seconds = number
+    max_age_seconds       = number
+  }))
+  default  = {}
+  nullable = false
 }

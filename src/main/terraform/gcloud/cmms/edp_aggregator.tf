@@ -13,6 +13,14 @@
 # limitations under the License.
 
 locals {
+  edpa_operator_dashboard_template_names = var.edpa_operator_dashboards_enabled ? toset([
+    "edpa_overview",
+    "edpa_fulfilment",
+    "edpa_vid_labelling",
+    "edpa_data_availability",
+    "edpa_event_group",
+    "edpa_infrastructure",
+  ]) : toset([])
 
   edp_secret_mount_paths = {
     edp7 = {
@@ -783,6 +791,7 @@ module "edp_aggregator" {
   edp_aggregator_service_account_name                   = "edp-aggregator-internal"
   data_availability_monitor_service_account_name        = "edpa-data-avail-monitor"
   data_availability_monitor_config                      = local.data_availability_monitor_config
+  edpa_scheduled_job_inventory                          = var.edpa_scheduled_job_inventory
   data_availability_monitor_scheduler_config            = local.data_availability_monitor_scheduler_config
   vid_labeling_workers                                  = local.vid_labeling_workers
   data_availability_sync_work_item_queue                = local.data_availability_sync_work_item_queue
