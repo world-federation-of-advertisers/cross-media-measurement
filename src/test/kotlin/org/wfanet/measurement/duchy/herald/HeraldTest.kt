@@ -2806,7 +2806,7 @@ class HeraldTest {
           populationSpec = internalPopulationSpec {
             subpopulations +=
               InternalPopulationSpecKt.subPopulation {
-                attributes += PUBLIC_API_ENCRYPTION_PUBLIC_KEY.pack().toByteString()
+                attributes += PUBLIC_API_ENCRYPTION_PUBLIC_KEY.pack()
                 vidRanges +=
                   InternalPopulationSpecKt.vidRange {
                     startVid = 1
