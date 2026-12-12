@@ -23,6 +23,9 @@ locals {
   workload_identity_pool_name     = "${var.simulator_name}-wip"
   workload_identity_provider_id   = "trustee-provider"
   workload_identity_provider_name = "trustee-provider"
+  tee_image_signature_fingerprints = length(var.tee_image_signature_fingerprints) > 0 ? var.tee_image_signature_fingerprints : (
+    var.tee_image_signature_fingerprint == null ? [] : [var.tee_image_signature_fingerprint]
+  )
 }
 
 resource "google_service_account" "edp_service_account" {
@@ -85,7 +88,17 @@ resource "google_iam_workload_identity_pool_provider" "oidc_provider" {
     "google.subject" = "assertion.sub"
   }
 
-  attribute_condition = "assertion.swname == 'CONFIDENTIAL_SPACE' && ['${var.tee_image_signature_fingerprint}'].exists(fingerprint, fingerprint in assertion.submods.container.image_signatures.map(sig,sig.signature_algorithm+':'+sig.key_id))"
+  attribute_condition = "assertion.swname == 'CONFIDENTIAL_SPACE' && ${jsonencode(local.tee_image_signature_fingerprints)}.exists(fingerprint, fingerprint in assertion.submods.container.image_signatures.map(sig,sig.signature_algorithm+':'+sig.key_id))"
+
+  lifecycle {
+    precondition {
+      condition = length(local.tee_image_signature_fingerprints) > 0 && alltrue([
+        for fingerprint in local.tee_image_signature_fingerprints :
+        can(regex("^(ECDSA_P256_SHA256|RSASSA_PSS_SHA256|RSASSA_PKCS1V15_SHA256):[a-f0-9]{64}$", fingerprint))
+      ])
+      error_message = "Configure at least one supported Confidential Space signing algorithm followed by a colon and a 64-character lowercase hex public key fingerprint."
+    }
+  }
 
   oidc {
     issuer_uri        = var.issuer_uri

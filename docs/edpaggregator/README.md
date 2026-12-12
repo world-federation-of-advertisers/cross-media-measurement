@@ -473,6 +473,37 @@ This alternative requires `serviceAccountTokenCreator`, rather than only
 `workloadIdentityUser`, because the bridge must generate an OIDC ID token for
 AWS. It also requires `serviceAccountOpenIdTokenCreator` on itself.
 
+### Rotate the Halo image signing key
+
+The signer is part of the attestation policy. An image signer change does not
+require changing the EDP's KMS encryption key, rewrapping data keys, or rewriting
+encrypted objects.
+
+1. Get the new signing algorithm and public key fingerprint from the Halo
+   operator. Before deploying images signed with the new key, add the new signer
+   to the existing allowlist and retain the old signer during the rollout:
+   * For Google Cloud KMS and the Google-to-AWS bridge, add the
+     `ALGORITHM:KEY_ID` entry to the Workload Identity Provider's existing
+     image-signature condition. Keep the other workload checks in place.
+   * For direct AWS access, add the new `KEY_ID` to the AWS role's exact
+     `aws:RequestTag/container.signatures.key_ids` values. If a deployed image
+     presents both signers in that tag, allow the exact, alphabetically sorted
+     `KEY_ID_1=KEY_ID_2` value as well. Keep the other role trust conditions in
+     place.
+2. Validate that a workload signed with only the new key can unwrap an existing
+   data key with the intended permissions. Where deployed, exercise both reading
+   an encrypted input blob and processing an encrypted TrusTEE payload. Verify
+   that an unapproved signer is denied.
+3. After all workloads and any rollback images are signed with the new key,
+   remove the old signer and any AWS tag values that include it. Verify that
+   running an image with only the old signature can no longer get credentials.
+
+For the CMMS simulator workflow, set the GitHub environment variable
+`TRUSTED_TEE_IMAGE_SIGNING_FINGERPRINTS` to a JSON array of the trusted
+`ALGORITHM:KEY_ID` values. When set, it replaces the default test signer. Keep
+the explicit new allowlist after the cutover so the old signer does not return
+through the default.
+
 ## 4. Set up storage access
 
 The market operator owns the private object-storage bucket and assigns prefixes
