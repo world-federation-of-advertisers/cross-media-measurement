@@ -122,14 +122,11 @@ class SubpoolRankerTest {
     rpcThrottlers: VidLabelingRpcThrottlers = VidLabelingRpcThrottlersTestHelper.alwaysReady(),
     allowedPriorSnapshotRawImpressionUploads: Set<String> = emptySet(),
   ): SubpoolRanker {
-    val retention =
-      SubpoolRetention(fake.stub, rankStore, DP, MODEL_LINE, RETENTION_DAYS, TODAY, rpcThrottlers)
     return SubpoolRanker(
       subpoolFingerprintsStore = subpoolStore,
       rankIndexStore = rankStore,
       rankIndexBlobsStub = fake.stub,
       rawImpressionUploadModelLinesStub = modelLinesStub(),
-      retention = retention,
       dataProvider = DP,
       rawImpressionUpload = upload,
       modelLine = MODEL_LINE,
@@ -151,6 +148,7 @@ class SubpoolRankerTest {
         val request = invocation.getArgument<ListRawImpressionUploadModelLinesRequest>(0)
         listRawImpressionUploadModelLinesResponse {
           rawImpressionUploadModelLines += rawImpressionUploadModelLine {
+            name = "${request.parent}/rawImpressionUploadModelLines/row"
             cmmsModelLine = MODEL_LINE
             state = modelLineStates[request.parent] ?: RawImpressionUploadModelLine.State.COMPLETED
           }
@@ -497,7 +495,7 @@ class SubpoolRankerTest {
       )
       .isTrue()
     assertThat(recordingThrottlers.kingdom.invocationCount).isEqualTo(0)
-    assertThat(recordingThrottlers.metadataRead.invocationCount).isEqualTo(3)
+    assertThat(recordingThrottlers.metadataRead.invocationCount).isEqualTo(2)
     assertThat(recordingThrottlers.metadataWrite.invocationCount).isEqualTo(1)
     assertThat(recordingThrottlers.controlPlane.invocationCount).isEqualTo(0)
   }
@@ -609,15 +607,16 @@ class SubpoolRankerTest {
     }
 
   @Test
-  fun `replacing a tied prior snapshot keeps it first`() = runBlocking<Unit> {
-    val expectedSnapshot = seedTiedSnapshots(replaceWinner = true)
-    val key = writePhase0(emptyList())
+  fun `replacing a tied prior snapshot keeps it first`() =
+    runBlocking<Unit> {
+      val expectedSnapshot = seedTiedSnapshots(replaceWinner = true)
+      val key = writePhase0(emptyList())
 
-    val result = ranker().rank(POOL, key, rankedSize = 100)
+      val result = ranker().rank(POOL, key, rankedSize = 100)
 
-    assertThat(result.priorSnapshotName).isEqualTo(expectedSnapshot)
-    assertThat(readSnapshot().getValue(1L to 0).first).isEqualTo(5)
-  }
+      assertThat(result.priorSnapshotName).isEqualTo(expectedSnapshot)
+      assertThat(readSnapshot().getValue(1L to 0).first).isEqualTo(5)
+    }
 
   @Test
   fun `ignores a newer snapshot owned by a failed model line`() =

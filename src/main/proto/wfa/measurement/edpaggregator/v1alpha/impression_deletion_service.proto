@@ -69,7 +69,7 @@ message ImpressionDeletion {
   // Resource name. The DataProvider determines which scope can be modified.
   string name = 1 [(google.api.field_behavior) = IDENTIFIER];
 
-  // The Parquet identity column to clear.
+  // The Parquet column to match against the reference buckets in input_file.
   string reference_bucket_column = 2 [
     (google.api.field_behavior) = REQUIRED,
     (google.api.field_behavior) = IMMUTABLE

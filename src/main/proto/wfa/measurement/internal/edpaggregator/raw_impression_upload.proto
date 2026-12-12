@@ -74,5 +74,5 @@ message RawImpressionUpload {
   string correction_candidate_id = 14;
 
   // On Get and List, whether the pending work is held for an active deletion.
-  bool held_for_impression_deletion = 15;
+  bool impression_deletion_hold = 15;
 }

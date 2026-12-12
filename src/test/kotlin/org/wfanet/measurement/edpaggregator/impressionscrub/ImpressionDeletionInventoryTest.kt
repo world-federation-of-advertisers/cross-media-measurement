@@ -15,6 +15,10 @@
 package org.wfanet.measurement.edpaggregator.impressionscrub
 
 import com.google.common.truth.Truth.assertThat
+import io.opentelemetry.api.metrics.Meter
+import io.opentelemetry.api.metrics.MeterProvider
+import io.opentelemetry.sdk.metrics.SdkMeterProvider
+import io.opentelemetry.sdk.testing.exporter.InMemoryMetricReader
 import java.time.Instant
 import java.time.LocalDate
 import kotlin.test.assertFailsWith
@@ -149,6 +153,53 @@ class ImpressionDeletionInventoryTest {
     }
 
   @Test
+  fun `a newer soft-deleted generation is outside the cutoff even for a legacy registration`() =
+    runBlocking<Unit> {
+      val cutoff = Instant.parse("2026-12-03T17:00:00Z")
+      val newer = cutoff.plusSeconds(1)
+      val result =
+        inventory(
+            live = emptyList(),
+            versioned = listOf(ListedGeneration(A, 1, 100, cutoff)),
+            softDeleted = listOf(ListedGeneration(A, 2, 200, newer)),
+            registered =
+              listOf(
+                Registration(A, 1, DAY, registeredAt = cutoff),
+                Registration(A, 2, DAY, registeredAt = newer),
+              ),
+          )
+          .list(cutoff)
+          .toList()
+
+      val family = result.single()
+      assertThat(family.archived).containsExactly(Generation(1, 100))
+      assertThat(family.pinnedArchivedGenerations).containsExactly(1L)
+    }
+
+  @Test
+  fun `unregistered generations created after the cutoff do not count as inventory anomalies`() =
+    runBlocking<Unit> {
+      val cutoff = Instant.parse("2026-12-03T17:00:00Z")
+      val reader = InMemoryMetricReader.create()
+      SdkMeterProvider.builder().registerMetricReader(reader).build().use { provider ->
+        val newLive = ListedGeneration(A, 1, 100, cutoff.plusSeconds(1))
+        val newArchive = ListedGeneration(B, 2, 200, cutoff.plusSeconds(1))
+        val result =
+          inventory(
+              live = listOf(newLive),
+              versioned = listOf(newLive, newArchive),
+              registered = emptyList(),
+              meter = provider.get("test"),
+            )
+            .list(cutoff)
+            .toList()
+
+        assertThat(result).isEmpty()
+        assertThat(reader.counterValues()).isEmpty()
+      }
+    }
+
+  @Test
   fun `inventory discovers an unregistered archive that becomes soft deleted during listing`() =
     runBlocking<Unit> {
       for (visibleInVersioned in listOf(false, true)) {
@@ -181,6 +232,56 @@ class ImpressionDeletionInventoryTest {
 
         assertThat(result.single { it.uri == B }.archived)
           .containsExactly(Generation(2, 200, isSoftDeleted = true))
+      }
+    }
+
+  @Test
+  fun `unregistered archive only files are counted once regardless of number of generations`() =
+    runBlocking<Unit> {
+      val reader = InMemoryMetricReader.create()
+      SdkMeterProvider.builder().registerMetricReader(reader).build().use { provider ->
+        val active = ListedGeneration(A, 4, 400)
+
+        val result =
+          inventory(
+              live = listOf(active),
+              versioned = listOf(active, ListedGeneration(B, 3, 300)),
+              softDeleted = listOf(ListedGeneration(B, 2, 200)),
+              registered = listOf(Registration(A, 4, DAY)),
+              meter = provider.get("test"),
+            )
+            .list()
+            .toList()
+
+        assertThat(result.map { it.uri }).containsExactly(A, B)
+        assertThat(reader.counterValues())
+          .containsExactly("edpa.impression_deletion.unregistered_archive_only_raw_files", 1L)
+      }
+    }
+
+  @Test
+  fun `unregistered live files are counted before inventory stops`() =
+    runBlocking<Unit> {
+      val reader = InMemoryMetricReader.create()
+      SdkMeterProvider.builder().registerMetricReader(reader).build().use { provider ->
+        val live = listOf(ListedGeneration(A, 1, 100), ListedGeneration(B, 2, 200))
+        val inventory =
+          inventory(
+            live = live,
+            versioned = live + ListedGeneration(C, 3, 300),
+            registered = emptyList(),
+            meter = provider.get("test"),
+          )
+
+        assertFailsWith<IllegalStateException> { inventory.list().collect {} }
+
+        assertThat(reader.counterValues())
+          .containsExactly(
+            "edpa.impression_deletion.unregistered_live_raw_files",
+            2L,
+            "edpa.impression_deletion.unregistered_archive_only_raw_files",
+            1L,
+          )
       }
     }
 
@@ -240,6 +341,9 @@ class ImpressionDeletionInventoryTest {
       assertThat(lookups.map { it.size }).containsExactly(500, 500, 207, 0).inOrder()
     }
 
+  private fun InMemoryMetricReader.counterValues(): Map<String, Long> =
+    collectAllMetrics().associate { it.name to it.longSumData.points.single().value }
+
   @Test
   fun `reports new or promoted generations for restaging at cutover`() =
     runBlocking<Unit> {
@@ -273,14 +377,25 @@ class ImpressionDeletionInventoryTest {
         .inOrder()
     }
 
+  @Test
+  fun `planning sizes do not affect which generations need another scan`() =
+    runBlocking<Unit> {
+      val recorded = ImpressionScrubFileFamily(A, DAY, Generation(2, 0), listOf(Generation(1, 0)))
+      val listed = recorded.copy(live = Generation(2, 200), archived = listOf(Generation(1, 100)))
+
+      assertThat(flowOf(recorded).unstagedImpressionGenerations(flowOf(listed)).toList()).isEmpty()
+    }
+
   private fun inventory(
     live: List<ListedGeneration>,
     versioned: List<ListedGeneration>,
     softDeleted: List<ListedGeneration> = emptyList(),
     registered: List<Registration>,
     lookups: MutableList<List<String>> = mutableListOf(),
+    meter: Meter = MeterProvider.noop().get("test"),
   ) =
     ImpressionDeletionInventory(
+      meter = meter,
       objects =
         ImpressionDeletionInventory.Objects { view, startUri, endUri ->
           when (view) {
