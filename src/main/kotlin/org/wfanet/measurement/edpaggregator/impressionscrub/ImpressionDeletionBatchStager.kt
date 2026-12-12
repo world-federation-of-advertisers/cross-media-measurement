@@ -15,6 +15,7 @@
 package org.wfanet.measurement.edpaggregator.impressionscrub
 
 import java.nio.charset.CharacterCodingException
+import java.time.Instant
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.emptyFlow
@@ -177,8 +178,9 @@ class ImpressionDeletionBatchStager(
   private suspend fun readIds(request: ImpressionScrubRequest): Set<String> =
     ImpressionScrubIdList.read(files.readIdFile(request), "reference_bucket")
 
-  private fun ImpressionDeletion.toRequest() =
-    ImpressionScrubRequest(
+  private fun ImpressionDeletion.toRequest(): ImpressionScrubRequest {
+    check(hasCreateTime()) { "The deletion request has no admission time" }
+    return ImpressionScrubRequest(
       scope =
         ImpressionScrubScope.ReferenceBuckets(
           dataProvider = name.substringBefore("/impressionDeletions/"),
@@ -193,5 +195,7 @@ class ImpressionDeletionBatchStager(
           name.substringBefore("/impressionDeletions/").substringAfterLast('/'),
           name.substringAfterLast('/'),
         ),
+      rawVersionCutoff = Instant.ofEpochSecond(createTime.seconds, createTime.nanos.toLong()),
     )
+  }
 }

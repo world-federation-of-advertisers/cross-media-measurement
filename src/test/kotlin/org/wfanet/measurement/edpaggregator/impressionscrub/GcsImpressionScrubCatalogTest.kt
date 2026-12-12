@@ -161,7 +161,9 @@ class GcsImpressionScrubCatalogTest {
       whenever(versions.hasRetiredRankVersions(retiredUri, null)).thenReturn(true)
       whenever(versions.hasRetiredRankVersions(expiredUri, null)).thenReturn(false)
       for (uri in listOf(originalUri, retiredUri, expiredUri)) {
-        whenever(versions.transformRetired(eq(uri), isNull(), eq(emptySet()), eq(true), any()))
+        whenever(
+            versions.transformRetired(eq(uri), isNull(), eq(emptySet()), eq(true), isNull(), any())
+          )
           .thenReturn(0L)
       }
       val catalog =

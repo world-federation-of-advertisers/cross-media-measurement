@@ -15,6 +15,7 @@
 package org.wfanet.measurement.edpaggregator.impressionscrub
 
 import io.opentelemetry.api.metrics.Meter
+import java.time.Instant
 import java.time.LocalDate
 import java.util.Arrays
 import java.util.logging.Logger
@@ -71,9 +72,27 @@ class ImpressionDeletionInventory(
     fun list(uris: List<String> = emptyList()): Flow<Registration>
   }
 
-  data class ListedGeneration(val uri: String, val generation: Long, val sizeBytes: Long)
+  data class ListedGeneration(
+    val uri: String,
+    val generation: Long,
+    val sizeBytes: Long,
+    val createdAt: Instant? = null,
+  )
 
-  data class Registration(val uri: String, val generation: Long, val eventDate: LocalDate)
+  data class Registration(
+    val uri: String,
+    val generation: Long,
+    val eventDate: LocalDate,
+    val registeredAt: Instant? = null,
+    val sourceCreatedAt: Instant? = null,
+  )
+
+  private data class PendingFamily(
+    val uri: String,
+    val actualLive: ListedGeneration?,
+    val archivedInScope: List<Generation>,
+    val newerArchiveGenerations: Set<Long>,
+  )
 
   private data class ListedFamily(
     val uri: String,
@@ -87,8 +106,9 @@ class ImpressionDeletionInventory(
    * scan catches dangling registrations, including URIs outside the configured storage namespace.
    * The caller must repeat the comparison under its publication fence before changing files.
    */
-  fun list(): Flow<ImpressionScrubFileFamily> = flow {
-    val pending = ArrayList<ImpressionScrubFileFamily>(LOOKUP_SIZE)
+  fun list(cutoff: Instant? = null): Flow<ImpressionScrubFileFamily> = flow {
+    fun newer(time: Instant?) = cutoff != null && time?.isAfter(cutoff) == true
+    val pending = ArrayList<PendingFamily>(LOOKUP_SIZE)
     var matched = 0L
     var archiveOnlyWithoutRegistration = 0L
 
@@ -101,30 +121,40 @@ class ImpressionDeletionInventory(
       registrations.list(families.keys.toList()).collect { entry ->
         val family = checkNotNull(families[entry.uri]) { "Unexpected impression registration" }
         unregisteredUris.remove(entry.uri)
-        val live = checkNotNull(family.live) { "Registered impression has no live generation" }
-        check(
-          live.number == entry.generation ||
-            family.archived.any { it.number == entry.generation && !it.isSoftDeleted }
-        ) {
-          "A registered impression generation is missing"
+        val live = family.actualLive
+        if (cutoff == null) {
+          checkNotNull(live) { "Registered impression has no live generation" }
         }
-        if (live.number == entry.generation) {
-          val previous = dates.putIfAbsent(entry.uri, entry.eventDate)
-          check(previous == null || previous == entry.eventDate) {
-            "Registrations for the same generation disagree on the event date"
+        val archived = family.archivedInScope.firstOrNull { it.number == entry.generation }
+        when {
+          live != null && live.generation == entry.generation -> {
+            if (!newer(live.createdAt)) {
+              val previous = dates.putIfAbsent(entry.uri, entry.eventDate)
+              check(previous == null || previous == entry.eventDate) {
+                "Registrations for the same generation disagree on the event date"
+              }
+            }
           }
-        } else {
-          pins.getOrPut(entry.uri) { mutableSetOf() }.add(entry.generation)
+          archived != null -> {
+            check(!archived.isSoftDeleted) { "A registered impression generation is soft-deleted" }
+            pins.getOrPut(entry.uri) { mutableSetOf() }.add(entry.generation)
+          }
+          entry.generation in family.newerArchiveGenerations -> Unit
+          // A clean upload can register or change while the lists are being read.
+          // Only use its registration timestamp when GCS did not list the exact generation.
+          newer(entry.sourceCreatedAt) -> return@collect
+          else -> error("A registered impression generation is missing")
         }
-        matched++
+        if (!newer(entry.registeredAt)) matched++
       }
       var liveWithoutRegistration = 0L
       for (uri in unregisteredUris) {
         val family = families.getValue(uri)
-        val live = family.live
+        val live = family.actualLive?.takeUnless { newer(it.createdAt) }
         if (live == null) {
+          if (family.archivedInScope.isEmpty()) continue
           archiveOnlyWithoutRegistration++
-          for (archive in family.archived) {
+          for (archive in family.archivedInScope) {
             logger.info {
               "Unregistered archive-only raw file: uri=$uri generation=${archive.number} " +
                 "soft_deleted=${archive.isSoftDeleted}"
@@ -132,7 +162,7 @@ class ImpressionDeletionInventory(
           }
         } else {
           liveWithoutRegistration++
-          logger.warning { "Unregistered live raw file: uri=$uri generation=${live.number}" }
+          logger.warning { "Unregistered live raw file: uri=$uri generation=${live.generation}" }
         }
       }
       if (liveWithoutRegistration > 0) {
@@ -142,12 +172,20 @@ class ImpressionDeletionInventory(
         )
       }
       for (family in pending) {
+        val inScopeLive = family.actualLive?.takeUnless { newer(it.createdAt) }?.toGeneration()
+        if (inScopeLive == null && family.archivedInScope.isEmpty()) continue
         val eventDate = dates[family.uri]
-        check(family.live == null || eventDate != null) {
+        check(inScopeLive == null || eventDate != null) {
           "A live impression is not registered at its current generation"
         }
         emit(
-          family.copy(eventDate = eventDate, pinnedArchivedGenerations = pins[family.uri].orEmpty())
+          ImpressionScrubFileFamily(
+            family.uri,
+            eventDate,
+            inScopeLive,
+            family.archivedInScope,
+            pins[family.uri].orEmpty(),
+          )
         )
       }
       pending.clear()
@@ -158,19 +196,37 @@ class ImpressionDeletionInventory(
         val uri = family.uri
         val liveEntries = family.live
         check(liveEntries.size <= 1) { "Multiple live generations for one object" }
-        val active = liveEntries.firstOrNull()?.toGeneration()
-        val regular = family.versioned.map { it.toGeneration() }
-        check(active == null || active in regular) { "The live impression changed during listing" }
+        val active = liveEntries.firstOrNull()
+        val regular = family.versioned
+        check(
+          active == null ||
+            newer(active.createdAt) ||
+            regular.any { it.generation == active.generation }
+        ) {
+          "The live impression changed during listing"
+        }
+        val archives = regular.filter { it.generation != active?.generation }
+        val (newerArchives, inScopeArchives) = archives.partition { newer(it.createdAt) }
+        val (newerSoftDeleted, inScopeSoftDeleted) =
+          family.softDeleted.partition { newer(it.createdAt) }
         val archived =
-          regular.filter { it.number != active?.number } +
-            family.softDeleted.map { it.toGeneration(isSoftDeleted = true) }
-        pending += ImpressionScrubFileFamily(uri, null, active, archived.sortedBy { it.number })
+          inScopeArchives.map { it.toGeneration() } +
+            inScopeSoftDeleted.map { it.toGeneration(isSoftDeleted = true) }
+        pending +=
+          PendingFamily(
+            uri,
+            active,
+            archived.sortedBy { it.number },
+            (newerArchives + newerSoftDeleted).mapTo(mutableSetOf()) { it.generation },
+          )
         if (pending.size == LOOKUP_SIZE) flush()
       }
       if (pending.isNotEmpty()) flush()
 
       var total = 0L
-      registrations.list().collect { total++ }
+      // New, unrelated registrations can appear while the worker lists Cloud Storage.
+      // Reconcile only the stable registration population from admission time.
+      registrations.list().collect { if (!newer(it.registeredAt)) total++ }
       check(matched == total) {
         "Some raw impression registrations have no matching storage object"
       }

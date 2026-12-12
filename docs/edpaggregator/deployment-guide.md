@@ -2567,12 +2567,11 @@ requests per second per deletion worker process, shared across providers and
 including continuation pages. When sizing a deployment, account for the total
 rate across all worker processes separately from file processing concurrency.
 
-Apply the Impression Deletion Metadata Storage migration and enable the service
-on both Metadata Storage servers. Provision
-`impression-deletion-queue` and its worker subscription. Drain the prior deletion
-queue and reconcile any outstanding publications before switching a provider to
-the new mode. Deploy the worker and use the same trusted storage config with
-these additional settings:
+After updating Metadata Storage and the VID Labeling Dispatcher as described
+above, provision `impression-deletion-queue` and its worker subscription.
+Drain the prior deletion queue and reconcile any outstanding publications before
+switching a provider to the new mode. Deploy the worker and use the same trusted
+storage config with these additional settings:
 
 ```properties
 max-files-per-batch=500
@@ -2586,9 +2585,12 @@ batch by default; a single larger family gets its own batch. By default, a
 deletion can run up to ten batches at once, each bounded by
 `max-files-in-parallel`. Set `max-concurrent-batches` to change the batch limit.
 The planner records the configured limit when it seals the plan; sealed plans
-keep that value. Active labeling can continue during staging. The cutover
-then holds the provider fence, checks for changed generations, publishes the
-verified replacements, and verifies cleanup. When preserving archives, the
+keep that value. The deletion covers raw Cloud Storage generations created at or before the
+request's acceptance time. New labeling work is held if any input was created
+at or before that cutoff or its creation time is unknown. Work already claimed can finish, and work using
+only newer, clean versions can start during staging. At cutover the provider
+fence drains active work, then the worker verifies and publishes replacements
+for in-scope versions and completes archive cleanup. When preserving archives, the
 worker reuses the batch results for unchanged raw generations. Optional
 rank cleanup also reuses the no-match results for versions already checked
 by the batches. The finalizer still checks matched files, previously retained
@@ -2669,11 +2671,17 @@ Only set
 verified that no older soft-deleted copies remain. Turning off the policy does not erase previously
 soft-deleted objects.
 
-Before a scrub, pause direct storage writers and replays for the scope and let outstanding reads
-finish. The Metadata Storage fence drains VID labeling and availability sync, but it cannot stop
-third-party GCS writers or a Results Fulfiller that has already loaded an older generation.
-Use an isolated, synthetic EDP for the first cloud test. The dev fixture runner
-expects the dedicated operator credentials in Secret Manager as
+While a batched deletion is active, the EDP can submit new uploads that already
+exclude the requested identifiers. If an upload reuses an in-scope object name,
+the deletion can wait for reconciliation because an older generation may still
+be registered for a held job.
+Pause replays and outstanding reads of in-scope versions outside the managed
+labeling pipeline. The Metadata Storage fence drains VID labeling and
+availability sync, but cannot stop third-party GCS writers or a Results Fulfiller
+that has already loaded an older generation. Use an isolated, synthetic EDP for
+the first cloud test.
+
+The dev fixture runner expects the dedicated operator credentials in Secret Manager as
 `edpa-deletion-submitter-tls-pem` and `edpa-deletion-submitter-tls-key`. Grant
 the test runner access only when it is approved to submit synthetic deletions.
 Grant the GKE configuration job access to the public certificate secret only,
@@ -2764,9 +2772,9 @@ Cloud Storage and Cloud KMS throttling, and retries.
 The throughput target applies to batch staging. One worker runs the final
 cutover, so adding staging workers does not directly speed up that phase.
 At 50 generations per second, staging 4.5 million generations leaves about
-23 hours for inventory, queue waits, retries, and cutover. The finalizer
-reconciles new generations, publishes replacements, and verifies archive
-cleanup under the provider fence.
+23 hours for inventory, queue waits, retries, and cutover. New, clean uploads
+can label during staging. The finalizer reconciles in-scope generations,
+publishes replacements, and verifies archive cleanup under the provider fence.
 
 Measure elapsed time from request acceptance to `SUCCEEDED` and report
 the time under the provider fence separately. Use the intended archive
