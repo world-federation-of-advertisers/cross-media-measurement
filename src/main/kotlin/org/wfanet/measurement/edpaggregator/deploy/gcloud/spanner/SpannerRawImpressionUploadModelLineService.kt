@@ -103,7 +103,7 @@ class SpannerRawImpressionUploadModelLineService(
 ) : RawImpressionUploadModelLineServiceCoroutineImplBase(coroutineContext) {
 
   override suspend fun createRawImpressionUploadModelLine(
-    request: CreateRawImpressionUploadModelLineRequest
+    request: CreateRawImpressionUploadModelLineRequest,
   ): RawImpressionUploadModelLine {
     try {
       validateCreateRequest(request)
@@ -131,7 +131,7 @@ class SpannerRawImpressionUploadModelLineService(
             ) {
               throw Status.ALREADY_EXISTS.withDescription(
                   "RawImpressionUploadModelLine already exists for request_id " +
-                    "${request.requestId} with a different cmms_model_line"
+                    "${request.requestId} with a different cmms_model_line",
                 )
                 .asRuntimeException()
             }
@@ -148,14 +148,13 @@ class SpannerRawImpressionUploadModelLineService(
             request.rawImpressionUploadResourceId,
           )
 
-          val rawImpressionUploadModelLineId =
-            idGenerator.generateNewId { id ->
-              txn.rawImpressionUploadModelLineExists(
-                request.dataProviderResourceId,
-                rawImpressionUploadId,
-                id,
-              )
-            }
+          val rawImpressionUploadModelLineId = idGenerator.generateNewId { id ->
+            txn.rawImpressionUploadModelLineExists(
+              request.dataProviderResourceId,
+              rawImpressionUploadId,
+              id,
+            )
+          }
 
           val resourceId =
             "$RAW_IMPRESSION_UPLOAD_MODEL_LINE_RESOURCE_ID_PREFIX-${UUID.randomUUID()}"
@@ -209,7 +208,7 @@ class SpannerRawImpressionUploadModelLineService(
   }
 
   override suspend fun batchCreateRawImpressionUploadModelLines(
-    request: BatchCreateRawImpressionUploadModelLinesRequest
+    request: BatchCreateRawImpressionUploadModelLinesRequest,
   ): BatchCreateRawImpressionUploadModelLinesResponse {
     if (request.requestsList.size > MAX_BATCH_SIZE) {
       throw InvalidFieldValueException("requests") {
@@ -239,14 +238,14 @@ class SpannerRawImpressionUploadModelLineService(
     request.requestsList.forEachIndexed { index, subRequest ->
       if (subRequest.rawImpressionUploadModelLine.cmmsModelLine.isEmpty()) {
         throw RequiredFieldNotSetException(
-            "requests.$index.raw_impression_upload_model_line.cmms_model_line"
+            "requests.$index.raw_impression_upload_model_line.cmms_model_line",
           )
           .asStatusRuntimeException(Status.Code.INVALID_ARGUMENT)
       }
 
       if (!cmmsModelLineSet.add(subRequest.rawImpressionUploadModelLine.cmmsModelLine)) {
         throw InvalidFieldValueException(
-            "requests.$index.raw_impression_upload_model_line.cmms_model_line"
+            "requests.$index.raw_impression_upload_model_line.cmms_model_line",
           ) {
             "cmms_model_line is duplicate in the batch of requests"
           }
@@ -274,7 +273,7 @@ class SpannerRawImpressionUploadModelLineService(
 
     val transactionRunner =
       databaseClient.readWriteTransaction(
-        Options.tag("action=batchCreateRawImpressionUploadModelLines")
+        Options.tag("action=batchCreateRawImpressionUploadModelLines"),
       )
 
     val results: List<RawImpressionUploadModelLine> =
@@ -308,21 +307,20 @@ class SpannerRawImpressionUploadModelLineService(
                 ) {
                   throw Status.ALREADY_EXISTS.withDescription(
                       "RawImpressionUploadModelLine already exists for request_id " +
-                        "${subRequest.requestId} with a different cmms_model_line"
+                        "${subRequest.requestId} with a different cmms_model_line",
                     )
                     .asRuntimeException()
                 }
                 materializeLegacyCompletion(txn, existing).rawImpressionUploadModelLine
               } else {
                 anyInserted = true
-                val rawImpressionUploadModelLineId =
-                  idGenerator.generateNewId { id ->
-                    txn.rawImpressionUploadModelLineExists(
-                      dataProviderResourceId,
-                      rawImpressionUploadId,
-                      id,
-                    )
-                  }
+                val rawImpressionUploadModelLineId = idGenerator.generateNewId { id ->
+                  txn.rawImpressionUploadModelLineExists(
+                    dataProviderResourceId,
+                    rawImpressionUploadId,
+                    id,
+                  )
+                }
 
                 val resourceId =
                   "$RAW_IMPRESSION_UPLOAD_MODEL_LINE_RESOURCE_ID_PREFIX-${UUID.randomUUID()}"
@@ -347,8 +345,7 @@ class SpannerRawImpressionUploadModelLineService(
               }
             }
 
-          // Reactivate the parent only when this batch actually added a model line
-          // (backfill),
+          // Reactivate the parent only when this batch actually added a model line (backfill),
           // not on a pure idempotent replay where every requested line already existed.
           if (anyInserted) {
             reactivateParentForBackfill(
@@ -374,18 +371,17 @@ class SpannerRawImpressionUploadModelLineService(
 
     val commitTimestamp: Timestamp = transactionRunner.getCommitTimestamp().toProto()
     return batchCreateRawImpressionUploadModelLinesResponse {
-      rawImpressionUploadModelLines +=
-        results.map { result ->
-          if (result.hasCreateTime()) {
-            result
-          } else {
-            result.copy {
-              createTime = commitTimestamp
-              updateTime = commitTimestamp
-              etag = ETags.computeETag(commitTimestamp.toInstant())
-            }
+      rawImpressionUploadModelLines += results.map { result ->
+        if (result.hasCreateTime()) {
+          result
+        } else {
+          result.copy {
+            createTime = commitTimestamp
+            updateTime = commitTimestamp
+            etag = ETags.computeETag(commitTimestamp.toInstant())
           }
         }
+      }
     }
   }
 
@@ -429,13 +425,13 @@ class SpannerRawImpressionUploadModelLineService(
       RawImpressionUploadState.RAW_IMPRESSION_UPLOAD_STATE_UNSPECIFIED,
       RawImpressionUploadState.UNRECOGNIZED ->
         error(
-          "Unrecognized RawImpressionUpload state for backfill parent $rawImpressionUploadResourceId"
+          "Unrecognized RawImpressionUpload state for backfill parent $rawImpressionUploadResourceId",
         )
     }
   }
 
   override suspend fun getRawImpressionUploadModelLine(
-    request: GetRawImpressionUploadModelLineRequest
+    request: GetRawImpressionUploadModelLineRequest,
   ): RawImpressionUploadModelLine {
     if (request.dataProviderResourceId.isEmpty()) {
       throw RequiredFieldNotSetException("data_provider_resource_id")
@@ -468,7 +464,7 @@ class SpannerRawImpressionUploadModelLineService(
   }
 
   private suspend fun materializeLegacyCompletion(
-    result: RawImpressionUploadModelLineResult
+    result: RawImpressionUploadModelLineResult,
   ): RawImpressionUploadModelLine {
     val modelLine = result.rawImpressionUploadModelLine
     if (modelLine.poolAssignmentComplete || !modelLine.hasEncryptedMergedDek()) return modelLine
@@ -502,12 +498,12 @@ class SpannerRawImpressionUploadModelLineService(
           poolAssignmentComplete = completion.poolAssignmentComplete
           clearEncryptedMergedDek()
           if (mergedDek != null) encryptedMergedDek = mergedDek
-        }
+        },
     )
   }
 
   override suspend fun listRawImpressionUploadModelLines(
-    request: ListRawImpressionUploadModelLinesRequest
+    request: ListRawImpressionUploadModelLinesRequest,
   ): ListRawImpressionUploadModelLinesResponse {
     if (request.dataProviderResourceId.isEmpty()) {
       throw RequiredFieldNotSetException("data_provider_resource_id")
@@ -540,12 +536,11 @@ class SpannerRawImpressionUploadModelLineService(
           if (index == pageSize) {
             val lastIncluded = this.rawImpressionUploadModelLines.last()
             nextPageToken = listRawImpressionUploadModelLinesPageToken {
-              this.after =
-                ListRawImpressionUploadModelLinesPageTokenKt.after {
-                  createTime = lastIncluded.createTime
-                  rawImpressionUploadResourceId = lastIncluded.rawImpressionUploadResourceId
-                  cmmsModelLine = lastIncluded.cmmsModelLine
-                }
+              this.after = ListRawImpressionUploadModelLinesPageTokenKt.after {
+                createTime = lastIncluded.createTime
+                rawImpressionUploadResourceId = lastIncluded.rawImpressionUploadResourceId
+                cmmsModelLine = lastIncluded.cmmsModelLine
+              }
             }
           } else {
             this.rawImpressionUploadModelLines += materializeLegacyCompletion(result)
@@ -556,7 +551,7 @@ class SpannerRawImpressionUploadModelLineService(
   }
 
   override suspend fun markRawImpressionUploadModelLinePoolAssigning(
-    request: MarkRawImpressionUploadModelLinePoolAssigningRequest
+    request: MarkRawImpressionUploadModelLinePoolAssigningRequest,
   ): RawImpressionUploadModelLine {
     return transitionState(
         request.dataProviderResourceId,
@@ -577,7 +572,7 @@ class SpannerRawImpressionUploadModelLineService(
   }
 
   override suspend fun markRawImpressionUploadModelLineRanking(
-    request: MarkRawImpressionUploadModelLineRankingRequest
+    request: MarkRawImpressionUploadModelLineRankingRequest,
   ): RawImpressionUploadModelLine {
     return transitionState(
         request.dataProviderResourceId,
@@ -598,7 +593,7 @@ class SpannerRawImpressionUploadModelLineService(
   }
 
   override suspend fun markRawImpressionUploadModelLineLabeling(
-    request: MarkRawImpressionUploadModelLineLabelingRequest
+    request: MarkRawImpressionUploadModelLineLabelingRequest,
   ): RawImpressionUploadModelLine {
     return transitionState(
         request.dataProviderResourceId,
@@ -622,7 +617,7 @@ class SpannerRawImpressionUploadModelLineService(
   }
 
   override suspend fun markRawImpressionUploadModelLineCompleted(
-    request: MarkRawImpressionUploadModelLineCompletedRequest
+    request: MarkRawImpressionUploadModelLineCompletedRequest,
   ): RawImpressionUploadModelLine {
     return transitionState(
         request.dataProviderResourceId,
@@ -639,7 +634,7 @@ class SpannerRawImpressionUploadModelLineService(
   }
 
   override suspend fun markRawImpressionUploadModelLineAvailabilitySyncing(
-    request: MarkRawImpressionUploadModelLineAvailabilitySyncingRequest
+    request: MarkRawImpressionUploadModelLineAvailabilitySyncingRequest,
   ): RawImpressionUploadModelLine {
     if (request.pendingAvailabilityDatesList.isEmpty()) {
       throw RequiredFieldNotSetException("pending_availability_dates")
@@ -679,7 +674,7 @@ class SpannerRawImpressionUploadModelLineService(
   }
 
   override suspend fun markRawImpressionUploadModelLineAvailabilitySynchronized(
-    request: MarkRawImpressionUploadModelLineAvailabilitySynchronizedRequest
+    request: MarkRawImpressionUploadModelLineAvailabilitySynchronizedRequest,
   ): RawImpressionUploadModelLine {
     validateResourceIdsAndRequestId(
       request.dataProviderResourceId,
@@ -700,99 +695,98 @@ class SpannerRawImpressionUploadModelLineService(
 
     val transactionRunner =
       databaseClient.readWriteTransaction(
-        Options.tag("action=markRawImpressionUploadModelLineAvailabilitySynchronized")
+        Options.tag("action=markRawImpressionUploadModelLineAvailabilitySynchronized"),
       )
-    val txnResult =
-      transactionRunner.run { txn ->
-        val result =
-          txn.getRawImpressionUploadModelLineByResourceIds(
-            request.dataProviderResourceId,
-            request.rawImpressionUploadResourceId,
-            request.rawImpressionUploadModelLineResourceId,
-          )
-            ?: throw RawImpressionUploadModelLineNotFoundException(
-                request.dataProviderResourceId,
-                request.rawImpressionUploadResourceId,
-                request.rawImpressionUploadModelLineResourceId,
-              )
-              .asStatusRuntimeException(Status.Code.NOT_FOUND)
-
-        val modelLine = result.rawImpressionUploadModelLine
-        val synchronizedDates = modelLine.synchronizedAvailabilityDatesList
-        if (modelLine.state == State.RAW_IMPRESSION_UPLOAD_MODEL_LINE_STATE_COMPLETED) {
-          if (request.eventDate in synchronizedDates) {
-            return@run TransactionResult(modelLine, isReplay = true)
-          }
-          throw Status.FAILED_PRECONDITION.withDescription(
-              "event_date was not synchronized for this RawImpressionUploadModelLine"
-            )
-            .asRuntimeException()
-        }
-        if (modelLine.state != State.RAW_IMPRESSION_UPLOAD_MODEL_LINE_STATE_AVAILABILITY_SYNCING) {
-          throw RawImpressionUploadModelLineStateInvalidException(
+    val txnResult = transactionRunner.run { txn ->
+      val result =
+        txn.getRawImpressionUploadModelLineByResourceIds(
+          request.dataProviderResourceId,
+          request.rawImpressionUploadResourceId,
+          request.rawImpressionUploadModelLineResourceId,
+        )
+          ?: throw RawImpressionUploadModelLineNotFoundException(
               request.dataProviderResourceId,
               request.rawImpressionUploadResourceId,
               request.rawImpressionUploadModelLineResourceId,
-              modelLine.state,
-              setOf(State.RAW_IMPRESSION_UPLOAD_MODEL_LINE_STATE_AVAILABILITY_SYNCING),
             )
-            .asStatusRuntimeException(Status.Code.FAILED_PRECONDITION)
-        }
+            .asStatusRuntimeException(Status.Code.NOT_FOUND)
 
+      val modelLine = result.rawImpressionUploadModelLine
+      val synchronizedDates = modelLine.synchronizedAvailabilityDatesList
+      if (modelLine.state == State.RAW_IMPRESSION_UPLOAD_MODEL_LINE_STATE_COMPLETED) {
         if (request.eventDate in synchronizedDates) {
           return@run TransactionResult(modelLine, isReplay = true)
         }
-        if (request.eventDate !in modelLine.pendingAvailabilityDatesList) {
-          throw Status.FAILED_PRECONDITION.withDescription(
-              "event_date was not pending for this RawImpressionUploadModelLine"
-            )
-            .asRuntimeException()
-        }
-        val remainingDates = modelLine.pendingAvailabilityDatesList - request.eventDate
-        val nextSynchronizedDates =
-          (synchronizedDates + request.eventDate).sortedWith(
-            compareBy({ it.year }, { it.month }, { it.day })
+        throw Status.FAILED_PRECONDITION.withDescription(
+            "event_date was not synchronized for this RawImpressionUploadModelLine",
           )
-        val nextState =
-          if (remainingDates.isEmpty()) {
-            State.RAW_IMPRESSION_UPLOAD_MODEL_LINE_STATE_COMPLETED
-          } else {
-            State.RAW_IMPRESSION_UPLOAD_MODEL_LINE_STATE_AVAILABILITY_SYNCING
-          }
-        txn.updateRawImpressionUploadModelLineState(
-          request.dataProviderResourceId,
-          result.rawImpressionUploadId,
-          result.rawImpressionUploadModelLineId,
-          nextState,
-        ) {
-          set("PendingAvailabilityDates").toDateArray(remainingDates.map { it.toCloudDate() })
-          set("SynchronizedAvailabilityDates")
-            .toDateArray(nextSynchronizedDates.map { it.toCloudDate() })
+          .asRuntimeException()
+      }
+      if (modelLine.state != State.RAW_IMPRESSION_UPLOAD_MODEL_LINE_STATE_AVAILABILITY_SYNCING) {
+        throw RawImpressionUploadModelLineStateInvalidException(
+            request.dataProviderResourceId,
+            request.rawImpressionUploadResourceId,
+            request.rawImpressionUploadModelLineResourceId,
+            modelLine.state,
+            setOf(State.RAW_IMPRESSION_UPLOAD_MODEL_LINE_STATE_AVAILABILITY_SYNCING),
+          )
+          .asStatusRuntimeException(Status.Code.FAILED_PRECONDITION)
+      }
+
+      if (request.eventDate in synchronizedDates) {
+        return@run TransactionResult(modelLine, isReplay = true)
+      }
+      if (request.eventDate !in modelLine.pendingAvailabilityDatesList) {
+        throw Status.FAILED_PRECONDITION.withDescription(
+            "event_date was not pending for this RawImpressionUploadModelLine",
+          )
+          .asRuntimeException()
+      }
+      val remainingDates = modelLine.pendingAvailabilityDatesList - request.eventDate
+      val nextSynchronizedDates =
+        (synchronizedDates + request.eventDate).sortedWith(
+          compareBy({ it.year }, { it.month }, { it.day }),
+        )
+      val nextState =
+        if (remainingDates.isEmpty()) {
+          State.RAW_IMPRESSION_UPLOAD_MODEL_LINE_STATE_COMPLETED
+        } else {
+          State.RAW_IMPRESSION_UPLOAD_MODEL_LINE_STATE_AVAILABILITY_SYNCING
         }
-        if (
-          nextState == State.RAW_IMPRESSION_UPLOAD_MODEL_LINE_STATE_COMPLETED &&
-            txn.countNonCompletedRawImpressionUploadModelLines(
-              request.dataProviderResourceId,
-              result.rawImpressionUploadId,
-              result.rawImpressionUploadModelLineId,
-            ) == 0L
-        ) {
-          txn.updateRawImpressionUploadState(
+      txn.updateRawImpressionUploadModelLineState(
+        request.dataProviderResourceId,
+        result.rawImpressionUploadId,
+        result.rawImpressionUploadModelLineId,
+        nextState,
+      ) {
+        set("PendingAvailabilityDates").toDateArray(remainingDates.map { it.toCloudDate() })
+        set("SynchronizedAvailabilityDates")
+          .toDateArray(nextSynchronizedDates.map { it.toCloudDate() })
+      }
+      if (
+        nextState == State.RAW_IMPRESSION_UPLOAD_MODEL_LINE_STATE_COMPLETED &&
+          txn.countNonCompletedRawImpressionUploadModelLines(
             request.dataProviderResourceId,
             result.rawImpressionUploadId,
-            RawImpressionUploadState.RAW_IMPRESSION_UPLOAD_STATE_COMPLETED,
-          )
-        }
-        TransactionResult(
-          modelLine.copy {
-            state = nextState
-            pendingAvailabilityDates.clear()
-            pendingAvailabilityDates += remainingDates
-            synchronizedAvailabilityDates.clear()
-            synchronizedAvailabilityDates += nextSynchronizedDates
-          }
+            result.rawImpressionUploadModelLineId,
+          ) == 0L
+      ) {
+        txn.updateRawImpressionUploadState(
+          request.dataProviderResourceId,
+          result.rawImpressionUploadId,
+          RawImpressionUploadState.RAW_IMPRESSION_UPLOAD_STATE_COMPLETED,
         )
       }
+      TransactionResult(
+        modelLine.copy {
+          state = nextState
+          pendingAvailabilityDates.clear()
+          pendingAvailabilityDates += remainingDates
+          synchronizedAvailabilityDates.clear()
+          synchronizedAvailabilityDates += nextSynchronizedDates
+        },
+      )
+    }
     if (txnResult.isReplay) {
       return txnResult.modelLine
     }
@@ -804,7 +798,7 @@ class SpannerRawImpressionUploadModelLineService(
   }
 
   override suspend fun markRawImpressionUploadModelLineFailed(
-    request: MarkRawImpressionUploadModelLineFailedRequest
+    request: MarkRawImpressionUploadModelLineFailedRequest,
   ): RawImpressionUploadModelLine {
     if (request.failureReason == FailureReason.UNRECOGNIZED) {
       throw InvalidFieldValueException("failure_reason")
@@ -863,10 +857,8 @@ class SpannerRawImpressionUploadModelLineService(
         set("RecoveryPredecessorRawImpressionUploadResourceId")
           .to(request.recoveryPredecessorRawImpressionUploadResourceId.ifEmpty { null })
       }
-    // On an AIP-155 replay the stored (first) error_message is authoritative and returned
-    // as-is;
-    // only a fresh transition adopts this request's error_message (the row read before the
-    // write
+    // On an AIP-155 replay the stored (first) error_message is authoritative and returned as-is;
+    // only a fresh transition adopts this request's error_message (the row read before the write
     // does not yet reflect it).
     return if (transitionResult.isReplay) {
       transitionResult.modelLine
@@ -979,276 +971,270 @@ class SpannerRawImpressionUploadModelLineService(
 
     val transactionRunner =
       databaseClient.readWriteTransaction(Options.tag("action=transitionState"))
-    val txnResult =
-      transactionRunner.run { txn ->
-        val current =
-          txn.getRawImpressionUploadModelLineByResourceIds(
+    val txnResult = transactionRunner.run { txn ->
+      val current =
+        txn.getRawImpressionUploadModelLineByResourceIds(
+          dataProviderResourceId,
+          rawImpressionUploadResourceId,
+          rawImpressionUploadModelLineResourceId,
+        )
+          ?: throw RawImpressionUploadModelLineNotFoundException(
+              dataProviderResourceId,
+              rawImpressionUploadResourceId,
+              rawImpressionUploadModelLineResourceId,
+            )
+            .asStatusRuntimeException(Status.Code.NOT_FOUND)
+
+      val result = materializeLegacyCompletion(txn, current)
+
+      // AIP-155 idempotent replay: if this exact mark already ran (this mark's request_id is
+      // already stamped on the row), return the resource as-is instead of re-transitioning or
+      // throwing FAILED_PRECONDITION on a Pub/Sub redelivery. Matching the request_id is
+      // sufficient per AIP-155, even if the resource has since advanced to a later state.
+      if (currentMarkRequestId(result) == requestId) {
+        return@run TransactionResult(result.rawImpressionUploadModelLine, isReplay = true)
+      }
+
+      if (expectedEtag.isEmpty()) {
+        throw RequiredFieldNotSetException("etag")
+          .asStatusRuntimeException(Status.Code.INVALID_ARGUMENT)
+      }
+      if (expectedEtag != result.rawImpressionUploadModelLine.etag) {
+        throw EtagMismatchException(expectedEtag, result.rawImpressionUploadModelLine.etag)
+          .asStatusRuntimeException(Status.Code.ABORTED)
+      }
+
+      val currentState = result.rawImpressionUploadModelLine.state
+      if (currentState !in validPreviousStates) {
+        throw RawImpressionUploadModelLineStateInvalidException(
             dataProviderResourceId,
             rawImpressionUploadResourceId,
             rawImpressionUploadModelLineResourceId,
+            result.rawImpressionUploadModelLine.state,
+            validPreviousStates,
           )
-            ?: throw RawImpressionUploadModelLineNotFoundException(
-                dataProviderResourceId,
-                rawImpressionUploadResourceId,
-                rawImpressionUploadModelLineResourceId,
-              )
-              .asStatusRuntimeException(Status.Code.NOT_FOUND)
+          .asStatusRuntimeException(Status.Code.FAILED_PRECONDITION)
+      }
 
-        val result = materializeLegacyCompletion(txn, current)
-
-        // AIP-155 idempotent replay: if this exact mark already ran (this mark's request_id is
-        // already stamped on the row), return the resource as-is instead of re-transitioning or
-        // throwing FAILED_PRECONDITION on a Pub/Sub redelivery. Matching the request_id is
-        // sufficient per AIP-155, even if the resource has since advanced to a later state.
-        if (currentMarkRequestId(result) == requestId) {
-          return@run TransactionResult(result.rawImpressionUploadModelLine, isReplay = true)
-        }
-
-        if (expectedEtag.isEmpty()) {
-          throw RequiredFieldNotSetException("etag")
-            .asStatusRuntimeException(Status.Code.INVALID_ARGUMENT)
-        }
-        if (expectedEtag != result.rawImpressionUploadModelLine.etag) {
-          throw EtagMismatchException(expectedEtag, result.rawImpressionUploadModelLine.etag)
-            .asStatusRuntimeException(Status.Code.ABORTED)
-        }
-
-        val currentState = result.rawImpressionUploadModelLine.state
-        if (currentState !in validPreviousStates) {
-          throw RawImpressionUploadModelLineStateInvalidException(
-              dataProviderResourceId,
-              rawImpressionUploadResourceId,
-              rawImpressionUploadModelLineResourceId,
-              result.rawImpressionUploadModelLine.state,
-              validPreviousStates,
-            )
-            .asStatusRuntimeException(Status.Code.FAILED_PRECONDITION)
-        }
-
+      if (
+        currentState == State.RAW_IMPRESSION_UPLOAD_MODEL_LINE_STATE_POOL_ASSIGNING &&
+          nextState == State.RAW_IMPRESSION_UPLOAD_MODEL_LINE_STATE_LABELING
+      ) {
+        val modelLine = result.rawImpressionUploadModelLine
         if (
-          currentState == State.RAW_IMPRESSION_UPLOAD_MODEL_LINE_STATE_POOL_ASSIGNING &&
-            nextState == State.RAW_IMPRESSION_UPLOAD_MODEL_LINE_STATE_LABELING
-        ) {
-          val modelLine = result.rawImpressionUploadModelLine
-          if (
-            !modelLine.poolAssignmentComplete ||
-              modelLine.poolOffsetsList.isNotEmpty() ||
-              modelLine.hasMaxEventDate() ||
-              txn
-                .readPoolAssignmentJobs(
-                  dataProviderResourceId,
-                  rawImpressionUploadResourceId,
-                  ListPoolAssignmentJobsRequestKt.filter {
-                    cmmsModelLine = modelLine.cmmsModelLine
-                  },
-                  limit = 1,
-                )
-                .firstOrNull() == null ||
-              txn.countNonSucceededPoolAssignmentJobs(
-                dataProviderResourceId,
-                result.rawImpressionUploadId,
-                modelLine.cmmsModelLine,
-              ) != 0L
-          ) {
-            throw PoolAssignmentNotReadyException(
-                dataProviderResourceId,
-                rawImpressionUploadResourceId,
-                modelLine.cmmsModelLine,
-              )
-              .asStatusRuntimeException(Status.Code.FAILED_PRECONDITION)
-          }
-        }
-
-        if (
-          rejectSnapshotConsumer &&
-            currentState == State.RAW_IMPRESSION_UPLOAD_MODEL_LINE_STATE_AVAILABILITY_SYNCING
-        ) {
-          val consumers =
-            txn.findInProgressModelLinesForModelLine(
-              dataProviderResourceId,
-              result.rawImpressionUploadModelLine.cmmsModelLine,
-              excludeRawImpressionUploadId = result.rawImpressionUploadId,
-              onlyComputation = true,
-            )
-          if (consumers.isNotEmpty()) {
-            throw RawImpressionUploadModelLineConcurrentException(
-                dataProviderResourceId,
-                rawImpressionUploadModelLineResourceId,
-                result.rawImpressionUploadModelLine.cmmsModelLine,
-                nextState,
-                consumers.map { it.rawImpressionUploadResourceId to it.state },
-              )
-              .asStatusRuntimeException(Status.Code.FAILED_PRECONDITION)
-          }
-        }
-
-        // FAILED is retryable only when it represents processing failure. This check is in the
-        // same transaction as the state change so eviction and retry cannot both win.
-        if (
-          currentState == State.RAW_IMPRESSION_UPLOAD_MODEL_LINE_STATE_FAILED &&
-            nextState in PROCESSING_STATES &&
-            result.rawImpressionUploadModelLine.failureReason !in RETRYABLE_FAILURE_REASONS
-        ) {
-          throw RawImpressionUploadModelLineStateInvalidException(
-              dataProviderResourceId,
-              rawImpressionUploadResourceId,
-              rawImpressionUploadModelLineResourceId,
-              currentState,
-              validPreviousStates - State.RAW_IMPRESSION_UPLOAD_MODEL_LINE_STATE_FAILED,
-            )
-            .asStatusRuntimeException(Status.Code.FAILED_PRECONDITION)
-        }
-
-        val permittedEvictionOperationId =
-          if (nextState in PROCESSING_STATES) {
-            txn.requireProcessingAllowedDuringEviction(
-              dataProviderResourceId,
-              rawImpressionUploadResourceId,
-              currentState,
-            )
-          } else {
-            ""
-          }
-
-        if (
-          currentState == State.RAW_IMPRESSION_UPLOAD_MODEL_LINE_STATE_FAILED &&
-            nextState in PROCESSING_STATES &&
+          !modelLine.poolAssignmentComplete ||
+            modelLine.poolOffsetsList.isNotEmpty() ||
+            modelLine.hasMaxEventDate() ||
             txn
-              .getRawImpressionUploadByResourceId(
+              .readPoolAssignmentJobs(
                 dataProviderResourceId,
                 rawImpressionUploadResourceId,
+                ListPoolAssignmentJobsRequestKt.filter {
+                  cmmsModelLine = modelLine.cmmsModelLine
+                },
+                limit = 1,
               )
-              .rawImpressionUpload
-              .evictionOperationId
-              .isEmpty()
-        ) {
-          val newerBasis =
-            txn.findNewerSnapshotBasis(
+              .firstOrNull() == null ||
+            txn.countNonSucceededPoolAssignmentJobs(
               dataProviderResourceId,
-              result.rawImpressionUploadModelLine.cmmsModelLine,
               result.rawImpressionUploadId,
-            )
-          if (newerBasis != null) {
-            throw Status.FAILED_PRECONDITION.withDescription(
-                "RawImpressionUpload $rawImpressionUploadResourceId retains a rank checkpoint whose " +
-                  "cumulative basis was advanced by ${newerBasis.rawImpressionUploadResourceId}; " +
-                  "use approved healing to reconcile the checkpoint before retrying"
-              )
-              .asRuntimeException()
-          }
-        }
-
-        // Serialize computation per (DataProvider, cmms_model_line): concurrent Phase-1 rankers
-        // would corrupt the shared cumulative rank index.
-        if (nextState in PROCESSING_STATES) {
-          val conflicts =
-            txn.findInProgressModelLinesForModelLine(
-              dataProviderResourceId,
-              result.rawImpressionUploadModelLine.cmmsModelLine,
-              excludeRawImpressionUploadId = result.rawImpressionUploadId,
-              permittedEvictionOperationId = permittedEvictionOperationId,
-              historicalAvailabilityUploads =
-                txn.findHistoricalAvailabilityUploads(
-                  dataProviderResourceId,
-                  result.rawImpressionUploadModelLine.cmmsModelLine,
-                  result.rawImpressionUploadId,
-                ),
-              directLabeling =
-                (currentState in
-                  setOf(
-                    State.RAW_IMPRESSION_UPLOAD_MODEL_LINE_STATE_CREATED,
-                    State.RAW_IMPRESSION_UPLOAD_MODEL_LINE_STATE_FAILED,
-                  ) && nextState == State.RAW_IMPRESSION_UPLOAD_MODEL_LINE_STATE_LABELING) ||
-                  (currentState == State.RAW_IMPRESSION_UPLOAD_MODEL_LINE_STATE_LABELING &&
-                    nextState == State.RAW_IMPRESSION_UPLOAD_MODEL_LINE_STATE_AVAILABILITY_SYNCING),
-            )
-          if (conflicts.isNotEmpty()) {
-            throw RawImpressionUploadModelLineConcurrentException(
-                dataProviderResourceId,
-                rawImpressionUploadModelLineResourceId,
-                result.rawImpressionUploadModelLine.cmmsModelLine,
-                nextState,
-                conflicts.map { it.rawImpressionUploadResourceId to it.state },
-              )
-              .asStatusRuntimeException(Status.Code.FAILED_PRECONDITION)
-          }
-        }
-
-        val clearError = nextState != State.RAW_IMPRESSION_UPLOAD_MODEL_LINE_STATE_FAILED
-
-        txn.updateRawImpressionUploadModelLineState(
-          dataProviderResourceId,
-          result.rawImpressionUploadId,
-          result.rawImpressionUploadModelLineId,
-          nextState,
+              modelLine.cmmsModelLine,
+            ) != 0L
         ) {
-          if (clearError) set("ErrorMessage").to(null as String?)
-          set(markRequestIdColumn).to(requestId)
-          block?.invoke(this)
+          throw PoolAssignmentNotReadyException(
+              dataProviderResourceId,
+              rawImpressionUploadResourceId,
+              modelLine.cmmsModelLine,
+            )
+            .asStatusRuntimeException(Status.Code.FAILED_PRECONDITION)
+        }
+      }
+
+      if (
+        rejectSnapshotConsumer &&
+          currentState == State.RAW_IMPRESSION_UPLOAD_MODEL_LINE_STATE_AVAILABILITY_SYNCING
+      ) {
+        val consumers =
+          txn.findInProgressModelLinesForModelLine(
+            dataProviderResourceId,
+            result.rawImpressionUploadModelLine.cmmsModelLine,
+            excludeRawImpressionUploadId = result.rawImpressionUploadId,
+            onlyComputation = true,
+          )
+        if (consumers.isNotEmpty()) {
+          throw RawImpressionUploadModelLineConcurrentException(
+              dataProviderResourceId,
+              rawImpressionUploadModelLineResourceId,
+              result.rawImpressionUploadModelLine.cmmsModelLine,
+              nextState,
+              consumers.map { it.rawImpressionUploadResourceId to it.state },
+            )
+            .asStatusRuntimeException(Status.Code.FAILED_PRECONDITION)
+        }
+      }
+
+      // FAILED is retryable only when it represents processing failure. This check is in the
+      // same transaction as the state change so eviction and retry cannot both win.
+      if (
+        currentState == State.RAW_IMPRESSION_UPLOAD_MODEL_LINE_STATE_FAILED &&
+          nextState in PROCESSING_STATES &&
+          result.rawImpressionUploadModelLine.failureReason !in RETRYABLE_FAILURE_REASONS
+      ) {
+        throw RawImpressionUploadModelLineStateInvalidException(
+            dataProviderResourceId,
+            rawImpressionUploadResourceId,
+            rawImpressionUploadModelLineResourceId,
+            currentState,
+            validPreviousStates - State.RAW_IMPRESSION_UPLOAD_MODEL_LINE_STATE_FAILED,
+          )
+          .asStatusRuntimeException(Status.Code.FAILED_PRECONDITION)
+      }
+
+      val permittedEvictionOperationId =
+        if (nextState in PROCESSING_STATES) {
+          txn.requireProcessingAllowedDuringEviction(
+            dataProviderResourceId,
+            rawImpressionUploadResourceId,
+            currentState,
+          )
+        } else {
+          ""
         }
 
-        // Cascade the child transition up to the parent RawImpressionUpload in this same
-        // (interleaved) transaction — no separate parent Mark RPC. First child to (re)start
-        // processing flips CREATED -> ACTIVE; any child failure flips -> FAILED (non-terminal);
-        // -> COMPLETED only once every child is COMPLETED.
-        when (nextState) {
-          State.RAW_IMPRESSION_UPLOAD_MODEL_LINE_STATE_FAILED ->
+      if (
+        currentState == State.RAW_IMPRESSION_UPLOAD_MODEL_LINE_STATE_FAILED &&
+          nextState in PROCESSING_STATES &&
+          txn
+            .getRawImpressionUploadByResourceId(
+              dataProviderResourceId,
+              rawImpressionUploadResourceId,
+            )
+            .rawImpressionUpload
+            .evictionOperationId
+            .isEmpty()
+      ) {
+        val newerBasis =
+          txn.findNewerSnapshotBasis(
+            dataProviderResourceId,
+            result.rawImpressionUploadModelLine.cmmsModelLine,
+            result.rawImpressionUploadId,
+          )
+        if (newerBasis != null) {
+          throw Status.FAILED_PRECONDITION.withDescription(
+              "RawImpressionUpload $rawImpressionUploadResourceId retains a rank checkpoint whose " +
+                "cumulative basis was advanced by ${newerBasis.rawImpressionUploadResourceId}; " +
+                "use approved healing to reconcile the checkpoint before retrying",
+            )
+            .asRuntimeException()
+        }
+      }
+
+      // Serialize computation per (DataProvider, cmms_model_line): concurrent Phase-1 rankers
+      // would corrupt the shared cumulative rank index.
+      if (nextState in PROCESSING_STATES) {
+        val conflicts =
+          txn.findInProgressModelLinesForModelLine(
+            dataProviderResourceId,
+            result.rawImpressionUploadModelLine.cmmsModelLine,
+            excludeRawImpressionUploadId = result.rawImpressionUploadId,
+            permittedEvictionOperationId = permittedEvictionOperationId,
+            historicalAvailabilityUploads =
+              txn.findHistoricalAvailabilityUploads(
+                dataProviderResourceId,
+                result.rawImpressionUploadModelLine.cmmsModelLine,
+                result.rawImpressionUploadId,
+              ),
+            directLabeling =
+              (currentState in
+                setOf(
+                  State.RAW_IMPRESSION_UPLOAD_MODEL_LINE_STATE_CREATED,
+                  State.RAW_IMPRESSION_UPLOAD_MODEL_LINE_STATE_FAILED,
+                ) && nextState == State.RAW_IMPRESSION_UPLOAD_MODEL_LINE_STATE_LABELING) ||
+                (currentState == State.RAW_IMPRESSION_UPLOAD_MODEL_LINE_STATE_LABELING &&
+                  nextState == State.RAW_IMPRESSION_UPLOAD_MODEL_LINE_STATE_AVAILABILITY_SYNCING),
+          )
+        if (conflicts.isNotEmpty()) {
+          throw RawImpressionUploadModelLineConcurrentException(
+              dataProviderResourceId,
+              rawImpressionUploadModelLineResourceId,
+              result.rawImpressionUploadModelLine.cmmsModelLine,
+              nextState,
+              conflicts.map { it.rawImpressionUploadResourceId to it.state },
+            )
+            .asStatusRuntimeException(Status.Code.FAILED_PRECONDITION)
+        }
+      }
+
+      val clearError = nextState != State.RAW_IMPRESSION_UPLOAD_MODEL_LINE_STATE_FAILED
+
+      txn.updateRawImpressionUploadModelLineState(
+        dataProviderResourceId,
+        result.rawImpressionUploadId,
+        result.rawImpressionUploadModelLineId,
+        nextState,
+      ) {
+        if (clearError) set("ErrorMessage").to(null as String?)
+        set(markRequestIdColumn).to(requestId)
+        block?.invoke(this)
+      }
+
+      // Cascade the child transition up to the parent RawImpressionUpload in this same
+      // (interleaved) transaction — no separate parent Mark RPC. First child to (re)start
+      // processing flips CREATED -> ACTIVE; any child failure flips -> FAILED (non-terminal);
+      // -> COMPLETED only once every child is COMPLETED.
+      when (nextState) {
+        State.RAW_IMPRESSION_UPLOAD_MODEL_LINE_STATE_FAILED ->
+          txn.updateRawImpressionUploadState(
+            dataProviderResourceId,
+            result.rawImpressionUploadId,
+            RawImpressionUploadState.RAW_IMPRESSION_UPLOAD_STATE_FAILED,
+          )
+        State.RAW_IMPRESSION_UPLOAD_MODEL_LINE_STATE_COMPLETED -> {
+          // This line's COMPLETED write is buffered (not visible to the read), so exclude it.
+          if (
+            txn.countNonCompletedRawImpressionUploadModelLines(
+              dataProviderResourceId,
+              result.rawImpressionUploadId,
+              result.rawImpressionUploadModelLineId,
+            ) == 0L
+          ) {
             txn.updateRawImpressionUploadState(
               dataProviderResourceId,
               result.rawImpressionUploadId,
-              RawImpressionUploadState.RAW_IMPRESSION_UPLOAD_STATE_FAILED,
+              RawImpressionUploadState.RAW_IMPRESSION_UPLOAD_STATE_COMPLETED,
             )
-          State.RAW_IMPRESSION_UPLOAD_MODEL_LINE_STATE_COMPLETED -> {
-            // This line's COMPLETED write is buffered (not visible to the read), so exclude
-            // it.
-            if (
-              txn.countNonCompletedRawImpressionUploadModelLines(
-                dataProviderResourceId,
-                result.rawImpressionUploadId,
-                result.rawImpressionUploadModelLineId,
-              ) == 0L
-            ) {
-              txn.updateRawImpressionUploadState(
-                dataProviderResourceId,
-                result.rawImpressionUploadId,
-                RawImpressionUploadState.RAW_IMPRESSION_UPLOAD_STATE_COMPLETED,
-              )
-            }
           }
-          State.RAW_IMPRESSION_UPLOAD_MODEL_LINE_STATE_POOL_ASSIGNING,
-          State.RAW_IMPRESSION_UPLOAD_MODEL_LINE_STATE_RANKING,
-          State.RAW_IMPRESSION_UPLOAD_MODEL_LINE_STATE_LABELING,
-          State.RAW_IMPRESSION_UPLOAD_MODEL_LINE_STATE_AVAILABILITY_SYNCING -> {
-            // Guard on CREATED|FAILED so a retry re-activates a FAILED upload, but a
-            // processing
-            // transition never resurrects a just-set COMPLETED.
-            val parentState =
-              txn.getRawImpressionUploadState(dataProviderResourceId, result.rawImpressionUploadId)
-            if (
-              parentState == RawImpressionUploadState.RAW_IMPRESSION_UPLOAD_STATE_CREATED ||
-                parentState == RawImpressionUploadState.RAW_IMPRESSION_UPLOAD_STATE_FAILED
-            ) {
-              txn.updateRawImpressionUploadState(
-                dataProviderResourceId,
-                result.rawImpressionUploadId,
-                RawImpressionUploadState.RAW_IMPRESSION_UPLOAD_STATE_ACTIVE,
-              )
-            }
-          }
-          else -> {}
         }
-        TransactionResult(
-          result.rawImpressionUploadModelLine.copy { if (clearError) clearErrorMessage() }
-        )
+        State.RAW_IMPRESSION_UPLOAD_MODEL_LINE_STATE_POOL_ASSIGNING,
+        State.RAW_IMPRESSION_UPLOAD_MODEL_LINE_STATE_RANKING,
+        State.RAW_IMPRESSION_UPLOAD_MODEL_LINE_STATE_LABELING,
+        State.RAW_IMPRESSION_UPLOAD_MODEL_LINE_STATE_AVAILABILITY_SYNCING -> {
+          // Guard on CREATED|FAILED so a retry re-activates a FAILED upload, but a processing
+          // transition never resurrects a just-set COMPLETED.
+          val parentState =
+            txn.getRawImpressionUploadState(dataProviderResourceId, result.rawImpressionUploadId)
+          if (
+            parentState == RawImpressionUploadState.RAW_IMPRESSION_UPLOAD_STATE_CREATED ||
+              parentState == RawImpressionUploadState.RAW_IMPRESSION_UPLOAD_STATE_FAILED
+          ) {
+            txn.updateRawImpressionUploadState(
+              dataProviderResourceId,
+              result.rawImpressionUploadId,
+              RawImpressionUploadState.RAW_IMPRESSION_UPLOAD_STATE_ACTIVE,
+            )
+          }
+        }
+        else -> {}
       }
+      TransactionResult(
+        result.rawImpressionUploadModelLine.copy { if (clearError) clearErrorMessage() },
+      )
+    }
 
-    // Carry the replay flag in the transaction's return value (not a var mutated inside the
-    // lambda)
+    // Carry the replay flag in the transaction's return value (not a var mutated inside the lambda)
     // so it stays correct across Spanner ABORTED retries, matching SpannerRankerJobService /
-    // SpannerVidLabelingJobService. isReplay=true returns the row as already committed
-    // (possibly in
-    // a later state); otherwise stamp the commit timestamp and etag onto the just-transitioned
-    // row.
+    // SpannerVidLabelingJobService. isReplay=true returns the row as already committed (possibly in
+    // a later state); otherwise stamp the commit timestamp and etag onto the just-transitioned row.
     if (txnResult.isReplay) {
       return txnResult
     }
@@ -1258,7 +1244,7 @@ class SpannerRawImpressionUploadModelLineService(
         state = nextState
         updateTime = commitTimestamp
         etag = ETags.computeETag(commitTimestamp.toInstant())
-      }
+      },
     )
   }
 
@@ -1273,7 +1259,7 @@ class SpannerRawImpressionUploadModelLineService(
     if (upload.processingDeferred || upload.evictionOperationId == operationId) return
     throw Status.FAILED_PRECONDITION.withDescription(
         "VID-labeling eviction $operationId is in progress for DataProvider " +
-          dataProviderResourceId
+          dataProviderResourceId,
       )
       .asRuntimeException()
   }
@@ -1290,7 +1276,7 @@ class SpannerRawImpressionUploadModelLineService(
     val deletionCutoff = getImpressionDeletionCutoff(dataProviderResourceId)
     if (currentState !in PROCESSING_STATES && result.isHeldForImpressionDeletion(deletionCutoff)) {
       throw Status.FAILED_PRECONDITION.withDescription(
-          "RawImpressionUpload $rawImpressionUploadResourceId is held for impression deletion"
+          "RawImpressionUpload $rawImpressionUploadResourceId is held for impression deletion",
         )
         .asRuntimeException()
     }
@@ -1304,7 +1290,7 @@ class SpannerRawImpressionUploadModelLineService(
                 hasPendingVidLabelingCorrection(dataProviderResourceId)))
         ) {
           throw Status.FAILED_PRECONDITION.withDescription(
-              "RawImpressionUpload $rawImpressionUploadResourceId remains deferred for correction healing"
+              "RawImpressionUpload $rawImpressionUploadResourceId remains deferred for correction healing",
             )
             .asRuntimeException()
         }
@@ -1327,7 +1313,7 @@ class SpannerRawImpressionUploadModelLineService(
     }
     throw Status.FAILED_PRECONDITION.withDescription(
         "RawImpressionUpload $rawImpressionUploadResourceId is waiting for VID-labeling " +
-          "eviction ${fence.evictionOperationId} to complete"
+          "eviction ${fence.evictionOperationId} to complete",
       )
       .asRuntimeException()
   }

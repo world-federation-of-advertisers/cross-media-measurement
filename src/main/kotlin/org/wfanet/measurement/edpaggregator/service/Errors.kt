@@ -60,6 +60,7 @@ object Errors {
     UPLOAD_HEALING_IN_PROGRESS,
     IMPRESSION_DELETION_STATE_INVALID,
     IMPRESSION_DELETION_ATTEMPT_SUPERSEDED,
+    IMPRESSION_DELETION_PROVIDER_OUT_OF_SCOPE,
     REQUISITION_METADATA_NOT_FOUND,
     REQUISITION_METADATA_NOT_FOUND_BY_CMMS_REQUISITION,
     REQUISITION_METADATA_ALREADY_EXISTS,
@@ -183,7 +184,7 @@ class RequisitionMetadataNotFoundByCmmsRequisitionException(
     ): RequisitionMetadataNotFoundByCmmsRequisitionException {
       val dataProviderKey =
         DataProviderKey(
-          internalMetadata.getValue(InternalErrors.Metadata.DATA_PROVIDER_RESOURCE_ID)
+          internalMetadata.getValue(InternalErrors.Metadata.DATA_PROVIDER_RESOURCE_ID),
         )
       return RequisitionMetadataNotFoundByCmmsRequisitionException(
         dataProviderKey.toName(),
@@ -226,7 +227,7 @@ class RequisitionMetadataAlreadyExistsByBlobUriException(
     ): RequisitionMetadataAlreadyExistsByBlobUriException {
       val dataProviderKey =
         DataProviderKey(
-          internalMetadata.getValue(InternalErrors.Metadata.DATA_PROVIDER_RESOURCE_ID)
+          internalMetadata.getValue(InternalErrors.Metadata.DATA_PROVIDER_RESOURCE_ID),
         )
       return RequisitionMetadataAlreadyExistsByBlobUriException(
         dataProviderKey.toName(),

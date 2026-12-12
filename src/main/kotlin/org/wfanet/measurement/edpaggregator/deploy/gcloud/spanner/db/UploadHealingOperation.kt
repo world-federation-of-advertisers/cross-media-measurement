@@ -56,7 +56,7 @@ data class UploadHealingOperationResult(
 
 /** Returns whether healing still gates ordinary computation before its unfenced handoff. */
 suspend fun AsyncDatabaseClient.ReadContext.hasVidLabelingHealingDispatchGate(
-  dataProviderResourceId: String
+  dataProviderResourceId: String,
 ): Boolean {
   val gateStates =
     listOf(
@@ -86,7 +86,7 @@ suspend fun AsyncDatabaseClient.ReadContext.hasVidLabelingHealingDispatchGate(
         )
       LIMIT 1
       """
-        .trimIndent()
+        .trimIndent(),
     ) {
       bind("dataProviderResourceId").to(dataProviderResourceId)
       bind("gateStates").toInt64Array(gateStates)
@@ -95,12 +95,12 @@ suspend fun AsyncDatabaseClient.ReadContext.hasVidLabelingHealingDispatchGate(
         .to(
           UploadHealingOperation.State.UPLOAD_HEALING_OPERATION_STATE_AVAILABILITY_HANDOFF_PENDING
             .number
-            .toLong()
+            .toLong(),
         )
       bind("attentionState")
         .to(
           UploadHealingOperation.State.UPLOAD_HEALING_OPERATION_STATE_NEEDS_ATTENTION.number
-            .toLong()
+            .toLong(),
         )
     }
   return executeQuery(query, Options.tag("action=hasVidLabelingHealingDispatchGate"))
@@ -109,7 +109,7 @@ suspend fun AsyncDatabaseClient.ReadContext.hasVidLabelingHealingDispatchGate(
 
 /** Returns whether a healing plan has started, even if it has since released its fence. */
 suspend fun AsyncDatabaseClient.ReadContext.hasExecutingUploadHealingOperation(
-  provider: String
+  provider: String,
 ): Boolean {
   val states =
     listOf(
@@ -124,20 +124,20 @@ suspend fun AsyncDatabaseClient.ReadContext.hasExecutingUploadHealingOperation(
   return executeQuery(
       statement(
         """
-      SELECT UploadHealingOperationId
-      FROM UploadHealingOperation
-      WHERE DataProviderResourceId = @provider
-        AND (State IN UNNEST(@states) OR (State = @attention AND ResumeState IN UNNEST(@states)))
-      LIMIT 1
-      """
-          .trimIndent()
+        SELECT UploadHealingOperationId
+        FROM UploadHealingOperation
+        WHERE DataProviderResourceId = @provider
+          AND (State IN UNNEST(@states) OR (State = @attention AND ResumeState IN UNNEST(@states)))
+        LIMIT 1
+        """
+          .trimIndent(),
       ) {
         bind("provider").to(provider)
         bind("states").toInt64Array(states)
         bind("attention")
           .to(
             UploadHealingOperation.State.UPLOAD_HEALING_OPERATION_STATE_NEEDS_ATTENTION.number
-              .toLong()
+              .toLong(),
           )
       },
       Options.tag("action=hasExecutingUploadHealingOperation"),
@@ -147,16 +147,16 @@ suspend fun AsyncDatabaseClient.ReadContext.hasExecutingUploadHealingOperation(
 
 /** Returns whether an unplanned correction still gates ordinary input. */
 suspend fun AsyncDatabaseClient.ReadContext.hasPendingVidLabelingCorrection(
-  dataProviderResourceId: String
+  dataProviderResourceId: String,
 ): Boolean =
   executeQuery(
       statement(
-        "SELECT RawImpressionUploadCorrectionCandidateId FROM RawImpressionUploadCorrectionCandidate WHERE DataProviderResourceId = @provider AND State = @pending LIMIT 1"
+        "SELECT RawImpressionUploadCorrectionCandidateId FROM RawImpressionUploadCorrectionCandidate WHERE DataProviderResourceId = @provider AND State = @pending LIMIT 1",
       ) {
         bind("provider").to(dataProviderResourceId)
         bind("pending")
           .to(RawImpressionUploadCorrectionCandidate.State.STATE_PENDING.number.toLong())
-      }
+      },
     )
     .firstOrNull() != null
 
@@ -193,7 +193,7 @@ suspend fun AsyncDatabaseClient.ReadContext.findUploadHealingOperation(
         statement(operationSql) {
           bind("dataProviderResourceId").to(dataProviderResourceId)
           bind("uploadHealingOperationId").to(uploadHealingOperationId)
-        }
+        },
       )
       .singleOrNullIfEmpty() ?: return null
 
@@ -228,7 +228,7 @@ suspend fun AsyncDatabaseClient.ReadContext.findUploadHealingOperation(
         statement(stepSql) {
           bind("dataProviderResourceId").to(dataProviderResourceId)
           bind("uploadHealingOperationId").to(uploadHealingOperationId)
-        }
+        },
       )
       .toList()
   return buildUploadHealingOperationResult(operationRow, stepRows)
@@ -309,7 +309,7 @@ fun AsyncDatabaseClient.ReadContext.readUploadHealingOperations(
         UpdateTime,
       FROM UploadHealingOperation
       """
-        .trimIndent()
+        .trimIndent(),
     )
     val conjuncts = mutableListOf("DataProviderResourceId = @dataProviderResourceId")
     if (filter.stateInList.isNotEmpty()) {
@@ -378,7 +378,7 @@ private suspend fun AsyncDatabaseClient.ReadContext.readUploadHealingStepRows(
       statement(sql) {
         bind("dataProviderResourceId").to(dataProviderResourceId)
         bind("uploadHealingOperationId").to(uploadHealingOperationId)
-      }
+      },
     )
     .toList()
 }
@@ -403,7 +403,7 @@ fun AsyncDatabaseClient.TransactionContext.insertUploadHealingOperation(
             operation.state
           }
           .number
-          .toLong()
+          .toLong(),
       )
     if (
       operation.resumeState !=
@@ -476,9 +476,9 @@ fun AsyncDatabaseClient.TransactionContext.replaceUploadHealingOperationPlan(
     Mutation.delete(
       "UploadHealingStep",
       KeySet.prefixRange(
-        Key.of(operation.dataProviderResourceId, operation.uploadHealingOperationId)
+        Key.of(operation.dataProviderResourceId, operation.uploadHealingOperationId),
       ),
-    )
+    ),
   )
   insertUploadHealingSteps(operation)
 }
@@ -500,7 +500,7 @@ fun AsyncDatabaseClient.TransactionContext.finalizeUploadHealingOperationManifes
       .to(
         UploadHealingOperation.OutputManifestState.UPLOAD_HEALING_OUTPUT_MANIFEST_STATE_FINALIZED
           .number
-          .toLong()
+          .toLong(),
       )
     set("MutationRequestIds").toStringArray(mutationRequestIds)
     set("MutationRequestFingerprints")
@@ -534,7 +534,7 @@ fun AsyncDatabaseClient.TransactionContext.recordUploadHealingOperationMutation(
 }
 
 private fun AsyncDatabaseClient.TransactionContext.insertUploadHealingSteps(
-  operation: UploadHealingOperation
+  operation: UploadHealingOperation,
 ) {
   for (step in operation.stepsList) {
     bufferInsertMutation("UploadHealingStep") {
@@ -703,7 +703,7 @@ private fun buildUploadHealingOperationResult(
               .UPLOAD_HEALING_OUTPUT_MANIFEST_STATE_UNSPECIFIED
           } else {
             UploadHealingOperation.OutputManifestState.forNumber(
-              operationRow.getLong("OutputManifestState").toInt()
+              operationRow.getLong("OutputManifestState").toInt(),
             )
           }
       }

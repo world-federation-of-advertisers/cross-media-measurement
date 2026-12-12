@@ -28,8 +28,8 @@ import java.nio.ByteBuffer
 import java.time.Duration
 import java.time.Instant
 import java.time.ZoneOffset
+import kotlin.test.assertFailsWith
 import kotlinx.coroutines.runBlocking
-import org.junit.Assert.assertThrows
 import org.junit.Test
 import org.mockito.kotlin.any
 import org.mockito.kotlin.argumentCaptor
@@ -60,16 +60,23 @@ class GcsImpressionScrubVersionsTest {
   }
 
   @Test
-  fun `finds both noncurrent and soft-deleted rank generations`() = runBlocking {
-    val live = blob(active.generation)
-    whenever(storage.list(activeId.bucket, prefix, Storage.BlobListOption.versions(true)))
-      .thenReturn(page(live, blob(60L)), page(live))
-    whenever(storage.list(activeId.bucket, prefix, Storage.BlobListOption.softDeleted(true)))
-      .thenReturn(page(blob(50L)))
+  fun `finds both noncurrent and soft-deleted rank generations`() =
+    runBlocking<Unit> {
+      val live = blob(active.generation)
+      val withNoncurrent = page(live, blob(60L))
+      val liveOnly = page(live)
+      val softDeleted = page(blob(50L))
+      val softDeletedOption = Storage.BlobListOption.softDeleted(true)
+      whenever(storage.list(activeId.bucket, prefix, Storage.BlobListOption.versions(true)))
+        .thenReturn(withNoncurrent, liveOnly)
+      whenever(storage.list(activeId.bucket, prefix, softDeletedOption)).thenReturn(softDeleted)
 
-    assertThat(versions.hasRetiredRankVersions(active.uri, active.generation)).isTrue()
-    assertThat(versions.hasRetiredRankVersions(active.uri, active.generation)).isTrue()
-  }
+      assertThat(versions.hasRetiredRankVersions(active.uri, active.generation)).isTrue()
+      verify(storage, never()).list(activeId.bucket, prefix, softDeletedOption)
+
+      assertThat(versions.hasRetiredRankVersions(active.uri, active.generation)).isTrue()
+      verify(storage).list(activeId.bucket, prefix, softDeletedOption)
+    }
 
   @Test
   fun `does not overwrite when the destination bucket is unversioned`() {
@@ -77,7 +84,7 @@ class GcsImpressionScrubVersionsTest {
     whenever(storage.get(activeId.bucket)).thenReturn(bucket)
     whenever(bucket.versioningEnabled()).thenReturn(false)
 
-    assertThrows(IllegalStateException::class.java) {
+    assertFailsWith<IllegalStateException> {
       runBlocking { versions.publish(active, ScrubObjectVersion("gs://staging/verified", 81L)) }
     }
     verify(storage, never()).copy(any<Storage.CopyRequest>())
@@ -122,7 +129,7 @@ class GcsImpressionScrubVersionsTest {
     whenever(copy.result).thenReturn(saved)
     whenever(storage.copy(any<Storage.CopyRequest>())).thenReturn(copy)
 
-    assertThrows(IllegalStateException::class.java) {
+    assertFailsWith<IllegalStateException> {
       runBlocking { versions.writeArchive(staged, archive, null, mapOf("origin" to "generation")) }
     }
     assertThat(versions.writeArchive(staged, archive, 19L, mapOf("origin" to "generation")))
@@ -155,7 +162,7 @@ class GcsImpressionScrubVersionsTest {
       whenever(storage.list(activeId.bucket, prefix, Storage.BlobListOption.softDeleted(true)))
         .thenReturn(softDeleted)
 
-      assertThrows(IllegalStateException::class.java) {
+      assertFailsWith<IllegalStateException> {
         runBlocking {
           versions.transformRetired(active.uri, active.generation, setOf(91L)) {
             error("Archive copy was not verified")
@@ -197,15 +204,11 @@ class GcsImpressionScrubVersionsTest {
       }
       whenever(old.createTimeOffsetDateTime).thenReturn(cutoff.atOffset(ZoneOffset.UTC))
       whenever(storage.get(activeId)).thenReturn(current)
-      whenever(
-          storage.get(activeId, Storage.BlobGetOption.generationMatch(active.generation)),
-        )
+      whenever(storage.get(activeId, Storage.BlobGetOption.generationMatch(active.generation)))
         .thenReturn(current)
       whenever(storage.list(activeId.bucket, prefix, Storage.BlobListOption.versions(true)))
         .thenReturn(beforeCleanup, afterCleanup)
-      whenever(
-          storage.list(activeId.bucket, prefix, Storage.BlobListOption.softDeleted(true)),
-        )
+      whenever(storage.list(activeId.bucket, prefix, Storage.BlobListOption.softDeleted(true)))
         .thenReturn(softDeleted)
 
       assertThat(versions.purgeRetiredOnly(active.uri, emptySet(), cutoff)).isEqualTo(0L)
@@ -232,15 +235,11 @@ class GcsImpressionScrubVersionsTest {
       }
       whenever(old.createTimeOffsetDateTime).thenReturn(cutoff.atOffset(ZoneOffset.UTC))
       whenever(storage.get(activeId)).thenReturn(current)
-      whenever(
-          storage.get(activeId, Storage.BlobGetOption.generationMatch(active.generation)),
-        )
+      whenever(storage.get(activeId, Storage.BlobGetOption.generationMatch(active.generation)))
         .thenReturn(current)
       whenever(storage.list(activeId.bucket, prefix, Storage.BlobListOption.versions(true)))
         .thenReturn(regular)
-      whenever(
-          storage.list(activeId.bucket, prefix, Storage.BlobListOption.softDeleted(true)),
-        )
+      whenever(storage.list(activeId.bucket, prefix, Storage.BlobListOption.softDeleted(true)))
         .thenReturn(softDeleted)
 
       val staged = mutableListOf<Long>()
@@ -248,7 +247,7 @@ class GcsImpressionScrubVersionsTest {
           versions.transformRetired(active.uri, null, emptySet(), cutoff = cutoff) {
             staged += it.generation
             true
-          },
+          }
         )
         .isEqualTo(0L)
 
@@ -350,7 +349,7 @@ class GcsImpressionScrubVersionsTest {
     whenever(storage.list(activeId.bucket, prefix, Storage.BlobListOption.versions(true)))
       .thenReturn(listing)
 
-    assertThrows(IllegalStateException::class.java) {
+    assertFailsWith<IllegalStateException> {
       runBlocking { versions.purgeRetiredOnly(active.uri, emptySet()) }
     }
 
@@ -368,9 +367,7 @@ class GcsImpressionScrubVersionsTest {
     whenever(storage.list(activeId.bucket, prefix, Storage.BlobListOption.versions(true)))
       .thenReturn(listing)
 
-    assertThrows(StorageException::class.java) {
-      runBlocking { versions.purgeRetired(active, emptySet()) }
-    }
+    assertFailsWith<StorageException> { runBlocking { versions.purgeRetired(active, emptySet()) } }
 
     verify(storage, never()).delete(obsolete.blobId, Storage.BlobSourceOption.generationMatch(94L))
   }
@@ -397,9 +394,7 @@ class GcsImpressionScrubVersionsTest {
 
     assertThat(versions.reconcile(active, staged)).isEqualTo(active.copy(generation = 14L))
 
-    assertThrows(IllegalStateException::class.java) {
-      runBlocking { versions.reconcile(active, staged) }
-    }
+    assertFailsWith<IllegalStateException> { runBlocking { versions.reconcile(active, staged) } }
     Unit
   }
 
@@ -445,8 +440,8 @@ class GcsImpressionScrubVersionsTest {
 
     assertThat(versions.reconcileRankReplacement(active, staged, replacementUri))
       .isEqualTo(expected)
-    assertThrows(IllegalStateException::class.java) {
-      runBlocking { versions.reconcileRankReplacement(active, staged, replacementUri) }
+    assertFailsWith<IllegalStateException> {
+      versions.reconcileRankReplacement(active, staged, replacementUri)
     }
     Unit
   }
@@ -467,13 +462,21 @@ class GcsImpressionScrubVersionsTest {
     whenever(storage.list(activeId.bucket, prefix, Storage.BlobListOption.softDeleted(true)))
       .thenThrow(StorageException(400, "No soft delete policy"))
 
-    assertThrows(StorageException::class.java) {
-      runBlocking { versions.purgeRetired(active, emptySet()) }
-    }
+    assertFailsWith<StorageException> { runBlocking { versions.purgeRetired(active, emptySet()) } }
+    val verified =
+      GcsImpressionScrubVersions(storage, verifiedNoSoftDeletedCopies = setOf(activeId.bucket))
     runBlocking {
-      val verified =
-        GcsImpressionScrubVersions(storage, verifiedNoSoftDeletedCopies = setOf(activeId.bucket))
       assertThat(verified.purgeRetired(active, emptySet())).isEqualTo(0L)
+      whenever(bucket.softDeletePolicy).thenReturn(null)
+      assertThat(verified.purgeRetired(active, emptySet())).isEqualTo(0L)
+
+      val enabledPolicy =
+        BucketInfo.SoftDeletePolicy.newBuilder().setRetentionDuration(Duration.ofDays(7)).build()
+      whenever(bucket.softDeletePolicy).thenReturn(enabledPolicy)
+      assertFailsWith<StorageException> { verified.purgeRetired(active, emptySet()) }
+
+      whenever(storage.get(activeId.bucket)).thenReturn(null)
+      assertFailsWith<StorageException> { verified.purgeRetired(active, emptySet()) }
     }
   }
 
@@ -495,7 +498,7 @@ class GcsImpressionScrubVersionsTest {
     val staging = "gs://bucket/edp/private-stage"
     repeat(2) {
       val error =
-        assertThrows(IllegalStateException::class.java) {
+        assertFailsWith<IllegalStateException> {
           runBlocking { versions.purgeStagedReplacements(staging, 1) }
         }
       assertThat(error)

@@ -80,9 +80,9 @@ class UploadHealingOperationServiceTest {
         val state =
           invocation
             .getArgument<
-              org.wfanet.measurement.internal.edpaggregator.GetUploadHealingOperationRequest
+              org.wfanet.measurement.internal.edpaggregator.GetUploadHealingOperationRequest,
             >(
-              0
+              0,
             )
             .uploadHealingOperationId
         INTERNAL_OPERATION.copy {
@@ -102,7 +102,7 @@ class UploadHealingOperationServiceTest {
         service.getUploadHealingOperation(
           getUploadHealingOperationRequest {
             name = "$DATA_PROVIDER/uploadHealingOperations/${internalState.name}"
-          }
+          },
         )
 
       assertThat(operation.state).isEqualTo(publicState)
@@ -118,7 +118,7 @@ class UploadHealingOperationServiceTest {
   fun `list forwards filters and page tokens`() = runBlocking {
     val captured =
       mutableListOf<
-        org.wfanet.measurement.internal.edpaggregator.ListUploadHealingOperationsRequest
+        org.wfanet.measurement.internal.edpaggregator.ListUploadHealingOperationsRequest,
       >()
     val nextPageToken =
       org.wfanet.measurement.internal.edpaggregator.listUploadHealingOperationsPageToken {
@@ -134,9 +134,9 @@ class UploadHealingOperationServiceTest {
       .thenAnswer { invocation ->
         captured +=
           invocation.getArgument<
-            org.wfanet.measurement.internal.edpaggregator.ListUploadHealingOperationsRequest
+            org.wfanet.measurement.internal.edpaggregator.ListUploadHealingOperationsRequest,
           >(
-            0
+            0,
           )
         org.wfanet.measurement.internal.edpaggregator.listUploadHealingOperationsResponse {
           uploadHealingOperations += INTERNAL_OPERATION
@@ -150,22 +150,20 @@ class UploadHealingOperationServiceTest {
         listUploadHealingOperationsRequest {
           parent = DATA_PROVIDER
           pageSize = 10
-          filter =
-            ListUploadHealingOperationsRequestKt.filter {
-              stateIn += UploadHealingOperation.State.APPROVAL_REQUIRED
-            }
-        }
+          filter = ListUploadHealingOperationsRequestKt.filter {
+            stateIn += UploadHealingOperation.State.APPROVAL_REQUIRED
+          }
+        },
       )
     service.listUploadHealingOperations(
       listUploadHealingOperationsRequest {
         parent = DATA_PROVIDER
         pageSize = 10
         pageToken = first.nextPageToken
-        filter =
-          ListUploadHealingOperationsRequestKt.filter {
-            stateIn += UploadHealingOperation.State.APPROVAL_REQUIRED
-          }
-      }
+        filter = ListUploadHealingOperationsRequestKt.filter {
+          stateIn += UploadHealingOperation.State.APPROVAL_REQUIRED
+        }
+      },
     )
 
     assertThat(first.uploadHealingOperationsList.map { it.name })
@@ -194,11 +192,11 @@ class UploadHealingOperationServiceTest {
             name = "$DATA_PROVIDER/uploadHealingOperations/$OPERATION_ID"
             candidateDecisions +=
               approvalDecision(
-                RawImpressionUploadCorrectionCandidate.Decision.DECISION_APPLY_CANDIDATE
+                RawImpressionUploadCorrectionCandidate.Decision.DECISION_APPLY_CANDIDATE,
               )
             etag = "etag"
             requestId = REQUEST_ID
-          }
+          },
         )
 
     assertThat(captured!!.dataProviderResourceId).isEqualTo("dp")
@@ -207,7 +205,7 @@ class UploadHealingOperationServiceTest {
       .isEqualTo(
         org.wfanet.measurement.internal.edpaggregator.RawImpressionUploadCorrectionCandidate
           .Decision
-          .DECISION_APPLY_CANDIDATE
+          .DECISION_APPLY_CANDIDATE,
       )
     assertThat(captured!!.etag).isEqualTo("etag")
     assertThat(captured!!.requestId).isEqualTo(REQUEST_ID)
@@ -228,11 +226,11 @@ class UploadHealingOperationServiceTest {
               name = "$DATA_PROVIDER/uploadHealingOperations/$OPERATION_ID"
               candidateDecisions +=
                 approvalDecision(
-                  RawImpressionUploadCorrectionCandidate.Decision.DECISION_APPLY_CANDIDATE
+                  RawImpressionUploadCorrectionCandidate.Decision.DECISION_APPLY_CANDIDATE,
                 )
               etag = "etag"
               requestId = REQUEST_ID
-            }
+            },
           )
       }
 
@@ -252,11 +250,11 @@ class UploadHealingOperationServiceTest {
               name = "$DATA_PROVIDER/uploadHealingOperations/$OPERATION_ID"
               candidateDecisions +=
                 approvalDecision(
-                  RawImpressionUploadCorrectionCandidate.Decision.DECISION_APPLY_CANDIDATE
+                  RawImpressionUploadCorrectionCandidate.Decision.DECISION_APPLY_CANDIDATE,
                 )
               etag = "etag"
               requestId = "11111111-1111-1111-8111-111111111111"
-            }
+            },
           )
       }
 
@@ -273,11 +271,11 @@ class UploadHealingOperationServiceTest {
               name = "$DATA_PROVIDER/uploadHealingOperations/$OPERATION_ID"
               candidateDecisions +=
                 approvalDecision(
-                  RawImpressionUploadCorrectionCandidate.Decision.DECISION_APPLY_CANDIDATE
+                  RawImpressionUploadCorrectionCandidate.Decision.DECISION_APPLY_CANDIDATE,
                 )
               etag = "etag"
               requestId = "11111111-1111-4111-0111-111111111111"
-            }
+            },
           )
       }
 
@@ -294,11 +292,11 @@ class UploadHealingOperationServiceTest {
               name = "$DATA_PROVIDER/uploadHealingOperations/$OPERATION_ID"
               candidateDecisions +=
                 approvalDecision(
-                  RawImpressionUploadCorrectionCandidate.Decision.DECISION_APPLY_CANDIDATE
+                  RawImpressionUploadCorrectionCandidate.Decision.DECISION_APPLY_CANDIDATE,
                 )
               etag = "etag"
               requestId = "1-1-4111-8111-1"
-            }
+            },
           )
       }
 
@@ -321,7 +319,7 @@ class UploadHealingOperationServiceTest {
           name = "$DATA_PROVIDER/uploadHealingOperations/$OPERATION_ID"
           etag = "etag"
           requestId = REQUEST_ID
-        }
+        },
       )
 
     assertThat(captured!!.dataProviderResourceId).isEqualTo("dp")
@@ -341,7 +339,7 @@ class UploadHealingOperationServiceTest {
           .getUploadHealingOperation(
             getUploadHealingOperationRequest {
               name = "$DATA_PROVIDER/uploadHealingOperations/$OPERATION_ID"
-            }
+            },
           )
       }
 
@@ -351,7 +349,7 @@ class UploadHealingOperationServiceTest {
 
   private fun newService() =
     UploadHealingOperationService(
-      InternalServiceGrpcKt.UploadHealingOperationServiceCoroutineStub(grpcTestServerRule.channel)
+      InternalServiceGrpcKt.UploadHealingOperationServiceCoroutineStub(grpcTestServerRule.channel),
     )
 
   private fun approvalDecision(

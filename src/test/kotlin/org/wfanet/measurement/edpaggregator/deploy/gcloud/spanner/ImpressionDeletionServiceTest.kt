@@ -108,13 +108,13 @@ class ImpressionDeletionServiceTest {
         .directExecutor()
         .addService(SpannerImpressionDeletionService(spannerDatabase.databaseClient))
         .addService(
-          SpannerRawImpressionUploadCorrectionCandidateService(spannerDatabase.databaseClient)
+          SpannerRawImpressionUploadCorrectionCandidateService(spannerDatabase.databaseClient),
         )
         .addService(
           SpannerRawImpressionUploadService(
             spannerDatabase.databaseClient,
             requireActiveDeletionForWorkItemFence = true,
-          )
+          ),
         )
         .addService(
           SpannerRawImpressionUploadFileService(
@@ -122,11 +122,11 @@ class ImpressionDeletionServiceTest {
             sourceBlobCreateTimeLookup = { uri, generation ->
               storageCreateTimes[uri to generation]
             },
-          )
+          ),
         )
         .addService(SpannerRawImpressionUploadModelLineService(spannerDatabase.databaseClient))
         .build()
-        .start()
+        .start(),
     )
     grpcCleanup.register(InProcessChannelBuilder.forName(internalName).directExecutor().build())
   }
@@ -149,16 +149,16 @@ class ImpressionDeletionServiceTest {
           ImpressionDeletionService(
             InternalDeletionStub(internalChannel),
             allowedDataProvider = allowedDataProvider,
-          )
+          ),
         )
         .addService(
-          RawImpressionUploadCorrectionCandidateService(InternalCorrectionStub(internalChannel))
+          RawImpressionUploadCorrectionCandidateService(InternalCorrectionStub(internalChannel)),
         )
         .build()
-        .start()
+        .start(),
     )
     return grpcCleanup.register(
-      InProcessChannelBuilder.forName(publicName).directExecutor().build()
+      InProcessChannelBuilder.forName(publicName).directExecutor().build(),
     )
   }
 
@@ -187,18 +187,38 @@ class ImpressionDeletionServiceTest {
       assertFailsWith<StatusException> {
         fixture.createImpressionDeletion(submit("denied", parent = other))
       }
-    assertThat(rejected.status.code).isEqualTo(Status.Code.PERMISSION_DENIED)
+    assertScopeDenial(rejected, "parent")
 
     // The denied call did not consume the provider's one active request slot.
     val unrelated = client.createImpressionDeletion(submit("real", parent = other))
     val deniedRead =
       assertFailsWith<StatusException> {
         fixture.getImpressionDeletion(
-          GetImpressionDeletionRequest.newBuilder().setName(unrelated.name).build()
+          GetImpressionDeletionRequest.newBuilder().setName(unrelated.name).build(),
         )
       }
-    assertThat(deniedRead.status.code).isEqualTo(Status.Code.PERMISSION_DENIED)
+    assertScopeDenial(deniedRead, "name")
+    val deniedAdvance =
+      assertFailsWith<StatusException> {
+        fixture.advanceImpressionDeletion(
+          AdvanceImpressionDeletionRequest.newBuilder()
+            .setName(unrelated.name)
+            .setEtag(unrelated.etag)
+            .setTargetState(State.REJECTED)
+            .build(),
+        )
+      }
+    assertScopeDenial(deniedAdvance, "name")
+    assertThat(get(unrelated)).isEqualTo(unrelated)
     assertThat(fixture.createImpressionDeletion(submit("fixture")).state).isEqualTo(State.PREPARING)
+  }
+
+  private fun assertScopeDenial(error: StatusException, field: String) {
+    assertThat(error.status.code).isEqualTo(Status.Code.PERMISSION_DENIED)
+    val info = checkNotNull(error.errorInfo)
+    assertThat(info.domain).isEqualTo("edpaggregator.halo-cmm.org")
+    assertThat(info.reason).isEqualTo("IMPRESSION_DELETION_PROVIDER_OUT_OF_SCOPE")
+    assertThat(info.metadataMap).containsEntry("fieldName", field)
   }
 
   @Test
@@ -210,11 +230,12 @@ class ImpressionDeletionServiceTest {
           .awaitAll()
       assertThat(results.count { it.isSuccess }).isEqualTo(1)
       assertThat(
-          Status.fromThrowable(checkNotNull(results.single { it.isFailure }.exceptionOrNull())).code
+          Status.fromThrowable(checkNotNull(results.single { it.isFailure }.exceptionOrNull()))
+            .code,
         )
         .isEqualTo(Status.Code.FAILED_PRECONDITION)
       assertThat(
-          client.createImpressionDeletion(submit("another", parent = "dataProviders/other")).state
+          client.createImpressionDeletion(submit("another", parent = "dataProviders/other")).state,
         )
         .isEqualTo(State.PREPARING)
     }
@@ -247,7 +268,7 @@ class ImpressionDeletionServiceTest {
             evictionOperationId = healing.evictionOperationId
             etag = evictionResult.getOrThrow().etag
             requestId = UUID.randomUUID().toString()
-          }
+          },
         )
         client.createImpressionDeletion(request)
       } else {
@@ -261,7 +282,7 @@ class ImpressionDeletionServiceTest {
     val error =
       assertFailsWith<StatusException> {
         uploads.acquireRawImpressionUploadEvictionFence(
-          healing.toBuilder().setRequestId(UUID.randomUUID().toString()).build()
+          healing.toBuilder().setRequestId(UUID.randomUUID().toString()).build(),
         )
       }
     assertThat(error.status.code).isEqualTo(Status.Code.FAILED_PRECONDITION)
@@ -269,9 +290,9 @@ class ImpressionDeletionServiceTest {
     assertThat(
         uploads
           .acquireRawImpressionUploadEvictionFence(
-            healing.toBuilder().setRequestId(UUID.randomUUID().toString()).build()
+            healing.toBuilder().setRequestId(UUID.randomUUID().toString()).build(),
           )
-          .newlyAcquired
+          .newlyAcquired,
       )
       .isTrue()
   }
@@ -300,7 +321,7 @@ class ImpressionDeletionServiceTest {
     }
     verifyDeletionBlocked()
     assertThat(
-        client.createImpressionDeletion(submit("other", parent = "dataProviders/other")).state
+        client.createImpressionDeletion(submit("other", parent = "dataProviders/other")).state,
       )
       .isEqualTo(State.PREPARING)
 
@@ -365,7 +386,7 @@ class ImpressionDeletionServiceTest {
       verifyRejected()
       assertThat(start(clean).state)
         .isEqualTo(
-          RawImpressionUploadModelLineState.RAW_IMPRESSION_UPLOAD_MODEL_LINE_STATE_POOL_ASSIGNING
+          RawImpressionUploadModelLineState.RAW_IMPRESSION_UPLOAD_MODEL_LINE_STATE_POOL_ASSIGNING,
         )
       assertThat(advance(applying, State.SUCCEEDED, 1).state).isEqualTo(State.SUCCEEDED)
       assertThat(corrections.quarantineRawImpressionUpload(request).rawImpressionUpload.name)
@@ -554,10 +575,10 @@ class ImpressionDeletionServiceTest {
     val heldUploads =
       uploads
         .listRawImpressionUploads(
-          listRawImpressionUploadsRequest { dataProviderResourceId = PROVIDER_ID }
+          listRawImpressionUploadsRequest { dataProviderResourceId = PROVIDER_ID },
         )
         .rawImpressionUploadsList
-        .filter { it.heldForImpressionDeletion }
+        .filter { it.impressionDeletionHold }
     assertThat(heldUploads.map { it.rawImpressionUploadResourceId })
       .containsExactly(
         old.rawImpressionUploadResourceId,
@@ -576,13 +597,13 @@ class ImpressionDeletionServiceTest {
     release(applying, fence)
     assertThat(start(clean).state)
       .isEqualTo(
-        RawImpressionUploadModelLineState.RAW_IMPRESSION_UPLOAD_MODEL_LINE_STATE_POOL_ASSIGNING
+        RawImpressionUploadModelLineState.RAW_IMPRESSION_UPLOAD_MODEL_LINE_STATE_POOL_ASSIGNING,
       )
     advance(applying, State.SUCCEEDED, 1)
     assertThat(held(old)).isFalse()
     assertThat(start(old).state)
       .isEqualTo(
-        RawImpressionUploadModelLineState.RAW_IMPRESSION_UPLOAD_MODEL_LINE_STATE_POOL_ASSIGNING
+        RawImpressionUploadModelLineState.RAW_IMPRESSION_UPLOAD_MODEL_LINE_STATE_POOL_ASSIGNING,
       )
   }
 
@@ -623,9 +644,9 @@ class ImpressionDeletionServiceTest {
                   claimed.rawImpressionUploadModelLineResourceId
                 etag = claimed.etag
                 requestId = UUID.randomUUID().toString()
-              }
+              },
             )
-            .state
+            .state,
         )
         .isEqualTo(RawImpressionUploadModelLineState.RAW_IMPRESSION_UPLOAD_MODEL_LINE_STATE_RANKING)
 
@@ -633,7 +654,7 @@ class ImpressionDeletionServiceTest {
       assertThat(held(pending)).isFalse()
       assertThat(start(pending).state)
         .isEqualTo(
-          RawImpressionUploadModelLineState.RAW_IMPRESSION_UPLOAD_MODEL_LINE_STATE_POOL_ASSIGNING
+          RawImpressionUploadModelLineState.RAW_IMPRESSION_UPLOAD_MODEL_LINE_STATE_POOL_ASSIGNING,
         )
     }
 
@@ -652,36 +673,35 @@ class ImpressionDeletionServiceTest {
             doneBlobUri = "gs://raw/$id/done"
             doneBlobGeneration = 123
           }
-        }
+        },
       )
-    val registrations =
-      sourceTimes.mapIndexed { index, time ->
-        val uri = "gs://raw/$id/file-$index.parquet"
-        if (time != null) storageCreateTimes[uri to 37L] = time
-        createRawImpressionUploadFileRequest {
-          requestId = UUID.randomUUID().toString()
-          rawImpressionUploadFile = rawImpressionUploadFile {
-            dataProviderResourceId = PROVIDER_ID
-            rawImpressionUploadResourceId = upload.rawImpressionUploadResourceId
-            blobUri = uri
-            blobGeneration = 37
-            sizeBytes = 100
-            eventDate = date {
-              year = 2025
-              month = 1
-              day = 1
-            }
-            reportedTimes[index]?.let { sourceBlobCreateTime = it }
+    val registrations = sourceTimes.mapIndexed { index, time ->
+      val uri = "gs://raw/$id/file-$index.parquet"
+      if (time != null) storageCreateTimes[uri to 37L] = time
+      createRawImpressionUploadFileRequest {
+        requestId = UUID.randomUUID().toString()
+        rawImpressionUploadFile = rawImpressionUploadFile {
+          dataProviderResourceId = PROVIDER_ID
+          rawImpressionUploadResourceId = upload.rawImpressionUploadResourceId
+          blobUri = uri
+          blobGeneration = 37
+          sizeBytes = 100
+          eventDate = date {
+            year = 2025
+            month = 1
+            day = 1
           }
+          reportedTimes[index]?.let { sourceBlobCreateTime = it }
         }
       }
+    }
     if (batch) {
       files.batchCreateRawImpressionUploadFiles(
         batchCreateRawImpressionUploadFilesRequest {
           dataProviderResourceId = PROVIDER_ID
           rawImpressionUploadResourceId = upload.rawImpressionUploadResourceId
           requests += registrations
-        }
+        },
       )
     } else {
       for (registration in registrations) files.createRawImpressionUploadFile(registration)
@@ -695,7 +715,7 @@ class ImpressionDeletionServiceTest {
           rawImpressionUploadModelLine = rawImpressionUploadModelLine {
             cmmsModelLine = "modelProviders/mp/modelSuites/ms/modelLines/$id"
           }
-        }
+        },
       )
     uploads.markRawImpressionUploadRegistrationComplete(
       markRawImpressionUploadRegistrationCompleteRequest {
@@ -703,7 +723,7 @@ class ImpressionDeletionServiceTest {
         rawImpressionUploadResourceId = upload.rawImpressionUploadResourceId
         etag = upload.etag
         requestId = UUID.randomUUID().toString()
-      }
+      },
     )
     return modelLine
   }
@@ -714,9 +734,9 @@ class ImpressionDeletionServiceTest {
         getRawImpressionUploadRequest {
           dataProviderResourceId = PROVIDER_ID
           rawImpressionUploadResourceId = line.rawImpressionUploadResourceId
-        }
+        },
       )
-      .heldForImpressionDeletion
+      .impressionDeletionHold
 
   private suspend fun start(line: RawImpressionUploadModelLine): RawImpressionUploadModelLine =
     modelLines.markRawImpressionUploadModelLinePoolAssigning(
@@ -726,12 +746,12 @@ class ImpressionDeletionServiceTest {
         rawImpressionUploadModelLineResourceId = line.rawImpressionUploadModelLineResourceId
         etag = line.etag
         requestId = UUID.randomUUID().toString()
-      }
+      },
     )
 
   private suspend fun get(deletion: ImpressionDeletion): ImpressionDeletion =
     client.getImpressionDeletion(
-      GetImpressionDeletionRequest.newBuilder().setName(deletion.name).build()
+      GetImpressionDeletionRequest.newBuilder().setName(deletion.name).build(),
     )
 
   private suspend fun advance(
@@ -745,7 +765,7 @@ class ImpressionDeletionServiceTest {
         .setEtag(deletion.etag)
         .setTargetState(state)
         .apply { attempt?.let { setWorkItemAttemptNumber(it) } }
-        .build()
+        .build(),
     )
 
   private fun operationFor(deletion: ImpressionDeletion): String =
@@ -765,7 +785,7 @@ class ImpressionDeletionServiceTest {
             requestId = UUID.randomUUID().toString()
             state = VID_LABELING_EVICTION_FENCE_STATE_APPROVAL_PENDING
             workItemAttemptNumber = attempt
-          }
+          },
         )
         .etag
     if (!drain) return reserved
@@ -786,7 +806,7 @@ class ImpressionDeletionServiceTest {
           requestId = UUID.randomUUID().toString()
           state = fenceState
           etag = fenceEtag
-        }
+        },
       )
       .etag
 
@@ -797,7 +817,7 @@ class ImpressionDeletionServiceTest {
         evictionOperationId = operationFor(deletion)
         requestId = UUID.randomUUID().toString()
         etag = fenceEtag
-      }
+      },
     )
   }
 
@@ -823,8 +843,8 @@ class ImpressionDeletionServiceTest {
               ImpressionDeletion.InputFile.newBuilder()
                 .setUri("gs://staging/requests/test-edp/$id")
                 .setGeneration(17)
-                .setFormat(InputFormat.EDP_KMS)
-            )
+                .setFormat(InputFormat.EDP_KMS),
+            ),
         )
         .build()
   }

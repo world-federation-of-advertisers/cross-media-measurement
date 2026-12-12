@@ -17,7 +17,7 @@ name: "Configure Control Plane for Secure Computation"
 run-name: >-
   Configure Control Plane for Secure Computation [${{ inputs.environment }}] |
   apply=${{ inputs.apply }},
-  image-tag=${{ inputs.existing-image-tag }}
+  image-tag=${{ inputs.image-tag }}
 
 on:
   workflow_call:
@@ -128,7 +128,7 @@ jobs:
         "$KUSTOMIZATION_PATH/src/main/k8s/dev/secure_computation_secrets/kustomization.yaml"
 
     - name: Configure the synthetic dev deletion queue
-      if: inputs.environment == 'dev'
+      if: fromJSON(steps.cmms-config.outputs.config).IMPRESSION_SCRUB_DEV_FIXTURE_ENABLED == 'true'
       run: |
         cat src/main/k8s/dev/impression_deletion_queue.textproto >> \
           "$KUSTOMIZATION_PATH/src/main/k8s/dev/secure_computation_config_files/queues_config.textproto"

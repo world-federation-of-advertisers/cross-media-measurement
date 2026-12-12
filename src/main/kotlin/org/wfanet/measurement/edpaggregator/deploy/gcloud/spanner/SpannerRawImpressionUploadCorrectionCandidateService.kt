@@ -101,7 +101,7 @@ class SpannerRawImpressionUploadCorrectionCandidateService(
     SpannerRawImpressionUploadService(databaseClient, coroutineContext)
 
   override suspend fun createQuarantinedRawImpressionUpload(
-    request: CreateQuarantinedRawImpressionUploadRequest
+    request: CreateQuarantinedRawImpressionUploadRequest,
   ) =
     rawImpressionUploadService.createRawImpressionUpload(
       createRawImpressionUploadRequest {
@@ -109,11 +109,11 @@ class SpannerRawImpressionUploadCorrectionCandidateService(
         rawImpressionUpload = request.rawImpressionUpload
         correctionCandidateId = request.rawImpressionUploadCorrectionCandidateId
         requestId = request.requestId
-      }
+      },
     )
 
   override suspend fun activateQuarantinedRawImpressionUpload(
-    request: ActivateQuarantinedRawImpressionUploadRequest
+    request: ActivateQuarantinedRawImpressionUploadRequest,
   ): org.wfanet.measurement.internal.edpaggregator.RawImpressionUpload {
     requireField(request.dataProviderResourceId, "data_provider_resource_id")
     requireField(request.rawImpressionUploadResourceId, "raw_impression_upload_resource_id")
@@ -135,7 +135,7 @@ class SpannerRawImpressionUploadCorrectionCandidateService(
         val candidateId = upload.correctionCandidateId
         if (candidateId.isEmpty()) {
           throw Status.FAILED_PRECONDITION.withDescription(
-              "RawImpressionUpload ${request.rawImpressionUploadResourceId} is not quarantined"
+              "RawImpressionUpload ${request.rawImpressionUploadResourceId} is not quarantined",
             )
             .asRuntimeException()
         }
@@ -151,7 +151,7 @@ class SpannerRawImpressionUploadCorrectionCandidateService(
             candidate.uploadHealingOperationId != request.evictionOperationId
         ) {
           throw Status.FAILED_PRECONDITION.withDescription(
-              "Correction candidate $candidateId is not approved for this healing operation"
+              "Correction candidate $candidateId is not approved for this healing operation",
             )
             .asRuntimeException()
         }
@@ -163,7 +163,7 @@ class SpannerRawImpressionUploadCorrectionCandidateService(
           operation.state != UploadHealingOperation.State.UPLOAD_HEALING_OPERATION_STATE_REPLAYING
         ) {
           throw Status.FAILED_PRECONDITION.withDescription(
-              "Healing operation ${request.evictionOperationId} is not replaying"
+              "Healing operation ${request.evictionOperationId} is not replaying",
             )
             .asRuntimeException()
         }
@@ -191,7 +191,7 @@ class SpannerRawImpressionUploadCorrectionCandidateService(
         ) {
           throw Status.FAILED_PRECONDITION.withDescription(
               "Healing operation ${request.evictionOperationId} does not authorize this source " +
-                "dependency"
+                "dependency",
             )
             .asRuntimeException()
         }
@@ -203,7 +203,7 @@ class SpannerRawImpressionUploadCorrectionCandidateService(
                 .VID_LABELING_EVICTION_FENCE_STATE_EVICTING
         ) {
           throw Status.FAILED_PRECONDITION.withDescription(
-              "Healing operation ${request.evictionOperationId} does not own the eviction fence"
+              "Healing operation ${request.evictionOperationId} does not own the eviction fence",
             )
             .asRuntimeException()
         }
@@ -218,7 +218,7 @@ class SpannerRawImpressionUploadCorrectionCandidateService(
             }
         if (sources.any { it.doneBlobUri != upload.doneBlobUri }) {
           throw Status.FAILED_PRECONDITION.withDescription(
-              "Planned correction sources do not share the candidate directory"
+              "Planned correction sources do not share the candidate directory",
             )
             .asRuntimeException()
         }
@@ -238,7 +238,7 @@ class SpannerRawImpressionUploadCorrectionCandidateService(
           }
         ) {
           throw Status.FAILED_PRECONDITION.withDescription(
-              "Planned correction sources do not form one upload lineage"
+              "Planned correction sources do not form one upload lineage",
             )
             .asRuntimeException()
         }
@@ -257,7 +257,7 @@ class SpannerRawImpressionUploadCorrectionCandidateService(
             )
         ) {
           throw Status.FAILED_PRECONDITION.withDescription(
-              "Quarantined upload does not replace the requested source upload"
+              "Quarantined upload does not replace the requested source upload",
             )
             .asRuntimeException()
         }
@@ -282,7 +282,7 @@ class SpannerRawImpressionUploadCorrectionCandidateService(
               !upload.registrationComplete
           ) {
             throw Status.FAILED_PRECONDITION.withDescription(
-                "RawImpressionUpload ${request.rawImpressionUploadResourceId} cannot be activated"
+                "RawImpressionUpload ${request.rawImpressionUploadResourceId} cannot be activated",
               )
               .asRuntimeException()
           }
@@ -294,7 +294,7 @@ class SpannerRawImpressionUploadCorrectionCandidateService(
         } else if (upload.evictionOperationId != request.evictionOperationId) {
           throw Status.FAILED_PRECONDITION.withDescription(
               "RawImpressionUpload ${request.rawImpressionUploadResourceId} belongs to another " +
-                "healing operation"
+                "healing operation",
             )
             .asRuntimeException()
         }
@@ -399,7 +399,7 @@ class SpannerRawImpressionUploadCorrectionCandidateService(
   }
 
   override suspend fun registerDetectedRawImpressionUploadCorrectionCandidate(
-    request: RegisterDetectedRawImpressionUploadCorrectionCandidateRequest
+    request: RegisterDetectedRawImpressionUploadCorrectionCandidateRequest,
   ): RegisterDetectedRawImpressionUploadCorrectionCandidateResponse {
     validateRegistrationRequest(request)
     if (request.supersededRawImpressionUploadCorrectionCandidateId.isNotEmpty()) {
@@ -416,7 +416,7 @@ class SpannerRawImpressionUploadCorrectionCandidateService(
     }
     val transactionRunner =
       databaseClient.readWriteTransaction(
-        Options.tag("action=registerDetectedRawImpressionUploadCorrectionCandidate")
+        Options.tag("action=registerDetectedRawImpressionUploadCorrectionCandidate"),
       )
     val newlyCreated =
       try {
@@ -500,7 +500,7 @@ class SpannerRawImpressionUploadCorrectionCandidateService(
               )
             ) {
               throw Status.FAILED_PRECONDITION.withDescription(
-                  "A quarantined RawImpressionUpload cannot have model lines"
+                  "A quarantined RawImpressionUpload cannot have model lines",
                 )
                 .asRuntimeException()
             }
@@ -516,7 +516,7 @@ class SpannerRawImpressionUploadCorrectionCandidateService(
               !upload.registrationComplete
           ) {
             throw Status.FAILED_PRECONDITION.withDescription(
-                "RawImpressionUpload ${upload.rawImpressionUploadResourceId} cannot be quarantined"
+                "RawImpressionUpload ${upload.rawImpressionUploadResourceId} cannot be quarantined",
               )
               .asRuntimeException()
           }
@@ -547,7 +547,7 @@ class SpannerRawImpressionUploadCorrectionCandidateService(
                 ) <= 0
             ) {
               throw Status.FAILED_PRECONDITION.withDescription(
-                  "Superseded candidate must be an older revision of the same done object"
+                  "Superseded candidate must be an older revision of the same done object",
                 )
                 .asRuntimeException()
             }
@@ -559,7 +559,7 @@ class SpannerRawImpressionUploadCorrectionCandidateService(
                 !alreadyResolved
             ) {
               throw Status.FAILED_PRECONDITION.withDescription(
-                  "The previous correction candidate is already superseded"
+                  "The previous correction candidate is already superseded",
                 )
                 .asRuntimeException()
             }
@@ -579,7 +579,7 @@ class SpannerRawImpressionUploadCorrectionCandidateService(
           val fence = txn.getVidLabelingEvictionFence(request.dataProviderResourceId)
           if (fence == null) {
             throw Status.FAILED_PRECONDITION.withDescription(
-                "The DataProvider correction fence is not active"
+                "The DataProvider correction fence is not active",
               )
               .asRuntimeException()
           }
@@ -636,7 +636,7 @@ class SpannerRawImpressionUploadCorrectionCandidateService(
   }
 
   override suspend fun resolveDetectedRawImpressionUploadCorrectionCandidate(
-    request: ResolveDetectedRawImpressionUploadCorrectionCandidateRequest
+    request: ResolveDetectedRawImpressionUploadCorrectionCandidateRequest,
   ): ResolveDetectedRawImpressionUploadCorrectionCandidateResponse {
     requireField(request.dataProviderResourceId, "data_provider_resource_id")
     requireUuid(
@@ -649,7 +649,7 @@ class SpannerRawImpressionUploadCorrectionCandidateService(
     val newlyResolved =
       databaseClient
         .readWriteTransaction(
-          Options.tag("action=resolveDetectedRawImpressionUploadCorrectionCandidate")
+          Options.tag("action=resolveDetectedRawImpressionUploadCorrectionCandidate"),
         )
         .run { txn ->
           val existingByRequestId =
@@ -687,7 +687,7 @@ class SpannerRawImpressionUploadCorrectionCandidateService(
                 RawImpressionUploadCorrectionCandidate.State.STATE_MANUAL_INTERVENTION_REQUIRED
           ) {
             throw Status.FAILED_PRECONDITION.withDescription(
-                "An approved or active correction candidate cannot be auto-resolved"
+                "An approved or active correction candidate cannot be auto-resolved",
               )
               .asRuntimeException()
           }
@@ -699,7 +699,7 @@ class SpannerRawImpressionUploadCorrectionCandidateService(
                   .findUploadHealingOperation(request.dataProviderResourceId, it)
                   ?.uploadHealingOperation
                   ?: throw Status.FAILED_PRECONDITION.withDescription(
-                      "The candidate correction plan does not exist"
+                      "The candidate correction plan does not exist",
                     )
                     .asRuntimeException()
               }
@@ -715,7 +715,7 @@ class SpannerRawImpressionUploadCorrectionCandidateService(
                     UploadHealingOperation.State.UPLOAD_HEALING_OPERATION_STATE_UNSPECIFIED)
             ) {
               throw Status.FAILED_PRECONDITION.withDescription(
-                  "An approved or active correction plan cannot be auto-resolved"
+                  "An approved or active correction plan cannot be auto-resolved",
                 )
                 .asRuntimeException()
             }
@@ -782,7 +782,7 @@ class SpannerRawImpressionUploadCorrectionCandidateService(
   }
 
   override suspend fun getRawImpressionUploadCorrectionCandidate(
-    request: GetRawImpressionUploadCorrectionCandidateRequest
+    request: GetRawImpressionUploadCorrectionCandidateRequest,
   ): RawImpressionUploadCorrectionCandidate {
     requireField(request.dataProviderResourceId, "data_provider_resource_id")
     requireField(
@@ -796,7 +796,7 @@ class SpannerRawImpressionUploadCorrectionCandidateService(
   }
 
   override suspend fun listRawImpressionUploadCorrectionCandidates(
-    request: ListRawImpressionUploadCorrectionCandidatesRequest
+    request: ListRawImpressionUploadCorrectionCandidatesRequest,
   ): ListRawImpressionUploadCorrectionCandidatesResponse {
     requireField(request.dataProviderResourceId, "data_provider_resource_id")
     if (request.pageSize < 0) invalid("page_size must be non-negative")
@@ -834,19 +834,18 @@ class SpannerRawImpressionUploadCorrectionCandidateService(
         candidates.collectIndexed { index, candidate ->
           if (index == pageSize) {
             nextPageToken = listRawImpressionUploadCorrectionCandidatesPageToken {
-              this.after =
-                ListRawImpressionUploadCorrectionCandidatesPageTokenKt.after {
-                  createTime =
-                    this@listRawImpressionUploadCorrectionCandidatesResponse
-                      .rawImpressionUploadCorrectionCandidates
-                      .last()
-                      .createTime
-                  rawImpressionUploadCorrectionCandidateId =
-                    this@listRawImpressionUploadCorrectionCandidatesResponse
-                      .rawImpressionUploadCorrectionCandidates
-                      .last()
-                      .rawImpressionUploadCorrectionCandidateId
-                }
+              this.after = ListRawImpressionUploadCorrectionCandidatesPageTokenKt.after {
+                createTime =
+                  this@listRawImpressionUploadCorrectionCandidatesResponse
+                    .rawImpressionUploadCorrectionCandidates
+                    .last()
+                    .createTime
+                rawImpressionUploadCorrectionCandidateId =
+                  this@listRawImpressionUploadCorrectionCandidatesResponse
+                    .rawImpressionUploadCorrectionCandidates
+                    .last()
+                    .rawImpressionUploadCorrectionCandidateId
+              }
             }
           } else {
             rawImpressionUploadCorrectionCandidates += candidate
@@ -857,7 +856,7 @@ class SpannerRawImpressionUploadCorrectionCandidateService(
   }
 
   override suspend fun purgeExpiredRawImpressionUploadCorrectionCandidates(
-    request: PurgeExpiredRawImpressionUploadCorrectionCandidatesRequest
+    request: PurgeExpiredRawImpressionUploadCorrectionCandidatesRequest,
   ): PurgeExpiredRawImpressionUploadCorrectionCandidatesResponse {
     requireField(request.dataProviderResourceId, "data_provider_resource_id")
     if (request.pageSize < 0 || request.pageSize > MAX_PURGE_PAGE_SIZE) {
@@ -867,7 +866,7 @@ class SpannerRawImpressionUploadCorrectionCandidateService(
     val purgedCount =
       databaseClient
         .readWriteTransaction(
-          Options.tag("action=purgeExpiredRawImpressionUploadCorrectionCandidates")
+          Options.tag("action=purgeExpiredRawImpressionUploadCorrectionCandidates"),
         )
         .run { txn ->
           var count = 0
@@ -959,7 +958,7 @@ class SpannerRawImpressionUploadCorrectionCandidateService(
     }
 
   private fun validateRegistrationRequest(
-    request: RegisterDetectedRawImpressionUploadCorrectionCandidateRequest
+    request: RegisterDetectedRawImpressionUploadCorrectionCandidateRequest,
   ) {
     requireField(request.dataProviderResourceId, "data_provider_resource_id")
     requireUuid(
@@ -1117,8 +1116,8 @@ class SpannerRawImpressionUploadCorrectionCandidateService(
         !entry.hasEventDate() ||
           entry.eventDate.year !in 1..9999 ||
           runCatching {
-              LocalDate.of(entry.eventDate.year, entry.eventDate.month, entry.eventDate.day)
-            }
+            LocalDate.of(entry.eventDate.year, entry.eventDate.month, entry.eventDate.day)
+          }
             .isFailure
       ) {
         invalid("$field.event_date is required and must be valid")
@@ -1132,7 +1131,7 @@ class SpannerRawImpressionUploadCorrectionCandidateService(
   }
 
   private fun manifestDigest(
-    manifest: Map<String, RawImpressionUploadCorrectionCandidate.ManifestEntry>
+    manifest: Map<String, RawImpressionUploadCorrectionCandidate.ManifestEntry>,
   ): ByteString {
     val digest = MessageDigest.getInstance("SHA-256")
     for ((uri, entry) in manifest.toSortedMap()) {
@@ -1145,7 +1144,7 @@ class SpannerRawImpressionUploadCorrectionCandidateService(
           .putInt(entry.eventDate.year)
           .putInt(entry.eventDate.month)
           .putInt(entry.eventDate.day)
-          .array()
+          .array(),
       )
     }
     return digest.digest().toByteString()
@@ -1164,13 +1163,13 @@ class SpannerRawImpressionUploadCorrectionCandidateService(
 
   private fun notFound(candidateId: String) =
     Status.NOT_FOUND.withDescription(
-        "RawImpressionUploadCorrectionCandidate $candidateId not found"
+        "RawImpressionUploadCorrectionCandidate $candidateId not found",
       )
       .asRuntimeException()
 
   private fun alreadyExists(candidateId: String) =
     Status.ALREADY_EXISTS.withDescription(
-        "RawImpressionUploadCorrectionCandidate $candidateId already exists"
+        "RawImpressionUploadCorrectionCandidate $candidateId already exists",
       )
       .asRuntimeException()
 

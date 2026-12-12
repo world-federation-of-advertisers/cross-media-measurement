@@ -154,7 +154,7 @@ class SpannerRawImpressionUploadCorrectionCandidateServiceTest {
 
     val activated =
       grpcStub.activateQuarantinedRawImpressionUpload(
-        activationRequest(quarantined.rawImpressionUploadResourceId)
+        activationRequest(quarantined.rawImpressionUploadResourceId),
       )
 
     assertThat(activated.rawImpressionUploadResourceId)
@@ -167,13 +167,13 @@ class SpannerRawImpressionUploadCorrectionCandidateServiceTest {
   fun `activation rejects no-replacement decision`() = runBlocking {
     val quarantined = createAuthorizedQuarantine()
     setCandidateHealing(
-      RawImpressionUploadCorrectionCandidate.Decision.DECISION_REMOVE_WITHOUT_REPLACEMENT
+      RawImpressionUploadCorrectionCandidate.Decision.DECISION_REMOVE_WITHOUT_REPLACEMENT,
     )
 
     val error =
       assertFailsWith<StatusException> {
         grpcStub.activateQuarantinedRawImpressionUpload(
-          activationRequest(quarantined.rawImpressionUploadResourceId)
+          activationRequest(quarantined.rawImpressionUploadResourceId),
         )
       }
 
@@ -187,7 +187,10 @@ class SpannerRawImpressionUploadCorrectionCandidateServiceTest {
     val error =
       assertFailsWith<StatusException> {
         grpcStub.activateQuarantinedRawImpressionUpload(
-          activationRequest(quarantined.rawImpressionUploadResourceId, sourceUploadId = UPLOAD_ID_2)
+          activationRequest(
+            quarantined.rawImpressionUploadResourceId,
+            sourceUploadId = UPLOAD_ID_2,
+          ),
         )
       }
 
@@ -204,14 +207,14 @@ class SpannerRawImpressionUploadCorrectionCandidateServiceTest {
           .to(DATA_PROVIDER_ID)
           .set("EvictionOperationId")
           .to(CANDIDATE_ID)
-          .build()
-      )
+          .build(),
+      ),
     )
 
     val error =
       assertFailsWith<StatusException> {
         grpcStub.activateQuarantinedRawImpressionUpload(
-          activationRequest(quarantined.rawImpressionUploadResourceId)
+          activationRequest(quarantined.rawImpressionUploadResourceId),
         )
       }
 
@@ -272,7 +275,7 @@ class SpannerRawImpressionUploadCorrectionCandidateServiceTest {
           .set("ImpressionDeletionResourceId")
           .to("deletion")
           .build(),
-      )
+      ),
     )
     suspend fun verifyRejected() {
       val error =
@@ -294,7 +297,7 @@ class SpannerRawImpressionUploadCorrectionCandidateServiceTest {
           it
             .getRawImpressionUploadByResourceId(DATA_PROVIDER_ID, UPLOAD_ID)
             .rawImpressionUpload
-            .registrationComplete
+            .registrationComplete,
         )
         .isFalse()
       val fence = checkNotNull(it.getVidLabelingEvictionFence(DATA_PROVIDER_ID))
@@ -358,7 +361,7 @@ class SpannerRawImpressionUploadCorrectionCandidateServiceTest {
           successorUploadId,
           CREATE_REQUEST_IDS[1],
           supersededCandidateId = CANDIDATE_ID,
-        )
+        ),
       )
     assertThat(successor.newlyCreated).isTrue()
   }
@@ -382,7 +385,7 @@ class SpannerRawImpressionUploadCorrectionCandidateServiceTest {
           getRawImpressionUploadCorrectionCandidateRequest {
             dataProviderResourceId = DATA_PROVIDER_ID
             rawImpressionUploadCorrectionCandidateId = CANDIDATE_ID
-          }
+          },
         )
 
       assertThat(created).isEqualTo(fetched)
@@ -424,11 +427,11 @@ class SpannerRawImpressionUploadCorrectionCandidateServiceTest {
           .clearDifferences()
           .addAllDifferences(mixedManifestComparison.differencesList.reversed())
           .build()
-      val changedRequest =
-        request.copy {
-          rawImpressionUploadCorrectionCandidate =
-            rawImpressionUploadCorrectionCandidate.copy { manifestComparison = reorderedComparison }
+      val changedRequest = request.copy {
+        rawImpressionUploadCorrectionCandidate = rawImpressionUploadCorrectionCandidate.copy {
+          manifestComparison = reorderedComparison
         }
+      }
 
       val error =
         assertFailsWith<StatusRuntimeException> {
@@ -457,7 +460,7 @@ class SpannerRawImpressionUploadCorrectionCandidateServiceTest {
       val error =
         assertFailsWith<StatusRuntimeException> {
           service.registerDetectedRawImpressionUploadCorrectionCandidate(
-            registerRequest(CANDIDATE_ID_2, UPLOAD_ID_2).copy { requestId = CREATE_REQUEST_ID }
+            registerRequest(CANDIDATE_ID_2, UPLOAD_ID_2).copy { requestId = CREATE_REQUEST_ID },
           )
         }
 
@@ -507,10 +510,9 @@ class SpannerRawImpressionUploadCorrectionCandidateServiceTest {
       )
       val request =
         registerRequest().copy {
-          rawImpressionUploadCorrectionCandidate =
-            rawImpressionUploadCorrectionCandidate.copy {
-              priorManifestDigest = ByteString.copyFromUtf8("not-sha256")
-            }
+          rawImpressionUploadCorrectionCandidate = rawImpressionUploadCorrectionCandidate.copy {
+            priorManifestDigest = ByteString.copyFromUtf8("not-sha256")
+          }
         }
 
       val error =
@@ -531,20 +533,19 @@ class SpannerRawImpressionUploadCorrectionCandidateServiceTest {
       )
       val request =
         registerRequest().copy {
-          rawImpressionUploadCorrectionCandidate =
-            rawImpressionUploadCorrectionCandidate.copy {
-              manifestComparison =
-                mixedManifestComparison
-                  .toBuilder()
-                  .setCurrentManifest(
-                    0,
-                    mixedManifestComparison.currentManifestList[0]
-                      .toBuilder()
-                      .setBlobGeneration(3L)
-                      .build(),
-                  )
-                  .build()
-            }
+          rawImpressionUploadCorrectionCandidate = rawImpressionUploadCorrectionCandidate.copy {
+            manifestComparison =
+              mixedManifestComparison
+                .toBuilder()
+                .setCurrentManifest(
+                  0,
+                  mixedManifestComparison.currentManifestList[0]
+                    .toBuilder()
+                    .setBlobGeneration(3L)
+                    .build(),
+                )
+                .build()
+          }
         }
 
       val error =
@@ -565,20 +566,19 @@ class SpannerRawImpressionUploadCorrectionCandidateServiceTest {
       )
       val request =
         registerRequest().copy {
-          rawImpressionUploadCorrectionCandidate =
-            rawImpressionUploadCorrectionCandidate.copy {
-              manifestComparison =
-                mixedManifestComparison
-                  .toBuilder()
-                  .setCurrentManifest(
-                    0,
-                    mixedManifestComparison.currentManifestList[0]
-                      .toBuilder()
-                      .clearEventDate()
-                      .build(),
-                  )
-                  .build()
-            }
+          rawImpressionUploadCorrectionCandidate = rawImpressionUploadCorrectionCandidate.copy {
+            manifestComparison =
+              mixedManifestComparison
+                .toBuilder()
+                .setCurrentManifest(
+                  0,
+                  mixedManifestComparison.currentManifestList[0]
+                    .toBuilder()
+                    .clearEventDate()
+                    .build(),
+                )
+                .build()
+          }
         }
 
       val error =
@@ -599,26 +599,25 @@ class SpannerRawImpressionUploadCorrectionCandidateServiceTest {
       )
       val request =
         registerRequest().copy {
-          rawImpressionUploadCorrectionCandidate =
-            rawImpressionUploadCorrectionCandidate.copy {
-              manifestComparison =
-                mixedManifestComparison
-                  .toBuilder()
-                  .setCurrentManifest(
-                    0,
-                    mixedManifestComparison.currentManifestList[0]
-                      .toBuilder()
-                      .setEventDate(
-                        date {
-                          year = 0
-                          month = 1
-                          day = 1
-                        }
-                      )
-                      .build(),
-                  )
-                  .build()
-            }
+          rawImpressionUploadCorrectionCandidate = rawImpressionUploadCorrectionCandidate.copy {
+            manifestComparison =
+              mixedManifestComparison
+                .toBuilder()
+                .setCurrentManifest(
+                  0,
+                  mixedManifestComparison.currentManifestList[0]
+                    .toBuilder()
+                    .setEventDate(
+                      date {
+                        year = 0
+                        month = 1
+                        day = 1
+                      },
+                    )
+                    .build(),
+                )
+                .build()
+          }
         }
 
       val error =
@@ -648,31 +647,27 @@ class SpannerRawImpressionUploadCorrectionCandidateServiceTest {
         month = 1
         day = 2
       }
-      val comparison =
-        RawImpressionUploadCorrectionCandidateKt.manifestComparison {
-          val prior = manifestEntry("gs://raw/a", 1L, "prior", priorDate)
-          val current = manifestEntry("gs://raw/a", 1L, UPLOAD_ID, currentDate)
-          priorManifest += prior
-          currentManifest += current
-          differences +=
-            RawImpressionUploadCorrectionCandidateKt.manifestDifference {
-              type =
-                RawImpressionUploadCorrectionCandidate.ManifestDifference.Type
-                  .TYPE_EVENT_DATE_CHANGED
-              this.prior = prior
-              this.current = current
-            }
+      val comparison = RawImpressionUploadCorrectionCandidateKt.manifestComparison {
+        val prior = manifestEntry("gs://raw/a", 1L, "prior", priorDate)
+        val current = manifestEntry("gs://raw/a", 1L, UPLOAD_ID, currentDate)
+        priorManifest += prior
+        currentManifest += current
+        differences += RawImpressionUploadCorrectionCandidateKt.manifestDifference {
+          type =
+            RawImpressionUploadCorrectionCandidate.ManifestDifference.Type.TYPE_EVENT_DATE_CHANGED
+          this.prior = prior
+          this.current = current
         }
+      }
       val request =
         registerRequest().copy {
-          rawImpressionUploadCorrectionCandidate =
-            rawImpressionUploadCorrectionCandidate.copy {
-              classification =
-                RawImpressionUploadCorrectionCandidate.Classification.CLASSIFICATION_MIXED
-              priorManifestDigest = manifestDigest(comparison.priorManifestList)
-              currentManifestDigest = manifestDigest(comparison.currentManifestList)
-              manifestComparison = comparison
-            }
+          rawImpressionUploadCorrectionCandidate = rawImpressionUploadCorrectionCandidate.copy {
+            classification =
+              RawImpressionUploadCorrectionCandidate.Classification.CLASSIFICATION_MIXED
+            priorManifestDigest = manifestDigest(comparison.priorManifestList)
+            currentManifestDigest = manifestDigest(comparison.currentManifestList)
+            manifestComparison = comparison
+          }
         }
 
       val created =
@@ -682,7 +677,7 @@ class SpannerRawImpressionUploadCorrectionCandidateServiceTest {
 
       assertThat(created.manifestComparison.differencesList.single().type)
         .isEqualTo(
-          RawImpressionUploadCorrectionCandidate.ManifestDifference.Type.TYPE_EVENT_DATE_CHANGED
+          RawImpressionUploadCorrectionCandidate.ManifestDifference.Type.TYPE_EVENT_DATE_CHANGED,
         )
     }
 
@@ -703,7 +698,7 @@ class SpannerRawImpressionUploadCorrectionCandidateServiceTest {
               classification =
                 RawImpressionUploadCorrectionCandidate.Classification.CLASSIFICATION_EDITED,
               priorGeneration = 0L,
-            )
+            ),
           )
           .rawImpressionUploadCorrectionCandidate
 
@@ -724,7 +719,7 @@ class SpannerRawImpressionUploadCorrectionCandidateServiceTest {
       val error =
         assertFailsWith<StatusRuntimeException> {
           service.registerDetectedRawImpressionUploadCorrectionCandidate(
-            registerRequest(CANDIDATE_ID_2, UPLOAD_ID, CREATE_REQUEST_IDS[1])
+            registerRequest(CANDIDATE_ID_2, UPLOAD_ID, CREATE_REQUEST_IDS[1]),
           )
         }
 
@@ -754,7 +749,7 @@ class SpannerRawImpressionUploadCorrectionCandidateServiceTest {
           listRawImpressionUploadCorrectionCandidatesRequest {
             dataProviderResourceId = DATA_PROVIDER_ID
             pageSize = 2
-          }
+          },
         )
       val second =
         service.listRawImpressionUploadCorrectionCandidates(
@@ -762,13 +757,13 @@ class SpannerRawImpressionUploadCorrectionCandidateServiceTest {
             dataProviderResourceId = DATA_PROVIDER_ID
             pageSize = 2
             pageToken = first.nextPageToken
-          }
+          },
         )
 
       assertThat(
           first.rawImpressionUploadCorrectionCandidatesList.map {
             it.rawImpressionUploadCorrectionCandidateId
-          }
+          },
         )
         .containsExactly(CANDIDATE_IDS[0], CANDIDATE_IDS[1])
         .inOrder()
@@ -776,7 +771,7 @@ class SpannerRawImpressionUploadCorrectionCandidateServiceTest {
       assertThat(
           second.rawImpressionUploadCorrectionCandidatesList.map {
             it.rawImpressionUploadCorrectionCandidateId
-          }
+          },
         )
         .containsExactly(CANDIDATE_IDS[2])
       assertThat(second.hasNextPageToken()).isFalse()
@@ -795,18 +790,17 @@ class SpannerRawImpressionUploadCorrectionCandidateServiceTest {
         service.listRawImpressionUploadCorrectionCandidates(
           listRawImpressionUploadCorrectionCandidatesRequest {
             dataProviderResourceId = DATA_PROVIDER_ID
-            filter =
-              ListRawImpressionUploadCorrectionCandidatesRequestKt.filter {
-                stateIn +=
-                  RawImpressionUploadCorrectionCandidate.State.STATE_MANUAL_INTERVENTION_REQUIRED
-              }
-          }
+            filter = ListRawImpressionUploadCorrectionCandidatesRequestKt.filter {
+              stateIn +=
+                RawImpressionUploadCorrectionCandidate.State.STATE_MANUAL_INTERVENTION_REQUIRED
+            }
+          },
         )
 
       assertThat(
           response.rawImpressionUploadCorrectionCandidatesList.map {
             it.rawImpressionUploadCorrectionCandidateId
-          }
+          },
         )
         .containsExactly(CANDIDATE_IDS[0])
     }
@@ -830,7 +824,7 @@ class SpannerRawImpressionUploadCorrectionCandidateServiceTest {
           UPLOAD_IDS[0],
           CREATE_REQUEST_IDS[0],
           RawImpressionUploadCorrectionCandidate.Classification.CLASSIFICATION_EDITED,
-        )
+        ),
       )
       insertCandidate(
         registerRequest(
@@ -838,25 +832,24 @@ class SpannerRawImpressionUploadCorrectionCandidateServiceTest {
           UPLOAD_IDS[1],
           CREATE_REQUEST_IDS[1],
           RawImpressionUploadCorrectionCandidate.Classification.CLASSIFICATION_REMOVED,
-        )
+        ),
       )
 
       val response =
         service.listRawImpressionUploadCorrectionCandidates(
           listRawImpressionUploadCorrectionCandidatesRequest {
             dataProviderResourceId = DATA_PROVIDER_ID
-            filter =
-              ListRawImpressionUploadCorrectionCandidatesRequestKt.filter {
-                classificationIn +=
-                  RawImpressionUploadCorrectionCandidate.Classification.CLASSIFICATION_EDITED
-              }
-          }
+            filter = ListRawImpressionUploadCorrectionCandidatesRequestKt.filter {
+              classificationIn +=
+                RawImpressionUploadCorrectionCandidate.Classification.CLASSIFICATION_EDITED
+            }
+          },
         )
 
       assertThat(
           response.rawImpressionUploadCorrectionCandidatesList.map {
             it.rawImpressionUploadCorrectionCandidateId
-          }
+          },
         )
         .containsExactly(CANDIDATE_IDS[0])
     }
@@ -870,7 +863,7 @@ class SpannerRawImpressionUploadCorrectionCandidateServiceTest {
             listRawImpressionUploadCorrectionCandidatesRequest {
               dataProviderResourceId = DATA_PROVIDER_ID
               pageSize = -1
-            }
+            },
           )
         }
 
@@ -903,7 +896,7 @@ class SpannerRawImpressionUploadCorrectionCandidateServiceTest {
             UPLOAD_IDS[1],
             CREATE_REQUEST_IDS[1],
             supersededCandidateId = CANDIDATE_IDS[0],
-          )
+          ),
         )
       val superseded = getCandidate(CANDIDATE_IDS[0])
 
@@ -928,7 +921,7 @@ class SpannerRawImpressionUploadCorrectionCandidateServiceTest {
         purgeExpiredRawImpressionUploadCorrectionCandidatesRequest {
           dataProviderResourceId = DATA_PROVIDER_ID
           pageSize = 10
-        }
+        },
       )
 
     assertThat(response.purgedCount).isEqualTo(1)
@@ -943,10 +936,9 @@ class SpannerRawImpressionUploadCorrectionCandidateServiceTest {
 
   @Test
   fun `purge removes every expired terminal state`() = runBlocking {
-    val candidates =
-      TERMINAL_STATES.mapIndexed { index, state ->
-        createCandidateForCleanup(index, state, expireSeconds = 100L)
-      }
+    val candidates = TERMINAL_STATES.mapIndexed { index, state ->
+      createCandidateForCleanup(index, state, expireSeconds = 100L)
+    }
 
     val response =
       cleanupService()
@@ -954,7 +946,7 @@ class SpannerRawImpressionUploadCorrectionCandidateServiceTest {
           purgeExpiredRawImpressionUploadCorrectionCandidatesRequest {
             dataProviderResourceId = DATA_PROVIDER_ID
             pageSize = 10
-          }
+          },
         )
 
     assertThat(response.purgedCount).isEqualTo(TERMINAL_STATES.size)
@@ -987,7 +979,7 @@ class SpannerRawImpressionUploadCorrectionCandidateServiceTest {
           purgeExpiredRawImpressionUploadCorrectionCandidatesRequest {
             dataProviderResourceId = DATA_PROVIDER_ID
             pageSize = 10
-          }
+          },
         )
 
     assertThat(response.purgedCount).isEqualTo(1)
@@ -1027,7 +1019,7 @@ class SpannerRawImpressionUploadCorrectionCandidateServiceTest {
           purgeExpiredRawImpressionUploadCorrectionCandidatesRequest {
             dataProviderResourceId = DATA_PROVIDER_ID
             pageSize = 10
-          }
+          },
         )
 
     assertThat(response.purgedCount).isEqualTo(0)
@@ -1081,15 +1073,15 @@ class SpannerRawImpressionUploadCorrectionCandidateServiceTest {
     }
 
     assertThat(
-        cleanupService.purgeExpiredRawImpressionUploadCorrectionCandidates(request).purgedCount
+        cleanupService.purgeExpiredRawImpressionUploadCorrectionCandidates(request).purgedCount,
       )
       .isEqualTo(2)
     assertThat(
-        cleanupService.purgeExpiredRawImpressionUploadCorrectionCandidates(request).purgedCount
+        cleanupService.purgeExpiredRawImpressionUploadCorrectionCandidates(request).purgedCount,
       )
       .isEqualTo(1)
     assertThat(
-        cleanupService.purgeExpiredRawImpressionUploadCorrectionCandidates(request).purgedCount
+        cleanupService.purgeExpiredRawImpressionUploadCorrectionCandidates(request).purgedCount,
       )
       .isEqualTo(0)
   }
@@ -1103,7 +1095,7 @@ class SpannerRawImpressionUploadCorrectionCandidateServiceTest {
             purgeExpiredRawImpressionUploadCorrectionCandidatesRequest {
               dataProviderResourceId = DATA_PROVIDER_ID
               pageSize = 1001
-            }
+            },
           )
       }
 
@@ -1144,7 +1136,7 @@ class SpannerRawImpressionUploadCorrectionCandidateServiceTest {
         uploadId = uploadId,
         requestId = requestId,
         expireTime = timestamp { seconds = expireSeconds },
-      )
+      ),
     )
     val mutation =
       Mutation.newUpdateBuilder("RawImpressionUploadCorrectionCandidate")
@@ -1171,7 +1163,7 @@ class SpannerRawImpressionUploadCorrectionCandidateServiceTest {
         RawImpressionUploadState.RAW_IMPRESSION_UPLOAD_STATE_CORRECTION_REQUIRED,
       )
       insertCandidate(
-        registerRequest(CANDIDATE_IDS[index], UPLOAD_IDS[index], CREATE_REQUEST_IDS[index])
+        registerRequest(CANDIDATE_IDS[index], UPLOAD_IDS[index], CREATE_REQUEST_IDS[index]),
       )
     }
   }
@@ -1181,11 +1173,11 @@ class SpannerRawImpressionUploadCorrectionCandidateServiceTest {
       getRawImpressionUploadCorrectionCandidateRequest {
         dataProviderResourceId = DATA_PROVIDER_ID
         rawImpressionUploadCorrectionCandidateId = candidateId
-      }
+      },
     )
 
   private suspend fun setCandidateHealing(
-    decision: RawImpressionUploadCorrectionCandidate.Decision
+    decision: RawImpressionUploadCorrectionCandidate.Decision,
   ) {
     spannerDatabase.databaseClient.write(
       listOf(
@@ -1200,13 +1192,13 @@ class SpannerRawImpressionUploadCorrectionCandidateServiceTest {
           .to(Value.protoEnum(decision))
           .set("UpdateTime")
           .to(Value.COMMIT_TIMESTAMP)
-          .build()
-      )
+          .build(),
+      ),
     )
   }
 
   private suspend fun createAuthorizedQuarantine(
-    includeIntermediateRevision: Boolean = false
+    includeIntermediateRevision: Boolean = false,
   ): org.wfanet.measurement.internal.edpaggregator.RawImpressionUpload {
     insertRawUpload(
       1L,
@@ -1234,7 +1226,7 @@ class SpannerRawImpressionUploadCorrectionCandidateServiceTest {
           }
           rawImpressionUploadCorrectionCandidateId = CANDIDATE_ID
           requestId = CREATE_REQUEST_ID
-        }
+        },
       )
     val comparison =
       manifestComparison(
@@ -1255,7 +1247,7 @@ class SpannerRawImpressionUploadCorrectionCandidateServiceTest {
           expireTime = EXPIRY_TIME
         }
         requestId = REGISTER_REQUEST_ID
-      }
+      },
     )
     insertHealingOperation(listOf(CANDIDATE_ID))
     authorizeCandidateReplay()
@@ -1300,8 +1292,8 @@ class SpannerRawImpressionUploadCorrectionCandidateServiceTest {
           .set("State")
           .to(
             Value.protoEnum(
-              VidLabelingEvictionFenceState.VID_LABELING_EVICTION_FENCE_STATE_EVICTING
-            )
+              VidLabelingEvictionFenceState.VID_LABELING_EVICTION_FENCE_STATE_EVICTING,
+            ),
           )
           .build(),
         Mutation.newInsertBuilder("UploadHealingStep")
@@ -1325,8 +1317,8 @@ class SpannerRawImpressionUploadCorrectionCandidateServiceTest {
           .to(
             Value.protoEnum(
               RawImpressionUploadModelLineRecoveryAction
-                .RAW_IMPRESSION_UPLOAD_MODEL_LINE_RECOVERY_ACTION_EDP_CORRECTION
-            )
+                .RAW_IMPRESSION_UPLOAD_MODEL_LINE_RECOVERY_ACTION_EDP_CORRECTION,
+            ),
           )
           .set("RecoveryTarget")
           .to(false)
@@ -1358,8 +1350,8 @@ class SpannerRawImpressionUploadCorrectionCandidateServiceTest {
           .to(
             Value.protoEnum(
               RawImpressionUploadModelLineRecoveryAction
-                .RAW_IMPRESSION_UPLOAD_MODEL_LINE_RECOVERY_ACTION_EDP_CORRECTION
-            )
+                .RAW_IMPRESSION_UPLOAD_MODEL_LINE_RECOVERY_ACTION_EDP_CORRECTION,
+            ),
           )
           .set("RecoveryTarget")
           .to(true)
@@ -1370,7 +1362,7 @@ class SpannerRawImpressionUploadCorrectionCandidateServiceTest {
           .set("UpdateTime")
           .to(Value.COMMIT_TIMESTAMP)
           .build(),
-      )
+      ),
     )
   }
 
@@ -1422,7 +1414,7 @@ class SpannerRawImpressionUploadCorrectionCandidateServiceTest {
 
   /** Inserts the candidate row directly, without the registration side effects. */
   private suspend fun insertCandidate(
-    request: RegisterDetectedRawImpressionUploadCorrectionCandidateRequest
+    request: RegisterDetectedRawImpressionUploadCorrectionCandidateRequest,
   ) {
     spannerDatabase.databaseClient.readWriteTransaction().run { txn ->
       txn.insertRawImpressionUploadCorrectionCandidate(
@@ -1448,19 +1440,17 @@ class SpannerRawImpressionUploadCorrectionCandidateServiceTest {
         RawImpressionUploadCorrectionCandidate.Classification.CLASSIFICATION_EDITED -> {
           val currentA = manifestEntry("gs://raw/a", 2L, currentOwner)
           currentManifest += currentA
-          differences +=
-            RawImpressionUploadCorrectionCandidateKt.manifestDifference {
-              type = RawImpressionUploadCorrectionCandidate.ManifestDifference.Type.TYPE_EDITED
-              prior = priorA
-              current = currentA
-            }
+          differences += RawImpressionUploadCorrectionCandidateKt.manifestDifference {
+            type = RawImpressionUploadCorrectionCandidate.ManifestDifference.Type.TYPE_EDITED
+            prior = priorA
+            current = currentA
+          }
         }
         RawImpressionUploadCorrectionCandidate.Classification.CLASSIFICATION_REMOVED -> {
-          differences +=
-            RawImpressionUploadCorrectionCandidateKt.manifestDifference {
-              type = RawImpressionUploadCorrectionCandidate.ManifestDifference.Type.TYPE_REMOVED
-              prior = priorA
-            }
+          differences += RawImpressionUploadCorrectionCandidateKt.manifestDifference {
+            type = RawImpressionUploadCorrectionCandidate.ManifestDifference.Type.TYPE_REMOVED
+            prior = priorA
+          }
         }
         RawImpressionUploadCorrectionCandidate.Classification.CLASSIFICATION_MIXED -> {
           val priorB = manifestEntry("gs://raw/b", 1L, "prior-b")
@@ -1500,16 +1490,15 @@ class SpannerRawImpressionUploadCorrectionCandidateServiceTest {
       month = 1
       day = 1
     },
-  ) =
-    RawImpressionUploadCorrectionCandidateKt.manifestEntry {
-      blobUri = uri
-      blobGeneration = generation
-      this.eventDate = eventDate
-      outputSourceRawImpressionUploadResourceId = owner
-    }
+  ) = RawImpressionUploadCorrectionCandidateKt.manifestEntry {
+    blobUri = uri
+    blobGeneration = generation
+    this.eventDate = eventDate
+    outputSourceRawImpressionUploadResourceId = owner
+  }
 
   private fun manifestDigest(
-    manifest: List<RawImpressionUploadCorrectionCandidate.ManifestEntry>
+    manifest: List<RawImpressionUploadCorrectionCandidate.ManifestEntry>,
   ): ByteString {
     val digest = MessageDigest.getInstance("SHA-256")
     for (entry in manifest.sortedBy { it.blobUri }) {
@@ -1522,7 +1511,7 @@ class SpannerRawImpressionUploadCorrectionCandidateServiceTest {
           .putInt(entry.eventDate.year)
           .putInt(entry.eventDate.month)
           .putInt(entry.eventDate.day)
-          .array()
+          .array(),
       )
     }
     return digest.digest().toByteString()
@@ -1588,13 +1577,13 @@ class SpannerRawImpressionUploadCorrectionCandidateServiceTest {
           .set("State")
           .to(
             Value.protoEnum(
-              VidLabelingEvictionFenceState.VID_LABELING_EVICTION_FENCE_STATE_APPROVAL_PENDING
-            )
+              VidLabelingEvictionFenceState.VID_LABELING_EVICTION_FENCE_STATE_APPROVAL_PENDING,
+            ),
           )
           .set("CreateTime")
           .to(Value.COMMIT_TIMESTAMP)
-          .build()
-      )
+          .build(),
+      ),
     )
   }
 
@@ -1611,7 +1600,7 @@ class SpannerRawImpressionUploadCorrectionCandidateServiceTest {
           .set("State")
           .to(
             UploadHealingOperation.State.UPLOAD_HEALING_OPERATION_STATE_APPROVAL_REQUIRED.number
-              .toLong()
+              .toLong(),
           )
           .set("Reason")
           .to("correction")
@@ -1627,8 +1616,8 @@ class SpannerRawImpressionUploadCorrectionCandidateServiceTest {
           .to(Value.COMMIT_TIMESTAMP)
           .set("UpdateTime")
           .to(Value.COMMIT_TIMESTAMP)
-          .build()
-      )
+          .build(),
+      ),
     )
   }
 
@@ -1646,8 +1635,8 @@ class SpannerRawImpressionUploadCorrectionCandidateServiceTest {
           .to(Value.COMMIT_TIMESTAMP)
           .set("UpdateTime")
           .to(Value.COMMIT_TIMESTAMP)
-          .build()
-      )
+          .build(),
+      ),
     )
   }
 

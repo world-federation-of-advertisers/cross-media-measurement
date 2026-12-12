@@ -91,7 +91,7 @@ class ImpressionScrubPublicationJournal(
           destination != original.uri &&
             destination != staged.uri &&
             destination.substringBeforeLast('/') == original.uri.substringBeforeLast('/') &&
-            REPLACEMENT_OBJECT_NAME.matches(destination.substringAfterLast('/'))
+            REPLACEMENT_OBJECT_NAME.matches(destination.substringAfterLast('/')),
         ) {
           "Rank replacements must use a new scrubbed rank object in the original directory"
         }
@@ -104,7 +104,7 @@ class ImpressionScrubPublicationJournal(
           .withoutPadding()
           .encodeToString(
             MessageDigest.getInstance("SHA-256")
-              .digest((original.generation.toString() + ":" + original.uri).toByteArray(UTF_8))
+              .digest((original.generation.toString() + ":" + original.uri).toByteArray(UTF_8)),
           )
   }
 
@@ -164,11 +164,11 @@ class ImpressionScrubPublicationJournal(
           WHERE DataProviderResourceId = @provider AND OperationId = @operation
             AND PublishedGeneration IS NULL LIMIT 2
           """
-                .trimIndent()
+                .trimIndent(),
             ) {
               bind("provider").to(provider)
               bind("operation").to(operation)
-            }
+            },
           )
           .map { it.asPublication() }
           .toList()
@@ -294,19 +294,19 @@ class ImpressionScrubPublicationJournal(
     executeQuery(
         statement(
           """
-        SELECT RawImpressionUploadId, FileId,
-               COALESCE(CreateBlobGeneration, BlobGeneration) AS CreateBlobGeneration,
-               COALESCE(CreateSizeBytes, SizeBytes) AS CreateSizeBytes
-        FROM RawImpressionUploadFile
-        WHERE DataProviderResourceId = @provider AND BlobUri = @uri
-          AND BlobGeneration = @generation AND DeleteTime IS NULL
-        """
-            .trimIndent()
+          SELECT RawImpressionUploadId, FileId,
+                 COALESCE(CreateBlobGeneration, BlobGeneration) AS CreateBlobGeneration,
+                 COALESCE(CreateSizeBytes, SizeBytes) AS CreateSizeBytes
+          FROM RawImpressionUploadFile
+          WHERE DataProviderResourceId = @provider AND BlobUri = @uri
+            AND BlobGeneration = @generation AND DeleteTime IS NULL
+          """
+            .trimIndent(),
         ) {
           bind("provider").to(provider)
           bind("uri").to(original.uri)
           bind("generation").to(original.generation)
-        }
+        },
       )
       .toList()
       .also { if (it.isEmpty()) throw PublicationFailure(Failure.REGISTRATION_CHANGED) }
@@ -343,11 +343,11 @@ class ImpressionScrubPublicationJournal(
     val existing =
       executeQuery(
           statement(
-            "SELECT 1 FROM RankIndexBlob WHERE DataProviderResourceId = @provider AND BlobUri IN UNNEST(@uris) LIMIT 1"
+            "SELECT 1 FROM RankIndexBlob WHERE DataProviderResourceId = @provider AND BlobUri IN UNNEST(@uris) LIMIT 1",
           ) {
             bind("provider").to(provider)
             bind("uris").toStringArray(listOf(destination, bucketRelative))
-          }
+          },
         )
         .firstOrNull()
     if (existing != null) throw PublicationFailure(Failure.REGISTRATION_CHANGED)
@@ -411,7 +411,7 @@ class ImpressionScrubPublicationJournal(
           ImpressionScrubPublication.Rank.parseFrom(getBytes("RankPublication").toByteArray())
             .toBuilder()
             .setUnknownFields(com.google.protobuf.UnknownFieldSet.getDefaultInstance())
-            .build()
+            .build(),
         )
     return Publication(
       ObjectVersion(getString("OriginalUri"), getLong("OriginalGeneration")),
@@ -451,10 +451,10 @@ suspend fun AsyncDatabaseClient.ReadContext.hasPendingImpressionScrubPublication
       WHERE DataProviderResourceId = @provider AND OperationId = @operation
         AND PublishedGeneration IS NULL LIMIT 1
       """
-          .trimIndent()
+          .trimIndent(),
       ) {
         bind("provider").to(provider)
         bind("operation").to(operation)
-      }
+      },
     )
     .firstOrNull() != null

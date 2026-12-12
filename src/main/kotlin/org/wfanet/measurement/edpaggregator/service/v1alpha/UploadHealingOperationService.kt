@@ -86,7 +86,7 @@ class UploadHealingOperationService(
 ) : UploadHealingOperationServiceCoroutineImplBase(coroutineContext) {
 
   override suspend fun reconcileUploadHealingOperation(
-    request: ReconcileUploadHealingOperationRequest
+    request: ReconcileUploadHealingOperationRequest,
   ): ReconcileUploadHealingOperationResponse {
     val parent = parseDataProvider(request.parent, "parent")
     validateUuid(request.uploadHealingOperationId, "upload_healing_operation_id")
@@ -104,7 +104,7 @@ class UploadHealingOperationService(
               uploadHealingOperation = plan
               etag = request.etag
               requestId = request.requestId
-            }
+            },
           )
           .toPublic()
       } catch (e: StatusException) {
@@ -114,7 +114,7 @@ class UploadHealingOperationService(
   }
 
   override suspend fun advanceUploadHealingOperation(
-    request: AdvanceUploadHealingOperationRequest
+    request: AdvanceUploadHealingOperationRequest,
   ): UploadHealingOperation {
     val key = parseOperation(request.name)
     validateUuid(key.uploadHealingOperationId, "name")
@@ -134,7 +134,7 @@ class UploadHealingOperationService(
             state = request.state.toInternal()
             etag = request.etag
             requestId = request.requestId
-          }
+          },
         )
         .toPublic()
     } catch (e: StatusException) {
@@ -146,7 +146,7 @@ class UploadHealingOperationService(
   }
 
   override suspend fun finalizeUploadHealingOperation(
-    request: FinalizeUploadHealingOperationRequest
+    request: FinalizeUploadHealingOperationRequest,
   ): UploadHealingOperation {
     val key = parseOperation(request.name)
     validateUuid(key.uploadHealingOperationId, "name")
@@ -179,7 +179,7 @@ class UploadHealingOperationService(
             stepManifests += manifests
             etag = request.etag
             requestId = request.requestId
-          }
+          },
         )
         .toPublic()
     } catch (e: StatusException) {
@@ -191,7 +191,7 @@ class UploadHealingOperationService(
   }
 
   override suspend fun advanceUploadHealingStep(
-    request: AdvanceUploadHealingStepRequest
+    request: AdvanceUploadHealingStepRequest,
   ): UploadHealingStep {
     if (request.name.isEmpty()) required("name")
     val key = UploadHealingStepKey.fromName(request.name) ?: invalid("name")
@@ -243,7 +243,7 @@ class UploadHealingOperationService(
             recoveryDoneBlobGeneration = request.recoveryDoneBlobGeneration
             etag = request.etag
             requestId = request.requestId
-          }
+          },
         )
         .toPublic(key.parentKey)
     } catch (e: StatusException) {
@@ -299,7 +299,7 @@ class UploadHealingOperationService(
   }
 
   private fun ReconcileUploadHealingOperationRequest.Plan.toInternal(
-    parent: DataProviderKey
+    parent: DataProviderKey,
   ): InternalOperation = internalOperation {
     state =
       if (stepsCount == 0) InternalOperation.State.UPLOAD_HEALING_OPERATION_STATE_NEEDS_ATTENTION
@@ -419,7 +419,7 @@ class UploadHealingOperationService(
   }
 
   override suspend fun getUploadHealingOperation(
-    request: GetUploadHealingOperationRequest
+    request: GetUploadHealingOperationRequest,
   ): UploadHealingOperation {
     if (request.name.isBlank()) required("name")
     val key = UploadHealingOperationKey.fromName(request.name) ?: invalid("name")
@@ -429,7 +429,7 @@ class UploadHealingOperationService(
           internalGetOperationRequest {
             dataProviderResourceId = key.dataProviderId
             uploadHealingOperationId = key.uploadHealingOperationId
-          }
+          },
         )
         .toPublic()
     } catch (e: StatusException) {
@@ -438,7 +438,7 @@ class UploadHealingOperationService(
   }
 
   override suspend fun listUploadHealingOperations(
-    request: ListUploadHealingOperationsRequest
+    request: ListUploadHealingOperationsRequest,
   ): ListUploadHealingOperationsResponse {
     val dataProviderKey = parseDataProvider(request.parent, "parent")
     if (request.pageSize < 0) invalid("page_size")
@@ -471,12 +471,11 @@ class UploadHealingOperationService(
               else request.pageSize.coerceAtMost(MAX_PAGE_SIZE)
             if (internalPageToken != null) pageToken = internalPageToken
             if (request.hasFilter()) {
-              filter =
-                InternalListOperationsRequestKt.filter {
-                  stateIn += request.filter.stateInList.map { it.toInternal() }
-                }
+              filter = InternalListOperationsRequestKt.filter {
+                stateIn += request.filter.stateInList.map { it.toInternal() }
+              }
             }
-          }
+          },
         )
       } catch (e: StatusException) {
         throw translateInternalError(e, "UploadHealingOperations could not be listed")
@@ -490,7 +489,7 @@ class UploadHealingOperationService(
   }
 
   override suspend fun approveUploadHealingOperation(
-    request: ApproveUploadHealingOperationRequest
+    request: ApproveUploadHealingOperationRequest,
   ): UploadHealingOperation {
     val key = parseOperation(request.name)
     if (request.etag.isBlank()) required("etag")
@@ -500,7 +499,7 @@ class UploadHealingOperationService(
       request.candidateDecisionsList.map { candidateDecision ->
         val candidateKey =
           RawImpressionUploadCorrectionCandidateKey.fromName(
-            candidateDecision.rawImpressionUploadCorrectionCandidate
+            candidateDecision.rawImpressionUploadCorrectionCandidate,
           ) ?: invalid("candidate_decisions.raw_impression_upload_correction_candidate")
         if (candidateKey.parentKey != key.parentKey) {
           invalid("candidate_decisions.raw_impression_upload_correction_candidate")
@@ -535,7 +534,7 @@ class UploadHealingOperationService(
             etag = request.etag
             this.candidateDecisions += candidateDecisions
             requestId = request.requestId
-          }
+          },
         )
         .toPublic()
     } catch (e: StatusException) {
@@ -547,7 +546,7 @@ class UploadHealingOperationService(
   }
 
   override suspend fun retryUploadHealingOperation(
-    request: RetryUploadHealingOperationRequest
+    request: RetryUploadHealingOperationRequest,
   ): UploadHealingOperation {
     val key = parseOperation(request.name)
     if (request.etag.isBlank()) required("etag")
@@ -560,7 +559,7 @@ class UploadHealingOperationService(
             uploadHealingOperationId = key.uploadHealingOperationId
             etag = request.etag
             requestId = request.requestId
-          }
+          },
         )
         .toPublic()
     } catch (e: StatusException) {
@@ -576,7 +575,7 @@ class UploadHealingOperationService(
       planFormatVersion = this@toPublic.planFormatVersion
       outputManifestState =
         UploadHealingOperation.OutputManifestState.forNumber(
-          this@toPublic.outputManifestState.number
+          this@toPublic.outputManifestState.number,
         )
       if (
         this@toPublic.resumeState !=
@@ -586,10 +585,9 @@ class UploadHealingOperationService(
       }
       reason = this@toPublic.reason
       labeledImpressionsBlobPrefix = this@toPublic.labeledImpressionsBlobPrefix
-      rawImpressionUploadCorrectionCandidates +=
-        rawImpressionUploadCorrectionCandidateIdsList.map {
-          RawImpressionUploadCorrectionCandidateKey(dataProviderResourceId, it).toName()
-        }
+      rawImpressionUploadCorrectionCandidates += rawImpressionUploadCorrectionCandidateIdsList.map {
+        RawImpressionUploadCorrectionCandidateKey(dataProviderResourceId, it).toName()
+      }
       steps += this@toPublic.stepsList.map { it.toPublic(operationKey) }
       createTime = this@toPublic.createTime
       updateTime = this@toPublic.updateTime

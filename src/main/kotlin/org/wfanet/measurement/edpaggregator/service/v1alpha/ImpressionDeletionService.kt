@@ -47,17 +47,16 @@ class ImpressionDeletionService(
   coroutineContext: CoroutineContext = EmptyCoroutineContext,
   allowedDataProvider: String? = null,
 ) : ImpressionDeletionServiceCoroutineImplBase(coroutineContext) {
-  private val allowedProvider =
-    allowedDataProvider?.let {
-      requireNotNull(DataProviderKey.fromName(it)) { "Invalid configured deletion DataProvider" }
-    }
+  private val allowedProvider = allowedDataProvider?.let {
+    requireNotNull(DataProviderKey.fromName(it)) { "Invalid configured deletion DataProvider" }
+  }
 
   override suspend fun createImpressionDeletion(
-    request: CreateImpressionDeletionRequest
+    request: CreateImpressionDeletionRequest,
   ): ImpressionDeletion {
     required(request.parent, "parent")
     val provider = DataProviderKey.fromName(request.parent) ?: invalidField("parent")
-    checkProvider(provider)
+    checkProvider(provider, "parent")
     val id = request.impressionDeletionId
     required(id, "impression_deletion_id")
     if (!DELETION_ID.matches(id)) invalidField("impression_deletion_id")
@@ -102,25 +101,25 @@ class ImpressionDeletionService(
     return translate(Operation.CREATE) {
       internal
         .createImpressionDeletion(
-          InternalCreateRequest.newBuilder().setKey(key(provider, id)).setDetails(details).build()
+          InternalCreateRequest.newBuilder().setKey(key(provider, id)).setDetails(details).build(),
         )
         .toPublic()
     }
   }
 
   override suspend fun getImpressionDeletion(
-    request: GetImpressionDeletionRequest
+    request: GetImpressionDeletionRequest,
   ): ImpressionDeletion =
     translate(Operation.GET) {
       internal
         .getImpressionDeletion(
-          InternalGetRequest.newBuilder().setKey(parseName(request.name)).build()
+          InternalGetRequest.newBuilder().setKey(parseName(request.name)).build(),
         )
         .toPublic()
     }
 
   override suspend fun advanceImpressionDeletion(
-    request: AdvanceImpressionDeletionRequest
+    request: AdvanceImpressionDeletionRequest,
   ): ImpressionDeletion {
     val key = parseName(request.name)
     required(request.etag, "etag")
@@ -151,7 +150,7 @@ class ImpressionDeletionService(
                 setWorkItemAttemptNumber(request.workItemAttemptNumber)
               }
             }
-            .build()
+            .build(),
         )
         .toPublic()
     }
@@ -190,7 +189,7 @@ class ImpressionDeletionService(
           Status.Code.ABORTED ->
             Status.ABORTED.withDescription(
               if (superseded) "A different WorkItem attempt owns this deletion transition"
-              else "Impression deletion changed; reread and retry"
+              else "Impression deletion changed; reread and retry",
             )
           Status.Code.FAILED_PRECONDITION ->
             Status.FAILED_PRECONDITION.withDescription(
@@ -199,7 +198,7 @@ class ImpressionDeletionService(
                   "Finish the DataProvider's pending correction or upload healing, then retry deletion"
                 operation == Operation.CREATE -> "The DataProvider has an unfinished deletion"
                 else -> "The requested deletion transition is not allowed"
-              }
+              },
             )
           Status.Code.UNAVAILABLE -> Status.UNAVAILABLE
           Status.Code.DEADLINE_EXCEEDED -> Status.DEADLINE_EXCEEDED
@@ -226,7 +225,7 @@ class ImpressionDeletionService(
         errorInfo {
           domain = Errors.DOMAIN
           this.reason = reason.name
-        }
+        },
       )
     }
 
@@ -237,16 +236,22 @@ class ImpressionDeletionService(
       invalidField("name")
     }
     val provider = DataProviderKey.fromName(parts.take(2).joinToString("/")) ?: invalidField("name")
-    checkProvider(provider)
+    checkProvider(provider, "name")
     return key(provider, parts[3])
   }
 
-  private fun checkProvider(provider: DataProviderKey) {
+  private fun checkProvider(provider: DataProviderKey, field: String) {
     if (allowedProvider != null && allowedProvider != provider) {
       throw Status.PERMISSION_DENIED.withDescription(
-          "Impression deletions are not enabled for this DataProvider"
+          "Impression deletions are not enabled for this DataProvider",
         )
-        .asRuntimeException()
+        .asRuntimeException(
+          errorInfo {
+            domain = Errors.DOMAIN
+            reason = Errors.Reason.IMPRESSION_DELETION_PROVIDER_OUT_OF_SCOPE.name
+            metadata[Errors.Metadata.FIELD_NAME.key] = field
+          },
+        )
     }
   }
 
@@ -285,14 +290,14 @@ class ImpressionDeletionService(
         "dataProviders/" +
           key.dataProviderResourceId +
           "/impressionDeletions/" +
-          key.impressionDeletionResourceId
+          key.impressionDeletionResourceId,
       )
       .setReferenceBucketColumn(details.referenceBucketColumn)
       .setInputFile(
         ImpressionDeletion.InputFile.newBuilder()
           .setUri(details.requestFileUri)
           .setGeneration(details.requestFileGeneration)
-          .setFormat(format)
+          .setFormat(format),
       )
       .setArchivedFilesAction(archiveAction)
       .setPurgeRankMaps(details.purgeRankMaps)

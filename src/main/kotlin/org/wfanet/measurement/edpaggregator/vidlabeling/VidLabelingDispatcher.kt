@@ -663,8 +663,7 @@ class VidLabelingDispatcher(
         )
 
       // Creating this revision atomically supersedes any incomplete predecessor. Re-read the
-      // chain and recompute the delta so a concurrent newer marker either wins cleanly, or
-      // this
+      // chain and recompute the delta so a concurrent newer marker either wins cleanly, or this
       // revision includes the complete directory after replacing a partial predecessor.
       val refreshedRevisions = listUploadsByDoneBlob(doneBlobPath)
       val refreshedLatest = findLatestUpload(refreshedRevisions)
@@ -828,8 +827,7 @@ class VidLabelingDispatcher(
       if (overrideModelLines.isNotEmpty()) overrideModelLines else edpCorrectionModelLines
     val activeModelLineNames: List<String> =
       if (requiredModelLineNames.isNotEmpty()) {
-        // Healing model lines bypass active-window checks because they reproduce historical
-        // work.
+        // Healing model lines bypass active-window checks because they reproduce historical work.
         logger.info("Using ${requiredModelLineNames.size} required healing model lines")
         requiredModelLineNames
       } else {
@@ -1341,13 +1339,11 @@ class VidLabelingDispatcher(
     } catch (e: StatusException) {
       if (e.status.code != Status.Code.ALREADY_EXISTS) throw e
       // TODO(world-federation-of-advertisers/cross-media-measurement#4118): once #4118 adds
-      // InternalErrors.Reason.RAW_IMPRESSION_UPLOAD_ALREADY_EXISTS, branch on
-      // `e.errorInfo?.reason`
+      // InternalErrors.Reason.RAW_IMPRESSION_UPLOAD_ALREADY_EXISTS, branch on `e.errorInfo?.reason`
       // before the lookup below. A same-request_id-but-different-done_blob_uri collision (a
       // deterministic-UUID collision in RequestIds.forRawImpressionUpload) also surfaces as
       // ALREADY_EXISTS, yet findUploadByDoneBlobUri returns null for it — log that collision
-      // explicitly (logger.severe) and rethrow instead of the opaque IllegalStateException
-      // below.
+      // explicitly (logger.severe) and rethrow instead of the opaque IllegalStateException below.
       val matchingUpload = findUploadByDoneBlob(doneBlobPath, generation, evictionOperationId)
       if (matchingUpload != null) {
         return matchingUpload
@@ -1567,8 +1563,7 @@ class VidLabelingDispatcher(
           it.recoveryAction != expectedAction
       }
     ) {
-      // A request without supplied model lines depends on this checkpoint, so it waits for
-      // the
+      // A request without supplied model lines depends on this checkpoint, so it waits for the
       // controller to record it instead of falling back to legacy registration.
       if (
         operation.rawImpressionUploadCorrectionCandidatesCount > 0 || overrideModelLines.isEmpty()
@@ -2317,8 +2312,7 @@ class VidLabelingDispatcher(
         }
       } catch (e: StatusException) {
         if (e.status.code == Status.Code.ALREADY_EXISTS) {
-          // Idempotent redelivery: these model lines were already created. Ack and
-          // continue.
+          // Idempotent redelivery: these model lines were already created. Ack and continue.
           logger.info("RawImpressionUploadModelLines for $uploadName already exist; skipping")
           continue
         }

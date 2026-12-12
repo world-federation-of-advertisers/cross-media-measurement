@@ -50,14 +50,12 @@ data class RawImpressionUploadResult(
     cutoff != null && (oldestSourceBlobCreateTime == null || oldestSourceBlobCreateTime <= cutoff)
 
   fun withImpressionDeletionHold(cutoff: CloudTimestamp?): RawImpressionUpload =
-    rawImpressionUpload.copy {
-      heldForImpressionDeletion = isHeldForImpressionDeletion(cutoff)
-    }
+    rawImpressionUpload.copy { impressionDeletionHold = isHeldForImpressionDeletion(cutoff) }
 }
 
 /** Reads the active deletion slot and timestamp in the caller's transaction. */
 suspend fun AsyncDatabaseClient.ReadContext.getImpressionDeletionCutoff(
-  dataProviderResourceId: String,
+  dataProviderResourceId: String
 ): CloudTimestamp? {
   val sql =
     """
@@ -68,9 +66,7 @@ suspend fun AsyncDatabaseClient.ReadContext.getImpressionDeletionCutoff(
     WHERE active.DataProviderResourceId = @dataProviderResourceId
     """
       .trimIndent()
-  return executeQuery(
-      statement(sql) { bind("dataProviderResourceId").to(dataProviderResourceId) },
-    )
+  return executeQuery(statement(sql) { bind("dataProviderResourceId").to(dataProviderResourceId) })
     .singleOrNullIfEmpty()
     ?.getTimestamp("CreateTime")
 }
@@ -629,7 +625,7 @@ suspend fun AsyncDatabaseClient.TransactionContext.updateRawImpressionUploadRegi
         statement(sql) {
           bind("dataProviderResourceId").to(dataProviderResourceId)
           bind("rawImpressionUploadId").to(rawImpressionUploadId)
-        },
+        }
       )
       .singleOrNullIfEmpty()
   val oldestSourceBlobCreateTime =

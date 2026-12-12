@@ -116,7 +116,7 @@ class SpannerRawImpressionUploadService(
 ) : RawImpressionUploadServiceCoroutineImplBase(coroutineContext) {
 
   override suspend fun createRawImpressionUpload(
-    request: CreateRawImpressionUploadRequest
+    request: CreateRawImpressionUploadRequest,
   ): RawImpressionUpload {
     if (request.dataProviderResourceId.isEmpty()) {
       throw RequiredFieldNotSetException("data_provider_resource_id")
@@ -255,10 +255,8 @@ class SpannerRawImpressionUploadService(
               RawImpressionUploadState.RAW_IMPRESSION_UPLOAD_STATE_CREATED &&
               !previous.rawImpressionUpload.registrationComplete
           ) {
-            // The previous dispatcher invocation did not finish registration. Supersede
-            // it in the
-            // same transaction that claims this newer generation. Any concurrent
-            // attempt to add
+            // The previous dispatcher invocation did not finish registration. Supersede it in the
+            // same transaction that claims this newer generation. Any concurrent attempt to add
             // model lines to the previous upload will conflict and then observe FAILED.
             txn.updateRawImpressionUploadState(
               request.dataProviderResourceId,
@@ -296,7 +294,7 @@ class SpannerRawImpressionUploadService(
               if (request.evictionOperationId.isNotEmpty()) {
                 throw Status.FAILED_PRECONDITION.withDescription(
                     "VID-labeling eviction ${request.evictionOperationId} is not active for " +
-                      "DataProvider ${request.dataProviderResourceId}"
+                      "DataProvider ${request.dataProviderResourceId}",
                   )
                   .asRuntimeException()
               }
@@ -307,7 +305,7 @@ class SpannerRawImpressionUploadService(
               if (request.evictionOperationId != activeEvictionFence.evictionOperationId) {
                 throw Status.FAILED_PRECONDITION.withDescription(
                     "VID-labeling eviction ${activeEvictionFence.evictionOperationId} owns the fence for " +
-                      "DataProvider ${request.dataProviderResourceId}"
+                      "DataProvider ${request.dataProviderResourceId}",
                   )
                   .asRuntimeException()
               }
@@ -316,7 +314,7 @@ class SpannerRawImpressionUploadService(
                   VidLabelingEvictionFenceState.VID_LABELING_EVICTION_FENCE_STATE_EVICTING
               ) {
                 throw Status.FAILED_PRECONDITION.withDescription(
-                    "VID-labeling eviction ${request.evictionOperationId} is not ready for replay"
+                    "VID-labeling eviction ${request.evictionOperationId} is not ready for replay",
                   )
                   .asRuntimeException()
               }
@@ -337,17 +335,16 @@ class SpannerRawImpressionUploadService(
               ) {
                 throw Status.FAILED_PRECONDITION.withDescription(
                     "The preceding upload is not part of VID-labeling eviction " +
-                      request.evictionOperationId
+                      request.evictionOperationId,
                   )
                   .asRuntimeException()
               }
               false
             }
 
-          val rawImpressionUploadId: Long =
-            idGenerator.generateNewId { id ->
-              txn.rawImpressionUploadExists(request.dataProviderResourceId, id)
-            }
+          val rawImpressionUploadId: Long = idGenerator.generateNewId { id ->
+            txn.rawImpressionUploadExists(request.dataProviderResourceId, id)
+          }
 
           val resolvedResourceId: String = "rawImpressionUpload-${UUID.randomUUID()}"
 
@@ -459,7 +456,7 @@ class SpannerRawImpressionUploadService(
   }
 
   override suspend fun acquireRawImpressionUploadEvictionFence(
-    request: AcquireRawImpressionUploadEvictionFenceRequest
+    request: AcquireRawImpressionUploadEvictionFenceRequest,
   ): AcquireRawImpressionUploadEvictionFenceResponse {
     validateEvictionFenceRequest(request.dataProviderResourceId, request.evictionOperationId)
     validateUuid(request.requestId, "request_id")
@@ -490,13 +487,13 @@ class SpannerRawImpressionUploadService(
               !txn.hasActiveImpressionDeletion(provider, operation, allowPreparing = true)
           ) {
             throw Status.FAILED_PRECONDITION.withDescription(
-                "Impression deletion is no longer active"
+                "Impression deletion is no longer active",
               )
               .asRuntimeException()
           }
           if (attempt == null && txn.getActiveImpressionDeletionId(provider) != null) {
             throw Status.FAILED_PRECONDITION.withDescription(
-                "Wait for impression deletion to finish before starting eviction"
+                "Wait for impression deletion to finish before starting eviction",
               )
               .asRuntimeException()
           }
@@ -509,7 +506,7 @@ class SpannerRawImpressionUploadService(
                 (attempt == highest && currentFence?.evictionOperationId != operation))
           ) {
             throw Status.ABORTED.withDescription(
-                "A newer deletion attempt owns or has released the fence"
+                "A newer deletion attempt owns or has released the fence",
               )
               .asRuntimeException()
           }
@@ -529,7 +526,7 @@ class SpannerRawImpressionUploadService(
                   liveFence.state != requestedState
               ) {
                 throw Status.FAILED_PRECONDITION.withDescription(
-                    "Advance the VID-labeling eviction fence before eviction"
+                    "Advance the VID-labeling eviction fence before eviction",
                   )
                   .asRuntimeException()
               }
@@ -542,7 +539,7 @@ class SpannerRawImpressionUploadService(
                 currentFence.state != requestedState
             ) {
               throw Status.FAILED_PRECONDITION.withDescription(
-                  "Advance the VID-labeling eviction fence before eviction"
+                  "Advance the VID-labeling eviction fence before eviction",
                 )
                 .asRuntimeException()
             }
@@ -565,7 +562,7 @@ class SpannerRawImpressionUploadService(
           if (currentFence != null) {
             throw Status.FAILED_PRECONDITION.withDescription(
                 "VID-labeling eviction ${currentFence.evictionOperationId} is already in progress for " +
-                  "DataProvider ${request.dataProviderResourceId}"
+                  "DataProvider ${request.dataProviderResourceId}",
               )
               .asRuntimeException()
           }
@@ -607,7 +604,7 @@ class SpannerRawImpressionUploadService(
   }
 
   override suspend fun advanceRawImpressionUploadEvictionFence(
-    request: AdvanceRawImpressionUploadEvictionFenceRequest
+    request: AdvanceRawImpressionUploadEvictionFenceRequest,
   ): AdvanceRawImpressionUploadEvictionFenceResponse {
     validateEvictionFenceRequest(request.dataProviderResourceId, request.evictionOperationId)
     requireField(request.etag, "etag")
@@ -637,7 +634,7 @@ class SpannerRawImpressionUploadService(
                 )
               if (liveFence.state.number < request.state.number) {
                 throw Status.FAILED_PRECONDITION.withDescription(
-                    "VID-labeling eviction fence has not reached ${request.state}"
+                    "VID-labeling eviction fence has not reached ${request.state}",
                   )
                   .asRuntimeException()
               }
@@ -647,8 +644,7 @@ class SpannerRawImpressionUploadService(
                   request.evictionOperationId,
                 ) != null
               ) {
-                // A replay must never return the etag issued to a different
-                // WorkItem attempt.
+                // A replay must never return the etag issued to a different WorkItem attempt.
                 checkFenceEtag(replay.resultEtag, liveFence.etag)
               }
               return@run liveFence.etag
@@ -657,13 +653,13 @@ class SpannerRawImpressionUploadService(
             txn.getVidLabelingEvictionFence(request.dataProviderResourceId)
               ?: throw Status.FAILED_PRECONDITION.withDescription(
                   "No VID-labeling eviction fence exists for DataProvider " +
-                    request.dataProviderResourceId
+                    request.dataProviderResourceId,
                 )
                 .asRuntimeException()
           if (current.evictionOperationId != request.evictionOperationId) {
             throw Status.FAILED_PRECONDITION.withDescription(
                 "VID-labeling eviction ${current.evictionOperationId} owns the fence for " +
-                  "DataProvider ${request.dataProviderResourceId}"
+                  "DataProvider ${request.dataProviderResourceId}",
               )
               .asRuntimeException()
           }
@@ -688,7 +684,7 @@ class SpannerRawImpressionUploadService(
                   VidLabelingEvictionFenceState.VID_LABELING_EVICTION_FENCE_STATE_EVICTING
           if (!validTransition) {
             throw Status.FAILED_PRECONDITION.withDescription(
-                "Cannot advance VID-labeling eviction fence from ${current.state} to ${request.state}"
+                "Cannot advance VID-labeling eviction fence from ${current.state} to ${request.state}",
               )
               .asRuntimeException()
           }
@@ -716,7 +712,7 @@ class SpannerRawImpressionUploadService(
   }
 
   override suspend fun releaseRawImpressionUploadEvictionFence(
-    request: ReleaseRawImpressionUploadEvictionFenceRequest
+    request: ReleaseRawImpressionUploadEvictionFenceRequest,
   ): ReleaseRawImpressionUploadEvictionFenceResponse {
     validateEvictionFenceRequest(request.dataProviderResourceId, request.evictionOperationId)
     requireField(request.etag, "etag")
@@ -744,7 +740,7 @@ class SpannerRawImpressionUploadService(
         if (current.evictionOperationId != request.evictionOperationId) {
           throw Status.FAILED_PRECONDITION.withDescription(
               "VID-labeling eviction ${current.evictionOperationId} owns the fence for DataProvider " +
-                request.dataProviderResourceId
+                request.dataProviderResourceId,
             )
             .asRuntimeException()
         }
@@ -756,7 +752,7 @@ class SpannerRawImpressionUploadService(
           )
         ) {
           throw Status.FAILED_PRECONDITION.withDescription(
-              "An impression scrub publication still needs reconciliation"
+              "An impression scrub publication still needs reconciliation",
             )
             .asRuntimeException()
         }
@@ -833,14 +829,14 @@ class SpannerRawImpressionUploadService(
   ): org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.VidLabelingEvictionFence {
     if (fence == null) {
       throw Status.FAILED_PRECONDITION.withDescription(
-          "No VID-labeling eviction fence exists for DataProvider $dataProviderResourceId"
+          "No VID-labeling eviction fence exists for DataProvider $dataProviderResourceId",
         )
         .asRuntimeException()
     }
     if (fence.evictionOperationId != evictionOperationId) {
       throw Status.FAILED_PRECONDITION.withDescription(
           "VID-labeling eviction ${fence.evictionOperationId} owns the fence for DataProvider " +
-            dataProviderResourceId
+            dataProviderResourceId,
         )
         .asRuntimeException()
     }
@@ -899,14 +895,14 @@ class SpannerRawImpressionUploadService(
     ) {
       throw Status.FAILED_PRECONDITION.withDescription(
           "The VID-labeling pipeline is not idle or synchronization leases have not drained for " +
-            "DataProvider $dataProviderResourceId"
+            "DataProvider $dataProviderResourceId",
         )
         .asRuntimeException()
     }
   }
 
   override suspend fun markRawImpressionUploadRegistrationComplete(
-    request: MarkRawImpressionUploadRegistrationCompleteRequest
+    request: MarkRawImpressionUploadRegistrationCompleteRequest,
   ): RawImpressionUpload {
     if (request.dataProviderResourceId.isEmpty()) {
       throw RequiredFieldNotSetException("data_provider_resource_id")
@@ -929,7 +925,7 @@ class SpannerRawImpressionUploadService(
 
     val transactionRunner =
       databaseClient.readWriteTransaction(
-        Options.tag("action=markRawImpressionUploadRegistrationComplete")
+        Options.tag("action=markRawImpressionUploadRegistrationComplete"),
       )
     val (result, changed) =
       try {
@@ -945,7 +941,7 @@ class SpannerRawImpressionUploadService(
                 request.rawImpressionUploadResourceId
             ) {
               throw Status.ALREADY_EXISTS.withDescription(
-                  "request_id was already used for another RawImpressionUpload"
+                  "request_id was already used for another RawImpressionUpload",
                 )
                 .asRuntimeException()
             }
@@ -967,7 +963,7 @@ class SpannerRawImpressionUploadService(
           }
           if (existing.rawImpressionUpload.registrationComplete) {
             throw Status.FAILED_PRECONDITION.withDescription(
-                "RawImpressionUpload registration is already complete"
+                "RawImpressionUpload registration is already complete",
               )
               .asRuntimeException()
           }
@@ -976,7 +972,7 @@ class SpannerRawImpressionUploadService(
               RawImpressionUploadState.RAW_IMPRESSION_UPLOAD_STATE_FAILED
           ) {
             throw Status.FAILED_PRECONDITION.withDescription(
-                "Cannot complete registration for a failed RawImpressionUpload"
+                "Cannot complete registration for a failed RawImpressionUpload",
               )
               .asRuntimeException()
           }
@@ -1048,32 +1044,30 @@ class SpannerRawImpressionUploadService(
         .distinct()
         .map { txn.getRawImpressionUploadByResourceId(request.dataProviderResourceId, it) }
         .filter { it.rawImpressionUpload.doneBlobUri == request.rawImpressionUpload.doneBlobUri }
-    val requestedSources =
-      sources.filter {
-        val sourceName =
-          "dataProviders/" +
-            request.dataProviderResourceId +
-            "/rawImpressionUploads/" +
-            it.rawImpressionUpload.rawImpressionUploadResourceId
-        RequestIds.forRawImpressionUploadRecovery(
-          request.rawImpressionUpload.doneBlobUri,
-          request.rawImpressionUpload.doneBlobGeneration,
-          request.evictionOperationId,
-          sourceName,
-        ) == request.requestId
-      }
+    val requestedSources = sources.filter {
+      val sourceName =
+        "dataProviders/" +
+          request.dataProviderResourceId +
+          "/rawImpressionUploads/" +
+          it.rawImpressionUpload.rawImpressionUploadResourceId
+      RequestIds.forRawImpressionUploadRecovery(
+        request.rawImpressionUpload.doneBlobUri,
+        request.rawImpressionUpload.doneBlobGeneration,
+        request.evictionOperationId,
+        sourceName,
+      ) == request.requestId
+    }
     val source = requestedSources.singleOrNull() ?: sources.singleOrNull()
     if (source == null) {
       throw Status.FAILED_PRECONDITION.withDescription(
-          "Recovery object does not identify one approved source"
+          "Recovery object does not identify one approved source",
         )
         .asRuntimeException()
     }
-    val matchingSteps =
-      steps.filter {
-        it.sourceRawImpressionUploadResourceId ==
-          source.rawImpressionUpload.rawImpressionUploadResourceId
-      }
+    val matchingSteps = steps.filter {
+      it.sourceRawImpressionUploadResourceId ==
+        source.rawImpressionUpload.rawImpressionUploadResourceId
+    }
     if (
       !(operation.state in
         setOf(
@@ -1120,7 +1114,7 @@ class SpannerRawImpressionUploadService(
         })
     ) {
       throw Status.FAILED_PRECONDITION.withDescription(
-          "A newer source revision already owns processed output"
+          "A newer source revision already owns processed output",
         )
         .asRuntimeException()
     }
@@ -1128,7 +1122,7 @@ class SpannerRawImpressionUploadService(
   }
 
   override suspend fun getRawImpressionUpload(
-    request: GetRawImpressionUploadRequest
+    request: GetRawImpressionUploadRequest,
   ): RawImpressionUpload {
     if (request.dataProviderResourceId.isEmpty()) {
       throw RequiredFieldNotSetException("data_provider_resource_id")
@@ -1155,7 +1149,7 @@ class SpannerRawImpressionUploadService(
   }
 
   override suspend fun listRawImpressionUploads(
-    request: ListRawImpressionUploadsRequest
+    request: ListRawImpressionUploadsRequest,
   ): ListRawImpressionUploadsResponse {
     if (request.dataProviderResourceId.isEmpty()) {
       throw RequiredFieldNotSetException("data_provider_resource_id")
@@ -1194,15 +1188,14 @@ class SpannerRawImpressionUploadService(
         uploadFlow.collectIndexed { index, upload ->
           if (index == pageSize) {
             nextPageToken = listRawImpressionUploadsPageToken {
-              this.after =
-                ListRawImpressionUploadsPageTokenKt.after {
-                  createTime =
-                    this@listRawImpressionUploadsResponse.rawImpressionUploads.last().createTime
-                  rawImpressionUploadResourceId =
-                    this@listRawImpressionUploadsResponse.rawImpressionUploads
-                      .last()
-                      .rawImpressionUploadResourceId
-                }
+              this.after = ListRawImpressionUploadsPageTokenKt.after {
+                createTime =
+                  this@listRawImpressionUploadsResponse.rawImpressionUploads.last().createTime
+                rawImpressionUploadResourceId =
+                  this@listRawImpressionUploadsResponse.rawImpressionUploads
+                    .last()
+                    .rawImpressionUploadResourceId
+              }
             }
           } else {
             rawImpressionUploads += upload
@@ -1213,7 +1206,7 @@ class SpannerRawImpressionUploadService(
   }
 
   private suspend fun AsyncDatabaseClient.TransactionContext.hasAvailabilityHandoffOrCandidateGate(
-    dataProviderResourceId: String
+    dataProviderResourceId: String,
   ): Boolean {
     if (hasVidLabelingHealingDispatchGate(dataProviderResourceId)) return true
     val candidateFilter =

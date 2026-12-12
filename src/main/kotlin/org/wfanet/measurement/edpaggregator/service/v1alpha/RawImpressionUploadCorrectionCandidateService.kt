@@ -76,7 +76,7 @@ class RawImpressionUploadCorrectionCandidateService(
 ) : RawImpressionUploadCorrectionCandidateServiceCoroutineImplBase(coroutineContext) {
 
   override suspend fun quarantineRawImpressionUpload(
-    request: QuarantineRawImpressionUploadRequest
+    request: QuarantineRawImpressionUploadRequest,
   ): QuarantineRawImpressionUploadResponse {
     val parent = parseParent(request.parent)
     validateUuid(
@@ -101,7 +101,7 @@ class RawImpressionUploadCorrectionCandidateService(
                 doneBlobCreateTime = request.doneBlobCreateTime
               }
               requestId = request.requestId
-            }
+            },
           )
           .toPublic()
       } catch (e: StatusException) {
@@ -111,7 +111,7 @@ class RawImpressionUploadCorrectionCandidateService(
   }
 
   override suspend fun activateRawImpressionUpload(
-    request: ActivateRawImpressionUploadRequest
+    request: ActivateRawImpressionUploadRequest,
   ): RawImpressionUpload {
     val upload = parseUpload(request.name, "name")
     val source = parseUpload(request.sourceRawImpressionUpload, "source_raw_impression_upload")
@@ -130,7 +130,7 @@ class RawImpressionUploadCorrectionCandidateService(
             sourceRawImpressionUploadResourceId = source.rawImpressionUploadId
             evictionOperationId = operation.uploadHealingOperationId
             requestId = request.requestId
-          }
+          },
         )
         .toPublic()
     } catch (e: StatusException) {
@@ -139,7 +139,7 @@ class RawImpressionUploadCorrectionCandidateService(
   }
 
   override suspend fun registerRawImpressionUploadCorrectionCandidate(
-    request: RegisterRawImpressionUploadCorrectionCandidateRequest
+    request: RegisterRawImpressionUploadCorrectionCandidateRequest,
   ): RegisterRawImpressionUploadCorrectionCandidateResponse {
     val parent = parseParent(request.parent)
     val upload = parseUpload(request.rawImpressionUpload, "raw_impression_upload")
@@ -162,7 +162,7 @@ class RawImpressionUploadCorrectionCandidateService(
       else {
         val key =
           RawImpressionUploadCorrectionCandidateKey.fromName(
-            request.supersededRawImpressionUploadCorrectionCandidate
+            request.supersededRawImpressionUploadCorrectionCandidate,
           ) ?: invalid("superseded_raw_impression_upload_correction_candidate")
         if (key.parentKey != parent)
           invalid("superseded_raw_impression_upload_correction_candidate")
@@ -187,7 +187,7 @@ class RawImpressionUploadCorrectionCandidateService(
             supersededRawImpressionUploadCorrectionCandidateId =
               superseded?.rawImpressionUploadCorrectionCandidateId.orEmpty()
             requestId = request.requestId
-          }
+          },
         )
       } catch (e: StatusException) {
         throw translateCandidateError(e)
@@ -200,7 +200,7 @@ class RawImpressionUploadCorrectionCandidateService(
   }
 
   override suspend fun resolveRawImpressionUploadCorrectionCandidate(
-    request: ResolveRawImpressionUploadCorrectionCandidateRequest
+    request: ResolveRawImpressionUploadCorrectionCandidateRequest,
   ): ResolveRawImpressionUploadCorrectionCandidateResponse {
     val key = RawImpressionUploadCorrectionCandidateKey.fromName(request.name) ?: invalid("name")
     validateUuid(request.requestId, "request_id")
@@ -211,7 +211,7 @@ class RawImpressionUploadCorrectionCandidateService(
             dataProviderResourceId = key.dataProviderId
             rawImpressionUploadCorrectionCandidateId = key.rawImpressionUploadCorrectionCandidateId
             requestId = request.requestId
-          }
+          },
         )
       } catch (e: StatusException) {
         throw translateCandidateError(e)
@@ -222,7 +222,7 @@ class RawImpressionUploadCorrectionCandidateService(
   }
 
   override suspend fun purgeRawImpressionUploadCorrectionCandidates(
-    request: PurgeRawImpressionUploadCorrectionCandidatesRequest
+    request: PurgeRawImpressionUploadCorrectionCandidatesRequest,
   ): PurgeRawImpressionUploadCorrectionCandidatesResponse {
     val parent = parseParent(request.parent)
     if (request.pageSize < 0) invalid("page_size")
@@ -234,7 +234,7 @@ class RawImpressionUploadCorrectionCandidateService(
             pageSize =
               if (request.pageSize == 0) DEFAULT_PURGE_PAGE_SIZE
               else request.pageSize.coerceAtMost(MAX_PURGE_PAGE_SIZE)
-          }
+          },
         )
       } catch (e: StatusException) {
         throw translateCandidateError(e)
@@ -245,44 +245,41 @@ class RawImpressionUploadCorrectionCandidateService(
   }
 
   private fun RegisterRawImpressionUploadCorrectionCandidateRequest.ManifestComparison.toInternal(
-    parent: DataProviderKey
-  ): InternalCandidate.ManifestComparison =
-    InternalCandidateKt.manifestComparison {
-      priorManifest += priorManifestList.map { it.toInternal(parent) }
-      currentManifest += currentManifestList.map { it.toInternal(parent) }
-      differences +=
-        differencesList.map { difference ->
-          if (
-            difference.type ==
-              RawImpressionUploadCorrectionCandidate.ManifestDifference.Type.TYPE_UNSPECIFIED ||
-              difference.type ==
-                RawImpressionUploadCorrectionCandidate.ManifestDifference.Type.UNRECOGNIZED
-          )
-            invalid("manifest_comparison.differences.type")
-          InternalCandidateKt.manifestDifference {
-            type = InternalCandidate.ManifestDifference.Type.forNumber(difference.type.number)
-            if (difference.hasPrior()) prior = difference.prior.toInternal(parent)
-            if (difference.hasCurrent()) current = difference.current.toInternal(parent)
-          }
-        }
+    parent: DataProviderKey,
+  ): InternalCandidate.ManifestComparison = InternalCandidateKt.manifestComparison {
+    priorManifest += priorManifestList.map { it.toInternal(parent) }
+    currentManifest += currentManifestList.map { it.toInternal(parent) }
+    differences += differencesList.map { difference ->
+      if (
+        difference.type ==
+          RawImpressionUploadCorrectionCandidate.ManifestDifference.Type.TYPE_UNSPECIFIED ||
+          difference.type ==
+            RawImpressionUploadCorrectionCandidate.ManifestDifference.Type.UNRECOGNIZED
+      )
+        invalid("manifest_comparison.differences.type")
+      InternalCandidateKt.manifestDifference {
+        type = InternalCandidate.ManifestDifference.Type.forNumber(difference.type.number)
+        if (difference.hasPrior()) prior = difference.prior.toInternal(parent)
+        if (difference.hasCurrent()) current = difference.current.toInternal(parent)
+      }
     }
+  }
 
   private fun RegisterRawImpressionUploadCorrectionCandidateRequest.ManifestEntry.toInternal(
-    parent: DataProviderKey
-  ): InternalCandidate.ManifestEntry =
-    InternalCandidateKt.manifestEntry {
-      blobUri = this@toInternal.blobUri
-      blobGeneration = this@toInternal.blobGeneration
-      if (this@toInternal.hasEventDate()) eventDate = this@toInternal.eventDate
-      val owner =
-        parseUpload(
-          this@toInternal.outputSourceRawImpressionUpload,
-          "manifest_comparison.output_source_raw_impression_upload",
-        )
-      if (owner.parentKey != parent)
-        invalid("manifest_comparison.output_source_raw_impression_upload")
-      outputSourceRawImpressionUploadResourceId = owner.rawImpressionUploadId
-    }
+    parent: DataProviderKey,
+  ): InternalCandidate.ManifestEntry = InternalCandidateKt.manifestEntry {
+    blobUri = this@toInternal.blobUri
+    blobGeneration = this@toInternal.blobGeneration
+    if (this@toInternal.hasEventDate()) eventDate = this@toInternal.eventDate
+    val owner =
+      parseUpload(
+        this@toInternal.outputSourceRawImpressionUpload,
+        "manifest_comparison.output_source_raw_impression_upload",
+      )
+    if (owner.parentKey != parent)
+      invalid("manifest_comparison.output_source_raw_impression_upload")
+    outputSourceRawImpressionUploadResourceId = owner.rawImpressionUploadId
+  }
 
   private fun parseParent(name: String): DataProviderKey {
     if (name.isEmpty()) required("parent")
@@ -310,7 +307,7 @@ class RawImpressionUploadCorrectionCandidateService(
   }
 
   override suspend fun getRawImpressionUploadCorrectionCandidate(
-    request: GetRawImpressionUploadCorrectionCandidateRequest
+    request: GetRawImpressionUploadCorrectionCandidateRequest,
   ): RawImpressionUploadCorrectionCandidate {
     if (request.name.isEmpty()) required("name")
     val key = RawImpressionUploadCorrectionCandidateKey.fromName(request.name) ?: invalid("name")
@@ -320,7 +317,7 @@ class RawImpressionUploadCorrectionCandidateService(
           internalGetCandidateRequest {
             dataProviderResourceId = key.dataProviderId
             rawImpressionUploadCorrectionCandidateId = key.rawImpressionUploadCorrectionCandidateId
-          }
+          },
         )
       } catch (e: StatusException) {
         throw translateCandidateError(e)
@@ -329,7 +326,7 @@ class RawImpressionUploadCorrectionCandidateService(
   }
 
   override suspend fun listRawImpressionUploadCorrectionCandidates(
-    request: ListRawImpressionUploadCorrectionCandidatesRequest
+    request: ListRawImpressionUploadCorrectionCandidatesRequest,
   ): ListRawImpressionUploadCorrectionCandidatesResponse {
     if (request.parent.isEmpty()) required("parent")
     val dataProviderKey = DataProviderKey.fromName(request.parent) ?: invalid("parent")
@@ -371,13 +368,12 @@ class RawImpressionUploadCorrectionCandidateService(
               else request.pageSize.coerceAtMost(MAX_PAGE_SIZE)
             if (internalPageToken != null) pageToken = internalPageToken
             if (request.hasFilter()) {
-              filter =
-                InternalListCandidatesRequestKt.filter {
-                  stateIn += request.filter.stateInList.map { it.toInternal() }
-                  classificationIn += request.filter.classificationInList.map { it.toInternal() }
-                }
+              filter = InternalListCandidatesRequestKt.filter {
+                stateIn += request.filter.stateInList.map { it.toInternal() }
+                classificationIn += request.filter.classificationInList.map { it.toInternal() }
+              }
             }
-          }
+          },
         )
       } catch (e: StatusException) {
         throw translateCandidateError(e)
@@ -392,7 +388,7 @@ class RawImpressionUploadCorrectionCandidateService(
   }
 
   private fun InternalCandidate.toPublic(
-    includeDifferences: Boolean = false
+    includeDifferences: Boolean = false,
   ): RawImpressionUploadCorrectionCandidate = rawImpressionUploadCorrectionCandidate {
     name =
       RawImpressionUploadCorrectionCandidateKey(

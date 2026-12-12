@@ -225,7 +225,7 @@ class VidLabelingHealingController(
               VidLabelingHealingControllerEventSink.Event.Type.NEEDS_ATTENTION
             },
             config.name,
-          )
+          ),
         )
         logger.log(Level.WARNING, "Healing controller could not process ${config.name}", e)
       }
@@ -248,7 +248,7 @@ class VidLabelingHealingController(
               VidLabelingHealingControllerEventSink.Event.Type.STALLED,
               config.name,
               after.name,
-            )
+            ),
           )
         }
         return
@@ -281,12 +281,11 @@ class VidLabelingHealingController(
     check(blocking.size <= 1) { "${config.name} has multiple active healing operations" }
     if (blocking.isNotEmpty()) return
 
-    val drafts =
-      operations.filter {
-        it.state == UploadHealingOperation.State.APPROVAL_REQUIRED ||
-          it.state == UploadHealingOperation.State.NEEDS_ATTENTION &&
-            it.resumeState == UploadHealingOperation.State.STATE_UNSPECIFIED
-      }
+    val drafts = operations.filter {
+      it.state == UploadHealingOperation.State.APPROVAL_REQUIRED ||
+        it.state == UploadHealingOperation.State.NEEDS_ATTENTION &&
+          it.resumeState == UploadHealingOperation.State.STATE_UNSPECIFIED
+    }
     check(drafts.size <= 1) { "${config.name} has multiple mutable correction plans" }
     val draft = drafts.singleOrNull()
     val summaries =
@@ -312,7 +311,7 @@ class VidLabelingHealingController(
           .minWith(
             compareBy<RawImpressionUploadCorrectionCandidate> { it.createTime.seconds }
               .thenBy { it.createTime.nanos }
-              .thenBy { it.name }
+              .thenBy { it.name },
           )
           .let {
             requireNotNull(RawImpressionUploadCorrectionCandidateKey.fromName(it.name))
@@ -326,24 +325,22 @@ class VidLabelingHealingController(
         val ownersByCandidate = candidates.associate { it.name to currentOwnerNames(it) }
         val ownerNames = ownersByCandidate.values.flatten().distinct()
         val owners = ownerNames.associateWith { getUpload(it) }
-        val plannerCandidates =
-          candidates.map { candidate ->
-            val historicalOwnerNames = ownersByCandidate.getValue(candidate.name)
-            val historicalOwners =
-              historicalOwnerNames.map { ownerName ->
-                RawImpressionUploadCorrectionPlanner.HistoricalOwner(
-                  ownerName,
-                  owners.getValue(ownerName).createTime.toInstant(),
-                )
-              }
-            val candidateUpload = getUpload(candidate.rawImpressionUpload)
-            RawImpressionUploadCorrectionPlanner.Candidate(
-              candidate.name,
-              candidate.createTime.toInstant(),
-              historicalOwners,
-              supersedingRevisions(candidateUpload, historicalOwnerNames),
+        val plannerCandidates = candidates.map { candidate ->
+          val historicalOwnerNames = ownersByCandidate.getValue(candidate.name)
+          val historicalOwners = historicalOwnerNames.map { ownerName ->
+            RawImpressionUploadCorrectionPlanner.HistoricalOwner(
+              ownerName,
+              owners.getValue(ownerName).createTime.toInstant(),
             )
           }
+          val candidateUpload = getUpload(candidate.rawImpressionUpload)
+          RawImpressionUploadCorrectionPlanner.Candidate(
+            candidate.name,
+            candidate.createTime.toInstant(),
+            historicalOwners,
+            supersedingRevisions(candidateUpload, historicalOwnerNames),
+          )
+        }
         plannerFactory(config)
           .plan(
             plannerCandidates,
@@ -372,8 +369,9 @@ class VidLabelingHealingController(
           uploadHealingOperation = plan,
           uploadHealingOperationId = operationId,
           etag = draft?.etag.orEmpty(),
-          requestId = RequestIds.forReconcileUploadHealingOperation(operationId, plan.toByteArray()),
-        )
+          requestId =
+            RequestIds.forReconcileUploadHealingOperation(operationId, plan.toByteArray()),
+        ),
       )
     eventSink.record(
       VidLabelingHealingControllerEventSink.Event(
@@ -386,12 +384,12 @@ class VidLabelingHealingController(
         },
         config.name,
         reconciled.name,
-      )
+      ),
     )
   }
 
   private suspend fun currentOwnerNames(
-    candidate: RawImpressionUploadCorrectionCandidate
+    candidate: RawImpressionUploadCorrectionCandidate,
   ): List<String> {
     val detectedOwners =
       candidate.manifestDifferencesList
@@ -504,7 +502,7 @@ class VidLabelingHealingController(
                 key.uploadHealingOperationId,
                 acquireState.name,
               )
-          }
+          },
         )
       }
     var fenceState = acquiredFence.state
@@ -528,7 +526,7 @@ class VidLabelingHealingController(
                     nextState.name,
                     fenceEtag,
                   )
-              }
+              },
             )
           }
           .etag
@@ -549,7 +547,7 @@ class VidLabelingHealingController(
                 nextState.name,
                 fenceEtag,
               )
-          }
+          },
         )
       }
     }
@@ -577,7 +575,7 @@ class VidLabelingHealingController(
         etag = operation.etag,
         requestId =
           RequestIds.forFinalizeUploadHealingOperation(operation.name, manifestBytes.toByteArray()),
-      )
+      ),
     )
   }
 
@@ -643,7 +641,7 @@ class VidLabelingHealingController(
             source.name,
             group.map { it.cmmsModelLine }.distinct(),
             operation.name,
-          )
+          ),
         )
       return
     }
@@ -690,7 +688,7 @@ class VidLabelingHealingController(
               recovery.sourceUpload,
               recovery.modelLines,
               operation.name,
-            )
+            ),
           )
         return
       }
@@ -785,7 +783,7 @@ class VidLabelingHealingController(
               if (e.isTransient()) throw e
               error(
                 "Done object metadata read failed for path hash $pathHash: " +
-                  e::class.simpleName.orEmpty()
+                  e::class.simpleName.orEmpty(),
               )
             }
           checkNotNull(metadata) { "Done object metadata is missing for path hash $pathHash" }
@@ -810,7 +808,7 @@ class VidLabelingHealingController(
   }
 
   private suspend fun availabilityHandoffUploadNames(
-    operation: UploadHealingOperation
+    operation: UploadHealingOperation,
   ): List<String> {
     val replacementNames =
       operation.stepsList.map { it.replacementRawImpressionUpload }.filter { it.isNotEmpty() }
@@ -834,7 +832,7 @@ class VidLabelingHealingController(
     val candidate =
       getCandidate(candidateNames.single()).also {
         check(
-          it.decision == RawImpressionUploadCorrectionCandidate.Decision.DECISION_APPLY_CANDIDATE
+          it.decision == RawImpressionUploadCorrectionCandidate.Decision.DECISION_APPLY_CANDIDATE,
         ) {
           "Correction candidate ${it.name} is not approved for replacement"
         }
@@ -921,7 +919,7 @@ class VidLabelingHealingController(
           manifestReader.readPersisted(upload.doneBlobUri, doneBlobGeneration, persistedManifest)
         } else {
           manifestReader.read(upload.doneBlobUri, doneBlobGeneration, persistedManifest)
-        }
+        },
       )
     if (liveDigest != persistedDigest) {
       throw ManifestMismatchException("Live manifest no longer matches ${upload.name}")
@@ -930,7 +928,7 @@ class VidLabelingHealingController(
   }
 
   private suspend fun effectivePersistedManifest(
-    upload: RawImpressionUpload
+    upload: RawImpressionUpload,
   ): List<RawImpressionUploadManifestClassifier.File> {
     val parent = requireNotNull(RawImpressionUploadKey.fromName(upload.name)).parentKey.toName()
     val revisions =
@@ -966,7 +964,7 @@ class VidLabelingHealingController(
   }
 
   private suspend fun listPersistedFiles(
-    uploadName: String
+    uploadName: String,
   ): List<RawImpressionUploadManifestClassifier.File> {
     val files = mutableListOf<RawImpressionUploadManifestClassifier.File>()
     var pageToken = ""
@@ -977,7 +975,7 @@ class VidLabelingHealingController(
             listRawImpressionUploadFilesRequest {
               parent = uploadName
               this.pageToken = pageToken
-            }
+            },
           )
         }
       files +=
@@ -1021,7 +1019,7 @@ class VidLabelingHealingController(
             action.name,
             "$replacementName:$recoveryDoneBlobGeneration",
           ),
-      )
+      ),
     )
   }
 
@@ -1036,7 +1034,7 @@ class VidLabelingHealingController(
         state = state,
         requestId =
           RequestIds.forAdvanceUploadHealingOperation(operation.name, state.name, operation.etag),
-      )
+      ),
     )
 
   private suspend fun moveToNeedsAttention(operationName: String, cause: Throwable) {
@@ -1062,7 +1060,7 @@ class VidLabelingHealingController(
         },
         requireNotNull(UploadHealingOperationKey.fromName(operationName)).parentKey.toName(),
         operationName,
-      )
+      ),
     )
     logger.log(Level.SEVERE, "Healing operation $operationName needs attention", cause)
   }
@@ -1073,7 +1071,7 @@ class VidLabelingHealingController(
   private suspend fun getCandidate(name: String): RawImpressionUploadCorrectionCandidate =
     rpcThrottlers.metadataRead.onReady {
       candidatesStub.getRawImpressionUploadCorrectionCandidate(
-        getRawImpressionUploadCorrectionCandidateRequest { this.name = name }
+        getRawImpressionUploadCorrectionCandidateRequest { this.name = name },
       )
     }
 
@@ -1094,10 +1092,11 @@ class VidLabelingHealingController(
           candidatesStub.listRawImpressionUploadCorrectionCandidates(
             listRawImpressionUploadCorrectionCandidatesRequest {
               this.parent = parent
-              filter =
-                ListRawImpressionUploadCorrectionCandidatesRequestKt.filter { stateIn += states }
+              filter = ListRawImpressionUploadCorrectionCandidatesRequestKt.filter {
+                stateIn += states
+              }
               this.pageToken = pageToken
-            }
+            },
           )
         }
       candidates += response.rawImpressionUploadCorrectionCandidatesList
@@ -1119,7 +1118,7 @@ class VidLabelingHealingController(
             this.parent = parent
             filter = ListUploadHealingOperationsRequestKt.filter { stateIn += states }
             this.pageToken = pageToken
-          }
+          },
         )
       operations += response.uploadHealingOperationsList
       pageToken = response.nextPageToken
@@ -1151,14 +1150,13 @@ class VidLabelingHealingController(
       } else {
         null
       }
-    val exactReplacement =
-      revisions.singleOrNull {
-        (approvedUpload == null || it.name == approvedUpload) &&
-          (recordedGeneration == null || it.doneBlobGeneration == recordedGeneration) &&
-          (approvedUpload != null || recordedGeneration != null) &&
-          it.uploadHealingOperation == operation.name &&
-          (approvedUpload != null || it.replacesRawImpressionUpload == sourceName)
-      }
+    val exactReplacement = revisions.singleOrNull {
+      (approvedUpload == null || it.name == approvedUpload) &&
+        (recordedGeneration == null || it.doneBlobGeneration == recordedGeneration) &&
+        (approvedUpload != null || recordedGeneration != null) &&
+        it.uploadHealingOperation == operation.name &&
+        (approvedUpload != null || it.replacesRawImpressionUpload == sourceName)
+    }
     val latest = exactReplacement ?: findLatestUpload(revisions) ?: return null
     val inPlaceRecovery =
       latest.name == sourceName &&
@@ -1221,7 +1219,7 @@ class VidLabelingHealingController(
               this.parent = parent
               filter = ListRawImpressionUploadsRequestKt.filter { this.doneBlobUri = doneBlobUri }
               this.pageToken = pageToken
-            }
+            },
           )
         }
       uploads += response.rawImpressionUploadsList
@@ -1240,7 +1238,7 @@ class VidLabelingHealingController(
             listRawImpressionUploadModelLinesRequest {
               parent = uploadName
               this.pageToken = pageToken
-            }
+            },
           )
         }
       rows += response.rawImpressionUploadModelLinesList
@@ -1261,7 +1259,7 @@ class VidLabelingHealingController(
                 blobType = RankIndexBlob.BlobType.SNAPSHOT
                 this.cmmsModelLine = cmmsModelLine
               }
-          }
+          },
         )
       }
     return response.rankIndexBlobsCount > 0
@@ -1324,13 +1322,12 @@ class VidLabelingHealingController(
       planFormatVersion = this@toPublicPlan.planFormatVersion
       outputManifestState =
         UploadHealingOperation.OutputManifestState.forNumber(
-          this@toPublicPlan.outputManifestState.number
+          this@toPublicPlan.outputManifestState.number,
         )
       reason = this@toPublicPlan.reason
-      rawImpressionUploadCorrectionCandidates +=
-        rawImpressionUploadCorrectionCandidateIdsList.map {
-          RawImpressionUploadCorrectionCandidateKey(dataProviderResourceId, it).toName()
-        }
+      rawImpressionUploadCorrectionCandidates += rawImpressionUploadCorrectionCandidateIdsList.map {
+        RawImpressionUploadCorrectionCandidateKey(dataProviderResourceId, it).toName()
+      }
       steps +=
         this@toPublicPlan.stepsList.map { step ->
           val source =
@@ -1421,7 +1418,7 @@ class VidLabelingHealingController(
       badUploads.toList(),
       operationId,
       recoveryTargets(
-        RawImpressionUploadModelLine.RecoveryAction.RECOVERY_ACTION_OPERATOR_RECOVERY
+        RawImpressionUploadModelLine.RecoveryAction.RECOVERY_ACTION_OPERATOR_RECOVERY,
       ),
       recoveryTargets(RawImpressionUploadModelLine.RecoveryAction.RECOVERY_ACTION_EDP_CORRECTION),
       outputManifestsFinalized =
