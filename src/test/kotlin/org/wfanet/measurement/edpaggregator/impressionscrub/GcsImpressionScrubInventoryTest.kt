@@ -26,6 +26,7 @@ import org.junit.Test
 import org.mockito.kotlin.mock
 import org.mockito.kotlin.verifyNoInteractions
 import org.wfanet.measurement.common.grpc.testing.GrpcTestServerRule
+import org.wfanet.measurement.common.throttler.Throttler
 import org.wfanet.measurement.edpaggregator.impressionscrub.GcsImpressionScrubFiles.ObjectPrefix
 import org.wfanet.measurement.edpaggregator.v1alpha.ListRawImpressionUploadFilesRequest
 import org.wfanet.measurement.edpaggregator.v1alpha.RawImpressionUploadFileServiceGrpcKt.RawImpressionUploadFileServiceCoroutineImplBase
@@ -35,6 +36,14 @@ import org.wfanet.measurement.edpaggregator.v1alpha.rawImpressionUploadFile
 
 class GcsImpressionScrubInventoryTest {
   private val storage: Storage = mock()
+  private var inventoryPermits = 0
+  private val throttler =
+    object : Throttler {
+      override suspend fun <T> onReady(block: suspend () -> T): T {
+        inventoryPermits++
+        return block()
+      }
+    }
   private val fileRequests = mutableListOf<ListRawImpressionUploadFilesRequest>()
   private var unknownLateGeneration = false
 
@@ -79,6 +88,7 @@ class GcsImpressionScrubInventoryTest {
   fun `planning pages through exact registrations without touching GCS`() =
     runBlocking<Unit> {
       val files = inventory().registeredBefore(Instant.ofEpochSecond(20)).toList()
+      assertThat(inventoryPermits).isEqualTo(2)
       assertThat(files.map { it.version.generation to it.sizeBytes })
         .containsExactly(5L to 50L, 9L to 90L)
         .inOrder()
@@ -117,6 +127,7 @@ class GcsImpressionScrubInventoryTest {
       ranks = mock(),
       rankSource = null,
       eventIdColumns = emptySet(),
+      metadataReadThrottler = throttler,
     )
 
   companion object {

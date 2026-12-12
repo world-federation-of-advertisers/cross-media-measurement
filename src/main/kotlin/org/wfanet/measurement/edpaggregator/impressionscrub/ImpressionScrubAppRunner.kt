@@ -21,6 +21,7 @@ import com.google.crypto.tink.streamingaead.StreamingAeadConfig
 import java.util.Properties
 import kotlinx.coroutines.Dispatchers
 import org.wfanet.measurement.common.commandLineMain
+import org.wfanet.measurement.common.throttler.MaximumRateThrottler
 import org.wfanet.measurement.edpaggregator.BaseTeeAppRunner
 import org.wfanet.measurement.edpaggregator.impressionscrub.GcsImpressionScrubFiles.ObjectPrefix
 import org.wfanet.measurement.edpaggregator.runBlockingWithTelemetry
@@ -61,6 +62,8 @@ class ImpressionScrubAppRunner : BaseTeeAppRunner() {
     val uploads = RawImpressionUploadServiceCoroutineStub(metadataApi)
     val files = RawImpressionUploadFileServiceCoroutineStub(metadataApi)
     val ranks = RankIndexBlobServiceCoroutineStub(metadataApi)
+    val metadataReadThrottler =
+      MaximumRateThrottler(config.metadataInventoryRequestsPerSecond.toDouble())
 
     val inventoryFor =
       mutableMapOf<String, (ImpressionScrubScope.ReferenceBuckets) -> GcsImpressionScrubInventory>()
@@ -114,6 +117,7 @@ class ImpressionScrubAppRunner : BaseTeeAppRunner() {
             rankSource,
             columns,
             managedRaw,
+            metadataReadThrottler,
           )
         }
         val raw =
