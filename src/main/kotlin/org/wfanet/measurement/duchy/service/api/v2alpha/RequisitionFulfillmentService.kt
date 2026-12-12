@@ -439,7 +439,11 @@ class RequisitionFulfillmentService(
           ) {
             "encrypted_fulfillment_details requires the ENCRYPTED_FREQUENCY_VECTOR data format"
           }
-          encryptedFulfillmentDetails = source.encryptedFulfillmentDetails.toByteString()
+          encryptedFulfillmentDetails =
+            RequisitionDetailsKt.RequisitionProtocolKt.TrusTeeV2Kt.encryptedFulfillmentDetails {
+              ciphertext = source.encryptedFulfillmentDetails.ciphertext
+              typeUrl = source.encryptedFulfillmentDetails.typeUrl
+            }
         }
         Header.TrusTeeV2.DetailsCase.DETAILS_NOT_SET -> {}
       }
