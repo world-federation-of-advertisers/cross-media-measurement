@@ -711,10 +711,10 @@ class BasicReportsService(
         }
     // A multimeasurement BasicReport is planned before anything is created, so that one with no
     // multimeasurement form leaves nothing behind. A retry of an existing BasicReport plans
-    // nothing,
-    // since the create call returns the existing one.
+    // nothing, since the create call returns the existing one, which may have been created on the
+    // legacy path and so not fit the multimeasurement limits.
     val reportComputations: List<ReportComputation> =
-      if (preparation == null || !isMultimeasurement(parentKey)) {
+      if (preparation == null || !isMultimeasurement(parentKey) || isRetryOfSavedReport(request)) {
         emptyList()
       } else {
         val components: Map<String, ReportingSet> =
@@ -1052,6 +1052,20 @@ class BasicReportsService(
           "Reporting supports versions up to $maxEventTemplateVersion."
       )
       .asRuntimeException()
+  }
+
+  /**
+   * Returns whether [request] is a retry of a saved `BasicReport` with the same inputs, which the
+   * create call returns as is.
+   */
+  private suspend fun isRetryOfSavedReport(request: CreateBasicReportRequest): Boolean {
+    if (request.requestId.isEmpty()) {
+      return false
+    }
+    val parentKey = checkNotNull(MeasurementConsumerKey.fromName(request.parent))
+    val saved: InternalBasicReport =
+      findBasicReportById(parentKey.measurementConsumerId, request.basicReportId) ?: return false
+    return matchesSavedCreateRequest(saved, request)
   }
 
   /** Finds a candidate for an idempotent retry by its public report ID. */

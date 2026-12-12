@@ -3727,6 +3727,49 @@ class BasicReportsServiceTest {
   }
 
   @Test
+  fun `createBasicReport returns the legacy BasicReport when retried after rollout is turned on`():
+    Unit = runBlocking {
+    // A k_plus_reach above the multimeasurement limit is valid on the legacy path.
+    val request =
+      createMultimeasurementBasicReportRequest().copy {
+        requestId = UUID.randomUUID().toString()
+        basicReport =
+          basicReport.copy {
+            resultGroupSpecs[0] =
+              resultGroupSpecs[0].copy {
+                resultGroupMetricSpec =
+                  resultGroupMetricSpec.copy {
+                    component =
+                      component.copy {
+                        nonCumulative =
+                          nonCumulative.copy {
+                            kPlusReach = MultimeasurementCompiler.MAX_FREQUENCY + 1
+                          }
+                      }
+                  }
+              }
+          }
+      }
+    val created: BasicReport =
+      withPrincipalAndScopes(PRINCIPAL, SCOPES) {
+        buildMultimeasurementService(multimeasurementBasicReportsEnabled = false)
+          .createBasicReport(request)
+      }
+
+    val retried: BasicReport =
+      withPrincipalAndScopes(PRINCIPAL, SCOPES) {
+        buildMultimeasurementService(multimeasurementBasicReportsEnabled = true)
+          .createBasicReport(request)
+      }
+
+    assertThat(retried.name).isEqualTo(created.name)
+    assertThat(retried.state).isEqualTo(created.state)
+    verify(reportsServiceMock).createReport(any())
+    assertThat(getInternalBasicReport(request.basicReportId).state)
+      .isEqualTo(InternalBasicReport.State.REPORT_CREATED)
+  }
+
+  @Test
   fun `createBasicReport compiles a multi-component spec with only component metrics`(): Unit =
     runBlocking {
       val measurementConsumerKey = MeasurementConsumerKey(CMMS_MEASUREMENT_CONSUMER_ID)
