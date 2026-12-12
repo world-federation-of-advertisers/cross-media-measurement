@@ -138,6 +138,7 @@ class RequisitionsServiceTest {
           fulfillingComputationParticipant =
             "computations/$EXTERNAL_COMPUTATION_ID_STRING/participants/$DUCHY_ID"
           nonce = NONCE
+          dataProvider = "dataProviders/${externalIdToApiId(EXTERNAL_DATA_PROVIDER_ID)}"
           fulfillmentContext = request.fulfillmentContext
         }
       )
