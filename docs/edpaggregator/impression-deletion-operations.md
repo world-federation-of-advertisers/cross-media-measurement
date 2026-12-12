@@ -98,44 +98,36 @@ route as for other EDPA WorkItems. Add this queue to the Control Plane config on
 and worker are ready. The queue accepts
 `type.googleapis.com/wfa.measurement.securecomputation.controlplane.v1alpha.WorkItem.WorkItemParams`.
 
-### Disable GCS soft delete before enabling deletion
+### Manage GCS soft-delete retention
 
-The worker processes live and noncurrent generations from GCS Object Versioning.
-It does not list, restore, or remove soft-deleted objects. Disable the bucket's
-soft delete policy for every configured raw, managed raw,
-private staging, rank-map, and request input bucket. Keep soft delete disabled
-while these buckets are used for deletion. GCS applies this setting to the whole
-bucket; use dedicated buckets if other data requires soft delete.
+Operators manage soft-deleted copies separately under their market's erasure
+policy. EDPA cleans registered data and verifies cleanup of live and
+noncurrent staging generations. GCS can retain soft-deleted copies of raw
+files, rank maps, request files, and staging objects until their retention
+expires.
 
-1. Disable soft delete on each bucket where it is enabled. For Terraform-managed buckets,
-   set `soft_delete_policy { retention_duration_seconds = 0 }` and apply the Terraform
-   configuration. For buckets you manage directly, use the Google Cloud CLI.
+The Terraform fixture disables soft delete. Use the same setting on a
+dedicated staging bucket if the market wants GCS to remove temporary copies
+when EDPA deletes them.
 
-   ```sh
-   gcloud storage buckets update --clear-soft-delete gs://BUCKET
-   ```
+```hcl
+soft_delete_policy {
+  retention_duration_seconds = 0
+}
+```
 
-   Confirm that each bucket reports `softDeletePolicy.retentionDurationSeconds` of
-   `0` with `gcloud storage buckets describe gs://BUCKET --raw --format=json`.
-   GCS enables soft delete by default on new buckets.
-2. For each bucket that had soft delete enabled, list the objects GCS still retains.
-
-   ```sh
-   gcloud storage ls 'gs://BUCKET/**' --soft-deleted
-   ```
-
-   GCS keeps previously soft-deleted objects until their original retention periods
-   expire. Confirm that the [soft-deleted object listing](https://cloud.google.com/storage/docs/use-soft-deleted-objects#list-all-soft-deleted-objects)
-   shows no objects before accepting deletion requests. Resolve any permission or
-   request errors and run the listing again.
-3. When upgrading a worker that supported soft-deleted files, finish all active
-   deletions before switching worker versions.
+For a directly managed bucket, use
+`gcloud storage buckets update --clear-soft-delete gs://BUCKET` to disable soft
+delete. List copies that GCS retains with
+`gcloud storage ls 'gs://BUCKET/**' --soft-deleted`. Copies that already
+entered soft delete keep their original expiration date.
 
 ### Configure worker storage and KMS
 
-Enable Object Versioning on the raw and rank publication destination buckets. Give the worker
-`storage.buckets.get` there so it can verify that the registered generation will remain available
-until publication finalizes.
+Object Versioning is optional for deletion. Keep every registered generation
+readable until it is replaced or removed from Metadata Storage. With versioning
+off, overwriting an object can remove a required generation and leave its
+deletion request open.
 Give the worker permission to use each configured EDP's Cloud KMS key and only the required
 impression and staging storage. Use a dedicated private staging prefix for each EDP. The worker
 retains temporary replacements needed to recover an interrupted publication, then removes and
@@ -241,7 +233,8 @@ lifecycle_rule {
 }
 ```
 
-Use the retention period your market requires. Limit the rule to prefixes
+Choose a retention period that meets your market's erasure deadline, such as 10
+or 30 days. Limit the rule to prefixes
 where no registration or job can still need an expired generation. A new
 upload at the same object name can make a registered generation noncurrent.
 Deleting it before EDPA moves the registration would break labeling or replay.
@@ -317,30 +310,24 @@ the new deletion worker with rank map deletion enabled.
 
 ### Upgrade or roll back a preview deployment
 
-Deploy the impression scrub worker and its queue before submitting requests.
-Before upgrading a deployment that ran the preview worker, pause submissions and retry or finish
-earlier WorkItems while the preview worker is still deployed. Reconcile any unfinished file
-publications and release their provider fences. The CMMS dev rollout checks all three conditions
-before pausing the existing deployment. It stops if any work remains or if the check cannot read
-the Secure Computation and EDPA Spanner databases using the deployment service account. Fresh
-installations have no preview work to drain; the preview lane was only deployed in dev. To retry a
-terminal failure after upgrading, first confirm it has no unfinished publication or fence, then
-submit a new request.
+For a fresh installation, apply the Metadata Storage migration, deploy its
+internal and public services, and provision the deletion worker and queue
+before submitting a request.
 
-Apply the Metadata Storage schema migration and upgrade its backend and public service before
-enabling the new worker and CLI.
+When replacing a preview deployment, use the same procedure for an upgrade or rollback:
 
-Before upgrading a preview worker that cleared only the matching column, pause
-new deletions and let active requests, including pending publications, finish
-with their original worker pool. Replace all workers before resuming submissions.
-The new worker refuses older plans, batch receipts, and pending raw replacements
-because they may leave other identity fields intact. Use the same drain before
-rolling back.
-
-Pause new submissions and upgrade the entire deletion worker pool before
-resuming. Older workers cannot read a new-format batch with dated files,
-even if it contains only one file or one date. Before rolling back, let
-deletions whose plans were sealed by the new workers reach a terminal state.
+1. Pause new submissions. Let active deletions finish on the current worker
+   pool. Retry failed WorkItems, reconcile pending file publications, and
+   release their provider fences. The CMMS dev rollout checks for unfinished
+   work before stopping the old deployment. If the check cannot read Secure
+   Computation or Metadata Storage, fix its database access and retry.
+2. Stop the entire old worker pool. Apply any required Metadata Storage
+   migration, deploy its internal and public services, and deploy workers and
+   the CLI from the intended release.
+3. Resume submissions after all replacement workers are running. To retry a
+   terminal preview failure,
+   verify that its publication journal and provider fence are clear, then
+   submit a new request.
 
 ### Upgrade from the prerelease labeled-file deletion worker
 
@@ -369,11 +356,11 @@ stored results. You do not need to generate Parquet files by hand.
 
 Follow the [EDP onboarding guide](README.md) to register a synthetic
 DataProvider and give it its own Cloud KMS test key and GCS bucket. On the
-fixture bucket, enable Object Versioning and disable retention, object holds,
-and soft delete. Do not use this DataProvider or bucket for real impressions. Run only one smoke test
-for this provider at a time. Follow the [GCS storage requirement](#disable-gcs-soft-delete-before-enabling-deletion)
-for the fixture and request input buckets before running the smoke test. The
-command checks that soft delete is disabled before writing any fixtures.
+fixture bucket, disable retention locks and object holds. Enable Object Versioning
+to also verify that an unregistered archived generation stays outside the deletion scope.
+Use this bucket only for synthetic data and run one smoke test per provider at a time.
+Follow your market's [soft-delete retention policy](#manage-gcs-soft-delete-retention)
+for fixture and request files.
 
 Set the bucket label `edpa-deletion-fixture` to the first 32 lowercase hex
 characters of the SHA-256 of the full, case-sensitive DataProvider resource
@@ -458,9 +445,9 @@ for each stage, pass a duration such as `--operation-timeout=PT1H`.
    Parquet file with a matching row and a control row. It uses the same two
    synthetic identities on both days. The data columns are encrypted with
    the test KMS key; the plaintext footer contains `event_date` so EDPA can
-   register the file. The CLI uploads two versions of
-   `<raw-prefix>/<UTC-date>/smoke-<RUN_UUID>.parquet` to create an archived
-   generation. It uploads the empty `<raw-prefix>/<UTC-date>/done` marker
+   register the file. With Object Versioning enabled, the CLI uploads two
+   generations of `<raw-prefix>/<UTC-date>/smoke-<RUN_UUID>.parquet` to create
+   an archive for verification. It uploads the empty `<raw-prefix>/<UTC-date>/done` marker
    last. Look for `Uploaded synthetic date ...` for both dates.
 2. **Wait for the files to register and label.** The command waits for both
    uploads to reach `COMPLETED` and confirms that Metadata Storage registered
@@ -478,8 +465,8 @@ for each stage, pass a duration such as `--operation-timeout=PT1H`.
    matching rows, both identity columns must be NULL. The control rows,
    event data, and campaign data must be unchanged. It checks encryption
    metadata on every Parquet column chunk and verifies that the file cannot be
-   read without KMS. It confirms that the unregistered archive fixture
-   remains available for the operator's separate cleanup. For rank cleanup,
+   read without KMS. When the command created an archive, it confirms
+   the archive is still available for the operator's separate cleanup. For rank cleanup,
    it checks that the
    matching assignments disappeared and that retained ranks, last-seen dates,
    and rank bounds stayed intact. The command prints `PASS` only after
@@ -694,9 +681,7 @@ and another deletion for the same EDP cannot start. The worker error identifies
 the unresolved attempt and its writer record under the request's private manifest
 prefix. Escalate an unresolved upload to the storage operator; do not delete
 the records or treat elapsed time as proof of cleanup. Keep writer, session, and
-confirmation records available for the whole request. The first production rollout of
-writer tracking must include resumable upload recovery
-([#5132](https://github.com/world-federation-of-advertisers/cross-media-measurement/pull/5132)).
+confirmation records available for the whole request.
 An older writer record can be left behind if Storage saves it but the worker does
 not receive the response. The recovery worker cannot verify records written by
 that older protocol. Finish active requests and stop workers that use an earlier
@@ -766,12 +751,14 @@ This allows up to 2,000 files in flight across the worker pool. Start with
 without memory pressure or increased retries. Keep the default batch size
 limits initially so the queue can spread work across the pool.
 
-Aim for **at least 50 file generations checked per second** in a representative
-synthetic run. At 30 seconds per generation on average and 75% worker
-utilization, 100 VMs can scan 4.5 million generations in about 25 hours. At
-one minute per generation and the same utilization, the scan alone takes
-about 50 hours. Count registered older generations that will be read and include a
-realistic number of matching files that need rewriting. Watch VM memory,
+Aim for **at least 50 file generations processed per second** in a representative
+synthetic run. With 100 VMs and 20 processing slots per VM, 75% utilization
+means 1,500 slots are busy on average. If a generation takes 30 seconds on
+average to check and, when needed, rewrite and verify, 1,500 slots process
+50 generations per second. That is about 25 hours for 4.5 million generations.
+At 60 seconds per generation and the same utilization, 25 generations per
+second takes about 50 hours. Count registered older generations and
+include a realistic share of files that need rewriting. Watch VM memory,
 Cloud Storage and Cloud KMS throttling, and retries.
 
 The throughput target applies to parallel file processing. One worker runs
@@ -785,11 +772,9 @@ again after rank cleanup, while the raw staging and cutover continue.
 Measure elapsed time from request acceptance to `SUCCEEDED`. For rank-map
 deletion, also record time from acceptance to `RANKS_CLEANED` to measure the
 wait for memoized work. Record time under each publication fence separately.
-Use the expected match rate and rank-map inventory in the load
-test. Each upload writes a day-only map and a cumulative snapshot per model
-line and subpool.
-The day-only maps can age out; snapshots remain. Confirm the combined time
-fits within 48 hours before setting that expectation for production.
+Use the expected match rate and rank-map inventory in the load test. Include
+retained day-only maps and live cumulative snapshots. Confirm that the combined
+time fits within 48 hours before setting that expectation for production.
 
 ## Run the repository cloud acceptance test
 
@@ -812,4 +797,6 @@ and set `EDPA_DELETION_SUBMITTER_ENABLED` to `"true"` in
 `.github/env-configs/dev/cmms.json` before deploying the approved synthetic test
 environment. This pins the certificate on the dev Metadata Storage API. The
 setting defaults to disabled. The test uses the shared EDPA identity for
-seeding and checking the fixture catalog.
+seeding and checking the fixture catalog. The dev fixture expires synthetic
+CSVs in its `requests/` prefix after 14 days. Complete synthetic runs and any
+retries before the original CSV generation expires.
