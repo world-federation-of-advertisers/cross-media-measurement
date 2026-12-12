@@ -76,6 +76,13 @@ applicable processes. Identifiers, stages, verdicts, and failure types remain
 available. The impression verifier omits raw impression fields from both sample
 and failure logs regardless of the count-logging setting.
 
+The Results Fulfiller's [TrusTEE v2 clipping counter](report-debugging-guide.md#telemetry-metrics-and-traces-check-before-grepping-logs)
+is eligible only in `UNNOISED` impression-count mode and obeys the EDP's
+configured `k_anonymity_params` for the clipped sample. To omit it for an EDP,
+set `omit_trus_tee_v2_clipping_metric: true` in that
+[EDP's config entry](#edp-config-event_data_provider_configs). The
+measurement-value logging flag does not control this counter.
+
 See [Measurement value diagnostics](/docs/edpaggregator/report-debugging-guide.md#measurement-value-diagnostics)
 for the values controlled by each flag. Full gRPC request/response debug logging
 has its own setting; markets that disable value logging should review that
@@ -1841,13 +1848,16 @@ produce cutover alerts.
 ### EDP config (`event_data_provider_configs`)
 
 Proto: `wfa/measurement/config/edpaggregator/event_data_provider_configs.proto`.
-Read by the ResultsFulfiller TEE. One `event_data_provider_config` per EDP; carries
-that EDP's KMS, TLS, and consent material.
+The Results Fulfiller, VID Labeler, VID Rank Builder, and Subpool Assigner
+workers read the shared file. It has one `event_data_provider_config` entry
+per EDP.
 
 ```textproto
 # proto-message: wfa.measurement.config.edpaggregator.EventDataProviderConfigs
 event_data_provider_config {
   data_provider: "dataProviders/DATA_PROVIDER_ID"
+  # Optional. Set to true to omit TrusTEE v2 clipping telemetry for this EDP.
+  # omit_trus_tee_v2_clipping_metric: true
   kms_config {
     kms_type: GCP                                  # or an AWS type; see common onboarding
     kms_audience: "//iam.googleapis.com/projects/EDP_PROJECT_NUMBER/locations/global/workloadIdentityPools/POOL/providers/PROVIDER"
@@ -1871,6 +1881,18 @@ fields without `kms_audience` or `service_account`. The alternative
 `kms_type: AWS` uses a GCP-WIF hop and therefore requires those two GCP fields as
 well. Both paths are documented in the
 [common onboarding guide](README.md#aws-kms).
+
+The clipping opt-out only affects telemetry. When the field is absent or
+`false`, the Results Fulfiller still checks the EDP's impression-count mode
+and thresholds before recording the counter. Restart the Results Fulfiller
+workers to pick up changes.
+
+Older worker images reject unknown fields in this shared file. Before adding
+the field, upgrade every worker that reads the file. If an EDP needs to opt out
+from the first time the metric could be recorded, upgrade the other readers
+first, then drain and stop the Results Fulfiller, upload the updated config, and
+start the new Results Fulfiller workers. Remove the field before rolling back
+any reader to an image that does not recognize it.
 
 ### ResultsFulfiller parameters
 

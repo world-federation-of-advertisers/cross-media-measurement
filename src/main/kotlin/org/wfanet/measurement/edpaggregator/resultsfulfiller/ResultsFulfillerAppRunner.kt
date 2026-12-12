@@ -318,6 +318,11 @@ class ResultsFulfillerAppRunner : BaseTeeAppRunner() {
           MaximumRateThrottler(1_000_000_000.0 / kingdomRequisitionsMinInterval.toNanos()),
         metrics = metrics,
         logMeasurementValues = logMeasurementValues,
+        dataProvidersOmittingTrusTeeV2ClippingMetric =
+          edpsConfig.eventDataProviderConfigList
+            .filter { it.omitTrusTeeV2ClippingMetric }
+            .map { it.dataProvider }
+            .toSet(),
       )
 
     runBlockingWithTelemetry { resultsFulfillerApp.run() }
