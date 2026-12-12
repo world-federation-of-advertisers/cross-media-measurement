@@ -17,7 +17,6 @@ package org.wfanet.measurement.edpaggregator.impressionscrub
 import com.google.cloud.storage.BlobId
 import com.google.cloud.storage.Storage
 import com.google.cloud.storage.StorageException
-import java.time.Duration
 import java.time.Instant
 import java.time.LocalDate
 import java.util.concurrent.TimeUnit
@@ -25,10 +24,14 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.emptyFlow
+import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.mapNotNull
+import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.withContext
+import org.wfanet.measurement.common.throttler.MaximumRateThrottler
+import org.wfanet.measurement.common.throttler.Throttler
 import org.wfanet.measurement.edpaggregator.impressionscrub.GcsImpressionScrubFiles.ObjectPrefix
 import org.wfanet.measurement.edpaggregator.impressionscrub.GrpcImpressionScrubPublicationStore.PlannedFile
 import org.wfanet.measurement.edpaggregator.impressionscrub.GrpcImpressionScrubPublicationStore.Target
@@ -38,6 +41,7 @@ import org.wfanet.measurement.edpaggregator.impressionscrub.ImpressionDeletionIn
 import org.wfanet.measurement.edpaggregator.impressionscrub.ImpressionScrubPublicationStore.RankArchiveFamily
 import org.wfanet.measurement.edpaggregator.impressionscrub.ImpressionScrubPublicationStore.RetiredOnlyFile
 import org.wfanet.measurement.edpaggregator.service.RankIndexBlobKey
+import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionScrubRequestParams.ArchivedFilesAction.PURGE_ARCHIVED_FILES
 import org.wfanet.measurement.edpaggregator.v1alpha.ListRawImpressionUploadFilesRequestKt
 import org.wfanet.measurement.edpaggregator.v1alpha.RankIndexBlob
 import org.wfanet.measurement.edpaggregator.v1alpha.RankIndexBlobServiceGrpcKt.RankIndexBlobServiceCoroutineStub
@@ -47,6 +51,11 @@ import org.wfanet.measurement.edpaggregator.v1alpha.listRankIndexBlobsRequest
 import org.wfanet.measurement.edpaggregator.v1alpha.listRawImpressionUploadFilesRequest
 import org.wfanet.measurement.edpaggregator.v1alpha.listRawImpressionUploadsRequest
 import org.wfanet.measurement.storage.SelectedStorageClient
+
+private val defaultMetadataReadThrottler =
+  MaximumRateThrottler(
+    ImpressionScrubConfiguration.DEFAULT_METADATA_INVENTORY_REQUESTS_PER_SECOND.toDouble()
+  )
 
 /** Matches the fenced Metadata API's exact pins against an exclusive GCS impression namespace. */
 class GcsImpressionScrubInventory(
@@ -61,6 +70,7 @@ class GcsImpressionScrubInventory(
   override val eventIdColumns: Set<String>,
   private val verifiedNoSoftDeletedCopies: Set<String>,
   private val archives: ObjectPrefix? = null,
+  private val metadataReadThrottler: Throttler = defaultMetadataReadThrottler,
   private val managedRaw: ObjectPrefix? = null,
 ) : GrpcImpressionScrubPublicationStore.Inventory {
   private val provider = scope.dataProvider
@@ -70,9 +80,10 @@ class GcsImpressionScrubInventory(
     rawPrefixes.any { it.contains(id) } && isDataFile(id.name)
 
   override fun admitsRawRelocation(original: ScrubObjectVersion, destination: String): Boolean =
-    managedRaw?.let {
-      isRaw(id(original.uri)) && destination == rawRelocationUri(it.toUri(), original)
-    } == true
+    destination != original.uri &&
+      isRaw(id(original.uri)) &&
+      managedRaw?.contains(id(destination)) == true &&
+      isDataFile(id(destination).name)
 
   private val rankPrefix = if (scope.purgeRankMaps) rankSource else null
 
@@ -83,34 +94,47 @@ class GcsImpressionScrubInventory(
     staging.contains(id(staged.uri)) &&
       (isRaw(id(original.uri)) || (rankPrefix?.contains(id(original.uri)) == true))
 
-  private fun inventory(objects: ImpressionDeletionInventory.Objects) =
-    ImpressionDeletionInventory(
-      objects,
-      object : ImpressionDeletionInventory.Registrations {
-        override fun list(uris: List<String>): Flow<Registration> = rawRegistrations(uris)
-      },
-    )
-
   /** Streams generation families in object order for the deletion batch planner. */
   fun streamRawFileFamilies(
     cutoff: Instant? = null,
     alreadyMatched: (ScrubObjectVersion) -> Boolean = { false },
   ): Flow<ImpressionScrubFileFamily> =
-    inventory(ImpressionDeletionInventory.Objects(::listRaw))
+    ImpressionDeletionInventory(
+        objects = ImpressionDeletionInventory.Objects(::listRaw),
+        registrations =
+          object : ImpressionDeletionInventory.Registrations {
+            override fun list(uris: List<String>): Flow<Registration> = rawRegistrations(uris)
+          },
+      )
       .list(cutoff, alreadyMatched)
       .flowOn(Dispatchers.IO)
 
   /** Private archive copies fall outside the batch planner's raw-file namespace. */
-  fun streamSavedRawFingerprintSources(): Flow<RawFingerprintSource> {
-    val prefix = archives?.child("raw") ?: return emptyFlow()
-    return inventory(
-        ImpressionDeletionInventory.Objects { view, start, end ->
-          listRawPrefix(prefix, view, start, end)
+  fun streamSavedRawFingerprintSources(): Flow<RawFingerprintSource> =
+    flow {
+        val prefix = archives?.child("raw") ?: return@flow
+        check(softDeletedRawGenerations(prefix).none()) {
+          "Cannot identify rank entries while archived Parquet generations are soft-deleted"
         }
-      )
-      .archiveFingerprintSources()
+        val versions =
+          storage.list(
+            prefix.bucket,
+            Storage.BlobListOption.prefix(prefix.key + "/"),
+            Storage.BlobListOption.versions(true),
+          )
+        for (blob in versions.iterateAll()) {
+          currentCoroutineContext().ensureActive()
+          if (isDataFile(blob.name)) {
+            emit(
+              RawFingerprintSource(
+                ScrubObjectVersion("gs://" + blob.bucket + "/" + blob.name, blob.generation),
+                archived = true,
+              )
+            )
+          }
+        }
+      }
       .flowOn(Dispatchers.IO)
-  }
 
   private fun listRaw(view: View, startUri: String?, endUri: String?): Iterator<ListedGeneration> =
     rawPrefixes
@@ -158,8 +182,7 @@ class GcsImpressionScrubInventory(
         if (
           view != View.SOFT_DELETED ||
             e.code != 400 ||
-            prefix.bucket !in verifiedNoSoftDeletedCopies ||
-            storage.get(prefix.bucket)?.softDeletePolicy?.retentionDuration != Duration.ZERO
+            !storage.canSkipSoftDeletedList(prefix.bucket, verifiedNoSoftDeletedCopies)
         ) {
           throw e
         }
@@ -184,18 +207,20 @@ class GcsImpressionScrubInventory(
     var token = ""
     do {
       val page =
-        files
-          .withDeadlineAfter(30, TimeUnit.SECONDS)
-          .listRawImpressionUploadFiles(
-            listRawImpressionUploadFilesRequest {
-              parent = "$provider/rawImpressionUploads/-"
-              pageSize = 1000
-              pageToken = token
-              if (uris.isNotEmpty()) {
-                filter = ListRawImpressionUploadFilesRequestKt.filter { blobUriIn += uris }
+        metadataReadThrottler.onReady {
+          files
+            .withDeadlineAfter(30, TimeUnit.SECONDS)
+            .listRawImpressionUploadFiles(
+              listRawImpressionUploadFilesRequest {
+                parent = "$provider/rawImpressionUploads/-"
+                pageSize = 1000
+                pageToken = token
+                if (uris.isNotEmpty()) {
+                  filter = ListRawImpressionUploadFilesRequestKt.filter { blobUriIn += uris }
+                }
               }
-            }
-          )
+            )
+        }
       for (file in page.rawImpressionUploadFilesList) {
         check(isRaw(id(file.blobUri))) {
           "A raw registration is outside the configured impression namespace"
@@ -260,6 +285,36 @@ class GcsImpressionScrubInventory(
       }
     }
 
+  /** Checks model-line mappings using registration and archive metadata. */
+  suspend fun firstUnmappedRankModelLine(
+    configuredModelLines: Set<String>,
+    versions: GcsImpressionScrubVersions,
+  ): String? {
+    val preserveArchives = scope.archiveAction == PURGE_ARCHIVED_FILES
+    val retired = mutableMapOf<String, String>()
+    val unmapped =
+      streamRankRegistrations(includeDeleted = preserveArchives).firstOrNull { blob ->
+        if (blob.cmmsModelLine in configuredModelLines) return@firstOrNull false
+        if (!blob.hasDeleteTime()) return@firstOrNull true
+        if (preserveArchives) {
+          retired[rankUri(checkNotNull(rankPrefix), blob)] = blob.cmmsModelLine
+        }
+        false
+      }
+    if (unmapped != null) return unmapped.cmmsModelLine
+    if (retired.isEmpty()) return null
+    for ((uri, modelLine) in retired) {
+      if (versions.hasRetiredRankVersions(uri, active = null)) return modelLine
+    }
+    val savedRanks = checkNotNull(archives).child("ranks").toUri()
+    return versions
+      .archiveUris(savedRanks)
+      .mapNotNull { uri ->
+        versions.currentArchive(uri)?.rankArchiveOriginUri()?.let { retired[it] }
+      }
+      .firstOrNull()
+  }
+
   override suspend fun rankMaps(): List<PlannedFile> {
     val prefix = checkNotNull(rankPrefix)
     val blobs = rankRegistrations()
@@ -319,23 +374,30 @@ class GcsImpressionScrubInventory(
     return uri
   }
 
-  private suspend fun rankRegistrations(): List<RankIndexBlob> = buildList {
-    var token: String? = null
+  private suspend fun rankRegistrations(): List<RankIndexBlob> =
+    streamRankRegistrations(includeDeleted = true).toList()
+
+  private fun streamRankRegistrations(includeDeleted: Boolean): Flow<RankIndexBlob> = flow {
+    var token = ""
     do {
       val page =
-        ranks
-          .withDeadlineAfter(30, TimeUnit.SECONDS)
-          .listRankIndexBlobs(
-            listRankIndexBlobsRequest {
-              parent = "$provider/rawImpressionUploads/-"
-              pageSize = 100
-              showDeleted = true
-              token?.let { pageToken = it }
-            }
-          )
-      addAll(page.rankIndexBlobsList)
-      token = page.nextPageToken.ifEmpty { null }
-    } while (token != null)
+        metadataReadThrottler.onReady {
+          ranks
+            .withDeadlineAfter(30, TimeUnit.SECONDS)
+            .listRankIndexBlobs(
+              listRankIndexBlobsRequest {
+                parent = "$provider/rawImpressionUploads/-"
+                pageSize = 100
+                showDeleted = includeDeleted
+                pageToken = token
+              }
+            )
+        }
+      for (blob in page.rankIndexBlobsList) {
+        emit(blob)
+      }
+      token = page.nextPageToken
+    } while (token.isNotEmpty())
   }
 
   override suspend fun retiredOnlyFiles(): List<RetiredOnlyFile> {
@@ -361,29 +423,33 @@ class GcsImpressionScrubInventory(
     val results = mutableListOf<ScrubObjectVersion>()
     do {
       val uploadPage =
-        uploads
-          .withDeadlineAfter(30, TimeUnit.SECONDS)
-          .listRawImpressionUploads(
-            listRawImpressionUploadsRequest {
-              parent = provider
-              pageSize = 100
-              uploadToken?.let { pageToken = it }
-            }
-          )
+        metadataReadThrottler.onReady {
+          uploads
+            .withDeadlineAfter(30, TimeUnit.SECONDS)
+            .listRawImpressionUploads(
+              listRawImpressionUploadsRequest {
+                parent = provider
+                pageSize = 100
+                uploadToken?.let { pageToken = it }
+              }
+            )
+        }
       for (upload in uploadPage.rawImpressionUploadsList) {
         check(upload.registrationComplete) { "A raw impression upload is still registering files" }
         var fileToken: String? = null
         do {
           val filePage =
-            files
-              .withDeadlineAfter(30, TimeUnit.SECONDS)
-              .listRawImpressionUploadFiles(
-                listRawImpressionUploadFilesRequest {
-                  parent = upload.name
-                  pageSize = 100
-                  fileToken?.let { pageToken = it }
-                }
-              )
+            metadataReadThrottler.onReady {
+              files
+                .withDeadlineAfter(30, TimeUnit.SECONDS)
+                .listRawImpressionUploadFiles(
+                  listRawImpressionUploadFilesRequest {
+                    parent = upload.name
+                    pageSize = 100
+                    fileToken?.let { pageToken = it }
+                  }
+                )
+            }
           for (file in filePage.rawImpressionUploadFilesList) {
             val objectId = id(file.blobUri)
             check(isRaw(objectId)) {
@@ -428,11 +494,10 @@ class GcsImpressionScrubInventory(
       rawGenerations(prefix, Storage.BlobListOption.softDeleted(true))
     } catch (e: StorageException) {
       if (
-        e.code != 400 ||
-          prefix.bucket !in verifiedNoSoftDeletedCopies ||
-          storage.get(prefix.bucket)?.softDeletePolicy?.retentionDuration != Duration.ZERO
-      )
+        e.code != 400 || !storage.canSkipSoftDeletedList(prefix.bucket, verifiedNoSoftDeletedCopies)
+      ) {
         throw e
+      }
       emptyList()
     }
   }
