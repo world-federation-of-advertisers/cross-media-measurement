@@ -32,7 +32,7 @@ setup and retain the last RPC failure and pipeline state. Each RPC has a
 ## Impression scrub acceptance test
 
 The worker needs the public Metadata Storage publication API and the scrub queue from the
-[EDPA deployment guide](../../../../../../../../docs/edpaggregator/deployment-guide.md).
+[EDPA deployment guide](/docs/edpaggregator/deployment-guide.md).
 
 The acceptance test seeds its own data in the provisioned synthetic dev
 deployment. It can delete every archive under the fixture's EDP. The test
@@ -40,10 +40,10 @@ pins the EDP, API addresses, bucket, and KMS key, and checks the deployed
 worker's storage configuration before seeding. The launcher supplies only
 TLS credential file paths.
 
-The test submits through the CLI, waits for each WorkItem, and checks the
-published data, catalog registrations, GCS archive generations, and the absence
-of recoverable temporary replacements after each request. The unrelated object
-must remain unchanged.
+The test submits through the CLI and waits for each WorkItem. It checks the
+removed identifiers, preserved fields, exact catalog generations, GCS
+archives, and the absence of recoverable temporary replacements. The unrelated
+object must keep its original bytes and generations.
 
 ### Running the synthetic dev lane
 
@@ -54,7 +54,9 @@ standard EDPA operator certificate for Secure Computation and for the public
 Metadata Storage API. Publication RPCs on that API require the operator
 certificate, and only the public API server calls the internal publication
 journal. The worker's Google Cloud service account can use the fixture key
-and bucket and has no access to the shared impression or rank buckets.
+and list the fixture bucket. Object access is limited to the request, raw,
+rank, archive, and private staging prefixes. It cannot access the control
+objects or shared impression and rank buckets.
 Ordinary providers keep their existing EDP key authentication.
 
 With dev free, deploy the branch through **Update CMMS** for **dev** with **Apply**
@@ -75,9 +77,10 @@ It stops if it finds a raw file or incomplete upload it cannot attribute.
 
 The test generates fresh synthetic identifiers, writes two days of encrypted
 impression files and their archived generations, and registers them through
-EDPA. The plaintext and EDP KMS encrypted requests each clear a different
-reference bucket. The test checks that the first request preserves the rank
-maps, the second removes only matching rank assignments, and a final request
-deletes the remaining archives. It verifies that the unrelated object and its archived generations
-are unchanged. Runs reuse the synthetic EDP, so later requests may delete private
-archives from earlier runs. Use the test output for debugging.
+EDPA. Both requests use the fixed CSV header `reference_bucket`; the CLI selects
+the Parquet column separately. The plaintext request preserves rank maps, the
+encrypted request clears matching rank assignments, and the final request
+deletes the remaining archives. The test verifies that an unrelated object and
+its archived generations are unchanged. Runs reuse the synthetic EDP, so later
+requests may delete private archives from earlier runs. Use the test output for
+debugging.
