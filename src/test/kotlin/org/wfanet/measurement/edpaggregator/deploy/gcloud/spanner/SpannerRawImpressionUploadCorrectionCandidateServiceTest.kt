@@ -287,7 +287,7 @@ class SpannerRawImpressionUploadCorrectionCandidateServiceTest {
     insertEvictionFence(OPERATION_ID)
     verifyRejected()
 
-    spannerDatabase.databaseClient.singleUse().use {
+    spannerDatabase.databaseClient.readOnlyTransaction().use {
       assertThat(it.findRawImpressionUploadCorrectionCandidate(DATA_PROVIDER_ID, CANDIDATE_ID))
         .isNull()
       assertThat(

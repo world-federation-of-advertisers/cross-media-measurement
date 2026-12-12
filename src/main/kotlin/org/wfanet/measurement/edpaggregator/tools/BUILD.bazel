@@ -399,7 +399,6 @@ java_binary(
     runtime_deps = [":vid_labeling_publication_smoke"],
 )
 
-
 kt_jvm_library(
     name = "impression_deletion_smoke_fixture",
     srcs = ["ImpressionDeletionSmokeFixture.kt"],

@@ -31,6 +31,7 @@ import io.opentelemetry.api.common.Attributes
 import io.opentelemetry.sdk.metrics.SdkMeterProvider
 import io.opentelemetry.sdk.testing.exporter.InMemoryMetricReader
 import java.nio.file.Files
+import java.security.GeneralSecurityException
 import java.time.LocalDate
 import java.time.ZoneOffset
 import java.util.Base64
@@ -80,6 +81,7 @@ import org.wfanet.measurement.edpaggregator.rawimpressions.UserIdDigestExtractor
 import org.wfanet.measurement.edpaggregator.v1alpha.BlobDetails
 import org.wfanet.measurement.edpaggregator.v1alpha.LabeledImpression
 import org.wfanet.measurement.edpaggregator.v1alpha.LabeledImpressionKt
+import org.wfanet.measurement.edpaggregator.v1alpha.RankIndexBlob.BlobType.DAY_ONLY
 import org.wfanet.measurement.edpaggregator.v1alpha.VidLabelerParams
 import org.wfanet.measurement.edpaggregator.v1alpha.VidLabelerParamsKt
 import org.wfanet.measurement.edpaggregator.v1alpha.labelerInputFieldMapping
@@ -1394,6 +1396,7 @@ class VidLabelingSinkTest {
           "modelProviders/mp/modelSuites/ms/modelLines/ml",
           listOf(
             rankIndexBlob {
+              blobType = DAY_ONLY
               poolOffset = 10_000L
               encryptedDek = dek
               blobUri = "ranks-cleared"
@@ -1669,15 +1672,22 @@ class VidLabelingSinkTest {
     runBlocking<Unit> {
       tempFolder.root.resolve("labeled").mkdirs()
       val publications = mutableListOf<LabeledOutputPublication>()
+      // Keep the writer from closing its channel before processBatch can enqueue the impression.
+      val encryptionKeySemaphore = Semaphore(permits = 1, acquiredPermits = 1)
       val sink =
         sink(
           contexts = listOf(context(ActiveWindow(startMicros = 1_000L, endMicros = 2_000L))),
           encryptKmsClient = FakeKmsClient(),
+          encryptionKeySemaphore = encryptionKeySemaphore,
           publicationObserver = { publications += it },
         )
-      sink.processBatch(listOf(rawEvent(eventTimeMicros = 1_500L, idByte = 1)))
+      try {
+        sink.processBatch(listOf(rawEvent(eventTimeMicros = 1_500L, idByte = 1)))
+      } finally {
+        encryptionKeySemaphore.release()
+      }
 
-      assertFailsWith<Exception> { sink.commit() }
+      assertFailsWith<GeneralSecurityException> { sink.commit() }
 
       val failure = publications.single()
       assertThat(failure.type).isEqualTo(LabeledOutputPublication.Type.LABELED_OUTPUT)
@@ -1735,6 +1745,7 @@ class VidLabelingSinkTest {
             throw failure
         }
       val failingKms = FakeKmsClient().apply { setAead(kekUri, failingAead) }
+      val encryptionKeySemaphore = Semaphore(permits = 1, acquiredPermits = 1)
       val output = CopyOnWriteArrayList<String>()
       val handler =
         object : java.util.logging.Handler() {
@@ -1754,10 +1765,15 @@ class VidLabelingSinkTest {
         sink(
           contexts = listOf(context(ActiveWindow(startMicros = 1_000L, endMicros = 2_000L))),
           encryptKmsClient = failingKms,
+          encryptionKeySemaphore = encryptionKeySemaphore,
           publicationObserver = { publications += it },
         )
       try {
-        sink.processBatch(listOf(rawEvent(eventTimeMicros = 1_500L, idByte = 1)))
+        try {
+          sink.processBatch(listOf(rawEvent(eventTimeMicros = 1_500L, idByte = 1)))
+        } finally {
+          encryptionKeySemaphore.release()
+        }
         assertFailsWith<Exception> { sink.commit() }
         assertThat(output.joinToString("\n")).doesNotContain(marker)
         assertThat(output.joinToString("\n")).contains("java.lang.IllegalStateException")

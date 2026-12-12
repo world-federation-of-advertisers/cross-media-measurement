@@ -47,14 +47,12 @@ class SpannerImpressionScrubPublicationService(
     request: PrepareImpressionScrubPublicationRequest
   ): PrepareImpressionScrubPublicationResponse =
     request.operation.withValidatedOperation {
-      val token =
-        journal.prepare(
-          dataProviderResourceId,
-          operationId,
-          etag,
-          request.publication.toPublication(),
-        )
-      PrepareImpressionScrubPublicationResponse.newBuilder().setPublicationToken(token).build()
+      val publication = request.publication.toPublication(dataProviderResourceId)
+      val token = journal.prepare(dataProviderResourceId, operationId, etag, publication)
+      PrepareImpressionScrubPublicationResponse.newBuilder()
+        .setPublicationToken(token)
+        .apply { (publication.target as? RelocatedRaw)?.let { replacementBlobUri = it.uri } }
+        .build()
     }
 
   override suspend fun lookupPendingImpressionScrubPublication(
@@ -115,18 +113,17 @@ class SpannerImpressionScrubPublicationService(
     }
   }
 
-  private fun ImpressionScrubPublication.toPublication(): Publication =
-    Publication(
-      original.toVersion(),
-      staged.toVersion(),
-      when (targetCase) {
-        ImpressionScrubPublication.TargetCase.RAW -> Raw
-        ImpressionScrubPublication.TargetCase.RELOCATED_RAW ->
-          RelocatedRaw(relocatedRaw.replacementBlobUri)
-        ImpressionScrubPublication.TargetCase.RANK -> Rank(rank)
-        else -> throw IllegalArgumentException("A scrub target is required")
-      },
-    )
+  private fun ImpressionScrubPublication.toPublication(provider: String): Publication {
+    val original = original.toVersion()
+    val staged = staged.toVersion()
+    return when (targetCase) {
+      ImpressionScrubPublication.TargetCase.RAW -> Publication(original, staged, Raw)
+      ImpressionScrubPublication.TargetCase.RELOCATED_RAW ->
+        journal.relocatedRawPublication(provider, original, staged)
+      ImpressionScrubPublication.TargetCase.RANK -> Publication(original, staged, Rank(rank))
+      else -> throw IllegalArgumentException("A scrub target is required")
+    }
+  }
 
   private fun ImpressionScrubPublication.ObjectVersion.toVersion() = ObjectVersion(uri, generation)
 
