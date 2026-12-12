@@ -419,7 +419,7 @@ class ImpressionDeletionManifests(
 
   private suspend fun hasReceipt(plan: SealedPlan, index: Int): Boolean {
     val receipt = storage.read(receiptKey(plan.attempt, index.toLong())) ?: return false
-    receipt.toReplacements(loadBatch(plan, index))
+    receipt.toBatchResult(loadBatch(plan, index))
     return true
   }
 
