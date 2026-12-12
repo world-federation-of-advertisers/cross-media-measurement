@@ -24,6 +24,23 @@ kt_jvm_library(
 kt_jvm_library(
     name = "differential_privacy_params",
     srcs = ["DifferentialPrivacyParams.kt"],
+    visibility = _DEFAULT_VISIBILITY + [
+        "//src/main/kotlin/org/wfanet/measurement/eventdataprovider/noiser:__pkg__",
+        "//src/main/kotlin/org/wfanet/measurement/eventdataprovider/privacybudgetmanagement:__pkg__",
+    ],
+)
+
+kt_jvm_library(
+    name = "gaussian_mechanism",
+    srcs = ["GaussianMechanism.kt"],
+    visibility = _DEFAULT_VISIBILITY + [
+        "//src/main/kotlin/org/wfanet/measurement/eventdataprovider/noiser:__pkg__",
+        "//src/main/kotlin/org/wfanet/measurement/eventdataprovider/privacybudgetmanagement:__pkg__",
+    ],
+    deps = [
+        ":differential_privacy_params",
+        "//imports/java/org/apache/commons/math3",
+    ],
 )
 
 kt_jvm_library(

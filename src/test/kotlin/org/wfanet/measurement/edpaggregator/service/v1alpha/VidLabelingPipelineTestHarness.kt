@@ -1452,6 +1452,7 @@ abstract class VidLabelingPipelineTestHarness(
         pipelineConfig.retentionDays,
         runDate,
         throttlers,
+        rawImpressionUploadModelLinesStub = modelLineRowsStub,
       )
     val subpoolRanker =
       SubpoolRanker(
@@ -1459,7 +1460,6 @@ abstract class VidLabelingPipelineTestHarness(
         rankIndexStore,
         rankIndexBlobsStub,
         modelLineRowsStub,
-        retention,
         params.dataProvider,
         params.rawImpressionUpload,
         params.modelLine,
@@ -1477,6 +1477,7 @@ abstract class VidLabelingPipelineTestHarness(
       )
     return VidRankBuilder(
         subpoolRanker,
+        retention::deleteAgedBlobs,
         RankerJobServiceGrpcKt.RankerJobServiceCoroutineStub(edpaPublicServer.channel),
         modelLineRowsStub,
         VidLabelingJobServiceGrpcKt.VidLabelingJobServiceCoroutineStub(edpaPublicServer.channel),

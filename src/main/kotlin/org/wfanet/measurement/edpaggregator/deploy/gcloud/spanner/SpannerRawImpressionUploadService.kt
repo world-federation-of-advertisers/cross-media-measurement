@@ -245,10 +245,8 @@ class SpannerRawImpressionUploadService(
               RawImpressionUploadState.RAW_IMPRESSION_UPLOAD_STATE_CREATED &&
               !previous.rawImpressionUpload.registrationComplete
           ) {
-            // The previous dispatcher invocation did not finish registration. Supersede
-            // it in the
-            // same transaction that claims this newer generation. Any concurrent
-            // attempt to add
+            // The previous dispatcher invocation did not finish registration. Supersede it in the
+            // same transaction that claims this newer generation. Any concurrent attempt to add
             // model lines to the previous upload will conflict and then observe FAILED.
             txn.updateRawImpressionUploadState(
               request.dataProviderResourceId,
@@ -618,8 +616,7 @@ class SpannerRawImpressionUploadService(
                   request.evictionOperationId,
                 ) != null
               ) {
-                // A replay must never return the etag issued to a different
-                // WorkItem attempt.
+                // A replay must never return the etag issued to a different WorkItem attempt.
                 checkFenceEtag(replay.resultEtag, liveFence.etag)
               }
               return@run liveFence.etag

@@ -50,16 +50,16 @@ let MountRoot = "/etc/\(#AppName)/edp-aggregator"
 		}
 	}
 
-	_edpAggregatorSecretName:  string
-	_enableScrubRelay:         bool | *false
-	_scrubRankStoragePrefixes: *[] | [...string]
-	_scrubOperatorCertFile?:   string
+	_edpAggregatorSecretName:              string
+	_enableScrubRelay:                     bool | *false
+	_scrubRankStoragePrefixes:             *[] | [...string]
+	_scrubOperatorCertFile?:               string
 	_impressionDeletionSubmitterCertFile?: string
-	_impressionDeletionDataProvider?: string
+	_impressionDeletionDataProvider?:      string
 
 	// Enabling coordinated deletion also requires the existing EDPA worker identity and relay.
 	if _impressionDeletionSubmitterCertFile != _|_ {
-		_enableScrubRelay: true
+		_enableScrubRelay:      true
 		_scrubOperatorCertFile: string
 	}
 
