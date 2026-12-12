@@ -16,6 +16,7 @@ package org.wfanet.measurement.computation
 
 import com.google.common.truth.Truth.assertThat
 import com.google.protobuf.ByteString
+import kotlin.test.assertFailsWith
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.junit.runners.JUnit4
@@ -33,7 +34,7 @@ class VidHashingTest {
   fun `sortByRank orders VIDs by hash`() {
     val vids = IntArray(1000) { it + 1 }
 
-    VidHashing.sortByRank(vids)
+    VidHashing.sortByRank(vids, parallelism = 1)
 
     val hashes = vids.map { VidHashing.hash(it.toLong()) }
     assertThat(hashes).isInStrictOrder()
@@ -44,10 +45,30 @@ class VidHashingTest {
   fun `sortByRank breaks hash collisions by VID`() {
     val vids = intArrayOf(5, 2, 4, 1, 3)
 
-    VidHashing.sortByRank(vids) { vid, _ -> vid % 2 }
+    VidHashing.sortByRank(vids, parallelism = 1) { vid, _ -> vid % 2 }
 
     // Even VIDs hash to 0 and odd ones to 1.
     assertThat(vids.toList()).containsExactly(2, 4, 1, 3, 5).inOrder()
+  }
+
+  @Test
+  fun `sortByRank returns the same order for any parallelism`() {
+    val serial = IntArray(10_001) { it + 1 }.also { VidHashing.sortByRank(it, parallelism = 1) }
+
+    for (parallelism in listOf(2, 3, 8, 20_000)) {
+      val parallel = IntArray(10_001) { it + 1 }
+
+      VidHashing.sortByRank(parallel, parallelism)
+
+      assertThat(parallel.toList()).isEqualTo(serial.toList())
+    }
+  }
+
+  @Test
+  fun `sortByRank throws when parallelism is not positive`() {
+    assertFailsWith<IllegalArgumentException> {
+      VidHashing.sortByRank(intArrayOf(1), parallelism = 0)
+    }
   }
 
   @Test

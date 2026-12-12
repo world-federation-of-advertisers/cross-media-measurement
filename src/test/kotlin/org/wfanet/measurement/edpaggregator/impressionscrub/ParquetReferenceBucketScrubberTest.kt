@@ -20,6 +20,9 @@ import com.google.crypto.tink.KeyTemplates
 import com.google.crypto.tink.KeysetHandle
 import com.google.crypto.tink.RegistryConfiguration
 import com.google.crypto.tink.aead.AeadConfig
+import io.opentelemetry.api.common.AttributeKey
+import io.opentelemetry.sdk.metrics.SdkMeterProvider
+import io.opentelemetry.sdk.testing.exporter.InMemoryMetricReader
 import java.nio.file.Files
 import kotlin.test.assertFailsWith
 import kotlinx.coroutines.runBlocking
@@ -306,6 +309,38 @@ class ParquetReferenceBucketScrubberTest {
     assertThat(scrubber.stage(source, output, "bucket", setOf("5"))).isFalse()
     assertThat(Files.exists(temp.root.toPath().resolve("output.pq"))).isFalse()
   }
+
+  @Test
+  fun `counts completed bucket scans by result`() =
+    runBlocking<Unit> {
+      val reader = InMemoryMetricReader.create()
+      SdkMeterProvider.builder().registerMetricReader(reader).build().use { provider ->
+        val meter = provider.get("test")
+        val parquet = ParquetReferenceBucketScrubber(conf, encryptedConf, meter = meter)
+        val input = source(conf)
+        assertThat(parquet.stage(input, path("match.pq"), "bucket", setOf("22"))).isTrue()
+        assertThat(parquet.stage(input, path("miss.pq"), "bucket", setOf("5"))).isFalse()
+
+        assertFailsWith<IllegalArgumentException> {
+          parquet.stage(input, path("invalid-bucket.pq"), "bucket", setOf("invalid"))
+        }
+
+        // Scanning this file again counts even though the rewrite fails.
+        assertFailsWith<IllegalStateException> {
+          ParquetReferenceBucketScrubber(conf, conf, meter = meter)
+            .stage(input, path("no-encryption.pq"), "bucket", setOf("22"))
+        }
+
+        val metric =
+          reader.collectAllMetrics().single {
+            it.name == "edpa.impression_deletion.parquet_files_scanned"
+          }
+        val result = AttributeKey.stringKey("result")
+        val counts =
+          metric.longSumData.points.map { point -> point.attributes.get(result) to point.value }
+        assertThat(counts).containsExactly("match" to 2L, "no_match" to 1L)
+      }
+    }
 
   @Test
   fun `rejects binary reference buckets without a string annotation`() =

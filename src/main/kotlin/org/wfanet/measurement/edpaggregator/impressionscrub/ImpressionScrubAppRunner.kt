@@ -51,12 +51,11 @@ class ImpressionScrubAppRunner : BaseTeeAppRunner() {
     StreamingAeadConfig.register()
     val storage = StorageOptions.newBuilder().setProjectId(googleProjectId).build().service
     val config = ImpressionScrubConfiguration.load(storage, configuration)
-    // The blocking Parquet writer waits for manifest calls on the ordinary I/O dispatcher.
-    // Use one separate, bounded view across all providers so those calls can always run.
+    // Share one bounded dispatcher across providers for blocking Parquet staging.
     val parquetStagingDispatcher = Dispatchers.IO.limitedParallelism(config.maxFilesInParallel)
     val properties = config.properties
     val providers = config.eventIdColumnsByProvider.keys.map { it.substringAfterLast('/') }.toSet()
-    val input = properties.prefix("input-prefix")
+    val input = config.inputPrefix.let { ObjectPrefix(it.bucket, it.key) }
     saveCommonEdpaCerts()
     val metadataApi = buildMetadataStoragePublicChannel()
     val uploads = RawImpressionUploadServiceCoroutineStub(metadataApi)
@@ -73,7 +72,7 @@ class ImpressionScrubAppRunner : BaseTeeAppRunner() {
       require(googleProjectId == "halo-cmm-dev" && providers == setOf("edpa-scrub-cloud-fixture"))
       require(
         syntheticKek ==
-          "gcp-kms://projects/halo-cmm-dev/locations/global/keyRings/edpa-scrub-fixture/cryptoKeys/impressions"
+          "gcp-kms://projects/halo-cmm-dev/locations/global/keyRings/edpa-impression-deletion-fixture/cryptoKeys/impressions"
       )
     }
     val byProvider =
@@ -97,9 +96,6 @@ class ImpressionScrubAppRunner : BaseTeeAppRunner() {
         val columns = config.eventIdColumnsByProvider.getValue(name)
         val rankSource =
           properties.getProperty("$providerId.rank-prefix")?.let {
-            require(!config.rankUserIdColumns[name].isNullOrEmpty()) {
-              "Rank-map storage requires a configured memoized VID labeler user ID"
-            }
             properties.prefix("$providerId.rank-prefix").also { namespaces += it }
           }
         val managedRaw =

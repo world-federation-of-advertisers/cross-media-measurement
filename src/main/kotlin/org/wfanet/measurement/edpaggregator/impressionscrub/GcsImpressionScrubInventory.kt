@@ -203,21 +203,25 @@ class GcsImpressionScrubInventory(
   }
 
   private fun streamRankRegistrations(): Flow<RankIndexBlob> = flow {
-    var token: String? = null
+    var token = ""
     do {
       val page =
-        ranks
-          .withDeadlineAfter(30, TimeUnit.SECONDS)
-          .listRankIndexBlobs(
-            listRankIndexBlobsRequest {
-              parent = "$provider/rawImpressionUploads/-"
-              pageSize = 100
-              token?.let { pageToken = it }
-            }
-          )
-      for (blob in page.rankIndexBlobsList) emit(blob)
-      token = page.nextPageToken.ifEmpty { null }
-    } while (token != null)
+        metadataReadThrottler.onReady {
+          ranks
+            .withDeadlineAfter(30, TimeUnit.SECONDS)
+            .listRankIndexBlobs(
+              listRankIndexBlobsRequest {
+                parent = "$provider/rawImpressionUploads/-"
+                pageSize = 100
+                pageToken = token
+              }
+            )
+        }
+      for (blob in page.rankIndexBlobsList) {
+        emit(blob)
+      }
+      token = page.nextPageToken
+    } while (token.isNotEmpty())
   }
 
   override suspend fun exactSizeBytes(published: ScrubObjectVersion): Long =

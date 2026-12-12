@@ -429,18 +429,18 @@ class ImpressionScrubPublicationJournal(
     executeQuery(
         statement(
           """
-        SELECT RawImpressionUploadId, FileId,
-               COALESCE(CreateBlobUri, BlobUri) AS CreateBlobUri,
-               COALESCE(CreateBlobGeneration, BlobGeneration) AS CreateBlobGeneration,
-               COALESCE(CreateSizeBytes, SizeBytes) AS CreateSizeBytes,
-               COALESCE(ReplacementSourceBlobUri, CreateBlobUri, BlobUri) AS ReplacementSourceBlobUri,
-               COALESCE(ReplacementSourceBlobGeneration, CreateBlobGeneration, BlobGeneration)
-                 AS ReplacementSourceBlobGeneration,
-               SourceBlobCreateTime
-        FROM RawImpressionUploadFile
-        WHERE DataProviderResourceId = @provider AND BlobUri = @uri
-          AND BlobGeneration = @generation AND DeleteTime IS NULL
-        """
+          SELECT RawImpressionUploadId, FileId,
+                 COALESCE(CreateBlobUri, BlobUri) AS CreateBlobUri,
+                 COALESCE(CreateBlobGeneration, BlobGeneration) AS CreateBlobGeneration,
+                 COALESCE(CreateSizeBytes, SizeBytes) AS CreateSizeBytes,
+                 COALESCE(ReplacementSourceBlobUri, CreateBlobUri, BlobUri) AS ReplacementSourceBlobUri,
+                 COALESCE(ReplacementSourceBlobGeneration, CreateBlobGeneration, BlobGeneration)
+                   AS ReplacementSourceBlobGeneration,
+                 SourceBlobCreateTime
+          FROM RawImpressionUploadFile
+          WHERE DataProviderResourceId = @provider AND BlobUri = @uri
+            AND BlobGeneration = @generation AND DeleteTime IS NULL
+          """
             .trimIndent()
         ) {
           bind("provider").to(provider)

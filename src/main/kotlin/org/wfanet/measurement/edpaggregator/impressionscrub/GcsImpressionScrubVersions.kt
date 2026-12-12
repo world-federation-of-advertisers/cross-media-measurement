@@ -344,5 +344,3 @@ class GcsImpressionScrubVersions(
 }
 
 private const val RAW_RELOCATION_ORIGIN = "edpa-raw-relocation-origin"
-
-const val ARCHIVE_ORIGIN = "edpa-archive-origin"

@@ -24,8 +24,8 @@ import com.google.common.truth.Truth.assertThat
 import java.nio.ByteBuffer
 import java.time.Instant
 import java.time.ZoneOffset
+import kotlin.test.assertFailsWith
 import kotlinx.coroutines.runBlocking
-import org.junit.Assert.assertThrows
 import org.junit.Test
 import org.mockito.kotlin.any
 import org.mockito.kotlin.argumentCaptor
@@ -150,9 +150,7 @@ class GcsImpressionScrubVersionsTest {
 
     assertThat(versions.reconcile(active, staged)).isEqualTo(active.copy(generation = 14L))
 
-    assertThrows(IllegalStateException::class.java) {
-      runBlocking { versions.reconcile(active, staged) }
-    }
+    assertFailsWith<IllegalStateException> { runBlocking { versions.reconcile(active, staged) } }
     Unit
   }
 
@@ -198,8 +196,8 @@ class GcsImpressionScrubVersionsTest {
 
     assertThat(versions.reconcileRankReplacement(active, staged, replacementUri))
       .isEqualTo(expected)
-    assertThrows(IllegalStateException::class.java) {
-      runBlocking { versions.reconcileRankReplacement(active, staged, replacementUri) }
+    assertFailsWith<IllegalStateException> {
+      versions.reconcileRankReplacement(active, staged, replacementUri)
     }
     Unit
   }
@@ -218,7 +216,7 @@ class GcsImpressionScrubVersionsTest {
       .thenReturn(all, retained, empty)
     val staging = "gs://bucket/edp/private-stage"
     val error =
-      assertThrows(IllegalStateException::class.java) {
+      assertFailsWith<IllegalStateException> {
         runBlocking { versions.purgeStagedReplacements(staging, 1) }
       }
     assertThat(error).hasMessageThat().contains("staged impression replacements remain recoverable")

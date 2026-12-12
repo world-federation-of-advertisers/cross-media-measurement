@@ -210,6 +210,13 @@ material.
 * `<edp-id>-tls-key` / `<edp-id>-tls-pem` — the EDP's TLS keypair for authenticating
   to the CMMS.
 
+**Meta impression-query credentials** (only when the
+[Meta impression-query function](#optional-meta-impression-query-function) is deployed):
+
+* `meta-access-token` — the Meta system-user access token the function sends to the Marketing API.
+* `meta-app-secret` — the secret of the Meta app that issued that token, used to sign each call.
+  Both must come from the same Meta app.
+
 These names must match the references inside the DataWatcher, RequisitionFetcher, and
 `event_data_provider_configs` files. In Terraform they are supplied through the
 `edps_certs` map (see [Secrets](#secrets)).
@@ -605,7 +612,9 @@ edps_certs = {
 
 ### Cloud Functions
 
-All ten functions are configured through a single `cloud_function_configs` map.
+These ten functions are configured through a single `cloud_function_configs` map. The optional
+Meta impression-query function is configured separately; see
+[Optional: Meta impression-query function](#optional-meta-impression-query-function).
 Each entry provides:
 
 | Field | Meaning |
@@ -804,10 +813,12 @@ DataWatcher / DataWatcherDelete invoke over HTTP (used to grant `run.invoker`):
 
 ### Optional: VID Labeling pipeline
 
-Use one normal **Update CMMS** deployment for this stack. It applies the EDPA
-schema through the internal server's schema-updater init container, rolls metadata
-services, and uses Terraform to roll compatible workers and flags. Do not sequence
-individual services or edit Terraform-owned MIGs, schedulers, or flags by hand.
+For routine updates that keep the same VID contracts, use your normal
+deployment. If you use the supplied EDP Aggregator Terraform module, it waits
+for the required reader revisions before starting or updating VID labeling
+worker groups. Follow the maintenance procedure below for the first upgrade to
+the new output format. For a network or subnet move, see the
+[VID worker group replacement instructions](../../src/main/terraform/gcloud/modules/mig/vid-labeling/README.md#network-and-group-replacement).
 
 #### Maintenance procedure for the VID labeling upgrade
 
@@ -819,8 +830,9 @@ no persisted batching version, and older readers do not follow the immutable
 data URI selected by the new labeled-output sidecar. The output change applies
 to both memoized and non-memoized jobs that use the shared VidLabeler.
 
-1. Confirm a quiet intake window with the affected EDPs, or verify that their
-   new VID notifications can be held and replayed. Raw `done` markers are owned
+1. Pause scheduled deployments and wait for any in-progress deployment to
+   finish. Confirm a quiet intake window with the affected EDPs, or verify that
+   their new VID notifications can be held and replayed. Raw `done` markers are owned
    by the publishers. Stopping workers or observing an empty queue does not
    prevent new intake. Defer new healing and let active healing finish. Keep
    workers running while existing VID work drains.
@@ -830,16 +842,18 @@ to both memoized and non-memoized jobs that use the shared VidLabeler.
    lines, and healing operations, waits one maximum synchronization-lease
    lifetime plus margin, then checks again. Keep new intake held throughout.
    `DRAINED` is a point-in-time diagnostic.
-3. In WFA environments, run **Update CMMS** with `apply=true` and
-   `drain-workers=true`. Confirm the EDPA schema updater and metadata services
-   succeed. The final Terraform apply verifies the expected reader releases
-   are serving on their latest ready revisions before enabling VidLabeler.
-   With a separate pipeline, stop the drained workers, apply the EDPA schema
-   migrations in changelog order, deploy the upgraded metadata services and
-   readers, verify that the reader revisions are serving, then enable the new
-   writers. If the deployment reuses the EDPA Terraform module, it enforces
-   the reader check during activation.
-4. Verify a zero-membership upload from the test publisher with
+3. Stop the drained workers and confirm no old VID workers are running.
+   Keep intake and healing paused while you deploy and verify the new release.
+4. Apply the EDP Aggregator Spanner migration
+   [`add-vid-labeling-job-mark-result.sql`](../../src/main/resources/edpaggregator/spanner/add-vid-labeling-job-mark-result.sql)
+   in [changelog order](../../src/main/resources/edpaggregator/spanner/changelog.yaml).
+   If your deployment runs the internal EDP Aggregator API server's schema
+   updater, verify that it applied the migration successfully. Then verify the
+   upgraded internal and system EDP Aggregator API servers are ready.
+5. Deploy and verify the upgraded readers. Start the new workers only after
+   every required reader is serving the intended release and configuration.
+   See [Verifying VID reader revisions](#verifying-vid-reader-revisions).
+6. Verify a zero-membership upload from the test publisher with
    `VidLabelingRolloutCheck --mode=ZERO_MEMBERSHIP`. Also run
    `VidLabelingPublicationSmoke` on a fresh GCS prefix. It uses synthetic
    impressions and a local test key to verify that two concurrent writers
@@ -851,6 +865,40 @@ or healing work is outstanding, there is no intake to pause. The schema and
 reader-before-writer order still applies. After any new-format output has been
 published, keep sidecar-aware readers and compatible writers during recovery
 or rollback. Leave intake held if readiness or smoke verification fails.
+
+For the Halo-managed Head environment, wait for any existing deployment to
+finish, then manually dispatch **Deploy nightly build** from `main` with
+`drain-workers=true`. The workflow stops workers, applies the schema and
+updates the servers, then verifies reader revisions during activation. After
+deployment, run **Run EDP Aggregator Cloud Test** from `main` with environment
+`head` and the **VID labeling rollout smoke** option enabled
+([`edpa-cloud-test.yml`](/.github/workflows/edpa-cloud-test.yml)). Its run
+summary records the publication result and the exact synthetic upload checked
+for completion without ranking. Restore the Head nightly schedule only after
+both checks pass. Operators with a separate pipeline can use the steps above
+with their own deployment tools.
+
+##### Verifying VID reader revisions
+
+Upgrade these readers together for the deployments that use them:
+
+- DataWatcher and DataWatcherDelete.
+- DataAvailabilitySync, DataAvailabilityCleanup, and DataAvailabilityMonitor.
+- VidLabelingDispatcher, VidLabelingMonitor, and VidLabelingHealingController.
+
+The supplied EDP Aggregator Terraform module checks these revisions when it
+activates VID labeling workers. If you deploy the readers yourself on Google
+Cloud, open each second-generation Cloud Function and its backing Cloud Run
+service. Confirm the function is active, the service's latest created revision
+is ready, and that revision receives 100% of the traffic. Compare the revision's
+artifact and configuration to the ones intended for this upgrade. For builds
+from the supplied module, verify the revision's `VID_LABELING_READER_RELEASE`
+against the release marker computed from the function package and configuration
+files. If you build the readers yourself, verify your equivalent artifact and
+configuration identifiers on the serving revision. A successful deployment
+command alone does not show which revision receives traffic.
+
+##### Running the maintenance checks
 
 Example maintenance preflight (repeat `--data-provider` for every affected EDP
 and use the queue names from the deployment registry):
@@ -871,8 +919,8 @@ bazel run //src/main/kotlin/org/wfanet/measurement/edpaggregator/tools:VidLabeli
 
 For zero-membership verification, use the same targets and TLS flags with one
 EDP, plus `--done-blob-uri`, `--done-blob-generation`, `--model-line` and
-`--expected-shards`. Rerun the verifier within the window while asynchronous
-work finishes.
+`--expected-shards`. Add `--wait-for-zero-membership` to wait for the upload
+within `--timeout-seconds`.
 
 Configure the deployment environment's `VID_LABELING_PUBLICATION_SMOKE_TEST_PREFIX` with a
 reserved test prefix, such as `gs://TEST_BUCKET/rollout`. Use credentials scoped to that test
@@ -1088,6 +1136,45 @@ The TEE worker applications accept the corresponding command-line flags
 `--metadata-write-rpc-min-interval`, and `--control-plane-rpc-min-interval`. The Secure Computation
 internal API server uses the latter three flags for its dead-letter listeners. Values are complete
 human-readable durations such as `500ms` or `1000ms` and must be positive.
+
+### Optional: Meta impression-query function
+
+The Meta impression-query function is Meta's `DataProviderImpressionQuery` adapter, built and
+published by [edp-components](https://github.com/world-federation-of-advertisers/edp-components).
+The ResultsFulfiller calls it to compare its impression count with the count Meta reports.
+
+* **Artifact.** The function is deployed only when `meta_impression_query_uber_jar_path` is set.
+  Halo's `terraform-cmms-v2.yml` downloads
+  `org.wfanet.measurement.edpcomponents.meta:meta-impression-query` from edp-components' GitHub
+  Packages at the version named by `META_IMPRESSION_QUERY_ARTIFACT_VERSION` in the environment's
+  `.github/env-configs/<environment>/cmms.json`, and passes the downloaded path to Terraform. Pin
+  an immutable version: a release such as `0.4.0`, or `0.0.0-<12-character commit>`. Clearing the
+  path removes the standard Results Fulfiller invoker grant, the function's service account, and
+  its managed Secret Manager access. The deployed function and its URL remain. To retire it,
+  include the function and any additional invoker grants in your deployment cleanup.
+* **Secrets.** Create `meta-access-token` and `meta-app-secret` in Secret Manager before deploying.
+  They are created outside Terraform, so the credentials never pass through Terraform state, and
+  the function reads their `latest` versions as the `META_ACCESS_TOKEN` and `META_APP_SECRET`
+  environment variables.
+* **Metrics.** Terraform sets the function's `DATA_PROVIDER_NAME` to Meta's `DataProvider`, the
+  `meta` entry in the environment's `envs/<environment>/dashboard-config.json`, and grants the
+  function `roles/monitoring.metricWriter`. The function labels its `edp_component.*` metrics with
+  that `data_provider_name`, and the EDP Component Functions dashboard shows its requests,
+  failures, latency, and per-account access.
+* **Invoker.** Terraform grants `roles/run.invoker` on this function to the ResultsFulfiller's
+  service account, the caller it is deployed for.
+* **Deployed test.** Update CMMS runs `meta-impression-query-test.yml` after an apply with tests
+  enabled. It runs edp-components' `DeployedFunctionTest`, checked out at the tag or commit of the
+  pinned version, against the deployed function as the ResultsFulfiller. Terraform grants its own
+  service account `roles/iam.serviceAccountOpenIdTokenCreator` on the ResultsFulfiller's service
+  account so the test can mint that identity's ID token. The test target comes from the
+  `META_IMPRESSION_QUERY_CONFIG_CONTENT` GitHub environment secret, whose `test` object sets
+  `entity_id`, `entity_type`, `start_epoch_seconds`, `end_epoch_seconds`, and
+  `expected_impressions`. It is a secret because it names a real campaign and its impression
+  count.
+  The workflow then checks that the test's requests reached Cloud Monitoring with the labels the
+  dashboard uses, and runs the dashboard's account table query, failing if it errors or shows no
+  recent access.
 
 ---
 
