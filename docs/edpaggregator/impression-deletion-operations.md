@@ -237,6 +237,40 @@ staging, and the upload or labeling pipeline. Only the worker may write this pre
 staging prefix, its contents are the retained archive snapshots; set its lifecycle according to
 your archive retention policy. Coordinate lifecycle changes with active deletion requests.
 
+### Set routine GCS version retention
+
+If your market wants GCS to expire old noncurrent generations automatically,
+add a lifecycle rule to the relevant `google_storage_bucket` resource. This
+example makes noncurrent versions under `retired-uploads/` eligible for deletion
+30 days after supersession or deletion of the live object.
+
+```hcl
+lifecycle_rule {
+  action {
+    type = "Delete"
+  }
+  condition {
+    with_state                 = "ARCHIVED"
+    days_since_noncurrent_time = 30
+    matches_prefix             = ["retired-uploads/"]
+  }
+}
+```
+
+Use the retention period your market requires. Limit the rule to prefixes
+where no registration or job can still need an expired generation. A new
+upload at the same object name can make a registered generation noncurrent.
+Deleting it before EDPA moves the registration would break labeling or replay.
+EDPA's private archive prefix can contain live objects, which this rule does
+not expire. Manage independent backups under your market's backup and erasure
+policy.
+
+GCS runs these rules asynchronously. The retention window starts when a
+version becomes noncurrent. A user deletion request has its own deadline and
+the worker verifies its in-scope archive cleanup before reporting success.
+See [GCS Object Lifecycle Management](https://cloud.google.com/storage/docs/lifecycle)
+and the [Terraform bucket lifecycle reference](https://registry.terraform.io/providers/hashicorp/google/latest/docs/resources/storage_bucket#lifecycle_rule).
+
 ### Configure batch limits
 
 The worker uses these defaults. Set the properties in the same trusted
@@ -248,8 +282,13 @@ max-bytes-per-batch=68719476736
 max-concurrent-batches=10
 ```
 
-The planner reads files in GCS object name order and keeps all generations of
-one object together. Batches can include files from different impression dates.
+The planner reads files in GCS object name order. With
+`--delete-archived-files`, it lists live objects and checks their exact
+registrations to plan staging. The finalizer checks all versions and registers
+managed replacements where necessary before deleting archives. With
+`--purge-archived-files`, planning includes archive generations so workers can
+prepare verified replacements in the same batches as live files. Batches can
+include files from different impression dates.
 The limits are 500 object families and 64 GiB per batch by default; a single
 larger family gets its own batch. By default, a deletion can run up to ten
 batches at once, each bounded by `max-files-in-parallel`. Set

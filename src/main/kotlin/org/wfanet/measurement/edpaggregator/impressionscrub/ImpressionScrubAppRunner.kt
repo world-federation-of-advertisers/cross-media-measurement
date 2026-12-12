@@ -212,6 +212,7 @@ class ImpressionScrubAppRunner : BaseTeeAppRunner() {
                 stagingUploads.settle(session, staging)
               },
             inventory = inventory.streamRawFileFamilies(request.rawVersionCutoff),
+            planningInventory = inventory.streamRawPlanningFamilies(request.rawVersionCutoff),
             eligibleColumns = config.referenceBucketColumns.getValue(provider),
             protectedIdentityColumns = config.protectedIdentityColumns.getValue(provider),
             protectedEventIdColumns = config.eventIdColumnsByProvider.getValue(provider),

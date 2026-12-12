@@ -76,13 +76,27 @@ class ImpressionDeletionInventory(
   )
 
   /**
-   * Collect to completion before making the result visible to any workers. The final registration
+   * Lists exact live generations for initial staging when archived files will be deleted. Full
+   * reconciliation under the publication fence must still check the archives and every
+   * registration.
+   */
+  fun listLiveForPlanning(cutoff: Instant?): Flow<ImpressionScrubFileFamily> =
+    list(cutoff, includeArchives = false)
+
+  /**
+   * Collect to completion before making the result visible to any workers. The full registration
    * scan catches dangling registrations, including URIs outside the configured storage namespace.
    * The caller must repeat the comparison under its publication fence before changing files.
    */
   fun list(
     cutoff: Instant? = null,
     alreadyMatched: (ScrubObjectVersion) -> Boolean = { false },
+  ): Flow<ImpressionScrubFileFamily> = list(cutoff, alreadyMatched, includeArchives = true)
+
+  private fun list(
+    cutoff: Instant?,
+    alreadyMatched: (ScrubObjectVersion) -> Boolean = { false },
+    includeArchives: Boolean,
   ): Flow<ImpressionScrubFileFamily> = flow {
     fun newer(time: Instant?) = cutoff != null && time?.isAfter(cutoff) == true
     val pending = ArrayList<PendingFamily>(LOOKUP_SIZE)
@@ -105,6 +119,7 @@ class ImpressionDeletionInventory(
               }
             }
           }
+          !includeArchives -> return@collect
           archived != null -> pins.getOrPut(entry.uri) { mutableSetOf() }.add(entry.generation)
           entry.generation in family.newerReadableArchives -> Unit
           // A clean upload can register or change while the lists are being read.
@@ -113,7 +128,8 @@ class ImpressionDeletionInventory(
           else -> error("A registered impression generation is missing")
         }
         if (
-          !newer(entry.registeredAt) &&
+          includeArchives &&
+            !newer(entry.registeredAt) &&
             !alreadyMatched(ScrubObjectVersion(entry.uri, entry.generation))
         ) {
           matched++
@@ -139,14 +155,16 @@ class ImpressionDeletionInventory(
       pending.clear()
     }
 
-    listGenerationFamilies().collect { family ->
+    listGenerationFamilies(includeArchives).collect { family ->
       val uri = family.uri
       val liveEntries = family.live
       check(liveEntries.size <= 1) { "Multiple live generations for one object" }
       val active = liveEntries.firstOrNull()
       val regular = family.versioned
+      if (!includeArchives && newer(active?.createdAt)) return@collect
       check(
-        active == null ||
+        !includeArchives ||
+          active == null ||
           newer(active.createdAt) ||
           regular.any { it.generation == active.generation }
       ) {
@@ -165,6 +183,7 @@ class ImpressionDeletionInventory(
     }
     if (pending.isNotEmpty()) flush()
 
+    if (!includeArchives) return@flow
     var total = 0L
     // New, unrelated registrations can appear while the worker lists Cloud Storage.
     // Reconcile only the stable registration population from admission time.
@@ -172,20 +191,20 @@ class ImpressionDeletionInventory(
     check(matched == total) { "Some raw impression registrations have no matching storage object" }
   }
 
-  private fun listGenerationFamilies(): Flow<ListedFamily> = flow {
+  private fun listGenerationFamilies(includeArchives: Boolean): Flow<ListedFamily> = flow {
     val live = Cursor(objects.list(View.LIVE))
-    val versioned = Cursor(objects.list(View.VERSIONED))
+    val versioned = if (includeArchives) Cursor(objects.list(View.VERSIONED)) else null
     while (true) {
       currentCoroutineContext().ensureActive()
       val liveUri = live.uri
-      val versionedUri = versioned.uri
+      val versionedUri = versioned?.uri
       val uri =
         when {
           liveUri == null -> versionedUri ?: break
           versionedUri == null || compareUri(liveUri, versionedUri) <= 0 -> liveUri
           else -> versionedUri
         }
-      emit(ListedFamily(uri, live.consume(uri), versioned.consume(uri)))
+      emit(ListedFamily(uri, live.consume(uri), versioned?.consume(uri).orEmpty()))
     }
   }
 

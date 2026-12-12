@@ -38,6 +38,7 @@ import org.wfanet.measurement.edpaggregator.impressionscrub.ImpressionScrubPubli
 import org.wfanet.measurement.edpaggregator.impressionscrub.ImpressionScrubPublicationStore.RetiredOnlyFile
 import org.wfanet.measurement.edpaggregator.service.RankIndexBlobKey
 import org.wfanet.measurement.edpaggregator.v1alpha.EncryptedDek
+import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionScrubRequestParams.ArchivedFilesAction.DELETE_ARCHIVED_FILES
 import org.wfanet.measurement.edpaggregator.v1alpha.ListRawImpressionUploadFilesRequestKt
 import org.wfanet.measurement.edpaggregator.v1alpha.RankIndexBlob
 import org.wfanet.measurement.edpaggregator.v1alpha.RankIndexBlobServiceGrpcKt.RankIndexBlobServiceCoroutineStub
@@ -90,7 +91,16 @@ class GcsImpressionScrubInventory(
       },
     )
 
-  /** Streams generation families in object order for the deletion batch planner. */
+  fun streamRawPlanningFamilies(cutoff: Instant?): Flow<ImpressionScrubFileFamily> =
+    if (scope.archiveAction == DELETE_ARCHIVED_FILES) {
+      inventory(ImpressionDeletionInventory.Objects(::listRaw))
+        .listLiveForPlanning(cutoff)
+        .flowOn(Dispatchers.IO)
+    } else {
+      streamRawFileFamilies(cutoff)
+    }
+
+  /** Streams generation families in object order and reconciles all registrations. */
   fun streamRawFileFamilies(
     cutoff: Instant? = null,
     alreadyMatched: (ScrubObjectVersion) -> Boolean = { false },

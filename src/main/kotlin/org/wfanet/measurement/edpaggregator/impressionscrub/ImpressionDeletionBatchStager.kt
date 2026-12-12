@@ -55,6 +55,7 @@ class ImpressionDeletionBatchStager(
       inventory
     },
     val firstUnmappedRankModelLine: suspend () -> String? = { null },
+    val planningInventory: Flow<ImpressionScrubFileFamily> = inventory,
   )
 
   fun interface Publisher {
@@ -118,7 +119,12 @@ class ImpressionDeletionBatchStager(
       throw InvalidInput(e.message ?: "The input file is invalid")
     }
     return context.manifests
-      .seal(attemptNumber, config, context.inventory, scope.archiveAction == PURGE_ARCHIVED_FILES)
+      .seal(
+        attemptNumber,
+        config,
+        context.planningInventory,
+        scope.archiveAction == PURGE_ARCHIVED_FILES,
+      )
       .dispatch
   }
 

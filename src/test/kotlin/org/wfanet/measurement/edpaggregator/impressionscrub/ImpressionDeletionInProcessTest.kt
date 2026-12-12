@@ -26,6 +26,7 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.mapNotNull
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
@@ -299,6 +300,30 @@ class ImpressionDeletionInProcessTest {
     }
 
   @Test
+  fun `finalizer preserves an already retired registration omitted from planning`() =
+    runBlocking<Unit> {
+      val fixture = Fixture()
+      fixture.archivesRecoverable = false
+      fixture.registeredArchives[A] = setOf(1L)
+      fixture.archived[A] = mutableSetOf(1L)
+      fixture.live[A] = 501L
+      fixture.postCutoff.add(A)
+
+      val batch = ImpressionDeletionTasks.batch(NAME, 0)
+      fixture.planDeletion()
+      assertThat(fixture.tasks).containsExactly(batch)
+      fixture.coordinator.run(batch, 1)
+      assertThat(fixture.readDuringStaging).containsExactly(B to 2L)
+      assertThat(fixture.readDuringCutover).isEmpty()
+
+      fixture.coordinator.run(ImpressionDeletionTasks.apply(NAME), 1)
+      assertThat(fixture.current.state).isEqualTo(State.SUCCEEDED)
+      assertThat(fixture.managedPublications).containsExactly(ScrubObjectVersion(A, 1))
+      assertThat(fixture.archived[A]).isEmpty()
+      assertThat(fixture.live[A]).isEqualTo(501L)
+    }
+
+  @Test
   fun `a lost raw batch dispatch response resumes at the durable rank checkpoint`() =
     runBlocking<Unit> {
       val fixture = Fixture(purgeRanks = true)
@@ -423,6 +448,16 @@ class ImpressionDeletionInProcessTest {
               stagingCleaned = true
             },
             firstUnmappedRankModelLine = { unmappedRankModelLine },
+            planningInventory =
+              if (action == DELETE_ARCHIVED_FILES) {
+                inventory.mapNotNull { family ->
+                  family.live?.let {
+                    family.copy(archived = emptyList(), pinnedArchivedGenerations = emptySet())
+                  }
+                }
+              } else {
+                inventory
+              },
           )
         },
         publisher = finalizer,

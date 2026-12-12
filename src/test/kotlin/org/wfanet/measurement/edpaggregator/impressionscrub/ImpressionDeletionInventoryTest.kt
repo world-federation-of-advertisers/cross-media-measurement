@@ -31,6 +31,41 @@ import org.wfanet.measurement.edpaggregator.impressionscrub.ImpressionScrubFileF
 
 class ImpressionDeletionInventoryTest {
   @Test
+  fun `delete archives planning reads only in scope live objects and their exact registrations`() =
+    runBlocking<Unit> {
+      val cutoff = Instant.parse("2026-12-03T17:00:00Z")
+      val oldLive = ListedGeneration(A, 4, 400, cutoff)
+      val newLive = ListedGeneration(B, 5, 500, cutoff.plusSeconds(1))
+      val views = mutableListOf<View>()
+      val lookups = mutableListOf<List<String>>()
+      val source =
+        inventory(
+          live = listOf(oldLive, newLive),
+          versioned =
+            listOf(
+              oldLive,
+              ListedGeneration(A, 3, 300),
+              newLive,
+              ListedGeneration(B, 2, 200),
+              ListedGeneration(C, 1, 100),
+            ),
+          registered =
+            listOf(Registration(A, 3, DAY), Registration(A, 4, DAY), Registration(B, 2, DAY)),
+          lookups = lookups,
+          views = views,
+        )
+
+      assertThat(source.listLiveForPlanning(cutoff).toList())
+        .containsExactly(ImpressionScrubFileFamily(A, DAY, Generation(4, 400), emptyList()))
+      assertThat(views).containsExactly(View.LIVE)
+      assertThat(lookups).containsExactly(listOf(A))
+
+      val finalInventory = source.list(cutoff).toList().associateBy { it.uri }
+      assertThat(finalInventory.getValue(B).pinnedArchivedGenerations).containsExactly(2L)
+      assertThat(finalInventory.getValue(C).archived).containsExactly(Generation(1, 100))
+    }
+
+  @Test
   fun `all exact generations travel together using the live event date`() =
     runBlocking<Unit> {
       val result =
@@ -192,15 +227,15 @@ class ImpressionDeletionInventoryTest {
   fun `a changed live generation cannot be accepted using an older registration`() =
     runBlocking<Unit> {
       val active = ListedGeneration(A, 2, 200)
-      assertFailsWith<IllegalStateException> {
+      val source =
         inventory(
-            live = listOf(active),
-            versioned = listOf(active, ListedGeneration(A, 1, 100)),
-            registered = listOf(Registration(A, 1, DAY)),
-          )
-          .list()
-          .collect {}
-      }
+          live = listOf(active),
+          versioned = listOf(active, ListedGeneration(A, 1, 100)),
+          registered = listOf(Registration(A, 1, DAY)),
+        )
+      assertFailsWith<IllegalStateException> { source.list().collect {} }
+      assertFailsWith<IllegalStateException> { source.listLiveForPlanning(null).collect {} }
+      Unit
     }
 
   @Test
@@ -277,10 +312,12 @@ class ImpressionDeletionInventoryTest {
     versioned: List<ListedGeneration>,
     registered: List<Registration>,
     lookups: MutableList<List<String>> = mutableListOf(),
+    views: MutableList<View> = mutableListOf(),
   ) =
     ImpressionDeletionInventory(
       objects =
         ImpressionDeletionInventory.Objects { view ->
+          views += view
           when (view) {
             View.LIVE -> live
             View.VERSIONED -> versioned
