@@ -18,10 +18,14 @@ import com.google.cloud.spanner.ErrorCode
 import com.google.cloud.spanner.Options
 import com.google.cloud.spanner.SpannerException
 import com.google.protobuf.Timestamp
+import com.google.protobuf.util.Timestamps
 import io.grpc.Status
 import java.util.UUID
 import kotlin.coroutines.CoroutineContext
 import kotlin.coroutines.EmptyCoroutineContext
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.collectIndexed
 import org.wfanet.measurement.common.IdGenerator
 import org.wfanet.measurement.common.generateNewId
@@ -75,12 +79,22 @@ class SpannerRawImpressionUploadFileService(
   private val databaseClient: AsyncDatabaseClient,
   coroutineContext: CoroutineContext = EmptyCoroutineContext,
   private val idGenerator: IdGenerator = IdGenerator.Default,
+  private val sourceBlobCreateTimeLookup: SourceBlobCreateTimeLookup =
+    SourceBlobCreateTimeLookup { _, _ ->
+      null
+    },
 ) : RawImpressionUploadFileServiceCoroutineImplBase(coroutineContext) {
+
+  fun interface SourceBlobCreateTimeLookup {
+    /** Reads the exact object generation's creation time, or returns null if unconfirmed. */
+    suspend fun get(blobUri: String, generation: Long): Timestamp?
+  }
 
   override suspend fun createRawImpressionUploadFile(
     request: CreateRawImpressionUploadFileRequest
   ): RawImpressionUploadFile {
     val file: RawImpressionUploadFile = request.rawImpressionUploadFile
+    requireValidSourceBlobCreateTime(file, "raw_impression_upload_file.source_blob_create_time")
     if (file.dataProviderResourceId.isEmpty()) {
       throw RequiredFieldNotSetException("raw_impression_upload_file.data_provider_resource_id")
         .asStatusRuntimeException(Status.Code.INVALID_ARGUMENT)
@@ -113,6 +127,7 @@ class SpannerRawImpressionUploadFileService(
         .asStatusRuntimeException(Status.Code.INVALID_ARGUMENT)
     }
     validateRequestId(requestId, "request_id")
+    val verifiedSourceTime = verifiedSourceBlobCreateTime(file)
 
     val transactionRunner: AsyncDatabaseClient.TransactionRunner =
       databaseClient.readWriteTransaction(Options.tag("action=createRawImpressionUploadFile"))
@@ -156,6 +171,7 @@ class SpannerRawImpressionUploadFileService(
             file.eventDate,
             requestId,
             file.blobGeneration,
+            verifiedSourceTime,
           )
           rawImpressionUploadFile {
             dataProviderResourceId = file.dataProviderResourceId
@@ -163,6 +179,7 @@ class SpannerRawImpressionUploadFileService(
             this.fileResourceId = fileResourceId
             blobUri = file.blobUri
             blobGeneration = file.blobGeneration
+            if (verifiedSourceTime != null) sourceBlobCreateTime = verifiedSourceTime
             sizeBytes = file.sizeBytes
             eventDate = file.eventDate
           }
@@ -203,6 +220,10 @@ class SpannerRawImpressionUploadFileService(
     val requestIdSet = mutableSetOf<String>()
     request.requestsList.forEachIndexed { index, subRequest ->
       val file: RawImpressionUploadFile = subRequest.rawImpressionUploadFile
+      requireValidSourceBlobCreateTime(
+        file,
+        "requests.$index.raw_impression_upload_file.source_blob_create_time",
+      )
       if (
         file.dataProviderResourceId.isNotEmpty() &&
           file.dataProviderResourceId != request.dataProviderResourceId
@@ -257,6 +278,14 @@ class SpannerRawImpressionUploadFileService(
       }
       validateRequestId(subRequestId, "requests.$index.request_id")
     }
+    // Complete external reads before opening the transaction; a Spanner retry must not repeat them.
+    val verifiedSourceTimes = coroutineScope {
+      request.requestsList
+        .map { subRequest ->
+          async { verifiedSourceBlobCreateTime(subRequest.rawImpressionUploadFile) }
+        }
+        .awaitAll()
+    }
 
     val transactionRunner: AsyncDatabaseClient.TransactionRunner =
       databaseClient.readWriteTransaction(Options.tag("action=batchCreateRawImpressionUploadFiles"))
@@ -275,7 +304,7 @@ class SpannerRawImpressionUploadFileService(
               rawImpressionUploadId,
               request.requestsList.map { it.requestId },
             )
-          request.requestsList.map { subRequest ->
+          request.requestsList.zip(verifiedSourceTimes).map { (subRequest, verifiedSourceTime) ->
             if (
               subRequest.requestId.isNotEmpty() &&
                 existingByRequestId.containsKey(subRequest.requestId)
@@ -307,6 +336,7 @@ class SpannerRawImpressionUploadFileService(
               fileProto.eventDate,
               subRequest.requestId,
               fileProto.blobGeneration,
+              verifiedSourceTime,
             )
             rawImpressionUploadFile {
               dataProviderResourceId = request.dataProviderResourceId
@@ -314,6 +344,7 @@ class SpannerRawImpressionUploadFileService(
               this.fileResourceId = fileResourceId
               this.blobUri = blobUri
               blobGeneration = fileProto.blobGeneration
+              if (verifiedSourceTime != null) sourceBlobCreateTime = verifiedSourceTime
               this.sizeBytes = sizeBytes
               eventDate = fileProto.eventDate
             }
@@ -344,6 +375,13 @@ class SpannerRawImpressionUploadFileService(
     }
   }
 
+  private suspend fun verifiedSourceBlobCreateTime(file: RawImpressionUploadFile): Timestamp? {
+    if (!file.hasSourceBlobCreateTime()) return null
+    return sourceBlobCreateTimeLookup.get(file.blobUri, file.blobGeneration)?.takeIf {
+      it == file.sourceBlobCreateTime
+    }
+  }
+
   private fun validateIdempotentCreate(
     existing: RawImpressionUploadFileResult,
     requested: RawImpressionUploadFile,
@@ -351,6 +389,10 @@ class SpannerRawImpressionUploadFileService(
     if (
       existing.rawImpressionUploadFile.blobUri != requested.blobUri ||
         existing.createBlobGeneration != requested.blobGeneration ||
+        (existing.rawImpressionUploadFile.hasSourceBlobCreateTime() &&
+          requested.hasSourceBlobCreateTime() &&
+          existing.rawImpressionUploadFile.sourceBlobCreateTime !=
+            requested.sourceBlobCreateTime) ||
         existing.createSizeBytes != requested.sizeBytes ||
         existing.rawImpressionUploadFile.eventDate != requested.eventDate
     ) {
@@ -622,6 +664,12 @@ class SpannerRawImpressionUploadFileService(
             deleteTime = commitTimestamp
           }
         }
+    }
+  }
+
+  private fun requireValidSourceBlobCreateTime(file: RawImpressionUploadFile, field: String) {
+    if (file.hasSourceBlobCreateTime() && !Timestamps.isValid(file.sourceBlobCreateTime)) {
+      throw InvalidFieldValueException(field).asStatusRuntimeException(Status.Code.INVALID_ARGUMENT)
     }
   }
 

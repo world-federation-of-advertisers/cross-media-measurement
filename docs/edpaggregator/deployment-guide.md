@@ -2478,6 +2478,16 @@ trusted configuration and Cloud Storage and KMS permissions govern which EDPs
 it can process. EDP client certificates and the shared worker certificate cannot
 create deletions.
 
+Before enabling deletion for a provider, apply the Metadata Storage migration
+and roll both Metadata Storage servers and the VID Labeling Dispatcher. Grant
+the internal Metadata Storage service account `storage.objects.get` only on
+that provider's registered raw object prefixes. The server reads the creation
+metadata for the specified generation; it does not read the file contents
+or need a decryption key. Verify that new uploads have a source creation
+time recorded for every file. Registrations with missing, conflicting, or
+unverified times can still succeed, but their uploads wait for deletion to
+finish before starting new labeling work.
+
 Keep coordinated deletion disabled until the compatible worker and operator CLI
 are available. The worker must use the deletion name admitted by Metadata Storage
 and prove it owns the current finalizer attempt before completing the deletion.

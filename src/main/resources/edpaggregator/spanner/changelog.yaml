@@ -166,3 +166,6 @@ databaseChangeLog:
   - include:
       file: index-raw-impression-upload-files-by-provider-and-create-time.sql
       relativeToChangeLogFile: true
+  - include:
+      file: add-raw-impression-source-create-times.sql
+      relativeToChangeLogFile: true

@@ -44,6 +44,7 @@ import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.findUploadB
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.findUploadByMarkRegistrationCompleteRequestId
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.findUploadHealingOperation
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.findVidLabelingEvictionFenceMutation
+import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.getImpressionDeletionCutoff
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.getImpressionScrubFenceAttempt
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.getRawImpressionUploadByResourceId
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.getVidLabelingEvictionFence
@@ -1107,13 +1108,14 @@ class SpannerRawImpressionUploadService(
     }
 
     return try {
-      databaseClient.singleUse().use { txn ->
+      databaseClient.readOnlyTransaction().use { txn ->
+        val cutoff = txn.getImpressionDeletionCutoff(request.dataProviderResourceId)
         txn
           .getRawImpressionUploadByResourceId(
             request.dataProviderResourceId,
             request.rawImpressionUploadResourceId,
           )
-          .rawImpressionUpload
+          .withImpressionDeletionHold(cutoff)
       }
     } catch (e: RawImpressionUploadNotFoundException) {
       throw e.asStatusRuntimeException(Status.Code.NOT_FOUND)
@@ -1145,7 +1147,8 @@ class SpannerRawImpressionUploadService(
     val after: ListRawImpressionUploadsPageToken.After? =
       if (request.hasPageToken()) request.pageToken.after else null
 
-    databaseClient.singleUse().use { txn ->
+    databaseClient.readOnlyTransaction().use { txn ->
+      val cutoff = txn.getImpressionDeletionCutoff(request.dataProviderResourceId)
       val uploadFlow: Flow<RawImpressionUpload> =
         txn
           .readRawImpressionUploads(
@@ -1154,7 +1157,7 @@ class SpannerRawImpressionUploadService(
             pageSize + 1,
             after,
           )
-          .map { it.rawImpressionUpload }
+          .map { it.withImpressionDeletionHold(cutoff) }
       return listRawImpressionUploadsResponse {
         uploadFlow.collectIndexed { index, upload ->
           if (index == pageSize) {

@@ -1732,6 +1732,8 @@ class VidLabelingDispatcher(
                 rawImpressionUploadFile = rawImpressionUploadFile {
                   blobUri = file.blobUri
                   blobGeneration = file.blobGeneration
+                  if (file.hasSourceBlobCreateTime())
+                    sourceBlobCreateTime = file.sourceBlobCreateTime
                   eventDate = file.eventDate
                   sizeBytes = file.sizeBytes
                 }
@@ -2227,6 +2229,7 @@ class VidLabelingDispatcher(
             rawImpressionUploadFile = rawImpressionUploadFile {
               blobUri = blobVersion.blobUri
               blobGeneration = blobVersion.generation
+              sourceBlobCreateTime = blobVersion.createTime.toProtoTime()
               sizeBytes = blobVersion.sizeBytes
               eventDate = resolvedEventDates.getValue(blobVersion.blobUri)
             }
