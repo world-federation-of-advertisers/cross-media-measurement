@@ -149,7 +149,8 @@ class GcsStagingUploadsTest {
       }
       val staging =
         ImpressionScrubAttempt.StagingUploads { record ->
-          assertThat(record).isEqualTo(session)
+          assertThat(record.sessionUri).isEqualTo(session.sessionUri)
+          assertThat(record.destinationUri).isEqualTo(session.destinationUri)
           registered = true
           suspend {
             assertThat(ranges).hasSize(2)
