@@ -44,9 +44,11 @@ message EventGroupHierarchyDetails {
     EventGroupHierarchyState state = 4;
   }
 
-  // The levels of this hierarchy, least granular first.
+  // Levels from least to most granular. Their entity types define the order of
+  // the keys in an EventGroup's `entity_path`, up to its own level.
   //
-  // Active levels form a contiguous prefix. New levels are appended as PENDING.
+  // New levels are appended as `PENDING`. A level can become `ACTIVE` only
+  // after all preceding levels are `ACTIVE`.
   repeated Level levels = 1;
 }
 
