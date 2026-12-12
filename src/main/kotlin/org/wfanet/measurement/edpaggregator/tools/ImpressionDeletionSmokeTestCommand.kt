@@ -533,7 +533,7 @@ private class MarketSmoke(
       "Metadata Storage does not match the live replacement"
     }
     verifyParquet(exact, seed.date)
-    check(versions(exact).any { it.generation == seed.original.generation }) {
+    check(versions(exact.blobId).any { it.generation == seed.original.generation }) {
       "The unregistered archive fixture disappeared"
     }
   }
