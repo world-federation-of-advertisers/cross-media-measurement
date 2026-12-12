@@ -14,6 +14,7 @@
 
 package org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner
 
+import PublicationProtoKt.rank
 import com.google.cloud.ByteArray as CloudByteArray
 import com.google.cloud.Date
 import com.google.cloud.Timestamp
@@ -51,13 +52,13 @@ import org.wfanet.measurement.edpaggregator.impressionscrub.ScrubObjectVersion
 import org.wfanet.measurement.edpaggregator.service.v1alpha.Services
 import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionScrubParams.InputFormat
 import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionScrubPublicationServiceGrpcKt.ImpressionScrubPublicationServiceCoroutineStub
-import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionScrubRequestParams.ArchivedFilesAction
 import org.wfanet.measurement.edpaggregator.v1alpha.RawImpressionUploadServiceGrpcKt.RawImpressionUploadServiceCoroutineStub
 import org.wfanet.measurement.gcloud.spanner.insertMutation
 import org.wfanet.measurement.gcloud.spanner.testing.SpannerEmulatorDatabaseRule
 import org.wfanet.measurement.gcloud.spanner.testing.SpannerEmulatorRule
 import org.wfanet.measurement.internal.edpaggregator.BlobType
-import org.wfanet.measurement.internal.edpaggregator.ImpressionScrubPublicationKt.rank
+import org.wfanet.measurement.internal.edpaggregator.ImpressionScrubOperation
+import org.wfanet.measurement.internal.edpaggregator.ImpressionScrubPublication as PublicationProto
 import org.wfanet.measurement.internal.edpaggregator.RawImpressionUploadState
 import org.wfanet.measurement.internal.edpaggregator.VidLabelingEvictionFenceState
 import org.wfanet.measurement.internal.edpaggregator.acquireRawImpressionUploadEvictionFenceRequest
@@ -66,6 +67,7 @@ import org.wfanet.measurement.internal.edpaggregator.batchCreateRawImpressionUpl
 import org.wfanet.measurement.internal.edpaggregator.copy
 import org.wfanet.measurement.internal.edpaggregator.createRawImpressionUploadFileRequest
 import org.wfanet.measurement.internal.edpaggregator.encryptedDek
+import org.wfanet.measurement.internal.edpaggregator.prepareImpressionScrubPublicationRequest
 import org.wfanet.measurement.internal.edpaggregator.rawImpressionUploadFile
 import org.wfanet.measurement.internal.edpaggregator.releaseRawImpressionUploadEvictionFenceRequest
 
@@ -116,10 +118,6 @@ class ImpressionScrubPublicationJournalTest {
           override fun admitsPublication(original: ScrubObjectVersion, staged: ScrubObjectVersion) =
             error("No publications expected")
 
-          override suspend fun plannedFiles() = error("No files expected")
-
-          override suspend fun retiredOnlyFiles() = error("No files expected")
-
           override suspend fun exactSizeBytes(published: ScrubObjectVersion) =
             error("No files expected")
         }
@@ -128,12 +126,7 @@ class ImpressionScrubPublicationJournalTest {
       database.readOnlyTransaction().use { it.getVidLabelingEvictionFence(PROVIDER) }
     val request =
       ImpressionScrubRequest(
-        ImpressionScrubScope.ReferenceBuckets(
-          "dataProviders/$PROVIDER",
-          "reference_bucket",
-          false,
-          ArchivedFilesAction.DELETE_ARCHIVED_FILES,
-        ),
+        ImpressionScrubScope.ReferenceBuckets("dataProviders/$PROVIDER", "reference_bucket", false),
         ScrubObjectVersion("gs://test/ids.csv", 1L),
         InputFormat.PLAINTEXT,
       )
@@ -462,7 +455,31 @@ class ImpressionScrubPublicationJournalTest {
           prepared.copy(target = RelocatedRaw("gs://wrong/file.parquet")),
         )
       }
-      assertThat(journal.prepare(PROVIDER, operation, ETAG, relocated)).isEqualTo(token)
+      val publicationService = SpannerImpressionScrubPublicationService(journal)
+      val request = prepareImpressionScrubPublicationRequest {
+        operation =
+          ImpressionScrubOperation.newBuilder()
+            .setDataProviderResourceId(PROVIDER)
+            .setOperationId(this@ImpressionScrubPublicationJournalTest.operation)
+            .setEtag(ETAG)
+            .build()
+        publication =
+          PublicationProto.newBuilder()
+            .setOriginal(
+              PublicationProto.ObjectVersion.newBuilder().setUri(RAW_URI).setGeneration(7L)
+            )
+            .setStaged(
+              PublicationProto.ObjectVersion.newBuilder()
+                .setUri("gs://private/staged")
+                .setGeneration(6L)
+            )
+            .setRelocatedRaw(PublicationProto.RelocatedRaw.getDefaultInstance())
+            .build()
+      }
+      val response = publicationService.prepareImpressionScrubPublication(request)
+      assertThat(response.publicationToken).isEqualTo(token)
+      assertThat(response.replacementBlobUri).isEqualTo(destination)
+      assertThat(publicationService.prepareImpressionScrubPublication(request)).isEqualTo(response)
       assertThat(journal.pending(PROVIDER, operation, ETAG)).containsExactly(relocated)
       assertFailsWith<PublicationFailure> { journal.prepare(PROVIDER, operation, ETAG, prepared) }
       journal.commit(PROVIDER, operation, ETAG, token, 14L, 49L)

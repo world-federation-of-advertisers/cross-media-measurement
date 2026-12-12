@@ -200,7 +200,7 @@ class ImpressionDeletionBatchStagerTest {
           ImpressionDeletion.InputFile.newBuilder()
             .setUri("gs://input/requests/sample/ids.csv")
             .setGeneration(1L)
-            .setFormat(InputFormat.PLAINTEXT),
+            .setFormat(InputFormat.PLAINTEXT)
         )
         .build()
 
@@ -216,7 +216,7 @@ class ImpressionDeletionBatchStagerTest {
           deletion.inputFile
             .toBuilder()
             .setUri("gs://input/requests/sample/encrypted")
-            .setFormat(InputFormat.EDP_KMS),
+            .setFormat(InputFormat.EDP_KMS)
         )
         .build()
 
@@ -276,7 +276,6 @@ class ImpressionDeletionBatchStagerTest {
                   source = ObjectPrefix("raw", "impressions"),
                   staging = ObjectPrefix("private", "staging"),
                   storage = mock(),
-                  uploads = mock(),
                   files = mock(),
                   ranks = mock(),
                   rankSource = null,

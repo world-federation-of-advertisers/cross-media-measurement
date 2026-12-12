@@ -467,23 +467,6 @@ class ParquetReferenceBucketScrubberTest {
   }
 
   @Test
-  fun `historical files without the column remain unchanged`() = runBlocking {
-    val parquet = ParquetReferenceBucketScrubber(conf, encryptedConf)
-    val source = source(conf)
-    val destination = path("historical-output.pq")
-
-    assertThat(parquet.stage(source, destination, "added_later", setOf("22"), archived = true))
-      .isFalse()
-    assertThat(java.io.File(destination.toUri()).exists()).isFalse()
-    try {
-      parquet.stage(source, destination, "added_later", setOf("22"))
-      throw AssertionError("An active raw file without the requested column must fail")
-    } catch (e: IllegalArgumentException) {
-      assertThat(e).hasMessageThat().contains("column is absent")
-    }
-  }
-
-  @Test
   fun `rank cleanup CSV uses the same decimal integer keys as labeling`() =
     runBlocking<Unit> {
       for (type in listOf("int32 bucket (UINT_32)", "int64 bucket", "int64 bucket (UINT_64)")) {

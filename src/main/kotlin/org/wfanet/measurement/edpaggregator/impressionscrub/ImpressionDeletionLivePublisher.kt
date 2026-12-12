@@ -52,7 +52,7 @@ class ImpressionDeletionLivePublisher(
       for ((original, staged) in replacements.distinctBy { it.original }) {
         if (original !in registered) continue
         if (!session.publishIfCurrent(original, staged)) {
-          session.publishRelocatedRaw(original, staged) {}
+          session.publishRelocatedRaw(original, staged)
         }
       }
     }

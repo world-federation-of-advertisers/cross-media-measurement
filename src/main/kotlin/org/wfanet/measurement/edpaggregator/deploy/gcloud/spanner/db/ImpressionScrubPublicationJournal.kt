@@ -113,6 +113,25 @@ class ImpressionScrubPublicationJournal(
           )
   }
 
+  /** Selects the managed object name from the verified provider scope and original generation. */
+  fun relocatedRawPublication(
+    provider: String,
+    original: ObjectVersion,
+    staged: ObjectVersion,
+  ): Publication {
+    val publication = Publication(original, staged, Raw)
+    return publication.copy(target = RelocatedRaw(managedDestination(provider, publication)))
+  }
+
+  private fun managedDestination(provider: String, publication: Publication): String {
+    val prefix =
+      requireNotNull(managedRawStoragePrefixes[provider]) {
+          "The provider has no managed raw storage"
+        }
+        .trimEnd('/')
+    return "$prefix/impression-${publication.token}.parquet"
+  }
+
   suspend fun prepare(
     provider: String,
     operation: String,
@@ -144,13 +163,8 @@ class ImpressionScrubPublicationJournal(
       txn.requireScrubFence(provider, operation, etag)
       val relocationUri = (publication.target as? RelocatedRaw)?.uri
       if (relocationUri != null) {
-        val prefix =
-          requireNotNull(managedRawStoragePrefixes[provider]) {
-              "The provider has no managed raw storage"
-            }
-            .trimEnd('/')
         require(
-          relocationUri == "$prefix/impression-${publication.token}.parquet" &&
+          relocationUri == managedDestination(provider, publication) &&
             relocationUri != publication.original.uri &&
             relocationUri != publication.staged.uri
         ) {

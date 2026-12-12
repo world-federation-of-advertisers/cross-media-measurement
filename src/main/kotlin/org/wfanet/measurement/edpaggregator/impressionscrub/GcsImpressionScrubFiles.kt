@@ -65,7 +65,6 @@ class GcsImpressionScrubFiles(
     val privateStagingPrefix: ObjectPrefix,
     val raw: RawStorage?,
     val ranks: RankStorage?,
-    val archives: ObjectPrefix? = null,
     val managedRaw: ObjectPrefix? = null,
     val identityColumns: Set<String>,
   ) {
@@ -123,43 +122,11 @@ class GcsImpressionScrubFiles(
     scope: ImpressionScrubScope.ReferenceBuckets,
     buckets: Set<String>,
     attempt: ImpressionScrubAttempt,
-  ): ScrubObjectVersion? =
-    stageParquet(original, scope, buckets, archived = false, attempt = attempt)
-
-  override suspend fun stageArchivedParquet(
-    original: ScrubObjectVersion,
-    scope: ImpressionScrubScope.ReferenceBuckets,
-    buckets: Set<String>,
-    attempt: ImpressionScrubAttempt,
-  ): ScrubObjectVersion? =
-    stageParquet(original, scope, buckets, archived = true, attempt = attempt)
-
-  override suspend fun isArchivedParquetUnavailable(
-    original: ScrubObjectVersion,
-    scope: ImpressionScrubScope.ReferenceBuckets,
-  ): Boolean =
-    withContext(Dispatchers.IO) {
-      val id = objectId(original)
-      val provider = provider(scope)
-      require(provider.admitsRaw(id) || provider.archives?.child("raw")?.contains(id) == true) {
-        "Raw impressions are outside the provider scope"
-      }
-      storage.get(BlobId.of(id.bucket, id.name, original.generation)) == null
-    }
-
-  private suspend fun stageParquet(
-    original: ScrubObjectVersion,
-    scope: ImpressionScrubScope.ReferenceBuckets,
-    buckets: Set<String>,
-    archived: Boolean,
-    attempt: ImpressionScrubAttempt,
   ): ScrubObjectVersion? {
     val provider = provider(scope)
     val raw = requireNotNull(provider.raw) { "The DataProvider has no raw impression storage" }
     val id = objectId(original)
-    require(provider.admitsRaw(id) || provider.archives?.child("raw")?.contains(id) == true) {
-      "Raw impression is outside the DataProvider scope"
-    }
+    require(provider.admitsRaw(id)) { "Raw impression is outside the DataProvider scope" }
     val staged =
       stagingObject(
         attempt.rawStagingPath.fold(provider.privateStagingPrefix, ObjectPrefix::child),
@@ -174,7 +141,6 @@ class GcsImpressionScrubFiles(
         Path(uri),
         scope.column,
         buckets,
-        archived,
         attempt.stagingUploads,
         attempt.stagingUploads
           ?.takeIf { it.usesRecoverableSessions }
@@ -187,49 +153,6 @@ class GcsImpressionScrubFiles(
     return stagedVersion(staged)
   }
 
-  override suspend fun stageUnchangedRaw(
-    original: ScrubObjectVersion,
-    scope: ImpressionScrubScope.ReferenceBuckets,
-    attempt: ImpressionScrubAttempt,
-  ): ScrubObjectVersion {
-    val provider = provider(scope)
-    val id = objectId(original)
-    require(provider.admitsRaw(id))
-    val staged =
-      stagingObject(
-        attempt.rawStagingPath.fold(provider.privateStagingPrefix, ObjectPrefix::child),
-        "parquet",
-        ImpressionScrubAttempt.RAW_REPLACEMENT_NAME_PREFIX,
-      )
-    val generation = original.generation
-    val source = BlobId.of(id.bucket, id.name, generation)
-    val uploader = checkNotNull(staging)
-    val writer = checkNotNull(attempt.stagingUploads)
-    val content = flow {
-      val buffer = ByteBuffer.allocate(256 * 1024)
-      storage.reader(source, Storage.BlobSourceOption.generationMatch(generation)).use {
-        while (true) {
-          currentCoroutineContext().ensureActive()
-          buffer.clear()
-          if (it.read(buffer) < 0) break
-          buffer.flip()
-          if (buffer.hasRemaining()) emit(ByteString.copyFrom(buffer))
-        }
-      }
-    }
-    uploader.write(staged, writer, content)
-    return withContext(Dispatchers.IO) {
-      val expected = checkNotNull(storage.get(source))
-      val actual = checkNotNull(storage.get(staged))
-      check(
-        expected.crc32c != null && expected.crc32c == actual.crc32c && expected.size == actual.size
-      ) {
-        "The preserved raw replacement differs from its source"
-      }
-      ScrubObjectVersion(uri(staged), actual.generation)
-    }
-  }
-
   override suspend fun stageRankMap(
     original: ScrubRankMap,
     scope: ImpressionScrubScope.ReferenceBuckets,
@@ -237,46 +160,13 @@ class GcsImpressionScrubFiles(
     attempt: ImpressionScrubAttempt,
   ): StagedRankMap? {
     requireNotNull(original.checksum)
-    val destination =
+    val destinationUri =
       original.version.uri.substringBeforeLast('/') + "/scrubbed-rank-" + UUID.randomUUID()
-    return stageRankMap(
-      original,
-      destination,
-      scope,
-      fingerprints,
-      archived = false,
-      attempt = attempt,
-    )
-  }
-
-  override suspend fun stageArchivedRankMap(
-    original: ScrubRankMap,
-    destinationUri: String,
-    scope: ImpressionScrubScope.ReferenceBuckets,
-    fingerprints: Set<UserIdDigest>,
-    attempt: ImpressionScrubAttempt,
-  ): StagedRankMap? =
-    stageRankMap(original, destinationUri, scope, fingerprints, archived = true, attempt = attempt)
-
-  private suspend fun stageRankMap(
-    original: ScrubRankMap,
-    destinationUri: String,
-    scope: ImpressionScrubScope.ReferenceBuckets,
-    fingerprints: Set<UserIdDigest>,
-    archived: Boolean,
-    attempt: ImpressionScrubAttempt,
-  ): StagedRankMap? {
     val provider = provider(scope)
     val rank = requireNotNull(provider.ranks) { "Rank-map storage is not configured" }
     val id = objectId(original.version)
     val destination = objectId(destinationUri)
-    val rankArchive = provider.archives?.child("ranks")
-    if (archived) {
-      require(rankArchive != null && rankArchive.contains(destination))
-    } else {
-      require(rank.source.contains(destination))
-    }
-    require(rank.source.contains(id) || (archived && rankArchive?.contains(id) == true)) {
+    require(rank.source.contains(id) && rank.source.contains(destination)) {
       "Rank map is outside the provider scope"
     }
     require(rank.kekUri == original.encryptedDek.kekUri) { "Rank map uses a different EDP key" }

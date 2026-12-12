@@ -15,13 +15,11 @@
 package org.wfanet.measurement.edpaggregator.impressionscrub
 
 import com.google.common.truth.Truth.assertThat
-import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.runBlocking
 import org.junit.Test
 import org.wfanet.measurement.edpaggregator.impressionscrub.ImpressionDeletionManifests.StagedReplacement
 import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionScrubParams.InputFormat
-import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionScrubRequestParams.ArchivedFilesAction.DELETE_ARCHIVED_FILES
 
 class ImpressionDeletionLivePublisherTest {
   @Test
@@ -66,18 +64,6 @@ class ImpressionDeletionLivePublisherTest {
         object : ImpressionScrubCatalog.Session {
           override val eventIdColumns = emptySet<String>()
 
-          override fun activeFiles() = emptyFlow<ScrubObjectVersion>()
-
-          override suspend fun publish(
-            original: ScrubObjectVersion,
-            replacement: ScrubObjectVersion,
-          ) {
-            error("Batch publication needs exact generation checks")
-          }
-
-          override suspend fun purgeRetiredVersions(): Long =
-            error("This test only publishes live files")
-
           override suspend fun publishIfCurrent(
             original: ScrubObjectVersion,
             replacement: ScrubObjectVersion,
@@ -89,12 +75,7 @@ class ImpressionDeletionLivePublisherTest {
         }
       val request =
         ImpressionScrubRequest(
-          ImpressionScrubScope.ReferenceBuckets(
-            "dataProviders/sample",
-            "bucket",
-            false,
-            DELETE_ARCHIVED_FILES,
-          ),
+          ImpressionScrubScope.ReferenceBuckets("dataProviders/sample", "bucket", false),
           ScrubObjectVersion("gs://input/sample", 1),
           InputFormat.PLAINTEXT,
         )

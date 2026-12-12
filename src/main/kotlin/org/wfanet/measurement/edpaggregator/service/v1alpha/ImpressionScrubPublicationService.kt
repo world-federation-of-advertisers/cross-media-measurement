@@ -62,6 +62,7 @@ class ImpressionScrubPublicationService(
     }
     return PrepareImpressionScrubPublicationResponse.newBuilder()
       .setPublicationToken(response.publicationToken)
+      .setReplacementBlobUri(response.replacementBlobUri)
       .build()
   }
 
@@ -136,13 +137,8 @@ class ImpressionScrubPublicationService(
     when (targetCase) {
       ImpressionScrubPublication.TargetCase.RAW ->
         builder.setRaw(InternalPublication.Raw.getDefaultInstance())
-      ImpressionScrubPublication.TargetCase.RELOCATED_RAW -> {
-        val uri = relocatedRaw.replacementBlobUri
-        validateGcsObjectUri(uri, "publication.relocated_raw.replacement_blob_uri")
-        builder.setRelocatedRaw(
-          InternalPublication.RelocatedRaw.newBuilder().setReplacementBlobUri(uri)
-        )
-      }
+      ImpressionScrubPublication.TargetCase.RELOCATED_RAW ->
+        builder.setRelocatedRaw(InternalPublication.RelocatedRaw.getDefaultInstance())
       ImpressionScrubPublication.TargetCase.RANK -> {
         val key = RankIndexBlobKey.fromName(rank.rankIndexBlob)
         if (key == null || key.dataProviderId != providerId) {

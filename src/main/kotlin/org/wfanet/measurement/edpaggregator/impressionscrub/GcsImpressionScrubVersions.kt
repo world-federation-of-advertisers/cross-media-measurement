@@ -23,10 +23,7 @@ import java.security.MessageDigest
 import java.time.Clock
 import java.time.Instant
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
-import kotlinx.coroutines.flow.flow
-import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.withContext
 import org.wfanet.measurement.storage.SelectedStorageClient
 
@@ -143,19 +140,11 @@ class GcsImpressionScrubVersions(
         return@withContext ScrubObjectVersion(destinationUri, live.generation)
       }
       check(isDisplacedRaw(original, cutoff)) { "The registered raw source is not displaced" }
-      writeArchive(
+      writeManagedRaw(
         staged,
         destinationUri,
-        null,
         mapOf(RAW_RELOCATION_ORIGIN to rawRelocationOrigin(original)),
       )
-    }
-
-  /** The private, deterministic destination exists for this exact original generation. */
-  suspend fun hasRelocatedRaw(original: ScrubObjectVersion, destinationUri: String): Boolean =
-    withContext(Dispatchers.IO) {
-      storage.get(objectId(destinationUri))?.metadata?.get(RAW_RELOCATION_ORIGIN) ==
-        rawRelocationOrigin(original)
     }
 
   private fun rawRelocationOrigin(version: ScrubObjectVersion) =
@@ -216,28 +205,6 @@ class GcsImpressionScrubVersions(
     )
     return objectId(destinationUri)
   }
-
-  /**
-   * Deletes noncurrent, unpinned versions of exactly [active]'s object.
-   *
-   * Returns the number of older generations still recoverable, including versions that remain
-   * pinned and versions under a hold. Failures to determine object state are surfaced to the caller
-   * so an incomplete purge cannot be declared complete.
-   */
-  suspend fun purgeRetired(
-    active: ScrubObjectVersion,
-    pinnedGenerations: Set<Long>,
-    cutoff: Instant? = null,
-  ): Long = purgeRetired(active.objectId, active.generation, pinnedGenerations, cutoff)
-
-  /**
-   * Deletes unpinned versions of an object family that the fenced catalog says has no live file.
-   */
-  suspend fun purgeRetiredOnly(
-    uri: String,
-    pinnedGenerations: Set<Long>,
-    cutoff: Instant? = null,
-  ): Long = purgeRetired(objectId(uri), null, pinnedGenerations, cutoff)
 
   /**
    * Removes exact versions under an exclusive replacement staging prefix. The caller must resolve
@@ -301,196 +268,35 @@ class GcsImpressionScrubVersions(
       }
     }
 
-  /** Whether [uri] has any recoverable generations other than the registered live one. */
-  suspend fun hasRetiredRankVersions(uri: String, active: Long?): Boolean =
-    withContext(Dispatchers.IO) {
-      val id = objectId(uri)
-      listExact(id, Storage.BlobListOption.versions(true)).any {
-        requireNotNull(it.generation) != active
-      }
-    }
-
-  /** A deleted rank registration no longer has a live catalog reference. */
-  suspend fun purgeRetiredRankMap(uri: String): Long =
-    withContext(Dispatchers.IO) {
-      val target = objectId(uri)
-      val live = storage.get(target)
-      if (live != null && live.isHeld()) return@withContext 1L
-      if (live != null) {
-        storage.delete(live.blobId, Storage.BlobSourceOption.generationMatch(live.generation))
-      }
-      purgeRetired(target, null, emptySet())
-    }
-
-  /**
-   * Rewrites the affected versions of a family. A callback may return true only after a verified
-   * replacement is durable. Returning false leaves an unaffected version untouched.
-   */
-  suspend fun transformRetired(
-    uri: String,
-    active: Long?,
-    pinned: Set<Long>,
-    includeRetiredLive: Boolean = false,
-    cutoff: Instant? = null,
-    transform: suspend (ScrubObjectVersion) -> Boolean,
-  ): Long =
-    withContext(Dispatchers.IO) {
-      val id = objectId(uri)
-      val guard = active ?: newerLiveGeneration(id, cutoff)
-      fun checkCurrent() {
-        if (guard == null) {
-          if (!includeRetiredLive) check(storage.get(id) == null) { "Unexpected live impression" }
-        } else {
-          checkLiveGeneration(ScrubObjectVersion(uri, guard))
-        }
-      }
-      checkCurrent()
-      val retained = mutableSetOf<Long>()
-      for (candidate in listExact(id, Storage.BlobListOption.versions(true))) {
-        ensureActive()
-        val generation = requireNotNull(candidate.generation)
-        if (
-          generation == guard ||
-            (cutoff != null && candidate.isNewerThan(cutoff)) ||
-            !transform(ScrubObjectVersion(uri, generation))
-        )
-          continue
-        if (generation in pinned || candidate.isHeld()) {
-          retained.add(generation)
-          continue
-        }
-        checkCurrent()
-        storage.delete(candidate.blobId, Storage.BlobSourceOption.generationMatch(generation))
-        if (storage.get(candidate.blobId) != null) retained.add(generation)
-      }
-      checkCurrent()
-      retained.size.toLong()
-    }
-
-  data class Archive(val version: ScrubObjectVersion, val metadata: Map<String, String?>) {
-    fun rankArchiveOriginUri(): String {
-      val origin = checkNotNull(metadata[ARCHIVE_ORIGIN]) { "Missing archive provenance" }
-      check((origin.substringAfterLast('#', "").toLongOrNull() ?: 0L) > 0L) {
-        "Missing original generation for a retained rank archive"
-      }
-      return origin.substringBeforeLast('#')
-    }
-  }
-
-  /** Enumerates private archive object families, including those with only noncurrent versions. */
-  fun archiveUris(prefix: String) =
-    flow {
-        val path = objectId(prefix)
-        val namePrefix = Storage.BlobListOption.prefix(path.name.trimEnd('/') + "/")
-        val versions = storage.list(path.bucket, namePrefix, Storage.BlobListOption.versions(true))
-        // All versions of an object are adjacent in the GCS name-ordered listing.
-        var previousName: String? = null
-        for (blob in versions.iterateAll()) {
-          currentCoroutineContext().ensureActive()
-          if (blob.name != previousName) {
-            emit("gs://${blob.bucket}/${blob.name}")
-            previousName = blob.name
-          }
-        }
-      }
-      .flowOn(Dispatchers.IO)
-
-  suspend fun currentArchive(uri: String): Archive? =
-    withContext(Dispatchers.IO) {
-      val blob = storage.get(objectId(uri)) ?: return@withContext null
-      Archive(ScrubObjectVersion(uri, blob.generation), blob.metadata.orEmpty())
-    }
-
-  /** Reads provenance when a private archive has only noncurrent generations. */
-  suspend fun noncurrentArchive(uri: String): Archive? =
-    withContext(Dispatchers.IO) {
-      val blob =
-        listExact(objectId(uri), Storage.BlobListOption.versions(true)).firstOrNull()
-          ?: return@withContext null
-      Archive(ScrubObjectVersion(uri, blob.generation), blob.metadata.orEmpty())
-    }
-
-  /** Copies from an exact verified staging generation, with an exact archive destination guard. */
-  suspend fun writeArchive(
+  /** Copies verified bytes into a new managed raw object. */
+  private suspend fun writeManagedRaw(
     staged: ScrubObjectVersion,
     destination: String,
-    previous: Long?,
     metadata: Map<String, String>,
   ): ScrubObjectVersion =
     withContext(Dispatchers.IO) {
       val target = objectId(destination)
       val source = staged.versionId
       check(target.bucket != source.bucket || target.name != source.name)
-      val sourceInfo =
-        checkNotNull(storage.get(source)) { "Verified archive staging file is missing" }
+      val sourceInfo = checkNotNull(storage.get(source)) { "Verified raw staging file is missing" }
       val request =
         Storage.CopyRequest.newBuilder()
           .setSource(source)
           .setSourceOptions(Storage.BlobSourceOption.generationMatch(staged.generation))
           .setTarget(
             BlobInfo.newBuilder(target).setMetadata(metadata).build(),
-            Storage.BlobTargetOption.generationMatch(previous ?: 0L),
+            Storage.BlobTargetOption.generationMatch(0L),
           )
           .build()
       val result = storage.copy(request).result
       check(result.bucket == target.bucket && result.name == target.name)
-      val checksum = checkNotNull(sourceInfo.crc32c) { "Archive staging file has no checksum" }
+      val checksum = checkNotNull(sourceInfo.crc32c) { "Raw staging file has no checksum" }
       check(result.size == sourceInfo.size && result.crc32c == checksum) {
-        "Archive does not match its verified staging file"
+        "Managed raw file does not match its verified staging file"
       }
       val saved = ScrubObjectVersion(destination, result.generation)
       checkLiveGeneration(saved)
       saved
-    }
-
-  private suspend fun purgeRetired(
-    target: BlobId,
-    activeGeneration: Long?,
-    pinnedGenerations: Set<Long>,
-    cutoff: Instant? = null,
-  ): Long =
-    withContext(Dispatchers.IO) {
-      val guard = activeGeneration ?: newerLiveGeneration(target, cutoff)
-      fun checkCurrent() {
-        if (guard == null) {
-          check(storage.get(target) == null) {
-            "An impression expected to have no live generation is current"
-          }
-        } else {
-          val live = storage.get(target, Storage.BlobGetOption.generationMatch(guard))
-          check(live?.generation == guard) {
-            "The current impression generation changed during scrub"
-          }
-        }
-      }
-
-      checkCurrent()
-      for (candidate in listExact(target, Storage.BlobListOption.versions(true))) {
-        ensureActive()
-        val generation = requireNotNull(candidate.generation)
-        if (
-          generation == guard ||
-            generation in pinnedGenerations ||
-            (cutoff != null && candidate.isNewerThan(cutoff))
-        )
-          continue
-        if (candidate.isHeld()) continue
-        // Never send a name-only deletion or rely on the relative order of GCS generation
-        // IDs.
-        checkCurrent()
-        storage.delete(candidate.blobId, Storage.BlobSourceOption.generationMatch(generation))
-      }
-      checkCurrent()
-      val recoverable = mutableSetOf<Long>()
-      for (candidate in listExact(target, Storage.BlobListOption.versions(true))) {
-        ensureActive()
-        val generation = requireNotNull(candidate.generation)
-        if (generation != guard && (cutoff == null || !candidate.isNewerThan(cutoff))) {
-          recoverable.add(generation)
-        }
-      }
-      checkCurrent()
-      recoverable.size.toLong()
     }
 
   private suspend fun sha256(id: BlobId): ByteArray =
@@ -508,9 +314,6 @@ class GcsImpressionScrubVersions(
       }
       digest.digest()
     }
-
-  private fun newerLiveGeneration(id: BlobId, cutoff: Instant?): Long? =
-    if (cutoff == null) null else storage.get(id)?.takeIf { it.isNewerThan(cutoff) }?.generation
 
   private fun Blob.isNewerThan(cutoff: Instant): Boolean =
     createTimeOffsetDateTime?.toInstant()?.isAfter(cutoff) == true
@@ -530,13 +333,6 @@ class GcsImpressionScrubVersions(
       "The current impression generation changed during scrub"
     }
   }
-
-  private fun listExact(id: BlobId, mode: Storage.BlobListOption): Sequence<Blob> =
-    storage
-      .list(id.bucket, Storage.BlobListOption.prefix(id.name), mode)
-      .iterateAll()
-      .asSequence()
-      .filter { it.name == id.name }
 
   private fun objectId(uri: String): BlobId {
     val location = SelectedStorageClient.parseBlobUri(uri)

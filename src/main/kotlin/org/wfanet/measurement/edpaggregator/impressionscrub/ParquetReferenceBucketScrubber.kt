@@ -59,12 +59,7 @@ class ParquetReferenceBucketScrubber(
   private val writeConfig: Configuration,
   private val stagingDispatcher: CoroutineDispatcher = Dispatchers.IO,
 ) {
-  private fun referenceBucketField(
-    schema: MessageType,
-    column: String,
-    archived: Boolean,
-  ): PrimitiveType? {
-    if (archived && !schema.containsField(column)) return null
+  private fun referenceBucketField(schema: MessageType, column: String): PrimitiveType {
     require(schema.containsField(column)) { "Reference bucket column is absent" }
     val field = schema.getType(column)
     require(field.isPrimitive && field.repetition != Type.Repetition.REPEATED) {
@@ -79,7 +74,6 @@ class ParquetReferenceBucketScrubber(
     destination: Path,
     column: String,
     values: Set<String>,
-    archived: Boolean = false,
     stagingUploads: ImpressionScrubAttempt.StagingUploads? = null,
     recoverableOutput: OutputFile? = null,
     identityColumns: Set<String> = setOf(column),
@@ -92,7 +86,7 @@ class ParquetReferenceBucketScrubber(
           file ->
           val metadata = file.footer.fileMetaData
           val schema = metadata.schema
-          val field = referenceBucketField(schema, column, archived) ?: return@withContext false
+          val field = referenceBucketField(schema, column)
           if (!hasMatchingBucket(file, schema, field, values)) {
             return@withContext false
           }

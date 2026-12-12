@@ -23,7 +23,6 @@ import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
@@ -357,7 +356,7 @@ class ImpressionDeletionInProcessTest {
           ImpressionDeletion.InputFile.newBuilder()
             .setUri("gs://input/edp/request.csv")
             .setGeneration(42)
-            .setFormat(InputFormat.PLAINTEXT),
+            .setFormat(InputFormat.PLAINTEXT)
         )
         .build()
       private set
@@ -407,7 +406,7 @@ class ImpressionDeletionInProcessTest {
             }
             return manifestObjects.exists(key)
           }
-        },
+        }
       )
     private val finalizer =
       ImpressionDeletionFinalizer(
@@ -498,11 +497,6 @@ class ImpressionDeletionInProcessTest {
       }
     }
 
-    override fun activeFiles(): Flow<ScrubObjectVersion> = emptyFlow()
-
-    override suspend fun publish(original: ScrubObjectVersion, replacement: ScrubObjectVersion) =
-      error("Batched publication must check the live generation")
-
     override suspend fun publishIfCurrent(
       original: ScrubObjectVersion,
       replacement: ScrubObjectVersion,
@@ -518,23 +512,13 @@ class ImpressionDeletionInProcessTest {
     override suspend fun publishRelocatedRaw(
       original: ScrubObjectVersion,
       replacement: ScrubObjectVersion,
-      beforeCommit: (ScrubObjectVersion) -> Unit,
     ) {
       check(fenced && original.uri != replacement.uri)
       val pins = registeredArchives.getValue(original.uri)
       check(original.generation in pins)
-      beforeCommit(
-        ScrubObjectVersion(
-          "gs://private/managed/${original.generation}.parquet",
-          replacement.generation,
-        ),
-      )
       registeredArchives[original.uri] = pins - original.generation
       managedPublications += original
     }
-
-    override suspend fun purgeRetiredVersions(): Long =
-      error("Deletion must leave archived copies to the operator")
 
     override fun rankMaps(modelLines: Set<String>): Flow<ScrubRankMap> = flow {
       assertThat(modelLines).containsExactly(MODEL_LINE)
@@ -544,7 +528,7 @@ class ImpressionDeletionInProcessTest {
           ByteString.EMPTY,
           EncryptedDek.getDefaultInstance(),
           MODEL_LINE,
-        ),
+        )
       )
     }
 
@@ -578,7 +562,7 @@ class ImpressionDeletionInProcessTest {
       check(buckets == setOf("example"))
       check(
         live[original.uri] == original.generation ||
-          original.generation in archived[original.uri].orEmpty(),
+          original.generation in archived[original.uri].orEmpty()
       ) {
         "A registered generation is missing"
       }
