@@ -50,15 +50,7 @@ class ImpressionDeletionLivePublisherTest {
             return original.copy(uri = "gs://staging/delta", generation = 103)
           }
         }
-      val manifestStorage =
-        object : ImpressionDeletionManifests.Objects {
-          private val values = mutableMapOf<String, ByteArray>()
-
-          override suspend fun read(key: String): ByteArray? = values[key]
-
-          override suspend fun create(key: String, value: ByteArray): ByteArray =
-            values.getOrPut(key) { value }
-        }
+      val manifestStorage = MemoryImpressionDeletionManifestObjects()
       val manifests = ImpressionDeletionManifests(manifestStorage)
       val plan = manifests.seal(1, ImpressionDeletionBatchConfiguration(), flowOf(first, oldSecond))
       val stagedBatch = manifests.loadBatch(plan, 0)

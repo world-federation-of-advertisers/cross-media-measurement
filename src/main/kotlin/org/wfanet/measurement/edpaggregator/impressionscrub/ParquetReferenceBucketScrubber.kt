@@ -42,6 +42,8 @@ import org.apache.parquet.hadoop.util.HadoopInputFile
 import org.apache.parquet.hadoop.util.HadoopOutputFile
 import org.apache.parquet.io.ColumnIOFactory
 import org.apache.parquet.io.InputFile
+import org.apache.parquet.io.OutputFile
+import org.apache.parquet.io.PositionOutputStream
 import org.apache.parquet.io.api.Binary
 import org.apache.parquet.schema.LogicalTypeAnnotation
 import org.apache.parquet.schema.LogicalTypeAnnotation.IntLogicalTypeAnnotation
@@ -75,6 +77,7 @@ class ParquetReferenceBucketScrubber(
     column: String,
     values: Set<String>,
     archived: Boolean = false,
+    stagingUploads: ImpressionScrubAttempt.StagingUploads? = null,
   ): Boolean =
     withContext(Dispatchers.IO) {
       require(source != destination) { "Scrub output must be staged separately" }
@@ -156,7 +159,10 @@ class ParquetReferenceBucketScrubber(
         FileDecryptionProperties.builder().withKeyRetriever(replacementKeyRetriever).build()
 
       val groupFactory = SimpleGroupFactory(outputSchema)
-      val output = HadoopOutputFile.fromPath(destination, writeConfig)
+      val output =
+        HadoopOutputFile.fromPath(destination, writeConfig).let {
+          if (stagingUploads == null) it else TrackedOutput(it, stagingUploads)
+        }
       ExampleParquetWriter.builder(output)
         .withConf(writeConfig)
         .withEncryption(encryption)
@@ -190,6 +196,45 @@ class ParquetReferenceBucketScrubber(
       check(verifiedCount == rowCount) { "Staged Parquet row count differs from source" }
       true
     }
+
+  private class TrackedOutput(
+    private val delegate: OutputFile,
+    private val uploads: ImpressionScrubAttempt.StagingUploads,
+  ) : OutputFile by delegate {
+    override fun create(blockSizeHint: Long): PositionOutputStream = track {
+      delegate.create(blockSizeHint)
+    }
+
+    override fun createOrOverwrite(blockSizeHint: Long): PositionOutputStream = track {
+      delegate.createOrOverwrite(blockSizeHint)
+    }
+
+    private fun track(open: () -> PositionOutputStream): PositionOutputStream {
+      val acknowledge = uploads.begin()
+      // Opening the stream can itself start an upload. If opening or closing fails,
+      // Hadoop cannot prove that storage will never finish it.
+      val out = open()
+      return object : PositionOutputStream() {
+        private var closed = false
+
+        override fun getPos(): Long = out.pos
+
+        override fun write(value: Int) = out.write(value)
+
+        override fun write(bytes: ByteArray, offset: Int, length: Int) =
+          out.write(bytes, offset, length)
+
+        override fun flush() = out.flush()
+
+        override fun close() {
+          if (closed) return
+          closed = true
+          out.close()
+          acknowledge()
+        }
+      }
+    }
+  }
 
   /** Reads the same event-ID bytes that the ranker hashes, before the buckets are cleared. */
   suspend fun collectRankFingerprints(

@@ -14,6 +14,11 @@
 
 package org.wfanet.measurement.edpaggregator.impressionscrub
 
+import com.google.cloud.storage.Blob
+import com.google.cloud.storage.BlobId
+import com.google.cloud.storage.BlobInfo
+import com.google.cloud.storage.Storage
+import com.google.cloud.storage.StorageException
 import com.google.common.truth.Truth.assertThat
 import java.time.LocalDate
 import java.util.Properties
@@ -24,15 +29,68 @@ import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.runBlocking
 import org.junit.Test
+import org.mockito.kotlin.any
+import org.mockito.kotlin.argumentCaptor
+import org.mockito.kotlin.eq
+import org.mockito.kotlin.mock
+import org.mockito.kotlin.verify
+import org.mockito.kotlin.whenever
+import org.wfanet.measurement.edpaggregator.impressionscrub.GcsImpressionScrubFiles.ObjectPrefix
 import org.wfanet.measurement.edpaggregator.impressionscrub.ImpressionDeletionManifests.StagedReplacement
 import org.wfanet.measurement.edpaggregator.impressionscrub.ImpressionScrubFileFamily.Generation
 import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionDeletionBatchReceipt
 
 class ImpressionDeletionManifestsTest {
   @Test
+  fun `writer registration retries a create race without losing the older attempt`() =
+    runBlocking<Unit> {
+      val storage: Storage = mock()
+      val existing: Blob = mock()
+      val builder: Blob.Builder = mock()
+      val updated: Blob = mock()
+      val key = "attempt-1/writers/0"
+      val prefix = ObjectPrefix("private", "deletion-manifests/request")
+      val id = BlobId.of(prefix.bucket, "${prefix.key}/$key")
+      whenever(storage.get(id)).thenReturn(null, existing)
+      whenever(
+          storage.create(
+            any<BlobInfo>(),
+            any<ByteArray>(),
+            eq(Storage.BlobTargetOption.doesNotExist()),
+          )
+        )
+        .thenThrow(StorageException(412, "Another writer created the gate"))
+      whenever(existing.metadata)
+        .thenReturn(
+          mapOf("latest-attempt" to "1", "outstanding-attempts" to "1", "closed" to "false")
+        )
+      whenever(existing.toBuilder()).thenReturn(builder)
+      whenever(builder.setMetadata(any())).thenReturn(builder)
+      whenever(builder.build()).thenReturn(updated)
+
+      val objects = GcsImpressionDeletionManifestObjects(storage, prefix)
+      val state =
+        objects.updateStagingState(key) {
+          it.copy(latestAttempt = 2, outstandingAttempts = it.outstandingAttempts + 2)
+        }
+
+      assertThat(state.outstandingAttempts).containsExactly(1, 2)
+      val metadata = argumentCaptor<Map<String, String>>()
+      verify(builder).setMetadata(metadata.capture())
+      assertThat(metadata.firstValue)
+        .containsExactly("latest-attempt", "2", "outstanding-attempts", "1,2", "closed", "false")
+      verify(storage)
+        .update(
+          updated,
+          Storage.BlobTargetOption.generationMatch(),
+          Storage.BlobTargetOption.metagenerationMatch(),
+        )
+    }
+
+  @Test
   fun `interrupted planning does not expose unfinished batches`() =
     runBlocking<Unit> {
-      val storage = MemoryObjects()
+      val storage = MemoryImpressionDeletionManifestObjects()
       val manifests = ImpressionDeletionManifests(storage)
       val config = configuration(lanes = 3)
       assertFailsWith<IllegalStateException> {
@@ -64,7 +122,7 @@ class ImpressionDeletionManifestsTest {
   @Test
   fun `inventory retains an early batch index when a later batch fills first`() =
     runBlocking<Unit> {
-      val manifests = ImpressionDeletionManifests(MemoryObjects())
+      val manifests = ImpressionDeletionManifests(MemoryImpressionDeletionManifestObjects())
       val early = family(1)
       val later = checkNotNull(early.eventDate).plusDays(1)
       val b = family(2).copy(eventDate = later)
@@ -91,7 +149,7 @@ class ImpressionDeletionManifestsTest {
   @Test
   fun `empty receipts are durable and the last receipt in each lane proves completion`() =
     runBlocking<Unit> {
-      val storage = MemoryObjects()
+      val storage = MemoryImpressionDeletionManifestObjects()
       val manifests = ImpressionDeletionManifests(storage)
       val plan =
         manifests.seal(1, configuration(lanes = 2), flowOf(family(1), family(2), family(3)))
@@ -128,7 +186,7 @@ class ImpressionDeletionManifestsTest {
   @Test
   fun `staging checks predecessor presence but receipt creation validates it`() =
     runBlocking<Unit> {
-      val storage = MemoryObjects()
+      val storage = MemoryImpressionDeletionManifestObjects()
       val manifests = ImpressionDeletionManifests(storage)
       val plan = manifests.seal(1, configuration(lanes = 1), flowOf(family(1), family(2)))
       val batch = manifests.loadBatch(plan, 1)
@@ -151,7 +209,7 @@ class ImpressionDeletionManifestsTest {
   @Test
   fun `rejects a receipt for a batch that differs from the sealed inventory`() =
     runBlocking<Unit> {
-      val manifests = ImpressionDeletionManifests(MemoryObjects())
+      val manifests = ImpressionDeletionManifests(MemoryImpressionDeletionManifestObjects())
       val plan = manifests.seal(1, configuration(lanes = 1), flowOf(family(1)))
       val batch = manifests.loadBatch(plan, 0)
       val failure =
@@ -166,7 +224,7 @@ class ImpressionDeletionManifestsTest {
   @Test
   fun `rejects a tail receipt for a different batch`() =
     runBlocking<Unit> {
-      val storage = MemoryObjects()
+      val storage = MemoryImpressionDeletionManifestObjects()
       val manifests = ImpressionDeletionManifests(storage)
       val plan = manifests.seal(1, configuration(lanes = 1), flowOf(family(1)))
       storage.create(
@@ -187,7 +245,7 @@ class ImpressionDeletionManifestsTest {
   @Test
   fun `byte limits apply before saving live and archived generations without sizes`() =
     runBlocking<Unit> {
-      val manifests = ImpressionDeletionManifests(MemoryObjects())
+      val manifests = ImpressionDeletionManifests(MemoryImpressionDeletionManifestObjects())
       val first =
         family(1)
           .copy(archived = listOf(Generation(3, 40), Generation(4, 80, isSoftDeleted = true)))
@@ -218,22 +276,6 @@ class ImpressionDeletionManifestsTest {
     assertFailsWith<IllegalArgumentException> {
       ImpressionDeletionBatchConfiguration.fromProperties(properties)
     }
-  }
-
-  private class MemoryObjects : ImpressionDeletionManifests.Objects {
-    private val objects = mutableMapOf<String, ByteArray>()
-
-    val readKeys = mutableListOf<String>()
-
-    override suspend fun read(key: String): ByteArray? {
-      readKeys.add(key)
-      return objects[key]
-    }
-
-    override suspend fun exists(key: String): Boolean = key in objects
-
-    override suspend fun create(key: String, value: ByteArray): ByteArray =
-      objects.getOrPut(key) { value }
   }
 
   private companion object {

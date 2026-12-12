@@ -126,7 +126,9 @@ class ImpressionScrubCloudTest {
         val prefix = Storage.BlobListOption.prefix(privateStaging.name.trimEnd('/') + "/")
         fun isReplacement(blob: Blob): Boolean {
           val path = blob.name.removePrefix(privateStaging.name.trimEnd('/') + "/")
-          return !path.startsWith("deletion-manifests/") || !path.endsWith(".pb")
+          // Batch plans, receipts, and writer registrations are bookkeeping. No
+          // impression replacements are ever written to this prefix.
+          return !path.startsWith("deletion-manifests/")
         }
         assertThat(
             storage
