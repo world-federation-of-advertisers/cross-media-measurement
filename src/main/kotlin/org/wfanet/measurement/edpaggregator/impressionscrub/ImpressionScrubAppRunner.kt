@@ -19,6 +19,7 @@ import com.google.crypto.tink.aead.AeadConfig
 import com.google.crypto.tink.integration.gcpkms.GcpKmsClient
 import com.google.crypto.tink.streamingaead.StreamingAeadConfig
 import java.util.Properties
+import kotlinx.coroutines.Dispatchers
 import org.wfanet.measurement.common.commandLineMain
 import org.wfanet.measurement.common.throttler.MaximumRateThrottler
 import org.wfanet.measurement.edpaggregator.BaseTeeAppRunner
@@ -50,6 +51,8 @@ class ImpressionScrubAppRunner : BaseTeeAppRunner() {
     StreamingAeadConfig.register()
     val storage = StorageOptions.newBuilder().setProjectId(googleProjectId).build().service
     val config = ImpressionScrubConfiguration.load(storage, configuration)
+    // Share one bounded dispatcher across providers for blocking Parquet staging.
+    val parquetStagingDispatcher = Dispatchers.IO.limitedParallelism(config.maxFilesInParallel)
     val properties = config.properties
     val providers = config.eventIdColumnsByProvider.keys.map { it.substringAfterLast('/') }.toSet()
     val input = config.inputPrefix.let { ObjectPrefix(it.bucket, it.key) }
@@ -116,7 +119,14 @@ class ImpressionScrubAppRunner : BaseTeeAppRunner() {
             metadataReadThrottler = metadataReadThrottler,
           )
         }
-        val raw = GcsImpressionScrubFiles.RawStorage(rawSource, googleProjectId, kms, kekUri)
+        val raw =
+          GcsImpressionScrubFiles.RawStorage(
+            rawSource,
+            googleProjectId,
+            kms,
+            kekUri,
+            parquetStagingDispatcher,
+          )
         val rankStorage = rankSource?.let { GcsImpressionScrubFiles.RankStorage(it, kms, kekUri) }
         name to
           GcsImpressionScrubFiles.ProviderStorage(
@@ -166,7 +176,8 @@ class ImpressionScrubAppRunner : BaseTeeAppRunner() {
         archivePrefixFor = { name -> byProvider[name]?.archives?.toUri() },
         maxFilesInParallel = config.maxFilesInParallel,
       )
-    val impressionFiles = GcsImpressionScrubFiles(storage, byProvider)
+    val stagingUploads = GcsStagingUploads(storage)
+    val impressionFiles = GcsImpressionScrubFiles(storage, byProvider, stagingUploads)
     val batchConfig = ImpressionDeletionBatchConfiguration.fromProperties(properties)
     val publisher =
       ImpressionDeletionFinalizer(
@@ -192,7 +203,9 @@ class ImpressionScrubAppRunner : BaseTeeAppRunner() {
             manifests =
               ImpressionDeletionManifests(
                 GcsImpressionDeletionManifestObjects(storage, manifestPrefix)
-              ),
+              ) { session ->
+                stagingUploads.settle(session, staging)
+              },
             inventory = inventory.streamRawFileFamilies(request.rawVersionCutoff),
             eligibleColumns = config.referenceBucketColumns.getValue(provider),
             protectedEventIdColumns = config.eventIdColumnsByProvider.getValue(provider),

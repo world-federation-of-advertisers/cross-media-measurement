@@ -14,6 +14,8 @@
 
 package org.wfanet.measurement.edpaggregator.impressionscrub
 
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flow
 import org.wfanet.measurement.edpaggregator.impressionscrub.ImpressionDeletionManifests.StagingState
 
 /** Shares manifest and writer state across attempts in process. */
@@ -36,6 +38,14 @@ class MemoryImpressionDeletionManifestObjects : ImpressionDeletionManifests.Obje
 
   override suspend fun create(key: String, value: ByteArray): ByteArray =
     synchronized(content) { content.getOrPut(key) { value } }
+
+  override fun listKeys(keyPrefix: String): Flow<String> = flow {
+    val keys = synchronized(content) { content.keys.filter { it.startsWith(keyPrefix) } }
+    for (key in keys) emit(key)
+  }
+
+  override suspend fun readStagingState(key: String): StagingState? =
+    synchronized(writers) { writers[key] }
 
   override suspend fun updateStagingState(
     key: String,

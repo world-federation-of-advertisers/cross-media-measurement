@@ -143,6 +143,17 @@ object ImpressionScrubWorkItems {
   }
 }
 
+/** The private storage session for one exact staging destination. */
+class StagingUploadSession(val destinationUri: String, val sessionUri: String) {
+  init {
+    require(destinationUri.startsWith("gs://") && sessionUri.isNotEmpty())
+    require('\n' !in destinationUri && '\n' !in sessionUri)
+  }
+
+  // A session URI grants writes to one object. Never include it in logs or errors.
+  override fun toString(): String = "StagingUploadSession"
+}
+
 /** Stable journal identity and the attempt's ordered ownership of that journal. */
 class ImpressionScrubAttempt(
   request: ImpressionScrubRequest,
@@ -153,11 +164,26 @@ class ImpressionScrubAttempt(
   val operationId = request.operationId()
 
   /** Tracks writes until storage acknowledges them, independently of coroutine cancellation. */
-  class StagingUploads {
+  class StagingUploads(
+    private val checkpoint: (suspend (StagingUploadSession) -> suspend () -> Unit)? = null
+  ) {
     private val pending = AtomicInteger()
 
     val isSettled: Boolean
       get() = pending.get() == 0
+
+    val usesRecoverableSessions: Boolean
+      get() = checkpoint != null
+
+    /** Must finish before storage receives the first byte of this upload. */
+    suspend fun register(session: StagingUploadSession): suspend () -> Unit {
+      val acknowledged = begin()
+      val finish = checkNotNull(checkpoint)(session)
+      return {
+        finish()
+        acknowledged()
+      }
+    }
 
     fun begin(): () -> Unit {
       pending.incrementAndGet()

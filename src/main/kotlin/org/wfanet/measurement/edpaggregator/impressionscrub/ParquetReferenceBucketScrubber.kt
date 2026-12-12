@@ -19,6 +19,7 @@ import io.opentelemetry.api.common.Attributes
 import io.opentelemetry.api.metrics.Meter
 import java.nio.ByteBuffer
 import java.util.concurrent.ConcurrentHashMap
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
@@ -63,6 +64,7 @@ class ParquetReferenceBucketScrubber(
   private val readConfig: Configuration,
   private val writeConfig: Configuration,
   meter: Meter = Instrumentation.meter,
+  private val stagingDispatcher: CoroutineDispatcher = Dispatchers.IO,
 ) {
   private val filesScanned =
     meter
@@ -79,8 +81,9 @@ class ParquetReferenceBucketScrubber(
     values: Set<String>,
     archived: Boolean = false,
     stagingUploads: ImpressionScrubAttempt.StagingUploads? = null,
+    withRecoverableOutput: (suspend ((OutputFile) -> Unit) -> Unit)? = null,
   ): Boolean =
-    withContext(Dispatchers.IO) {
+    withContext(stagingDispatcher) {
       require(source != destination) { "Scrub output must be staged separately" }
       val input = HadoopInputFile.fromPath(source, readConfig)
       val (metadata, rowCount) =
@@ -160,28 +163,32 @@ class ParquetReferenceBucketScrubber(
         FileDecryptionProperties.builder().withKeyRetriever(replacementKeyRetriever).build()
 
       val groupFactory = SimpleGroupFactory(outputSchema)
-      val output =
-        HadoopOutputFile.fromPath(destination, writeConfig).let {
-          if (stagingUploads == null) it else TrackedOutput(it, stagingUploads)
-        }
-      ExampleParquetWriter.builder(output)
-        .withConf(writeConfig)
-        .withEncryption(encryption)
-        .withType(outputSchema)
-        .withCompressionCodec(CompressionCodecName.SNAPPY)
-        .withExtraMetaData(metadata.keyValueMetaData.filterKeys { it != "writer.model.name" })
-        .build()
-        .use { writer ->
-          read(input, readConfig).use { reader ->
-            while (true) {
-              ensureActive()
-              val row = reader.read() ?: break
-              val replacement = groupFactory.newGroup()
-              copy(row, replacement, if (matcher(row)) index else -1)
-              writer.write(replacement)
+      val write: (OutputFile) -> Unit = { output ->
+        ExampleParquetWriter.builder(output)
+          .withConf(writeConfig)
+          .withEncryption(encryption)
+          .withType(outputSchema)
+          .withCompressionCodec(CompressionCodecName.SNAPPY)
+          .withExtraMetaData(metadata.keyValueMetaData.filterKeys { it != "writer.model.name" })
+          .build()
+          .use { writer ->
+            read(input, readConfig).use { reader ->
+              while (true) {
+                ensureActive()
+                val row = reader.read() ?: break
+                val replacement = groupFactory.newGroup()
+                copy(row, replacement, if (matcher(row)) index else -1)
+                writer.write(replacement)
+              }
             }
           }
-        }
+      }
+      if (withRecoverableOutput == null) {
+        val output = HadoopOutputFile.fromPath(destination, writeConfig)
+        write(if (stagingUploads == null) output else TrackedOutput(output, stagingUploads))
+      } else {
+        withRecoverableOutput(write)
+      }
 
       var verifiedCount = 0L
       // The ordinary Parquet crypto factory allows plaintext. The replacement must decrypt.
