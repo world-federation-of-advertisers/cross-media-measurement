@@ -543,13 +543,6 @@ class ImpressionDeletionInProcessTest {
       return null
     }
 
-    override suspend fun clearArchivedRankMaps(
-      modelLines: Set<String>,
-      stage: suspend (ScrubRankMap, String) -> StagedRankMap?,
-    ): Long = 0L
-
-    override suspend fun purgeRetiredRankMaps(modelLines: Set<String>): Long = 0L
-
     override suspend fun readIdFile(request: ImpressionScrubRequest): ByteArray =
       "reference_bucket\nexample\n".encodeToByteArray()
 
