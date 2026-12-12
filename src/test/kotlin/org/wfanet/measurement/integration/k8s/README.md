@@ -31,8 +31,8 @@ setup and retain the last RPC failure and pipeline state. Each RPC has a
 
 ## Impression scrub acceptance test
 
-The worker needs the public Metadata Storage publication API and the scrub queue from the
-[EDPA deployment guide](../../../../../../../../docs/edpaggregator/deployment-guide.md).
+Deploy the worker, its public Metadata Storage API, and the deletion queue as described in the
+[impression deletion operations guide](../../../../../../../../docs/edpaggregator/impression-deletion-operations.md#deploying-the-impression-scrub-worker).
 
 The acceptance test seeds its own data in the provisioned synthetic dev
 deployment. It can delete every archive under the fixture's EDP. The test
