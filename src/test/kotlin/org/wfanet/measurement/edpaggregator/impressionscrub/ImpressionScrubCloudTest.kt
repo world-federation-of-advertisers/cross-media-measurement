@@ -37,6 +37,7 @@ import org.apache.parquet.example.data.Group
 import org.apache.parquet.hadoop.ParquetReader
 import org.apache.parquet.hadoop.example.GroupReadSupport
 import org.apache.parquet.schema.MessageType
+import org.apache.parquet.schema.PrimitiveType.PrimitiveTypeName
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
@@ -88,7 +89,12 @@ class ImpressionScrubCloudTest {
         checkNotNull(fixture.getProperty(key)) {
           "Missing impression scrub fixture setting: " + key
         }
-      val stagingPrefix = setting("staging-prefix")
+      val config = ImpressionScrubConfiguration.load(storage, setting("scrub-storage-config"))
+      val stagingPrefix = blobId(setting("staging-prefix"))
+      val configuredInput = config.inputPrefix
+      check(stagingPrefix == BlobId.of(configuredInput.bucket, configuredInput.key)) {
+        "The request storage configuration must match the synthetic fixture's staging prefix"
+      }
       val privateStaging = blobId(setting("private-staging-prefix"))
       val rawObjects =
         listOf("raw-impressions-first", "raw-impressions-second").map { blobId(setting(it)) }
@@ -103,7 +109,7 @@ class ImpressionScrubCloudTest {
         }
       }
       for (bucket in
-        (rawObjects + rankObjects + untouchedObject + blobId(stagingPrefix) + privateStaging)
+        (rawObjects + rankObjects + untouchedObject + stagingPrefix + privateStaging)
           .map { it.bucket }
           .toSet()) {
         requireFixtureBucket(bucket)
@@ -245,12 +251,12 @@ class ImpressionScrubCloudTest {
           "--tls-key-file=" + submitterKey,
           "--cert-collection-file=" + cliRoots,
           "--data-provider=" + setting("data-provider"),
-          "--staging-prefix=" + stagingPrefix,
           "--scrub-storage-config=" + setting("scrub-storage-config"),
           "--metadata-storage-public-api-target=" + setting("metadata-target"),
         )
       suspend fun submitAndWait(flags: List<String>, file: File, target: String, encoding: String) {
-        val id = submit(options + flags, file, target, encoding)
+        val id =
+          submit(ImpressionScrubCommand(storage, config), options + flags, file, target, encoding)
         val name = "$dataProvider/impressionDeletions/$id"
         awaitDeletionSuccess(deletionApi, name)
         val input =
@@ -390,6 +396,7 @@ class ImpressionScrubCloudTest {
   private fun csv(value: String) = "reference_bucket\n\"" + value.replace("\"", "\"\"") + "\"\n"
 
   private fun submit(
+    command: ImpressionScrubCommand,
     options: List<String>,
     file: File,
     referenceBucketColumn: String,
@@ -404,7 +411,7 @@ class ImpressionScrubCloudTest {
           "--input-format=" + encoding,
           "--reference-bucket-column=" + referenceBucketColumn,
         )
-    assertThat(CommandLine(ImpressionScrubCommand()).execute(*args.toTypedArray())).isEqualTo(0)
+    assertThat(CommandLine(command).execute(*args.toTypedArray())).isEqualTo(0)
     return "impression-scrub-" + id
   }
 
@@ -437,7 +444,7 @@ class ImpressionScrubCloudTest {
       while (true) {
         when (val state = workItems.getWorkItem(getWorkItemRequest { this.name = name }).state) {
           WorkItem.State.SUCCEEDED -> {
-            logger.info { "$name SUCCEEDED" }
+            logger.info("$name SUCCEEDED")
             return@withTimeout
           }
           WorkItem.State.FAILED -> error("Synthetic scrub WorkItem failed: " + name)
@@ -451,18 +458,6 @@ class ImpressionScrubCloudTest {
 
   private fun versions(storage: Storage, id: BlobId): Set<Long> =
     ImpressionDeletionFileVerification.objectVersions(storage, id).map { it.generation }.toSet()
-
-  private data class RawRow(
-    val eventId: String,
-    val referenceBucket: String?,
-    val rankUserId: String?,
-  )
-
-  private data class RawParquet(
-    val schema: MessageType,
-    val eventDate: String,
-    val rows: List<RawRow>,
-  )
 
   private fun readRaw(
     storage: Storage,
@@ -485,6 +480,7 @@ class ImpressionScrubCloudTest {
                 row.getString(eventId, 0),
                 row.valueOrNull(bucket),
                 row.valueOrNull(RANK_USER_ID),
+                row.fieldValues(excluding = setOf(bucket, RANK_USER_ID)),
               )
             }
             .toList()
@@ -494,6 +490,39 @@ class ImpressionScrubCloudTest {
       Files.deleteIfExists(local.toPath())
     }
   }
+
+  private data class RawParquet(
+    val schema: MessageType,
+    val eventDate: String,
+    val rows: List<RawRow>,
+  )
+
+  private data class RawRow(
+    val eventId: String,
+    val referenceBucket: String?,
+    val rankUserId: String?,
+    val preservedFields: Map<String, List<Any>>,
+  )
+
+  private fun Group.fieldValues(excluding: Set<String> = emptySet()): Map<String, List<Any>> =
+    type.fields
+      .withIndex()
+      .filterNot { it.value.name in excluding }
+      .associate { (index, field) ->
+        field.name to
+          List(getFieldRepetitionCount(index)) { occurrence ->
+            if (field.isPrimitive) {
+              when (field.asPrimitiveType().primitiveTypeName) {
+                PrimitiveTypeName.BINARY,
+                PrimitiveTypeName.FIXED_LEN_BYTE_ARRAY -> getBinary(index, occurrence)
+                PrimitiveTypeName.INT96 -> getInt96(index, occurrence)
+                else -> getValueToString(index, occurrence)
+              }
+            } else {
+              getGroup(index, occurrence).fieldValues()
+            }
+          }
+      }
 
   private fun Group.valueOrNull(column: String): String? =
     if (getFieldRepetitionCount(column) == 0) null

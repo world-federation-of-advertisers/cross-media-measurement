@@ -17,6 +17,7 @@ package org.wfanet.measurement.edpaggregator.impressionscrub
 import com.google.common.truth.Truth.assertThat
 import com.google.protobuf.ByteString
 import com.google.protobuf.Timestamp
+import java.io.IOException
 import kotlin.test.assertFailsWith
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.NonCancellable
@@ -29,6 +30,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import org.junit.Test
+import org.wfanet.measurement.edpaggregator.impressionscrub.ImpressionDeletionCoordinator.InvalidInput
 import org.wfanet.measurement.edpaggregator.rawimpressions.UserIdDigest
 import org.wfanet.measurement.edpaggregator.rawimpressions.UserIdDigestExtractor
 import org.wfanet.measurement.edpaggregator.v1alpha.EncryptedDek
@@ -38,6 +40,42 @@ import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionDeletionTask
 import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionScrubParams.InputFormat
 
 class ImpressionDeletionInProcessTest {
+  @Test
+  fun rejectsMissingRankMappingBeforeSchedulingBatches() =
+    runBlocking<Unit> {
+      val fixture = Fixture(purgeRanks = true)
+      fixture.firstUnmappedRankModelLine = { MODEL_LINE }
+      val error =
+        assertFailsWith<InvalidInput> {
+          fixture.coordinator.run(ImpressionDeletionTasks.plan(NAME), 1)
+        }
+
+      assertThat(error).hasMessageThat().contains(MODEL_LINE)
+      assertThat(fixture.current.state).isEqualTo(State.REJECTED)
+      assertThat(fixture.tasks).isEmpty()
+      assertThat(fixture.readDuringStaging).isEmpty()
+      assertThat(fixture.publications).isEmpty()
+    }
+
+  @Test
+  fun retriesRankPreflightWhenStorageIsUnavailable() =
+    runBlocking<Unit> {
+      val fixture = Fixture(purgeRanks = true)
+      val plan = ImpressionDeletionTasks.plan(NAME)
+      fixture.firstUnmappedRankModelLine = { throw IOException("Temporary list failure") }
+      assertFailsWith<IOException> { fixture.coordinator.run(plan, 1) }
+      assertThat(fixture.current.state).isEqualTo(State.PREPARING)
+      assertThat(fixture.tasks).isEmpty()
+
+      fixture.firstUnmappedRankModelLine = { null }
+      fixture.coordinator.run(plan, 2)
+      assertThat(fixture.tasks)
+        .containsExactly(
+          ImpressionDeletionTasks.batch(NAME, 0),
+          ImpressionDeletionTasks.batch(NAME, 1),
+        )
+    }
+
   @Test
   fun mixedImpressionDatesCanStageAndPublishInOneBatch() =
     runBlocking<Unit> {
@@ -175,6 +213,30 @@ class ImpressionDeletionInProcessTest {
       assertThat(fixture.readDuringStaging).containsExactly(A to 1L, B to 2L)
       assertThat(fixture.readDuringCutover).isEmpty()
       assertThat(fixture.archived[A]).containsExactly(1L, 10L, 110L)
+    }
+
+  @Test
+  fun verifiedRankCleanupSurvivesFailedCheckpointUpdate() =
+    runBlocking<Unit> {
+      val fixture = Fixture(purgeRanks = true)
+      fixture.stagingCleanupFails = false
+      fixture.planDeletion()
+
+      val cleanRanks = ImpressionDeletionTasks.cleanRanks(NAME)
+      fixture.failRankCheckpoint = true
+      val error = assertFailsWith<IllegalStateException> { fixture.coordinator.run(cleanRanks, 1) }
+      assertThat(error).hasMessageThat().contains("Rank checkpoint is unavailable")
+      assertThat(fixture.current.state).isEqualTo(State.APPLYING)
+      val removed = fixture.rankRemovals.toList()
+      assertThat(removed).isNotEmpty()
+
+      fixture.failRankCheckpoint = false
+      fixture.coordinator.run(cleanRanks, 2)
+      fixture.stageRaw()
+      fixture.coordinator.run(ImpressionDeletionTasks.apply(NAME), 1)
+
+      assertThat(fixture.rankRemovals).containsExactlyElementsIn(removed).inOrder()
+      assertThat(fixture.current.state).isEqualTo(State.SUCCEEDED)
     }
 
   @Test
@@ -373,14 +435,19 @@ class ImpressionDeletionInProcessTest {
     val publications = mutableListOf<Pair<String, Long>>()
     val rankRemovals = mutableListOf<UserIdDigest>()
     var beforeParquetUpload: suspend (ImpressionScrubAttempt) -> Unit = {}
+    var firstUnmappedRankModelLine: suspend () -> String? = {
+      check(purgeRanks) { "Raw-only deletions must not check rank metadata" }
+      null
+    }
     val pendingStagingObjects = mutableSetOf<String>()
     var stagingCleaned = false
+    var failRankCheckpoint = false
     var stagingCleanupFails = true
     private var fenced = false
 
     var unmappedRankModelLine: String? = null
-    var loseRawBatchDispatch = false
     var failRankCompleteMarkerLookup = false
+    var loseRawBatchDispatch = false
 
     val late = mutableListOf<ScrubObjectVersion>()
 
@@ -437,7 +504,7 @@ class ImpressionDeletionInProcessTest {
               pendingStagingObjects.clear()
               stagingCleaned = true
             },
-            firstUnmappedRankModelLine = { unmappedRankModelLine },
+            firstUnmappedRankModelLine = { unmappedRankModelLine ?: firstUnmappedRankModelLine() },
             lateRegistrations = flow { for (file in late) if (isRegistered(file)) emit(file) },
             stillRegistered = { files -> files.filter(::isRegistered).toSet() },
           )
@@ -469,6 +536,9 @@ class ImpressionDeletionInProcessTest {
       check(current == this.current)
       check(state != State.APPLYING || fenced)
       check(state != State.RANKS_CLEANED || !fenced)
+      check(!failRankCheckpoint || state != State.RANKS_CLEANED) {
+        "Rank checkpoint is unavailable"
+      }
       check(state != State.SUCCEEDED || stagingCleaned)
       this.current = current.toBuilder().setState(state).build()
       return this.current

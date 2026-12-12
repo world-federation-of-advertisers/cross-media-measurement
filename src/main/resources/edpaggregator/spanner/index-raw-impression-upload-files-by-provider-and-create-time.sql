@@ -14,7 +14,7 @@
 -- See the License for the specific language governing permissions and
 -- limitations under the License.
 
--- changeset stevenwarejones:index-raw-impression-upload-files-by-provider-and-create-time dbms:cloudspanner
+-- changeset stevenwarejones:15 dbms:cloudspanner
 CREATE INDEX RawImpressionUploadFileByProviderAndCreateTime
   ON RawImpressionUploadFile (DataProviderResourceId, CreateTime, RawImpressionUploadId, FileId)
   STORING (DeleteTime);

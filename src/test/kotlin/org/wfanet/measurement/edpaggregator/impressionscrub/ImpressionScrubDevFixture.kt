@@ -87,7 +87,7 @@ internal object ImpressionScrubDevFixture {
     ImpressionScrubCloudFixtureBinding.verifyWorkerStorageBinding(workerConfig)
     val bucket = checkNotNull(storage.get(BUCKET))
     check(bucket.labels?.get("edpa-scrub-fixture") == "true")
-    check(bucket.versioningEnabled() == true)
+    check(bucket.versioningEnabled() == true) { "The synthetic fixture requires Object Versioning" }
 
     fun file(key: String) = File(requireNotNull(fixture.getProperty(key)))
     val channel =
@@ -109,8 +109,10 @@ internal object ImpressionScrubDevFixture {
       RawImpressionUploadModelLineServiceCoroutineStub(channel)
         .withDeadlineAfter(30, TimeUnit.SECONDS)
     val runId = id()
-    val selectedBucket = 42L
-    val rawOnlyBucket = 19L
+    val selectedBucket = (runId.take(8).toLong(16) % 800_000_000L) * 5
+    val rawOnlyBucket = selectedBucket + 1
+    val erasedUser = "erase-$runId"
+    val keptUser = "keep-$runId"
     fixture.setProperty("data-provider", PROVIDER)
     fixture.setProperty("reference-bucket-column", "reference_bucket")
     fixture.setProperty("event-id-column", "event_id")
@@ -138,14 +140,16 @@ internal object ImpressionScrubDevFixture {
     val groups = SimpleGroupFactory(schema)
     val liveRows =
       listOf(
-        Triple("event-to-erase", "erase-me", selectedBucket),
-        Triple("event-raw-only", "raw-only-user", rawOnlyBucket),
-        Triple("event-to-keep", "keep-me", 73L),
+        Triple("event-to-erase", erasedUser, selectedBucket),
+        Triple("event-raw-only", "raw-only-$runId", rawOnlyBucket),
+        Triple("event-to-keep", keptUser, selectedBucket + 2),
       )
     fun writeRaw(date: LocalDate, archived: Boolean): ByteArray {
       val version = if (archived) "archive" else "live"
       val rows =
-        if (archived) liveRows + Triple("archive-only-$date", "archive-only", 97L) else liveRows
+        if (archived)
+          liveRows + Triple("archive-only-$date", "archive-only-$runId", selectedBucket + 3)
+        else liveRows
       val parquet = File(directory, "synthetic-$date-$version.parquet")
       ExampleParquetWriter.builder(Path(parquet.toURI()))
         .withType(schema)
@@ -241,7 +245,7 @@ internal object ImpressionScrubDevFixture {
               rankIndexMap {
                 poolOffset = 700
                 rankedSize = 100
-                fingerprints = fingerprint("erase-me").concat(fingerprint("keep-me"))
+                fingerprints = fingerprint(erasedUser).concat(fingerprint(keptUser))
                 ranks += listOf(24, 31)
                 lastSeenDays = ByteString.copyFrom(byteArrayOf(0, 1, 0, 2))
               }

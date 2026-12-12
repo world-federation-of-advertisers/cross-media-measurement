@@ -545,8 +545,10 @@ class GcsImpressionScrubVersions(
 
   private val ScrubObjectVersion.versionId: BlobId
     get() = objectId.let { BlobId.of(it.bucket, it.name, generation) }
+
+  companion object {
+    const val ARCHIVE_ORIGIN = "edpa-archive-origin"
+  }
 }
 
 private const val RAW_RELOCATION_ORIGIN = "edpa-raw-relocation-origin"
-
-const val ARCHIVE_ORIGIN = "edpa-archive-origin"

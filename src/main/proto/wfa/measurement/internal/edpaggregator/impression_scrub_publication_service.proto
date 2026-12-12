@@ -54,6 +54,7 @@ message ImpressionScrubPublication {
   }
   message Raw {}
   message RelocatedRaw {
+    // Set by Metadata Storage in LookupPending, unused by Prepare.
     string replacement_blob_uri = 1;
   }
   message Rank {
@@ -81,6 +82,7 @@ message PrepareImpressionScrubPublicationRequest {
 
 message PrepareImpressionScrubPublicationResponse {
   string publication_token = 1;
+  string replacement_blob_uri = 2;
 }
 
 message LookupPendingImpressionScrubPublicationRequest {
