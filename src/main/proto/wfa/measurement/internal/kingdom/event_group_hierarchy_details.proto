@@ -1,0 +1,65 @@
+// Copyright 2026 The Cross-Media Measurement Authors
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+syntax = "proto3";
+
+package wfa.measurement.internal.kingdom;
+
+option java_package = "org.wfanet.measurement.internal.kingdom";
+option java_multiple_files = true;
+
+message EventGroupHierarchyDetails {
+  // A single level of an EventGroupHierarchy.
+  message Level {
+    // The EventGroup.EntityKey.entity_type of EventGroups at this level.
+    //
+    // Distinct from the entity_type of every other Level of every
+    // EventGroupHierarchy of the same DataProvider.
+    //
+    // Existing EventGroups may already use this type at activation.
+    string entity_type = 1;
+
+    // The entity_metadata key holding the ID of the entity at this level.
+    //
+    // Its value must match the entity ID at this level of the path.
+    string id_entity_metadata_key = 2;
+
+    // The `entity_metadata` keys owned by this level. Descendants inherit their
+    // values from the EventGroup at this level. Unclaimed keys are local to
+    // the EventGroup that stores them.
+    repeated string entity_metadata_keys = 3;
+
+    // Writes for this entity type are accepted only once the level is active.
+    EventGroupHierarchyState state = 4;
+  }
+
+  // Levels from least to most granular. Their entity types define the order of
+  // the keys in an EventGroup's `entity_path`, up to its own level.
+  //
+  // New levels are appended as `PENDING`. A level can become `ACTIVE` only
+  // after all preceding levels are `ACTIVE`.
+  repeated Level levels = 1;
+}
+
+// Activation state of an EventGroup hierarchy level.
+enum EventGroupHierarchyState {
+  // A level without an explicit state stays inactive.
+  EVENT_GROUP_HIERARCHY_STATE_UNSPECIFIED = 0;
+
+  // The level is awaiting activation. Writes to its EventGroups are rejected.
+  PENDING = 1;
+
+  // All writers for this level are ready to supply entity_path on create.
+  ACTIVE = 2;
+}

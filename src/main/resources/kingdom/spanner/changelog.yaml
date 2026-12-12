@@ -134,3 +134,6 @@ databaseChangeLog:
 - include:
     file: create-requisitions-by-data-provider-state-update-time-index.sql
     relativeToChangeLogFile: true
+- include:
+    file: add-event-group-hierarchy.sql
+    relativeToChangeLogFile: true
