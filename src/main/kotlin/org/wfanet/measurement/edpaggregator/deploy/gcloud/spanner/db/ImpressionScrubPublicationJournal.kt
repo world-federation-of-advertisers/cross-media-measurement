@@ -113,6 +113,25 @@ class ImpressionScrubPublicationJournal(
           )
   }
 
+  /** Selects the managed object name from the verified provider scope and original generation. */
+  fun relocatedRawPublication(
+    provider: String,
+    original: ObjectVersion,
+    staged: ObjectVersion,
+  ): Publication {
+    val publication = Publication(original, staged, Raw)
+    return publication.copy(target = RelocatedRaw(managedDestination(provider, publication)))
+  }
+
+  private fun managedDestination(provider: String, publication: Publication): String {
+    val prefix =
+      requireNotNull(managedRawStoragePrefixes[provider]) {
+          "The provider has no managed raw storage"
+        }
+        .trimEnd('/')
+    return "$prefix/impression-${publication.token}.parquet"
+  }
+
   suspend fun prepare(
     provider: String,
     operation: String,
@@ -139,13 +158,8 @@ class ImpressionScrubPublicationJournal(
       txn.requireScrubFence(provider, operation, etag)
       val relocationUri = (publication.target as? RelocatedRaw)?.uri
       if (relocationUri != null) {
-        val prefix =
-          requireNotNull(managedRawStoragePrefixes[provider]) {
-              "The provider has no managed raw storage"
-            }
-            .trimEnd('/')
         require(
-          relocationUri == "$prefix/impression-${publication.token}.parquet" &&
+          relocationUri == managedDestination(provider, publication) &&
             relocationUri != publication.original.uri &&
             relocationUri != publication.staged.uri
         ) {
@@ -400,18 +414,18 @@ class ImpressionScrubPublicationJournal(
     executeQuery(
         statement(
           """
-        SELECT RawImpressionUploadId, FileId,
-               COALESCE(CreateBlobUri, BlobUri) AS CreateBlobUri,
-               COALESCE(CreateBlobGeneration, BlobGeneration) AS CreateBlobGeneration,
-               COALESCE(CreateSizeBytes, SizeBytes) AS CreateSizeBytes,
-               COALESCE(ReplacementSourceBlobUri, CreateBlobUri, BlobUri) AS ReplacementSourceBlobUri,
-               COALESCE(ReplacementSourceBlobGeneration, CreateBlobGeneration, BlobGeneration)
-                 AS ReplacementSourceBlobGeneration,
-               SourceBlobCreateTime
-        FROM RawImpressionUploadFile
-        WHERE DataProviderResourceId = @provider AND BlobUri = @uri
-          AND BlobGeneration = @generation AND DeleteTime IS NULL
-        """
+          SELECT RawImpressionUploadId, FileId,
+                 COALESCE(CreateBlobUri, BlobUri) AS CreateBlobUri,
+                 COALESCE(CreateBlobGeneration, BlobGeneration) AS CreateBlobGeneration,
+                 COALESCE(CreateSizeBytes, SizeBytes) AS CreateSizeBytes,
+                 COALESCE(ReplacementSourceBlobUri, CreateBlobUri, BlobUri) AS ReplacementSourceBlobUri,
+                 COALESCE(ReplacementSourceBlobGeneration, CreateBlobGeneration, BlobGeneration)
+                   AS ReplacementSourceBlobGeneration,
+                 SourceBlobCreateTime
+          FROM RawImpressionUploadFile
+          WHERE DataProviderResourceId = @provider AND BlobUri = @uri
+            AND BlobGeneration = @generation AND DeleteTime IS NULL
+          """
             .trimIndent()
         ) {
           bind("provider").to(provider)

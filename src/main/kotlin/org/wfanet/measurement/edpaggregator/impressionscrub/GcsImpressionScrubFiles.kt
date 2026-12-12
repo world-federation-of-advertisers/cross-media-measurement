@@ -107,7 +107,12 @@ class GcsImpressionScrubFiles(
         set("parquet.encryption.uniform.key", kekUri)
         setBoolean("parquet.encryption.plaintext.footer", true)
       }
-    val scrubber = ParquetReferenceBucketScrubber(readConf, writeConf, parquetStagingDispatcher)
+    val scrubber =
+      ParquetReferenceBucketScrubber(
+        readConf,
+        writeConf,
+        stagingDispatcher = parquetStagingDispatcher,
+      )
   }
 
   class RankStorage(val source: ObjectPrefix, kmsClient: KmsClient, val kekUri: String) {
@@ -153,6 +158,7 @@ class GcsImpressionScrubFiles(
       )
     val uri = uri(staged)
     val pinnedPath = Path(generationMatchedBlobUri(original.uri, original.generation))
+    val uploads = attempt.stagingUploads
     if (
       !raw.scrubber.stage(
         pinnedPath,
@@ -160,10 +166,11 @@ class GcsImpressionScrubFiles(
         scope.column,
         buckets,
         archived,
-        attempt.stagingUploads,
-        attempt.stagingUploads
-          ?.takeIf { it.usesRecoverableSessions }
-          ?.let { checkNotNull(staging).parquet(staged, it) },
+        uploads,
+        withRecoverableOutput =
+          if (uploads?.usesRecoverableSessions == true) {
+            { write -> checkNotNull(staging).writeParquet(staged, uploads, write) }
+          } else null,
       )
     ) {
       return null

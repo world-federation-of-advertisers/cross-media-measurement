@@ -187,7 +187,7 @@ class ImpressionDeletionServiceTest {
       assertFailsWith<StatusException> {
         fixture.createImpressionDeletion(submit("denied", parent = other))
       }
-    assertThat(rejected.status.code).isEqualTo(Status.Code.PERMISSION_DENIED)
+    assertScopeDenial(rejected, "parent")
 
     // The denied call did not consume the provider's one active request slot.
     val unrelated = client.createImpressionDeletion(submit("real", parent = other))
@@ -197,8 +197,28 @@ class ImpressionDeletionServiceTest {
           GetImpressionDeletionRequest.newBuilder().setName(unrelated.name).build()
         )
       }
-    assertThat(deniedRead.status.code).isEqualTo(Status.Code.PERMISSION_DENIED)
+    assertScopeDenial(deniedRead, "name")
+    val deniedAdvance =
+      assertFailsWith<StatusException> {
+        fixture.advanceImpressionDeletion(
+          AdvanceImpressionDeletionRequest.newBuilder()
+            .setName(unrelated.name)
+            .setEtag(unrelated.etag)
+            .setTargetState(State.REJECTED)
+            .build()
+        )
+      }
+    assertScopeDenial(deniedAdvance, "name")
+    assertThat(get(unrelated)).isEqualTo(unrelated)
     assertThat(fixture.createImpressionDeletion(submit("fixture")).state).isEqualTo(State.PREPARING)
+  }
+
+  private fun assertScopeDenial(error: StatusException, field: String) {
+    assertThat(error.status.code).isEqualTo(Status.Code.PERMISSION_DENIED)
+    val info = checkNotNull(error.errorInfo)
+    assertThat(info.domain).isEqualTo("edpaggregator.halo-cmm.org")
+    assertThat(info.reason).isEqualTo("IMPRESSION_DELETION_PROVIDER_OUT_OF_SCOPE")
+    assertThat(info.metadataMap).containsEntry("fieldName", field)
   }
 
   @Test
@@ -557,7 +577,7 @@ class ImpressionDeletionServiceTest {
           listRawImpressionUploadsRequest { dataProviderResourceId = PROVIDER_ID }
         )
         .rawImpressionUploadsList
-        .filter { it.heldForImpressionDeletion }
+        .filter { it.impressionDeletionHold }
     assertThat(heldUploads.map { it.rawImpressionUploadResourceId })
       .containsExactly(
         old.rawImpressionUploadResourceId,
@@ -716,7 +736,7 @@ class ImpressionDeletionServiceTest {
           rawImpressionUploadResourceId = line.rawImpressionUploadResourceId
         }
       )
-      .heldForImpressionDeletion
+      .impressionDeletionHold
 
   private suspend fun start(line: RawImpressionUploadModelLine): RawImpressionUploadModelLine =
     modelLines.markRawImpressionUploadModelLinePoolAssigning(

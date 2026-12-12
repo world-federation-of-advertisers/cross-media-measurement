@@ -24,7 +24,7 @@ from urllib.error import HTTPError
 ROOT = Path(__file__).resolve().parents[5]
 SPEC = importlib.util.spec_from_file_location(
     "check_impression_scrub_upgrade",
-    ROOT / ".github/workflows/scripts/check_impression_scrub_upgrade.py",
+    ROOT / ".github/workflows/scripts/update-cmms/check_impression_scrub_upgrade.py",
 )
 upgrade = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(upgrade)

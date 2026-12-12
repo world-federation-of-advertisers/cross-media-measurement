@@ -17,6 +17,7 @@ package org.wfanet.measurement.edpaggregator.impressionscrub
 import com.google.common.truth.Truth.assertThat
 import com.google.protobuf.ByteString
 import com.google.protobuf.Timestamp
+import java.io.IOException
 import java.time.LocalDate
 import kotlin.test.assertFailsWith
 import kotlinx.coroutines.CompletableDeferred
@@ -32,6 +33,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import org.junit.Test
+import org.wfanet.measurement.edpaggregator.impressionscrub.ImpressionDeletionCoordinator.InvalidInput
 import org.wfanet.measurement.edpaggregator.impressionscrub.ImpressionScrubFileFamily.Generation
 import org.wfanet.measurement.edpaggregator.rawimpressions.UserIdDigest
 import org.wfanet.measurement.edpaggregator.v1alpha.EncryptedDek
@@ -44,6 +46,42 @@ import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionScrubRequestParams
 import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionScrubRequestParams.ArchivedFilesAction.PURGE_ARCHIVED_FILES
 
 class ImpressionDeletionInProcessTest {
+  @Test
+  fun rejectsMissingRankMappingBeforeSchedulingBatches() =
+    runBlocking<Unit> {
+      val fixture = Fixture(purgeRanks = true)
+      fixture.firstUnmappedRankModelLine = { MODEL_LINE }
+      val error =
+        assertFailsWith<InvalidInput> {
+          fixture.coordinator.run(ImpressionDeletionTasks.plan(NAME), 1)
+        }
+
+      assertThat(error).hasMessageThat().contains(MODEL_LINE)
+      assertThat(fixture.current.state).isEqualTo(State.REJECTED)
+      assertThat(fixture.tasks).isEmpty()
+      assertThat(fixture.readDuringStaging).isEmpty()
+      assertThat(fixture.publications).isEmpty()
+    }
+
+  @Test
+  fun retriesRankPreflightWhenStorageIsUnavailable() =
+    runBlocking<Unit> {
+      val fixture = Fixture(purgeRanks = true)
+      val plan = ImpressionDeletionTasks.plan(NAME)
+      fixture.firstUnmappedRankModelLine = { throw IOException("Temporary list failure") }
+      assertFailsWith<IOException> { fixture.coordinator.run(plan, 1) }
+      assertThat(fixture.current.state).isEqualTo(State.PREPARING)
+      assertThat(fixture.tasks).isEmpty()
+
+      fixture.firstUnmappedRankModelLine = { null }
+      fixture.coordinator.run(plan, 2)
+      assertThat(fixture.tasks)
+        .containsExactly(
+          ImpressionDeletionTasks.batch(NAME, 0),
+          ImpressionDeletionTasks.batch(NAME, 1),
+        )
+    }
+
   @Test
   fun mixedImpressionDatesCanStageAndPublishInOneBatch() =
     runBlocking<Unit> {
@@ -353,6 +391,10 @@ class ImpressionDeletionInProcessTest {
     val rankLookups = mutableListOf<RawFingerprintSource>()
     val rankRemovals = mutableSetOf<Long>()
     var beforeParquetUpload: suspend (ImpressionScrubAttempt) -> Unit = {}
+    var firstUnmappedRankModelLine: suspend () -> String? = {
+      check(purgeRanks) { "Raw-only deletions must not check rank metadata" }
+      null
+    }
     val pendingStagingObjects = mutableSetOf<String>()
     var stagingCleaned = false
     var archivesRecoverable = true
@@ -419,7 +461,7 @@ class ImpressionDeletionInProcessTest {
         this,
         this,
         ImpressionDeletionLivePublisher(this, 2),
-        mapOf("dataProviders/edp" to mapOf(MODEL_LINE to "event_id")),
+        mapOf("dataProviders/edp" to mapOf(MODEL_LINE to "rank_user_id")),
         2,
       )
     private val stager =
@@ -443,6 +485,7 @@ class ImpressionDeletionInProcessTest {
               pendingStagingObjects.clear()
               stagingCleaned = true
             },
+            firstUnmappedRankModelLine = { firstUnmappedRankModelLine() },
             savedRawFingerprintSources = flowOf(SAVED_ARCHIVE),
           )
         },
@@ -592,10 +635,10 @@ class ImpressionDeletionInProcessTest {
     ) {
       check(fenced)
       assertThat(buckets).containsExactly("example")
-      assertThat(userIdColumns).containsExactly("event_id")
+      assertThat(userIdColumns).containsExactly("rank_user_id")
       rankLookups += original
       if (original.version.generation < 100) {
-        emit("event_id", UserIdDigest(original.version.generation, 0))
+        emit("rank_user_id", UserIdDigest(original.version.generation, 0))
       }
     }
 
