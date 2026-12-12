@@ -25,6 +25,7 @@ import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.fold
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.toList
+import org.wfanet.measurement.edpaggregator.impressionscrub.GcsImpressionScrubVersions.Companion.ARCHIVE_ORIGIN
 import org.wfanet.measurement.edpaggregator.v1alpha.EncryptedDek
 import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionScrubRequestParams.ArchivedFilesAction.PURGE_ARCHIVED_FILES
 
@@ -88,7 +89,10 @@ interface ImpressionScrubPublicationStore {
     suspend fun prepare(publication: Publication)
 
     /** Reserves an exact raw publication using the server's generation and fence validation. */
-    suspend fun prepareRaw(publication: Publication) = prepare(publication)
+    suspend fun prepareRaw(publication: Publication): Publication {
+      prepare(publication)
+      return publication
+    }
 
     /**
      * Atomically moves authoritative references to [published] and completes this journal entry.
@@ -136,11 +140,6 @@ class GcsImpressionScrubCatalog(
     metadata.withFencedScope(request, attempt) { scope ->
       val cutoff = request.rawVersionCutoff
       val managedPrefix = managedRawPrefixFor(request.scope.dataProvider)
-      fun relocation(publication: ImpressionScrubPublicationStore.Publication) =
-        publication.copy(
-          destinationUri = rawRelocationUri(checkNotNull(managedPrefix), publication.original),
-          relocatedRaw = true,
-        )
 
       suspend fun publishAndCommit(
         publication: ImpressionScrubPublicationStore.Publication,
@@ -177,8 +176,7 @@ class GcsImpressionScrubCatalog(
               ) {
                 throw failure
               }
-              current = relocation(publication)
-              scope.prepareRaw(current)
+              current = scope.prepareRaw(publication.copy(relocatedRaw = true))
               versions.relocateRaw(original, staged, current.destinationUri, cutoff)
             }
           }
@@ -376,9 +374,16 @@ class GcsImpressionScrubCatalog(
             replacement: ScrubObjectVersion,
             beforeCommit: (ScrubObjectVersion) -> Unit,
           ) {
-            val publication =
-              relocation(ImpressionScrubPublicationStore.Publication(original, replacement))
-            publish(publication, exactRaw = true, beforeCommit = beforeCommit)
+            checkNotNull(managedPrefix) { "The provider has no managed raw storage" }
+            publish(
+              ImpressionScrubPublicationStore.Publication(
+                original,
+                replacement,
+                relocatedRaw = true,
+              ),
+              exactRaw = true,
+              beforeCommit = beforeCommit,
+            )
           }
 
           private suspend fun publish(
@@ -386,8 +391,14 @@ class GcsImpressionScrubCatalog(
             exactRaw: Boolean = false,
             beforeCommit: (ScrubObjectVersion) -> Unit = {},
           ) {
-            if (exactRaw) scope.prepareRaw(publication) else scope.prepare(publication)
-            publishAndCommit(publication, reconcile = false, beforeCommit = beforeCommit)
+            val prepared =
+              if (exactRaw) {
+                scope.prepareRaw(publication)
+              } else {
+                scope.prepare(publication)
+                publication
+              }
+            publishAndCommit(prepared, reconcile = false, beforeCommit = beforeCommit)
           }
 
           private fun legacyRawArchiveFamilies(): Flow<RawScrubArchiveFamily> = flow {
@@ -519,17 +530,9 @@ class GcsImpressionScrubCatalog(
     families: Map<String, ImpressionScrubPublicationStore.RankArchiveFamily>,
     archive: GcsImpressionScrubVersions.Archive,
   ) =
-    checkNotNull(families[rankArchiveOriginUri(archive)]) {
+    checkNotNull(families[archive.rankArchiveOriginUri()]) {
       "Cannot find the original registration for a retained rank archive"
     }
-
-  private fun rankArchiveOriginUri(archive: GcsImpressionScrubVersions.Archive): String {
-    val origin = checkNotNull(archive.metadata[ARCHIVE_ORIGIN]) { "Missing archive provenance" }
-    check((origin.substringAfterLast('#', "").toLongOrNull() ?: 0L) > 0L) {
-      "Missing original generation for a retained rank archive"
-    }
-    return origin.substringBeforeLast('#')
-  }
 
   private fun rankMetadata(dek: EncryptedDek, checksum: ByteString): Map<String, String> =
     mapOf(
@@ -542,13 +545,12 @@ class GcsImpressionScrubCatalog(
       .decode(checkNotNull(archive.metadata[key]) { "Missing rank archive metadata" })
 
   companion object {
-    private const val ARCHIVE_ORIGIN = "edpa-archive-origin"
     private const val ARCHIVE_RANK_DEK = "edpa-archive-encrypted-dek"
     private const val ARCHIVE_RANK_CHECKSUM = "edpa-archive-checksum"
   }
 }
 
-fun rawRelocationUri(prefix: String, original: ScrubObjectVersion): String {
+private fun rawRelocationUri(prefix: String, original: ScrubObjectVersion): String {
   val token =
     Base64.getUrlEncoder()
       .withoutPadding()

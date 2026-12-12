@@ -16,7 +16,6 @@ package org.wfanet.measurement.edpaggregator.impressionscrub
 
 import java.nio.charset.CharacterCodingException
 import java.time.Instant
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -52,6 +51,7 @@ class ImpressionDeletionBatchStager(
     val canPreserveArchives: Boolean,
     val canPurgeRankMaps: Boolean,
     val cleanupStaging: suspend () -> Unit,
+    val firstUnmappedRankModelLine: suspend () -> String?,
     val savedRawFingerprintSources: Flow<RawFingerprintSource> = emptyFlow(),
     val protectedIdentityColumns: Set<String> = emptySet(),
     val archiveInventory: ((ScrubObjectVersion) -> Boolean) -> Flow<ImpressionScrubFileFamily> = {
@@ -115,6 +115,11 @@ class ImpressionDeletionBatchStager(
     } catch (e: IllegalArgumentException) {
       throw InvalidInput(e.message ?: "The input file is invalid")
     }
+    if (scope.purgeRankMaps) {
+      context.firstUnmappedRankModelLine()?.let { modelLine ->
+        throw InvalidInput("No scalar rank user ID column configured for model line $modelLine")
+      }
+    }
     return context.manifests
       .seal(
         attemptNumber,
@@ -140,10 +145,10 @@ class ImpressionDeletionBatchStager(
       val buckets = readIds(request)
       val matches =
         sources(batch, keepArchives = true)
-          .flatMapMerge(concurrency = maxFilesInParallel) { source ->
+          .flatMapMerge(concurrency = maxFilesInParallel) { (original, archived) ->
             flow {
-              val version = RawFingerprintSource(source.version, source.archived)
-              if (files.hasMatchingBucket(version, request.scope, buckets)) emit(source.version)
+              val version = RawFingerprintSource(original, archived)
+              if (files.hasMatchingBucket(version, request.scope, buckets)) emit(original)
             }
           }
           .toList()
@@ -196,7 +201,7 @@ class ImpressionDeletionBatchStager(
       val rankMatches =
         if (deletion.purgeRankMaps) checkNotNull(manifests.loadRankMatches(sealed, batch)) else null
       val planId = ImpressionDeletionTasks.id(ImpressionDeletionTasks.plan(deletion.name))
-      val results =
+      val replacements =
         manifests.withStagingAttempt(sealed, index, attemptNumber) { uploads ->
           val attempt =
             ImpressionScrubAttempt(
@@ -207,44 +212,20 @@ class ImpressionDeletionBatchStager(
             )
           var inputIds: Set<String>? = null
           sources(batch, keepArchives = request.scope.archiveAction == PURGE_ARCHIVED_FILES)
-            .filter { rankMatches == null || it.version in rankMatches }
-            .flatMapMerge(concurrency = maxFilesInParallel) { source ->
+            .filter { rankMatches == null || it.first in rankMatches }
+            .flatMapMerge(concurrency = maxFilesInParallel) { (original, archived) ->
               val buckets = inputIds ?: readIds(request).also { inputIds = it }
-              val original = source.version
-              flow<ArchiveStageResult> {
+              flow {
                 val staged =
-                  try {
-                    if (source.archived)
-                      files.stageArchivedParquet(original, request.scope, buckets, attempt)
-                    else files.stageParquet(original, request.scope, buckets, attempt)
-                  } catch (e: CancellationException) {
-                    throw e
-                  } catch (e: Exception) {
-                    if (
-                      !source.archived ||
-                        source.pinned ||
-                        !files.isArchivedParquetUnavailable(original, request.scope)
-                    ) {
-                      throw e
-                    }
-                    emit(ArchiveStageResult.Unavailable(original))
-                    return@flow
-                  }
-                if (staged != null) {
-                  emit(ArchiveStageResult.Replaced(StagedReplacement(original, staged)))
-                }
+                  if (archived)
+                    files.stageArchivedParquet(original, request.scope, buckets, attempt)
+                  else files.stageParquet(original, request.scope, buckets, attempt)
+                if (staged != null) emit(StagedReplacement(original, staged))
               }
             }
             .toList()
         }
-      manifests.recordReceipt(
-        sealed,
-        batch,
-        results.filterIsInstance<ArchiveStageResult.Replaced>().map { it.replacement },
-        results.filterIsInstance<ArchiveStageResult.Unavailable>().mapTo(mutableSetOf()) {
-          it.source
-        },
-      )
+      manifests.recordReceipt(sealed, batch, replacements)
     }
     return index.toLong() + plan.maxConcurrentBatches >= plan.batchCount &&
       manifests.allStaged(sealed)
@@ -282,33 +263,13 @@ class ImpressionDeletionBatchStager(
     }
   }
 
-  private data class Source(
-    val version: ScrubObjectVersion,
-    val archived: Boolean,
-    val pinned: Boolean = false,
-  )
-
-  private sealed interface ArchiveStageResult {
-    data class Replaced(val replacement: StagedReplacement) : ArchiveStageResult
-
-    data class Unavailable(val source: ScrubObjectVersion) : ArchiveStageResult
-  }
-
   private fun sources(batch: ImpressionScrubBatch, keepArchives: Boolean) = flow {
     for (family in batch.families) {
       val live = family.live
-      if (live != null) emit(Source(ScrubObjectVersion(family.uri, live.number), archived = false))
+      if (live != null) emit(ScrubObjectVersion(family.uri, live.number) to false)
       if (keepArchives) {
         for (archived in family.archived) {
-          if (!archived.isSoftDeleted) {
-            emit(
-              Source(
-                ScrubObjectVersion(family.uri, archived.number),
-                archived = true,
-                pinned = archived.number in family.pinnedArchivedGenerations,
-              )
-            )
-          }
+          if (!archived.isSoftDeleted) emit(ScrubObjectVersion(family.uri, archived.number) to true)
         }
       }
     }
