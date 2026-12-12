@@ -321,6 +321,7 @@ kt_jvm_library(
     srcs = ["ImpressionDeletionFinalizer.kt"],
     deps = [
         ":impression_deletion_batch_stager",
+        ":impression_deletion_inventory",
         ":impression_deletion_live_publisher",
         ":impression_deletion_manifests",
         ":impression_scrub_app",

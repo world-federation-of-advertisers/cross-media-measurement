@@ -310,6 +310,7 @@ suspend fun ImpressionScrubCatalog.Session.clearRankAssignments(
   files: ImpressionScrubFiles,
   columnsByModelLine: Map<String, String>,
   maxFilesInParallel: Int,
+  rankFingerprintSources: Flow<RawFingerprintSource>? = null,
 ) {
   fun columnFor(modelLine: String): String =
     checkNotNull(columnsByModelLine[modelLine]) {
@@ -329,7 +330,7 @@ suspend fun ImpressionScrubCatalog.Session.clearRankAssignments(
   val fingerprintsByColumn = columns.associateWith { mutableSetOf<UserIdDigest>() }
   if (fingerprintsByColumn.isNotEmpty()) {
     var numFingerprints = 0
-    fingerprintSources()
+    (rankFingerprintSources ?: fingerprintSources())
       .flatMapMerge(concurrency = maxFilesInParallel) { source ->
         flow<Unit> {
           files.collectRankFingerprints(source, scope, buckets, columns) { column, digest ->
