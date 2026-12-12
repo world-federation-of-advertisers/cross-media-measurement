@@ -219,6 +219,8 @@ class GcsImpressionScrubCatalogTest {
       whenever(versions.archiveUris("$providerArchivePrefix/ranks")).thenReturn(archives)
       whenever(versions.currentArchive(archiveVersion.uri)).thenReturn(archive)
       whenever(versions.purgeRetired(archiveVersion, emptySet())).thenReturn(0L)
+      whenever(versions.purgeRetiredRankMap(archiveVersion.uri)).thenReturn(0L)
+      whenever(versions.purgeRetiredRankMap(originalUri)).thenReturn(0L)
       whenever(
           versions.transformRetired(
             eq(originalUri),
