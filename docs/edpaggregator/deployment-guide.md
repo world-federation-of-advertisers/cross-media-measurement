@@ -99,7 +99,7 @@ so archive deletion always requires an explicit choice. Give operators access to
 requests. Do not grant public access or configure upload notifications on this
 prefix. Grant operators `storage.objects.create` and `storage.objects.get` on the
 private request prefix so the CLI can verify retries against the staged generation.
-Use the worker's configured `input-prefix` as the CLI's `--staging-prefix`.
+The CLI reads the request staging location from the deletion worker's `input-prefix` setting.
 Keep the exact request file generation available while a deletion is active.
 A retry cannot use a reuploaded generation. Remove the input only after the
 deletion reaches a terminal state and its workers are done. Configure bucket
@@ -152,7 +152,7 @@ For example, build `//src/main/kotlin/org/wfanet/measurement/edpaggregator/tools
 and invoke its launcher:
 
 ```shell
-ImpressionScrub \
+ImpressionScrub submit \
   --metadata-storage-public-api-target=METADATA_STORAGE_API_TARGET \
   --secure-computation-public-api-target=SECURE_COMPUTATION_API_TARGET \
   --secure-computation-public-api-cert-host=SECURE_COMPUTATION_CERT_HOST \
@@ -160,7 +160,6 @@ ImpressionScrub \
   --tls-key-file=CLIENT_KEY_PEM \
   --cert-collection-file=TRUSTED_ROOTS_PEM \
   --data-provider=dataProviders/DATA_PROVIDER_ID \
-  --staging-prefix=gs://PRIVATE_STAGING_BUCKET/scrub-requests \
   --request-id=REQUEST_UUID \
   --scrub-storage-config=gs://EDPA_CONFIG_BUCKET/impression-scrub.properties \
   --reference-bucket-column=publisher_reference_bucket \
@@ -188,11 +187,21 @@ at most 30 seconds for each request to Metadata Storage or Secure Computation.
    and options, even if the CLI printed no resource name. This resumes the
    same request and queues the planner if it is missing. An accepted request
    can block the next deletion for the EDP before its planner is queued.
-2. Use the printed resource name with Metadata Storage's
-   `GetImpressionDeletion` RPC to check the overall request. If a WorkItem
-   reaches `FAILED`, resolve the cause and use Secure Computation's
-   `RetryWorkItem` RPC on that item. Then continue monitoring the overall
-   deletion.
+2. Use the printed resource name to check the overall request with
+   `ImpressionScrub status`. It uses the same Metadata Storage endpoint and
+   operator certificate as submission.
+
+   ```shell
+   ImpressionScrub status \
+     --metadata-storage-public-api-target=METADATA_STORAGE_API_TARGET \
+     --tls-cert-file=CLIENT_CERT_PEM \
+     --tls-key-file=CLIENT_KEY_PEM \
+     --cert-collection-file=TRUSTED_ROOTS_PEM \
+     --deletion=dataProviders/DATA_PROVIDER_ID/impressionDeletions/DELETION_ID
+   ```
+
+   If a WorkItem reaches `FAILED`, resolve the cause and use Secure Computation's
+   `RetryWorkItem` RPC on that item. Then continue monitoring the overall deletion.
 3. Wait for the deletion resource to reach `SUCCEEDED` before confirming
    deletion and cleanup. A single WorkItem finishing or a GCS purge still
    pending under a retention policy is not confirmation. `REJECTED` means
@@ -313,6 +322,13 @@ material.
 * `<edp-id>-enc-private` — Tink keyset for encrypting ResultsFulfiller outputs.
 * `<edp-id>-tls-key` / `<edp-id>-tls-pem` — the EDP's TLS keypair for authenticating
   to the CMMS.
+
+**Meta impression-query credentials** (only when the
+[Meta impression-query function](#optional-meta-impression-query-function) is deployed):
+
+* `meta-access-token` — the Meta system-user access token the function sends to the Marketing API.
+* `meta-app-secret` — the secret of the Meta app that issued that token, used to sign each call.
+  Both must come from the same Meta app.
 
 These names must match the references inside the DataWatcher, RequisitionFetcher, and
 `event_data_provider_configs` files. In Terraform they are supplied through the
@@ -709,7 +725,9 @@ edps_certs = {
 
 ### Cloud Functions
 
-All ten functions are configured through a single `cloud_function_configs` map.
+These ten functions are configured through a single `cloud_function_configs` map. The optional
+Meta impression-query function is configured separately; see
+[Optional: Meta impression-query function](#optional-meta-impression-query-function).
 Each entry provides:
 
 | Field | Meaning |
@@ -908,10 +926,12 @@ DataWatcher / DataWatcherDelete invoke over HTTP (used to grant `run.invoker`):
 
 ### Optional: VID Labeling pipeline
 
-Use one normal **Update CMMS** deployment for this stack. It applies the EDPA
-schema through the internal server's schema-updater init container, rolls metadata
-services, and uses Terraform to roll compatible workers and flags. Do not sequence
-individual services or edit Terraform-owned MIGs, schedulers, or flags by hand.
+For routine updates that keep the same VID contracts, use your normal
+deployment. If you use the supplied EDP Aggregator Terraform module, it waits
+for the required reader revisions before starting or updating VID labeling
+worker groups. Follow the maintenance procedure below for the first upgrade to
+the new output format. For a network or subnet move, see the
+[VID worker group replacement instructions](../../src/main/terraform/gcloud/modules/mig/vid-labeling/README.md#network-and-group-replacement).
 
 #### Maintenance procedure for the VID labeling upgrade
 
@@ -923,8 +943,9 @@ no persisted batching version, and older readers do not follow the immutable
 data URI selected by the new labeled-output sidecar. The output change applies
 to both memoized and non-memoized jobs that use the shared VidLabeler.
 
-1. Confirm a quiet intake window with the affected EDPs, or verify that their
-   new VID notifications can be held and replayed. Raw `done` markers are owned
+1. Pause scheduled deployments and wait for any in-progress deployment to
+   finish. Confirm a quiet intake window with the affected EDPs, or verify that
+   their new VID notifications can be held and replayed. Raw `done` markers are owned
    by the publishers. Stopping workers or observing an empty queue does not
    prevent new intake. Defer new healing and let active healing finish. Keep
    workers running while existing VID work drains.
@@ -934,16 +955,18 @@ to both memoized and non-memoized jobs that use the shared VidLabeler.
    lines, and healing operations, waits one maximum synchronization-lease
    lifetime plus margin, then checks again. Keep new intake held throughout.
    `DRAINED` is a point-in-time diagnostic.
-3. In WFA environments, run **Update CMMS** with `apply=true` and
-   `drain-workers=true`. Confirm the EDPA schema updater and metadata services
-   succeed. The final Terraform apply verifies the expected reader releases
-   are serving on their latest ready revisions before enabling VidLabeler.
-   With a separate pipeline, stop the drained workers, apply the EDPA schema
-   migrations in changelog order, deploy the upgraded metadata services and
-   readers, verify that the reader revisions are serving, then enable the new
-   writers. If the deployment reuses the EDPA Terraform module, it enforces
-   the reader check during activation.
-4. Verify a zero-membership upload from the test publisher with
+3. Stop the drained workers and confirm no old VID workers are running.
+   Keep intake and healing paused while you deploy and verify the new release.
+4. Apply the EDP Aggregator Spanner migration
+   [`add-vid-labeling-job-mark-result.sql`](../../src/main/resources/edpaggregator/spanner/add-vid-labeling-job-mark-result.sql)
+   in [changelog order](../../src/main/resources/edpaggregator/spanner/changelog.yaml).
+   If your deployment runs the internal EDP Aggregator API server's schema
+   updater, verify that it applied the migration successfully. Then verify the
+   upgraded internal and system EDP Aggregator API servers are ready.
+5. Deploy and verify the upgraded readers. Start the new workers only after
+   every required reader is serving the intended release and configuration.
+   See [Verifying VID reader revisions](#verifying-vid-reader-revisions).
+6. Verify a zero-membership upload from the test publisher with
    `VidLabelingRolloutCheck --mode=ZERO_MEMBERSHIP`. Also run
    `VidLabelingPublicationSmoke` on a fresh GCS prefix. It uses synthetic
    impressions and a local test key to verify that two concurrent writers
@@ -955,6 +978,40 @@ or healing work is outstanding, there is no intake to pause. The schema and
 reader-before-writer order still applies. After any new-format output has been
 published, keep sidecar-aware readers and compatible writers during recovery
 or rollback. Leave intake held if readiness or smoke verification fails.
+
+For the Halo-managed Head environment, wait for any existing deployment to
+finish, then manually dispatch **Deploy nightly build** from `main` with
+`drain-workers=true`. The workflow stops workers, applies the schema and
+updates the servers, then verifies reader revisions during activation. After
+deployment, run **Run EDP Aggregator Cloud Test** from `main` with environment
+`head` and the **VID labeling rollout smoke** option enabled
+([`edpa-cloud-test.yml`](/.github/workflows/edpa-cloud-test.yml)). Its run
+summary records the publication result and the exact synthetic upload checked
+for completion without ranking. Restore the Head nightly schedule only after
+both checks pass. Operators with a separate pipeline can use the steps above
+with their own deployment tools.
+
+##### Verifying VID reader revisions
+
+Upgrade these readers together for the deployments that use them:
+
+- DataWatcher and DataWatcherDelete.
+- DataAvailabilitySync, DataAvailabilityCleanup, and DataAvailabilityMonitor.
+- VidLabelingDispatcher, VidLabelingMonitor, and VidLabelingHealingController.
+
+The supplied EDP Aggregator Terraform module checks these revisions when it
+activates VID labeling workers. If you deploy the readers yourself on Google
+Cloud, open each second-generation Cloud Function and its backing Cloud Run
+service. Confirm the function is active, the service's latest created revision
+is ready, and that revision receives 100% of the traffic. Compare the revision's
+artifact and configuration to the ones intended for this upgrade. For builds
+from the supplied module, verify the revision's `VID_LABELING_READER_RELEASE`
+against the release marker computed from the function package and configuration
+files. If you build the readers yourself, verify your equivalent artifact and
+configuration identifiers on the serving revision. A successful deployment
+command alone does not show which revision receives traffic.
+
+##### Running the maintenance checks
 
 Example maintenance preflight (repeat `--data-provider` for every affected EDP
 and use the queue names from the deployment registry):
@@ -975,8 +1032,8 @@ bazel run //src/main/kotlin/org/wfanet/measurement/edpaggregator/tools:VidLabeli
 
 For zero-membership verification, use the same targets and TLS flags with one
 EDP, plus `--done-blob-uri`, `--done-blob-generation`, `--model-line` and
-`--expected-shards`. Rerun the verifier within the window while asynchronous
-work finishes.
+`--expected-shards`. Add `--wait-for-zero-membership` to wait for the upload
+within `--timeout-seconds`.
 
 Configure the deployment environment's `VID_LABELING_PUBLICATION_SMOKE_TEST_PREFIX` with a
 reserved test prefix, such as `gs://TEST_BUCKET/rollout`. Use credentials scoped to that test
@@ -1192,6 +1249,45 @@ The TEE worker applications accept the corresponding command-line flags
 `--metadata-write-rpc-min-interval`, and `--control-plane-rpc-min-interval`. The Secure Computation
 internal API server uses the latter three flags for its dead-letter listeners. Values are complete
 human-readable durations such as `500ms` or `1000ms` and must be positive.
+
+### Optional: Meta impression-query function
+
+The Meta impression-query function is Meta's `DataProviderImpressionQuery` adapter, built and
+published by [edp-components](https://github.com/world-federation-of-advertisers/edp-components).
+The ResultsFulfiller calls it to compare its impression count with the count Meta reports.
+
+* **Artifact.** The function is deployed only when `meta_impression_query_uber_jar_path` is set.
+  Halo's `terraform-cmms-v2.yml` downloads
+  `org.wfanet.measurement.edpcomponents.meta:meta-impression-query` from edp-components' GitHub
+  Packages at the version named by `META_IMPRESSION_QUERY_ARTIFACT_VERSION` in the environment's
+  `.github/env-configs/<environment>/cmms.json`, and passes the downloaded path to Terraform. Pin
+  an immutable version: a release such as `0.4.0`, or `0.0.0-<12-character commit>`. Clearing the
+  path removes the standard Results Fulfiller invoker grant, the function's service account, and
+  its managed Secret Manager access. The deployed function and its URL remain. To retire it,
+  include the function and any additional invoker grants in your deployment cleanup.
+* **Secrets.** Create `meta-access-token` and `meta-app-secret` in Secret Manager before deploying.
+  They are created outside Terraform, so the credentials never pass through Terraform state, and
+  the function reads their `latest` versions as the `META_ACCESS_TOKEN` and `META_APP_SECRET`
+  environment variables.
+* **Metrics.** Terraform sets the function's `DATA_PROVIDER_NAME` to Meta's `DataProvider`, the
+  `meta` entry in the environment's `envs/<environment>/dashboard-config.json`, and grants the
+  function `roles/monitoring.metricWriter`. The function labels its `edp_component.*` metrics with
+  that `data_provider_name`, and the EDP Component Functions dashboard shows its requests,
+  failures, latency, and per-account access.
+* **Invoker.** Terraform grants `roles/run.invoker` on this function to the ResultsFulfiller's
+  service account, the caller it is deployed for.
+* **Deployed test.** Update CMMS runs `meta-impression-query-test.yml` after an apply with tests
+  enabled. It runs edp-components' `DeployedFunctionTest`, checked out at the tag or commit of the
+  pinned version, against the deployed function as the ResultsFulfiller. Terraform grants its own
+  service account `roles/iam.serviceAccountOpenIdTokenCreator` on the ResultsFulfiller's service
+  account so the test can mint that identity's ID token. The test target comes from the
+  `META_IMPRESSION_QUERY_CONFIG_CONTENT` GitHub environment secret, whose `test` object sets
+  `entity_id`, `entity_type`, `start_epoch_seconds`, `end_epoch_seconds`, and
+  `expected_impressions`. It is a secret because it names a real campaign and its impression
+  count.
+  The workflow then checks that the test's requests reached Cloud Monitoring with the labels the
+  dashboard uses, and runs the dashboard's account table query, failing if it errors or shows no
+  recent access.
 
 ---
 
@@ -2392,7 +2488,16 @@ time recorded for every file. Registrations with missing, conflicting, or
 unverified times can still succeed, but their uploads wait for deletion to
 finish before starting new labeling work.
 
-For coordinated deletion, set `_impressionDeletionSubmitterCertFile` in the
+Keep coordinated deletion disabled until the compatible worker and operator CLI
+are available. The worker must use the deletion name admitted by Metadata Storage
+and prove it owns the current finalizer attempt before completing the deletion.
+The earlier worker uses a different publication operation ID and cannot publish
+through the coordinated API. Pause legacy submissions and finish or reconcile
+their WorkItems, pending publications, and fences before switching. The schema
+and servers can be installed with coordinated deletion disabled.
+
+When the compatible worker is ready on the queue and the earlier work is drained,
+set `_impressionDeletionSubmitterCertFile` in the
 Metadata Storage deployment overlay to the operator certificate filename in the
 configuration ConfigMap. With direct server flags, set
 `--enable-impression-deletion-api` on both servers and
@@ -2442,6 +2547,7 @@ providers=example-edp
 vid-labeling-config=gs://example-edpa-config/vid-labeling-dispatcher-config.textproto
 input-prefix=gs://example-scrub-input/requests
 max-files-in-parallel=10
+metadata-inventory-requests-per-second=10
 example-edp.private-stage=gs://example-scrub-output/encrypted-staging
 example-edp.raw-prefix=gs://example-impressions/raw
 example-edp.event-id-columns=event_id
@@ -2455,14 +2561,17 @@ or verify at once. The same limit applies to rank key lookups and staging of
 live rank-map replacements. The default is 10. Use 1 to process files
 serially. The worker publishes one verified replacement at a time.
 
-Apply the Impression Deletion Metadata Storage migration and enable the service
-on both Metadata Storage servers as described above. Deploy the updated VID labeling
-dispatcher so registrations include the creation time of the exact Cloud Storage
-generation. Older registrations without that time are held during a deletion.
-Provision `impression-deletion-queue` and its worker subscription. Drain the prior
-deletion queue and reconcile any outstanding publications before switching a provider to
-the new mode. Deploy the worker and use the same trusted storage config with
-these additional settings:
+Set `metadata-inventory-requests-per-second` to a positive integer to cap raw
+upload and file inventory requests to Metadata Storage. The default is 10
+requests per second per deletion worker process, shared across providers and
+including continuation pages. When sizing a deployment, account for the total
+rate across all worker processes separately from file processing concurrency.
+
+After updating Metadata Storage and the VID Labeling Dispatcher as described
+above, provision `impression-deletion-queue` and its worker subscription.
+Drain the prior deletion queue and reconcile any outstanding publications before
+switching a provider to the new mode. Deploy the worker and use the same trusted
+storage config with these additional settings:
 
 ```properties
 max-files-per-batch=500
@@ -2476,9 +2585,9 @@ batch by default; a single larger family gets its own batch. By default, a
 deletion can run up to ten batches at once, each bounded by
 `max-files-in-parallel`. Set `max-concurrent-batches` to change the batch limit.
 The planner records the configured limit when it seals the plan; sealed plans
-keep that value. The request's admission time is the cutoff for raw versions.
-New labeling work is held if any input was uploaded at or before the cutoff
-or its upload time is unknown. Work already claimed can finish, and work using
+keep that value. The deletion covers raw Cloud Storage generations created at or before the
+request's acceptance time. New labeling work is held if any input was created
+at or before that cutoff or its creation time is unknown. Work already claimed can finish, and work using
 only newer, clean versions can start during staging. At cutover the provider
 fence drains active work, then the worker verifies and publishes replacements
 for in-scope versions and completes archive cleanup. When preserving archives, the
@@ -2548,9 +2657,10 @@ name for the replacement generation.
 
 Before enabling `--purge-rank-maps` on an existing deployment, finish any pending rank map
 publications from workers that replace maps in place. Apply the Metadata Storage database migration
-and deploy the internal and public Metadata Storage services. Then restart the VID Labeler and
-VID Rank Builder with versions that use the original snapshot time for ordering, before running
-the new deletion worker with rank map deletion enabled.
+and deploy the internal and public Metadata Storage services. Deploy a VID Rank Builder that
+orders snapshots by their original computation time. VID Labeling loads the rank map registered
+for the current upload, so a replacement uses the new object name. Run the updated deletion worker
+with rank map deletion enabled only after these changes are in place.
 Configure `archive-prefix` for providers that support `--purge-archived-files`. Give the worker
 read, list, create, and delete access there. Keep the prefix separate from other providers,
 staging, and the upload or labeling pipeline. Only the worker may write this prefix. Unlike the
@@ -2579,7 +2689,9 @@ and set `EDPA_DELETION_SUBMITTER_ENABLED` to `"true"` in
 `.github/env-configs/dev/cmms.json` before deploying the approved synthetic test
 environment. This pins the certificate on the dev Metadata Storage API. The
 setting defaults to disabled. The test uses the shared EDPA identity for
-seeding and checking the fixture catalog.
+seeding and checking the fixture catalog. The dev fixture expires synthetic
+CSVs in its `requests/` prefix after 14 days. Complete synthetic runs and any
+retries before the original CSV generation expires.
 
 #### When temporary file cleanup is blocked
 
@@ -2671,12 +2783,14 @@ This allows up to 2,000 files in flight across the worker pool. Start with
 without memory pressure or increased retries. Keep the default batch size
 limits initially so the queue can spread work across the pool.
 
-Aim for **at least 50 file generations checked per second** in a representative
-synthetic run. At 30 seconds per generation on average and 75% worker
-utilization, 100 VMs can scan 4.5 million generations in about 25 hours. At
-one minute per generation and the same utilization, the scan alone takes
-about 50 hours. Count archived generations that will be read and include a
-realistic number of matching files that need rewriting. Watch VM memory,
+Aim for **at least 50 file generations processed per second** in a representative
+synthetic run. With 100 VMs and 20 processing slots per VM, 75% utilization
+means 1,500 slots are busy on average. If a generation takes 30 seconds on
+average to check and, when needed, rewrite and verify, 1,500 slots process
+50 generations per second. That is about 25 hours for 4.5 million generations.
+At 60 seconds per generation and the same utilization, 25 generations per
+second takes about 50 hours. Count archived generations that will be read and
+include a realistic share of files that need rewriting. Watch VM memory,
 Cloud Storage and Cloud KMS throttling, and retries.
 
 The throughput target applies to batch staging. One worker runs the final
@@ -2688,7 +2802,7 @@ publishes replacements, and verifies archive cleanup under the provider fence.
 
 Measure elapsed time from request acceptance to `SUCCEEDED` and report
 the time under the provider fence separately. Use the intended archive
-mode, match rate, and rank-map inventory in the load test. Each upload
-writes a day-only map and a cumulative snapshot per model line and subpool.
-The day-only maps can age out; snapshots remain. Confirm the combined time
-fits within 48 hours before setting that expectation for production.
+mode, match rate, and rank-map inventory in the load test. Include retained
+day-only maps, live cumulative snapshots, and archived rank-map generations
+covered by the selected archive action. Confirm the combined time fits
+within 48 hours before setting that expectation for production.
