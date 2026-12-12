@@ -61,12 +61,12 @@ class GcsImpressionScrubInventoryTest {
                 registrationComplete = complete
               }
             }
-        },
+        }
       )
       addService(
         object : RawImpressionUploadFileServiceCoroutineImplBase() {
           override suspend fun listRawImpressionUploadFiles(
-            request: ListRawImpressionUploadFilesRequest,
+            request: ListRawImpressionUploadFilesRequest
           ) = listRawImpressionUploadFilesResponse {
             fileRequests += request
             val interval = request.filter.createTimeIn
@@ -93,7 +93,7 @@ class GcsImpressionScrubInventoryTest {
               }
             }
           }
-        },
+        }
       )
     }
 

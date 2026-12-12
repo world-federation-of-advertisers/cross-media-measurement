@@ -70,71 +70,72 @@ class ImpressionScrubAppRunner : BaseTeeAppRunner() {
       require(googleProjectId == "halo-cmm-dev" && providers == setOf("edpa-scrub-cloud-fixture"))
       require(
         syntheticKek ==
-          "gcp-kms://projects/halo-cmm-dev/locations/global/keyRings/edpa-scrub-fixture/cryptoKeys/impressions",
+          "gcp-kms://projects/halo-cmm-dev/locations/global/keyRings/edpa-scrub-fixture/cryptoKeys/impressions"
       )
     }
-    val byProvider = providers.associate { providerId ->
-      val name = "dataProviders/" + providerId
-      val (kms, kekUri) =
-        if (syntheticKek == null) {
-          val edp = edpsConfig.eventDataProviderConfigList.single { it.dataProvider == name }
-          buildKmsClient(edp) to edp.kmsConfig.kekUri
-        } else {
-          // The dev fixture VM service account can use only the synthetic key.
-          GcpKmsClient().withDefaultCredentials() to syntheticKek
-        }
-      require(kekUri.startsWith("gcp-kms://") && kms.doesSupport(kekUri)) {
-        "Scrub storage requires an EDP Cloud KMS key"
-      }
-      val staging = properties.prefix("$providerId.private-stage")
-      namespaces += staging
-      val rawSource = properties.prefix("$providerId.raw-prefix")
-      namespaces += rawSource
-      val columns = config.eventIdColumnsByProvider.getValue(name)
-      val rankSource =
-        properties.getProperty("$providerId.rank-prefix")?.let {
-          require(!config.rankUserIdColumns[name].isNullOrEmpty()) {
-            "Rank-map storage requires a configured memoized VID labeler user ID"
+    val byProvider =
+      providers.associate { providerId ->
+        val name = "dataProviders/" + providerId
+        val (kms, kekUri) =
+          if (syntheticKek == null) {
+            val edp = edpsConfig.eventDataProviderConfigList.single { it.dataProvider == name }
+            buildKmsClient(edp) to edp.kmsConfig.kekUri
+          } else {
+            // The dev fixture VM service account can use only the synthetic key.
+            GcpKmsClient().withDefaultCredentials() to syntheticKek
           }
-          properties.prefix("$providerId.rank-prefix").also { namespaces += it }
+        require(kekUri.startsWith("gcp-kms://") && kms.doesSupport(kekUri)) {
+          "Scrub storage requires an EDP Cloud KMS key"
         }
-      val managedRaw =
-        properties.getProperty("$providerId.managed-raw-prefix")?.let {
-          properties.prefix("$providerId.managed-raw-prefix").also { namespaces += it }
+        val staging = properties.prefix("$providerId.private-stage")
+        namespaces += staging
+        val rawSource = properties.prefix("$providerId.raw-prefix")
+        namespaces += rawSource
+        val columns = config.eventIdColumnsByProvider.getValue(name)
+        val rankSource =
+          properties.getProperty("$providerId.rank-prefix")?.let {
+            require(!config.rankUserIdColumns[name].isNullOrEmpty()) {
+              "Rank-map storage requires a configured memoized VID labeler user ID"
+            }
+            properties.prefix("$providerId.rank-prefix").also { namespaces += it }
+          }
+        val managedRaw =
+          properties.getProperty("$providerId.managed-raw-prefix")?.let {
+            properties.prefix("$providerId.managed-raw-prefix").also { namespaces += it }
+          }
+        inventoryFor[name] = { scope ->
+          GcsImpressionScrubInventory(
+            scope,
+            rawSource,
+            staging,
+            storage,
+            uploads,
+            files,
+            ranks,
+            rankSource,
+            columns,
+            managedRaw,
+          )
         }
-      inventoryFor[name] = { scope ->
-        GcsImpressionScrubInventory(
-          scope,
-          rawSource,
-          staging,
-          storage,
-          uploads,
-          files,
-          ranks,
-          rankSource,
-          columns,
-          managedRaw,
-        )
+        val raw =
+          GcsImpressionScrubFiles.RawStorage(
+            rawSource,
+            googleProjectId,
+            kms,
+            kekUri,
+            parquetStagingDispatcher,
+          )
+        val rankStorage = rankSource?.let { GcsImpressionScrubFiles.RankStorage(it, kms, kekUri) }
+        name to
+          GcsImpressionScrubFiles.ProviderStorage(
+            StagedImpressionScrubIdFile(storage, input.bucket, input.key, kms, kekUri),
+            staging,
+            raw,
+            rankStorage,
+            managedRaw = managedRaw,
+            identityColumns = config.referenceBucketColumns.getValue(name),
+          )
       }
-      val raw =
-        GcsImpressionScrubFiles.RawStorage(
-          rawSource,
-          googleProjectId,
-          kms,
-          kekUri,
-          parquetStagingDispatcher,
-        )
-      val rankStorage = rankSource?.let { GcsImpressionScrubFiles.RankStorage(it, kms, kekUri) }
-      name to
-        GcsImpressionScrubFiles.ProviderStorage(
-          StagedImpressionScrubIdFile(storage, input.bucket, input.key, kms, kekUri),
-          staging,
-          raw,
-          rankStorage,
-          managedRaw = managedRaw,
-          identityColumns = config.referenceBucketColumns.getValue(name),
-        )
-    }
     for ((index, first) in namespaces.withIndex()) {
       require(
         namespaces.drop(index + 1).none { second ->
@@ -142,7 +143,7 @@ class ImpressionScrubAppRunner : BaseTeeAppRunner() {
             (first.key == second.key ||
               first.key.startsWith(second.key + "/") ||
               second.key.startsWith(first.key + "/"))
-        },
+        }
       ) {
         "Scrub storage namespaces must be disjoint"
       }
@@ -199,7 +200,7 @@ class ImpressionScrubAppRunner : BaseTeeAppRunner() {
           ImpressionDeletionBatchStager.Context(
             manifests =
               ImpressionDeletionManifests(
-                GcsImpressionDeletionManifestObjects(storage, manifestPrefix),
+                GcsImpressionDeletionManifestObjects(storage, manifestPrefix)
               ) { session ->
                 stagingUploads.settle(session, staging)
               },
@@ -216,7 +217,7 @@ class ImpressionScrubAppRunner : BaseTeeAppRunner() {
             },
             firstUnmappedRankModelLine = {
               inventory.firstUnmappedRankModelLine(
-                config.rankUserIdColumns[provider].orEmpty().keys,
+                config.rankUserIdColumns[provider].orEmpty().keys
               )
             },
           )

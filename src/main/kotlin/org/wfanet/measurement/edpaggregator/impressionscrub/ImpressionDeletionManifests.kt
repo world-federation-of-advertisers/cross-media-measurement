@@ -183,7 +183,7 @@ class ImpressionDeletionManifests(
       state != null &&
         !state.closed &&
         state.latestAttempt == attempt &&
-        attempt in state.recoverableAttempts,
+        attempt in state.recoverableAttempts
     ) {
       "Deletion staging no longer belongs to this attempt"
     }
@@ -278,7 +278,7 @@ class ImpressionDeletionManifests(
     require(index in 0 until plan.dispatch.batchCount)
     val manifest =
       ImpressionDeletionBatchManifest.parseFrom(
-        checkNotNull(storage.read(batchKey(plan.attempt, index))) { "A batch manifest is missing" },
+        checkNotNull(storage.read(batchKey(plan.attempt, index))) { "A batch manifest is missing" }
       )
     check(manifest.index == index)
     val files = manifest.filesList.map { ScrubObjectVersion(it.uri, it.generation) }
@@ -307,7 +307,7 @@ class ImpressionDeletionManifests(
           .setOriginalUri(original.uri)
           .setOriginalGeneration(original.generation)
           .setStagedUri(staged.uri)
-          .setStagedGeneration(staged.generation),
+          .setStagedGeneration(staged.generation)
       )
     }
     return storage
@@ -392,7 +392,7 @@ class ImpressionDeletionManifests(
             .setUri(it.uri)
             .setGeneration(it.generation)
             .build()
-        },
+        }
       )
       .build()
 
@@ -419,15 +419,18 @@ class GcsImpressionDeletionManifestObjects(
   override suspend fun exists(key: String): Boolean =
     withContext(Dispatchers.IO) { storage.get(id(key)) != null }
 
-  override fun listKeys(keyPrefix: String): Flow<String> = flow {
-    val root = "${prefix.key}/"
-    // Cloud Storage object listings include all successfully created objects before this call.
-    for (blob in
-      storage.list(prefix.bucket, Storage.BlobListOption.prefix(root + keyPrefix)).iterateAll()) {
-      emit(blob.name.removePrefix(root))
-    }
-  }
-    .flowOn(Dispatchers.IO)
+  override fun listKeys(keyPrefix: String): Flow<String> =
+    flow {
+        val root = "${prefix.key}/"
+        // Cloud Storage object listings include all successfully created objects before this call.
+        for (blob in
+          storage
+            .list(prefix.bucket, Storage.BlobListOption.prefix(root + keyPrefix))
+            .iterateAll()) {
+          emit(blob.name.removePrefix(root))
+        }
+      }
+      .flowOn(Dispatchers.IO)
 
   override suspend fun create(key: String, value: ByteArray): ByteArray =
     withContext(Dispatchers.IO) {
@@ -503,7 +506,7 @@ class GcsImpressionDeletionManifestObjects(
     val format = get("session-record-format")
     check(
       get("upload-session-ids") == null &&
-        (format == SESSION_RECORD_FORMAT || (format == null && recoverableAttempts.isEmpty())),
+        (format == SESSION_RECORD_FORMAT || (format == null && recoverableAttempts.isEmpty()))
     ) {
       "Deletion pending: staging uploads use an unsupported record format"
     }

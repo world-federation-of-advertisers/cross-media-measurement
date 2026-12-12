@@ -137,12 +137,13 @@ class GcsImpressionScrubInventory(
               pageSize = PAGE_SIZE
               pageToken = token
               if (uris.isNotEmpty() || interval != null) {
-                filter = ListRawImpressionUploadFilesRequestKt.filter {
-                  blobUriIn += uris
-                  interval?.let { createTimeIn = it }
-                }
+                filter =
+                  ListRawImpressionUploadFilesRequestKt.filter {
+                    blobUriIn += uris
+                    interval?.let { createTimeIn = it }
+                  }
               }
-            },
+            }
           )
       for (file in page.rawImpressionUploadFilesList) {
         check(isRaw(id(file.blobUri))) {
@@ -259,7 +260,7 @@ class GcsImpressionScrubInventory(
               pageSize = 100
               showDeleted = includeDeleted
               token?.let { pageToken = it }
-            },
+            }
           )
       for (blob in page.rankIndexBlobsList) emit(blob)
       token = page.nextPageToken.ifEmpty { null }
@@ -296,7 +297,7 @@ class GcsImpressionScrubInventory(
               parent = provider
               pageSize = 100
               uploadToken?.let { pageToken = it }
-            },
+            }
           )
       for (upload in uploadPage.rawImpressionUploadsList) {
         check(upload.registrationComplete) { "A raw impression upload is still registering files" }
@@ -310,7 +311,7 @@ class GcsImpressionScrubInventory(
                   parent = upload.name
                   pageSize = 100
                   fileToken?.let { pageToken = it }
-                },
+                }
               )
           for (file in filePage.rawImpressionUploadFilesList) {
             val objectId = id(file.blobUri)

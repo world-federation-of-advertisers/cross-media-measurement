@@ -357,7 +357,7 @@ class ImpressionDeletionInProcessTest {
           ImpressionDeletion.InputFile.newBuilder()
             .setUri("gs://input/edp/request.csv")
             .setGeneration(42)
-            .setFormat(InputFormat.PLAINTEXT),
+            .setFormat(InputFormat.PLAINTEXT)
         )
         .build()
       private set
@@ -407,7 +407,7 @@ class ImpressionDeletionInProcessTest {
             }
             return manifestObjects.exists(key)
           }
-        },
+        }
       )
     private val finalizer =
       ImpressionDeletionFinalizer(
@@ -527,7 +527,7 @@ class ImpressionDeletionInProcessTest {
         ScrubObjectVersion(
           "gs://private/managed/${original.generation}.parquet",
           replacement.generation,
-        ),
+        )
       )
       registeredArchives[original.uri] = pins - original.generation
       managedPublications += original
@@ -544,7 +544,7 @@ class ImpressionDeletionInProcessTest {
           ByteString.EMPTY,
           EncryptedDek.getDefaultInstance(),
           MODEL_LINE,
-        ),
+        )
       )
     }
 
@@ -578,7 +578,7 @@ class ImpressionDeletionInProcessTest {
       check(buckets == setOf("example"))
       check(
         live[original.uri] == original.generation ||
-          original.generation in archived[original.uri].orEmpty(),
+          original.generation in archived[original.uri].orEmpty()
       ) {
         "A registered generation is missing"
       }
