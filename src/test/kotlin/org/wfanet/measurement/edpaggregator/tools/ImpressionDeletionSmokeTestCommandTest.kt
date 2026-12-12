@@ -3,6 +3,7 @@
 
 package org.wfanet.measurement.edpaggregator.tools
 
+import com.google.cloud.storage.Blob
 import com.google.cloud.storage.BlobId
 import com.google.cloud.storage.Bucket
 import com.google.cloud.storage.BucketInfo

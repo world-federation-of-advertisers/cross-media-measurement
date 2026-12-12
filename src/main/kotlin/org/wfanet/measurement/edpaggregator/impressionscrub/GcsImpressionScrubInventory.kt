@@ -30,6 +30,8 @@ import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.withContext
+import org.wfanet.measurement.common.throttler.MaximumRateThrottler
+import org.wfanet.measurement.common.throttler.Throttler
 import org.wfanet.measurement.edpaggregator.impressionscrub.GcsImpressionScrubFiles.ObjectPrefix
 import org.wfanet.measurement.edpaggregator.impressionscrub.GrpcImpressionScrubPublicationStore.PlannedFile
 import org.wfanet.measurement.edpaggregator.impressionscrub.GrpcImpressionScrubPublicationStore.Target
@@ -48,6 +50,11 @@ import org.wfanet.measurement.edpaggregator.v1alpha.listRawImpressionUploadFiles
 import org.wfanet.measurement.edpaggregator.v1alpha.listRawImpressionUploadsRequest
 import org.wfanet.measurement.storage.SelectedStorageClient
 
+private val defaultMetadataReadThrottler =
+  MaximumRateThrottler(
+    ImpressionScrubConfiguration.DEFAULT_METADATA_INVENTORY_REQUESTS_PER_SECOND.toDouble()
+  )
+
 /** Matches the fenced Metadata API's exact pins against an exclusive GCS impression namespace. */
 class GcsImpressionScrubInventory(
   private val scope: ImpressionScrubScope.ReferenceBuckets,
@@ -60,6 +67,7 @@ class GcsImpressionScrubInventory(
   private val rankSource: ObjectPrefix?,
   override val eventIdColumns: Set<String>,
   private val managedRaw: ObjectPrefix? = null,
+  private val metadataReadThrottler: Throttler = defaultMetadataReadThrottler,
 ) : GrpcImpressionScrubPublicationStore.Inventory {
   private val provider = scope.dataProvider
   private val rawPrefixes = listOfNotNull(source, managedRaw).sortedBy { it.toUri() + "/" }
@@ -129,22 +137,24 @@ class GcsImpressionScrubInventory(
     var token = ""
     do {
       val page =
-        files
-          .withDeadlineAfter(30, TimeUnit.SECONDS)
-          .listRawImpressionUploadFiles(
-            listRawImpressionUploadFilesRequest {
-              parent = "$provider/rawImpressionUploads/-"
-              pageSize = PAGE_SIZE
-              pageToken = token
-              if (uris.isNotEmpty() || interval != null) {
-                filter =
-                  ListRawImpressionUploadFilesRequestKt.filter {
-                    blobUriIn += uris
-                    interval?.let { createTimeIn = it }
-                  }
+        metadataReadThrottler.onReady {
+          files
+            .withDeadlineAfter(30, TimeUnit.SECONDS)
+            .listRawImpressionUploadFiles(
+              listRawImpressionUploadFilesRequest {
+                parent = "$provider/rawImpressionUploads/-"
+                pageSize = PAGE_SIZE
+                pageToken = token
+                if (uris.isNotEmpty() || interval != null) {
+                  filter =
+                    ListRawImpressionUploadFilesRequestKt.filter {
+                      blobUriIn += uris
+                      interval?.let { createTimeIn = it }
+                    }
+                }
               }
-            }
-          )
+            )
+        }
       for (file in page.rawImpressionUploadFilesList) {
         check(isRaw(id(file.blobUri))) {
           "A raw registration is outside the configured impression namespace"

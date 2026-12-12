@@ -192,7 +192,7 @@ live rank-map replacements. The default is 10. Use 1 to process files
 serially. The worker publishes one verified replacement at a time.
 
 Set `metadata-inventory-requests-per-second` to a positive integer to cap the
-Metadata Storage requests that list raw uploads and files, including continuation
+Metadata Storage requests that list raw file registrations, including continuation
 pages. The default is 10 per second per worker process, shared across providers.
 When sizing the deployment, account for the total rate across worker processes.
 
@@ -267,12 +267,13 @@ max-bytes-per-batch=68719476736
 max-concurrent-batches=10
 ```
 
-The planner lists live objects in GCS name order and checks their exact
-registrations. During publication, the worker also finds and cleans any
-older generations that still back registrations. Batches can include files
-from different impression dates.
-The limits are 500 object families and 64 GiB per batch by default; a single
-larger family gets its own batch. By default, a deletion can run up to ten
+The planner reads exact file registrations in bounded pages from Metadata
+Storage and uses the registered sizes to form batches. A batch can include
+files from different impression dates. During publication, the worker also
+checks older files registered after the request was accepted.
+
+The defaults are 500 generations and 64 GiB per batch. A file larger than the
+byte limit gets its own batch. By default, a deletion can run up to ten
 batches at once, each bounded by `max-files-in-parallel`. Set
 `max-concurrent-batches` to change the batch limit. The planner records it when
 it seals the plan; sealed plans keep that value.
@@ -625,7 +626,7 @@ provider:
 While a batched deletion is active, the EDP can submit new uploads that already
 exclude the requested identifiers. If an upload reuses an in-scope object name, the deletion still processes the
 exact older generation when it remains registered. At publication, the worker also
-checks for older versions that registered after planning began. If an in-scope
+checks for older versions that registered after the request was accepted. If an in-scope
 generation required for deletion is missing, the request stays active so the
 operator can investigate and retry.
 Pause replays and outstanding reads of in-scope versions outside the managed
