@@ -282,10 +282,8 @@ class VidLabelingMonitor(
       } catch (e: CancellationException) {
         throw e
       } catch (e: Exception) {
-        // The sequencer wraps RPC failures (list calls, model-repo unavailable,
-        // non-ALREADY_EXISTS
-        // creates) as plain exceptions. Surface them as a metric so operators can tell
-        // "dispatch
+        // The sequencer wraps RPC failures (list calls, model-repo unavailable, non-ALREADY_EXISTS
+        // creates) as plain exceptions. Surface them as a metric so operators can tell "dispatch
         // broken" apart from "no work to do".
         metrics.dispatchErrorsGauge.set(1, dataProviderAttributes())
         logger.log(Level.SEVERE, "Dispatch failed for $dataProviderName", e)
@@ -379,13 +377,10 @@ class VidLabelingMonitor(
     snapshot: RunSnapshot
   ): Pair<List<String>, List<String>> {
     // CREATED (not yet activated by the sequencer) and ACTIVE (in flight) are the non-terminal
-    // states eligible for the staleness check. FAILED is terminal but is still scanned below so
-    // a
+    // states eligible for the staleness check. FAILED is terminal but is still scanned below so a
     // rolled-up FAILED upload's model lines surface.
     val createdUploads: List<RawImpressionUpload> =
-      snapshot.uploads(RawImpressionUpload.State.CREATED).filterNot {
-        it.heldForImpressionDeletion
-      }
+      snapshot.uploads(RawImpressionUpload.State.CREATED).filterNot { it.impressionDeletionHold }
     val activeUploads: List<RawImpressionUpload> =
       snapshot.uploads(RawImpressionUpload.State.ACTIVE)
     val failedUploads: List<RawImpressionUpload> =
@@ -402,18 +397,13 @@ class VidLabelingMonitor(
         if (!isExpectedHealingDeferral(upload, snapshot)) add(upload.name)
       }
     }
-    // uploadsStuckGauge is the alerting signal (alert on > 0 over a duration window, which
-    // dedupes
-    // naturally). Set unconditionally (including 0) so a recovered DataProvider reads back to
-    // 0. No
-    // per-tick SEVERE log, which would re-page on every Cloud Scheduler tick until manual
-    // recovery.
+    // uploadsStuckGauge is the alerting signal (alert on > 0 over a duration window, which dedupes
+    // naturally). Set unconditionally (including 0) so a recovered DataProvider reads back to 0. No
+    // per-tick SEVERE log, which would re-page on every Cloud Scheduler tick until manual recovery.
     metrics.uploadsStuckGauge.set(stuckUploads.size.toLong(), dataProviderAttributes())
 
-    // Scan CREATED/ACTIVE/FAILED uploads for FAILED model lines: a rolled-up FAILED upload's
-    // lines
-    // must surface, as must a FAILED line under an otherwise-live upload. Model lines come from
-    // the
+    // Scan CREATED/ACTIVE/FAILED uploads for FAILED model lines: a rolled-up FAILED upload's lines
+    // must surface, as must a FAILED line under an otherwise-live upload. Model lines come from the
     // shared snapshot, so each upload is listed at most once per tick (reused by
     // recoverStuckPhases).
     val failedLinesByUpload: Map<String, List<String>> =
@@ -429,8 +419,7 @@ class VidLabelingMonitor(
     val failedModelLines: List<String> = failedLinesByUpload.values.flatten()
     // failedUploadsGauge unit is {upload}: count uploads with >=1 FAILED model line, not the
     // model-line count (two FAILED lines on one upload is still one failed upload). It is the
-    // alerting signal (alert on > 0 over a duration window, which dedupes naturally); no
-    // per-tick
+    // alerting signal (alert on > 0 over a duration window, which dedupes naturally); no per-tick
     // SEVERE log, which would re-page on every Cloud Scheduler tick until manual recovery. Set
     // unconditionally (including 0) so a recovered DataProvider reads back to 0.
     metrics.failedUploadsGauge.set(failedLinesByUpload.size.toLong(), dataProviderAttributes())
@@ -514,11 +503,9 @@ class VidLabelingMonitor(
   ): List<RawImpressionUpload> =
     rawImpressionUploadStub
       .listResources { pageToken: String ->
-        // Let StatusException propagate with its gRPC Status.Code intact (this monitor is
-        // not a
+        // Let StatusException propagate with its gRPC Status.Code intact (this monitor is not a
         // gRPC
-        // server, so there is no risk of incorrectly propagating a server status) — callers
-        // can
+        // server, so there is no risk of incorrectly propagating a server status) — callers can
         // then
         // distinguish UNAVAILABLE/NOT_FOUND/PERMISSION_DENIED instead of seeing an opaque
         // Exception.
@@ -722,10 +709,8 @@ class VidLabelingMonitor(
     } catch (e: CancellationException) {
       throw e
     } catch (e: Exception) {
-      // Non-blocking: a bad crawl never fails the monitor run. The per-signal gauges above
-      // now hold
-      // stale values from a previous run, so raise dataQualityCheckFailed=1 (an alertable
-      // signal)
+      // Non-blocking: a bad crawl never fails the monitor run. The per-signal gauges above now hold
+      // stale values from a previous run, so raise dataQualityCheckFailed=1 (an alertable signal)
       // and log at SEVERE so operators know those numbers are not trustworthy this run.
       metrics.dataQualityCheckFailedGauge.set(1, dataProviderAttributes())
       logger.log(
@@ -1824,8 +1809,7 @@ class VidLabelingMonitor(
         }
       } catch (e: StatusException) {
         if (e.status.code == Status.Code.NOT_FOUND) {
-          // The original WorkItem is gone (e.g. retention-deleted); cloning it is
-          // impossible and
+          // The original WorkItem is gone (e.g. retention-deleted); cloning it is impossible and
           // retrying never succeeds, so escalate instead of counting a transient failure.
           logger.warning("Cannot recover: WorkItem $workItemId is gone (NOT_FOUND)")
           XmmTracing.recordFailure(Span.current(), e)

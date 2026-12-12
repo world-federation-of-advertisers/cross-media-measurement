@@ -273,7 +273,7 @@ class ImpressionDeletionManifests(private val storage: Objects) {
   ): List<StagedReplacement> {
     val index = Math.toIntExact(batch.index)
     check(loadBatch(plan, index) == batch) { "Receipt does not match the sealed batch" }
-    assertPredecessorStaged(plan, index)
+    checkPredecessor(plan, index) { hasValidReceipt(plan, it) }
     validateReceipt(batch, replacements)
     val receipt = ImpressionDeletionBatchReceipt.newBuilder().setIndex(Math.toIntExact(batch.index))
     for ((original, staged) in replacements) {
@@ -290,11 +290,20 @@ class ImpressionDeletionManifests(private val storage: Objects) {
       .toReplacements(batch)
   }
 
+  /** Checks for a predecessor before opening any files. Receipt creation validates its contents. */
   suspend fun assertPredecessorStaged(plan: SealedPlan, index: Int) {
+    checkPredecessor(plan, index) { storage.exists(receiptKey(plan.attempt, it.toLong())) }
+  }
+
+  private suspend fun checkPredecessor(
+    plan: SealedPlan,
+    index: Int,
+    hasReceipt: suspend (Int) -> Boolean,
+  ) {
     require(index in 0 until plan.dispatch.batchCount)
     val predecessor = index - plan.dispatch.maxConcurrentBatches
     if (predecessor >= 0) {
-      check(hasReceipt(plan, predecessor)) { "Previous batch in this lane has not staged" }
+      check(hasReceipt(predecessor)) { "Previous batch in this lane has not staged" }
     }
   }
 
@@ -304,12 +313,12 @@ class ImpressionDeletionManifests(private val storage: Objects) {
   suspend fun allStaged(plan: SealedPlan): Boolean {
     val count = plan.dispatch.batchCount
     for (index in (count - minOf(plan.dispatch.maxConcurrentBatches, count)) until count) {
-      if (!hasReceipt(plan, index)) return false
+      if (!hasValidReceipt(plan, index)) return false
     }
     return true
   }
 
-  private suspend fun hasReceipt(plan: SealedPlan, index: Int): Boolean {
+  private suspend fun hasValidReceipt(plan: SealedPlan, index: Int): Boolean {
     val receipt = storage.read(receiptKey(plan.attempt, index.toLong())) ?: return false
     receipt.toReplacements(loadBatch(plan, index))
     return true
@@ -380,12 +389,11 @@ class ImpressionDeletionManifests(private val storage: Objects) {
   private fun Generation.toManifest(): ImpressionDeletionBatchManifest.Generation =
     ImpressionDeletionBatchManifest.Generation.newBuilder()
       .setNumber(number)
-      .setSizeBytes(sizeBytes)
       .setSoftDeleted(isSoftDeleted)
       .build()
 
   private fun ImpressionDeletionBatchManifest.Generation.toGeneration() =
-    Generation(number, sizeBytes, softDeleted)
+    Generation(number, sizeBytes = null, isSoftDeleted = softDeleted)
 
   private companion object {
     private const val PLAN = "plan.pb"

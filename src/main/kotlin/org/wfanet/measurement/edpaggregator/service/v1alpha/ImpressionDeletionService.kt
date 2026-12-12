@@ -57,7 +57,7 @@ class ImpressionDeletionService(
   ): ImpressionDeletion {
     required(request.parent, "parent")
     val provider = DataProviderKey.fromName(request.parent) ?: invalidField("parent")
-    checkProvider(provider)
+    checkProvider(provider, "parent")
     val id = request.impressionDeletionId
     required(id, "impression_deletion_id")
     if (!DELETION_ID.matches(id)) invalidField("impression_deletion_id")
@@ -226,16 +226,22 @@ class ImpressionDeletionService(
       invalidField("name")
     }
     val provider = DataProviderKey.fromName(parts.take(2).joinToString("/")) ?: invalidField("name")
-    checkProvider(provider)
+    checkProvider(provider, "name")
     return key(provider, parts[3])
   }
 
-  private fun checkProvider(provider: DataProviderKey) {
+  private fun checkProvider(provider: DataProviderKey, field: String) {
     if (allowedProvider != null && allowedProvider != provider) {
       throw Status.PERMISSION_DENIED.withDescription(
           "Impression deletions are not enabled for this DataProvider"
         )
-        .asRuntimeException()
+        .asRuntimeException(
+          errorInfo {
+            domain = Errors.DOMAIN
+            reason = Errors.Reason.IMPRESSION_DELETION_PROVIDER_OUT_OF_SCOPE.name
+            metadata[Errors.Metadata.FIELD_NAME.key] = field
+          }
+        )
     }
   }
 

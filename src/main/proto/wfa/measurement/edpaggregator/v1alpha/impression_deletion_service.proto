@@ -70,7 +70,7 @@ message ImpressionDeletion {
   // Resource name. The DataProvider determines which scope can be modified.
   string name = 1 [(google.api.field_behavior) = IDENTIFIER];
 
-  // The Parquet identity column to clear.
+  // The Parquet column to match against the reference buckets in input_file.
   string reference_bucket_column = 2 [
     (google.api.field_behavior) = REQUIRED,
     (google.api.field_behavior) = IMMUTABLE
@@ -194,7 +194,8 @@ message AdvanceImpressionDeletionRequest {
   // The finalizer's WorkItem attempt number used to acquire the provider fence.
   // Required for `APPLYING` and `SUCCEEDED`; omitted for `REJECTED`.
   // Entering `APPLYING` requires the attempt to own the drained fence.
-  // Reporting `SUCCEEDED` requires it to have released the fence after cleanup.
+  // Report `SUCCEEDED` after cleanup. The service verifies that the current
+  // attempt has released its fence.
   optional int32 work_item_attempt_number = 4
       [(google.api.field_behavior) = OPTIONAL];
 }

@@ -337,95 +337,119 @@ class ImpressionScrubPublicationJournalTest {
     }
 
   @Test
-  fun `rank publish swaps immutable registrations atomically and survives retries`(): Unit =
-    runBlocking {
-      seedFence()
-      val selected = "rank/selected"
-      val other = "rank/untouched"
-      val destination = "rank/scrubbed-rank-" + UUID.randomUUID()
-      val oldChecksum = ByteString.copyFrom(ByteArray(32) { 1 })
-      val newChecksum = ByteString.copyFrom(ByteArray(32) { 2 })
-      database.write(
-        listOf(rawUpload(), rankMap(1L, selected, oldChecksum), rankMap(2L, other, oldChecksum))
+  fun `rank publish swaps immutable registrations atomically and survives retries`() =
+    assertRankPublicationSwap(BlobType.BLOB_TYPE_SNAPSHOT)
+
+  @Test
+  fun `rank publish transfers the day-only map slot to its replacement`() =
+    assertRankPublicationSwap(BlobType.BLOB_TYPE_DAY_ONLY)
+
+  private fun assertRankPublicationSwap(blobType: BlobType): Unit = runBlocking {
+    seedFence()
+    val selected = "rank/selected"
+    val other = "rank/untouched"
+    val destination = "rank/scrubbed-rank-" + UUID.randomUUID()
+    val oldChecksum = ByteString.copyFrom(ByteArray(32) { 1 })
+    val newChecksum = ByteString.copyFrom(ByteArray(32) { 2 })
+    database.write(
+      listOf(
+        rawUpload(),
+        rankMap(1L, selected, oldChecksum, blobType),
+        rankMap(2L, other, oldChecksum, blobType),
       )
-      val original = ObjectVersion("gs://data/$selected", 11L)
-      val target = rank {
-        rawImpressionUploadResourceId = "upload"
-        rankIndexBlobResourceId = "rank-1"
-        this.oldChecksum = oldChecksum
-        this.newChecksum = newChecksum
-        replacementBlobUri = "gs://data/$destination"
-      }
-      val journal = ImpressionScrubPublicationJournal(database, mapOf(PROVIDER to "gs://data/rank"))
-      val publication = Publication(original, STAGED, Rank(target))
-      assertFailsWith<IllegalArgumentException> {
-        publication.copy(
-          target = Rank(target.toBuilder().setReplacementBlobUri(original.uri).build())
-        )
-      }
-      assertFailsWith<IllegalArgumentException> {
+    )
+    val original = ObjectVersion("gs://data/$selected", 11L)
+    val target = rank {
+      rawImpressionUploadResourceId = "upload"
+      rankIndexBlobResourceId = "rank-1"
+      this.oldChecksum = oldChecksum
+      this.newChecksum = newChecksum
+      replacementBlobUri = "gs://data/$destination"
+    }
+    val journal = ImpressionScrubPublicationJournal(database, mapOf(PROVIDER to "gs://data/rank"))
+    val publication = Publication(original, STAGED, Rank(target))
+    assertFailsWith<IllegalArgumentException> {
+      publication.copy(
+        target = Rank(target.toBuilder().setReplacementBlobUri(original.uri).build())
+      )
+    }
+    assertFailsWith<IllegalArgumentException> {
+      publication.copy(
+        target =
+          Rank(target.toBuilder().setReplacementBlobUri("gs://wrong-bucket/$destination").build())
+      )
+    }
+    assertFailsWith<IllegalStateException> {
+      journal.prepare(
+        PROVIDER,
+        operation,
+        ETAG,
         publication.copy(
           target =
-            Rank(target.toBuilder().setReplacementBlobUri("gs://wrong-bucket/$destination").build())
-        )
-      }
-      assertFailsWith<IllegalStateException> {
-        journal.prepare(
-          PROVIDER,
-          operation,
-          ETAG,
-          publication.copy(
-            target =
-              Rank(
-                target.toBuilder().setOldChecksum(ByteString.copyFrom(ByteArray(32) { 3 })).build()
-              )
-          ),
-        )
-      }
-
-      journal.prepare(PROVIDER, operation, ETAG, publication)
-      val resumed = ImpressionScrubPublicationJournal(database, mapOf(PROVIDER to "gs://data/rank"))
-      assertThat(resumed.pending(PROVIDER, operation, ETAG)).containsExactly(publication)
-      assertFailsWith<IllegalArgumentException> {
-        resumed.commit(PROVIDER, operation, ETAG, publication.token, 14L, 67L)
-      }
-      resumed.commit(PROVIDER, operation, ETAG, publication.token, 14L, null)
-      resumed.commit(PROVIDER, operation, ETAG, publication.token, 14L, null)
-      assertThat(resumed.pending(PROVIDER, operation, ETAG)).isEmpty()
-
-      database.readOnlyTransaction().use { txn ->
-        val cols =
-          listOf(
-            "BlobUri",
-            "BlobChecksum",
-            "RankIndexBlobResourceId",
-            "ReplacementRankIndexBlobId",
-            "DeleteTime",
-            "CreateTime",
-            "SnapshotTime",
-            "SnapshotOrderKey",
-            "PoolOffset",
-          )
-        val old = checkNotNull(txn.readRow("RankIndexBlob", Key.of(PROVIDER, 1L, 1L), cols))
-        assertThat(old.getString("BlobUri")).isEqualTo(selected)
-        assertThat(old.getBytes("BlobChecksum").toByteArray()).isEqualTo(oldChecksum.toByteArray())
-        assertThat(old.isNull("DeleteTime")).isFalse()
-        val replacementId = old.getLong("ReplacementRankIndexBlobId")
-        val cleaned =
-          checkNotNull(txn.readRow("RankIndexBlob", Key.of(PROVIDER, 1L, replacementId), cols))
-        assertThat(cleaned.getString("RankIndexBlobResourceId")).isNotEqualTo("rank-1")
-        assertThat(cleaned.getString("BlobUri")).isEqualTo(destination)
-        assertThat(cleaned.getBytes("BlobChecksum").toByteArray())
-          .isEqualTo(newChecksum.toByteArray())
-        assertThat(cleaned.isNull("DeleteTime")).isTrue()
-        assertThat(cleaned.getLong("PoolOffset")).isEqualTo(old.getLong("PoolOffset"))
-        assertThat(cleaned.getTimestamp("SnapshotTime")).isEqualTo(old.getTimestamp("CreateTime"))
-        assertThat(cleaned.getString("SnapshotOrderKey")).isEqualTo("rank-1")
-        val untouched = checkNotNull(txn.readRow("RankIndexBlob", Key.of(PROVIDER, 1L, 2L), cols))
-        assertThat(untouched.getBytes("BlobChecksum").toByteArray())
-          .isEqualTo(oldChecksum.toByteArray())
-      }
+            Rank(
+              target.toBuilder().setOldChecksum(ByteString.copyFrom(ByteArray(32) { 3 })).build()
+            )
+        ),
+      )
     }
+
+    journal.prepare(PROVIDER, operation, ETAG, publication)
+    val resumed = ImpressionScrubPublicationJournal(database, mapOf(PROVIDER to "gs://data/rank"))
+    assertThat(resumed.pending(PROVIDER, operation, ETAG)).containsExactly(publication)
+    assertFailsWith<IllegalArgumentException> {
+      resumed.commit(PROVIDER, operation, ETAG, publication.token, 14L, 67L)
+    }
+    resumed.commit(PROVIDER, operation, ETAG, publication.token, 14L, null)
+    resumed.commit(PROVIDER, operation, ETAG, publication.token, 14L, null)
+    assertThat(resumed.pending(PROVIDER, operation, ETAG)).isEmpty()
+
+    database.readOnlyTransaction().use { txn ->
+      val cols =
+        listOf(
+          "BlobUri",
+          "BlobChecksum",
+          "RankIndexBlobResourceId",
+          "ReplacementRankIndexBlobId",
+          "DeleteTime",
+          "CreateTime",
+          "SnapshotTime",
+          "SnapshotOrderKey",
+          "PoolOffset",
+          "UnreplacedDayOnlyPoolOffset",
+        )
+      val old = checkNotNull(txn.readRow("RankIndexBlob", Key.of(PROVIDER, 1L, 1L), cols))
+      assertThat(old.getString("BlobUri")).isEqualTo(selected)
+      assertThat(old.getBytes("BlobChecksum").toByteArray()).isEqualTo(oldChecksum.toByteArray())
+      assertThat(old.isNull("DeleteTime")).isFalse()
+      val replacementId = old.getLong("ReplacementRankIndexBlobId")
+      val cleaned =
+        checkNotNull(txn.readRow("RankIndexBlob", Key.of(PROVIDER, 1L, replacementId), cols))
+      assertThat(cleaned.getString("RankIndexBlobResourceId")).isNotEqualTo("rank-1")
+      assertThat(cleaned.getString("BlobUri")).isEqualTo(destination)
+      assertThat(cleaned.getBytes("BlobChecksum").toByteArray())
+        .isEqualTo(newChecksum.toByteArray())
+      assertThat(cleaned.isNull("DeleteTime")).isTrue()
+      assertThat(cleaned.getLong("PoolOffset")).isEqualTo(old.getLong("PoolOffset"))
+      assertThat(old.isNull("UnreplacedDayOnlyPoolOffset")).isTrue()
+      when (blobType) {
+        BlobType.BLOB_TYPE_SNAPSHOT -> {
+          assertThat(cleaned.getTimestamp("SnapshotTime")).isEqualTo(old.getTimestamp("CreateTime"))
+          assertThat(cleaned.getString("SnapshotOrderKey")).isEqualTo("rank-1")
+          assertThat(cleaned.isNull("UnreplacedDayOnlyPoolOffset")).isTrue()
+        }
+        BlobType.BLOB_TYPE_DAY_ONLY -> {
+          assertThat(cleaned.isNull("SnapshotTime")).isTrue()
+          assertThat(cleaned.isNull("SnapshotOrderKey")).isTrue()
+          assertThat(cleaned.getLong("UnreplacedDayOnlyPoolOffset"))
+            .isEqualTo(cleaned.getLong("PoolOffset"))
+        }
+        else -> error("Unexpected rank map type: $blobType")
+      }
+      val untouched = checkNotNull(txn.readRow("RankIndexBlob", Key.of(PROVIDER, 1L, 2L), cols))
+      assertThat(untouched.getBytes("BlobChecksum").toByteArray())
+        .isEqualTo(oldChecksum.toByteArray())
+    }
+  }
 
   private fun rawUpload() =
     insertMutation("RawImpressionUpload") {
@@ -473,7 +497,7 @@ class ImpressionScrubPublicationJournalTest {
       set("UpdateTime").to(Value.COMMIT_TIMESTAMP)
     }
 
-  private fun rankMap(id: Long, uri: String, checksum: ByteString) =
+  private fun rankMap(id: Long, uri: String, checksum: ByteString, blobType: BlobType) =
     insertMutation("RankIndexBlob") {
       set("DataProviderResourceId").to(PROVIDER)
       set("RawImpressionUploadId").to(1L)
@@ -481,7 +505,7 @@ class ImpressionScrubPublicationJournalTest {
       set("RankIndexBlobResourceId").to("rank-$id")
       set("BlobUri").to(uri)
       set("CmmsModelLine").to("modelProviders/testing/modelSuites/test/modelLines/line")
-      set("BlobType").to(Value.protoEnum(BlobType.BLOB_TYPE_SNAPSHOT))
+      set("BlobType").to(Value.protoEnum(blobType))
       set("PoolOffset").to(id)
       set("EncryptedDek").to(Value.protoMessage(encryptedDek { kekUri = "gcp-kms://test" }))
       set("MaxEventDate").to(Date.fromYearMonthDay(2026, 1, 1))
