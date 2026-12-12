@@ -14,7 +14,6 @@
 
 package org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner
 
-import PublicationProtoKt.rank
 import com.google.cloud.ByteArray as CloudByteArray
 import com.google.cloud.Date
 import com.google.cloud.Timestamp
@@ -59,6 +58,7 @@ import org.wfanet.measurement.gcloud.spanner.testing.SpannerEmulatorRule
 import org.wfanet.measurement.internal.edpaggregator.BlobType
 import org.wfanet.measurement.internal.edpaggregator.ImpressionScrubOperation
 import org.wfanet.measurement.internal.edpaggregator.ImpressionScrubPublication as PublicationProto
+import org.wfanet.measurement.internal.edpaggregator.ImpressionScrubPublicationKt.rank
 import org.wfanet.measurement.internal.edpaggregator.RawImpressionUploadState
 import org.wfanet.measurement.internal.edpaggregator.VidLabelingEvictionFenceState
 import org.wfanet.measurement.internal.edpaggregator.acquireRawImpressionUploadEvictionFenceRequest
