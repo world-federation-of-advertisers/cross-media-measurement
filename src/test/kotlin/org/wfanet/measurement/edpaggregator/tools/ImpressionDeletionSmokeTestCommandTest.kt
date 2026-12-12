@@ -41,7 +41,7 @@ class ImpressionDeletionSmokeTestCommandTest {
   }
 
   @Test
-  fun `entry point rejects soft delete on fixture storage before seeding`() {
+  fun `entry point accepts a fixture bucket with soft delete enabled`() {
     val storage: Storage = mock()
     val labeler =
       temp.newFile("labeling.textproto").apply {
@@ -58,11 +58,11 @@ class ImpressionDeletionSmokeTestCommandTest {
                 }
                 labeler_input_field_mapping {
                   field_path: "profile_info.logged_in_id_user_info.user_id"
-                  scalar { column: "secondary_user_id" }
+                  scalar { column: "reference_bucket" }
                 }
                 labeler_input_field_mapping {
                   field_path: "profile_info.logged_in_id_user_info.user_id_fingerprint"
-                  scalar { column: "reference_bucket" }
+                  scalar { column: "secondary_user_id" }
                 }
               }
             }
@@ -80,6 +80,7 @@ class ImpressionDeletionSmokeTestCommandTest {
       synthetic.raw-prefix=gs://fixture/raw
       synthetic.managed-raw-prefix=gs://fixture/managed
       synthetic.private-stage=gs://fixture/stage
+      synthetic.rank-prefix=gs://fixture/rank
       synthetic.archive-prefix=gs://fixture/archives
       """
         .trimIndent()
@@ -106,12 +107,10 @@ class ImpressionDeletionSmokeTestCommandTest {
       )
     whenever(storage.get(BUCKET)).thenReturn(bucket)
 
-    val (status, error) = runCli("--delete-archived-files", storageClient = { storage })
+    val (status, error) =
+      runCli("--delete-archived-files", "--purge-rank-maps", storageClient = { storage })
     assertNotEquals(0, status)
-    assertContains(
-      error,
-      "The synthetic bucket must enable Object Versioning and disable retention and soft delete",
-    )
+    assertContains(error, "The fixture must use secondary_user_id as the memoized model's rank key")
     assertEquals(listOf(labeler.name), temp.root.list()?.toList())
   }
 

@@ -23,7 +23,6 @@ import com.google.protobuf.ByteString
 import com.google.type.Date
 import java.io.File
 import java.security.MessageDigest
-import java.time.Duration
 import java.time.LocalDate
 import java.util.Properties
 import java.util.UUID
@@ -88,10 +87,7 @@ internal object ImpressionScrubDevFixture {
     ImpressionScrubCloudFixtureBinding.verifyWorkerStorageBinding(workerConfig)
     val bucket = checkNotNull(storage.get(BUCKET))
     check(bucket.labels?.get("edpa-scrub-fixture") == "true")
-    check(
-      bucket.versioningEnabled() == true &&
-        bucket.softDeletePolicy?.retentionDuration == Duration.ZERO
-    )
+    check(bucket.versioningEnabled() == true)
 
     fun file(key: String) = File(requireNotNull(fixture.getProperty(key)))
     val channel =

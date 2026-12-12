@@ -69,7 +69,7 @@ import picocli.CommandLine
  * Tests the deployed scrub worker against the provisioned synthetic dev DataProvider.
  *
  * The fixture has raw and rank data from two dates, archived versions, and an unrelated object. It
- * must have soft delete disabled and no object retention or holds.
+ * uses Object Versioning and has no object retention or holds.
  */
 class ImpressionScrubCloudTest {
   private val logger = Logger.getLogger(javaClass.name)
@@ -115,7 +115,6 @@ class ImpressionScrubCloudTest {
           .map { it.bucket }
           .toSet()) {
         requireFixtureBucket(bucket)
-        checkNoSoftDeletePolicy(storage, bucket)
       }
       fun checkPrivateStagingCleared() {
         val prefix = Storage.BlobListOption.prefix(privateStaging.name.trimEnd('/') + "/")
@@ -509,12 +508,6 @@ class ImpressionScrubCloudTest {
     assertThat(current).isNotEqualTo(oldGeneration)
     assertThat(versions(storage, id, Storage.BlobListOption.versions(true)))
       .containsExactly(current)
-  }
-
-  private fun checkNoSoftDeletePolicy(storage: Storage, bucket: String) {
-    check(storage.get(bucket)?.softDeletePolicy?.retentionDuration == Duration.ZERO) {
-      "Create the synthetic impression bucket with a zero soft delete retention duration"
-    }
   }
 
   private fun versions(storage: Storage, id: BlobId, option: Storage.BlobListOption): Set<Long> =
