@@ -91,6 +91,7 @@ class ImpressionDeletionSmokeTestCommandTest {
         )
         .take(32)
     whenever(bucket.labels).thenReturn(mapOf("edpa-deletion-fixture" to binding))
+    whenever(bucket.retentionPeriod).thenReturn(null)
     whenever(bucket.versioningEnabled()).thenReturn(false)
     whenever(bucket.softDeletePolicy)
       .thenReturn(
