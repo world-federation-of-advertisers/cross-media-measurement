@@ -288,28 +288,29 @@ class ImpressionScrubAppTest {
   }
 
   @Test
-  fun `the requested column also selects archive-only model lines`() = runBlocking {
-    val fake = FakeStorage(listOf(rank), archivedRanks = listOf(alternateRank))
-    fake.csv = "reference_bucket\n001\n"
-    val columns =
-      mapOf(
-        rank.modelLine to "other_bucket",
-        alternateRank.modelLine to "bucket",
-        "modelProviders/models/modelSuites/suite/modelLines/unused" to "not_in_raw_schema",
-      )
-    app(fake, rankUserIdColumns = columns)
-      .execute(
-        request(
-          "bucket",
-          InputFormat.PLAINTEXT,
-          purgeRanks = true,
-          archive = ArchivedFilesAction.PURGE_ARCHIVED_FILES,
+  fun `the requested column also selects archive-only model lines`() =
+    runBlocking<Unit> {
+      val fake = FakeStorage(listOf(rank), archivedRanks = listOf(alternateRank))
+      fake.csv = "reference_bucket\n001\n"
+      val columns =
+        mapOf(
+          rank.modelLine to "other_bucket",
+          alternateRank.modelLine to "bucket",
+          "modelProviders/models/modelSuites/suite/modelLines/unused" to "not_in_raw_schema",
         )
-      )
-    assertThat(fake.liveRankFingerprints).isEmpty()
-    assertThat(fake.archivedRankFingerprints)
-      .containsExactly(alternateRank.modelLine, setOf(digest("001")))
-  }
+      app(fake, rankUserIdColumns = columns)
+        .execute(
+          request(
+            "bucket",
+            InputFormat.PLAINTEXT,
+            purgeRanks = true,
+            archive = ArchivedFilesAction.PURGE_ARCHIVED_FILES,
+          )
+        )
+      assertThat(fake.liveRankFingerprints).isEmpty()
+      assertThat(fake.archivedRankFingerprints)
+        .containsExactly(alternateRank.modelLine, setOf(digest("001")))
+    }
 
   @Test
   fun `recoverable rank generations prevent raw processing before rank cleanup completes`() {
