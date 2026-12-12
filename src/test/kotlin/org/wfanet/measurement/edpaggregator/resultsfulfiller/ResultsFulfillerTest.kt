@@ -33,6 +33,7 @@ import io.grpc.Status
 import io.grpc.StatusException
 import io.opentelemetry.api.GlobalOpenTelemetry
 import io.opentelemetry.api.common.AttributeKey
+import io.opentelemetry.api.common.Attributes
 import io.opentelemetry.api.trace.StatusCode
 import io.opentelemetry.sdk.OpenTelemetrySdk
 import io.opentelemetry.sdk.metrics.SdkMeterProvider
@@ -267,7 +268,9 @@ class ResultsFulfillerTest {
 
   private fun collectMetrics(): List<MetricData> {
     // Force flush the meter provider to ensure all metrics are exported
-    openTelemetry.sdkMeterProvider.forceFlush().join(10, java.util.concurrent.TimeUnit.SECONDS)
+    val flush = openTelemetry.sdkMeterProvider.forceFlush()
+    flush.join(10, java.util.concurrent.TimeUnit.SECONDS)
+    assertThat(flush.isSuccess).isTrue()
     return metricExporter.finishedMetricItems
   }
 
@@ -567,19 +570,23 @@ class ResultsFulfillerTest {
         }
       assertThat(failedSpans.map { it.attributes.get(ReportTraceAttributes.REQUISITION_NAME) })
         .containsExactly(DIRECT_RNF_REQUISITION.name)
+      assertThat(collectMetrics().map { it.name }).containsNoneIn(FULFILMENT_OUTCOME_METRICS)
     }
 
   @Test
   fun `fulfillRequisitions records failure only for causative child when sibling is cancelled`():
     Unit = runBlocking {
-    val secondRequisitionName = "dataProviders/AAAAAAAAAHs/requisitions/second"
-    val secondRequisition = DIRECT_RNF_REQUISITION.copy { name = secondRequisitionName }
+    val otherProvider = "dataProviders/AAAAAAAAAHw"
+    val secondRequisitionName = "$otherProvider/requisitions/second"
+    val firstRequisition =
+      DIRECT_RNF_REQUISITION.copy { name = "$otherProvider/requisitions/first" }
+    val secondRequisition = firstRequisition.copy { name = secondRequisitionName }
     whenever(impressionMetadataServiceMock.listImpressionMetadata(any()))
       .thenReturn(listImpressionMetadataResponse {})
     whenever(requisitionMetadataServiceMock.listRequisitionMetadata(any()))
       .thenReturn(
         listRequisitionMetadataResponse {
-          for (requisition in listOf(DIRECT_RNF_REQUISITION, secondRequisition)) {
+          for (requisition in listOf(firstRequisition, secondRequisition)) {
             requisitionMetadata += requisitionMetadata {
               state = RequisitionMetadata.State.STORED
               cmmsCreateTime = timestamp { seconds = 12345 }
@@ -609,7 +616,7 @@ class ResultsFulfillerTest {
       metadataTmpPath,
       requisitionsTmpPath,
       emptyList(),
-      listOf(DIRECT_RNF_REQUISITION),
+      listOf(firstRequisition),
     )
     val groupedRequisitions =
       loadGroupedRequisitions(requisitionsTmpPath).copy {
@@ -628,7 +635,7 @@ class ResultsFulfillerTest {
         ): MeasurementFulfiller {
           return object : MeasurementFulfiller {
             override suspend fun fulfillRequisition() {
-              if (requisition.name == DIRECT_RNF_REQUISITION.name) {
+              if (requisition.name == firstRequisition.name) {
                 siblingStarted.await()
                 error("causative failure")
               }
@@ -640,7 +647,7 @@ class ResultsFulfillerTest {
       }
     val resultsFulfiller =
       ResultsFulfiller(
-        dataProvider = EDP_NAME,
+        dataProvider = otherProvider,
         privateEncryptionKey = PRIVATE_ENCRYPTION_KEY,
         requisitionMetadataStub = requisitionMetadataStub,
         requisitionsStub = requisitionsStub,
@@ -652,7 +659,7 @@ class ResultsFulfillerTest {
         impressionDataSourceProvider =
           ImpressionDataSourceProvider(
             impressionMetadataStub = impressionMetadataStub,
-            dataProvider = EDP_NAME,
+            dataProvider = otherProvider,
             impressionsMetadataStorageConfig = StorageConfig(rootDirectory = metadataTmpPath),
           ),
         impressionsStorageConfig = StorageConfig(rootDirectory = impressionsTmpPath),
@@ -672,7 +679,7 @@ class ResultsFulfillerTest {
         }
         .mapNotNull { it.attributes.get(ReportTraceAttributes.REQUISITION_NAME) }
         .toSet()
-    assertThat(failedRequisitionNames).containsExactly(DIRECT_RNF_REQUISITION.name)
+    assertThat(failedRequisitionNames).containsExactly(firstRequisition.name)
     assertThat(
         collectSpans()
           .filter {
@@ -681,6 +688,28 @@ class ResultsFulfillerTest {
           .map { it.attributes.get(ReportTraceAttributes.OUTCOME) }
       )
       .doesNotContain("failed")
+    val metricsByName = collectMetrics().associateBy { it.name }
+    val failurePoint =
+      metricsByName
+        .getValue("edpa.results_fulfiller.requisitions_processed")
+        .longSumData
+        .points
+        .single()
+    assertThat(failurePoint.value).isEqualTo(1)
+    val statusKey = AttributeKey.stringKey("edpa.results_fulfiller.status")
+    val providerKey = AttributeKey.stringKey("edpa.data_provider_name")
+    assertThat(failurePoint.attributes).isEqualTo(Attributes.of(statusKey, "failure"))
+
+    val providerFailurePoint =
+      metricsByName
+        .getValue("edpa.results_fulfiller.requisitions_processed_by_provider")
+        .longSumData
+        .points
+        .single()
+    assertThat(providerFailurePoint.value).isEqualTo(1)
+    assertThat(providerFailurePoint.attributes)
+      .isEqualTo(Attributes.of(statusKey, "failure", providerKey, otherProvider))
+    assertThat(metricsByName.keys).containsNoneIn(FULFILMENT_LATENCY_METRICS)
   }
 
   /**
@@ -2537,6 +2566,7 @@ class ResultsFulfillerTest {
       .doesNotContain("edp_aggregator.results_fulfiller.requisition_no_op")
     val groupSpan = spans.single { it.name == "results_fulfiller.process_group" }
     assertThat(groupSpan.attributes.get(ReportTraceAttributes.LIFECYCLE_STAGE)).isNull()
+    assertThat(collectMetrics().map { it.name }).containsNoneIn(FULFILMENT_OUTCOME_METRICS)
   }
 
   @Test
@@ -4182,29 +4212,50 @@ class ResultsFulfillerTest {
 
     val metricsByName = collectMetrics().associateBy { it.name }
 
-    val statusKey = AttributeKey.stringKey("edpa.results_fulfiller.status")
-    val processedMetrics =
-      metricsByName.getValue("edpa.results_fulfiller.requisitions_processed").longSumData.points
-    assertThat(processedMetrics).hasSize(1)
-    val processedPoint = processedMetrics.single()
+    val providerKey = AttributeKey.stringKey("edpa.data_provider_name")
+    val processedPoint =
+      metricsByName
+        .getValue("edpa.results_fulfiller.requisitions_processed")
+        .longSumData
+        .points
+        .single()
     assertThat(processedPoint.value).isEqualTo(1)
-    assertThat(processedPoint.attributes.get(statusKey)).isEqualTo("success")
+    val statusKey = AttributeKey.stringKey("edpa.results_fulfiller.status")
+    assertThat(processedPoint.attributes).isEqualTo(Attributes.of(statusKey, "success"))
 
-    val requisitionLatency =
+    val providerProcessedPoint =
       metricsByName
-        .getValue("edpa.results_fulfiller.requisition_fulfillment_latency")
-        .histogramData
+        .getValue("edpa.results_fulfiller.requisitions_processed_by_provider")
+        .longSumData
         .points
-    assertThat(requisitionLatency).isNotEmpty()
-    assertThat(requisitionLatency.single().count).isAtLeast(1)
+        .single()
+    assertThat(providerProcessedPoint.value).isEqualTo(processedPoint.value)
+    assertThat(providerProcessedPoint.attributes)
+      .isEqualTo(Attributes.of(statusKey, "success", providerKey, EDP_NAME))
 
-    val reportLatency =
-      metricsByName
-        .getValue("edpa.results_fulfiller.report_fulfillment_latency")
-        .histogramData
-        .points
-    assertThat(reportLatency).isNotEmpty()
-    assertThat(reportLatency.single().count).isAtLeast(1)
+    val legacyBounds =
+      listOf(0, 5, 10, 25, 50, 75, 100, 250, 500, 750, 1_000, 2_500, 5_000, 7_500, 10_000)
+        .map(Int::toDouble)
+    for (metric in listOf("requisition_fulfillment_latency", "report_fulfillment_latency")) {
+      val legacyPoint =
+        metricsByName.getValue("edpa.results_fulfiller.$metric").histogramData.points.single()
+      val providerPoint =
+        metricsByName
+          .getValue("edpa.results_fulfiller.${metric}_by_provider")
+          .histogramData
+          .points
+          .single()
+
+      assertThat(legacyPoint.count).isEqualTo(1)
+      assertThat(legacyPoint.attributes).isEqualTo(Attributes.empty())
+      assertThat(legacyPoint.boundaries).containsExactlyElementsIn(legacyBounds).inOrder()
+      assertThat(providerPoint.count).isEqualTo(legacyPoint.count)
+      assertThat(providerPoint.sum).isEqualTo(legacyPoint.sum)
+      assertThat(providerPoint.attributes).isEqualTo(Attributes.of(providerKey, EDP_NAME))
+      // The 3-hour threshold needs a finite bucket above it for histogram_quantile.
+      assertThat(providerPoint.boundaries).contains(10_800.0)
+      assertThat(providerPoint.boundaries.last()).isGreaterThan(10_800.0)
+    }
 
     val frequencyVector =
       metricsByName
@@ -4232,6 +4283,11 @@ class ResultsFulfillerTest {
       .isEqualTo(groupedRequisitions.groupId)
     assertThat(reportSpan.attributes.get(ReportTraceAttributes.BASIC_REPORT_NAME))
       .isEqualTo("measurementConsumers/mc/basicReports/telemetry-basic-report")
+    val completion = reportSpan.events.first { it.name == "requisitions_fulfillment_finished" }
+    assertThat(
+        completion.attributes.get(AttributeKey.stringKey("edpa.results_fulfiller.model_line"))
+      )
+      .isEqualTo("some-model-line")
     val reportFinishedEvent = reportSpan.events.first { it.name == "report_processing_finished" }
     val reportIdAttr = AttributeKey.stringKey("edpa.results_fulfiller.report_id")
     val groupIdAttr = AttributeKey.stringKey("edpa.results_fulfiller.group_id")
@@ -6095,6 +6151,21 @@ class ResultsFulfillerTest {
   }
 
   companion object {
+    private val FULFILMENT_LATENCY_METRICS =
+      listOf(
+        "edpa.results_fulfiller.requisition_fulfillment_latency",
+        "edpa.results_fulfiller.report_fulfillment_latency",
+        "edpa.results_fulfiller.requisition_fulfillment_latency_by_provider",
+        "edpa.results_fulfiller.report_fulfillment_latency_by_provider",
+      )
+
+    private val FULFILMENT_OUTCOME_METRICS =
+      FULFILMENT_LATENCY_METRICS +
+        listOf(
+          "edpa.results_fulfiller.requisitions_processed",
+          "edpa.results_fulfiller.requisitions_processed_by_provider",
+        )
+
     private val logger: Logger = Logger.getLogger(this::class.java.name)
     private val LAST_EVENT_DATE = LocalDate.now(ZoneId.of("America/New_York")).minusDays(1)
     private val FIRST_EVENT_DATE = LAST_EVENT_DATE.minusDays(1)
