@@ -350,32 +350,21 @@ class ImpressionDeletionManifests(
     }
   }
 
-  data class BatchResult(
-    val replacements: List<StagedReplacement>,
-    val unavailableArchives: Set<ScrubObjectVersion>,
-  )
-
+  /** Returns null when the batch has not been checked, or an empty list when no rows matched. */
   suspend fun loadReceipt(plan: SealedPlan, batch: ImpressionScrubBatch): List<StagedReplacement>? =
-    loadBatchResult(plan, batch)?.replacements
-
-  /** A missing receipt means the batch did not finish. An unavailable archive is not a miss. */
-  suspend fun loadBatchResult(plan: SealedPlan, batch: ImpressionScrubBatch): BatchResult? =
-    storage.read(receiptKey(plan.attempt, batch.index))?.toBatchResult(batch)
+    storage.read(receiptKey(plan.attempt, batch.index))?.toReplacements(batch)
 
   suspend fun recordReceipt(
     plan: SealedPlan,
     batch: ImpressionScrubBatch,
     replacements: List<StagedReplacement>,
-    unavailableArchives: Set<ScrubObjectVersion> = emptySet(),
   ): List<StagedReplacement> {
     val index = Math.toIntExact(batch.index)
     check(loadBatch(plan, index) == batch) { "Receipt does not match the sealed batch" }
-    assertPredecessorStaged(plan, index)
-    validateReceipt(batch, replacements, unavailableArchives)
+    checkPredecessor(plan, index) { hasValidReceipt(plan, it) }
+    validateReceipt(batch, replacements)
     val receipt =
-      ImpressionDeletionBatchReceipt.newBuilder()
-        .setIndex(Math.toIntExact(batch.index))
-        .setClearsAllIdentities(true)
+      ImpressionDeletionBatchReceipt.newBuilder().setIndex(index).setClearsAllIdentities(true)
     for ((original, staged) in replacements) {
       receipt.addReplacements(
         ImpressionDeletionBatchReceipt.StagedReplacement.newBuilder()
@@ -385,25 +374,33 @@ class ImpressionDeletionManifests(
           .setStagedGeneration(staged.generation)
       )
     }
-    for (unavailable in unavailableArchives) {
-      receipt.addUnavailableArchives(
-        ImpressionDeletionBatchReceipt.UnavailableArchive.newBuilder()
-          .setUri(unavailable.uri)
-          .setGeneration(unavailable.generation)
-      )
-    }
     return storage
       .create(receiptKey(plan.attempt, batch.index), receipt.build().toByteArray())
-      .toBatchResult(batch)
-      .replacements
+      .toReplacements(batch)
   }
 
+  /** Checks for a predecessor before opening any files. Receipt creation validates its contents. */
   suspend fun assertPredecessorStaged(plan: SealedPlan, index: Int) {
+    checkPredecessor(plan, index) { storage.exists(receiptKey(plan.attempt, it.toLong())) }
+  }
+
+  private suspend fun checkPredecessor(
+    plan: SealedPlan,
+    index: Int,
+    hasReceipt: suspend (Int) -> Boolean,
+  ) {
     require(index in 0 until plan.dispatch.batchCount)
     val predecessor = index - plan.dispatch.maxConcurrentBatches
     if (predecessor >= 0) {
-      check(hasReceipt(plan, predecessor)) { "Previous batch in this lane has not staged" }
+      check(hasReceipt(predecessor)) { "Previous batch in this lane has not staged" }
     }
+  }
+
+  suspend fun rankCleanupComplete(): Boolean = storage.exists(RANKS_COMPLETE)
+
+  /** Persists verified rank cleanup before its Metadata Storage checkpoint is advanced. */
+  suspend fun recordRankCleanupComplete() {
+    storage.create(RANKS_COMPLETE, byteArrayOf())
   }
 
   /**
@@ -412,18 +409,18 @@ class ImpressionDeletionManifests(
   suspend fun allStaged(plan: SealedPlan): Boolean {
     val count = plan.dispatch.batchCount
     for (index in (count - minOf(plan.dispatch.maxConcurrentBatches, count)) until count) {
-      if (!hasReceipt(plan, index)) return false
+      if (!hasValidReceipt(plan, index)) return false
     }
     return true
   }
 
-  private suspend fun hasReceipt(plan: SealedPlan, index: Int): Boolean {
+  private suspend fun hasValidReceipt(plan: SealedPlan, index: Int): Boolean {
     val receipt = storage.read(receiptKey(plan.attempt, index.toLong())) ?: return false
-    receipt.toBatchResult(loadBatch(plan, index))
+    receipt.toReplacements(loadBatch(plan, index))
     return true
   }
 
-  private fun ByteArray.toBatchResult(batch: ImpressionScrubBatch): BatchResult {
+  private fun ByteArray.toReplacements(batch: ImpressionScrubBatch): List<StagedReplacement> {
     val receipt = ImpressionDeletionBatchReceipt.parseFrom(this)
     check(receipt.index.toLong() == batch.index)
     check(receipt.clearsAllIdentities) {
@@ -436,20 +433,11 @@ class ImpressionDeletionManifests(
           ScrubObjectVersion(it.stagedUri, it.stagedGeneration),
         )
       }
-    val unavailable =
-      receipt.unavailableArchivesList.mapTo(mutableSetOf()) {
-        ScrubObjectVersion(it.uri, it.generation)
-      }
-    check(unavailable.size == receipt.unavailableArchivesCount) { "Duplicate unavailable archive" }
-    validateReceipt(batch, replacements, unavailable)
-    return BatchResult(replacements, unavailable)
+    validateReceipt(batch, replacements)
+    return replacements
   }
 
-  private fun validateReceipt(
-    batch: ImpressionScrubBatch,
-    replacements: List<StagedReplacement>,
-    unavailableArchives: Set<ScrubObjectVersion>,
-  ) {
+  private fun validateReceipt(batch: ImpressionScrubBatch, replacements: List<StagedReplacement>) {
     val families = batch.families.associateBy { it.uri }
     val originals = HashSet<ScrubObjectVersion>()
     for ((original, _) in replacements) {
@@ -462,23 +450,6 @@ class ImpressionDeletionManifests(
       }
       check(originals.add(original)) { "Duplicate replacement in the batch" }
     }
-    for (unavailable in unavailableArchives) {
-      val family =
-        checkNotNull(families[unavailable.uri]) { "Unavailable archive is outside the batch" }
-      check(
-        unavailable.generation !in family.pinnedArchivedGenerations &&
-          family.archived.any { it.number == unavailable.generation } &&
-          unavailable !in originals
-      ) {
-        "Unavailable source must be an unpinned archive without a replacement"
-      }
-    }
-  }
-
-  suspend fun rankCleanupComplete(): Boolean = storage.exists(RANKS_COMPLETE)
-
-  suspend fun recordRankCleanupComplete() {
-    storage.create(RANKS_COMPLETE, byteArrayOf(1))
   }
 
   private fun ByteArray.toPlan(): SealedPlan {
@@ -518,19 +489,16 @@ class ImpressionDeletionManifests(
     )
 
   private fun Generation.toManifest(): ImpressionDeletionBatchManifest.Generation =
-    ImpressionDeletionBatchManifest.Generation.newBuilder()
-      .setNumber(number)
-      .setSizeBytes(sizeBytes)
-      .build()
+    ImpressionDeletionBatchManifest.Generation.newBuilder().setNumber(number).build()
 
   private fun ImpressionDeletionBatchManifest.Generation.toGeneration() =
-    Generation(number, sizeBytes)
+    Generation(number, sizeBytes = null)
 
   private companion object {
     val SESSION_RECORD_ID = Regex("[a-f0-9-]{36}")
 
-    private const val PLAN = "plan.pb"
     private const val RANKS_COMPLETE = "rank-cleanup-complete.pb"
+    private const val PLAN = "plan.pb"
     private const val INVENTORY_CHUNK_SIZE = 500
 
     private fun inventoryChunkKey(attempt: Int, index: Int) = "attempt-$attempt/inventory/$index.pb"

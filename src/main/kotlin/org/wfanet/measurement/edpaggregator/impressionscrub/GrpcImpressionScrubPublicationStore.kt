@@ -246,18 +246,20 @@ class GrpcImpressionScrubPublicationStore(
       prepare(publication, checkNotNull(planned[publication.original]?.publicationTarget))
     }
 
-    override suspend fun prepareRaw(publication: ImpressionScrubPublicationStore.Publication) {
+    override suspend fun prepareRaw(
+      publication: ImpressionScrubPublicationStore.Publication
+    ): ImpressionScrubPublicationStore.Publication {
       check(
         publication.rankChecksum == null &&
           (publication.relocatedRaw || publication.destinationUri == publication.original.uri)
       )
-      prepare(publication, Target.Raw)
+      return prepare(publication, Target.Raw)
     }
 
     private suspend fun prepare(
       publication: ImpressionScrubPublicationStore.Publication,
       target: Target,
-    ) {
+    ): ImpressionScrubPublicationStore.Publication {
       val current = pending
       check(
         current == null ||
@@ -267,7 +269,11 @@ class GrpcImpressionScrubPublicationStore(
             current.original == publication.original &&
             current.staged == publication.staged)
       )
-      checkAdmitted(publication, raw = target == Target.Raw)
+      if (publication.relocatedRaw) {
+        check(inventory.admitsPublication(publication.original, publication.staged))
+      } else {
+        checkAdmitted(publication, raw = target == Target.Raw)
+      }
       val builder =
         PublicationProto.newBuilder()
           .setOriginal(publication.original.toProto())
@@ -275,10 +281,7 @@ class GrpcImpressionScrubPublicationStore(
       when (target) {
         Target.Raw -> {
           if (publication.relocatedRaw) {
-            builder.setRelocatedRaw(
-              PublicationProto.RelocatedRaw.newBuilder()
-                .setReplacementBlobUri(publication.destinationUri)
-            )
+            builder.setRelocatedRaw(PublicationProto.RelocatedRaw.getDefaultInstance())
           } else {
             builder.setRaw(PublicationProto.Raw.getDefaultInstance())
           }
@@ -304,14 +307,23 @@ class GrpcImpressionScrubPublicationStore(
               this.publication = proto
             }
           )
+      val prepared =
+        if (publication.relocatedRaw) {
+          publication.copy(destinationUri = response.replacementBlobUri).also {
+            checkAdmitted(it, raw = true)
+          }
+        } else {
+          publication
+        }
       pending =
         Pending(
           response.publicationToken,
-          publication.original,
-          publication.staged,
-          publication.destinationUri,
+          prepared.original,
+          prepared.staged,
+          prepared.destinationUri,
           target == Target.Raw,
         )
+      return prepared
     }
 
     override suspend fun commit(
@@ -350,6 +362,7 @@ class GrpcImpressionScrubPublicationStore(
       val original = publication.original.uri
       if (raw) {
         if (publication.relocatedRaw) {
+          check(destination != publication.staged.uri)
           check(inventory.admitsRawRelocation(publication.original, destination))
         } else check(destination == original)
       } else {

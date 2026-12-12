@@ -171,12 +171,10 @@ class ImpressionDeletionFinalizer(
           }
           val reusable = family.archived.filter { it.number in scanned }
           if (reusable.isNotEmpty()) {
-            val receipt = receipts.forFamily(baseline)
+            val replacements = receipts.forFamily(baseline)
             for (generation in reusable) {
-              val version = ScrubObjectVersion(family.uri, generation.number)
-              if (version !in receipt.unavailableArchives) {
-                checked[generation.number] = receipt.replacements[version]
-              }
+              checked[generation.number] =
+                replacements[ScrubObjectVersion(family.uri, generation.number)]
             }
           }
         }
@@ -212,19 +210,18 @@ class ImpressionDeletionFinalizer(
     // GCS name order can interleave days and their corresponding batches.
     private val recent = LinkedHashMap<Int, BatchReceipt>(16, 0.75f, true)
 
-    suspend fun forFamily(baseline: IndexedFamily): BatchReceipt {
+    suspend fun forFamily(baseline: IndexedFamily): Map<ScrubObjectVersion, ScrubObjectVersion> {
       val receipt =
         recent[baseline.batchIndex]
           ?: run {
             val batch = manifests.loadBatch(plan, baseline.batchIndex)
             val staged =
-              checkNotNull(manifests.loadBatchResult(plan, batch)) {
+              checkNotNull(manifests.loadReceipt(plan, batch)) {
                 "A required batch receipt is missing"
               }
             BatchReceipt(
                 batch.families.associateBy { it.uri },
-                staged.replacements.associate { it.original to it.staged },
-                staged.unavailableArchives,
+                staged.associate { it.original to it.staged },
               )
               .also {
                 recent[baseline.batchIndex] = it
@@ -234,14 +231,13 @@ class ImpressionDeletionFinalizer(
       check(receipt.families[baseline.family.uri] == baseline.family) {
         "The inventory does not match its batch"
       }
-      return receipt
+      return receipt.replacements
     }
   }
 
   private data class BatchReceipt(
     val families: Map<String, ImpressionScrubFileFamily>,
     val replacements: Map<ScrubObjectVersion, ScrubObjectVersion>,
-    val unavailableArchives: Set<ScrubObjectVersion>,
   )
 
   private companion object {

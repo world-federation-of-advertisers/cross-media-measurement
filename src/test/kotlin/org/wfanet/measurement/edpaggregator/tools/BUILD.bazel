@@ -418,7 +418,6 @@ kt_jvm_test(
     ],
 )
 
-
 kt_jvm_test(
     name = "ImpressionDeletionSmokeFixtureTest",
     srcs = ["ImpressionDeletionSmokeFixtureTest.kt"],

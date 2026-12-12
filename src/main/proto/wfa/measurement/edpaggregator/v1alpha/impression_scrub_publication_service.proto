@@ -28,6 +28,9 @@ option java_outer_classname = "ImpressionScrubPublicationServiceProto";
 // Metadata Storage API for an authorized worker to publish a verified
 // impression deletion replacement under its data provider's drained fence.
 // All methods reject a stale fence etag with ABORTED (FENCE_ETAG_MISMATCH).
+// Metadata Storage briefly retries an unavailable journal. If it remains
+// unavailable, the RPC fails with INTERNAL; replay with the same input and
+// current fence etag is safe within the same attempt.
 service ImpressionScrubPublicationService {
   // Records the verified replacement before the worker publishes it in storage.
   // Replaying the same prepared replacement returns the same token while the
@@ -79,10 +82,7 @@ message ImpressionScrubPublication {
   message Raw {}
 
   // Moves an older registered raw generation to a trusted managed location.
-  message RelocatedRaw {
-    // The new location under the provider's managed raw storage prefix.
-    string replacement_blob_uri = 1 [(google.api.field_behavior) = REQUIRED];
-  }
+  message RelocatedRaw {}
 
   // Selects the registered rank index map for the original object.
   message Rank {
@@ -152,6 +152,10 @@ message PrepareImpressionScrubPublicationRequest {
 message PrepareImpressionScrubPublicationResponse {
   // Opaque token for this preparation, scoped to the parent and fence.
   string publication_token = 1;
+
+  // Server-selected destination for a relocated raw publication. Empty for
+  // in-place raw and rank publications.
+  string replacement_blob_uri = 2;
 }
 
 // Request message for `LookupPendingImpressionScrubPublication`.

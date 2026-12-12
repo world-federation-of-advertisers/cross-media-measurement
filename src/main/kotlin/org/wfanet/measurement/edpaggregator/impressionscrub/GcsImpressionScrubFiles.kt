@@ -108,7 +108,12 @@ class GcsImpressionScrubFiles(
         set("parquet.encryption.uniform.key", kekUri)
         setBoolean("parquet.encryption.plaintext.footer", true)
       }
-    val scrubber = ParquetReferenceBucketScrubber(readConf, writeConf, parquetStagingDispatcher)
+    val scrubber =
+      ParquetReferenceBucketScrubber(
+        readConf,
+        writeConf,
+        stagingDispatcher = parquetStagingDispatcher,
+      )
   }
 
   class RankStorage(val source: ObjectPrefix, kmsClient: KmsClient, val kekUri: String) {
@@ -134,19 +139,6 @@ class GcsImpressionScrubFiles(
   ): ScrubObjectVersion? =
     stageParquet(original, scope, buckets, archived = true, attempt = attempt)
 
-  override suspend fun isArchivedParquetUnavailable(
-    original: ScrubObjectVersion,
-    scope: ImpressionScrubScope.ReferenceBuckets,
-  ): Boolean =
-    withContext(Dispatchers.IO) {
-      val id = objectId(original)
-      val provider = provider(scope)
-      require(provider.admitsRaw(id) || provider.archives?.child("raw")?.contains(id) == true) {
-        "Raw impressions are outside the provider scope"
-      }
-      storage.get(BlobId.of(id.bucket, id.name, original.generation)) == null
-    }
-
   private suspend fun stageParquet(
     original: ScrubObjectVersion,
     scope: ImpressionScrubScope.ReferenceBuckets,
@@ -168,6 +160,7 @@ class GcsImpressionScrubFiles(
       )
     val uri = uri(staged)
     val pinnedPath = Path(generationMatchedBlobUri(original.uri, original.generation))
+    val uploads = attempt.stagingUploads
     if (
       !raw.scrubber.stage(
         pinnedPath,
@@ -175,10 +168,11 @@ class GcsImpressionScrubFiles(
         scope.column,
         buckets,
         archived,
-        attempt.stagingUploads,
-        attempt.stagingUploads
-          ?.takeIf { it.usesRecoverableSessions }
-          ?.let { checkNotNull(staging).parquet(staged, it) },
+        uploads,
+        withRecoverableOutput =
+          if (uploads?.usesRecoverableSessions == true) {
+            { write -> checkNotNull(staging).writeParquet(staged, uploads, write) }
+          } else null,
         identityColumns = provider.identityColumns,
       )
     ) {

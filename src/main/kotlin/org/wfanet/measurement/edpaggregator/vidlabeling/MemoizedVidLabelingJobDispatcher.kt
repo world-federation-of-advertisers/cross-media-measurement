@@ -175,7 +175,11 @@ class MemoizedVidLabelingJobDispatcher(
    * redelivered last-job-out is a no-op.
    */
   private suspend fun publishVidLabelerWorkItem(job: VidLabelingJob) {
-    val params = vidLabelerParamsTemplate.copy { vidLabelingJob = job.name }
+    val params =
+      vidLabelerParamsTemplate.copy {
+        rawImpressionUpload = this@MemoizedVidLabelingJobDispatcher.rawImpressionUpload
+        vidLabelingJob = job.name
+      }
     val workItemId = WorkItemIds.forVidLabeler(job.name)
     var outcome = "created"
     try {

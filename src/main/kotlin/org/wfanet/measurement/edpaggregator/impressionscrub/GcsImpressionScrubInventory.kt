@@ -28,6 +28,8 @@ import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.withContext
+import org.wfanet.measurement.common.throttler.MaximumRateThrottler
+import org.wfanet.measurement.common.throttler.Throttler
 import org.wfanet.measurement.edpaggregator.impressionscrub.GcsImpressionScrubFiles.ObjectPrefix
 import org.wfanet.measurement.edpaggregator.impressionscrub.GrpcImpressionScrubPublicationStore.PlannedFile
 import org.wfanet.measurement.edpaggregator.impressionscrub.GrpcImpressionScrubPublicationStore.Target
@@ -48,6 +50,11 @@ import org.wfanet.measurement.edpaggregator.v1alpha.listRawImpressionUploadFiles
 import org.wfanet.measurement.edpaggregator.v1alpha.listRawImpressionUploadsRequest
 import org.wfanet.measurement.storage.SelectedStorageClient
 
+private val defaultMetadataReadThrottler =
+  MaximumRateThrottler(
+    ImpressionScrubConfiguration.DEFAULT_METADATA_INVENTORY_REQUESTS_PER_SECOND.toDouble()
+  )
+
 /** Matches the fenced Metadata API's exact pins against an exclusive GCS impression namespace. */
 class GcsImpressionScrubInventory(
   private val scope: ImpressionScrubScope.ReferenceBuckets,
@@ -60,6 +67,7 @@ class GcsImpressionScrubInventory(
   private val rankSource: ObjectPrefix?,
   override val eventIdColumns: Set<String>,
   private val archives: ObjectPrefix? = null,
+  private val metadataReadThrottler: Throttler = defaultMetadataReadThrottler,
   private val managedRaw: ObjectPrefix? = null,
 ) : GrpcImpressionScrubPublicationStore.Inventory {
   private val provider = scope.dataProvider
@@ -69,9 +77,10 @@ class GcsImpressionScrubInventory(
     rawPrefixes.any { it.contains(id) } && isDataFile(id.name)
 
   override fun admitsRawRelocation(original: ScrubObjectVersion, destination: String): Boolean =
-    managedRaw?.let {
-      isRaw(id(original.uri)) && destination == rawRelocationUri(it.toUri(), original)
-    } == true
+    destination != original.uri &&
+      isRaw(id(original.uri)) &&
+      managedRaw?.contains(id(destination)) == true &&
+      isDataFile(id(destination).name)
 
   private val rankPrefix = if (scope.purgeRankMaps) rankSource else null
 
@@ -82,20 +91,18 @@ class GcsImpressionScrubInventory(
     staging.contains(id(staged.uri)) &&
       (isRaw(id(original.uri)) || (rankPrefix?.contains(id(original.uri)) == true))
 
-  private fun inventory(objects: ImpressionDeletionInventory.Objects) =
-    ImpressionDeletionInventory(
-      objects,
-      object : ImpressionDeletionInventory.Registrations {
-        override fun list(uris: List<String>): Flow<Registration> = rawRegistrations(uris)
-      },
-    )
-
   /** Streams generation families in object order for the deletion batch planner. */
   fun streamRawFileFamilies(
     cutoff: Instant? = null,
     alreadyMatched: (ScrubObjectVersion) -> Boolean = { false },
   ): Flow<ImpressionScrubFileFamily> =
-    inventory(ImpressionDeletionInventory.Objects(::listRaw))
+    ImpressionDeletionInventory(
+        objects = ImpressionDeletionInventory.Objects(::listRaw),
+        registrations =
+          object : ImpressionDeletionInventory.Registrations {
+            override fun list(uris: List<String>): Flow<Registration> = rawRegistrations(uris)
+          },
+      )
       .list(cutoff, alreadyMatched)
       .flowOn(Dispatchers.IO)
 
@@ -127,18 +134,20 @@ class GcsImpressionScrubInventory(
     var token = ""
     do {
       val page =
-        files
-          .withDeadlineAfter(30, TimeUnit.SECONDS)
-          .listRawImpressionUploadFiles(
-            listRawImpressionUploadFilesRequest {
-              parent = "$provider/rawImpressionUploads/-"
-              pageSize = 1000
-              pageToken = token
-              if (uris.isNotEmpty()) {
-                filter = ListRawImpressionUploadFilesRequestKt.filter { blobUriIn += uris }
+        metadataReadThrottler.onReady {
+          files
+            .withDeadlineAfter(30, TimeUnit.SECONDS)
+            .listRawImpressionUploadFiles(
+              listRawImpressionUploadFilesRequest {
+                parent = "$provider/rawImpressionUploads/-"
+                pageSize = 1000
+                pageToken = token
+                if (uris.isNotEmpty()) {
+                  filter = ListRawImpressionUploadFilesRequestKt.filter { blobUriIn += uris }
+                }
               }
-            }
-          )
+            )
+        }
       for (file in page.rawImpressionUploadFilesList) {
         check(isRaw(id(file.blobUri))) {
           "A raw registration is outside the configured impression namespace"
@@ -269,22 +278,26 @@ class GcsImpressionScrubInventory(
   }
 
   private fun streamRankRegistrations(): Flow<RankIndexBlob> = flow {
-    var token: String? = null
+    var token = ""
     do {
       val page =
-        ranks
-          .withDeadlineAfter(30, TimeUnit.SECONDS)
-          .listRankIndexBlobs(
-            listRankIndexBlobsRequest {
-              parent = "$provider/rawImpressionUploads/-"
-              pageSize = 100
-              showDeleted = true
-              token?.let { pageToken = it }
-            }
-          )
-      for (blob in page.rankIndexBlobsList) emit(blob)
-      token = page.nextPageToken.ifEmpty { null }
-    } while (token != null)
+        metadataReadThrottler.onReady {
+          ranks
+            .withDeadlineAfter(30, TimeUnit.SECONDS)
+            .listRankIndexBlobs(
+              listRankIndexBlobsRequest {
+                parent = "$provider/rawImpressionUploads/-"
+                pageSize = 100
+                showDeleted = true
+                pageToken = token
+              }
+            )
+        }
+      for (blob in page.rankIndexBlobsList) {
+        emit(blob)
+      }
+      token = page.nextPageToken
+    } while (token.isNotEmpty())
   }
 
   override suspend fun retiredOnlyFiles(): List<RetiredOnlyFile> {
@@ -310,29 +323,33 @@ class GcsImpressionScrubInventory(
     val results = mutableListOf<ScrubObjectVersion>()
     do {
       val uploadPage =
-        uploads
-          .withDeadlineAfter(30, TimeUnit.SECONDS)
-          .listRawImpressionUploads(
-            listRawImpressionUploadsRequest {
-              parent = provider
-              pageSize = 100
-              uploadToken?.let { pageToken = it }
-            }
-          )
+        metadataReadThrottler.onReady {
+          uploads
+            .withDeadlineAfter(30, TimeUnit.SECONDS)
+            .listRawImpressionUploads(
+              listRawImpressionUploadsRequest {
+                parent = provider
+                pageSize = 100
+                uploadToken?.let { pageToken = it }
+              }
+            )
+        }
       for (upload in uploadPage.rawImpressionUploadsList) {
         check(upload.registrationComplete) { "A raw impression upload is still registering files" }
         var fileToken: String? = null
         do {
           val filePage =
-            files
-              .withDeadlineAfter(30, TimeUnit.SECONDS)
-              .listRawImpressionUploadFiles(
-                listRawImpressionUploadFilesRequest {
-                  parent = upload.name
-                  pageSize = 100
-                  fileToken?.let { pageToken = it }
-                }
-              )
+            metadataReadThrottler.onReady {
+              files
+                .withDeadlineAfter(30, TimeUnit.SECONDS)
+                .listRawImpressionUploadFiles(
+                  listRawImpressionUploadFilesRequest {
+                    parent = upload.name
+                    pageSize = 100
+                    fileToken?.let { pageToken = it }
+                  }
+                )
+            }
           for (file in filePage.rawImpressionUploadFilesList) {
             val objectId = id(file.blobUri)
             check(isRaw(objectId)) {

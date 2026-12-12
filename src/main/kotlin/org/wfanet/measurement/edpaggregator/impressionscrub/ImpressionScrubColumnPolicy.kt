@@ -19,10 +19,12 @@ import com.google.cloud.storage.Storage
 import com.google.protobuf.TextFormat
 import java.io.File
 import java.io.InputStream
+import java.net.URI
 import java.util.Properties
 import org.wfanet.measurement.config.edpaggregator.VidLabelingConfigs
 import org.wfanet.measurement.edpaggregator.rawimpressions.LabelerInputMapper
 import org.wfanet.measurement.edpaggregator.rawimpressions.RankUserIdColumn
+import org.wfanet.measurement.storage.BlobUri
 import org.wfanet.measurement.storage.SelectedStorageClient
 
 private val identityFieldPath = Regex("""profile_info\.[^.]+\.(user_id|user_id_fingerprint)""")
@@ -76,7 +78,9 @@ private fun identityColumnPoliciesByProvider(
   }
 }
 
-/** Rank keys must use the same fixed model-line mapping as pool assignment and VID labeling. */
+/**
+ * Rank keys use the model line's configured scalar user ID, as in pool assignment and VID labeling.
+ */
 fun rankUserIdColumnsByProvider(config: VidLabelingConfigs): Map<String, Map<String, String>> =
   config.configsList.associate { provider ->
     val columnsByModelLine =
@@ -97,8 +101,32 @@ private constructor(
   val protectedIdentityColumns: Map<String, Set<String>>,
   val rankUserIdColumns: Map<String, Map<String, String>>,
   val maxFilesInParallel: Int,
+  val metadataInventoryRequestsPerSecond: Int,
 ) {
+  val inputPrefix: BlobUri
+    get() {
+      val configured = properties.getProperty("input-prefix")?.trim().orEmpty()
+      val uri = URI.create(configured)
+      val bucket = uri.host
+      val key = uri.path.orEmpty().removePrefix("/").trimEnd('/')
+      require(
+        uri.scheme == "gs" &&
+          !bucket.isNullOrBlank() &&
+          key.isNotBlank() &&
+          !key.startsWith('/') &&
+          uri.userInfo == null &&
+          uri.port == -1 &&
+          uri.query == null &&
+          uri.fragment == null
+      ) {
+        "The deletion worker's configured input-prefix must be a GCS bucket and object prefix"
+      }
+      return BlobUri("gs", bucket, key)
+    }
+
   companion object {
+    const val DEFAULT_METADATA_INVENTORY_REQUESTS_PER_SECOND = 10
+
     fun load(storage: Storage, uri: String): ImpressionScrubConfiguration {
       val properties = Properties()
       openConfiguration(storage, uri, 64L * 1024L).use { properties.load(it) }
@@ -127,6 +155,10 @@ private constructor(
         policy.mapValues { it.value.protectedIdentities },
         rankUserIdColumnsByProvider(config),
         properties.positiveInt("max-files-in-parallel", 10),
+        properties.positiveInt(
+          "metadata-inventory-requests-per-second",
+          DEFAULT_METADATA_INVENTORY_REQUESTS_PER_SECOND,
+        ),
       )
     }
 
