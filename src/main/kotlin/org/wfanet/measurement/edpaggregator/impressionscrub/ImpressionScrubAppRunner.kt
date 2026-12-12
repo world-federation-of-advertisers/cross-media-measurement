@@ -20,6 +20,7 @@ import com.google.crypto.tink.integration.gcpkms.GcpKmsClient
 import com.google.crypto.tink.streamingaead.StreamingAeadConfig
 import java.util.Properties
 import org.wfanet.measurement.common.commandLineMain
+import org.wfanet.measurement.common.throttler.MaximumRateThrottler
 import org.wfanet.measurement.edpaggregator.BaseTeeAppRunner
 import org.wfanet.measurement.edpaggregator.impressionscrub.GcsImpressionScrubFiles.ObjectPrefix
 import org.wfanet.measurement.edpaggregator.runBlockingWithTelemetry
@@ -51,13 +52,15 @@ class ImpressionScrubAppRunner : BaseTeeAppRunner() {
     val config = ImpressionScrubConfiguration.load(storage, configuration)
     val properties = config.properties
     val providers = config.eventIdColumnsByProvider.keys.map { it.substringAfterLast('/') }.toSet()
-    val input = properties.prefix("input-prefix")
+    val input = config.inputPrefix.let { ObjectPrefix(it.bucket, it.key) }
     val verifiedBuckets = properties.tokens("verified-no-soft-delete-buckets")
     saveCommonEdpaCerts()
     val metadataApi = buildMetadataStoragePublicChannel()
     val uploads = RawImpressionUploadServiceCoroutineStub(metadataApi)
     val files = RawImpressionUploadFileServiceCoroutineStub(metadataApi)
     val ranks = RankIndexBlobServiceCoroutineStub(metadataApi)
+    val metadataReadThrottler =
+      MaximumRateThrottler(config.metadataInventoryRequestsPerSecond.toDouble())
 
     val inventoryFor =
       mutableMapOf<String, (ImpressionScrubScope.ReferenceBuckets) -> GcsImpressionScrubInventory>()
@@ -67,7 +70,7 @@ class ImpressionScrubAppRunner : BaseTeeAppRunner() {
       require(googleProjectId == "halo-cmm-dev" && providers == setOf("edpa-scrub-cloud-fixture"))
       require(
         syntheticKek ==
-          "gcp-kms://projects/halo-cmm-dev/locations/global/keyRings/edpa-scrub-fixture/cryptoKeys/impressions"
+          "gcp-kms://projects/halo-cmm-dev/locations/global/keyRings/edpa-impression-deletion-fixture/cryptoKeys/impressions"
       )
     }
     val byProvider =
@@ -114,6 +117,7 @@ class ImpressionScrubAppRunner : BaseTeeAppRunner() {
             columns,
             verifiedBuckets,
             archives,
+            metadataReadThrottler = metadataReadThrottler,
           )
         }
         val raw = GcsImpressionScrubFiles.RawStorage(rawSource, googleProjectId, kms, kekUri)

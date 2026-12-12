@@ -111,8 +111,8 @@ class ImpressionDeletionCoordinator(
     check(deletion.state == State.PREPARING || deletion.state == State.APPLYING)
     when (task.assignmentCase) {
       ImpressionDeletionTask.AssignmentCase.PLAN -> plan(deletion, attemptNumber)
-      ImpressionDeletionTask.AssignmentCase.BATCH_INDEX ->
-        stage(deletion, task.batchIndex, attemptNumber)
+      ImpressionDeletionTask.AssignmentCase.BATCH ->
+        stage(deletion, task.requireBatchIndex(), attemptNumber)
       ImpressionDeletionTask.AssignmentCase.APPLY -> apply(deletion, attemptNumber)
       else -> error("An impression deletion task is required")
     }
@@ -170,6 +170,11 @@ class ImpressionDeletionCoordinator(
   }
 }
 
+private fun ImpressionDeletionTask.requireBatchIndex(): Int {
+  require(batch.hasIndex() && batch.index >= 0) { "A non-negative batch index is required" }
+  return batch.index
+}
+
 object ImpressionDeletionTasks {
   const val QUEUE = "impression-deletion-queue"
 
@@ -180,7 +185,10 @@ object ImpressionDeletionTasks {
       .build()
 
   fun batch(deletion: String, index: Int): ImpressionDeletionTask =
-    ImpressionDeletionTask.newBuilder().setDeletion(deletion).setBatchIndex(index).build()
+    ImpressionDeletionTask.newBuilder()
+      .setDeletion(deletion)
+      .setBatch(ImpressionDeletionTask.Batch.newBuilder().setIndex(index))
+      .build()
 
   fun apply(deletion: String): ImpressionDeletionTask =
     ImpressionDeletionTask.newBuilder()
@@ -195,10 +203,7 @@ object ImpressionDeletionTasks {
     val suffix =
       when (task.assignmentCase) {
         ImpressionDeletionTask.AssignmentCase.PLAN -> "plan"
-        ImpressionDeletionTask.AssignmentCase.BATCH_INDEX -> {
-          require(task.batchIndex >= 0)
-          "batch-" + task.batchIndex
-        }
+        ImpressionDeletionTask.AssignmentCase.BATCH -> "batch-" + task.requireBatchIndex()
         ImpressionDeletionTask.AssignmentCase.APPLY -> "apply"
         else -> error("An impression deletion task is required")
       }
@@ -278,7 +283,7 @@ class GrpcImpressionDeletionTaskQueue(private val client: WorkItemsCoroutineStub
       "An existing WorkItem has a different deletion task"
     }
     if (work.state == WorkItem.State.FAILED) {
-      check(task.assignmentCase == ImpressionDeletionTask.AssignmentCase.BATCH_INDEX) {
+      check(task.assignmentCase == ImpressionDeletionTask.AssignmentCase.BATCH) {
         "The deletion WorkItem must be retried: " + work.name
       }
       // The child was dispatched. Other lanes can proceed, but apply still requires its receipt.

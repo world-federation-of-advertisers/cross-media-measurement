@@ -476,9 +476,7 @@ class GcsImpressionScrubVersions(
     }
 
   private fun isVerifiedSoftDeleteDisabled(bucket: String, e: StorageException) =
-    e.code == 400 &&
-      bucket in verifiedNoSoftDeletedCopies &&
-      storage.get(bucket)?.softDeletePolicy?.retentionDuration == Duration.ZERO
+    e.code == 400 && storage.canSkipSoftDeletedList(bucket, verifiedNoSoftDeletedCopies)
 
   private fun newerLiveGeneration(id: BlobId, cutoff: Instant?): Long? =
     if (cutoff == null) null else storage.get(id)?.takeIf { it.isNewerThan(cutoff) }?.generation
@@ -519,4 +517,18 @@ class GcsImpressionScrubVersions(
 
   private val ScrubObjectVersion.versionId: BlobId
     get() = objectId.let { BlobId.of(it.bucket, it.name, generation) }
+}
+
+/**
+ * Checks whether a bucket with independently verified history currently has soft delete disabled.
+ * Turning off the policy does not remove any copies that were already soft-deleted.
+ */
+fun Storage.canSkipSoftDeletedList(
+  bucketName: String,
+  verifiedNoSoftDeletedCopies: Set<String>,
+): Boolean {
+  if (bucketName !in verifiedNoSoftDeletedCopies) return false
+  val bucket = get(bucketName) ?: return false
+  val policy = bucket.softDeletePolicy ?: return true
+  return policy.retentionDuration == Duration.ZERO
 }
