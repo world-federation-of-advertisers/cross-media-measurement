@@ -81,6 +81,7 @@ import org.wfanet.measurement.edpaggregator.rawimpressions.UserIdDigestExtractor
 import org.wfanet.measurement.edpaggregator.v1alpha.BlobDetails
 import org.wfanet.measurement.edpaggregator.v1alpha.LabeledImpression
 import org.wfanet.measurement.edpaggregator.v1alpha.LabeledImpressionKt
+import org.wfanet.measurement.edpaggregator.v1alpha.RankIndexBlob.BlobType.DAY_ONLY
 import org.wfanet.measurement.edpaggregator.v1alpha.VidLabelerParams
 import org.wfanet.measurement.edpaggregator.v1alpha.VidLabelerParamsKt
 import org.wfanet.measurement.edpaggregator.v1alpha.labelerInputFieldMapping
@@ -1395,6 +1396,7 @@ class VidLabelingSinkTest {
           "modelProviders/mp/modelSuites/ms/modelLines/ml",
           listOf(
             rankIndexBlob {
+              blobType = DAY_ONLY
               poolOffset = 10_000L
               encryptedDek = dek
               blobUri = "ranks-cleared"
