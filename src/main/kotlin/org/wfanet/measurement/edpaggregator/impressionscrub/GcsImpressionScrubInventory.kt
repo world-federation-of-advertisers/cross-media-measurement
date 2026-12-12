@@ -59,7 +59,6 @@ class GcsImpressionScrubInventory(
   private val ranks: RankIndexBlobServiceCoroutineStub,
   private val rankSource: ObjectPrefix?,
   override val eventIdColumns: Set<String>,
-  private val archives: ObjectPrefix? = null,
   private val managedRaw: ObjectPrefix? = null,
 ) : GrpcImpressionScrubPublicationStore.Inventory {
   private val provider = scope.dataProvider
@@ -222,7 +221,7 @@ class GcsImpressionScrubInventory(
 
   override suspend fun archivedRankMaps(modelLines: Set<String>): List<RankArchiveFamily> {
     val prefix = checkNotNull(rankPrefix)
-    return streamRankRegistrations()
+    return streamRankRegistrations(includeDeleted = true)
       .toList()
       .groupBy { rankUri(prefix, it) }
       .map { (uri, entries) ->
@@ -251,7 +250,7 @@ class GcsImpressionScrubInventory(
     return uri
   }
 
-  private fun streamRankRegistrations(): Flow<RankIndexBlob> = flow {
+  private fun streamRankRegistrations(includeDeleted: Boolean = false): Flow<RankIndexBlob> = flow {
     var token: String? = null
     do {
       val page =
@@ -261,7 +260,7 @@ class GcsImpressionScrubInventory(
             listRankIndexBlobsRequest {
               parent = "$provider/rawImpressionUploads/-"
               pageSize = 100
-              showDeleted = true
+              showDeleted = includeDeleted
               token?.let { pageToken = it }
             }
           )

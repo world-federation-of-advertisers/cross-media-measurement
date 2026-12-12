@@ -99,10 +99,6 @@ class ImpressionScrubAppRunner : BaseTeeAppRunner() {
             }
             properties.prefix("$providerId.rank-prefix").also { namespaces += it }
           }
-        val archives =
-          properties.getProperty("$providerId.archive-prefix")?.let {
-            properties.prefix("$providerId.archive-prefix").also { namespaces += it }
-          }
         val managedRaw =
           properties.getProperty("$providerId.managed-raw-prefix")?.let {
             properties.prefix("$providerId.managed-raw-prefix").also { namespaces += it }
@@ -118,7 +114,6 @@ class ImpressionScrubAppRunner : BaseTeeAppRunner() {
             ranks,
             rankSource,
             columns,
-            archives,
             managedRaw,
           )
         }
@@ -137,9 +132,8 @@ class ImpressionScrubAppRunner : BaseTeeAppRunner() {
             staging,
             raw,
             rankStorage,
-            archives,
-            managedRaw,
-            config.referenceBucketColumns.getValue(name),
+            managedRaw = managedRaw,
+            identityColumns = config.referenceBucketColumns.getValue(name),
           )
       }
     for ((index, first) in namespaces.withIndex()) {
@@ -177,7 +171,6 @@ class ImpressionScrubAppRunner : BaseTeeAppRunner() {
         store,
         versions,
         stagingPrefixFor = { name -> byProvider.getValue(name).privateStagingPrefix.toUri() },
-        archivePrefixFor = { name -> byProvider[name]?.archives?.toUri() },
         managedRawPrefixFor = { name -> byProvider[name]?.managedRaw?.toUri() },
         maxFilesInParallel = config.maxFilesInParallel,
       )

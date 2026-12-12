@@ -78,10 +78,6 @@ class ImpressionScrubCloudFixtureBindingTest {
           "edpa-scrub-cloud-fixture.rank-prefix",
           "gs://halo-cmm-dev-edpa-scrub-fixture/ranks",
         )
-        setProperty(
-          "edpa-scrub-cloud-fixture.archive-prefix",
-          "gs://halo-cmm-dev-edpa-scrub-fixture/archive",
-        )
       }
     ImpressionScrubCloudFixtureBinding.verifyWorkerStorageBinding(provisioned)
     for (name in provisioned.stringPropertyNames()) {
