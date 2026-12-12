@@ -39,9 +39,6 @@ import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionDeletionBatchManif
 import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionDeletionBatchReceipt
 import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionDeletionInventoryChunk
 import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionDeletionPlanManifest
-import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionDeletionRankScanReceipt
-import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionDeletionRankSourceChunk
-import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionDeletionRankSources
 
 data class ImpressionDeletionBatchConfiguration(
   val limits: ImpressionScrubBatchLimits = ImpressionScrubBatchLimits(),
@@ -361,72 +358,6 @@ class ImpressionDeletionManifests(
   suspend fun loadReceipt(plan: SealedPlan, batch: ImpressionScrubBatch): List<StagedReplacement>? =
     loadBatchResult(plan, batch)?.replacements
 
-  suspend fun loadRankMatches(
-    plan: SealedPlan,
-    batch: ImpressionScrubBatch,
-  ): Set<ScrubObjectVersion>? =
-    storage.read(rankScanKey(plan, batch.index.toInt()))?.toRankMatches(batch)
-
-  suspend fun assertPredecessorRankScanned(plan: SealedPlan, index: Int) {
-    val predecessor = index - plan.dispatch.maxConcurrentBatches
-    if (predecessor >= 0) {
-      check(storage.exists(rankScanKey(plan, predecessor))) { "Previous batch has not scanned" }
-    }
-  }
-
-  suspend fun recordRankMatches(
-    plan: SealedPlan,
-    batch: ImpressionScrubBatch,
-    matches: Set<ScrubObjectVersion>,
-  ) {
-    val index = Math.toIntExact(batch.index)
-    check(loadBatch(plan, index) == batch) { "Rank scan does not match the sealed batch" }
-    assertPredecessorRankScanned(plan, index)
-    val receipt = ImpressionDeletionRankScanReceipt.newBuilder().setIndex(index)
-    for (match in matches) {
-      receipt.addMatches(
-        ImpressionDeletionRankScanReceipt.Match.newBuilder()
-          .setUri(match.uri)
-          .setGeneration(match.generation)
-      )
-    }
-    val bytes = receipt.build().toByteArray()
-    check(bytes.toRankMatches(batch) == matches)
-    check(storage.create(rankScanKey(plan, index), bytes).toRankMatches(batch) == matches) {
-      "Rank scan retry disagrees with the recorded file versions"
-    }
-  }
-
-  suspend fun allRankScansComplete(plan: SealedPlan): Boolean {
-    val count = plan.dispatch.batchCount
-    val firstLaneEnd = count - minOf(plan.dispatch.maxConcurrentBatches, count)
-    for (index in firstLaneEnd until count) {
-      if (!storage.exists(rankScanKey(plan, index))) return false
-    }
-    return true
-  }
-
-  private fun rankScanKey(plan: SealedPlan, index: Int): String =
-    "attempt-${plan.attempt}/rank-scans/$index.pb"
-
-  private fun ByteArray.toRankMatches(batch: ImpressionScrubBatch): Set<ScrubObjectVersion> {
-    val receipt = ImpressionDeletionRankScanReceipt.parseFrom(this)
-    check(receipt.index.toLong() == batch.index)
-    val families = batch.families.associateBy { it.uri }
-    return buildSet {
-      for (match in receipt.matchesList) {
-        val family = checkNotNull(families[match.uri]) { "Rank match is outside the batch" }
-        check(
-          family.live?.number == match.generation ||
-            family.archived.any { it.number == match.generation }
-        ) {
-          "Rank match is outside the readable batch generations"
-        }
-        check(add(ScrubObjectVersion(match.uri, match.generation))) { "Duplicate rank match" }
-      }
-    }
-  }
-
   /** A missing receipt means the batch did not finish. An unavailable archive is not a miss. */
   suspend fun loadBatchResult(plan: SealedPlan, batch: ImpressionScrubBatch): BatchResult? =
     storage.read(receiptKey(plan.attempt, batch.index))?.toBatchResult(batch)
@@ -544,74 +475,10 @@ class ImpressionDeletionManifests(
     }
   }
 
-  /**
-   * Seals exact inputs before reading Parquet so readers cannot lose an expired source on retry.
-   */
-  fun rankSources(attempt: Int, sources: Flow<RawFingerprintSource>): Flow<RawFingerprintSource> =
-    flow {
-      require(attempt > 0)
-      val sealed =
-        storage.read(RANK_SOURCES)
-          ?: run {
-            val chunk = ImpressionDeletionRankSourceChunk.newBuilder()
-            var count = 0
-            suspend fun flush() {
-              val contents = chunk.build().toByteArray()
-              val stored = storage.create(rankSourceChunkKey(attempt, count), contents)
-              check(stored.contentEquals(contents)) {
-                "Rank sources changed during the same attempt"
-              }
-              count = Math.incrementExact(count)
-              chunk.clear()
-            }
-            sources.collect { source ->
-              chunk.addSources(
-                ImpressionDeletionRankSourceChunk.Source.newBuilder()
-                  .setUri(source.version.uri)
-                  .setGeneration(source.version.generation)
-                  .setArchived(source.archived)
-              )
-              if (chunk.sourcesCount == INVENTORY_CHUNK_SIZE) flush()
-            }
-            if (chunk.sourcesCount != 0) flush()
-            storage.create(
-              RANK_SOURCES,
-              ImpressionDeletionRankSources.newBuilder()
-                .setAttempt(attempt)
-                .setChunkCount(count)
-                .build()
-                .toByteArray(),
-            )
-          }
-      val snapshot = ImpressionDeletionRankSources.parseFrom(sealed)
-      check(snapshot.attempt > 0 && snapshot.chunkCount >= 0) { "Invalid rank source snapshot" }
-      for (index in 0 until snapshot.chunkCount) {
-        val contents =
-          checkNotNull(storage.read(rankSourceChunkKey(snapshot.attempt, index))) {
-            "A rank source snapshot chunk is missing"
-          }
-        val chunk = ImpressionDeletionRankSourceChunk.parseFrom(contents)
-        check(chunk.sourcesCount in 1..INVENTORY_CHUNK_SIZE) {
-          "Invalid rank source snapshot chunk"
-        }
-        for (source in chunk.sourcesList) {
-          emit(
-            RawFingerprintSource(ScrubObjectVersion(source.uri, source.generation), source.archived)
-          )
-        }
-      }
-    }
-
   suspend fun rankCleanupComplete(): Boolean = storage.exists(RANKS_COMPLETE)
 
   suspend fun recordRankCleanupComplete() {
     storage.create(RANKS_COMPLETE, byteArrayOf(1))
-  }
-
-  suspend fun sawUnreadableRankSource(): Boolean = storage.exists(UNREADABLE_RANK_SOURCE)
-
-  suspend fun recordUnreadableRankSource() {
-    storage.create(UNREADABLE_RANK_SOURCE, byteArrayOf(1))
   }
 
   private fun ByteArray.toPlan(): SealedPlan {
@@ -664,14 +531,9 @@ class ImpressionDeletionManifests(
 
     private const val PLAN = "plan.pb"
     private const val RANKS_COMPLETE = "rank-cleanup-complete.pb"
-    private const val RANK_SOURCES = "rank-sources.pb"
-    private const val UNREADABLE_RANK_SOURCE = "unreadable-rank-source.pb"
     private const val INVENTORY_CHUNK_SIZE = 500
 
     private fun inventoryChunkKey(attempt: Int, index: Int) = "attempt-$attempt/inventory/$index.pb"
-
-    private fun rankSourceChunkKey(attempt: Int, index: Int) =
-      "attempt-$attempt/rank-sources/$index.pb"
 
     private fun batchKey(attempt: Int, index: Int) = "attempt-$attempt/batches/$index.pb"
 

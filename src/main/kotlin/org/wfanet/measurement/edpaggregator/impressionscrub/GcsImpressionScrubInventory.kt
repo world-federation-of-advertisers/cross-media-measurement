@@ -23,9 +23,10 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.emptyFlow
+import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.withContext
 import org.wfanet.measurement.edpaggregator.impressionscrub.GcsImpressionScrubFiles.ObjectPrefix
 import org.wfanet.measurement.edpaggregator.impressionscrub.GrpcImpressionScrubPublicationStore.PlannedFile
@@ -36,6 +37,7 @@ import org.wfanet.measurement.edpaggregator.impressionscrub.ImpressionDeletionIn
 import org.wfanet.measurement.edpaggregator.impressionscrub.ImpressionScrubPublicationStore.RankArchiveFamily
 import org.wfanet.measurement.edpaggregator.impressionscrub.ImpressionScrubPublicationStore.RetiredOnlyFile
 import org.wfanet.measurement.edpaggregator.service.RankIndexBlobKey
+import org.wfanet.measurement.edpaggregator.v1alpha.EncryptedDek
 import org.wfanet.measurement.edpaggregator.v1alpha.ListRawImpressionUploadFilesRequestKt
 import org.wfanet.measurement.edpaggregator.v1alpha.RankIndexBlob
 import org.wfanet.measurement.edpaggregator.v1alpha.RankIndexBlobServiceGrpcKt.RankIndexBlobServiceCoroutineStub
@@ -96,14 +98,6 @@ class GcsImpressionScrubInventory(
     inventory(ImpressionDeletionInventory.Objects(::listRaw))
       .list(cutoff, alreadyMatched)
       .flowOn(Dispatchers.IO)
-
-  /** Private archive copies fall outside the batch planner's raw-file namespace. */
-  fun streamSavedRawFingerprintSources(): Flow<RawFingerprintSource> {
-    val prefix = archives?.child("raw") ?: return emptyFlow()
-    return inventory(ImpressionDeletionInventory.Objects { view -> listRawPrefix(prefix, view) })
-      .archiveFingerprintSources()
-      .flowOn(Dispatchers.IO)
-  }
 
   private fun listRaw(view: View): Iterator<ListedGeneration> =
     rawPrefixes.asSequence().flatMap { listRawPrefix(it, view).asSequence() }.iterator()
@@ -194,16 +188,41 @@ class GcsImpressionScrubInventory(
     return live
   }
 
-  override suspend fun fingerprintSources(): List<ScrubObjectVersion> =
-    withContext(Dispatchers.IO) {
-      val prefixes = rawPrefixes + listOfNotNull(archives?.child("raw"))
-      prefixes.flatMap { rawGenerations(it, Storage.BlobListOption.versions(true)) }
+  /** Checks mappings from Metadata Storage and GCS metadata without opening rank maps. */
+  suspend fun firstUnmappedRankModelLine(
+    configuredModelLines: Set<String>,
+    versions: GcsImpressionScrubVersions,
+  ): String? {
+    val retired = mutableMapOf<String, String>()
+    val unmapped =
+      streamRankRegistrations().firstOrNull { blob ->
+        if (blob.cmmsModelLine in configuredModelLines) return@firstOrNull false
+        if (!blob.hasDeleteTime()) return@firstOrNull true
+        retired[rankUri(checkNotNull(rankPrefix), blob)] = blob.cmmsModelLine
+        false
+      }
+    if (unmapped != null) return unmapped.cmmsModelLine
+    if (retired.isEmpty()) return null
+    for ((uri, modelLine) in retired) {
+      if (versions.hasRetiredRankVersions(uri, active = null)) return modelLine
     }
+    val savedRanks = archives?.child("ranks")?.toUri() ?: return null
+    var missing: String? = null
+    versions.archiveUris(savedRanks).firstOrNull { uri ->
+      val archive = versions.currentArchive(uri) ?: versions.noncurrentArchive(uri)
+      missing = archive?.rankArchiveOriginUri()?.let { retired[it] }
+      missing != null
+    }
+    return missing
+  }
 
-  override suspend fun rankMaps(): List<PlannedFile> {
+  override suspend fun rankMaps(modelLines: Set<String>): List<PlannedFile> {
     val prefix = checkNotNull(rankPrefix)
-    val blobs = rankRegistrations()
-    val active = blobs.filterNot { it.hasDeleteTime() }.groupBy { rankUri(prefix, it) }
+    val active =
+      streamRankRegistrations()
+        .toList()
+        .filter { !it.hasDeleteTime() && it.cmmsModelLine in modelLines }
+        .groupBy { rankUri(prefix, it) }
     return active.map { (uri, entries) ->
       val entry = entries.single()
       val version = checkNotNull(current(uri)) { "A registered rank map is missing" }
@@ -218,31 +237,21 @@ class GcsImpressionScrubInventory(
     }
   }
 
-  override suspend fun retiredRankMaps(): List<String> {
+  override suspend fun archivedRankMaps(modelLines: Set<String>): List<RankArchiveFamily> {
     val prefix = checkNotNull(rankPrefix)
-    val blobs = rankRegistrations()
-    val active =
-      blobs.filterNot { it.hasDeleteTime() }.mapTo(mutableSetOf()) { rankUri(prefix, it) }
-    return blobs
-      .filter { it.hasDeleteTime() }
-      .map { rankUri(prefix, it) }
-      .distinct()
-      .filterNot { it in active }
-  }
-
-  override suspend fun archivedRankMaps(): List<RankArchiveFamily> {
-    val prefix = checkNotNull(rankPrefix)
-    return rankRegistrations()
+    return streamRankRegistrations()
+      .toList()
       .groupBy { rankUri(prefix, it) }
       .map { (uri, entries) ->
-        // Rank writers use a new attempt key for each map. We cannot guess the key
-        // of an archived generation if a URI was reused with another DEK.
-        val dek = entries.map { it.encryptedDek }.distinct().single()
+        val modelLine = entries.map { it.cmmsModelLine }.distinct().single()
         val active =
-          if (entries.any { !it.hasDeleteTime() })
+          if (modelLine in modelLines && entries.any { !it.hasDeleteTime() })
             checkNotNull(current(uri)) { "A registered rank map is missing" }.generation
           else null
-        val modelLine = entries.map { it.cmmsModelLine }.distinct().single()
+        // Only the model line is needed to exclude an unrelated archive.
+        val dek =
+          if (modelLine in modelLines) entries.map { it.encryptedDek }.distinct().single()
+          else EncryptedDek.getDefaultInstance()
         RankArchiveFamily(uri, active, dek, modelLine)
       }
   }
@@ -259,7 +268,7 @@ class GcsImpressionScrubInventory(
     return uri
   }
 
-  private suspend fun rankRegistrations(): List<RankIndexBlob> = buildList {
+  private fun streamRankRegistrations(): Flow<RankIndexBlob> = flow {
     var token: String? = null
     do {
       val page =
@@ -273,7 +282,7 @@ class GcsImpressionScrubInventory(
               token?.let { pageToken = it }
             }
           )
-      addAll(page.rankIndexBlobsList)
+      for (blob in page.rankIndexBlobsList) emit(blob)
       token = page.nextPageToken.ifEmpty { null }
     } while (token != null)
   }

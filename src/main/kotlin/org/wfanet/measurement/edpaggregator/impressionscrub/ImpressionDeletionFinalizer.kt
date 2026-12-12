@@ -33,7 +33,6 @@ class ImpressionDeletionFinalizer(
 ) : ImpressionDeletionBatchStager.Publisher {
   override suspend fun cleanRanks(
     request: ImpressionScrubRequest,
-    plan: SealedPlan,
     context: Context,
     attempt: ImpressionScrubAttempt,
     progress: ImpressionDeletionCoordinator.PublicationProgress,
@@ -41,26 +40,30 @@ class ImpressionDeletionFinalizer(
     val scope = request.scope
     catalog.withScope(request, attempt) { session ->
       validate(request, context, session)
-      progress.beginApplying()
       if (!context.manifests.rankCleanupComplete()) {
-        check(!context.manifests.sawUnreadableRankSource()) {
-          "Cannot verify rank cleanup because a required raw source was unreadable"
+        check(context.firstUnmappedRankModelLine() == null) {
+          "A retained rank map no longer has a scalar user ID mapping"
         }
+        progress.beginApplying()
         session.clearRankAssignments(
           scope,
-          ImpressionScrubIdList.read(files.readIdFile(request), "reference_bucket"),
+          ImpressionScrubIdList.read(
+            files.readIdFile(request),
+            "reference_bucket",
+            exactRankKeys = request.scope.purgeRankMaps,
+          ),
           attempt,
           files,
           rankUserIdColumnsByProvider[scope.dataProvider].orEmpty(),
           maxFilesInParallel,
-          context.manifests.rankSources(attempt.number, rankFingerprintSources(plan, context)),
-          onUnreadableRankArchive = { context.manifests.recordUnreadableRankSource() },
         )
         check(attempt.stagingUploads?.isSettled != false) {
           "Deletion pending: rank staging writes are not settled"
         }
         // If a retry follows cleanup but precedes fence release, it only has to release the fence.
         context.manifests.recordRankCleanupComplete()
+      } else {
+        progress.beginApplying()
       }
     }
   }
@@ -94,9 +97,12 @@ class ImpressionDeletionFinalizer(
       var cachedBuckets: Set<String>? = null
       suspend fun buckets(): Set<String> =
         cachedBuckets
-          ?: ImpressionScrubIdList.read(files.readIdFile(request), "reference_bucket").also {
-            cachedBuckets = it
-          }
+          ?: ImpressionScrubIdList.read(
+              files.readIdFile(request),
+              "reference_bucket",
+              exactRankKeys = request.scope.purgeRankMaps,
+            )
+            .also { cachedBuckets = it }
 
       val receipts = BatchReceipts(plan, context.manifests)
       progress.beginApplying()
@@ -129,98 +135,6 @@ class ImpressionDeletionFinalizer(
     }
     context.cleanupStaging()
   }
-
-  /** Uses only exact, proven misses to omit reads under the rank publication fence. */
-  private fun rankFingerprintSources(
-    plan: SealedPlan,
-    context: Context,
-  ): Flow<RawFingerprintSource> = flow {
-    val receipts = RankScanReceipts(plan, context.manifests)
-    suspend fun unreadable(): Nothing {
-      context.manifests.recordUnreadableRankSource()
-      error("Cannot identify rank entries: a required raw Parquet generation is unreadable")
-    }
-    suspend fun validateBaseline(before: IndexedFamily, current: ImpressionScrubFileFamily?) {
-      val old = before.family
-      val visible = buildSet {
-        current?.live?.let { add(it.number) }
-        current?.archived?.forEach { add(it.number) }
-      }
-      val missing = (listOfNotNull(old.live) + old.archived).filter { it.number !in visible }
-      if (missing.isEmpty()) return
-      val matches = receipts.forFamily(before)
-      for (generation in missing) {
-        if (ScrubObjectVersion(old.uri, generation.number) in matches) {
-          unreadable()
-        }
-      }
-    }
-    joinDeletionInventory(
-        context.manifests.indexedBaseline(plan),
-        context.inventory,
-        onMissing = { validateBaseline(it, null) },
-      ) {
-        it.family.uri
-      }
-      .collect { (baseline, family) ->
-        if (baseline != null) validateBaseline(baseline, family)
-        val matches = baseline?.let { receipts.forFamily(it) }
-        val checkedArchives =
-          baseline?.family?.archived.orEmpty().mapTo(mutableSetOf()) { it.number }
-        val checkedLive = baseline?.family?.live?.number
-        family.live?.let { live ->
-          val version = ScrubObjectVersion(family.uri, live.number)
-          // An archive that becomes live must pass live-column validation.
-          if (live.number != checkedLive || version in checkNotNull(matches)) {
-            emit(RawFingerprintSource(version, archived = false))
-          }
-        }
-        for (archive in family.archived) {
-          val version = ScrubObjectVersion(family.uri, archive.number)
-          if (
-            (archive.number != checkedLive && archive.number !in checkedArchives) ||
-              version in checkNotNull(matches)
-          ) {
-            emit(RawFingerprintSource(version, archived = true))
-          }
-        }
-      }
-    context.savedRawFingerprintSources.collect { emit(it) }
-  }
-
-  private class RankScanReceipts(
-    private val plan: SealedPlan,
-    private val manifests: ImpressionDeletionManifests,
-  ) {
-    private val recent = LinkedHashMap<Int, RankScanReceipt>(16, 0.75f, true)
-
-    suspend fun forFamily(baseline: IndexedFamily): Set<ScrubObjectVersion> {
-      val receipt =
-        recent[baseline.batchIndex]
-          ?: run {
-            val batch = manifests.loadBatch(plan, baseline.batchIndex)
-            RankScanReceipt(
-                batch.families.associateBy { it.uri },
-                checkNotNull(manifests.loadRankMatches(plan, batch)) {
-                  "A required rank scan receipt is missing"
-                },
-              )
-              .also {
-                recent[baseline.batchIndex] = it
-                if (recent.size > BATCH_RECEIPT_CACHE_SIZE) recent.remove(recent.keys.first())
-              }
-          }
-      check(receipt.families[baseline.family.uri] == baseline.family) {
-        "The inventory does not match its rank scan batch"
-      }
-      return receipt.matches
-    }
-  }
-
-  private data class RankScanReceipt(
-    val families: Map<String, ImpressionScrubFileFamily>,
-    val matches: Set<ScrubObjectVersion>,
-  )
 
   /**
    * Enumerates archives once under the fence. Batch receipts apply to exact generations only. When

@@ -367,7 +367,15 @@ class GcsImpressionScrubVersions(
       retained.size.toLong()
     }
 
-  data class Archive(val version: ScrubObjectVersion, val metadata: Map<String, String?>)
+  data class Archive(val version: ScrubObjectVersion, val metadata: Map<String, String?>) {
+    fun rankArchiveOriginUri(): String {
+      val origin = checkNotNull(metadata[ARCHIVE_ORIGIN]) { "Missing archive provenance" }
+      check((origin.substringAfterLast('#', "").toLongOrNull() ?: 0L) > 0L) {
+        "Missing original generation for a retained rank archive"
+      }
+      return origin.substringBeforeLast('#')
+    }
+  }
 
   /** Enumerates private archive object families, including those with only noncurrent versions. */
   fun archiveUris(prefix: String) =
@@ -390,6 +398,15 @@ class GcsImpressionScrubVersions(
   suspend fun currentArchive(uri: String): Archive? =
     withContext(Dispatchers.IO) {
       val blob = storage.get(objectId(uri)) ?: return@withContext null
+      Archive(ScrubObjectVersion(uri, blob.generation), blob.metadata.orEmpty())
+    }
+
+  /** Reads provenance when a private archive has only noncurrent generations. */
+  suspend fun noncurrentArchive(uri: String): Archive? =
+    withContext(Dispatchers.IO) {
+      val blob =
+        listExact(objectId(uri), Storage.BlobListOption.versions(true)).firstOrNull()
+          ?: return@withContext null
       Archive(ScrubObjectVersion(uri, blob.generation), blob.metadata.orEmpty())
     }
 
@@ -534,3 +551,5 @@ class GcsImpressionScrubVersions(
 }
 
 private const val RAW_RELOCATION_ORIGIN = "edpa-raw-relocation-origin"
+
+const val ARCHIVE_ORIGIN = "edpa-archive-origin"

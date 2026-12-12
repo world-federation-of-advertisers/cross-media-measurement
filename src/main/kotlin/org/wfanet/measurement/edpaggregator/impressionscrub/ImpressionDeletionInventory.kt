@@ -172,18 +172,6 @@ class ImpressionDeletionInventory(
     check(matched == total) { "Some raw impression registrations have no matching storage object" }
   }
 
-  /** Lists private archive sources without registration lookups or a live-object listing. */
-  fun archiveFingerprintSources(): Flow<RawFingerprintSource> = flow {
-    val versions = objects.list(View.VERSIONED)
-    while (versions.hasNext()) {
-      currentCoroutineContext().ensureActive()
-      val version = versions.next()
-      emit(
-        RawFingerprintSource(ScrubObjectVersion(version.uri, version.generation), archived = true)
-      )
-    }
-  }
-
   private fun listGenerationFamilies(): Flow<ListedFamily> = flow {
     val live = Cursor(objects.list(View.LIVE))
     val versioned = Cursor(objects.list(View.VERSIONED))

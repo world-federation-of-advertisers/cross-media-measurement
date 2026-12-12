@@ -23,7 +23,6 @@ import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.flow.flatMapMerge
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.fold
-import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.toList
 import org.wfanet.measurement.edpaggregator.v1alpha.EncryptedDek
 import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionScrubRequestParams.ArchivedFilesAction.PURGE_ARCHIVED_FILES
@@ -70,16 +69,12 @@ interface ImpressionScrubPublicationStore {
 
     fun activeFiles(): Flow<ScrubObjectVersion>
 
-    fun fingerprintSources(): Flow<RawFingerprintSource> =
-      activeFiles().map { RawFingerprintSource(it, archived = false) }
+    fun rankMaps(modelLines: Set<String>): Flow<ScrubRankMap> =
+      error("Rank-map purge is not configured")
 
-    fun rankMaps(): Flow<ScrubRankMap> = error("Rank-map purge is not configured")
-
-    fun retainedRankMaps(): Flow<ScrubObjectVersion> = error("Rank-map purge is not configured")
-
-    fun retiredRankMaps(): Flow<String> = error("Rank-map purge is not configured")
-
-    fun archivedRankMaps(): Flow<RankArchiveFamily> = error("Rank-map purge is not configured")
+    /** Origin metadata for all rank archives, with live generations resolved for selected lines. */
+    fun archivedRankMaps(modelLines: Set<String>): Flow<RankArchiveFamily> =
+      error("Rank-map purge is not configured")
 
     /** Prepared publications in this scope that are not committed to the authoritative catalog. */
     fun pendingPublications(): Flow<Publication>
@@ -214,9 +209,7 @@ class GcsImpressionScrubCatalog(
 
           override fun activeFiles(): Flow<ScrubObjectVersion> = scope.activeFiles()
 
-          override fun fingerprintSources() = scope.fingerprintSources()
-
-          override fun rankMaps() = scope.rankMaps()
+          override fun rankMaps(modelLines: Set<String>) = scope.rankMaps(modelLines)
 
           override suspend fun publishRankMap(original: ScrubRankMap, replacement: StagedRankMap) {
             publish(
@@ -229,43 +222,36 @@ class GcsImpressionScrubCatalog(
             )
           }
 
-          override suspend fun purgeRetiredRankMaps(): Long {
+          override suspend fun purgeRetiredRankMaps(modelLines: Set<String>): Long {
             check(scope.pendingPublications().firstOrNull() == null) {
               "Deletion pending: a staged publication needs reconciliation"
             }
-            var recoverable = deleteSavedArchives(archivePrefix?.let { "$it/ranks" })
-            scope.retainedRankMaps().collect { version ->
-              recoverable += versions.purgeRetired(version, emptySet())
+            val families = scope.archivedRankMaps(modelLines).toList().associateBy { it.uri }
+            var recoverable = 0L
+            val prefix = archivePrefix?.let { "$it/ranks" }
+            if (prefix != null) {
+              versions.archiveUris(prefix).collect { uri ->
+                val archive = versions.currentArchive(uri) ?: versions.noncurrentArchive(uri)
+                if (
+                  archive != null && rankArchiveFamily(families, archive).modelLine in modelLines
+                ) {
+                  recoverable += versions.purgeRetiredRankMap(uri)
+                }
+              }
             }
-            scope.retiredRankMaps().collect { uri ->
-              recoverable += versions.purgeRetiredRankMap(uri)
+            for (family in families.values) {
+              if (family.modelLine !in modelLines) continue
+              val generation = family.active
+              recoverable +=
+                if (generation == null) versions.purgeRetiredRankMap(family.uri)
+                else versions.purgeRetired(ScrubObjectVersion(family.uri, generation), emptySet())
             }
             return recoverable
           }
 
-          override suspend fun archivedRankModelLines(liveModelLines: Set<String>): Set<String> {
-            val prefix = "${checkNotNull(archivePrefix)}/ranks"
-            val families = scope.archivedRankMaps().toList().associateBy { it.uri }
-            val modelLines = liveModelLines.toMutableSet()
-            versions.archiveUris(prefix).collect { uri ->
-              val archive = versions.currentArchive(uri)
-              if (archive != null) {
-                modelLines += rankArchiveFamily(families, archive).modelLine
-              }
-            }
-            for (family in families.values) {
-              if (
-                family.modelLine !in modelLines &&
-                  versions.hasRetiredRankVersions(family.uri, family.active)
-              ) {
-                modelLines += family.modelLine
-              }
-            }
-            return modelLines - liveModelLines
-          }
-
           override suspend fun clearArchivedRankMaps(
-            stage: suspend (ScrubRankMap, String) -> StagedRankMap?
+            modelLines: Set<String>,
+            stage: suspend (ScrubRankMap, String) -> StagedRankMap?,
           ): Long {
             check(scope.pendingPublications().firstOrNull() == null) {
               "Deletion pending: a staged publication needs reconciliation"
@@ -273,9 +259,12 @@ class GcsImpressionScrubCatalog(
             val prefix = "${checkNotNull(archivePrefix)}/ranks"
             // Read registrations after the active swaps, so each retired original is
             // included.
-            val families = scope.archivedRankMaps().toList().associateBy { it.uri }
+            val families = scope.archivedRankMaps(modelLines).toList().associateBy { it.uri }
             var recoverable =
-              clearSavedArchives(prefix) { archive ->
+              clearSavedArchives(
+                prefix,
+                includes = { rankArchiveFamily(families, it).modelLine in modelLines },
+              ) { archive ->
                 val family = rankArchiveFamily(families, archive)
                 val dek = EncryptedDek.parseFrom(decode(archive, ARCHIVE_RANK_DEK))
                 val original =
@@ -290,6 +279,7 @@ class GcsImpressionScrubCatalog(
                 }
               }
             for (family in families.values) {
+              if (family.modelLine !in modelLines) continue
               recoverable +=
                 versions.transformRetired(
                   family.uri,
@@ -451,11 +441,16 @@ class GcsImpressionScrubCatalog(
 
   private suspend fun clearSavedArchives(
     prefix: String,
+    includes: ((GcsImpressionScrubVersions.Archive) -> Boolean)? = null,
     replace: suspend (GcsImpressionScrubVersions.Archive) -> Replacement?,
   ): Long {
     var recoverable = 0L
     versions.archiveUris(prefix).collect { uri ->
       val archive = versions.currentArchive(uri)
+      if (includes != null) {
+        val provenance = archive ?: versions.noncurrentArchive(uri) ?: return@collect
+        if (!includes(provenance)) return@collect
+      }
       if (archive == null) {
         // A private archive with only noncurrent versions cannot safely
         // be replaced using the current copy. Report it instead of losing its data.
@@ -519,17 +514,9 @@ class GcsImpressionScrubCatalog(
     families: Map<String, ImpressionScrubPublicationStore.RankArchiveFamily>,
     archive: GcsImpressionScrubVersions.Archive,
   ) =
-    checkNotNull(families[rankArchiveOriginUri(archive)]) {
+    checkNotNull(families[archive.rankArchiveOriginUri()]) {
       "Cannot find the original registration for a retained rank archive"
     }
-
-  private fun rankArchiveOriginUri(archive: GcsImpressionScrubVersions.Archive): String {
-    val origin = checkNotNull(archive.metadata[ARCHIVE_ORIGIN]) { "Missing archive provenance" }
-    check((origin.substringAfterLast('#', "").toLongOrNull() ?: 0L) > 0L) {
-      "Missing original generation for a retained rank archive"
-    }
-    return origin.substringBeforeLast('#')
-  }
 
   private fun rankMetadata(dek: EncryptedDek, checksum: ByteString): Map<String, String> =
     mapOf(
@@ -542,7 +529,6 @@ class GcsImpressionScrubCatalog(
       .decode(checkNotNull(archive.metadata[key]) { "Missing rank archive metadata" })
 
   companion object {
-    private const val ARCHIVE_ORIGIN = "edpa-archive-origin"
     private const val ARCHIVE_RANK_DEK = "edpa-archive-encrypted-dek"
     private const val ARCHIVE_RANK_CHECKSUM = "edpa-archive-checksum"
   }

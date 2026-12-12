@@ -149,29 +149,6 @@ class ImpressionDeletionInventoryTest {
     }
 
   @Test
-  fun `private archive listing uses only the version history with no registration lookups`() =
-    runBlocking<Unit> {
-      val source =
-        ImpressionDeletionInventory(
-          objects =
-            ImpressionDeletionInventory.Objects { view ->
-              check(view == View.VERSIONED)
-              listOf(ListedGeneration(B, 2, 200), ListedGeneration(B, 1, 100)).iterator()
-            },
-          registrations =
-            object : ImpressionDeletionInventory.Registrations {
-              override fun list(uris: List<String>): Flow<Registration> =
-                error("No private archive registrations")
-            },
-        )
-      assertThat(source.archiveFingerprintSources().toList())
-        .containsExactly(
-          RawFingerprintSource(ScrubObjectVersion(B, 2), archived = true),
-          RawFingerprintSource(ScrubObjectVersion(B, 1), archived = true),
-        )
-    }
-
-  @Test
   fun `does not count a registration twice when an earlier family moves to a later page`() =
     runBlocking<Unit> {
       val cutoff = Instant.parse("2026-12-03T17:00:00Z")

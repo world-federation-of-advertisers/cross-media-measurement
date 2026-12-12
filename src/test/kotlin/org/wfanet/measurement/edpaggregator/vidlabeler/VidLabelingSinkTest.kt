@@ -80,6 +80,7 @@ import org.wfanet.measurement.edpaggregator.rawimpressions.UserIdDigestExtractor
 import org.wfanet.measurement.edpaggregator.v1alpha.BlobDetails
 import org.wfanet.measurement.edpaggregator.v1alpha.LabeledImpression
 import org.wfanet.measurement.edpaggregator.v1alpha.LabeledImpressionKt
+import org.wfanet.measurement.edpaggregator.v1alpha.RankIndexBlob.BlobType.DAY_ONLY
 import org.wfanet.measurement.edpaggregator.v1alpha.VidLabelerParams
 import org.wfanet.measurement.edpaggregator.v1alpha.VidLabelerParamsKt
 import org.wfanet.measurement.edpaggregator.v1alpha.labelerInputFieldMapping
@@ -1367,11 +1368,7 @@ class VidLabelingSinkTest {
       }
       val originalChecksum = rankStore.writeBlob("ranks-original", dek, flowOf(rankMap))
       val scrubber = ParquetReferenceBucketScrubber(conf, conf)
-      val fingerprints = mutableSetOf<UserIdDigest>()
-      scrubber.collectRankFingerprints(source, "reference", setOf("42"), setOf(key)) { _, digest ->
-        fingerprints += digest
-      }
-      assertThat(fingerprints).containsExactly(rankDigest)
+      val fingerprints = setOf(rankDigest)
       assertThat(scrubber.stage(source, cleared, "reference", setOf("42"))).isTrue()
       val cleanedChecksum =
         checkNotNull(
@@ -1394,6 +1391,7 @@ class VidLabelingSinkTest {
           "modelProviders/mp/modelSuites/ms/modelLines/ml",
           listOf(
             rankIndexBlob {
+              blobType = DAY_ONLY
               poolOffset = 10_000L
               encryptedDek = dek
               blobUri = "ranks-cleared"

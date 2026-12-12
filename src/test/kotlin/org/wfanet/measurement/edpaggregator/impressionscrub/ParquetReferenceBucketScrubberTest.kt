@@ -20,7 +20,6 @@ import com.google.crypto.tink.KeyTemplates
 import com.google.crypto.tink.KeysetHandle
 import com.google.crypto.tink.RegistryConfiguration
 import com.google.crypto.tink.aead.AeadConfig
-import java.nio.ByteBuffer
 import java.nio.file.Files
 import kotlin.test.assertFailsWith
 import kotlinx.coroutines.runBlocking
@@ -42,8 +41,6 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import org.wfanet.measurement.common.crypto.tink.testing.FakeKmsClient
-import org.wfanet.measurement.edpaggregator.rawimpressions.UserIdDigest
-import org.wfanet.measurement.edpaggregator.rawimpressions.UserIdDigestExtractor
 import org.wfanet.measurement.storage.ParquetEncryptionConfig
 import org.wfanet.measurement.storage.ParquetKmsClient
 
@@ -443,18 +440,6 @@ class ParquetReferenceBucketScrubberTest {
     }
     val output = path("output.pq")
     val restrictedScrubber = ParquetReferenceBucketScrubber(scanConf, writeConf)
-    assertThat(restrictedScrubber.hasMatchingBucket(input, "bucket", setOf("11"), archived = false))
-      .isFalse()
-    assertThat(restrictedScrubber.hasMatchingBucket(input, "bucket", setOf("22"), archived = false))
-      .isTrue()
-    var matchingRankKeys = 0
-    restrictedScrubber.collectRankFingerprints(input, "bucket", setOf("22"), setOf("bucket")) {
-      column,
-      _ ->
-      assertThat(column).isEqualTo("bucket")
-      matchingRankKeys++
-    }
-    assertThat(matchingRankKeys).isEqualTo(1)
     assertThat(restrictedScrubber.stage(input, output, "bucket", setOf("11"))).isFalse()
     assertThat(Files.exists(temp.root.toPath().resolve("output.pq"))).isFalse()
 
@@ -482,127 +467,59 @@ class ParquetReferenceBucketScrubberTest {
   }
 
   @Test
-  fun `historical files without the column remain unchanged and do not contribute fingerprints`() =
-    runBlocking {
-      val parquet = ParquetReferenceBucketScrubber(conf, encryptedConf)
-      val source = source(conf)
-      val destination = path("historical-output.pq")
+  fun `historical files without the column remain unchanged`() = runBlocking {
+    val parquet = ParquetReferenceBucketScrubber(conf, encryptedConf)
+    val source = source(conf)
+    val destination = path("historical-output.pq")
 
-      assertThat(parquet.stage(source, destination, "added_later", setOf("22"), archived = true))
-        .isFalse()
-      assertThat(java.io.File(destination.toUri()).exists()).isFalse()
-      var fingerprints = 0
-      parquet.collectRankFingerprints(
-        source,
-        "added_later",
-        setOf("22"),
-        emptySet(),
-        archived = true,
-      ) { _, _ ->
-        fingerprints++
-      }
-      assertThat(fingerprints).isEqualTo(0)
-
-      try {
-        parquet.stage(source, destination, "added_later", setOf("22"))
-        throw AssertionError("An active raw file without the requested column must fail")
-      } catch (e: IllegalArgumentException) {
-        assertThat(e).hasMessageThat().contains("column is absent")
-      }
+    assertThat(parquet.stage(source, destination, "added_later", setOf("22"), archived = true))
+      .isFalse()
+    assertThat(java.io.File(destination.toUri()).exists()).isFalse()
+    try {
+      parquet.stage(source, destination, "added_later", setOf("22"))
+      throw AssertionError("An active raw file without the requested column must fail")
+    } catch (e: IllegalArgumentException) {
+      assertThat(e).hasMessageThat().contains("column is absent")
     }
-
-  @Test
-  fun `a file without a retained rank key can still have matching reference buckets cleared`() =
-    runBlocking {
-      val input = source(conf)
-      val output = path("no-rank-key-output.pq")
-      var rankKeys = 0
-
-      scrubber.collectRankFingerprints(input, "bucket", setOf("22"), setOf("new_user_id")) { _, _ ->
-        rankKeys++
-      }
-
-      assertThat(rankKeys).isEqualTo(0)
-      assertThat(scrubber.stage(input, output, "bucket", setOf("22"))).isTrue()
-      val rows = read(output, encryptedConf)
-      assertThat(rows.map { it.getFieldRepetitionCount("bucket") })
-        .containsExactly(0, 1, 0)
-        .inOrder()
-      assertThat(rows[1].getLong("bucket", 0)).isEqualTo(11L)
-    }
-
-  @Test
-  fun `collects labeling rank keys from signed and unsigned IDs on matching rows`() =
-    runBlocking<Unit> {
-      val schema =
-        MessageTypeParser.parseMessageType(
-          "message input { required binary bucket (STRING); " +
-            "optional int32 signed32; optional int32 unsigned32 (UINT_32); " +
-            "optional int64 signed64; optional int64 unsigned64 (UINT_64); " +
-            "optional binary text (STRING); optional binary empty_id (STRING); " +
-            "optional binary legacy; optional int64 missing_id; }"
-        )
-      val rows = SimpleGroupFactory(schema)
-      val input = path("rank-keys.pq")
-      val legacyId = byteArrayOf(-1, 0)
-      ExampleParquetWriter.builder(input).withConf(conf).withType(schema).build().use {
-        it.write(
-          rows
-            .newGroup()
-            .append("bucket", "match")
-            .append("signed32", -24)
-            .append("unsigned32", UInt.MAX_VALUE.toInt())
-            .append("signed64", 0L)
-            .append("unsigned64", ULong.MAX_VALUE.toLong())
-            .append("text", "4294967295")
-            .append("empty_id", "")
-            .append("legacy", Binary.fromConstantByteArray(legacyId))
-        )
-        it.write(rows.newGroup().append("bucket", "keep").append("unsigned32", 55))
-      }
-      val found = mutableListOf<Pair<String, UserIdDigest>>()
-      val userIdColumns = schema.fields.map { it.name }.filter { it != "bucket" }.toSet()
-
-      scrubber.collectRankFingerprints(input, "bucket", setOf("match"), userIdColumns) { key, digest
-        ->
-        found += key to digest
-      }
-
-      val extractor = UserIdDigestExtractor()
-      fun digest(id: String) = extractor.extract(ByteBuffer.wrap(id.encodeToByteArray()))
-      assertThat(found)
-        .containsExactly(
-          "signed32" to digest("-24"),
-          "unsigned32" to digest("4294967295"),
-          "signed64" to digest("0"),
-          "unsigned64" to digest("18446744073709551615"),
-          "text" to digest("4294967295"),
-          "legacy" to extractor.extract(ByteBuffer.wrap(legacyId)),
-        )
-    }
-
-  @Test
-  fun `rejects decimal rank keys even when physically stored as integers`() = runBlocking {
-    val schema =
-      MessageTypeParser.parseMessageType(
-        "message input { required binary bucket (STRING); optional int32 rank_key (DECIMAL(9,2)); }"
-      )
-    val input = path("decimal-rank-key.pq")
-    ExampleParquetWriter.builder(input).withConf(conf).withType(schema).build().use {
-      it.write(
-        SimpleGroupFactory(schema).newGroup().append("bucket", "match").append("rank_key", 42)
-      )
-    }
-
-    val failure =
-      assertFailsWith<IllegalArgumentException> {
-        scrubber.collectRankFingerprints(input, "bucket", setOf("match"), setOf("rank_key")) { _, _
-          ->
-          throw AssertionError("Invalid schema must not emit a rank key")
-        }
-      }
-    assertThat(failure).hasMessageThat().contains("Rank user ID column 'rank_key'")
   }
+
+  @Test
+  fun `rank cleanup CSV uses the same decimal integer keys as labeling`() =
+    runBlocking<Unit> {
+      for (type in listOf("int32 bucket (UINT_32)", "int64 bucket", "int64 bucket (UINT_64)")) {
+        val index = type.hashCode()
+        val schema = MessageTypeParser.parseMessageType("message input { required $type; }")
+        val input = path("rank-decimal-$index.pq")
+        val row = SimpleGroupFactory(schema).newGroup()
+        if (type.startsWith("int32")) row.append("bucket", 22) else row.append("bucket", 22L)
+        ExampleParquetWriter.builder(input).withConf(conf).withType(schema).build().use {
+          it.write(row)
+        }
+        fun ids(value: String) =
+          ImpressionScrubIdList.read(
+            "reference_bucket\n$value\n".encodeToByteArray(),
+            "reference_bucket",
+            exactRankKeys = true,
+          )
+        assertThat(scrubber.stage(input, path("miss-$index.pq"), "bucket", ids("0022\n+22\nabc")))
+          .isFalse()
+        assertThat(scrubber.stage(input, path("match-$index.pq"), "bucket", ids("22"))).isTrue()
+      }
+
+      val schema =
+        MessageTypeParser.parseMessageType("message input { required binary bucket (STRING); }")
+      val input = path("rank-string.pq")
+      ExampleParquetWriter.builder(input).withConf(conf).withType(schema).build().use {
+        it.write(SimpleGroupFactory(schema).newGroup().append("bucket", "0022"))
+      }
+      val ids =
+        ImpressionScrubIdList.read(
+          "reference_bucket\n0022\n".encodeToByteArray(),
+          "reference_bucket",
+          exactRankKeys = true,
+        )
+      assertThat(scrubber.stage(input, path("rank-string-output.pq"), "bucket", ids)).isTrue()
+    }
 
   private fun encryptedConfiguration(): Configuration {
     AeadConfig.register()

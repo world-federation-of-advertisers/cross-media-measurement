@@ -220,7 +220,12 @@ class ImpressionScrubAppRunner : BaseTeeAppRunner() {
             cleanupStaging = {
               versions.purgeBatchedStaging(staging.child("batched").child(planId).toUri())
             },
-            savedRawFingerprintSources = inventory.streamSavedRawFingerprintSources(),
+            firstUnmappedRankModelLine = {
+              inventory.firstUnmappedRankModelLine(
+                config.rankUserIdColumns[provider].orEmpty().keys,
+                versions,
+              )
+            },
             archiveInventory = { alreadyMatched ->
               inventory.streamRawFileFamilies(request.rawVersionCutoff, alreadyMatched)
             },

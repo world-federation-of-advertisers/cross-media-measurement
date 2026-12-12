@@ -14,7 +14,6 @@
 
 package org.wfanet.measurement.edpaggregator.impressionscrub
 
-import java.nio.ByteBuffer
 import java.security.MessageDigest
 import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.CoroutineDispatcher
@@ -53,8 +52,6 @@ import org.apache.parquet.schema.PrimitiveType
 import org.apache.parquet.schema.PrimitiveType.PrimitiveTypeName
 import org.apache.parquet.schema.Type
 import org.apache.parquet.schema.Types
-import org.wfanet.measurement.edpaggregator.rawimpressions.UserIdDigest
-import org.wfanet.measurement.edpaggregator.rawimpressions.UserIdDigestExtractor
 
 /** Streams an exact Parquet input into an unpublished replacement using the source schema. */
 class ParquetReferenceBucketScrubber(
@@ -62,23 +59,6 @@ class ParquetReferenceBucketScrubber(
   private val writeConfig: Configuration,
   private val stagingDispatcher: CoroutineDispatcher = Dispatchers.IO,
 ) {
-  /** Checks only the selected column for a match. */
-  suspend fun hasMatchingBucket(
-    source: Path,
-    column: String,
-    values: Set<String>,
-    archived: Boolean,
-  ): Boolean =
-    withContext(stagingDispatcher) {
-      val input = HadoopInputFile.fromPath(source, readConfig)
-      ParquetFileReader.open(input, HadoopReadOptions.builder(readConfig, source).build()).use {
-        file ->
-        val schema = file.footer.fileMetaData.schema
-        val field = referenceBucketField(schema, column, archived) ?: return@use false
-        hasMatchingBucket(file, schema, field, values)
-      }
-    }
-
   private fun referenceBucketField(
     schema: MessageType,
     column: String,
@@ -266,102 +246,6 @@ class ParquetReferenceBucketScrubber(
     }
   }
 
-  /** Reads the same user ID bytes that the ranker hashes, before the buckets are cleared. */
-  suspend fun collectRankFingerprints(
-    source: Path,
-    column: String,
-    values: Set<String>,
-    userIdColumns: Set<String>,
-    archived: Boolean = false,
-    emit: (column: String, digest: UserIdDigest) -> Unit,
-  ) =
-    withContext(Dispatchers.IO) {
-      val input = HadoopInputFile.fromPath(source, readConfig)
-      ParquetFileReader.open(input, HadoopReadOptions.builder(readConfig, source).build()).use {
-        file ->
-        val schema = file.footer.fileMetaData.schema
-        val filter = referenceBucketField(schema, column, archived) ?: return@use
-        val keyColumns = userIdColumns.filter(schema::containsField)
-        // A file without any of the configured keys could not have contributed to these ranks.
-        if (keyColumns.isEmpty()) return@use
-        val projected =
-          MessageType(
-            schema.name,
-            schema.fields.filter { it.name == column || it.name in keyColumns },
-          )
-        val matches = matcher(filter, projected.getFieldIndex(column), values)
-        val keyReaders =
-          keyColumns.associateWith { keyColumn ->
-            rankKeyReader(projected.getType(keyColumn), projected.getFieldIndex(keyColumn))
-          }
-        val digests = UserIdDigestExtractor()
-        file.setRequestedSchema(projected)
-        val columnIO = ColumnIOFactory().getColumnIO(projected, schema)
-        while (true) {
-          ensureActive()
-          val pages = file.readNextRowGroup() ?: break
-          pages.use {
-            val reader = columnIO.getRecordReader(pages, GroupRecordConverter(projected))
-            for (index in 0L until pages.rowCount) {
-              ensureActive()
-              val row = reader.read()
-              if (!matches(row)) continue
-              for ((keyColumn, readKey) in keyReaders) {
-                val bytes = readKey(row) ?: continue
-                emit(keyColumn, digests.extract(bytes))
-              }
-            }
-          }
-        }
-      }
-    }
-
-  private fun rankKeyReader(field: Type, index: Int): (Group) -> ByteBuffer? {
-    val badType = {
-      "Rank user ID column '${field.name}' must contain a scalar string, integer, or legacy binary ID"
-    }
-    require(field.isPrimitive && !field.isRepetition(Type.Repetition.REPEATED), badType)
-    val primitive = field.asPrimitiveType()
-    val annotation = primitive.logicalTypeAnnotation
-    val unsigned = annotation is IntLogicalTypeAnnotation && !annotation.isSigned
-    val readBytes: (Group) -> ByteBuffer =
-      when (primitive.primitiveTypeName) {
-        PrimitiveTypeName.BINARY ->
-          when (annotation) {
-            is StringLogicalTypeAnnotation -> { row ->
-                ByteBuffer.wrap(row.getBinary(index, 0).toStringUsingUTF8().encodeToByteArray())
-              }
-            // Older labelers could hash unannotated binary IDs as raw bytes.
-            null -> { row -> row.getBinary(index, 0).toByteBuffer() }
-            else -> throw IllegalArgumentException(badType())
-          }
-        PrimitiveTypeName.INT32 -> {
-          require(annotation == null || annotation is IntLogicalTypeAnnotation, badType)
-          fun(row: Group): ByteBuffer {
-            val id = row.getInteger(index, 0)
-            val decimal = if (unsigned) id.toUInt().toString() else id.toString()
-            return ByteBuffer.wrap(decimal.encodeToByteArray())
-          }
-        }
-        PrimitiveTypeName.INT64 -> {
-          require(annotation == null || annotation is IntLogicalTypeAnnotation, badType)
-          fun(row: Group): ByteBuffer {
-            val id = row.getLong(index, 0)
-            val decimal = if (unsigned) id.toULong().toString() else id.toString()
-            return ByteBuffer.wrap(decimal.encodeToByteArray())
-          }
-        }
-        else -> throw IllegalArgumentException(badType())
-      }
-
-    // Pool assignment skips missing and empty IDs. Numeric IDs have the same decimal UTF-8
-    // representation as in VID labeling, and zero is a real ID.
-    return { row ->
-      if (row.getFieldRepetitionCount(index) == 0) null
-      else readBytes(row).takeIf { it.hasRemaining() }
-    }
-  }
-
   private fun CoroutineScope.hasMatchingBucket(
     file: ParquetFileReader,
     schema: MessageType,
@@ -408,6 +292,7 @@ class ParquetReferenceBucketScrubber(
 
   private fun compileMatcher(type: PrimitiveType, values: Set<String>): BucketMatcher {
     val annotation = type.logicalTypeAnnotation
+    val exactRankKeys = (values as? ReferenceBucketIds)?.exactRankKeys == true
     return when (type.primitiveTypeName) {
       PrimitiveTypeName.INT32 -> {
         require(
@@ -418,10 +303,12 @@ class ParquetReferenceBucketScrubber(
           "Reference bucket column must use a UTF-8 string, unsigned 32-bit integer, or 64-bit integer"
         }
         val ids =
-          values.mapTo(mutableSetOf()) {
-            val id = it.toUIntOrNull()
-            requireNotNull(id) { "Reference bucket is outside the Parquet integer column range" }
-              .toInt()
+          values.mapNotNullTo(HashSet()) { value ->
+            val id = value.toUIntOrNull()
+            if (exactRankKeys) id?.takeIf { it.toString() == value }?.toInt()
+            else
+              requireNotNull(id) { "Reference bucket is outside the Parquet integer column range" }
+                .toInt()
           }
         val match: BucketMatcher = { row, index -> row.getInteger(index, 0) in ids }
         match
@@ -432,9 +319,15 @@ class ParquetReferenceBucketScrubber(
         }
         val signed = annotation !is IntLogicalTypeAnnotation || annotation.isSigned
         val ids =
-          values.mapTo(mutableSetOf()) {
-            val id = if (signed) it.toLongOrNull() else it.toULongOrNull()?.toLong()
-            requireNotNull(id) { "Reference bucket is outside the Parquet integer column range" }
+          values.mapNotNullTo(HashSet()) { value ->
+            val id = if (signed) value.toLongOrNull() else value.toULongOrNull()?.toLong()
+            if (exactRankKeys) {
+              // A value such as "0042" can be an exact string key, but is not the
+              // decimal representation of the integer 42 that the ranker hashes.
+              id?.takeIf { (if (signed) it.toString() else it.toULong().toString()) == value }
+            } else {
+              requireNotNull(id) { "Reference bucket is outside the Parquet integer column range" }
+            }
           }
         val match: BucketMatcher = { row, index -> row.getLong(index, 0) in ids }
         match
@@ -500,7 +393,10 @@ class ParquetReferenceBucketScrubber(
 private typealias BucketMatcher = (Group, Int) -> Boolean
 
 /** Reuses the typed lookup for every file with the same column type in this ID list's lifetime. */
-internal class ReferenceBucketIds(private val values: Set<String>) : Set<String> by values {
+internal class ReferenceBucketIds(
+  private val values: Set<String>,
+  val exactRankKeys: Boolean = false,
+) : Set<String> by values {
   private val lookups = ConcurrentHashMap<ColumnType, BucketMatcher>()
 
   fun matcher(type: PrimitiveType, compile: () -> BucketMatcher): BucketMatcher =

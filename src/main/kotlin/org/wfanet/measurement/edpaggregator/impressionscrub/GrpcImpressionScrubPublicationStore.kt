@@ -52,14 +52,12 @@ class GrpcImpressionScrubPublicationStore(
 
     suspend fun plannedFiles(): List<PlannedFile>
 
-    suspend fun fingerprintSources(): List<ScrubObjectVersion> =
+    suspend fun rankMaps(modelLines: Set<String>): List<PlannedFile> =
       error("Rank-map purge is not configured")
 
-    suspend fun rankMaps(): List<PlannedFile> = error("Rank-map purge is not configured")
-
-    suspend fun retiredRankMaps(): List<String> = error("Rank-map purge is not configured")
-
-    suspend fun archivedRankMaps(): List<ImpressionScrubPublicationStore.RankArchiveFamily> =
+    suspend fun archivedRankMaps(
+      modelLines: Set<String>
+    ): List<ImpressionScrubPublicationStore.RankArchiveFamily> =
       error("Rank-map archive rewriting is not configured")
 
     suspend fun retiredOnlyFiles(): List<ImpressionScrubPublicationStore.RetiredOnlyFile>
@@ -197,27 +195,14 @@ class GrpcImpressionScrubPublicationStore(
       for (file in files) emit(file.live)
     }
 
-    override fun fingerprintSources() = flow {
-      // Check the live raw namespace against the catalog before reading historical
-      // generations.
-      val active = inventory.plannedFiles().mapTo(hashSetOf()) { it.live }
-      for (version in inventory.fingerprintSources()) {
-        emit(RawFingerprintSource(version, archived = version !in active))
-      }
-    }
-
-    override fun rankMaps() = flow {
-      val files = inventory.rankMaps()
+    override fun rankMaps(modelLines: Set<String>) = flow {
+      val files = inventory.rankMaps(modelLines)
       planned = files.associateBy { it.live }
       for (file in files) emit((file.publicationTarget as Target.Rank).map)
     }
 
-    override fun retainedRankMaps() = flow { for (file in inventory.rankMaps()) emit(file.live) }
-
-    override fun retiredRankMaps() = flow { for (uri in inventory.retiredRankMaps()) emit(uri) }
-
-    override fun archivedRankMaps() = flow {
-      for (family in inventory.archivedRankMaps()) emit(family)
+    override fun archivedRankMaps(modelLines: Set<String>) = flow {
+      for (family in inventory.archivedRankMaps(modelLines)) emit(family)
     }
 
     override fun pendingPublications() = flow {

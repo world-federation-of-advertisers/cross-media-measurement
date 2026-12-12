@@ -346,12 +346,12 @@ class ImpressionScrubCloudTest {
             writeBytes(
               kms
                 .getAead(setting("input-kms-key"))
-                .encrypt(csv(selectedBucket).encodeToByteArray(), byteArrayOf())
+                .encrypt(csv("erase-me").encodeToByteArray(), byteArrayOf())
             )
           }
         val rawGenerations = rawObjects.associateWith { live(storage, it).generation }
         val purgeRanksAndArchives = listOf("--purge-rank-maps", "--purge-archived-files")
-        submitAndWait(purgeRanksAndArchives, rankCsv, target, "edp-kms")
+        submitAndWait(purgeRanksAndArchives, rankCsv, RANK_USER_ID, "edp-kms")
         checkPrivateStagingCleared()
         checkRawCatalog()
         val expectedRawArchives = priorRawVersions.toMutableMap()
@@ -437,8 +437,8 @@ class ImpressionScrubCloudTest {
         fun savedGenerations() =
           (archiveVersions("raw") + archiveVersions("ranks")).map { it.blobId }
         val savedBeforeRepeat = savedGenerations()
-        // Use a fresh request ID to exercise the worker again with the same reference bucket.
-        submitAndWait(purgeRanksAndArchives, rankCsv, target, "edp-kms")
+        // Use a fresh request ID to exercise the worker again with the same rank key.
+        submitAndWait(purgeRanksAndArchives, rankCsv, RANK_USER_ID, "edp-kms")
         checkPrivateStagingCleared()
         checkRawCatalog()
         checkLiveGenerations(current)
@@ -452,7 +452,7 @@ class ImpressionScrubCloudTest {
         submitAndWait(
           listOf("--purge-rank-maps", "--delete-archived-files"),
           unmatchedCsv,
-          target,
+          RANK_USER_ID,
           "plaintext",
         )
         checkPrivateStagingCleared()

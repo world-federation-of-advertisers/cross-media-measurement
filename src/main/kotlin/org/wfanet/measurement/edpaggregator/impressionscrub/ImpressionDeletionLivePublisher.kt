@@ -89,9 +89,12 @@ class ImpressionDeletionLivePublisher(
         ids?.let {
           return it
         }
-        return ImpressionScrubIdList.read(files.readIdFile(request), "reference_bucket").also {
-          ids = it
-        }
+        return ImpressionScrubIdList.read(
+            files.readIdFile(request),
+            "reference_bucket",
+            exactRankKeys = request.scope.purgeRankMaps,
+          )
+          .also { ids = it }
       } finally {
         mutex.unlock()
       }
