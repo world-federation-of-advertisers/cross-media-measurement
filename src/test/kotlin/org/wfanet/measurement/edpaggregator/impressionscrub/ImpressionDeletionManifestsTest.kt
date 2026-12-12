@@ -27,7 +27,6 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
-import kotlinx.coroutines.flow.asFlow
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
@@ -87,24 +86,6 @@ class ImpressionDeletionManifestsTest {
       )
       val failure = assertFailsWith<IllegalStateException> { manifests.loadReceipt(plan, batch) }
       assertThat(failure).hasMessageThat().contains("without clearing all configured identities")
-    }
-
-  @Test
-  fun `rank source snapshot survives a retry after an archive disappears`() =
-    runBlocking<Unit> {
-      val manifests = ImpressionDeletionManifests(MemoryImpressionDeletionManifestObjects())
-      val sources =
-        (1L..501L).map {
-          RawFingerprintSource(
-            ScrubObjectVersion("gs://fixture/archives/$it.parquet", it),
-            archived = true,
-          )
-        }
-      assertThat(manifests.rankSources(1, sources.asFlow()).toList())
-        .containsExactlyElementsIn(sources)
-        .inOrder()
-      val retry = manifests.rankSources(2, flow { error("Retry must not relist rank inputs") })
-      assertThat(retry.toList()).containsExactlyElementsIn(sources).inOrder()
     }
 
   @Test
@@ -395,31 +376,40 @@ class ImpressionDeletionManifestsTest {
       val plan = manifests.seal(2, config, flowOf(family(2), family(3)))
       assertThat(plan.attempt).isEqualTo(2)
       assertThat(plan.dispatch.maxConcurrentBatches).isEqualTo(3)
-      assertThat(manifests.loadBatch(plan, 0).families).containsExactly(family(2))
-      assertThat(manifests.loadBatch(plan, 1).families).containsExactly(family(3))
-      assertThat(manifests.baseline(plan).toList()).containsExactly(family(2), family(3)).inOrder()
+      assertThat(manifests.loadBatch(plan, 0).families)
+        .containsExactly(family(2).withoutPlanningSizes())
+      assertThat(manifests.loadBatch(plan, 1).families)
+        .containsExactly(family(3).withoutPlanningSizes())
       val retry = manifests.seal(3, configuration(lanes = 4), emptyFlow())
       assertThat(retry).isEqualTo(plan)
+      assertThat(manifests.baseline(plan).toList())
+        .containsExactlyElementsIn(listOf(0, 1).flatMap { manifests.loadBatch(plan, it).families })
+        .inOrder()
     }
 
   @Test
   fun `mixed-date batches preserve per-file dates and inventory assignments`() =
     runBlocking<Unit> {
       val manifests = ImpressionDeletionManifests(MemoryImpressionDeletionManifestObjects())
-      val a = family(1)
-      val b = family(2).copy(eventDate = a.eventDate!!.plusDays(1))
-      val c = family(3).copy(eventDate = b.eventDate)
-      val plan =
-        manifests.seal(
-          1,
-          ImpressionDeletionBatchConfiguration(ImpressionScrubBatchLimits(maxFilesPerBatch = 2)),
-          flowOf(a, b, c),
-        )
+      val early = family(1)
+      val later = checkNotNull(early.eventDate).plusDays(1)
+      val b = family(2).copy(eventDate = later)
+      val c = family(3).copy(eventDate = later)
+      val config =
+        ImpressionDeletionBatchConfiguration(ImpressionScrubBatchLimits(maxFilesPerBatch = 2))
 
-      assertThat(manifests.loadBatch(plan, 0).families).containsExactly(a, b).inOrder()
-      assertThat(manifests.loadBatch(plan, 1).families).containsExactly(c)
-      assertThat(manifests.indexedBaseline(plan).toList().map { it.family to it.batchIndex })
-        .containsExactly(a to 0, b to 0, c to 1)
+      val plan = manifests.seal(1, config, flowOf(early, b, c))
+
+      assertThat(manifests.loadBatch(plan, 0).families)
+        .containsExactly(early.withoutPlanningSizes(), b.withoutPlanningSizes())
+        .inOrder()
+      assertThat(manifests.loadBatch(plan, 1).families).containsExactly(c.withoutPlanningSizes())
+      assertThat(manifests.indexedBaseline(plan).toList())
+        .containsExactly(
+          ImpressionDeletionManifests.IndexedFamily(early.withoutPlanningSizes(), 0),
+          ImpressionDeletionManifests.IndexedFamily(b.withoutPlanningSizes(), 0),
+          ImpressionDeletionManifests.IndexedFamily(c.withoutPlanningSizes(), 1),
+        )
         .inOrder()
     }
 
@@ -461,6 +451,29 @@ class ImpressionDeletionManifestsTest {
     }
 
   @Test
+  fun `staging checks predecessor presence but receipt creation validates it`() =
+    runBlocking<Unit> {
+      val storage = MemoryImpressionDeletionManifestObjects()
+      val manifests = ImpressionDeletionManifests(storage)
+      val plan = manifests.seal(1, configuration(lanes = 1), flowOf(family(1), family(2)))
+      val batch = manifests.loadBatch(plan, 1)
+      storage.readKeys.clear()
+
+      assertFailsWith<IllegalStateException> { manifests.assertPredecessorStaged(plan, 1) }
+
+      // This object passes the metadata check but cannot prove that its batch completed.
+      storage.create(
+        "attempt-1/receipts/0.pb",
+        ImpressionDeletionBatchReceipt.newBuilder().setIndex(7).build().toByteArray(),
+      )
+      manifests.assertPredecessorStaged(plan, 1)
+      assertThat(storage.readKeys).isEmpty()
+
+      assertFailsWith<IllegalStateException> { manifests.recordReceipt(plan, batch, emptyList()) }
+      assertThat(manifests.loadReceipt(plan, batch)).isNull()
+    }
+
+  @Test
   fun `rejects a receipt for a batch that differs from the sealed inventory`() =
     runBlocking<Unit> {
       val manifests = ImpressionDeletionManifests(MemoryImpressionDeletionManifestObjects())
@@ -497,6 +510,24 @@ class ImpressionDeletionManifestsTest {
   }
 
   @Test
+  fun `byte limits apply before saving live and archived generations without sizes`() =
+    runBlocking<Unit> {
+      val manifests = ImpressionDeletionManifests(MemoryImpressionDeletionManifestObjects())
+      val first = family(1).copy(archived = listOf(Generation(3, 40), Generation(4, 80)))
+      val second = family(2)
+      val config =
+        ImpressionDeletionBatchConfiguration(ImpressionScrubBatchLimits(maxBytesPerBatch = 200))
+
+      val plan = manifests.seal(1, config, flowOf(first, second))
+
+      assertThat(plan.dispatch.batchCount).isEqualTo(2)
+      assertThat(manifests.loadBatch(plan, 0).families)
+        .containsExactly(first.withoutPlanningSizes())
+      assertThat(manifests.loadBatch(plan, 1).families)
+        .containsExactly(second.withoutPlanningSizes())
+    }
+
+  @Test
   fun `reads deployment limits for files bytes and workers`() {
     val properties =
       Properties().apply {
@@ -519,6 +550,12 @@ class ImpressionDeletionManifestsTest {
         LocalDate.of(2026, 12, 2),
         Generation(index, 100),
         emptyList(),
+      )
+
+    fun ImpressionScrubFileFamily.withoutPlanningSizes() =
+      copy(
+        live = live?.copy(sizeBytes = null),
+        archived = archived.map { it.copy(sizeBytes = null) },
       )
 
     fun configuration(lanes: Int) =

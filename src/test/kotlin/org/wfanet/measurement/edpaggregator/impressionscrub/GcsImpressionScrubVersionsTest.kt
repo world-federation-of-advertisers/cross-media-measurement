@@ -26,8 +26,8 @@ import com.google.common.truth.Truth.assertThat
 import java.nio.ByteBuffer
 import java.time.Instant
 import java.time.ZoneOffset
+import kotlin.test.assertFailsWith
 import kotlinx.coroutines.runBlocking
-import org.junit.Assert.assertThrows
 import org.junit.Test
 import org.mockito.kotlin.any
 import org.mockito.kotlin.argumentCaptor
@@ -60,7 +60,7 @@ class GcsImpressionScrubVersionsTest {
     whenever(storage.get(activeId.bucket)).thenReturn(bucket)
     whenever(bucket.versioningEnabled()).thenReturn(false)
 
-    assertThrows(IllegalStateException::class.java) {
+    assertFailsWith<IllegalStateException> {
       runBlocking { versions.publish(active, ScrubObjectVersion("gs://staging/verified", 81L)) }
     }
     verify(storage, never()).copy(any<Storage.CopyRequest>())
@@ -171,7 +171,7 @@ class GcsImpressionScrubVersionsTest {
     whenever(copy.result).thenReturn(saved)
     whenever(storage.copy(any<Storage.CopyRequest>())).thenReturn(copy)
 
-    assertThrows(IllegalStateException::class.java) {
+    assertFailsWith<IllegalStateException> {
       runBlocking { versions.writeArchive(staged, archive, null, mapOf("origin" to "generation")) }
     }
     assertThat(versions.writeArchive(staged, archive, 19L, mapOf("origin" to "generation")))
@@ -201,7 +201,7 @@ class GcsImpressionScrubVersionsTest {
       whenever(storage.list(activeId.bucket, prefix, Storage.BlobListOption.versions(true)))
         .thenReturn(visible)
 
-      assertThrows(IllegalStateException::class.java) {
+      assertFailsWith<IllegalStateException> {
         runBlocking {
           versions.transformRetired(active.uri, active.generation, setOf(91L)) {
             error("Archive copy was not verified")
@@ -352,7 +352,7 @@ class GcsImpressionScrubVersionsTest {
     whenever(storage.list(activeId.bucket, prefix, Storage.BlobListOption.versions(true)))
       .thenReturn(listing)
 
-    assertThrows(IllegalStateException::class.java) {
+    assertFailsWith<IllegalStateException> {
       runBlocking { versions.purgeRetiredOnly(active.uri, emptySet()) }
     }
 
@@ -370,9 +370,7 @@ class GcsImpressionScrubVersionsTest {
     whenever(storage.list(activeId.bucket, prefix, Storage.BlobListOption.versions(true)))
       .thenReturn(listing)
 
-    assertThrows(StorageException::class.java) {
-      runBlocking { versions.purgeRetired(active, emptySet()) }
-    }
+    assertFailsWith<StorageException> { runBlocking { versions.purgeRetired(active, emptySet()) } }
 
     verify(storage, never()).delete(obsolete.blobId, Storage.BlobSourceOption.generationMatch(94L))
   }
@@ -399,9 +397,7 @@ class GcsImpressionScrubVersionsTest {
 
     assertThat(versions.reconcile(active, staged)).isEqualTo(active.copy(generation = 14L))
 
-    assertThrows(IllegalStateException::class.java) {
-      runBlocking { versions.reconcile(active, staged) }
-    }
+    assertFailsWith<IllegalStateException> { runBlocking { versions.reconcile(active, staged) } }
     Unit
   }
 
@@ -447,8 +443,8 @@ class GcsImpressionScrubVersionsTest {
 
     assertThat(versions.reconcileRankReplacement(active, staged, replacementUri))
       .isEqualTo(expected)
-    assertThrows(IllegalStateException::class.java) {
-      runBlocking { versions.reconcileRankReplacement(active, staged, replacementUri) }
+    assertFailsWith<IllegalStateException> {
+      versions.reconcileRankReplacement(active, staged, replacementUri)
     }
     Unit
   }
@@ -467,7 +463,7 @@ class GcsImpressionScrubVersionsTest {
       .thenReturn(all, retained, empty)
     val staging = "gs://bucket/edp/private-stage"
     val error =
-      assertThrows(IllegalStateException::class.java) {
+      assertFailsWith<IllegalStateException> {
         runBlocking { versions.purgeStagedReplacements(staging, 1) }
       }
     assertThat(error).hasMessageThat().contains("staged impression replacements remain recoverable")

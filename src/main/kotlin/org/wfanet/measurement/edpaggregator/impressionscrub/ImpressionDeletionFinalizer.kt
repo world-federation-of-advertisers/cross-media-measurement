@@ -16,6 +16,7 @@ package org.wfanet.measurement.edpaggregator.impressionscrub
 
 import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.flow
 import org.wfanet.measurement.edpaggregator.impressionscrub.ImpressionDeletionBatchStager.Context
 import org.wfanet.measurement.edpaggregator.impressionscrub.ImpressionDeletionManifests.IndexedFamily
@@ -43,9 +44,6 @@ class ImpressionDeletionFinalizer(
       validate(request, context, session)
       progress.beginApplying()
       if (!context.manifests.rankCleanupComplete()) {
-        check(!context.manifests.sawUnreadableRankSource()) {
-          "Cannot verify rank cleanup because a required raw source was unreadable"
-        }
         session.clearRankAssignments(
           scope,
           ImpressionScrubIdList.read(files.readIdFile(request), "reference_bucket"),
@@ -53,8 +51,7 @@ class ImpressionDeletionFinalizer(
           files,
           rankUserIdColumnsByProvider[scope.dataProvider].orEmpty(),
           maxFilesInParallel,
-          context.manifests.rankSources(attempt.number, rankFingerprintSources(plan, context)),
-          onUnreadableRankArchive = { context.manifests.recordUnreadableRankSource() },
+          rankFingerprintSources(plan, context),
         )
         check(attempt.stagingUploads?.isSettled != false) {
           "Deletion pending: rank staging writes are not settled"
@@ -136,10 +133,6 @@ class ImpressionDeletionFinalizer(
     context: Context,
   ): Flow<RawFingerprintSource> = flow {
     val receipts = RankScanReceipts(plan, context.manifests)
-    suspend fun unreadable(): Nothing {
-      context.manifests.recordUnreadableRankSource()
-      error("Cannot identify rank entries: a required raw Parquet generation is unreadable")
-    }
     suspend fun validateBaseline(before: IndexedFamily, current: ImpressionScrubFileFamily?) {
       val old = before.family
       val visible = buildSet {
@@ -150,8 +143,8 @@ class ImpressionDeletionFinalizer(
       if (missing.isEmpty()) return
       val matches = receipts.forFamily(before)
       for (generation in missing) {
-        if (ScrubObjectVersion(old.uri, generation.number) in matches) {
-          unreadable()
+        check(ScrubObjectVersion(old.uri, generation.number) !in matches) {
+          "Cannot identify rank entries: a required raw Parquet generation is unreadable"
         }
       }
     }
@@ -185,7 +178,7 @@ class ImpressionDeletionFinalizer(
           }
         }
       }
-    context.savedRawFingerprintSources.collect { emit(it) }
+    emitAll(context.savedRawFingerprintSources)
   }
 
   private class RankScanReceipts(
@@ -257,12 +250,10 @@ class ImpressionDeletionFinalizer(
           }
           val reusable = family.archived.filter { it.number in scanned }
           if (reusable.isNotEmpty()) {
-            val receipt = receipts.forFamily(baseline)
+            val replacements = receipts.forFamily(baseline)
             for (generation in reusable) {
-              val version = ScrubObjectVersion(family.uri, generation.number)
-              if (version !in receipt.unavailableArchives) {
-                checked[generation.number] = receipt.replacements[version]
-              }
+              checked[generation.number] =
+                replacements[ScrubObjectVersion(family.uri, generation.number)]
             }
           }
         }
@@ -298,19 +289,18 @@ class ImpressionDeletionFinalizer(
     // GCS name order can interleave days and their corresponding batches.
     private val recent = LinkedHashMap<Int, BatchReceipt>(16, 0.75f, true)
 
-    suspend fun forFamily(baseline: IndexedFamily): BatchReceipt {
+    suspend fun forFamily(baseline: IndexedFamily): Map<ScrubObjectVersion, ScrubObjectVersion> {
       val receipt =
         recent[baseline.batchIndex]
           ?: run {
             val batch = manifests.loadBatch(plan, baseline.batchIndex)
             val staged =
-              checkNotNull(manifests.loadBatchResult(plan, batch)) {
+              checkNotNull(manifests.loadReceipt(plan, batch)) {
                 "A required batch receipt is missing"
               }
             BatchReceipt(
                 batch.families.associateBy { it.uri },
-                staged.replacements.associate { it.original to it.staged },
-                staged.unavailableArchives,
+                staged.associate { it.original to it.staged },
               )
               .also {
                 recent[baseline.batchIndex] = it
@@ -320,14 +310,13 @@ class ImpressionDeletionFinalizer(
       check(receipt.families[baseline.family.uri] == baseline.family) {
         "The inventory does not match its batch"
       }
-      return receipt
+      return receipt.replacements
     }
   }
 
   private data class BatchReceipt(
     val families: Map<String, ImpressionScrubFileFamily>,
     val replacements: Map<ScrubObjectVersion, ScrubObjectVersion>,
-    val unavailableArchives: Set<ScrubObjectVersion>,
   )
 
   private companion object {
