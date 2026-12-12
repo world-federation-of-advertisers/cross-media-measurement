@@ -98,44 +98,36 @@ route as for other EDPA WorkItems. Add this queue to the Control Plane config on
 and worker are ready. The queue accepts
 `type.googleapis.com/wfa.measurement.securecomputation.controlplane.v1alpha.WorkItem.WorkItemParams`.
 
-### Disable GCS soft delete before enabling deletion
+### Manage GCS soft-delete retention
 
-The worker processes live and noncurrent generations from GCS Object Versioning.
-It does not list, restore, or remove soft-deleted objects. Disable the bucket's
-soft delete policy for every configured raw, managed raw,
-private staging, rank-map, and request input bucket. Keep soft delete disabled
-while these buckets are used for deletion. GCS applies this setting to the whole
-bucket; use dedicated buckets if other data requires soft delete.
+Operators manage soft-deleted copies separately under their market's erasure
+policy. EDPA cleans registered data and verifies cleanup of live and
+noncurrent staging generations. GCS can retain soft-deleted copies of raw
+files, rank maps, request files, and staging objects until their retention
+expires.
 
-1. Disable soft delete on each bucket where it is enabled. For Terraform-managed buckets,
-   set `soft_delete_policy { retention_duration_seconds = 0 }` and apply the Terraform
-   configuration. For buckets you manage directly, use the Google Cloud CLI.
+The Terraform fixture disables soft delete. Use the same setting on a
+dedicated staging bucket if the market wants GCS to remove temporary copies
+when EDPA deletes them.
 
-   ```sh
-   gcloud storage buckets update --clear-soft-delete gs://BUCKET
-   ```
+```hcl
+soft_delete_policy {
+  retention_duration_seconds = 0
+}
+```
 
-   Confirm that each bucket reports `softDeletePolicy.retentionDurationSeconds` of
-   `0` with `gcloud storage buckets describe gs://BUCKET --raw --format=json`.
-   GCS enables soft delete by default on new buckets.
-2. For each bucket that had soft delete enabled, list the objects GCS still retains.
-
-   ```sh
-   gcloud storage ls 'gs://BUCKET/**' --soft-deleted
-   ```
-
-   GCS keeps previously soft-deleted objects until their original retention periods
-   expire. Confirm that the [soft-deleted object listing](https://cloud.google.com/storage/docs/use-soft-deleted-objects#list-all-soft-deleted-objects)
-   shows no objects before accepting deletion requests. Resolve any permission or
-   request errors and run the listing again.
-3. When upgrading a worker that supported soft-deleted files, finish all active
-   deletions before switching worker versions.
+For a directly managed bucket, use
+`gcloud storage buckets update --clear-soft-delete gs://BUCKET` to disable soft
+delete. List copies that GCS retains with
+`gcloud storage ls 'gs://BUCKET/**' --soft-deleted`. Copies that already
+entered soft delete keep their original expiration date.
 
 ### Configure worker storage and KMS
 
-Enable Object Versioning on the raw and rank publication destination buckets. Give the worker
-`storage.buckets.get` there so it can verify that the registered generation will remain available
-until publication finalizes.
+Object Versioning is optional for deletion. Keep every registered generation
+readable until it is replaced or removed from Metadata Storage. With versioning
+off, overwriting an object can remove a required generation and leave its
+deletion request open.
 Give the worker permission to use each configured EDP's Cloud KMS key and only the required
 impression and staging storage. Use a dedicated private staging prefix for each EDP. The worker
 retains temporary replacements needed to recover an interrupted publication, then removes and
@@ -241,7 +233,8 @@ lifecycle_rule {
 }
 ```
 
-Use the retention period your market requires. Limit the rule to prefixes
+Choose a retention period that meets your market's erasure deadline, such as 10
+or 30 days. Limit the rule to prefixes
 where no registration or job can still need an expired generation. A new
 upload at the same object name can make a registered generation noncurrent.
 Deleting it before EDPA moves the registration would break labeling or replay.
@@ -369,11 +362,11 @@ stored results. You do not need to generate Parquet files by hand.
 
 Follow the [EDP onboarding guide](README.md) to register a synthetic
 DataProvider and give it its own Cloud KMS test key and GCS bucket. On the
-fixture bucket, enable Object Versioning and disable retention, object holds,
-and soft delete. Do not use this DataProvider or bucket for real impressions. Run only one smoke test
-for this provider at a time. Follow the [GCS storage requirement](#disable-gcs-soft-delete-before-enabling-deletion)
-for the fixture and request input buckets before running the smoke test. The
-command checks that soft delete is disabled before writing any fixtures.
+fixture bucket, disable retention locks and object holds. Enable Object Versioning
+to also verify that an unregistered archived generation stays outside the deletion scope.
+Use this bucket only for synthetic data and run one smoke test per provider at a time.
+Follow your market's [soft-delete retention policy](#manage-gcs-soft-delete-retention)
+for fixture and request files.
 
 Set the bucket label `edpa-deletion-fixture` to the first 32 lowercase hex
 characters of the SHA-256 of the full, case-sensitive DataProvider resource
@@ -458,9 +451,9 @@ for each stage, pass a duration such as `--operation-timeout=PT1H`.
    Parquet file with a matching row and a control row. It uses the same two
    synthetic identities on both days. The data columns are encrypted with
    the test KMS key; the plaintext footer contains `event_date` so EDPA can
-   register the file. The CLI uploads two versions of
-   `<raw-prefix>/<UTC-date>/smoke-<RUN_UUID>.parquet` to create an archived
-   generation. It uploads the empty `<raw-prefix>/<UTC-date>/done` marker
+   register the file. With Object Versioning enabled, the CLI uploads two
+   generations of `<raw-prefix>/<UTC-date>/smoke-<RUN_UUID>.parquet` to create
+   an archive for verification. It uploads the empty `<raw-prefix>/<UTC-date>/done` marker
    last. Look for `Uploaded synthetic date ...` for both dates.
 2. **Wait for the files to register and label.** The command waits for both
    uploads to reach `COMPLETED` and confirms that Metadata Storage registered
@@ -478,8 +471,8 @@ for each stage, pass a duration such as `--operation-timeout=PT1H`.
    matching rows, both identity columns must be NULL. The control rows,
    event data, and campaign data must be unchanged. It checks encryption
    metadata on every Parquet column chunk and verifies that the file cannot be
-   read without KMS. It confirms that the unregistered archive fixture
-   remains available for the operator's separate cleanup. For rank cleanup,
+   read without KMS. When the command created an archive, it confirms
+   the archive is still available for the operator's separate cleanup. For rank cleanup,
    it checks that the
    matching assignments disappeared and that retained ranks, last-seen dates,
    and rank bounds stayed intact. The command prints `PASS` only after

@@ -117,7 +117,8 @@ internal class ImpressionDeletionSmokeTestCommand(
     }
     val storage = storageClient()
     val config = ImpressionScrubConfiguration.load(storage, configUri)
-    val paths = FixturePaths.load(storage, config, providerId, purgeRanks)
+    val paths = FixturePaths.load(config, providerId, purgeRanks)
+    val versioned = paths.checkBucket(storage)
     val ranksByLine = config.rankUserIdColumns[provider].orEmpty()
     if (purgeRanks) {
       require(ImpressionDeletionSmokeFixture.USER_ID in ranksByLine.values) {
@@ -141,7 +142,7 @@ internal class ImpressionDeletionSmokeTestCommand(
     val channel = buildMutualTlsChannel(metadataTarget, certs, metadataHost)
     try {
       runBlocking {
-        val smoke = MarketSmoke(storage, kms, channel, paths, fixture, output)
+        val smoke = MarketSmoke(storage, kms, channel, paths, fixture, output, versioned)
         val days = listOf(firstDate, firstDate.plusDays(1))
         smoke.checkEmptyDates(days)
         Files.write(
@@ -246,7 +247,7 @@ private data class FixturePaths(
   val stage: Location,
   val ranks: Location?,
 ) {
-  fun checkBucket(storage: Storage) {
+  fun checkBucket(storage: Storage): Boolean {
     val bucket = requireNotNull(storage.get(raw.bucket)) { "Synthetic bucket not found" }
     val binding =
       HexFormat.of()
@@ -258,28 +259,12 @@ private data class FixturePaths(
     require(bucket.labels?.get(FIXTURE_LABEL) == binding) {
       "The storage bucket must be dedicated to the selected synthetic DataProvider"
     }
-    require(
-      bucket.versioningEnabled() == true &&
-        bucket.retentionPeriod == null &&
-        bucket.softDeletePolicy?.retentionDuration == Duration.ZERO
-    ) {
-      "The synthetic bucket must enable Object Versioning and disable retention and soft delete"
-    }
-    if (request.bucket != raw.bucket) {
-      val requestBucket = requireNotNull(storage.get(request.bucket)) { "Request bucket not found" }
-      require(requestBucket.softDeletePolicy?.retentionDuration == Duration.ZERO) {
-        "The deletion request bucket must disable soft delete"
-      }
-    }
+    require(bucket.retentionPeriod == null) { "The synthetic bucket must disable retention locks" }
+    return bucket.versioningEnabled() == true
   }
 
   companion object {
-    fun load(
-      storage: Storage,
-      config: ImpressionScrubConfiguration,
-      id: String,
-      ranks: Boolean,
-    ): FixturePaths {
+    fun load(config: ImpressionScrubConfiguration, id: String, ranks: Boolean): FixturePaths {
       val provider = "dataProviders/$id"
       require(
         config.referenceBucketColumns[provider] ==
@@ -337,13 +322,12 @@ private data class FixturePaths(
       ) {
         "Fixture and request prefixes must not overlap"
       }
-      paths.checkBucket(storage)
       return paths
     }
   }
 }
 
-private data class Seed(val date: LocalDate, val original: Blob, val live: Blob, val done: Blob)
+private data class Seed(val date: LocalDate, val original: Blob?, val live: Blob, val done: Blob)
 
 private data class Registration(val upload: String, val file: String)
 
@@ -370,6 +354,7 @@ private class MarketSmoke(
   private val paths: FixturePaths,
   private val fixture: ImpressionDeletionSmokeFixture,
   private val output: PrintWriter,
+  private val versioned: Boolean,
 ) {
   private val uploads = RawImpressionUploadServiceCoroutineStub(channel)
   private val files = RawImpressionUploadFileServiceCoroutineStub(channel)
@@ -405,16 +390,18 @@ private class MarketSmoke(
     val archive = temp.resolve("synthetic-archive.parquet")
     try {
       fixture.write(local, date, key, kms)
-      fixture.write(archive, date, key, kms, archived = true)
       val info = BlobInfo.newBuilder(parquet).build()
       val first =
-        storage.create(info, Files.readAllBytes(archive), Storage.BlobTargetOption.doesNotExist())
-      val live =
-        storage.create(
-          info,
-          Files.readAllBytes(local),
-          Storage.BlobTargetOption.generationMatch(first.generation),
-        )
+        if (versioned) {
+          fixture.write(archive, date, key, kms, archived = true)
+          storage.create(info, Files.readAllBytes(archive), Storage.BlobTargetOption.doesNotExist())
+        } else {
+          null
+        }
+      val precondition =
+        first?.let { Storage.BlobTargetOption.generationMatch(it.generation) }
+          ?: Storage.BlobTargetOption.doesNotExist()
+      val live = storage.create(info, Files.readAllBytes(local), precondition)
       val done =
         storage.create(
           BlobInfo.newBuilder(directory.child("done").objectId()).build(),
@@ -533,8 +520,10 @@ private class MarketSmoke(
       "Metadata Storage does not match the live replacement"
     }
     verifyParquet(exact, seed.date)
-    check(versions(exact.blobId).any { it.generation == seed.original.generation }) {
-      "The unregistered archive fixture disappeared"
+    seed.original?.let { original ->
+      check(versions(exact.blobId).any { it.generation == original.generation }) {
+        "The unregistered archive fixture disappeared"
+      }
     }
   }
 
