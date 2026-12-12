@@ -141,8 +141,14 @@ class RequisitionFulfillmentService(
               if (isTrusTeeV2) {
                 // The plaintext RequisitionSpec of a multimeasurement has no nonce.
                 grpcRequire(header.nonce == 0L) { "nonce specified for a TrusTEE v2 fulfillment" }
-                token.requisitionsList.find { it.externalKey == externalRequisitionKey }
-                  ?: failGrpc(Status.NOT_FOUND) { "Requisition not found" }
+                val metadata: RequisitionMetadata =
+                  token.requisitionsList.find { it.externalKey == externalRequisitionKey }
+                    ?: failGrpc(Status.NOT_FOUND) { "Requisition not found" }
+                // The Requisition is found by ID alone, so its owner is checked here.
+                if (metadata.details.dataProviderResourceId != key.dataProviderId) {
+                  throw Permission.FULFILL.deniedStatus(header.name).asRuntimeException()
+                }
+                metadata
               } else {
                 verifyRequisitionFulfillment(token, externalRequisitionKey, header.nonce)
               }

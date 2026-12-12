@@ -21,6 +21,7 @@ import java.lang.IllegalArgumentException
 import org.wfanet.anysketch.crypto.ElGamalPublicKey as AnySketchElGamalPublicKey
 import org.wfanet.anysketch.crypto.elGamalPublicKey as anySketchElGamalPublicKey
 import org.wfanet.measurement.api.Version
+import org.wfanet.measurement.api.v2alpha.DataProviderKey
 import org.wfanet.measurement.api.v2alpha.DeterministicCountDistinct
 import org.wfanet.measurement.api.v2alpha.DeterministicDistribution
 import org.wfanet.measurement.api.v2alpha.DifferentialPrivacyParams as V2AlphaDifferentialPrivacyParams
@@ -204,6 +205,13 @@ fun SystemRequisition.toDuchyRequisitionDetails(): RequisitionDetails {
     nonce = source.nonce
     if (source.hasVectorIndex()) {
       vectorIndex = source.vectorIndex
+    }
+    if (source.dataProvider.isNotEmpty()) {
+      dataProviderResourceId =
+        checkNotNull(DataProviderKey.fromName(source.dataProvider)) {
+            "Invalid DataProvider name ${source.dataProvider}"
+          }
+          .dataProviderId
     }
   }
 }

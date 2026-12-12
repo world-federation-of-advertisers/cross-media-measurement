@@ -41,7 +41,9 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.junit.runners.JUnit4
 import org.mockito.kotlin.any
+import org.mockito.kotlin.never
 import org.mockito.kotlin.stub
+import org.mockito.kotlin.verifyBlocking
 import org.wfanet.measurement.api.Version
 import org.wfanet.measurement.api.v2alpha.CanonicalRequisitionKey
 import org.wfanet.measurement.api.v2alpha.DataProviderKey
@@ -233,6 +235,7 @@ private val TRUS_TEE_V2_REQUISITION_METADATA = requisitionMetadata {
   details = requisitionDetails {
     externalFulfillingDuchyId = DUCHY_ID
     vectorIndex = 1
+    dataProviderResourceId = DATA_PROVIDER_API_ID
   }
 }
 
@@ -738,6 +741,39 @@ class RequisitionFulfillmentServiceTest {
       assertThat(e.status.code).isEqualTo(Status.Code.INVALID_ARGUMENT)
       assertThat(e.message).contains("requisition_fingerprint")
       assertThat(requisitionStore.get(REQUISITION_BLOB_CONTEXT)).isNull()
+    }
+
+  @Test
+  fun `fulfillRequisition fails when another DataProvider owns the TrusTEE v2 Requisition`() =
+    runBlocking {
+      computationsServiceMock.stub {
+        onBlocking { getComputationToken(any()) }
+          .thenReturn(
+            getComputationTokenResponse {
+              token = computationToken {
+                globalComputationId = COMPUTATION_ID
+                computationStage = computationStage { trusTeeV2 = TrusTeeV2Stage.INITIALIZED }
+                computationDetails = COMPUTATION_DETAILS
+                requisitions +=
+                  TRUS_TEE_V2_REQUISITION_METADATA.copy {
+                    details = details.copy { dataProviderResourceId = "another-data-provider" }
+                  }
+              }
+            }
+          )
+      }
+
+      val e =
+        assertFailsWith<StatusRuntimeException> {
+          withPrincipal(DATA_PROVIDER_PRINCIPAL) {
+            service.fulfillRequisition(PLAIN_TRUS_TEE_V2_HEADER.withContent(TEST_REQUISITION_DATA))
+          }
+        }
+
+      assertThat(e.status.code).isEqualTo(Status.Code.PERMISSION_DENIED)
+      assertThat(requisitionStore.get(REQUISITION_BLOB_CONTEXT)).isNull()
+      verifyBlocking(computationsServiceMock, never()) { recordRequisitionFulfillment(any()) }
+      verifyBlocking(requisitionsServiceMock, never()) { fulfillRequisition(any()) }
     }
 
   @Test

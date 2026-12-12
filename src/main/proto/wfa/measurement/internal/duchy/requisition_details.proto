@@ -153,6 +153,9 @@ message RequisitionDetails {
   // written from the fulfillment. Set only for a TrusTEE multimeasurement
   // computation.
   optional int32 vector_index = 6;
+
+  // Resource ID of the public API `DataProvider` that owns this `Requisition`.
+  string data_provider_resource_id = 7;
 }
 
 // Lookup key for Requisition by external ID.
