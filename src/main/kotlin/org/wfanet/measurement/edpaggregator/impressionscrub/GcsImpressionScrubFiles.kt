@@ -103,7 +103,12 @@ class GcsImpressionScrubFiles(
         set("parquet.encryption.uniform.key", kekUri)
         setBoolean("parquet.encryption.plaintext.footer", true)
       }
-    val scrubber = ParquetReferenceBucketScrubber(readConf, writeConf, parquetStagingDispatcher)
+    val scrubber =
+      ParquetReferenceBucketScrubber(
+        readConf,
+        writeConf,
+        stagingDispatcher = parquetStagingDispatcher,
+      )
   }
 
   class RankStorage(val source: ObjectPrefix, kmsClient: KmsClient, val kekUri: String) {

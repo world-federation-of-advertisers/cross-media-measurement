@@ -28,6 +28,9 @@ option java_outer_classname = "ImpressionScrubPublicationServiceProto";
 // Metadata Storage API for an authorized worker to publish a verified
 // impression deletion replacement under its data provider's drained fence.
 // All methods reject a stale fence etag with ABORTED (FENCE_ETAG_MISMATCH).
+// Metadata Storage briefly retries an unavailable journal. If it remains
+// unavailable, the RPC fails with INTERNAL; replay with the same input and
+// current fence etag is safe within the same attempt.
 service ImpressionScrubPublicationService {
   // Records the verified replacement before the worker publishes it in storage.
   // Replaying the same prepared replacement returns the same token while the

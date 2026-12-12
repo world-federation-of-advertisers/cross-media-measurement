@@ -294,13 +294,13 @@ class ImpressionScrubPublicationJournal(
     executeQuery(
         statement(
           """
-        SELECT RawImpressionUploadId, FileId,
-               COALESCE(CreateBlobGeneration, BlobGeneration) AS CreateBlobGeneration,
-               COALESCE(CreateSizeBytes, SizeBytes) AS CreateSizeBytes
-        FROM RawImpressionUploadFile
-        WHERE DataProviderResourceId = @provider AND BlobUri = @uri
-          AND BlobGeneration = @generation AND DeleteTime IS NULL
-        """
+          SELECT RawImpressionUploadId, FileId,
+                 COALESCE(CreateBlobGeneration, BlobGeneration) AS CreateBlobGeneration,
+                 COALESCE(CreateSizeBytes, SizeBytes) AS CreateSizeBytes
+          FROM RawImpressionUploadFile
+          WHERE DataProviderResourceId = @provider AND BlobUri = @uri
+            AND BlobGeneration = @generation AND DeleteTime IS NULL
+          """
             .trimIndent()
         ) {
           bind("provider").to(provider)

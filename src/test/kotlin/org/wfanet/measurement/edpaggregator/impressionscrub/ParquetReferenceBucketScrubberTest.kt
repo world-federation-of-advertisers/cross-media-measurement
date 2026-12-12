@@ -20,6 +20,9 @@ import com.google.crypto.tink.KeyTemplates
 import com.google.crypto.tink.KeysetHandle
 import com.google.crypto.tink.RegistryConfiguration
 import com.google.crypto.tink.aead.AeadConfig
+import io.opentelemetry.api.common.AttributeKey
+import io.opentelemetry.sdk.metrics.SdkMeterProvider
+import io.opentelemetry.sdk.testing.exporter.InMemoryMetricReader
 import java.nio.ByteBuffer
 import java.nio.file.Files
 import kotlin.test.assertFailsWith
@@ -267,6 +270,59 @@ class ParquetReferenceBucketScrubberTest {
   }
 
   @Test
+  fun `counts completed bucket scans by result and file version`() =
+    runBlocking<Unit> {
+      val reader = InMemoryMetricReader.create()
+      SdkMeterProvider.builder().registerMetricReader(reader).build().use { provider ->
+        val meter = provider.get("test")
+        val parquet = ParquetReferenceBucketScrubber(conf, encryptedConf, meter = meter)
+        val input = source(conf)
+        for (archived in listOf(false, true)) {
+          assertThat(
+              parquet.stage(input, path("match-$archived.pq"), "bucket", setOf("22"), archived)
+            )
+            .isTrue()
+          assertThat(
+              parquet.stage(input, path("miss-$archived.pq"), "bucket", setOf("5"), archived)
+            )
+            .isFalse()
+        }
+        assertThat(
+            parquet.stage(input, path("no-column.pq"), "added_later", setOf("22"), archived = true)
+          )
+          .isFalse()
+
+        assertFailsWith<IllegalArgumentException> {
+          parquet.stage(input, path("invalid-bucket.pq"), "bucket", setOf("invalid"))
+        }
+
+        // Scanning this file again counts even though the rewrite fails.
+        assertFailsWith<IllegalStateException> {
+          ParquetReferenceBucketScrubber(conf, conf, meter = meter)
+            .stage(input, path("no-encryption.pq"), "bucket", setOf("22"))
+        }
+
+        val metric =
+          reader.collectAllMetrics().single {
+            it.name == "edpa.impression_deletion.parquet_files_scanned"
+          }
+        val result = AttributeKey.stringKey("result")
+        val version = AttributeKey.stringKey("file_version")
+        val counts =
+          metric.longSumData.points.map { point ->
+            Triple(point.attributes.get(result), point.attributes.get(version), point.value)
+          }
+        assertThat(counts)
+          .containsExactly(
+            Triple("match", "live", 2L),
+            Triple("no_match", "live", 1L),
+            Triple("match", "archived", 1L),
+            Triple("no_match", "archived", 1L),
+          )
+      }
+    }
+
+  @Test
   fun `rejects binary reference buckets without a string annotation`() =
     runBlocking<Unit> {
       val input = path("binary-bucket.pq")
@@ -484,11 +540,10 @@ class ParquetReferenceBucketScrubberTest {
             "optional int32 signed32; optional int32 unsigned32 (UINT_32); " +
             "optional int64 signed64; optional int64 unsigned64 (UINT_64); " +
             "optional binary text (STRING); optional binary empty_id (STRING); " +
-            "optional binary legacy; optional int64 missing_id; }"
+            "optional int64 missing_id; }"
         )
       val rows = SimpleGroupFactory(schema)
       val input = path("rank-keys.pq")
-      val legacyId = byteArrayOf(-1, 0)
       ExampleParquetWriter.builder(input).withConf(conf).withType(schema).build().use {
         it.write(
           rows
@@ -500,7 +555,6 @@ class ParquetReferenceBucketScrubberTest {
             .append("unsigned64", ULong.MAX_VALUE.toLong())
             .append("text", "4294967295")
             .append("empty_id", "")
-            .append("legacy", Binary.fromConstantByteArray(legacyId))
         )
         it.write(rows.newGroup().append("bucket", "keep").append("unsigned32", 55))
       }
@@ -521,7 +575,6 @@ class ParquetReferenceBucketScrubberTest {
           "signed64" to digest("0"),
           "unsigned64" to digest("18446744073709551615"),
           "text" to digest("4294967295"),
-          "legacy" to extractor.extract(ByteBuffer.wrap(legacyId)),
         )
     }
 
@@ -535,6 +588,32 @@ class ParquetReferenceBucketScrubberTest {
     ExampleParquetWriter.builder(input).withConf(conf).withType(schema).build().use {
       it.write(
         SimpleGroupFactory(schema).newGroup().append("bucket", "match").append("rank_key", 42)
+      )
+    }
+
+    val failure =
+      assertFailsWith<IllegalArgumentException> {
+        scrubber.collectRankFingerprints(input, "bucket", setOf("match"), setOf("rank_key")) { _, _
+          ->
+          throw AssertionError("Invalid schema must not emit a rank key")
+        }
+      }
+    assertThat(failure).hasMessageThat().contains("Rank user ID column 'rank_key'")
+  }
+
+  @Test
+  fun `rejects unannotated binary rank keys`() = runBlocking {
+    val schema =
+      MessageTypeParser.parseMessageType(
+        "message input { required binary bucket (STRING); optional binary rank_key; }"
+      )
+    val input = path("binary-rank-key.pq")
+    ExampleParquetWriter.builder(input).withConf(conf).withType(schema).build().use {
+      it.write(
+        SimpleGroupFactory(schema)
+          .newGroup()
+          .append("bucket", "match")
+          .append("rank_key", Binary.fromConstantByteArray(byteArrayOf(1)))
       )
     }
 
