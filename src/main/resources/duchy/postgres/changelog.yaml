@@ -28,3 +28,6 @@ databaseChangeLog:
 - include:
     file: drop-requisition-random-seed.sql
     relativeToChangeLogFile: true
+- include:
+    file: make-computation-details-json-nullable.sql
+    relativeToChangeLogFile: true
