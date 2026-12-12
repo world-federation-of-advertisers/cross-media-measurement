@@ -47,6 +47,7 @@ import org.wfanet.measurement.edpaggregator.v1alpha.UploadHealingOperationServic
 import org.wfanet.measurement.edpaggregator.v1alpha.VidLabelingJobServiceGrpcKt
 import org.wfanet.measurement.edpaggregator.vidlabeling.VidLabelingDispatchSequencer
 import org.wfanet.measurement.edpaggregator.vidlabeling.VidLabelingMonitor
+import org.wfanet.measurement.edpaggregator.vidlabeling.VidLabelingScheduledRunMetrics
 import org.wfanet.measurement.gcloud.gcs.GcsStorageClient
 import org.wfanet.measurement.securecomputation.controlplane.v1alpha.WorkItemsGrpcKt
 import org.wfanet.measurement.storage.StorageClient
@@ -120,10 +121,43 @@ fun parseMonitorMode(rawMode: String?): MonitorMode? =
     else -> null
   }
 
-class VidLabelingMonitorFunction : HttpFunction {
-  init {
-    EdpaTelemetry.ensureInitialized()
+private val monitorRunLogger = Logger.getLogger(VidLabelingMonitorFunction::class.java.name)
+
+private data class RunOutcome(val hasIssues: Boolean, val completed: Boolean)
+
+private suspend fun runScheduledMonitor(
+  configs: List<VidLabelingConfig>,
+  mode: MonitorMode,
+  metrics: VidLabelingScheduledRunMetrics,
+  runConfig: suspend (VidLabelingConfig, MonitorMode) -> RunOutcome,
+): Boolean {
+  val task =
+    when (mode) {
+      MonitorMode.DISPATCH -> VidLabelingScheduledRunMetrics.Task.DISPATCH
+      MonitorMode.HEALTH -> VidLabelingScheduledRunMetrics.Task.HEALTH
+    }
+  var hasIssues = false
+  for (config in configs) {
+    val outcome =
+      try {
+        runConfig(config, mode)
+      } catch (e: Exception) {
+        monitorRunLogger.log(Level.SEVERE, "Monitor failed for ${config.dataProvider}", e)
+        RunOutcome(hasIssues = true, completed = false)
+      }
+    metrics.record(task, config.dataProvider, outcome.completed)
+    hasIssues = hasIssues || outcome.hasIssues
   }
+  return hasIssues
+}
+
+class VidLabelingMonitorFunction
+internal constructor(
+  private val scheduledMetrics: VidLabelingScheduledRunMetrics,
+  private val configs: () -> List<VidLabelingConfig>,
+  private val monitorFactory: (suspend (VidLabelingConfig) -> VidLabelingMonitor)?,
+) : HttpFunction {
+  constructor() : this(defaultScheduledMetrics(), defaultConfigs(), null)
 
   override fun service(request: HttpRequest, response: HttpResponse) {
     try {
@@ -141,16 +175,7 @@ class VidLabelingMonitorFunction : HttpFunction {
       // require() checks, or a backend error) is logged and treated as an issue, but does not abort
       // monitoring for the other DataProviders.
       val hasAnyIssues = runBlocking {
-        monitorConfigs.configsList
-          .map { config ->
-            try {
-              runMonitorForConfig(config, mode)
-            } catch (e: Exception) {
-              logger.log(Level.SEVERE, "Monitor failed for ${config.dataProvider}", e)
-              true
-            }
-          }
-          .any { it }
+        runScheduledMonitor(configs(), mode, scheduledMetrics, ::runMonitorForConfig)
       }
 
       // Always return 200 on a completed run. Pipeline issues (stuck/failed uploads, data-quality
@@ -172,13 +197,7 @@ class VidLabelingMonitorFunction : HttpFunction {
     }
   }
 
-  /**
-   * Builds a [VidLabelingMonitor] for a single [config]'s DataProvider and runs the [mode] cadence.
-   *
-   * @return `true` if this config had an issue: a dispatch failure in [MonitorMode.DISPATCH], or
-   *   any health issue in [MonitorMode.HEALTH].
-   */
-  private suspend fun runMonitorForConfig(config: VidLabelingConfig, mode: MonitorMode): Boolean {
+  private suspend fun createMonitor(config: VidLabelingConfig): VidLabelingMonitor {
     require(config.numberOfShards > 0) {
       "number_of_shards must be positive for data provider: ${config.dataProvider}"
     }
@@ -195,8 +214,8 @@ class VidLabelingMonitorFunction : HttpFunction {
       WorkItemsGrpcKt.WorkItemsCoroutineStub(
         VidLabelingFunctionHelpers.createInstrumentedChannel(
           config.controlPlaneConnection,
-          controlPlaneTarget,
-          controlPlaneCertHost,
+          RuntimeConfig.controlPlaneTarget,
+          RuntimeConfig.controlPlaneCertHost,
           grpcTelemetry,
         )
       )
@@ -205,8 +224,8 @@ class VidLabelingMonitorFunction : HttpFunction {
       ModelRolloutsGrpcKt.ModelRolloutsCoroutineStub(
         VidLabelingFunctionHelpers.createInstrumentedChannel(
           config.modelRolloutsConnection,
-          modelRolloutsTarget,
-          modelRolloutsCertHost,
+          RuntimeConfig.modelRolloutsTarget,
+          RuntimeConfig.modelRolloutsCertHost,
           grpcTelemetry,
         )
       )
@@ -215,8 +234,8 @@ class VidLabelingMonitorFunction : HttpFunction {
       ModelShardsGrpcKt.ModelShardsCoroutineStub(
         VidLabelingFunctionHelpers.createInstrumentedChannel(
           config.modelShardsConnection,
-          modelShardsTarget,
-          modelShardsCertHost,
+          RuntimeConfig.modelShardsTarget,
+          RuntimeConfig.modelShardsCertHost,
           grpcTelemetry,
         )
       )
@@ -225,8 +244,8 @@ class VidLabelingMonitorFunction : HttpFunction {
       ModelLinesGrpcKt.ModelLinesCoroutineStub(
         VidLabelingFunctionHelpers.createInstrumentedChannel(
           config.modelLinesConnection,
-          modelLinesTarget,
-          modelLinesCertHost,
+          RuntimeConfig.modelLinesTarget,
+          RuntimeConfig.modelLinesCertHost,
           grpcTelemetry,
         )
       )
@@ -234,8 +253,8 @@ class VidLabelingMonitorFunction : HttpFunction {
     val rawImpressionUploadChannel =
       VidLabelingFunctionHelpers.createInstrumentedChannel(
         config.rawImpressionMetadataStorageConnection,
-        rawImpressionUploadTarget,
-        rawImpressionUploadCertHost,
+        RuntimeConfig.rawImpressionUploadTarget,
+        RuntimeConfig.rawImpressionUploadCertHost,
         grpcTelemetry,
       )
     val rawImpressionUploadStub =
@@ -285,15 +304,15 @@ class VidLabelingMonitorFunction : HttpFunction {
         vidLabelerParamsTemplate = VidLabelingFunctionHelpers.buildVidLabelerParamsTemplate(config),
         subpoolAssignerParamsTemplate =
           VidLabelingFunctionHelpers.buildSubpoolAssignerParamsTemplate(config),
-        queueName = vidLabelerQueueName,
-        poolAssignerQueueName = poolAssignerQueueName,
+        queueName = RuntimeConfig.vidLabelerQueueName,
+        poolAssignerQueueName = RuntimeConfig.poolAssignerQueueName,
         numberOfShards = config.numberOfShards,
         modelLineConfigs =
           VidLabelingFunctionHelpers.convertModelLineConfigs(config.modelLineConfigsMap),
         rawImpressionUploadFileStub = rawImpressionUploadFileStub,
         vidLabelingJobStub = vidLabelingJobStub,
         maxFileBatchSizeBytes = config.maxFileBatchSizeBytes,
-        rpcThrottlers = rpcThrottlers,
+        rpcThrottlers = RuntimeConfig.rpcThrottlers,
         validateEventTemplateVersion = { modelLineConfig, version ->
           VidLabelingFunctionHelpers.validateEventTemplateVersion(
             modelLineConfig,
@@ -308,46 +327,63 @@ class VidLabelingMonitorFunction : HttpFunction {
       createGoogleCloudStorage(config.vidLabeledImpressionsStorageParams.gcs.projectId)
     }
     val vidLabeledImpressionsBlobPrefix = "gs://$vidLabeledBucket/${config.edpImpressionPath}"
-    val monitor =
-      VidLabelingMonitor(
-        rawImpressionUploadStub = rawImpressionUploadStub,
-        rawImpressionUploadModelLineStub = rawImpressionUploadModelLineStub,
-        dispatchSequencer = dispatchSequencer,
-        dataProviderName = config.dataProvider,
-        stalenessThreshold = config.stalenessThreshold.toDuration(),
-        rawImpressionsStorageRootUri = "gs://${config.rawImpressionsStorageParams.gcs.bucketName}",
-        rawImpressionsBlobPrefix = config.rawImpressionsBlobPrefix,
-        rawInputQuietPeriod = config.stalenessThreshold.toDuration(),
-        rawImpressionsExcludedBlobPrefixes = rawImpressionsExcludedBlobPrefixes(config),
-        correctionCandidateStub = correctionCandidateStub,
-        rawImpressionUploadFileStub = rawImpressionUploadFileStub,
-        rawImpressionsStorageClientProvider = {
-          createStorageClient(
-            config.rawImpressionsStorageParams.gcs.bucketName,
-            config.rawImpressionsStorageParams.gcs.projectId,
-          )
-        },
-        vidLabeledImpressionsStorageClientProvider = {
-          GcsStorageClient(vidLabeledStorage, vidLabeledBucket)
-        },
-        poolAssignmentJobStub = poolAssignmentJobStub,
-        rankerJobStub = rankerJobStub,
-        vidLabelingJobStub = vidLabelingJobStub,
-        workItemsStub = workItemsStub,
-        uploadHealingOperationStub = uploadHealingOperationStub,
-        vidLabeledImpressionsBlobPrefix = vidLabeledImpressionsBlobPrefix,
-        rpcThrottlers = rpcThrottlers,
-      )
+    return VidLabelingMonitor(
+      rawImpressionUploadStub = rawImpressionUploadStub,
+      rawImpressionUploadModelLineStub = rawImpressionUploadModelLineStub,
+      dispatchSequencer = dispatchSequencer,
+      dataProviderName = config.dataProvider,
+      stalenessThreshold = config.stalenessThreshold.toDuration(),
+      rawImpressionsStorageRootUri = "gs://${config.rawImpressionsStorageParams.gcs.bucketName}",
+      rawImpressionsBlobPrefix = config.rawImpressionsBlobPrefix,
+      rawInputQuietPeriod = config.stalenessThreshold.toDuration(),
+      rawImpressionsExcludedBlobPrefixes = rawImpressionsExcludedBlobPrefixes(config),
+      correctionCandidateStub = correctionCandidateStub,
+      rawImpressionUploadFileStub = rawImpressionUploadFileStub,
+      rawImpressionsStorageClientProvider = {
+        createStorageClient(
+          config.rawImpressionsStorageParams.gcs.bucketName,
+          config.rawImpressionsStorageParams.gcs.projectId,
+        )
+      },
+      vidLabeledImpressionsStorageClientProvider = {
+        GcsStorageClient(vidLabeledStorage, vidLabeledBucket)
+      },
+      poolAssignmentJobStub = poolAssignmentJobStub,
+      rankerJobStub = rankerJobStub,
+      vidLabelingJobStub = vidLabelingJobStub,
+      workItemsStub = workItemsStub,
+      uploadHealingOperationStub = uploadHealingOperationStub,
+      vidLabeledImpressionsBlobPrefix = vidLabeledImpressionsBlobPrefix,
+      rpcThrottlers = RuntimeConfig.rpcThrottlers,
+    )
+  }
 
+  private suspend fun runMonitorForConfig(
+    config: VidLabelingConfig,
+    mode: MonitorMode,
+  ): RunOutcome {
+    val monitor = monitorFactory?.invoke(config) ?: createMonitor(config)
     return when (mode) {
       MonitorMode.DISPATCH -> {
         val result = monitor.runDispatch()
         if (result.dispatchedUpload != null) {
           logger.info("Dispatched ${result.dispatchedUpload} for ${config.dataProvider}")
         }
-        result.dispatchError
+        RunOutcome(
+          hasIssues = result.dispatchError,
+          completed = !result.dispatchError && !result.availabilityCheckFailed,
+        )
       }
-      MonitorMode.HEALTH -> monitor.runHealth().hasIssues
+      MonitorMode.HEALTH -> {
+        val result = monitor.runHealth()
+        RunOutcome(
+          hasIssues = result.hasIssues,
+          completed =
+            !result.dataQualityCheckFailed &&
+              !result.availabilityCheckFailed &&
+              !result.phaseRecoveryCheckFailed,
+        )
+      }
     }
   }
 
@@ -355,7 +391,7 @@ class VidLabelingMonitorFunction : HttpFunction {
     val rawBucket = config.rawImpressionsStorageParams.gcs.bucketName
     val rawPrefix = config.rawImpressionsBlobPrefix
     return buildSet {
-      for (otherConfig in monitorConfigs.configsList) {
+      for (otherConfig in RuntimeConfig.monitorConfigs.configsList) {
         if (
           otherConfig.vidLabeledImpressionsStorageParams.hasGcs() &&
             otherConfig.vidLabeledImpressionsStorageParams.gcs.bucketName == rawBucket &&
@@ -378,42 +414,53 @@ class VidLabelingMonitorFunction : HttpFunction {
   companion object {
     private val logger: Logger = Logger.getLogger(this::class.java.name)
 
-    private val controlPlaneTarget: String = EnvVars.checkNotNullOrEmpty("CONTROL_PLANE_TARGET")
-    private val controlPlaneCertHost: String? = System.getenv("CONTROL_PLANE_CERT_HOST")
-    private val modelLinesTarget: String = EnvVars.checkNotNullOrEmpty("MODEL_LINES_TARGET")
-    private val modelLinesCertHost: String? = System.getenv("MODEL_LINES_CERT_HOST")
-    private val modelRolloutsTarget: String = EnvVars.checkNotNullOrEmpty("MODEL_ROLLOUTS_TARGET")
-    private val modelRolloutsCertHost: String? = System.getenv("MODEL_ROLLOUTS_CERT_HOST")
-    private val modelShardsTarget: String = EnvVars.checkNotNullOrEmpty("MODEL_SHARDS_TARGET")
-    private val modelShardsCertHost: String? = System.getenv("MODEL_SHARDS_CERT_HOST")
-    private val rawImpressionUploadTarget: String =
-      EnvVars.checkNotNullOrEmpty("RAW_IMPRESSION_UPLOAD_TARGET")
-    private val rawImpressionUploadCertHost: String? =
-      System.getenv("RAW_IMPRESSION_UPLOAD_CERT_HOST")
-    // TODO(world-federation-of-advertisers/cross-media-measurement#4108): Support per-EDP queue
-    //   routing by sourcing the queue name from the per-DataProvider VidLabelingConfig instead of
-    //   this single process-wide env var.
-    private val vidLabelerQueueName: String = EnvVars.checkNotNullOrEmpty("VID_LABELER_QUEUE_NAME")
-    private val poolAssignerQueueName: String =
-      EnvVars.checkNotNullOrEmpty("POOL_ASSIGNER_QUEUE_NAME")
-
-    private val configBlobKey: String = EnvVars.checkNotNullOrEmpty("CONFIG_BLOB_KEY")
-
-    private val rpcThrottlers: VidLabelingRpcThrottlers by lazy {
-      VidLabelingRpcThrottlersEnvironment.load()
+    private fun defaultScheduledMetrics(): VidLabelingScheduledRunMetrics {
+      RuntimeConfig.monitorConfigs
+      EdpaTelemetry.ensureInitialized()
+      return VidLabelingScheduledRunMetrics()
     }
 
-    /**
-     * Eagerly loaded at class init via [runBlocking]. Cloud Functions initialize the class on the
-     * framework's classloading thread before serving the first request, making this effectively the
-     * application startup phase. If the config blob is unavailable, the class will fail to load
-     * (fail-fast), causing the Cloud Function to reject all requests with a load error.
-     */
-    private val monitorConfigs: VidLabelingConfigs = runBlocking {
-      EdpAggregatorConfig.getConfigAsProtoMessage(
-        configBlobKey,
-        VidLabelingConfigs.getDefaultInstance(),
-      )
+    private fun defaultConfigs(): () -> List<VidLabelingConfig> {
+      val configs = RuntimeConfig.monitorConfigs.configsList
+      return { configs }
+    }
+
+    private object RuntimeConfig {
+      val controlPlaneTarget: String = EnvVars.checkNotNullOrEmpty("CONTROL_PLANE_TARGET")
+      val controlPlaneCertHost: String? = System.getenv("CONTROL_PLANE_CERT_HOST")
+      val modelLinesTarget: String = EnvVars.checkNotNullOrEmpty("MODEL_LINES_TARGET")
+      val modelLinesCertHost: String? = System.getenv("MODEL_LINES_CERT_HOST")
+      val modelRolloutsTarget: String = EnvVars.checkNotNullOrEmpty("MODEL_ROLLOUTS_TARGET")
+      val modelRolloutsCertHost: String? = System.getenv("MODEL_ROLLOUTS_CERT_HOST")
+      val modelShardsTarget: String = EnvVars.checkNotNullOrEmpty("MODEL_SHARDS_TARGET")
+      val modelShardsCertHost: String? = System.getenv("MODEL_SHARDS_CERT_HOST")
+      val rawImpressionUploadTarget: String =
+        EnvVars.checkNotNullOrEmpty("RAW_IMPRESSION_UPLOAD_TARGET")
+      val rawImpressionUploadCertHost: String? = System.getenv("RAW_IMPRESSION_UPLOAD_CERT_HOST")
+      // TODO(world-federation-of-advertisers/cross-media-measurement#4108): Support per-EDP queue
+      //   routing by sourcing the queue name from the per-DataProvider VidLabelingConfig instead of
+      //   this single process-wide env var.
+      val vidLabelerQueueName: String = EnvVars.checkNotNullOrEmpty("VID_LABELER_QUEUE_NAME")
+      val poolAssignerQueueName: String = EnvVars.checkNotNullOrEmpty("POOL_ASSIGNER_QUEUE_NAME")
+
+      private val configBlobKey: String = EnvVars.checkNotNullOrEmpty("CONFIG_BLOB_KEY")
+
+      val rpcThrottlers: VidLabelingRpcThrottlers by lazy {
+        VidLabelingRpcThrottlersEnvironment.load()
+      }
+
+      /**
+       * Eagerly loaded at class init via [runBlocking]. Cloud Functions initialize the class on the
+       * framework's classloading thread before serving the first request, making this effectively
+       * the application startup phase. If the config blob is unavailable, the class will fail to
+       * load (fail-fast), causing the Cloud Function to reject all requests with a load error.
+       */
+      val monitorConfigs: VidLabelingConfigs = runBlocking {
+        EdpAggregatorConfig.getConfigAsProtoMessage(
+          configBlobKey,
+          VidLabelingConfigs.getDefaultInstance(),
+        )
+      }
     }
 
     /** Builds a bucket-rooted [StorageClient] for the data-quality crawl. */
