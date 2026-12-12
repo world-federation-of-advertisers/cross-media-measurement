@@ -20,6 +20,9 @@ import com.google.cloud.spanner.ErrorCode
 import com.google.cloud.spanner.Options
 import com.google.cloud.spanner.SpannerException
 import io.grpc.Status
+import io.opentelemetry.api.common.AttributeKey
+import io.opentelemetry.api.common.Attributes
+import io.opentelemetry.api.metrics.Meter
 import java.time.Clock
 import java.time.Duration
 import kotlin.coroutines.CoroutineContext
@@ -27,6 +30,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.collectIndexed
 import kotlinx.coroutines.flow.map
 import org.wfanet.measurement.common.IdGenerator
+import org.wfanet.measurement.common.Instrumentation
 import org.wfanet.measurement.common.generateNewId
 import org.wfanet.measurement.common.toInstant
 import org.wfanet.measurement.common.toProtoTime
@@ -73,7 +77,17 @@ class SpannerWorkItemAttemptsService(
   coroutineContext: CoroutineContext,
   private val clock: Clock = Clock.systemUTC(),
   private val attemptLeaseDuration: Duration = DEFAULT_ATTEMPT_LEASE_DURATION,
+  meter: Meter = Instrumentation.meter,
 ) : WorkItemAttemptsGrpcKt.WorkItemAttemptsCoroutineImplBase(coroutineContext) {
+
+  private data class AttemptCreation(val attempt: WorkItemAttempt, val replacedQueue: String?)
+
+  private val attemptsReplaced =
+    meter
+      .counterBuilder("edpa.secure_computation.work_item_attempts_replaced")
+      .setDescription("Committed replacements of abandoned attempts by queue")
+      .setUnit("1")
+      .build()
 
   init {
     require(attemptLeaseDuration > Duration.ZERO) { "attemptLeaseDuration must be positive" }
@@ -112,7 +126,7 @@ class SpannerWorkItemAttemptsService(
     val transactionRunner =
       databaseClient.readWriteTransaction(Options.tag("action=createWorkItemAttempt"))
 
-    val workItemAttempt =
+    val creation =
       try {
         transactionRunner.run { txn ->
           val result =
@@ -164,14 +178,19 @@ class SpannerWorkItemAttemptsService(
                   result.workItem.generation,
                   leaseExpirationTime,
                 )
-              request.workItemAttempt.copy {
-                this.state = state
-                this.attemptNumber = attemptNumber
-                workItemGeneration = result.workItem.generation
-                if (leaseExpirationTime != null) {
-                  this.leaseExpirationTime = leaseExpirationTime.toProtoTime()
+              val attempt =
+                request.workItemAttempt.copy {
+                  this.state = state
+                  this.attemptNumber = attemptNumber
+                  workItemGeneration = result.workItem.generation
+                  if (leaseExpirationTime != null) {
+                    this.leaseExpirationTime = leaseExpirationTime.toProtoTime()
+                  }
                 }
-              }
+              AttemptCreation(
+                attempt,
+                result.workItem.queueResourceId.takeIf { activeAttempt != null },
+              )
             }
           }
         }
@@ -191,7 +210,14 @@ class SpannerWorkItemAttemptsService(
       }
 
     val commitTimestamp = transactionRunner.getCommitTimestamp().toProto()
-    return workItemAttempt.copy {
+    // The transaction body may be retried; observe only the successful committed replacement.
+    creation.replacedQueue?.let { queue ->
+      attemptsReplaced.add(
+        1,
+        Attributes.of(AttributeKey.stringKey("edpa.secure_computation.queue"), queue),
+      )
+    }
+    return creation.attempt.copy {
       this.createTime = commitTimestamp
       this.updateTime = commitTimestamp
     }
