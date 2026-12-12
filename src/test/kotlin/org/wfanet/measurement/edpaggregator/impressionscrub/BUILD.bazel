@@ -394,8 +394,8 @@ kt_jvm_test(
     srcs = ["ImpressionDeletionBatchStagerTest.kt"],
     test_class = "org.wfanet.measurement.edpaggregator.impressionscrub.ImpressionDeletionBatchStagerTest",
     deps = [
-        "//imports/java/com/google/api/client/http",
         ":memory_impression_deletion_manifest_objects",
+        "//imports/java/com/google/api/client/http",
         "//src/main/kotlin/org/wfanet/measurement/edpaggregator/impressionscrub:gcs_impression_scrub_files",
         "//src/main/kotlin/org/wfanet/measurement/edpaggregator/impressionscrub:gcs_impression_scrub_inventory",
         "//src/main/kotlin/org/wfanet/measurement/edpaggregator/impressionscrub:impression_deletion_batch_stager",
