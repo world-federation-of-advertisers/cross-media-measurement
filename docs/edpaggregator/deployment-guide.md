@@ -2579,19 +2579,22 @@ max-bytes-per-batch=68719476736
 max-concurrent-batches=10
 ```
 
-The planner keeps all GCS generations of one object together and groups live
-files by impression date. The limits are 500 object families and 64 GiB per
-batch by default; a single larger family gets its own batch. By default, a
-deletion can run up to ten batches at once, each bounded by
-`max-files-in-parallel`. Set `max-concurrent-batches` to change the batch limit.
-The planner records the configured limit when it seals the plan; sealed plans
-keep that value. The deletion covers raw Cloud Storage generations created at or before the
+The planner reads files in GCS object name order and keeps all generations of
+one object together. A batch can include files from different impression dates.
+The default limits are 500 object families and 64 GiB per batch. A single larger
+family gets its own batch. By default, a deletion can run up to ten batches at
+once, each bounded by `max-files-in-parallel`. Set `max-concurrent-batches` to
+change the batch limit. The planner records this limit when it seals the plan.
+Sealed plans retain the recorded limit.
+
+The deletion covers raw Cloud Storage generations created at or before the
 request's acceptance time. New labeling work is held if any input was created
-at or before that cutoff or its creation time is unknown. Work already claimed can finish, and work using
-only newer, clean versions can start during staging. At cutover the provider
-fence drains active work, then the worker verifies and publishes replacements
-for in-scope versions and completes archive cleanup. When preserving archives, the
-worker reuses the batch results for unchanged raw generations. Optional
+at or before that cutoff or its creation time is unknown. Work already claimed
+can finish, and work using only newer, clean versions can start during staging.
+At cutover the provider fence drains active work. The worker then verifies and
+publishes replacements for in-scope versions and completes archive cleanup.
+When preserving archives, the worker reuses batch results for unchanged raw
+generations. Optional
 rank cleanup also reuses the no-match results for versions already checked
 by the batches. The finalizer still checks matched files, previously retained
 private archives, and any versions that were not scanned by the batches.

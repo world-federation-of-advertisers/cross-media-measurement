@@ -67,11 +67,8 @@ message ImpressionDeletionBatchManifest {
   // Zero-based batch index in the sealed plan.
   int32 index = 1;
 
-  // Impression date in days since the Unix epoch, if known.
-  optional int64 event_epoch_day = 2;
-
   // Object families assigned to this batch.
-  repeated FileFamily families = 3;
+  repeated FileFamily families = 2;
 }
 
 // A contiguous piece of the raw inventory in Cloud Storage name order.

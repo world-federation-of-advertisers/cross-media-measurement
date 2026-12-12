@@ -46,6 +46,25 @@ import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionScrubRequestParams
 
 class ImpressionDeletionInProcessTest {
   @Test
+  fun mixedImpressionDatesCanStageAndPublishInOneBatch() =
+    runBlocking<Unit> {
+      val fixture = Fixture(maxFilesPerBatch = 2)
+      fixture.archivesRecoverable = false
+      val batch = ImpressionDeletionTasks.batch(NAME, 0)
+      val apply = ImpressionDeletionTasks.apply(NAME)
+      fixture.coordinator.run(ImpressionDeletionTasks.plan(NAME), 1)
+      assertThat(fixture.tasks).containsExactly(batch)
+
+      fixture.coordinator.run(batch, 1)
+      assertThat(fixture.tasks).containsExactly(batch, apply)
+      fixture.coordinator.run(apply, 1)
+
+      assertThat(fixture.readDuringStaging).containsExactly(A to 1L, B to 2L)
+      assertThat(fixture.publications).containsExactly(A to 1L, B to 2L)
+      assertThat(fixture.current.state).isEqualTo(State.SUCCEEDED)
+    }
+
+  @Test
   fun waitsForEarlierUploadThenVerifiesCleanupBeforeSuccess() =
     runBlocking<Unit> {
       val fixture = Fixture()
@@ -250,6 +269,7 @@ class ImpressionDeletionInProcessTest {
   private class Fixture(
     private val action: ArchivedFilesAction = DELETE_ARCHIVED_FILES,
     private val purgeRanks: Boolean = false,
+    maxFilesPerBatch: Int = 1,
   ) :
     ImpressionDeletionCoordinator.Requests,
     ImpressionDeletionCoordinator.Tasks,
@@ -351,7 +371,10 @@ class ImpressionDeletionInProcessTest {
     private val stager =
       ImpressionDeletionBatchStager(
         this,
-        ImpressionDeletionBatchConfiguration(maxConcurrentBatches = 2),
+        ImpressionDeletionBatchConfiguration(
+          limits = ImpressionScrubBatchLimits(maxFilesPerBatch = maxFilesPerBatch),
+          maxConcurrentBatches = 2,
+        ),
         2,
         contextFor = { _, _ ->
           ImpressionDeletionBatchStager.Context(

@@ -120,7 +120,7 @@ class ImpressionDeletionManifestsTest {
     }
 
   @Test
-  fun `inventory retains an early batch index when a later batch fills first`() =
+  fun `mixed-date batches preserve per-file dates and inventory assignments`() =
     runBlocking<Unit> {
       val manifests = ImpressionDeletionManifests(MemoryImpressionDeletionManifestObjects())
       val early = family(1)
@@ -133,14 +133,13 @@ class ImpressionDeletionManifestsTest {
       val plan = manifests.seal(1, config, flowOf(early, b, c))
 
       assertThat(manifests.loadBatch(plan, 0).families)
-        .containsExactly(early.withoutPlanningSizes())
-      assertThat(manifests.loadBatch(plan, 1).families)
-        .containsExactly(b.withoutPlanningSizes(), c.withoutPlanningSizes())
+        .containsExactly(early.withoutPlanningSizes(), b.withoutPlanningSizes())
         .inOrder()
+      assertThat(manifests.loadBatch(plan, 1).families).containsExactly(c.withoutPlanningSizes())
       assertThat(manifests.indexedBaseline(plan).toList())
         .containsExactly(
           ImpressionDeletionManifests.IndexedFamily(early.withoutPlanningSizes(), 0),
-          ImpressionDeletionManifests.IndexedFamily(b.withoutPlanningSizes(), 1),
+          ImpressionDeletionManifests.IndexedFamily(b.withoutPlanningSizes(), 0),
           ImpressionDeletionManifests.IndexedFamily(c.withoutPlanningSizes(), 1),
         )
         .inOrder()
