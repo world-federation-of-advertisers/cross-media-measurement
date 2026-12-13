@@ -1,23 +1,21 @@
 # TrusTEE Deterministic Noise: Guide for EDPs
 
 This guide is for engineers at an Event Data Provider (EDP) that fulfills
-TrusTEE requisitions. It covers what the EDP must change to support the
+TrusTEE requisitions, and for operators of an EDP Aggregator that fulfills them
+for EDPs. The operator is often the market operator. It covers what the EDP must change to support the
 `DETERMINISTIC_TRUNCATED_LAPLACE` noise mechanism. The market operator's steps
 for the Kingdom and Duchies are in
 [Enabling Deterministic Noise for TrusTEE](enabling-deterministic-noise.md).
 
 ## At a glance
 
-If you already fulfill TrusTEE requisitions, this is all you change:
+If you already fulfill TrusTEE requisitions, this is all that changes:
 
-| | Fulfilled through an EDP Aggregator | Own implementation |
-| --- | --- | --- |
-| Code | None | None, unless you check the noise mechanism: then also accept `DETERMINISTIC_TRUNCATED_LAPLACE` |
-| Params | None for you. The EDP Aggregator operator adds the mechanism only if its fulfiller restricts noise types. | None |
-| Capability | [Declared](#declare-the-capability) by whoever holds your `DataProvider` credentials: you or the operator | [Declare](#declare-the-capability) it |
-
-The EDP Aggregator is usually run by an operator, often the market operator,
-rather than by each EDP.
+| | EDP using an EDP Aggregator | EDP Aggregator operator | EDP with its own implementation |
+| --- | --- | --- | --- |
+| Code | None | None | None, unless you check the noise mechanism: then also accept `DETERMINISTIC_TRUNCATED_LAPLACE` |
+| Params | None | Add the mechanism, only if the fulfiller's `supported_noise_types` is set | None |
+| Capability | [Declare](#declare-the-capability) it, unless the operator holds your `DataProvider` credentials | Declare it for the EDP, if it holds the EDP's credentials | [Declare](#declare-the-capability) it |
 
 ## What changes for you
 
