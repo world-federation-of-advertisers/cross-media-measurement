@@ -6,6 +6,16 @@ TrusTEE requisitions. It covers what the EDP must change to support the
 for the Kingdom and Duchies are in
 [Enabling Deterministic Noise for TrusTEE](enabling-deterministic-noise.md).
 
+## At a glance
+
+If you already fulfill TrusTEE requisitions, this is all you change:
+
+| | EDP Aggregator | Own implementation |
+| --- | --- | --- |
+| Code | None | None, unless you check the noise mechanism: then also accept `DETERMINISTIC_TRUNCATED_LAPLACE` |
+| Params | Only if `supported_noise_types` is set: add the mechanism | None |
+| Capability | [Declare](#declare-the-capability) it | [Declare](#declare-the-capability) it |
+
 ## What changes for you
 
 What you send does not change. You send the same frequency vector as for any
