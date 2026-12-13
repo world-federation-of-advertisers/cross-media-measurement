@@ -49,6 +49,16 @@ CREATE TABLE EventGroupHierarchies (
 CREATE UNIQUE INDEX EventGroupHierarchiesByExternalId
   ON EventGroupHierarchies(DataProviderId, ExternalEventGroupHierarchyId);
 
+-- Deletion clears EntityType. Its non-null-filtered index must be rebuilt
+-- when the column becomes nullable.
+DROP INDEX EventGroupsByEntityType;
+
+ALTER TABLE EventGroups
+  ALTER COLUMN EntityType STRING(MAX) DEFAULT ("campaign");
+
+CREATE INDEX EventGroupsByEntityType
+  ON EventGroups(DataProviderId, MeasurementConsumerId, EntityType);
+
 -- An EventGroup outside a hierarchy is always a leaf. Within a hierarchy,
 -- an EventGroup is a leaf when it has no live children.
 ALTER TABLE EventGroups
