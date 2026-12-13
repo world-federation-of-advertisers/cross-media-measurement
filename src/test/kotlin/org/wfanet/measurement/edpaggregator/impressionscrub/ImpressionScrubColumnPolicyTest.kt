@@ -152,7 +152,7 @@ class ImpressionScrubColumnPolicyTest {
   }
 
   @Test
-  fun `protects event IDs entity keys and columns with a nonidentity use in another model`() {
+  fun `protects event IDs entity keys and event template fields in another model`() {
     val config =
       config(
         provider(
@@ -168,6 +168,7 @@ class ImpressionScrubColumnPolicyTest {
                 columns: "legacy_event_id"
                 columns: "campaign"
                 columns: "timestamp"
+                columns: "ad_format"
               }
             }
             """,
@@ -176,6 +177,7 @@ class ImpressionScrubColumnPolicyTest {
             "ml2",
             mapping("timestamp_usec", "timestamp"),
             """required_entity_key_field_mapping { key: "campaign" value: "campaign" }""",
+            """event_template_field_mapping { key: "ad_format" value: "ad_format" }""",
           ),
         )
       )
@@ -190,29 +192,32 @@ class ImpressionScrubColumnPolicyTest {
   }
 
   @Test
-  fun `rank event ID columns come from each provider and model line's scalar event ID mapping`() {
+  fun `rank keys use a supported scalar user ID for each provider and model line`() {
     val config =
       config(
         provider(
           "first",
-          modelConfig("ml1", mapping("event_id.id", "event_a")),
-          modelConfig("ml2", mapping("event_id.id", "event_b")),
-          modelConfig("no_event_id", mapping("event_id.id_fingerprint", "not_the_event_id")),
-          modelConfig(
+          model("ml1", mapping("profile_info.phone_user_info.user_id", "phone")),
+          model("ml2", mapping("profile_info.proprietary_id_space_10_user_info.user_id", "custom")),
+          model(
+            "fingerprint_only",
+            mapping("profile_info.email_user_info.user_id_fingerprint", "fingerprint"),
+          ),
+          model("unsupported", mapping("profile_info.fake_user_info.user_id", "made_up")),
+          model(
             "ambiguous",
-            mapping("event_id.id", "event_a"),
-            mapping("event_id.id", "event_b"),
+            mapping("profile_info.phone_user_info.user_id", "phone"),
+            mapping("profile_info.email_user_info.user_id", "email"),
           ),
         ),
-        provider("second", modelConfig("ml1", mapping("event_id.id", "other_provider_event"))),
+        provider("second", model("ml1", mapping("profile_info.email_user_info.user_id", "email"))),
       )
 
-    val columns = rankEventIdColumnsByProvider(config)
+    val columns = rankUserIdColumnsByProvider(config)
 
     assertThat(columns.getValue("dataProviders/first"))
-      .containsExactly("ml1", "event_a", "ml2", "event_b")
-    assertThat(columns.getValue("dataProviders/second"))
-      .containsExactly("ml1", "other_provider_event")
+      .containsExactly("ml1", "phone", "ml2", "custom")
+    assertThat(columns.getValue("dataProviders/second")).containsExactly("ml1", "email")
   }
 
   @Test

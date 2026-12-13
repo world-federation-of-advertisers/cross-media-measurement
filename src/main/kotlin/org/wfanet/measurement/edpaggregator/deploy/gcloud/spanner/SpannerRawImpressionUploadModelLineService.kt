@@ -41,6 +41,7 @@ import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.findInProgr
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.findNewerSnapshotBasis
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.findRawImpressionUploadModelLineByRequestId
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.findRawImpressionUploadModelLinesByRequestIds
+import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.getImpressionDeletionCutoff
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.getRawImpressionUploadByResourceId
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.getRawImpressionUploadId
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.getRawImpressionUploadModelLineByResourceIds
@@ -1278,13 +1279,21 @@ class SpannerRawImpressionUploadModelLineService(
     val result =
       getRawImpressionUploadByResourceId(dataProviderResourceId, rawImpressionUploadResourceId)
     val upload = result.rawImpressionUpload
+    val deletionCutoff = getImpressionDeletionCutoff(dataProviderResourceId)
+    if (currentState !in PROCESSING_STATES && result.isHeldForImpressionDeletion(deletionCutoff)) {
+      throw Status.FAILED_PRECONDITION.withDescription(
+          "RawImpressionUpload $rawImpressionUploadResourceId is held for impression deletion"
+        )
+        .asRuntimeException()
+    }
     if (fence == null) {
       if (upload.processingDeferred) {
         if (
           upload.evictionOperationId.isNotEmpty() ||
             upload.correctionCandidateId.isNotEmpty() ||
-            hasVidLabelingHealingDispatchGate(dataProviderResourceId) ||
-            hasPendingVidLabelingCorrection(dataProviderResourceId)
+            (deletionCutoff == null &&
+              (hasVidLabelingHealingDispatchGate(dataProviderResourceId) ||
+                hasPendingVidLabelingCorrection(dataProviderResourceId)))
         ) {
           throw Status.FAILED_PRECONDITION.withDescription(
               "RawImpressionUpload $rawImpressionUploadResourceId remains deferred for correction healing"

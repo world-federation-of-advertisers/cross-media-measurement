@@ -120,6 +120,10 @@ jobs:
           echo "::error::The impression scrub fixture is disabled in this revision."
           exit 1
         fi
+        if ! jq -e '.EDPA_DELETION_SUBMITTER_ENABLED == "true"' .github/env-configs/dev/cmms.json > /dev/null; then
+          echo "::error::Set EDPA_DELETION_SUBMITTER_ENABLED to true in the dev CMMS config before running the impression deletion acceptance test."
+          exit 1
+        fi
 
   publish-images:
     uses: ./.github/workflows/maybe-push-images.yml

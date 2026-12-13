@@ -19,10 +19,12 @@ import io.opentelemetry.api.metrics.Meter
 import io.opentelemetry.api.metrics.MeterProvider
 import io.opentelemetry.sdk.metrics.SdkMeterProvider
 import io.opentelemetry.sdk.testing.exporter.InMemoryMetricReader
+import java.time.Instant
 import java.time.LocalDate
 import kotlin.test.assertFailsWith
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.asFlow
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.runBlocking
 import org.junit.Test
@@ -57,11 +59,188 @@ class ImpressionDeletionInventoryTest {
             DAY,
             Generation(4, 400),
             listOf(Generation(1, 100, true), Generation(3, 300)),
+            pinnedArchivedGenerations = setOf(3L),
           ),
           ImpressionScrubFileFamily(B, null, null, listOf(Generation(2, 200))),
           ImpressionScrubFileFamily(C, null, null, listOf(Generation(5, 90, true))),
         )
         .inOrder()
+    }
+
+  @Test
+  fun `cutoff includes old versions even under a new live object but skips new uploads and archives`() =
+    runBlocking<Unit> {
+      val cutoff = Instant.parse("2026-12-03T17:00:00Z")
+      val after = cutoff.plusSeconds(1)
+      val before = cutoff.minusSeconds(1)
+      val newLiveAtOldPath = ListedGeneration(A, 1, 400, after)
+      val old = ListedGeneration(A, 400, 100, cutoff)
+      val newArchive = ListedGeneration(A, 2, 200, after)
+      val unregisteredNewLive = ListedGeneration(B, 5, 100, after)
+      val unregisteredOldLive = ListedGeneration(C, 10, 100, before)
+      val result =
+        inventory(
+            live = listOf(newLiveAtOldPath, unregisteredNewLive),
+            versioned = listOf(newLiveAtOldPath, old, newArchive, unregisteredNewLive),
+            softDeleted = listOf(ListedGeneration(A, 3, 300, after)),
+            registered = listOf(Registration(A, 400, DAY, registeredAt = before)),
+          )
+          .list(cutoff)
+          .toList()
+      assertThat(result)
+        .containsExactly(
+          ImpressionScrubFileFamily(
+            A,
+            null,
+            null,
+            listOf(Generation(400, 100)),
+            pinnedArchivedGenerations = setOf(400L),
+          )
+        )
+      assertFailsWith<IllegalStateException> {
+        inventory(
+            live = listOf(unregisteredOldLive),
+            versioned = listOf(unregisteredOldLive),
+            registered = emptyList(),
+          )
+          .list(cutoff)
+          .collect {}
+      }
+      Unit
+    }
+
+  @Test
+  fun `an exact archived generation stays pinned despite a newer registration timestamp`() =
+    runBlocking<Unit> {
+      val cutoff = Instant.parse("2026-12-03T17:00:00Z")
+      val later = cutoff.plusSeconds(1)
+      val archived = ListedGeneration(A, 3, 300, cutoff.minusSeconds(1))
+      val result =
+        inventory(
+            live = emptyList(),
+            versioned = listOf(archived),
+            registered = listOf(Registration(A, 3, DAY, later, later)),
+          )
+          .list(cutoff)
+          .toList()
+
+      val family = result.single()
+      assertThat(family.live).isNull()
+      assertThat(family.archived).containsExactly(Generation(3, 300))
+      assertThat(family.pinnedArchivedGenerations).containsExactly(3L)
+    }
+
+  @Test
+  fun `a later registration outside the storage listing does not invalidate the old snapshot`() =
+    runBlocking<Unit> {
+      val cutoff = Instant.parse("2026-12-03T17:00:00Z")
+      val old = ListedGeneration(A, 1, 100, cutoff.minusSeconds(1))
+      val later = cutoff.plusSeconds(1)
+      val result =
+        inventory(
+            live = listOf(old),
+            versioned = listOf(old),
+            registered =
+              listOf(
+                Registration(A, 1, DAY, registeredAt = cutoff),
+                Registration(B, 2, DAY, registeredAt = later, sourceCreatedAt = later),
+              ),
+          )
+          .list(cutoff)
+          .toList()
+      assertThat(result)
+        .containsExactly(ImpressionScrubFileFamily(A, DAY, Generation(1, 100), emptyList()))
+    }
+
+  @Test
+  fun `a newer soft-deleted generation is outside the cutoff even for a legacy registration`() =
+    runBlocking<Unit> {
+      val cutoff = Instant.parse("2026-12-03T17:00:00Z")
+      val newer = cutoff.plusSeconds(1)
+      val result =
+        inventory(
+            live = emptyList(),
+            versioned = listOf(ListedGeneration(A, 1, 100, cutoff)),
+            softDeleted = listOf(ListedGeneration(A, 2, 200, newer)),
+            registered =
+              listOf(
+                Registration(A, 1, DAY, registeredAt = cutoff),
+                Registration(A, 2, DAY, registeredAt = newer),
+              ),
+          )
+          .list(cutoff)
+          .toList()
+
+      val family = result.single()
+      assertThat(family.archived).containsExactly(Generation(1, 100))
+      assertThat(family.pinnedArchivedGenerations).containsExactly(1L)
+    }
+
+  @Test
+  fun `unregistered generations created after the cutoff do not count as inventory anomalies`() =
+    runBlocking<Unit> {
+      val cutoff = Instant.parse("2026-12-03T17:00:00Z")
+      val reader = InMemoryMetricReader.create()
+      SdkMeterProvider.builder().registerMetricReader(reader).build().use { provider ->
+        val newLive = ListedGeneration(A, 1, 100, cutoff.plusSeconds(1))
+        val newArchive = ListedGeneration(B, 2, 200, cutoff.plusSeconds(1))
+        val result =
+          inventory(
+              live = listOf(newLive),
+              versioned = listOf(newLive, newArchive),
+              registered = emptyList(),
+              meter = provider.get("test"),
+            )
+            .list(cutoff)
+            .toList()
+
+        assertThat(result).isEmpty()
+        assertThat(reader.counterValues()).isEmpty()
+      }
+    }
+
+  @Test
+  fun `does not count a registration twice when an earlier family moves to a later page`() =
+    runBlocking<Unit> {
+      val cutoff = Instant.parse("2026-12-03T17:00:00Z")
+      val later = cutoff.plusSeconds(1)
+      val original = ListedGeneration(A, 3, 100, cutoff)
+      val relocated = ListedGeneration("gs://z-managed/edp/a.parquet", 7, 100, later)
+      // Fill a registration lookup so that the managed location is reconciled on a later page.
+      val fillers =
+        (1..500).map { ListedGeneration("gs://raw/edp/filler-$it.parquet", 1, 100, later) }
+      val moved = mutableSetOf<ScrubObjectVersion>()
+      val source =
+        ImpressionDeletionInventory(
+          objects =
+            ImpressionDeletionInventory.Objects { view, start, end ->
+              val entries =
+                when (view) {
+                  View.LIVE -> fillers + relocated
+                  View.VERSIONED -> fillers + original + relocated
+                  View.SOFT_DELETED -> emptyList()
+                }
+              entries
+                .sortedBy { it.uri }
+                .filter { (start == null || it.uri >= start) && (end == null || it.uri < end) }
+                .iterator()
+            },
+          registrations =
+            object : ImpressionDeletionInventory.Registrations {
+              override fun list(uris: List<String>): Flow<Registration> {
+                val entry = if (moved.isEmpty()) original else relocated
+                return if (uris.isEmpty() || entry.uri in uris)
+                  flowOf(Registration(entry.uri, entry.generation, DAY, registeredAt = cutoff))
+                else flowOf()
+              }
+            },
+        )
+      val emitted = mutableListOf<ImpressionScrubFileFamily>()
+      source.list(cutoff, moved::contains).collect { family ->
+        emitted += family
+        moved.add(ScrubObjectVersion(relocated.uri, relocated.generation))
+      }
+      assertThat(emitted.single().pinnedArchivedGenerations).containsExactly(original.generation)
     }
 
   @Test
@@ -208,6 +387,48 @@ class ImpressionDeletionInventoryTest {
 
   private fun InMemoryMetricReader.counterValues(): Map<String, Long> =
     collectAllMetrics().associate { it.name to it.longSumData.points.single().value }
+
+  @Test
+  fun `reports new or promoted generations for restaging at cutover`() =
+    runBlocking<Unit> {
+      val previouslyLive = Generation(4, 400)
+      val previouslyArchived = Generation(3, 300)
+      val softDeleted = Generation(6, 600, isSoftDeleted = true)
+      val unchanged = ImpressionScrubFileFamily(C, DAY, Generation(2, 200), emptyList())
+      val baseline =
+        flowOf(
+          ImpressionScrubFileFamily(A, DAY, previouslyLive, listOf(previouslyArchived)),
+          unchanged,
+        )
+      val latest =
+        flowOf(
+          ImpressionScrubFileFamily(
+            A,
+            DAY,
+            previouslyArchived,
+            listOf(previouslyLive, softDeleted),
+          ),
+          ImpressionScrubFileFamily(B, DAY, Generation(7, 700), emptyList()),
+          unchanged,
+        )
+
+      assertThat(baseline.unstagedImpressionGenerations(latest).toList())
+        .containsExactly(
+          UnstagedImpressionGeneration(ScrubObjectVersion(A, 3), false, false),
+          UnstagedImpressionGeneration(ScrubObjectVersion(A, 6), true, true),
+          UnstagedImpressionGeneration(ScrubObjectVersion(B, 7), false, false),
+        )
+        .inOrder()
+    }
+
+  @Test
+  fun `planning sizes do not affect which generations need another scan`() =
+    runBlocking<Unit> {
+      val recorded = ImpressionScrubFileFamily(A, DAY, Generation(2, 0), listOf(Generation(1, 0)))
+      val listed = recorded.copy(live = Generation(2, 200), archived = listOf(Generation(1, 100)))
+
+      assertThat(flowOf(recorded).unstagedImpressionGenerations(flowOf(listed)).toList()).isEmpty()
+    }
 
   private fun inventory(
     live: List<ListedGeneration>,
