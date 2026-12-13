@@ -17,6 +17,7 @@ package org.wfanet.measurement.edpaggregator.impressionscrub
 import com.google.common.truth.Truth.assertThat
 import com.google.protobuf.ByteString
 import com.google.protobuf.Timestamp
+import java.io.IOException
 import java.time.LocalDate
 import kotlin.test.assertFailsWith
 import kotlinx.coroutines.CompletableDeferred
@@ -28,11 +29,11 @@ import kotlinx.coroutines.flow.asFlow
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
-import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import org.junit.Test
+import org.wfanet.measurement.edpaggregator.impressionscrub.ImpressionDeletionCoordinator.InvalidInput
 import org.wfanet.measurement.edpaggregator.impressionscrub.ImpressionScrubFileFamily.Generation
 import org.wfanet.measurement.edpaggregator.rawimpressions.UserIdDigest
 import org.wfanet.measurement.edpaggregator.v1alpha.EncryptedDek
@@ -45,6 +46,61 @@ import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionScrubRequestParams
 import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionScrubRequestParams.ArchivedFilesAction.PURGE_ARCHIVED_FILES
 
 class ImpressionDeletionInProcessTest {
+  @Test
+  fun rejectsMissingRankMappingBeforeSchedulingBatches() =
+    runBlocking<Unit> {
+      val fixture = Fixture(purgeRanks = true)
+      fixture.firstUnmappedRankModelLine = { MODEL_LINE }
+      val error =
+        assertFailsWith<InvalidInput> {
+          fixture.coordinator.run(ImpressionDeletionTasks.plan(NAME), 1)
+        }
+
+      assertThat(error).hasMessageThat().contains(MODEL_LINE)
+      assertThat(fixture.current.state).isEqualTo(State.REJECTED)
+      assertThat(fixture.tasks).isEmpty()
+      assertThat(fixture.readDuringStaging).isEmpty()
+      assertThat(fixture.publications).isEmpty()
+    }
+
+  @Test
+  fun retriesRankPreflightWhenStorageIsUnavailable() =
+    runBlocking<Unit> {
+      val fixture = Fixture(purgeRanks = true)
+      val plan = ImpressionDeletionTasks.plan(NAME)
+      fixture.firstUnmappedRankModelLine = { throw IOException("Temporary list failure") }
+      assertFailsWith<IOException> { fixture.coordinator.run(plan, 1) }
+      assertThat(fixture.current.state).isEqualTo(State.PREPARING)
+      assertThat(fixture.tasks).isEmpty()
+
+      fixture.firstUnmappedRankModelLine = { null }
+      fixture.coordinator.run(plan, 2)
+      assertThat(fixture.tasks)
+        .containsExactly(
+          ImpressionDeletionTasks.batch(NAME, 0),
+          ImpressionDeletionTasks.batch(NAME, 1),
+        )
+    }
+
+  @Test
+  fun mixedImpressionDatesCanStageAndPublishInOneBatch() =
+    runBlocking<Unit> {
+      val fixture = Fixture(maxFilesPerBatch = 2)
+      fixture.archivesRecoverable = false
+      val batch = ImpressionDeletionTasks.batch(NAME, 0)
+      val apply = ImpressionDeletionTasks.apply(NAME)
+      fixture.coordinator.run(ImpressionDeletionTasks.plan(NAME), 1)
+      assertThat(fixture.tasks).containsExactly(batch)
+
+      fixture.coordinator.run(batch, 1)
+      assertThat(fixture.tasks).containsExactly(batch, apply)
+      fixture.coordinator.run(apply, 1)
+
+      assertThat(fixture.readDuringStaging).containsExactly(A to 1L, B to 2L)
+      assertThat(fixture.publications).containsExactly(A to 1L, B to 2L)
+      assertThat(fixture.current.state).isEqualTo(State.SUCCEEDED)
+    }
+
   @Test
   fun waitsForEarlierUploadThenVerifiesCleanupBeforeSuccess() =
     runBlocking<Unit> {
@@ -247,9 +303,57 @@ class ImpressionDeletionInProcessTest {
       assertThat(fixture.current.state).isEqualTo(State.SUCCEEDED)
     }
 
+  @Test
+  fun keepsNewSameNameUploadAndMovesTheOlderRegisteredImpressions() =
+    runBlocking<Unit> {
+      for (archiveAction in listOf(PURGE_ARCHIVED_FILES, DELETE_ARCHIVED_FILES)) {
+        val fixture = Fixture(archiveAction)
+        fixture.archivesRecoverable = false
+        fixture.coordinator.run(ImpressionDeletionTasks.plan(NAME), 1)
+        fixture.coordinator.run(ImpressionDeletionTasks.batch(NAME, 0), 1)
+        fixture.coordinator.run(ImpressionDeletionTasks.batch(NAME, 1), 1)
+        fixture.registeredArchives[A] = setOf(1L)
+        fixture.archived[A] = mutableSetOf(1L)
+        fixture.live[A] = 501L
+        fixture.postCutoff.add(A)
+
+        fixture.coordinator.run(ImpressionDeletionTasks.apply(NAME), 1)
+
+        assertThat(fixture.current.state).isEqualTo(State.SUCCEEDED)
+        assertThat(fixture.live[A]).isEqualTo(501L)
+        assertThat(fixture.publications).doesNotContain(A to 501L)
+        assertThat(fixture.managedPublications).containsExactly(ScrubObjectVersion(A, 1L))
+        assertThat(fixture.archived[A]).isEmpty()
+      }
+    }
+
+  @Test
+  fun keepsRegisteredImpressionsWithNoMatchingBucketWhenDeletingArchives() =
+    runBlocking<Unit> {
+      val fixture = Fixture()
+      fixture.archivesRecoverable = false
+      fixture.coordinator.run(ImpressionDeletionTasks.plan(NAME), 1)
+      fixture.coordinator.run(ImpressionDeletionTasks.batch(NAME, 0), 1)
+      fixture.coordinator.run(ImpressionDeletionTasks.batch(NAME, 1), 1)
+      fixture.registeredArchives[A] = setOf(110L)
+      fixture.archived[A] = mutableSetOf(110L)
+      fixture.live[A] = 501L
+      fixture.postCutoff.add(A)
+
+      fixture.coordinator.run(ImpressionDeletionTasks.apply(NAME), 1)
+
+      val original = ScrubObjectVersion(A, 110L)
+      assertThat(fixture.current.state).isEqualTo(State.SUCCEEDED)
+      assertThat(fixture.live[A]).isEqualTo(501L)
+      assertThat(fixture.copiedUnchanged).containsExactly(original)
+      assertThat(fixture.managedPublications).containsExactly(original)
+      assertThat(fixture.archived[A]).isEmpty()
+    }
+
   private class Fixture(
     private val action: ArchivedFilesAction = DELETE_ARCHIVED_FILES,
     private val purgeRanks: Boolean = false,
+    maxFilesPerBatch: Int = 1,
   ) :
     ImpressionDeletionCoordinator.Requests,
     ImpressionDeletionCoordinator.Tasks,
@@ -276,6 +380,10 @@ class ImpressionDeletionInProcessTest {
     val tasks = linkedSetOf<ImpressionDeletionTask>()
     val live = sortedMapOf(A to 1L, B to 2L)
     val archived = mutableMapOf<String, MutableSet<Long>>()
+    val registeredArchives = mutableMapOf<String, Set<Long>>()
+    val postCutoff = mutableSetOf<String>()
+    val managedPublications = mutableListOf<ScrubObjectVersion>()
+    val copiedUnchanged = mutableListOf<ScrubObjectVersion>()
     val preservedArchives = mutableListOf<Pair<ScrubObjectVersion, ScrubObjectVersion>>()
     val readDuringStaging = mutableListOf<Pair<String, Long>>()
     val readDuringCutover = mutableListOf<Pair<String, Long>>()
@@ -283,6 +391,10 @@ class ImpressionDeletionInProcessTest {
     val rankLookups = mutableListOf<RawFingerprintSource>()
     val rankRemovals = mutableSetOf<Long>()
     var beforeParquetUpload: suspend (ImpressionScrubAttempt) -> Unit = {}
+    var firstUnmappedRankModelLine: suspend () -> String? = {
+      check(purgeRanks) { "Raw-only deletions must not check rank metadata" }
+      null
+    }
     val pendingStagingObjects = mutableSetOf<String>()
     var stagingCleaned = false
     var archivesRecoverable = true
@@ -329,12 +441,16 @@ class ImpressionDeletionInProcessTest {
         return@flow
       }
       for ((uri, generation) in live.toMap()) {
+        val active = if (uri in postCutoff) null else Generation(generation, 100)
+        val retired = archived[uri].orEmpty().map { Generation(it, 100) }
+        if (active == null && retired.isEmpty()) continue
         emit(
           ImpressionScrubFileFamily(
             uri,
             day(uri),
-            Generation(generation, 100),
-            archived[uri].orEmpty().map { Generation(it, 100) },
+            active,
+            retired,
+            registeredArchives[uri].orEmpty(),
           )
         )
       }
@@ -345,13 +461,16 @@ class ImpressionDeletionInProcessTest {
         this,
         this,
         ImpressionDeletionLivePublisher(this, 2),
-        mapOf("dataProviders/edp" to mapOf(MODEL_LINE to "event_id")),
+        mapOf("dataProviders/edp" to mapOf(MODEL_LINE to "rank_user_id")),
         2,
       )
     private val stager =
       ImpressionDeletionBatchStager(
         this,
-        ImpressionDeletionBatchConfiguration(maxConcurrentBatches = 2),
+        ImpressionDeletionBatchConfiguration(
+          limits = ImpressionScrubBatchLimits(maxFilesPerBatch = maxFilesPerBatch),
+          maxConcurrentBatches = 2,
+        ),
         2,
         contextFor = { _, _ ->
           ImpressionDeletionBatchStager.Context(
@@ -366,6 +485,7 @@ class ImpressionDeletionInProcessTest {
               pendingStagingObjects.clear()
               stagingCleaned = true
             },
+            firstUnmappedRankModelLine = { firstUnmappedRankModelLine() },
             savedRawFingerprintSources = flowOf(SAVED_ARCHIVE),
           )
         },
@@ -430,16 +550,49 @@ class ImpressionDeletionInProcessTest {
       return true
     }
 
+    override suspend fun publishRelocatedRaw(
+      original: ScrubObjectVersion,
+      replacement: ScrubObjectVersion,
+      beforeCommit: (ScrubObjectVersion) -> Unit,
+    ) {
+      check(fenced && original.uri != replacement.uri)
+      val pins = registeredArchives.getValue(original.uri)
+      check(original.generation in pins)
+      beforeCommit(
+        ScrubObjectVersion(
+          "gs://private/managed/${original.generation}.parquet",
+          replacement.generation,
+        )
+      )
+      registeredArchives[original.uri] = pins - original.generation
+      managedPublications += original
+    }
+
+    override suspend fun stageUnchangedRaw(
+      original: ScrubObjectVersion,
+      scope: ImpressionScrubScope.ReferenceBuckets,
+      attempt: ImpressionScrubAttempt,
+    ): ScrubObjectVersion {
+      copiedUnchanged += original
+      return ScrubObjectVersion("gs://private/unchanged", original.generation)
+    }
+
     override suspend fun clearArchivedRawFilesFrom(
       families: Flow<RawScrubArchiveFamily>,
       stage: suspend (ScrubObjectVersion) -> ScrubObjectVersion?,
     ): Long {
       check(fenced)
       families.collect { family ->
-        for (generation in archived[family.uri].orEmpty()) {
+        val generations = archived[family.uri] ?: return@collect
+        for (generation in generations.toList()) {
           val version = ScrubObjectVersion(family.uri, generation)
-          val replacement = family.replacementFor(version, stage)
-          if (replacement != null) preservedArchives += version to replacement
+          if (version in managedPublications) {
+            check(generation !in family.pinnedGenerations)
+            if (!archivesRecoverable) generations.remove(generation)
+          } else {
+            val replacement = family.replacementFor(version, stage)
+            if (replacement != null) preservedArchives += version to replacement
+          }
         }
       }
       return if (archivesRecoverable) 1 else 0
@@ -447,9 +600,14 @@ class ImpressionDeletionInProcessTest {
 
     override suspend fun purgeRetiredVersionsFrom(families: Flow<RawScrubArchiveFamily>): Long {
       check(fenced)
-      val listed = families.toList()
-      return if (movingArchive) listed.count { it.uri == ARCHIVE }.toLong()
-      else if (archivesRecoverable) 1 else 0
+      var movedArchives = 0L
+      families.collect { family ->
+        if (family.uri == ARCHIVE) movedArchives++
+        if (!movingArchive && !archivesRecoverable) {
+          archived[family.uri]?.retainAll(family.pinnedGenerations)
+        }
+      }
+      return if (movingArchive) movedArchives else if (archivesRecoverable) 1 else 0
     }
 
     override suspend fun purgeRetiredVersions(): Long =
@@ -472,15 +630,15 @@ class ImpressionDeletionInProcessTest {
       original: RawFingerprintSource,
       scope: ImpressionScrubScope.ReferenceBuckets,
       buckets: Set<String>,
-      eventIdColumns: Set<String>,
+      userIdColumns: Set<String>,
       emit: (String, UserIdDigest) -> Unit,
     ) {
       check(fenced)
       assertThat(buckets).containsExactly("example")
-      assertThat(eventIdColumns).containsExactly("event_id")
+      assertThat(userIdColumns).containsExactly("rank_user_id")
       rankLookups += original
       if (original.version.generation < 100) {
-        emit("event_id", UserIdDigest(original.version.generation, 0))
+        emit("rank_user_id", UserIdDigest(original.version.generation, 0))
       }
     }
 

@@ -49,7 +49,11 @@ class ImpressionDeletionBatchStager(
     val canPreserveArchives: Boolean,
     val canPurgeRankMaps: Boolean,
     val cleanupStaging: suspend () -> Unit,
+    val firstUnmappedRankModelLine: suspend () -> String?,
     val savedRawFingerprintSources: Flow<RawFingerprintSource> = emptyFlow(),
+    val archiveInventory: ((ScrubObjectVersion) -> Boolean) -> Flow<ImpressionScrubFileFamily> = {
+      inventory
+    },
   )
 
   fun interface Publisher {
@@ -94,6 +98,11 @@ class ImpressionDeletionBatchStager(
       throw InvalidInput("The input file is not valid UTF-8")
     } catch (e: IllegalArgumentException) {
       throw InvalidInput(e.message ?: "The input file is invalid")
+    }
+    if (scope.purgeRankMaps) {
+      context.firstUnmappedRankModelLine()?.let { modelLine ->
+        throw InvalidInput("No scalar rank user ID column configured for model line $modelLine")
+      }
     }
     return context.manifests
       .seal(attemptNumber, config, context.inventory, scope.archiveAction == PURGE_ARCHIVED_FILES)

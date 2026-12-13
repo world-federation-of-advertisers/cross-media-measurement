@@ -59,6 +59,8 @@ data class RawScrubArchiveFamily(
   val pinnedGenerations: Set<Long>,
   // A present key with a null value proves that this exact generation had no matches.
   val stagedGenerations: Map<Long, ScrubObjectVersion?> = emptyMap(),
+  // The authoritative registrations now point to managed copies.
+  val relocatedGenerations: Set<Long> = emptySet(),
 ) {
   suspend fun replacementFor(
     version: ScrubObjectVersion,
@@ -108,6 +110,13 @@ interface ImpressionScrubCatalog {
       original: ScrubObjectVersion,
       replacement: ScrubObjectVersion,
     ): Boolean = error("Batched publication is not configured")
+
+    /** Reports the verified destination before moving its registration. */
+    suspend fun publishRelocatedRaw(
+      original: ScrubObjectVersion,
+      replacement: ScrubObjectVersion,
+      beforeCommit: (ScrubObjectVersion) -> Unit,
+    ): Unit = error("Managed raw publication is not configured")
 
     suspend fun purgeRetiredRankMaps(): Long = error("Rank-map purge is not configured")
 
@@ -159,12 +168,19 @@ interface ImpressionScrubFiles {
     attempt: ImpressionScrubAttempt,
   ): ScrubObjectVersion? = stageParquet(original, scope, buckets, attempt)
 
+  /** Stages an exact registered generation already scanned and found to contain no matches. */
+  suspend fun stageUnchangedRaw(
+    original: ScrubObjectVersion,
+    scope: ImpressionScrubScope.ReferenceBuckets,
+    attempt: ImpressionScrubAttempt,
+  ): ScrubObjectVersion = error("Managed raw publication is not configured")
+
   /** Finds the fingerprints used by rankers without changing the raw impression. */
   suspend fun collectRankFingerprints(
     original: RawFingerprintSource,
     scope: ImpressionScrubScope.ReferenceBuckets,
     buckets: Set<String>,
-    eventIdColumns: Set<String>,
+    userIdColumns: Set<String>,
     emit: (column: String, digest: UserIdDigest) -> Unit,
   ) {
     error("Rank-map purge is not configured")
@@ -197,7 +213,7 @@ class ImpressionScrubApp(
   private val catalog: ImpressionScrubCatalog,
   private val files: ImpressionScrubFiles,
   private val referenceBucketColumnsByProvider: Map<String, Set<String>>,
-  private val rankEventIdColumnsByProvider: Map<String, Map<String, String>>,
+  private val rankUserIdColumnsByProvider: Map<String, Map<String, String>>,
   private val checkSubmission: suspend (String, ImpressionScrubRequest, Any) -> Unit,
   private val maxFilesInParallel: Int = 1,
 ) :
@@ -235,7 +251,7 @@ class ImpressionScrubApp(
           buckets,
           deletionAttempt,
           files,
-          rankEventIdColumnsByProvider[scope.dataProvider].orEmpty(),
+          rankUserIdColumnsByProvider[scope.dataProvider].orEmpty(),
           maxFilesInParallel,
         )
       }
@@ -314,7 +330,7 @@ suspend fun ImpressionScrubCatalog.Session.clearRankAssignments(
 ) {
   fun columnFor(modelLine: String): String =
     checkNotNull(columnsByModelLine[modelLine]) {
-      "No scalar event_id.id column configured for rank map model line " + modelLine
+      "No scalar rank user ID column configured for model line " + modelLine
     }
 
   val maps = rankMaps().toList()
@@ -339,7 +355,7 @@ suspend fun ImpressionScrubCatalog.Session.clearRankAssignments(
               if (fingerprintsByColumn.getValue(column).add(digest)) {
                 numFingerprints++
                 check(numFingerprints <= MAX_RANK_FINGERPRINTS) {
-                  "Too many event IDs in one rank-map purge request; submit a smaller list"
+                  "Too many user IDs in one rank-map purge request; submit a smaller list"
                 }
               }
             }

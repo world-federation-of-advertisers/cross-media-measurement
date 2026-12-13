@@ -20,9 +20,11 @@ import com.google.crypto.tink.KmsClient
 import com.google.protobuf.ByteString
 import java.nio.ByteBuffer
 import java.util.UUID
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.withContext
@@ -42,6 +44,7 @@ import org.wfanet.measurement.storage.StorageClient
 class GcsImpressionScrubFiles(
   private val storage: Storage,
   private val providers: Map<String, ProviderStorage>,
+  private val staging: GcsStagingUploads? = null,
 ) : ImpressionScrubFiles {
   data class ObjectPrefix(val bucket: String, val key: String) {
     init {
@@ -63,9 +66,13 @@ class GcsImpressionScrubFiles(
     val raw: RawStorage?,
     val ranks: RankStorage?,
     val archives: ObjectPrefix? = null,
+    val managedRaw: ObjectPrefix? = null,
   ) {
+    fun admitsRaw(id: BlobId): Boolean =
+      raw?.source?.contains(id) == true || managedRaw?.contains(id) == true
+
     init {
-      for (source in listOfNotNull(raw?.source, ranks?.source)) {
+      for (source in listOfNotNull(raw?.source, ranks?.source, managedRaw)) {
         require(
           source.bucket != privateStagingPrefix.bucket ||
             !(source.key == privateStagingPrefix.key ||
@@ -83,6 +90,7 @@ class GcsImpressionScrubFiles(
     projectId: String,
     kmsClient: KmsClient,
     kekUri: String,
+    parquetStagingDispatcher: CoroutineDispatcher,
   ) {
     init {
       require(kekUri.isNotBlank() && kmsClient.doesSupport(kekUri)) {
@@ -99,7 +107,12 @@ class GcsImpressionScrubFiles(
         set("parquet.encryption.uniform.key", kekUri)
         setBoolean("parquet.encryption.plaintext.footer", true)
       }
-    val scrubber = ParquetReferenceBucketScrubber(readConf, writeConf)
+    val scrubber =
+      ParquetReferenceBucketScrubber(
+        readConf,
+        writeConf,
+        stagingDispatcher = parquetStagingDispatcher,
+      )
   }
 
   class RankStorage(val source: ObjectPrefix, kmsClient: KmsClient, val kekUri: String) {
@@ -135,7 +148,7 @@ class GcsImpressionScrubFiles(
     val provider = provider(scope)
     val raw = requireNotNull(provider.raw) { "The DataProvider has no raw impression storage" }
     val id = objectId(original)
-    require(raw.source.contains(id) || provider.archives?.child("raw")?.contains(id) == true) {
+    require(provider.admitsRaw(id) || provider.archives?.child("raw")?.contains(id) == true) {
       "Raw impression is outside the DataProvider scope"
     }
     val staged =
@@ -145,6 +158,7 @@ class GcsImpressionScrubFiles(
       )
     val uri = uri(staged)
     val pinnedPath = Path(generationMatchedBlobUri(original.uri, original.generation))
+    val uploads = attempt.stagingUploads
     if (
       !raw.scrubber.stage(
         pinnedPath,
@@ -152,7 +166,11 @@ class GcsImpressionScrubFiles(
         scope.column,
         buckets,
         archived,
-        attempt.stagingUploads,
+        uploads,
+        withRecoverableOutput =
+          if (uploads?.usesRecoverableSessions == true) {
+            { write -> checkNotNull(staging).writeParquet(staged, uploads, write) }
+          } else null,
       )
     ) {
       return null
@@ -160,25 +178,67 @@ class GcsImpressionScrubFiles(
     return stagedVersion(staged)
   }
 
+  override suspend fun stageUnchangedRaw(
+    original: ScrubObjectVersion,
+    scope: ImpressionScrubScope.ReferenceBuckets,
+    attempt: ImpressionScrubAttempt,
+  ): ScrubObjectVersion {
+    val provider = provider(scope)
+    val id = objectId(original)
+    require(provider.admitsRaw(id))
+    val staged =
+      stagingObject(
+        attempt.rawStagingPath.fold(provider.privateStagingPrefix, ObjectPrefix::child),
+        "parquet",
+      )
+    val generation = original.generation
+    val source = BlobId.of(id.bucket, id.name, generation)
+    val uploader = checkNotNull(staging)
+    val writer = checkNotNull(attempt.stagingUploads)
+    val content = flow {
+      val buffer = ByteBuffer.allocate(256 * 1024)
+      storage.reader(source, Storage.BlobSourceOption.generationMatch(generation)).use {
+        while (true) {
+          currentCoroutineContext().ensureActive()
+          buffer.clear()
+          if (it.read(buffer) < 0) break
+          buffer.flip()
+          if (buffer.hasRemaining()) emit(ByteString.copyFrom(buffer))
+        }
+      }
+    }
+    uploader.write(staged, writer, content)
+    return withContext(Dispatchers.IO) {
+      val expected = checkNotNull(storage.get(source))
+      val actual = checkNotNull(storage.get(staged))
+      check(
+        expected.crc32c != null && expected.crc32c == actual.crc32c && expected.size == actual.size
+      ) {
+        "The preserved raw replacement differs from its source"
+      }
+      ScrubObjectVersion(uri(staged), actual.generation)
+    }
+  }
+
   override suspend fun collectRankFingerprints(
     original: RawFingerprintSource,
     scope: ImpressionScrubScope.ReferenceBuckets,
     buckets: Set<String>,
-    eventIdColumns: Set<String>,
+    userIdColumns: Set<String>,
     emit: (column: String, digest: UserIdDigest) -> Unit,
   ) {
     val provider = provider(scope)
     val raw = requireNotNull(provider.raw)
     val version = original.version
     val id = objectId(version)
-    require(raw.source.contains(id) || provider.archives?.child("raw")?.contains(id) == true) {
+    require(provider.admitsRaw(id) || provider.archives?.child("raw")?.contains(id) == true) {
       "Raw impressions are outside the provider scope"
     }
     raw.scrubber.collectRankFingerprints(
       Path(generationMatchedBlobUri(version.uri, version.generation)),
       scope.column,
       buckets,
-      eventIdColumns,
+      userIdColumns,
       original.archived,
       emit,
     )
@@ -286,17 +346,34 @@ class GcsImpressionScrubFiles(
           }
         }
       }
+    val storageClient = GcsStorageClient(storage, staged.bucket)
+    val uploads = attempt.stagingUploads
+    val stagingClient =
+      if (uploads?.usesRecoverableSessions != true) storageClient
+      else
+        object : ConditionalOperationStorageClient by storageClient {
+          override suspend fun writeBlobIfNotFound(
+            blobKey: String,
+            content: Flow<ByteString>,
+          ): StorageClient.Blob {
+            check(blobKey == staged.name)
+            checkNotNull(staging).write(staged, uploads, content)
+            return checkNotNull(storageClient.getBlob(blobKey)) {
+              "A completed rank replacement is missing"
+            }
+          }
+        }
     val checksum =
       rank.scrubber.stage(
         input,
         id.name,
         original.checksum,
-        GcsStorageClient(storage, staged.bucket),
+        stagingClient,
         staged.name,
         original.encryptedDek,
         fingerprints,
         outputKey = destination.name,
-        stagingUploads = attempt.stagingUploads,
+        stagingUploads = uploads?.takeUnless { it.usesRecoverableSessions },
       ) ?: return null
     return StagedRankMap(stagedVersion(staged), checksum, destinationUri)
   }

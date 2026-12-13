@@ -24,8 +24,10 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.junit.runners.JUnit4
+import org.wfanet.measurement.common.grpc.errorInfo
 import org.wfanet.measurement.common.grpc.testing.GrpcTestServerRule
 import org.wfanet.measurement.common.grpc.testing.mockService
+import org.wfanet.measurement.edpaggregator.service.internal.Errors as InternalErrors
 import org.wfanet.measurement.edpaggregator.v1alpha.ListUploadHealingOperationsRequestKt
 import org.wfanet.measurement.edpaggregator.v1alpha.RawImpressionUploadCorrectionCandidate
 import org.wfanet.measurement.edpaggregator.v1alpha.UploadHealingOperation
@@ -210,6 +212,34 @@ class UploadHealingOperationServiceTest {
     assertThat(captured!!.etag).isEqualTo("etag")
     assertThat(captured!!.requestId).isEqualTo(REQUEST_ID)
     assertThat(operation.state).isEqualTo(UploadHealingOperation.State.DRAINING)
+  }
+
+  @Test
+  fun `approve exposes a public reason when deletion is in progress`() = runBlocking {
+    org.mockito.kotlin
+      .whenever(internalService.approveUploadHealingOperation(org.mockito.kotlin.any()))
+      .thenThrow(InternalErrors.impressionDeletionInProgress(Status.FAILED_PRECONDITION))
+
+    val error =
+      assertFailsWith<StatusRuntimeException> {
+        newService()
+          .approveUploadHealingOperation(
+            approveUploadHealingOperationRequest {
+              name = "$DATA_PROVIDER/uploadHealingOperations/$OPERATION_ID"
+              candidateDecisions +=
+                approvalDecision(
+                  RawImpressionUploadCorrectionCandidate.Decision.DECISION_APPLY_CANDIDATE
+                )
+              etag = "etag"
+              requestId = REQUEST_ID
+            }
+          )
+      }
+
+    assertThat(error.status.code).isEqualTo(Status.Code.FAILED_PRECONDITION)
+    assertThat(error.errorInfo?.domain).isEqualTo("edpaggregator.halo-cmm.org")
+    assertThat(error.errorInfo?.reason).isEqualTo("IMPRESSION_DELETION_IN_PROGRESS")
+    assertThat(error.status.description).contains("Wait for")
   }
 
   @Test

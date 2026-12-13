@@ -112,10 +112,12 @@ specified top-level column and preserves impression rows, their event IDs, and l
 
 To also remove matching assignments from the DataProvider’s registered rank index maps across
 model lines and dates, add `--purge-rank-maps` after meeting the rank cleanup rollout
-prerequisite below. The worker uses each model line's configured account ID to find the
-assignments for matching rows in current and retained raw files. It completes rank cleanup before
-clearing the raw values, so include the flag on the first request. If older raw copies are soft-deleted,
-the worker cannot read them to find fingerprints and stops before changing any files.
+prerequisite below. The selected reference bucket column finds matching impressions in
+current and retained raw files. The worker then uses each memoized model line's configured
+user ID to find its saved rank, which can come from a different column. The worker checks
+ranks before it clears raw identifiers, so include the flag on the first request. If older raw
+copies are soft-deleted, the worker cannot read them to find fingerprints and stops before
+changing any files.
 
 GCS Object Versioning can retain previous generations, including the files just replaced.
 Every request must choose exactly one way to handle archived copies:
@@ -2537,6 +2539,18 @@ to delete these temporary replacements while they may be needed for recovery. Ke
 request CSV generation under the separate input prefix until the deletion is terminal and its
 workers have stopped.
 
+Before changing the staging upload protocol, finish active deletions and stop
+the earlier workers. Do not mix worker versions that use different staging
+protocols on the same queue. The worker records each upload session separately
+in the EDP's private manifest prefix, then checks that it still owns the attempt
+before sending any bytes. It also records the confirmation for each upload
+separately. A retry prevents the previous attempt from starting more uploads
+before checking its unconfirmed sessions. It verifies that each upload completed
+or cancels it in Cloud Storage before clearing temporary objects. If an outcome
+is unknown, the request stays active. Treat these records as private credentials
+until each session has ended; do not share session URLs or expose the manifest
+prefix to uploaders.
+
 Run `ImpressionScrub` with the standard EDPA TEE flags, the scrub subscription, the private
 `--metadata-storage-public-api-target`, and `--scrub-storage-config=FILE`. The configuration is
 a Java properties file supplied by the deployment. For a Confidential Space deployment, point this
@@ -2550,6 +2564,7 @@ max-files-in-parallel=10
 metadata-inventory-requests-per-second=10
 example-edp.private-stage=gs://example-scrub-output/encrypted-staging
 example-edp.raw-prefix=gs://example-impressions/raw
+example-edp.managed-raw-prefix=gs://example-impressions/managed-raw
 example-edp.event-id-columns=event_id
 example-edp.rank-prefix=gs://example-impressions/ranks
 example-edp.archive-prefix=gs://example-impressions/retained-archives
@@ -2579,19 +2594,22 @@ max-bytes-per-batch=68719476736
 max-concurrent-batches=10
 ```
 
-The planner keeps all GCS generations of one object together and groups live
-files by impression date. The limits are 500 object families and 64 GiB per
-batch by default; a single larger family gets its own batch. By default, a
-deletion can run up to ten batches at once, each bounded by
-`max-files-in-parallel`. Set `max-concurrent-batches` to change the batch limit.
-The planner records the configured limit when it seals the plan; sealed plans
-keep that value. The deletion covers raw Cloud Storage generations created at or before the
+The planner reads files in GCS object name order and keeps all generations of
+one object together. A batch can include files from different impression dates.
+The default limits are 500 object families and 64 GiB per batch. A single larger
+family gets its own batch. By default, a deletion can run up to ten batches at
+once, each bounded by `max-files-in-parallel`. Set `max-concurrent-batches` to
+change the batch limit. The planner records this limit when it seals the plan.
+Sealed plans retain the recorded limit.
+
+The deletion covers raw Cloud Storage generations created at or before the
 request's acceptance time. New labeling work is held if any input was created
-at or before that cutoff or its creation time is unknown. Work already claimed can finish, and work using
-only newer, clean versions can start during staging. At cutover the provider
-fence drains active work, then the worker verifies and publishes replacements
-for in-scope versions and completes archive cleanup. When preserving archives, the
-worker reuses the batch results for unchanged raw generations. Optional
+at or before that cutoff or its creation time is unknown. Work already claimed
+can finish, and work using only newer, clean versions can start during staging.
+At cutover the provider fence drains active work. The worker then verifies and
+publishes replacements for in-scope versions and completes archive cleanup.
+When preserving archives, the worker reuses batch results for unchanged raw
+generations. Optional
 rank cleanup also reuses the no-match results for versions already checked
 by the batches. The finalizer still checks matched files, previously retained
 private archives, and any versions that were not scanned by the batches.
@@ -2619,6 +2637,19 @@ longest batch or the final cutover. Reuse the same `--request-id` and input file
 retry a submission. Metadata Storage accepts the next deletion for the provider
 only when the current one is complete or it was rejected during preflight.
 
+Deletion and upload correction run in the order they are accepted for the same
+provider:
+
+* **Correction accepted first:** Deletion returns `UPLOAD_HEALING_IN_PROGRESS`
+  even if the correction is still waiting for approval. Follow the
+  [upload healing runbook](../operations/healing-vid-labeling-uploads.md#inspect-a-correction)
+  to inspect the correction and finish healing. Then retry the deletion.
+* **Deletion accepted first:** Metadata Storage rejects new corrections with
+  `IMPRESSION_DELETION_IN_PROGRESS`. After deletion and cleanup finish, retry
+  with files that already reflect the deletion. Rejected corrections are not
+  queued. Unrelated uploads with only post-cutoff inputs can continue labeling,
+  except during final publication.
+
 For an isolated synthetic cloud run, register the queue and its dead-letter
 queue in the existing Secure Computation queue configuration. Use
 `type.googleapis.com/wfa.measurement.securecomputation.controlplane.v1alpha.WorkItem.WorkItemParams`
@@ -2637,7 +2668,36 @@ Event IDs and event ID fingerprints are protected, including explicitly configur
 event ID columns. For a Parquet
 column annotated as an unsigned integer, use unsigned decimal values in the CSV.
 
-Use exclusive provider prefixes. Raw file names end in `.parquet`. Configure `rank-prefix`
+Use exclusive provider prefixes. Raw file names end in `.parquet`. Configure a
+separate `managed-raw-prefix` for the provider and set the same location in
+`_scrubManagedRawStoragePrefixes` on the internal Metadata Storage deployment
+(or its `--impression-scrub-managed-raw-storage-prefix=PROVIDER=gs://BUCKET/PREFIX`
+flag). Apply the raw relocation schema and update both Metadata Storage servers
+and the VID Labeling Dispatcher before enabling the worker with this setting. If the deletion lane already runs
+an older preview, pause new requests and finish active deletions, including
+pending publications. Replace the entire worker pool before resuming. After
+relocation, keep workers and Metadata Storage versions that support managed
+registrations until no managed registrations remain. Only the deletion worker writes
+managed replacements; the labeling workers need read access. Keep the managed
+prefix outside any publisher upload folder or watched prefix.
+
+Metadata Storage chooses the destination for each registered generation from
+the provider's managed raw prefix.
+
+If a clean upload reuses an existing name after admission, its new generation
+is left unchanged. A registered older generation with matching buckets moves to
+a verified replacement in managed raw storage, and then the original is removed.
+With `--delete-archived-files`, a registered older generation without matches
+is also preserved in managed raw storage before its original is removed. An
+archive with no live registration follows the selected archive policy as usual.
+
+When healing runs afterward, it reads the registered replacement at its exact
+URI and generation. Metadata Storage records the original upload location and
+verified creation time, which the dispatcher checks against the approved upload
+marker. If neither a verified creation time nor the exact original object is
+available, recovery stops rather than approving an unverified file.
+
+Configure `rank-prefix`
 only for providers that support `--purge-rank-maps`, and include all registered rank maps in that
 prefix. If the provider registers bucket-relative rank map paths, configure the same trusted
 prefix on the internal Metadata Storage server using
@@ -2645,18 +2705,20 @@ prefix on the internal Metadata Storage server using
 This is a server setting; a request cannot choose the bucket for a relative registration.
 List raw event ID columns in `event-id-columns` to protect impression identity.
 
-The production rank cleanup rollout depends on
-[account ID rank keys (#5089)](https://github.com/world-federation-of-advertisers/cross-media-measurement/issues/5089).
-Deploy the matching pool assignment, labeling, and deletion code before producing any retained
-rank maps. Production assumes that all current and archived maps were produced using the model
-line's configured `profile_info.<UserInfo>.user_id`. The event ID implementation is for
-pre-release fixtures only; production does not support mixing the two key schemes.
+Deploy pool assignment, VID labeling, and deletion with the shared user ID mapping before
+building retained rank maps. All three use the single scalar Parquet column mapped to the model
+line's configured `profile_info.<UserInfo>.user_id`. This rank key can be different from the
+reference bucket column selected for deletion. Before enabling `--purge-rank-maps`, verify that
+the retained rank maps, including recoverable archived versions, were built with the configured
+user ID mapping for their model lines.
+Rebuild or retire any pre-release maps keyed by event ID before enabling the flag.
 
-Keep that account ID mapping fixed for each provider and model line for as long as any of its
-rank maps are retained. Keep mappings for retired model lines and retain their original
-registrations for archive cleanup. The worker fails if it cannot resolve a map's model line to
-its configured key. Rank cleanup requires access to both current and older copies of the raw
-Parquet and registered rank maps.
+Keep the user ID mapping fixed for each provider and model line as long as any of its rank maps
+are retained. Keep mappings for retired model lines and retain their original registrations for
+archive cleanup. Before staging replacements for a request with rank cleanup, the planner
+checks that the configured mappings cover the model lines whose rank maps it needs to read.
+If a mapping is missing, restore it and submit a new deletion request. Rank cleanup requires
+access to both current and older copies of the raw Parquet and registered rank maps.
 
 When a registered rank map changes, the worker writes it at a new object name. Metadata Storage
 then switches the registration in one transaction and retains the snapshot's original computation
@@ -2712,15 +2774,16 @@ that an in-progress upload will not appear later.
 
 If the worker uses a custom Cloud Storage role, grant it
 `storage.objects.update` on writer records under the EDP's private
-deletion-manifests prefix. The worker updates these records when uploads
-settle and when it closes batch staging before cleanup.
+deletion-manifests prefix. The worker updates these records when it starts or
+settles an attempt and when it closes batch staging before cleanup. Individual
+uploads use separate session and confirmation objects.
 
 If a worker exits before Storage confirms an upload, the request stays active
 and another deletion for the same EDP cannot start. The worker error identifies
 the unresolved attempt and its writer record under the request's private manifest
 prefix. Escalate an unresolved upload to the storage operator; do not delete
-the writer record or treat elapsed time as proof of cleanup. Keep writer records
-available for the whole request.
+the records or treat elapsed time as proof of cleanup. Keep writer, session, and
+confirmation records available for the whole request.
 An older writer record can be left behind if Storage saves it but the worker does
 not receive the response. The recovery worker cannot verify records written by
 that older protocol. Finish active requests and stop workers that use an earlier

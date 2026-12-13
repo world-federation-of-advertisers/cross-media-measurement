@@ -324,7 +324,7 @@ class ImpressionScrubCloudTest {
         val exact = BlobId.of(location.bucket, location.name, input.generation)
         assertThat(storage.readAllBytes(exact, Storage.BlobSourceOption.generationMatch()))
           .isEqualTo(file.readBytes())
-        // The fixture contains two distinct event dates. Each is scheduled as its own WorkItem.
+        // In the synthetic worker config, max-files-per-batch=1 forces two WorkItems.
         for (index in 0..1) {
           val batchId = ImpressionDeletionTasks.id(ImpressionDeletionTasks.batch(name, index))
           awaitSuccess(workItems, "workItems/$batchId")
