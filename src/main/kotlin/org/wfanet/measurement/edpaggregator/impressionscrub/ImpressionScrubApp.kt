@@ -19,7 +19,9 @@ import com.google.protobuf.ByteString
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.asFlow
 import kotlinx.coroutines.flow.buffer
+import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.flatMapMerge
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
@@ -55,7 +57,23 @@ data class RawScrubArchiveFamily(
   val uri: String,
   val live: ScrubObjectVersion?,
   val pinnedGenerations: Set<Long>,
-)
+  // A present key with a null value proves that this exact generation had no matches.
+  val stagedGenerations: Map<Long, ScrubObjectVersion?> = emptyMap(),
+  // The authoritative registrations now point to managed copies.
+  val relocatedGenerations: Set<Long> = emptySet(),
+) {
+  suspend fun replacementFor(
+    version: ScrubObjectVersion,
+    stage: suspend (ScrubObjectVersion) -> ScrubObjectVersion?,
+  ): ScrubObjectVersion? {
+    check(version.uri == uri)
+    return if (stagedGenerations.containsKey(version.generation)) {
+      stagedGenerations[version.generation]
+    } else {
+      stage(version)
+    }
+  }
+}
 
 /** The authoritative catalog and fencing boundary for a scrub scope. */
 interface ImpressionScrubCatalog {
@@ -92,6 +110,13 @@ interface ImpressionScrubCatalog {
       original: ScrubObjectVersion,
       replacement: ScrubObjectVersion,
     ): Boolean = error("Batched publication is not configured")
+
+    /** Reports the verified destination before moving its registration. */
+    suspend fun publishRelocatedRaw(
+      original: ScrubObjectVersion,
+      replacement: ScrubObjectVersion,
+      beforeCommit: (ScrubObjectVersion) -> Unit,
+    ): Unit = error("Managed raw publication is not configured")
 
     suspend fun purgeRetiredRankMaps(): Long = error("Rank-map purge is not configured")
 
@@ -143,12 +168,19 @@ interface ImpressionScrubFiles {
     attempt: ImpressionScrubAttempt,
   ): ScrubObjectVersion? = stageParquet(original, scope, buckets, attempt)
 
+  /** Stages an exact registered generation already scanned and found to contain no matches. */
+  suspend fun stageUnchangedRaw(
+    original: ScrubObjectVersion,
+    scope: ImpressionScrubScope.ReferenceBuckets,
+    attempt: ImpressionScrubAttempt,
+  ): ScrubObjectVersion = error("Managed raw publication is not configured")
+
   /** Finds the fingerprints used by rankers without changing the raw impression. */
   suspend fun collectRankFingerprints(
     original: RawFingerprintSource,
     scope: ImpressionScrubScope.ReferenceBuckets,
     buckets: Set<String>,
-    eventIdColumns: Set<String>,
+    userIdColumns: Set<String>,
     emit: (column: String, digest: UserIdDigest) -> Unit,
   ) {
     error("Rank-map purge is not configured")
@@ -181,7 +213,7 @@ class ImpressionScrubApp(
   private val catalog: ImpressionScrubCatalog,
   private val files: ImpressionScrubFiles,
   private val referenceBucketColumnsByProvider: Map<String, Set<String>>,
-  private val rankEventIdColumnsByProvider: Map<String, Map<String, String>>,
+  private val rankUserIdColumnsByProvider: Map<String, Map<String, String>>,
   private val checkSubmission: suspend (String, ImpressionScrubRequest, Any) -> Unit,
   private val maxFilesInParallel: Int = 1,
 ) :
@@ -219,7 +251,8 @@ class ImpressionScrubApp(
           buckets,
           deletionAttempt,
           files,
-          rankEventIdColumnsByProvider[scope.dataProvider].orEmpty(),
+          rankUserIdColumnsByProvider[scope.dataProvider].orEmpty(),
+          maxFilesInParallel,
         )
       }
       val stageRaw: suspend (ScrubObjectVersion) -> ScrubObjectVersion? = {
@@ -285,16 +318,19 @@ class ImpressionScrubApp(
 
 private const val MAX_RANK_FINGERPRINTS = 10_000_000
 
+@OptIn(ExperimentalCoroutinesApi::class)
 suspend fun ImpressionScrubCatalog.Session.clearRankAssignments(
   scope: ImpressionScrubScope.ReferenceBuckets,
   buckets: Set<String>,
   attempt: ImpressionScrubAttempt,
   files: ImpressionScrubFiles,
   columnsByModelLine: Map<String, String>,
+  maxFilesInParallel: Int,
+  rankFingerprintSources: Flow<RawFingerprintSource>? = null,
 ) {
   fun columnFor(modelLine: String): String =
     checkNotNull(columnsByModelLine[modelLine]) {
-      "No scalar event_id.id column configured for rank map model line " + modelLine
+      "No scalar rank user ID column configured for model line " + modelLine
     }
 
   val maps = rankMaps().toList()
@@ -310,23 +346,55 @@ suspend fun ImpressionScrubCatalog.Session.clearRankAssignments(
   val fingerprintsByColumn = columns.associateWith { mutableSetOf<UserIdDigest>() }
   if (fingerprintsByColumn.isNotEmpty()) {
     var numFingerprints = 0
-    fingerprintSources().collect { source ->
-      files.collectRankFingerprints(source, scope, buckets, columns) { column, digest ->
-        if (fingerprintsByColumn.getValue(column).add(digest)) {
-          numFingerprints++
-          check(numFingerprints <= MAX_RANK_FINGERPRINTS) {
-            "Too many event IDs in one rank-map purge request; submit a smaller list"
+    (rankFingerprintSources ?: fingerprintSources())
+      .flatMapMerge(concurrency = maxFilesInParallel) { source ->
+        flow<Unit> {
+          files.collectRankFingerprints(source, scope, buckets, columns) { column, digest ->
+            // Readers emit from their IO contexts. Keep one limit across all columns and files.
+            synchronized(fingerprintsByColumn) {
+              if (fingerprintsByColumn.getValue(column).add(digest)) {
+                numFingerprints++
+                check(numFingerprints <= MAX_RANK_FINGERPRINTS) {
+                  "Too many user IDs in one rank-map purge request; submit a smaller list"
+                }
+              }
+            }
           }
         }
       }
-    }
+      .collect()
   }
   fun fingerprintsFor(map: ScrubRankMap): Set<UserIdDigest> =
     fingerprintsByColumn.getValue(columnFor(map.modelLine))
 
-  for (original in maps) {
-    val replacement = files.stageRankMap(original, scope, fingerprintsFor(original), attempt)
-    if (replacement != null) publishRankMap(original, replacement)
+  suspend fun stage(original: ScrubRankMap): StagedRankMap? =
+    files.stageRankMap(original, scope, fingerprintsFor(original), attempt)
+
+  if (maxFilesInParallel == 1) {
+    for (original in maps) {
+      stage(original)?.let { replacement -> publishRankMap(original, replacement) }
+    }
+  } else {
+    maps
+      .asFlow()
+      .flatMapMerge(concurrency = maxFilesInParallel) { original ->
+        flow {
+          val prepared =
+            try {
+              Result.success(stage(original))
+            } catch (e: CancellationException) {
+              throw e
+            } catch (e: Exception) {
+              // Let the collector finish any publication already between prepare and commit.
+              Result.failure(e)
+            }
+          emit(original to prepared)
+        }
+      }
+      .buffer(0)
+      .collect { (original, prepared) ->
+        prepared.getOrThrow()?.let { replacement -> publishRankMap(original, replacement) }
+      }
   }
   // Complete rank cleanup before changing the raw sources used to recover fingerprints on retry.
   val remainingRankArchives =

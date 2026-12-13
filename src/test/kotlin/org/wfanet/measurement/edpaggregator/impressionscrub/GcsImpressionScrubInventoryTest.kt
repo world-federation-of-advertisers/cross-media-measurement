@@ -21,33 +21,43 @@ import com.google.cloud.storage.Bucket
 import com.google.cloud.storage.Storage
 import com.google.cloud.storage.StorageException
 import com.google.common.truth.Truth.assertThat
+import com.google.protobuf.Timestamp
 import java.util.concurrent.CopyOnWriteArrayList
 import kotlin.test.assertFailsWith
+import kotlinx.coroutines.flow.emptyFlow
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.runBlocking
 import org.junit.Rule
 import org.junit.Test
 import org.mockito.kotlin.mock
+import org.mockito.kotlin.verifyNoInteractions
 import org.mockito.kotlin.whenever
 import org.wfanet.measurement.common.grpc.testing.GrpcTestServerRule
 import org.wfanet.measurement.common.throttler.Throttler
 import org.wfanet.measurement.edpaggregator.impressionscrub.GcsImpressionScrubFiles.ObjectPrefix
 import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionScrubRequestParams.ArchivedFilesAction
+import org.wfanet.measurement.edpaggregator.v1alpha.ListRankIndexBlobsRequest
 import org.wfanet.measurement.edpaggregator.v1alpha.ListRawImpressionUploadFilesRequest
 import org.wfanet.measurement.edpaggregator.v1alpha.ListRawImpressionUploadsRequest
+import org.wfanet.measurement.edpaggregator.v1alpha.RankIndexBlob
+import org.wfanet.measurement.edpaggregator.v1alpha.RankIndexBlobServiceGrpcKt.RankIndexBlobServiceCoroutineImplBase
 import org.wfanet.measurement.edpaggregator.v1alpha.RankIndexBlobServiceGrpcKt.RankIndexBlobServiceCoroutineStub
 import org.wfanet.measurement.edpaggregator.v1alpha.RawImpressionUploadFileServiceGrpcKt.RawImpressionUploadFileServiceCoroutineImplBase
 import org.wfanet.measurement.edpaggregator.v1alpha.RawImpressionUploadFileServiceGrpcKt.RawImpressionUploadFileServiceCoroutineStub
 import org.wfanet.measurement.edpaggregator.v1alpha.RawImpressionUploadServiceGrpcKt.RawImpressionUploadServiceCoroutineImplBase
 import org.wfanet.measurement.edpaggregator.v1alpha.RawImpressionUploadServiceGrpcKt.RawImpressionUploadServiceCoroutineStub
+import org.wfanet.measurement.edpaggregator.v1alpha.listRankIndexBlobsResponse
 import org.wfanet.measurement.edpaggregator.v1alpha.listRawImpressionUploadFilesResponse
 import org.wfanet.measurement.edpaggregator.v1alpha.listRawImpressionUploadsResponse
+import org.wfanet.measurement.edpaggregator.v1alpha.rankIndexBlob
 import org.wfanet.measurement.edpaggregator.v1alpha.rawImpressionUpload
 import org.wfanet.measurement.edpaggregator.v1alpha.rawImpressionUploadFile
 
 class GcsImpressionScrubInventoryTest {
   private val storage: Storage = mock()
   private var complete = true
+  private var rankPages = listOf<List<RankIndexBlob>>()
   private val metadataCalls = CopyOnWriteArrayList<String>()
   private val metadataReadThrottler =
     object : Throttler {
@@ -60,6 +70,19 @@ class GcsImpressionScrubInventoryTest {
   @get:Rule
   val metadata =
     GrpcTestServerRule(logAllRequests = false) {
+      addService(
+        object : RankIndexBlobServiceCoroutineImplBase() {
+          override suspend fun listRankIndexBlobs(request: ListRankIndexBlobsRequest) =
+            listRankIndexBlobsResponse {
+              check(request.parent == "$PROVIDER/rawImpressionUploads/-")
+              metadataCalls += "ranks:${request.showDeleted}:${request.pageToken}"
+              val page = request.pageToken.toIntOrNull() ?: 0
+              rankIndexBlobs +=
+                rankPages[page].filter { request.showDeleted || !it.hasDeleteTime() }
+              if (page < rankPages.lastIndex) nextPageToken = (page + 1).toString()
+            }
+        }
+      )
       addService(
         object : RawImpressionUploadServiceCoroutineImplBase() {
           override suspend fun listRawImpressionUploads(request: ListRawImpressionUploadsRequest) =
@@ -203,14 +226,94 @@ class GcsImpressionScrubInventoryTest {
       assertFailsWith<StorageException> { inventory().streamRawFileFamilies().toList() }
     }
 
-  private fun inventory(verifiedBuckets: Set<String> = emptySet()) =
+  @Test
+  fun `rank preflight validates all active model lines using paged metadata alone`() =
+    runBlocking<Unit> {
+      rankPages =
+        listOf(
+          listOf(rank("a", MODEL_LINE_A)),
+          listOf(rank("b", MODEL_LINE_B), rank("c", "retired", retired = true)),
+        )
+      val inventory = inventory(purgeRankMaps = true)
+      val versions: GcsImpressionScrubVersions = mock()
+
+      assertThat(inventory.firstUnmappedRankModelLine(setOf(MODEL_LINE_A, MODEL_LINE_B), versions))
+        .isNull()
+      assertThat(metadataCalls)
+        .containsExactly("permit", "ranks:false:", "permit", "ranks:false:1")
+        .inOrder()
+      verifyNoInteractions(storage, versions)
+    }
+
+  @Test
+  fun `rank preflight stops on an unmapped active model line`() =
+    runBlocking<Unit> {
+      rankPages =
+        listOf(
+          listOf(rank("a", MODEL_LINE_A)),
+          listOf(rank("b", MODEL_LINE_B)),
+          listOf(rank("c", MODEL_LINE_A)),
+        )
+      val inventory = inventory(purgeRankMaps = true)
+      val versions: GcsImpressionScrubVersions = mock()
+
+      assertThat(inventory.firstUnmappedRankModelLine(setOf(MODEL_LINE_A), versions))
+        .isEqualTo(MODEL_LINE_B)
+      assertThat(metadataCalls)
+        .containsExactly("permit", "ranks:false:", "permit", "ranks:false:1")
+        .inOrder()
+      verifyNoInteractions(storage, versions)
+    }
+
+  @Test
+  fun `rank preflight requires a mapping for a retired rank when preserving recoverable archives`() =
+    runBlocking<Unit> {
+      rankPages = listOf(listOf(rank("b", MODEL_LINE_B, retired = true)))
+      val inventory =
+        inventory(purgeRankMaps = true, archiveAction = ArchivedFilesAction.PURGE_ARCHIVED_FILES)
+      val versions: GcsImpressionScrubVersions = mock()
+      whenever(versions.hasRetiredRankVersions(RETIRED_RANK_URI, null)).thenReturn(true)
+
+      assertThat(inventory.firstUnmappedRankModelLine(emptySet(), versions)).isEqualTo(MODEL_LINE_B)
+      assertThat(metadataCalls).containsExactly("permit", "ranks:true:").inOrder()
+    }
+
+  @Test
+  fun `rank preflight checks saved archives for retired registrations`() =
+    runBlocking<Unit> {
+      rankPages = listOf(listOf(rank("b", MODEL_LINE_B, retired = true)))
+      val inventory =
+        inventory(purgeRankMaps = true, archiveAction = ArchivedFilesAction.PURGE_ARCHIVED_FILES)
+      val versions: GcsImpressionScrubVersions = mock()
+      val archive = "gs://fixture/archives/ranks/saved-b"
+      whenever(versions.hasRetiredRankVersions(RETIRED_RANK_URI, null)).thenReturn(false)
+      whenever(versions.archiveUris("gs://fixture/archives/ranks")).thenReturn(emptyFlow())
+
+      assertThat(inventory.firstUnmappedRankModelLine(emptySet(), versions)).isNull()
+
+      whenever(versions.archiveUris("gs://fixture/archives/ranks")).thenReturn(flowOf(archive))
+      whenever(versions.currentArchive(archive))
+        .thenReturn(
+          GcsImpressionScrubVersions.Archive(
+            ScrubObjectVersion(archive, 7),
+            mapOf(GcsImpressionScrubVersions.ARCHIVE_ORIGIN to "$RETIRED_RANK_URI#3"),
+          )
+        )
+      assertThat(inventory.firstUnmappedRankModelLine(emptySet(), versions)).isEqualTo(MODEL_LINE_B)
+    }
+
+  private fun inventory(
+    verifiedBuckets: Set<String> = emptySet(),
+    purgeRankMaps: Boolean = false,
+    archiveAction: ArchivedFilesAction = ArchivedFilesAction.DELETE_ARCHIVED_FILES,
+  ) =
     GcsImpressionScrubInventory(
       scope =
         ImpressionScrubScope.ReferenceBuckets(
           dataProvider = PROVIDER,
           column = "bucket",
-          purgeRankMaps = false,
-          archiveAction = ArchivedFilesAction.DELETE_ARCHIVED_FILES,
+          purgeRankMaps = purgeRankMaps,
+          archiveAction = archiveAction,
         ),
       source = ObjectPrefix("fixture", "raw"),
       staging = ObjectPrefix("fixture", "stage"),
@@ -218,11 +321,19 @@ class GcsImpressionScrubInventoryTest {
       uploads = RawImpressionUploadServiceCoroutineStub(metadata.channel),
       files = RawImpressionUploadFileServiceCoroutineStub(metadata.channel),
       ranks = RankIndexBlobServiceCoroutineStub(metadata.channel),
-      rankSource = null,
+      rankSource = ObjectPrefix("fixture", "ranks"),
       eventIdColumns = emptySet(),
       verifiedNoSoftDeletedCopies = verifiedBuckets,
+      archives = ObjectPrefix("fixture", "archives"),
       metadataReadThrottler = metadataReadThrottler,
     )
+
+  private fun rank(id: String, modelLine: String, retired: Boolean = false) = rankIndexBlob {
+    name = "$PROVIDER/rawImpressionUploads/upload/rankIndexBlobs/$id"
+    blobUri = "gs://fixture/ranks/$id"
+    cmmsModelLine = modelLine
+    if (retired) deleteTime = Timestamp.newBuilder().setSeconds(1).build()
+  }
 
   private fun blob(generation: Long): Blob {
     val blob: Blob = mock()
@@ -234,5 +345,8 @@ class GcsImpressionScrubInventoryTest {
 
   companion object {
     private const val PROVIDER = "dataProviders/edp"
+    private const val MODEL_LINE_A = "modelProviders/mp/modelSuites/ms/modelLines/a"
+    private const val MODEL_LINE_B = "modelProviders/mp/modelSuites/ms/modelLines/b"
+    private const val RETIRED_RANK_URI = "gs://fixture/ranks/b"
   }
 }

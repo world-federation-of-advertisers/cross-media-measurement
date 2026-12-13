@@ -18,7 +18,10 @@ import com.google.protobuf.Any
 import com.google.protobuf.Timestamp
 import java.nio.ByteBuffer
 import java.security.MessageDigest
+import java.time.Instant
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 import org.wfanet.measurement.api.v2alpha.DataProviderKey
 import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionScrubParams
 import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionScrubRequestParams
@@ -60,6 +63,7 @@ data class ImpressionScrubRequest(
   val inputFormat: ImpressionScrubParams.InputFormat,
   // Set only from a deletion resource loaded from public Metadata Storage.
   val publicationOperationId: String? = null,
+  val rawVersionCutoff: Instant? = null,
 )
 
 object ImpressionScrubWorkItems {
@@ -139,13 +143,57 @@ object ImpressionScrubWorkItems {
   }
 }
 
+/** The private storage session for one exact staging destination. */
+class StagingUploadSession(val destinationUri: String, val sessionUri: String) {
+  init {
+    require(destinationUri.startsWith("gs://") && sessionUri.isNotEmpty())
+    require('\n' !in destinationUri && '\n' !in sessionUri)
+  }
+
+  // A session URI grants writes to one object. Never include it in logs or errors.
+  override fun toString(): String = "StagingUploadSession"
+}
+
 /** Stable journal identity and the attempt's ordered ownership of that journal. */
 class ImpressionScrubAttempt(
   request: ImpressionScrubRequest,
   val number: Int,
   val batch: Batch? = null,
+  val stagingUploads: StagingUploads? = null,
 ) {
   val operationId = request.operationId()
+
+  /** Tracks writes until storage acknowledges them, independently of coroutine cancellation. */
+  class StagingUploads(
+    private val checkpoint: (suspend (StagingUploadSession) -> suspend () -> Unit)? = null
+  ) {
+    private val pending = AtomicInteger()
+
+    val isSettled: Boolean
+      get() = pending.get() == 0
+
+    val usesRecoverableSessions: Boolean
+      get() = checkpoint != null
+
+    /** Must finish before storage receives the first byte of this upload. */
+    suspend fun register(session: StagingUploadSession): suspend () -> Unit {
+      val acknowledged = begin()
+      val finish = checkNotNull(checkpoint)(session)
+      return {
+        finish()
+        acknowledged()
+      }
+    }
+
+    fun begin(): () -> Unit {
+      pending.incrementAndGet()
+      val acknowledged = AtomicBoolean()
+      return {
+        check(acknowledged.compareAndSet(false, true)) { "Staging upload already acknowledged" }
+        pending.decrementAndGet()
+      }
+    }
+  }
 
   data class Batch(val planId: String, val index: Int) {
     init {

@@ -36,6 +36,10 @@ service ImpressionDeletionService {
   // Admits a deletion. Replaying the same ID and inputs returns that deletion.
   // A different deletion can be admitted only after the current one succeeds
   // or is rejected before any publication or cleanup begins.
+  // If the provider already has a pending correction, an unfinished healing
+  // plan, or an eviction reservation, creation fails with FAILED_PRECONDITION
+  // and reason UPLOAD_HEALING_IN_PROGRESS. Retry after the earlier work
+  // finishes.
   rpc CreateImpressionDeletion(CreateImpressionDeletionRequest)
       returns (ImpressionDeletion) {
     option (google.api.method_signature) =
@@ -50,7 +54,8 @@ service ImpressionDeletionService {
 
   // Changes the deletion phase. Called by the deletion coordinator.
   // Requires the current etag. Replaying the same transition request is safe
-  // until another transition changes the deletion.
+  // until another transition changes the deletion, subject to the fence and
+  // attempt requirements of the target state.
   rpc AdvanceImpressionDeletion(AdvanceImpressionDeletionRequest)
       returns (ImpressionDeletion) {
     option (google.api.method_signature) = "name,target_state,etag";
@@ -189,4 +194,12 @@ message AdvanceImpressionDeletionRequest {
 
   // The current etag of the deletion.
   string etag = 3 [(google.api.field_behavior) = REQUIRED];
+
+  // The finalizer's WorkItem attempt number used to acquire the provider fence.
+  // Required for `APPLYING` and `SUCCEEDED`; omitted for `REJECTED`.
+  // Entering `APPLYING` requires the attempt to own the drained fence.
+  // Report `SUCCEEDED` after cleanup. The service verifies that the current
+  // attempt has released its fence.
+  optional int32 work_item_attempt_number = 4
+      [(google.api.field_behavior) = OPTIONAL];
 }

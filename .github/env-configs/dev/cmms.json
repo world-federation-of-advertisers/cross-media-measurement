@@ -4,6 +4,7 @@
   "AGGREGATOR_PUBLIC_API_TARGET": "aggregator.dev.halo-cmm.org:8443",
   "AGGREGATOR_SYSTEM_API_TARGET": "v1alpha.system.aggregator.dev.halo-cmm.org:8443",
   "EDP7_KEK_URI": "gcp-kms://projects/halo-cmm-dev-edp/locations/global/keyRings/halo-cmm-dev-edp-enc-kr/cryptoKeys/halo-cmm-dev-edp-enc-key-",
+  "EDPA_DELETION_SUBMITTER_ENABLED": "false",
   "EDPA_META_AWS_AUDIENCE": "118016431616460650856",
   "EDPA_META_AWS_REGION": "us-east-1",
   "EDPA_META_AWS_ROLE_ARN": "arn:aws:iam::010295286036:role/GcpSyntheticDataKmsRole",

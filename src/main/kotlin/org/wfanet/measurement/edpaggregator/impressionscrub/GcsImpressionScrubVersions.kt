@@ -23,6 +23,7 @@ import java.nio.ByteBuffer
 import java.security.MessageDigest
 import java.time.Clock
 import java.time.Duration
+import java.time.Instant
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
@@ -111,6 +112,59 @@ class GcsImpressionScrubVersions(
       published
     }
 
+  /** Identifies an in-scope source that is no longer the live upload generation. */
+  suspend fun isDisplacedRaw(original: ScrubObjectVersion, cutoff: Instant): Boolean =
+    withContext(Dispatchers.IO) {
+      val live = storage.get(original.objectId)
+      if (live?.generation == original.generation) {
+        return@withContext false
+      }
+      val source = storage.get(original.versionId) ?: return@withContext false
+      source.generation == original.generation && !source.isNewerThan(cutoff)
+    }
+
+  /** Copies a verified replacement to protected raw storage without modifying the upload URI. */
+  suspend fun relocateRaw(
+    original: ScrubObjectVersion,
+    staged: ScrubObjectVersion,
+    destinationUri: String,
+    cutoff: Instant,
+  ): ScrubObjectVersion =
+    withContext(Dispatchers.IO) {
+      val destination = objectId(destinationUri)
+      check(destinationUri != original.uri && destinationUri != staged.uri)
+      val live = storage.get(destination)
+      if (live != null) {
+        val stagedInfo =
+          checkNotNull(storage.get(staged.versionId)) { "The prepared raw replacement is missing" }
+        check(
+          live.metadata?.get(RAW_RELOCATION_ORIGIN) == rawRelocationOrigin(original) &&
+            live.size == stagedInfo.size &&
+            MessageDigest.isEqual(sha256(live.blobId), sha256(staged.versionId))
+        ) {
+          "The managed raw file differs from the prepared replacement"
+        }
+        return@withContext ScrubObjectVersion(destinationUri, live.generation)
+      }
+      check(isDisplacedRaw(original, cutoff)) { "The registered raw source is not displaced" }
+      writeArchive(
+        staged,
+        destinationUri,
+        null,
+        mapOf(RAW_RELOCATION_ORIGIN to rawRelocationOrigin(original)),
+      )
+    }
+
+  /** The private, deterministic destination exists for this exact original generation. */
+  suspend fun hasRelocatedRaw(original: ScrubObjectVersion, destinationUri: String): Boolean =
+    withContext(Dispatchers.IO) {
+      storage.get(objectId(destinationUri))?.metadata?.get(RAW_RELOCATION_ORIGIN) ==
+        rawRelocationOrigin(original)
+    }
+
+  private fun rawRelocationOrigin(version: ScrubObjectVersion) =
+    "${version.generation}:${version.uri}"
+
   /** Publishes the verified rank blob at a fresh name without changing the original. */
   suspend fun publishRankReplacement(
     original: ScrubObjectVersion,
@@ -174,14 +228,20 @@ class GcsImpressionScrubVersions(
    * pinned, versions under a hold, and soft-deleted versions. Failures to determine object state
    * are surfaced to the caller so an incomplete purge cannot be declared complete.
    */
-  suspend fun purgeRetired(active: ScrubObjectVersion, pinnedGenerations: Set<Long>): Long =
-    purgeRetired(active.objectId, active.generation, pinnedGenerations)
+  suspend fun purgeRetired(
+    active: ScrubObjectVersion,
+    pinnedGenerations: Set<Long>,
+    cutoff: Instant? = null,
+  ): Long = purgeRetired(active.objectId, active.generation, pinnedGenerations, cutoff)
 
   /**
    * Deletes unpinned versions of an object family that the fenced catalog says has no live file.
    */
-  suspend fun purgeRetiredOnly(uri: String, pinnedGenerations: Set<Long>): Long =
-    purgeRetired(objectId(uri), null, pinnedGenerations)
+  suspend fun purgeRetiredOnly(
+    uri: String,
+    pinnedGenerations: Set<Long>,
+    cutoff: Instant? = null,
+  ): Long = purgeRetired(objectId(uri), null, pinnedGenerations, cutoff)
 
   /**
    * Removes exact versions under an exclusive replacement staging prefix. The caller must resolve
@@ -282,26 +342,33 @@ class GcsImpressionScrubVersions(
     active: Long?,
     pinned: Set<Long>,
     includeRetiredLive: Boolean = false,
+    cutoff: Instant? = null,
     transform: suspend (ScrubObjectVersion) -> Boolean,
   ): Long =
     withContext(Dispatchers.IO) {
       val id = objectId(uri)
+      val guard = active ?: newerLiveGeneration(id, cutoff)
       fun checkCurrent() {
-        if (active == null) {
+        if (guard == null) {
           if (!includeRetiredLive) check(storage.get(id) == null) { "Unexpected live impression" }
         } else {
-          checkLiveGeneration(ScrubObjectVersion(uri, active))
+          checkLiveGeneration(ScrubObjectVersion(uri, guard))
         }
       }
       checkCurrent()
       // GCS does not allow reading soft-deleted generations without restoring them.
-      val softBefore = readSoftDeletedGenerations(id)
+      val softBefore = readSoftDeletedGenerations(id, cutoff)
       if (softBefore.isNotEmpty()) return@withContext softBefore.size.toLong()
       val retained = mutableSetOf<Long>()
       for (candidate in listExact(id, Storage.BlobListOption.versions(true))) {
         ensureActive()
         val generation = requireNotNull(candidate.generation)
-        if (generation == active || !transform(ScrubObjectVersion(uri, generation))) continue
+        if (
+          generation == guard ||
+            (cutoff != null && candidate.isNewerThan(cutoff)) ||
+            !transform(ScrubObjectVersion(uri, generation))
+        )
+          continue
         if (generation in pinned || candidate.isHeld()) {
           retained.add(generation)
           continue
@@ -311,11 +378,23 @@ class GcsImpressionScrubVersions(
         if (storage.get(candidate.blobId) != null) retained.add(generation)
       }
       checkCurrent()
-      retained.addAll(readSoftDeletedGenerations(id))
+      retained.addAll(readSoftDeletedGenerations(id, cutoff))
       retained.size.toLong()
     }
 
-  data class Archive(val version: ScrubObjectVersion, val metadata: Map<String, String?>)
+  data class Archive(val version: ScrubObjectVersion, val metadata: Map<String, String?>) {
+    fun rankArchiveOriginUri(): String {
+      val origin = checkNotNull(metadata[ARCHIVE_ORIGIN]) { "Missing archive provenance" }
+      check((origin.substringAfterLast('#', "").toLongOrNull() ?: 0L) > 0L) {
+        "Missing original generation for a retained rank archive"
+      }
+      return origin.substringBeforeLast('#')
+    }
+  }
+
+  companion object {
+    const val ARCHIVE_ORIGIN = "edpa-archive-origin"
+  }
 
   /** Enumerates private archive object families, including families with only deleted versions. */
   fun archiveUris(prefix: String) =
@@ -385,16 +464,18 @@ class GcsImpressionScrubVersions(
     target: BlobId,
     activeGeneration: Long?,
     pinnedGenerations: Set<Long>,
+    cutoff: Instant? = null,
   ): Long =
     withContext(Dispatchers.IO) {
+      val guard = activeGeneration ?: newerLiveGeneration(target, cutoff)
       fun checkCurrent() {
-        if (activeGeneration == null) {
+        if (guard == null) {
           check(storage.get(target) == null) {
             "An impression expected to have no live generation is current"
           }
         } else {
-          val live = storage.get(target, Storage.BlobGetOption.generationMatch(activeGeneration))
-          check(live?.generation == activeGeneration) {
+          val live = storage.get(target, Storage.BlobGetOption.generationMatch(guard))
+          check(live?.generation == guard) {
             "The current impression generation changed during scrub"
           }
         }
@@ -404,7 +485,12 @@ class GcsImpressionScrubVersions(
       for (candidate in listExact(target, Storage.BlobListOption.versions(true))) {
         ensureActive()
         val generation = requireNotNull(candidate.generation)
-        if (generation == activeGeneration || generation in pinnedGenerations) continue
+        if (
+          generation == guard ||
+            generation in pinnedGenerations ||
+            (cutoff != null && candidate.isNewerThan(cutoff))
+        )
+          continue
         if (candidate.isHeld()) continue
         // Never send a name-only deletion or rely on the relative order of GCS generation
         // IDs.
@@ -416,9 +502,11 @@ class GcsImpressionScrubVersions(
       for (candidate in listExact(target, Storage.BlobListOption.versions(true))) {
         ensureActive()
         val generation = requireNotNull(candidate.generation)
-        if (generation != activeGeneration) recoverable.add(generation)
+        if (generation != guard && (cutoff == null || !candidate.isNewerThan(cutoff))) {
+          recoverable.add(generation)
+        }
       }
-      recoverable.addAll(readSoftDeletedGenerations(target))
+      recoverable.addAll(readSoftDeletedGenerations(target, cutoff))
       checkCurrent()
       recoverable.size.toLong()
     }
@@ -439,9 +527,10 @@ class GcsImpressionScrubVersions(
       digest.digest()
     }
 
-  private fun readSoftDeletedGenerations(id: BlobId): Set<Long> =
+  private fun readSoftDeletedGenerations(id: BlobId, cutoff: Instant? = null): Set<Long> =
     try {
       listExact(id, Storage.BlobListOption.softDeleted(true))
+        .filterNot { cutoff != null && it.isNewerThan(cutoff) }
         .map { requireNotNull(it.generation) }
         .toSet()
     } catch (e: StorageException) {
@@ -453,6 +542,12 @@ class GcsImpressionScrubVersions(
 
   private fun isVerifiedSoftDeleteDisabled(bucket: String, e: StorageException) =
     e.code == 400 && storage.canSkipSoftDeletedList(bucket, verifiedNoSoftDeletedCopies)
+
+  private fun newerLiveGeneration(id: BlobId, cutoff: Instant?): Long? =
+    if (cutoff == null) null else storage.get(id)?.takeIf { it.isNewerThan(cutoff) }?.generation
+
+  private fun Blob.isNewerThan(cutoff: Instant): Boolean =
+    createTimeOffsetDateTime?.toInstant()?.isAfter(cutoff) == true
 
   private fun Blob.isHeld(): Boolean {
     val now = clock.instant()
@@ -502,3 +597,5 @@ fun Storage.canSkipSoftDeletedList(
   val policy = bucket.softDeletePolicy ?: return true
   return policy.retentionDuration == Duration.ZERO
 }
+
+private const val RAW_RELOCATION_ORIGIN = "edpa-raw-relocation-origin"
