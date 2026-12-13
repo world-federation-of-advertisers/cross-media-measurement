@@ -6,6 +6,19 @@ Encryption and noise are the same as for TrusTEE v1 with deterministic noise:
 see [Enabling TrusTEE on EDP](enabling-trustee-on-edp.md) and
 [TrusTEE Deterministic Noise: Guide for EDPs](edp-trustee-deterministic-noise-guide.md).
 
+## At a glance
+
+If you already fulfill TrusTEE v1 requisitions, this is all you change:
+
+| | EDP Aggregator | Own implementation |
+| --- | --- | --- |
+| Code | None | Accept requisitions whose `measurement_type` is `MULTI`, and skip decrypting and verifying their specs |
+| Params | Optionally, the [impression count](#if-you-use-the-edp-aggregator) mode | None |
+| Capability | [Declare](#declare-the-capability) `trus_tee_v2_supported` | [Declare](#declare-the-capability) `trus_tee_v2_supported` |
+
+Event selection, the frequency vector, encryption to the TEE, and sending the
+fulfillment to the Duchy are the same as for TrusTEE v1.
+
 ## What changes for you
 
 TrusTEE v2 computes multimeasurements: one computation answers many queries.
