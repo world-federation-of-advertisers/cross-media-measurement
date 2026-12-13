@@ -2,9 +2,9 @@
 
 This guide is for engineers at an Event Data Provider (EDP) that fulfills
 TrusTEE requisitions, and for operators of an EDP Aggregator that fulfills them
-for EDPs. The operator is often the market operator. It covers what the EDP must change to support the
-`DETERMINISTIC_TRUNCATED_LAPLACE` noise mechanism. The market operator's steps
-for the Kingdom and Duchies are in
+for EDPs. The operator is often the market operator. It covers what changes to
+support the `DETERMINISTIC_TRUNCATED_LAPLACE` noise mechanism. The market
+operator's steps for the Kingdom and Duchies are in
 [Enabling Deterministic Noise for TrusTEE](enabling-deterministic-noise.md).
 
 ## At a glance
