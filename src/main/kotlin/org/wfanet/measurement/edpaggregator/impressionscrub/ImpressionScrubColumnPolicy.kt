@@ -19,18 +19,20 @@ import com.google.cloud.storage.Storage
 import com.google.protobuf.TextFormat
 import java.io.File
 import java.io.InputStream
+import java.net.URI
 import java.util.Properties
 import org.wfanet.measurement.config.edpaggregator.VidLabelingConfigs
 import org.wfanet.measurement.edpaggregator.rawimpressions.LabelerInputMapper
-import org.wfanet.measurement.edpaggregator.v1alpha.LabelerInputFieldMapping
+import org.wfanet.measurement.edpaggregator.rawimpressions.RankUserIdColumn
+import org.wfanet.measurement.storage.BlobUri
 import org.wfanet.measurement.storage.SelectedStorageClient
 
 private val identityFieldPath = Regex("""profile_info\.[^.]+\.(user_id|user_id_fingerprint)""")
 
 /**
  * Derives eligible raw Parquet columns from the trusted dispatcher config. Protects columns used
- * for any other labeler field or entity key in any of the provider's model lines, and historical
- * event ID columns needed for rank-map cleanup.
+ * for any other labeler field, event template, or entity key in any of the provider's model lines,
+ * and event ID columns that identify individual impressions.
  */
 fun referenceBucketColumnsByProvider(
   config: VidLabelingConfigs,
@@ -54,6 +56,7 @@ fun referenceBucketColumnsByProvider(
           protectedColumns += columns
         }
       }
+      protectedColumns += model.eventTemplateFieldMappingMap.values
       protectedColumns += model.requiredEntityKeyFieldMappingMap.values
       protectedColumns += model.optionalEntityKeyFieldMappingMap.values
     }
@@ -62,25 +65,14 @@ fun referenceBucketColumnsByProvider(
 }
 
 /**
- * Scalar columns used by the ranker, keyed by provider and model line.
- *
- * TODO(world-federation-of-advertisers/cross-media-measurement#5089): Replace this preview lookup
- *   with the model line's configured account identity before any production rank maps are built.
- *   All retained maps in a rollout use the fixed mapping for their provider and model line.
+ * Rank keys use the model line's configured scalar user ID, as in pool assignment and VID labeling.
  */
-fun rankEventIdColumnsByProvider(config: VidLabelingConfigs): Map<String, Map<String, String>> =
+fun rankUserIdColumnsByProvider(config: VidLabelingConfigs): Map<String, Map<String, String>> =
   config.configsList.associate { provider ->
     val columnsByModelLine =
       provider.modelLineConfigsMap
         .mapNotNull { (modelLine, model) ->
-          val mapping =
-            model.labelerInputFieldMappingList.singleOrNull { it.fieldPath == "event_id.id" }
-          val column =
-            mapping
-              ?.takeIf { it.sourceCase == LabelerInputFieldMapping.SourceCase.SCALAR }
-              ?.scalar
-              ?.column
-          if (column.isNullOrBlank()) null else modelLine to column
+          RankUserIdColumn.find(model.labelerInputFieldMappingList)?.let { modelLine to it }
         }
         .toMap()
     provider.dataProvider to columnsByModelLine
@@ -92,10 +84,31 @@ private constructor(
   val properties: Properties,
   val eventIdColumnsByProvider: Map<String, Set<String>>,
   val referenceBucketColumns: Map<String, Set<String>>,
-  val rankEventIdColumns: Map<String, Map<String, String>>,
+  val rankUserIdColumns: Map<String, Map<String, String>>,
   val maxFilesInParallel: Int,
   val metadataInventoryRequestsPerSecond: Int,
 ) {
+  val inputPrefix: BlobUri
+    get() {
+      val configured = properties.getProperty("input-prefix")?.trim().orEmpty()
+      val uri = URI.create(configured)
+      val bucket = uri.host
+      val key = uri.path.orEmpty().removePrefix("/").trimEnd('/')
+      require(
+        uri.scheme == "gs" &&
+          !bucket.isNullOrBlank() &&
+          key.isNotBlank() &&
+          !key.startsWith('/') &&
+          uri.userInfo == null &&
+          uri.port == -1 &&
+          uri.query == null &&
+          uri.fragment == null
+      ) {
+        "The deletion worker's configured input-prefix must be a GCS bucket and object prefix"
+      }
+      return BlobUri("gs", bucket, key)
+    }
+
   companion object {
     const val DEFAULT_METADATA_INVENTORY_REQUESTS_PER_SECOND = 10
 
@@ -123,7 +136,7 @@ private constructor(
         properties,
         eventIdColumnsByProvider,
         referenceBucketColumnsByProvider(config, eventIdColumnsByProvider),
-        rankEventIdColumnsByProvider(config),
+        rankUserIdColumnsByProvider(config),
         properties.positiveInt("max-files-in-parallel", 10),
         properties.positiveInt(
           "metadata-inventory-requests-per-second",

@@ -380,7 +380,7 @@ class VidLabelingMonitor(
     // states eligible for the staleness check. FAILED is terminal but is still scanned below so a
     // rolled-up FAILED upload's model lines surface.
     val createdUploads: List<RawImpressionUpload> =
-      snapshot.uploads(RawImpressionUpload.State.CREATED).filterNot { it.processingDeferred }
+      snapshot.uploads(RawImpressionUpload.State.CREATED).filterNot { it.impressionDeletionHold }
     val activeUploads: List<RawImpressionUpload> =
       snapshot.uploads(RawImpressionUpload.State.ACTIVE)
     val failedUploads: List<RawImpressionUpload> =

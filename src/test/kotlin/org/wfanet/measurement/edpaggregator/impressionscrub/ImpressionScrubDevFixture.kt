@@ -115,12 +115,15 @@ internal object ImpressionScrubDevFixture {
       RawImpressionUploadModelLineServiceCoroutineStub(channel)
         .withDeadlineAfter(30, TimeUnit.SECONDS)
     val runId = id()
-    val selectedBucket = "test-" + runId
+    val selectedBucket = (runId.take(8).toLong(16) % 1_000_000_000L) * 4
+    val otherBucket = selectedBucket + 1
+    val erasedUser = "erase-$runId"
+    val keptUser = "keep-$runId"
     fixture.setProperty("data-provider", PROVIDER)
     fixture.setProperty("reference-bucket-column", "reference_bucket")
     fixture.setProperty("event-id-column", "event_id")
-    fixture.setProperty("reference-bucket", selectedBucket)
-    fixture.setProperty("raw-only-bucket", "different-bucket")
+    fixture.setProperty("reference-bucket", selectedBucket.toString())
+    fixture.setProperty("raw-only-bucket", otherBucket.toString())
     fixture.setProperty("input-kms-key", KEK)
     fixture.setProperty("staging-prefix", uri("requests"))
     fixture.setProperty("archive-prefix", uri("archive"))
@@ -138,35 +141,36 @@ internal object ImpressionScrubDevFixture {
     ParquetKmsClient.register(config, ParquetEncryptionConfig(kmsProvider = { kms }))
     val schema =
       MessageTypeParser.parseMessageType(
-        "message impressions { required binary event_id (STRING); optional binary reference_bucket (STRING); }"
+        "message impressions { required binary event_id (STRING); required binary rank_user_id (STRING); " +
+          "optional int64 reference_bucket (UINT_64); }"
       )
     val groups = SimpleGroupFactory(schema)
-    val parquet = File(directory, "synthetic.parquet")
-    ExampleParquetWriter.builder(Path(parquet.toURI()))
-      .withType(schema)
-      .withConf(config)
-      .build()
-      .use {
-        it.write(
-          groups
-            .newGroup()
-            .append("event_id", "erase-me")
-            .append("reference_bucket", selectedBucket)
-        )
-        it.write(
-          groups
-            .newGroup()
-            .append("event_id", "keep-me")
-            .append("reference_bucket", "different-bucket")
-        )
-        it.write(
-          groups
-            .newGroup()
-            .append("event_id", "unrelated")
-            .append("reference_bucket", "keep-" + runId)
-        )
-      }
-    val parquetBytes = parquet.readBytes()
+    fun writeParquet(name: String, rows: List<Triple<String, String, Long>>): ByteArray {
+      val parquet = File(directory, name)
+      ExampleParquetWriter.builder(Path(parquet.toURI()))
+        .withType(schema)
+        .withConf(config)
+        .build()
+        .use { writer ->
+          for ((eventId, rankUserId, bucket) in rows) {
+            writer.write(
+              groups
+                .newGroup()
+                .append("event_id", eventId)
+                .append("rank_user_id", rankUserId)
+                .append("reference_bucket", bucket)
+            )
+          }
+        }
+      return parquet.readBytes()
+    }
+    val liveRows =
+      listOf(
+        Triple("event-to-erase", erasedUser, selectedBucket),
+        Triple("event-to-keep", keptUser, otherBucket),
+        Triple("unrelated-event", "unrelated-$runId", selectedBucket + 2),
+      )
+    val parquetBytes = writeParquet("synthetic.parquet", liveRows)
     fun create(
       name: String,
       bytes: ByteArray,
@@ -189,7 +193,17 @@ internal object ImpressionScrubDevFixture {
         val date = LocalDate.of(2026, 1, day)
         val raw = "raw/$date/$runId.parquet"
         val seedPlan = rawSeeds.begin(raw)
-        val archived = create(raw, parquetBytes, seedPlan = seedPlan)
+        val archiveBytes =
+          writeParquet(
+            "synthetic-archive-$suffix.parquet",
+            liveRows +
+              Triple(
+                "archive-only-event-$suffix",
+                "archive-only-user-$runId-$suffix",
+                selectedBucket + 3,
+              ),
+          )
+        val archived = create(raw, archiveBytes, seedPlan = seedPlan)
         val published = create(raw, parquetBytes, archived.generation, seedPlan)
         val doneName = seedPlan.doneName
         val done = create(doneName, "synthetic fixture".encodeToByteArray(), seedPlan = seedPlan)
@@ -242,7 +256,7 @@ internal object ImpressionScrubDevFixture {
               rankIndexMap {
                 poolOffset = 700
                 rankedSize = 100
-                fingerprints = fingerprint("erase-me").concat(fingerprint("keep-me"))
+                fingerprints = fingerprint(erasedUser).concat(fingerprint(keptUser))
                 ranks += listOf(24, 31)
                 lastSeenDays = ByteString.copyFrom(byteArrayOf(0, 1, 0, 2))
               }

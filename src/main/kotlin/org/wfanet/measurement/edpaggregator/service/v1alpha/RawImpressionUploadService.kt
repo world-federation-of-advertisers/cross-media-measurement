@@ -637,6 +637,7 @@ fun InternalRawImpressionUpload.toPublic(): RawImpressionUpload {
     }
     registrationComplete = source.registrationComplete
     processingDeferred = source.processingDeferred
+    impressionDeletionHold = source.impressionDeletionHold
     if (source.evictionOperationId.isNotEmpty()) {
       uploadHealingOperation =
         UploadHealingOperationKey(source.dataProviderResourceId, source.evictionOperationId)
