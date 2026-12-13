@@ -424,6 +424,14 @@ variable "report_trace_operators" {
   description = "IAM principals allowed to impersonate the read-only report-trace operator service account"
 }
 
+variable "report_trace_operator_members" {
+  type        = map(string)
+  default     = {}
+  nullable    = false
+  sensitive   = true
+  description = "Human IAM principals allowed to impersonate the read-only report-trace operator service account"
+}
+
 variable "cmms_operator_members" {
   type        = map(string)
   default     = {}

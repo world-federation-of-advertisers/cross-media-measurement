@@ -46,6 +46,14 @@ module "reporting_v2" {
   vid_labeling_trace_observability_projects = var.vid_labeling_trace_observability_projects
 }
 
+resource "google_service_account_iam_member" "report_trace_operator_token_creator" {
+  for_each = nonsensitive(toset(keys(var.report_trace_operator_members)))
+
+  service_account_id = "projects/${data.google_client_config.default.project}/serviceAccounts/${module.reporting_v2.report_trace_operator_service_account_email}"
+  role               = "roles/iam.serviceAccountTokenCreator"
+  member             = var.report_trace_operator_members[each.value]
+}
+
 resource "google_compute_address" "reporting_v2alpha" {
   name = "reporting-v2alpha"
 }

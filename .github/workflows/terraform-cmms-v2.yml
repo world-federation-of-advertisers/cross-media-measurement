@@ -323,6 +323,7 @@ jobs:
 
     - name: terraform plan
       env:
+        TF_VAR_report_trace_operator_members: ${{ secrets.REPORT_TRACE_OPERATOR_MEMBERS_JSON || '{}' }}
         TF_CLI_ARGS_plan: >-
           ${{ inputs.kingdom-prerequisites-only
           && '-target=module.kingdom_default_node_pool -target=module.kingdom.google_spanner_database_iam_member.kingdom_schema_reader'
@@ -338,7 +339,8 @@ jobs:
         TRUSTED_IMAGE_SIGNING_FINGERPRINT: ${{ steps.get-public-key-fingerprint.outputs.fingerprint }}
       working-directory: ${{ env.GCLOUD_MODULE_PATH }}
       run: >
-        terraform plan
+        jq -r '.[] | "::add-mask::" + .' <<< "$TF_VAR_report_trace_operator_members"
+        && terraform plan
         -input=false
         -var-file=envs/${{ inputs.environment }}.tfvars
         -var="spanner_instance_name=$SPANNER_INSTANCE"
