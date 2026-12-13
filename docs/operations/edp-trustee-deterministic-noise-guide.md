@@ -10,11 +10,14 @@ for the Kingdom and Duchies are in
 
 If you already fulfill TrusTEE requisitions, this is all you change:
 
-| | EDP Aggregator | Own implementation |
+| | Fulfilled through an EDP Aggregator | Own implementation |
 | --- | --- | --- |
 | Code | None | None, unless you check the noise mechanism: then also accept `DETERMINISTIC_TRUNCATED_LAPLACE` |
-| Params | Only if `supported_noise_types` is set: add the mechanism | None |
-| Capability | [Declare](#declare-the-capability) it | [Declare](#declare-the-capability) it |
+| Params | None for you. The EDP Aggregator operator adds the mechanism only if its fulfiller restricts noise types. | None |
+| Capability | [Declared](#declare-the-capability) by whoever holds your `DataProvider` credentials: you or the operator | [Declare](#declare-the-capability) it |
+
+The EDP Aggregator is usually run by an operator, often the market operator,
+rather than by each EDP.
 
 ## What changes for you
 
@@ -39,13 +42,14 @@ The order matters. Once every EDP on a `Measurement` has declared support, the
 Kingdom starts sending the mechanism, and requisitions your fulfillment path
 does not accept are refused.
 
-## If you use the EDP Aggregator
+## If an EDP Aggregator fulfills for you
 
-You write no code.
+You write no code. The EDP Aggregator operator does step 1.
 
-1.  If `multi_party_config.supported_noise_types` in your
-    `ResultsFulfillerParams` is populated, add the mechanism and redeploy the
-    fulfiller. If it is empty, skip this step.
+1.  If `multi_party_config.supported_noise_types` in the operator's
+    `ResultsFulfillerParams` for your `DataProvider` is populated, the operator
+    adds the mechanism and redeploys the fulfiller. If it is empty, skip this
+    step.
 
     ```textproto
     multi_party_config {
@@ -54,7 +58,9 @@ You write no code.
     }
     ```
 
-2.  [Declare the capability](#declare-the-capability).
+2.  [Declare the capability](#declare-the-capability). Whoever holds your
+    `DataProvider` credentials does this: you, or the operator if it holds
+    them.
 
 ## If you have your own implementation
 
@@ -66,7 +72,7 @@ You write no code.
 Nothing else changes. For reference, fulfilling a TrusTEE requisition divides
 like this:
 
-| Step | EDP Aggregator | Own implementation |
+| Step | Through an EDP Aggregator | Own implementation |
 | --- | --- | --- |
 | Find your requisitions and select the events each one asks for | Done | You |
 | Turn those events into a frequency vector | Done | [Halo EDP library](../../src/main/kotlin/org/wfanet/measurement/eventdataprovider/requisition/v2alpha/common) |
