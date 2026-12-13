@@ -1,26 +1,24 @@
 # TrusTEE v2: Guide for EDPs
 
 This guide is for engineers at an Event Data Provider (EDP) that will fulfill
-TrusTEE v2 requisitions. It covers only what differs from TrusTEE v1.
-Encryption and noise are the same as for TrusTEE v1 with deterministic noise:
+TrusTEE v2 requisitions, and for operators of an EDP Aggregator that fulfills
+them for EDPs. The operator is often the market operator. It covers only what
+differs from TrusTEE v1. Encryption and noise are the same as for TrusTEE v1 with deterministic noise:
 see [Enabling TrusTEE on EDP](enabling-trustee-on-edp.md) and
 [TrusTEE Deterministic Noise: Guide for EDPs](edp-trustee-deterministic-noise-guide.md).
 
 ## At a glance
 
-If you already fulfill TrusTEE v1 requisitions, this is all you change:
+If you already fulfill TrusTEE v1 requisitions, this is all that changes:
 
-| | Fulfilled through an EDP Aggregator | Own implementation |
-| --- | --- | --- |
-| Code | None | Accept requisitions whose `measurement_type` is `MULTI`, and skip decrypting and verifying their specs |
-| Params | Optionally, choose an [impression count](#if-an-edp-aggregator-fulfills-for-you) mode, which the EDP Aggregator operator sets | None |
-| Capability | [Declare](#declare-the-capability) `trus_tee_v2_supported`: whoever holds your `DataProvider` credentials, you or the operator | [Declare](#declare-the-capability) `trus_tee_v2_supported` |
+| | EDP using an EDP Aggregator | EDP Aggregator operator | EDP with its own implementation |
+| --- | --- | --- | --- |
+| Code | None | Deploy an EDP Aggregator release that supports TrusTEE v2 | Accept requisitions whose `measurement_type` is `MULTI`, and skip decrypting and verifying their specs |
+| Params | Optionally, choose an [impression count](#if-an-edp-aggregator-fulfills-for-you) mode | Set the mode the EDP chose | None |
+| Capability | [Declare](#declare-the-capability) `trus_tee_v2_supported`, unless the operator holds your `DataProvider` credentials | Declare it for the EDP, if it holds the EDP's credentials | [Declare](#declare-the-capability) `trus_tee_v2_supported` |
 
 Event selection, the frequency vector, encryption to the TEE, and sending the
 fulfillment to the Duchy are the same as for TrusTEE v1.
-
-The EDP Aggregator is usually run by an operator, often the market operator,
-rather than by each EDP.
 
 ## What changes for you
 
