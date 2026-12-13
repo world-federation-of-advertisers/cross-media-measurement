@@ -10,14 +10,17 @@ see [Enabling TrusTEE on EDP](enabling-trustee-on-edp.md) and
 
 If you already fulfill TrusTEE v1 requisitions, this is all you change:
 
-| | EDP Aggregator | Own implementation |
+| | Fulfilled through an EDP Aggregator | Own implementation |
 | --- | --- | --- |
 | Code | None | Accept requisitions whose `measurement_type` is `MULTI`, and skip decrypting and verifying their specs |
-| Params | Optionally, the [impression count](#if-you-use-the-edp-aggregator) mode | None |
-| Capability | [Declare](#declare-the-capability) `trus_tee_v2_supported` | [Declare](#declare-the-capability) `trus_tee_v2_supported` |
+| Params | Optionally, choose an [impression count](#if-an-edp-aggregator-fulfills-for-you) mode, which the EDP Aggregator operator sets | None |
+| Capability | [Declare](#declare-the-capability) `trus_tee_v2_supported`: whoever holds your `DataProvider` credentials, you or the operator | [Declare](#declare-the-capability) `trus_tee_v2_supported` |
 
 Event selection, the frequency vector, encryption to the TEE, and sending the
 fulfillment to the Duchy are the same as for TrusTEE v1.
+
+The EDP Aggregator is usually run by an operator, often the market operator,
+rather than by each EDP.
 
 ## What changes for you
 
@@ -37,21 +40,24 @@ TrusTEE v2 computes multimeasurements: one computation answers many queries.
 How you account for this in your privacy budget is your decision. This guide
 does not recommend a policy.
 
-## If you use the EDP Aggregator
+## If an EDP Aggregator fulfills for you
 
 You write no code.
 
-1.  **Impression count (optional).** You can send your impression count over
-    the whole population alongside the vector. Set
-    `trus_tee_v2_config.impression_count_mode` in `ResultsFulfillerParams`:
+1.  **Impression count (optional).** You can choose to send your impression
+    count over the whole population alongside the vector. The EDP Aggregator
+    operator sets your choice as `trus_tee_v2_config.impression_count_mode` in
+    its `ResultsFulfillerParams` for your `DataProvider`:
 
     | Mode | What is sent |
     | --- | --- |
     | `UNSPECIFIED` | Nothing. The TEE derives a count from the vector. |
     | `UNNOISED` | Your exact impression count. |
-    | `NOISED` | Your impression count, with deterministic noise you add. Set `max_frequency_per_user` (1 to 127) to cap each VID's contribution, or leave it unset to cap dynamically. |
+    | `NOISED` | Your impression count, with deterministic noise that the EDP Aggregator adds. Set `max_frequency_per_user` (1 to 127) to cap each VID's contribution, or leave it unset to cap dynamically. |
 
-2.  [Declare the capability](#declare-the-capability).
+2.  [Declare the capability](#declare-the-capability). Whoever holds your
+    `DataProvider` credentials does this: you, or the operator if it holds
+    them.
 
 ## If you have your own implementation
 
