@@ -2608,14 +2608,18 @@ Sealed plans retain the recorded limit.
 The deletion covers raw Cloud Storage generations created at or before the
 request's acceptance time. New labeling work is held if any input was created
 at or before that cutoff or its creation time is unknown. Work already claimed
-can finish, and work using only newer, clean versions can start during staging.
-At cutover the provider fence drains active work. The worker then verifies and
-publishes replacements for in-scope versions and completes archive cleanup.
-When preserving archives, the worker reuses batch results for unchanged raw
-generations. Optional
-rank cleanup also reuses the no-match results for versions already checked
-by the batches. The finalizer still checks matched files, previously retained
-private archives, and any versions that were not scanned by the batches.
+can finish. For raw-only deletions, uploads with verified newer versions can
+continue labeling throughout staging, publication, and archive cleanup.
+Publication waits for older work already running, and queued older work resumes
+after deletion completes. During publication, Metadata Storage asks callers
+to retry registrations of older or unverified versions after deletion.
+
+A request that includes rank cleanup drains labeling before replacing rank
+maps. The worker publishes verified raw replacements before archive cleanup.
+When preserving archives, it reuses batch results for unchanged generations.
+Rank cleanup also reuses exact no-match results. The finalizer checks matched
+files, previously retained private archives, and versions the batches did not
+scan.
 
 Before upgrading to a worker that reuses archive receipts, pause new submissions
 and let active coordinated deletions finish on the old version. The worker uses
