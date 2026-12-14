@@ -158,6 +158,13 @@ class ParquetReferenceBucketScrubberTest {
           it.write(SimpleGroupFactory(schema).newGroup().append("bucket", 123))
         }
 
+        assertThat(
+            assertFailsWith<ImpressionScrubFiles.InvalidParquetSchema> {
+              scrubber.validateColumn(input, "bucket")
+            }
+          )
+          .hasMessageThat()
+          .contains("unsigned 32-bit integer")
         val output = path("signed-output.pq")
         for (exactRankKeys in listOf(false, true)) {
           val ids =
@@ -529,6 +536,41 @@ class ParquetReferenceBucketScrubberTest {
       .inOrder()
     assertThat(rewritten.all { it.getFieldRepetitionCount("bucket") == 0 }).isTrue()
   }
+
+  @Test
+  fun `a missing column is a no-match only if the exact file version is noncurrent`() =
+    runBlocking<Unit> {
+      val source = source(conf)
+      val destination = path("noncurrent-output.pq")
+      var lookups = 0
+      scrubber.validateColumn(source, "bucket") { error("A present column needs no lookup") }
+      scrubber.validateColumn(source, "added_later") {
+        lookups++
+        true
+      }
+      assertThat(
+          scrubber.stage(
+            source,
+            destination,
+            "added_later",
+            setOf("22"),
+            allowMissingColumn = {
+              lookups++
+              true
+            },
+          )
+        )
+        .isFalse()
+      assertThat(Files.exists(temp.root.toPath().resolve("noncurrent-output.pq"))).isFalse()
+      assertThat(lookups).isEqualTo(2)
+      assertThat(
+          assertFailsWith<ImpressionScrubFiles.InvalidParquetSchema> {
+            scrubber.validateColumn(source, "added_later") { false }
+          }
+        )
+        .hasMessageThat()
+        .contains("column is absent")
+    }
 
   @Test
   fun `historical files without the column remain unchanged`() = runBlocking {

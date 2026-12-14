@@ -38,6 +38,8 @@ class ImpressionDeletionFinalizer(
         check(context.firstUnmappedRankModelLine() == null) {
           "A retained rank map no longer has a scalar user ID mapping"
         }
+        // Validate late registrations while new rank snapshots are held.
+        validateRegisteredSchemas(files, scope, context.lateRegistrations, maxFilesInParallel)
         progress.beginApplying()
         session.clearRankAssignments(
           scope,

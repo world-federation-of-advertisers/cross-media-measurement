@@ -31,7 +31,7 @@ message ImpressionDeletionTask {
   // Assignment to validate the request and prepare the batch inventory.
   message Plan {}
 
-  // Assignment to stage replacements for one batch from the sealed inventory.
+  // Identifies one batch in the sealed inventory.
   message Batch {
     // Zero-based index in the sealed plan. Must be present even for batch zero.
     optional int32 index = 1;
@@ -51,6 +51,9 @@ message ImpressionDeletionTask {
 
     // Reconcile the staged plan, publish replacements, and finish cleanup.
     Apply apply = 4;
+
+    // Validate the registered file schemas in a batch before changing ranks.
+    Batch validate_schema = 5;
 
     // Verify rank cleanup before raw replacements are staged.
     CleanRanks clean_ranks = 6;

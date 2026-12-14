@@ -56,6 +56,7 @@ import org.apache.parquet.schema.PrimitiveType.PrimitiveTypeName
 import org.apache.parquet.schema.Type
 import org.apache.parquet.schema.Types
 import org.wfanet.measurement.common.Instrumentation
+import org.wfanet.measurement.edpaggregator.impressionscrub.ImpressionScrubFiles.InvalidParquetSchema
 
 /** Streams an exact Parquet input into an unpublished replacement using the source schema. */
 class ParquetReferenceBucketScrubber(
@@ -71,18 +72,40 @@ class ParquetReferenceBucketScrubber(
       .setUnit("{file}")
       .build()
 
-  private fun referenceBucketField(
+  private suspend fun referenceBucketField(
     schema: MessageType,
     column: String,
-    archived: Boolean,
+    allowMissingColumn: suspend () -> Boolean,
   ): PrimitiveType? {
-    if (archived && !schema.containsField(column)) return null
-    require(schema.containsField(column)) { "Reference bucket column is absent" }
+    if (!schema.containsField(column)) {
+      if (allowMissingColumn()) return null
+      throw InvalidParquetSchema("Reference bucket column is absent")
+    }
     val field = schema.getType(column)
-    require(field.isPrimitive && field.repetition != Type.Repetition.REPEATED) {
-      "Reference bucket column must contain a single scalar"
+    if (!field.isPrimitive || field.repetition == Type.Repetition.REPEATED) {
+      throw InvalidParquetSchema("Reference bucket column must contain a single scalar")
     }
     return field.asPrimitiveType()
+  }
+
+  /** Checks the selected column's schema without reading any rows. */
+  suspend fun validateColumn(
+    source: Path,
+    column: String,
+    allowMissingColumn: suspend () -> Boolean = { false },
+  ) {
+    withContext(stagingDispatcher) {
+      val input = HadoopInputFile.fromPath(source, readConfig)
+      ParquetFileReader.open(input, HadoopReadOptions.builder(readConfig, source).build()).use {
+        val schema = it.footer.fileMetaData.schema
+        val field = referenceBucketField(schema, column, allowMissingColumn) ?: return@use
+        try {
+          matcher(field, schema.getFieldIndex(column), emptySet())
+        } catch (e: IllegalArgumentException) {
+          throw InvalidParquetSchema(e.message ?: "Unsupported reference bucket column type", e)
+        }
+      }
+    }
   }
 
   /** Returns false without writing [destination] when no value matches. */
@@ -95,6 +118,7 @@ class ParquetReferenceBucketScrubber(
     stagingUploads: ImpressionScrubAttempt.StagingUploads? = null,
     withRecoverableOutput: (suspend ((OutputFile) -> Unit) -> Unit)? = null,
     identityColumns: Set<String> = setOf(column),
+    allowMissingColumn: suspend () -> Boolean = { false },
   ): Boolean =
     withContext(stagingDispatcher) {
       require(source != destination) { "Scrub output must be staged separately" }
@@ -104,7 +128,9 @@ class ParquetReferenceBucketScrubber(
           file ->
           val metadata = file.footer.fileMetaData
           val schema = metadata.schema
-          val field = referenceBucketField(schema, column, archived) ?: return@withContext false
+          val field =
+            referenceBucketField(schema, column) { archived || allowMissingColumn() }
+              ?: return@withContext false
           val matched = hasMatchingBucket(file, schema, field, values)
           filesScanned.add(
             1,

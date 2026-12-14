@@ -578,10 +578,15 @@ after deletion completes. During publication, Metadata Storage asks callers
 to retry registrations of older or unverified versions after the deletion.
 If the request includes rank-map deletion, new work that uses cumulative rank
 maps waits from the time the request is accepted. Verified clean uploads that
-label directly can continue. The planner seals the raw file inventory, then schedules rank
-cleanup. The rank worker waits for work still using the old maps and uses the CSV to find
-the entries to remove. It verifies the registered replacements before releasing
-the rank publication fence.
+label directly can continue. After the planner seals the raw-file inventory, batch
+workers validate the selected Parquet column in the registered file footers.
+An invalid schema rejects the request before rank maps are changed. An older
+registered generation can have no match if it predates the column and Cloud
+Storage confirms it is no longer current.
+
+The rank worker waits for work still using the old maps and uses the CSV to find
+the entries to remove. After the worker verifies its replacements, Metadata
+Storage records the checkpoint and releases the rank fence in one transaction.
 
 When the request reports `RANKS_CLEANED`, verified clean uploads can resume
 memoized labeling, and raw-file replacements start staging. Older work and

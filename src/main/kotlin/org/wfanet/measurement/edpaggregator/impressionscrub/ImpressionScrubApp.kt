@@ -139,6 +139,17 @@ interface ImpressionScrubCatalog {
 
 /** Enclave-only access to exact input generations and encrypted staging writes. */
 interface ImpressionScrubFiles {
+  class InvalidParquetSchema(message: String, cause: Throwable? = null) :
+    IllegalArgumentException(message, cause)
+
+  /** Verifies the selected column on an immutable, registered Parquet generation. */
+  suspend fun validateParquetSchema(
+    original: ScrubObjectVersion,
+    scope: ImpressionScrubScope.ReferenceBuckets,
+  ) {
+    error("Parquet schema validation is not configured")
+  }
+
   /**
    * Reads and optionally decrypts the staged request using only this DataProvider's credentials.
    */
