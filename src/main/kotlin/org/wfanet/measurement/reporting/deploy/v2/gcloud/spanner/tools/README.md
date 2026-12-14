@@ -170,8 +170,8 @@ ReportingSet IDs are blank. A populated component ID has no request evidence
 proving whether its identity must be preserved, so it blocks a Campaign Group
 change. Every report without stored specs must contain at least one result group,
 every group must contain results, and every result must contain component
-summaries with populated DataProvider IDs, even when its Campaign Group is
-already valid.
+summaries with resolved DataProvider identities, even when its Campaign Group
+is already valid. Missing identities require the explicit evidence described below.
 
 By default, a legacy report needing repair must have the same DataProvider
 components and exact component EventGroup membership across results within each
@@ -207,13 +207,32 @@ saved copy and fills references only for recorded components; it does not add
 the omitted components or their metrics. Full standard matching still requires
 equal occurrence counts.
 
-Without a complete saved reference, complementary results A+B and A+C, A+A+B
-and A+C, or disjoint results A+A and B+B are eligible under the same option.
-Each provider's exact EventGroup membership must agree wherever it appears,
-including repeated copies within a result. Copy counts may differ, and every
-saved copy is preserved. Different scopes for the same provider require a
-saved result containing every exact scope; without one, conflicting
-memberships remain blocking.
+Without a complete saved reference, nonempty complementary results are
+eligible under the same option when every recorded component resolves exactly.
+Examples include A+B and A+C, A+A+B and A+C, disjoint results A+A and B+B,
+A₁+B and A₂+C, and A₁+A₂+B and A₂+C. The same provider may have different exact
+EventGroup scopes across or within results. Each scope resolves independently;
+identical copies reuse its reference, while different memberships remain
+distinct. Every saved copy and metric is preserved. The tool cannot establish
+whether scope changes were intentional or reconstruct the original request.
+
+Choose ReportingSet references for each recorded scope using these rules:
+
+1. Preserve a valid populated component ID when the Campaign Group stays unchanged.
+2. For a missing reference, consider only unfiltered primitives belonging to the
+   same MeasurementConsumer and effective Campaign Group, with exactly the recorded
+   EventGroup membership. Smaller subsets, larger supersets, filtered candidates,
+   and candidates from another Campaign Group are not equivalent.
+3. If several eligible IDs have the same exact membership, reuse the
+   lexicographically greatest external ReportingSet ID, matching the current read
+   path. This stable tie-break does not establish the original ID.
+4. If no exact candidate exists, create the exact recorded membership after the
+   other checks pass. Different recorded scopes get distinct references.
+
+Missing evidence or multiple remaining provider candidates remains blocking. Equivalent candidate
+IDs do not block restoration. A valid Campaign Group remains selected; migration
+reuses an existing exact-universe Campaign Group using its established stable
+lookup order before creating one.
 
 For partial results, if any result has stacked incremental reach, provider
 identities must be unique within every result, one saved result must contain
@@ -234,12 +253,39 @@ repairs; enabling the option repairs both when the other checks pass. In
 dry-run, backfilled counts describe proposed repairs and neither database is
 written.
 
-The option applies only to this standalone command and only to legacy reports
-without stored request specs. It does not relax normal report creation or
-ReportingSet validation. Existing ReportingSets still require exact membership;
+The option applies only to this standalone command. Partial-scope restoration
+applies to legacy reports without stored request specs. The provider-inference
+cases below can also use explicit stored requests. The option does not relax
+normal report creation or ReportingSet validation. Existing ReportingSets still require exact membership;
 partial EventGroup overlap is never enough. Empty results, conflicting
 identities, and unsafe references remain blocked. Completed repairs count as
 already valid on a subsequent default run, without the option.
+
+A blank summary DataProvider ID can be restored using an explicit stored
+DataProvider request and one provider matching every recorded EventGroup.
+When each EventGroup has unique directory ownership, this remains a standard
+repair. With `--allow-partial-legacy-results`, the tool can also use the request
+and the entire recorded membership to select one provider despite conflicting
+historical directory entries. It skips when two requested providers both match
+every EventGroup, or no single requested provider matches them all. A request
+identifies intent; this restoration does not verify ownership in Kingdom or
+remove incorrect historical directory rows.
+
+Under the same option, a report without request specs can supply component-type
+evidence through explicit DataProvider metric keys or intersection provider IDs
+in that same saved result. Each recorded EventGroup must then have unique
+directory ownership and all must belong to one named metric provider. Mixed
+custom and provider metric identities, unknown memberships, extra provider
+metrics without summaries, and contradictory identities remain blocked. Metric
+keys, values, component order, repeated summaries, and EventGroup summaries are
+preserved. Membership alone never establishes that a blank component is a
+DataProvider rather than a custom ReportingSet.
+
+The summary reports provider-inference repairs as available, backfilled, and
+skipped in both modes. Total opt-in counts count each report once; a report may
+also appear in both the partial-scope and provider-inference categories. Default
+runs count eligible opt-in repairs and skip them; dry-run with the option proposes
+them without writing either database.
 
 The component membership, metric identity, Campaign Group universe, and
 linked-result checks still apply. The tool does not infer custom component
@@ -302,8 +348,8 @@ Group. The tool does not force those reports into one shared universe.
 The tool does not guess. A missing, empty, cyclic, incomplete, or
 already-assigned Campaign Group reference is left unchanged. A report is also
 left unchanged when a component has no EventGroups, references an unknown
-EventGroup, has a blank DataProvider without explicit request evidence or
-unique membership, identifies a custom ReportingSet that is missing, empty,
+EventGroup, has a blank DataProvider without supported explicit evidence or
+uniquely resolvable membership, identifies a custom ReportingSet that is missing, empty,
 or invalid, needs a Campaign Group change but has an
 existing ReportingSet ID without stored request evidence of its identity,
 disagrees with the custom component identity stored in the request, omits an
@@ -315,7 +361,7 @@ fallback.
 No Campaign Group or component ReportingSet is created and no `BasicReport`
 is updated unless every component summary that needs resolution can be
 resolved and the metric identities are consistent. A blank DataProvider ID
-with explicit request evidence is checked even if the component ReportingSet
+with supported explicit evidence is checked even if the component ReportingSet
 ID is already populated.
 
 Entries in `metric_set.reporting_set_components` carry no membership, so an
@@ -326,7 +372,7 @@ components. Every DataProvider metric key and every provider ID in
 `metric_set.component_intersections` must agree with the stored request and
 have a resolved component summary in the same result. A provider named only
 in the request or in another result is not enough. Blank summary provider IDs
-are resolved from supported request and EventGroup evidence before this
+are resolved from supported request, metric, and EventGroup evidence before this
 coverage check. Intersections do not require separate component metric entries.
 The tool does not rename conflicting metric keys or change metric values.
 
@@ -335,6 +381,28 @@ before any writes, including on reports whose summary IDs are complete. The
 entire report is left unchanged and counted as blocking. The summary reports
 `Unresolvable metric_set components`, `Conflicting metric_set identities`, and
 `DataProvider identities filled` separately.
+
+### Anonymous hints for unmatched scenarios
+
+In both dry-run and applied modes, blocking checks produce aggregate structural
+hints such as `unsupported-legacy-shape: A+B vs C; stacked=true; requestSpecs=false`.
+Labels reset for each BasicReport. A and B denote different recorded providers;
+A1 and A2 denote different exact scopes for the same provider. Repeated letters
+preserve repeated components. U denotes an unknown provider identity, and R1/R2
+denote ReportingSet references with missing provider identities. They do not
+establish component type. Hints contain no EventGroup,
+provider, ReportingSet, MeasurementConsumer, or BasicReport IDs and no metric values.
+
+Equivalent shapes and blocking reasons are counted together. Eligible repairs
+skipped only because the opt-in is off appear in the opt-in counts instead of
+the unmatched hints. Hints describe recorded metadata, not a reconstructed
+request. Repeated result shapes are counted together, so a later distinct weekly shape
+remains visible. The printed preview limits each group to six distinct result
+shapes, each result to
+twelve components, and each report to three groups; omitted counts are shown.
+The twenty most common patterns are printed, with a count for the remaining
+types. Detailed per-row warnings are separate and can still contain resource IDs;
+share the anonymous hint section when investigating shapes without identifiers.
 
 ### Matching examples
 
@@ -363,13 +431,22 @@ separate available, backfilled, and skipped counts.
 | A₁+A₂+B and B+A₂ | No stacked reach; A₂ matches its exact scope in the complete reference | Partial with complete reference; requires the same option; the two A scopes remain distinct |
 | A+B and A+A+C, or A+A+B and A+C | No stacked reach; every copy of A has the same exact membership | Complementary partial; requires the same option |
 | A+A and B+B | No stacked reach; repeated scopes resolve exactly | Complementary partial; requires the same option |
-| A₁+A₂+B and A₂+C | No complete saved scope reference; the same provider has different memberships | Blocked even with the option |
+| A₁+A₂+B and A₂+C | No stacked reach; every recorded scope resolves exactly without a complete reference | Complementary partial; requires the same option; different scopes remain distinct |
 | A+A+B and A+A | Any result carries stacked reach; providers repeat even though A+A is a prefix | Blocked even with the option |
 | A₁+A₁+A₂+B and B+A₁+A₂+A₂ | No stacked reach; exact scopes agree but copy counts differ | Partial with complete reference; requires the same option |
 | A+A+B+C and A+A+A+B | No stacked reach; A+A+B+C contains every exact scope; extra A copies match that scope | Partial with complete reference; requires the same option |
-| A+A+B and B+A₂+A₂ | A's EventGroup membership changes between results | Blocked even with the option |
-| A+B and A+C | A has different EventGroup memberships across results | Blocked even with the option |
+| A+A+B and B+A₂+A₂ | No stacked reach; A and A₂ have different exact memberships | Complementary partial; requires the same option; copies are preserved |
+| A₁+B and A₂+C, or A₁+B and A₂+B | No stacked reach; A₁ and A₂ resolve to their own exact scopes | Complementary partial; requires the same option; scopes are restored independently |
 | Any of the above | Unknown or foreign EventGroups, conflicting metric identities, missing evidence, or unsupported Campaign Group migration | Existing blocking checks still apply |
+
+Blank-provider examples:
+
+| Evidence | Repair behavior |
+| --- | --- |
+| Stored DataProvider request; unique owner for every EventGroup | Standard identity repair |
+| Stored request and complete membership leave one provider despite conflicting directory entries | Requires the existing opt-in |
+| No request specs; explicit provider metric identities and unique exact membership | Requires the existing opt-in |
+| Multiple providers still match every EventGroup, no matching provider, or contradictory metric identities | Blocked; anonymous structural hint explains the category |
 
 In every case, saved component order, repeated summaries, EventGroup summaries,
 and metric values are preserved. Membership comparisons ignore EventGroup order

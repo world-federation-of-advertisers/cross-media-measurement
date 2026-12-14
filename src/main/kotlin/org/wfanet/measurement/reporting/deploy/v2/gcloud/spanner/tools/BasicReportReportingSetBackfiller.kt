@@ -78,7 +78,7 @@ class BasicReportReportingSetBackfiller(
   private val dryRun: Boolean,
   /** When set, only BasicReports created after this are examined. */
   private val createTimeAfter: Timestamp? = null,
-  /** Restores only recorded components of partial legacy results without request specs. */
+  /** Restores partial recorded scopes and explicitly supported missing provider identities. */
   private val allowPartialLegacyResults: Boolean = false,
 ) {
   /** Identifies a Campaign Group. `ReportingSet` IDs are unique per `MeasurementConsumer`. */
@@ -116,9 +116,14 @@ class BasicReportReportingSetBackfiller(
     val reason: String?,
   )
 
+  private data class ComponentMembershipsResolution(
+    val memberships: List<ComponentMembershipResolution>,
+    val requiresProviderInferenceOptIn: Boolean,
+  )
+
   private data class ComponentIdentityResolution(
     val externalReportingSetId: String?,
-    val requestedDataProviderIds: Set<String>?,
+    val dataProviderEvidenceIds: Set<String>?,
     val reason: String?,
   )
 
@@ -131,6 +136,14 @@ class BasicReportReportingSetBackfiller(
   data class Result(
     val dryRun: Boolean,
     val allowPartialLegacyResults: Boolean,
+    val optInReports: Int,
+    val optInReportsBackfilled: Int,
+    val optInReportsSkipped: Int,
+    val providerInferenceReports: Int,
+    val providerInferenceReportsBackfilled: Int,
+    val providerInferenceReportsSkipped: Int,
+    /** Aggregate blocked shapes with anonymous labels; contains no resource IDs. */
+    val unmatchedScenarioHints: Map<String, Int>,
     val examined: Int,
     val alreadyValid: Int,
     val updated: Int,
@@ -175,10 +188,10 @@ class BasicReportReportingSetBackfiller(
       get() = partialLegacyReportsSkipped - complementaryPartialLegacyReportsSkipped
 
     val standardReportsBackfilled: Int
-      get() = updated - partialLegacyReportsBackfilled
+      get() = updated - optInReportsBackfilled
 
     val otherReportsSkipped: Int
-      get() = skipped - partialLegacyReportsSkipped
+      get() = skipped - optInReportsSkipped
 
     /** Proposed BasicReport writes suppressed by dry-run, separate from blocking skips. */
     val reportWritesSuppressedByDryRun: Int
@@ -187,6 +200,13 @@ class BasicReportReportingSetBackfiller(
     // Timestamp's own toString is multi-line, which would break this onto several lines.
     override fun toString(): String =
       "Result(dryRun=$dryRun, allowPartialLegacyResults=$allowPartialLegacyResults, " +
+        "optInReports=$optInReports, " +
+        "optInReportsBackfilled=$optInReportsBackfilled, " +
+        "optInReportsSkipped=$optInReportsSkipped, " +
+        "providerInferenceReports=$providerInferenceReports, " +
+        "providerInferenceReportsBackfilled=$providerInferenceReportsBackfilled, " +
+        "providerInferenceReportsSkipped=$providerInferenceReportsSkipped, " +
+        "unmatchedScenarioTypes=${unmatchedScenarioHints.size}, " +
         "examined=$examined, alreadyValid=$alreadyValid, updated=$updated, " +
         "backfilledWithoutRequestSpecs=$backfilledWithoutRequestSpecs, " +
         "standardReportsBackfilled=$standardReportsBackfilled, " +
@@ -217,6 +237,14 @@ class BasicReportReportingSetBackfiller(
         "latestCreateTime=${formatTime(latestCreateTime)})"
   }
 
+  private val unmatchedScenarioHints = mutableMapOf<String, Int>()
+  private var skipCategory = "other-check"
+  private var optInReports = 0
+  private var optInReportsBackfilled = 0
+  private var optInReportsSkipped = 0
+  private var providerInferenceReports = 0
+  private var providerInferenceReportsBackfilled = 0
+  private var providerInferenceReportsSkipped = 0
   private var alreadyValid = 0
   private var updated = 0
   private var backfilledWithoutRequestSpecs = 0
@@ -283,6 +311,13 @@ class BasicReportReportingSetBackfiller(
       Result(
         dryRun = dryRun,
         allowPartialLegacyResults = allowPartialLegacyResults,
+        optInReports = optInReports,
+        optInReportsBackfilled = optInReportsBackfilled,
+        optInReportsSkipped = optInReportsSkipped,
+        providerInferenceReports = providerInferenceReports,
+        providerInferenceReportsBackfilled = providerInferenceReportsBackfilled,
+        providerInferenceReportsSkipped = providerInferenceReportsSkipped,
+        unmatchedScenarioHints = unmatchedScenarioHints.toMap(),
         examined = examined,
         alreadyValid = alreadyValid,
         updated = updated,
@@ -318,6 +353,18 @@ class BasicReportReportingSetBackfiller(
         latestCreateTime = latestCreateTime,
       )
     printSummary(result)
+    if (result.unmatchedScenarioHints.isNotEmpty()) {
+      println("Unmatched scenario hints (anonymous labels reset for each BasicReport):")
+      val hints =
+        result.unmatchedScenarioHints.entries.sortedWith(
+          compareByDescending<Map.Entry<String, Int>> { it.value }.thenBy { it.key }
+        )
+      for ((hint, count) in hints.take(20)) println("  $count BasicReport(s): $hint")
+      if (hints.size > 20)
+        println(
+          "  ${hints.drop(20).sumOf { it.value }} BasicReport(s) in ${hints.size - 20} other scenario types"
+        )
+    }
     logger.info { result.toString() }
     return result
   }
@@ -348,7 +395,13 @@ class BasicReportReportingSetBackfiller(
       val basicReportResults = if (hasNextPage) page.subList(0, PAGE_SIZE) else page
       for (basicReportResult in basicReportResults) {
         examined++
+        val skippedBefore = skipped
+        val optInSkippedBefore = optInReportsSkipped
+        skipCategory = "other-check"
         backfillBasicReport(basicReportResult)
+        if (skipped > skippedBefore && optInReportsSkipped == optInSkippedBefore) {
+          recordUnmatchedScenarioHint(basicReportResult.basicReport, skipCategory)
+        }
       }
 
       pageToken =
@@ -412,6 +465,15 @@ class BasicReportReportingSetBackfiller(
         providerSummaryCoverageMismatches > 0 ||
         legacyReportingUnits.conflictingGroups > 0
     ) {
+      skipCategory =
+        buildList {
+            if (unresolvableComponents > 0) add("missing-metric-identity")
+            if (metricIdentityConflicts > 0) add("metric-identity-conflict")
+            if (customSummaryCountMismatches > 0) add("custom-summary-count")
+            if (providerSummaryCoverageMismatches > 0) add("missing-provider-summary")
+            if (legacyReportingUnits.conflictingGroups > 0) add("unsupported-legacy-shape")
+          }
+          .joinToString("+")
       skipped++
       return
     }
@@ -426,6 +488,7 @@ class BasicReportReportingSetBackfiller(
         }
     val componentIdentityResolutions = resolveComponentIdentities(basicReport)
     check(componentIdentityResolutions.size == componentSummaries.size)
+    skipCategory = "component-identity"
     val invalidIdentities = componentIdentityResolutions.filter { it.reason != null }
     if (invalidIdentities.isNotEmpty()) {
       for (identity in invalidIdentities) {
@@ -441,8 +504,9 @@ class BasicReportReportingSetBackfiller(
       componentSummaries.indices.filter {
         componentSummaries[it].externalReportingSetId.isEmpty() ||
           (componentSummaries[it].cmmsDataProviderId.isEmpty() &&
-            componentIdentityResolutions[it].requestedDataProviderIds != null)
+            componentIdentityResolutions[it].dataProviderEvidenceIds != null)
       }
+    skipCategory = "campaign-group"
     val campaignGroupKey =
       CampaignGroupKey(basicReport.cmmsMeasurementConsumerId, basicReport.externalCampaignGroupId)
     if (campaignGroupKey in unresolvableCampaignGroupKeys) {
@@ -462,6 +526,7 @@ class BasicReportReportingSetBackfiller(
         return
       }
 
+    skipCategory = "migration-without-request-evidence"
     val campaignGroupChanged = campaignGroupSource.reportingSetResult != null
     val hasStoredResultGroupSpecs = basicReport.details.resultGroupSpecsCount > 0
     if (
@@ -477,6 +542,7 @@ class BasicReportReportingSetBackfiller(
       }
       return
     }
+    skipCategory = "missing-result-metadata"
     if (
       (campaignGroupChanged || !hasStoredResultGroupSpecs) &&
         ((hasStoredResultGroupSpecs &&
@@ -500,6 +566,7 @@ class BasicReportReportingSetBackfiller(
       return
     }
 
+    skipCategory = "linked-results-migration"
     if (campaignGroupChanged && basicReportResult.reportResultId != null) {
       linkedResultsBlocking++
       skipped++
@@ -522,25 +589,32 @@ class BasicReportReportingSetBackfiller(
     // unresolvable, since the BasicReport itself is then skipped.
     //
     // The component's own EventGroups are what the BasicReport was computed over. Prefer a
-    // populated DataProvider. A blank identity requires an explicit DataProvider request and a
-    // unique directory match for every EventGroup; membership alone cannot prove component type.
-    val dataProviderMembershipResolutions: Iterator<ComponentMembershipResolution> =
+    // populated DataProvider. A blank identity needs explicit request or metric evidence.
+    // Ambiguous directory ownership additionally requires a stored request and the legacy opt-in.
+    val dataProviderComponents =
+      componentSummariesToResolve.zip(componentIdentitiesToResolve).filter { (_, identity) ->
+        identity.externalReportingSetId == null && identity.reason == null
+      }
+    val dataProviderMemberships =
       resolveComponentMemberships(
-          campaignGroupSource.measurementConsumerId,
-          componentSummariesToResolve
-            .zip(componentIdentitiesToResolve)
-            .filter { (_, identity) ->
-              identity.externalReportingSetId == null && identity.reason == null
-            }
-            .map { (componentSummary, _) ->
-              @Suppress("DEPRECATION") // Only source of membership for these BasicReports.
-              ComponentEventGroups(
-                componentSummary.cmmsDataProviderId,
-                componentSummary.eventGroupSummariesList.map { it.cmmsEventGroupId },
-              )
-            },
-        )
-        .iterator()
+        campaignGroupSource.measurementConsumerId,
+        dataProviderComponents.map { (componentSummary, _) ->
+          @Suppress("DEPRECATION") // Only source of membership for these BasicReports.
+          ComponentEventGroups(
+            componentSummary.cmmsDataProviderId,
+            componentSummary.eventGroupSummariesList.map { it.cmmsEventGroupId },
+          )
+        },
+        dataProviderComponents.map { (_, identity) -> identity.dataProviderEvidenceIds },
+        allowAmbiguousOwnership = hasStoredResultGroupSpecs,
+      )
+    val requiresProviderInferenceOptIn =
+      dataProviderMemberships.requiresProviderInferenceOptIn ||
+        (!hasStoredResultGroupSpecs &&
+          dataProviderComponents.any { (summary, identity) ->
+            summary.cmmsDataProviderId.isEmpty() && identity.dataProviderEvidenceIds != null
+          })
+    val dataProviderMembershipResolutions = dataProviderMemberships.memberships.iterator()
     val customMembershipsByReportingSetId = mutableMapOf<String, ComponentMembershipResolution>()
     val providerMembershipsByReportingSetId = mutableMapOf<String, ComponentMembershipResolution>()
     val membershipResolutions: List<ComponentMembershipResolution> = buildList {
@@ -565,7 +639,7 @@ class BasicReportReportingSetBackfiller(
           } else if (customReportingSetId == null) {
             val componentSummary = componentSummariesToResolve[componentIndex]
             val providerIds = membership.map { it.cmmsDataProviderId }.toSet()
-            val requestedProviderIds = identity.requestedDataProviderIds
+            val requestedProviderIds = identity.dataProviderEvidenceIds
             if (
               providerIds.size != 1 ||
                 (requestedProviderIds != null && !requestedProviderIds.containsAll(providerIds))
@@ -634,6 +708,7 @@ class BasicReportReportingSetBackfiller(
       }
     }
 
+    skipCategory = "component-membership"
     var unresolved = 0
     for ((componentSummary, resolution) in componentSummariesToResolve.zip(membershipResolutions)) {
       if (resolution.membership == null) {
@@ -647,6 +722,22 @@ class BasicReportReportingSetBackfiller(
 
     unresolvedComponents += unresolved
     if (unresolved > 0) {
+      skipCategory =
+        membershipResolutions
+          .filter { it.membership == null }
+          .map { resolution ->
+            val reason = resolution.reason.orEmpty()
+            when {
+              "multiple" in reason || "ambiguous" in reason -> "ambiguous-provider-or-membership"
+              "not known" in reason || "not found" in reason || "no EventGroups" in reason ->
+                "missing-membership"
+              "Campaign Group universe" in reason -> "outside-campaign-group"
+              else -> "component-membership-conflict"
+            }
+          }
+          .distinct()
+          .sorted()
+          .joinToString("+")
       logger.warning {
         "BasicReport $externalBasicReportId left with $unresolved unresolved component(s); " +
           "not updating."
@@ -664,7 +755,7 @@ class BasicReportReportingSetBackfiller(
         }
         .toSet()
     for (componentIndex in componentIndexesMissingDataProviderId) {
-      checkNotNull(componentIdentitiesToResolve[componentIndex].requestedDataProviderIds)
+      checkNotNull(componentIdentitiesToResolve[componentIndex].dataProviderEvidenceIds)
       componentSummariesToResolve[componentIndex].cmmsDataProviderId =
         checkNotNull(membershipResolutions[componentIndex].membership).first().cmmsDataProviderId
     }
@@ -683,11 +774,15 @@ class BasicReportReportingSetBackfiller(
         deferBlankSummaryProviderIds = false,
       )
     unresolvedComponents += resolvedProviderSummaryCoverageMismatches
+    skipCategory =
+      if (resolvedMetricIdentityConflicts > 0) "metric-identity-conflict"
+      else "missing-provider-summary"
     if (resolvedMetricIdentityConflicts > 0 || resolvedProviderSummaryCoverageMismatches > 0) {
       skipped++
       return
     }
 
+    skipCategory = "campaign-group-universe"
     val targetCampaignGroupEventGroupKeys: Set<ReportingSet.Primitive.EventGroupKey> =
       if (campaignGroupChanged) {
         membershipResolutions.flatMap { checkNotNull(it.membership) }.toSet()
@@ -725,31 +820,38 @@ class BasicReportReportingSetBackfiller(
       return
     }
 
-    if (legacyReportingUnits.hasPartialResults) {
-      partialLegacyReports++
-      if (legacyReportingUnits.hasComplementaryResults) {
-        complementaryPartialLegacyReports++
+    val requiresOptIn = legacyReportingUnits.hasPartialResults || requiresProviderInferenceOptIn
+    if (requiresOptIn) {
+      optInReports++
+      if (requiresProviderInferenceOptIn) providerInferenceReports++
+      if (legacyReportingUnits.hasPartialResults) {
+        partialLegacyReports++
+        if (legacyReportingUnits.hasComplementaryResults) complementaryPartialLegacyReports++
       }
       if (!allowPartialLegacyResults) {
-        partialLegacyReportsSkipped++
-        if (legacyReportingUnits.hasComplementaryResults) {
-          complementaryPartialLegacyReportsSkipped++
+        optInReportsSkipped++
+        if (requiresProviderInferenceOptIn) providerInferenceReportsSkipped++
+        if (legacyReportingUnits.hasPartialResults) {
+          partialLegacyReportsSkipped++
+          if (legacyReportingUnits.hasComplementaryResults)
+            complementaryPartialLegacyReportsSkipped++
         }
         unresolvedComponents++
         skipped++
         logger.warning {
-          "BasicReport $externalBasicReportId has partial legacy results with resolvable " +
-            "component identities. Use --allow-partial-legacy-results to restore references " +
-            "for the recorded components only. Not updating."
+          "BasicReport $externalBasicReportId has eligible legacy repairs requiring " +
+            "--allow-partial-legacy-results (partial=${legacyReportingUnits.hasPartialResults}, " +
+            "providerInference=$requiresProviderInferenceOptIn). Not updating."
         }
         return
       }
       logger.info {
-        "BasicReport $externalBasicReportId has partial legacy results; restoring references " +
-          "for the recorded components only."
+        "BasicReport $externalBasicReportId is restoring recorded scopes and inferred provider " +
+          "identities under --allow-partial-legacy-results."
       }
     }
 
+    skipCategory = "campaign-group-materialization"
     val campaignGroupResolutionKey =
       CampaignGroupResolutionKey(campaignGroupKey, targetCampaignGroupEventGroupKeys)
     val campaignGroupResolution =
@@ -822,6 +924,8 @@ class BasicReportReportingSetBackfiller(
       }
     }
     updated++
+    if (requiresOptIn) optInReportsBackfilled++
+    if (requiresProviderInferenceOptIn) providerInferenceReportsBackfilled++
     if (legacyReportingUnits.hasPartialResults) {
       partialLegacyReportsBackfilled++
       if (legacyReportingUnits.hasComplementaryResults) {
@@ -926,16 +1030,8 @@ class BasicReportReportingSetBackfiller(
         }
       if (isRestorablePartial) {
         hasPartialResults = true
-      } else if (
-        !hasStackedReach &&
-          reportingUnits.all { it.isNotEmpty() } &&
-          reportingUnits
-            .flatten()
-            .groupBy { it.cmmsDataProviderId }
-            .values
-            .all { it.distinct().size == 1 }
-      ) {
-        // Restore recorded components even when no saved result contains their complete union.
+      } else if (!hasStackedReach && reportingUnits.all { it.isNotEmpty() }) {
+        // Restore each recorded scope independently; differing memberships stay distinct.
         hasPartialResults = true
         hasComplementaryResults = true
       } else {
@@ -1038,6 +1134,17 @@ class BasicReportReportingSetBackfiller(
           null
         }
       for (result in resultGroup.resultsList) {
+        val metricProviderIds =
+          (result.metricSet.componentsList.map { it.key } +
+              result.metricSet.componentIntersectionsList.flatMap { it.cmmsDataProviderIdsList })
+            .toSet()
+        val metricDataProviderIds =
+          metricProviderIds.takeIf {
+            basicReport.details.resultGroupSpecsCount == 0 &&
+              result.metricSet.reportingSetComponentsCount == 0 &&
+              it.isNotEmpty() &&
+              "" !in it
+          }
         val componentSummaries =
           result.metadata.reportingUnitSummary.reportingUnitComponentSummaryList
         for ((componentIndex, componentSummary) in componentSummaries.withIndex()) {
@@ -1077,20 +1184,23 @@ class BasicReportReportingSetBackfiller(
               }
             add(ComponentIdentityResolution(requestedReportingSetId, null, reason))
           } else {
+            val dataProviderEvidenceIds =
+              requestedDataProviderIds
+                ?: metricDataProviderIds.takeIf { componentSummary.cmmsDataProviderId.isEmpty() }
             val reason =
               when {
-                requestedDataProviderIds != null &&
-                  (requestedDataProviderIds.isEmpty() || "" in requestedDataProviderIds) ->
+                dataProviderEvidenceIds != null &&
+                  (dataProviderEvidenceIds.isEmpty() || "" in dataProviderEvidenceIds) ->
                   "its DataProvider request contains an empty identity"
-                componentSummary.cmmsDataProviderId.isEmpty() && requestedDataProviderIds == null ->
-                  "its blank DataProvider identity has no stored DataProvider request evidence"
-                requestedDataProviderIds != null &&
+                componentSummary.cmmsDataProviderId.isEmpty() && dataProviderEvidenceIds == null ->
+                  "its blank DataProvider identity has no explicit DataProvider request or metric evidence"
+                dataProviderEvidenceIds != null &&
                   componentSummary.cmmsDataProviderId.isNotEmpty() &&
-                  componentSummary.cmmsDataProviderId !in requestedDataProviderIds ->
+                  componentSummary.cmmsDataProviderId !in dataProviderEvidenceIds ->
                   "its DataProvider ID does not match the stored request"
                 else -> null
               }
-            add(ComponentIdentityResolution(null, requestedDataProviderIds, reason))
+            add(ComponentIdentityResolution(null, dataProviderEvidenceIds, reason))
           }
         }
       }
@@ -1121,8 +1231,11 @@ class BasicReportReportingSetBackfiller(
             .toSet()
         val deferSummaryProviderCheck =
           deferBlankSummaryProviderIds &&
-            reportingUnit?.componentsCase == ReportingUnit.ComponentsCase.DATA_PROVIDER_KEYS &&
-            "" in summaryProviderIds
+            "" in summaryProviderIds &&
+            (reportingUnit?.componentsCase == ReportingUnit.ComponentsCase.DATA_PROVIDER_KEYS ||
+              (reportingUnit == null &&
+                providerIds.isNotEmpty() &&
+                result.metricSet.reportingSetComponentsCount == 0))
         val expectedCustomIds =
           if (reportingUnit?.componentsCase == ReportingUnit.ComponentsCase.REPORTING_SET_KEYS) {
             reportingUnit.reportingSetKeys.reportingSetKeysList
@@ -1144,7 +1257,9 @@ class BasicReportReportingSetBackfiller(
               .map { it.cmmsDataProviderId }
               .filter { it.isNotEmpty() }
               .toSet()
-          }
+          } +
+            if (deferSummaryProviderCheck && reportingUnit == null) providerIds.toSet()
+            else emptySet()
         val invalidCustomIds =
           customIds.filter {
             it !in expectedCustomIds ||
@@ -1255,7 +1370,10 @@ class BasicReportReportingSetBackfiller(
   private suspend fun resolveComponentMemberships(
     measurementConsumerId: InternalId,
     components: List<ComponentEventGroups>,
-  ): List<ComponentMembershipResolution> {
+    requestedDataProviderIds: List<Set<String>?>,
+    allowAmbiguousOwnership: Boolean,
+  ): ComponentMembershipsResolution {
+    check(components.size == requestedDataProviderIds.size)
     val cmmsEventGroupIds = components.flatMap { it.cmmsEventGroupIds }.distinct()
     val readContext = postgresClient.readTransaction()
     val eventGroupKeysById: Map<String, List<ReportingSet.Primitive.EventGroupKey>> =
@@ -1273,29 +1391,73 @@ class BasicReportReportingSetBackfiller(
       } finally {
         readContext.close()
       }
-    return components.map { component ->
-      resolveComponentMembership(
-        component.cmmsDataProviderId,
-        component.cmmsEventGroupIds,
-        eventGroupKeysById,
-      )
-    }
+    val memberships =
+      components.mapIndexed { index, component ->
+        resolveComponentMembership(
+          component.cmmsDataProviderId,
+          component.cmmsEventGroupIds,
+          eventGroupKeysById,
+          requestedDataProviderIds[index],
+          allowAmbiguousOwnership,
+        )
+      }
+    val requiresOptIn =
+      components.indices.any { index ->
+        components[index].cmmsDataProviderId.isEmpty() &&
+          memberships[index].membership != null &&
+          components[index].cmmsEventGroupIds.any { eventGroupKeysById[it].orEmpty().size > 1 }
+      }
+    return ComponentMembershipsResolution(memberships, requiresOptIn)
   }
 
   private fun resolveComponentMembership(
     cmmsDataProviderId: String,
     cmmsEventGroupIds: List<String>,
     eventGroupKeysById: Map<String, List<ReportingSet.Primitive.EventGroupKey>>,
+    requestedDataProviderIds: Set<String>?,
+    allowAmbiguousOwnership: Boolean,
   ): ComponentMembershipResolution {
     if (cmmsEventGroupIds.isEmpty()) {
       return ComponentMembershipResolution(null, "it has no EventGroups")
     }
 
+    if (
+      cmmsDataProviderId.isEmpty() &&
+        !allowAmbiguousOwnership &&
+        cmmsEventGroupIds.any { eventGroupKeysById[it].orEmpty().size > 1 }
+    ) {
+      return ComponentMembershipResolution(
+        null,
+        "its EventGroup ownership is ambiguous without a stored request",
+      )
+    }
+    val effectiveDataProviderId =
+      if (cmmsDataProviderId.isNotEmpty()) {
+        cmmsDataProviderId
+      } else {
+        val possibleProviderIds =
+          requestedDataProviderIds?.toMutableSet()
+            ?: return ComponentMembershipResolution(null, "it has no stored DataProvider request")
+        for (eventGroupId in cmmsEventGroupIds) {
+          val owners =
+            eventGroupKeysById[eventGroupId].orEmpty().map { it.cmmsDataProviderId }.toSet()
+          possibleProviderIds.retainAll(owners)
+        }
+        possibleProviderIds.singleOrNull()
+          ?: return ComponentMembershipResolution(
+            null,
+            if (possibleProviderIds.isEmpty()) {
+              "its EventGroups do not all belong to one requested DataProvider"
+            } else {
+              "its EventGroups belong to multiple requested DataProviders"
+            },
+          )
+      }
     val membership = mutableSetOf<ReportingSet.Primitive.EventGroupKey>()
     for (cmmsEventGroupId in cmmsEventGroupIds) {
       val matchingEventGroupKeys: List<ReportingSet.Primitive.EventGroupKey> =
         eventGroupKeysById[cmmsEventGroupId].orEmpty().filter {
-          cmmsDataProviderId.isEmpty() || it.cmmsDataProviderId == cmmsDataProviderId
+          it.cmmsDataProviderId == effectiveDataProviderId
         }
       if (matchingEventGroupKeys.size != 1) {
         val reason =
@@ -1316,6 +1478,87 @@ class BasicReportReportingSetBackfiller(
     return ComponentMembershipResolution(membership, null)
   }
 
+  /** Describes recorded relationships, never the original request or resource identities. */
+  @Suppress("DEPRECATION")
+  private fun recordUnmatchedScenarioHint(basicReport: BasicReport, reason: String) {
+    val groups = basicReport.resultDetails.resultGroupsList
+    val summaries =
+      groups
+        .flatMap { it.resultsList }
+        .flatMap { it.metadata.reportingUnitSummary.reportingUnitComponentSummaryList }
+    val providerIds = summaries.map { it.cmmsDataProviderId }.filter { it.isNotEmpty() }.distinct()
+    val customIds =
+      summaries
+        .filter { it.cmmsDataProviderId.isEmpty() }
+        .map { it.externalReportingSetId }
+        .filter { it.isNotEmpty() }
+        .distinct()
+    val scopesByProvider =
+      summaries
+        .filter { it.cmmsDataProviderId.isNotEmpty() || it.externalReportingSetId.isEmpty() }
+        .groupBy { it.cmmsDataProviderId }
+        .mapValues { (_, components) ->
+          components
+            .map { component ->
+              component.eventGroupSummariesList.map { it.cmmsEventGroupId }.toSet()
+            }
+            .distinct()
+        }
+    fun providerLabel(index: Int): String {
+      var value = index + 1
+      var label = ""
+      while (value > 0) {
+        value--
+        label = ('A'.code + value % 26).toChar() + label
+        value /= 26
+      }
+      return label
+    }
+    fun componentLabel(
+      component:
+        org.wfanet.measurement.internal.reporting.v2.ResultGroup.MetricMetadata.ReportingUnitComponentSummary
+    ): String {
+      val providerId = component.cmmsDataProviderId
+      if (providerId.isEmpty() && component.externalReportingSetId.isNotEmpty()) {
+        return "R${customIds.indexOf(component.externalReportingSetId) + 1}"
+      }
+      val label = if (providerId.isEmpty()) "U" else providerLabel(providerIds.indexOf(providerId))
+      val scopes = scopesByProvider.getValue(providerId)
+      val membership = component.eventGroupSummariesList.map { it.cmmsEventGroupId }.toSet()
+      return if (scopes.size == 1) label else label + (scopes.indexOf(membership) + 1)
+    }
+    val shape =
+      if (groups.isEmpty()) "(no groups)"
+      else
+        groups.take(3).joinToString(" | ") { group ->
+          val units =
+            group.resultsList
+              .map { result ->
+                result.metadata.reportingUnitSummary.reportingUnitComponentSummaryList.map {
+                  componentLabel(it)
+                }
+              }
+              .groupingBy { it }
+              .eachCount()
+          if (units.isEmpty()) "(no results)"
+          else
+            units.entries.take(6).joinToString(" vs ") { (components, count) ->
+              (if (components.isEmpty()) "(empty)"
+              else
+                components.take(12).joinToString("+") +
+                  if (components.size > 12) "+...(${components.size} components)" else "") +
+                if (count > 1) " ($count results)" else ""
+            } + if (units.size > 6) " vs ...(${units.size - 6} other result shapes)" else ""
+        } + if (groups.size > 3) " | ...(${groups.size} groups)" else ""
+    val stacked =
+      groups.any { group ->
+        group.resultsList.any { it.metricSet.reportingUnit.stackedIncrementalReachCount > 0 }
+      }
+    val key =
+      "$reason: $shape; stacked=$stacked; requestSpecs=${basicReport.details.resultGroupSpecsCount > 0}"
+    unmatchedScenarioHints[key] = unmatchedScenarioHints.getOrDefault(key, 0) + 1
+  }
+
   /**
    * Prints a summary of [result] to stdout.
    *
@@ -1328,6 +1571,14 @@ class BasicReportReportingSetBackfiller(
       listOf(
         "Mode" to if (dryRun) "dry-run" else "apply",
         "Allow partial legacy results" to allowPartialLegacyResults.toString(),
+        "Opt-in repairs available" to result.optInReports.toString(),
+        "Opt-in reports backfilled" to result.optInReportsBackfilled.toString(),
+        "Opt-in skipped (disabled)" to result.optInReportsSkipped.toString(),
+        "Provider inference repairs available" to result.providerInferenceReports.toString(),
+        "Provider inference reports backfilled" to
+          result.providerInferenceReportsBackfilled.toString(),
+        "Provider inference skipped (disabled)" to
+          result.providerInferenceReportsSkipped.toString(),
         "BasicReports examined" to result.examined.toString(),
         "Already valid" to result.alreadyValid.toString(),
         "Backfilled" to result.updated.toString(),

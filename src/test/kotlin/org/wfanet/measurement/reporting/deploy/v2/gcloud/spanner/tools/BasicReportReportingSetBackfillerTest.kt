@@ -117,6 +117,1181 @@ class BasicReportReportingSetBackfillerTest {
   }
 
   @Test
+  fun `metric evidence does not infer from a result missing its stored request group`() =
+    runBlocking<Unit> {
+      createCampaignGroup()
+      insertIdentityBasicReport(
+        dataProviderReportingUnit(listOf(CMMS_DATA_PROVIDER_ID)),
+        listOf(ComponentSpec(cmmsEventGroupIds = listOf(EVENT_GROUP_ID_1))),
+        emptyList(),
+        listOf(CMMS_DATA_PROVIDER_ID),
+        CAMPAIGN_GROUP_ID,
+      )
+      val report = readInternalBasicReport().toBuilder()
+      val missingRequestGroup = report.resultDetails.getResultGroups(0).toBuilder()
+      missingRequestGroup
+        .getResultsBuilder(0)
+        .metadataBuilder
+        .reportingUnitSummaryBuilder
+        .getReportingUnitComponentSummaryBuilder(0)
+        .cmmsDataProviderId = ""
+      report.resultDetailsBuilder.addResultGroups(missingRequestGroup)
+      writeTestReport(report.build())
+      assertBlockingIdentityRuns()
+      assertBlockingIdentityRuns(allowPartialLegacyResults = true)
+    }
+
+  @Test
+  fun `metric evidence does not restrict known providers when metric keys cover a subset`() =
+    runBlocking<Unit> {
+      createCampaignGroup()
+      insertIdentityBasicReport(
+        null,
+        listOf(
+          ComponentSpec(cmmsEventGroupIds = listOf(EVENT_GROUP_ID_1)),
+          ComponentSpec(
+            cmmsDataProviderId = OTHER_CMMS_DATA_PROVIDER_ID,
+            cmmsEventGroupIds = listOf(OTHER_EVENT_GROUP_ID),
+          ),
+        ),
+        emptyList(),
+        listOf(CMMS_DATA_PROVIDER_ID),
+        CAMPAIGN_GROUP_ID,
+      )
+      val before = readInternalBasicReport()
+      val result = newBackfiller(dryRun = false).run()
+      assertThat(result.updated).isEqualTo(1)
+      assertThat(result.standardReportsBackfilled).isEqualTo(1)
+      assertThat(result.optInReports).isEqualTo(0)
+      assertThat(result.dataProviderIdsFilled).isEqualTo(0)
+      assertOnlyCampaignGroupAndComponentIdsChanged(before, readInternalBasicReport())
+      assertThat(newBackfiller(dryRun = false).run().alreadyValid).isEqualTo(1)
+    }
+
+  @Test
+  fun `scenario hints retain a distinct late shape after repeated weekly results`() =
+    runBlocking<Unit> {
+      insertLegacyProviderOrderReport(List(7) { listOf(0, 1) } + listOf(listOf(2)))
+      addStackedReachToHintFixture()
+      val result = newBackfiller(dryRun = true).run()
+      assertThat(result.unmatchedScenarioHints.keys.single()).contains("A+B (7 results) vs C")
+      assertAnonymousHint(result)
+    }
+
+  @Test
+  fun `scenario hints explain A plus B versus C in every mode without resource IDs`() =
+    runBlocking<Unit> {
+      insertLegacyProviderOrderReport(listOf(listOf(0, 1), listOf(2)))
+      addStackedReachToHintFixture()
+      val before = readInternalBasicReport()
+      val reportingSetsBefore = readAllReportingSets()
+      var hints: Map<String, Int>? = null
+      for (dryRun in listOf(true, false)) {
+        for (allowPartial in listOf(false, true)) {
+          val result = newBackfiller(dryRun, allowPartial).run()
+          assertThat(result.updated).isEqualTo(0)
+          assertThat(result.unmatchedScenarioHints.values).containsExactly(1)
+          val hint = result.unmatchedScenarioHints.keys.single()
+          assertThat(hint).contains("A+B vs C")
+          assertThat(hint).contains("unsupported-legacy-shape")
+          assertThat(hint).contains("stacked=true")
+          if (hints != null) assertThat(result.unmatchedScenarioHints).isEqualTo(hints)
+          hints = result.unmatchedScenarioHints
+          assertAnonymousHint(result)
+          assertThat(readInternalBasicReport()).isEqualTo(before)
+          assertThat(readAllReportingSets()).containsExactlyElementsIn(reportingSetsBefore)
+        }
+      }
+    }
+
+  @Test
+  fun `scenario hints distinguish changing exact scopes for one provider`() =
+    runBlocking<Unit> {
+      insertIndependentScopeReport(
+        repeatedProviders = false,
+        disjointScopes = false,
+        sameOtherProvider = false,
+      )
+      addStackedReachToHintFixture()
+      val result = newBackfiller(dryRun = true, allowPartialLegacyResults = true).run()
+      assertThat(result.unmatchedScenarioHints.keys.single()).contains("A1+B vs A2+C")
+      assertAnonymousHint(result)
+    }
+
+  @Test
+  fun `scenario hints preserve repeated-component structure`() =
+    runBlocking<Unit> {
+      insertLegacyProviderOrderReport(listOf(listOf(0, 0, 1), listOf(0, 2)))
+      addStackedReachToHintFixture()
+      val result = newBackfiller(dryRun = true, allowPartialLegacyResults = true).run()
+      assertThat(result.unmatchedScenarioHints.keys.single()).contains("A+A+B vs A+C")
+      assertAnonymousHint(result)
+    }
+
+  @Test
+  fun `scenario hints aggregate equivalent shapes despite different private identities`() =
+    runBlocking<Unit> {
+      createCampaignGroup()
+      for (index in 0..1) {
+        insertTestBasicReport(
+          basicReportId = BASIC_REPORT_ID + index,
+          externalBasicReportId = "private-report-$index",
+          externalCampaignGroupId = CAMPAIGN_GROUP_ID,
+          components =
+            listOf(
+              ComponentSpec(
+                cmmsDataProviderId = "private-provider-$index-a",
+                cmmsEventGroupIds = listOf("private-eg-$index-a"),
+              ),
+              ComponentSpec(
+                cmmsDataProviderId = "private-provider-$index-b",
+                cmmsEventGroupIds = listOf("private-eg-$index-b"),
+              ),
+            ),
+        )
+      }
+      val result = newBackfiller(dryRun = true).run()
+      assertThat(result.skipped).isEqualTo(2)
+      assertThat(result.unmatchedScenarioHints.values).containsExactly(2)
+      val hint = result.unmatchedScenarioHints.keys.single()
+      assertThat(hint).contains("A+B")
+      assertThat(hint).contains("missing-membership")
+      assertThat(hint).doesNotContain("private-")
+    }
+
+  @Test
+  fun `scenario hints identify unknown component identity without guessing its provider`() =
+    runBlocking<Unit> {
+      createCampaignGroup()
+      insertTestBasicReport(listOf(ComponentSpec(cmmsDataProviderId = "")))
+      val result = newBackfiller(dryRun = true, allowPartialLegacyResults = true).run()
+      assertThat(result.unmatchedScenarioHints.keys.single()).contains("component-identity: U")
+      assertAnonymousHint(result)
+    }
+
+  @Test
+  fun `scenario hints exclude eligible partial repairs skipped only by the opt in`() =
+    runBlocking<Unit> {
+      insertLegacyProviderOrderReport(listOf(listOf(0, 1), listOf(0, 2)))
+      val result = newBackfiller(dryRun = true).run()
+      assertThat(result.optInReportsSkipped).isEqualTo(1)
+      assertThat(result.unmatchedScenarioHints).isEmpty()
+    }
+
+  @Test
+  fun `scenario hints give missing membership reasons without exposing unknown EventGroups`() =
+    runBlocking<Unit> {
+      createCampaignGroup()
+      insertTestBasicReport(
+        listOf(ComponentSpec(cmmsEventGroupIds = listOf("private-unknown-event-group")))
+      )
+      val result = newBackfiller(dryRun = true).run()
+      assertThat(result.unmatchedScenarioHints.keys.single()).contains("missing-membership: A")
+      assertThat(result.unmatchedScenarioHints.toString())
+        .doesNotContain("private-unknown-event-group")
+      assertAnonymousHint(result)
+    }
+
+  @Test
+  fun `scenario hints bound wide component previews while retaining their count`() =
+    runBlocking<Unit> {
+      createCampaignGroup()
+      insertTestBasicReport(
+        List(17) { ComponentSpec(cmmsEventGroupIds = listOf("private-unknown-event-group")) }
+      )
+      val result = newBackfiller(dryRun = true).run()
+      val hint = result.unmatchedScenarioHints.keys.single()
+      assertThat(hint).contains("+...(17 components)")
+      assertThat(hint.count { it == '+' }).isEqualTo(12)
+      assertAnonymousHint(result)
+    }
+
+  @Test
+  fun `metric evidence dry run counts and skips a blank provider without request specs`() =
+    runBlocking<Unit> {
+      createCampaignGroup()
+      insertIdentityBasicReport(
+        null,
+        listOf(
+          ComponentSpec(cmmsDataProviderId = "", cmmsEventGroupIds = listOf(EVENT_GROUP_ID_1))
+        ),
+        emptyList(),
+        listOf(CMMS_DATA_PROVIDER_ID),
+        CAMPAIGN_GROUP_ID,
+      )
+      assertProviderInferenceMode(
+        dryRun = true,
+        allowPartialLegacyResults = false,
+        expectedReportingSetCount = 1,
+        expectedProviderIdsFilled = 1,
+      )
+    }
+
+  @Test
+  fun `metric evidence dry run restores a blank provider without request specs`() =
+    runBlocking<Unit> {
+      createCampaignGroup()
+      insertIdentityBasicReport(
+        null,
+        listOf(
+          ComponentSpec(cmmsDataProviderId = "", cmmsEventGroupIds = listOf(EVENT_GROUP_ID_1))
+        ),
+        emptyList(),
+        listOf(CMMS_DATA_PROVIDER_ID),
+        CAMPAIGN_GROUP_ID,
+      )
+      assertProviderInferenceMode(
+        dryRun = true,
+        allowPartialLegacyResults = true,
+        expectedReportingSetCount = 1,
+        expectedProviderIdsFilled = 1,
+      )
+    }
+
+  @Test
+  fun `metric evidence apply counts and skips a blank provider without request specs`() =
+    runBlocking<Unit> {
+      createCampaignGroup()
+      insertIdentityBasicReport(
+        null,
+        listOf(
+          ComponentSpec(cmmsDataProviderId = "", cmmsEventGroupIds = listOf(EVENT_GROUP_ID_1))
+        ),
+        emptyList(),
+        listOf(CMMS_DATA_PROVIDER_ID),
+        CAMPAIGN_GROUP_ID,
+      )
+      assertProviderInferenceMode(
+        dryRun = false,
+        allowPartialLegacyResults = false,
+        expectedReportingSetCount = 1,
+        expectedProviderIdsFilled = 1,
+      )
+    }
+
+  @Test
+  fun `metric evidence apply restores a blank provider without request specs`() =
+    runBlocking<Unit> {
+      createCampaignGroup()
+      insertIdentityBasicReport(
+        null,
+        listOf(
+          ComponentSpec(cmmsDataProviderId = "", cmmsEventGroupIds = listOf(EVENT_GROUP_ID_1))
+        ),
+        emptyList(),
+        listOf(CMMS_DATA_PROVIDER_ID),
+        CAMPAIGN_GROUP_ID,
+      )
+      assertProviderInferenceMode(
+        dryRun = false,
+        allowPartialLegacyResults = true,
+        expectedReportingSetCount = 1,
+        expectedProviderIdsFilled = 1,
+      )
+    }
+
+  @Test
+  fun `metric evidence restores two blank providers from explicit metric keys`() =
+    runBlocking<Unit> {
+      createCampaignGroup()
+      insertIdentityBasicReport(
+        null,
+        listOf(
+          ComponentSpec(cmmsDataProviderId = "", cmmsEventGroupIds = listOf(EVENT_GROUP_ID_1)),
+          ComponentSpec(cmmsDataProviderId = "", cmmsEventGroupIds = listOf(OTHER_EVENT_GROUP_ID)),
+        ),
+        emptyList(),
+        listOf(CMMS_DATA_PROVIDER_ID, OTHER_CMMS_DATA_PROVIDER_ID),
+        CAMPAIGN_GROUP_ID,
+      )
+      assertProviderInferenceMode(
+        dryRun = false,
+        allowPartialLegacyResults = true,
+        expectedReportingSetCount = 2,
+        expectedProviderIdsFilled = 2,
+      )
+    }
+
+  @Test
+  fun `metric evidence preserves repeated exact scopes while filling blank providers`() =
+    runBlocking<Unit> {
+      createCampaignGroup()
+      insertIdentityBasicReport(
+        null,
+        listOf(
+          ComponentSpec(cmmsDataProviderId = "", cmmsEventGroupIds = listOf(EVENT_GROUP_ID_1)),
+          ComponentSpec(cmmsDataProviderId = "", cmmsEventGroupIds = listOf(EVENT_GROUP_ID_1)),
+        ),
+        emptyList(),
+        listOf(CMMS_DATA_PROVIDER_ID),
+        CAMPAIGN_GROUP_ID,
+      )
+      assertProviderInferenceMode(
+        dryRun = false,
+        allowPartialLegacyResults = true,
+        expectedReportingSetCount = 1,
+        expectedProviderIdsFilled = 2,
+      )
+    }
+
+  @Test
+  fun `metric evidence retains an exact populated ReportingSet while filling its provider`() =
+    runBlocking<Unit> {
+      createCampaignGroup()
+      val childId = createChildReportingSet(listOf(EVENT_GROUP_ID_1))
+      insertIdentityBasicReport(
+        null,
+        listOf(
+          ComponentSpec(
+            cmmsDataProviderId = "",
+            cmmsEventGroupIds = listOf(EVENT_GROUP_ID_1),
+            externalReportingSetId = childId,
+          )
+        ),
+        emptyList(),
+        listOf(CMMS_DATA_PROVIDER_ID),
+        CAMPAIGN_GROUP_ID,
+      )
+      assertProviderInferenceMode(
+        dryRun = false,
+        allowPartialLegacyResults = true,
+        expectedReportingSetCount = 0,
+        expectedProviderIdsFilled = 1,
+      )
+      assertThat(readComponentSummaryReportingSetId()).isEqualTo(childId)
+    }
+
+  @Test
+  fun `metric evidence keeps unknown EventGroups blocking`() =
+    runBlocking<Unit> {
+      createCampaignGroup()
+      insertIdentityBasicReport(
+        null,
+        listOf(
+          ComponentSpec(cmmsDataProviderId = "", cmmsEventGroupIds = listOf("unknown-recorded-id"))
+        ),
+        emptyList(),
+        listOf(CMMS_DATA_PROVIDER_ID),
+        CAMPAIGN_GROUP_ID,
+      )
+      assertBlockingIdentityRuns()
+      assertBlockingIdentityRuns(allowPartialLegacyResults = true)
+    }
+
+  @Test
+  fun `metric evidence keeps a metric provider contradicting membership blocking`() =
+    runBlocking<Unit> {
+      createCampaignGroup()
+      insertIdentityBasicReport(
+        null,
+        listOf(
+          ComponentSpec(cmmsDataProviderId = "", cmmsEventGroupIds = listOf(EVENT_GROUP_ID_1))
+        ),
+        emptyList(),
+        listOf(OTHER_CMMS_DATA_PROVIDER_ID),
+        CAMPAIGN_GROUP_ID,
+      )
+      assertBlockingIdentityRuns()
+      assertBlockingIdentityRuns(allowPartialLegacyResults = true)
+    }
+
+  @Test
+  fun `metric evidence does not infer from mixed custom and provider metrics`() =
+    runBlocking<Unit> {
+      createCampaignGroup()
+      insertIdentityBasicReport(
+        null,
+        listOf(
+          ComponentSpec(cmmsDataProviderId = "", cmmsEventGroupIds = listOf(EVENT_GROUP_ID_1))
+        ),
+        listOf("custom-metric-component"),
+        listOf(CMMS_DATA_PROVIDER_ID),
+        CAMPAIGN_GROUP_ID,
+      )
+      assertBlockingIdentityRuns()
+      assertBlockingIdentityRuns(allowPartialLegacyResults = true)
+    }
+
+  @Test
+  fun `metric evidence keeps ambiguous ownership blocking without a stored request`() =
+    runBlocking<Unit> {
+      createAmbiguousCampaignGroup()
+      insertIdentityBasicReport(
+        null,
+        listOf(
+          ComponentSpec(cmmsDataProviderId = "", cmmsEventGroupIds = listOf(EVENT_GROUP_ID_1))
+        ),
+        emptyList(),
+        listOf(CMMS_DATA_PROVIDER_ID),
+        CAMPAIGN_GROUP_ID,
+      )
+      assertBlockingIdentityRuns()
+      assertBlockingIdentityRuns(allowPartialLegacyResults = true)
+    }
+
+  @Test
+  fun `metric evidence does not choose among multiple metric providers with ambiguous ownership`() =
+    runBlocking<Unit> {
+      createAmbiguousCampaignGroup()
+      insertIdentityBasicReport(
+        null,
+        listOf(
+          ComponentSpec(cmmsDataProviderId = "", cmmsEventGroupIds = listOf(EVENT_GROUP_ID_1))
+        ),
+        emptyList(),
+        listOf(CMMS_DATA_PROVIDER_ID, OTHER_CMMS_DATA_PROVIDER_ID),
+        CAMPAIGN_GROUP_ID,
+      )
+      assertBlockingIdentityRuns()
+      assertBlockingIdentityRuns(allowPartialLegacyResults = true)
+    }
+
+  @Test
+  fun `metric evidence keeps empty provider metric identities blocking`() =
+    runBlocking<Unit> {
+      createCampaignGroup()
+      insertIdentityBasicReport(
+        null,
+        listOf(
+          ComponentSpec(cmmsDataProviderId = "", cmmsEventGroupIds = listOf(EVENT_GROUP_ID_1))
+        ),
+        emptyList(),
+        listOf(""),
+        CAMPAIGN_GROUP_ID,
+      )
+      assertBlockingIdentityRuns()
+      assertBlockingIdentityRuns(allowPartialLegacyResults = true)
+    }
+
+  @Test
+  fun `metric evidence keeps an additional metric provider without a summary blocking`() =
+    runBlocking<Unit> {
+      createCampaignGroup()
+      insertIdentityBasicReport(
+        null,
+        listOf(
+          ComponentSpec(cmmsDataProviderId = "", cmmsEventGroupIds = listOf(EVENT_GROUP_ID_1))
+        ),
+        emptyList(),
+        listOf(CMMS_DATA_PROVIDER_ID, "unknown-metric-provider"),
+        CAMPAIGN_GROUP_ID,
+      )
+      assertBlockingIdentityRuns()
+      assertBlockingIdentityRuns(allowPartialLegacyResults = true)
+    }
+
+  @Test
+  fun `metric evidence restores blank providers identified by intersection keys`() =
+    runBlocking<Unit> {
+      createCampaignGroup()
+      insertIdentityBasicReport(
+        null,
+        listOf(
+          ComponentSpec(cmmsDataProviderId = "", cmmsEventGroupIds = listOf(EVENT_GROUP_ID_1)),
+          ComponentSpec(cmmsDataProviderId = "", cmmsEventGroupIds = listOf(OTHER_EVENT_GROUP_ID)),
+        ),
+        emptyList(),
+        emptyList(),
+        CAMPAIGN_GROUP_ID,
+      )
+      val report = readInternalBasicReport()
+      val details = report.resultDetails.toBuilder()
+      details
+        .getResultGroupsBuilder(0)
+        .getResultsBuilder(0)
+        .metricSetBuilder
+        .addComponentIntersections(
+          InternalResultGroupKt.MetricSetKt.dataProviderComponentIntersectionMetricSet {
+            cmmsDataProviderIds += listOf(CMMS_DATA_PROVIDER_ID, OTHER_CMMS_DATA_PROVIDER_ID)
+          }
+        )
+      spannerClient.readWriteTransaction().run { txn ->
+        txn.updateBasicReportResultDetails(
+          MEASUREMENT_CONSUMER_ID,
+          BASIC_REPORT_ID,
+          CAMPAIGN_GROUP_ID,
+          details.build(),
+        )
+      }
+      assertProviderInferenceMode(
+        dryRun = false,
+        allowPartialLegacyResults = true,
+        expectedReportingSetCount = 2,
+        expectedProviderIdsFilled = 2,
+      )
+    }
+
+  @Test
+  fun `provider inference counts a shared ID constrained by one requested provider in dry run`() =
+    runBlocking<Unit> {
+      insertProviderInferenceReport(
+        requestedProviderIds = listOf(CMMS_DATA_PROVIDER_ID),
+        missingProviderEventGroupIds = listOf(EVENT_GROUP_ID_1),
+      )
+
+      assertProviderInferenceMode(
+        dryRun = true,
+        allowPartialLegacyResults = false,
+        expectedReportingSetCount = 1,
+        expectedProviderIdsFilled = 1,
+      )
+    }
+
+  @Test
+  fun `provider inference repairs a shared ID constrained by one requested provider`() =
+    runBlocking<Unit> {
+      insertProviderInferenceReport(
+        requestedProviderIds = listOf(CMMS_DATA_PROVIDER_ID),
+        missingProviderEventGroupIds = listOf(EVENT_GROUP_ID_1),
+      )
+
+      assertProviderInferenceMode(
+        dryRun = false,
+        allowPartialLegacyResults = false,
+        expectedReportingSetCount = 1,
+        expectedProviderIdsFilled = 1,
+      )
+    }
+
+  @Test
+  fun `provider inference uses the complete membership to resolve a shared ID`() =
+    runBlocking<Unit> {
+      insertProviderInferenceReport(
+        requestedProviderIds = listOf(CMMS_DATA_PROVIDER_ID, OTHER_CMMS_DATA_PROVIDER_ID),
+        missingProviderEventGroupIds = listOf(EVENT_GROUP_ID_1, EVENT_GROUP_ID_2),
+      )
+
+      assertProviderInferenceMode(
+        dryRun = false,
+        allowPartialLegacyResults = false,
+        expectedReportingSetCount = 2,
+        expectedProviderIdsFilled = 1,
+      )
+    }
+
+  @Test
+  fun `provider inference uses the complete membership with the partial option enabled`() =
+    runBlocking<Unit> {
+      insertProviderInferenceReport(
+        requestedProviderIds = listOf(CMMS_DATA_PROVIDER_ID, OTHER_CMMS_DATA_PROVIDER_ID),
+        missingProviderEventGroupIds = listOf(EVENT_GROUP_ID_1, EVENT_GROUP_ID_2),
+      )
+
+      assertProviderInferenceMode(
+        dryRun = false,
+        allowPartialLegacyResults = true,
+        expectedReportingSetCount = 2,
+        expectedProviderIdsFilled = 1,
+      )
+    }
+
+  @Test
+  fun `provider inference proposes a request-constrained shared ID with the opt in`() =
+    runBlocking<Unit> {
+      insertProviderInferenceReport(
+        requestedProviderIds = listOf(CMMS_DATA_PROVIDER_ID),
+        missingProviderEventGroupIds = listOf(EVENT_GROUP_ID_1),
+      )
+      assertProviderInferenceMode(
+        dryRun = true,
+        allowPartialLegacyResults = true,
+        expectedReportingSetCount = 1,
+        expectedProviderIdsFilled = 1,
+      )
+    }
+
+  @Test
+  fun `provider inference repairs a request-constrained shared ID with the opt in`() =
+    runBlocking<Unit> {
+      insertProviderInferenceReport(
+        requestedProviderIds = listOf(CMMS_DATA_PROVIDER_ID),
+        missingProviderEventGroupIds = listOf(EVENT_GROUP_ID_1),
+      )
+      assertProviderInferenceMode(
+        dryRun = false,
+        allowPartialLegacyResults = true,
+        expectedReportingSetCount = 1,
+        expectedProviderIdsFilled = 1,
+      )
+    }
+
+  @Test
+  fun `provider inference proposes a complete-membership selection with the opt in`() =
+    runBlocking<Unit> {
+      insertProviderInferenceReport(
+        requestedProviderIds = listOf(CMMS_DATA_PROVIDER_ID, OTHER_CMMS_DATA_PROVIDER_ID),
+        missingProviderEventGroupIds = listOf(EVENT_GROUP_ID_1, EVENT_GROUP_ID_2),
+      )
+      assertProviderInferenceMode(
+        dryRun = true,
+        allowPartialLegacyResults = true,
+        expectedReportingSetCount = 2,
+        expectedProviderIdsFilled = 1,
+      )
+    }
+
+  @Test
+  fun `provider inference keeps multiple complete requested providers blocking`() =
+    runBlocking<Unit> {
+      insertProviderInferenceReport(
+        requestedProviderIds = listOf(CMMS_DATA_PROVIDER_ID, OTHER_CMMS_DATA_PROVIDER_ID),
+        missingProviderEventGroupIds = listOf(EVENT_GROUP_ID_1),
+      )
+
+      assertBlockingIdentityRuns()
+      assertBlockingIdentityRuns(allowPartialLegacyResults = true)
+    }
+
+  @Test
+  fun `provider inference keeps memberships spanning different providers blocking`() =
+    runBlocking<Unit> {
+      insertProviderInferenceReport(
+        requestedProviderIds = listOf(CMMS_DATA_PROVIDER_ID, OTHER_CMMS_DATA_PROVIDER_ID),
+        missingProviderEventGroupIds = listOf(EVENT_GROUP_ID_2, OTHER_EVENT_GROUP_ID),
+      )
+
+      assertBlockingIdentityRuns()
+      assertBlockingIdentityRuns(allowPartialLegacyResults = true)
+    }
+
+  @Test
+  fun `provider inference does not select a complete provider excluded by the request`() =
+    runBlocking<Unit> {
+      insertProviderInferenceReport(
+        requestedProviderIds = listOf(CMMS_DATA_PROVIDER_ID),
+        missingProviderEventGroupIds = listOf(EVENT_GROUP_ID_1, OTHER_EVENT_GROUP_ID),
+      )
+
+      assertBlockingIdentityRuns()
+      assertBlockingIdentityRuns(allowPartialLegacyResults = true)
+    }
+
+  @Test
+  @Suppress("DEPRECATION")
+  fun `independent scopes restore one provider with changing memberships`() =
+    runBlocking<Unit> {
+      insertLegacyProviderOrderReport(listOf(listOf(0), listOf(0)))
+      val report = readInternalBasicReport().toBuilder()
+      report.resultDetailsBuilder
+        .getResultGroupsBuilder(0)
+        .getResultsBuilder(1)
+        .metadataBuilder
+        .reportingUnitSummaryBuilder
+        .getReportingUnitComponentSummaryBuilder(0)
+        .removeEventGroupSummaries(0)
+      writeTestReport(report.build())
+
+      assertPartialLegacyRestoration(expectedComplementaryReports = 1)
+    }
+
+  @Test
+  fun `independent scopes do not substitute a smaller candidate`() =
+    runBlocking<Unit> {
+      insertIndependentScopeReport(
+        repeatedProviders = false,
+        disjointScopes = false,
+        sameOtherProvider = true,
+      )
+      val smallerId = createChildReportingSet(listOf(EVENT_GROUP_ID_1))
+      val report =
+        readInternalBasicReport().toBuilder().setExternalCampaignGroupId(CAMPAIGN_GROUP_ID)
+      writeTestReport(report.build())
+
+      assertPartialRepeatedProviderMode(
+        dryRun = false,
+        allowPartialLegacyResults = true,
+        expectedReportingSetCount = 3,
+        expectedComplementaryReports = 1,
+      )
+      val group = readInternalBasicReport().resultDetails.getResultGroups(0)
+      for (result in group.resultsList) {
+        assertThat(
+            result.metadata.reportingUnitSummary
+              .getReportingUnitComponentSummary(0)
+              .externalReportingSetId
+          )
+          .isNotEqualTo(smallerId)
+      }
+    }
+
+  @Test
+  fun `independent scopes exclude exact candidates in another Campaign Group`() =
+    runBlocking<Unit> {
+      insertIndependentScopeReport(
+        repeatedProviders = false,
+        disjointScopes = false,
+        sameOtherProvider = true,
+      )
+      val originalGroup = readReportingSet(CAMPAIGN_GROUP_ID)
+      reportingSetsService.createReportingSet(
+        createReportingSetRequest {
+          externalReportingSetId = "other-campaign-group"
+          reportingSet = internalReportingSet {
+            cmmsMeasurementConsumerId = CMMS_MEASUREMENT_CONSUMER_ID
+            externalCampaignGroupId = "other-campaign-group"
+            primitive = originalGroup.primitive
+          }
+        }
+      )
+      reportingSetsService.createReportingSet(
+        createReportingSetRequest {
+          externalReportingSetId = "z-other-group-scope"
+          reportingSet = internalReportingSet {
+            cmmsMeasurementConsumerId = CMMS_MEASUREMENT_CONSUMER_ID
+            externalCampaignGroupId = "other-campaign-group"
+            primitive =
+              ReportingSetKt.primitive {
+                eventGroupKeys += eventGroupKey(EVENT_GROUP_ID_1)
+                eventGroupKeys += eventGroupKey(EVENT_GROUP_ID_2)
+              }
+          }
+        }
+      )
+      val report =
+        readInternalBasicReport().toBuilder().setExternalCampaignGroupId(CAMPAIGN_GROUP_ID)
+      writeTestReport(report.build())
+
+      assertPartialRepeatedProviderMode(
+        dryRun = false,
+        allowPartialLegacyResults = true,
+        expectedReportingSetCount = 3,
+        expectedComplementaryReports = 1,
+      )
+      val summary =
+        readInternalBasicReport()
+          .resultDetails
+          .getResultGroups(0)
+          .getResults(0)
+          .metadata
+          .reportingUnitSummary
+          .getReportingUnitComponentSummary(0)
+      assertThat(summary.externalReportingSetId).isNotEqualTo("z-other-group-scope")
+    }
+
+  @Test
+  fun `independent scopes count repairs in default dry run`() =
+    runBlocking<Unit> {
+      insertIndependentScopeReport(
+        repeatedProviders = false,
+        disjointScopes = false,
+        sameOtherProvider = false,
+      )
+
+      assertPartialRepeatedProviderMode(
+        dryRun = true,
+        allowPartialLegacyResults = false,
+        expectedReportingSetCount = 4,
+        expectedComplementaryReports = 1,
+      )
+    }
+
+  @Test
+  fun `independent scopes count repairs in opt in dry run`() =
+    runBlocking<Unit> {
+      insertIndependentScopeReport(
+        repeatedProviders = false,
+        disjointScopes = false,
+        sameOtherProvider = false,
+      )
+
+      assertPartialRepeatedProviderMode(
+        dryRun = true,
+        allowPartialLegacyResults = true,
+        expectedReportingSetCount = 4,
+        expectedComplementaryReports = 1,
+      )
+    }
+
+  @Test
+  fun `independent scopes count repairs in default apply`() =
+    runBlocking<Unit> {
+      insertIndependentScopeReport(
+        repeatedProviders = false,
+        disjointScopes = false,
+        sameOtherProvider = false,
+      )
+
+      assertPartialRepeatedProviderMode(
+        dryRun = false,
+        allowPartialLegacyResults = false,
+        expectedReportingSetCount = 4,
+        expectedComplementaryReports = 1,
+      )
+    }
+
+  @Test
+  fun `independent scopes count repairs in opt in apply`() =
+    runBlocking<Unit> {
+      insertIndependentScopeReport(
+        repeatedProviders = false,
+        disjointScopes = false,
+        sameOtherProvider = false,
+      )
+
+      assertPartialRepeatedProviderMode(
+        dryRun = false,
+        allowPartialLegacyResults = true,
+        expectedReportingSetCount = 4,
+        expectedComplementaryReports = 1,
+      )
+    }
+
+  @Test
+  fun `independent scopes restore scope changes with the same other provider`() =
+    runBlocking<Unit> {
+      insertIndependentScopeReport(
+        repeatedProviders = false,
+        disjointScopes = false,
+        sameOtherProvider = true,
+      )
+
+      assertPartialRepeatedProviderMode(
+        dryRun = false,
+        allowPartialLegacyResults = true,
+        expectedReportingSetCount = 3,
+        expectedComplementaryReports = 1,
+      )
+    }
+
+  @Test
+  fun `independent scopes restore disjoint scopes for the same provider`() =
+    runBlocking<Unit> {
+      insertIndependentScopeReport(
+        repeatedProviders = false,
+        disjointScopes = true,
+        sameOtherProvider = true,
+      )
+
+      assertPartialRepeatedProviderMode(
+        dryRun = false,
+        allowPartialLegacyResults = true,
+        expectedReportingSetCount = 3,
+        expectedComplementaryReports = 1,
+      )
+    }
+
+  @Test
+  fun `independent scopes preserve repeated copies of different provider scopes`() =
+    runBlocking<Unit> {
+      insertIndependentScopeReport(
+        repeatedProviders = true,
+        disjointScopes = false,
+        sameOtherProvider = false,
+      )
+
+      assertPartialRepeatedProviderMode(
+        dryRun = false,
+        allowPartialLegacyResults = true,
+        expectedReportingSetCount = 4,
+        expectedComplementaryReports = 1,
+      )
+    }
+
+  @Test
+  @Suppress("DEPRECATION")
+  fun `independent scopes restore three exact scopes without a complete reference`() =
+    runBlocking<Unit> {
+      insertIndependentScopeReport(
+        repeatedProviders = false,
+        disjointScopes = false,
+        sameOtherProvider = false,
+      )
+      val report = readInternalBasicReport().toBuilder()
+      val group = report.resultDetailsBuilder.getResultGroupsBuilder(0)
+      val third = group.getResults(0).toBuilder()
+      third.metadataBuilder.reportingUnitSummaryBuilder
+        .getReportingUnitComponentSummaryBuilder(0)
+        .removeEventGroupSummaries(1)
+      third.metadataBuilder.reportingUnitSummaryBuilder.addReportingUnitComponentSummary(
+        group.getResults(1).metadata.reportingUnitSummary.getReportingUnitComponentSummary(1)
+      )
+      third.metricSetBuilder.addComponents(group.getResults(1).metricSet.getComponents(1))
+      group.addResults(third)
+      writeTestReport(report.build())
+
+      assertPartialRepeatedProviderMode(
+        dryRun = false,
+        allowPartialLegacyResults = true,
+        expectedReportingSetCount = 5,
+        expectedComplementaryReports = 1,
+      )
+    }
+
+  @Test
+  @Suppress("DEPRECATION")
+  fun `independent scopes preserve EventGroup order and repeated summaries`() =
+    runBlocking<Unit> {
+      insertIndependentScopeReport(
+        repeatedProviders = true,
+        disjointScopes = false,
+        sameOtherProvider = false,
+      )
+      val report = readInternalBasicReport().toBuilder()
+      val summaries =
+        report.resultDetailsBuilder
+          .getResultGroupsBuilder(0)
+          .getResultsBuilder(0)
+          .metadataBuilder
+          .reportingUnitSummaryBuilder
+      val repeated = summaries.getReportingUnitComponentSummaryBuilder(0)
+      repeated.addEventGroupSummaries(repeated.getEventGroupSummaries(0))
+      val reordered = summaries.getReportingUnitComponentSummaryBuilder(1)
+      val eventGroups = reordered.eventGroupSummariesList.reversed()
+      reordered.clearEventGroupSummaries().addAllEventGroupSummaries(eventGroups)
+      writeTestReport(report.build())
+
+      assertPartialRepeatedProviderMode(
+        dryRun = false,
+        allowPartialLegacyResults = true,
+        expectedReportingSetCount = 4,
+        expectedComplementaryReports = 1,
+      )
+    }
+
+  @Test
+  fun `independent scopes choose deterministically among equivalent ReportingSets`() =
+    runBlocking<Unit> {
+      insertIndependentScopeReport(
+        repeatedProviders = false,
+        disjointScopes = false,
+        sameOtherProvider = true,
+      )
+      for (id in listOf("a-exact-scope", "z-exact-scope")) {
+        reportingSetsService.createReportingSet(
+          createReportingSetRequest {
+            externalReportingSetId = id
+            reportingSet = internalReportingSet {
+              cmmsMeasurementConsumerId = CMMS_MEASUREMENT_CONSUMER_ID
+              externalCampaignGroupId = CAMPAIGN_GROUP_ID
+              primitive =
+                ReportingSetKt.primitive {
+                  eventGroupKeys += eventGroupKey(EVENT_GROUP_ID_1)
+                  eventGroupKeys += eventGroupKey(EVENT_GROUP_ID_2)
+                }
+            }
+          }
+        )
+      }
+      val report =
+        readInternalBasicReport().toBuilder().setExternalCampaignGroupId(CAMPAIGN_GROUP_ID)
+      writeTestReport(report.build())
+
+      assertPartialLegacyRestoration(expectedComplementaryReports = 1)
+      val summary =
+        readInternalBasicReport()
+          .resultDetails
+          .getResultGroups(0)
+          .getResults(0)
+          .metadata
+          .reportingUnitSummary
+          .getReportingUnitComponentSummary(0)
+      assertThat(summary.externalReportingSetId).isEqualTo("z-exact-scope")
+    }
+
+  @Test
+  fun `independent scopes preserve a populated exact ID despite equivalent candidates`() =
+    runBlocking<Unit> {
+      insertIndependentScopeReport(
+        repeatedProviders = false,
+        disjointScopes = false,
+        sameOtherProvider = true,
+      )
+      for (id in listOf("a-exact-scope", "z-exact-scope")) {
+        reportingSetsService.createReportingSet(
+          createReportingSetRequest {
+            externalReportingSetId = id
+            reportingSet = internalReportingSet {
+              cmmsMeasurementConsumerId = CMMS_MEASUREMENT_CONSUMER_ID
+              externalCampaignGroupId = CAMPAIGN_GROUP_ID
+              primitive =
+                ReportingSetKt.primitive {
+                  eventGroupKeys += eventGroupKey(EVENT_GROUP_ID_1)
+                  eventGroupKeys += eventGroupKey(EVENT_GROUP_ID_2)
+                }
+            }
+          }
+        )
+      }
+      val report =
+        readInternalBasicReport().toBuilder().setExternalCampaignGroupId(CAMPAIGN_GROUP_ID)
+      report.resultDetailsBuilder
+        .getResultGroupsBuilder(0)
+        .getResultsBuilder(0)
+        .metadataBuilder
+        .reportingUnitSummaryBuilder
+        .getReportingUnitComponentSummaryBuilder(0)
+        .externalReportingSetId = "a-exact-scope"
+      writeTestReport(report.build())
+
+      assertPartialLegacyRestoration(expectedComplementaryReports = 1)
+      val summary =
+        readInternalBasicReport()
+          .resultDetails
+          .getResultGroups(0)
+          .getResults(0)
+          .metadata
+          .reportingUnitSummary
+          .getReportingUnitComponentSummary(0)
+      assertThat(summary.externalReportingSetId).isEqualTo("a-exact-scope")
+    }
+
+  @Test
+  fun `independent scopes exclude filtered candidates with identical EventGroups`() =
+    runBlocking<Unit> {
+      insertIndependentScopeReport(
+        repeatedProviders = false,
+        disjointScopes = false,
+        sameOtherProvider = true,
+      )
+      reportingSetsService.createReportingSet(
+        createReportingSetRequest {
+          externalReportingSetId = "z-filtered-scope"
+          reportingSet = internalReportingSet {
+            cmmsMeasurementConsumerId = CMMS_MEASUREMENT_CONSUMER_ID
+            externalCampaignGroupId = CAMPAIGN_GROUP_ID
+            filter = CUSTOM_COMPONENT_FILTER
+            primitive =
+              ReportingSetKt.primitive {
+                eventGroupKeys += eventGroupKey(EVENT_GROUP_ID_1)
+                eventGroupKeys += eventGroupKey(EVENT_GROUP_ID_2)
+              }
+          }
+        }
+      )
+      val report =
+        readInternalBasicReport().toBuilder().setExternalCampaignGroupId(CAMPAIGN_GROUP_ID)
+      writeTestReport(report.build())
+
+      assertPartialRepeatedProviderMode(
+        dryRun = false,
+        allowPartialLegacyResults = true,
+        expectedReportingSetCount = 3,
+        expectedComplementaryReports = 1,
+      )
+      val summary =
+        readInternalBasicReport()
+          .resultDetails
+          .getResultGroups(0)
+          .getResults(0)
+          .metadata
+          .reportingUnitSummary
+          .getReportingUnitComponentSummary(0)
+      assertThat(summary.externalReportingSetId).isNotEqualTo("z-filtered-scope")
+    }
+
+  @Test
+  @Suppress("DEPRECATION")
+  fun `independent scopes keep unknown membership blocking`() =
+    runBlocking<Unit> {
+      insertIndependentScopeReport(
+        repeatedProviders = false,
+        disjointScopes = false,
+        sameOtherProvider = false,
+      )
+      val report = readInternalBasicReport().toBuilder()
+      report.resultDetailsBuilder
+        .getResultGroupsBuilder(0)
+        .getResultsBuilder(1)
+        .metadataBuilder
+        .reportingUnitSummaryBuilder
+        .getReportingUnitComponentSummaryBuilder(0)
+        .getEventGroupSummariesBuilder(0)
+        .cmmsEventGroupId = "unknown-event-group"
+      writeTestReport(report.build())
+
+      assertBlockingIdentityRuns(allowPartialLegacyResults = true)
+      assertBlockingIdentityRuns()
+    }
+
+  @Test
+  @Suppress("DEPRECATION")
+  fun `independent scopes keep foreign consumer metadata blocking`() =
+    runBlocking<Unit> {
+      insertIndependentScopeReport(
+        repeatedProviders = false,
+        disjointScopes = false,
+        sameOtherProvider = false,
+      )
+      val report = readInternalBasicReport().toBuilder()
+      report.resultDetailsBuilder
+        .getResultGroupsBuilder(0)
+        .getResultsBuilder(1)
+        .metadataBuilder
+        .reportingUnitSummaryBuilder
+        .getReportingUnitComponentSummaryBuilder(0)
+        .getEventGroupSummariesBuilder(0)
+        .cmmsMeasurementConsumerId = "other-consumer"
+      writeTestReport(report.build())
+
+      assertBlockingIdentityRuns(allowPartialLegacyResults = true)
+      assertBlockingIdentityRuns()
+    }
+
+  @Test
+  @Suppress("DEPRECATION")
+  fun `independent scopes keep missing membership evidence blocking`() =
+    runBlocking<Unit> {
+      insertIndependentScopeReport(
+        repeatedProviders = false,
+        disjointScopes = false,
+        sameOtherProvider = false,
+      )
+      val report = readInternalBasicReport().toBuilder()
+      report.resultDetailsBuilder
+        .getResultGroupsBuilder(0)
+        .getResultsBuilder(1)
+        .metadataBuilder
+        .reportingUnitSummaryBuilder
+        .getReportingUnitComponentSummaryBuilder(0)
+        .clearEventGroupSummaries()
+      writeTestReport(report.build())
+
+      assertBlockingIdentityRuns(allowPartialLegacyResults = true)
+      assertBlockingIdentityRuns()
+    }
+
+  @Test
+  fun `independent scopes keep stacked metric positions blocking`() =
+    runBlocking<Unit> {
+      insertIndependentScopeReport(
+        repeatedProviders = false,
+        disjointScopes = false,
+        sameOtherProvider = false,
+      )
+      val report = readInternalBasicReport().toBuilder()
+      report.resultDetailsBuilder
+        .getResultGroupsBuilder(0)
+        .getResultsBuilder(1)
+        .metricSetBuilder
+        .reportingUnitBuilder
+        .addAllStackedIncrementalReach(listOf(7, 3))
+      writeTestReport(report.build())
+
+      assertLegacyMembershipConflict()
+    }
+
+  @Test
+  fun `independent scopes keep conflicting metric identities blocking`() =
+    runBlocking<Unit> {
+      insertIndependentScopeReport(
+        repeatedProviders = false,
+        disjointScopes = false,
+        sameOtherProvider = false,
+      )
+      val report = readInternalBasicReport().toBuilder()
+      report.resultDetailsBuilder
+        .getResultGroupsBuilder(0)
+        .getResultsBuilder(0)
+        .metricSetBuilder
+        .getComponentsBuilder(0)
+        .key = "unrecorded-provider"
+      writeTestReport(report.build())
+
+      assertBlockingIdentityRuns(allowPartialLegacyResults = true)
+      assertBlockingIdentityRuns()
+    }
+
+  @Test
   fun `mode counts distinguish skips in default dry run`() =
     runBlocking<Unit> { assertRepairModeCounts(dryRun = true, allowPartialLegacyResults = false) }
 
@@ -336,7 +1511,7 @@ class BasicReportReportingSetBackfillerTest {
     }
 
   @Test
-  fun `run blocks inconsistent legacy EventGroups before migration`() =
+  fun `run restores different legacy scopes independently during migration with the opt in`() =
     runBlocking<Unit> {
       createNonCampaignGroup(INVALID_CAMPAIGN_GROUP_ID, listOf(EVENT_GROUP_ID_1))
       createCampaignGroup()
@@ -361,11 +1536,27 @@ class BasicReportReportingSetBackfillerTest {
       writeTestReport(seeded.build())
 
       assertBlockingIdentityRuns()
-      assertBlockingIdentityRuns(allowPartialLegacyResults = true)
+      val before = readInternalBasicReport()
+      val dryRun = newBackfiller(dryRun = true, allowPartialLegacyResults = true).run()
+      assertThat(dryRun.updated).isEqualTo(1)
+      assertThat(dryRun.complementaryPartialLegacyReportsBackfilled).isEqualTo(1)
+      assertThat(readInternalBasicReport()).isEqualTo(before)
+      val result = newBackfiller(dryRun = false, allowPartialLegacyResults = true).run()
+      assertThat(result.updated).isEqualTo(1)
+      assertOnlyCampaignGroupAndComponentIdsChanged(before, readInternalBasicReport())
+      val summaries =
+        readInternalBasicReport().resultDetails.resultGroupsList.single().resultsList.map {
+          it.metadata.reportingUnitSummary.reportingUnitComponentSummaryList.single()
+        }
+      assertThat(readReportingSet(summaries[0].externalReportingSetId).primitive.eventGroupKeysList)
+        .containsExactly(eventGroupKey(EVENT_GROUP_ID_1))
+      assertThat(readReportingSet(summaries[1].externalReportingSetId).primitive.eventGroupKeysList)
+        .containsExactly(eventGroupKey(EVENT_GROUP_ID_1), eventGroupKey(EVENT_GROUP_ID_2))
+      assertThat(newBackfiller(dryRun = false).run().alreadyValid).isEqualTo(1)
     }
 
   @Test
-  fun `run blocks inconsistent legacy EventGroups before declaring complete IDs valid`() =
+  fun `run accepts different legacy scopes when their exact references are already valid`() =
     runBlocking<Unit> {
       createCampaignGroup()
       val firstChildId = createChildReportingSet(listOf(EVENT_GROUP_ID_1))
@@ -396,8 +1587,20 @@ class BasicReportReportingSetBackfillerTest {
       group.addResults(conflictingResult)
       writeTestReport(seeded.build())
 
-      assertBlockingIdentityRuns()
-      assertBlockingIdentityRuns(allowPartialLegacyResults = true)
+      val before = readInternalBasicReport()
+      val reportingSetsBefore = readAllReportingSets()
+      for (dryRun in listOf(true, false)) {
+        for (allowPartial in listOf(false, true)) {
+          val result = newBackfiller(dryRun, allowPartial).run()
+          assertThat(result.alreadyValid).isEqualTo(1)
+          assertThat(result.updated).isEqualTo(0)
+          assertThat(result.skipped).isEqualTo(0)
+          assertThat(result.optInReports).isEqualTo(0)
+          assertThat(result.unmatchedScenarioHints).isEmpty()
+          assertThat(readInternalBasicReport()).isEqualTo(before)
+          assertThat(readAllReportingSets()).containsExactlyElementsIn(reportingSetsBefore)
+        }
+      }
     }
 
   @Test
@@ -560,7 +1763,7 @@ class BasicReportReportingSetBackfillerTest {
     }
 
   @Test
-  fun `legacy EventGroup repetition does not hide different memberships`() =
+  fun `independent scopes preserve EventGroup repetitions across different memberships`() =
     runBlocking<Unit> {
       createNonCampaignGroup()
       createCampaignGroup()
@@ -593,7 +1796,7 @@ class BasicReportReportingSetBackfillerTest {
       group.addResults(conflictingResult)
       writeTestReport(seeded.build())
 
-      assertLegacyMembershipConflict()
+      assertPartialLegacyRestoration(expectedComplementaryReports = 1)
     }
 
   @Test
@@ -661,7 +1864,7 @@ class BasicReportReportingSetBackfillerTest {
 
   @Test
   @Suppress("DEPRECATION")
-  fun `legacy provider order blocks mismatched EventGroup membership`() =
+  fun `independent scopes restore reordered results with different memberships`() =
     runBlocking<Unit> {
       insertLegacyProviderOrderReport(listOf(listOf(0, 1), listOf(1, 0)))
       val report = readInternalBasicReport().toBuilder()
@@ -674,7 +1877,7 @@ class BasicReportReportingSetBackfillerTest {
         .removeEventGroupSummaries(0)
       writeTestReport(report.build())
 
-      assertLegacyMembershipConflict()
+      assertPartialLegacyRestoration(expectedComplementaryReports = 1)
     }
 
   @Test
@@ -808,7 +2011,7 @@ class BasicReportReportingSetBackfillerTest {
 
   @Test
   @Suppress("DEPRECATION")
-  fun `legacy repeated providers keep changed membership across results blocking`() =
+  fun `independent scopes restore repeated providers with changed memberships`() =
     runBlocking<Unit> {
       insertLegacyProviderOrderReport(listOf(listOf(0, 0, 1), listOf(1, 0, 0)))
       val report = readInternalBasicReport().toBuilder()
@@ -820,7 +2023,7 @@ class BasicReportReportingSetBackfillerTest {
       }
       writeTestReport(report.build())
 
-      assertLegacyMembershipConflict()
+      assertPartialLegacyRestoration(expectedComplementaryReports = 1)
     }
 
   @Test
@@ -1100,7 +2303,7 @@ class BasicReportReportingSetBackfillerTest {
 
   @Test
   @Suppress("DEPRECATION")
-  fun `partial repeated providers keep absent exact scopes blocking`() =
+  fun `independent scopes restore recorded scopes absent from the longest result`() =
     runBlocking<Unit> {
       insertPartialRepeatedProviderReport(distinctMemberships = true)
       val report = readInternalBasicReport().toBuilder()
@@ -1114,7 +2317,7 @@ class BasicReportReportingSetBackfillerTest {
         .cmmsEventGroupId = EVENT_GROUP_ID_1
       writeTestReport(report.build())
 
-      assertLegacyMembershipConflict()
+      assertPartialLegacyRestoration(expectedComplementaryReports = 1)
     }
 
   @Test
@@ -1522,7 +2725,7 @@ class BasicReportReportingSetBackfillerTest {
 
   @Test
   @Suppress("DEPRECATION")
-  fun `complementary repeated providers keep conflicting scopes blocking`() =
+  fun `independent scopes restore complementary repeated providers with different memberships`() =
     runBlocking<Unit> {
       insertLegacyProviderOrderReport(listOf(listOf(0, 0, 1), listOf(0, 2)))
       val report = readInternalBasicReport().toBuilder()
@@ -1537,7 +2740,7 @@ class BasicReportReportingSetBackfillerTest {
       }
       writeTestReport(report.build())
 
-      assertLegacyMembershipConflict()
+      assertPartialLegacyRestoration(expectedComplementaryReports = 1)
     }
 
   @Test
@@ -1701,7 +2904,7 @@ class BasicReportReportingSetBackfillerTest {
 
   @Test
   @Suppress("DEPRECATION")
-  fun `complementary partial results keep conflicting membership blocking`() =
+  fun `independent scopes restore complementary results with different memberships`() =
     runBlocking<Unit> {
       insertLegacyProviderOrderReport(listOf(listOf(0, 1), listOf(0, 2)))
       val report = readInternalBasicReport().toBuilder()
@@ -1714,7 +2917,7 @@ class BasicReportReportingSetBackfillerTest {
         .removeEventGroupSummaries(0)
       writeTestReport(report.build())
 
-      assertLegacyMembershipConflict()
+      assertPartialLegacyRestoration(expectedComplementaryReports = 1)
     }
 
   @Test
@@ -7434,6 +8637,184 @@ class BasicReportReportingSetBackfillerTest {
     }
   }
 
+  private suspend fun insertProviderInferenceReport(
+    requestedProviderIds: List<String>,
+    missingProviderEventGroupIds: List<String>,
+  ) {
+    createCampaignGroup()
+    reportingSetsService.createReportingSet(
+      createReportingSetRequest {
+        externalReportingSetId = "shared-event-group-directory"
+        reportingSet = internalReportingSet {
+          cmmsMeasurementConsumerId = CMMS_MEASUREMENT_CONSUMER_ID
+          primitive =
+            ReportingSetKt.primitive {
+              eventGroupKeys += eventGroupKey(EVENT_GROUP_ID_1, OTHER_CMMS_DATA_PROVIDER_ID)
+            }
+        }
+      }
+    )
+    val components =
+      mutableListOf(
+        ComponentSpec(cmmsDataProviderId = "", cmmsEventGroupIds = missingProviderEventGroupIds)
+      )
+    if (OTHER_CMMS_DATA_PROVIDER_ID in requestedProviderIds) {
+      components.add(
+        ComponentSpec(
+          cmmsDataProviderId = OTHER_CMMS_DATA_PROVIDER_ID,
+          cmmsEventGroupIds = listOf(OTHER_EVENT_GROUP_ID),
+        )
+      )
+    }
+    insertIdentityBasicReport(
+      dataProviderReportingUnit(requestedProviderIds),
+      components,
+      emptyList(),
+      requestedProviderIds,
+      CAMPAIGN_GROUP_ID,
+    )
+  }
+
+  private suspend fun addStackedReachToHintFixture() {
+    val report = readInternalBasicReport().toBuilder()
+    for (result in
+      report.resultDetailsBuilder.resultGroupsBuilderList.flatMap { it.resultsBuilderList }) {
+      result.metricSetBuilder.reportingUnitBuilder.addAllStackedIncrementalReach(
+        List(result.metadata.reportingUnitSummary.reportingUnitComponentSummaryCount) { 10L }
+      )
+    }
+    writeTestReport(report.build())
+  }
+
+  private fun assertAnonymousHint(result: BasicReportReportingSetBackfiller.Result) {
+    val hints = result.unmatchedScenarioHints.toString()
+    for (id in
+      listOf(
+        CMMS_DATA_PROVIDER_ID,
+        OTHER_CMMS_DATA_PROVIDER_ID,
+        EVENT_GROUP_ID_1,
+        EVENT_GROUP_ID_2,
+        EVENT_GROUP_ID_4,
+        OTHER_EVENT_GROUP_ID,
+        EXTERNAL_BASIC_REPORT_ID,
+        CAMPAIGN_GROUP_ID,
+        INVALID_CAMPAIGN_GROUP_ID,
+      )) {
+      assertThat(hints).doesNotContain(id)
+    }
+  }
+
+  @Suppress("DEPRECATION")
+  private suspend fun assertProviderInferenceMode(
+    dryRun: Boolean,
+    allowPartialLegacyResults: Boolean,
+    expectedReportingSetCount: Int,
+    expectedProviderIdsFilled: Int,
+  ) {
+    val before = readInternalBasicReport()
+    val reportingSetsBefore = readAllReportingSets()
+    val result = newBackfiller(dryRun, allowPartialLegacyResults).run()
+    val expectedUpdates = if (allowPartialLegacyResults) 1 else 0
+    assertThat(result.updated).isEqualTo(expectedUpdates)
+    assertThat(result.skipped).isEqualTo(1 - expectedUpdates)
+    assertThat(result.dataProviderIdsFilled).isEqualTo(expectedUpdates * expectedProviderIdsFilled)
+    assertThat(result.optInReports).isEqualTo(1)
+    assertThat(result.optInReportsBackfilled).isEqualTo(expectedUpdates)
+    assertThat(result.optInReportsSkipped).isEqualTo(1 - expectedUpdates)
+    assertThat(result.providerInferenceReports).isEqualTo(1)
+    assertThat(result.providerInferenceReportsBackfilled).isEqualTo(expectedUpdates)
+    assertThat(result.providerInferenceReportsSkipped).isEqualTo(1 - expectedUpdates)
+    assertThat(result.standardReportsBackfilled).isEqualTo(0)
+    assertThat(result.partialLegacyReports).isEqualTo(0)
+    assertThat(result.metricSetIdentityConflicts).isEqualTo(0)
+    assertThat(result.reportingSetsCreated).isEqualTo(expectedReportingSetCount * expectedUpdates)
+    assertThat(result.readyToRemoveReadPathFallback).isEqualTo(!dryRun && allowPartialLegacyResults)
+    if (dryRun || !allowPartialLegacyResults) {
+      assertThat(readInternalBasicReport()).isEqualTo(before)
+      assertThat(readAllReportingSets()).containsExactlyElementsIn(reportingSetsBefore)
+      return
+    }
+    val expected = before.toBuilder()
+    val expectedProvidersByEventGroup =
+      mapOf(
+        EVENT_GROUP_ID_1 to CMMS_DATA_PROVIDER_ID,
+        EVENT_GROUP_ID_2 to CMMS_DATA_PROVIDER_ID,
+        OTHER_EVENT_GROUP_ID to OTHER_CMMS_DATA_PROVIDER_ID,
+      )
+    for (summary in
+      expected.resultDetailsBuilder.resultGroupsBuilderList
+        .flatMap { it.resultsBuilderList }
+        .flatMap {
+          it.metadataBuilder.reportingUnitSummaryBuilder.reportingUnitComponentSummaryBuilderList
+        }) {
+      if (summary.cmmsDataProviderId.isEmpty()) {
+        summary.cmmsDataProviderId =
+          summary.eventGroupSummariesList
+            .map { expectedProvidersByEventGroup.getValue(it.cmmsEventGroupId) }
+            .distinct()
+            .single()
+      }
+    }
+    val after = readInternalBasicReport()
+    assertOnlyCampaignGroupAndComponentIdsChanged(expected.build(), after)
+    for (summary in
+      after.resultDetails
+        .getResultGroups(0)
+        .getResults(0)
+        .metadata
+        .reportingUnitSummary
+        .reportingUnitComponentSummaryList) {
+      val membership =
+        summary.eventGroupSummariesList
+          .map { eventGroupKey(it.cmmsEventGroupId, summary.cmmsDataProviderId) }
+          .toSet()
+      assertThat(readReportingSet(summary.externalReportingSetId).primitive.eventGroupKeysList)
+        .containsExactlyElementsIn(membership)
+    }
+    val reportingSetsAfter = readAllReportingSets()
+    assertThat(reportingSetsAfter).containsAtLeastElementsIn(reportingSetsBefore)
+    for (verificationDryRun in listOf(true, false)) {
+      val rerun = newBackfiller(verificationDryRun).run()
+      assertThat(rerun.alreadyValid).isEqualTo(1)
+      assertThat(rerun.updated).isEqualTo(0)
+      assertThat(rerun.skipped).isEqualTo(0)
+      assertThat(rerun.dataProviderIdsFilled).isEqualTo(0)
+      assertThat(rerun.reportingSetsCreated).isEqualTo(0)
+      assertThat(readInternalBasicReport()).isEqualTo(after)
+      assertThat(readAllReportingSets()).containsExactlyElementsIn(reportingSetsAfter)
+    }
+  }
+
+  @Suppress("DEPRECATION")
+  private suspend fun insertIndependentScopeReport(
+    repeatedProviders: Boolean,
+    disjointScopes: Boolean,
+    sameOtherProvider: Boolean,
+  ) {
+    val first = if (repeatedProviders) listOf(0, 0, 1) else listOf(0, 1)
+    val second = listOf(0, if (sameOtherProvider) 1 else 2)
+    insertLegacyProviderOrderReport(listOf(first, second))
+    val report = readInternalBasicReport().toBuilder()
+    val group = report.resultDetailsBuilder.getResultGroupsBuilder(0)
+    group
+      .getResultsBuilder(1)
+      .metadataBuilder
+      .reportingUnitSummaryBuilder
+      .getReportingUnitComponentSummaryBuilder(0)
+      .removeEventGroupSummaries(0)
+    if (disjointScopes) {
+      check(sameOtherProvider)
+      group
+        .getResultsBuilder(0)
+        .metadataBuilder
+        .reportingUnitSummaryBuilder
+        .getReportingUnitComponentSummaryBuilder(0)
+        .removeEventGroupSummaries(1)
+      report.externalCampaignGroupId = CAMPAIGN_GROUP_ID
+    }
+    writeTestReport(report.build())
+  }
+
   @Suppress("DEPRECATION")
   private suspend fun insertPartialRepeatedProviderReport(distinctMemberships: Boolean) {
     insertLegacyProviderOrderReport(listOf(listOf(0, 0, 1), listOf(1, 0)))
@@ -7956,9 +9337,9 @@ class BasicReportReportingSetBackfillerTest {
           assertThat(reportingSet.externalCampaignGroupId).isEqualTo(after.externalCampaignGroupId)
           assertThat(reportingSet.primitive.eventGroupKeysList)
             .containsExactlyElementsIn(
-              summary.eventGroupSummariesList.map {
-                eventGroupKey(it.cmmsEventGroupId, summary.cmmsDataProviderId)
-              }
+              summary.eventGroupSummariesList
+                .map { eventGroupKey(it.cmmsEventGroupId, summary.cmmsDataProviderId) }
+                .toSet()
             )
         }
       }
@@ -8002,7 +9383,7 @@ class BasicReportReportingSetBackfillerTest {
   }
 
   private suspend fun insertIdentityBasicReport(
-    reportingUnit: ReportingUnit,
+    reportingUnit: ReportingUnit?,
     components: List<ComponentSpec>,
     metricReportingSetIds: List<String>,
     metricDataProviderIds: List<String>,
@@ -8013,7 +9394,9 @@ class BasicReportReportingSetBackfillerTest {
       externalBasicReportId = EXTERNAL_BASIC_REPORT_ID
       this.externalCampaignGroupId = externalCampaignGroupId
       details = basicReportDetails {
-        resultGroupSpecs += resultGroupSpec { this.reportingUnit = reportingUnit }
+        if (reportingUnit != null) {
+          resultGroupSpecs += resultGroupSpec { this.reportingUnit = reportingUnit }
+        }
       }
       resultDetails = basicReportResultDetails {
         resultGroups += internalResultGroup {

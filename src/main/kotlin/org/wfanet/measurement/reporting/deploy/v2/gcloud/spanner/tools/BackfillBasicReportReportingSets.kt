@@ -65,8 +65,8 @@ class BackfillBasicReportReportingSets : Runnable {
     names = ["--allow-partial-legacy-results"],
     description =
       [
-        "Restore recorded components of partial legacy results without request specs.",
-        "Exact membership, identity, component order, and metric checks remain enforced.",
+        "Restore partial legacy scopes and supported missing DataProvider identities.",
+        "Recorded memberships, identity evidence, component order, and metric checks remain enforced.",
         "Missing components and metric values are not reconstructed.",
       ],
   )
