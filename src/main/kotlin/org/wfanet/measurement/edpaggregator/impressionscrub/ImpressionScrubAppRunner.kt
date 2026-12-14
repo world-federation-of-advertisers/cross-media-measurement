@@ -56,7 +56,6 @@ class ImpressionScrubAppRunner : BaseTeeAppRunner() {
     val properties = config.properties
     val providers = config.eventIdColumnsByProvider.keys.map { it.substringAfterLast('/') }.toSet()
     val input = config.inputPrefix.let { ObjectPrefix(it.bucket, it.key) }
-    val verifiedBuckets = properties.tokens("verified-no-soft-delete-buckets")
     saveCommonEdpaCerts()
     val metadataApi = buildMetadataStoragePublicChannel()
     val uploads = RawImpressionUploadServiceCoroutineStub(metadataApi)
@@ -99,10 +98,6 @@ class ImpressionScrubAppRunner : BaseTeeAppRunner() {
           properties.getProperty("$providerId.rank-prefix")?.let {
             properties.prefix("$providerId.rank-prefix").also { namespaces += it }
           }
-        val archives =
-          properties.getProperty("$providerId.archive-prefix")?.let {
-            properties.prefix("$providerId.archive-prefix").also { namespaces += it }
-          }
         val managedRaw =
           properties.getProperty("$providerId.managed-raw-prefix")?.let {
             properties.prefix("$providerId.managed-raw-prefix").also { namespaces += it }
@@ -118,10 +113,9 @@ class ImpressionScrubAppRunner : BaseTeeAppRunner() {
             ranks,
             rankSource,
             columns,
-            verifiedBuckets,
-            archives,
-            metadataReadThrottler = metadataReadThrottler,
-            managedRaw = managedRaw,
+            managedRaw,
+            metadataReadThrottler,
+            configuredRankModelLines = config.rankUserIdColumns[name].orEmpty().keys,
           )
         }
         val raw =
@@ -139,8 +133,8 @@ class ImpressionScrubAppRunner : BaseTeeAppRunner() {
             staging,
             raw,
             rankStorage,
-            archives,
-            managedRaw,
+            managedRaw = managedRaw,
+            identityColumns = config.referenceBucketColumns.getValue(name),
           )
       }
     for ((index, first) in namespaces.withIndex()) {
@@ -172,14 +166,12 @@ class ImpressionScrubAppRunner : BaseTeeAppRunner() {
     val workItems = WorkItemsCoroutineStub(workApi)
     val workItemAttempts = WorkItemAttemptsCoroutineStub(workApi)
     val subscriber = createQueueSubscriber(DefaultGooglePubSubClient())
-    val versions =
-      GcsImpressionScrubVersions(storage, verifiedNoSoftDeletedCopies = verifiedBuckets)
+    val versions = GcsImpressionScrubVersions(storage)
     val catalog =
       GcsImpressionScrubCatalog(
         store,
         versions,
         stagingPrefixFor = { name -> byProvider.getValue(name).privateStagingPrefix.toUri() },
-        archivePrefixFor = { name -> byProvider[name]?.archives?.toUri() },
         managedRawPrefixFor = { name -> byProvider[name]?.managedRaw?.toUri() },
         maxFilesInParallel = config.maxFilesInParallel,
       )
@@ -213,23 +205,17 @@ class ImpressionScrubAppRunner : BaseTeeAppRunner() {
               ) { session ->
                 stagingUploads.settle(session, staging)
               },
-            inventory = inventory.streamRawFileFamilies(request.rawVersionCutoff),
+            inventory = inventory.registeredBefore(checkNotNull(request.rawVersionCutoff)),
+            lateRegistrations =
+              inventory.registeredDuringDeletion(checkNotNull(request.rawVersionCutoff)),
+            stillRegistered = inventory::stillRegistered,
             eligibleColumns = config.referenceBucketColumns.getValue(provider),
+            protectedIdentityColumns = config.protectedIdentityColumns.getValue(provider),
             protectedEventIdColumns = config.eventIdColumnsByProvider.getValue(provider),
-            canPreserveArchives = providerStorage.archives != null,
             canPurgeRankMaps = providerStorage.ranks != null,
+            rankKeyColumns = config.rankUserIdColumns[provider].orEmpty().values.toSet(),
             cleanupStaging = {
               versions.purgeBatchedStaging(staging.child("batched").child(planId).toUri())
-            },
-            firstUnmappedRankModelLine = {
-              inventory.firstUnmappedRankModelLine(
-                config.rankUserIdColumns[provider].orEmpty().keys,
-                versions,
-              )
-            },
-            savedRawFingerprintSources = inventory.streamSavedRawFingerprintSources(),
-            archiveInventory = { alreadyMatched ->
-              inventory.streamRawFileFamilies(request.rawVersionCutoff, alreadyMatched)
             },
           )
         },
@@ -251,9 +237,6 @@ class ImpressionScrubAppRunner : BaseTeeAppRunner() {
       )
     runBlockingWithTelemetry { app.run() }
   }
-
-  private fun Properties.tokens(key: String): Set<String> =
-    getProperty(key, "").split(Regex("[,\\s]+")).filter { it.isNotBlank() }.toSet()
 
   private fun Properties.setting(key: String): String =
     requireNotNull(getProperty(key)?.takeIf { it.isNotBlank() }) {

@@ -52,14 +52,12 @@ class GrpcImpressionScrubPublicationStore(
 
     suspend fun plannedFiles(): List<PlannedFile>
 
-    suspend fun fingerprintSources(): List<ScrubObjectVersion> =
+    suspend fun rankMaps(modelLines: Set<String>): List<PlannedFile> =
       error("Rank-map purge is not configured")
 
-    suspend fun rankMaps(): List<PlannedFile> = error("Rank-map purge is not configured")
-
-    suspend fun retiredRankMaps(): List<String> = error("Rank-map purge is not configured")
-
-    suspend fun archivedRankMaps(): List<ImpressionScrubPublicationStore.RankArchiveFamily> =
+    suspend fun archivedRankMaps(
+      modelLines: Set<String>
+    ): List<ImpressionScrubPublicationStore.RankArchiveFamily> =
       error("Rank-map archive rewriting is not configured")
 
     suspend fun retiredOnlyFiles(): List<ImpressionScrubPublicationStore.RetiredOnlyFile>
@@ -82,6 +80,7 @@ class GrpcImpressionScrubPublicationStore(
   override suspend fun withFencedScope(
     request: ImpressionScrubRequest,
     attempt: ImpressionScrubAttempt,
+    releaseOnSuccess: (suspend () -> Unit)?,
     block: suspend (ImpressionScrubPublicationStore.Scope) -> Unit,
   ) {
     val inventory = inventoryFor(request.scope)
@@ -104,6 +103,7 @@ class GrpcImpressionScrubPublicationStore(
         )
     var etag = fence.etag
     var earlierFailure: Throwable? = null
+    var releasedByCompletion = false
     try {
       if (fence.state == RESERVED) {
         etag = advanceFence(provider, operationId, etag, DRAINING)
@@ -112,29 +112,35 @@ class GrpcImpressionScrubPublicationStore(
         etag = awaitDrained(provider, operationId, etag)
       }
       block(Session(provider, operationId, etag, request.scope, inventory))
+      if (releaseOnSuccess != null) {
+        releaseOnSuccess()
+        releasedByCompletion = true
+      }
     } catch (failure: Throwable) {
       earlierFailure = failure
       throw failure
     } finally {
-      withContext(NonCancellable) {
-        try {
-          val guardedEtag = etag
-          uploads
-            .withDeadlineAfter(RPC_TIMEOUT_SECONDS, TimeUnit.SECONDS)
-            .releaseRawImpressionUploadEvictionFence(
-              releaseRawImpressionUploadEvictionFenceRequest {
-                parent = provider
-                evictionOperationId = operationId
-                requestId = UUID.randomUUID().toString()
-                this.etag = guardedEtag
-              }
-            )
-        } catch (failure: Exception) {
-          // The metadata API refuses release while a prepared publication needs
-          // reconciliation.
-          val earlier = earlierFailure
-          if (earlier == null) throw failure
-          earlier.addSuppressed(failure)
+      if (!releasedByCompletion) {
+        withContext(NonCancellable) {
+          try {
+            val guardedEtag = etag
+            uploads
+              .withDeadlineAfter(RPC_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+              .releaseRawImpressionUploadEvictionFence(
+                releaseRawImpressionUploadEvictionFenceRequest {
+                  parent = provider
+                  evictionOperationId = operationId
+                  requestId = UUID.randomUUID().toString()
+                  this.etag = guardedEtag
+                }
+              )
+          } catch (failure: Exception) {
+            // The metadata API refuses release while a prepared publication needs
+            // reconciliation.
+            val earlier = earlierFailure
+            if (earlier == null) throw failure
+            earlier.addSuppressed(failure)
+          }
         }
       }
     }
@@ -197,27 +203,14 @@ class GrpcImpressionScrubPublicationStore(
       for (file in files) emit(file.live)
     }
 
-    override fun fingerprintSources() = flow {
-      // Check the live raw namespace against the catalog before reading historical
-      // generations.
-      val active = inventory.plannedFiles().mapTo(hashSetOf()) { it.live }
-      for (version in inventory.fingerprintSources()) {
-        emit(RawFingerprintSource(version, archived = version !in active))
-      }
-    }
-
-    override fun rankMaps() = flow {
-      val files = inventory.rankMaps()
+    override fun rankMaps(modelLines: Set<String>) = flow {
+      val files = inventory.rankMaps(modelLines)
       planned = files.associateBy { it.live }
       for (file in files) emit((file.publicationTarget as Target.Rank).map)
     }
 
-    override fun retainedRankMaps() = flow { for (file in inventory.rankMaps()) emit(file.live) }
-
-    override fun retiredRankMaps() = flow { for (uri in inventory.retiredRankMaps()) emit(uri) }
-
-    override fun archivedRankMaps() = flow {
-      for (family in inventory.archivedRankMaps()) emit(family)
+    override fun archivedRankMaps(modelLines: Set<String>) = flow {
+      for (family in inventory.archivedRankMaps(modelLines)) emit(family)
     }
 
     override fun pendingPublications() = flow {

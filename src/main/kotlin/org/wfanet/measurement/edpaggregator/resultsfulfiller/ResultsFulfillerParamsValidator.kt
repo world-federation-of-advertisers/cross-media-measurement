@@ -16,12 +16,17 @@
 
 package org.wfanet.measurement.edpaggregator.resultsfulfiller
 
+import java.net.URI
+import java.net.URISyntaxException
+import java.util.Locale
 import org.wfanet.measurement.api.v2alpha.DataProviderCertificateKey
 import org.wfanet.measurement.api.v2alpha.DataProviderKey
 import org.wfanet.measurement.api.v2alpha.ModelLineKey
+import org.wfanet.measurement.common.toDuration
 import org.wfanet.measurement.common.toLocalDate
 import org.wfanet.measurement.edpaggregator.v1alpha.ResultsFulfillerParams
 import org.wfanet.measurement.edpaggregator.v1alpha.ResultsFulfillerParams.ImpressionCapMode
+import org.wfanet.measurement.edpaggregator.v1alpha.ResultsFulfillerParams.ImpressionValidationParams
 import org.wfanet.measurement.edpaggregator.v1alpha.ResultsFulfillerParams.NoiseParams.NoiseType
 import org.wfanet.measurement.storage.SelectedStorageClient
 
@@ -162,6 +167,111 @@ object ResultsFulfillerParamsValidator {
     require(params.wholeBlobEntityTypesList.all { it.isNotBlank() }) {
       "Blank value in results_fulfiller_params.whole_blob_entity_types."
     }
+
+    if (params.hasImpressionValidation()) {
+      validateImpressionValidation(params.impressionValidation)
+    }
+  }
+
+  /**
+   * Returns the impression validation of [params] with defaults applied, or `null` if it is unset.
+   *
+   * [params] must have passed [validate].
+   */
+  fun impressionValidationWithDefaults(
+    params: ResultsFulfillerParams
+  ): ImpressionValidationParams? {
+    if (!params.hasImpressionValidation()) {
+      return null
+    }
+    val impressionValidation = params.impressionValidation
+    if (impressionValidation.hasMinimumImpressionCount()) {
+      return impressionValidation
+    }
+    return impressionValidation
+      .toBuilder()
+      .setMinimumImpressionCount(DEFAULT_MINIMUM_IMPRESSION_COUNT)
+      .build()
+  }
+
+  private fun validateImpressionValidation(impressionValidation: ImpressionValidationParams) {
+    validateEndpointUri(impressionValidation.endpointUri)
+
+    require(impressionValidation.hasWarning()) {
+      "Missing 'warning' in results_fulfiller_params.impression_validation."
+    }
+    validateBand("warning", impressionValidation.warning)
+    if (impressionValidation.hasFailure()) {
+      val failure = impressionValidation.failure
+      validateBand("failure", failure)
+      val warning = impressionValidation.warning
+      require(failure.thresholdFraction >= warning.thresholdFraction) {
+        "impression_validation.failure.threshold_fraction (${failure.thresholdFraction}) must " +
+          "be at least warning.threshold_fraction (${warning.thresholdFraction})."
+      }
+      require(failure.minimumAbsoluteDeviation >= warning.minimumAbsoluteDeviation) {
+        "impression_validation.failure.minimum_absolute_deviation " +
+          "(${failure.minimumAbsoluteDeviation}) must be at least " +
+          "warning.minimum_absolute_deviation (${warning.minimumAbsoluteDeviation})."
+      }
+    }
+
+    if (impressionValidation.hasMinimumImpressionCount()) {
+      require(impressionValidation.minimumImpressionCount >= 0) {
+        "impression_validation.minimum_impression_count must be non-negative, got " +
+          impressionValidation.minimumImpressionCount
+      }
+    }
+
+    if (impressionValidation.hasRequestTimeout()) {
+      val timeout = impressionValidation.requestTimeout
+      require(timeout.nanos in 0 until NANOS_PER_SECOND) {
+        "impression_validation.request_timeout is not a valid duration."
+      }
+      require(!timeout.toDuration().isNegative && !timeout.toDuration().isZero) {
+        "impression_validation.request_timeout must be positive."
+      }
+    }
+  }
+
+  private fun validateEndpointUri(endpointUri: String) {
+    require(endpointUri.isNotEmpty()) {
+      "Missing 'endpoint_uri' in results_fulfiller_params.impression_validation."
+    }
+    // The URI is not echoed: a malformed one could carry credentials.
+    val uri =
+      try {
+        URI(endpointUri)
+      } catch (e: URISyntaxException) {
+        throw IllegalArgumentException(
+          "impression_validation.endpoint_uri is not a valid URI: ${e.reason}"
+        )
+      }
+    require(uri.isAbsolute && !uri.host.isNullOrEmpty()) {
+      "impression_validation.endpoint_uri must be an absolute URI with a host."
+    }
+    require(uri.rawUserInfo == null) {
+      "impression_validation.endpoint_uri must not contain user info."
+    }
+    when (uri.scheme.lowercase(Locale.ROOT)) {
+      "https" -> {}
+      "http" ->
+        require(uri.host.lowercase(Locale.ROOT) in LOOPBACK_HOSTS) {
+          "impression_validation.endpoint_uri must use HTTPS unless its host is loopback."
+        }
+      else -> throw IllegalArgumentException("impression_validation.endpoint_uri must use HTTPS.")
+    }
+  }
+
+  private fun validateBand(name: String, band: ImpressionValidationParams.ToleranceBand) {
+    require(band.thresholdFraction.isFinite() && band.thresholdFraction >= 0.0) {
+      "impression_validation.$name.threshold_fraction must be finite and non-negative, got " +
+        band.thresholdFraction
+    }
+    require(band.minimumAbsoluteDeviation >= 0) {
+      "impression_validation.$name.minimum_absolute_deviation must be non-negative, got " +
+        band.minimumAbsoluteDeviation
+    }
   }
 
   private fun NoiseType.isSupported(): Boolean {
@@ -169,6 +279,12 @@ object ResultsFulfillerParamsValidator {
   }
 
   private val TRUSTEE_KEY_NAME_PATTERN = Regex("[a-zA-Z0-9_-]{1,63}")
+
+  /** Default of `impression_validation.minimum_impression_count`. */
+  const val DEFAULT_MINIMUM_IMPRESSION_COUNT = 1000L
+
+  private const val NANOS_PER_SECOND = 1_000_000_000
+  private val LOOPBACK_HOSTS = setOf("localhost", "127.0.0.1", "[::1]")
 }
 
 /**

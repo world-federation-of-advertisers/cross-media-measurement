@@ -14,7 +14,6 @@
 
 package org.wfanet.measurement.edpaggregator.impressionscrub
 
-import java.time.LocalDate
 import java.util.Properties
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.collect
@@ -50,87 +49,37 @@ data class ImpressionScrubBatchLimits(
   }
 }
 
-/** The exact generations of one GCS object. The inventory emits each family once. */
-data class ImpressionScrubFileFamily(
-  val uri: String,
-  val eventDate: LocalDate?,
-  val live: Generation?,
-  val archived: List<Generation>,
-  val pinnedArchivedGenerations: Set<Long> = emptySet(),
-) {
-  /** [sizeBytes] is supplied by the listing for planning and omitted in sealed plans. */
-  data class Generation(
-    val number: Long,
-    val sizeBytes: Long?,
-    val isSoftDeleted: Boolean = false,
-  ) {
-    init {
-      require(number > 0) { "An exact object generation is required" }
-      require(sizeBytes == null || sizeBytes >= 0) { "The object size cannot be negative" }
-    }
-  }
-
+/** One exact generation stored in Metadata Storage, with its size for batch packing. */
+data class RegisteredImpressionFile(val version: ScrubObjectVersion, val sizeBytes: Long) {
   init {
-    require(live != null || archived.isNotEmpty()) { "Empty raw impression file family" }
-    require(live?.isSoftDeleted != true) { "A live object cannot be soft-deleted" }
-    val generations = archived.mapTo(mutableSetOf()) { it.number }
-    require(generations.size == archived.size && (live == null || live.number !in generations)) {
-      "A file family cannot contain duplicate generations"
-    }
-    ScrubObjectVersion(uri, live?.number ?: archived.first().number)
+    require(sizeBytes >= 0) { "The object size cannot be negative" }
   }
-
-  fun stagingBytes(keepArchives: Boolean): Long {
-    val liveBytes = live?.let { it.planningSizeBytes() } ?: 0L
-    return if (keepArchives) {
-      archived.fold(liveBytes) { size, version ->
-        if (version.isSoftDeleted) size else Math.addExact(size, version.planningSizeBytes())
-      }
-    } else {
-      liveBytes
-    }
-  }
-
-  private fun Generation.planningSizeBytes(): Long =
-    checkNotNull(sizeBytes) { "A file size is required to plan a deletion batch" }
 }
 
-data class ImpressionScrubBatch(val index: Long, val families: List<ImpressionScrubFileFamily>)
+data class ImpressionScrubBatch(val index: Long, val files: List<ScrubObjectVersion>)
 
-/**
- * Packs object families in inventory order up to the configured file and byte limits. An object
- * family is indivisible, so a family over the byte budget gets its own batch. Impression dates do
- * not affect grouping or the deletion cutoff.
- */
-class ImpressionScrubBatchPlanner(
-  private val limits: ImpressionScrubBatchLimits,
-  private val keepArchives: Boolean = true,
-) {
-  fun plan(
-    inventory: Flow<ImpressionScrubFileFamily>,
-    onAssigned: suspend (ImpressionScrubFileFamily, Long) -> Unit = { _, _ -> },
-  ): Flow<ImpressionScrubBatch> = flow {
+/** Packs registered generations in inventory order up to the configured file and byte limits. */
+class ImpressionScrubBatchPlanner(private val limits: ImpressionScrubBatchLimits) {
+  fun plan(inventory: Flow<RegisteredImpressionFile>): Flow<ImpressionScrubBatch> = flow {
     var batchIndex = 0L
-    var families = mutableListOf<ImpressionScrubFileFamily>()
+    var files = mutableListOf<ScrubObjectVersion>()
     var sizeBytes = 0L
 
     suspend fun flush() {
-      if (families.isEmpty()) return
-      emit(ImpressionScrubBatch(batchIndex, families))
+      if (files.isEmpty()) return
+      emit(ImpressionScrubBatch(batchIndex, files))
       batchIndex = Math.incrementExact(batchIndex)
-      families = mutableListOf()
+      files = mutableListOf()
       sizeBytes = 0L
     }
 
-    inventory.collect { family ->
-      val stagingBytes = family.stagingBytes(keepArchives)
-      if (families.isNotEmpty() && stagingBytes > limits.maxBytesPerBatch - sizeBytes) {
+    inventory.collect { file ->
+      if (files.isNotEmpty() && file.sizeBytes > limits.maxBytesPerBatch - sizeBytes) {
         flush()
       }
-      onAssigned(family, batchIndex)
-      families += family
-      sizeBytes = Math.addExact(sizeBytes, stagingBytes)
-      if (families.size == limits.maxFilesPerBatch || sizeBytes >= limits.maxBytesPerBatch) {
+      files += file.version
+      sizeBytes = Math.addExact(sizeBytes, file.sizeBytes)
+      if (files.size == limits.maxFilesPerBatch || sizeBytes >= limits.maxBytesPerBatch) {
         flush()
       }
     }

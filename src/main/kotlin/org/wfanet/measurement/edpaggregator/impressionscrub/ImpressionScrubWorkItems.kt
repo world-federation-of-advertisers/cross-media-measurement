@@ -53,7 +53,7 @@ sealed interface ImpressionScrubScope {
     override val dataProvider: String,
     val column: String,
     val purgeRankMaps: Boolean,
-    val archiveAction: ArchivedFilesAction,
+    val archiveAction: ArchivedFilesAction? = null,
   ) : ImpressionScrubScope
 }
 
@@ -208,6 +208,11 @@ class ImpressionScrubAttempt(
 
   init {
     require(number > 0) { "Impression deletion requires a real WorkItem attempt" }
+  }
+
+  companion object {
+    /** A name reserved for raw replacements staged under the all-identity policy. */
+    const val RAW_REPLACEMENT_NAME_PREFIX = "all-identities-v1-"
   }
 }
 
