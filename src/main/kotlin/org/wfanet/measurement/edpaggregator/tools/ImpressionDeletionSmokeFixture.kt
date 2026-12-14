@@ -10,16 +10,11 @@ import java.time.ZoneOffset
 import java.util.UUID
 import org.apache.hadoop.conf.Configuration
 import org.apache.hadoop.fs.Path as HadoopPath
-import org.apache.parquet.HadoopReadOptions
-import org.apache.parquet.crypto.ParquetCryptoRuntimeException
 import org.apache.parquet.example.data.simple.SimpleGroupFactory
-import org.apache.parquet.hadoop.ParquetFileReader
 import org.apache.parquet.hadoop.ParquetReader
 import org.apache.parquet.hadoop.example.ExampleParquetWriter
 import org.apache.parquet.hadoop.example.GroupReadSupport
-import org.apache.parquet.hadoop.util.HadoopInputFile
 import org.apache.parquet.schema.MessageTypeParser
-import org.apache.parquet.schema.Type
 import org.wfanet.measurement.storage.ParquetEncryptionConfig
 import org.wfanet.measurement.storage.ParquetKmsClient
 
@@ -52,15 +47,30 @@ class ImpressionDeletionSmokeFixture(runId: UUID) {
     val userId: String?,
   )
 
-  private fun rows(date: LocalDate): List<Row> {
+  private fun rows(date: LocalDate, archived: Boolean): List<Row> = buildList {
     val start = date.atStartOfDay().toEpochSecond(ZoneOffset.UTC) * 1_000_000
-    return listOf(
-      Row("$targetUserId-$date", start, campaignId, matchedId, targetUserId),
-      Row("$controlUserId-$date", start + 1_000_000, campaignId, matchedId + 1, controlUserId),
-    )
+    add(Row("$targetUserId-$date", start, campaignId, matchedId, targetUserId))
+    add(Row("$controlUserId-$date", start + 1_000_000, campaignId, matchedId + 1, controlUserId))
+    if (archived) {
+      add(
+        Row(
+          "$controlUserId-archive-$date",
+          start + 2_000_000,
+          campaignId,
+          matchedId + 2,
+          controlUserId,
+        )
+      )
+    }
   }
 
-  fun write(path: Path, date: LocalDate, keyUri: String, kms: KmsClient) {
+  fun write(
+    path: Path,
+    date: LocalDate,
+    keyUri: String,
+    kms: KmsClient,
+    archived: Boolean = false,
+  ) {
     val conf =
       configuration(kms).apply {
         set("parquet.encryption.uniform.key", keyUri)
@@ -73,7 +83,7 @@ class ImpressionDeletionSmokeFixture(runId: UUID) {
       .withExtraMetaData(mapOf("event_date" to date.toString()))
       .build()
       .use { writer ->
-        for (row in rows(date)) {
+        for (row in rows(date, archived)) {
           writer.write(
             groups
               .newGroup()
@@ -90,57 +100,25 @@ class ImpressionDeletionSmokeFixture(runId: UUID) {
   /**
    * Reads every field. Fails if a targeted field was missed, other data changed, or PME was lost.
    */
-  fun verify(path: Path, date: LocalDate, kms: KmsClient) {
+  fun verify(path: Path, date: LocalDate, kms: KmsClient, archived: Boolean = false) {
     val hadoopPath = HadoopPath(path.toUri())
     val conf = configuration(kms)
-    ParquetFileReader.open(
-        HadoopInputFile.fromPath(hadoopPath, conf),
-        HadoopReadOptions.builder(conf, hadoopPath).build(),
-      )
-      .use { reader ->
-        val footer = reader.footer
-        val metadata = footer.fileMetaData
-        val decryptor = metadata.fileDecryptor?.takeUnless { it.plaintextFile() }
-        check(
-          footer.blocks.isNotEmpty() &&
-            footer.blocks.all { block ->
-              block.columns.size == metadata.schema.columns.size &&
-                block.columns.all { chunk ->
-                  // Chunk metadata detects column-key encryption. The footer-key flag lives in
-                  // the reader's decryption setup even when the chunk's metadata is already clear.
-                  chunk.isEncrypted || decryptor?.getColumnSetup(chunk.path)?.isEncrypted == true
-                }
-            }
-        ) {
-          "Every synthetic Parquet column chunk must be encrypted"
-        }
-        check(metadata.keyValueMetaData["event_date"] == date.toString()) {
-          "The rewritten fixture has a different event date"
-        }
-        check(
-          metadata.schema.fields.size == schema.fields.size &&
-            metadata.schema.fields.zip(schema.fields).all { (actual, original) ->
-              val repetition =
-                if (original.name in setOf(REFERENCE_BUCKET, USER_ID)) Type.Repetition.OPTIONAL
-                else original.repetition
-              actual.isPrimitive &&
-                actual.name == original.name &&
-                actual.repetition == repetition &&
-                actual.asPrimitiveType().primitiveTypeName ==
-                  original.asPrimitiveType().primitiveTypeName &&
-                actual.logicalTypeAnnotation == original.logicalTypeAnnotation
-            }
-        ) {
-          "The rewritten schema differs beyond making identity fields nullable"
-        }
-      }
+    val metadata = ImpressionDeletionFileVerification.encryptedParquetMetadata(hadoopPath, conf)
+    check(metadata.keyValueMetaData["event_date"] == date.toString()) {
+      "The rewritten fixture has a different event date"
+    }
+    ImpressionDeletionFileVerification.checkRewrittenSchema(
+      schema,
+      metadata.schema,
+      setOf(REFERENCE_BUCKET, USER_ID),
+    )
     val expected =
-      rows(date).map { row ->
+      rows(date, archived).map { row ->
         if (row.userId == targetUserId) row.copy(referenceBucket = null, userId = null) else row
       }
     val actual =
       ParquetReader.builder(GroupReadSupport(), hadoopPath).withConf(conf).build().use { reader ->
-        // A third row is enough to prove that the row count changed.
+        // Read one extra row to detect an incorrect row count.
         generateSequence { reader.read() }
           .take(expected.size + 1)
           .map { row ->
@@ -157,15 +135,6 @@ class ImpressionDeletionSmokeFixture(runId: UUID) {
           .toList()
       }
     check(actual == expected) { "The deleted identities or preserved impression fields differ" }
-    try {
-      ParquetReader.builder(GroupReadSupport(), hadoopPath)
-        .withConf(Configuration(false))
-        .build()
-        .use { it.read() }
-    } catch (_: ParquetCryptoRuntimeException) {
-      return
-    }
-    error("The rewritten fixture is readable without KMS")
   }
 
   private fun configuration(kms: KmsClient) =
