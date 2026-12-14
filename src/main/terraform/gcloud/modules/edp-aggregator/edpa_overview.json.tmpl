@@ -566,6 +566,30 @@
       {
         "xPos": 0,
         "yPos": 131,
+        "width": 24,
+        "height": 14,
+        "widget": {
+          "title": "Requisition Fetcher overdue EDPs",
+          "xyChart": {
+            "dataSets": [
+              {
+                "plotType": "LINE",
+                "minAlignmentPeriod": "60s",
+                "timeSeriesQuery": {
+                  "prometheusQuery": ${fetcher_fleet_overdue}
+                }
+              }
+            ],
+            "yAxis": {
+              "label": "configured EDPs",
+              "scale": "LINEAR"
+            }
+          }
+        }
+      },
+      {
+        "xPos": 0,
+        "yPos": 145,
         "width": 36,
         "height": 14,
         "widget": {
@@ -589,7 +613,7 @@
       },
       {
         "xPos": 36,
-        "yPos": 131,
+        "yPos": 145,
         "width": 12,
         "height": 14,
         "widget": {

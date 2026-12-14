@@ -2700,13 +2700,25 @@ and look for **Halo Ops - EDPA**. Each dashboard reads metrics from that project
 | Event Groups | Are Event Groups and activity being reconciled with the Kingdom? |
 | Infrastructure | Are Cloud Run, Pub/Sub, API servers, or Spanner contributing to a failure? |
 
+Break out health signals by EDP when the work can be attributed to a provider
+and knowing who is affected changes the response. Keep fleet totals or a count
+of affected model lines or providers beside the detailed charts. Use the EDP
+breakdowns for data freshness, Event Group sync failures, and requisition
+fulfilment failures. Alert by EDP where a single provider needs action; keep
+additional detail such as the model line or Event Group operation when it helps
+diagnose the incident. For shared infrastructure, use the resource the operator
+can act on: Pub/Sub backlog by subscription, failed Cloud Scheduler attempts by
+job, and Cloud Run instance saturation by service. The Infrastructure dashboard
+shows the number of active instances for each service.
+
 Use the dashboard filters for charts with the corresponding dimensions. The VID
 labelling view has separate provider and model line labels for WorkItems and
-impressions. The Data availability view uses provider keys for sync and cleanup
-and storage paths and model lines for monitor results. Leave the Event Groups
-provider filter on all values when investigating a failure that occurred before
-provider resolution. Error charts only have samples after an error is reported;
-a missing sample also occurs when an optional workload is disabled.
+impressions. The Data availability view uses provider keys for sync and cleanup.
+For attributed monitor results, use the EDP, model line, and storage path. Leave
+the Event Groups provider filter on all values when investigating a failure that
+occurred before provider resolution. Error charts only have samples after an
+error is reported; a missing sample also occurs when an optional workload is
+disabled.
 
 Oldest unacknowledged delivery is the initial stuck-work signal. End-to-end
 fulfilment latency only measures completed work. Confidential Space and Cloud Run
@@ -2721,10 +2733,17 @@ deployed worker templates share a telemetry service name.
 
 The scheduled availability and VID panels report measured execution success.
 The Fulfilment provider panels show data once workers export the dedicated
-per-provider metrics. Clear the provider filter to view the overall charts, which
-use the existing worker-wide metrics. Observe a recent WorkItem snapshot before
-treating a zero count as healthy. Scheduler failures and Event Group run ratios
-appear after those producers export data.
+per-provider metrics. The fleet charts use worker-wide metrics and remain
+visible when an EDP is selected. In a Fulfilment incident, select the affected
+EDP and compare the rolling one-hour failure rate to the 5% line. The
+failed and total charts cover that same hour. The persistence chart is 1 when
+there was at least one failure in each of the last three five-minute windows.
+Either a rate above 5% or persistent failures can trigger the alert. A blank rate
+means there were no observed outcomes to divide.
+
+Observe a recent WorkItem snapshot before treating a zero count as healthy.
+Scheduler failures and Event Group run ratios appear after those producers
+export data.
 
 Before deploying the completed monitoring panels or enabling metric alerts in an
 environment, verify the metrics and identity labels in that project. For Event
