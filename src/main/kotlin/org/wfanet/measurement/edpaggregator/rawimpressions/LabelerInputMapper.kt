@@ -84,6 +84,7 @@ class LabelerInputMapper(mappings: List<LabelerInputFieldMapping>) {
 
   private val appliers: List<Applier>
   private val referencedColumnKinds: Map<String, Set<KindCase>>
+  private val sourceColumnsByFieldPath: Map<String, Set<String>>
 
   /** Parquet columns supplying [UserInfo.userId], including all composite ID alternatives. */
   val userIdColumns: Set<String>
@@ -100,9 +101,20 @@ class LabelerInputMapper(mappings: List<LabelerInputFieldMapping>) {
     }
     val columnKinds = LinkedHashMap<String, Set<KindCase>>()
     val userIds = LinkedHashSet<String>()
-    appliers = mappings.map { buildApplier(it, columnKinds, userIds) }
+    val sources = LinkedHashMap<String, Set<String>>()
+    appliers =
+      mappings.map { mapping ->
+        val fieldColumnKinds = LinkedHashMap<String, Set<KindCase>>()
+        val applier = buildApplier(mapping, fieldColumnKinds, userIds)
+        for ((column, kinds) in fieldColumnKinds) {
+          record(columnKinds, column, kinds)
+        }
+        sources[mapping.fieldPath] = fieldColumnKinds.keys
+        applier
+      }
     referencedColumnKinds = columnKinds
     userIdColumns = userIds.toSet()
+    sourceColumnsByFieldPath = sources
   }
 
   /** Builds a [LabelerInput] from [row], setting only the mapped, non-NULL columns. */
@@ -122,6 +134,9 @@ class LabelerInputMapper(mappings: List<LabelerInputFieldMapping>) {
    * or throwing on every row — during labeling.
    */
   fun referencedColumnKinds(): Map<String, Set<KindCase>> = referencedColumnKinds
+
+  /** The validated source columns for each mapped field, including all fallback candidates. */
+  fun sourceColumnsByFieldPath(): Map<String, Set<String>> = sourceColumnsByFieldPath
 
   companion object {
     // Field paths a model line must map to preserve impression identity.
