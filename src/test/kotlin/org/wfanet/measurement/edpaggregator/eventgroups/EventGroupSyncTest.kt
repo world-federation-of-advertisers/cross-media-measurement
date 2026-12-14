@@ -4531,7 +4531,7 @@ class EventGroupSyncTest {
       wheneverBlocking { eventGroupsServiceMock.deleteEventGroup(any<DeleteEventGroupRequest>()) }
         .thenAnswer { invocation ->
           callOrder.add("delete")
-          invocation.getArgument<DeleteEventGroupRequest>(0)
+          cmmsEventGroup { name = invocation.getArgument<DeleteEventGroupRequest>(0).name }
         }
 
       val updateSource = eventGroup {
@@ -4632,7 +4632,7 @@ class EventGroupSyncTest {
       wheneverBlocking { eventGroupsServiceMock.deleteEventGroup(any<DeleteEventGroupRequest>()) }
         .thenAnswer { invocation ->
           callOrder.add("delete")
-          invocation.getArgument<DeleteEventGroupRequest>(0)
+          cmmsEventGroup { name = invocation.getArgument<DeleteEventGroupRequest>(0).name }
         }
 
       val newCreate = eventGroup {
