@@ -298,7 +298,6 @@ class ImpressionDeletionBatchStagerTest {
             protectedIdentityColumns = protectedIdentityColumns,
             canPurgeRankMaps = false,
             cleanupStaging = { error("Staging should not clean up") },
-            firstUnmappedRankModelLine = { error("This fixture does not use rank storage") },
           )
         },
         publisher = { _, _, _, _, _ -> error("Staging should not publish or clean up") },

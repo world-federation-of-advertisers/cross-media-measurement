@@ -103,13 +103,18 @@ class ImpressionDeletionManifests(
     plan: SealedPlan,
     batchIndex: Int?,
     attempt: Int,
-    rankCleanup: Boolean = false,
+    block: suspend (StagingUploads) -> T,
+  ): T = withWriterAttempt(stagingKey(plan, batchIndex), attempt, batchIndex == null, block)
+
+  suspend fun <T> withRankStagingAttempt(attempt: Int, block: suspend (StagingUploads) -> T): T =
+    withWriterAttempt("writers/clean-ranks", attempt, true, block)
+
+  private suspend fun <T> withWriterAttempt(
+    key: String,
+    attempt: Int,
+    requireRecoverablePriorWrites: Boolean,
     block: suspend (StagingUploads) -> T,
   ): T {
-    require(!rankCleanup || batchIndex == null)
-    val key =
-      if (rankCleanup) "attempt-${plan.attempt}/writers/clean-ranks"
-      else stagingKey(plan, batchIndex)
     val uploads =
       if (settleSession == null) StagingUploads()
       else StagingUploads { session -> registerSession(key, attempt, session) }
@@ -119,7 +124,10 @@ class ImpressionDeletionManifests(
           check(!current.closed && attempt > current.latestAttempt) {
             "Deletion staging has already moved past attempt $attempt at $key"
           }
-          check(batchIndex != null || current.outstandingAttempts == current.recoverableAttempts) {
+          check(
+            !requireRecoverablePriorWrites ||
+              current.outstandingAttempts == current.recoverableAttempts
+          ) {
             "Deletion pending: finalizer writes at $key have no recoverable upload session"
           }
           current.copy(
@@ -329,26 +337,6 @@ class ImpressionDeletionManifests(
     val predecessor = index - plan.dispatch.maxConcurrentBatches
     if (predecessor >= 0) {
       check(hasReceipt(predecessor)) { "Previous batch in this lane is incomplete" }
-    }
-  }
-
-  suspend fun schemaValidated(plan: SealedPlan, index: Int): Boolean =
-    storage.exists("attempt-${plan.attempt}/schemas/$index.ok")
-
-  suspend fun assertPredecessorSchemaValidated(plan: SealedPlan, index: Int) {
-    checkPredecessor(plan, index) { schemaValidated(plan, it) }
-  }
-
-  suspend fun recordSchemaValidated(plan: SealedPlan, index: Int) {
-    assertPredecessorSchemaValidated(plan, index)
-    storage.create("attempt-${plan.attempt}/schemas/$index.ok", byteArrayOf())
-  }
-
-  /** Verifies the last receipt in every lane, which requires its predecessors. */
-  suspend fun allSchemasValidated(plan: SealedPlan): Boolean {
-    val count = plan.dispatch.batchCount
-    return ((count - minOf(plan.dispatch.maxConcurrentBatches, count)) until count).all {
-      schemaValidated(plan, it)
     }
   }
 

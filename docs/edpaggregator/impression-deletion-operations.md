@@ -297,8 +297,8 @@ For example, submit `123` for the integer 123. For a string column, `0123` is a 
 Rebuild or retire any pre-release maps keyed by event ID before enabling the flag.
 
 Keep the user ID mapping fixed for each provider and model line while its
-rank maps are registered for labeling. Planning checks the current rank map
-registrations before scheduling rank cleanup.
+rank maps are registered for labeling. The rank cleanup worker validates those
+mappings when it reads the current rank map registrations.
 
 When a registered rank map changes, the worker writes it at a new object name. Metadata Storage
 then switches the registration in one transaction and retains the snapshot's original computation
@@ -578,18 +578,16 @@ after deletion completes. During publication, Metadata Storage asks callers
 to retry registrations of older or unverified versions after the deletion.
 If the request includes rank-map deletion, new work that uses cumulative rank
 maps waits from the time the request is accepted. Verified clean uploads that
-label directly can continue. After the planner seals the raw-file inventory, batch
-workers validate the selected Parquet column in the registered file footers.
-An invalid schema rejects the request before rank maps are changed. An older
-registered generation can have no match if it predates the column and Cloud
-Storage confirms it is no longer current.
-
-The rank worker waits for work still using the old maps and uses the CSV to find
-the entries to remove. After the worker verifies its replacements, Metadata
+label directly can continue. The rank worker validates the request, waits for
+work still using the old maps, and lists the registered rank maps. It uses the
+CSV to find the entries to remove. After it verifies the replacements, Metadata
 Storage records the checkpoint and releases the rank fence in one transaction.
 
 When the request reports `RANKS_CLEANED`, verified clean uploads can resume
-memoized labeling, and raw-file replacements start staging. Older work and
+memoized labeling. The planner then lists raw file registrations in Metadata
+Storage, and batch workers validate the Parquet schema as they process each
+registered generation. An older registered generation can have no match if it
+predates the column and Cloud Storage confirms it is no longer current. Older work and
 upload corrections still wait for the deletion to reach `SUCCEEDED`, which
 requires verified raw publication and cleanup of staged replacements.
 

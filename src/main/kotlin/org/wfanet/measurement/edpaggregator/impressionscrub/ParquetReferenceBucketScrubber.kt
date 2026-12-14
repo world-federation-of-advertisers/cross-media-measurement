@@ -88,26 +88,6 @@ class ParquetReferenceBucketScrubber(
     return field.asPrimitiveType()
   }
 
-  /** Checks the selected column's schema without reading any rows. */
-  suspend fun validateColumn(
-    source: Path,
-    column: String,
-    allowMissingColumn: suspend () -> Boolean = { false },
-  ) {
-    withContext(stagingDispatcher) {
-      val input = HadoopInputFile.fromPath(source, readConfig)
-      ParquetFileReader.open(input, HadoopReadOptions.builder(readConfig, source).build()).use {
-        val schema = it.footer.fileMetaData.schema
-        val field = referenceBucketField(schema, column, allowMissingColumn) ?: return@use
-        try {
-          matcher(field, schema.getFieldIndex(column), emptySet())
-        } catch (e: IllegalArgumentException) {
-          throw InvalidParquetSchema(e.message ?: "Unsupported reference bucket column type", e)
-        }
-      }
-    }
-  }
-
   /** Returns false without writing [destination] when no value matches. */
   suspend fun stage(
     source: Path,

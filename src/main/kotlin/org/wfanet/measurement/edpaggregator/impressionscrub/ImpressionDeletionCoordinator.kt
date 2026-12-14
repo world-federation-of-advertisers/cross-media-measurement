@@ -77,13 +77,9 @@ class ImpressionDeletionCoordinator(
 
     suspend fun allStaged(deletion: ImpressionDeletion, plan: Plan): Boolean
 
-    /** Validates one batch of Parquet footers and reports whether every batch has passed. */
-    suspend fun validateSchema(deletion: ImpressionDeletion, plan: Plan, index: Int): Boolean
-
     /** Verifies cleanup and records completion while holding the drained rank fence. */
     suspend fun cleanRanks(
       deletion: ImpressionDeletion,
-      plan: Plan,
       attemptNumber: Int,
       progress: RankCleanupProgress,
     )
@@ -136,14 +132,16 @@ class ImpressionDeletionCoordinator(
         stage(deletion, task.batch.requireIndex(), attemptNumber)
       ImpressionDeletionTask.AssignmentCase.APPLY -> apply(deletion, attemptNumber)
       ImpressionDeletionTask.AssignmentCase.CLEAN_RANKS -> cleanRanks(deletion, attemptNumber)
-      ImpressionDeletionTask.AssignmentCase.VALIDATE_SCHEMA ->
-        validateSchema(deletion, task.validateSchema.requireIndex())
       else -> error("An impression deletion task is required")
     }
   }
 
   private suspend fun plan(deletion: ImpressionDeletion, attemptNumber: Int) {
     if (deletion.state != State.PREPARING) return
+    if (deletion.purgeRankMaps) {
+      tasks.ensure(ImpressionDeletionTasks.cleanRanks(deletion.name))
+      return
+    }
     val plan =
       try {
         batches.plan(deletion, attemptNumber)
@@ -152,58 +150,27 @@ class ImpressionDeletionCoordinator(
         throw e
       }
 
-    dispatchBatches(deletion, plan, validateSchema = deletion.purgeRankMaps)
+    dispatchBatches(deletion, plan)
   }
 
-  private suspend fun dispatchBatches(
-    deletion: ImpressionDeletion,
-    plan: Plan,
-    validateSchema: Boolean = false,
-  ) {
+  private suspend fun dispatchBatches(deletion: ImpressionDeletion, plan: Plan) {
     if (plan.batchCount == 0) {
-      tasks.ensure(
-        if (validateSchema) ImpressionDeletionTasks.cleanRanks(deletion.name)
-        else ImpressionDeletionTasks.apply(deletion.name)
-      )
+      tasks.ensure(ImpressionDeletionTasks.apply(deletion.name))
       return
     }
-    // Each batch dispatches the next one in its lane after saving its receipt.
+    // Each batch dispatches the next one in its lane after saving its progress.
     repeat(minOf(plan.batchCount, plan.maxConcurrentBatches)) { index ->
-      tasks.ensure(
-        if (validateSchema) ImpressionDeletionTasks.validateSchema(deletion.name, index)
-        else ImpressionDeletionTasks.batch(deletion.name, index)
-      )
+      tasks.ensure(ImpressionDeletionTasks.batch(deletion.name, index))
     }
-  }
-
-  private suspend fun validateSchema(deletion: ImpressionDeletion, index: Int) {
-    check(deletion.purgeRankMaps)
-    if (deletion.state != State.PREPARING) return
-    val plan = batches.getPlan(deletion)
-    require(index in 0 until plan.batchCount)
-    val ready =
-      try {
-        batches.validateSchema(deletion, plan, index)
-      } catch (e: InvalidInput) {
-        requests.advance(deletion, State.REJECTED)
-        throw e
-      }
-    val next = index.toLong() + plan.maxConcurrentBatches
-    if (next < plan.batchCount) {
-      tasks.ensure(ImpressionDeletionTasks.validateSchema(deletion.name, next.toInt()))
-    }
-    if (ready) tasks.ensure(ImpressionDeletionTasks.cleanRanks(deletion.name))
   }
 
   private suspend fun cleanRanks(deletion: ImpressionDeletion, attemptNumber: Int) {
     check(deletion.purgeRankMaps)
-    val plan = batches.getPlan(deletion)
     var current = deletion
     if (current.state != State.RANKS_CLEANED) {
       try {
         batches.cleanRanks(
           deletion,
-          plan,
           attemptNumber,
           object : RankCleanupProgress {
             override suspend fun beginApplying() {
@@ -224,8 +191,8 @@ class ImpressionDeletionCoordinator(
       }
       check(current.state == State.RANKS_CLEANED)
     }
-    // Retry dispatch idempotently if recording RANKS_CLEANED succeeded before dispatch finished.
-    dispatchBatches(current, plan)
+    // Only inventory raw files after releasing the rank fence. Retry from the sealed plan.
+    dispatchBatches(current, batches.plan(current, attemptNumber))
   }
 
   private suspend fun stage(deletion: ImpressionDeletion, index: Int, attemptNumber: Int) {
@@ -287,12 +254,6 @@ object ImpressionDeletionTasks {
       .setBatch(ImpressionDeletionTask.Batch.newBuilder().setIndex(index))
       .build()
 
-  fun validateSchema(deletion: String, index: Int): ImpressionDeletionTask =
-    ImpressionDeletionTask.newBuilder()
-      .setDeletion(deletion)
-      .setValidateSchema(ImpressionDeletionTask.Batch.newBuilder().setIndex(index))
-      .build()
-
   fun cleanRanks(deletion: String): ImpressionDeletionTask =
     ImpressionDeletionTask.newBuilder()
       .setDeletion(deletion)
@@ -315,8 +276,6 @@ object ImpressionDeletionTasks {
         ImpressionDeletionTask.AssignmentCase.BATCH -> "batch-" + task.batch.requireIndex()
         ImpressionDeletionTask.AssignmentCase.APPLY -> "apply"
         ImpressionDeletionTask.AssignmentCase.CLEAN_RANKS -> "clean-ranks"
-        ImpressionDeletionTask.AssignmentCase.VALIDATE_SCHEMA ->
-          "schema-" + task.validateSchema.requireIndex()
         else -> error("An impression deletion task is required")
       }
     return "del-$key-$suffix"

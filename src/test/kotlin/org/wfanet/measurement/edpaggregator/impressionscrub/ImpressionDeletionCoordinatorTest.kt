@@ -251,15 +251,8 @@ class ImpressionDeletionCoordinatorTest {
     override suspend fun allStaged(deletion: ImpressionDeletion, plan: Plan): Boolean =
       finished.size == plan.batchCount
 
-    override suspend fun validateSchema(
-      deletion: ImpressionDeletion,
-      plan: Plan,
-      index: Int,
-    ): Boolean = error("Fixture submits a raw-only deletion")
-
     override suspend fun cleanRanks(
       deletion: ImpressionDeletion,
-      plan: Plan,
       attemptNumber: Int,
       progress: ImpressionDeletionCoordinator.RankCleanupProgress,
     ) {

@@ -139,6 +139,7 @@ kt_jvm_library(
     name = "gcs_impression_scrub_inventory",
     srcs = ["GcsImpressionScrubInventory.kt"],
     deps = [
+        ":impression_deletion_coordinator",
         ":gcs_impression_scrub_catalog",
         ":gcs_impression_scrub_files",
         ":gcs_impression_scrub_versions",

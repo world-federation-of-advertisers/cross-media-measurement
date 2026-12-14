@@ -19,10 +19,12 @@ import com.google.protobuf.ByteString
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.asFlow
 import kotlinx.coroutines.flow.buffer
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.flatMapMerge
 import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.toList
 import org.wfanet.measurement.edpaggregator.rawimpressions.UserIdDigest
 import org.wfanet.measurement.edpaggregator.rawimpressions.UserIdDigestExtractor
 import org.wfanet.measurement.edpaggregator.v1alpha.EncryptedDek
@@ -141,14 +143,6 @@ interface ImpressionScrubCatalog {
 interface ImpressionScrubFiles {
   class InvalidParquetSchema(message: String, cause: Throwable? = null) :
     IllegalArgumentException(message, cause)
-
-  /** Verifies the selected column on an immutable, registered Parquet generation. */
-  suspend fun validateParquetSchema(
-    original: ScrubObjectVersion,
-    scope: ImpressionScrubScope.ReferenceBuckets,
-  ) {
-    error("Parquet schema validation is not configured")
-  }
 
   /**
    * Reads and optionally decrypts the staged request using only this DataProvider's credentials.
@@ -321,13 +315,17 @@ suspend fun ImpressionScrubCatalog.Session.clearRankAssignments(
   files: ImpressionScrubFiles,
   columnsByModelLine: Map<String, String>,
   maxFilesInParallel: Int,
+  beforeWriting: suspend () -> Unit = {},
 ) {
   val modelLines = columnsByModelLine.filterValues { it == scope.column }.keys
   if (modelLines.isEmpty()) return
 
   val extractor = UserIdDigestExtractor()
   val fingerprints = buckets.mapTo(HashSet()) { extractor.extract(ByteString.copyFromUtf8(it)) }
-  rankMaps(modelLines)
+  val maps = rankMaps(modelLines).toList()
+  beforeWriting()
+  maps
+    .asFlow()
     .flatMapMerge(concurrency = maxFilesInParallel) { original ->
       flow {
         val prepared =

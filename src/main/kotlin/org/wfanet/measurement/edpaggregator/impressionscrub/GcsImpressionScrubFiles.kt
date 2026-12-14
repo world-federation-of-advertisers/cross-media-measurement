@@ -123,20 +123,6 @@ class GcsImpressionScrubFiles(
   override suspend fun readIdFile(request: ImpressionScrubRequest): ByteArray =
     provider(request.scope).inputs.read(request)
 
-  override suspend fun validateParquetSchema(
-    original: ScrubObjectVersion,
-    scope: ImpressionScrubScope.ReferenceBuckets,
-  ) {
-    val provider = provider(scope)
-    val raw = checkNotNull(provider.raw) { "The DataProvider has no raw impression storage" }
-    require(provider.admitsRaw(objectId(original))) {
-      "Raw impression is outside the DataProvider scope"
-    }
-    raw.scrubber.validateColumn(pinnedParquetPath(original), scope.column) {
-      isNoncurrent(original)
-    }
-  }
-
   override suspend fun stageParquet(
     original: ScrubObjectVersion,
     scope: ImpressionScrubScope.ReferenceBuckets,
